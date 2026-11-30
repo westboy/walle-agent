@@ -3,13 +3,13 @@
  * 布局：空会话时问候语与输入卡整体垂直居中（悬浮态，对齐成熟桌面 Agent）；
  * 有消息时输入卡停靠底部（停靠态）。
  * 入口分工：「+」菜单只放发起动作（目标/对比），运行模式芯片按权限级别选择；
- * 轨迹/产物属查看面板，放页头图标按钮，不与输入快捷动作混排。 */
+ * 轨迹/产物/文件属查看面板，放页头图标按钮，不与输入快捷动作混排。 */
 <template>
   <section class="chat-view">
     <header class="chat-header">
       <h1 class="title">{{ activeTitle }}</h1>
       <n-tag v-if="sending" size="small" :bordered="false" type="info">生成中</n-tag>
-      <!-- 查看类入口（轨迹/产物）放页头：与输入区「发起动作」分离，避免混在快捷菜单里 -->
+      <!-- 查看类入口（轨迹/产物/文件）放页头：与输入区「发起动作」分离，避免混在快捷菜单里 -->
       <div class="header-actions">
         <n-button
           quaternary
@@ -20,6 +20,16 @@
           @click="trajOpen = true"
         >
           <template #icon><Icon name="activity" /></template>
+        </n-button>
+        <n-button
+          quaternary
+          size="small"
+          class="header-btn"
+          title="文件"
+          aria-label="文件"
+          @click="filesOpen = !filesOpen"
+        >
+          <template #icon><Icon name="folder" /></template>
         </n-button>
         <n-button
           quaternary
@@ -114,6 +124,7 @@
 
     <ApprovalModal />
     <TrajectoryDrawer v-model="trajOpen" :run-id="currentRunId" />
+    <FileTreePanel v-model:show="filesOpen" />
     <ArtifactsPanel v-model="artifactsOpen" :conversation-id="activeId" />
   </section>
 </template>
@@ -126,6 +137,7 @@ import Composer from '@/components/Composer.vue'
 import ApprovalModal from '@/components/ApprovalModal.vue'
 import GoalPanel from '@/components/GoalPanel.vue'
 import TrajectoryDrawer from '@/components/TrajectoryDrawer.vue'
+import FileTreePanel from '@/components/FileTreePanel.vue'
 import ArtifactsPanel from '@/components/ArtifactsPanel.vue'
 import { renderMarkdown } from '@/composables/useMarkdown'
 import { useSettingsDialog } from '@/composables/useSettingsDialog'
@@ -137,6 +149,7 @@ const convStore = useConversationStore()
 const configStore = useConfigStore()
 const { open: openSettings } = useSettingsDialog()
 const trajOpen = ref(false)
+const filesOpen = ref(false)
 const artifactsOpen = ref(false)
 const message = useMessage()
 const adopting = ref(false)
@@ -263,7 +276,7 @@ onUnmounted(() => {
   font-size: var(--w-font-size-lg); font-weight: 600;
   min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-/* 页头右侧查看类入口（轨迹/产物）：弱化图标按钮，不抢标题 */
+/* 页头右侧查看类入口（轨迹/文件/产物）：弱化图标按钮，不抢标题 */
 .header-actions { margin-left: auto; display: flex; align-items: center; gap: var(--w-space-1); }
 .header-btn { color: var(--w-color-text-3); }
 .header-btn:hover:not(:disabled) { color: var(--w-color-primary); }

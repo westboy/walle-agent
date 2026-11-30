@@ -5,6 +5,7 @@ import * as ArtifactService from "./artifactservice.js";
 import * as ChatService from "./chatservice.js";
 import * as CompareService from "./compareservice.js";
 import * as ConfigService from "./configservice.js";
+import * as FileService from "./fileservice.js";
 import * as GoalService from "./goalservice.js";
 import * as IMService from "./imservice.js";
 import * as MCPService from "./mcpservice.js";
@@ -21,6 +22,7 @@ export {
     ChatService,
     CompareService,
     ConfigService,
+    FileService,
     GoalService,
     IMService,
     MCPService,
@@ -46,6 +48,8 @@ export {
     DayUsageDTO,
     DocumentDTO,
     DocumentDetailDTO,
+    FileContentDTO,
+    FileEntryDTO,
     GoalDTO,
     IMBindingDTO,
     IMChannelDTO,

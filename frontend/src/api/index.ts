@@ -20,6 +20,7 @@ export {
   ArtifactService,
   CompareService,
   PingService,
+  FileService,
   type ConversationDTO,
   type MessageDTO,
   type PartDTO,
@@ -34,6 +35,8 @@ export {
   type MCPServerDTO,
   type MCPTemplate,
   type PresetDTO,
+  type FileEntryDTO,
+  type FileContentDTO,
 } from '../../bindings/walle-agent/internal/services/index.js'
 
 export type StreamEvent = {

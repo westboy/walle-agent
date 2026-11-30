@@ -495,6 +495,82 @@ export class DocumentDetailDTO {
 }
 
 /**
+ * FileContentDTO 返回文本文件的一段内容与分页状态。
+ */
+export class FileContentDTO {
+    "path": string;
+    "content": string;
+    "truncated": boolean;
+    "totalSize": number;
+
+    /** Creates a new FileContentDTO instance. */
+    constructor($$source: Partial<FileContentDTO> = {}) {
+        if (!("path" in $$source)) {
+            this["path"] = "";
+        }
+        if (!("content" in $$source)) {
+            this["content"] = "";
+        }
+        if (!("truncated" in $$source)) {
+            this["truncated"] = false;
+        }
+        if (!("totalSize" in $$source)) {
+            this["totalSize"] = 0;
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new FileContentDTO instance from a string or object.
+     */
+    static createFrom($$source: any = {}): FileContentDTO {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new FileContentDTO($$parsedSource as Partial<FileContentDTO>);
+    }
+}
+
+/**
+ * FileEntryDTO 描述工作区内可见的文件或目录条目。
+ */
+export class FileEntryDTO {
+    "name": string;
+    "path": string;
+    "isDir": boolean;
+    "size": number;
+    "modifiedAt": string;
+
+    /** Creates a new FileEntryDTO instance. */
+    constructor($$source: Partial<FileEntryDTO> = {}) {
+        if (!("name" in $$source)) {
+            this["name"] = "";
+        }
+        if (!("path" in $$source)) {
+            this["path"] = "";
+        }
+        if (!("isDir" in $$source)) {
+            this["isDir"] = false;
+        }
+        if (!("size" in $$source)) {
+            this["size"] = 0;
+        }
+        if (!("modifiedAt" in $$source)) {
+            this["modifiedAt"] = "";
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new FileEntryDTO instance from a string or object.
+     */
+    static createFrom($$source: any = {}): FileEntryDTO {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new FileEntryDTO($$parsedSource as Partial<FileEntryDTO>);
+    }
+}
+
+/**
  * GoalDTO 返回给前端的目标信息。
  */
 export class GoalDTO {

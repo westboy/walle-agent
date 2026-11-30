@@ -325,6 +325,7 @@ func New(opts Options) (*App, error) {
 		log.Printf("[walle] apply skill states: %v", err)
 	}
 	memoryService := services.NewMemoryService(memoryMgr)
+	fileService := services.NewFileService(workspace)
 	pluginService := services.NewPluginService(pluginReg, storage.NewSettingsRepo(db), userPluginsDir, filepath.Join(workspace, ".agent", "plugins"))
 	pluginService.OnReload = func() {
 		for _, p := range pluginReg.EnabledPlugins() {
@@ -354,6 +355,7 @@ func New(opts Options) (*App, error) {
 		application.NewService(configService),
 		application.NewService(skillService),
 		application.NewService(memoryService),
+		application.NewService(fileService),
 		application.NewService(trajectoryService),
 		application.NewService(pluginService),
 		application.NewService(mcpService),
