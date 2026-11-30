@@ -1,0 +1,87 @@
+# walle 标准包结构（Package Structure）
+
+> 本文是工程契约 §3.1 的配套细则，把「长什么样」说具体。冲突时以工程契约 §3.1 为准。
+
+## 1. 总体原则
+
+采用「根目录装配 + internal/ 分层」结构：
+
+- 根目录只放装配入口：`main.go`（Wails 应用装配）、配置与文档。
+- 全部代码在 `internal/` 下按职责分包，依赖方向单向：`services` → 领域包 → 基础设施包。
+- 新增能力必须落入现有包；确需新包时，在本文登记并说明职责。
+
+## 2. 标准目录树
+
+```
+walle-agent/
+├── main.go                      # GUI 薄入口（内嵌前端资产 → internal/app 装配 → Run）
+├── cmd/walle/                   # CLI 入口：serve（GUI）/ run（headless 单次）/ update（占位）
+├── .rule/                       # 工程规则（唯一权威）
+├── docs/                        # 设计文档（架构 + 里程碑）
+├── frontend/                    # Vue 3 前端
+│   ├── bindings/                # wails3 生成的绑定（禁止手改）
+│   └── src/
+│       ├── api/index.ts         # 前端 API 唯一出口
+│       ├── components/          # 展示组件（PascalCase）
+│       ├── composables/         # useXxx 组合式函数
+│       ├── layouts/             # 页面布局
+│       ├── router/              # 路由
+│       ├── stores/              # Pinia store（useXxxStore）
+│       ├── theme/               # 设计令牌（tokens.css）
+│       └── views/               # 页面级视图
+└── internal/
+    ├── services/                # Wails Services（编排层，不写业务逻辑）
+    ├── agent/                   # Agent 运行时：Engine / Goal / 子智能体 / 预设
+    ├── artifact/                # 产物领域：长文档/代码/HTML 版本化存储与事件
+    ├── app/                     # 应用装配：依赖创建、生命周期、GUI/Headless 入口
+    ├── notify/                  # OS 级系统通知（Windows go-toast；其余平台 no-op）
+    ├── provider/                # 模型 Provider 注册表与端点模板
+    ├── tools/                   # 工具框架：注册表 / 审批 / 守卫包装
+    │   └── builtin/             # 内置工具（file/shell/grep/skill/memory…）
+    ├── hooks/                   # Hooks 事件钩子执行器
+    ├── skills/                  # Skills 体系（SKILL.md）
+    │   └── builtin/             # 内置技能（嵌入）
+    ├── memory/                  # 跨会话记忆
+    ├── storage/                 # SQLite：db / models / 各 repo / 迁移
+    │   └── migrations/          # {NNNN}_{desc}.sql（只追加）
+    ├── eventbus/                # 进程内事件总线
+    ├── events/                  # StreamEvent 前后端契约（冻结）
+    ├── remote/                  # IM 远程控制：飞书长连接 inbound + 群机器人 Webhook outbound
+    └── secret/                  # OS Keychain 封装
+```
+
+## 3. 包职责与禁止
+
+| 包 | 职责 | 禁止 |
+|---|---|---|
+| `main` | GUI 薄入口：内嵌前端资产 → internal/app 装配 → Run | 写业务逻辑 |
+| `app` | 应用装配：依赖创建、生命周期编排、GUI/Headless 入口 | 写业务规则、直接 SQL |
+| `notify` | OS 级系统通知：Windows go-toast 推送、其余平台 no-op | 知悉任务语义、弹交互对话框 |
+| `artifact` | 产物领域：长文档/代码/HTML 的版本化存储与 artifact_* 事件 | 执行产物内容、直接 SQL（经 storage.ArtifactRepo） |
+| `services` | Wails Service：参数校验、DTO 转换、调用领域包 | 直接 SQL、直接调模型、写领域规则 |
+| `agent` | Run 生命周期、ReAct 循环、预设、Goal/子智能体 | import `services`、直接 SQL |
+| `provider` | ChatModel 创建/缓存/连通性测试 | 知悉会话概念 |
+| `tools` | 工具注册、白名单、审批、守卫链 | 调用模型、直接 SQL |
+| `tools/builtin` | 单个工具实现（InvokableTool） | 跨工具共享状态 |
+| `hooks` / `skills` / `memory` | 各自领域的加载与执行 | 相互依赖（经 agent 编排） |
+| `storage` | 数据访问唯一入口 | 业务逻辑、事件发布 |
+| `eventbus` | topic pub/sub | 知悉具体事件语义 |
+| `events` | 事件类型与 payload 定义 | 逻辑代码 |
+| `remote` | IM 远程控制：飞书长连接 inbound 监听、指令白名单执行、outbound Webhook 回推 | import `services`、直接 SQL |
+| `secret` | Keychain 读写（含内存回退） | 缓存明文超进程需要 |
+
+## 4. 前端结构职责
+
+| 目录 | 职责 | 禁止 |
+|---|---|---|
+| `api/` | 重新导出生成绑定 + 事件订阅封装 | 手写调用协议 |
+| `views/` | 页面级组件（路由目标） | 直接调绑定（经 store/api） |
+| `components/` | 可复用展示组件 | 持跨页面状态 |
+| `stores/` | 跨组件状态与动作 | UI 细节（样式归组件） |
+| `theme/` | 设计令牌（唯一事实来源） | 组件内写死色值 |
+
+## 5. 新增包的流程（MUST）
+
+1. 确认现有包无法承载（工程契约 §2 复用优先）。
+2. 在本文目录树登记包名、职责、禁止项。
+3. 提交信息 scope 用新包名，并在 body 说明新增理由。

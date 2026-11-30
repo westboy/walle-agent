@@ -1,0 +1,63 @@
+/* walle 设计令牌 —— 唯一事实来源，见 docs/ui-design-spec.md */
+:root {
+  --w-font-family: system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --w-font-mono: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
+
+  --w-font-size: 13px;
+  --w-font-size-lg: 15px;
+  --w-font-size-sm: 12px;
+  --w-line-height: 1.7;
+
+  --w-space-1: 4px;  --w-space-2: 8px;  --w-space-3: 12px;
+  --w-space-4: 16px; --w-space-6: 24px; --w-space-8: 32px;
+
+  --w-radius-sm: 6px;
+  --w-radius-md: 10px;
+  --w-radius-lg: 14px;
+
+  --w-sidebar-width: 264px;
+  --w-chat-max-width: 820px;
+
+  /* 浅色模式（默认）—— 紫色主题 */
+  --w-color-primary: #6E56F7;
+  --w-color-primary-hover: #5B43E3;
+  --w-color-primary-soft: #F0EDFE;
+  --w-color-bg: #F7F7F8;
+  --w-color-surface: #FFFFFF;
+  --w-color-surface-2: #F0F0F2;
+  --w-color-border: #E4E4E7;
+  --w-color-text: #1F2329;
+  --w-color-text-2: #646A73;
+  --w-color-text-3: #8F959E;
+
+  --w-color-success: #2EA44F;
+  --w-color-warning: #D48806;
+  --w-color-danger: #D4380D;
+  --w-color-info: #1677FF;
+  --w-color-thinking: #722ED1;
+  --w-color-agent: #0E9F9F;
+
+  --w-shadow-pop: 0 4px 24px rgba(0, 0, 0, 0.12);
+}
+
+[data-theme="dark"] {
+  --w-color-primary: #9D8DF1;
+  --w-color-primary-hover: #B4A6F6;
+  --w-color-primary-soft: #2C2852;
+  --w-color-bg: #161617;
+  --w-color-surface: #1E1E20;
+  --w-color-surface-2: #262629;
+  --w-color-border: #333336;
+  --w-color-text: #E8E8EA;
+  --w-color-text-2: #9C9CA3;
+  --w-color-text-3: #6B6B72;
+
+  --w-color-success: #4CC26A;
+  --w-color-warning: #E5A63A;
+  --w-color-danger: #F0603C;
+  --w-color-info: #5B9BFF;
+  --w-color-thinking: #A67EF5;
+  --w-color-agent: #3EC5C5;
+
+  --w-shadow-pop: 0 4px 24px rgba(0, 0, 0, 0.4);
+}

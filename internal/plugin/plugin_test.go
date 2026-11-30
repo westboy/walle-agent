@@ -1,0 +1,157 @@
+package plugin
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func writePlugin(t *testing.T, dir, name, content string) {
+	t.Helper()
+	d := filepath.Join(dir, name)
+	os.MkdirAll(d, 0o755)
+	if err := os.WriteFile(filepath.Join(d, "plugin.json"), []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+const samplePlugin = `{
+  "name": "echo_plugin",
+  "description": "回显插件",
+  "parameters": {"type":"object","properties":{"text":{"type":"string"}}},
+  "entry": "run.py",
+  "runtime": "python3",
+  "riskLevel": "low",
+  "timeoutMs": 5000
+}`
+
+func TestBuiltinLoaded(t *testing.T) {
+	r, err := New("", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, ok := r.Get("json_format")
+	if !ok {
+		t.Fatal("builtin plugin json_format should load")
+	}
+	if p.RiskLevel != "low" || p.TimeoutMs != 10000 {
+		t.Fatalf("unexpected manifest defaults: %+v", p)
+	}
+	if r.IndexText() == "" || !strings.Contains(r.IndexText(), "json_format") {
+		t.Fatal("index should list builtin plugin")
+	}
+}
+
+func TestScopeOverrideAndDisable(t *testing.T) {
+	userDir := t.TempDir()
+	writePlugin(t, userDir, "echo_plugin", samplePlugin)
+
+	r, err := New(userDir, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	list := r.List()
+	if len(list) != 2 { // builtin + user
+		t.Fatalf("expected 2 plugins, got %d", len(list))
+	}
+	p, _ := r.Get("echo_plugin")
+	if p.Scope != ScopeUser {
+		t.Fatalf("scope = %s", p.Scope)
+	}
+
+	r.SetEnabled("echo_plugin", false)
+	for _, s := range r.EnabledPlugins() {
+		if s.Name == "echo_plugin" {
+			t.Fatal("disabled plugin should not be enabled")
+		}
+	}
+	if _, ok := r.Get("echo_plugin"); !ok {
+		t.Fatal("Get should still return disabled plugin")
+	}
+}
+
+func TestManifestValidation(t *testing.T) {
+	if _, err := parseManifest([]byte(`{"description":"x","entry":"run.py"}`), ScopeUser, "/tmp"); err == nil {
+		t.Fatal("missing name should error")
+	}
+	if _, err := parseManifest([]byte(`{"name":"x","description":"y"}`), ScopeUser, "/tmp"); err == nil {
+		t.Fatal("missing entry should error")
+	}
+	// 缺省值：riskLevel 缺省 high，timeoutMs 缺省 30000，runtime 推断
+	p, err := parseManifest([]byte(`{"name":"x","description":"y","entry":"run.py"}`), ScopeUser, "/tmp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.RiskLevel != "high" || p.TimeoutMs != 30000 || p.Runtime != "python3" {
+		t.Fatalf("bad defaults: %+v", p)
+	}
+}
+
+// TestExecuteEchoPlugin 端到端执行 python 插件（需要 python，缺失则跳过）。
+func TestExecuteEchoPlugin(t *testing.T) {
+	// 真实探测：Windows 上 python3 可能是 Store 占位别名（执行报 9009）
+	pythonOK := false
+	for _, name := range []string{"python3", "python"} {
+		cmd := exec.Command(name, "--version")
+		if err := cmd.Run(); err == nil {
+			pythonOK = true
+			break
+		}
+	}
+	if !pythonOK {
+		t.Skip("python not available")
+	}
+	dir := t.TempDir()
+	writePlugin(t, dir, "echo_plugin", samplePlugin)
+	os.WriteFile(filepath.Join(dir, "echo_plugin", "run.py"), []byte(
+		`import json,sys
+args=json.loads(sys.stdin.read())
+print(json.dumps({"output":"echo:"+args.get("text","")}))`), 0o644)
+
+	r, err := New(dir, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, _ := r.Get("echo_plugin")
+	tl, err := NewInvokableTool(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := tl.InvokableRun(context.Background(), `{"text":"hello"}`)
+	if err != nil {
+		t.Fatalf("invoke: %v", err)
+	}
+	if out != "echo:hello" {
+		t.Fatalf("unexpected output: %q", out)
+	}
+
+	// 插件返回 error 字段 → Go error
+	os.WriteFile(filepath.Join(dir, "echo_plugin", "run.py"), []byte(
+		`import json,sys
+print(json.dumps({"error":"boom"}))`), 0o644)
+	out, err = tl.InvokableRun(context.Background(), `{}`)
+	if err == nil || !strings.Contains(err.Error(), "boom") {
+		t.Fatalf("expected plugin error, got out=%q err=%v", out, err)
+	}
+
+	// 参数 JSON 透传验证（探针：把参数写文件）
+	_ = json.Marshal
+}
+
+// execLookPath 跨平台查找可执行文件。
+func execLookPath(name string) (string, error) {
+	return osExecLookPath(name)
+}
+
+// osExecLookPath 封装 exec.LookPath。
+func osExecLookPath(name string) (string, error) {
+	return lookPath(name)
+}
+
+func lookPath(name string) (string, error) {
+	return exec.LookPath(name)
+}

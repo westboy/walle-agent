@@ -1,0 +1,102 @@
+package builtin
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"strings"
+
+	"walle-agent/internal/tools"
+
+	"github.com/cloudwego/eino/components/tool"
+	"github.com/cloudwego/eino/components/tool/utils"
+)
+
+const (
+	// maxFileReadLines 单次读取的最大行数。
+	maxFileReadLines = 2000
+	// maxOutputChars 所有只读工具输出的字符上限。
+	maxOutputChars = 30000
+)
+
+type fileReadInput struct {
+	Path   string `json:"path" jsonschema_description:"文件路径（相对 workspace 或绝对路径，必须在 workspace 内）"`
+	Offset int    `json:"offset" jsonschema_description:"起始行号（从 1 开始，默认 1）"`
+	Limit  int    `json:"limit" jsonschema_description:"读取行数上限（默认 500，最大 2000）"`
+}
+
+// NewFileRead 创建 file_read 工具。
+// NewFileRead 创建 file_read 工具（低风险）：带行号读取文本文件，支持分段，输出限长。
+func NewFileRead(workspace string) (tool.InvokableTool, error) {
+	return utils.InferTool("file_read", "读取文本文件内容，返回带行号的文本。大文件用 offset/limit 分段读取。", func(ctx context.Context, in fileReadInput) (string, error) {
+		abs, err := tools.ResolvePath(workspace, in.Path)
+		if err != nil {
+			return "", err
+		}
+		data, err := os.ReadFile(abs)
+		if err != nil {
+			return "", fmt.Errorf("read file: %w", err)
+		}
+		if isBinary(data) {
+			return "", fmt.Errorf("%s appears to be a binary file", in.Path)
+		}
+
+		lines := strings.Split(string(data), "\n")
+		total := len(lines)
+
+		offset := in.Offset
+		if offset < 1 {
+			offset = 1
+		}
+		limit := in.Limit
+		if limit <= 0 {
+			limit = 500
+		}
+		if limit > maxFileReadLines {
+			limit = maxFileReadLines
+		}
+
+		start := offset - 1
+		if start >= total {
+			return fmt.Sprintf("（文件共 %d 行，offset %d 超出范围）", total, offset), nil
+		}
+		end := start + limit
+		truncated := false
+		if end > total {
+			end = total
+		} else {
+			truncated = true
+		}
+
+		var sb strings.Builder
+		for i := start; i < end; i++ {
+			fmt.Fprintf(&sb, "%d\t%s\n", i+1, lines[i])
+		}
+		out := sb.String()
+		if truncated {
+			out += fmt.Sprintf("\n（已截断：文件共 %d 行，本次显示 %d-%d。用 offset=%d 继续读取）", total, offset, end, end+1)
+		}
+		return truncate(out), nil
+	})
+}
+
+// isBinary 通过探测前 8KB 是否含 NUL 字节判断二进制文件。
+func isBinary(data []byte) bool {
+	if len(data) > 8000 {
+		data = data[:8000]
+	}
+	for _, b := range data {
+		if b == 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// truncate 把工具输出截断到统一上限并附提示。
+func truncate(s string) string {
+	if len(s) <= maxOutputChars {
+		return s
+	}
+	return s[:maxOutputChars] + fmt.Sprintf("\n（输出超过 %d 字符已截断，请缩小范围）", maxOutputChars)
+}

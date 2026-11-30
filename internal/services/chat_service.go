@@ -1,0 +1,174 @@
+package services
+
+import (
+	"context"
+	"time"
+
+	"walle-agent/internal/agent"
+	"walle-agent/internal/storage"
+	"walle-agent/internal/tools"
+)
+
+// DTO：前后端数据结构。
+type (
+	ConversationDTO struct {
+		ID           string    `json:"id"`
+		Title        string    `json:"title"`
+		ModelRef     string    `json:"modelRef"`
+		SystemPrompt string    `json:"systemPrompt"`
+		PresetID     string    `json:"presetId"`
+		Pinned       bool      `json:"pinned"`
+		CreatedAt    time.Time `json:"createdAt"`
+		UpdatedAt    time.Time `json:"updatedAt"`
+	}
+	PartDTO struct {
+		Seq     int    `json:"seq"`
+		Type    string `json:"type"`
+		Content string `json:"content"`
+	}
+	MessageDTO struct {
+		ID        string    `json:"id"`
+		Role      string    `json:"role"`
+		Status    string    `json:"status"`
+		RunID     string    `json:"runId"`
+		CreatedAt time.Time `json:"createdAt"`
+		Parts     []PartDTO `json:"parts"`
+	}
+	SendResult struct {
+		UserMessageID      string `json:"userMessageId"`
+		AssistantMessageID string `json:"assistantMessageId"`
+		RunID              string `json:"runId"`
+	}
+)
+
+// ChatService 会话与对话 API（T5）。
+type ChatService struct {
+	engine   *agent.Engine
+	convRepo *storage.ConversationRepo
+	msgRepo  *storage.MessageRepo
+}
+
+// NewChatService 创建 ChatService。
+func NewChatService(engine *agent.Engine, convRepo *storage.ConversationRepo, msgRepo *storage.MessageRepo) *ChatService {
+	return &ChatService{engine: engine, convRepo: convRepo, msgRepo: msgRepo}
+}
+
+func toConversationDTO(c *storage.Conversation) ConversationDTO {
+	return ConversationDTO{
+		ID:           c.ID,
+		Title:        c.Title,
+		ModelRef:     c.ModelID,
+		SystemPrompt: c.SystemPrompt,
+		PresetID:     c.PresetID,
+		Pinned:       c.Pinned,
+		CreatedAt:    c.CreatedAt,
+		UpdatedAt:    c.UpdatedAt,
+	}
+}
+
+// ListConversations 返回会话列表（置顶优先、时间倒序）。
+func (s *ChatService) ListConversations() ([]ConversationDTO, error) {
+	convs, err := s.convRepo.List(context.Background())
+	if err != nil {
+		return nil, err
+	}
+	out := make([]ConversationDTO, 0, len(convs))
+	for i := range convs {
+		out = append(out, toConversationDTO(&convs[i]))
+	}
+	return out, nil
+}
+
+// CreateConversation 创建会话。presetID 为空时使用标准预设。
+func (s *ChatService) CreateConversation(modelRef, presetID string) (*ConversationDTO, error) {
+	if presetID == "" {
+		presetID = "standard"
+	}
+	c := &storage.Conversation{
+		Title:    "新会话",
+		ModelID:  modelRef,
+		PresetID: presetID,
+	}
+	if err := s.convRepo.Create(context.Background(), c); err != nil {
+		return nil, err
+	}
+	dto := toConversationDTO(c)
+	return &dto, nil
+}
+
+// RenameConversation 重命名会话。
+func (s *ChatService) RenameConversation(id, title string) error {
+	return s.convRepo.Rename(context.Background(), id, title)
+}
+
+// SetConversationPinned 置顶/取消置顶。
+func (s *ChatService) SetConversationPinned(id string, pinned bool) error {
+	return s.convRepo.SetPinned(context.Background(), id, pinned)
+}
+
+// DeleteConversation 删除会话（级联消息）。
+func (s *ChatService) DeleteConversation(id string) error {
+	if err := s.convRepo.Delete(context.Background(), id); err != nil {
+		return err
+	}
+	s.engine.Approval().ClearSessionAllow(id)
+	return nil
+}
+
+// ListMessages 返回会话的全部消息（含片段）。
+func (s *ChatService) ListMessages(conversationID string) ([]MessageDTO, error) {
+	all, err := s.msgRepo.ListByConversation(context.Background(), conversationID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]MessageDTO, 0, len(all))
+	for _, mwp := range all {
+		parts := make([]PartDTO, 0, len(mwp.Parts))
+		for _, p := range mwp.Parts {
+			parts = append(parts, PartDTO{Seq: p.Seq, Type: p.Type, Content: p.Content})
+		}
+		out = append(out, MessageDTO{
+			ID:        mwp.Message.ID,
+			Role:      mwp.Message.Role,
+			Status:    mwp.Message.Status,
+			RunID:     mwp.Message.RunID,
+			CreatedAt: mwp.Message.CreatedAt,
+			Parts:     parts,
+		})
+	}
+	return out, nil
+}
+
+// SendMessage 发送用户消息并触发流式生成。
+// 同步返回消息 ID，后续流式事件通过 chat:event 推送。
+// presetID 为空时使用标准预设。
+func (s *ChatService) SendMessage(conversationID, content, modelRef, presetID string) (*SendResult, error) {
+	if content == "" {
+		return nil, errEmptyContent
+	}
+	userMsg, assistantMsg, _, err := s.engine.Run(context.Background(), conversationID, content, modelRef, presetID)
+	if err != nil {
+		return nil, err
+	}
+	return &SendResult{
+		UserMessageID:      userMsg.ID,
+		AssistantMessageID: assistantMsg.ID,
+		RunID:              assistantMsg.RunID,
+	}, nil
+}
+
+// CancelRun 取消一次生成。
+func (s *ChatService) CancelRun(runID string) error {
+	s.engine.Cancel(runID)
+	return nil
+}
+
+// ResolveApproval 前端提交工具审批决策（T6 审批流入口）。
+func (s *ChatService) ResolveApproval(toolCallID string, allow, remember bool) error {
+	return s.engine.Approval().Resolve(toolCallID, tools.ApprovalDecision{Allow: allow, Remember: remember})
+}
+
+// IsGenerating 返回会话是否正在生成。
+func (s *ChatService) IsGenerating(conversationID string) bool {
+	return s.engine.IsBusy(conversationID)
+}

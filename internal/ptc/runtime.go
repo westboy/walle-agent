@@ -1,0 +1,144 @@
+// Package ptc 实现 PTC（Programmatic Tool Calling）运行时：
+// 模型编写 JavaScript 程序编排多步工具调用，中间结果在沙箱内流转、
+// 不占上下文，只有最终结果（result 变量）返回给模型。
+// 沙箱为纯 Go 的 goja 引擎（无 IO/网络能力，天然隔离）。
+package ptc
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"time"
+
+	"walle-agent/internal/tools"
+
+	"github.com/dop251/goja"
+)
+
+// ToolBridge 工具调用桥：由调用方注入（经 tools.ExecuteGuarded 走审批链）。
+type ToolBridge func(ctx context.Context, name string, params map[string]any) (string, error)
+
+// 限额常量。
+const (
+	DefaultTimeout  = 60 * time.Second
+	DefaultMaxCalls = 50
+)
+
+// Runtime PTC 运行时。
+type Runtime struct {
+	Timeout  time.Duration
+	MaxCalls int
+}
+
+// NewRuntime 创建运行时（默认限额）。
+func NewRuntime() *Runtime {
+	return &Runtime{Timeout: DefaultTimeout, MaxCalls: DefaultMaxCalls}
+}
+
+// programDesc 是 run_program 工具的说明（引导模型写同步编排代码）。
+const programDesc = `编写 JavaScript 程序编排多个工具调用，适合"多文件读取→提取→汇总"类任务。
+可用：callTool(name, paramsObject) 同步调用任意已注册工具，返回其结果字符串。
+要求：
+- 程序是普通同步 JS（不要用 async/await/Promise）
+- 把最终结果赋值给全局变量 result（字符串或可 JSON 序列化的值）
+- 循环/条件/字符串处理都在程序内完成，中间结果不会进入对话上下文
+示例：
+const files = ["a.txt", "b.txt"];
+let total = 0;
+for (const f of files) {
+  const content = callTool("file_read", { path: f });
+  total += content.split("\n").length;
+}
+result = "共 " + total + " 行";`
+
+type runProgramInput struct {
+	Program string `json:"program" jsonschema_description:"JavaScript 程序源码；最终结果赋值给 result 变量"`
+}
+
+// NewRunProgramTool 创建 run_program 工具（中风险）。
+func NewRunProgramTool(reg *tools.Registry, rt *Runtime) (toolInvokable, error) {
+	if rt == nil {
+		rt = NewRuntime()
+	}
+	bridge := func(ctx context.Context, name string, params map[string]any) (string, error) {
+		entry, ok := reg.Get(name)
+		if !ok {
+			return "", fmt.Errorf("工具 %q 不存在", name)
+		}
+		argsJSON, err := json.Marshal(params)
+		if err != nil {
+			return "", err
+		}
+		return tools.ExecuteGuarded(ctx, entry, string(argsJSON), nil)
+	}
+	return newInferredTool("run_program", programDesc, rt, bridge)
+}
+
+// Run 在沙箱中执行程序并返回 result。
+func (r *Runtime) Run(ctx context.Context, program string, bridge ToolBridge) (string, error) {
+	if program == "" {
+		return "", fmt.Errorf("程序不能为空")
+	}
+
+	vm := goja.New()
+
+	// 超时中断
+	timer := time.AfterFunc(r.Timeout, func() {
+		vm.Interrupt(fmt.Sprintf("PTC 执行超时（%s）", r.Timeout))
+	})
+	defer timer.Stop()
+
+	// 调用计数（防失控循环）
+	calls := 0
+
+	// callTool 桥：同步阻塞直到工具返回
+	callTool := func(call goja.FunctionCall) goja.Value {
+		calls++
+		if calls > r.MaxCalls {
+			// 中断 VM（比 panic 更可靠：goja 会转为运行错误返回）
+			vm.Interrupt(fmt.Sprintf("工具调用次数超限（%d）", r.MaxCalls))
+			return vm.ToValue(fmt.Sprintf("[PTC] 工具调用次数超限（%d）", r.MaxCalls))
+		}
+		if len(call.Arguments) < 1 {
+			vm.Interrupt("callTool 需要参数 (name, params)")
+			return vm.ToValue("[PTC] callTool 需要参数 (name, params)")
+		}
+		name := call.Arguments[0].String()
+		params := map[string]any{}
+		if len(call.Arguments) > 1 && !goja.IsUndefined(call.Arguments[1]) && !goja.IsNull(call.Arguments[1]) {
+			exported := call.Arguments[1].Export()
+			if m, ok := exported.(map[string]any); ok {
+				params = m
+			}
+		}
+		out, err := bridge(ctx, name, params)
+		if err != nil {
+			// 工具失败不中断程序：把错误作为字符串返回，让模型程序自行处理
+			out = fmt.Sprintf("[工具调用失败] %s: %v", name, err)
+		}
+		return vm.ToValue(out)
+	}
+	vm.Set("callTool", callTool)
+
+	// 执行
+	if _, err := vm.RunString(program); err != nil {
+		return "", fmt.Errorf("程序执行错误: %w", err)
+	}
+
+	// 读取 result
+	resultVal := vm.Get("result")
+	if resultVal == nil || goja.IsUndefined(resultVal) {
+		return "", fmt.Errorf("程序未设置 result 变量")
+	}
+	exported := resultVal.Export()
+	switch v := exported.(type) {
+	case string:
+		return v, nil
+	default:
+		b, err := json.Marshal(exported)
+		if err != nil {
+			return fmt.Sprintf("%v", exported), nil
+		}
+		return string(b), nil
+	}
+}

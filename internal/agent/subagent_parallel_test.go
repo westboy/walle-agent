@@ -1,0 +1,279 @@
+package agent
+
+import (
+	"context"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"walle-agent/internal/eventbus"
+	"walle-agent/internal/events"
+	"walle-agent/internal/storage"
+	"walle-agent/internal/tools"
+
+	"github.com/cloudwego/eino/components/model"
+	"github.com/cloudwego/eino/schema"
+)
+
+// batchScriptModel 主 Agent 第一轮派发 task_batch（3 个子任务，其中 1 个失败），
+// 第二轮汇总；子任务各自返回结果（B 失败）。记录并发在途数以验证并行度。
+type batchScriptModel struct {
+	mu          sync.Mutex
+	parentTurn  int
+	inFlight    int32
+	maxInFlight int32
+}
+
+func (m *batchScriptModel) Generate(ctx context.Context, in []*schema.Message, opts ...model.Option) (*schema.Message, error) {
+	var joined strings.Builder
+	for _, msg := range in {
+		joined.WriteString(msg.Content)
+	}
+	text := joined.String()
+
+	if strings.Contains(text, "批量处理三个目录") {
+		m.mu.Lock()
+		m.parentTurn++
+		turn := m.parentTurn
+		m.mu.Unlock()
+		if turn == 1 {
+			return &schema.Message{
+				Role: schema.Assistant,
+				ToolCalls: []schema.ToolCall{{
+					ID: "call-batch-1", Type: "function",
+					Function: schema.FunctionCall{Name: "task_batch", Arguments: `{"tasks":[
+						{"brief":"子任务A：分析目录 a"},
+						{"brief":"子任务B：分析目录 b"},
+						{"brief":"子任务C：分析目录 c"}
+					]}`},
+				}},
+			}, nil
+		}
+		return &schema.Message{Role: schema.Assistant, Content: "批量汇总完成"}, nil
+	}
+
+	cur := atomic.AddInt32(&m.inFlight, 1)
+	for {
+		max := atomic.LoadInt32(&m.maxInFlight)
+		if cur <= max || atomic.CompareAndSwapInt32(&m.maxInFlight, max, cur) {
+			break
+		}
+	}
+	time.Sleep(40 * time.Millisecond) // 拉长执行窗口以观测并行重叠
+	atomic.AddInt32(&m.inFlight, -1)
+
+	switch {
+	case strings.Contains(text, "子任务A"):
+		return &schema.Message{Role: schema.Assistant, Content: "结果A-ok"}, nil
+	case strings.Contains(text, "子任务B"):
+		return nil, errFakeModel429
+	case strings.Contains(text, "子任务C"):
+		return &schema.Message{Role: schema.Assistant, Content: "结果C-ok"}, nil
+	}
+	return &schema.Message{Role: schema.Assistant, Content: "未知子任务"}, nil
+}
+
+func (m *batchScriptModel) Stream(ctx context.Context, in []*schema.Message, opts ...model.Option) (*schema.StreamReader[*schema.Message], error) {
+	msg, err := m.Generate(ctx, in, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return schema.StreamReaderFromArray([]*schema.Message{msg}), nil
+}
+
+func (m *batchScriptModel) WithTools(tls []*schema.ToolInfo) (model.ToolCallingChatModel, error) {
+	return m, nil
+}
+
+// TestTaskBatchParallelFlow 覆盖 M6 T4 验收：并行派发、并发度可观测、按序聚合、单失败不影响其余。
+func TestTaskBatchParallelFlow(t *testing.T) {
+	t.Setenv("WALLE_DATA_DIR", t.TempDir())
+	db, err := storage.Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	bus := eventbus.New(512)
+	convRepo := storage.NewConversationRepo(db)
+	msgRepo := storage.NewMessageRepo(db)
+
+	shared := &batchScriptModel{}
+	toolReg := tools.NewRegistry()
+	echo, err := newEchoToolForTest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []string{"file_read", "file_write", "shell_exec"} {
+		if err := toolReg.Register(tools.Entry{Name: n, Risk: tools.RiskLow, Tool: echo}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	engine := NewEngine(EngineDeps{
+		Bus: bus, ConvRepo: convRepo, MsgRepo: msgRepo,
+		ToolReg:  toolReg,
+		Approval: tools.NewApprovalManager(bus),
+		ModelFactory: func(providerID, modelID string) (model.ToolCallingChatModel, error) {
+			return shared, nil
+		},
+	})
+	spawner := NewSubagentSpawner(engine, convRepo, msgRepo, bus)
+	batchTool, err := spawner.BatchTool()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := toolReg.Register(tools.Entry{Name: "task_batch", Risk: tools.RiskMedium, Tool: batchTool}); err != nil {
+		t.Fatal(err)
+	}
+
+	conv := &storage.Conversation{Title: "t", ModelID: MakeModelRef("p", "m")}
+	if err := convRepo.Create(context.Background(), conv); err != nil {
+		t.Fatal(err)
+	}
+
+	ch, unsub := bus.Subscribe("chat:event")
+	defer unsub()
+
+	_, assistantMsg, done, err := engine.Run(context.Background(), conv.ID, "批量处理三个目录", MakeModelRef("p", "m"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var toolOutput string
+	var childConvIDs []string
+	startN, endN := 0, 0
+	deadline := time.After(20 * time.Second)
+	for {
+		select {
+		case v := <-ch:
+			ev := v.(events.StreamEvent)
+			if ev.MessageID != assistantMsg.ID {
+				continue
+			}
+			switch ev.Type {
+			case events.EventInterrupt:
+				req := ev.Payload.(tools.ApprovalRequest)
+				if err := engine.Approval().Resolve(req.ToolCallID, tools.ApprovalDecision{Allow: true}); err != nil {
+					t.Fatal(err)
+				}
+			case events.EventToolResult:
+				toolOutput, _ = ev.Payload.(map[string]any)["output"].(string)
+			case events.EventSubagentStart:
+				startN++
+				if p, ok := ev.Payload.(subagentEvent); ok {
+					childConvIDs = append(childConvIDs, p.ChildConversationID)
+				}
+			case events.EventSubagentEnd:
+				endN++
+			case events.EventDone:
+				goto finished
+			case events.EventError:
+				t.Fatalf("unexpected error: %+v", ev.Payload)
+			}
+		case <-deadline:
+			t.Fatal("timed out")
+		}
+	}
+finished:
+	<-done
+
+	// 1. 并行度：3 个子任务默认并行上限 3，至少两个重叠执行
+	if shared.maxInFlight < 2 {
+		t.Fatalf("expected concurrent execution (maxInFlight=%d)", shared.maxInFlight)
+	}
+	if shared.maxInFlight > defaultBatchParallel {
+		t.Fatalf("maxInFlight=%d exceeds default parallel cap %d", shared.maxInFlight, defaultBatchParallel)
+	}
+	// 2. 聚合按输入序：A 成功、B 失败、C 成功
+	for _, want := range []string{
+		"[1] 子任务A：分析目录 a: 结果A-ok",
+		"[2] 子任务B：分析目录 b: 子任务失败",
+		"[3] 子任务C：分析目录 c: 结果C-ok",
+	} {
+		if !strings.Contains(toolOutput, want) {
+			t.Fatalf("aggregated output missing %q:\n%s", want, toolOutput)
+		}
+	}
+	// 3. 每个子任务一对 start/end 事件
+	if startN != 3 || endN != 3 {
+		t.Fatalf("subagent events: start=%d end=%d, want 3/3", startN, endN)
+	}
+	// 4. 三个隐藏子会话
+	if len(childConvIDs) != 3 {
+		t.Fatalf("expected 3 child conversations, got %d", len(childConvIDs))
+	}
+	for _, id := range childConvIDs {
+		child, err := convRepo.Get(context.Background(), id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !child.Archived {
+			t.Fatalf("child conversation %s should be archived", id)
+		}
+	}
+	// 5. 父会话终态：user + assistant（汇总文本）
+	mainMsgs, _ := msgRepo.ListByConversation(context.Background(), conv.ID)
+	if len(mainMsgs) != 2 {
+		t.Fatalf("parent should have user+assistant, got %d", len(mainMsgs))
+	}
+	var finalText string
+	for _, p := range mainMsgs[1].Parts {
+		if p.Type == storage.PartText {
+			finalText += p.Content
+		}
+	}
+	if !strings.Contains(finalText, "批量汇总完成") {
+		t.Fatalf("final answer = %q", finalText)
+	}
+}
+
+// TestTaskBatchValidation 覆盖入参契约：空批、超量、空简报、缺 run context。
+func TestTaskBatchValidation(t *testing.T) {
+	spawner := NewSubagentSpawner(nil, nil, nil, nil)
+
+	if _, err := spawner.runBatch(context.Background(), batchInput{}); err == nil {
+		t.Fatal("expected error for empty batch")
+	}
+	tooMany := batchInput{Tasks: make([]batchTask, maxBatchTasks+1)}
+	for i := range tooMany.Tasks {
+		tooMany.Tasks[i].Brief = "x"
+	}
+	if _, err := spawner.runBatch(context.Background(), tooMany); err == nil {
+		t.Fatal("expected error for oversized batch")
+	}
+	if _, err := spawner.runBatch(context.Background(), batchInput{Tasks: []batchTask{{Brief: "  "}}}); err == nil {
+		t.Fatal("expected error for blank brief")
+	}
+	// 缺 run context 在参数合法之后才报（与 spawn 一致）
+	if _, err := spawner.runBatch(context.Background(), batchInput{Tasks: []batchTask{{Brief: "ok"}}}); err == nil {
+		t.Fatal("expected error without run context")
+	}
+}
+
+// TestBatchParallelCapClamp 覆盖 MaxParallel 收敛：超上限截断、缺省 3、不小于任务数。
+func TestBatchParallelCapClamp(t *testing.T) {
+	cases := []struct {
+		name        string
+		maxParallel int
+		tasks       int
+		want        int
+	}{
+		{"default", 0, 3, defaultBatchParallel},
+		{"over-cap", 99, 2, 2},
+		{"below-task-count", 2, 5, 2},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tasks := make([]batchTask, tc.tasks)
+			for i := range tasks {
+				tasks[i].Brief = "x"
+			}
+			got := clampParallel(tc.maxParallel, len(tasks))
+			if got != tc.want {
+				t.Fatalf("clampParallel(%d, %d) = %d, want %d", tc.maxParallel, tc.tasks, got, tc.want)
+			}
+		})
+	}
+}

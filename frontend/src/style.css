@@ -1,0 +1,214 @@
+* { margin: 0; padding: 0; box-sizing: border-box; }
+
+html, body, #app { height: 100%; }
+
+body {
+  font-family: var(--w-font-family);
+  font-size: var(--w-font-size);
+  color: var(--w-color-text);
+  background: var(--w-color-bg);
+  -webkit-font-smoothing: antialiased;
+}
+
+::selection { background: var(--w-color-primary-soft); }
+
+/* 细滚动条（桌面密度） */
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-thumb { background: var(--w-color-border); border-radius: 4px; }
+::-webkit-scrollbar-thumb:hover { background: var(--w-color-text-3); }
+::-webkit-scrollbar-track { background: transparent; }
+
+/* 流式光标（T7 接入） */
+.w-cursor {
+  display: inline-block;
+  width: 2px;
+  height: 1em;
+  background: var(--w-color-primary);
+  margin-left: 2px;
+  vertical-align: text-bottom;
+  animation: w-breathe 1s ease-in-out infinite;
+}
+@keyframes w-breathe { 0%, 100% { opacity: 1; } 50% { opacity: 0.25; } }
+
+/* ---- 功能页骨架（PageHeader + page-body 分区，各页复用） ---- */
+.page-view { display: flex; flex-direction: column; height: 100%; }
+.page-body {
+  flex: 1; overflow-y: auto;
+  width: 100%; max-width: 880px; margin: 0 auto;
+  padding: var(--w-space-6);
+  display: flex; flex-direction: column; gap: var(--w-space-6);
+}
+.page-section { display: flex; flex-direction: column; gap: var(--w-space-2); }
+.page-section-label {
+  display: flex; align-items: center; gap: var(--w-space-2);
+  font-size: 11px; font-weight: 600; letter-spacing: 0.06em;
+  color: var(--w-color-text-3); text-transform: uppercase;
+  padding: 0 var(--w-space-1);
+}
+.page-section-label .w-icon { font-size: 13px; }
+.page-section-hint {
+  color: var(--w-color-text-3); font-size: var(--w-font-size-sm);
+  font-weight: 400; letter-spacing: 0; text-transform: none;
+}
+/* 通用列表行：轻量容器 + hover，替代重卡片（各页可覆写） */
+.list-rows { display: flex; flex-direction: column; gap: var(--w-space-2); }
+.list-row {
+  display: flex; align-items: center; gap: var(--w-space-3);
+  padding: var(--w-space-3) var(--w-space-4);
+  background: var(--w-color-surface);
+  border: 1px solid var(--w-color-border);
+  border-radius: var(--w-radius-md);
+  transition: border-color 0.15s ease;
+}
+.list-row:hover { border-color: var(--w-color-text-3); }
+.list-row-main { flex: 1; min-width: 0; }
+.list-row-title { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.list-row-sub { color: var(--w-color-text-3); font-size: var(--w-font-size-sm); margin-top: 2px; }
+.list-row-actions { display: flex; align-items: center; gap: var(--w-space-1); flex-shrink: 0; }
+
+/* ---- 设置弹窗（左侧分类 + 右侧内容，参考 Kimi Code 设置窗） ---- */
+.settings-dialog { display: flex; height: 100%; min-height: 0; }
+.settings-nav {
+  width: 168px; flex-shrink: 0;
+  display: flex; flex-direction: column; gap: 1px;
+  padding: var(--w-space-2);
+  border-right: 1px solid var(--w-color-border);
+  overflow-y: auto;
+}
+.settings-nav-item {
+  display: flex; align-items: center; gap: var(--w-space-2);
+  padding: var(--w-space-2);
+  border-radius: var(--w-radius-sm);
+  color: var(--w-color-text-2);
+  font-size: var(--w-font-size);
+  cursor: pointer;
+  border: none; background: transparent;
+  text-align: left; font-family: inherit;
+}
+.settings-nav-item:hover { background: var(--w-color-surface-2); color: var(--w-color-text); }
+.settings-nav-item.active { background: var(--w-color-primary-soft); color: var(--w-color-primary); }
+.settings-nav-item .w-icon { font-size: 14px; }
+.settings-nav-group {
+  font-size: 11px; font-weight: 600; letter-spacing: 0.06em;
+  color: var(--w-color-text-3); text-transform: uppercase;
+  padding: var(--w-space-2) var(--w-space-2) var(--w-space-1);
+}
+.settings-content { flex: 1; min-width: 0; overflow-y: auto; padding: var(--w-space-6); }
+
+/* ---- 设置节（原功能页嵌入弹窗后的形态：无页头条，标题内联） ---- */
+.settings-section { display: flex; flex-direction: column; gap: var(--w-space-6); }
+.settings-section-head { display: flex; flex-direction: column; gap: 2px; }
+.settings-section-title { font-size: var(--w-font-size-lg); font-weight: 600; }
+.settings-section-desc { color: var(--w-color-text-3); font-size: var(--w-font-size-sm); }
+.settings-section-body { display: flex; flex-direction: column; gap: var(--w-space-3); }
+
+/* ---- 代码高亮配色（GitHub Light / One Dark，随 data-theme 切换） ---- */
+:root {
+  --w-hl-keyword: #A626A4;
+  --w-hl-string: #50A14F;
+  --w-hl-number: #986801;
+  --w-hl-comment: #A0A1A7;
+  --w-hl-function: #4078F2;
+  --w-hl-type: #C18401;
+  --w-hl-variable: #E45649;
+  --w-hl-symbol: #0184BC;
+}
+[data-theme="dark"] {
+  --w-hl-keyword: #C678DD;
+  --w-hl-string: #98C379;
+  --w-hl-number: #D19A66;
+  --w-hl-comment: #7F848E;
+  --w-hl-function: #61AFEF;
+  --w-hl-type: #E5C07B;
+  --w-hl-variable: #E06C75;
+  --w-hl-symbol: #56B6C2;
+}
+
+/* ---- Markdown 正文排版（全局：助手消息 / 对比分列 / 产物预览共用） ---- */
+.markdown-body { font-size: var(--w-font-size); line-height: var(--w-line-height); word-break: break-word; }
+.markdown-body > *:first-child { margin-top: 0; }
+.markdown-body > *:last-child { margin-bottom: 0; }
+.markdown-body p { margin: 0 0 var(--w-space-2); }
+.markdown-body ul, .markdown-body ol { margin: 0 0 var(--w-space-2); padding-left: var(--w-space-4); }
+.markdown-body li { margin: 2px 0; }
+.markdown-body h1, .markdown-body h2, .markdown-body h3, .markdown-body h4 {
+  margin: var(--w-space-4) 0 var(--w-space-2);
+  font-weight: 600;
+  line-height: 1.4;
+}
+.markdown-body h1 { font-size: var(--w-font-size-lg); }
+.markdown-body h2 { font-size: var(--w-font-size-lg); }
+.markdown-body h3, .markdown-body h4 { font-size: var(--w-font-size); }
+.markdown-body a { color: var(--w-color-primary); }
+.markdown-body blockquote {
+  margin: 0 0 var(--w-space-2);
+  padding: var(--w-space-1) var(--w-space-3);
+  border-left: 3px solid var(--w-color-border);
+  color: var(--w-color-text-2);
+}
+.markdown-body table { border-collapse: collapse; margin: 0 0 var(--w-space-2); font-size: var(--w-font-size-sm); }
+.markdown-body th, .markdown-body td { border: 1px solid var(--w-color-border); padding: var(--w-space-1) var(--w-space-2); }
+.markdown-body th { background: var(--w-color-surface-2); }
+.markdown-body :not(pre) > code {
+  font-family: var(--w-font-mono);
+  font-size: 0.92em;
+  background: var(--w-color-surface-2);
+  border-radius: var(--w-radius-sm);
+  padding: 1px 5px;
+}
+
+/* ---- 代码块：头部（语言 + 复制）+ 高亮区 ---- */
+.w-code-block {
+  margin: 0 0 var(--w-space-2);
+  border: 1px solid var(--w-color-border);
+  border-radius: var(--w-radius-sm);
+  overflow: hidden;
+  background: var(--w-color-surface-2);
+}
+.w-code-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 2px var(--w-space-2) 2px var(--w-space-3);
+  background: var(--w-color-surface);
+  border-bottom: 1px solid var(--w-color-border);
+}
+.w-code-lang {
+  font-family: var(--w-font-mono);
+  font-size: var(--w-font-size-sm);
+  color: var(--w-color-text-3);
+}
+.w-code-copy {
+  border: none;
+  background: transparent;
+  color: var(--w-color-text-3);
+  font-size: var(--w-font-size-sm);
+  font-family: inherit;
+  padding: 2px var(--w-space-2);
+  border-radius: var(--w-radius-sm);
+  cursor: pointer;
+}
+.w-code-copy:hover { color: var(--w-color-primary); background: var(--w-color-surface-2); }
+.w-code-block pre {
+  margin: 0;
+  padding: var(--w-space-2) var(--w-space-3);
+  overflow-x: auto;
+  font-family: var(--w-font-mono);
+  font-size: var(--w-font-size-sm);
+  line-height: 1.6;
+  background: transparent;
+}
+.w-code-block pre code { font-family: inherit; background: none; padding: 0; }
+
+/* highlight.js 语义色 → 设计令牌（双主题） */
+.hljs-comment, .hljs-quote, .hljs-meta { color: var(--w-hl-comment); font-style: italic; }
+.hljs-keyword, .hljs-selector-tag, .hljs-literal, .hljs-doctag, .hljs-name { color: var(--w-hl-keyword); }
+.hljs-string, .hljs-regexp, .hljs-addition, .hljs-selector-attr, .hljs-selector-pseudo { color: var(--w-hl-string); }
+.hljs-number, .hljs-symbol, .hljs-bullet, .hljs-link { color: var(--w-hl-number); }
+.hljs-title, .hljs-title.function_, .hljs-section { color: var(--w-hl-function); }
+.hljs-type, .hljs-title.class_, .hljs-class .hljs-title, .hljs-built_in { color: var(--w-hl-type); }
+.hljs-variable, .hljs-template-variable, .hljs-attr, .hljs-attribute, .hljs-params { color: var(--w-hl-variable); }
+.hljs-tag { color: var(--w-hl-variable); }
+.hljs-deletion { color: var(--w-color-danger); }
+.hljs-emphasis { font-style: italic; }
+.hljs-strong { font-weight: 600; }

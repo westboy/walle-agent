@@ -1,0 +1,108 @@
+package services
+
+import (
+	"context"
+	"os"
+
+	"walle-agent/internal/plugin"
+	"walle-agent/internal/storage"
+)
+
+// PluginDTO 返回给前端的插件信息。
+type PluginDTO struct {
+	Name        string `json:"name"`
+	Version     string `json:"version"`
+	Description string `json:"description"`
+	Scope       string `json:"scope"`
+	RiskLevel   string `json:"riskLevel"`
+	Runtime     string `json:"runtime"`
+	Entry       string `json:"entry"`
+	Author      string `json:"author"`
+	CreatedBy   string `json:"createdBy"`
+	Enabled     bool   `json:"enabled"`
+	Path        string `json:"path"`
+	Manifest    string `json:"manifest"`
+}
+
+// PluginService 插件管理 API。
+type PluginService struct {
+	reg        *plugin.Registry
+	settings   *storage.SettingsRepo
+	userDir    string
+	projectDir string
+	// OnReload 重载后回调（main 用于把新插件注册进工具门面）。
+	OnReload func()
+}
+
+// NewPluginService 创建 PluginService。
+func NewPluginService(reg *plugin.Registry, settings *storage.SettingsRepo, userDir, projectDir string) *PluginService {
+	return &PluginService{reg: reg, settings: settings, userDir: userDir, projectDir: projectDir}
+}
+
+// ListPlugins 返回全部插件（含停用与 manifest 原文）。
+func (s *PluginService) ListPlugins() ([]PluginDTO, error) {
+	list := s.reg.List()
+	out := make([]PluginDTO, 0, len(list))
+	for _, p := range list {
+		out = append(out, toPluginDTO(p))
+	}
+	return out, nil
+}
+
+// GetPlugin 返回单个插件详情。
+func (s *PluginService) GetPlugin(name string) (*PluginDTO, error) {
+	p, ok := s.reg.Get(name)
+	if !ok {
+		return nil, errPluginNotFound
+	}
+	dto := toPluginDTO(p)
+	return &dto, nil
+}
+
+// SetPluginEnabled 启用/停用插件（持久化到 settings）。
+func (s *PluginService) SetPluginEnabled(name string, enabled bool) error {
+	s.reg.SetEnabled(name, enabled)
+	key := "plugin." + name + ".disabled"
+	if enabled {
+		return s.settings.Set(context.Background(), key, "0")
+	}
+	return s.settings.Set(context.Background(), key, "1")
+}
+
+// ApplyPersistedState 启动时把 settings 中的停用状态应用到注册表。
+func (s *PluginService) ApplyPersistedState() error {
+	for _, p := range s.reg.List() {
+		v, err := s.settings.Get(context.Background(), "plugin."+p.Name+".disabled")
+		if err != nil {
+			return err
+		}
+		if v == "1" {
+			s.reg.SetEnabled(p.Name, false)
+		}
+	}
+	return nil
+}
+
+func toPluginDTO(p *plugin.Plugin) PluginDTO {
+	manifest := ""
+	if data, err := os.ReadFile(p.Path + string(os.PathSeparator) + "plugin.json"); err == nil {
+		manifest = string(data)
+	}
+	return PluginDTO{
+		Name: p.Name, Version: p.Version, Description: p.Description,
+		Scope: p.Scope, RiskLevel: p.RiskLevel, Runtime: p.Runtime, Entry: p.Entry,
+		Author: p.Author, CreatedBy: p.CreatedBy, Enabled: p.Enabled, Path: p.Path,
+		Manifest: manifest,
+	}
+}
+
+// ReloadPlugins 重新扫描插件目录（用户放置新插件后手动触发，无需重启）。
+func (s *PluginService) ReloadPlugins() error {
+	if err := s.reg.Reload(s.userDir, s.projectDir); err != nil {
+		return err
+	}
+	if s.OnReload != nil {
+		s.OnReload()
+	}
+	return nil
+}

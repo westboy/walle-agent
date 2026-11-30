@@ -1,0 +1,18 @@
+{
+  "name": "json_format",
+  "version": "1.0.0",
+  "description": "格式化 JSON 字符串（缩进 2 空格，排序键）；输入不合法的 JSON 时返回错误",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "json": { "type": "string", "description": "要格式化的 JSON 字符串" }
+    },
+    "required": ["json"]
+  },
+  "entry": "run.py",
+  "runtime": "python3",
+  "riskLevel": "low",
+  "timeoutMs": 10000,
+  "author": "walle",
+  "createdBy": "builtin"
+}

@@ -1,0 +1,186 @@
+/* CommandPalette：全局命令面板（Ctrl/Cmd+K 唤起）。
+ * 动作由 App.vue 装配后经 props 传入（会话切换/新建、设置分类跳转、任务中心、主题），
+ * 面板本身只负责搜索过滤与键盘导航（↑↓ 选择、Enter 执行、Esc 关闭）。 */
+<template>
+  <n-modal
+    v-model:show="visible"
+    :auto-focus="true"
+    :mask-closable="true"
+    style="width: 560px; max-width: 92vw; margin-top: 12vh"
+    @after-leave="query = ''"
+  >
+    <div class="palette">
+      <div class="palette-search">
+        <Icon name="search" class="search-icon" />
+        <input
+          ref="inputEl"
+          v-model="query"
+          class="palette-input"
+          type="text"
+          placeholder="搜索会话、跳转设置或执行命令…"
+          @keydown.down.prevent="move(1)"
+          @keydown.up.prevent="move(-1)"
+          @keydown.enter.prevent="runActive"
+          @keydown.esc.prevent="close"
+        />
+        <kbd class="palette-kbd">Esc</kbd>
+      </div>
+
+      <div v-if="filteredGroups.length" class="palette-list">
+        <template v-for="group in filteredGroups" :key="group.name">
+          <div class="palette-group">{{ group.name }}</div>
+          <button
+            v-for="item in group.items"
+            :key="item.id"
+            type="button"
+            class="palette-item"
+            :class="{ active: flatItems[activeIndex] === item }"
+            @mouseenter="activeIndex = flatItems.indexOf(item)"
+            @click="run(item)"
+          >
+            <Icon v-if="item.icon" :name="item.icon" class="item-icon" />
+            <span class="item-label">{{ item.label }}</span>
+            <span v-if="item.hint" class="item-hint">{{ item.hint }}</span>
+          </button>
+        </template>
+      </div>
+      <p v-else class="palette-empty">没有匹配的结果</p>
+
+      <footer class="palette-foot">
+        <span><kbd>↑</kbd><kbd>↓</kbd> 选择</span>
+        <span><kbd>Enter</kbd> 执行</span>
+        <span><kbd>Esc</kbd> 关闭</span>
+      </footer>
+    </div>
+  </n-modal>
+</template>
+
+<script setup lang="ts">
+import { computed, nextTick, ref, watch } from 'vue'
+import type { PaletteAction } from '@/composables/useCommandPalette'
+import { useCommandPalette } from '@/composables/useCommandPalette'
+import Icon from './Icon.vue'
+
+const props = defineProps<{ actions: PaletteAction[] }>()
+
+const { visible, close } = useCommandPalette()
+const query = ref('')
+const activeIndex = ref(0)
+const inputEl = ref<HTMLInputElement>()
+
+// 打开时聚焦输入框并重置选择
+watch(visible, (v) => {
+  if (v) {
+    query.value = ''
+    activeIndex.value = 0
+    void nextTick(() => inputEl.value?.focus())
+  }
+})
+
+const filtered = computed(() => {
+  const q = query.value.trim().toLowerCase()
+  if (!q) return props.actions
+  return props.actions.filter(
+    (a) => a.label.toLowerCase().includes(q) || (a.hint ?? '').toLowerCase().includes(q),
+  )
+})
+
+// 保持声明顺序分组（会话在前、命令在后），空组不占位
+const filteredGroups = computed(() => {
+  const groups: { name: string; items: PaletteAction[] }[] = []
+  for (const a of filtered.value) {
+    let g = groups.find((x) => x.name === a.group)
+    if (!g) {
+      g = { name: a.group, items: [] }
+      groups.push(g)
+    }
+    g.items.push(a)
+  }
+  return groups
+})
+
+const flatItems = computed(() => filteredGroups.value.flatMap((g) => g.items))
+
+// 过滤后索引可能越界：钳位回首项，保证 Enter 始终有可执行目标
+watch(flatItems, () => {
+  if (activeIndex.value >= flatItems.value.length) activeIndex.value = 0
+})
+
+function move(delta: number) {
+  const n = flatItems.value.length
+  if (!n) return
+  activeIndex.value = (activeIndex.value + delta + n) % n
+}
+
+function runActive() {
+  const item = flatItems.value[activeIndex.value]
+  if (item) run(item)
+}
+
+function run(item: PaletteAction) {
+  close()
+  item.run()
+}
+</script>
+
+<style scoped>
+.palette {
+  background: var(--w-color-surface);
+  border: 1px solid var(--w-color-border);
+  border-radius: var(--w-radius-md);
+  box-shadow: var(--w-shadow-pop);
+  overflow: hidden;
+}
+.palette-search {
+  display: flex; align-items: center; gap: var(--w-space-2);
+  padding: var(--w-space-3) var(--w-space-4);
+  border-bottom: 1px solid var(--w-color-border);
+}
+.search-icon { color: var(--w-color-text-3); font-size: 15px; }
+.palette-input {
+  flex: 1; border: none; outline: none; background: transparent;
+  font-family: inherit; font-size: var(--w-font-size);
+  color: var(--w-color-text);
+}
+.palette-input::placeholder { color: var(--w-color-text-3); }
+.palette-kbd {
+  font-family: var(--w-font-mono); font-size: 11px;
+  color: var(--w-color-text-3);
+  border: 1px solid var(--w-color-border); border-radius: 4px;
+  padding: 1px 5px;
+}
+.palette-list { max-height: 380px; overflow-y: auto; padding: var(--w-space-2); }
+.palette-group {
+  font-size: 11px; font-weight: 600; letter-spacing: 0.06em;
+  color: var(--w-color-text-3); text-transform: uppercase;
+  padding: var(--w-space-2) var(--w-space-2) var(--w-space-1);
+}
+.palette-item {
+  display: flex; align-items: center; gap: var(--w-space-2);
+  width: 100%; padding: var(--w-space-2) var(--w-space-3);
+  border: none; background: transparent; cursor: pointer;
+  border-radius: var(--w-radius-sm);
+  font-family: inherit; font-size: var(--w-font-size);
+  color: var(--w-color-text-2); text-align: left;
+}
+.palette-item.active { background: var(--w-color-primary-soft); color: var(--w-color-primary); }
+.item-icon { font-size: 14px; flex-shrink: 0; }
+.item-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.item-hint { color: var(--w-color-text-3); font-size: var(--w-font-size-sm); flex-shrink: 0; }
+.palette-item.active .item-hint { color: var(--w-color-primary); opacity: 0.7; }
+.palette-empty {
+  padding: var(--w-space-8); text-align: center;
+  color: var(--w-color-text-3); font-size: var(--w-font-size-sm);
+}
+.palette-foot {
+  display: flex; gap: var(--w-space-4);
+  padding: var(--w-space-2) var(--w-space-4);
+  border-top: 1px solid var(--w-color-border);
+  color: var(--w-color-text-3); font-size: var(--w-font-size-sm);
+}
+.palette-foot kbd {
+  font-family: var(--w-font-mono); font-size: 11px;
+  border: 1px solid var(--w-color-border); border-radius: 4px;
+  padding: 0 4px; margin-right: 2px;
+}
+</style>

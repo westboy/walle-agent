@@ -1,0 +1,223 @@
+package agent
+
+import (
+	"context"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"walle-agent/internal/eventbus"
+	"walle-agent/internal/events"
+	"walle-agent/internal/storage"
+	"walle-agent/internal/tools"
+
+	"github.com/cloudwego/eino/components/model"
+	"github.com/cloudwego/eino/schema"
+)
+
+// goalScriptModel 共享脚本模型：按 prompt 区分主循环与 judge 调用。
+// constant 非空时主循环输出恒定内容（无进展测试用）。
+type goalScriptModel struct {
+	mu       sync.Mutex
+	turn     int
+	constant string
+}
+
+func (m *goalScriptModel) Generate(ctx context.Context, in []*schema.Message, opts ...model.Option) (*schema.Message, error) {
+	isJudge := false
+	for _, msg := range in {
+		if strings.Contains(msg.Content, "请判断目标是否已达成") {
+			isJudge = true
+			break
+		}
+	}
+	m.mu.Lock()
+	m.turn++
+	turn := m.turn
+	m.mu.Unlock()
+
+	if isJudge {
+		if turn >= 4 {
+			return &schema.Message{Role: schema.Assistant, Content: "YES 目标已达成"}, nil
+		}
+		return &schema.Message{Role: schema.Assistant, Content: "NO 尚未完成，还需推进"}, nil
+	}
+	if m.constant != "" {
+		return &schema.Message{Role: schema.Assistant, Content: m.constant}, nil
+	}
+	if turn <= 2 {
+		return &schema.Message{Role: schema.Assistant, Content: "第一轮工作结果"}, nil
+	}
+	return &schema.Message{Role: schema.Assistant, Content: "第二轮工作结果，任务完成"}, nil
+}
+
+func (m *goalScriptModel) Stream(ctx context.Context, in []*schema.Message, opts ...model.Option) (*schema.StreamReader[*schema.Message], error) {
+	msg, err := m.Generate(ctx, in, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return schema.StreamReaderFromArray([]*schema.Message{msg}), nil
+}
+
+func (m *goalScriptModel) WithTools(tls []*schema.ToolInfo) (model.ToolCallingChatModel, error) {
+	return m, nil
+}
+
+// setupGoalEngine 搭建带 GoalEngine 的测试环境；judge 为空时用共享模型默认判定。
+func setupGoalEngine(t *testing.T, judge JudgeFunc, constantOutput string) (*GoalEngine, *storage.GoalRepo, *eventbus.Bus, *storage.Conversation) {
+	t.Helper()
+	t.Setenv("WALLE_DATA_DIR", t.TempDir())
+	db, err := storage.Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+
+	bus := eventbus.New(256)
+	convRepo := storage.NewConversationRepo(db)
+	msgRepo := storage.NewMessageRepo(db)
+
+	shared := &goalScriptModel{constant: constantOutput}
+	engine := NewEngine(EngineDeps{
+		Bus: bus, ConvRepo: convRepo, MsgRepo: msgRepo,
+		ToolReg:  tools.NewRegistry(),
+		Approval: tools.NewApprovalManager(bus),
+		ModelFactory: func(providerID, modelID string) (model.ToolCallingChatModel, error) {
+			return shared, nil
+		},
+	})
+	if judge == nil {
+		judge = func(ctx context.Context, objective, criterion, lastOutput string) (bool, string, error) {
+			resp, err := shared.Generate(ctx, []*schema.Message{schema.UserMessage("请判断目标是否已达成")})
+			if err != nil {
+				return false, "", err
+			}
+			return strings.HasPrefix(resp.Content, "YES"), resp.Content, nil
+		}
+	}
+	goalRepo := storage.NewGoalRepo(db)
+	goalEngine := NewGoalEngine(engine, goalRepo, msgRepo, judge)
+
+	conv := &storage.Conversation{Title: "t", ModelID: MakeModelRef("p", "m")}
+	if err := convRepo.Create(context.Background(), conv); err != nil {
+		t.Fatal(err)
+	}
+	return goalEngine, goalRepo, bus, conv
+}
+
+// TestGoalLoopCompletes 验证：目标循环多轮推进直至 judge 判达成。
+func TestGoalLoopCompletes(t *testing.T) {
+	goalEngine, goalRepo, bus, conv := setupGoalEngine(t, nil, "")
+
+	ch, unsub := bus.Subscribe("chat:event")
+	defer unsub()
+
+	goal, err := goalEngine.Start(context.Background(), conv.ID, "完成测试任务", "输出包含任务完成", DefaultGoalBudget())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	deadline := time.After(10 * time.Second)
+	for {
+		select {
+		case v := <-ch:
+			ev := v.(events.StreamEvent)
+			if ev.Type == events.EventGoalProgress {
+				p := ev.Payload.(GoalProgress)
+				if p.Status == storage.GoalCompleted {
+					goto done
+				}
+				if p.Status == storage.GoalFailed || p.Status == storage.GoalBlocked {
+					t.Fatalf("goal ended unexpectedly: %s %s", p.Status, p.Detail)
+				}
+			}
+		case <-deadline:
+			t.Fatal("goal did not complete in time")
+		}
+	}
+done:
+	final, err := goalRepo.Get(context.Background(), goal.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if final.Status != storage.GoalCompleted {
+		t.Fatalf("status = %s", final.Status)
+	}
+}
+
+// TestGoalBudgetExhausted 验证：maxTurns=1 且未达成 → failed（带原因）。
+func TestGoalBudgetExhausted(t *testing.T) {
+	judge := func(ctx context.Context, objective, criterion, lastOutput string) (bool, string, error) {
+		return false, "永远完不成", nil
+	}
+	goalEngine, goalRepo, _, conv := setupGoalEngine(t, judge, "")
+
+	budget := DefaultGoalBudget()
+	budget.MaxTurns = 1
+	goal, err := goalEngine.Start(context.Background(), conv.ID, "不可能的任务", "", budget)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	deadline := time.After(10 * time.Second)
+	for {
+		final, err := goalRepo.Get(context.Background(), goal.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if final.Status == storage.GoalFailed {
+			if !strings.Contains(final.ProgressJSON, "轮次") {
+				t.Fatalf("failure reason not persisted: %s", final.ProgressJSON)
+			}
+			return
+		}
+		select {
+		case <-deadline:
+			t.Fatalf("goal did not fail on budget, status=%s", final.Status)
+		default:
+			time.Sleep(50 * time.Millisecond)
+		}
+	}
+}
+
+// TestGoalNoProgressBlocked 验证：输出恒定 + judge 恒 NO → 无进展 blocked。
+func TestGoalNoProgressBlocked(t *testing.T) {
+	judge := func(ctx context.Context, objective, criterion, lastOutput string) (bool, string, error) {
+		return false, "NO 没完成", nil
+	}
+	goalEngine, goalRepo, _, conv := setupGoalEngine(t, judge, "每次都一样的输出")
+
+	budget := DefaultGoalBudget()
+	budget.MaxTurns = 10 // 轮次充足，靠无进展拦截
+	goal, err := goalEngine.Start(context.Background(), conv.ID, "卡住的任务", "", budget)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	deadline := time.After(15 * time.Second)
+	for {
+		final, _ := goalRepo.Get(context.Background(), goal.ID)
+		if final.Status == storage.GoalBlocked {
+			return
+		}
+		select {
+		case <-deadline:
+			t.Fatalf("goal did not block, status=%s", final.Status)
+		default:
+			time.Sleep(50 * time.Millisecond)
+		}
+	}
+}
+
+// TestFingerprint 无进展指纹：归一化后相同内容指纹一致。
+func TestFingerprint(t *testing.T) {
+	a := fingerprint("Hello, World! 你好。")
+	b := fingerprint("hello world 你好")
+	if a != b {
+		t.Fatalf("fingerprints should match: %q vs %q", a, b)
+	}
+	if fingerprint("abc") == fingerprint("abd") {
+		t.Fatal("different content should differ")
+	}
+}

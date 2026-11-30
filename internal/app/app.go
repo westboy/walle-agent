@@ -1,0 +1,656 @@
+// Package app 负责 walle 的应用装配：把存储、引擎、工具、服务等组件组装为可运行的 App。
+// 启动顺序遵循工程契约 §7.2（存储打开 → 崩溃恢复 → 注册表/引擎装配 → 服务装配）。
+//   - GUI 模式：New 装配 → Run() 启动后台服务并跑 Wails 窗口（资产经 Options.Assets 注入）。
+//   - Headless 模式：New 装配 → RunOnce 执行单次对话后退出（cmd/walle run）。
+//
+// 后台服务（MCP / 调度器 / IM / 轨迹记录）的 Start 统一延后到 Run，使 New 可在测试中
+// 无副作用构造（不连 MCP、不起长连接），headless 也不启动它们。
+package app
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"log"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"walle-agent/internal/agent"
+	"walle-agent/internal/artifact"
+	"walle-agent/internal/eventbus"
+	"walle-agent/internal/events"
+	"walle-agent/internal/hooks"
+	"walle-agent/internal/mcp"
+	"walle-agent/internal/memory"
+	"walle-agent/internal/notify"
+	"walle-agent/internal/plugin"
+	"walle-agent/internal/provider"
+	"walle-agent/internal/ptc"
+	"walle-agent/internal/rag"
+	"walle-agent/internal/remote"
+	"walle-agent/internal/services"
+	"walle-agent/internal/skills"
+	"walle-agent/internal/storage"
+	"walle-agent/internal/task"
+	"walle-agent/internal/tools"
+	"walle-agent/internal/tools/builtin"
+	"walle-agent/internal/trajectory"
+
+	"github.com/wailsapp/wails/v3/pkg/application"
+)
+
+// Options 装配选项。
+type Options struct {
+	// Assets 前端静态资源（GUI 用；nil 则无资产模式，窗口显示占位页）。
+	Assets fs.FS
+	// Workspace 全局工作区；为空时用 resolveWorkspace("")（WALLE_WORKSPACE 或用户主目录）。
+	Workspace string
+}
+
+// App 是装配完成的应用：持有存储、总线、引擎、工具表、全部 Service 与后台服务句柄。
+type App struct {
+	db        *storage.DB
+	bus       *eventbus.Bus
+	engine    *agent.Engine
+	registry  *provider.Registry
+	convRepo  *storage.ConversationRepo
+	msgRepo   *storage.MessageRepo
+	toolReg   *tools.Registry
+	workspace string
+	assets    fs.FS
+
+	services []application.Service
+
+	// 后台服务：New 只构造不启动，Start 统一在 Run 内调用（headless 不启动）。
+	mcpManager *mcp.Manager
+	scheduler  *task.Scheduler
+	imManager  *remote.Manager
+	recorder   *trajectory.Recorder
+
+	closeOnce sync.Once // Close 幂等：sqlite 双关闭会 panic
+}
+
+// New 装配应用（不启动 GUI、不连后台服务）。任何装配失败返回 error，不 panic。
+func New(opts Options) (*App, error) {
+	a := &App{assets: opts.Assets}
+
+	// 1. 存储
+	db, err := storage.Open()
+	if err != nil {
+		return nil, fmt.Errorf("open storage: %w", err)
+	}
+	a.db = db
+
+	// 2. 崩溃恢复：遗留 streaming 消息标记为 error
+	if n, err := storage.NewMessageRepo(db).MarkStreamingInterrupted(context.Background()); err != nil {
+		log.Printf("[walle] mark interrupted: %v", err)
+	} else if n > 0 {
+		log.Printf("[walle] marked %d interrupted streaming messages as error", n)
+	}
+
+	// 3. 事件总线
+	bus := eventbus.New(512)
+	a.bus = bus
+
+	// 4. Provider 注册表
+	registry, err := provider.NewRegistry(storage.NewProviderRepo(db))
+	if err != nil {
+		a.Close()
+		return nil, fmt.Errorf("init provider registry: %w", err)
+	}
+	a.registry = registry
+
+	// 5. 工作区
+	workspace := resolveWorkspace(opts.Workspace)
+	a.workspace = workspace
+
+	// 6. Hooks：用户级 ~/.walle + 项目级 <workspace>/.agent
+	dataDir, _ := storage.DataDir()
+	hooksEngine, err := hooks.Load(dataDir, filepath.Join(workspace, ".agent"))
+	if err != nil {
+		a.Close()
+		return nil, fmt.Errorf("load hooks: %w", err)
+	}
+	if hooksEngine.HasHooks(hooks.EventPreToolUse) {
+		log.Printf("[walle] PreToolUse hooks active (user: %s, project: %s)", dataDir, filepath.Join(workspace, ".agent"))
+	}
+
+	// 7. Skills：内置 + 用户级 + 项目级
+	skillsReg, err := skills.New(filepath.Join(dataDir, "skills"), filepath.Join(workspace, ".agent", "skills"))
+	if err != nil {
+		a.Close()
+		return nil, fmt.Errorf("load skills: %w", err)
+	}
+	log.Printf("[walle] skills loaded: %d", len(skillsReg.List()))
+
+	// 8. 记忆
+	memoryMgr := memory.NewManager(storage.NewMemoryRepo(db))
+
+	// 9. 插件：内置 + 用户级 + 项目级
+	pluginReg, err := plugin.New(filepath.Join(dataDir, "plugins"), filepath.Join(workspace, ".agent", "plugins"))
+	if err != nil {
+		a.Close()
+		return nil, fmt.Errorf("load plugins: %w", err)
+	}
+	log.Printf("[walle] plugins loaded: %d", len(pluginReg.List()))
+
+	// 10. 预设种子落库
+	presetRepo := storage.NewPresetRepo(db)
+	if err := presetRepo.SeedBuiltins(context.Background(), builtinSeedPresets()); err != nil {
+		a.Close()
+		return nil, fmt.Errorf("seed presets: %w", err)
+	}
+
+	// 11. 工具注册表：内置六件套 + 记忆/技能
+	toolReg := tools.NewRegistry()
+	a.toolReg = toolReg
+	if err := registerBuiltinTools(toolReg, workspace, skillsReg, memoryMgr); err != nil {
+		a.Close()
+		return nil, fmt.Errorf("register builtin tools: %w", err)
+	}
+
+	// 12. 运行期配置 + 审批 + 引擎
+	settings := storage.NewSettingsRepo(db)
+	approval := tools.NewApprovalManager(bus)
+	convRepo := storage.NewConversationRepo(db)
+	msgRepo := storage.NewMessageRepo(db)
+	a.convRepo = convRepo
+	a.msgRepo = msgRepo
+	engine := agent.NewEngine(agent.EngineDeps{
+		Bus: bus, Registry: registry,
+		ConvRepo: convRepo, MsgRepo: msgRepo,
+		ToolReg: toolReg, Approval: approval,
+		Hooks: hooksEngine, Skills: skillsReg, Plugins: pluginReg,
+		PresetRepo: presetRepo, Memory: memoryMgr,
+		Settings: settings, Workspace: workspace,
+	})
+	a.engine = engine
+
+	// 13. task / task_batch 工具（依赖引擎）
+	subagentSpawner := agent.NewSubagentSpawner(engine, convRepo, msgRepo, bus)
+	taskTool, err := subagentSpawner.TaskTool()
+	if err != nil {
+		a.Close()
+		return nil, fmt.Errorf("create task tool: %w", err)
+	}
+	if err := toolReg.Register(tools.Entry{Name: "task", Risk: tools.RiskMedium, Tool: taskTool}); err != nil {
+		a.Close()
+		return nil, err
+	}
+	batchTool, err := subagentSpawner.BatchTool()
+	if err != nil {
+		a.Close()
+		return nil, fmt.Errorf("create task_batch tool: %w", err)
+	}
+	if err := toolReg.Register(tools.Entry{Name: "task_batch", Risk: tools.RiskMedium, Tool: batchTool}); err != nil {
+		a.Close()
+		return nil, err
+	}
+
+	// 14. Worktree 隔离工具
+	wtMgr := agent.NewWorktreeManager(workspace, storage.NewWorktreeRepo(db))
+	subagentSpawner.UseWorktrees(wtMgr)
+	wtMgr.CleanupStale(context.Background(), 24*time.Hour)
+	mergeTool, err := wtMgr.MergeTool()
+	if err != nil {
+		a.Close()
+		return nil, fmt.Errorf("create worktree_merge tool: %w", err)
+	}
+	discardTool, err := wtMgr.DiscardTool()
+	if err != nil {
+		a.Close()
+		return nil, fmt.Errorf("create worktree_discard tool: %w", err)
+	}
+	toolReg.Register(tools.Entry{Name: "worktree_merge", Risk: tools.RiskHigh, Tool: mergeTool})
+	toolReg.Register(tools.Entry{Name: "worktree_discard", Risk: tools.RiskHigh, Tool: discardTool})
+
+	// 15. 插件工具（manifest 风险级进入统一门面）
+	for _, p := range pluginReg.EnabledPlugins() {
+		tl, err := plugin.NewInvokableTool(p)
+		if err != nil {
+			log.Printf("[walle] plugin %s tool build failed: %v", p.Name, err)
+			continue
+		}
+		if err := toolReg.Register(tools.Entry{Name: p.Name, Risk: tools.RiskLevel(p.RiskLevel), Tool: tl}); err != nil {
+			log.Printf("[walle] plugin %s register failed: %v", p.Name, err)
+		}
+	}
+
+	// 16. 创造模式元工具 + staging 生命周期
+	userPluginsDir := filepath.Join(dataDir, "plugins")
+	pluginCreator := plugin.NewCreator(userPluginsDir, pluginReg, toolReg, approval, bus)
+	if err := pluginCreator.CleanStaging(); err != nil {
+		log.Printf("[walle] clean staging: %v", err)
+	}
+	createTool, testTool, registerTool, err := pluginCreator.Tools()
+	if err != nil {
+		a.Close()
+		return nil, fmt.Errorf("create creator tools: %w", err)
+	}
+	toolReg.Register(tools.Entry{Name: "create_tool", Risk: tools.RiskMedium, Tool: createTool})
+	toolReg.Register(tools.Entry{Name: "test_tool", Risk: tools.RiskHigh, Tool: testTool})
+	toolReg.Register(tools.Entry{Name: "register_tool", Risk: tools.RiskHigh, Tool: registerTool})
+
+	// 17. PTC 运行时
+	ptcTool, err := ptc.NewRunProgramTool(toolReg, nil)
+	if err != nil {
+		a.Close()
+		return nil, fmt.Errorf("create run_program tool: %w", err)
+	}
+	toolReg.Register(tools.Entry{Name: "run_program", Risk: tools.RiskMedium, Tool: ptcTool})
+
+	// 18. MCP Host（仅构造；Start 延后到 Run）
+	mcpRepo := storage.NewMCPServerRepo(db)
+	a.mcpManager = mcp.NewManager(mcpRepo, toolReg)
+
+	// 19. RAG 知识库
+	providerRepoMain := storage.NewProviderRepo(db)
+	ragStore := rag.NewStore(
+		storage.NewDocumentRepo(db), storage.NewChunkRepo(db), settings, bus,
+		func(ctx context.Context, modelRef string) (provider.Embedder, error) {
+			return provider.NewEmbedderFromRef(ctx, providerRepoMain, modelRef)
+		},
+	)
+	knowledgeTool, err := builtin.NewKnowledgeSearch(ragStore)
+	if err != nil {
+		a.Close()
+		return nil, fmt.Errorf("create knowledge_search tool: %w", err)
+	}
+	toolReg.Register(tools.Entry{Name: "knowledge_search", Risk: tools.RiskLow, Tool: knowledgeTool})
+	ragService := services.NewRAGService(ragStore)
+
+	// 20.5 Artifacts 产物（M5）：管理器 + save_artifact 工具（medium 风险）
+	artifactMgr := artifact.NewManager(storage.NewArtifactRepo(db), bus)
+	saveArtifactTool, err := builtin.NewSaveArtifact(artifactMgr)
+	if err != nil {
+		a.Close()
+		return nil, fmt.Errorf("create save_artifact tool: %w", err)
+	}
+	toolReg.Register(tools.Entry{Name: "save_artifact", Risk: tools.RiskMedium, Tool: saveArtifactTool})
+	artifactService := services.NewArtifactService(artifactMgr)
+
+	// 20.6 多模型对比（M5）：影子会话 fan-out + 接力
+	compareService := services.NewCompareService(engine, convRepo, msgRepo)
+
+	// 20. 用量与成本
+	priceRepo := storage.NewPriceRepo(db)
+	if err := priceRepo.SeedBuiltinPrices(context.Background(), storage.BuiltinModelPrices()); err != nil {
+		a.Close()
+		return nil, fmt.Errorf("seed model prices: %w", err)
+	}
+	usageService := services.NewUsageService(storage.NewUsageRepo(db), priceRepo)
+
+	log.Printf("[walle] tools registered: %v (workspace: %s)", toolReg.Names(), workspace)
+
+	// 21. 核心服务
+	mcpService := services.NewMCPService(a.mcpManager, mcpRepo)
+	chatService := services.NewChatService(engine, convRepo, msgRepo)
+	goalEngine := agent.NewGoalEngine(engine, storage.NewGoalRepo(db), msgRepo, nil)
+	goalService := services.NewGoalService(goalEngine, storage.NewGoalRepo(db))
+
+	// 22. 后台任务管理器（OS 系统通知经 notify.Show；M5 起替换原 log 占位）
+	//     + 调度器（仅构造；Start 延后到 Run）。
+	// notify.Show 返回 error，包一层适配 task.Notifier（无返回值）；推送失败降级为日志。
+	taskRepoMain := storage.NewTaskRepo(db)
+	taskManager := task.NewManager(engine, taskRepoMain, convRepo, msgRepo, bus, func(title, body string) {
+		if err := notify.Show(title, body); err != nil {
+			log.Printf("[walle] notify %q failed: %v", title, err)
+		}
+	})
+	a.scheduler = task.NewScheduler(taskManager, taskRepoMain, convRepo)
+	taskService := services.NewTaskService(taskManager, a.scheduler, taskRepoMain)
+
+	// 23. IM 远程控制（仅构造；Start 延后到 Run）
+	a.imManager = remote.New(remote.Deps{
+		Channels:   storage.NewIMChannelRepo(db),
+		Bindings:   storage.NewIMBindingRepo(db),
+		ConvRepo:   convRepo,
+		TaskRepo:   taskRepoMain,
+		Settings:   settings,
+		Dispatcher: taskManager,
+		Bus:        bus,
+	})
+	imService := services.NewIMService(a.imManager, storage.NewIMChannelRepo(db), storage.NewIMBindingRepo(db))
+
+	// 24. 其余服务 + 轨迹记录器（仅构造；Start 延后到 Run）
+	configService := services.NewConfigService(providerRepoMain, settings, presetRepo, registry)
+	skillService := services.NewSkillService(skillsReg, storage.NewSettingsRepo(db))
+	if err := skillService.ApplyPersistedState(); err != nil {
+		log.Printf("[walle] apply skill states: %v", err)
+	}
+	memoryService := services.NewMemoryService(memoryMgr)
+	pluginService := services.NewPluginService(pluginReg, storage.NewSettingsRepo(db), userPluginsDir, filepath.Join(workspace, ".agent", "plugins"))
+	pluginService.OnReload = func() {
+		for _, p := range pluginReg.EnabledPlugins() {
+			if _, ok := toolReg.Get(p.Name); ok {
+				continue
+			}
+			tl, err := plugin.NewInvokableTool(p)
+			if err != nil {
+				continue
+			}
+			toolReg.Register(tools.Entry{Name: p.Name, Risk: tools.RiskLevel(p.RiskLevel), Tool: tl})
+		}
+		log.Printf("[walle] plugins reloaded: %v", toolReg.Names())
+	}
+	if err := pluginService.ApplyPersistedState(); err != nil {
+		log.Printf("[walle] apply plugin states: %v", err)
+	}
+
+	trajEnabled, _ := settings.Get(context.Background(), "trajectory.enabled")
+	a.recorder = trajectory.NewRecorder(storage.NewTrajectoryRepo(db), storage.NewUsageRepo(db), trajEnabled != "0")
+	trajectoryService := services.NewTrajectoryService(storage.NewTrajectoryRepo(db), a.recorder)
+
+	a.services = []application.Service{
+		application.NewService(chatService),
+		application.NewService(goalService),
+		application.NewService(taskService),
+		application.NewService(configService),
+		application.NewService(skillService),
+		application.NewService(memoryService),
+		application.NewService(trajectoryService),
+		application.NewService(pluginService),
+		application.NewService(mcpService),
+		application.NewService(ragService),
+		application.NewService(usageService),
+		application.NewService(imService),
+		application.NewService(artifactService),
+		application.NewService(compareService),
+		application.NewService(&services.PingService{}),
+	}
+	return a, nil
+}
+
+// Engine 返回装配好的引擎（测试与 headless 复用）。
+func (a *App) Engine() *agent.Engine { return a.engine }
+
+// Bus 返回事件总线。
+func (a *App) Bus() *eventbus.Bus { return a.bus }
+
+// ConvRepo 返回会话 repo。
+func (a *App) ConvRepo() *storage.ConversationRepo { return a.convRepo }
+
+// MsgRepo 返回消息 repo。
+func (a *App) MsgRepo() *storage.MessageRepo { return a.msgRepo }
+
+// WailsServices 返回待注册的 Wails Service 清单。
+func (a *App) WailsServices() []application.Service { return a.services }
+
+// FirstModelRef 返回第一个可用（启用且配了模型）的模型引用 providerID::modelID。
+// 无可用模型时返回引导性错误（headless 缺省选型与 GUI 提示共用）。
+func (a *App) FirstModelRef(ctx context.Context) (string, error) {
+	providers, err := storage.NewProviderRepo(a.db).List(ctx)
+	if err != nil {
+		return "", fmt.Errorf("list providers: %w", err)
+	}
+	for i := range providers {
+		p := providers[i]
+		if !p.Enabled {
+			continue
+		}
+		models, err := a.registry.Models(p.ID)
+		if err != nil || len(models) == 0 {
+			continue
+		}
+		return agent.MakeModelRef(p.ID, models[0].ID), nil
+	}
+	return "", errors.New("没有可用的模型：请先在设置中配置并启用 Provider")
+}
+
+// Run 启动后台服务并运行 Wails GUI 窗口（阻塞至窗口关闭）。资产取自 Options.Assets。
+func (a *App) Run() (err error) {
+	// 后台服务启动（顺序对齐原 main.go：MCP → 调度器 → 轨迹 → IM）
+	if err = a.mcpManager.Start(context.Background()); err != nil {
+		return fmt.Errorf("start mcp manager: %w", err)
+	}
+	defer a.mcpManager.Stop()
+
+	if err = a.scheduler.Start(context.Background()); err != nil {
+		return fmt.Errorf("start scheduler: %w", err)
+	}
+	defer a.scheduler.Stop()
+
+	unsubRecorder := a.recorder.Start(a.bus)
+	defer unsubRecorder()
+
+	a.imManager.Start(context.Background())
+	defer a.imManager.Stop()
+
+	app := application.New(application.Options{
+		Name:        "walle",
+		Description: "本地优先的个人智能体工作台",
+		Services:    a.services,
+		Assets:      application.AssetOptions{Handler: assetHandler(a.assets)},
+		Mac: application.MacOptions{
+			ApplicationShouldTerminateAfterLastWindowClosed: true,
+		},
+	})
+
+	// 事件桥：chat:event → 前端（断言 events.StreamEvent 后 Emit）
+	eventsCh, unsub := a.bus.Subscribe("chat:event")
+	defer unsub()
+	go func() {
+		for payload := range eventsCh {
+			ev, ok := payload.(events.StreamEvent)
+			if !ok {
+				continue
+			}
+			app.Event.Emit("chat:event", ev)
+		}
+	}()
+
+	app.Window.NewWithOptions(application.WebviewWindowOptions{
+		Title:            "walle",
+		Width:            1280,
+		Height:           800,
+		MinWidth:         960,
+		MinHeight:        600,
+		BackgroundColour: application.NewRGB(22, 22, 23),
+		URL:              "/",
+	})
+
+	return app.Run()
+}
+
+// RunOnce headless 单次对话：创建临时会话，跑一轮 prompt，delta 经 onDelta 实时回调，
+// 返回助手回答全文。不启动 GUI 与后台服务（MCP/调度器/IM），供 cmd/walle run 使用。
+func (a *App) RunOnce(ctx context.Context, prompt, modelRef, preset string, onDelta func(string)) (string, error) {
+	if strings.TrimSpace(prompt) == "" {
+		return "", errors.New("提示词不能为空")
+	}
+	if _, _, err := agent.ParseModelRef(modelRef); err != nil {
+		return "", fmt.Errorf("无效的模型引用 %q：应为 providerID::modelID", modelRef)
+	}
+	conv := &storage.Conversation{
+		Title:    deriveConvTitle(prompt),
+		ModelID:  modelRef,
+		PresetID: preset,
+	}
+	if conv.PresetID == "" {
+		conv.PresetID = "auto" // headless 默认自动档：无审批人，medium/high 工具直接放行（Hooks 仍可拦截）
+	}
+	if err := a.convRepo.Create(ctx, conv); err != nil {
+		return "", fmt.Errorf("创建会话: %w", err)
+	}
+
+	// 订阅 delta 事件（Run 之前订阅，避免漏首批增量）
+	eventsCh, unsub := a.bus.Subscribe("chat:event")
+	_, assistantMsg, done, err := a.engine.Run(ctx, conv.ID, prompt, modelRef, preset)
+	if err != nil {
+		unsub()
+		return "", err
+	}
+
+	// delta 实时转发（尽力而为：总线慢消费者可能丢弃个别增量，终态以库内全文为准）
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for payload := range eventsCh {
+			ev, ok := payload.(events.StreamEvent)
+			if !ok || ev.MessageID != assistantMsg.ID || ev.Type != events.EventDelta {
+				continue
+			}
+			if dp, ok := ev.Payload.(events.DeltaPayload); ok && onDelta != nil {
+				onDelta(dp.Text)
+			}
+		}
+	}()
+
+	result := <-done
+	unsub() // 关闭事件通道，令转发 goroutine 收尾
+	wg.Wait()
+	if result.Status == storage.StatusError {
+		return "", result.Err
+	}
+	return a.lastAssistantText(ctx, conv.ID), nil
+}
+
+// Close 关闭存储连接（幂等：重复调用不 panic，sqlite 双关闭会 panic 故用 Once 守护）。
+func (a *App) Close() error {
+	var err error
+	a.closeOnce.Do(func() {
+		if a.db != nil {
+			err = a.db.Close()
+		}
+	})
+	return err
+}
+
+// assetHandler 前端资产处理器；assets 为 nil 时返回占位页（无资产模式）。
+func assetHandler(assets fs.FS) http.Handler {
+	if assets == nil {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			io.WriteString(w, "<html><body><h1>walle</h1><p>前端资产未构建：缺少 frontend/dist。</p></body></html>")
+		})
+	}
+	return application.AssetFileServerFS(assets)
+}
+
+// lastAssistantText 返回会话最后一条含文本的 assistant 消息全文。
+func (a *App) lastAssistantText(ctx context.Context, conversationID string) string {
+	history, err := a.msgRepo.ListByConversation(ctx, conversationID)
+	if err != nil {
+		return ""
+	}
+	for i := len(history) - 1; i >= 0; i-- {
+		if history[i].Message.Role != storage.RoleAssistant {
+			continue
+		}
+		var sb strings.Builder
+		for _, p := range history[i].Parts {
+			if p.Type == storage.PartText {
+				sb.WriteString(p.Content)
+			}
+		}
+		if sb.Len() > 0 {
+			return sb.String()
+		}
+	}
+	return ""
+}
+
+// deriveConvTitle 由 prompt 派生临时会话标题（前 30 字）。
+func deriveConvTitle(prompt string) string {
+	first := strings.TrimSpace(strings.SplitN(strings.TrimSpace(prompt), "\n", 2)[0])
+	runes := []rune(first)
+	if len(runes) > 30 {
+		return string(runes[:30]) + "…"
+	}
+	if first == "" {
+		return "headless 会话"
+	}
+	return first
+}
+
+// resolveWorkspace 解析全局 workspace：显式参数 > WALLE_WORKSPACE 环境变量 > 用户主目录。
+func resolveWorkspace(explicit string) string {
+	if explicit != "" {
+		return explicit
+	}
+	if ws := os.Getenv("WALLE_WORKSPACE"); ws != "" {
+		return ws
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "."
+	}
+	return home
+}
+
+// builtinSeedPresets 内置预设种子（与原 main.go 一致）。
+func builtinSeedPresets() []storage.Preset {
+	return []storage.Preset{
+		{ID: "standard", Name: "标准", SystemPrompt: "你是 walle，一个本地优先的个人智能体。回答使用与用户相同的语言，简洁直接。", ToolsJSON: storage.MarshalTools([]string{"*"}), PermissionMode: "balanced", MaxIterations: 25},
+		{ID: "plan", Name: "计划", SystemPrompt: "你是 walle 的计划模式。只读地分析问题并输出实施计划，不做任何修改。计划用编号步骤列出，标注涉及的文件。", ToolsJSON: storage.MarshalTools([]string{"file_read", "dir_list", "grep", "web_fetch"}), PermissionMode: "strict", MaxIterations: 10},
+		{ID: "minimal", Name: "极简", SystemPrompt: "你是 walle 的极简模式。", ToolsJSON: storage.MarshalTools([]string{"file_read", "file_write", "shell_exec"}), PermissionMode: "strict", MaxIterations: 10},
+		{ID: "creator", Name: "创造", SystemPrompt: "你是 walle 的创造模式：按用户需求创建可复用的工具插件。遵循 load_skill(\"plugin-dev\") 加载的插件开发规范；create_tool 生成 → test_tool 验证 → register_tool 固化，三步缺一不可。", ToolsJSON: storage.MarshalTools([]string{"file_read", "dir_list", "grep", "web_fetch", "create_tool", "test_tool", "register_tool"}), PermissionMode: "balanced", MaxIterations: 20},
+		{ID: "ptc", Name: "编排", SystemPrompt: "你是 walle 的编排模式（PTC）：优先用 run_program 编写 JavaScript 程序编排多个工具调用，中间结果在程序内处理，只把最终结果返回给用户。单步简单操作可直接调用工具。", ToolsJSON: storage.MarshalTools([]string{"*"}), PermissionMode: "balanced", MaxIterations: 15},
+		{ID: "auto", Name: "自动", SystemPrompt: "你是 walle 的自动模式：所有工具直接执行，无需逐次审批。适用于可信的自动化场景（headless/定时任务）；Hooks 仍可拦截。", ToolsJSON: storage.MarshalTools([]string{"*"}), PermissionMode: "auto", MaxIterations: 25},
+	}
+}
+
+// registerBuiltinTools 注册内置工具（file/dir/grep/web/shell/skill/memory）。
+func registerBuiltinTools(reg *tools.Registry, workspace string, skillsReg *skills.Registry, memoryMgr *memory.Manager) error {
+	fileRead, err := builtin.NewFileRead(workspace)
+	if err != nil {
+		return err
+	}
+	dirList, err := builtin.NewDirList(workspace)
+	if err != nil {
+		return err
+	}
+	grep, err := builtin.NewGrep(workspace)
+	if err != nil {
+		return err
+	}
+	webFetch, err := builtin.NewWebFetch()
+	if err != nil {
+		return err
+	}
+	fileWrite, err := builtin.NewFileWrite(workspace)
+	if err != nil {
+		return err
+	}
+	shellExec, err := builtin.NewShellExec(workspace)
+	if err != nil {
+		return err
+	}
+	loadSkill, err := builtin.NewLoadSkill(skillsReg)
+	if err != nil {
+		return err
+	}
+	saveMemory, err := builtin.NewSaveMemory(memoryMgr)
+	if err != nil {
+		return err
+	}
+	recallMemory, err := builtin.NewRecallMemory(memoryMgr)
+	if err != nil {
+		return err
+	}
+
+	entries := []tools.Entry{
+		{Name: "file_read", Risk: tools.RiskLow, Tool: fileRead},
+		{Name: "dir_list", Risk: tools.RiskLow, Tool: dirList},
+		{Name: "grep", Risk: tools.RiskLow, Tool: grep},
+		{Name: "web_fetch", Risk: tools.RiskMedium, Tool: webFetch},
+		{Name: "file_write", Risk: tools.RiskHigh, Tool: fileWrite},
+		{Name: "shell_exec", Risk: tools.RiskHigh, Tool: shellExec},
+		{Name: "load_skill", Risk: tools.RiskLow, Tool: loadSkill},
+		{Name: "save_memory", Risk: tools.RiskMedium, Tool: saveMemory},
+		{Name: "recall_memory", Risk: tools.RiskLow, Tool: recallMemory},
+	}
+	for _, e := range entries {
+		if err := reg.Register(e); err != nil {
+			return err
+		}
+	}
+	return nil
+}

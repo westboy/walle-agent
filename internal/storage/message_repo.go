@@ -1,0 +1,150 @@
+package storage
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/google/uuid"
+)
+
+// MessageRepo 消息与片段数据访问。
+type MessageRepo struct{ db *sql.DB }
+
+func NewMessageRepo(db *DB) *MessageRepo { return &MessageRepo{db: db.SQL} }
+
+// Create 插入一条消息。
+// Create 插入消息；ID/时间自动填充。
+func (r *MessageRepo) Create(ctx context.Context, m *Message) error {
+	if m.ID == "" {
+		m.ID = uuid.NewString()
+	}
+	if m.CreatedAt.IsZero() {
+		m.CreatedAt = time.Now().UTC()
+	}
+	_, err := r.db.ExecContext(ctx, `INSERT INTO messages
+		(id, conversation_id, role, status, parent_id, run_id, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		m.ID, m.ConversationID, m.Role, m.Status, m.ParentID, m.RunID, m.CreatedAt)
+	if err != nil {
+		return fmt.Errorf("insert message: %w", err)
+	}
+	return nil
+}
+
+// Get 按 ID 查消息；不存在返回 ErrNotFound。
+func (r *MessageRepo) Get(ctx context.Context, id string) (*Message, error) {
+	row := r.db.QueryRowContext(ctx, `SELECT id, conversation_id, role, status, parent_id, run_id, created_at FROM messages WHERE id = ?`, id)
+	var m Message
+	if err := row.Scan(&m.ID, &m.ConversationID, &m.Role, &m.Status, &m.ParentID, &m.RunID, &m.CreatedAt); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	return &m, nil
+}
+
+// UpdateStatus 更新消息状态（streaming → done/error/cancelled）。
+// UpdateStatus 更新消息状态（streaming → done/error/cancelled）。
+func (r *MessageRepo) UpdateStatus(ctx context.Context, id, status string) error {
+	res, err := r.db.ExecContext(ctx, `UPDATE messages SET status = ? WHERE id = ?`, status, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// AppendPart 追加消息片段，seq 自动取当前最大值 +1。
+// AppendPart 追加消息片段：Seq 取当前最大值 +1，与读取在同一事务。
+func (r *MessageRepo) AppendPart(ctx context.Context, p *MessagePart) error {
+	if p.ID == "" {
+		p.ID = uuid.NewString()
+	}
+	if p.CreatedAt.IsZero() {
+		p.CreatedAt = time.Now().UTC()
+	}
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	if p.Seq == 0 {
+		var maxSeq sql.NullInt64
+		if err := tx.QueryRowContext(ctx, `SELECT MAX(seq) FROM message_parts WHERE message_id = ?`, p.MessageID).Scan(&maxSeq); err != nil {
+			return err
+		}
+		p.Seq = int(maxSeq.Int64) + 1
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO message_parts (id, message_id, seq, type, content, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+		p.ID, p.MessageID, p.Seq, p.Type, p.Content, p.CreatedAt); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// ListByConversation 返回会话的全部消息（按创建时间），含有序片段。
+// ListByConversation 返回会话全部消息（按创建时间）及各自有序片段。
+func (r *MessageRepo) ListByConversation(ctx context.Context, conversationID string) ([]MessageWithParts, error) {
+	rows, err := r.db.QueryContext(ctx, `SELECT id, conversation_id, role, status, parent_id, run_id, created_at
+		FROM messages WHERE conversation_id = ? ORDER BY created_at ASC`, conversationID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []MessageWithParts
+	for rows.Next() {
+		var m Message
+		if err := rows.Scan(&m.ID, &m.ConversationID, &m.Role, &m.Status, &m.ParentID, &m.RunID, &m.CreatedAt); err != nil {
+			return nil, err
+		}
+		parts, err := r.partsOf(ctx, m.ID)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, MessageWithParts{Message: m, Parts: parts})
+	}
+	return out, rows.Err()
+}
+
+// partsOf 查询单条消息的有序片段。
+func (r *MessageRepo) partsOf(ctx context.Context, messageID string) ([]MessagePart, error) {
+	rows, err := r.db.QueryContext(ctx, `SELECT id, message_id, seq, type, content, created_at
+		FROM message_parts WHERE message_id = ? ORDER BY seq ASC`, messageID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var parts []MessagePart
+	for rows.Next() {
+		var p MessagePart
+		if err := rows.Scan(&p.ID, &p.MessageID, &p.Seq, &p.Type, &p.Content, &p.CreatedAt); err != nil {
+			return nil, err
+		}
+		parts = append(parts, p)
+	}
+	return parts, rows.Err()
+}
+
+// MessageWithParts 是消息 + 片段的聚合视图。
+type MessageWithParts struct {
+	Message Message
+	Parts   []MessagePart
+}
+
+// MarkStreamingInterrupted 启动时把遗留的 streaming 消息标记为 error（应用崩溃恢复）。
+// MarkStreamingInterrupted 把遗留的 streaming 消息标记为 error（启动崩溃恢复），返回影响行数。
+func (r *MessageRepo) MarkStreamingInterrupted(ctx context.Context) (int64, error) {
+	res, err := r.db.ExecContext(ctx, `UPDATE messages SET status = ? WHERE status = ?`, StatusError, StatusStreaming)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}

@@ -1,0 +1,49 @@
+/* 前端 API 唯一出口：重新导出 wails3 生成的绑定 + 定义 StreamEvent 类型。
+ * 绑定生成命令：wails3 generate bindings -ts -d frontend/bindings ./...
+ * 组件禁止直接 import frontend/bindings（工程契约 §3.3）。 */
+/* 统一 API 出口：Wails v3 生成的绑定 + 事件订阅。
+ * 绑定生成命令：wails3 generate bindings -ts -d frontend/bindings ./...
+ * 生成文件勿手改；本文件是组件访问 API 的唯一入口。 */
+export {
+  ChatService,
+  ConfigService,
+  MemoryService,
+  SkillService,
+  GoalService,
+  TaskService,
+  TrajectoryService,
+  PluginService,
+  MCPService,
+  RAGService,
+  UsageService,
+  IMService,
+  ArtifactService,
+  CompareService,
+  PingService,
+  type ConversationDTO,
+  type MessageDTO,
+  type PartDTO,
+  type PingResult,
+  type SendResult,
+  type SkillDTO,
+  type MemoryDTO,
+  type GoalDTO,
+  type TaskDTO,
+  type RunEventDTO,
+  type PluginDTO,
+  type MCPServerDTO,
+  type MCPTemplate,
+  type PresetDTO,
+} from '../../bindings/walle-agent/internal/services/index.js'
+
+export type StreamEvent = {
+  conversationId: string
+  messageId: string
+  runId: string
+  type: string
+  seq: number
+  payload: any
+  timestamp: number
+}
+
+export { Events } from '@wailsio/runtime'

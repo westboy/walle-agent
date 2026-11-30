@@ -1,0 +1,74 @@
+package storage
+
+import "time"
+
+// 消息角色常量。
+const (
+	RoleUser      = "user"      // 用户消息
+	RoleAssistant = "assistant" // 助手消息
+	RoleSystem    = "system"    // 系统提示（不进消息表，由 Agent 组装）
+)
+
+// 消息状态常量。assistant 消息的完整生命周期：
+// streaming → done / error / cancelled；异常退出（应用崩溃）的 streaming
+// 会在启动时被 MarkStreamingInterrupted 标记为 error。
+const (
+	StatusStreaming = "streaming"
+	StatusDone      = "done"
+	StatusError     = "error"
+	StatusCancelled = "cancelled"
+)
+
+// 消息片段类型。一条消息由多个有序片段组成（text / thinking / error）。
+const (
+	PartText     = "text"     // 正文文本（流式增量落库的主体）
+	PartThinking = "thinking" // 推理模型的思维链内容
+	PartError    = "error"    // 错误信息（消息定稿为 error 时）
+)
+
+// Conversation 一次会话，绑定默认模型与运行模式预设。
+type Conversation struct {
+	ID             string    // 主键（UUID）
+	Title          string    // 标题（默认取首条用户消息前 30 字，可重命名）
+	ModelID        string    // 模型引用，格式 "providerID::modelID"
+	SystemPrompt   string    // 会话级系统提示（叠加在预设提示词之前由 Agent 组装）
+	WorkspacePath  string    // 预留：会话级工作区（M2 用全局 workspace，M3 细化）
+	PresetID       string    // 运行模式预设 ID（standard / plan / minimal…）
+	CreatedAt      time.Time // 创建时间（UTC）
+	UpdatedAt      time.Time // 更新时间（每次生成结束 Touch）
+	Pinned         bool      // 置顶（列表排序优先）
+	Archived       bool      // 归档（列表过滤）
+	CompareGroupID string    // 多模型对比影子会话组 ID（M5：archived=1 的影子会话同组，主会话为空）
+}
+
+// Message 一条消息。ParentID 预留给消息分支（M1 建列，UI 未用）。
+type Message struct {
+	ID             string    // 主键（UUID）
+	ConversationID string    // 所属会话（级联删除）
+	Role           string    // 角色：user / assistant
+	Status         string    // 状态：streaming / done / error / cancelled
+	ParentID       *string   // 分支父消息 ID（编辑重生成场景，预留）
+	RunID          string    // 产生本消息的 Run ID（串联轨迹/用量）
+	CreatedAt      time.Time // 创建时间（UTC）
+}
+
+// MessagePart 消息的有序组成片段。同一消息内 Seq 单调递增。
+type MessagePart struct {
+	ID        string    // 主键（UUID）
+	MessageID string    // 所属消息（级联删除）
+	Seq       int       // 消息内序号（追加时自动取 MAX+1）
+	Type      string    // 类型：text / thinking / error
+	Content   string    // 内容
+	CreatedAt time.Time // 创建时间（UTC）
+}
+
+// Provider 模型供应商配置。API Key 不在此结构，存 OS Keychain。
+type Provider struct {
+	ID         string    // 主键（UUID）
+	Type       string    // 类型：openai-compatible（M2 唯一类型）
+	Name       string    // 显示名（如 "DeepSeek"）
+	BaseURL    string    // API 端点（如 https://api.deepseek.com）
+	ModelsJSON string    // 模型列表 JSON：[{id, name, contextWindow, capabilities}]
+	Enabled    bool      // 是否启用
+	CreatedAt  time.Time // 创建时间（UTC）
+}
