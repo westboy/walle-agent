@@ -335,7 +335,13 @@ onMounted(() => {
 }
 .composer.is-disabled .composer-card { opacity: 0.7; }
 
-.composer-card :deep(.n-input) { --n-caret-color: var(--w-color-primary); }
+.composer-card :deep(.n-input) {
+  --n-caret-color: var(--w-color-primary);
+  --n-color: transparent;
+  --n-color-hover: transparent;
+  --n-color-focus: transparent;
+  --n-color-disabled: transparent;
+}
 .composer-card :deep(.n-input .n-input-wrapper) { padding: 0; }
 .composer-input { font-size: var(--w-font-size); }
 
