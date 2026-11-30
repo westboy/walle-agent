@@ -3,7 +3,9 @@
 > **walle** —— 住在你电脑里、替你干活的个人智能体。
 >
 > 技术栈：Wails v3 + Eino（Go）/ Vite + Vue 3 + TypeScript（前端）
-> 文档版本：v4.0（2026-11-26，整体重写）
+> 文档版本：v4.1（2026-11-30）
+>
+> **本次更新（v4.0 → v4.1）**：同步 M1–M5 落地现状——预设扩至六个、SQLite Schema 按实际迁移补全、模块结构与 Service 清单对齐代码、向量检索实现说明修正；新增「输入区（Composer）」重构设计说明；路线图补充「演进方向（已评审，未落地）」。
 
 ---
 
@@ -43,6 +45,8 @@ walle 不是聊天客户端，也不是单纯的编程工具。它的目标是�
 | 知识 | 跨会话记忆、项目记忆（AGENTS.md）、本地知识库（RAG + 引用溯源） |
 | 可观测 | 运行轨迹（回放/分叉）、token 与成本统计、用量报表 |
 | 产物 | Artifacts 产物面板（文档/代码/HTML 侧栏编辑预览）、预设导入导出 |
+| 远程 | IM 远程控制：飞书长连接 inbound 指令 + 群机器人 Webhook outbound 回推（`internal/remote`） |
+| 双形态 | GUI（Wails v3）+ CLI headless（`cmd/walle`：serve / run / update），共享 `internal/app` 装配 |
 
 ---
 
@@ -78,7 +82,7 @@ walle 不是聊天客户端，也不是单纯的编程工具。它的目标是�
 │                                                          │
 │  存储层                                                  │
 │  ├─ SQLite：会话 / 消息 / Run / 事件 / Goal / 任务 / 记忆 │
-│  ├─ 向量库：sqlite-vec（知识库）                          │
+│  ├─ 向量检索：embedding BLOB + Go 内余弦（internal/rag）  │
 │  └─ OS Keychain：API Key                                  │
 └──────────────────────────────────────────────────────────┘
 ```
@@ -95,7 +99,7 @@ walle 不是聊天客户端，也不是单纯的编程工具。它的目标是�
 
 **D5 · 三层扩展而非插件内核。** 不引入动态插件运行时（Go 缺乏成熟的进程内热插拔机制，且个人应用维护成本过高）。编译期扩展用 Go 接口注册表；运行期扩展用脚本插件；外部生态用 MCP。
 
-**D6 · 预设统一运行模式。** 预设 = 系统提示词 + 工具白名单 + 模型 + 权限档位 + 技能组合 + 迭代上限。内置四个预设：标准、计划（只读工具，先规划后执行）、创造（启用插件元工具）、极简（仅 Shell + 文件编辑，用于模型评测）。预设可导入导出为单 JSON 文件。
+**D6 · 预设统一运行模式。** 预设 = 系统提示词 + 工具白名单 + 模型 + 权限档位 + 技能组合 + 迭代上限。内置六个预设：标准（全量工具，balanced）、计划（只读工具，先规划后执行，strict）、创造（启用插件元工具，balanced）、编排/PTC（`run_program` 程序化编排，balanced）、极简（仅 Shell + 文件编辑，用于模型评测，strict）、自动（全工具直接执行无审批，auto，headless 默认档）。预设可导入导出为单 JSON 文件。输入区模式芯片按权限三档（strict/balanced/auto → 始终询问/必要时询问/完全自动）呈现，选级别即切到对应预设；专用预设（极简/创造/编排）在菜单内单独分区。
 
 ---
 
@@ -119,10 +123,10 @@ walle 不是聊天客户端，也不是单纯的编程工具。它的目标是�
 ### 3.2 SQLite Schema
 
 ```sql
-conversations(id, title, preset_id, model_id, workspace_path, created_at, updated_at, pinned, archived)
+conversations(id, title, preset_id, model_id, system_prompt, workspace_path, compare_group_id, created_at, updated_at, pinned, archived)
 messages(id, conversation_id, role, status, parent_id, run_id, created_at)
 message_parts(id, message_id, seq, type, content, tool_name, tool_input, tool_output, error)
-presets(id, name, icon, system_prompt, model_id, tools_json, permission_mode, skills_json, max_iterations, builtin)
+presets(id, name, icon, system_prompt, model_id, tools_json, permission_mode, skills_json, max_iterations, builtin, created_at)
 providers(id, type, base_url, models_json, enabled)
 goals(id, conversation_id, objective, criterion, budget_json, status, progress_json, created_at, updated_at)
 tasks(id, type, status, run_id, preset_id, prompt, schedule_cron, idle_only, result_summary, created_at, finished_at)
@@ -131,15 +135,24 @@ memories(id, category, content, summary, source, enabled, created_at, updated_at
 run_events(id, run_id, seq, type, payload_json, created_at)          -- append-only
 usage_records(id, run_id, provider_id, model, input_tokens, output_tokens, cost_estimate, created_at)
 documents(id, name, path, status, chunk_count)
-chunks(id, document_id, seq, content, embedding BLOB)
+chunks(id, document_id, seq, content, embedding BLOB)               -- 向量：Go 内余弦检索（未引入 sqlite-vec）
 settings(key, value)
+artifacts(id, conversation_id, run_id, title, type, current_version, created_at)               -- M5：产物头记录
+artifact_versions(id, artifact_id, version, content, created_at)                               -- append-only，更新即 version+1
+mcp_servers(id, name, transport, command, args, env, url, headers, enabled, status, last_error, tool_count, created_at)
+im_channels(id, platform, name, direction, app_id, webhook_url, secret_ref, bind_code, enabled, created_at)   -- M6：飞书 inbound / Webhook outbound
+im_bindings(id, channel_id, open_id, bound_at)                                                  -- inbound 配对绑定
+worktrees(id, task_id, run_id, conv_id, path, branch, status, summary, created_at, finished_at) -- M6：并行子智能体隔离
+model_prices(provider_id, model, input_per_million, output_per_million, currency, note, updated_at)  -- M5：成本估算唯一事实来源
 ```
 
 约束与说明：
 
+- 本表为摘要；**schema 以 `internal/storage/migrations/` 为唯一权威**（当前 0001–0012，只追加）
 - `run_events` 只 INSERT，按保留期归档清理，保证轨迹完整性
 - `plugins.status`：`staging / active / disabled`；staging 仅存内存，固化才落库
-- API Key 不入库，`providers` 存 Keychain 引用；SQLite 驱动用 `modernc.org/sqlite`（纯 Go，免 CGO）
+- API Key 不入库，`providers` 存 Keychain 引用；`im_channels.webhook_url` 内含密钥，日志与轨迹禁打印全串；SQLite 驱动用 `modernc.org/sqlite`（纯 Go，免 CGO）
+- 对比影子会话：`archived=1` + 同 `compare_group_id`，`ConversationRepo.List` 的 `archived=0` 过滤保证其不进会话列表（M5 D6）
 - 项目记忆 `AGENTS.md`、技能文件、插件目录存文件系统，不入库
 
 ---
@@ -149,44 +162,64 @@ settings(key, value)
 ### 4.1 模块结构
 
 ```
-walle/
-├── main.go                     # Wails v3 入口
+walle-agent/
+├── main.go                     # GUI 薄入口（内嵌 frontend/dist → internal/app 装配 → Run）
+├── cmd/walle/                  # CLI 入口：serve（GUI）/ run（headless 单次）/ update（占位）
 ├── internal/
+│   ├── app/                    # 应用装配：依赖创建、生命周期、GUI/Headless 入口
 │   ├── services/               # Wails Services（生成 TS 绑定）
-│   │   ├── chat_service.go     # 会话/消息/对比模式
-│   │   ├── agent_service.go    # Run 控制（启动/取消/审批恢复）
+│   │   ├── chat_service.go     # 会话/消息/发送/取消/审批恢复/对比 fan-out
+│   │   ├── compare_service.go  # 多模型对比与接力（M5 D6）
+│   │   ├── config_service.go   # Provider/预设/设置
 │   │   ├── goal_service.go
 │   │   ├── task_service.go
 │   │   ├── plugin_service.go
-│   │   ├── skill_service.go / hook_service.go
+│   │   ├── skill_service.go
 │   │   ├── memory_service.go
-│   │   ├── config_service.go   # Provider/预设/设置
 │   │   ├── mcp_service.go
-│   │   └── rag_service.go
+│   │   ├── rag_service.go
+│   │   ├── artifact_service.go
+│   │   ├── trajectory_service.go
+│   │   ├── usage_service.go
+│   │   ├── remote_service.go   # IM 远程控制（飞书）
+│   │   ├── ping_service.go
+│   │   └── errors.go
 │   ├── agent/
-│   │   ├── runtime.go          # Run 生命周期管理
+│   │   ├── engine.go           # Run 生命周期管理
 │   │   ├── goal.go             # Goal Engine
 │   │   ├── subagent.go         # 子智能体派生与回收
-│   │   ├── presets.go
-│   │   └── checkpoint.go
-│   ├── provider/               # registry / openai / claude / ollama
+│   │   ├── subagent_parallel.go# Worktree 并行子智能体
+│   │   ├── context_compress.go # 长上下文压缩
+│   │   ├── failover.go         # 模型故障转移
+│   │   └── worktree.go
+│   ├── provider/               # registry / openai 兼容 / embedder
 │   ├── tools/
 │   │   ├── registry.go         # 统一工具门面：内置+插件+MCP 聚合
-│   │   ├── builtin/            # file/shell/search/browser...
+│   │   ├── builtin/            # file/shell/grep/web/skill/memory/artifact/knowledge…
 │   │   ├── task.go             # 子智能体委派
 │   │   ├── meta.go             # create_tool / test_tool / register_tool
 │   │   ├── ptc.go              # run_program（goja）
 │   │   ├── memory.go           # save_memory / recall_memory
 │   │   └── mcp/                # MCP → Eino tool 适配
 │   ├── plugin/                 # manifest / loader / executor / sandbox
-│   ├── skills/  hooks/         # 声明式扩展
+│   ├── ptc/                    # goja 运行时（独立于 tools 门面）
+│   ├── mcp/                    # MCP Client Manager（stdio / SSE / Streamable HTTP）
+│   ├── skills/  hooks/         # 声明式扩展（skills/builtin 内置技能嵌入）
 │   ├── task/                   # manager（后台队列）/ scheduler（cron/闲时）
 │   ├── memory/                 # 记忆读写与注入
-│   ├── storage/                # db / models / trajectory / vector
+│   ├── rag/                    # 知识库：chunker / parse / store（BLOB + 余弦）/ vector
+│   ├── artifact/               # 产物领域：版本化存储与 artifact_* 事件
+│   ├── trajectory/             # 轨迹记录器（append-only）
+│   ├── storage/                # db / models / 各 repo / migrations
+│   ├── remote/                 # IM 远程控制：飞书长连接 inbound + Webhook outbound
+│   ├── secret/                 # OS Keychain 封装
+│   ├── notify/                 # OS 级系统通知（Windows go-toast；其余 no-op）
 │   ├── eventbus/               # topic pub/sub
 │   └── events/                 # StreamEvent 契约
 └── frontend/
 ```
+
+**双形态入口**：`main.go`（GUI，`//go:embed all:frontend/dist` 内嵌资产）与 `cmd/walle`（CLI：`serve` / `run` / `update`）共享 `internal/app` 装配（`app.New(app.Options{Assets})` + `Run`）；CLI 的 `serve` 不内嵌资产，从磁盘 `frontend/dist` 加载。启动顺序（存储打开 → 崩溃恢复 → 装配 → 服务注册 → 窗口创建 → Run）为工程契约 §7.2 固定流程，GUI 与 headless 一致。
 
 ### 4.2 Agent 运行时
 
@@ -387,7 +420,7 @@ type ProviderConfig struct {
 |---|---|
 | 框架 | Vue 3 + TypeScript + Pinia + Vue Router |
 | UI 库 | Naive UI |
-| Markdown | markdown-it + shiki + katex，dompurify 消毒（LLM 输出不可信） |
+| Markdown | markdown-it + highlight.js，dompurify 消毒（LLM 输出不可信） |
 | 样式 | UnoCSS |
 | 后端交互 | Wails v3 TS 绑定 + `Events.On("chat:event")` |
 
@@ -395,34 +428,53 @@ type ProviderConfig struct {
 
 ```
 ┌────────────────────────────────────────────────────┐
-│ Sidebar            │  ChatView        │ 产物面板   │
-│ ├ 会话列表(搜索)   │  ├ Goal 进度条   │ (Artifacts│
-│ ├ 预设/运行模式    │  ├ 消息流        │  可收起)  │
-│ ├ 任务中心         │  │  用户/助手气泡 │           │
-│ │  后台/定时/闲时  │  │  工具卡片      │ 文档/代码 │
-│ │  Goal 列表       │  │  子智能体嵌套  │ HTML/SVG │
-│ ├ 插件管理         │  │  审批弹层      │ 实时预览  │
-│ │  脚本插件/MCP    │  ├ 输入区        │ 版本切换  │
-│ ├ Skills / Hooks   │  │  模型/模式/   │           │
-│ ├ 知识库           │  │  权限/斜杠命令│           │
-│ └ 设置             │  └ 轨迹视图      │           │
+│ Sidebar          │  ChatView                       │
+│ - 品牌/新会话    │ - 页头：标题/生成中/轨迹/产物    │
+│ - 搜索(Ctrl+K)   │ - Goal 进度条                   │
+│ - 会话列表       │ - 消息流                        │
+│ - 任务中心       │   用户气泡/助手全文             │
+│ - 设置/主题      │   思考/工具卡片/子智能体         │
+│                  │   审批层/对比结果分列           │
+│                  │ - 输入区(Composer 见 5.2.1)     │
+├──────────────────┴─────────────────────────────────┤
+│ 产物面板(右侧可收起)  轨迹抽屉  设置弹窗            │
 └────────────────────────────────────────────────────┘
 ```
 
 关键交互：
 
-- **对比模式**：输入区切"多模型"，一条消息 fan-out 到 N 个 Provider 并排渲染，显示各自耗时与 token；支持选某回答"接力"为下一轮输入
+- **空态与会话态**：无消息时问候语与输入卡整体垂直居中（悬浮态，带投影）；有消息后输入卡停靠消息流底部（停靠态）——同一张卡片两种形态，避免空态与输入区割裂
+- **对比模式**：经输入区「+」菜单开启，一条消息 fan-out 到 1–4 个 Provider 并排渲染，显示各自耗时与 token；支持选某回答"接力"为下一轮输入（M5 D6）
 - **产物面板**：Agent 生成的长文档/代码/HTML/SVG 在右侧栏打开，可编辑、版本化、实时预览，不淹没消息流
 - **Goal 面板**：目标、完成标准、轮次/预算进度条，暂停/继续/终止
 - **任务中心**：后台任务、cron（含下次触发时间）、闲时队列统一管理
 - **插件管理**：脚本插件列表（作用域/状态/风险级/创建者 user|agent）、源码 diff、staging 固化确认；MCP 含"发现"Tab（curated 社区 Server 一键导入）
 - **设置**：Provider 管理（Key + 连通性测试）、权限默认值、记忆管理、用量图表、轨迹保留期
+- **命令面板**：Ctrl/Cmd+K 全局唤起，会话切换/新建、设置分类跳转、页面导航、主题切换
+
+### 5.2.1 输入区（Composer）
+
+单一悬浮卡片（输入框 + 底栏一个容器），视觉细节以 `docs/ui-design-spec.md` §3.5 为唯一事实来源；此处记录结构决策：
+
+```
+┌──────────────────────────────────────────────┐
+│ 输入框（/ 触发技能浮层，锚定输入框顶部展开）    │
+├──────────────────────────────────────────────┤
+│ [+]  权限模式芯片        模型选择      [↑/■]  │
+└──────────────────────────────────────────────┘
+```
+
+- **「+」菜单只放"发起动作"**：设定目标（打开 Goal 创建弹窗）、对比模式（多模型并行回答）。轨迹、产物属**查看面板**，不放此处——放 ChatView 页头右侧图标按钮（无 Run 时轨迹禁用）。该分工是重构的核心决策：重构前四类语义（目标/技能/轨迹/产物）混排一行，是用起来"拼凑"的主因
+- **权限模式芯片**：以权限级别为主语言——始终询问（计划档 strict：仅自动读取并输出计划）/ 必要时询问（标准档 balanced：高危操作、提问和计划仍会询问）/ 完全自动（自动档 auto：所有操作直接完成，计划模式的计划仍会审阅）；芯片显示当前级别名。菜单内另有"专用模式"分区（极简/创造/编排等非权限语义的 workflow 预设），选级别即切到对应预设
+- **斜杠技能浮层**：输入 `/` 触发，锚定输入框顶部展开，列表项 = 图标 + `/name` + 描述；`/skill-name 剩余文本` 发送时展开为技能全文
+- **发送/停止**：Enter 发送、Shift+Enter 换行；生成中发送钮变为停止方块（danger）
+- **跟随会话绑定**：模型与预设跟随会话（切换会话同步），用户可在发送前临时改选（按消息覆盖）
 
 ### 5.3 状态与性能
 
-Pinia 五块 store：会话（消息树/事件增量）、Agent（运行态/审批队列/子智能体树）、GoalTask、Plugin、Config。
+Pinia 八块 store：会话（消息树/流式增量/审批队列/子智能体/对比槽位）、Config（Provider/模型/预设）、Goal（目标进度）、Task（后台/定时任务）、IM（远程渠道与消息）、RAG（知识库文档）、Trajectory（轨迹查询）、Usage（用量统计）。跨组件状态只进 store，UI 细节归组件。
 
-性能要点：token delta 用 buffer + `requestAnimationFrame` 批量 flush，避免逐 token 触发响应式；长消息列表虚拟滚动。
+性能要点：token delta 用 buffer + `requestAnimationFrame` 批量 flush，避免逐 token 触发响应式；对比槽位事件按 `assistantMessageId` 归位（长列表虚拟化为预留优化，尚未实现）。
 
 ### 5.4 系统能力
 
@@ -451,7 +503,7 @@ type StreamEvent struct {
 | `delta` | 文本增量 | 打字机 |
 | `thinking` | 推理流 | 可折叠思考区块 |
 | `tool_call` / `tool_result` | 工具调用/结果 | 工具卡片 |
-| `interrupt` | 待审批 | 审批弹层 → `ResumeTool` |
+| `interrupt` | 待审批 | 审批弹层 → `ResolveApproval` |
 | `subagent_start` / `subagent_end` | 子智能体派生/回收 | 嵌套卡片 |
 | `goal_progress` | Goal 进度 | Goal 面板 |
 | `plugin_changed` | 插件注册/固化/卸载 | 管理页刷新 |
@@ -464,16 +516,21 @@ type StreamEvent struct {
 
 | Service | 主要方法 |
 |---|---|
-| ChatService | 会话 CRUD、发送消息、消息分支、对比模式 fan-out |
-| AgentService | CancelRun、ResumeTool（审批决策）、运行状态查询 |
+| ChatService | 会话 CRUD、发送消息、CancelRun、ResolveApproval（审批决策）、消息列表 |
+| CompareService | 多模型对比 fan-out、AdoptComparison（接力为主会话） |
+| ConfigService | Provider/预设 CRUD、连通性测试、预设导入导出、设置 |
 | GoalService | Goal CRUD、暂停/继续/终止、进度查询 |
 | TaskService | 后台/定时/闲时任务 CRUD、立即触发 |
 | PluginService | 插件列表/启停/源码/固化确认/删除 |
-| SkillService / HookService | 列表/启停/文件读写 |
+| SkillService | 技能列表/启停/内容读取 |
 | MemoryService | 记忆 CRUD、注入开关 |
-| ConfigService | Provider/预设 CRUD、连通性测试、预设导入导出 |
 | MCPService | Server 配置/状态/发现目录 |
 | RAGService | 文档导入/检索/知识库管理 |
+| ArtifactService | 产物列表/版本/内容读写 |
+| TrajectoryService | Run 事件查询（轨迹回放） |
+| UsageService | 用量记录/成本报表、模型价格表 |
+| RemoteService | IM 渠道 CRUD/配对/消息收发 |
+| PingService | 连通性探测 |
 
 ---
 
@@ -516,8 +573,18 @@ type StreamEvent struct {
 | **M2 Agent 内核** | Eino ADK 接入、内置工具、审批与权限模式、过程可视化、Skills/Hooks、AGENTS.md、计划模式、记忆模块 | "读取目录并总结代码结构"端到端完成；危险命令被 Hook 拦截；跨会话记忆生效 |
 | **M3 自主执行** | Goal Engine、子智能体、后台任务、cron/闲时调度、轨迹落盘与回放 | Goal 自主迭代直至达成；定时任务到点执行并通知；任意 Run 可回放 |
 | **M4 扩展生态** | 脚本插件加载/执行、创造模式元工具与固化流程、PTC 运行时、MCP Host 与发现目录、预设导入导出 | 手写插件热加载可用；一句话让 Agent 自生成工具并固化；接入 2-3 个社区 MCP Server |
-| **M5 知识与体验** | RAG 知识库（sqlite-vec + 引用溯源）、多模型对比/接力、Artifacts 产物面板、用量报表 | 导入 PDF/MD 可问答并展示引用；三模型同屏比稿 |
-| **M6 高级与发布** | Worktree 并行子智能体、IM 远程控制（飞书/微信 Bot）、故障转移、上下文压缩、CLI/Headless、自动更新、三平台打包 | 双子智能体独立 worktree 并行；手机下发任务；`walle3 build` 出三平台产物 |
+| **M5 知识与体验** | RAG 知识库（BLOB + Go 内余弦 + 引用溯源）、多模型对比/接力、Artifacts 产物面板、用量报表 | 导入 PDF/MD 可问答并展示引用；三模型同屏比稿 |
+| **M6 高级与发布** | Worktree 并行子智能体、IM 远程控制（飞书/微信 Bot）、故障转移、上下文压缩、CLI/Headless、自动更新、三平台打包 | 双子智能体独立 worktree 并行；手机下发任务；三平台产物 |
+
+M6 落地状态（2026-11-30）：Worktree 并行子智能体、飞书 IM 远程（长连接 inbound + Webhook outbound）、故障转移、上下文压缩、CLI/Headless（`cmd/walle`）已落地；微信 Bot、自动更新、三平台打包（脚本在 `scripts/build.sh`，CI 未接）待完成。
+
+### 8.1 演进方向（已评审，未落地）
+
+以下三项经过设计评审，记录结论与关键约束，实施时按对应里程碑流程展开：
+
+1. **文件树面板**（参考成熟 IDE 的资源管理器）：新增 `FileService`（列目录 + 读文件，分页/限量），前端右侧可收起面板（复用 ArtifactsPanel 模式）。**硬约束**：必须复用 `tools.ResolvePath` 的 workspace 校验（工程契约 §10.1 红线），禁止为文件浏览新开路径旁路；输出同样限长。
+2. **会话级工作区**：激活 `conversations.workspace_path` 预留字段（当前仅建列、从未写入）——新建会话时选择工作目录，侧栏按工作区分组，即"轻量项目化"（不做独立 projects 表与迁移）。引擎侧工具构造需按会话解析 workspace（现为全局根），列为独立阶段，涉及 Agent 运行时改造。
+3. **快捷键面板**：暂缓。现有全局快捷键仅 Ctrl+K（命令面板），面板内容不足以支撑；待文件树/工作区落地带来新快捷键（如侧栏收起、面板切换）后一并实现。
 
 ## 9. 风险与对策
 
