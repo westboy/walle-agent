@@ -1,9 +1,9 @@
 /* Composer：对话输入区。单一悬浮卡片结构（对齐成熟桌面 Agent）：
  *  ┌─ 输入框（/ 触发技能浮层，锚定输入框顶部展开）
- *  └─ 底栏：「+」快捷菜单（目标/对比）→ 权限模式芯片（始终询问/必要时询问/完全自动）
+ *  └─ 底栏：「+」快捷菜单（目标/对比）→ 运行模式芯片（计划只读/必要时询问/完全自动）
  *           → 模型选择 → 发送/停止
  * 原四联快捷 chip 行收敛进「+」菜单且只保留发起动作；轨迹/产物移入 ChatView 页头；
- * 运行模式以权限级别为主语言，专用预设（极简/创造/编排）在菜单内单独分区。
+ * 运行模式以预设语义为主语言，专用预设（极简/创造/编排）在菜单内单独分区。
  * variant：父级经 class 落下——is-center 为空态悬浮样式（无停靠边框、带投影），
  * 缺省为消息流下方的停靠样式。 */
 <template>
@@ -15,7 +15,7 @@
           <n-input
             v-model:value="text"
             type="textarea"
-            :autosize="{ minRows: 1, maxRows: 8 }"
+            :autosize="{ minRows: 2, maxRows: 8 }"
             placeholder="输入消息，以 / 开头使用命令或技能"
             :disabled="!canSend"
             :bordered="false"
@@ -116,6 +116,7 @@ const props = defineProps<{
   canSend: boolean
   activeModelRef?: string
   activePresetId?: string
+  goalActive?: boolean
 }>()
 const emit = defineEmits<{
   (e: 'send', content: string, modelRef: string, presetId: string): void
@@ -133,16 +134,16 @@ const modelRef = ref(props.activeModelRef || configStore.defaultModelRef)
 const presetId = ref(props.activePresetId || 'standard')
 const presets = ref<PresetDTO[]>([])
 
-// 权限级别：与预设的 permission_mode 对应（标准档=balanced / 计划档=strict / 自动档=auto）。
-// 芯片与菜单以「权限级别」为主语言（对齐成熟桌面 Agent），专用预设单独分区
+// 常用运行模式：计划档=strict（只读分析）/ 标准档=balanced / 自动档=auto。
+// 芯片与菜单以预设语义为主语言，专用预设单独分区
 const PERMISSION_LEVELS: { presetId: string; icon: string; label: string; desc: string }[] = [
-  { presetId: 'plan', icon: 'alert', label: '始终询问', desc: '仅自动读取并输出计划；不做任何修改（计划模式）' },
-  { presetId: 'standard', icon: 'check', label: '必要时询问', desc: '自动完成常规修改和命令；高危操作、提问和计划仍会询问' },
-  { presetId: 'auto', icon: 'zap', label: '完全自动', desc: '所有操作和判断自动完成；只有计划模式下的计划仍会等你审阅' },
+  { presetId: 'plan', icon: 'alert', label: '计划（只读分析）', desc: '只读分析并输出实施计划，不修改文件或执行命令' },
+  { presetId: 'standard', icon: 'check', label: '必要时询问', desc: '自动完成常规修改和命令；高危操作仍会询问' },
+  { presetId: 'auto', icon: 'zap', label: '完全自动', desc: '所有操作自动执行，无需逐次审批；计划模式仍只读' },
 ]
-// 权限级别名（按 presetId 反查，用于芯片标签；不依赖预设列表加载完成）
+// 运行模式名（按 presetId 反查，用于芯片标签；不依赖预设列表加载完成）
 const LEVEL_NAME_BY_PRESET: Record<string, string> = {
-  plan: '始终询问',
+  plan: '计划（只读分析）',
   standard: '必要时询问',
   auto: '完全自动',
 }
@@ -158,7 +159,7 @@ const PERMISSION_DESC: Record<string, string> = {
   auto: '工具直接执行，无需审批',
 }
 
-// 芯片标签：标准/计划/自动 档显示权限级别名，专用预设显示预设名
+// 芯片标签：标准/计划/自动 档显示运行模式名，专用预设显示预设名
 const modeLabel = computed(
   () =>
     LEVEL_NAME_BY_PRESET[presetId.value] ??
@@ -242,19 +243,29 @@ function pickSlashSkill(name: string) {
 // 「+」快捷菜单：只放「发起动作」类入口（目标 / 对比）。
 // 轨迹、产物属查看面板，不放此处——移入 ChatView 页头图标按钮
 const plusItems = computed<ComposerMenuItem[]>(() => [
-  { key: 'goal', icon: 'target', label: '目标', desc: '设定目标并持续推进' },
+  {
+    key: 'goal',
+    icon: 'target',
+    label: '目标',
+    desc: presetId.value === 'plan' ? '计划模式为只读，无法启动目标' : '设定目标并持续推进',
+    disabled: presetId.value === 'plan',
+  },
   { key: 'compare', icon: 'columns', label: '对比模式', desc: '多模型并行回答同一问题', active: compareMode.value },
 ])
 
-// 运行模式菜单：权限级别（主）+ 专用预设（次）
+// 运行模式菜单：常用模式（主）+ 专用预设（次）
 const modeMenuItems = computed<ComposerMenuItem[]>(() => {
   const levels = PERMISSION_LEVELS.map((lv) => ({
     key: lv.presetId,
     icon: lv.icon,
     label: lv.label,
-    desc: lv.desc,
-    section: '权限',
+    desc:
+      lv.presetId === 'plan' && props.goalActive
+        ? '目标进行中，请先暂停或终止目标'
+        : lv.desc,
+    section: '运行模式',
     active: presetId.value === lv.presetId,
+    disabled: lv.presetId === 'plan' && props.goalActive,
   }))
   const specialized = presets.value
     .filter((p) => !LEVEL_NAME_BY_PRESET[p.id])
@@ -309,6 +320,8 @@ onMounted(() => {
 
 <style scoped>
 .composer {
+  position: relative;
+  z-index: 3;
   padding: var(--w-space-3) var(--w-space-6) var(--w-space-4);
 }
 /* 空态悬浮：去掉停靠感，卡片直接浮在背景上（投影替代分隔线） */
@@ -319,7 +332,8 @@ onMounted(() => {
   background: var(--w-color-surface);
   border: 1px solid var(--w-color-border);
   border-radius: var(--w-radius-lg);
-  padding: var(--w-space-2) var(--w-space-3) var(--w-space-1);
+  padding: var(--w-space-3) var(--w-space-3) var(--w-space-2);
+  box-shadow: var(--w-shadow-pop);
   transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
 .composer.is-center .composer-card {
@@ -335,14 +349,13 @@ onMounted(() => {
 }
 .composer.is-disabled .composer-card { opacity: 0.7; }
 
-.composer-card :deep(.n-input) {
-  --n-caret-color: var(--w-color-primary);
-  --n-color: transparent;
-  --n-color-hover: transparent;
-  --n-color-focus: transparent;
-  --n-color-disabled: transparent;
+.composer-card :deep(.n-input),
+.composer-card :deep(.n-input .n-input-wrapper),
+.composer-card :deep(.n-input textarea) {
+  background-color: var(--w-color-surface) !important;
 }
 .composer-card :deep(.n-input .n-input-wrapper) { padding: 0; }
+.composer-card :deep(.n-input textarea) { caret-color: var(--w-color-primary); }
 .composer-input { font-size: var(--w-font-size); }
 
 /* 底栏：+ 菜单 / 模式 / 模型 / 发送 */
@@ -352,8 +365,9 @@ onMounted(() => {
 }
 .foot-spacer { flex: 1; }
 .mode-chip { font-weight: 500; color: var(--w-color-text-2); }
-.mode-chip .trigger-label { max-width: 96px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mode-chip .trigger-label { max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .model-select { width: 200px; }
+.model-select :deep(.n-base-selection) { background-color: transparent !important; }
 .compare-select { width: 260px; }
 .compare-hint { color: var(--w-color-text-3); font-size: var(--w-font-size-sm); white-space: nowrap; }
 .compare-count { color: var(--w-color-primary); font-family: var(--w-font-mono); font-weight: 600; }

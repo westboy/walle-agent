@@ -500,7 +500,14 @@ func (e *Engine) runADK(
 
 	// 6. 迭代事件并翻译
 	var buf strings.Builder
-	toolStart := make(map[string]time.Time) // toolCallId → 调用开始时间（算耗时）
+	tracker := newToolCallTracker()
+	// 运行结束时有工具未返回结果（取消/异常/事件缺失）→ 补发 error 结果，避免前端永久运行中
+	flushUnfinishedTools := func() {
+		for _, call := range tracker.unfinished(time.Now()) {
+			emit(events.EventToolResult, toolResultPayloadWithDuration(call.ID, call.Name, "", "error", "运行结束，但工具未返回结果", call.DurationMs))
+			tracker.finishedCall(call.ID)
+		}
+	}
 	// 流式工具调用分片累积：OpenAI 兼容流按 chunk 下发参数片段，片段不是合法 JSON，
 	// 直接 emit 会令整个事件序列化失败被 Wails 丢弃（前端工具卡片永不渲染）；
 	// 按 toolCallId 累积（无 id 的后续分片按 index 归位），流结束时补发参数完整的调用。
@@ -521,7 +528,7 @@ func (e *Engine) runADK(
 				continue // 无 id 的调用无法与 tool_result 关联，跳过
 			}
 			emit(events.EventToolCall, toolCallPayload(frag.id, frag.name, frag.args.String(), "running"))
-			toolStart[frag.id] = frag.start
+			tracker.started(frag.id, frag.name, frag.start)
 		}
 		toolFrags = make(map[string]*toolCallFrag)
 		toolFragOrder = nil
@@ -560,6 +567,7 @@ func (e *Engine) runADK(
 				break
 			}
 			e.msgRepo.AppendPart(bgCtx, &storage.MessagePart{MessageID: assistantMsg.ID, Type: storage.PartError, Content: ev.Err.Error()})
+			flushUnfinishedTools()
 			emit(events.EventError, events.ErrorPayload{Code: "run_error", Message: ev.Err.Error(), Retryable: true})
 			finish(storage.StatusError)
 			return RunResult{Status: storage.StatusError, Err: ev.Err}
@@ -637,7 +645,7 @@ func (e *Engine) runADK(
 		case schema.Assistant:
 			for _, tc := range msg.ToolCalls {
 				emit(events.EventToolCall, toolCallPayload(tc.ID, tc.Function.Name, tc.Function.Arguments, "running"))
-				toolStart[tc.ID] = time.Now()
+				tracker.started(tc.ID, tc.Function.Name, time.Now())
 			}
 			if msg.Content != "" {
 				buf.WriteString(msg.Content)
@@ -650,19 +658,22 @@ func (e *Engine) runADK(
 		case schema.Tool:
 			status := "done"
 			var durationMs int64
-			if start, ok := toolStart[msg.ToolCallID]; ok {
+			if start, ok := tracker.start[msg.ToolCallID]; ok {
 				durationMs = time.Since(start).Milliseconds()
 			}
+			tracker.finishedCall(msg.ToolCallID)
 			emit(events.EventToolResult, toolResultPayloadWithDuration(msg.ToolCallID, mo.ToolName, msg.Content, status, "", durationMs))
 		}
 	}
 
 	flush()
 	if cancelled || ctx.Err() != nil {
+		flushUnfinishedTools()
 		finish(storage.StatusCancelled)
 		emit(events.EventDone, events.DonePayload{Status: "cancelled"})
 		return RunResult{Status: storage.StatusCancelled, InputTokens: usage.InputTokens, OutputTokens: usage.OutputTokens}
 	}
+	flushUnfinishedTools()
 	finish(storage.StatusDone)
 	emit(events.EventDone, events.DonePayload{Status: "done"})
 	return RunResult{Status: storage.StatusDone, InputTokens: usage.InputTokens, OutputTokens: usage.OutputTokens}

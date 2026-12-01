@@ -40,11 +40,13 @@
 
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import { useMessage } from 'naive-ui'
 import { useGoalStore } from '@/stores/goal'
 import { useGoalCreate } from '@/composables/useGoalCreate'
 
 const props = defineProps<{ conversationId: string | null }>()
 const goalStore = useGoalStore()
+const message = useMessage()
 const { openRequest } = useGoalCreate()
 
 const showCreate = ref(false)
@@ -92,6 +94,8 @@ async function create() {
     await goalStore.start(props.conversationId, form.value.objective.trim(), form.value.criterion.trim(), form.value.maxTurns)
     showCreate.value = false
     form.value = { objective: '', criterion: '', maxTurns: 10 }
+  } catch (e: any) {
+    message.error(e?.message ?? '创建目标失败，请稍后重试')
   } finally {
     creating.value = false
   }

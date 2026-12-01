@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"sync"
 	"testing"
@@ -207,6 +208,26 @@ func TestGoalNoProgressBlocked(t *testing.T) {
 		default:
 			time.Sleep(50 * time.Millisecond)
 		}
+	}
+}
+
+// TestGoalRejectsPlanPreset 验证：计划预设为只读，Goal 启动被拒绝且不落库。
+func TestGoalRejectsPlanPreset(t *testing.T) {
+	goalEngine, goalRepo, _, _ := setupGoalEngine(t, nil, "")
+	planConv := &storage.Conversation{Title: "plan", ModelID: MakeModelRef("p", "m"), PresetID: "plan"}
+	if err := goalEngine.engine.convRepo.Create(context.Background(), planConv); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := goalEngine.Start(context.Background(), planConv.ID, "完成测试任务", "", DefaultGoalBudget()); !errors.Is(err, errGoalInPlanMode) {
+		t.Fatalf("Start error = %v, want errGoalInPlanMode", err)
+	}
+	goals, err := goalRepo.ListByConversation(context.Background(), planConv.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(goals) != 0 {
+		t.Fatalf("计划模式不应创建 Goal，实际 %d 条", len(goals))
 	}
 }
 

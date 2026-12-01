@@ -17,6 +17,8 @@ import (
 
 const (
 	maxDirectoryEntries  = 1000
+	maxFileSearchResults = 50
+	maxFileSearchVisited = 20000
 	defaultFileReadLimit = 500
 	maxFileReadLimit     = 2000
 	binaryProbeSize      = 8 * 1024
@@ -103,6 +105,105 @@ func (s *FileService) ListDirectory(path string) ([]FileEntryDTO, error) {
 		})
 	}
 	return result, nil
+}
+
+// SearchFiles 在工作区内按文件名和相对路径搜索文件，跳过依赖、构建和版本控制目录。
+func (s *FileService) SearchFiles(query string) ([]FileEntryDTO, error) {
+	query = strings.ToLower(strings.TrimSpace(query))
+	if query == "" {
+		return []FileEntryDTO{}, nil
+	}
+
+	_, root, workspaceAbs, err := s.resolvePath(".")
+	if err != nil {
+		return nil, err
+	}
+
+	results := make([]FileEntryDTO, 0)
+	visited := 0
+	err = filepath.WalkDir(root, func(path string, entry os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			if entry != nil && entry.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if path == root {
+			return nil
+		}
+		visited++
+		if visited > maxFileSearchVisited {
+			return filepath.SkipAll
+		}
+		if entry.IsDir() {
+			if skipFileSearchDir(entry.Name()) {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !entry.Type().IsRegular() {
+			return nil
+		}
+
+		relPath, err := filepath.Rel(workspaceAbs, path)
+		if err != nil {
+			return nil
+		}
+		relPath = filepath.ToSlash(relPath)
+		if !strings.Contains(strings.ToLower(relPath), query) {
+			return nil
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return nil
+		}
+		results = append(results, FileEntryDTO{
+			Name:       entry.Name(),
+			Path:       relPath,
+			IsDir:      false,
+			Size:       info.Size(),
+			ModifiedAt: info.ModTime().UTC().Format(time.RFC3339),
+		})
+		if len(results) >= maxFileSearchResults {
+			return filepath.SkipAll
+		}
+		return nil
+	})
+	if err != nil && !errors.Is(err, filepath.SkipAll) {
+		return nil, fmt.Errorf("搜索工作区文件: %w", err)
+	}
+
+	sort.Slice(results, func(i, j int) bool {
+		leftScore := fileSearchScore(results[i].Path, query)
+		rightScore := fileSearchScore(results[j].Path, query)
+		if leftScore != rightScore {
+			return leftScore < rightScore
+		}
+		return results[i].Path < results[j].Path
+	})
+	return results, nil
+}
+
+func skipFileSearchDir(name string) bool {
+	switch strings.ToLower(name) {
+	case ".git", ".hg", ".svn", "node_modules", "dist", "build", "vendor", ".idea", ".vscode", ".tmp":
+		return true
+	}
+	return strings.HasPrefix(name, ".")
+}
+
+func fileSearchScore(path, query string) int {
+	name := strings.ToLower(filepath.Base(path))
+	switch {
+	case name == query:
+		return 0
+	case strings.HasPrefix(name, query):
+		return 1
+	case strings.Contains(name, query):
+		return 2
+	default:
+		return 3
+	}
 }
 
 // ReadFile 按行读取文本文件，offset 从 1 开始且单次最多返回二千行。

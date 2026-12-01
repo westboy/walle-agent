@@ -49,4 +49,4 @@ export type StreamEvent = {
   timestamp: number
 }
 
-export { Events } from '@wailsio/runtime'
+export { Events, System, Window } from '@wailsio/runtime'

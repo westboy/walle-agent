@@ -53,7 +53,7 @@ export interface ComposerMenuItem {
   shortcut?: string
   active?: boolean
   disabled?: boolean
-  /** 分组标题：与上一项不同时在菜单内渲染分组标签（权限/专用模式分区） */
+  /** 分组标题：与上一项不同时在菜单内渲染分组标签（运行模式/专用模式分区） */
   section?: string
 }
 
@@ -155,7 +155,7 @@ function pick(item: ComposerMenuItem) {
   padding: 1px 5px; flex-shrink: 0;
 }
 .cmenu-check { font-size: 13px; color: var(--w-color-primary); flex-shrink: 0; }
-/* 分组标题：权限 / 专用模式 分区 */
+/* 分组标题：运行模式 / 专用模式 分区 */
 .cmenu-section {
   display: flex; align-items: center; gap: var(--w-space-2);
   font-size: 11px; font-weight: 600; letter-spacing: 0.06em;

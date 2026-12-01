@@ -78,7 +78,7 @@ const { visible, category, close } = useSettingsDialog()
 const navGroups: { label: string; items: { key: SettingsCategory; label: string; icon: string }[] }[] = [
   {
     label: '通用',
-    items: [{ key: 'general', label: '通用', icon: 'sliders' }],
+    items: [{ key: 'general', label: '通用', icon: 'gear' }],
   },
   {
     label: '模型',

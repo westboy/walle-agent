@@ -264,6 +264,53 @@ func TestFileServiceReadFileRejectsInvalidInput(t *testing.T) {
 	})
 }
 
+func TestFileServiceSearchFiles(t *testing.T) {
+	workspace := newFileTestWorkspace(t)
+	writeFileTestFile(t, filepath.Join(workspace, "README.md"), "readme")
+	writeFileTestFile(t, filepath.Join(workspace, "docs", "guide.md"), "guide")
+	writeFileTestFile(t, filepath.Join(workspace, "docs", "notes.txt"), "notes")
+	writeFileTestFile(t, filepath.Join(workspace, "node_modules", "pkg", "index.js"), "ignored")
+	writeFileTestFile(t, filepath.Join(workspace, ".git", "config"), "ignored")
+
+	svc := NewFileService(workspace)
+	entries, err := svc.SearchFiles("readme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertFileEntryPaths(t, entries, []string{"README.md"})
+
+	entries, err = svc.SearchFiles("docs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertFileEntryPaths(t, entries, []string{"docs/guide.md", "docs/notes.txt"})
+
+	for _, query := range []string{"node_modules", ".git", ""} {
+		entries, err = svc.SearchFiles(query)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(entries) != 0 {
+			t.Fatalf("query %q should not return ignored or empty results: %+v", query, entries)
+		}
+	}
+}
+
+func TestFileServiceSearchFilesLimitsResults(t *testing.T) {
+	workspace := newFileTestWorkspace(t)
+	for i := 0; i < 60; i++ {
+		writeFileTestFile(t, filepath.Join(workspace, fmt.Sprintf("match-%02d.txt", i)), "x")
+	}
+
+	entries, err := NewFileService(workspace).SearchFiles("match")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 50 {
+		t.Fatalf("expected 50 results, got %d", len(entries))
+	}
+}
+
 func newFileTestWorkspace(t *testing.T) string {
 	t.Helper()
 	workspace := filepath.Join(t.TempDir(), "workspace")

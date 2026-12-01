@@ -179,6 +179,8 @@ export const useConversationStore = defineStore('conversation', () => {
         const list = toolCalls.value[ev.messageId] ?? []
         const existing = list.find((t) => t.toolCallId === p.toolCallId)
         if (existing) {
+          // 迟到/重复的 tool_call 不能把已完成或失败的结果重新变成运行中
+          if (existing.status === 'done' || existing.status === 'error') break
           existing.status = 'running'
           if (p.input) existing.input = p.input
         } else {
@@ -195,9 +197,11 @@ export const useConversationStore = defineStore('conversation', () => {
       case 'tool_result': {
         const p = ev.payload as any
         const list = toolCalls.value[ev.messageId] ?? []
+        const runningByName = list.filter((t) => t.name === p.name && t.status === 'running')
         const target =
           list.find((t) => t.toolCallId === p.toolCallId) ??
-          list.find((t) => t.name === p.name && t.status === 'running')
+          // 缺少 ID 时只在唯一候选的情况下按名兜底，避免并发同名工具串结果
+          (runningByName.length === 1 ? runningByName[0] : undefined)
         if (target) {
           target.status = p.status === 'error' ? 'error' : 'done'
           target.output = p.output
@@ -309,6 +313,13 @@ export const useConversationStore = defineStore('conversation', () => {
       }
       delete streaming.value[messageId]
       delete thinking.value[messageId]
+    }
+    // 终态收敛：仍有 running/pending 的工具说明结果事件缺失，标记错误而非永久转圈
+    for (const call of toolCalls.value[messageId] ?? []) {
+      if (call.status === 'running' || call.status === 'pending') {
+        call.status = 'error'
+        call.error = '运行已结束，但未收到该工具的结果'
+      }
     }
     // 终态事件可能早于 SendMessage 返回到达（模型快速失败时的竞态）：无流式状态时
     // 也必须收尾，否则 sending 卡死、后续发送被静默丢弃；内容以后端落库为准。

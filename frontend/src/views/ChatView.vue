@@ -2,50 +2,50 @@
  * + 输入区 + 审批弹层 + 错误横幅。
  * 布局：空会话时问候语与输入卡整体垂直居中（悬浮态，对齐成熟桌面 Agent）；
  * 有消息时输入卡停靠底部（停靠态）。
- * 入口分工：「+」菜单只放发起动作（目标/对比），运行模式芯片按权限级别选择；
+ * 入口分工：「+」菜单只放发起动作（目标/对比），运行模式芯片按预设/权限选择；
  * 轨迹/产物/文件属查看面板，放页头图标按钮，不与输入快捷动作混排。 */
 <template>
   <section class="chat-view">
-    <header class="chat-header">
-      <h1 class="title">{{ activeTitle }}</h1>
-      <n-tag v-if="sending" size="small" :bordered="false" type="info">生成中</n-tag>
-      <!-- 查看类入口（轨迹/产物/文件）放页头：与输入区「发起动作」分离，避免混在快捷菜单里 -->
-      <div class="header-actions">
-        <n-button
-          quaternary
-          size="small"
-          class="header-btn"
-          title="轨迹：查看执行步骤与工具调用"
-          :disabled="!currentRunId"
-          @click="trajOpen = true"
-        >
-          <template #icon><Icon name="activity" /></template>
-        </n-button>
-        <n-button
-          quaternary
-          size="small"
-          class="header-btn"
-          title="文件"
-          aria-label="文件"
-          @click="filesOpen = !filesOpen"
-        >
-          <template #icon><Icon name="folder" /></template>
-        </n-button>
-        <n-button
-          quaternary
-          size="small"
-          class="header-btn"
-          title="产物：浏览会话产出的文件"
-          @click="artifactsOpen = true"
-        >
-          <template #icon><Icon name="layers" /></template>
-        </n-button>
-      </div>
-    </header>
+    <PageHeader v-if="!isEmpty" :title="activeTitle">
+      <template #actions>
+        <n-tag v-if="sending" size="small" :bordered="false" type="info">生成中</n-tag>
+        <div class="header-actions">
+          <n-button
+            quaternary
+            size="small"
+            class="header-btn"
+            title="轨迹：查看执行步骤与工具调用"
+            :disabled="!currentRunId"
+            @click="trajOpen = true"
+          >
+            <template #icon><Icon name="activity" /></template>
+          </n-button>
+          <n-button
+            quaternary
+            size="small"
+            class="header-btn"
+            title="文件"
+            aria-label="文件"
+            @click="filesOpen = !filesOpen"
+          >
+            <template #icon><Icon name="folder" /></template>
+          </n-button>
+          <n-button
+            quaternary
+            size="small"
+            class="header-btn"
+            title="产物：浏览会话产出的文件"
+            @click="artifactsOpen = true"
+          >
+            <template #icon><Icon name="layers" /></template>
+          </n-button>
+        </div>
+      </template>
+    </PageHeader>
 
     <GoalPanel :conversation-id="activeId" />
 
-    <main class="chat-body" :class="{ 'is-empty': isEmpty }">
+    <main ref="chatBodyEl" class="chat-body" :class="{ 'is-empty': isEmpty, 'has-messages': !isEmpty }">
       <!-- 空态：问候 + 输入卡整体居中 -->
       <template v-if="isEmpty">
         <div class="hero">
@@ -60,6 +60,7 @@
           :can-send="!!activeId"
           :active-model-ref="activeModelRef"
           :active-preset-id="activePresetId"
+          :goal-active="hasActiveGoal"
           @send="onSend"
           @compare="onCompareSend"
           @cancel="onCancel"
@@ -69,47 +70,52 @@
         </div>
       </template>
 
-      <!-- 会话态：消息流 + 对比结果 + 底部输入卡 -->
+      <!-- 会话态：消息流铺满整个 chat-body，输入卡浮动覆盖在底部 -->
       <template v-else>
-        <MessageList :messages="currentMessages" :sending="sending" />
-
-        <!-- 多模型对比结果：每列模型名 + 回答 + 耗时/token + 「使用此回答」接力（M5 D6） -->
-        <section v-if="compareSlots.length" ref="comparePanelEl" class="compare-panel">
-          <header class="compare-header">
-            <span class="compare-title">对比结果</span>
-            <span class="compare-hint">选定回答将接力为主会话上下文，其余影子会话保留为归档记录</span>
-          </header>
-          <div class="compare-grid" :style="{ gridTemplateColumns: `repeat(${compareSlots.length}, minmax(0, 1fr))` }">
-            <article v-for="slot in compareSlots" :key="slot.assistantMessageId || slot.modelRef" class="compare-col">
-              <header class="col-header">
-                <span class="col-model" :title="slot.modelRef">{{ slot.modelName }}</span>
-                <n-tag size="small" :bordered="false" :type="statusType(slot.status)">{{ statusLabel(slot.status) }}</n-tag>
+        <MessageList :messages="currentMessages" :sending="sending" :conversation-id="activeId">
+          <!-- 多模型对比结果随消息流滚动，不挤占滚动区高度（M5 D6） -->
+          <template #footer>
+            <section v-if="compareSlots.length" ref="comparePanelEl" class="compare-panel">
+              <header class="compare-header">
+                <span class="compare-title">对比结果</span>
+                <span class="compare-hint">选定回答将接力为主会话上下文，其余影子会话保留为归档记录</span>
               </header>
-              <div class="col-meta">
-                <span v-if="slot.durationMs">{{ (slot.durationMs / 1000).toFixed(1) }}s</span>
-                <span v-if="slot.inputTokens + slot.outputTokens">{{ slot.inputTokens + slot.outputTokens }} tokens</span>
+              <div class="compare-grid" :style="{ gridTemplateColumns: `repeat(${compareSlots.length}, minmax(0, 1fr))` }">
+                <article v-for="slot in compareSlots" :key="slot.assistantMessageId || slot.modelRef" class="compare-col">
+                  <header class="col-header">
+                    <span class="col-model" :title="slot.modelRef">{{ slot.modelName }}</span>
+                    <n-tag size="small" :bordered="false" :type="statusType(slot.status)">{{ statusLabel(slot.status) }}</n-tag>
+                  </header>
+                  <div class="col-meta">
+                    <span v-if="slot.durationMs">{{ (slot.durationMs / 1000).toFixed(1) }}s</span>
+                    <span v-if="slot.inputTokens + slot.outputTokens">{{ slot.inputTokens + slot.outputTokens }} tokens</span>
+                  </div>
+                  <div class="col-body markdown-body" v-html="renderMarkdown(slot.answer)"></div>
+                  <p v-if="slot.status === 'error'" class="col-error">{{ slot.error || '该模型调用失败' }}</p>
+                  <footer class="col-footer">
+                    <n-button
+                      size="tiny"
+                      type="primary"
+                      :disabled="slot.status !== 'done' || !slot.conversationId"
+                      :loading="adopting"
+                      @click="onAdopt(slot)"
+                    >使用此回答</n-button>
+                  </footer>
+                </article>
               </div>
-              <div class="col-body markdown-body" v-html="renderMarkdown(slot.answer)"></div>
-              <p v-if="slot.status === 'error'" class="col-error">{{ slot.error || '该模型调用失败' }}</p>
-              <footer class="col-footer">
-                <n-button
-                  size="tiny"
-                  type="primary"
-                  :disabled="slot.status !== 'done' || !slot.conversationId"
-                  :loading="adopting"
-                  @click="onAdopt(slot)"
-                >使用此回答</n-button>
-              </footer>
-            </article>
-          </div>
-        </section>
+            </section>
+          </template>
+        </MessageList>
 
         <Composer
           v-if="hasProvider"
+          ref="dockedComposerEl"
+          class="docked"
           :sending="sending"
           :can-send="!!activeId"
           :active-model-ref="activeModelRef"
           :active-preset-id="activePresetId"
+          :goal-active="hasActiveGoal"
           @send="onSend"
           @compare="onCompareSend"
           @cancel="onCancel"
@@ -130,7 +136,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useMessage } from 'naive-ui'
 import MessageList from '@/components/MessageList.vue'
 import Composer from '@/components/Composer.vue'
@@ -139,21 +145,42 @@ import GoalPanel from '@/components/GoalPanel.vue'
 import TrajectoryDrawer from '@/components/TrajectoryDrawer.vue'
 import FileTreePanel from '@/components/FileTreePanel.vue'
 import ArtifactsPanel from '@/components/ArtifactsPanel.vue'
+import PageHeader from '@/components/PageHeader.vue'
 import { renderMarkdown } from '@/composables/useMarkdown'
 import { useSettingsDialog } from '@/composables/useSettingsDialog'
 import { useConversationStore, type CompareSlotState } from '@/stores/conversation'
 import { useConfigStore } from '@/stores/config'
+import { useGoalStore } from '@/stores/goal'
+import { useFileStore } from '@/stores/file'
+import { useFilePreview } from '@/composables/useFilePreview'
+import { useMessageJump } from '@/composables/useMessageJump'
 import Icon from '@/components/Icon.vue'
 
 const convStore = useConversationStore()
 const configStore = useConfigStore()
+const goalStore = useGoalStore()
 const { open: openSettings } = useSettingsDialog()
 const trajOpen = ref(false)
 const filesOpen = ref(false)
 const artifactsOpen = ref(false)
+
+const fileStore = useFileStore()
+const { requestedPath: requestedFilePath, consume: consumeFilePreview } = useFilePreview()
+const { requestedMessageId, consume: consumeMessageJump } = useMessageJump()
 const message = useMessage()
 const adopting = ref(false)
 const comparePanelEl = ref<HTMLElement>()
+const chatBodyEl = ref<HTMLElement>()
+const dockedComposerEl = ref<any>(null)
+let composerObserver: ResizeObserver | undefined
+
+// 输入卡浮动覆盖在消息区上：把实时高度写给 CSS，用于消息底部留白与遮罩位置
+function syncComposerHeight() {
+  const body = chatBodyEl.value
+  const el = dockedComposerEl.value?.$el as HTMLElement | undefined
+  if (!body || !el) return
+  body.style.setProperty('--composer-height', `${el.offsetHeight}px`)
+}
 
 // 任务通知 toast（后台/定时任务完成时）
 watch(
@@ -179,6 +206,7 @@ const sending = computed(() => convStore.sending)
 const error = computed(() => convStore.error)
 const compareSlots = computed(() => convStore.compareSlots)
 const hasProvider = computed(() => configStore.hasProvider())
+const hasActiveGoal = computed(() => !!goalStore.activeGoal())
 // 空会话（含生成前的瞬态）：问候 + 输入卡整体居中
 const isEmpty = computed(() => currentMessages.value.length === 0 && !sending.value)
 const currentRunId = computed(
@@ -192,6 +220,36 @@ const activeModelRef = computed(
 const activePresetId = computed(
   () => convStore.conversations.find((c) => c.id === convStore.activeId)?.presetId ?? '',
 )
+
+watch(requestedMessageId, async (messageId) => {
+  if (!messageId) return
+  await nextTick()
+  const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  document.querySelector<HTMLElement>(`[data-message-id="${messageId}"]`)?.scrollIntoView({
+    behavior: reducedMotion ? 'auto' : 'smooth',
+    block: 'center',
+  })
+  consumeMessageJump()
+}, { immediate: true })
+
+watch(requestedFilePath, async (path) => {
+  if (!path) return
+  filesOpen.value = true
+  await fileStore.revealFile(path)
+  consumeFilePreview()
+}, { immediate: true })
+
+watch(isEmpty, async () => {
+  await nextTick()
+  composerObserver?.disconnect()
+  const el = dockedComposerEl.value?.$el as HTMLElement | undefined
+  if (!el) return
+  composerObserver = new ResizeObserver(syncComposerHeight)
+  composerObserver.observe(el)
+  syncComposerHeight()
+}, { immediate: true })
+
+onBeforeUnmount(() => composerObserver?.disconnect())
 
 // 对比结果出现时滚入可见区（消息流自动滚底会把它挤到折叠下方）
 watch(compareSlots, (slots) => {
@@ -248,8 +306,19 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
-.chat-view { display: flex; flex-direction: column; height: 100%; min-width: 0; }
-.chat-body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.chat-view { display: flex; flex-direction: column; height: 100%; min-width: 0; background: var(--w-chat-bg); }
+.chat-body { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
+/* 会话态：消息区铺满整个 chat-body，输入卡浮动覆盖，滚动条可一直到窗口底部 */
+.chat-body.has-messages .message-list-wrap { position: absolute; inset: 0; }
+.chat-body.has-messages .composer.docked {
+  position: absolute; left: 0; right: 0; bottom: 0;
+  pointer-events: none;
+}
+.chat-body.has-messages .composer.docked :deep(.composer-card) { pointer-events: auto; }
+.chat-body.has-messages .no-provider-card {
+  position: absolute; left: 50%; bottom: var(--w-space-4);
+  transform: translateX(-50%); z-index: 4;
+}
 /* 空态：问候 + 输入卡整体垂直居中 */
 .chat-body.is-empty { justify-content: center; padding: var(--w-space-6); gap: var(--w-space-6); }
 .hero {
@@ -266,16 +335,6 @@ onUnmounted(() => {
 }
 .hero-title { font-size: 20px; font-weight: 600; color: var(--w-color-text); }
 .hero-sub { font-size: var(--w-font-size); color: var(--w-color-text-3); max-width: 420px; line-height: var(--w-line-height); }
-.chat-header {
-  display: flex; align-items: center; gap: var(--w-space-3);
-  padding: var(--w-space-3) var(--w-space-6);
-  border-bottom: 1px solid var(--w-color-border);
-  background: var(--w-color-surface);
-}
-.title {
-  font-size: var(--w-font-size-lg); font-weight: 600;
-  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-}
 /* 页头右侧查看类入口（轨迹/文件/产物）：弱化图标按钮，不抢标题 */
 .header-actions { margin-left: auto; display: flex; align-items: center; gap: var(--w-space-1); }
 .header-btn { color: var(--w-color-text-3); }
@@ -291,7 +350,9 @@ onUnmounted(() => {
 }
 .no-provider-link { color: var(--w-color-primary); cursor: pointer; text-decoration: underline; }
 .error-banner {
-  margin: 0 auto var(--w-space-3);
+  position: absolute; top: var(--w-space-2); left: 50%;
+  transform: translateX(-50%); z-index: 6;
+  margin: 0;
   max-width: var(--w-chat-max-width); width: calc(100% - 2 * var(--w-space-6));
   padding: var(--w-space-2) var(--w-space-3);
   background: var(--w-color-danger); color: #fff;

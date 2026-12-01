@@ -6,7 +6,7 @@
     v-model:show="visible"
     :auto-focus="true"
     :mask-closable="true"
-    style="width: 560px; max-width: 92vw; margin-top: 12vh"
+    style="width: 640px; max-width: 92vw; margin-top: 12vh"
     @after-leave="query = ''"
   >
     <div class="palette">
@@ -17,7 +17,7 @@
           v-model="query"
           class="palette-input"
           type="text"
-          placeholder="搜索会话、跳转设置或执行命令…"
+          placeholder="搜索会话、工作区文件或执行命令…"
           @keydown.down.prevent="move(1)"
           @keydown.up.prevent="move(-1)"
           @keydown.enter.prevent="runActive"
@@ -26,6 +26,7 @@
         <kbd class="palette-kbd">Esc</kbd>
       </div>
 
+      <p v-if="fileLoading" class="palette-loading">正在搜索工作区文件…</p>
       <div v-if="filteredGroups.length" class="palette-list">
         <template v-for="group in filteredGroups" :key="group.name">
           <div class="palette-group">{{ group.name }}</div>
@@ -57,14 +58,20 @@
 
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import type { PaletteAction } from '@/composables/useCommandPalette'
 import { useCommandPalette } from '@/composables/useCommandPalette'
+import { useFileSearch } from '@/composables/useFileSearch'
+import { useFilePreview } from '@/composables/useFilePreview'
 import Icon from './Icon.vue'
 
 const props = defineProps<{ actions: PaletteAction[] }>()
 
 const { visible, close } = useCommandPalette()
+const router = useRouter()
+const { request: requestFilePreview } = useFilePreview()
 const query = ref('')
+const { results: fileResults, loading: fileLoading } = useFileSearch(query)
 const activeIndex = ref(0)
 const inputEl = ref<HTMLInputElement>()
 
@@ -77,10 +84,22 @@ watch(visible, (v) => {
   }
 })
 
+const fileActions = computed<PaletteAction[]>(() => fileResults.value.map((file) => ({
+  id: `file:${file.path}`,
+  label: file.name,
+  hint: file.path,
+  group: '文件',
+  icon: 'file-text',
+  run: () => {
+    void router.push('/').then(() => requestFilePreview(file.path))
+  },
+})))
+
 const filtered = computed(() => {
   const q = query.value.trim().toLowerCase()
+  const actions = [...fileActions.value, ...props.actions]
   if (!q) return props.actions
-  return props.actions.filter(
+  return actions.filter(
     (a) => a.label.toLowerCase().includes(q) || (a.hint ?? '').toLowerCase().includes(q),
   )
 })
@@ -168,6 +187,10 @@ function run(item: PaletteAction) {
 .item-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .item-hint { color: var(--w-color-text-3); font-size: var(--w-font-size-sm); flex-shrink: 0; }
 .palette-item.active .item-hint { color: var(--w-color-primary); opacity: 0.7; }
+.palette-loading {
+  padding: var(--w-space-2) var(--w-space-4);
+  color: var(--w-color-text-3); font-size: var(--w-font-size-sm);
+}
 .palette-empty {
   padding: var(--w-space-8); text-align: center;
   color: var(--w-color-text-3); font-size: var(--w-font-size-sm);

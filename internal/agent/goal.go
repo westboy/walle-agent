@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -30,6 +31,9 @@ type GoalBudget struct {
 func DefaultGoalBudget() GoalBudget {
 	return GoalBudget{MaxTurns: 10, MaxTokens: 200000, MaxDurationMs: 30 * 60 * 1000}
 }
+
+// errGoalInPlanMode 目标模式与只读计划预设互斥。
+var errGoalInPlanMode = errors.New("计划模式为只读，不能启动目标；请先切换到标准或自动模式")
 
 // GoalProgress 是 goal_progress 事件的负载。
 type GoalProgress struct {
@@ -71,6 +75,13 @@ func NewGoalEngine(engine *Engine, goalRepo *storage.GoalRepo, msgRepo *storage.
 func (g *GoalEngine) Start(ctx context.Context, conversationID, objective, criterion string, budget GoalBudget) (*storage.Goal, error) {
 	if strings.TrimSpace(objective) == "" {
 		return nil, fmt.Errorf("目标不能为空")
+	}
+	conv, err := g.engine.convRepo.Get(ctx, conversationID)
+	if err != nil {
+		return nil, fmt.Errorf("会话不存在: %w", err)
+	}
+	if g.engine.Preset(conv.PresetID).ID == "plan" {
+		return nil, errGoalInPlanMode
 	}
 	if budget.MaxTurns <= 0 {
 		budget = DefaultGoalBudget()
@@ -168,6 +179,10 @@ func (g *GoalEngine) loop(goal *storage.Goal) {
 		conv, err := g.engine.convRepo.Get(ctx, goal.ConversationID)
 		if err != nil {
 			g.finish(goal, storage.GoalFailed, "会话不存在", progress)
+			return
+		}
+		if g.engine.Preset(conv.PresetID).ID == "plan" {
+			g.finish(goal, storage.GoalBlocked, "计划模式为只读，目标已暂停；请切换到标准或自动模式后继续", progress)
 			return
 		}
 		_, assistantMsg, done, err := g.engine.Run(ctx, goal.ConversationID, input, conv.ModelID, "")

@@ -113,6 +113,19 @@ export const useFileStore = defineStore('file', () => {
     }
   }
 
+  /** 展开目标文件的父目录并打开预览，供全局搜索直接定位文件。 */
+  async function revealFile(path: string): Promise<void> {
+    const normalized = normalizePath(path)
+    const parts = normalized.split('/').filter(Boolean)
+    let current = ''
+    for (let i = 0; i < parts.length - 1; i++) {
+      current = current ? `${current}/${parts[i]}` : parts[i]
+      expandedPaths.value.add(current)
+      await loadDirectory(current)
+    }
+    await openFile(normalized)
+  }
+
   /** 追加下一页；offset 严格累加已返回行数。 */
   async function loadMore(): Promise<void> {
     const file = currentFile.value
@@ -159,6 +172,7 @@ export const useFileStore = defineStore('file', () => {
     loadDirectory,
     toggleDir,
     openFile,
+    revealFile,
     loadMore,
     refresh,
   }

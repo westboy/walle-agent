@@ -32,6 +32,15 @@ export function ReadFile(path: string, offset: number, limit: number): $Cancella
     });
 }
 
+/**
+ * SearchFiles 在工作区内按文件名和相对路径搜索文件，跳过依赖、构建和版本控制目录。
+ */
+export function SearchFiles(query: string): $CancellablePromise<$models.FileEntryDTO[]> {
+    return $Call.ByID(1523223547, query).then(($result: any) => {
+        return $$createType1($result);
+    });
+}
+
 // Private type creation functions
 const $$createType0 = $models.FileEntryDTO.createFrom;
 const $$createType1 = $Create.Array($$createType0);

@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -447,7 +448,7 @@ func (a *App) Run() (err error) {
 		}
 	}()
 
-	app.Window.NewWithOptions(application.WebviewWindowOptions{
+	options := application.WebviewWindowOptions{
 		Title:            "walle",
 		Width:            1280,
 		Height:           800,
@@ -455,7 +456,14 @@ func (a *App) Run() (err error) {
 		MinHeight:        600,
 		BackgroundColour: application.NewRGB(22, 22, 23),
 		URL:              "/",
-	})
+	}
+	if runtime.GOOS == "darwin" {
+		options.Mac.TitleBar = application.MacTitleBarHidden
+		options.Mac.InvisibleTitleBarHeight = 32
+	} else {
+		options.Frameless = true
+	}
+	app.Window.NewWithOptions(options)
 
 	return app.Run()
 }
