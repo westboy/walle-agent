@@ -79,10 +79,10 @@ export function ResolveApproval(toolCallID: string, allow: boolean, remember: bo
 /**
  * SendMessage 发送用户消息并触发流式生成。
  * 同步返回消息 ID，后续流式事件通过 chat:event 推送。
- * presetID 为空时使用标准预设。
+ * presetID 为空时使用标准预设；reasoningEffort 为空时使用模型默认强度。
  */
-export function SendMessage(conversationID: string, content: string, modelRef: string, presetID: string): $CancellablePromise<$models.SendResult | null> {
-    return $Call.ByID(3546385141, conversationID, content, modelRef, presetID).then(($result: any) => {
+export function SendMessage(conversationID: string, content: string, modelRef: string, presetID: string, reasoningEffort: string): $CancellablePromise<$models.SendResult | null> {
+    return $Call.ByID(3546385141, conversationID, content, modelRef, presetID, reasoningEffort).then(($result: any) => {
         return $$createType6($result);
     });
 }

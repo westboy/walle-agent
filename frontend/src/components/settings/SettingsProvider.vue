@@ -74,13 +74,29 @@
         <n-form-item label="模型">
           <n-dynamic-input
             v-model:value="modelRows"
-            :on-create="() => ({ id: '', name: '', contextWindow: 32768, capabilities: ['tools'] })"
+            :on-create="() => ({ id: '', name: '', contextWindow: 32768, capabilities: ['tools'], reasoningEfforts: [], reasoningEffort: '' })"
           >
             <template #default="{ value }">
               <div class="model-row">
                 <n-input v-model:value="value.id" placeholder="模型 ID，如 deepseek-chat" size="small" />
                 <n-input v-model:value="value.name" placeholder="显示名" size="small" />
                 <n-input-number v-model:value="value.contextWindow" size="small" :min="1024" :step="1024" style="width: 130px" />
+                <n-select
+                  v-model:value="value.reasoningEfforts"
+                  :options="reasoningEffortOptions"
+                  multiple
+                  size="small"
+                  placeholder="支持强度"
+                  style="width: 150px"
+                />
+                <n-select
+                  v-model:value="value.reasoningEffort"
+                  :options="defaultReasoningEffortOptions(value.reasoningEfforts)"
+                  clearable
+                  size="small"
+                  placeholder="默认强度"
+                  style="width: 120px"
+                />
               </div>
             </template>
           </n-dynamic-input>
@@ -120,6 +136,13 @@ const modelRows = ref<any[]>([])
 const templateOptions = computed(() =>
   configStore.templates.map((t: any) => ({ label: `${t.name}${t.needKey ? '' : '（免 Key）'}`, value: t.name })),
 )
+
+const reasoningEffortLabels: Record<string, string> = { low: '低', medium: '中', high: '高' }
+const reasoningEffortOptions = Object.entries(reasoningEffortLabels).map(([value, label]) => ({ label, value }))
+
+function defaultReasoningEffortOptions(efforts: string[] = []) {
+  return efforts.map((value) => ({ label: reasoningEffortLabels[value] ?? value, value }))
+}
 
 function openNew() {
   editing.id = ''
@@ -198,6 +221,6 @@ onMounted(() => configStore.load())
 .test-result { font-size: var(--w-font-size-sm); color: var(--w-color-danger); max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .test-result.ok { color: var(--w-color-success); }
 .section-foot { display: flex; justify-content: flex-end; }
-.model-row { display: flex; gap: var(--w-space-2); flex: 1; }
+.model-row { display: flex; flex-wrap: wrap; gap: var(--w-space-2); flex: 1; }
 .editor-footer { display: flex; justify-content: flex-end; gap: var(--w-space-2); }
 </style>

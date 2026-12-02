@@ -21,7 +21,7 @@ type Registry struct {
 	repo *storage.ProviderRepo
 
 	mu     sync.RWMutex
-	cache  map[string]model.ToolCallingChatModel // key: providerID + "|" + modelID
+	cache  map[string]model.ToolCallingChatModel // key: providerID + "|" + modelID + "|" + reasoningEffort
 	models map[string]*storage.Provider          // providerID → 配置缓存
 }
 
@@ -46,6 +46,7 @@ func (r *Registry) Reload(ctx context.Context) error {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.cache = make(map[string]model.ToolCallingChatModel)
 	r.models = make(map[string]*storage.Provider, len(providers))
 	for i := range providers {
 		p := providers[i]
@@ -66,12 +67,54 @@ func (r *Registry) Models(providerID string) ([]ModelMeta, error) {
 	if err := json.Unmarshal([]byte(p.ModelsJSON), &models); err != nil {
 		return nil, fmt.Errorf("parse models_json: %w", err)
 	}
+	models, err := NormalizeModels(models)
+	if err != nil {
+		return nil, err
+	}
 	return models, nil
 }
 
-// ChatModel 返回（并缓存）指定 Provider+模型的 ToolCallingChatModel 实例。
+// ChatModel 返回（并缓存）指定 Provider+模型的 ToolCallingChatModel 实例，使用模型默认推理强度。
 func (r *Registry) ChatModel(ctx context.Context, providerID, modelID string) (model.ToolCallingChatModel, error) {
-	cacheKey := providerID + "|" + modelID
+	return r.ChatModelWithEffort(ctx, providerID, modelID, "")
+}
+
+// ResolveReasoningEffort 解析本次发送使用的推理强度；空值回落到模型默认值。
+func (r *Registry) ResolveReasoningEffort(providerID, modelID, requested string) (string, error) {
+	models, err := r.Models(providerID)
+	if err != nil {
+		return "", err
+	}
+	var meta *ModelMeta
+	for i := range models {
+		if models[i].ID == modelID {
+			meta = &models[i]
+			break
+		}
+	}
+	if meta == nil {
+		return "", fmt.Errorf("model %s not found", modelID)
+	}
+	effort := strings.TrimSpace(requested)
+	if effort == "" {
+		effort = meta.ReasoningEffort
+	}
+	if effort == "" {
+		return "", nil
+	}
+	if !containsString(meta.ReasoningEfforts, effort) {
+		return "", fmt.Errorf("模型 %q 不支持推理强度 %q", modelID, effort)
+	}
+	return effort, nil
+}
+
+// ChatModelWithEffort 返回（并缓存）指定 Provider+模型+推理强度的 ToolCallingChatModel 实例。
+func (r *Registry) ChatModelWithEffort(ctx context.Context, providerID, modelID, reasoningEffort string) (model.ToolCallingChatModel, error) {
+	effort, err := r.ResolveReasoningEffort(providerID, modelID, reasoningEffort)
+	if err != nil {
+		return nil, err
+	}
+	cacheKey := providerID + "|" + modelID + "|" + effort
 
 	r.mu.RLock()
 	if cm, ok := r.cache[cacheKey]; ok {
@@ -93,10 +136,11 @@ func (r *Registry) ChatModel(ctx context.Context, providerID, modelID string) (m
 	}
 
 	cm, err := openaicomponent.NewChatModel(ctx, &openaicomponent.ChatModelConfig{
-		BaseURL: p.BaseURL,
-		APIKey:  apiKey,
-		Model:   modelID,
-		Timeout: 5 * time.Minute,
+		BaseURL:         p.BaseURL,
+		APIKey:          apiKey,
+		Model:           modelID,
+		Timeout:         5 * time.Minute,
+		ReasoningEffort: openaicomponent.ReasoningEffortLevel(effort),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("create chat model: %w", err)

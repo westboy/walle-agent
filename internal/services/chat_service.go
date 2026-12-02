@@ -141,12 +141,12 @@ func (s *ChatService) ListMessages(conversationID string) ([]MessageDTO, error) 
 
 // SendMessage 发送用户消息并触发流式生成。
 // 同步返回消息 ID，后续流式事件通过 chat:event 推送。
-// presetID 为空时使用标准预设。
-func (s *ChatService) SendMessage(conversationID, content, modelRef, presetID string) (*SendResult, error) {
+// presetID 为空时使用标准预设；reasoningEffort 为空时使用模型默认强度。
+func (s *ChatService) SendMessage(conversationID, content, modelRef, presetID, reasoningEffort string) (*SendResult, error) {
 	if content == "" {
 		return nil, errEmptyContent
 	}
-	userMsg, assistantMsg, _, err := s.engine.Run(context.Background(), conversationID, content, modelRef, presetID)
+	userMsg, assistantMsg, _, err := s.engine.RunWithOptions(context.Background(), conversationID, content, modelRef, presetID, agent.RunOptions{ReasoningEffort: reasoningEffort})
 	if err != nil {
 		return nil, err
 	}

@@ -19,6 +19,8 @@ export const useConfigStore = defineStore('config', () => {
           label: `${p.name} · ${m.name}`,
           providerName: p.name,
           modelName: m.name,
+          reasoningEfforts: m.reasoningEfforts ?? [],
+          reasoningEffort: m.reasoningEffort ?? '',
         })),
       )
 

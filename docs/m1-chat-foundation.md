@@ -140,7 +140,7 @@ CREATE TABLE providers (
   type        TEXT NOT NULL,                 -- openai-compatible（M1 唯一类型）
   name        TEXT NOT NULL,                 -- 显示名，如 "DeepSeek"
   base_url    TEXT NOT NULL,
-  models_json TEXT NOT NULL DEFAULT '[]',    -- [{id, name, contextWindow, capabilities}]
+  models_json TEXT NOT NULL DEFAULT '[]',    -- [{id, name, contextWindow, capabilities, reasoningEfforts, reasoningEffort}]
   enabled     INTEGER NOT NULL DEFAULT 1,
   created_at  DATETIME NOT NULL
 );
@@ -219,10 +219,12 @@ const (
 package provider
 
 type ModelMeta struct {
-    ID            string   `json:"id"`
-    Name          string   `json:"name"`
-    ContextWindow int      `json:"contextWindow"`
-    Capabilities  []string `json:"capabilities"` // tools / vision / reasoning（M1 仅记录不使用）
+    ID               string   `json:"id"`
+    Name             string   `json:"name"`
+    ContextWindow    int      `json:"contextWindow"`
+    Capabilities     []string `json:"capabilities"` // tools / vision / reasoning
+    ReasoningEfforts []string `json:"reasoningEfforts,omitempty"`
+    ReasoningEffort  string   `json:"reasoningEffort,omitempty"`
 }
 
 type Provider struct {
@@ -258,7 +260,7 @@ func (s *ChatService) DeleteConversation(id string) error
 func (s *ChatService) ListMessages(conversationID string) ([]MessageDTO, error) // 含 parts
 
 // ---- 对话（核心）----
-func (s *ChatService) SendMessage(conversationID, content, modelRef string) (SendResult, error)
+func (s *ChatService) SendMessage(conversationID, content, modelRef, presetID, reasoningEffort string) (SendResult, error)
 // 同步返回 SendResult{userMessageId, assistantMessageId, runId}；
 // 后续流式过程全部走 chat:event，前端按 assistantMessageId 接收
 func (s *ChatService) CancelRun(runID string) error

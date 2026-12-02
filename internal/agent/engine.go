@@ -257,23 +257,45 @@ type RunResult struct {
 	Err          error
 }
 
+// RunOptions 是单次发送的运行期覆盖项；空值使用模型或会话默认值。
+type RunOptions struct {
+	ReasoningEffort string
+}
+
 // Run 执行一轮对话：发送用户消息，ADK 驱动 ReAct 循环。
 // 同步返回创建的消息 ID 与完成通道；流式过程通过 chat:event 推送。
 // 前台运行：同一会话同时只允许一个活跃 Run。
 func (e *Engine) Run(ctx context.Context, conversationID, content, modelRef, presetID string) (*storage.Message, *storage.Message, <-chan RunResult, error) {
+	return e.RunWithOptions(ctx, conversationID, content, modelRef, presetID, RunOptions{})
+}
+
+// RunWithOptions 执行一轮对话，并应用本次发送的运行期覆盖项。
+func (e *Engine) RunWithOptions(ctx context.Context, conversationID, content, modelRef, presetID string, options RunOptions) (*storage.Message, *storage.Message, <-chan RunResult, error) {
 	e.mu.Lock()
 	if _, busy := e.active[conversationID]; busy {
 		e.mu.Unlock()
 		return nil, nil, nil, fmt.Errorf("conversation %s is already generating", conversationID)
 	}
 	e.mu.Unlock()
-	return e.run(ctx, conversationID, content, modelRef, presetID, nil)
+
+	reasoningEffort := strings.TrimSpace(options.ReasoningEffort)
+	if e.registry != nil {
+		providerID, modelID, err := ParseModelRef(modelRef)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		reasoningEffort, err = e.registry.ResolveReasoningEffort(providerID, modelID, reasoningEffort)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+	}
+	return e.run(ctx, conversationID, content, modelRef, presetID, reasoningEffort, nil)
 }
 
 // RunBackground 后台运行：不占用会话互斥位，可与前台 Run 并发。
 // 供后台任务、定时任务、Goal 迭代使用。
 func (e *Engine) RunBackground(ctx context.Context, conversationID, content, modelRef, presetID string) (*storage.Message, *storage.Message, <-chan RunResult, error) {
-	return e.run(ctx, conversationID, content, modelRef, presetID, nil)
+	return e.run(ctx, conversationID, content, modelRef, presetID, "", nil)
 }
 
 // RunWithPreset 同 Run，但直接指定预设（子智能体用：剔除 task 防递归）。
@@ -284,11 +306,11 @@ func (e *Engine) RunWithPreset(ctx context.Context, conversationID, content, mod
 		return nil, nil, nil, fmt.Errorf("conversation %s is already generating", conversationID)
 	}
 	e.mu.Unlock()
-	return e.run(ctx, conversationID, content, modelRef, "", preset)
+	return e.run(ctx, conversationID, content, modelRef, "", "", preset)
 }
 
 // run 是各 Run 变体的共同实现；preset 非空时优先使用。
-func (e *Engine) run(ctx context.Context, conversationID, content, modelRef, presetID string, preset *Preset) (*storage.Message, *storage.Message, <-chan RunResult, error) {
+func (e *Engine) run(ctx context.Context, conversationID, content, modelRef, presetID, reasoningEffort string, preset *Preset) (*storage.Message, *storage.Message, <-chan RunResult, error) {
 	providerID, modelID, err := ParseModelRef(modelRef)
 	if err != nil {
 		return nil, nil, nil, err
@@ -341,7 +363,7 @@ func (e *Engine) run(ctx context.Context, conversationID, content, modelRef, pre
 			}
 			effectivePreset = e.Preset(id)
 		}
-		result := e.runADK(runCtx, runID, conv, assistantMsg, providerID, modelID, effectivePreset)
+		result := e.runADK(runCtx, runID, conv, assistantMsg, providerID, modelID, effectivePreset, reasoningEffort)
 		done <- result
 		close(done)
 		e.done.Delete(runID)
@@ -398,6 +420,7 @@ func (e *Engine) runADK(
 	assistantMsg *storage.Message,
 	providerID, modelID string,
 	preset *Preset,
+	reasoningEffort string,
 ) RunResult {
 	seq := &seqCounter{}
 	bgCtx := context.Background()
@@ -428,7 +451,7 @@ func (e *Engine) runADK(
 	}
 
 	// 2. ChatModel
-	cm, err := e.chatModel(ctx, providerID, modelID)
+	cm, err := e.chatModelWithEffort(ctx, providerID, modelID, reasoningEffort)
 	if err != nil {
 		emit(events.EventError, events.ErrorPayload{Code: "provider_error", Message: err.Error()})
 		finish(storage.StatusError)

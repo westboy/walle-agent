@@ -23,3 +23,30 @@ func TestTemplatesWellFormed(t *testing.T) {
 		}
 	}
 }
+
+func TestNormalizeModelsReasoningEffort(t *testing.T) {
+	models, err := NormalizeModels([]ModelMeta{{
+		ID:               "reasoner",
+		ReasoningEfforts: []string{" low ", "medium", "low", "high"},
+		ReasoningEffort:  " medium ",
+	}})
+	if err != nil {
+		t.Fatalf("normalize: %v", err)
+	}
+	got := models[0]
+	if len(got.ReasoningEfforts) != 3 || got.ReasoningEfforts[0] != "low" || got.ReasoningEfforts[1] != "medium" || got.ReasoningEfforts[2] != "high" {
+		t.Fatalf("unexpected efforts: %#v", got.ReasoningEfforts)
+	}
+	if got.ReasoningEffort != "medium" {
+		t.Fatalf("default effort = %q, want medium", got.ReasoningEffort)
+	}
+}
+
+func TestNormalizeModelsRejectsInvalidReasoningEffort(t *testing.T) {
+	if _, err := NormalizeModels([]ModelMeta{{ID: "m", ReasoningEfforts: []string{"high extra"}}}); err == nil {
+		t.Fatal("expected invalid effort token to be rejected")
+	}
+	if _, err := NormalizeModels([]ModelMeta{{ID: "m", ReasoningEfforts: []string{"low"}, ReasoningEffort: "high"}}); err == nil {
+		t.Fatal("expected default effort outside supported list to be rejected")
+	}
+}

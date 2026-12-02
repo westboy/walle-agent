@@ -397,7 +397,7 @@ export const useConversationStore = defineStore('conversation', () => {
     return text
   }
 
-  async function send(content: string, modelRef: string, presetID = '') {
+  async function send(content: string, modelRef: string, presetID = '', reasoningEffort = '') {
     if (!activeId.value || !content.trim() || sending.value) return
 
     const text = await expandSlashCommand(content)
@@ -405,7 +405,7 @@ export const useConversationStore = defineStore('conversation', () => {
     sending.value = true
     error.value = ''
     try {
-      const result = await ChatService.SendMessage(activeId.value, text, modelRef, presetID)
+      const result = await ChatService.SendMessage(activeId.value, text, modelRef, presetID, reasoningEffort)
       if (!result) {
         sending.value = false
         error.value = '发送失败：未获取到消息 ID'

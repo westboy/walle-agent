@@ -265,8 +265,8 @@ function statusLabel(s: CompareSlotState['status']) {
   return s === 'done' ? '已完成' : s === 'error' ? '失败' : s === 'streaming' ? '生成中' : '等待中'
 }
 
-async function onSend(content: string, modelRef: string, presetId: string) {
-  await convStore.send(content, modelRef, presetId)
+async function onSend(content: string, modelRef: string, presetId: string, reasoningEffort: string) {
+  await convStore.send(content, modelRef, presetId, reasoningEffort)
 }
 
 // 对比模式发送：一条提示词 fan-out 到所选模型（store 内走 CompareService.CompareModels）

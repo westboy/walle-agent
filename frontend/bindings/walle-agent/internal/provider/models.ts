@@ -6,7 +6,7 @@
 import { Create as $Create } from "@wailsio/runtime";
 
 /**
- * ModelMeta 描述一个模型的元信息（上下文长度/能力位）。
+ * ModelMeta 描述一个模型的元信息（上下文长度/能力位/推理强度）。
  */
 export class ModelMeta {
     "id": string;
@@ -17,6 +17,8 @@ export class ModelMeta {
      * tools / vision / reasoning
      */
     "capabilities": string[];
+    "reasoningEfforts"?: string[];
+    "reasoningEffort"?: string;
 
     /** Creates a new ModelMeta instance. */
     constructor($$source: Partial<ModelMeta> = {}) {
@@ -41,9 +43,13 @@ export class ModelMeta {
      */
     static createFrom($$source: any = {}): ModelMeta {
         const $$createField3_0 = $$createType0;
+        const $$createField4_0 = $$createType0;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("capabilities" in $$parsedSource) {
             $$parsedSource["capabilities"] = $$createField3_0($$parsedSource["capabilities"]);
+        }
+        if ("reasoningEfforts" in $$parsedSource) {
+            $$parsedSource["reasoningEfforts"] = $$createField4_0($$parsedSource["reasoningEfforts"]);
         }
         return new ModelMeta($$parsedSource as Partial<ModelMeta>);
     }

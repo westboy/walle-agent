@@ -100,9 +100,13 @@ func (s *ConfigService) SaveProvider(in ProviderInput) (*ProviderDTO, error) {
 		return nil, errInvalidProvider
 	}
 
+	models, err := provider.NormalizeModels(in.Models)
+	if err != nil {
+		return nil, err
+	}
 	modelsJSON := "[]"
-	if len(in.Models) > 0 {
-		b, err := json.Marshal(in.Models)
+	if len(models) > 0 {
+		b, err := json.Marshal(models)
 		if err != nil {
 			return nil, err
 		}

@@ -81,6 +81,33 @@
           :disabled="sending"
           :max-tag-count="1"
         />
+        <n-popover
+          v-if="!compareMode && reasoningEffortOptions.length"
+          trigger="click"
+          placement="top-end"
+          :show-arrow="false"
+        >
+          <template #trigger>
+            <n-button quaternary size="tiny" class="effort-chip" :disabled="sending">
+              <Icon name="brain" class="effort-icon" />
+              思考：{{ effectiveReasoningEffortLabel }}
+            </n-button>
+          </template>
+          <div class="effort-menu">
+            <div class="effort-title">思考强度</div>
+            <div class="effort-options">
+              <n-button
+                v-for="option in reasoningEffortOptions"
+                :key="option.value"
+                :type="effectiveReasoningEffort === option.value ? 'primary' : 'tertiary'"
+                size="tiny"
+                @click="reasoningEffort = option.value"
+              >
+                {{ option.label }}
+              </n-button>
+            </div>
+          </div>
+        </n-popover>
         <span v-if="compareMode" class="compare-hint">对比 <b class="compare-count">{{ compareModels.length }}</b>/4</span>
         <span v-else-if="!canSend" class="composer-hint"><Icon name="alert" class="hint-icon" />请先创建会话</span>
 
@@ -119,7 +146,7 @@ const props = defineProps<{
   goalActive?: boolean
 }>()
 const emit = defineEmits<{
-  (e: 'send', content: string, modelRef: string, presetId: string): void
+  (e: 'send', content: string, modelRef: string, presetId: string, reasoningEffort: string): void
   (e: 'compare', content: string, modelRefs: string[]): void
   (e: 'cancel'): void
 }>()
@@ -129,6 +156,7 @@ const { requestOpen: requestGoalCreate } = useGoalCreate()
 const text = ref('')
 // 从 props 初始化：组件随空态/会话态切换会重挂载，watch 不会在挂载时补同步
 const modelRef = ref(props.activeModelRef || configStore.defaultModelRef)
+const reasoningEffort = ref('')
 
 // 运行模式（预设）：跟随会话绑定，用户可在发送前临时改选（按消息覆盖）
 const presetId = ref(props.activePresetId || 'standard')
@@ -182,6 +210,32 @@ const compareModels = ref<string[]>([])
 const modelOptions = computed(() =>
   configStore.availableModels().map((m) => ({ label: m.label, value: m.ref })),
 )
+
+const selectedModel = computed(() =>
+  configStore.availableModels().find((m) => m.ref === modelRef.value),
+)
+
+const reasoningEffortLabels: Record<string, string> = { low: '低', medium: '中', high: '高' }
+const reasoningEffortOptions = computed(() =>
+  (selectedModel.value?.reasoningEfforts ?? []).map((value: string) => ({
+    label: reasoningEffortLabels[value] ?? value,
+    value,
+  })),
+)
+
+const effectiveReasoningEffort = computed(() => {
+  const override = reasoningEffort.value
+  if (override && selectedModel.value?.reasoningEfforts?.includes(override)) return override
+  return selectedModel.value?.reasoningEffort ?? ''
+})
+
+const effectiveReasoningEffortLabel = computed(() =>
+  reasoningEffortLabels[effectiveReasoningEffort.value] ?? (effectiveReasoningEffort.value || '默认'),
+)
+
+watch(modelRef, () => {
+  reasoningEffort.value = ''
+})
 
 // 达到 4 路上限后禁用未选项，与后端 MaxCompareModels 对齐
 const compareOptions = computed(() =>
@@ -299,7 +353,7 @@ function onSend() {
     // 去重后交给 store 走 CompareModels（后端同样拒绝重复引用）
     emit('compare', content, [...new Set(compareModels.value)])
   } else {
-    emit('send', content, modelRef.value, presetId.value)
+    emit('send', content, modelRef.value, presetId.value, effectiveReasoningEffort.value)
   }
   text.value = ''
   slashOpen.value = false
@@ -368,6 +422,11 @@ onMounted(() => {
 .mode-chip .trigger-label { max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .model-select { width: 200px; }
 .model-select :deep(.n-base-selection) { background-color: transparent !important; }
+.effort-chip { color: var(--w-color-text-2); font-weight: 500; }
+.effort-icon { color: var(--w-color-thinking); font-size: 13px; }
+.effort-menu { min-width: 220px; padding: var(--w-space-1); }
+.effort-title { padding: var(--w-space-1) var(--w-space-2); color: var(--w-color-text-3); font-size: var(--w-font-size-sm); }
+.effort-options { display: flex; gap: var(--w-space-1); padding: var(--w-space-1); }
 .compare-select { width: 260px; }
 .compare-hint { color: var(--w-color-text-3); font-size: var(--w-font-size-sm); white-space: nowrap; }
 .compare-count { color: var(--w-color-primary); font-family: var(--w-font-mono); font-weight: 600; }

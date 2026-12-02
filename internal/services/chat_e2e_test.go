@@ -161,7 +161,7 @@ func TestE2EChatFlow(t *testing.T) {
 
 	modelRef := agent.MakeModelRef(saved.ID, "mock-model")
 	// 重复发送应被拒绝（会话未在生成中时正常）
-	result, err := chat.SendMessage(conv.ID, "打个招呼", modelRef, "")
+	result, err := chat.SendMessage(conv.ID, "打个招呼", modelRef, "", "")
 	if err != nil {
 		t.Fatalf("send: %v", err)
 	}
@@ -225,7 +225,7 @@ finished:
 	}
 
 	// 7. 多轮上下文：第二轮请求应包含第一轮历史
-	result2, err := chat.SendMessage(conv.ID, "继续", modelRef, "")
+	result2, err := chat.SendMessage(conv.ID, "继续", modelRef, "", "")
 	if err != nil {
 		t.Fatalf("send 2: %v", err)
 	}
@@ -250,7 +250,7 @@ second:
 	}
 
 	// 8. 取消路径
-	result3, err := chat.SendMessage(conv.ID, "取消我", modelRef, "")
+	result3, err := chat.SendMessage(conv.ID, "取消我", modelRef, "", "")
 	if err != nil {
 		t.Fatalf("send 3: %v", err)
 	}
@@ -279,14 +279,62 @@ func TestE2EConcurrentReject(t *testing.T) {
 	}
 	modelRef := agent.MakeModelRef(saved.ID, "mock-model")
 
-	if _, err := chat.SendMessage(conv.ID, "1", modelRef, ""); err != nil {
+	if _, err := chat.SendMessage(conv.ID, "1", modelRef, "", ""); err != nil {
 		t.Fatal(err)
 	}
 	// 立即再次发送（生成尚未完成）
-	_, err = chat.SendMessage(conv.ID, "2", modelRef, "")
+	_, err = chat.SendMessage(conv.ID, "2", modelRef, "", "")
 	if err == nil || !strings.Contains(err.Error(), "already generating") {
 		t.Fatalf("expected busy rejection, got %v", err)
 	}
 	// 等待完成，避免泄漏 goroutine
 	time.Sleep(500 * time.Millisecond)
+}
+
+// TestE2EReasoningEffortOverride 覆盖本次发送的推理强度穿透 Service、Engine 与 Provider 请求体。
+func TestE2EReasoningEffortOverride(t *testing.T) {
+	mock := newMockOpenAIServer([]string{"ok"})
+	defer mock.server.Close()
+
+	chat, config, bus, _ := setupE2E(t, mock.url())
+	saved, err := config.SaveProvider(ProviderInput{
+		Type: "openai-compatible", Name: "Mock", BaseURL: mock.url(), APIKey: "sk",
+		Models: []provider.ModelMeta{{
+			ID: "reasoner", Name: "Reasoner", ContextWindow: 32768,
+			ReasoningEfforts: []string{"low", "medium", "high"}, ReasoningEffort: "medium",
+		}},
+		Enabled: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	conv, err := chat.CreateConversation(agent.MakeModelRef(saved.ID, "reasoner"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	eventCh, unsub := bus.Subscribe("chat:event")
+	defer unsub()
+
+	result, err := chat.SendMessage(conv.ID, "hi", agent.MakeModelRef(saved.ID, "reasoner"), "", "high")
+	if err != nil {
+		t.Fatalf("send: %v", err)
+	}
+	deadline := time.After(10 * time.Second)
+	for {
+		select {
+		case value := <-eventCh:
+			event := value.(events.StreamEvent)
+			if event.MessageID == result.AssistantMessageID && event.Type == events.EventDone {
+				mock.mu.Lock()
+				got := mock.lastRequest["reasoning_effort"]
+				mock.mu.Unlock()
+				if got != "high" {
+					t.Fatalf("reasoning_effort = %#v, want high", got)
+				}
+				return
+			}
+		case <-deadline:
+			t.Fatal("timed out waiting for done event")
+		}
+	}
 }

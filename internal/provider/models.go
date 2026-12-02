@@ -1,11 +1,74 @@
 package provider
 
-// ModelMeta 描述一个模型的元信息（上下文长度/能力位）。
+import (
+	"fmt"
+	"strings"
+)
+
+// ModelMeta 描述一个模型的元信息（上下文长度/能力位/推理强度）。
 type ModelMeta struct {
-	ID            string   `json:"id"`
-	Name          string   `json:"name"`
-	ContextWindow int      `json:"contextWindow"`
-	Capabilities  []string `json:"capabilities"` // tools / vision / reasoning
+	ID               string   `json:"id"`
+	Name             string   `json:"name"`
+	ContextWindow    int      `json:"contextWindow"`
+	Capabilities     []string `json:"capabilities"` // tools / vision / reasoning
+	ReasoningEfforts []string `json:"reasoningEfforts,omitempty"`
+	ReasoningEffort  string   `json:"reasoningEffort,omitempty"`
+}
+
+// NormalizeModels 校验并规范化模型元数据。推理强度由模型自行声明，默认值必须落在支持列表内。
+func NormalizeModels(models []ModelMeta) ([]ModelMeta, error) {
+	out := make([]ModelMeta, len(models))
+	copy(out, models)
+	for i := range out {
+		efforts := make([]string, 0, len(out[i].ReasoningEfforts))
+		for _, raw := range out[i].ReasoningEfforts {
+			effort := strings.TrimSpace(raw)
+			if effort == "" {
+				continue
+			}
+			if !validReasoningEffort(effort) {
+				return nil, fmt.Errorf("模型 %q 的推理强度 %q 不合法", out[i].ID, raw)
+			}
+			duplicate := false
+			for _, existing := range efforts {
+				if existing == effort {
+					duplicate = true
+					break
+				}
+			}
+			if !duplicate {
+				efforts = append(efforts, effort)
+			}
+		}
+		out[i].ReasoningEfforts = efforts
+		out[i].ReasoningEffort = strings.TrimSpace(out[i].ReasoningEffort)
+		if out[i].ReasoningEffort != "" && !containsString(efforts, out[i].ReasoningEffort) {
+			return nil, fmt.Errorf("模型 %q 的默认推理强度 %q 不在支持列表内", out[i].ID, out[i].ReasoningEffort)
+		}
+	}
+	return out, nil
+}
+
+func validReasoningEffort(effort string) bool {
+	if len(effort) > 32 {
+		return false
+	}
+	for _, r := range effort {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func containsString(values []string, target string) bool {
+	for _, value := range values {
+		if value == target {
+			return true
+		}
+	}
+	return false
 }
 
 // ProviderTemplate 是内置的端点模板，用户选模板填 Key 即用。
@@ -47,7 +110,7 @@ func Templates() []ProviderTemplate {
 			Type: "openai-compatible", Name: "OpenAI", BaseURL: "https://api.openai.com/v1", NeedKey: true,
 			Description: "OpenAI 官方 API",
 			Models: []ModelMeta{
-				{ID: "gpt-5", Name: "GPT-5", ContextWindow: 200000, Capabilities: []string{"tools", "vision"}},
+				{ID: "gpt-5", Name: "GPT-5", ContextWindow: 200000, Capabilities: []string{"tools", "vision", "reasoning"}, ReasoningEfforts: []string{"low", "medium", "high"}, ReasoningEffort: "medium"},
 			},
 		},
 		{

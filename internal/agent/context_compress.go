@@ -179,11 +179,16 @@ func (e *Engine) summarizeModel(ctx context.Context, cfg CompressSettings) (mode
 
 // chatModel 创建 ChatModel：测试注入点优先，否则走 provider.Registry（缓存复用）。
 func (e *Engine) chatModel(ctx context.Context, providerID, modelID string) (model.ToolCallingChatModel, error) {
+	return e.chatModelWithEffort(ctx, providerID, modelID, "")
+}
+
+// chatModelWithEffort 创建带本次发送推理强度的 ChatModel；测试注入点忽略该覆盖项。
+func (e *Engine) chatModelWithEffort(ctx context.Context, providerID, modelID, reasoningEffort string) (model.ToolCallingChatModel, error) {
 	if e.modelFactory != nil {
 		return e.modelFactory(providerID, modelID)
 	}
 	if e.registry == nil {
 		return nil, fmt.Errorf("no model source configured")
 	}
-	return e.registry.ChatModel(ctx, providerID, modelID)
+	return e.registry.ChatModelWithEffort(ctx, providerID, modelID, reasoningEffort)
 }
