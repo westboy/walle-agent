@@ -1,9 +1,13 @@
+// Package task 管理后台任务及周期、闲时和一次性调度。
 package task
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"log"
 	"strings"
+	"sync"
 	"time"
 
 	"walle-agent/internal/agent"
@@ -23,6 +27,11 @@ type TaskNotify struct {
 	Summary string `json:"summary"`
 }
 
+type scheduleTrigger struct {
+	at   time.Time
+	next *time.Time
+}
+
 // Manager 后台任务管理器：把 Agent Run 包装为可追踪的后台任务，
 // 完成时落结果摘要并发系统通知。
 type Manager struct {
@@ -32,6 +41,7 @@ type Manager struct {
 	msgRepo  *storage.MessageRepo
 	bus      *eventbus.Bus
 	notify   Notifier
+	startMu  sync.Mutex // 使任务认领、Run 关联与取消/删除在同一进程中有序。
 }
 
 // NewManager 创建任务管理器。notify 为空时只发应用内事件。
@@ -55,84 +65,112 @@ func (m *Manager) RunBackground(ctx context.Context, conversationID, prompt, mod
 		return nil, err
 	}
 
-	go m.runTask(task, conversationID, modelRef, presetID)
+	go m.runTask(context.WithoutCancel(ctx), task.ID, modelRef, nil)
 	return task, nil
 }
 
-// RunTask 执行一个已存在的任务记录（调度器触发用：不重复创建任务行）。
-func (m *Manager) RunTask(task *storage.Task) {
-	ctx := context.Background()
-	conv, err := m.convRepoGet(ctx, task.ConversationID)
+// assistantText 只提取本次 Run 的消息，避免并行对话的输出进入任务摘要。
+func (m *Manager) assistantText(ctx context.Context, messageID string) string {
+	parts, err := m.msgRepo.ListParts(ctx, messageID)
 	if err != nil {
-		m.taskRepo.Finish(ctx, task.ID, storage.TaskError, "目标会话不存在")
-		return
-	}
-	m.runTask(task, task.ConversationID, conv.ModelID, task.PresetID)
-}
-
-// convRepoGet 查询目标会话（调度触发前校验）。
-func (m *Manager) convRepoGet(ctx context.Context, id string) (*storage.Conversation, error) {
-	return m.convRepo.Get(ctx, id)
-}
-
-// lastAssistantText 取会话最后一条助手消息的文本（任务摘要用）。
-func (m *Manager) lastAssistantText(ctx context.Context, conversationID string) string {
-	history, err := m.msgRepo.ListByConversation(ctx, conversationID)
-	if err != nil {
+		log.Printf("[task] load output for message %s: %v", messageID, err)
 		return ""
 	}
-	for i := len(history) - 1; i >= 0; i-- {
-		msg := history[i]
-		if msg.Message.Role != storage.RoleAssistant {
-			continue
-		}
-		var sb strings.Builder
-		for _, p := range msg.Parts {
-			if p.Type == storage.PartText {
-				sb.WriteString(p.Content)
-			}
-		}
-		if sb.Len() > 0 {
-			return sb.String()
+	var text strings.Builder
+	for _, part := range parts {
+		if part.Type == storage.PartText {
+			text.WriteString(part.Content)
 		}
 	}
-	return ""
+	return text.String()
 }
 
-// runTask 执行任务并收尾（状态/摘要/通知）。
-func (m *Manager) runTask(task *storage.Task, conversationID, modelRef, presetID string) {
-	ctx := context.Background()
-	if presetID == "" {
-		presetID = task.PresetID
-	}
-	m.taskRepo.UpdateStatus(ctx, task.ID, storage.TaskRunning, "")
+func (m *Manager) startRun(ctx context.Context, id, modelRef string, trigger *scheduleTrigger) (*storage.Task, *storage.Message, <-chan agent.RunResult, error) {
+	m.startMu.Lock()
+	defer m.startMu.Unlock()
 
-	_, _, done, err := m.engine.RunBackground(ctx, conversationID, task.Prompt, modelRef, presetID)
+	var task *storage.Task
+	var err error
+	if trigger != nil {
+		task, err = m.taskRepo.ClaimScheduled(ctx, id, trigger.at, trigger.next)
+	} else {
+		task, err = m.taskRepo.Get(ctx, id)
+	}
 	if err != nil {
-		m.taskRepo.Finish(ctx, task.ID, storage.TaskError, err.Error())
-		m.notifyDone(task, storage.TaskError, err.Error())
+		return nil, nil, nil, err
+	}
+	if task.Status != storage.TaskRunning || task.RunID != "" {
+		return nil, nil, nil, storage.ErrNotFound
+	}
+	if trigger != nil {
+		conv, err := m.convRepo.Get(ctx, task.ConversationID)
+		if err != nil {
+			return task, nil, nil, fmt.Errorf("load scheduled conversation: %w", err)
+		}
+		modelRef = conv.ModelID
+	}
+
+	_, assistant, done, err := m.engine.RunBackground(ctx, task.ConversationID, task.Prompt, modelRef, task.PresetID)
+	if err != nil {
+		return task, nil, nil, err
+	}
+	if err := m.taskRepo.AttachRun(context.WithoutCancel(ctx), task.ID, assistant.RunID); err != nil {
+		m.engine.Cancel(assistant.RunID)
+		return task, nil, nil, err
+	}
+	task.RunID = assistant.RunID
+	return task, assistant, done, nil
+}
+
+// runTask 独立于界面请求等待结果，周期调度停止时以中断状态收尾。
+func (m *Manager) runTask(ctx context.Context, id, modelRef string, trigger *scheduleTrigger) {
+	task, assistant, done, err := m.startRun(ctx, id, modelRef, trigger)
+	finishCtx := context.WithoutCancel(ctx)
+	if err != nil {
+		if task != nil {
+			summary := "任务无法启动，请检查目标会话和模型配置"
+			m.complete(finishCtx, task, storage.TaskError, summary)
+		} else if !errors.Is(err, storage.ErrNotFound) && !errors.Is(err, context.Canceled) {
+			log.Printf("[task] claim task %s: %v", id, err)
+		}
 		return
 	}
 
-	result := <-done
+	var result agent.RunResult
+	select {
+	case result = <-done:
+	case <-ctx.Done():
+		m.engine.Cancel(assistant.RunID)
+		m.complete(finishCtx, task, storage.TaskError, "应用关闭，任务执行中断")
+		return
+	}
+
 	status := storage.TaskDone
-	summary := ""
+	summary := "任务完成（无文本输出）"
 	switch result.Status {
 	case storage.StatusCancelled:
 		status = storage.TaskCancelled
+		summary = "任务执行已取消"
 	case storage.StatusError:
 		status = storage.TaskError
-		summary = fmt.Sprintf("执行失败: %v", result.Err)
-	}
-	if summary == "" {
-		summary = m.lastAssistantText(ctx, conversationID)
-		if summary == "" {
-			summary = "任务完成（无文本输出）"
+		summary = "任务执行失败，请查看会话中的错误信息"
+	default:
+		if output := m.assistantText(finishCtx, assistant.ID); output != "" {
+			summary = output
 		}
 	}
-	summary = truncate(summary, 500)
-	m.taskRepo.Finish(ctx, task.ID, status, summary)
-	m.notifyDone(task, status, summary)
+	m.complete(finishCtx, task, status, truncate(summary, 500))
+}
+
+func (m *Manager) complete(ctx context.Context, task *storage.Task, status, summary string) {
+	updated, err := m.taskRepo.CompleteRun(ctx, task.ID, task.RunID, status, summary)
+	if err != nil {
+		log.Printf("[task] complete task %s: %v", task.ID, err)
+		return
+	}
+	if updated {
+		m.notifyDone(task, status, summary)
+	}
 }
 
 // notifyDone 发应用内事件 + 系统通知（可被调度器复用）。
@@ -152,17 +190,37 @@ func (m *Manager) notifyDone(task *storage.Task, status, summary string) {
 	}
 }
 
-// Cancel 取消任务：终止其 Run 并标记状态。
+// Cancel 禁用调度并终止已认领的任务，避免与下一轮启动交错。
 func (m *Manager) Cancel(ctx context.Context, taskID string) error {
-	task, err := m.taskRepo.Get(ctx, taskID)
+	m.startMu.Lock()
+	task, err := m.taskRepo.Cancel(ctx, taskID)
+	if err == nil && task.Status == storage.TaskCancelled && task.RunID != "" {
+		m.engine.Cancel(task.RunID)
+	}
+	m.startMu.Unlock()
+	if errors.Is(err, storage.ErrNotFound) {
+		_, err := m.taskRepo.Get(ctx, taskID) // 已结束的单次任务取消保持幂等。
+		return err
+	}
 	if err != nil {
 		return err
 	}
-	if task.RunID != "" {
-		m.engine.Cancel(task.RunID)
+	if task.Status == storage.TaskCancelled {
+		m.notifyDone(task, task.Status, task.ResultSummary)
 	}
-	if task.Status == storage.TaskRunning || task.Status == storage.TaskPending {
-		return m.taskRepo.Finish(ctx, taskID, storage.TaskCancelled, "已被用户取消")
+	return nil
+}
+
+// Delete 删除任务并停止已经启动的 Run，使已登记的调度回调无法再次认领。
+func (m *Manager) Delete(ctx context.Context, taskID string) error {
+	m.startMu.Lock()
+	defer m.startMu.Unlock()
+	task, err := m.taskRepo.Delete(ctx, taskID)
+	if err != nil {
+		return err
+	}
+	if task.Status == storage.TaskRunning && task.RunID != "" {
+		m.engine.Cancel(task.RunID)
 	}
 	return nil
 }

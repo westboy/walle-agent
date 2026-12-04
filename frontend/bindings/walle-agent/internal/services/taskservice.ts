@@ -49,7 +49,7 @@ export function CreateOnceTask(conversationID: string, prompt: string, runAt: st
 }
 
 /**
- * DeleteTask 删除任务（调度条目一并清理由重启恢复处理）。
+ * DeleteTask 删除任务并注销相应调度回调。
  */
 export function DeleteTask(taskID: string): $CancellablePromise<void> {
     return $Call.ByID(2619188205, taskID);

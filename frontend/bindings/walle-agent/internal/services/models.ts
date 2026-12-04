@@ -1687,6 +1687,7 @@ export class TaskDTO {
     "presetId": string;
     "prompt": string;
     "scheduleCron": string;
+    "scheduleActive": boolean;
     "idleOnly": boolean;
     "resultSummary": string;
     "nextRunAt": string | null;
@@ -1715,6 +1716,9 @@ export class TaskDTO {
         }
         if (!("scheduleCron" in $$source)) {
             this["scheduleCron"] = "";
+        }
+        if (!("scheduleActive" in $$source)) {
+            this["scheduleActive"] = false;
         }
         if (!("idleOnly" in $$source)) {
             this["idleOnly"] = false;

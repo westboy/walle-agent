@@ -2,6 +2,7 @@ package task
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -82,29 +83,20 @@ func TestCronTaskFires(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if tk.ScheduleCron != "@every 1s" || tk.Status != storage.TaskPending {
+	if tk.ScheduleCron != "@every 1s" || !tk.ScheduleActive || tk.Status != storage.TaskPending {
 		t.Fatalf("unexpected task: %+v", tk)
 	}
 
-	// 等待 task_notify（任务执行完成）
-	deadline := time.After(10 * time.Second)
-	for {
-		select {
-		case v := <-ch:
-			ev := v.(events.StreamEvent)
-			if ev.Type == events.EventTaskNotify {
-				p := ev.Payload.(TaskNotify)
-				if p.TaskID == tk.ID && p.Status == storage.TaskDone {
-					final, _ := taskRepo.Get(context.Background(), tk.ID)
-					if final.ResultSummary == "" {
-						t.Fatal("result summary should be persisted")
-					}
-					return
-				}
-			}
-		case <-deadline:
-			t.Fatal("cron task did not fire in time")
+	var priorRunID string
+	for range 2 {
+		if notify := waitTaskNotify(t, ch, tk.ID); notify.Status != storage.TaskDone {
+			t.Fatalf("unexpected run status: %+v", notify)
 		}
+		final, err := taskRepo.Get(context.Background(), tk.ID)
+		if err != nil || final.ResultSummary == "" || final.RunID == "" || final.RunID == priorRunID || !final.ScheduleActive {
+			t.Fatalf("cron attempt did not persist: %+v, %v", final, err)
+		}
+		priorRunID = final.RunID
 	}
 }
 
@@ -159,29 +151,98 @@ func TestOnceTaskFires(t *testing.T) {
 	}
 }
 
-// TestSchedulerRestore 验证：重启后 pending 的 cron 任务被恢复注册。
+// TestSchedulerRestore 验证：周期计划按启用状态恢复，最近一次结果可保持终态。
 func TestSchedulerRestore(t *testing.T) {
-	sched, _, taskRepo, _, _, conv := setupScheduler(t)
-	defer sched.Stop()
-
-	// 手动造一个 pending cron 任务（不经过 AddCronTask 的注册）
-	tk := &storage.Task{
-		Type: storage.TaskCron, Status: storage.TaskPending,
-		ConversationID: conv.ID, PresetID: "standard",
-		Prompt: "恢复的任务", ScheduleCron: "@every 1h",
+	sched, mgr, taskRepo, convRepo, _, conv := setupScheduler(t)
+	sched.Stop()
+	ctx := context.Background()
+	completed := &storage.Task{
+		Type: storage.TaskCron, Status: storage.TaskDone,
+		ConversationID: conv.ID, Prompt: "恢复的任务", ScheduleCron: "@every 1h", ResultSummary: "上次成功",
 	}
-	if err := taskRepo.Create(context.Background(), tk); err != nil {
+	if err := taskRepo.Create(ctx, completed); err != nil {
+		t.Fatal(err)
+	}
+	deactivated := &storage.Task{
+		Type: storage.TaskCron, Status: storage.TaskError,
+		ConversationID: conv.ID, Prompt: "不应恢复的任务", ScheduleCron: "@every 1h", ResultSummary: "上次失败",
+	}
+	if err := taskRepo.Create(ctx, deactivated); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.Cancel(ctx, deactivated.ID); err != nil {
 		t.Fatal(err)
 	}
 
-	// 模拟重启：新调度器 Start 应恢复它
-	sched2 := NewScheduler(sched.manager, taskRepo, sched.convRepo)
-	if err := sched2.Start(context.Background()); err != nil {
+	sched2 := NewScheduler(mgr, taskRepo, convRepo)
+	if err := sched2.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
 	defer sched2.Stop()
-	if _, ok := sched2.entries[tk.ID]; !ok {
+	if _, ok := sched2.entries[completed.ID]; !ok {
 		t.Fatal("cron task not restored after restart")
+	}
+	if _, ok := sched2.entries[deactivated.ID]; ok {
+		t.Fatal("deactivated cron task was restored")
+	}
+	final, err := taskRepo.Get(ctx, deactivated.ID)
+	if err != nil || final.ScheduleActive || final.Status != storage.TaskError || final.ResultSummary != "上次失败" {
+		t.Fatalf("deactivation changed the last run result: %+v, %v", final, err)
+	}
+}
+
+func TestOnceTaskKeepsError(t *testing.T) {
+	scheduler, _, taskRepo, convRepo, bus, conv := setupScheduler(t)
+	ctx := context.Background()
+	ch, unsubscribe := bus.Subscribe("chat:event")
+	defer unsubscribe()
+	if err := convRepo.SetModel(ctx, conv.ID, "invalid-ref"); err != nil {
+		t.Fatal(err)
+	}
+	task, err := scheduler.AddOnceTask(ctx, conv.ID, "执行失败", time.Now(), "standard")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if notify := waitTaskNotify(t, ch, task.ID); notify.Status != storage.TaskError {
+		t.Fatalf("unexpected notification: %+v", notify)
+	}
+	scheduler.Stop()
+	final, err := taskRepo.Get(ctx, task.ID)
+	if err != nil || final.Status != storage.TaskError || final.ResultSummary == "" {
+		t.Fatalf("one-time failure was overwritten: %+v, %v", final, err)
+	}
+}
+
+func TestCancelledAndDeletedCallbacksDoNotRun(t *testing.T) {
+	scheduler, manager, taskRepo, _, _, conv := setupScheduler(t)
+	ctx := context.Background()
+	cronPlan, err := scheduler.AddCronTask(ctx, conv.ID, "已取消的周期任务", "@every 1h", "standard")
+	if err != nil {
+		t.Fatal(err)
+	}
+	once, err := scheduler.AddOnceTask(ctx, conv.ID, "已删除的单次任务", time.Now().Add(time.Hour), "standard")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.Cancel(ctx, cronPlan.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.Delete(ctx, once.ID); err != nil {
+		t.Fatal(err)
+	}
+	// 模拟已经被调度线程派发、来不及注销的回调。
+	scheduler.fire(cronPlan.ID, nil)
+	scheduler.fire(once.ID, nil)
+	final, err := taskRepo.Get(ctx, cronPlan.ID)
+	if err != nil || final.Status != storage.TaskCancelled || final.ScheduleActive || final.RunID != "" {
+		t.Fatalf("cancelled cron was reclaimed: %+v, %v", final, err)
+	}
+	if _, err := taskRepo.Get(ctx, once.ID); !errors.Is(err, storage.ErrNotFound) {
+		t.Fatalf("deleted task reappeared: %v", err)
+	}
+	messages, err := manager.msgRepo.ListByConversation(ctx, conv.ID)
+	if err != nil || len(messages) != 0 {
+		t.Fatalf("stale callback generated messages: %d, %v", len(messages), err)
 	}
 }
 

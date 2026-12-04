@@ -18,7 +18,7 @@
               @click="selectFilter(opt.value)"
             >{{ opt.label }}</button>
           </div>
-          <n-button size="small" type="primary" @click="showCreate = true">新建任务</n-button>
+          <n-button size="small" type="primary" @click="openCreate">新建任务</n-button>
         </div>
       </template>
     </PageHeader>
@@ -34,7 +34,8 @@
             <div class="task-main">
               <div class="task-tags">
                 <n-tag size="small" :bordered="false" :type="typeType(t.type)">{{ typeLabel(t.type) }}</n-tag>
-                <n-tag size="small" :bordered="false" :type="statusType(t.status)">{{ statusLabel(t.status) }}</n-tag>
+                <n-tag v-if="t.scheduleActive && t.status !== 'running'" size="small" :bordered="false" type="info">周期已启用</n-tag>
+                <n-tag size="small" :bordered="false" :type="statusType(t.status)">{{ t.scheduleActive && t.finishedAt && t.status !== 'running' ? '上次' : '' }}{{ statusLabel(t.status) }}</n-tag>
                 <span v-if="t.scheduleCron" class="cron">{{ t.scheduleCron }}</span>
                 <span v-if="t.idleOnly" class="cron">系统空闲时</span>
               </div>
@@ -47,7 +48,9 @@
               </div>
             </div>
             <div class="list-row-actions task-actions">
-              <n-button v-if="t.status === 'running' || t.status === 'pending'" size="tiny" @click="cancel(t.id)">取消</n-button>
+              <n-button v-if="t.scheduleActive || t.status === 'running' || t.status === 'pending'" size="tiny" @click="cancel(t.id)">
+                {{ t.scheduleActive ? '停止计划' : '取消' }}
+              </n-button>
               <n-button size="tiny" quaternary type="error" @click="remove(t.id)">删除</n-button>
             </div>
           </div>
@@ -59,6 +62,12 @@
 
     <n-modal v-model:show="showCreate" preset="card" style="width: 560px" title="新建任务">
       <n-form label-placement="top" class="create-form">
+        <n-form-item label="目标会话">
+          <n-select v-model:value="form.conversationId" :options="conversationOptions" placeholder="选择会话" />
+        </n-form-item>
+        <n-form-item label="执行预设">
+          <n-select v-model:value="form.presetId" :options="presetOptions" placeholder="选择运行模式" />
+        </n-form-item>
         <n-form-item label="类型">
           <n-radio-group v-model:value="form.type">
             <n-radio-button value="cron">定时（cron）</n-radio-button>
@@ -82,7 +91,7 @@
       <template #footer>
         <div class="create-footer">
           <n-button size="small" @click="showCreate = false">取消</n-button>
-          <n-button size="small" type="primary" :loading="creating" @click="create">创建</n-button>
+          <n-button size="small" type="primary" :loading="creating" :disabled="!canCreate" @click="create">创建</n-button>
         </div>
       </template>
     </n-modal>
@@ -91,23 +100,35 @@
 
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
+import { useMessage } from 'naive-ui'
 import { useConversationStore } from '@/stores/conversation'
 import { useTaskStore } from '@/stores/task'
-import type { TaskDTO } from '@/api'
+import { ConfigService, type PresetDTO, type TaskDTO } from '@/api'
 import Icon from '@/components/Icon.vue'
 import PageHeader from '@/components/PageHeader.vue'
 import EmptyState from '@/components/EmptyState.vue'
 
 const convStore = useConversationStore()
 const taskStore = useTaskStore()
-const tasks = ref<TaskDTO[]>([])
+const message = useMessage()
+const tasks = computed(() => taskStore.tasks)
+const presets = ref<PresetDTO[]>([])
 const filter = ref('')
 
 const showCreate = ref(false)
 const creating = ref(false)
-const form = ref<{ type: string; prompt: string; cron: string; runAt: number | null }>({
-  type: 'cron', prompt: '', cron: '0 9 * * *', runAt: null,
+const form = ref<{ type: string; prompt: string; cron: string; runAt: number | null; conversationId: string | null; presetId: string }>({
+  type: 'cron', prompt: '', cron: '0 9 * * *', runAt: null, conversationId: null, presetId: 'standard',
 })
+const conversationOptions = computed(() => convStore.conversations.map((conv) => ({ label: conv.title || '未命名会话', value: conv.id })))
+const presetOptions = computed(() => presets.value.map((preset) => {
+  const access = preset.id === 'plan' ? '只读' : preset.permissionMode === 'auto' ? '无需逐次审批' : '按风险审批'
+  return { label: `${preset.name} · ${access}`, value: preset.id }
+}))
+const canCreate = computed(() => !!form.value.conversationId && !!form.value.prompt.trim()
+  && presetOptions.value.some((preset) => preset.value === form.value.presetId)
+  && (form.value.type !== 'cron' || !!form.value.cron.trim())
+  && (form.value.type !== 'once' || form.value.runAt != null))
 
 // 筛选 chip：与旧 radio 同语义——切换即重载，点当前项不触发请求
 const filterOptions: { label: string; value: string }[] = [
@@ -132,8 +153,8 @@ const groups = computed(() => {
   const finished: TaskDTO[] = []
   for (const t of tasks.value) {
     if (t.status === 'running') running.push(t)
-    else if (t.status === 'done' || t.status === 'error' || t.status === 'cancelled') finished.push(t)
-    else pending.push(t)
+    else if (t.scheduleActive || t.status === 'pending') pending.push(t)
+    else finished.push(t)
   }
   return [
     { key: 'running', label: '执行中', icon: 'activity', hint: '正在执行的任务', items: running },
@@ -151,26 +172,55 @@ const emptyDesc = computed(() =>
 )
 
 async function reload() {
-  tasks.value = await taskStore.load(filter.value)
+  try {
+    await taskStore.load(filter.value)
+  } catch (error) {
+    message.error(String(error))
+  }
 }
 
-async function cancel(id: string) { await taskStore.cancel(id); await reload() }
-async function remove(id: string) { await taskStore.remove(id); await reload() }
+async function openCreate() {
+  try {
+    const [, availablePresets] = await Promise.all([convStore.loadConversations(), ConfigService.ListPresets()])
+    presets.value = availablePresets
+    form.value.conversationId = convStore.activeId
+    showCreate.value = true
+  } catch (error) {
+    message.error(String(error))
+  }
+}
+
+async function cancel(id: string) {
+  try {
+    await taskStore.cancel(id)
+  } catch (error) {
+    message.error(String(error))
+  }
+}
+
+async function remove(id: string) {
+  try {
+    await taskStore.remove(id)
+  } catch (error) {
+    message.error(String(error))
+  }
+}
 
 async function create() {
-  const convId = convStore.activeId
-  if (!convId || !form.value.prompt.trim()) return
+  const { conversationId, presetId, prompt, type, cron, runAt } = form.value
+  if (!conversationId || !canCreate.value) return
   creating.value = true
   try {
-    if (form.value.type === 'cron') {
-      await taskStore.createCron(convId, form.value.prompt.trim(), form.value.cron.trim())
-    } else if (form.value.type === 'once' && form.value.runAt) {
-      await taskStore.createOnce(convId, form.value.prompt.trim(), new Date(form.value.runAt).toISOString())
-    } else if (form.value.type === 'idle') {
-      await taskStore.createIdle(convId, form.value.prompt.trim())
+    if (type === 'cron') {
+      await taskStore.createCron(conversationId, prompt.trim(), cron.trim(), presetId)
+    } else if (type === 'once' && runAt != null) {
+      await taskStore.createOnce(conversationId, prompt.trim(), new Date(runAt).toISOString(), presetId)
+    } else if (type === 'idle') {
+      await taskStore.createIdle(conversationId, prompt.trim(), presetId)
     }
     showCreate.value = false
-    await reload()
+  } catch (error) {
+    message.error(String(error))
   } finally {
     creating.value = false
   }

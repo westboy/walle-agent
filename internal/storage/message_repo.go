@@ -105,17 +105,27 @@ func (r *MessageRepo) ListByConversation(ctx context.Context, conversationID str
 		if err := rows.Scan(&m.ID, &m.ConversationID, &m.Role, &m.Status, &m.ParentID, &m.RunID, &m.CreatedAt); err != nil {
 			return nil, err
 		}
-		parts, err := r.partsOf(ctx, m.ID)
+		out = append(out, MessageWithParts{Message: m})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	// 先释放消息查询占用的连接，再取片段，避免并行 Run 耗尽连接池。
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	for i := range out {
+		parts, err := r.ListParts(ctx, out[i].Message.ID)
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, MessageWithParts{Message: m, Parts: parts})
+		out[i].Parts = parts
 	}
-	return out, rows.Err()
+	return out, nil
 }
 
-// partsOf 查询单条消息的有序片段。
-func (r *MessageRepo) partsOf(ctx context.Context, messageID string) ([]MessagePart, error) {
+// ListParts 查询单条消息的有序片段，避免从会话最新消息误取其他 Run 的输出。
+func (r *MessageRepo) ListParts(ctx context.Context, messageID string) ([]MessagePart, error) {
 	rows, err := r.db.QueryContext(ctx, `SELECT id, message_id, seq, type, content, created_at
 		FROM message_parts WHERE message_id = ? ORDER BY seq ASC`, messageID)
 	if err != nil {

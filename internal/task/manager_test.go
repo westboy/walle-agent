@@ -19,9 +19,10 @@ import (
 
 // slowModel 后台任务模型：直接返回结果（多轮由调用方驱动）。
 type slowModel struct {
-	mu    sync.Mutex
-	turn  int
-	delay time.Duration
+	mu      sync.Mutex
+	turn    int
+	delay   time.Duration
+	started chan struct{}
 }
 
 func (m *slowModel) Generate(ctx context.Context, in []*schema.Message, opts ...model.Option) (*schema.Message, error) {
@@ -29,8 +30,15 @@ func (m *slowModel) Generate(ctx context.Context, in []*schema.Message, opts ...
 	m.turn++
 	turn := m.turn
 	m.mu.Unlock()
+	if m.started != nil {
+		m.started <- struct{}{}
+	}
 	if m.delay > 0 {
-		time.Sleep(m.delay)
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(m.delay):
+		}
 	}
 	if turn == 1 {
 		return &schema.Message{Role: schema.Assistant, Content: "后台任务第一批结果"}, nil
@@ -51,7 +59,7 @@ func (m *slowModel) WithTools(tls []*schema.ToolInfo) (model.ToolCallingChatMode
 }
 
 // setupTaskMgr 搭建任务管理器测试环境。
-func setupTaskMgr(t *testing.T, delay time.Duration) (*Manager, *storage.TaskRepo, *storage.ConversationRepo, *eventbus.Bus, *storage.Conversation, *agent.Engine) {
+func setupTaskMgr(t *testing.T, shared *slowModel) (*Manager, *storage.TaskRepo, *storage.ConversationRepo, *eventbus.Bus, *storage.Conversation, *agent.Engine) {
 	t.Helper()
 	t.Setenv("WALLE_DATA_DIR", t.TempDir())
 	db, err := storage.Open()
@@ -63,7 +71,6 @@ func setupTaskMgr(t *testing.T, delay time.Duration) (*Manager, *storage.TaskRep
 	bus := eventbus.New(256)
 	convRepo := storage.NewConversationRepo(db)
 	msgRepo := storage.NewMessageRepo(db)
-	shared := &slowModel{delay: delay}
 
 	toolReg := tools.NewRegistry()
 	engine := agent.NewEngine(agent.EngineDeps{
@@ -85,7 +92,7 @@ func setupTaskMgr(t *testing.T, delay time.Duration) (*Manager, *storage.TaskRep
 
 // TestBackgroundTaskCompletes 验证：后台任务执行 → 落库 → 通知事件。
 func TestBackgroundTaskCompletes(t *testing.T) {
-	mgr, taskRepo, _, bus, conv, _ := setupTaskMgr(t, 0)
+	mgr, taskRepo, _, bus, conv, _ := setupTaskMgr(t, &slowModel{})
 
 	ch, unsub := bus.Subscribe("chat:event")
 	defer unsub()
@@ -136,44 +143,100 @@ finished:
 
 // TestBackgroundDoesNotBlock 验证：后台 Run 不阻塞同会话前台 Run（互斥不冲突）。
 func TestBackgroundDoesNotBlock(t *testing.T) {
-	mgr, _, _, _, conv, engine := setupTaskMgr(t, 300*time.Millisecond)
+	mgr, _, _, bus, conv, engine := setupTaskMgr(t, &slowModel{delay: 300 * time.Millisecond})
+	ch, unsubscribe := bus.Subscribe("chat:event")
+	defer unsubscribe()
 
 	modelRef := agent.MakeModelRef("p", "m")
 	// 后台任务（慢模型，300ms）
-	if _, err := mgr.RunBackground(context.Background(), conv.ID, "后台任务", modelRef, "standard"); err != nil {
+	task, err := mgr.RunBackground(context.Background(), conv.ID, "后台任务", modelRef, "standard")
+	if err != nil {
 		t.Fatal(err)
 	}
 	// 前台 Run 应立即成功（不被后台占用阻塞）
-	_, _, _, err := engine.Run(context.Background(), conv.ID, "前台消息", modelRef, "")
+	_, _, done, err := engine.Run(context.Background(), conv.ID, "前台消息", modelRef, "")
 	if err != nil {
 		t.Fatalf("foreground run blocked by background: %v", err)
 	}
+	<-done
+	notify := waitTaskNotify(t, ch, task.ID)
+	if notify.Status != storage.TaskDone {
+		t.Fatalf("background task did not finish: %+v", notify)
+	}
 }
 
-// TestTaskCancel 验证：取消运行中任务。
+// TestTaskCancel 验证：运行 ID 可追踪，取消终止实际 Run，且晚到结果不覆盖任务终态。
 func TestTaskCancel(t *testing.T) {
-	mgr, taskRepo, _, _, conv, _ := setupTaskMgr(t, 2*time.Second)
+	started := make(chan struct{}, 1)
+	mgr, taskRepo, _, bus, conv, _ := setupTaskMgr(t, &slowModel{delay: 10 * time.Second, started: started})
+	ch, unsubscribe := bus.Subscribe("chat:event")
+	defer unsubscribe()
 
-	tk, err := mgr.RunBackground(context.Background(), conv.ID, "长任务", agent.MakeModelRef("p", "m"), "standard")
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	tk, err := mgr.RunBackground(ctx, conv.ID, "长任务", agent.MakeModelRef("p", "m"), "standard")
 	if err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(100 * time.Millisecond)
-	if err := mgr.Cancel(context.Background(), tk.ID); err != nil {
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatal("background model never started")
+	}
+	for tk.RunID == "" {
+		tk, err = taskRepo.Get(ctx, tk.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tk.RunID == "" {
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	if err := mgr.Cancel(ctx, tk.ID); err != nil {
 		t.Fatal(err)
 	}
-	// 等待终态
-	deadline := time.After(10 * time.Second)
+	if notify := waitTaskNotify(t, ch, tk.ID); notify.Status != storage.TaskCancelled {
+		t.Fatalf("unexpected task notification: %+v", notify)
+	}
 	for {
-		final, _ := taskRepo.Get(context.Background(), tk.ID)
-		if final.Status == storage.TaskCancelled || final.Status == storage.TaskDone {
-			return
+		messages, err := mgr.msgRepo.ListByConversation(ctx, conv.ID)
+		if err != nil {
+			t.Fatal(err)
 		}
+		for _, message := range messages {
+			if message.Message.RunID == tk.RunID && message.Message.Status == storage.StatusCancelled {
+				updated, err := taskRepo.CompleteRun(ctx, tk.ID, tk.RunID, storage.TaskDone, "晚到的成功结果")
+				if err != nil || updated {
+					t.Fatalf("late completion overwrote cancellation: %v, %v", updated, err)
+				}
+				final, err := taskRepo.Get(ctx, tk.ID)
+				if err != nil || final.Status != storage.TaskCancelled || final.RunID != tk.RunID {
+					t.Fatalf("unexpected task after Run cancellation: %+v, %v", final, err)
+				}
+				return
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func waitTaskNotify(t *testing.T, ch <-chan any, taskID string) TaskNotify {
+	t.Helper()
+	timer := time.NewTimer(5 * time.Second)
+	defer timer.Stop()
+	for {
 		select {
-		case <-deadline:
-			t.Fatalf("task not cancelled, status=%s", final.Status)
-		default:
-			time.Sleep(50 * time.Millisecond)
+		case payload := <-ch:
+			event := payload.(events.StreamEvent)
+			if event.Type == events.EventTaskNotify {
+				notify := event.Payload.(TaskNotify)
+				if notify.TaskID == taskID {
+					return notify
+				}
+			}
+		case <-timer.C:
+			t.Fatalf("did not receive completion for task %s", taskID)
+			return TaskNotify{}
 		}
 	}
 }

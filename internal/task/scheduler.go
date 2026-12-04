@@ -1,11 +1,10 @@
-// Package task 中的调度器：cron 定时 / 系统闲时 / 一次性任务。
-// 触发后统一经 Manager 以后台任务方式执行。
 package task
 
 import (
 	"context"
 	"fmt"
 	"log"
+	"strings"
 	"sync"
 	"time"
 
@@ -14,27 +13,30 @@ import (
 	cron "github.com/robfig/cron/v3"
 )
 
-// 调度常量。
 const (
-	idleThreshold         = 5 * time.Minute  // 空闲判定阈值
-	idlePollInterval      = 30 * time.Second // 闲时巡检周期
-	defaultCoalesceWindow = time.Hour        // 启动补跑窗口：只补跑错过 1 小时内的
+	idleThreshold         = 5 * time.Minute
+	idlePollInterval      = 30 * time.Second
+	defaultCoalesceWindow = time.Hour
 )
 
-// Scheduler 任务调度器。
+// Scheduler 将周期、一次性与闲时计划投递给任务管理器。
 type Scheduler struct {
 	manager  *Manager
 	taskRepo *storage.TaskRepo
 	convRepo *storage.ConversationRepo
 
 	cron       *cron.Cron
-	entries    map[string]cron.EntryID // taskID → cron entry
+	entries    map[string]cron.EntryID
 	onceTimers map[string]*time.Timer
-	stopCh     chan struct{}
+	mu         sync.Mutex
+	ctx        context.Context
+	cancel     context.CancelFunc
+	stopped    bool
+	workers    sync.WaitGroup
 	stopOnce   sync.Once
 }
 
-// NewScheduler 创建调度器。
+// NewScheduler 创建计划登记表，启动时从数据库恢复回调。
 func NewScheduler(manager *Manager, taskRepo *storage.TaskRepo, convRepo *storage.ConversationRepo) *Scheduler {
 	return &Scheduler{
 		manager:    manager,
@@ -43,146 +45,177 @@ func NewScheduler(manager *Manager, taskRepo *storage.TaskRepo, convRepo *storag
 		cron:       cron.New(),
 		entries:    make(map[string]cron.EntryID),
 		onceTimers: make(map[string]*time.Timer),
-		stopCh:     make(chan struct{}),
 	}
 }
 
-// Start 启动调度器：恢复未完成任务（含启动合并补跑）+ cron + 闲时巡检。
+// Start 恢复生效的周期计划、尚未触发的一次性计划及闲时巡检。
 func (s *Scheduler) Start(ctx context.Context) error {
-	pending, err := s.taskRepo.ListPending(ctx)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.stopped || s.ctx != nil {
+		return fmt.Errorf("任务调度器已启动")
+	}
+	if err := s.taskRepo.RecoverInterrupted(ctx); err != nil {
+		return err
+	}
+	plans, err := s.taskRepo.ListScheduled(ctx)
 	if err != nil {
-		return fmt.Errorf("load pending tasks: %w", err)
+		return fmt.Errorf("load schedules: %w", err)
 	}
 
+	s.ctx, s.cancel = context.WithCancel(ctx)
 	now := time.Now()
-	for i := range pending {
-		t := pending[i]
-		switch t.Type {
+	for _, plan := range plans {
+		switch plan.Type {
 		case storage.TaskCron:
-			if err := s.registerCron(ctx, &t); err != nil {
-				log.Printf("[scheduler] restore cron task %s failed: %v", t.ID, err)
+			schedule, err := cron.ParseStandard(plan.ScheduleCron)
+			if err != nil {
+				log.Printf("[scheduler] restore cron task %s failed: %v", plan.ID, err)
+				continue
 			}
+			s.registerCron(plan.ID, schedule)
 		case storage.TaskOnce:
-			if t.NextRunAt != nil {
-				if t.NextRunAt.Before(now.Add(-defaultCoalesceWindow)) {
-					continue // 错过太久，不补跑
-				}
-				delay := time.Until(*t.NextRunAt)
-				if delay < 0 {
-					delay = 0 // 错过不久：立即补跑（coalesce）
-				}
-				s.registerOnce(&t, delay)
+			if plan.NextRunAt != nil && !plan.NextRunAt.Before(now.Add(-defaultCoalesceWindow)) {
+				s.registerOnce(plan.ID, time.Until(*plan.NextRunAt))
 			}
-		case storage.TaskIdle:
-			// 闲时任务由巡检循环处理，无需注册
 		}
 	}
-	log.Printf("[scheduler] restored %d pending tasks", len(pending))
 
 	s.cron.Start()
-	go s.idleLoop(ctx)
+	s.workers.Add(1)
+	go func() {
+		defer s.workers.Done()
+		s.idleLoop(s.ctx)
+	}()
 	return nil
 }
 
-// Stop 停止调度器（幂等）。
+// Stop 停止接收新回调并取消已启动的调度任务，保留仍生效的周期计划。
 func (s *Scheduler) Stop() {
 	s.stopOnce.Do(func() {
-		close(s.stopCh)
-		s.cron.Stop()
+		s.mu.Lock()
+		s.stopped = true
+		if s.cancel != nil {
+			s.cancel()
+		}
 		for _, timer := range s.onceTimers {
 			timer.Stop()
 		}
+		clear(s.onceTimers)
+		s.mu.Unlock()
+		<-s.cron.Stop().Done()
+		s.workers.Wait()
 	})
 }
 
-// AddCronTask 创建 cron 定时任务。
+// AddCronTask 创建与最近一次执行状态独立的周期计划。
 func (s *Scheduler) AddCronTask(ctx context.Context, conversationID, prompt, cronExpr, presetID string) (*storage.Task, error) {
-	if _, err := cron.ParseStandard(cronExpr); err != nil {
+	schedule, err := cron.ParseStandard(cronExpr)
+	if err != nil {
 		return nil, fmt.Errorf("cron 表达式无效: %w", err)
 	}
-	t := &storage.Task{
+	next := schedule.Next(time.Now()).UTC()
+	plan := &storage.Task{
 		Type:           storage.TaskCron,
-		Status:         storage.TaskPending,
 		ConversationID: conversationID,
 		PresetID:       presetID,
 		Prompt:         prompt,
 		ScheduleCron:   cronExpr,
+		NextRunAt:      &next,
 	}
-	if err := s.taskRepo.Create(ctx, t); err != nil {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.createPlan(ctx, plan); err != nil {
 		return nil, err
 	}
-	if err := s.registerCron(ctx, t); err != nil {
-		return nil, err
-	}
-	return t, nil
+	s.registerCron(plan.ID, schedule)
+	return plan, nil
 }
 
-// AddOnceTask 创建一次性任务（runAt 触发，过期立即触发）。
+// AddOnceTask 根据指定时间登记一次运行，过期立即触发。
 func (s *Scheduler) AddOnceTask(ctx context.Context, conversationID, prompt string, runAt time.Time, presetID string) (*storage.Task, error) {
-	t := &storage.Task{
+	runAt = runAt.UTC()
+	plan := &storage.Task{
 		Type:           storage.TaskOnce,
-		Status:         storage.TaskPending,
 		ConversationID: conversationID,
 		PresetID:       presetID,
 		Prompt:         prompt,
 		NextRunAt:      &runAt,
 	}
-	if err := s.taskRepo.Create(ctx, t); err != nil {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.createPlan(ctx, plan); err != nil {
 		return nil, err
 	}
-	delay := time.Until(runAt)
-	if delay < 0 {
-		delay = 0
-	}
-	s.registerOnce(t, delay)
-	return t, nil
+	s.registerOnce(plan.ID, time.Until(runAt))
+	return plan, nil
 }
 
-// AddIdleTask 创建闲时任务（系统空闲 ≥5 分钟时执行一次）。
+// AddIdleTask 只在系统空闲达到阈值时投递一次任务。
 func (s *Scheduler) AddIdleTask(ctx context.Context, conversationID, prompt, presetID string) (*storage.Task, error) {
-	t := &storage.Task{
+	plan := &storage.Task{
 		Type:           storage.TaskIdle,
-		Status:         storage.TaskPending,
 		ConversationID: conversationID,
 		PresetID:       presetID,
 		Prompt:         prompt,
 		IdleOnly:       true,
 	}
-	if err := s.taskRepo.Create(ctx, t); err != nil {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.createPlan(ctx, plan); err != nil {
 		return nil, err
 	}
-	return t, nil
+	return plan, nil
 }
 
-// registerCron 注册 cron 条目。
-func (s *Scheduler) registerCron(ctx context.Context, t *storage.Task) error {
-	entryID, err := s.cron.AddFunc(t.ScheduleCron, func() {
-		s.fire(t)
-	})
-	if err != nil {
-		return err
+func (s *Scheduler) createPlan(ctx context.Context, plan *storage.Task) error {
+	if s.ctx == nil || s.ctx.Err() != nil {
+		return fmt.Errorf("任务调度器未运行")
 	}
-	s.entries[t.ID] = entryID
-	return nil
+	if strings.TrimSpace(plan.Prompt) == "" {
+		return fmt.Errorf("任务提示词不能为空")
+	}
+	if _, err := s.convRepo.Get(ctx, plan.ConversationID); err != nil {
+		return fmt.Errorf("读取任务目标会话: %w", err)
+	}
+	return s.taskRepo.Create(ctx, plan)
 }
 
-// registerOnce 注册一次性定时器。
-func (s *Scheduler) registerOnce(t *storage.Task, delay time.Duration) {
-	timer := time.AfterFunc(delay, func() {
-		s.fire(t)
-		s.taskRepo.UpdateStatus(context.Background(), t.ID, storage.TaskDone, "")
-		delete(s.onceTimers, t.ID)
+func (s *Scheduler) registerCron(id string, schedule cron.Schedule) {
+	s.entries[id] = s.cron.Schedule(schedule, cron.FuncJob(func() {
+		s.fire(id, schedule)
+	}))
+}
+
+func (s *Scheduler) registerOnce(id string, delay time.Duration) {
+	s.onceTimers[id] = time.AfterFunc(delay, func() {
+		s.mu.Lock()
+		delete(s.onceTimers, id)
+		s.mu.Unlock()
+		s.fire(id, nil)
 	})
-	s.onceTimers[t.ID] = timer
 }
 
-// idleLoop 闲时巡检：空闲超阈值时触发一个待执行的 idle 任务。
+// Remove 注销已取消或删除的计划；数据库认领仍会校验已派发的回调。
+func (s *Scheduler) Remove(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if entry, ok := s.entries[id]; ok {
+		s.cron.Remove(entry)
+		delete(s.entries, id)
+	}
+	if timer, ok := s.onceTimers[id]; ok {
+		timer.Stop()
+		delete(s.onceTimers, id)
+	}
+}
+
 func (s *Scheduler) idleLoop(ctx context.Context) {
 	ticker := time.NewTicker(idlePollInterval)
 	defer ticker.Stop()
 	for {
 		select {
-		case <-s.stopCh:
+		case <-ctx.Done():
 			return
 		case <-ticker.C:
 			if IdleDuration() < idleThreshold {
@@ -190,22 +223,34 @@ func (s *Scheduler) idleLoop(ctx context.Context) {
 			}
 			tasks, err := s.taskRepo.List(ctx, storage.TaskIdle)
 			if err != nil {
+				log.Printf("[scheduler] list idle tasks: %v", err)
 				continue
 			}
-			for i := range tasks {
-				t := tasks[i]
-				if t.Status != storage.TaskPending {
-					continue
+			for _, plan := range tasks {
+				if plan.Status == storage.TaskPending {
+					s.fire(plan.ID, nil)
+					break // 每次巡检只触发一个，避免堆积。
 				}
-				s.fire(&t)
-				break // 每次巡检只触发一个，避免堆积
 			}
 		}
 	}
 }
 
-// fire 触发任务执行（经 Manager 以后台任务方式运行，复用同一任务记录）。
-func (s *Scheduler) fire(task *storage.Task) {
-	log.Printf("[scheduler] firing task %s (%s)", task.ID, task.Type)
-	s.manager.RunTask(task)
+func (s *Scheduler) fire(id string, schedule cron.Schedule) {
+	s.mu.Lock()
+	ctx := s.ctx
+	if ctx == nil || ctx.Err() != nil {
+		s.mu.Unlock()
+		return
+	}
+	s.workers.Add(1)
+	s.mu.Unlock()
+	defer s.workers.Done()
+
+	trigger := &scheduleTrigger{at: time.Now()}
+	if schedule != nil {
+		upcoming := schedule.Next(trigger.at).UTC()
+		trigger.next = &upcoming
+	}
+	s.manager.runTask(ctx, id, "", trigger)
 }

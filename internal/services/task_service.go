@@ -11,18 +11,19 @@ import (
 
 // TaskDTO 返回给前端的任务信息。
 type TaskDTO struct {
-	ID            string  `json:"id"`
-	Type          string  `json:"type"`
-	Status        string  `json:"status"`
-	RunID         string  `json:"runId"`
-	PresetID      string  `json:"presetId"`
-	Prompt        string  `json:"prompt"`
-	ScheduleCron  string  `json:"scheduleCron"`
-	IdleOnly      bool    `json:"idleOnly"`
-	ResultSummary string  `json:"resultSummary"`
-	NextRunAt     *string `json:"nextRunAt"`
-	CreatedAt     string  `json:"createdAt"`
-	FinishedAt    *string `json:"finishedAt"`
+	ID             string  `json:"id"`
+	Type           string  `json:"type"`
+	Status         string  `json:"status"`
+	RunID          string  `json:"runId"`
+	PresetID       string  `json:"presetId"`
+	Prompt         string  `json:"prompt"`
+	ScheduleCron   string  `json:"scheduleCron"`
+	ScheduleActive bool    `json:"scheduleActive"`
+	IdleOnly       bool    `json:"idleOnly"`
+	ResultSummary  string  `json:"resultSummary"`
+	NextRunAt      *string `json:"nextRunAt"`
+	CreatedAt      string  `json:"createdAt"`
+	FinishedAt     *string `json:"finishedAt"`
 }
 
 // TaskService 任务中心 API。
@@ -52,7 +53,11 @@ func (s *TaskService) ListTasks(typeFilter string) ([]TaskDTO, error) {
 
 // CancelTask 取消任务。
 func (s *TaskService) CancelTask(taskID string) error {
-	return s.manager.Cancel(context.Background(), taskID)
+	if err := s.manager.Cancel(context.Background(), taskID); err != nil {
+		return err
+	}
+	s.scheduler.Remove(taskID)
+	return nil
 }
 
 // RunBackgroundNow 立即把一段提示词投递为后台任务。
@@ -67,16 +72,17 @@ func (s *TaskService) RunBackgroundNow(conversationID, prompt, modelRef, presetI
 
 func toTaskDTO(t *storage.Task) TaskDTO {
 	dto := TaskDTO{
-		ID:            t.ID,
-		Type:          t.Type,
-		Status:        t.Status,
-		RunID:         t.RunID,
-		PresetID:      t.PresetID,
-		Prompt:        t.Prompt,
-		ScheduleCron:  t.ScheduleCron,
-		IdleOnly:      t.IdleOnly,
-		ResultSummary: t.ResultSummary,
-		CreatedAt:     t.CreatedAt.Format("2006-01-02 15:04"),
+		ID:             t.ID,
+		Type:           t.Type,
+		Status:         t.Status,
+		RunID:          t.RunID,
+		PresetID:       t.PresetID,
+		Prompt:         t.Prompt,
+		ScheduleCron:   t.ScheduleCron,
+		ScheduleActive: t.ScheduleActive,
+		IdleOnly:       t.IdleOnly,
+		ResultSummary:  t.ResultSummary,
+		CreatedAt:      t.CreatedAt.Format("2006-01-02 15:04"),
 	}
 	if t.NextRunAt != nil {
 		v := t.NextRunAt.Format("2006-01-02 15:04")
@@ -123,7 +129,11 @@ func (s *TaskService) CreateIdleTask(conversationID, prompt, presetID string) (*
 	return &dto, nil
 }
 
-// DeleteTask 删除任务（调度条目一并清理由重启恢复处理）。
+// DeleteTask 删除任务并注销相应调度回调。
 func (s *TaskService) DeleteTask(taskID string) error {
-	return s.taskRepo.Delete(context.Background(), taskID)
+	if err := s.manager.Delete(context.Background(), taskID); err != nil {
+		return err
+	}
+	s.scheduler.Remove(taskID)
+	return nil
 }

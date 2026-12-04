@@ -20,6 +20,7 @@ type Task struct {
 	PresetID       string
 	Prompt         string
 	ScheduleCron   string
+	ScheduleActive bool
 	IdleOnly       bool
 	ResultSummary  string
 	NextRunAt      *time.Time
@@ -61,10 +62,11 @@ func (r *TaskRepo) Create(ctx context.Context, t *Task) error {
 	if t.PresetID == "" {
 		t.PresetID = "standard"
 	}
+	t.ScheduleActive = t.Type == TaskCron && t.Status != TaskCancelled
 	_, err := r.db.ExecContext(ctx, `INSERT INTO tasks
-		(id, type, status, conversation_id, run_id, preset_id, prompt, schedule_cron, idle_only, result_summary, next_run_at, created_at, finished_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		t.ID, t.Type, t.Status, t.ConversationID, t.RunID, t.PresetID, t.Prompt, t.ScheduleCron, t.IdleOnly,
+		(id, type, status, conversation_id, run_id, preset_id, prompt, schedule_cron, schedule_active, idle_only, result_summary, next_run_at, created_at, finished_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		t.ID, t.Type, t.Status, t.ConversationID, t.RunID, t.PresetID, t.Prompt, t.ScheduleCron, t.ScheduleActive, t.IdleOnly,
 		t.ResultSummary, t.NextRunAt, t.CreatedAt, t.FinishedAt)
 	if err != nil {
 		return fmt.Errorf("insert task: %w", err)
@@ -74,7 +76,7 @@ func (r *TaskRepo) Create(ctx context.Context, t *Task) error {
 
 // Get 按 ID 查任务；不存在返回 ErrNotFound。
 func (r *TaskRepo) Get(ctx context.Context, id string) (*Task, error) {
-	row := r.db.QueryRowContext(ctx, taskColumns+` FROM tasks WHERE id = ?`, id)
+	row := r.db.QueryRowContext(ctx, `SELECT `+taskColumns+` FROM tasks WHERE id = ?`, id)
 	return scanTask(row)
 }
 
@@ -85,9 +87,9 @@ func (r *TaskRepo) List(ctx context.Context, typeFilter string) ([]Task, error) 
 		err  error
 	)
 	if typeFilter != "" {
-		rows, err = r.db.QueryContext(ctx, taskColumns+` FROM tasks WHERE type = ? ORDER BY created_at DESC`, typeFilter)
+		rows, err = r.db.QueryContext(ctx, `SELECT `+taskColumns+` FROM tasks WHERE type = ? ORDER BY created_at DESC`, typeFilter)
 	} else {
-		rows, err = r.db.QueryContext(ctx, taskColumns+` FROM tasks ORDER BY created_at DESC`)
+		rows, err = r.db.QueryContext(ctx, `SELECT `+taskColumns+` FROM tasks ORDER BY created_at DESC`)
 	}
 	if err != nil {
 		return nil, err
@@ -104,9 +106,10 @@ func (r *TaskRepo) List(ctx context.Context, typeFilter string) ([]Task, error) 
 	return out, rows.Err()
 }
 
-// ListPending 返回待触发任务（调度器启动恢复用）。
-func (r *TaskRepo) ListPending(ctx context.Context) ([]Task, error) {
-	rows, err := r.db.QueryContext(ctx, taskColumns+` FROM tasks WHERE status = ? ORDER BY created_at DESC`, TaskPending)
+// ListScheduled 恢复生效中的周期计划及尚未触发的一次性计划。
+func (r *TaskRepo) ListScheduled(ctx context.Context) ([]Task, error) {
+	rows, err := r.db.QueryContext(ctx, `SELECT `+taskColumns+` FROM tasks
+		WHERE schedule_active = 1 OR (status = ? AND type IN (?, ?)) ORDER BY created_at DESC`, TaskPending, TaskIdle, TaskOnce)
 	if err != nil {
 		return nil, err
 	}
@@ -122,14 +125,72 @@ func (r *TaskRepo) ListPending(ctx context.Context) ([]Task, error) {
 	return out, rows.Err()
 }
 
-// UpdateStatus 更新任务状态与运行 ID。
-func (r *TaskRepo) UpdateStatus(ctx context.Context, id, status, runID string) error {
-	res, err := r.db.ExecContext(ctx, `UPDATE tasks SET status = ?, run_id = ? WHERE id = ?`, status, runID, id)
+// ClaimScheduled 原子认领一次触发，防止取消后的回调、重复触发或周期重入启动模型。
+func (r *TaskRepo) ClaimScheduled(ctx context.Context, id string, at time.Time, next *time.Time) (*Task, error) {
+	// 周期时间统一写入 UTC，cron 的秒级精度不依赖 SQLite 驱动追加的时区后缀。
+	return scanTask(r.db.QueryRowContext(ctx, `UPDATE tasks
+		SET status = ?, run_id = '', finished_at = NULL, result_summary = '', next_run_at = ?
+		WHERE id = ? AND status <> ? AND (
+			(type = ? AND schedule_active = 1 AND (next_run_at IS NULL OR julianday(substr(next_run_at, 1, 19)) <= julianday(?)))
+			OR (type IN (?, ?) AND status = ?)
+		) RETURNING `+taskColumns,
+		TaskRunning, next, id, TaskRunning, TaskCron, at.UTC().Format(time.DateTime), TaskIdle, TaskOnce, TaskPending))
+}
+
+// AttachRun 关联实际运行 ID，供取消操作准确定位正在执行的 Agent Run。
+func (r *TaskRepo) AttachRun(ctx context.Context, id, runID string) error {
+	res, err := r.db.ExecContext(ctx, `UPDATE tasks SET run_id = ?
+		WHERE id = ? AND status = ? AND COALESCE(run_id, '') = ''`, runID, id, TaskRunning)
 	if err != nil {
-		return err
+		return fmt.Errorf("attach task run: %w", err)
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("count attached task runs: %w", err)
+	}
+	if n == 0 {
 		return ErrNotFound
+	}
+	return nil
+}
+
+// CompleteRun 只允许当前运行写终态，避免晚到结果覆盖用户取消或另一轮结果。
+func (r *TaskRepo) CompleteRun(ctx context.Context, id, runID, status, summary string) (bool, error) {
+	res, err := r.db.ExecContext(ctx, `UPDATE tasks SET status = ?, result_summary = ?, finished_at = ?
+		WHERE id = ? AND status = ? AND COALESCE(run_id, '') = ?`,
+		status, summary, time.Now().UTC(), id, TaskRunning, runID)
+	if err != nil {
+		return false, fmt.Errorf("complete task run: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("count completed task runs: %w", err)
+	}
+	return n > 0, nil
+}
+
+// Cancel 禁用周期计划并取消待执行或正在运行的任务，保留已结束周期的上次结果。
+func (r *TaskRepo) Cancel(ctx context.Context, id string) (*Task, error) {
+	return scanTask(r.db.QueryRowContext(ctx, `UPDATE tasks SET
+		status = CASE WHEN status IN (?, ?) THEN ? ELSE status END,
+		result_summary = CASE WHEN status IN (?, ?) THEN ? ELSE result_summary END,
+		finished_at = CASE WHEN status IN (?, ?) THEN ? ELSE finished_at END,
+		next_run_at = NULL, schedule_active = 0
+		WHERE id = ? AND (status IN (?, ?) OR schedule_active = 1) RETURNING `+taskColumns,
+		TaskPending, TaskRunning, TaskCancelled,
+		TaskPending, TaskRunning, "已被用户取消",
+		TaskPending, TaskRunning, time.Now().UTC(),
+		id, TaskPending, TaskRunning))
+}
+
+// RecoverInterrupted 标记未提交终态的任务，保留周期计划下一次触发的资格。
+func (r *TaskRepo) RecoverInterrupted(ctx context.Context) error {
+	_, err := r.db.ExecContext(ctx, `UPDATE tasks SET status = ?, result_summary = ?, finished_at = ?
+		WHERE status = ? AND NOT EXISTS (
+			SELECT 1 FROM messages WHERE run_id = tasks.run_id AND status = ?
+		)`, TaskError, "任务在上次应用退出时中断", time.Now().UTC(), TaskRunning, StatusStreaming)
+	if err != nil {
+		return fmt.Errorf("recover interrupted tasks: %w", err)
 	}
 	return nil
 }
@@ -148,23 +209,11 @@ func (r *TaskRepo) Finish(ctx context.Context, id, status, summary string) error
 	return nil
 }
 
-// SetNextRunAt 更新下次触发时间（调度器用）。
-func (r *TaskRepo) SetNextRunAt(ctx context.Context, id string, at *time.Time) error {
-	res, err := r.db.ExecContext(ctx, `UPDATE tasks SET next_run_at = ? WHERE id = ?`, at, id)
-	if err != nil {
-		return err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrNotFound
-	}
-	return nil
-}
-
-const taskColumns = `SELECT id, type, status, conversation_id, run_id, preset_id, prompt, schedule_cron, idle_only, result_summary, next_run_at, created_at, finished_at`
+const taskColumns = `id, type, status, conversation_id, COALESCE(run_id, ''), preset_id, prompt, schedule_cron, schedule_active, idle_only, result_summary, next_run_at, created_at, finished_at`
 
 func scanTask(row interface{ Scan(...any) error }) (*Task, error) {
 	var t Task
-	if err := row.Scan(&t.ID, &t.Type, &t.Status, &t.ConversationID, &t.RunID, &t.PresetID, &t.Prompt, &t.ScheduleCron,
+	if err := row.Scan(&t.ID, &t.Type, &t.Status, &t.ConversationID, &t.RunID, &t.PresetID, &t.Prompt, &t.ScheduleCron, &t.ScheduleActive,
 		&t.IdleOnly, &t.ResultSummary, &t.NextRunAt, &t.CreatedAt, &t.FinishedAt); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
@@ -174,14 +223,7 @@ func scanTask(row interface{ Scan(...any) error }) (*Task, error) {
 	return &t, nil
 }
 
-// Delete 删除任务。
-func (r *TaskRepo) Delete(ctx context.Context, id string) error {
-	res, err := r.db.ExecContext(ctx, `DELETE FROM tasks WHERE id = ?`, id)
-	if err != nil {
-		return err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrNotFound
-	}
-	return nil
+// Delete 删除任务，返回被删除记录以便管理器取消可能仍在执行的 Run。
+func (r *TaskRepo) Delete(ctx context.Context, id string) (*Task, error) {
+	return scanTask(r.db.QueryRowContext(ctx, `DELETE FROM tasks WHERE id = ? RETURNING `+taskColumns, id))
 }

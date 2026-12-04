@@ -6,9 +6,15 @@ import { TaskService, type TaskDTO } from '@/api'
 export const useTaskStore = defineStore('task', () => {
   const tasks = ref<TaskDTO[]>([])
   const loaded = ref(false)
+  let currentFilter = ''
+  let loadSequence = 0
 
-  async function load(typeFilter = '') {
-    tasks.value = await TaskService.ListTasks(typeFilter)
+  async function load(typeFilter = currentFilter) {
+    currentFilter = typeFilter
+    const sequence = ++loadSequence
+    const rows = await TaskService.ListTasks(typeFilter)
+    if (sequence !== loadSequence) return
+    tasks.value = rows
     loaded.value = true
   }
 
@@ -22,18 +28,18 @@ export const useTaskStore = defineStore('task', () => {
     await load()
   }
 
-  async function createCron(conversationId: string, prompt: string, cronExpr: string) {
-    await TaskService.CreateCronTask(conversationId, prompt, cronExpr, 'standard')
+  async function createCron(conversationId: string, prompt: string, cronExpr: string, presetId: string) {
+    await TaskService.CreateCronTask(conversationId, prompt, cronExpr, presetId)
     await load()
   }
 
-  async function createOnce(conversationId: string, prompt: string, runAtISO: string) {
-    await TaskService.CreateOnceTask(conversationId, prompt, runAtISO, 'standard')
+  async function createOnce(conversationId: string, prompt: string, runAtISO: string, presetId: string) {
+    await TaskService.CreateOnceTask(conversationId, prompt, runAtISO, presetId)
     await load()
   }
 
-  async function createIdle(conversationId: string, prompt: string) {
-    await TaskService.CreateIdleTask(conversationId, prompt, 'standard')
+  async function createIdle(conversationId: string, prompt: string, presetId: string) {
+    await TaskService.CreateIdleTask(conversationId, prompt, presetId)
     await load()
   }
 
