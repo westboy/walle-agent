@@ -29,6 +29,7 @@
 - 绑定 / wails3 generate bindings / frontend/bindings / 禁止手改
 - Wails / main.go / 服务注册 / 启动顺序 / 崩溃恢复
 - 测试 / 单元测试 / E2E / mock OpenAI / fake 模型 / WALLE_DATA_DIR / 禁止反射 private
+- 工作项 / workitem / TaskCreate / TaskList / TaskGet / TaskUpdate
 - go build / go vet / go test / npm run build / gofmt
 - 安全 / Keychain / 日志脱敏 / ResolvePath / workspace / 审批链 / Hook 超时
 - Git / Conventional Commits / type / scope / 原子提交 / 禁止 --no-verify / 禁止 force push

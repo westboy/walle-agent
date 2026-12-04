@@ -32,6 +32,7 @@ walle-agent/
 └── internal/
     ├── services/                # Wails Services（编排层，不写业务逻辑）
     ├── agent/                   # Agent 运行时：Engine / Goal / 子智能体 / 预设
+    ├── workitem/                # Agent 内部任务清单：Run 级持久化与 Task 工具领域逻辑
     ├── artifact/                # 产物领域：长文档/代码/HTML 版本化存储与事件
     ├── app/                     # 应用装配：依赖创建、生命周期、GUI/Headless 入口
     ├── notify/                  # OS 级系统通知（Windows go-toast；其余平台 no-op）
@@ -60,6 +61,7 @@ walle-agent/
 | `artifact` | 产物领域：长文档/代码/HTML 的版本化存储与 artifact_* 事件 | 执行产物内容、直接 SQL（经 storage.ArtifactRepo） |
 | `services` | Wails Service：参数校验、DTO 转换、调用领域包 | 直接 SQL、直接调模型、写领域规则 |
 | `agent` | Run 生命周期、ReAct 循环、预设、Goal/子智能体 | import `services`、直接 SQL |
+| `workitem` | Agent 内部任务清单、Run 级持久化与状态校验 | 直接 SQL、跨 Run 访问 |
 | `provider` | ChatModel 创建/缓存/连通性测试 | 知悉会话概念 |
 | `tools` | 工具注册、白名单、审批、守卫链 | 调用模型、直接 SQL |
 | `tools/builtin` | 单个工具实现（InvokableTool） | 跨工具共享状态 |
