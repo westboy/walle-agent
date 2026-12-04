@@ -82,3 +82,27 @@ func TestBusConcurrent(t *testing.T) {
 		t.Fatalf("event count mismatch: received %d + dropped %d != 1000", got, bus.Dropped("conc"))
 	}
 }
+
+func TestBusConcurrentUnsubscribe(t *testing.T) {
+	bus := New(16)
+	var publishing sync.WaitGroup
+	start := make(chan struct{})
+	for range 4 {
+		publishing.Add(1)
+		go func() {
+			defer publishing.Done()
+			<-start
+			for range 100 {
+				bus.Publish("events", "delta")
+			}
+		}()
+	}
+	_, unsubscribe := bus.Subscribe("events")
+	close(start)
+	unsubscribe()
+	for range 100 {
+		_, stop := bus.Subscribe("events")
+		stop()
+	}
+	publishing.Wait()
+}

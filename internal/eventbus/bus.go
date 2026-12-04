@@ -28,18 +28,21 @@ func New(bufferSize int) *Bus {
 
 // Publish 向 topic 的所有订阅者投递 payload。
 func (b *Bus) Publish(topic string, payload any) {
-	b.mu.RLock()
-	subs := b.subscribers[topic]
-	b.mu.RUnlock()
-	for _, ch := range subs {
+	b.mu.Lock()
+	var dropped int64
+	for _, ch := range b.subscribers[topic] {
 		select {
 		case ch <- payload:
 		default:
-			b.mu.Lock()
-			b.dropped[topic]++
-			b.mu.Unlock()
-			log.Printf("[eventbus] dropped event on topic %q (slow subscriber)", topic)
+			dropped++
 		}
+	}
+	if dropped > 0 {
+		b.dropped[topic] += dropped
+	}
+	b.mu.Unlock()
+	if dropped > 0 {
+		log.Printf("[eventbus] dropped %d event deliveries on topic %q (slow subscriber)", dropped, topic)
 	}
 }
 
