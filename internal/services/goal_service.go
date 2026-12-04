@@ -3,6 +3,8 @@ package services
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"strings"
 	"time"
 
 	"walle-agent/internal/agent"
@@ -15,6 +17,11 @@ type GoalDTO struct {
 	ConversationID string    `json:"conversationId"`
 	Objective      string    `json:"objective"`
 	Criterion      string    `json:"criterion"`
+	PresetID       string    `json:"presetId"`
+	ModelRef       string    `json:"modelRef"`
+	MaxTurns       int       `json:"maxTurns"`
+	MaxTokens      int       `json:"maxTokens"`
+	MaxDurationMin int       `json:"maxDurationMin"`
 	Status         string    `json:"status"`
 	Turn           int       `json:"turn"`
 	InputTokens    int       `json:"inputTokens"`
@@ -29,6 +36,8 @@ type StartGoalInput struct {
 	ConversationID string `json:"conversationId"`
 	Objective      string `json:"objective"`
 	Criterion      string `json:"criterion"`
+	PresetID       string `json:"presetId"`
+	ModelRef       string `json:"modelRef"`
 	MaxTurns       int    `json:"maxTurns"`
 	MaxTokens      int    `json:"maxTokens"`
 	MaxDurationMin int    `json:"maxDurationMin"`
@@ -47,6 +56,10 @@ func NewGoalService(goalEngine *agent.GoalEngine, goalRepo *storage.GoalRepo) *G
 
 // Start 创建并启动目标（异步循环）。
 func (s *GoalService) Start(in StartGoalInput) (*GoalDTO, error) {
+	criterion := strings.TrimSpace(in.Criterion)
+	if criterion == "" {
+		return nil, errors.New("请填写用于验收的完成标准")
+	}
 	budget := agent.DefaultGoalBudget()
 	if in.MaxTurns > 0 {
 		budget.MaxTurns = in.MaxTurns
@@ -54,14 +67,23 @@ func (s *GoalService) Start(in StartGoalInput) (*GoalDTO, error) {
 	if in.MaxTokens > 0 {
 		budget.MaxTokens = in.MaxTokens
 	}
+	if in.MaxDurationMin > int(time.Duration(1<<63-1)/time.Minute) {
+		return nil, errors.New("目标时长超过支持范围")
+	}
 	if in.MaxDurationMin > 0 {
 		budget.MaxDurationMs = int64(in.MaxDurationMin) * 60 * 1000
 	}
-	goal, err := s.goalEngine.Start(context.Background(), in.ConversationID, in.Objective, in.Criterion, budget)
+	goal, err := s.goalEngine.StartWithOptions(context.Background(), in.ConversationID, in.Objective, criterion, budget,
+		agent.GoalOptions{PresetID: in.PresetID, ModelRef: in.ModelRef})
 	if err != nil {
 		return nil, err
 	}
 	return toGoalDTO(goal), nil
+}
+
+// Confirm 在用户核验结果后将待验收目标标为达成。
+func (s *GoalService) Confirm(goalID string) error {
+	return s.goalEngine.Confirm(context.Background(), goalID)
 }
 
 // List 返回会话的全部目标（新到旧）。
@@ -94,14 +116,26 @@ func (s *GoalService) Cancel(goalID string) error {
 
 // toGoalDTO 转换并解析进度 JSON。
 func toGoalDTO(g *storage.Goal) *GoalDTO {
+	budget := agent.DecodeGoalBudget(g.BudgetJSON)
 	dto := &GoalDTO{
 		ID:             g.ID,
 		ConversationID: g.ConversationID,
 		Objective:      g.Objective,
 		Criterion:      g.Criterion,
+		MaxTurns:       budget.MaxTurns,
+		MaxTokens:      budget.MaxTokens,
+		MaxDurationMin: int(budget.MaxDurationMs / 60000),
 		Status:         g.Status,
 		CreatedAt:      g.CreatedAt,
 		UpdatedAt:      g.UpdatedAt,
+	}
+	var execution struct {
+		ModelRef string              `json:"modelRef"`
+		Preset   struct{ ID string } `json:"preset"`
+	}
+	if json.Unmarshal([]byte(g.ExecutionJSON), &execution) == nil {
+		dto.ModelRef = execution.ModelRef
+		dto.PresetID = execution.Preset.ID
 	}
 	var progress struct {
 		Turn         int    `json:"turn"`

@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -18,18 +20,27 @@ import (
 	"github.com/cloudwego/eino/schema"
 )
 
+const compareWorkspaceNote = "local compare test workspace note"
+
 // compareFakeModel 按模型 ID 返回固定回答的假模型；
 // fail 为真时返回错误（模拟单模型故障）；onEnter 在 Generate 入口调用（并行性屏障）。
 type compareFakeModel struct {
-	modelID string
-	fail    bool
-	usage   bool
-	onEnter func()
+	modelID     string
+	fail        bool
+	usage       bool
+	rejectTools bool
+	onEnter     func()
+	onGenerate  func(context.Context, []*schema.Message) error
 }
 
 func (m *compareFakeModel) Generate(ctx context.Context, in []*schema.Message, opts ...model.Option) (*schema.Message, error) {
 	if m.onEnter != nil {
 		m.onEnter()
+	}
+	if m.onGenerate != nil {
+		if err := m.onGenerate(ctx, in); err != nil {
+			return nil, err
+		}
 	}
 	if m.fail {
 		return nil, fmt.Errorf("模型 %s 模拟故障", m.modelID)
@@ -50,6 +61,9 @@ func (m *compareFakeModel) Stream(ctx context.Context, in []*schema.Message, opt
 }
 
 func (m *compareFakeModel) WithTools(toolInfos []*schema.ToolInfo) (model.ToolCallingChatModel, error) {
+	if m.rejectTools && len(toolInfos) > 0 {
+		return nil, fmt.Errorf("对比不能向模型绑定工具")
+	}
 	return m, nil
 }
 
@@ -86,11 +100,16 @@ func setupCompare(t *testing.T, factory func(providerID, modelID string) (model.
 			t.Fatalf("register %s: %v", e.Name, err)
 		}
 	}
+	workspace := t.TempDir()
+	if err := os.WriteFile(filepath.Join(workspace, "AGENTS.md"), []byte(compareWorkspaceNote), 0o600); err != nil {
+		t.Fatalf("write workspace note: %v", err)
+	}
 	engine := agent.NewEngine(agent.EngineDeps{
 		Bus: bus, ConvRepo: convRepo, MsgRepo: msgRepo,
 		ToolReg:      toolReg,
 		Approval:     tools.NewApprovalManager(bus),
 		ModelFactory: factory,
+		Workspace:    workspace,
 	})
 	return NewCompareService(engine, convRepo, msgRepo), convRepo, msgRepo
 }
@@ -98,7 +117,7 @@ func setupCompare(t *testing.T, factory func(providerID, modelID string) (model.
 // TestCompareFanout 验证并行 fan-out：N 个模型同时在场才放行（屏障），
 // 影子会话 archived=1 且同组不出列表，主会话只落 user 消息，各槽位回答/token 齐全。
 func TestCompareFanout(t *testing.T) {
-	const arrivals = 3
+	const arrivals = MaxCompareModels
 	arrived := make(chan string, arrivals)
 	release := make(chan struct{})
 	svc, convRepo, msgRepo := setupCompare(t, func(providerID, modelID string) (model.ToolCallingChatModel, error) {
@@ -107,7 +126,7 @@ func TestCompareFanout(t *testing.T) {
 			usage:   true,
 			onEnter: func() {
 				arrived <- modelID
-				<-release // 三个模型必须同时在飞，才算并行 fan-out
+				<-release // 四路模型必须同时在飞，才算并行 fan-out
 			},
 		}, nil
 	})
@@ -116,7 +135,10 @@ func TestCompareFanout(t *testing.T) {
 	if err := convRepo.Create(context.Background(), conv); err != nil {
 		t.Fatal(err)
 	}
-	refs := []string{agent.MakeModelRef("p1", "m1"), agent.MakeModelRef("p1", "m2"), agent.MakeModelRef("p2", "m3")}
+	refs := []string{
+		agent.MakeModelRef("p1", "m1"), agent.MakeModelRef("p1", "m2"),
+		agent.MakeModelRef("p2", "m3"), agent.MakeModelRef("p2", "m4"),
+	}
 
 	type outcome struct {
 		slots []CompareSlot
@@ -128,7 +150,7 @@ func TestCompareFanout(t *testing.T) {
 		done <- outcome{slots, err}
 	}()
 
-	// 屏障：收满 3 个模型到达才放行；非并行则超时失败
+	// 屏障：收满四路模型到达才放行；非并行则超时失败
 	got := make(map[string]bool, arrivals)
 	timeout := time.After(10 * time.Second)
 	for i := 0; i < arrivals; i++ {
@@ -150,7 +172,7 @@ func TestCompareFanout(t *testing.T) {
 	}
 
 	// 槽位顺序与入参一致；各自回答/token 齐全
-	wantModels := []string{"m1", "m2", "m3"}
+	wantModels := []string{"m1", "m2", "m3", "m4"}
 	groupID := ""
 	for i, slot := range out.slots {
 		if slot.ModelName != wantModels[i] {
@@ -276,6 +298,13 @@ func TestCompareAdopt(t *testing.T) {
 		t.Fatalf("CompareModels: %v", err)
 	}
 	picked := slots[1]
+	other := &storage.Conversation{Title: "其他会话", ModelID: refs[0]}
+	if err := convRepo.Create(context.Background(), other); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.AdoptComparison(other.ID, picked.ConversationID); err == nil {
+		t.Fatal("接力不应接受其他会话的影子回答")
+	}
 
 	res, err := svc.AdoptComparison(conv.ID, picked.ConversationID)
 	if err != nil {
@@ -283,6 +312,13 @@ func TestCompareAdopt(t *testing.T) {
 	}
 	if res.ModelRef != refs[1] || res.AssistantMessageID == "" {
 		t.Fatalf("adopt result = %+v", res)
+	}
+	retry, err := svc.AdoptComparison(conv.ID, picked.ConversationID)
+	if err != nil || retry.AssistantMessageID != res.AssistantMessageID {
+		t.Fatalf("重复接力 = %+v, %v；应返回原结果 %+v", retry, err, res)
+	}
+	if _, err := svc.AdoptComparison(conv.ID, slots[0].ConversationID); !errors.Is(err, storage.ErrComparisonAlreadyAdopted) {
+		t.Fatalf("接力同组第二个回答 = %v", err)
 	}
 
 	// 主会话：user + 接力的 assistant（原文、done、RunID 归属影子 Run）
@@ -326,6 +362,103 @@ func TestCompareAdopt(t *testing.T) {
 	}
 	if !shadow.Archived || shadow.CompareGroupID == "" {
 		t.Fatalf("shadow should remain archived with group: %+v", shadow)
+	}
+}
+
+func TestCompareUsesSelectedPlanWithoutTools(t *testing.T) {
+	ctx := context.Background()
+	svc, convRepo, msgRepo := setupCompare(t, func(_, modelID string) (model.ToolCallingChatModel, error) {
+		return &compareFakeModel{
+			modelID: modelID, rejectTools: true,
+			onGenerate: func(_ context.Context, input []*schema.Message) error {
+				hasPlan := false
+				for _, message := range input {
+					if strings.Contains(message.Content, "只读地分析问题") {
+						hasPlan = true
+					}
+					if strings.Contains(message.Content, compareWorkspaceNote) {
+						return fmt.Errorf("对比不应发送隐式工作区说明")
+					}
+				}
+				if !hasPlan {
+					return fmt.Errorf("模型未收到选中预设的计划指令")
+				}
+				return nil
+			},
+		}, nil
+	})
+	main := &storage.Conversation{Title: "对比", ModelID: agent.MakeModelRef("p", "m"), PresetID: "auto"}
+	if err := convRepo.Create(ctx, main); err != nil {
+		t.Fatal(err)
+	}
+
+	group, err := svc.StartComparison(ctx, main.ID, "制定实施计划", []string{main.ModelID}, "plan")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(group.Slots) != 1 || group.Slots[0].Status != "pending" || group.Slots[0].ConversationID == "" {
+		t.Fatalf("未返回可提前订阅的对比槽位: %+v", group)
+	}
+	prompt, err := msgRepo.Get(ctx, group.GroupID)
+	if err != nil || prompt.ConversationID != main.ID {
+		t.Fatalf("对比分组未关联主会话提示词: %+v, %v", prompt, err)
+	}
+	shadowMessages, err := msgRepo.ListByConversation(ctx, group.Slots[0].ConversationID)
+	if err != nil || len(shadowMessages) != 0 {
+		t.Fatalf("准备阶段不应触发影子会话: %v, %v", shadowMessages, err)
+	}
+	slots, err := svc.RunComparison(ctx, group.GroupID)
+	if err != nil || slots[0].Status != storage.StatusDone || slots[0].Answer == "" {
+		t.Fatalf("选中只读预设的对比未完成: %+v, %v", slots, err)
+	}
+}
+
+func TestCompareCancelStopsRunningModel(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	entered := make(chan struct{})
+	svc, convRepo, _ := setupCompare(t, func(_, modelID string) (model.ToolCallingChatModel, error) {
+		return &compareFakeModel{
+			modelID: modelID,
+			onGenerate: func(ctx context.Context, _ []*schema.Message) error {
+				close(entered)
+				<-ctx.Done()
+				return ctx.Err()
+			},
+		}, nil
+	})
+	main := &storage.Conversation{Title: "对比取消", ModelID: agent.MakeModelRef("p", "m")}
+	if err := convRepo.Create(ctx, main); err != nil {
+		t.Fatal(err)
+	}
+	group, err := svc.StartComparison(ctx, main.ID, "可取消的对比", []string{main.ModelID}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	type result struct {
+		slots []CompareSlot
+		err   error
+	}
+	done := make(chan result, 1)
+	go func() {
+		slots, err := svc.RunComparison(ctx, group.GroupID)
+		done <- result{slots: slots, err: err}
+	}()
+	select {
+	case <-entered:
+		svc.CancelComparison(group.GroupID)
+	case out := <-done:
+		t.Fatalf("对比在进入模型前已结束: %+v", out)
+	case <-ctx.Done():
+		t.Fatal("模型没有开始对比")
+	}
+	select {
+	case out := <-done:
+		if out.err != nil || len(out.slots) != 1 || out.slots[0].Status != storage.StatusCancelled {
+			t.Fatalf("停止没有取消模型: %+v", out)
+		}
+	case <-ctx.Done():
+		t.Fatal("停止未通知正在执行的模型")
 	}
 }
 

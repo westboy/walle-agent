@@ -43,6 +43,7 @@ export {
     ArtifactVersionDTO,
     ChunkDTO,
     CompareSlot,
+    CompareStartDTO,
     ConversationDTO,
     ConversationUsageDTO,
     DayUsageDTO,

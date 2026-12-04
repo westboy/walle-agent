@@ -22,6 +22,13 @@ export function Cancel(goalID: string): $CancellablePromise<void> {
 }
 
 /**
+ * Confirm 在用户核验结果后将待验收目标标为达成。
+ */
+export function Confirm(goalID: string): $CancellablePromise<void> {
+    return $Call.ByID(3558931123, goalID);
+}
+
+/**
  * List 返回会话的全部目标（新到旧）。
  */
 export function List(conversationID: string): $CancellablePromise<$models.GoalDTO[]> {

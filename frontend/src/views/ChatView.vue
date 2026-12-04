@@ -57,10 +57,13 @@
           v-if="hasProvider"
           class="is-center"
           :sending="sending"
+          :stopping="stopping"
           :can-send="!!activeId"
+          :conversation-id="activeId"
           :active-model-ref="activeModelRef"
           :active-preset-id="activePresetId"
-          :goal-active="hasActiveGoal"
+          :goal-running="hasRunningGoal"
+          :goal-present="hasActiveGoal"
           @send="onSend"
           @compare="onCompareSend"
           @cancel="onCancel"
@@ -78,7 +81,7 @@
             <section v-if="compareSlots.length" ref="comparePanelEl" class="compare-panel">
               <header class="compare-header">
                 <span class="compare-title">对比结果</span>
-                <span class="compare-hint">选定回答将接力为主会话上下文，其余影子会话保留为归档记录</span>
+                <span class="compare-hint">各模型收到同一条提示，不调用工具。可选用一个回答接力。</span>
               </header>
               <div class="compare-grid" :style="{ gridTemplateColumns: `repeat(${compareSlots.length}, minmax(0, 1fr))` }">
                 <article v-for="slot in compareSlots" :key="slot.assistantMessageId || slot.modelRef" class="compare-col">
@@ -96,7 +99,7 @@
                     <n-button
                       size="tiny"
                       type="primary"
-                      :disabled="slot.status !== 'done' || !slot.conversationId"
+                      :disabled="comparing || slot.status !== 'done' || !slot.answer.trim()"
                       :loading="adopting"
                       @click="onAdopt(slot)"
                     >使用此回答</n-button>
@@ -112,10 +115,13 @@
           ref="dockedComposerEl"
           class="docked"
           :sending="sending"
+          :stopping="stopping"
           :can-send="!!activeId"
+          :conversation-id="activeId"
           :active-model-ref="activeModelRef"
           :active-preset-id="activePresetId"
-          :goal-active="hasActiveGoal"
+          :goal-running="hasRunningGoal"
+          :goal-present="hasActiveGoal"
           @send="onSend"
           @compare="onCompareSend"
           @cancel="onCancel"
@@ -128,7 +134,6 @@
       <p v-if="error" class="error-banner">{{ error }}</p>
     </main>
 
-    <ApprovalModal />
     <TrajectoryDrawer v-model="trajOpen" :run-id="currentRunId" />
     <FileTreePanel v-model:show="filesOpen" />
     <ArtifactsPanel v-model="artifactsOpen" :conversation-id="activeId" />
@@ -136,11 +141,10 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useMessage } from 'naive-ui'
 import MessageList from '@/components/MessageList.vue'
 import Composer from '@/components/Composer.vue'
-import ApprovalModal from '@/components/ApprovalModal.vue'
 import GoalPanel from '@/components/GoalPanel.vue'
 import TrajectoryDrawer from '@/components/TrajectoryDrawer.vue'
 import FileTreePanel from '@/components/FileTreePanel.vue'
@@ -203,14 +207,17 @@ const currentMessages = computed(() =>
   convStore.activeId ? convStore.messages[convStore.activeId] ?? [] : [],
 )
 const sending = computed(() => convStore.sending)
+const stopping = computed(() => convStore.stopping)
 const error = computed(() => convStore.error)
 const compareSlots = computed(() => convStore.compareSlots)
+const comparing = computed(() => convStore.comparing)
 const hasProvider = computed(() => configStore.hasProvider())
 const hasActiveGoal = computed(() => !!goalStore.activeGoal())
+const hasRunningGoal = computed(() => goalStore.activeGoal()?.status === 'active')
 // 空会话（含生成前的瞬态）：问候 + 输入卡整体居中
 const isEmpty = computed(() => currentMessages.value.length === 0 && !sending.value)
 const currentRunId = computed(
-  () => currentMessages.value.find((m) => m.runId)?.runId ?? '',
+  () => currentMessages.value.findLast((m) => m.runId)?.runId ?? '',
 )
 // 主会话绑定模型：切换会话 / 接力后同步给 Composer 的模型选择
 const activeModelRef = computed(
@@ -262,6 +269,7 @@ function statusType(s: CompareSlotState['status']) {
   return s === 'done' ? 'success' : s === 'error' ? 'error' : s === 'streaming' ? 'info' : 'default'
 }
 function statusLabel(s: CompareSlotState['status']) {
+  if (s === 'cancelled') return '已取消'
   return s === 'done' ? '已完成' : s === 'error' ? '失败' : s === 'streaming' ? '生成中' : '等待中'
 }
 
@@ -269,39 +277,31 @@ async function onSend(content: string, modelRef: string, presetId: string, reaso
   await convStore.send(content, modelRef, presetId, reasoningEffort)
 }
 
-// 对比模式发送：一条提示词 fan-out 到所选模型（store 内走 CompareService.CompareModels）
-async function onCompareSend(content: string, modelRefs: string[]) {
-  await convStore.sendCompare(content, modelRefs)
+async function onCompareSend(content: string, modelRefs: string[], presetId: string) {
+  await convStore.sendCompare(content, modelRefs, presetId)
 }
 
 // 接力：选中回答落入主会话，并切换主会话模型
 async function onAdopt(slot: CompareSlotState) {
   adopting.value = true
   try {
-    await convStore.adoptCompare(slot)
-    message.success('已接力为主会话回答')
+    if (await convStore.adoptCompare(slot)) message.success('已接力为主会话回答')
   } finally {
     adopting.value = false
   }
 }
 
 async function onCancel() {
-  // 对比在途时取消的是整组 fan-out（尽力而为），否则取消主会话当前 Run
   if (convStore.comparing) {
-    convStore.cancelCompare()
+    await convStore.cancelCompare()
     return
   }
-  if (currentRunId.value) await convStore.cancel(currentRunId.value)
+  await convStore.cancelActiveRun()
 }
 
 onMounted(async () => {
-  convStore.startListening()
   await configStore.load()
   await convStore.loadConversations()
-})
-
-onUnmounted(() => {
-  convStore.stopListening()
 })
 </script>
 

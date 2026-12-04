@@ -16,6 +16,7 @@
           <!-- 设置弹窗与命令面板必须在 message-provider 内：其设置节用到 useMessage()，
                缺失时组件 setup 抛错、整节渲染空白（工程契约 §9.2 同类问题） -->
           <SettingsDialog />
+          <ApprovalModal />
         </n-message-provider>
       </n-config-provider>
       <CommandPalette :actions="paletteActions" />
@@ -33,6 +34,7 @@ import { useCommandPalette, type PaletteAction } from './composables/useCommandP
 import { useConversationStore } from './stores/conversation'
 import { useConfigStore } from './stores/config'
 import SettingsDialog from './components/SettingsDialog.vue'
+import ApprovalModal from './components/ApprovalModal.vue'
 import CommandPalette from './components/CommandPalette.vue'
 import WindowChrome from './components/WindowChrome.vue'
 
@@ -119,8 +121,14 @@ function onKeydown(e: KeyboardEvent) {
     palette.toggle()
   }
 }
-onMounted(() => window.addEventListener('keydown', onKeydown))
-onUnmounted(() => window.removeEventListener('keydown', onKeydown))
+onMounted(() => {
+  convStore.startListening()
+  window.addEventListener('keydown', onKeydown)
+})
+onUnmounted(() => {
+  convStore.stopListening()
+  window.removeEventListener('keydown', onKeydown)
+})
 </script>
 
 <style scoped>

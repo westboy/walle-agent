@@ -1,31 +1,35 @@
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
-import { GoalService, type GoalDTO } from '@/api'
+import { GoalService, type GoalDTO, type StartGoalInput } from '@/api'
 
 /* Goal Store：当前会话的目标列表与运行态。
  * goal_progress 事件由 conversation store 转发到 applyProgress。 */
 export const useGoalStore = defineStore('goal', () => {
   const goals = ref<GoalDTO[]>([])
-  const loaded = ref(false)
+  const activeConversationId = ref<string | null>(null)
+  let listRequest = 0
 
   // goalId → 最新进度（事件驱动实时更新）
   const progress = ref<Record<string, { turn: number; status: string; detail: string; inputTokens: number; outputTokens: number }>>({})
 
   async function load(conversationId: string) {
-    goals.value = await GoalService.List(conversationId)
-    loaded.value = true
+    if (conversationId !== activeConversationId.value) return
+    const request = ++listRequest
+    const data = await GoalService.List(conversationId)
+    if (request === listRequest && conversationId === activeConversationId.value) {
+      goals.value = data
+    }
   }
 
-  async function start(conversationId: string, objective: string, criterion: string, maxTurns = 10) {
-    await GoalService.Start({
-      conversationId,
-      objective,
-      criterion,
-      maxTurns,
-      maxTokens: 0,
-      maxDurationMin: 0,
-    })
-    await load(conversationId)
+  async function selectConversation(conversationId: string | null) {
+    activeConversationId.value = conversationId
+    goals.value = []
+    if (conversationId) await load(conversationId)
+  }
+
+  async function start(input: StartGoalInput) {
+    await GoalService.Start(input)
+    await load(input.conversationId)
   }
 
   async function pause(goalId: string) {
@@ -43,12 +47,14 @@ export const useGoalStore = defineStore('goal', () => {
     await refreshActive()
   }
 
+  async function confirm(goalId: string) {
+    await GoalService.Confirm(goalId)
+    await refreshActive()
+  }
+
   async function refreshActive() {
     if (activeConversationId.value) await load(activeConversationId.value)
   }
-
-  // 当前会话 ID（由 ChatView 设置，供事件处理定位）
-  const activeConversationId = ref<string | null>(null)
 
   // goal_progress 事件入口
   function applyProgress(ev: { conversationId: string; payload: any }) {
@@ -61,14 +67,18 @@ export const useGoalStore = defineStore('goal', () => {
       inputTokens: p.inputTokens ?? 0,
       outputTokens: p.outputTokens ?? 0,
     }
-    // 终态时刷新列表
-    if (['completed', 'failed', 'blocked', 'cancelled'].includes(p.status)) {
-      void refreshActive()
+    const goal = goals.value.find((entry) => entry.id === p.goalId)
+    if (['awaiting_review', 'completed', 'failed', 'paused', 'blocked', 'cancelled'].includes(p.status)) {
+      if (goal) {
+        goal.status = p.status
+      } else if (ev.conversationId === activeConversationId.value) {
+        void refreshActive().catch(() => undefined)
+      }
     }
   }
 
   const activeGoal = () =>
-    goals.value.find((g) => ['active', 'paused', 'blocked'].includes(g.status))
+    goals.value.find((g) => ['active', 'paused', 'blocked', 'awaiting_review'].includes(g.status))
 
-  return { goals, progress, loaded, activeConversationId, load, start, pause, resume, cancel, applyProgress, activeGoal }
+  return { goals, progress, selectConversation, start, pause, resume, cancel, confirm, applyProgress, activeGoal }
 })

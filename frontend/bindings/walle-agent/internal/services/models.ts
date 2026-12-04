@@ -195,7 +195,7 @@ export class ChunkDTO {
  * 对比 DTO：前后端数据结构。
  *
  * CompareSlot 单模型对比槽位：影子会话标识、终态回答与用量摘要。
- * Status 取值 done / error / cancelled（与消息状态一致）；error 时 Error 带原因。
+ * 开始时是 pending，终态取值 done / error / cancelled。
  */
 export class CompareSlot {
     "modelRef": string;
@@ -267,6 +267,40 @@ export class CompareSlot {
     static createFrom($$source: any = {}): CompareSlot {
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         return new CompareSlot($$parsedSource as Partial<CompareSlot>);
+    }
+}
+
+/**
+ * 对比 DTO：前后端数据结构。
+ *
+ * CompareStartDTO 先返回稳定的影子会话标识，使 UI 在执行前完成事件路由。
+ */
+export class CompareStartDTO {
+    "groupId": string;
+    "slots": CompareSlot[];
+
+    /** Creates a new CompareStartDTO instance. */
+    constructor($$source: Partial<CompareStartDTO> = {}) {
+        if (!("groupId" in $$source)) {
+            this["groupId"] = "";
+        }
+        if (!("slots" in $$source)) {
+            this["slots"] = [];
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new CompareStartDTO instance from a string or object.
+     */
+    static createFrom($$source: any = {}): CompareStartDTO {
+        const $$createField1_0 = $$createType4;
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        if ("slots" in $$parsedSource) {
+            $$parsedSource["slots"] = $$createField1_0($$parsedSource["slots"]);
+        }
+        return new CompareStartDTO($$parsedSource as Partial<CompareStartDTO>);
     }
 }
 
@@ -481,8 +515,8 @@ export class DocumentDetailDTO {
      * Creates a new DocumentDetailDTO instance from a string or object.
      */
     static createFrom($$source: any = {}): DocumentDetailDTO {
-        const $$createField0_0 = $$createType3;
-        const $$createField1_0 = $$createType5;
+        const $$createField0_0 = $$createType5;
+        const $$createField1_0 = $$createType7;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("document" in $$parsedSource) {
             $$parsedSource["document"] = $$createField0_0($$parsedSource["document"]);
@@ -578,6 +612,11 @@ export class GoalDTO {
     "conversationId": string;
     "objective": string;
     "criterion": string;
+    "presetId": string;
+    "modelRef": string;
+    "maxTurns": number;
+    "maxTokens": number;
+    "maxDurationMin": number;
     "status": string;
     "turn": number;
     "inputTokens": number;
@@ -599,6 +638,21 @@ export class GoalDTO {
         }
         if (!("criterion" in $$source)) {
             this["criterion"] = "";
+        }
+        if (!("presetId" in $$source)) {
+            this["presetId"] = "";
+        }
+        if (!("modelRef" in $$source)) {
+            this["modelRef"] = "";
+        }
+        if (!("maxTurns" in $$source)) {
+            this["maxTurns"] = 0;
+        }
+        if (!("maxTokens" in $$source)) {
+            this["maxTokens"] = 0;
+        }
+        if (!("maxDurationMin" in $$source)) {
+            this["maxDurationMin"] = 0;
         }
         if (!("status" in $$source)) {
             this["status"] = "";
@@ -846,8 +900,8 @@ export class MCPServerDTO {
      * Creates a new MCPServerDTO instance from a string or object.
      */
     static createFrom($$source: any = {}): MCPServerDTO {
-        const $$createField4_0 = $$createType6;
-        const $$createField10_0 = $$createType6;
+        const $$createField4_0 = $$createType8;
+        const $$createField10_0 = $$createType8;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("args" in $$parsedSource) {
             $$parsedSource["args"] = $$createField4_0($$parsedSource["args"]);
@@ -910,9 +964,9 @@ export class MCPServerInput {
      * Creates a new MCPServerInput instance from a string or object.
      */
     static createFrom($$source: any = {}): MCPServerInput {
-        const $$createField4_0 = $$createType6;
-        const $$createField5_0 = $$createType7;
-        const $$createField7_0 = $$createType7;
+        const $$createField4_0 = $$createType8;
+        const $$createField5_0 = $$createType9;
+        const $$createField7_0 = $$createType9;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("args" in $$parsedSource) {
             $$parsedSource["args"] = $$createField4_0($$parsedSource["args"]);
@@ -970,7 +1024,7 @@ export class MCPTemplate {
      * Creates a new MCPTemplate instance from a string or object.
      */
     static createFrom($$source: any = {}): MCPTemplate {
-        const $$createField4_0 = $$createType6;
+        const $$createField4_0 = $$createType8;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("args" in $$parsedSource) {
             $$parsedSource["args"] = $$createField4_0($$parsedSource["args"]);
@@ -1066,7 +1120,7 @@ export class MessageDTO {
      * Creates a new MessageDTO instance from a string or object.
      */
     static createFrom($$source: any = {}): MessageDTO {
-        const $$createField5_0 = $$createType9;
+        const $$createField5_0 = $$createType11;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("parts" in $$parsedSource) {
             $$parsedSource["parts"] = $$createField5_0($$parsedSource["parts"]);
@@ -1350,8 +1404,8 @@ export class PresetDTO {
      * Creates a new PresetDTO instance from a string or object.
      */
     static createFrom($$source: any = {}): PresetDTO {
-        const $$createField5_0 = $$createType6;
-        const $$createField7_0 = $$createType6;
+        const $$createField5_0 = $$createType8;
+        const $$createField7_0 = $$createType8;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("tools" in $$parsedSource) {
             $$parsedSource["tools"] = $$createField5_0($$parsedSource["tools"]);
@@ -1410,7 +1464,7 @@ export class ProviderDTO {
      * Creates a new ProviderDTO instance from a string or object.
      */
     static createFrom($$source: any = {}): ProviderDTO {
-        const $$createField4_0 = $$createType11;
+        const $$createField4_0 = $$createType13;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("models" in $$parsedSource) {
             $$parsedSource["models"] = $$createField4_0($$parsedSource["models"]);
@@ -1462,7 +1516,7 @@ export class ProviderInput {
      * Creates a new ProviderInput instance from a string or object.
      */
     static createFrom($$source: any = {}): ProviderInput {
-        const $$createField4_0 = $$createType11;
+        const $$createField4_0 = $$createType13;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("models" in $$parsedSource) {
             $$parsedSource["models"] = $$createField4_0($$parsedSource["models"]);
@@ -1623,7 +1677,7 @@ export class SkillDTO {
      * Creates a new SkillDTO instance from a string or object.
      */
     static createFrom($$source: any = {}): SkillDTO {
-        const $$createField2_0 = $$createType6;
+        const $$createField2_0 = $$createType8;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("triggers" in $$parsedSource) {
             $$parsedSource["triggers"] = $$createField2_0($$parsedSource["triggers"]);
@@ -1639,6 +1693,8 @@ export class StartGoalInput {
     "conversationId": string;
     "objective": string;
     "criterion": string;
+    "presetId": string;
+    "modelRef": string;
     "maxTurns": number;
     "maxTokens": number;
     "maxDurationMin": number;
@@ -1653,6 +1709,12 @@ export class StartGoalInput {
         }
         if (!("criterion" in $$source)) {
             this["criterion"] = "";
+        }
+        if (!("presetId" in $$source)) {
+            this["presetId"] = "";
+        }
+        if (!("modelRef" in $$source)) {
+            this["modelRef"] = "";
         }
         if (!("maxTurns" in $$source)) {
             this["maxTurns"] = 0;
@@ -1877,9 +1939,9 @@ export class UsageSummaryDTO {
      * Creates a new UsageSummaryDTO instance from a string or object.
      */
     static createFrom($$source: any = {}): UsageSummaryDTO {
-        const $$createField6_0 = $$createType6;
-        const $$createField7_0 = $$createType13;
-        const $$createField8_0 = $$createType15;
+        const $$createField6_0 = $$createType8;
+        const $$createField7_0 = $$createType15;
+        const $$createField8_0 = $$createType17;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("unpricedModels" in $$parsedSource) {
             $$parsedSource["unpricedModels"] = $$createField6_0($$parsedSource["unpricedModels"]);
@@ -1898,16 +1960,18 @@ export class UsageSummaryDTO {
 const $$createType0 = ArtifactDTO.createFrom;
 const $$createType1 = ArtifactVersionDTO.createFrom;
 const $$createType2 = $Create.Array($$createType1);
-const $$createType3 = DocumentDTO.createFrom;
-const $$createType4 = ChunkDTO.createFrom;
-const $$createType5 = $Create.Array($$createType4);
-const $$createType6 = $Create.Array($Create.Any);
-const $$createType7 = $Create.Map($Create.Any, $Create.Any);
-const $$createType8 = PartDTO.createFrom;
-const $$createType9 = $Create.Array($$createType8);
-const $$createType10 = provider$0.ModelMeta.createFrom;
+const $$createType3 = CompareSlot.createFrom;
+const $$createType4 = $Create.Array($$createType3);
+const $$createType5 = DocumentDTO.createFrom;
+const $$createType6 = ChunkDTO.createFrom;
+const $$createType7 = $Create.Array($$createType6);
+const $$createType8 = $Create.Array($Create.Any);
+const $$createType9 = $Create.Map($Create.Any, $Create.Any);
+const $$createType10 = PartDTO.createFrom;
 const $$createType11 = $Create.Array($$createType10);
-const $$createType12 = ModelUsageDTO.createFrom;
+const $$createType12 = provider$0.ModelMeta.createFrom;
 const $$createType13 = $Create.Array($$createType12);
-const $$createType14 = DayUsageDTO.createFrom;
+const $$createType14 = ModelUsageDTO.createFrom;
 const $$createType15 = $Create.Array($$createType14);
+const $$createType16 = DayUsageDTO.createFrom;
+const $$createType17 = $Create.Array($$createType16);

@@ -12,7 +12,7 @@
   >
     <template #header>
       <div class="approval-header">
-        <n-tag size="small" :bordered="false" :type="riskType">高风险操作</n-tag>
+        <n-tag size="small" :bordered="false" :type="riskType">{{ current?.risk === 'high' ? '高风险操作' : '工具审批' }}</n-tag>
         <span class="tool-name">{{ current?.toolName }}</span>
       </div>
     </template>
@@ -24,19 +24,22 @@
 
     <template #footer>
       <div class="approval-footer">
-        <n-button size="small" quaternary type="error" @click="decide(false, false)">拒绝</n-button>
-        <n-button size="small" @click="decide(true, false)">允许一次</n-button>
-        <n-button size="small" type="primary" @click="decide(true, true)">本会话总是允许</n-button>
+        <n-button size="small" quaternary type="error" :disabled="deciding" @click="decide(false, false)">拒绝</n-button>
+        <n-button size="small" :disabled="deciding" @click="decide(true, false)">允许一次</n-button>
+        <n-button size="small" type="primary" :disabled="deciding" @click="decide(true, true)">本会话总是允许</n-button>
       </div>
     </template>
   </n-modal>
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
+import { useMessage } from 'naive-ui'
 import { useConversationStore, type ApprovalRequest } from '@/stores/conversation'
 
 const store = useConversationStore()
+const message = useMessage()
+const deciding = ref(false)
 const current = computed<ApprovalRequest | undefined>(() => store.pendingApprovals[0])
 
 const riskType = computed(() => (current.value?.risk === 'high' ? 'error' : 'warning'))
@@ -49,9 +52,16 @@ const formattedInput = computed(() => {
   }
 })
 
-function decide(allow: boolean, remember: boolean) {
-  if (!current.value) return
-  store.resolveApproval(current.value.toolCallId, allow, remember)
+async function decide(allow: boolean, remember: boolean) {
+  if (!current.value || deciding.value) return
+  deciding.value = true
+  try {
+    await store.resolveApproval(current.value.toolCallId, allow, remember)
+  } catch (error: unknown) {
+    message.error(error instanceof Error ? error.message : '提交审批失败')
+  } finally {
+    deciding.value = false
+  }
 }
 </script>
 

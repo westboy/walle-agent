@@ -98,7 +98,7 @@ func setupGoalEngine(t *testing.T, judge JudgeFunc, constantOutput string) (*Goa
 		}
 	}
 	goalRepo := storage.NewGoalRepo(db)
-	goalEngine := NewGoalEngine(engine, goalRepo, msgRepo, judge)
+	goalEngine := NewGoalEngine(engine, goalRepo, judge)
 
 	conv := &storage.Conversation{Title: "t", ModelID: MakeModelRef("p", "m")}
 	if err := convRepo.Create(context.Background(), conv); err != nil {
@@ -107,7 +107,7 @@ func setupGoalEngine(t *testing.T, judge JudgeFunc, constantOutput string) (*Goa
 	return goalEngine, goalRepo, bus, conv
 }
 
-// TestGoalLoopCompletes 验证：目标循环多轮推进直至 judge 判达成。
+// TestGoalLoopCompletes 验证模型的达成建议需要用户确认。
 func TestGoalLoopCompletes(t *testing.T) {
 	goalEngine, goalRepo, bus, conv := setupGoalEngine(t, nil, "")
 
@@ -126,7 +126,7 @@ func TestGoalLoopCompletes(t *testing.T) {
 			ev := v.(events.StreamEvent)
 			if ev.Type == events.EventGoalProgress {
 				p := ev.Payload.(GoalProgress)
-				if p.Status == storage.GoalCompleted {
+				if p.Status == storage.GoalAwaitingReview {
 					goto done
 				}
 				if p.Status == storage.GoalFailed || p.Status == storage.GoalBlocked {
@@ -138,6 +138,12 @@ func TestGoalLoopCompletes(t *testing.T) {
 		}
 	}
 done:
+	if _, err := goalEngine.Start(context.Background(), conv.ID, "再创建一个目标", "目标达成", DefaultGoalBudget()); err == nil {
+		t.Fatal("a Goal awaiting review must retain its conversation")
+	}
+	if err := goalEngine.Confirm(context.Background(), goal.ID); err != nil {
+		t.Fatal(err)
+	}
 	final, err := goalRepo.Get(context.Background(), goal.ID)
 	if err != nil {
 		t.Fatal(err)
@@ -228,6 +234,66 @@ func TestGoalRejectsPlanPreset(t *testing.T) {
 	}
 	if len(goals) != 0 {
 		t.Fatalf("计划模式不应创建 Goal，实际 %d 条", len(goals))
+	}
+}
+
+func TestGoalDeadlineCoversVerification(t *testing.T) {
+	judgeDeadline := make(chan error, 1)
+	judge := func(ctx context.Context, _, _, _ string) (bool, string, error) {
+		<-ctx.Done()
+		judgeDeadline <- ctx.Err()
+		return false, "", ctx.Err()
+	}
+	goalEngine, goalRepo, bus, conv := setupGoalEngine(t, judge, "待验收")
+	ch, unsubscribe := bus.Subscribe("chat:event")
+	defer unsubscribe()
+	budget := DefaultGoalBudget()
+	budget.MaxDurationMs = 1000
+	goal, err := goalEngine.StartWithOptions(context.Background(), conv.ID, "执行测试任务", "有执行结果", budget,
+		GoalOptions{PresetID: "auto", ModelRef: "p::chosen"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	timeout := time.After(5 * time.Second)
+	select {
+	case err := <-judgeDeadline:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("judge context = %v", err)
+		}
+	case <-timeout:
+		t.Fatal("judge did not receive the Goal deadline")
+	}
+	for {
+		select {
+		case v := <-ch:
+			ev := v.(events.StreamEvent)
+			progress, ok := ev.Payload.(GoalProgress)
+			if !ok || progress.Status != storage.GoalFailed {
+				continue
+			}
+			final, err := goalRepo.Get(context.Background(), goal.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(final.ProgressJSON, "时长预算耗尽") ||
+				!strings.Contains(final.ExecutionJSON, "p::chosen") ||
+				!strings.Contains(final.ExecutionJSON, `"ID":"auto"`) {
+				t.Fatalf("goal deadline or execution snapshot missing: %+v", final)
+			}
+			return
+		case <-timeout:
+			t.Fatal("goal did not persist a deadline failure")
+		}
+	}
+}
+
+func TestGoalBudgetModelRejectsOversizedInput(t *testing.T) {
+	base := &goalScriptModel{}
+	m := &goalBudgetModel{ToolCallingChatModel: base, budget: &goalTokenBudget{limit: 3}}
+	_, err := m.Stream(context.Background(), []*schema.Message{schema.UserMessage("无法放进剩余预算")})
+	if !errors.Is(err, errGoalTokenBudget) || base.turn != 0 {
+		t.Fatalf("unexpected model call: count=%d error=%v", base.turn, err)
 	}
 }
 

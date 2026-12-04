@@ -21,6 +21,10 @@ func NewConversationRepo(db *DB) *ConversationRepo { return &ConversationRepo{db
 
 // Create 插入会话；ID/时间自动填充，PresetID 缺省 standard。
 func (r *ConversationRepo) Create(ctx context.Context, c *Conversation) error {
+	return insertConversation(ctx, r.db, c)
+}
+
+func insertConversation(ctx context.Context, db statementExecutor, c *Conversation) error {
 	if c.ID == "" {
 		c.ID = uuid.NewString()
 	}
@@ -32,7 +36,7 @@ func (r *ConversationRepo) Create(ctx context.Context, c *Conversation) error {
 	if c.PresetID == "" {
 		c.PresetID = "standard"
 	}
-	_, err := r.db.ExecContext(ctx, `INSERT INTO conversations
+	_, err := db.ExecContext(ctx, `INSERT INTO conversations
 		(id, title, model_id, system_prompt, workspace_path, preset_id, created_at, updated_at, pinned, archived, compare_group_id)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		c.ID, c.Title, c.ModelID, c.SystemPrompt, c.WorkspacePath, c.PresetID, c.CreatedAt, c.UpdatedAt, c.Pinned, c.Archived, c.CompareGroupID)

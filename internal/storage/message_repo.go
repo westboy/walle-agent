@@ -18,13 +18,17 @@ func NewMessageRepo(db *DB) *MessageRepo { return &MessageRepo{db: db.SQL} }
 // Create 插入一条消息。
 // Create 插入消息；ID/时间自动填充。
 func (r *MessageRepo) Create(ctx context.Context, m *Message) error {
+	return insertMessage(ctx, r.db, m)
+}
+
+func insertMessage(ctx context.Context, db statementExecutor, m *Message) error {
 	if m.ID == "" {
 		m.ID = uuid.NewString()
 	}
 	if m.CreatedAt.IsZero() {
 		m.CreatedAt = time.Now().UTC()
 	}
-	_, err := r.db.ExecContext(ctx, `INSERT INTO messages
+	_, err := db.ExecContext(ctx, `INSERT INTO messages
 		(id, conversation_id, role, status, parent_id, run_id, created_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?)`,
 		m.ID, m.ConversationID, m.Role, m.Status, m.ParentID, m.RunID, m.CreatedAt)
@@ -63,12 +67,6 @@ func (r *MessageRepo) UpdateStatus(ctx context.Context, id, status string) error
 // AppendPart 追加消息片段，seq 自动取当前最大值 +1。
 // AppendPart 追加消息片段：Seq 取当前最大值 +1，与读取在同一事务。
 func (r *MessageRepo) AppendPart(ctx context.Context, p *MessagePart) error {
-	if p.ID == "" {
-		p.ID = uuid.NewString()
-	}
-	if p.CreatedAt.IsZero() {
-		p.CreatedAt = time.Now().UTC()
-	}
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -82,11 +80,22 @@ func (r *MessageRepo) AppendPart(ctx context.Context, p *MessagePart) error {
 		}
 		p.Seq = int(maxSeq.Int64) + 1
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO message_parts (id, message_id, seq, type, content, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
-		p.ID, p.MessageID, p.Seq, p.Type, p.Content, p.CreatedAt); err != nil {
+	if err := insertMessagePart(ctx, tx, p); err != nil {
 		return err
 	}
 	return tx.Commit()
+}
+
+func insertMessagePart(ctx context.Context, db statementExecutor, p *MessagePart) error {
+	if p.ID == "" {
+		p.ID = uuid.NewString()
+	}
+	if p.CreatedAt.IsZero() {
+		p.CreatedAt = time.Now().UTC()
+	}
+	_, err := db.ExecContext(ctx, `INSERT INTO message_parts (id, message_id, seq, type, content, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+		p.ID, p.MessageID, p.Seq, p.Type, p.Content, p.CreatedAt)
+	return err
 }
 
 // ListByConversation 返回会话的全部消息（按创建时间），含有序片段。

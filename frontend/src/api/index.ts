@@ -29,6 +29,7 @@ export {
   type SkillDTO,
   type MemoryDTO,
   type GoalDTO,
+  type StartGoalInput,
   type TaskDTO,
   type RunEventDTO,
   type PluginDTO,

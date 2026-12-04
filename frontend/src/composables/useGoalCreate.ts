@@ -1,12 +1,18 @@
-/* useGoalCreate：目标创建弹窗的跨组件触发。
- * Composer 的「设定目标」快捷操作与 GoalPanel 的创建按钮共用同一入口，
- * 经模块级计数触发，避免两者互相持有引用。 */
-import { ref } from 'vue'
+/* useGoalCreate：把用户打开目标弹窗时的模型与模式一并传递。 */
+import { shallowRef } from 'vue'
 
-const openRequest = ref(0)
+export interface GoalSelection {
+  conversationId: string
+  presetId: string
+  presetLabel: string
+  modelRef: string
+  modelLabel: string
+}
 
-function requestOpen() {
-  openRequest.value++
+const openRequest = shallowRef<GoalSelection | null>(null)
+
+function requestOpen(selection: GoalSelection) {
+  openRequest.value = selection
 }
 
 export function useGoalCreate() {

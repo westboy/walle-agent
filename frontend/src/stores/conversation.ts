@@ -1,6 +1,6 @@
 /* 会话 Store：会话列表 / 消息树 / 流式状态 / 工具调用 / 思考流 / 审批队列 / 多模型对比。
  * 核心是 onStreamEvent —— StreamEvent 协议的唯一前端入口（工程契约 §6.1）；
- * 对比影子会话事件按槽位 assistantMessageId 归位（M5 设计文档 D6）。 */
+ * 对比影子会话在开始运行前登记，按已知 conversationId 路由。 */
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import { ChatService, CompareService, Events, SkillService, type MessageDTO, type StreamEvent } from '@/api'
@@ -15,6 +15,7 @@ export interface StreamingState {
 
 export interface ApprovalRequest {
   toolCallId: string
+  runId: string
   toolName: string
   input: any
   risk: string
@@ -42,20 +43,35 @@ export interface SubagentState {
   summary?: string
 }
 
-/** 对比槽位：一条提示词 fan-out 到影子会话后的单模型结果（M5 D6）。
- * status 生命周期：pending（调用在途）→ streaming（收到 delta）→ done / error。 */
+/** 对比槽位按影子会话关联事件，最终与后端结果对账。 */
 export interface CompareSlotState {
   modelRef: string
   modelName: string
   conversationId: string
   assistantMessageId: string
   runId: string
-  status: 'pending' | 'streaming' | 'done' | 'error'
+  status: 'pending' | 'streaming' | 'done' | 'error' | 'cancelled'
   answer: string
   error: string
   durationMs: number
   inputTokens: number
   outputTokens: number
+  lastSeq: number
+}
+
+interface CompareState {
+  groupId: string
+  running: boolean
+  stopping: boolean
+  startedAt: number
+  slots: CompareSlotState[]
+}
+
+interface ForegroundSend {
+  runId: string
+  messageId: string
+  stopping: boolean
+  earlyEvents: StreamEvent[]
 }
 
 export const useConversationStore = defineStore('conversation', () => {
@@ -68,20 +84,20 @@ export const useConversationStore = defineStore('conversation', () => {
   const subagents = ref<Record<string, SubagentState[]>>({})
   const pendingApprovals = ref<ApprovalRequest[]>([])
   const notifications = ref<{ id: number; title: string; body: string }[]>([])
-  const sending = ref(false)
   const error = ref('')
+  const foreground = ref<Record<string, ForegroundSend>>({})
 
-  // ---- 多模型对比（M5 D6）：影子会话事件按槽位 assistantMessageId 归位 ----
-  const compareSlots = ref<CompareSlotState[]>([])
-  const comparing = computed(() =>
-    compareSlots.value.some((s) => s.status === 'pending' || s.status === 'streaming'),
+  const comparisons = ref<Record<string, CompareState>>({})
+  const selectedCompare = computed(() => activeId.value ? comparisons.value[activeId.value] : undefined)
+  const compareSlots = computed(() => selectedCompare.value?.slots ?? [])
+  const comparing = computed(() => selectedCompare.value?.running ?? false)
+  const sending = computed(() => comparing.value || !!(activeId.value && foreground.value[activeId.value]))
+  const stopping = computed(() =>
+    selectedCompare.value?.running
+      ? selectedCompare.value.stopping
+      : !!(activeId.value && foreground.value[activeId.value]?.stopping),
   )
-  let compareStartedAt = 0
-  let compareCall: ReturnType<typeof CompareService.CompareModels> | null = null
-
-  // rAF 批量 flush：token delta 不逐 token 触发响应式
-  const dirty = new Set<string>()
-  let rafId = 0
+  const messageRequests = new Map<string, number>()
 
   // 模型展示名：取 config store 的「Provider · 模型」，缺失回退引用本身
   function modelLabel(ref: string): string {
@@ -120,48 +136,43 @@ export const useConversationStore = defineStore('conversation', () => {
     })
   }
 
-  function scheduleFlush(messageId: string) {
-    dirty.add(messageId)
-    if (rafId) return
-    rafId = requestAnimationFrame(() => {
-      rafId = 0
-      for (const id of dirty) {
-        const st = streaming.value[id]
-        if (!st) continue
-        const list = messages.value[activeId.value!] ?? []
-        const target = list.find((m) => m.id === id)
-        if (target) {
-          const last = target.parts[target.parts.length - 1]
-          if (last && last.type === 'text') {
-            last.content = st.buffer
-          } else {
-            target.parts.push({ seq: target.parts.length + 1, type: 'text', content: st.buffer })
-          }
-        }
-      }
-      dirty.clear()
-    })
-  }
-
   // ---- 事件入口：StreamEvent 协议 ----
   function onStreamEvent(ev: StreamEvent) {
-    // 对比分流：影子会话（conversationId ≠ 主会话）事件按槽位 assistantMessageId 归位，
-    // 必须在主会话 activeId 过滤之前，否则影子事件会被直接丢弃（M5 D6）
-    const slot = ev.messageId
-      ? compareSlots.value.find((s) => s.assistantMessageId === ev.messageId)
-      : undefined
-    if (slot) {
-      applyCompareSlotEvent(slot, ev)
+    for (const compare of Object.values(comparisons.value)) {
+      if (!compare.running || !ev.conversationId) continue
+      const slot = compare.slots.find((candidate) => candidate.conversationId === ev.conversationId)
+      if (slot) {
+        applyCompareSlotEvent(slot, ev, compare.startedAt)
+        return
+      }
+    }
+    if (ev.type === 'goal_progress' || ev.type === 'task_notify') {
+      void forwardToStores(ev)
       return
     }
-    if (ev.conversationId !== activeId.value) return
+    if (ev.type === 'interrupt') {
+      const request = ev.payload as Omit<ApprovalRequest, 'runId'>
+      if (!pendingApprovals.value.some((entry) => entry.toolCallId === request.toolCallId)) {
+        pendingApprovals.value.push({ ...request, runId: ev.runId })
+      }
+      return
+    }
+    const finished = ev.type === 'done' || ev.type === 'error'
+    if (finished) {
+      pendingApprovals.value = pendingApprovals.value.filter((entry) => entry.runId !== ev.runId)
+    }
+    const send = foreground.value[ev.conversationId]
+    if (send && !send.messageId && ev.messageId && (finished || ev.type === 'delta' || ev.type === 'usage')) {
+      send.earlyEvents.push(ev)
+      return
+    }
+    if (ev.conversationId !== activeId.value && send?.messageId !== ev.messageId) return
     const st = streaming.value[ev.messageId]
     switch (ev.type) {
       case 'delta': {
         if (!st || ev.seq <= st.lastSeq) return
         st.lastSeq = ev.seq
         st.buffer += (ev.payload as any).text ?? ''
-        scheduleFlush(ev.messageId)
         break
       }
       case 'thinking': {
@@ -211,16 +222,9 @@ export const useConversationStore = defineStore('conversation', () => {
         break
       }
       case 'usage': {
-        const list = messages.value[activeId.value!] ?? []
+        const list = messages.value[ev.conversationId] ?? []
         const target = list.find((m) => m.id === ev.messageId)
         if (target) (target as any).usage = ev.payload
-        break
-      }
-      case 'interrupt': {
-        const req = ev.payload as ApprovalRequest
-        if (!pendingApprovals.value.some((a) => a.toolCallId === req.toolCallId)) {
-          pendingApprovals.value.push(req)
-        }
         break
       }
       case 'subagent_start': {
@@ -245,19 +249,13 @@ export const useConversationStore = defineStore('conversation', () => {
         }
         break
       }
-      case 'goal_progress':
-      case 'task_notify': {
-        // 转发给对应 store（延迟 import 避免循环依赖）
-        void forwardToStores(ev)
-        break
-      }
       case 'done': {
-        finishMessage(ev.messageId, (ev.payload as any).status === 'cancelled' ? 'cancelled' : 'done')
+        finishMessage(ev.conversationId, ev.messageId, ev.payload?.status === 'cancelled' ? 'cancelled' : 'done')
         break
       }
       case 'error': {
         const p = ev.payload as any
-        finishMessage(ev.messageId, 'error', p?.message)
+        finishMessage(ev.conversationId, ev.messageId, 'error', p?.message)
         break
       }
       default:
@@ -266,12 +264,14 @@ export const useConversationStore = defineStore('conversation', () => {
   }
 
   // 对比槽位事件归位：delta 累积回答、usage 记 token、done/error 收尾计时
-  function applyCompareSlotEvent(slot: CompareSlotState, ev: StreamEvent) {
+  function applyCompareSlotEvent(slot: CompareSlotState, ev: StreamEvent, startedAt: number) {
+    if (ev.seq && ev.seq <= slot.lastSeq) return
+    if (ev.seq) slot.lastSeq = ev.seq
     switch (ev.type) {
       case 'delta': {
         // 终态后到达的迟到增量不再累积：CompareModels 已返回后端聚合全文，
         // 追加会造成尾部重复（事件经 IPC 异步投递，可能晚于调用响应）
-        if (slot.status === 'done' || slot.status === 'error') break
+        if (slot.status !== 'pending' && slot.status !== 'streaming') break
         if (slot.status === 'pending') slot.status = 'streaming'
         slot.answer += (ev.payload as any).text ?? ''
         break
@@ -283,17 +283,14 @@ export const useConversationStore = defineStore('conversation', () => {
         break
       }
       case 'done': {
-        if (slot.status !== 'error') {
-          slot.status = 'done'
-          if (!slot.durationMs && compareStartedAt) {
-            slot.durationMs = Math.max(0, Date.now() - compareStartedAt)
-          }
-        }
+        slot.status = ev.payload?.status === 'cancelled' ? 'cancelled' : 'done'
+        slot.durationMs = Date.now() - startedAt
         break
       }
       case 'error': {
         slot.status = 'error'
         slot.error = (ev.payload as any)?.message ?? '生成失败'
+        slot.durationMs = Date.now() - startedAt
         break
       }
       default:
@@ -301,15 +298,18 @@ export const useConversationStore = defineStore('conversation', () => {
     }
   }
 
-  function finishMessage(messageId: string, status: StreamingState['status'], errMsg?: string) {
+  function finishMessage(conversationId: string, messageId: string, status: StreamingState['status'], errMsg?: string) {
     const st = streaming.value[messageId]
     if (st) {
       st.status = status
       st.error = errMsg
-      const list = messages.value[activeId.value!] ?? []
+      const list = messages.value[conversationId] ?? []
       const target = list.find((m) => m.id === messageId)
       if (target) {
-        target.status = status === 'done' ? 'done' : status
+        target.status = status
+        if (st.buffer && !target.parts.some((part) => part.type === 'text')) {
+          target.parts.push({ seq: target.parts.length + 1, type: 'text', content: st.buffer })
+        }
       }
       delete streaming.value[messageId]
       delete thinking.value[messageId]
@@ -321,11 +321,11 @@ export const useConversationStore = defineStore('conversation', () => {
         call.error = '运行已结束，但未收到该工具的结果'
       }
     }
-    // 终态事件可能早于 SendMessage 返回到达（模型快速失败时的竞态）：无流式状态时
-    // 也必须收尾，否则 sending 卡死、后续发送被静默丢弃；内容以后端落库为准。
-    // 工具卡片展示态保留：收尾只刷新内容，清理只发生在切换会话（reloadMessages 默认行为）
-    void reloadMessages({ clearToolState: false })
-    if (Object.keys(streaming.value).length === 0) sending.value = false
+    if (foreground.value[conversationId]?.messageId === messageId) {
+      delete foreground.value[conversationId]
+    }
+    if (errMsg && activeId.value === conversationId) error.value = errMsg
+    void reloadMessages(conversationId).catch((cause: unknown) => reportError(conversationId, cause))
   }
 
   // ---- API 动作 ----
@@ -346,17 +346,17 @@ export const useConversationStore = defineStore('conversation', () => {
 
   async function selectConversation(id: string) {
     activeId.value = id
-    compareSlots.value = []
-    await reloadMessages()
+    error.value = ''
+    await reloadMessages(id)
   }
 
-  async function reloadMessages(opts: { clearToolState?: boolean } = {}) {
-    if (!activeId.value) return
-    messages.value[activeId.value] = await ChatService.ListMessages(activeId.value)
-    // 工具调用不落库为结构化数据，仅切换会话时清理展示态（收尾刷新要保留）
-    if (opts.clearToolState !== false) {
-      toolCalls.value = {}
-      thinking.value = {}
+  async function reloadMessages(id = activeId.value) {
+    if (!id) return
+    const request = (messageRequests.get(id) ?? 0) + 1
+    messageRequests.set(id, request)
+    const data = await ChatService.ListMessages(id)
+    if (messageRequests.get(id) === request) {
+      messages.value[id] = data
     }
   }
 
@@ -398,40 +398,85 @@ export const useConversationStore = defineStore('conversation', () => {
   }
 
   async function send(content: string, modelRef: string, presetID = '', reasoningEffort = '') {
-    if (!activeId.value || !content.trim() || sending.value) return
-
-    const text = await expandSlashCommand(content)
-
-    sending.value = true
+    const conversationId = activeId.value
+    if (!conversationId || !content.trim() || sending.value) return
+    foreground.value[conversationId] = { runId: '', messageId: '', stopping: false, earlyEvents: [] }
+    const request = foreground.value[conversationId]
     error.value = ''
     try {
-      const result = await ChatService.SendMessage(activeId.value, text, modelRef, presetID, reasoningEffort)
-      if (!result) {
-        sending.value = false
-        error.value = '发送失败：未获取到消息 ID'
+      const text = await expandSlashCommand(content)
+      if (request.stopping) {
+        delete foreground.value[conversationId]
         return
       }
-      // 用户消息先落 UI（保留上一回合的工具卡片展示态）
-      await reloadMessages({ clearToolState: false })
+      const result = await ChatService.SendMessage(conversationId, text, modelRef, presetID, reasoningEffort)
+      if (!result) {
+        throw new Error('发送失败，未获取到运行信息')
+      }
+      request.runId = result.runId
+      request.messageId = result.assistantMessageId
       streaming.value[result.assistantMessageId] = {
         buffer: '',
         status: 'streaming',
         lastSeq: 0,
       }
-    } catch (e: any) {
-      sending.value = false
-      error.value = e?.message ?? String(e)
+      for (const event of request.earlyEvents) {
+        if (event.messageId === result.assistantMessageId) onStreamEvent(event)
+      }
+      request.earlyEvents = []
+      void reloadMessages(conversationId).catch((cause: unknown) => reportError(conversationId, cause))
+      if (foreground.value[conversationId] === request) {
+        reconcileRun(conversationId, request)
+        if (request.stopping) await ChatService.CancelRun(result.runId)
+      }
+    } catch (cause: unknown) {
+      if (!request.runId && foreground.value[conversationId] === request) delete foreground.value[conversationId]
+      request.stopping = false
+      reportError(conversationId, cause)
     }
   }
 
-  async function cancel(runId: string) {
-    await ChatService.CancelRun(runId)
+  function reconcileRun(conversationId: string, request: ForegroundSend) {
+    // 事件丢失时用已落库的终态恢复停止按钮和输入区。
+    window.setTimeout(async () => {
+      if (foreground.value[conversationId] !== request) return
+      try {
+        if (!(await ChatService.IsGenerating(conversationId))) {
+          const list = await ChatService.ListMessages(conversationId)
+          const status = list.find((entry) => entry.id === request.messageId)?.status
+          if (foreground.value[conversationId] !== request) return
+          if (status === 'done' || status === 'error' || status === 'cancelled') {
+            finishMessage(conversationId, request.messageId, status)
+            return
+          }
+        }
+      } catch {
+        // 应用 IPC 短暂不可用时，等待下一次对账。
+      }
+      if (foreground.value[conversationId] === request) reconcileRun(conversationId, request)
+    }, 2000)
   }
 
-  // ---- 多模型对比（M5 D6）----
-  // 一条提示词 fan-out 到 1-4 个影子会话并行执行；后端阻塞至全部结束后返回槽位汇总，
-  // 执行期间的流式事件按 assistantMessageId 归位（applyCompareSlotEvent）
-  async function sendCompare(content: string, modelRefs: string[]) {
+  async function cancelActiveRun() {
+    const conversationId = activeId.value
+    const request = conversationId ? foreground.value[conversationId] : undefined
+    if (!conversationId || !request || request.stopping) return
+    request.stopping = true
+    if (!request.runId) return
+    try {
+      await ChatService.CancelRun(request.runId)
+    } catch (cause: unknown) {
+      request.stopping = false
+      reportError(conversationId, cause)
+    }
+  }
+
+  function reportError(conversationId: string, cause: unknown) {
+    if (activeId.value === conversationId) error.value = cause instanceof Error ? cause.message : String(cause)
+  }
+
+  // 先建立影子会话的事件映射，再启动实际模型调用。
+  async function sendCompare(content: string, modelRefs: string[], presetId: string) {
     const convId = activeId.value
     if (!convId || !content.trim() || sending.value) return
     if (modelRefs.length < 1 || modelRefs.length > 4) {
@@ -439,83 +484,113 @@ export const useConversationStore = defineStore('conversation', () => {
       return
     }
 
-    sending.value = true
     error.value = ''
-    compareStartedAt = Date.now()
-    compareSlots.value = modelRefs.map((modelRef) => ({
-      modelRef,
-      modelName: modelLabel(modelRef),
-      conversationId: '',
-      assistantMessageId: '',
-      runId: '',
-      status: 'pending' as const,
-      answer: '',
-      error: '',
-      durationMs: 0,
-      inputTokens: 0,
-      outputTokens: 0,
-    }))
+    comparisons.value[convId] = {
+      groupId: '',
+      running: true,
+      stopping: false,
+      startedAt: 0,
+      slots: modelRefs.map((modelRef) => ({
+        modelRef,
+        modelName: modelLabel(modelRef),
+        conversationId: '',
+        assistantMessageId: '',
+        runId: '',
+        status: 'pending',
+        answer: '',
+        error: '',
+        durationMs: 0,
+        inputTokens: 0,
+        outputTokens: 0,
+        lastSeq: 0,
+      })),
+    }
+    const state = comparisons.value[convId]
 
     try {
-      const call = CompareService.CompareModels(convId, await expandSlashCommand(content), modelRefs)
-      compareCall = call
-      const slots = await call
-      compareSlots.value = slots.map((s) => ({
-        modelRef: s.modelRef,
-        modelName: s.modelName || modelLabel(s.modelRef),
-        conversationId: s.conversationId,
-        assistantMessageId: s.assistantMessageId,
-        runId: s.runId,
-        status: s.status === 'error' ? ('error' as const) : ('done' as const),
-        answer: s.answer,
-        error: s.error,
-        durationMs: s.durationMs,
-        inputTokens: s.inputTokens,
-        outputTokens: s.outputTokens,
-      }))
-      // 主会话的 user 消息已由 CompareModels 落库，拉取刷新消息流
-      await reloadMessages()
-    } catch (e: any) {
-      if (e?.name === 'CancelError') {
-        compareSlots.value = []
-      } else {
-        error.value = e?.message ?? String(e)
-        compareSlots.value = compareSlots.value.map((s) =>
-          s.status === 'pending' ? { ...s, status: 'error' as const, error: '对比调用失败' } : s,
-        )
+      const text = await expandSlashCommand(content)
+      if (state.stopping) {
+        for (const slot of state.slots) slot.status = 'cancelled'
+        return
       }
+      const prepared = await CompareService.StartComparison(convId, text, modelRefs, presetId)
+      if (!prepared) throw new Error('创建模型对比失败')
+      state.groupId = prepared.groupId
+      state.slots = prepared.slots.map((slot) => ({
+        ...slot,
+        status: 'pending',
+        lastSeq: 0,
+      }))
+      void reloadMessages(convId).catch((cause: unknown) => reportError(convId, cause))
+      if (state.stopping) {
+        await CompareService.CancelComparison(state.groupId)
+        for (const slot of state.slots) slot.status = 'cancelled'
+        return
+      }
+      state.startedAt = Date.now()
+      const finalSlots = await CompareService.RunComparison(state.groupId)
+      state.slots = finalSlots.map((slot) => ({
+        ...slot,
+        status: slot.status === 'done' || slot.status === 'cancelled' ? slot.status : 'error',
+        lastSeq: 0,
+      }))
+    } catch (cause: unknown) {
+      if (state.groupId) {
+        void CompareService.CancelComparison(state.groupId).catch(() => undefined)
+      }
+      for (const slot of state.slots) {
+        if (slot.status === 'pending' || slot.status === 'streaming') {
+          slot.status = 'error'
+          slot.error = '对比调用失败'
+        }
+      }
+      reportError(convId, cause)
     } finally {
-      compareCall = null
-      sending.value = false
+      state.running = false
+      state.stopping = false
     }
   }
 
   // 接力：选中回答落入主会话（assistant 消息 + 主会话切换为该模型，M5 D6）
   async function adoptCompare(slot: CompareSlotState) {
     const convId = activeId.value
-    if (!convId || !slot.conversationId) return
+    const state = convId ? comparisons.value[convId] : undefined
+    if (!convId || !state || state.running || !state.slots.includes(slot) || slot.status !== 'done') return false
     try {
       await CompareService.AdoptComparison(convId, slot.conversationId)
-      compareSlots.value = []
-      await reloadMessages()
+      if (comparisons.value[convId] === state) delete comparisons.value[convId]
+      await reloadMessages(convId)
       // 刷新主会话绑定模型，Composer 经 activeModelRef 同步选择
       await loadConversations()
-    } catch (e: any) {
-      error.value = e?.message ?? String(e)
+      return true
+    } catch (cause: unknown) {
+      reportError(convId, cause)
+      return false
     }
   }
 
-  // 取消对比：取消在途调用（尽力而为）；后端若仍在执行，迟到事件因无槽位被丢弃
-  function cancelCompare() {
-    compareCall?.cancel()
-    compareSlots.value = []
-    sending.value = false
+  async function cancelCompare() {
+    const convId = activeId.value
+    const state = selectedCompare.value
+    if (!convId || !state?.running || state.stopping) return
+    state.stopping = true
+    if (!state.groupId) return
+    try {
+      await CompareService.CancelComparison(state.groupId)
+    } catch (cause: unknown) {
+      state.stopping = false
+      reportError(convId, cause)
+    }
   }
 
   // ---- 审批 ----
   async function resolveApproval(toolCallId: string, allow: boolean, remember: boolean) {
-    await ChatService.ResolveApproval(toolCallId, allow, remember)
-    pendingApprovals.value = pendingApprovals.value.filter((a) => a.toolCallId !== toolCallId)
+    try {
+      await ChatService.ResolveApproval(toolCallId, allow, remember)
+    } catch (error: unknown) {
+      if (!String(error).includes('not found or expired')) throw error
+    }
+    pendingApprovals.value = pendingApprovals.value.filter((approval) => approval.toolCallId !== toolCallId)
   }
 
   // ---- 事件订阅生命周期 ----
@@ -532,11 +607,11 @@ export const useConversationStore = defineStore('conversation', () => {
   }
 
   return {
-    conversations, activeId, messages, streaming, thinking, toolCalls, subagents, sending, error, pendingApprovals, notifications,
+    conversations, activeId, messages, streaming, thinking, toolCalls, subagents, sending, stopping, error, pendingApprovals, notifications,
     compareSlots, comparing,
     loadConversations, createConversation, selectConversation,
     renameConversation, togglePin, deleteConversation,
-    send, cancel, resolveApproval, reloadMessages,
+    send, cancelActiveRun, resolveApproval, reloadMessages,
     sendCompare, adoptCompare, cancelCompare,
     startListening, stopListening,
   }

@@ -5,12 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"strings"
 	"sync"
 	"time"
 
 	"walle-agent/internal/events"
-	"walle-agent/internal/provider"
 	"walle-agent/internal/storage"
 
 	"github.com/cloudwego/eino/schema"
@@ -25,6 +25,17 @@ type GoalBudget struct {
 	MaxTurns      int   `json:"maxTurns"`      // 最大轮次，默认 10
 	MaxTokens     int   `json:"maxTokens"`     // 最大 token，默认 200000
 	MaxDurationMs int64 `json:"maxDurationMs"` // 最大时长 ms，默认 30 分钟
+}
+
+// GoalOptions 固定目标各轮使用的模型和预设，避免输入框与任务执行范围不一致。
+type GoalOptions struct {
+	ModelRef string
+	PresetID string
+}
+
+type goalExecution struct {
+	ModelRef string  `json:"modelRef"`
+	Preset   *Preset `json:"preset"`
 }
 
 // DefaultGoalBudget 返回默认预算。
@@ -50,116 +61,219 @@ type GoalProgress struct {
 type GoalEngine struct {
 	engine   *Engine
 	goalRepo *storage.GoalRepo
-	msgRepo  *storage.MessageRepo
 	judge    JudgeFunc
 
 	mu      sync.Mutex
-	running map[string]string // goalID → 当前 runID（取消用）
+	running map[string]context.CancelFunc
 }
 
 // NewGoalEngine 创建目标引擎。judge 为空时用模型默认实现。
-func NewGoalEngine(engine *Engine, goalRepo *storage.GoalRepo, msgRepo *storage.MessageRepo, judge JudgeFunc) *GoalEngine {
-	if judge == nil {
-		judge = ModelJudge(engine.registry)
-	}
+func NewGoalEngine(engine *Engine, goalRepo *storage.GoalRepo, judge JudgeFunc) *GoalEngine {
 	return &GoalEngine{
 		engine:   engine,
 		goalRepo: goalRepo,
-		msgRepo:  msgRepo,
 		judge:    judge,
-		running:  make(map[string]string),
+		running:  make(map[string]context.CancelFunc),
 	}
 }
 
 // Start 创建目标并启动循环（异步）。
 func (g *GoalEngine) Start(ctx context.Context, conversationID, objective, criterion string, budget GoalBudget) (*storage.Goal, error) {
+	return g.StartWithOptions(ctx, conversationID, objective, criterion, budget, GoalOptions{})
+}
+
+// StartWithOptions 在创建时保存实际执行的模型和预设，恢复时延用同一份配置。
+func (g *GoalEngine) StartWithOptions(ctx context.Context, conversationID, objective, criterion string, budget GoalBudget, options GoalOptions) (*storage.Goal, error) {
 	if strings.TrimSpace(objective) == "" {
 		return nil, fmt.Errorf("目标不能为空")
 	}
-	conv, err := g.engine.convRepo.Get(ctx, conversationID)
+	execution, err := g.resolveExecution(ctx, conversationID, options)
 	if err != nil {
-		return nil, fmt.Errorf("会话不存在: %w", err)
+		return nil, err
 	}
-	if g.engine.Preset(conv.PresetID).ID == "plan" {
-		return nil, errGoalInPlanMode
+	budgetJSON, err := json.Marshal(normalizeGoalBudget(budget))
+	if err != nil {
+		return nil, err
 	}
-	if budget.MaxTurns <= 0 {
-		budget = DefaultGoalBudget()
+	executionJSON, err := json.Marshal(execution)
+	if err != nil {
+		return nil, err
 	}
-	budgetJSON, _ := json.Marshal(budget)
 
 	goal := &storage.Goal{
 		ConversationID: conversationID,
 		Objective:      objective,
 		Criterion:      criterion,
 		BudgetJSON:     string(budgetJSON),
+		ExecutionJSON:  string(executionJSON),
 		Status:         storage.GoalActive,
-		ProgressJSON:   `{"turn":0,"inputTokens":0,"outputTokens":0,"noProgress":0}`,
+	}
+
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	currentGoals, err := g.goalRepo.ListByConversation(ctx, conversationID)
+	if err != nil {
+		return nil, err
+	}
+	for _, current := range currentGoals {
+		switch current.Status {
+		case storage.GoalActive, storage.GoalPaused, storage.GoalBlocked, storage.GoalAwaitingReview:
+			return nil, errors.New("该会话已有未结束的目标，请先完成或终止它")
+		}
 	}
 	if err := g.goalRepo.Create(ctx, goal); err != nil {
 		return nil, err
 	}
-
-	go g.loop(goal)
+	g.startLoop(goal, execution)
 	return goal, nil
 }
 
-// Pause 暂停目标（下一轮开始前生效）。
-func (g *GoalEngine) Pause(ctx context.Context, goalID string) error {
-	return g.goalRepo.UpdateStatus(ctx, goalID, storage.GoalPaused)
+func (g *GoalEngine) resolveExecution(ctx context.Context, conversationID string, options GoalOptions) (goalExecution, error) {
+	conv, err := g.engine.convRepo.Get(ctx, conversationID)
+	if err != nil {
+		return goalExecution{}, fmt.Errorf("会话不存在: %w", err)
+	}
+	preset, err := g.engine.ResolvePreset(ctx, options.PresetID, conv.PresetID)
+	if err != nil {
+		return goalExecution{}, err
+	}
+	if preset.ID == "plan" {
+		return goalExecution{}, errGoalInPlanMode
+	}
+	if options.ModelRef == "" {
+		options.ModelRef = conv.ModelID
+	}
+	if _, _, err := ParseModelRef(options.ModelRef); err != nil {
+		return goalExecution{}, err
+	}
+	return goalExecution{ModelRef: options.ModelRef, Preset: preset}, nil
 }
 
-// Resume 恢复已暂停/blocked 的目标。
+func (g *GoalEngine) startLoop(goal *storage.Goal, execution goalExecution) {
+	budget := parseBudget(goal.BudgetJSON)
+	ctx, cancel := context.WithDeadline(context.Background(), goal.CreatedAt.Add(time.Duration(budget.MaxDurationMs)*time.Millisecond))
+	g.running[goal.ID] = cancel
+	go func() {
+		defer func() {
+			cancel()
+			g.mu.Lock()
+			delete(g.running, goal.ID)
+			g.mu.Unlock()
+		}()
+		g.loop(ctx, goal, execution, budget)
+	}()
+}
+
+// Pause 暂停目标并取消正在执行的模型、审批或校验操作。
+func (g *GoalEngine) Pause(ctx context.Context, goalID string) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if err := g.goalRepo.Transition(ctx, goalID, storage.GoalActive, storage.GoalPaused, ""); err != nil {
+		return fmt.Errorf("当前目标不能暂停: %w", err)
+	}
+	if cancel := g.running[goalID]; cancel != nil {
+		cancel()
+	}
+	return nil
+}
+
+// Resume 恢复已暂停、受阻或需继续推进的待验收目标。
 func (g *GoalEngine) Resume(ctx context.Context, goalID string) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.running[goalID] != nil {
+		return errors.New("上一轮仍在收尾，请稍后继续")
+	}
 	goal, err := g.goalRepo.Get(ctx, goalID)
 	if err != nil {
 		return err
 	}
-	if goal.Status != storage.GoalPaused && goal.Status != storage.GoalBlocked {
+	if goal.Status != storage.GoalPaused && goal.Status != storage.GoalBlocked && goal.Status != storage.GoalAwaitingReview {
 		return fmt.Errorf("goal %s 状态为 %s，无法恢复", goalID, goal.Status)
 	}
-	if err := g.goalRepo.UpdateStatus(ctx, goalID, storage.GoalActive); err != nil {
+	var execution goalExecution
+	if err := json.Unmarshal([]byte(goal.ExecutionJSON), &execution); err != nil {
 		return err
+	}
+	if execution.Preset == nil {
+		execution, err = g.resolveExecution(ctx, goal.ConversationID, GoalOptions{})
+		if err != nil {
+			return err
+		}
 	}
 	// 重置无进展计数，给用户介入后的新一轮机会
 	progress := g.loadProgress(goal)
 	progress["noProgress"] = 0
-	g.saveProgress(goal.ID, progress)
-	go g.loop(goal)
+	delete(progress, "detail")
+	data, err := json.Marshal(progress)
+	if err != nil {
+		return err
+	}
+	if err := g.goalRepo.Transition(ctx, goalID, goal.Status, storage.GoalActive, string(data)); err != nil {
+		return err
+	}
+	goal.ProgressJSON = string(data)
+	g.startLoop(goal, execution)
 	return nil
 }
 
-// Cancel 取消目标：终止当前 Run 并标记状态。
-func (g *GoalEngine) Cancel(ctx context.Context, goalID string) error {
-	g.mu.Lock()
-	runID := g.running[goalID]
-	g.mu.Unlock()
-	if runID != "" {
-		g.engine.Cancel(runID)
+// Confirm 由用户确认实际结果，再将待验收目标标为达成。
+func (g *GoalEngine) Confirm(ctx context.Context, goalID string) error {
+	goal, err := g.goalRepo.Get(ctx, goalID)
+	if err != nil {
+		return err
 	}
-	return g.goalRepo.UpdateStatus(ctx, goalID, storage.GoalCancelled)
+	return g.transition(ctx, goal, storage.GoalAwaitingReview, storage.GoalCompleted, "用户已确认达成", g.loadProgress(goal))
 }
 
-// loop 是目标主循环：逐轮推进 → judge 校验 → 预算/无进展检查。
-func (g *GoalEngine) loop(goal *storage.Goal) {
-	ctx := context.Background()
-	budget := parseBudget(goal.BudgetJSON)
+// Cancel 终止目标当前工作，并阻止后续迭代。
+func (g *GoalEngine) Cancel(ctx context.Context, goalID string) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	goal, err := g.goalRepo.Get(ctx, goalID)
+	if err != nil {
+		return err
+	}
+	switch goal.Status {
+	case storage.GoalActive, storage.GoalPaused, storage.GoalBlocked, storage.GoalAwaitingReview:
+	default:
+		return fmt.Errorf("目标状态为 %s，无法终止", goal.Status)
+	}
+	if err := g.transition(ctx, goal, goal.Status, storage.GoalCancelled, "已被用户终止", g.loadProgress(goal)); err != nil {
+		return err
+	}
+	if cancel := g.running[goalID]; cancel != nil {
+		cancel()
+	}
+	return nil
+}
+
+// loop 在统一截止时间和剩余用量内推进目标，建议达成后等待用户验收。
+func (g *GoalEngine) loop(ctx context.Context, goal *storage.Goal, execution goalExecution, budget GoalBudget) {
 	progress := g.loadProgress(goal)
-	start := time.Now()
+	tokens := &goalTokenBudget{
+		limit:  budget.MaxTokens,
+		input:  progressInt(progress, "inputTokens"),
+		output: progressInt(progress, "outputTokens"),
+	}
 	lastFingerprint := ""
+	collectUsage := func() {
+		progress["inputTokens"], progress["outputTokens"] = tokens.totals()
+	}
+	checkCancellation := func() bool {
+		if ctx.Err() == nil {
+			return false
+		}
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			g.finish(goal, storage.GoalFailed, "时长预算耗尽", progress)
+		}
+		return true
+	}
 
 	for {
-		// 1. 状态检查（暂停/取消在轮间生效）
-		current, err := g.goalRepo.Get(ctx, goal.ID)
-		if err != nil {
+		if checkCancellation() {
 			return
 		}
-		if current.Status != storage.GoalActive {
-			return // paused / cancelled / blocked：退出循环
-		}
-		goal = current
-
-		// 2. 预算检查
 		turn := progressInt(progress, "turn")
 		if turn >= budget.MaxTurns {
 			g.finish(goal, storage.GoalFailed, "轮次预算耗尽", progress)
@@ -169,67 +283,64 @@ func (g *GoalEngine) loop(goal *storage.Goal) {
 			g.finish(goal, storage.GoalFailed, "token 预算耗尽", progress)
 			return
 		}
-		if time.Since(start).Milliseconds() >= budget.MaxDurationMs {
-			g.finish(goal, storage.GoalFailed, "时长预算耗尽", progress)
-			return
-		}
-
-		// 3. 构造本轮输入并执行
-		input := g.buildTurnInput(goal, progress, lastFingerprint)
-		conv, err := g.engine.convRepo.Get(ctx, goal.ConversationID)
+		input := g.buildTurnInput(goal, progress)
+		_, _, done, err := g.engine.RunWithPresetAndOptions(ctx, goal.ConversationID, input, execution.ModelRef, execution.Preset,
+			RunOptions{PinModel: true, tokenBudget: tokens})
 		if err != nil {
-			g.finish(goal, storage.GoalFailed, "会话不存在", progress)
+			if !checkCancellation() {
+				g.finish(goal, storage.GoalFailed, err.Error(), progress)
+			}
 			return
 		}
-		if g.engine.Preset(conv.PresetID).ID == "plan" {
-			g.finish(goal, storage.GoalBlocked, "计划模式为只读，目标已暂停；请切换到标准或自动模式后继续", progress)
-			return
-		}
-		_, assistantMsg, done, err := g.engine.Run(ctx, goal.ConversationID, input, conv.ModelID, "")
-		if err != nil {
-			g.finish(goal, storage.GoalFailed, err.Error(), progress)
-			return
-		}
-
-		g.mu.Lock()
-		g.running[goal.ID] = assistantMsg.RunID
-		g.mu.Unlock()
 
 		result := <-done
-
-		g.mu.Lock()
-		delete(g.running, goal.ID)
-		g.mu.Unlock()
-
-		// 4. 累计用量
 		progress["turn"] = turn + 1
-		progress["inputTokens"] = progressInt(progress, "inputTokens") + result.InputTokens
-		progress["outputTokens"] = progressInt(progress, "outputTokens") + result.OutputTokens
-		g.emitProgress(goal, progress, "running", fmt.Sprintf("第 %d 轮完成", turn+1))
+		collectUsage()
+		if err := g.saveProgress(goal.ID, progress); err != nil {
+			g.finish(goal, storage.GoalFailed, "保存目标进度失败", progress)
+			return
+		}
+		if checkCancellation() {
+			return
+		}
 
 		if result.Status == storage.StatusCancelled {
-			g.finish(goal, storage.GoalCancelled, "已被用户取消", progress)
+			g.finish(goal, storage.GoalPaused, "本轮执行已停止", progress)
 			return
 		}
 		if result.Status == storage.StatusError {
-			g.finish(goal, storage.GoalFailed, result.Err.Error(), progress)
+			detail := "模型执行失败"
+			if result.Err != nil {
+				detail = result.Err.Error()
+			}
+			g.finish(goal, storage.GoalFailed, detail, progress)
 			return
 		}
+		g.emitProgress(goal, progress, "running", fmt.Sprintf("第 %d 轮完成", turn+1))
 
-		// 5. judge 校验
-		lastOutput := g.lastAssistantText(ctx, goal.ConversationID)
-		achieved, reason, err := g.judge(ctx, goal.Objective, goal.Criterion, lastOutput)
+		achieved, _, err := g.judgeRound(ctx, execution.ModelRef, goal, result.Text, tokens)
+		collectUsage()
+		if saveErr := g.saveProgress(goal.ID, progress); saveErr != nil {
+			g.finish(goal, storage.GoalFailed, "保存验收用量失败", progress)
+			return
+		}
+		if checkCancellation() {
+			return
+		}
+		if errors.Is(err, errGoalTokenBudget) {
+			g.finish(goal, storage.GoalFailed, err.Error(), progress)
+			return
+		}
 		if err != nil {
 			// 校验失败不终止目标，记录后继续下一轮
-			progress["lastJudgeError"] = err.Error()
+			progress["detail"] = "模型未能提供验收建议"
 		}
 		if achieved {
-			g.finish(goal, storage.GoalCompleted, reason, progress)
+			g.finish(goal, storage.GoalAwaitingReview, "模型已建议验收，请核验实际结果后确认。", progress)
 			return
 		}
 
-		// 6. 无进展检测（输出指纹连续相同）
-		fingerprint := fingerprint(lastOutput)
+		fingerprint := fingerprint(result.Text)
 		if fingerprint != "" && fingerprint == lastFingerprint {
 			progress["noProgress"] = progressInt(progress, "noProgress") + 1
 		} else {
@@ -240,12 +351,11 @@ func (g *GoalEngine) loop(goal *storage.Goal) {
 			g.finish(goal, storage.GoalBlocked, "连续多轮无实质进展，已暂停等待介入", progress)
 			return
 		}
-		g.saveProgress(goal.ID, progress)
 	}
 }
 
 // buildTurnInput 构造本轮输入：首轮给目标；后续给目标 + 状态 + 上轮差距。
-func (g *GoalEngine) buildTurnInput(goal *storage.Goal, progress map[string]any, lastFingerprint string) string {
+func (g *GoalEngine) buildTurnInput(goal *storage.Goal, progress map[string]any) string {
 	if progressInt(progress, "turn") == 0 {
 		if goal.Criterion != "" {
 			return fmt.Sprintf("【目标】%s\n【完成标准】%s\n\n请开始执行。", goal.Objective, goal.Criterion)
@@ -256,41 +366,24 @@ func (g *GoalEngine) buildTurnInput(goal *storage.Goal, progress map[string]any,
 		goal.Objective, criterionOr(goal.Criterion), progressInt(progress, "turn"))
 }
 
-func (g *GoalEngine) lastAssistantText(ctx context.Context, conversationID string) string {
-	history, err := g.msgRepo.ListByConversation(ctx, conversationID)
-	if err != nil {
-		return ""
+func (g *GoalEngine) finish(goal *storage.Goal, status, detail string, progress map[string]any) {
+	err := g.transition(context.Background(), goal, storage.GoalActive, status, detail, progress)
+	if err != nil && !errors.Is(err, storage.ErrNotFound) {
+		log.Printf("[goal] %s state update failed", goal.ID)
 	}
-	for i := len(history) - 1; i >= 0; i-- {
-		m := history[i]
-		if m.Message.Role != storage.RoleAssistant {
-			continue
-		}
-		var sb strings.Builder
-		for _, p := range m.Parts {
-			if p.Type == storage.PartText {
-				sb.WriteString(p.Content)
-			}
-		}
-		if sb.Len() > 0 {
-			return sb.String()
-		}
-	}
-	return ""
 }
 
-// finish 终态落库 + 通知事件。detail 持久化到 progress_json 供前端展示。
-// finish 终态落库 + 通知事件。progress 传循环内的实时进度（含最后一轮），
-// detail 持久化到 progress_json 供前端展示。
-func (g *GoalEngine) finish(goal *storage.Goal, status, detail string, progress map[string]any) {
-	ctx := context.Background()
-	if progress == nil {
-		progress = g.loadProgress(goal)
-	}
+func (g *GoalEngine) transition(ctx context.Context, goal *storage.Goal, from, to, detail string, progress map[string]any) error {
 	progress["detail"] = detail
-	g.saveProgress(goal.ID, progress)
-	g.goalRepo.UpdateStatus(ctx, goal.ID, status)
-	g.emitProgress(goal, progress, status, detail)
+	payload, err := json.Marshal(progress)
+	if err != nil {
+		return err
+	}
+	if err := g.goalRepo.Transition(ctx, goal.ID, from, to, string(payload)); err != nil {
+		return err
+	}
+	g.emitProgress(goal, progress, to, detail)
+	return nil
 }
 
 func (g *GoalEngine) emitProgress(goal *storage.Goal, progress map[string]any, status, detail string) {
@@ -321,46 +414,83 @@ func (g *GoalEngine) loadProgress(goal *storage.Goal) map[string]any {
 	return m
 }
 
-func (g *GoalEngine) saveProgress(goalID string, progress map[string]any) {
-	b, _ := json.Marshal(progress)
-	g.goalRepo.UpdateProgress(context.Background(), goalID, string(b))
+func (g *GoalEngine) saveProgress(goalID string, progress map[string]any) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	ctx := context.Background()
+	current, err := g.goalRepo.Get(ctx, goalID)
+	if err != nil {
+		return err
+	}
+	switch current.Status {
+	case storage.GoalActive, storage.GoalPaused, storage.GoalCancelled:
+	default:
+		return nil
+	}
+	if current.Status != storage.GoalActive {
+		progress["detail"] = g.loadProgress(current)["detail"]
+	}
+	b, err := json.Marshal(progress)
+	if err != nil {
+		return err
+	}
+	return g.goalRepo.UpdateProgress(ctx, goalID, string(b))
 }
 
-// ModelJudge 基于模型的默认完成校验实现。
-// 使用注册表中第一个可用模型（与主会话模型解耦；更优做法是允许指定
-// 更便宜的 judge 模型，留待 M5 用量体系细化）。
-func ModelJudge(reg *provider.Registry) JudgeFunc {
-	return func(ctx context.Context, objective, criterion, lastOutput string) (bool, string, error) {
-		// 空输出直接判未达成：防止模型在无依据时幻觉 YES（真机测试发现的缺陷）
-		if strings.TrimSpace(lastOutput) == "" {
-			return false, "NO 尚无 Agent 输出", nil
-		}
-		cm, err := reg.FirstChatModel(ctx)
-		if err != nil {
-			return false, "", err
-		}
-		prompt := fmt.Sprintf(`目标：%s
+func (g *GoalEngine) judgeRound(ctx context.Context, modelRef string, goal *storage.Goal, lastOutput string, tokens *goalTokenBudget) (bool, string, error) {
+	if g.judge != nil {
+		return g.judge(ctx, goal.Objective, goal.Criterion, lastOutput)
+	}
+	if strings.TrimSpace(lastOutput) == "" {
+		return false, "", nil
+	}
+	providerID, modelID, err := ParseModelRef(modelRef)
+	if err != nil {
+		return false, "", err
+	}
+	cm, err := g.engine.chatModel(ctx, providerID, modelID)
+	if err != nil {
+		return false, "", err
+	}
+	prompt := fmt.Sprintf(`目标：%s
 完成标准：%s
 最近一轮 Agent 输出：
 %s
 
-请判断目标是否已达成。只回答一行：YES 或 NO，然后一句话理由。`,
-			objective, criterionOr(criterion), truncateStr(lastOutput, 4000))
-		resp, err := cm.Generate(ctx, []*schema.Message{schema.UserMessage(prompt)})
-		if err != nil {
-			return false, "", err
-		}
-		answer := strings.TrimSpace(resp.Content)
-		achieved := strings.HasPrefix(strings.ToUpper(answer), "YES")
-		return achieved, answer, nil
+根据已知信息判断是否建议交给用户验收。输出一行，以 YES 或 NO 开头并附上一句理由。`,
+		goal.Objective, criterionOr(goal.Criterion), truncateStr(lastOutput, 4000))
+	budgetModel := goalBudgetModel{ToolCallingChatModel: cm, budget: tokens}
+	resp, err := budgetModel.Generate(ctx, []*schema.Message{schema.UserMessage(prompt)})
+	if err != nil || resp == nil {
+		return false, "", err
 	}
+	answer := strings.TrimSpace(resp.Content)
+	word, _, _ := strings.Cut(answer, " ")
+	word = strings.TrimRight(word, ":：,.，。")
+	return strings.EqualFold(word, "YES"), answer, nil
 }
 
-// parseBudget 解析预算 JSON；无效时回退默认值。
+// DecodeGoalBudget 解析落库预算，并为旧记录补齐缺省值。
+func DecodeGoalBudget(s string) GoalBudget { return parseBudget(s) }
+
 func parseBudget(s string) GoalBudget {
 	var b GoalBudget
-	if err := json.Unmarshal([]byte(s), &b); err != nil || b.MaxTurns <= 0 {
+	if err := json.Unmarshal([]byte(s), &b); err != nil {
 		return DefaultGoalBudget()
+	}
+	return normalizeGoalBudget(b)
+}
+
+func normalizeGoalBudget(b GoalBudget) GoalBudget {
+	defaults := DefaultGoalBudget()
+	if b.MaxTurns <= 0 {
+		b.MaxTurns = defaults.MaxTurns
+	}
+	if b.MaxTokens <= 0 {
+		b.MaxTokens = defaults.MaxTokens
+	}
+	if b.MaxDurationMs <= 0 || b.MaxDurationMs > int64(time.Duration(1<<63-1)/time.Millisecond) {
+		b.MaxDurationMs = defaults.MaxDurationMs
 	}
 	return b
 }

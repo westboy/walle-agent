@@ -4,6 +4,7 @@ package services
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -11,8 +12,6 @@ import (
 
 	"walle-agent/internal/agent"
 	"walle-agent/internal/storage"
-
-	"github.com/google/uuid"
 )
 
 // MaxCompareModels 对比模式单次并行的模型上限（设计文档 M5 D6：影子会话上限 4 路）。
@@ -21,7 +20,7 @@ const MaxCompareModels = 4
 // 对比 DTO：前后端数据结构。
 type (
 	// CompareSlot 单模型对比槽位：影子会话标识、终态回答与用量摘要。
-	// Status 取值 done / error / cancelled（与消息状态一致）；error 时 Error 带原因。
+	// 开始时是 pending，终态取值 done / error / cancelled。
 	CompareSlot struct {
 		ModelRef           string `json:"modelRef"`
 		ModelName          string `json:"modelName"` // 展示名（模型 ID 部分）
@@ -36,6 +35,11 @@ type (
 		OutputTokens       int    `json:"outputTokens"`
 		Error              string `json:"error"`
 	}
+	// CompareStartDTO 先返回稳定的影子会话标识，使 UI 在执行前完成事件路由。
+	CompareStartDTO struct {
+		GroupID string        `json:"groupId"`
+		Slots   []CompareSlot `json:"slots"`
+	}
 	// AdoptResult 接力结果：落入主会话的 assistant 消息与切换后的模型引用。
 	AdoptResult struct {
 		AssistantMessageID string `json:"assistantMessageId"`
@@ -43,26 +47,41 @@ type (
 	}
 )
 
-// CompareService 多模型对比 API（M5 T4）：把一条提示词 fan-out 到 N 个影子会话
-// 并行执行（复用 engine.Run，引擎零改动，设计文档 M5 D6），全部结束后汇总各模型
-// 的回答/耗时/token/错误；再把选定回答接力回主会话。
-// 只做编排，执行在 agent.Engine，持久化在 storage repo。
+type preparedComparison struct {
+	ctx     context.Context
+	cancel  context.CancelFunc
+	prompt  string
+	preset  *agent.Preset
+	slots   []CompareSlot
+	started bool
+}
+
+// CompareService 编排多模型对比、流式结果与接力。每组影子会话绑定同一条主会话提示词。
 type CompareService struct {
 	engine   *agent.Engine
 	convRepo *storage.ConversationRepo
 	msgRepo  *storage.MessageRepo
+	mu       sync.Mutex
+	groups   map[string]*preparedComparison
 }
 
 // NewCompareService 创建 CompareService。
 func NewCompareService(engine *agent.Engine, convRepo *storage.ConversationRepo, msgRepo *storage.MessageRepo) *CompareService {
-	return &CompareService{engine: engine, convRepo: convRepo, msgRepo: msgRepo}
+	return &CompareService{engine: engine, convRepo: convRepo, msgRepo: msgRepo, groups: make(map[string]*preparedComparison)}
 }
 
-// CompareModels 多模型对比：主会话先落 user 消息，随后为每个模型创建一个隐藏
-// 影子会话（archived=1、同 compare_group_id、标题"[对比] 模型名"、继承主会话预设
-// 与系统提示）并行执行一轮，阻塞至全部结束后按入参顺序返回槽位汇总。
-// 单模型失败只影响自身槽位（Status=error + Error），不影响其余槽位。
+// CompareModels 保留同步入口，桌面界面用分步入口接收流式状态。
 func (s *CompareService) CompareModels(conversationID, prompt string, modelRefs []string) ([]CompareSlot, error) {
+	ctx := context.Background()
+	group, err := s.StartComparison(ctx, conversationID, prompt, modelRefs, "")
+	if err != nil {
+		return nil, err
+	}
+	return s.RunComparison(ctx, group.GroupID)
+}
+
+// StartComparison 快照本次预设并准备影子会话，允许前端先订阅再执行。
+func (s *CompareService) StartComparison(ctx context.Context, conversationID, prompt string, modelRefs []string, presetID string) (*CompareStartDTO, error) {
 	if strings.TrimSpace(prompt) == "" {
 		return nil, errEmptyContent
 	}
@@ -72,74 +91,119 @@ func (s *CompareService) CompareModels(conversationID, prompt string, modelRefs 
 	if len(modelRefs) > MaxCompareModels {
 		return nil, fmt.Errorf("对比最多支持 %d 个模型，收到 %d 个", MaxCompareModels, len(modelRefs))
 	}
+	slots := make([]CompareSlot, len(modelRefs))
 	seen := make(map[string]bool, len(modelRefs))
-	for _, ref := range modelRefs {
-		if _, _, err := agent.ParseModelRef(ref); err != nil {
+	for i, ref := range modelRefs {
+		_, modelName, err := agent.ParseModelRef(ref)
+		if err != nil {
 			return nil, fmt.Errorf("无效的模型引用 %q: %w", ref, err)
 		}
 		if seen[ref] {
 			return nil, fmt.Errorf("模型引用重复: %q", ref)
 		}
 		seen[ref] = true
+		slots[i] = CompareSlot{ModelRef: ref, ModelName: modelName, Status: "pending"}
 	}
 
-	ctx := context.Background()
 	conv, err := s.convRepo.Get(ctx, conversationID)
 	if err != nil {
-		return nil, fmt.Errorf("conversation not found: %w", err)
+		return nil, fmt.Errorf("找不到主会话: %w", err)
+	}
+	preset, err := s.engine.ResolvePreset(ctx, presetID, conv.PresetID)
+	if err != nil {
+		return nil, err
 	}
 
-	// 主会话落 user 消息；各模型的回答经 AdoptComparison 接力落库
+	// 保留选中预设的回答风格与规划语义，收紧工具白名单以免并行比较产生副作用。
+	restricted := *preset
+	restricted.Tools = nil
+	restricted.SystemPrompt += "\n本轮仅比较各模型的文字回答。请根据给出的信息回答，工具不可用。"
+
+	shadows := make([]storage.Conversation, len(slots))
+	for i, slot := range slots {
+		shadows[i] = storage.Conversation{
+			Title:         "[对比] " + slot.ModelName,
+			ModelID:       slot.ModelRef,
+			SystemPrompt:  conv.SystemPrompt,
+			PresetID:      preset.ID,
+			WorkspacePath: conv.WorkspacePath,
+			Archived:      true,
+		}
+	}
 	userMsg := &storage.Message{ConversationID: conversationID, Role: storage.RoleUser, Status: storage.StatusDone}
-	if err := s.msgRepo.Create(ctx, userMsg); err != nil {
-		return nil, fmt.Errorf("write compare prompt: %w", err)
+	if err := s.convRepo.CreateComparison(ctx, userMsg, prompt, shadows); err != nil {
+		return nil, fmt.Errorf("准备模型对比: %w", err)
 	}
-	if err := s.msgRepo.AppendPart(ctx, &storage.MessagePart{MessageID: userMsg.ID, Type: storage.PartText, Content: prompt}); err != nil {
-		return nil, fmt.Errorf("write compare prompt part: %w", err)
+	for i := range slots {
+		slots[i].ConversationID = shadows[i].ID
 	}
 
-	groupID := uuid.NewString()
-	slots := make([]CompareSlot, len(modelRefs))
-	var wg sync.WaitGroup
-	for i, ref := range modelRefs {
-		wg.Add(1)
-		go func(i int, ref string) {
-			defer wg.Done()
-			slots[i] = s.runSlot(ctx, conv, groupID, prompt, ref)
-		}(i, ref)
-	}
-	wg.Wait()
-	return slots, nil
+	runCtx, cancel := context.WithCancel(context.Background())
+	s.mu.Lock()
+	s.groups[userMsg.ID] = &preparedComparison{ctx: runCtx, cancel: cancel, prompt: prompt, preset: &restricted, slots: slots}
+	s.mu.Unlock()
+	return &CompareStartDTO{GroupID: userMsg.ID, Slots: slots}, nil
 }
 
-// runSlot 执行单个模型槽位：建影子会话 → engine.Run → 等待终态并汇总。
-func (s *CompareService) runSlot(ctx context.Context, main *storage.Conversation, groupID, prompt, modelRef string) CompareSlot {
-	_, modelID, err := agent.ParseModelRef(modelRef)
-	if err != nil {
-		return CompareSlot{ModelRef: modelRef, Status: storage.StatusError, Error: err.Error()}
+// RunComparison 执行已准备的模型组，终态汇总修正断线或漏收事件后的显示。
+func (s *CompareService) RunComparison(ctx context.Context, groupID string) ([]CompareSlot, error) {
+	s.mu.Lock()
+	group, ok := s.groups[groupID]
+	if !ok || group.started {
+		s.mu.Unlock()
+		return nil, fmt.Errorf("对比已结束或正在运行")
 	}
-	slot := CompareSlot{ModelRef: modelRef, ModelName: modelID}
+	group.started = true
+	s.mu.Unlock()
 
-	shadow := &storage.Conversation{
-		Title:          "[对比] " + modelID,
-		ModelID:        modelRef,
-		SystemPrompt:   main.SystemPrompt, // 同提示词对比，保证公平
-		PresetID:       main.PresetID,
-		Archived:       true, // 影子会话：List 过滤不出现在会话列表
-		CompareGroupID: groupID,
+	stop := context.AfterFunc(ctx, group.cancel)
+	defer stop()
+	if ctx.Err() != nil {
+		group.cancel()
 	}
-	if err := s.convRepo.Create(ctx, shadow); err != nil {
-		slot.Status = storage.StatusError
-		slot.Error = fmt.Errorf("创建影子会话失败: %w", err).Error()
-		return slot
-	}
-	slot.ConversationID = shadow.ID
+	defer func() {
+		group.cancel()
+		s.mu.Lock()
+		delete(s.groups, groupID)
+		s.mu.Unlock()
+	}()
 
+	results := make([]CompareSlot, len(group.slots))
+	var wg sync.WaitGroup
+	for i, slot := range group.slots {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			results[i] = s.runSlot(group.ctx, slot, group.prompt, group.preset)
+		}()
+	}
+	wg.Wait()
+	return results, nil
+}
+
+// CancelComparison 停止模型组，包括尚未执行或仍在创建 Run 的槽位。
+func (s *CompareService) CancelComparison(groupID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if group := s.groups[groupID]; group != nil {
+		group.cancel()
+		if !group.started {
+			delete(s.groups, groupID)
+		}
+	}
+}
+
+func (s *CompareService) runSlot(ctx context.Context, slot CompareSlot, prompt string, preset *agent.Preset) CompareSlot {
 	start := time.Now()
-	userMsg, assistantMsg, done, err := s.engine.Run(ctx, shadow.ID, prompt, modelRef, "")
+	options := agent.RunOptions{PinModel: true, OmitLocalContext: true}
+	userMsg, assistantMsg, done, err := s.engine.RunWithPresetAndOptions(ctx, slot.ConversationID, prompt, slot.ModelRef, preset, options)
 	if err != nil {
 		slot.Status = storage.StatusError
 		slot.Error = err.Error()
+		if errors.Is(err, context.Canceled) || ctx.Err() != nil {
+			slot.Status = storage.StatusCancelled
+			slot.Error = ""
+		}
 		slot.DurationMs = time.Since(start).Milliseconds()
 		return slot
 	}
@@ -156,7 +220,7 @@ func (s *CompareService) runSlot(ctx context.Context, main *storage.Conversation
 		slot.Error = result.Err.Error()
 	}
 	if result.Status == storage.StatusDone {
-		slot.Answer = s.lastAssistantText(ctx, shadow.ID)
+		slot.Answer = result.Text
 	}
 	return slot
 }
@@ -175,29 +239,27 @@ func (s *CompareService) AdoptComparison(conversationID, shadowConversationID st
 	if !shadow.Archived || shadow.CompareGroupID == "" {
 		return nil, fmt.Errorf("会话 %s 不是对比影子会话", shadowConversationID)
 	}
+	prompt, err := s.msgRepo.Get(ctx, shadow.CompareGroupID)
+	if errors.Is(err, storage.ErrNotFound) || (err == nil && (prompt.ConversationID != conversationID || prompt.Role != storage.RoleUser)) {
+		return nil, fmt.Errorf("选中的对比回答不属于该会话")
+	}
+	if err != nil {
+		return nil, fmt.Errorf("核对对比会话归属: %w", err)
+	}
 
 	answer, runID := s.lastAssistantAnswer(ctx, shadowConversationID)
 	if answer == "" {
 		return nil, fmt.Errorf("选中的对比会话没有可用回答")
 	}
 
-	msg := &storage.Message{ConversationID: conversationID, Role: storage.RoleAssistant, Status: storage.StatusDone, RunID: runID}
-	if err := s.msgRepo.Create(ctx, msg); err != nil {
-		return nil, fmt.Errorf("write adopted answer: %w", err)
-	}
-	if err := s.msgRepo.AppendPart(ctx, &storage.MessagePart{MessageID: msg.ID, Type: storage.PartText, Content: answer}); err != nil {
-		return nil, fmt.Errorf("write adopted answer part: %w", err)
-	}
-	if err := s.convRepo.SetModel(ctx, conversationID, shadow.ModelID); err != nil {
-		return nil, fmt.Errorf("switch conversation model: %w", err)
+	msg := &storage.Message{ConversationID: conversationID, ParentID: &prompt.ID, Role: storage.RoleAssistant, Status: storage.StatusDone, RunID: runID}
+	if err := s.convRepo.AdoptComparisonAnswer(ctx, msg, answer, shadow.ModelID); err != nil {
+		if errors.Is(err, storage.ErrComparisonAlreadyAdopted) {
+			return nil, fmt.Errorf("这一组对比已选用其他回答: %w", err)
+		}
+		return nil, fmt.Errorf("接力对比回答: %w", err)
 	}
 	return &AdoptResult{AssistantMessageID: msg.ID, ModelRef: shadow.ModelID}, nil
-}
-
-// lastAssistantText 取会话最后一条助手消息的文本（对比回答汇总用）。
-func (s *CompareService) lastAssistantText(ctx context.Context, conversationID string) string {
-	text, _ := s.lastAssistantAnswer(ctx, conversationID)
-	return text
 }
 
 // lastAssistantAnswer 取会话最后一条已完成助手消息的文本与 RunID。

@@ -4,35 +4,51 @@
       <n-tag size="small" :bordered="false" :type="statusType">{{ statusLabel }}</n-tag>
       <span class="goal-objective" :title="goal.objective">{{ goal.objective }}</span>
       <span class="goal-stats">
-        第 {{ prog.turn }} 轮 · {{ prog.inputTokens + prog.outputTokens }} tokens
+        第 {{ prog.turn }} / {{ goal.maxTurns }} 轮 · {{ prog.inputTokens + prog.outputTokens }} / {{ goal.maxTokens }} tokens
       </span>
       <span v-if="prog.detail" class="goal-detail">{{ prog.detail }}</span>
     </div>
-    <div class="goal-actions">
-      <n-button v-if="goal.status === 'active'" size="tiny" @click="pause">暂停</n-button>
-      <n-button v-else size="tiny" type="primary" @click="resume">继续</n-button>
-      <n-button size="tiny" quaternary type="error" @click="cancel">终止</n-button>
+    <div v-if="goalStore.activeGoal()" class="goal-actions">
+      <n-button v-if="goal.status === 'active'" size="tiny" :disabled="acting" @click="perform(goalStore.pause)">暂停</n-button>
+      <template v-else>
+        <n-button v-if="goal.status === 'awaiting_review'" size="tiny" type="primary" :disabled="acting" @click="perform(goalStore.confirm)">确认达成</n-button>
+        <n-button size="tiny" :disabled="acting" @click="perform(goalStore.resume)">继续执行</n-button>
+      </template>
+      <n-button size="tiny" quaternary type="error" :disabled="acting" @click="perform(goalStore.cancel)">终止</n-button>
     </div>
+  </div>
+  <div v-if="goal?.status === 'awaiting_review'" class="goal-review">
+    <strong>完成标准</strong>
+    <span>{{ goal.criterion }}</span>
   </div>
 
   <!-- 创建入口已移至 Composer 快捷操作行（设定目标 chip，经 useGoalCreate 触发同一弹窗） -->
 
   <n-modal v-model:show="showCreate" preset="card" style="width: 520px" title="设定目标">
+    <p v-if="selection" class="selected-mode">{{ selection.presetLabel }} · {{ selection.modelLabel }}</p>
     <n-form label-placement="top">
       <n-form-item label="目标">
         <n-input v-model:value="form.objective" type="textarea" :autosize="{ minRows: 2, maxRows: 6 }" placeholder="要达成什么，如：把 README 翻译成英文并保持格式" />
       </n-form-item>
-      <n-form-item label="完成标准（可选，用于校验是否达成）">
-        <n-input v-model:value="form.criterion" placeholder="如：README.en.md 存在且格式与原文件一致" />
+      <n-form-item label="完成标准" required>
+        <n-input v-model:value="form.criterion" type="textarea" :autosize="{ minRows: 2, maxRows: 4 }" placeholder="如：README.en.md 存在且格式与原文件一致" />
       </n-form-item>
-      <n-form-item label="最大轮次（预算保护）">
-        <n-input-number v-model:value="form.maxTurns" :min="1" :max="50" />
-      </n-form-item>
+      <div class="goal-budget">
+        <n-form-item label="最大轮次">
+          <n-input-number v-model:value="form.maxTurns" :min="1" :max="50" />
+        </n-form-item>
+        <n-form-item label="最大 token 数">
+          <n-input-number v-model:value="form.maxTokens" :min="1" />
+        </n-form-item>
+        <n-form-item label="最长时长（分钟）">
+          <n-input-number v-model:value="form.maxDurationMin" :min="1" />
+        </n-form-item>
+      </div>
     </n-form>
     <template #footer>
       <div class="create-footer">
         <n-button size="small" @click="showCreate = false">取消</n-button>
-        <n-button size="small" type="primary" :loading="creating" @click="create">开始执行</n-button>
+        <n-button size="small" type="primary" :loading="creating" :disabled="!canCreate" @click="create">开始执行</n-button>
       </div>
     </template>
   </n-modal>
@@ -42,7 +58,7 @@
 import { computed, ref, watch } from 'vue'
 import { useMessage } from 'naive-ui'
 import { useGoalStore } from '@/stores/goal'
-import { useGoalCreate } from '@/composables/useGoalCreate'
+import { useGoalCreate, type GoalSelection } from '@/composables/useGoalCreate'
 
 const props = defineProps<{ conversationId: string | null }>()
 const goalStore = useGoalStore()
@@ -51,23 +67,40 @@ const { openRequest } = useGoalCreate()
 
 const showCreate = ref(false)
 const creating = ref(false)
-const form = ref({ objective: '', criterion: '', maxTurns: 10 })
+const acting = ref(false)
+const selection = ref<GoalSelection | null>(null)
+const defaultForm = { objective: '', criterion: '', maxTurns: 10, maxTokens: 200_000, maxDurationMin: 30 }
+const form = ref<{ objective: string; criterion: string; maxTurns: number | null; maxTokens: number | null; maxDurationMin: number | null }>({ ...defaultForm })
+const canCreate = computed(() =>
+  selection.value?.conversationId === props.conversationId &&
+  !!form.value.objective.trim() &&
+  !!form.value.criterion.trim() &&
+  [form.value.maxTurns, form.value.maxTokens, form.value.maxDurationMin].every((value) => value !== null && value > 0),
+)
 
-// Composer 快捷操作经 useGoalCreate 触发同一创建弹窗
-watch(openRequest, () => {
+watch(openRequest, (request) => {
+  if (!request || request.conversationId !== props.conversationId) return
+  selection.value = request
   showCreate.value = true
 })
 
-const goal = computed(() => goalStore.activeGoal())
+const goal = computed(() => goalStore.activeGoal() ?? goalStore.goals[0])
 const prog = computed(
-  () => goalStore.progress[goal.value?.id ?? ''] ?? { turn: goal.value?.turn ?? 0, status: '', detail: '', inputTokens: goal.value?.inputTokens ?? 0, outputTokens: goal.value?.outputTokens ?? 0 },
+  () => goalStore.progress[goal.value?.id ?? ''] ?? {
+    turn: goal.value?.turn ?? 0,
+    detail: goal.value?.detail ?? '',
+    inputTokens: goal.value?.inputTokens ?? 0,
+    outputTokens: goal.value?.outputTokens ?? 0,
+  },
 )
 
 const statusType = computed(() => {
   switch (goal.value?.status) {
     case 'active': return 'info'
-    case 'paused': return 'warning'
-    case 'blocked': return 'error'
+    case 'paused':
+    case 'awaiting_review': return 'warning'
+    case 'blocked':
+    case 'failed': return 'error'
     case 'completed': return 'success'
     default: return 'default'
   }
@@ -76,34 +109,64 @@ const statusLabel = computed(() => {
   switch (goal.value?.status) {
     case 'active': return '进行中'
     case 'paused': return '已暂停'
+    case 'awaiting_review': return '待验收'
     case 'blocked': return '受阻待介入'
     case 'completed': return '已达成'
+    case 'cancelled': return '已终止'
+    case 'failed': return '执行失败'
     default: return goal.value?.status ?? ''
   }
 })
 
 watch(() => props.conversationId, (id) => {
-  goalStore.activeConversationId.value = id
-  if (id) void goalStore.load(id)
+  showCreate.value = false
+  selection.value = null
+  form.value = { ...defaultForm }
+  void goalStore.selectConversation(id).catch((error: unknown) => {
+    if (id === props.conversationId) {
+      message.error(error instanceof Error ? error.message : '加载目标失败')
+    }
+  })
 }, { immediate: true })
 
 async function create() {
-  if (!props.conversationId || !form.value.objective.trim()) return
+  const options = selection.value
+  const { objective, criterion, maxTurns, maxTokens, maxDurationMin } = form.value
+  if (creating.value || !canCreate.value || !options || !maxTurns || !maxTokens || !maxDurationMin) return
   creating.value = true
   try {
-    await goalStore.start(props.conversationId, form.value.objective.trim(), form.value.criterion.trim(), form.value.maxTurns)
-    showCreate.value = false
-    form.value = { objective: '', criterion: '', maxTurns: 10 }
-  } catch (e: any) {
-    message.error(e?.message ?? '创建目标失败，请稍后重试')
+    await goalStore.start({
+      conversationId: options.conversationId,
+      presetId: options.presetId,
+      modelRef: options.modelRef,
+      objective: objective.trim(),
+      criterion: criterion.trim(),
+      maxTurns,
+      maxTokens,
+      maxDurationMin,
+    })
+    if (selection.value === options) {
+      showCreate.value = false
+      form.value = { ...defaultForm }
+    }
+  } catch (error: unknown) {
+    message.error(error instanceof Error ? error.message : '创建目标失败，请稍后重试')
   } finally {
     creating.value = false
   }
 }
 
-async function pause() { if (goal.value) await goalStore.pause(goal.value.id) }
-async function resume() { if (goal.value) await goalStore.resume(goal.value.id) }
-async function cancel() { if (goal.value) await goalStore.cancel(goal.value.id) }
+async function perform(action: (id: string) => Promise<void>) {
+  if (acting.value || !goal.value) return
+  acting.value = true
+  try {
+    await action(goal.value.id)
+  } catch (error: unknown) {
+    message.error(error instanceof Error ? error.message : '目标操作失败')
+  } finally {
+    acting.value = false
+  }
+}
 </script>
 
 <style scoped>
@@ -119,5 +182,9 @@ async function cancel() { if (goal.value) await goalStore.cancel(goal.value.id) 
 .goal-stats { color: var(--w-color-text-2); flex-shrink: 0; }
 .goal-detail { color: var(--w-color-text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .goal-actions { display: flex; gap: var(--w-space-1); flex-shrink: 0; }
+.goal-review { display: flex; gap: var(--w-space-2); padding: var(--w-space-2) var(--w-space-3); }
+.goal-review strong { white-space: nowrap; }
+.goal-budget { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--w-space-2); }
+.selected-mode { margin: 0 0 var(--w-space-3); color: var(--w-color-text-2); }
 .create-footer { display: flex; justify-content: flex-end; gap: var(--w-space-2); }
 </style>

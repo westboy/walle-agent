@@ -336,7 +336,7 @@ func New(opts Options) (*App, error) {
 	// 21. 核心服务
 	mcpService := services.NewMCPService(a.mcpManager, mcpRepo)
 	chatService := services.NewChatService(engine, convRepo, msgRepo)
-	goalEngine := agent.NewGoalEngine(engine, storage.NewGoalRepo(db), msgRepo, nil)
+	goalEngine := agent.NewGoalEngine(engine, storage.NewGoalRepo(db), nil)
 	goalService := services.NewGoalService(goalEngine, storage.NewGoalRepo(db))
 
 	// 22. 后台任务管理器（OS 系统通知经 notify.Show；M5 起替换原 log 占位）

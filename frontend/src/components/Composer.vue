@@ -52,6 +52,7 @@
           icon="sliders"
           :label="modeLabel"
           :title="`运行模式：${modeLabel}`"
+          :disabled="sending"
           caret
           trigger-class="mode-chip"
           :items="modeMenuItems"
@@ -108,7 +109,7 @@
             </div>
           </div>
         </n-popover>
-        <span v-if="compareMode" class="compare-hint">对比 <b class="compare-count">{{ compareModels.length }}</b>/4</span>
+        <span v-if="compareMode" class="compare-hint">对比 <b class="compare-count">{{ compareModels.length }}</b>/4 · 仅比较回答</span>
         <span v-else-if="!canSend" class="composer-hint"><Icon name="alert" class="hint-icon" />请先创建会话</span>
 
         <n-button
@@ -122,7 +123,7 @@
         >
           <template #icon><Icon name="arrow-up" /></template>
         </n-button>
-        <n-button v-else type="error" circle class="send-btn" title="停止生成" @click="onCancel">
+        <n-button v-else type="error" circle class="send-btn" :title="stopping ? '正在停止' : '停止生成'" :loading="stopping" @click="onCancel">
           <template #icon><Icon name="square" /></template>
         </n-button>
       </div>
@@ -140,14 +141,17 @@ import ComposerMenu, { type ComposerMenuItem } from './ComposerMenu.vue'
 
 const props = defineProps<{
   sending: boolean
+  stopping: boolean
   canSend: boolean
+  conversationId: string | null
   activeModelRef?: string
   activePresetId?: string
-  goalActive?: boolean
+  goalRunning?: boolean
+  goalPresent?: boolean
 }>()
 const emit = defineEmits<{
   (e: 'send', content: string, modelRef: string, presetId: string, reasoningEffort: string): void
-  (e: 'compare', content: string, modelRefs: string[]): void
+  (e: 'compare', content: string, modelRefs: string[], presetId: string): void
   (e: 'cancel'): void
 }>()
 
@@ -166,14 +170,14 @@ const presets = ref<PresetDTO[]>([])
 // 芯片与菜单以预设语义为主语言，专用预设单独分区
 const PERMISSION_LEVELS: { presetId: string; icon: string; label: string; desc: string }[] = [
   { presetId: 'plan', icon: 'alert', label: '计划（只读分析）', desc: '只读分析并输出实施计划，不修改文件或执行命令' },
-  { presetId: 'standard', icon: 'check', label: '必要时询问', desc: '自动完成常规修改和命令；高危操作仍会询问' },
-  { presetId: 'auto', icon: 'zap', label: '完全自动', desc: '所有操作自动执行，无需逐次审批；计划模式仍只读' },
+  { presetId: 'standard', icon: 'check', label: '标准 · 必要时询问', desc: '低风险工具直接运行，中高风险工具需要审批' },
+  { presetId: 'auto', icon: 'zap', label: '自动 · 无需审批', desc: '允许可用工具直接执行，仍受工具限制和钩子约束' },
 ]
 // 运行模式名（按 presetId 反查，用于芯片标签；不依赖预设列表加载完成）
 const LEVEL_NAME_BY_PRESET: Record<string, string> = {
   plan: '计划（只读分析）',
-  standard: '必要时询问',
-  auto: '完全自动',
+  standard: '标准 · 必要时询问',
+  auto: '自动 · 无需审批',
 }
 // 专用预设的一句话说明（非权限语义的 workflow 模式）
 const PRESET_DESC: Record<string, string> = {
@@ -183,7 +187,7 @@ const PRESET_DESC: Record<string, string> = {
 }
 const PERMISSION_DESC: Record<string, string> = {
   balanced: '中高风险工具需审批',
-  strict: '工具调用需审批',
+  strict: '非低风险工具需审批',
   auto: '工具直接执行，无需审批',
 }
 
@@ -197,15 +201,18 @@ const modeLabel = computed(
 
 // 跟随主会话绑定预设：切换会话时同步（空值回落标准档，与后端默认一致）
 watch(
-  () => props.activePresetId,
-  (v) => {
-    presetId.value = v || 'standard'
+  [() => props.conversationId, () => props.activePresetId],
+  ([, preset]) => {
+    presetId.value = preset || 'standard'
   },
 )
 
-// 对比模式：开启后选 1-4 个模型，一条消息并行发送（CompareService.CompareModels）
+// 对比模式比较相同提示词下的文字回答，工具在后端禁用。
 const compareMode = ref(false)
 const compareModels = ref<string[]>([])
+watch(() => props.conversationId, () => {
+  compareMode.value = false
+})
 
 const modelOptions = computed(() =>
   configStore.availableModels().map((m) => ({ label: m.label, value: m.ref })),
@@ -251,9 +258,9 @@ const sendReady = computed(() => (compareMode.value ? compareModels.value.length
 
 // 跟随主会话绑定模型：切换会话或接力（AdoptComparison 改主会话 model_id）后同步选择
 watch(
-  () => props.activeModelRef,
-  (v) => {
-    if (v) modelRef.value = v
+  [() => props.conversationId, () => props.activeModelRef],
+  ([, model]) => {
+    modelRef.value = model || configStore.defaultModelRef
   },
 )
 
@@ -296,15 +303,23 @@ function pickSlashSkill(name: string) {
 
 // 「+」快捷菜单：只放「发起动作」类入口（目标 / 对比）。
 // 轨迹、产物属查看面板，不放此处——移入 ChatView 页头图标按钮
+const goalDisabledReason = computed(() => {
+  if (compareMode.value) return '退出对比模式后可设定目标'
+  if (presetId.value === 'plan') return '计划模式为只读，无法启动目标'
+  if (props.goalPresent) return '请先完成或终止当前目标'
+  if (!modelRef.value) return '请先选择模型'
+  return ''
+})
+
 const plusItems = computed<ComposerMenuItem[]>(() => [
   {
     key: 'goal',
     icon: 'target',
     label: '目标',
-    desc: presetId.value === 'plan' ? '计划模式为只读，无法启动目标' : '设定目标并持续推进',
-    disabled: presetId.value === 'plan',
+    desc: goalDisabledReason.value || '设定完成标准并持续推进',
+    disabled: !!goalDisabledReason.value,
   },
-  { key: 'compare', icon: 'columns', label: '对比模式', desc: '多模型并行回答同一问题', active: compareMode.value },
+  { key: 'compare', icon: 'columns', label: '对比模式', desc: '多模型并行回答同一问题，工具不可用', active: compareMode.value },
 ])
 
 // 运行模式菜单：常用模式（主）+ 专用预设（次）
@@ -314,12 +329,12 @@ const modeMenuItems = computed<ComposerMenuItem[]>(() => {
     icon: lv.icon,
     label: lv.label,
     desc:
-      lv.presetId === 'plan' && props.goalActive
+      lv.presetId === 'plan' && props.goalRunning
         ? '目标进行中，请先暂停或终止目标'
         : lv.desc,
     section: '运行模式',
     active: presetId.value === lv.presetId,
-    disabled: lv.presetId === 'plan' && props.goalActive,
+    disabled: lv.presetId === 'plan' && props.goalRunning,
   }))
   const specialized = presets.value
     .filter((p) => !LEVEL_NAME_BY_PRESET[p.id])
@@ -336,7 +351,14 @@ const modeMenuItems = computed<ComposerMenuItem[]>(() => {
 
 function onPlusSelect(key: string) {
   if (key === 'goal') {
-    requestGoalCreate()
+    if (!props.conversationId || goalDisabledReason.value) return
+    requestGoalCreate({
+      conversationId: props.conversationId,
+      presetId: presetId.value,
+      presetLabel: modeLabel.value,
+      modelRef: modelRef.value,
+      modelLabel: selectedModel.value?.label ?? modelRef.value,
+    })
   } else if (key === 'compare') {
     compareMode.value = !compareMode.value
   }
@@ -351,7 +373,7 @@ function onSend() {
   if (!content || !sendReady.value) return
   if (compareMode.value) {
     // 去重后交给 store 走 CompareModels（后端同样拒绝重复引用）
-    emit('compare', content, [...new Set(compareModels.value)])
+    emit('compare', content, [...new Set(compareModels.value)], presetId.value)
   } else {
     emit('send', content, modelRef.value, presetId.value, effectiveReasoningEffort.value)
   }
