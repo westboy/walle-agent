@@ -6,6 +6,7 @@ package main
 
 import (
 	"embed"
+	"fmt"
 	"log"
 
 	"walle-agent/internal/app"
@@ -15,13 +16,21 @@ import (
 var assets embed.FS
 
 func main() {
-	walleApp, err := app.New(app.Options{Assets: assets})
-	if err != nil {
-		log.Fatalf("[walle] init app: %v", err)
-	}
-	defer walleApp.Close()
-
-	if err := walleApp.Run(); err != nil {
+	if err := run(); err != nil {
 		log.Fatal(err)
 	}
+}
+
+func run() error {
+	walleApp, err := app.New(app.Options{Assets: assets})
+	if err != nil {
+		return fmt.Errorf("[walle] init app: %w", err)
+	}
+	defer func() {
+		if err := walleApp.Close(); err != nil {
+			log.Printf("[walle] close app: %v", err)
+		}
+	}()
+
+	return walleApp.Run()
 }
