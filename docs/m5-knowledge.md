@@ -34,7 +34,7 @@
 
 **D5 知识检索走工具按需调用，引擎零改动。** 与技能/记忆同哲学：不把文档内容注入系统提示，注册 `knowledge_search` 工具（low 风险，只读），模型判断相关时调用。**不改 `agent/engine.go` 的 `buildInstruction`**（保护 M2 冻结路径与测试）；文档索引用模型侧工具描述承载。
 
-**D6 多模型对比 = 影子会话组，复用 `engine.Run`，引擎零改动。** 一条对比消息 = 主会话落 user 消息 + N 个影子会话（`archived=1`，同 `compare_group_id`）各跑一轮；引擎单会话互斥按 conversationID 维度，影子会话互不阻塞。接力 = 把选中回答落入主会话（assistant 消息 + 更新主会话 `model_id`）。备选方案"同会话并行 N Run"被否：污染主历史、突破单会话活跃 Run 假设。影子会话上限 4 路。
+**D6 多模型对比使用独立的影子会话，只比较文字回答。** 同组影子共享本次选中的预设和相同的提示，工具白名单为空，模型故障转移关闭。系统用主会话提示词的消息 ID 标识对比组，前端先取得各影子会话的 ID，再开始执行。每组最多四路，可整体停止。接力仅允许选择属于当前主会话的已完成回答，并原子更新消息和模型。
 
 **D7 Artifacts = 新包 `internal/artifact` + `write_artifact` 工具 + 版本 append-only。** Manager 持 `bus` 与 repo（同 `plugin.Creator` 先例），发布 `artifact_created/updated` 事件；工具 low 风险（不执行代码、不碰文件系统，仅写产物存储）；内容存 SQLite TEXT，`artifact_versions` 只 INSERT。前端右侧面板：编辑/预览切换、版本下拉回切、HTML 用 `iframe[sandbox]` 隔离预览。
 
@@ -164,22 +164,27 @@ internal/rag/
 `CompareService`（仅编排，持 `agent.Engine` 与两个 repo）：
 
 ```
-SendCompare(conversationID, content, modelRefs[1..4]) → []CompareSlot
-  1. 主会话写 user 消息（content）
-  2. 生成 groupID；对每个 modelRef：
-     - 建影子会话（archived=1, compare_group_id=groupID, preset_id=主会话预设, title="对比 · <模型名>"）
-     - engine.Run(影子会话, content, modelRef, 主会话预设)
-  3. 返回 [{conversationId, userMessageId, assistantMessageId, runId, modelRef}]
+StartComparison(conversationID, prompt, modelRefs[1..4], presetID) → groupId, pending slots
+  1. 单事务写入主会话提示词和所有影子会话
+  2. 提示词的消息 ID 即 groupId；影子会话存为 archived，并携带该 groupId
 
-Relay(conversationID, content, modelRef, runID)
-  1. 主会话写 assistant 消息（status=done, run_id=runID, part=text: content）
-  2. 主会话 model_id 更新为 modelRef
-  （影子会话保留为归档记录，可审计；清理入口删除影子会话即可）
+RunComparison(groupId) → terminal slots
+  1. 各模型按选定预设回答。工具禁用，固定实际调用模型，不发送工作区说明或跨会话个人记忆
+  2. 前端按影子 conversationId 接收流式增量、用量及终态
+  3. 返回最终状态和完整回答，修正可能漏收的增量
+
+CancelComparison(groupId) → 取消该组模型调用
+
+AdoptComparison(conversationID, shadowConversationID)
+  1. 校验影子会话归属与完成状态
+  2. 单事务将已选回答写入主会话并更新 model_id，重复请求复用该回答
 ```
 
-- 前端：Composer 增加对比模式开关与模型多选（上限 4，来自 config store 已启用模型）；结果按 slot 并排渲染（`CompareResult.vue` 复用 `AssistantMessage.vue` 只读），每列展示耗时（首 `delta` → `done` 事件时间差）与 token（`usage` 事件）；列尾"接力"按钮调 `Relay`，之后主会话按选中模型继续。
-- 分列渲染靠既有事件契约完成：各 slot 的 `messageId` 不同，前端按 messageId 分流 `chat:event`（`Seq` 排序去重规则不变）。
-- `storage.Conversation` 增加 `CompareGroupID` 字段；`conversation_repo.go` 的 INSERT/SELECT（3 处）与 `List` 的过滤条件（`archived = 0` 已有）同步——仅 T4 修改这两个文件。
+- 前端按主会话保留对比状态。切换会话后，原会话的结果仍归属原会话。对比结束后，用户可选择接力，其他影子会话继续保留为归档记录。
+- `CompareModels` 继续提供旧的同步调用方式，内部复用准备和执行流程。历史影子组未记录可校验的主会话归属，仍保留归档，但无法重新接力。
+- 生成回答的影子会话保留 Run 的执行归属。接力后的主会话消息记录来源引用，便于打开原始执行详情。
+- 当前若取消发生在准备完成后、`RunComparison` 到达前，后续执行请求会返回错误。待保留对比组的 `cancelled` 终态，使重入请求与晚到响应保持取消结果，同组模型只允许启动一次。
+- 影子 Run 启动仍走公共消息写入路径，提示词和助手占位的原子写入待整改。 [Agent 运行时](architecture-design.md#42-agent-运行时)
 
 ### 3.4 Artifacts 产物面板（T6/T7）
 
@@ -199,6 +204,7 @@ internal/artifact/
 - `PriceRepo`：`List/Set/SeedBuiltinPrices`；价格主键 `(provider_id, model)`，用户改价即时生效于后续写入。
 - `UsageService`：`Summary(from, to)`（总量 token/成本、按模型分布、按日分布）、`ByConversation(topN)`、`RecentRecords(limit)`、`ListPrices()/SetPrice(...)`。
 - 前端设置页"用量报表"Tab：总量卡片 + 按模型 SVG 条形图 + 按日 SVG 条形图 + 会话 TopN 表格 + 价格表编辑（原生 SVG，D9）。历史记录（0004 起的 cost=0 数据）在报表中如实展示并标注。
+- 用量归属待整改。接力目前复用影子 Run ID，按会话汇总可能把同一份用量算入主会话和影子会话。应以 Run 的唯一执行归属汇总，接力只增加来源引用。
 
 ### 3.6 事件契约扩展（D10，最终文案预分配）
 
@@ -258,10 +264,12 @@ type (
 
 **多模型对比**
 
-- [ ] `SendCompare` 创建 N 个影子会话并全部完成（`TestCompareFanout`）
-- [ ] 影子会话 archived=1 不出现在会话列表（复用 `List` 过滤，`TestShadowHidden`）
-- [ ] Relay 后主会话含选中回答且 model_id 更新（`TestCompareRelay`）
-- [ ] 上限 4 路校验（`TestCompareMaxModels`）
+- [ ] 四路影子会话并发完成且不出现在会话列表（`TestCompareFanout`）
+- [ ] 接力更新模型，拒绝跨会话接力及重复落库（`TestCompareAdopt`）
+- [ ] 上限 4 路和入参校验（`TestCompareValidation`）
+- [ ] 选中计划预设时保留计划语义且没有工具（`TestCompareUsesSelectedPlanWithoutTools`）
+- [ ] 运行中的模型响应组取消（`TestCompareCancelStopsRunningModel`）
+- [ ] 准备完成后先取消、再执行。后端返回 `cancelled`，界面显示已停止，模型调用数为零。重复执行、重复停止和晚到响应均保持该终态。
 - [ ] 三模型同屏并排、耗时/token 可见、接力可继续对话（人工确认）
 
 **Artifacts**
@@ -276,6 +284,7 @@ type (
 - [ ] 价格命中时 cost_estimate 计算正确（`TestUsageCostEstimate`）
 - [ ] 未命中价格 cost=0 且报表标注（`TestUsageCostUnknownModel`）
 - [ ] 聚合口径：总量/按模型/按日/按会话（`TestUsageSummaryAggregation`）
+- [ ] 接力前后及重复提交接力时，同一影子 Run 的 token 和费用只计一次。验收覆盖已有接力历史。
 - [ ] 报表页渲染与价格编辑即时生效（人工确认）
 
 ---

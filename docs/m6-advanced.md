@@ -14,7 +14,7 @@
 - **IM 远程控制**：飞书事件订阅长连接（inbound，下发任务/查询/取消）+ 飞书/企业微信群机器人 Webhook（outbound，结果回推）
 - **多模型故障转移**：基于 Eino ADK `ModelFailoverConfig` 的配置化故障转移链（eino v0.9.23 已具备能力，本里程碑做配置化与接线）
 - **上下文压缩**：超窗阈值时中间历史小模型摘要压缩（架构文档 §4.12 策略落地，M6 验收行含此项）
-- **CLI/Headless 形态**：同一二进制提供 `serve`（本地 HTTP API + 常驻调度）与 `run`（一次性执行）子命令
+- **CLI/Headless 形态**：CLI 的 `serve` 启动 GUI，`run` 在无界面模式下执行一次。历史方案中的常驻 HTTP 服务待实现。
 - **OS 级系统通知**：Wails v3.1.0 无桌面通知 API（已核实 `pkg/application` 仅 iOS mobile 有 `PostNotification`），补平台实现
 - **自动更新**：GitHub Releases 检查/下载/校验/重启替换
 - **三平台打包签名**：windows / darwin / linux 产物 + 签名公证配置 + CI
@@ -31,17 +31,17 @@
 
 **D1 并行经新工具 `task_batch`，不改动串行 `task` 与 ToolsNode 配置。** 引擎 `runADK` 中 `ExecuteSequentially: true` 是为审批场景可控性设的（`internal/agent/engine.go:459`）；并行派发若改全局串行开关会波及审批语义。`task_batch` 一次接受多个子任务，由 `internal/agent` 并发执行（默认上限 3，架构文档 §4.5），全部完成后按序返回聚合摘要；单个失败不影响其余。子智能体仍保持单层级（预设剔除 `task`/`task_batch` 防递归）。
 
-**D2 Worktree 目录固定 `<workspace>/.worktrees/<task-id>`。** 这样 worktree 天然落在 workspace 内，`tools.ResolvePath` 校验（`internal/tools/registry.go:142`）直接放行，内置文件/Shell 工具零改动。分支命名 `walle/task-<task-id>`。非 git 工作区降级为共享 workspace 执行，并在子任务 brief 中显式提示并行写冲突风险（个人用户常在非 git 目录使用 walle，拒绝执行不可取）。
+**D2 Worktree 目录固定 `<workspace>/.worktrees/<task-id>`。** 分支命名 `walle/task-<task-id>`。隔离子 Run 的内置文件工具以该 checkout 为根，Shell 以该目录作为初始工作目录。任意 Shell 命令、插件和 MCP 仍由各自权限规则管理。无法创建已请求的 worktree 时，该子任务报错，调用方可以另行选择以共享工作区重试。
 
 **D3 IM 分 inbound / outbound 双通道。** inbound（手机下发任务）只做飞书：飞书"事件订阅长连接"模式由 SDK 主动出站连接，**不需要公网与webhook 落地**，适合本地优先形态；微信/企业微信的群机器人 Webhook 是单向推送，只能做 outbound（任务结果回推群）。配对码绑定机制防滥用：未绑定 open_id 的指令一律忽略。
 
 **D4 故障转移用 Eino ADK 原生 `ModelFailoverConfig`。** `adk.ChatModelAgentConfig.ModelFailoverConfig`（eino v0.9.23 `adk/chatmodel.go:414`）提供 `MaxRetries` / `ShouldFailover` / `GetFailoverModel`，在 `engine.runADK` 装配 `adk.NewChatModelAgent` 处接线。转移链配置存 `settings`（`failover.chain`：JSON 数组，主模型在前），不新增表。触发策略：网络错误/429/5xx/401/402 触发；用户取消与 Hook 中断不触发；**已产生部分输出的流错误不触发**（`LastOutputMessage` 非空即停），避免前端已渲染的 delta 被备用模型重头生成造成重复。
 
-**D5 CLI/Headless 经装配抽取，不改根目录入口职责。** 把 `main.go` 中的装配逻辑抽取为 `internal/app` 包（`app.New(cfg) → *App`，持有 db/bus/engine/toolReg/各 Service，启动顺序遵守契约 §7.2），`internal/cli` 承载子命令解析与 `serve`/`run` 逻辑。根 `main.go` 保持唯一入口：`os.Args[1]` 为 `serve`/`run`/`update` 时走 CLI，否则走现有 GUI。GUI 与 Headless 共享同一装配，杜绝两套依赖图漂移。两个新包按 `package-structure.md` §5 登记（见 T2）。
+**D5 GUI 与 CLI 共享应用装配。** 根 `main.go` 是 GUI 入口。`cmd/walle` 解析 `serve`、`run` 和 `update`，GUI 与 CLI 均复用 `internal/app`。常驻部署的原方案见 §3.1。
 
 **D6 自动更新自实现，不引入第三方更新库。** Wails v3 无内置更新能力；`go-update` 等库能力大于需求（多渠道、签名验证体系）。自实现约 300 行：GitHub Releases API 取最新版 → semver 比较 → 下载 → sha256 校验（对 `checksums.txt`）→ 平台原子替换（Windows：运行中 exe 重命名为 `.old` 后 move，下次启动清理；Unix：`rename` 原子替换）→ 重启。证书/签名由 CI 侧处理（T10），更新器只验 hash。
 
-**D7 系统通知用 `internal/notify` 平台拆分（build tag，同 `internal/task/idle_windows.go` 模式）。** Windows 引入 `github.com/go-toast/toast`（纯 Go + COM，自带 AUMID 注册；PowerShell toast XML 方案需手工写注册表，不稳）；macOS 用 `osascript -e 'display notification ...'`；Linux 用 `notify-send`。三平台均探测依赖缺失并降级为日志。`task.Manager` 的 `Notifier`（`internal/task/manager.go:16`，当前 main.go 注入的是日志桩）切到 `notify.Send`，OS 通知与 IM outbound 共用同一通知点。点击通知跳转窗口不做（MVP）。
+**D7 系统通知用 `internal/notify` 平台拆分（build tag，同 `internal/task/idle_windows.go` 模式）。** Windows 引入 `github.com/go-toast/toast`（纯 Go + COM，自带 AUMID 注册；PowerShell toast XML 方案需手工写注册表，不稳）；macOS 用 `osascript -e 'display notification ...'`；Linux 用 `notify-send`。三平台均探测依赖缺失并降级为日志。`task.Manager` 的 `Notifier`（`internal/task/manager.go:16`，当前 main.go 注入的是日志桩）切到 `notify.Send`，OS 通知与 IM outbound 共用同一通知点。首版通知展示摘要。后续按平台实现点击完成通知打开结果，沿用 M3 的会话 ID 与本次 Run ID。 [M3 后台任务](m3-autonomy.md#35-后台任务t5)
 
 **D8 上下文压缩纳入 M6。** 架构文档第 8 章 M6 验收行含"上下文压缩"，本文档据此纳入（prompt 范围描述未列，以架构文档为准并在 E2E 清单对齐）。范围：`engine.buildMessages` 超阈值时中间历史用小模型摘要（Eino Chain 或单次 Generate 摘要 prompt），system + 最近 N 轮保留；`shell_exec`/`grep` 等工具输出上限截断并在结果中提示可分段（`file_read` 的 offset/limit 分段 M2 已具备，复用其惯例）。阈值、摘要模型、保留轮数走 settings 可配。
 
@@ -56,10 +56,10 @@
 | # | 子任务 | 产出物 | 依赖 | 验收标准 |
 |---|---|---|---|---|
 | **T1** | M6 设计文档 | 本文档 | — | 评审通过 |
-| **T2** | CLI/Headless 骨架 | `internal/app/`（装配抽取）、`internal/cli/`（serve/run/update 子命令）、根 `main.go` 分发；`package-structure.md` 登记两个新包 | M1–M5 装配现状 | `go run . serve` 启动完整引擎并监听本地 HTTP API；`go run . run --prompt` 一次性执行并流式输出；GUI 行为不变 |
+| **T2** | CLI/Headless 骨架 | `internal/app/` 共享装配，`cmd/walle/` 提供子命令 | M1–M5 装配现状 | CLI 的 `serve` 启动 GUI，`run --prompt` 单次执行并流式输出。历史 HTTP 部署方案另行验收。 |
 | **T3** | 系统通知 | `internal/notify/`（notify.go + 三平台文件）、`main.go` notifier 接线、通知开关设置 | — | 三平台任务完成弹出 OS 通知；依赖缺失降级日志不崩溃；单测覆盖降级路径 |
 | **T4** | 并行子智能体 | `task_batch` 工具（`internal/agent/subagent_parallel.go`）、并发上限与聚合 | M3 `SubagentSpawner` | E2E：一批 3 个子任务并发执行（mock 模型记录并发度），聚合摘要按序返回；单个失败不影响其余；子预设剔除 `task`/`task_batch` |
-| **T5** | Worktree 隔离 | `internal/agent/worktree.go`（WorktreeManager）、迁移 `0010`、`worktree_merge`/`worktree_discard` 工具、`.worktrees` 清理 | T4 | E2E：临时 git repo 中两个子任务各自独立 worktree 并行修改同文件不冲突；diff 摘要回传；合并/丢弃状态落库；非 git 目录降级 |
+| **T5** | Worktree 隔离 | `internal/agent/worktree.go`（WorktreeManager）、迁移 `0010`、审阅/合并/丢弃工具、`.worktrees` 清理 | T4 | 临时 Git 仓库中子任务使用独立文件根。已审阅提交可合并。快照失效或 checkout 含本机内容时保留成果 |
 | **T6** | 多模型故障转移 | `engine.runADK` 装配 `ModelFailoverConfig`、failover 链 settings CRUD、`model_failover` 事件 | M2 | E2E：主模型 mock 服务器返回 429 → 自动切备用模型完成本轮；已输出部分内容的流错误不切换；用户取消不切换 |
 | **T7** | IM 远程控制 | `internal/im/`（飞书长连接 inbound + Webhook outbound）、迁移 `0009`、`IMService`、配对码绑定 | 独立（server 可被 T2 挂载） | E2E：httptest mock 飞书事件 → 绑定 → 下发任务 → TaskManager 执行 → 结果回推 mock webhook；未绑定 open_id 忽略；App Secret 走 Keychain |
 | **T8** | 上下文压缩 | `engine.buildMessages` 压缩链、工具输出截断、settings 配置 | M2 | E2E：超长历史触发摘要压缩后仍可对话（mock 模型验证输入消息数下降）；关闭压缩时行为不变 |
@@ -77,15 +77,15 @@
 ### 3.1 CLI/Headless 与装配抽取（T2）
 
 ```
-walle                       # 无参数 → GUI（现有行为）
-walle serve [--addr 127.0.0.1:7890] [--token <t>]   # Headless：引擎 + 调度 + HTTP API
-walle run --prompt "..." [--preset standard] [--model p::m] [--workspace <dir>]
-walle update [--check]
+go run .                                      # GUI
+go run ./cmd/walle serve                       # CLI 启动 GUI
+go run ./cmd/walle run --prompt "..." [--preset <id>] [--model p::m]
+go run ./cmd/walle update [--check]             # 更新占位命令
 ```
 
-- `internal/app/app.go`：`App` 结构持有 `*storage.DB`、`*eventbus.Bus`、`*agent.Engine`、`*tools.Registry`、各 Manager/Service；`New(AppOptions)` 完整复刻现 `main.go` 装配（存储 → 崩溃恢复 → hooks/skills/记忆/插件/预设 → 工具 → 引擎 → task/MCP/调度 → recorder），启动顺序不变（契约 §7.2）。`WailsServices()` 返回 `[]application.Service` 供 GUI 注册；`RunServer(addr, token)` 供 Headless。
-- `internal/cli/cli.go`：子命令解析（标准库 `flag` 或轻量手写，不引 cobra）；`run` 复用 `app.App` 的 engine，流式 delta 直接写 stdout，退出码 0/1 反映终态。
-- HTTP API（serve）：`POST /api/tasks`（下发，复用 `task.Manager.RunBackground`）、`GET /api/tasks/{id}`、`GET /api/events`（SSE 转发 `chat:event`）。默认仅监听 `127.0.0.1`；`--token` 启用 Bearer 校验（常量时间比较）。IM 的 HTTP handler（T7 Webhook 模式备用）可挂载同一 mux。
+- 当前 `internal/app.App` 统一装配数据库、事件总线、引擎和各服务。GUI 启动调度器。CLI 的 `run` 经 `App.RunOnce` 单次执行，流式内容写入 stdout。
+- 同一数据目录的 GUI 与 CLI 当前共用数据库。待在打开数据库前取得该目录的唯一执行权，再执行迁移与恢复。第二实例收到目录占用提示并退出，已有进程继续运行。需要并行时，可通过 `WALLE_DATA_DIR` 显式选择另一数据目录。 [数据目录执行归属](architecture-design.md#421-数据目录执行归属)
+- **历史 HTTP 常驻部署方案，待实现。** 原 `RunServer(addr, token)` 设计包含 `POST /api/tasks`、`GET /api/tasks/{id}` 和 `GET /api/events`，部署目标为本地监听与可选 Bearer 认证。现行 `serve` 用于 GUI。
 - 版本注入：`-ldflags "-X main.version=x.y.z"`，供 `walle --version` 与自动更新比较。
 
 ### 3.2 系统通知（T3）
@@ -128,16 +128,17 @@ type batchInput struct {
 ```go
 // internal/agent/worktree.go
 type WorktreeManager struct{ workspace string; repo *storage.WorktreeRepo }
-func (m *WorktreeManager) Create(ctx, taskID string) (*storage.Worktree, error)
-func (m *WorktreeManager) Diff(ctx, id string) (string, error)   // 文件清单 + 增删行数统计
-func (m *WorktreeManager) Merge(ctx, id string) error            // git merge walle/task-<id>；冲突返回错误交人工
-func (m *WorktreeManager) Discard(ctx, id string) error          // worktree remove --force + branch -D
-func (m *WorktreeManager) CleanupStale(ctx, maxAge time.Duration) // 启动/定期清理超期 active
+func (m *WorktreeManager) Create(ctx context.Context, taskID string) (*storage.Worktree, error)
+func (m *WorktreeManager) Diff(ctx context.Context, id string) (string, error) // 文件清单、增删行数和可选审阅快照
+func (m *WorktreeManager) Merge(ctx context.Context, id, snapshot string) error // 合并已审阅的提交，冲突时保留现场
+func (m *WorktreeManager) Discard(ctx context.Context, id string) error // 丢弃干净 checkout 与分支
+func (m *WorktreeManager) CleanupStale(ctx context.Context, maxAge time.Duration) // 清理干净、已纳入当前分支的超期 checkout
 ```
 
-- 流程：`task_batch` 子任务 `worktree:true` 且 workspace 是 git 仓库 → `Create`（`git worktree add .worktrees/<task-id> -b walle/task-<task-id>`）→ brief 前缀注入"所有文件操作限定在 `<worktree>` 目录"→ 完成后 `Diff` 摘要并入子任务 summary → 用户经 `worktree_merge`/`worktree_discard` 工具（高风险，逐次审批）或 TaskService API 收尾。
-- git 命令白名单：`worktree add/remove/list`、`diff`、`merge`、`branch -D`；全部 `exec.Command` 参数数组执行，不经 shell，防注入。
-- 约束：worktree 并发上限 5（防磁盘膨胀，超限拒绝并提示）；非 git workspace 降级共享执行（D2）；应用启动与每次 batch 结束调用 `CleanupStale`（默认 24h）。
+- 流程为创建独立 checkout、按该目录运行子任务、回传 `Diff` 摘要。`worktree_review` 可刷新摘要。只有干净的 checkout 才返回快照，绑定该 worktree、源提交、目标分支和目标提交。`worktree_merge` 需要该快照，合并时再次核对并使用准确的源提交。
+- 当前快照复核和 Git 合并分开执行，外部 Git 命令仍可在其间切换分支或移动目标引用。待将目标分支与预期旧提交作为 Git 更新的前置条件。条件不满足或无法验证时停止合并，保留 checkout 供重新审阅。
+- 子任务执行期间保留 checkout。未提交、未跟踪或被 Git 忽略的本机内容均阻止合并和清理。分支冲突、目录锁定等 Git 失败保留原目录。合并和清理均使用 Git 的非强制 checkout 移除。
+- worktree 并发上限为 5，超限拒绝创建。应用启动时检查超期 checkout，自动清理只处理干净且源提交已纳入当前分支的 checkout。用户可通过高风险 `worktree_discard` 工具显式丢弃其他干净 checkout。
 - 状态落库（迁移 `0010`）：`worktrees(id, task_id, run_id, conv_id, path, branch, status, summary, created_at, finished_at)`，`status ∈ active/merged/discarded/failed`。
 - `.worktrees/` 建议加入用户仓库 `.gitignore`（工具描述与文档提示；walle 不替用户改 `.gitignore`）。
 
@@ -250,7 +251,7 @@ CREATE TABLE im_bindings (
 
 ## 5. E2E 验收清单（T12）
 
-> 状态：✅ 已完成（2026-11-27）。实现经 22 个测试包（含 cmd/walle）与四平台交叉编译验证；真实 IM 渠道连接与 GUI 运行时验证为人工项。
+> 2026-11-27 阶段记录覆盖 22 个测试包（含 `cmd/walle`）和四平台交叉编译。下列未勾选项仍待验证，历史 HTTP 常驻部署方案待实现。
 
 > 对齐架构文档第 8 章 M6 验收标准：**双子智能体独立 worktree 并行；手机下发任务；`walle3 build` 出三平台产物**。
 
@@ -260,7 +261,9 @@ CREATE TABLE im_bindings (
 - [ ] 子任务完成后 diff 摘要（文件清单 + 增删行）回传主 Agent
 - [ ] `worktree_merge` 合并成功、状态落库 `merged`；`worktree_discard` 清理分支与目录
 - [ ] 合并冲突时返回明确错误且 worktree 保留待人工处理
-- [ ] 非 git workspace 降级共享执行并带风险提示
+- [ ] 请求隔离时创建 worktree 失败，该子任务报错且没有在共享工作区执行
+- [x] 含未提交、未跟踪或忽略文件时保留 checkout，已审阅源提交或目标分支变化时拒绝合并
+- [ ] 在快照复核后、Git 更新前从外部切换分支或推进目标引用。验证合并安全停止，外部刚更新的引用、其他分支和 worktree 成果均保留。
 - [ ] 并行上限生效（超过上限的任务排队）；单个失败不影响其余
 
 **IM 远程控制**
@@ -285,7 +288,9 @@ CREATE TABLE im_bindings (
 **CLI/Headless**
 
 - [ ] `walle run --prompt "..."` 一次性执行并流式输出，退出码正确
-- [ ] `walle serve` 启动引擎 + 调度 + HTTP API；`POST /api/tasks` 与 `GET /api/events` 可用；token 校验生效
+- [ ] `walle serve` 启动 GUI，调度由 GUI 实例管理。
+- [ ] GUI 或 CLI 已占用数据目录时，另一入口提示占用，未运行恢复且未改变活跃 Run。改用另一个 `WALLE_DATA_DIR` 后可启动独立实例。首实例退出后，重开才恢复遗留状态。
+- [ ] 历史 HTTP 部署方案实现后验证任务提交、事件订阅和 Bearer 认证。
 - [ ] GUI（无参数启动）行为与 M5 一致（回归）
 
 **系统通知**
