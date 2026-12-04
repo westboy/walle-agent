@@ -3,8 +3,6 @@ package ptc
 import (
 	"context"
 
-	"walle-agent/internal/tools"
-
 	"github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/components/tool/utils"
 )
@@ -18,6 +16,3 @@ func newInferredTool(name, desc string, rt *Runtime, bridge ToolBridge) (tool.In
 		return rt.Run(ctx, in.Program, bridge)
 	})
 }
-
-// 确保 tools 包被引用（RunProgramTool 的签名需要）。
-var _ = tools.RiskLevel("")

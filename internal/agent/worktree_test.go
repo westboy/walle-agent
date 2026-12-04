@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -10,7 +11,14 @@ import (
 	"testing"
 	"time"
 
+	"walle-agent/internal/eventbus"
+	"walle-agent/internal/events"
 	"walle-agent/internal/storage"
+	"walle-agent/internal/tools"
+	"walle-agent/internal/tools/builtin"
+
+	"github.com/cloudwego/eino/components/model"
+	"github.com/cloudwego/eino/components/tool"
 )
 
 // initGitRepo 创建带初始提交的临时 git 仓库（worktree 需要 HEAD 存在）。
@@ -61,6 +69,25 @@ func newWorktreeTestManager(t *testing.T, workspace string) (*WorktreeManager, *
 	return NewWorktreeManager(workspace, repo), repo, db
 }
 
+func reviewedWorktreeSnapshot(t *testing.T, ctx context.Context, mgr *WorktreeManager, id string) string {
+	t.Helper()
+	diff, err := mgr.Diff(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return snapshotFromSummary(t, diff)
+}
+
+func snapshotFromSummary(t *testing.T, summary string) string {
+	t.Helper()
+	firstLine, _, _ := strings.Cut(summary, "\n")
+	snapshot, ok := strings.CutPrefix(firstLine, "审阅快照 snapshot: ")
+	if !ok || len(snapshot) != 64 {
+		t.Fatalf("worktree review did not supply a snapshot:\n%s", summary)
+	}
+	return snapshot
+}
+
 // TestWorktreePathAndBranch 覆盖路径/分支生成纯函数契约（M6 D2 固定约定 + 安全收敛）。
 func TestWorktreePathAndBranch(t *testing.T) {
 	ws := filepath.Join("F:", "ws")
@@ -89,6 +116,10 @@ func TestWorktreeMergeDiscardTools(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	reviewTool, err := mgr.ReviewTool()
+	if err != nil {
+		t.Fatal(err)
+	}
 	discardTool, err := mgr.DiscardTool()
 	if err != nil {
 		t.Fatal(err)
@@ -112,7 +143,12 @@ func TestWorktreeMergeDiscardTools(t *testing.T) {
 	}
 	gitIn(t, wt.Path, "add", ".")
 	gitIn(t, wt.Path, "commit", "-m", "tool change")
-	out, err := mergeTool.InvokableRun(ctx, `{"id":"subtask-tool"}`)
+	review, err := reviewTool.InvokableRun(ctx, `{"id":"subtask-tool"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot := snapshotFromSummary(t, review)
+	out, err := mergeTool.InvokableRun(ctx, fmt.Sprintf(`{"id":"subtask-tool","snapshot":%q}`, snapshot))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -228,7 +264,8 @@ func TestWorktreeMergeAndDiscard(t *testing.T) {
 	}
 	gitIn(t, wtMerge.Path, "add", ".")
 	gitIn(t, wtMerge.Path, "commit", "-m", "change")
-	if err := mgr.Merge(ctx, wtMerge.ID); err != nil {
+	snapshot := reviewedWorktreeSnapshot(t, ctx, mgr, wtMerge.ID)
+	if err := mgr.Merge(ctx, wtMerge.ID, snapshot); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(filepath.Join(ws, "README.md"))
@@ -243,11 +280,11 @@ func TestWorktreeMergeAndDiscard(t *testing.T) {
 		t.Fatal("worktree dir should be removed after merge")
 	}
 	// 重复合并被拒绝（状态机约束）
-	if err := mgr.Merge(ctx, wtMerge.ID); err == nil {
+	if err := mgr.Merge(ctx, wtMerge.ID, snapshot); err == nil {
 		t.Fatal("expected error merging non-active worktree")
 	}
 
-	// 丢弃路径：worktree 内改动 → discard → 主工作区不受影响、目录与分支清除
+	// 显式丢弃已提交成果时，主工作区不受影响、目录与分支清除。
 	wtDiscard, err := mgr.Create(ctx, "subtask-discard")
 	if err != nil {
 		t.Fatal(err)
@@ -255,6 +292,8 @@ func TestWorktreeMergeAndDiscard(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(wtDiscard.Path, "README.md"), []byte("discarded"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	gitIn(t, wtDiscard.Path, "add", "README.md")
+	gitIn(t, wtDiscard.Path, "commit", "-m", "discard example")
 	if err := mgr.Discard(ctx, wtDiscard.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -297,7 +336,8 @@ func TestWorktreeMergeConflict(t *testing.T) {
 	gitIn(t, wt.Path, "add", ".")
 	gitIn(t, wt.Path, "commit", "-m", "branch change")
 
-	if err := mgr.Merge(ctx, wt.ID); err == nil {
+	snapshot := reviewedWorktreeSnapshot(t, ctx, mgr, wt.ID)
+	if err := mgr.Merge(ctx, wt.ID, snapshot); err == nil || !strings.Contains(err.Error(), "可能存在冲突") {
 		t.Fatal("expected merge conflict error")
 	}
 	// 冲突后现场保留：目录在、分支在、状态仍 active
@@ -312,6 +352,195 @@ func TestWorktreeMergeConflict(t *testing.T) {
 	if err := mgr.Discard(ctx, wt.ID); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestWorktreeRejectsMergeAfterReviewChanges(t *testing.T) {
+	ws := initGitRepo(t)
+	mgr, repo, _ := newWorktreeTestManager(t, ws)
+	ctx := context.Background()
+	wt, err := mgr.Create(ctx, "subtask-stale-review")
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot := reviewedWorktreeSnapshot(t, ctx, mgr, wt.ID)
+	gitIn(t, wt.Path, "commit", "--allow-empty", "-m", "source advanced")
+	if err := mgr.Merge(ctx, wt.ID, snapshot); err == nil || !strings.Contains(err.Error(), "已过期") {
+		t.Fatalf("expected changed source to invalidate review, got %v", err)
+	}
+	snapshot = reviewedWorktreeSnapshot(t, ctx, mgr, wt.ID)
+	gitIn(t, ws, "switch", "-c", "another-target")
+	if err := mgr.Merge(ctx, wt.ID, snapshot); err == nil || !strings.Contains(err.Error(), "已过期") {
+		t.Fatalf("expected changed target branch to invalidate review, got %v", err)
+	}
+	row, err := repo.Get(ctx, wt.ID)
+	if err != nil || row.Status != storage.WorktreeStatusActive {
+		t.Fatalf("invalidated review must leave the worktree active, got %+v, %v", row, err)
+	}
+	if _, err := os.Stat(wt.Path); err != nil {
+		t.Fatalf("invalidated review removed the checkout: %v", err)
+	}
+}
+
+func TestWorktreePreservesLocalContentOnMergeAndCleanup(t *testing.T) {
+	ws := initGitRepo(t)
+	mgr, repo, db := newWorktreeTestManager(t, ws)
+	ctx := context.Background()
+	for _, scenario := range []struct {
+		name  string
+		files map[string]string
+	}{
+		{name: "tracked-and-untracked", files: map[string]string{"README.md": "changed", "new file.txt": "untracked"}},
+		{name: "ignored", files: map[string]string{"local.cache": "ignored result"}},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			wt, err := mgr.Create(ctx, scenario.name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			snapshot := reviewedWorktreeSnapshot(t, ctx, mgr, wt.ID)
+			exclude := strings.TrimSpace(gitIn(t, wt.Path, "rev-parse", "--path-format=absolute", "--git-path", "info/exclude"))
+			file, err := os.OpenFile(exclude, os.O_APPEND|os.O_WRONLY, 0o644)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := file.WriteString("\n*.cache\n"); err != nil {
+				file.Close()
+				t.Fatal(err)
+			}
+			if err := file.Close(); err != nil {
+				t.Fatal(err)
+			}
+			for name, contents := range scenario.files {
+				if err := os.WriteFile(filepath.Join(wt.Path, name), []byte(contents), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := mgr.Merge(ctx, wt.ID, snapshot); err == nil || !strings.Contains(err.Error(), "已保留") {
+				t.Fatalf("merge must retain local files, got %v", err)
+			}
+			if err := mgr.Discard(ctx, wt.ID); err == nil || !strings.Contains(err.Error(), "已保留") {
+				t.Fatalf("discard must retain local files, got %v", err)
+			}
+			if _, err := mgr.Create(ctx, scenario.name); err == nil || !strings.Contains(err.Error(), "已保留") {
+				t.Fatalf("repeat create must retain the existing checkout, got %v", err)
+			}
+			if _, err := db.SQL.ExecContext(ctx, `UPDATE worktrees SET created_at = ? WHERE id = ?`, time.Now().UTC().Add(-time.Hour), wt.ID); err != nil {
+				t.Fatal(err)
+			}
+			mgr.CleanupStale(ctx, 30*time.Minute)
+			row, err := repo.Get(ctx, wt.ID)
+			if err != nil || row.Status != storage.WorktreeStatusActive {
+				t.Fatalf("cleanup must leave the worktree active, got %+v, %v", row, err)
+			}
+			for name, want := range scenario.files {
+				got, err := os.ReadFile(filepath.Join(wt.Path, name))
+				if err != nil || string(got) != want {
+					t.Fatalf("%s changed: %q, %v", name, got, err)
+				}
+			}
+		})
+	}
+}
+
+func TestWorktreeCleanupKeepsUnmergedCommits(t *testing.T) {
+	ws := initGitRepo(t)
+	mgr, repo, db := newWorktreeTestManager(t, ws)
+	ctx := context.Background()
+	wt, err := mgr.Create(ctx, "subtask-unmerged")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, wt.Path, "commit", "--allow-empty", "-m", "unmerged result")
+	if _, err := db.SQL.ExecContext(ctx, `UPDATE worktrees SET created_at = ? WHERE id = ?`, time.Now().UTC().Add(-time.Hour), wt.ID); err != nil {
+		t.Fatal(err)
+	}
+	mgr.CleanupStale(ctx, 30*time.Minute)
+	if got := strings.TrimSpace(gitIn(t, wt.Path, "log", "-1", "--format=%s")); got != "unmerged result" {
+		t.Fatalf("automatic cleanup changed the unmerged commit: %q", got)
+	}
+	row, err := repo.Get(ctx, wt.ID)
+	if err != nil || row.Status != storage.WorktreeStatusActive {
+		t.Fatalf("unmerged work must stay active, got %+v, %v", row, err)
+	}
+}
+
+func TestWorktreeCloseWaitsForRunningSubagent(t *testing.T) {
+	ws := initGitRepo(t)
+	mgr, _, _ := newWorktreeTestManager(t, ws)
+	ctx := context.Background()
+	wt, err := mgr.create(ctx, "subtask-running", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot := reviewedWorktreeSnapshot(t, ctx, mgr, wt.ID)
+	if err := mgr.Merge(ctx, wt.ID, snapshot); err == nil || !strings.Contains(err.Error(), "正在使用") {
+		t.Fatalf("merge must wait for a running subagent, got %v", err)
+	}
+	if err := mgr.Discard(ctx, wt.ID); err == nil || !strings.Contains(err.Error(), "正在使用") {
+		t.Fatalf("discard must wait for a running subagent, got %v", err)
+	}
+	mgr.release(wt.ID)
+	if err := mgr.Discard(ctx, wt.ID); err != nil {
+		t.Fatalf("finished worktree could not be discarded: %v", err)
+	}
+}
+
+func TestWorktreeSubagentReadsItsCheckout(t *testing.T) {
+	ws := initGitRepo(t)
+	const checkedOut = "content committed to the child checkout"
+	if err := os.WriteFile(filepath.Join(ws, "a.txt"), []byte(checkedOut), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, ws, "add", "a.txt")
+	gitIn(t, ws, "commit", "-m", "worktree read fixture")
+	if err := os.WriteFile(filepath.Join(ws, "a.txt"), []byte("local parent edit"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mgr, _, db := newWorktreeTestManager(t, ws)
+	bus := eventbus.New(32)
+	convRepo := storage.NewConversationRepo(db)
+	msgRepo := storage.NewMessageRepo(db)
+	reg := tools.NewRegistry()
+	for name, newTool := range map[string]func(string) (tool.InvokableTool, error){
+		"file_read": builtin.NewFileRead, "file_write": builtin.NewFileWrite, "shell_exec": builtin.NewShellExec,
+	} {
+		entry, err := newTool(ws)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := reg.Register(tools.Entry{Name: name, Tool: entry, Risk: tools.RiskLow}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	engine := NewEngine(EngineDeps{
+		Bus: bus, ConvRepo: convRepo, MsgRepo: msgRepo, ToolReg: reg, Workspace: ws,
+		ModelFactory: func(string, string) (model.ToolCallingChatModel, error) { return &probeModel{}, nil },
+	})
+	spawner := NewSubagentSpawner(engine, convRepo, msgRepo, bus)
+	spawner.UseWorktrees(mgr)
+	ctx := context.Background()
+	parent := &storage.Conversation{Title: "parent", ModelID: MakeModelRef("p", "m")}
+	if err := convRepo.Create(ctx, parent); err != nil {
+		t.Fatal(err)
+	}
+	ch, unsub := bus.Subscribe("chat:event")
+	defer unsub()
+	ctx = tools.WithRunContext(ctx, &tools.RunContext{ConversationID: parent.ID, Workspace: ws})
+	result, err := spawner.spawnOne(ctx, taskInput{Brief: "read file"}, spawnOptions{worktree: true})
+	if err != nil || result.worktreeID == "" {
+		t.Fatalf("isolated child did not run: %+v, %v", result, err)
+	}
+	for len(ch) > 0 {
+		ev := (<-ch).(events.StreamEvent)
+		if ev.Type != events.EventToolResult {
+			continue
+		}
+		if out, _ := ev.Payload.(map[string]any)["output"].(string); !strings.Contains(out, checkedOut) {
+			t.Fatalf("child read from the wrong checkout: %q", out)
+		}
+		return
+	}
+	t.Fatal("child tool result is missing")
 }
 
 // TestWorktreeNonGitRepoDegrade 覆盖：非 git 工作区 IsGitRepo=false、Create 返回 ErrNotGitRepo（M6 D2 降级）。

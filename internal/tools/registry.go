@@ -3,7 +3,9 @@
 package tools
 
 import (
+	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -43,9 +45,17 @@ func NewRegistry() *Registry {
 	return &Registry{entries: make(map[string]Entry)}
 }
 
-// Register 注册一个工具（重复注册覆盖）。
 // Register 注册工具；同名覆盖，Risk 缺省 low。
 func (r *Registry) Register(e Entry) error {
+	return r.register(e, true)
+}
+
+// RegisterUnique 注册扩展工具，防止同名扩展改变已有工具的权限和行为。
+func (r *Registry) RegisterUnique(e Entry) error {
+	return r.register(e, false)
+}
+
+func (r *Registry) register(e Entry, replace bool) error {
 	if e.Name == "" || e.Tool == nil {
 		return fmt.Errorf("tool name and implementation are required")
 	}
@@ -54,6 +64,9 @@ func (r *Registry) Register(e Entry) error {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if _, exists := r.entries[e.Name]; exists && !replace {
+		return fmt.Errorf("工具 %q 已注册", e.Name)
+	}
 	r.entries[e.Name] = e
 	return nil
 }
@@ -154,10 +167,32 @@ func ResolvePath(workspace, p string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if abs != wsAbs && !strings.HasPrefix(abs, wsAbs+string(filepath.Separator)) {
+	rel, err := filepath.Rel(wsAbs, abs)
+	if err != nil || !filepath.IsLocal(rel) {
 		return "", fmt.Errorf("path %q is outside workspace %q", p, workspace)
 	}
 	return abs, nil
+}
+
+// OpenWorkspacePath 返回限定在有效 Run 工作区内的文件根和相对路径。调用者关闭文件根。
+func OpenWorkspacePath(ctx context.Context, fallback, path string) (*os.Root, string, error) {
+	workspace, err := filepath.Abs(WorkspaceFrom(ctx, fallback))
+	if err != nil {
+		return nil, "", err
+	}
+	abs, err := ResolvePath(workspace, path)
+	if err != nil {
+		return nil, "", err
+	}
+	rel, err := filepath.Rel(workspace, abs)
+	if err != nil {
+		return nil, "", err
+	}
+	root, err := os.OpenRoot(workspace)
+	if err != nil {
+		return nil, "", fmt.Errorf("打开工作区: %w", err)
+	}
+	return root, rel, nil
 }
 
 // Remove 从注册表移除工具（MCP Server 断开时用）。

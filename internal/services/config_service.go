@@ -228,11 +228,16 @@ func (s *ConfigService) ImportPreset(presetJSON string) (*PresetDTO, error) {
 	if dto.Name == "" {
 		return nil, fmt.Errorf("预设缺少 name")
 	}
-	if len(dto.Tools) == 0 {
+	if dto.Tools == nil {
 		dto.Tools = []string{"*"}
 	}
 	if dto.PermissionMode == "" {
 		dto.PermissionMode = "balanced"
+	}
+	switch dto.PermissionMode {
+	case "strict", "balanced", "auto":
+	default:
+		return nil, fmt.Errorf("预设的审批模式无效")
 	}
 	if dto.MaxIterations <= 0 {
 		dto.MaxIterations = 25

@@ -34,7 +34,7 @@ func NewSubagentSpawner(engine *Engine, convRepo *storage.ConversationRepo, msgR
 }
 
 // UseWorktrees 注入 Worktree 管理器（M6 T5）。
-// 未注入时 task_batch 的 worktree 请求降级为共享 workspace 执行（M6 D2 降级路径）。
+// 无法建立明确请求的独立工作区时，拒绝启动该子任务。
 func (s *SubagentSpawner) UseWorktrees(m *WorktreeManager) {
 	s.worktrees = m
 }
@@ -103,21 +103,23 @@ func (s *SubagentSpawner) spawnOne(ctx context.Context, in taskInput, opts spawn
 		return spawnResult{}, fmt.Errorf("父会话不存在: %w", err)
 	}
 
-	// 2. Git Worktree 隔离（M6 T5）：仅 git 工作区生效，否则降级共享执行
+	// 2. Git Worktree 隔离（M6 T5）：仅 git 工作区支持显式隔离请求。
 	brief := in.Brief
+	workspace := rc.Workspace
 	var wt *storage.Worktree
-	if opts.worktree && s.worktrees != nil && s.worktrees.IsGitRepo() {
-		taskID := fmt.Sprintf("subtask-%d", time.Now().UnixNano())
-		created, err := s.worktrees.Create(ctx, taskID)
-		if err != nil {
-			// 超上限等失败不阻断子任务：降级共享执行并显式提示写冲突风险（M6 D2）
-			brief = fmt.Sprintf("【并行写冲突风险】Git worktree 隔离不可用（%v），所有文件操作将在共享工作区进行，请只改动本子任务明确涉及的文件。\n\n%s", err, brief)
-		} else {
-			wt = created
-			brief = fmt.Sprintf("【工作区隔离】所有文件读写操作必须限定在目录 `%s` 内（独立分支 %s），不要改动该目录之外的文件。\n\n%s", wt.Path, wt.Branch, brief)
+	if opts.worktree {
+		if s.worktrees == nil {
+			return spawnResult{}, fmt.Errorf("当前工作区未启用 Git worktree，未启动隔离子任务")
 		}
-	} else if opts.worktree {
-		brief = fmt.Sprintf("【并行写冲突风险】当前工作区非 git 仓库或无 worktree 支持，所有文件操作将在共享工作区进行，请只改动本子任务明确涉及的文件。\n\n%s", brief)
+		taskID := fmt.Sprintf("subtask-%d", time.Now().UnixNano())
+		created, err := s.worktrees.create(ctx, taskID, true)
+		if err != nil {
+			return spawnResult{}, fmt.Errorf("无法建立请求的 Git worktree，未启动子任务: %w", err)
+		}
+		wt = created
+		defer s.worktrees.release(wt.ID)
+		workspace = wt.Path
+		brief = fmt.Sprintf("【子任务工作区】文件工具的根目录及 Shell 的初始目录为 `%s`（独立分支 %s）。请使用相对路径并将操作限定在此目录。\n\n%s", wt.Path, wt.Branch, brief)
 	}
 
 	// 3. 创建隐藏子会话（archived=1，不出现在会话列表）
@@ -157,7 +159,7 @@ func (s *SubagentSpawner) spawnOne(ctx context.Context, in taskInput, opts spawn
 	}
 
 	// 5. 启动子 Run 并通知前端
-	_, assistantMsg, done, err := s.engine.RunWithPreset(ctx, childConv.ID, brief, childConv.ModelID, &safePreset)
+	_, assistantMsg, done, err := s.engine.RunWithPresetAndOptions(ctx, childConv.ID, brief, childConv.ModelID, &safePreset, RunOptions{Workspace: workspace})
 	if err != nil {
 		return spawnResult{}, err
 	}
@@ -187,11 +189,12 @@ func (s *SubagentSpawner) spawnOne(ctx context.Context, in taskInput, opts spawn
 
 	// 7. Worktree diff 摘要并入子任务结果（M6 T5：文件清单 + 增删行数回传主 Agent）
 	if wt != nil {
-		diff, derr := s.worktrees.Diff(ctx, wt.ID)
-		if derr == nil && diff != "" {
-			summary = summary + "\n\n【Worktree 变更摘要（" + wt.Branch + "）】\n" + diff +
-				"\n合并用 worktree_merge，丢弃用 worktree_discard，ID: " + wt.ID
+		header := "【Worktree（" + wt.Branch + "）】ID: " + wt.ID + "\n"
+		diff, err := s.worktrees.Diff(ctx, wt.ID)
+		if err != nil {
+			diff = fmt.Sprintf("读取摘要失败，请使用 worktree_review 再检查：%v", err)
 		}
+		summary = header + diff + "\n\n" + summary
 	}
 
 	summary = truncateForSummary(summary)

@@ -78,7 +78,7 @@ func (s *SubagentSpawner) runBatch(ctx context.Context, in batchInput) (string, 
 
 	// 信号量并发：子任务独立会话、独立 run，互不占用会话互斥位（M6 T4）
 	sem := make(chan struct{}, parallel)
-	summaries := make([]string, len(in.Tasks))
+	results := make([]spawnResult, len(in.Tasks))
 	errs := make([]error, len(in.Tasks))
 	var wg sync.WaitGroup
 	for i := range in.Tasks {
@@ -92,13 +92,19 @@ func (s *SubagentSpawner) runBatch(ctx context.Context, in batchInput) (string, 
 				errs[i] = err
 				return
 			}
-			summaries[i] = res.summary
+			results[i] = res
 		}(i)
 	}
 	wg.Wait()
 
 	// 聚合：按输入序拼接（[i] brief 前 20 字: 摘要），整体走摘要截断上限
 	var sb strings.Builder
+	// 将检索入口放在长摘要之前，避免截断后无法重新审阅后续子任务的成果。
+	for i, result := range results {
+		if result.worktreeID != "" {
+			fmt.Fprintf(&sb, "[%d] 可用 worktree_review 审阅 %s\n", i+1, result.worktreeID)
+		}
+	}
 	for i := range in.Tasks {
 		head := in.Tasks[i].Brief
 		if runes := []rune(strings.TrimSpace(head)); len(runes) > 20 {
@@ -108,7 +114,7 @@ func (s *SubagentSpawner) runBatch(ctx context.Context, in batchInput) (string, 
 			fmt.Fprintf(&sb, "[%d] %s: 失败：%v\n", i+1, head, errs[i])
 			continue
 		}
-		fmt.Fprintf(&sb, "[%d] %s: %s\n", i+1, head, summaries[i])
+		fmt.Fprintf(&sb, "[%d] %s: %s\n", i+1, head, results[i].summary)
 	}
 	return truncateForSummary(sb.String()), nil
 }

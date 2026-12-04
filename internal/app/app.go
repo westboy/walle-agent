@@ -233,6 +233,11 @@ func New(opts Options) (*App, error) {
 	wtMgr := agent.NewWorktreeManager(workspace, storage.NewWorktreeRepo(db))
 	subagentSpawner.UseWorktrees(wtMgr)
 	wtMgr.CleanupStale(context.Background(), 24*time.Hour)
+	reviewTool, err := wtMgr.ReviewTool()
+	if err != nil {
+		a.Close()
+		return nil, fmt.Errorf("create worktree_review tool: %w", err)
+	}
 	mergeTool, err := wtMgr.MergeTool()
 	if err != nil {
 		a.Close()
@@ -242,6 +247,10 @@ func New(opts Options) (*App, error) {
 	if err != nil {
 		a.Close()
 		return nil, fmt.Errorf("create worktree_discard tool: %w", err)
+	}
+	if err := toolReg.Register(tools.Entry{Name: "worktree_review", Risk: tools.RiskLow, Tool: reviewTool}); err != nil {
+		a.Close()
+		return nil, err
 	}
 	toolReg.Register(tools.Entry{Name: "worktree_merge", Risk: tools.RiskHigh, Tool: mergeTool})
 	toolReg.Register(tools.Entry{Name: "worktree_discard", Risk: tools.RiskHigh, Tool: discardTool})
@@ -253,7 +262,7 @@ func New(opts Options) (*App, error) {
 			log.Printf("[walle] plugin %s tool build failed: %v", p.Name, err)
 			continue
 		}
-		if err := toolReg.Register(tools.Entry{Name: p.Name, Risk: tools.RiskLevel(p.RiskLevel), Tool: tl}); err != nil {
+		if err := toolReg.RegisterUnique(tools.Entry{Name: p.Name, Risk: tools.RiskLevel(p.RiskLevel), Tool: tl}); err != nil {
 			log.Printf("[walle] plugin %s register failed: %v", p.Name, err)
 		}
 	}
@@ -274,7 +283,7 @@ func New(opts Options) (*App, error) {
 	toolReg.Register(tools.Entry{Name: "register_tool", Risk: tools.RiskHigh, Tool: registerTool})
 
 	// 17. PTC 运行时
-	ptcTool, err := ptc.NewRunProgramTool(toolReg, nil)
+	ptcTool, err := ptc.NewRunProgramTool(nil)
 	if err != nil {
 		a.Close()
 		return nil, fmt.Errorf("create run_program tool: %w", err)
@@ -372,7 +381,9 @@ func New(opts Options) (*App, error) {
 			if err != nil {
 				continue
 			}
-			toolReg.Register(tools.Entry{Name: p.Name, Risk: tools.RiskLevel(p.RiskLevel), Tool: tl})
+			if err := toolReg.RegisterUnique(tools.Entry{Name: p.Name, Risk: tools.RiskLevel(p.RiskLevel), Tool: tl}); err != nil {
+				log.Printf("[walle] plugin %s register failed: %v", p.Name, err)
+			}
 		}
 		log.Printf("[walle] plugins reloaded: %v", toolReg.Names())
 	}

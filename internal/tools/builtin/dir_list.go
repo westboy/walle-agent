@@ -3,9 +3,9 @@ package builtin
 import (
 	"context"
 	"fmt"
-	"os"
+	"io/fs"
+	"path"
 	"path/filepath"
-	"sort"
 	"strings"
 
 	"walle-agent/internal/tools"
@@ -29,11 +29,12 @@ var ignoredDirs = map[string]bool{
 // NewDirList 创建 dir_list 工具（低风险）：树形列举目录，跳过 .git/node_modules 等。
 func NewDirList(workspace string) (tool.InvokableTool, error) {
 	return utils.InferTool("dir_list", "列出目录结构（树形），自动跳过 .git/node_modules 等。用于快速了解项目布局。", func(ctx context.Context, in dirListInput) (string, error) {
-		abs, err := tools.ResolvePath(workspace, orDefault(in.Path, "."))
+		root, rel, err := tools.OpenWorkspacePath(ctx, workspace, orDefault(in.Path, "."))
 		if err != nil {
 			return "", err
 		}
-		info, err := os.Stat(abs)
+		defer root.Close()
+		info, err := root.Stat(rel)
 		if err != nil || !info.IsDir() {
 			return "", fmt.Errorf("not a directory: %s", in.Path)
 		}
@@ -47,28 +48,26 @@ func NewDirList(workspace string) (tool.InvokableTool, error) {
 		}
 
 		var sb strings.Builder
-		base := filepath.Base(abs)
+		base := filepath.Base(filepath.Join(root.Name(), rel))
 		if base == "" || base == "." {
 			base = "workspace"
 		}
 		sb.WriteString(base + "/\n")
-		walkDir(&sb, abs, "", depth)
+		walkDir(&sb, root.FS(), filepath.ToSlash(rel), "", depth)
 
 		return truncate(sb.String()), nil
 	})
 }
 
 // walkDir 递归列举目录，深度受限，单层超过 200 项截断。
-func walkDir(sb *strings.Builder, dir, prefix string, depth int) {
+func walkDir(sb *strings.Builder, workspace fs.FS, dir, prefix string, depth int) {
 	if depth <= 0 {
 		return
 	}
-	entries, err := os.ReadDir(dir)
+	entries, err := fs.ReadDir(workspace, dir)
 	if err != nil {
 		return
 	}
-	sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
-
 	count := 0
 	for _, e := range entries {
 		if e.IsDir() && ignoredDirs[e.Name()] {
@@ -81,7 +80,7 @@ func walkDir(sb *strings.Builder, dir, prefix string, depth int) {
 		count++
 		if e.IsDir() {
 			sb.WriteString(prefix + "  " + e.Name() + "/\n")
-			walkDir(sb, filepath.Join(dir, e.Name()), prefix+"  ", depth-1)
+			walkDir(sb, workspace, path.Join(dir, e.Name()), prefix+"  ", depth-1)
 		} else {
 			sb.WriteString(prefix + "  " + e.Name() + "\n")
 		}

@@ -3,7 +3,7 @@ package builtin
 import (
 	"context"
 	"fmt"
-	"os"
+	"io/fs"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -30,50 +30,61 @@ func NewGrep(workspace string) (tool.InvokableTool, error) {
 		if err != nil {
 			return "", fmt.Errorf("invalid pattern: %w", err)
 		}
-		abs, err := tools.ResolvePath(workspace, orDefault(in.Path, "."))
+		root, rel, err := tools.OpenWorkspacePath(ctx, workspace, orDefault(in.Path, "."))
 		if err != nil {
 			return "", err
 		}
 
+		defer root.Close()
+		workspaceFS := root.FS()
+		searchRoot := filepath.ToSlash(rel)
 		var files []string
-		info, statErr := os.Stat(abs)
+		info, statErr := root.Stat(rel)
 		if statErr == nil && !info.IsDir() {
-			files = []string{abs}
+			files = []string{searchRoot}
 		} else {
-			filepath.Walk(abs, func(p string, fi os.FileInfo, err error) error {
+			if err := fs.WalkDir(workspaceFS, searchRoot, func(p string, entry fs.DirEntry, err error) error {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
 				if err != nil {
 					return nil
 				}
-				if fi.IsDir() {
-					if ignoredDirs[fi.Name()] {
-						return filepath.SkipDir
+				if entry.IsDir() {
+					if ignoredDirs[entry.Name()] {
+						return fs.SkipDir
 					}
 					return nil
 				}
 				if in.Glob != "" {
-					ok, _ := filepath.Match(in.Glob, fi.Name())
+					ok, _ := filepath.Match(in.Glob, entry.Name())
 					if !ok {
 						return nil
 					}
 				}
-				if fi.Size() > 1<<20 { // 跳过 1MB 以上文件
+				fi, err := entry.Info()
+				if err != nil || fi.Size() > 1<<20 { // 跳过 1MB 以上文件
 					return nil
 				}
 				files = append(files, p)
 				return nil
-			})
+			}); err != nil {
+				return "", err
+			}
 		}
 
 		var matches []string
 		for _, f := range files {
-			data, err := os.ReadFile(f)
+			if err := ctx.Err(); err != nil {
+				return "", err
+			}
+			data, err := fs.ReadFile(workspaceFS, f)
 			if err != nil || isBinary(data) {
 				continue
 			}
-			rel, _ := filepath.Rel(workspace, f)
 			for i, line := range strings.Split(string(data), "\n") {
 				if re.MatchString(line) {
-					matches = append(matches, fmt.Sprintf("%s:%d:%s", filepath.ToSlash(rel), i+1, strings.TrimSpace(line)))
+					matches = append(matches, fmt.Sprintf("%s:%d:%s", f, i+1, strings.TrimSpace(line)))
 					if len(matches) >= maxGrepResults {
 						return truncate(strings.Join(matches, "\n") + fmt.Sprintf("\n（超过 %d 条已截断，请缩小 pattern）", maxGrepResults)), nil
 					}

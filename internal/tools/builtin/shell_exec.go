@@ -9,6 +9,8 @@ import (
 	"strings"
 	"time"
 
+	"walle-agent/internal/tools"
+
 	"github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/components/tool/utils"
 )
@@ -50,7 +52,7 @@ func NewShellExec(workspace string) (tool.InvokableTool, error) {
 		} else {
 			cmd = exec.CommandContext(runCtx, "sh", "-c", in.Command)
 		}
-		cmd.Dir = workspace
+		cmd.Dir = tools.WorkspaceFrom(ctx, workspace)
 
 		out, err := cmd.CombinedOutput()
 		result := string(out)

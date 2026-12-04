@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"os"
@@ -17,7 +18,7 @@ import (
 	"github.com/cloudwego/eino/components/tool/utils"
 )
 
-// 并发 worktree 上限（M6 T5：防磁盘膨胀）与启动/批量结束时的 stale 清理阈值。
+// 并发 worktree 上限与启动时的安全清理阈值。
 const (
 	maxActiveWorktrees   = 5
 	defaultStaleWorktree = 24 * time.Hour
@@ -25,23 +26,24 @@ const (
 	worktreeBranchPrefix = "walle/task-"
 )
 
-// ErrNotGitRepo 表示 workspace 不是 git 仓库（M6 D2：降级为共享执行）。
+// ErrNotGitRepo 表示 workspace 不包含 Git 工作目录。
 var ErrNotGitRepo = errors.New("workspace is not a git repository")
 
 // WorktreeManager 管理 Git Worktree 隔离（M6 T5）。
 // 目录固定 <workspace>/.worktrees/<task-id>，分支固定 walle/task-<task-id>（M6 D2）：
-// worktree 天然落在 workspace 内，tools.ResolvePath 校验直接放行，内置工具零改动。
+// 管理器维护 Git checkout 与审阅快照，工具的执行根由子 Run 指定。
 // 全部 git 调用以参数数组执行、不经 shell，防注入。
 type WorktreeManager struct {
 	workspace string
 	repo      *storage.WorktreeRepo
 
-	mu sync.Mutex // 串行化「查活跃数 → 建 worktree」，防并发超限
+	mu    sync.Mutex // 串行化创建、审阅、合并与清理，避免本进程的 Git 操作相互干扰
+	inUse map[string]bool
 }
 
 // NewWorktreeManager 创建 Worktree 管理器。
 func NewWorktreeManager(workspace string, repo *storage.WorktreeRepo) *WorktreeManager {
-	return &WorktreeManager{workspace: workspace, repo: repo}
+	return &WorktreeManager{workspace: workspace, repo: repo, inUse: make(map[string]bool)}
 }
 
 // worktreePath 生成 worktree 目录：<workspace>/.worktrees/<task-id>（M6 D2 固定约定）。
@@ -67,22 +69,27 @@ func sanitizeTaskID(taskID string) string {
 		}
 	}
 	out := sb.String()
-	if out == "" {
+	if out == "" || out == "." || out == ".." {
 		return "unknown"
 	}
 	return out
 }
 
-// IsGitRepo 判断 workspace 是否处于 git 工作区（非 git 目录降级共享执行，M6 D2）。
+// IsGitRepo 判断 workspace 是否处于具有工作目录的 Git 仓库。
 func (m *WorktreeManager) IsGitRepo() bool {
 	if m.workspace == "" {
 		return false
 	}
-	return exec.Command("git", "-C", m.workspace, "rev-parse", "--is-inside-work-tree").Run() == nil
+	inside, err := m.gitOutput(context.Background(), m.workspace, "rev-parse", "--is-inside-work-tree")
+	return err == nil && strings.TrimSpace(inside) == "true"
 }
 
 // Create 为子任务创建 worktree 与分支并落库；超并发上限或 git 失败时返回错误。
 func (m *WorktreeManager) Create(ctx context.Context, taskID string) (*storage.Worktree, error) {
+	return m.create(ctx, taskID, false)
+}
+
+func (m *WorktreeManager) create(ctx context.Context, taskID string, inUse bool) (*storage.Worktree, error) {
 	if strings.TrimSpace(taskID) == "" {
 		return nil, fmt.Errorf("taskID 不能为空")
 	}
@@ -103,27 +110,39 @@ func (m *WorktreeManager) Create(ctx context.Context, taskID string) (*storage.W
 
 	path := worktreePath(m.workspace, taskID)
 	branch := worktreeBranch(taskID)
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	worktreesDir := filepath.Dir(path)
+	if err := os.Mkdir(worktreesDir, 0o755); err != nil && !errors.Is(err, os.ErrExist) {
 		return nil, fmt.Errorf("create .worktrees dir: %w", err)
 	}
-	m.excludeWorktreesDir()
-	// 同 taskID 重试：先清理残留目录再建
-	if _, err := os.Stat(path); err == nil {
-		_ = m.git(ctx, m.workspace, "worktree", "remove", "--force", path)
-		_ = os.RemoveAll(path)
+	if info, err := os.Lstat(worktreesDir); err != nil {
+		return nil, fmt.Errorf("检查 worktree 根目录: %w", err)
+	} else if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return nil, fmt.Errorf("worktree 根目录必须为真实目录: %s", worktreesDir)
 	}
+	if _, err := os.Lstat(path); err == nil {
+		return nil, fmt.Errorf("worktree 路径已存在，已保留原目录: %s", path)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("检查 worktree 路径: %w", err)
+	}
+	m.excludeWorktreesDir()
 	if err := m.git(ctx, m.workspace, "worktree", "add", path, "-b", branch); err != nil {
 		return nil, fmt.Errorf("git worktree add: %w", err)
 	}
 
 	wt := &storage.Worktree{TaskID: taskID, Path: path, Branch: branch, Status: storage.WorktreeStatusActive}
 	if err := m.repo.Create(ctx, wt); err != nil {
-		// 落库失败回滚 git 侧，避免残留目录
-		_ = m.git(ctx, m.workspace, "worktree", "remove", "--force", path)
-		_ = os.RemoveAll(path)
-		return nil, err
+		return nil, fmt.Errorf("登记 worktree 失败，已保留 %s 供检查: %w", path, err)
+	}
+	if inUse {
+		m.inUse[wt.ID] = true
 	}
 	return wt, nil
+}
+
+func (m *WorktreeManager) release(id string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.inUse, id)
 }
 
 // excludeWorktreesDir 把 .worktrees/ 写入仓库本地 exclude（.git/info/exclude）：
@@ -153,80 +172,141 @@ func (m *WorktreeManager) excludeWorktreesDir() {
 	_, _ = f.WriteString(worktreesDirName + "/\n")
 }
 
-// Diff 返回 worktree 相对分叉点的变更摘要：文件清单 + 增删行数统计。
-// 基准取 worktree 分支与主工作区当前分支的 merge-base，同时覆盖已提交与未提交改动。
+// Diff 返回 worktree 相对分叉点的摘要。干净 checkout 会附带可用于合并的快照。
 func (m *WorktreeManager) Diff(ctx context.Context, id string) (string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
 	wt, err := m.resolve(ctx, id)
 	if err != nil {
 		return "", err
 	}
-	base, err := m.diffBase(ctx, wt)
+	snapshot, err := m.snapshot(ctx, wt)
+	if err != nil {
+		return "", err
+	}
+	base, err := m.gitOutput(ctx, wt.Path, "merge-base", snapshot.source, snapshot.target)
 	if err != nil {
 		return "", fmt.Errorf("git diff: %w", err)
 	}
-	numstat, err := m.gitOutput(ctx, wt.Path, "diff", "--numstat", base)
+	diffArgs := []string{"diff", "--numstat", "-z", "--no-renames", strings.TrimSpace(base)}
+	// 干净 checkout 的摘要严格绑定到两个已解析的提交。未提交变更仅供预览。
+	if !snapshot.dirty {
+		diffArgs = append(diffArgs, snapshot.source)
+	}
+	numstat, err := m.gitOutput(ctx, wt.Path, append(diffArgs, "--")...)
 	if err != nil {
 		return "", fmt.Errorf("git diff: %w", err)
 	}
-	untracked, err := m.gitOutput(ctx, wt.Path, "ls-files", "--others", "--exclude-standard")
-	if err != nil {
-		return "", fmt.Errorf("git ls-files: %w", err)
+	var untracked string
+	if snapshot.dirty {
+		untracked, err = m.gitOutput(ctx, wt.Path, "ls-files", "-z", "--others", "--exclude-standard")
+		if err != nil {
+			return "", fmt.Errorf("git ls-files: %w", err)
+		}
 	}
 
 	var sb strings.Builder
+	if snapshot.dirty {
+		sb.WriteString("含未提交、未跟踪或已忽略的内容。此摘要仅供预览，处理这些内容后请重新审阅。\n")
+	} else {
+		fmt.Fprintf(&sb, "审阅快照 snapshot: %s\n", snapshot.token(wt.ID))
+		fmt.Fprintf(&sb, "源提交 %s，目标 %s（%s）\n", snapshot.source, strings.TrimPrefix(snapshot.targetBranch, "refs/heads/"), snapshot.target)
+	}
 	added, removed := 0, 0
 	hasTracked := false
-	for _, line := range strings.Split(strings.TrimSpace(numstat), "\n") {
-		if strings.TrimSpace(line) == "" {
-			continue
-		}
-		fields := strings.Fields(line)
+	for _, line := range strings.Split(numstat, "\x00") {
+		fields := strings.SplitN(line, "\t", 3)
 		if len(fields) < 3 {
 			continue
 		}
 		hasTracked = true
-		fmt.Fprintf(&sb, "- %s (+%s/-%s)\n", fields[2], fields[0], fields[1])
+		fmt.Fprintf(&sb, "- %q (+%s/-%s)\n", fields[2], fields[0], fields[1])
 		a, _ := parseCount(fields[0])
 		r, _ := parseCount(fields[1])
 		added += a
 		removed += r
 	}
-	for _, line := range strings.Split(strings.TrimSpace(untracked), "\n") {
-		if strings.TrimSpace(line) == "" {
+	for _, name := range strings.Split(untracked, "\x00") {
+		if name == "" {
 			continue
 		}
-		fmt.Fprintf(&sb, "- %s (新增未跟踪)\n", strings.TrimSpace(line))
+		fmt.Fprintf(&sb, "- %q (新增未跟踪)\n", name)
 	}
-	if !hasTracked && sb.Len() == 0 {
-		return "（无文件变更）", nil
+	if !hasTracked && untracked == "" {
+		sb.WriteString("（无文件变更）")
+		return sb.String(), nil
 	}
 	fmt.Fprintf(&sb, "合计 +%d/-%d 行", added, removed)
 	return sb.String(), nil
 }
 
-// diffBase 取 diff 基准：worktree 分支与主工作区当前分支的 merge-base（分叉点）。
-// 取不到（detached HEAD 等）时退化为 "HEAD"——仅统计未提交改动。
-func (m *WorktreeManager) diffBase(ctx context.Context, wt *storage.Worktree) (string, error) {
-	mainBranch, err := m.gitOutput(ctx, m.workspace, "rev-parse", "--abbrev-ref", "HEAD")
+type worktreeSnapshot struct {
+	source       string
+	target       string
+	targetBranch string
+	dirty        bool
+}
+
+func (s worktreeSnapshot) token(worktreeID string) string {
+	identity := strings.Join([]string{worktreeID, s.source, s.target, s.targetBranch}, "\n")
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(identity)))
+}
+
+func (m *WorktreeManager) snapshot(ctx context.Context, wt *storage.Worktree) (worktreeSnapshot, error) {
+	source, dirty, err := m.worktreeState(ctx, wt)
 	if err != nil {
-		return "HEAD", nil
+		return worktreeSnapshot{}, err
 	}
-	mainBranch = strings.TrimSpace(mainBranch)
-	if mainBranch == "" || mainBranch == "HEAD" {
-		return "HEAD", nil
-	}
-	base, err := m.gitOutput(ctx, wt.Path, "merge-base", "HEAD", mainBranch)
+	targetBranch, err := m.gitOutput(ctx, m.workspace, "symbolic-ref", "--quiet", "HEAD")
 	if err != nil {
-		return "HEAD", nil
+		return worktreeSnapshot{}, fmt.Errorf("获取目标分支: %w", err)
 	}
-	if base = strings.TrimSpace(base); base != "" {
-		return base, nil
+	target, err := m.gitOutput(ctx, m.workspace, "rev-parse", "--verify", strings.TrimSpace(targetBranch))
+	if err != nil {
+		return worktreeSnapshot{}, fmt.Errorf("获取目标提交: %w", err)
 	}
-	return "HEAD", nil
+	return worktreeSnapshot{source: source, target: strings.TrimSpace(target), targetBranch: strings.TrimSpace(targetBranch), dirty: dirty}, nil
+}
+
+func (m *WorktreeManager) worktreeState(ctx context.Context, wt *storage.Worktree) (commit string, dirty bool, err error) {
+	branch, err := m.gitOutput(ctx, wt.Path, "symbolic-ref", "--quiet", "HEAD")
+	if err != nil {
+		return "", false, fmt.Errorf("检查 worktree 分支，已保留目录: %w", err)
+	}
+	if strings.TrimSpace(branch) != "refs/heads/"+wt.Branch {
+		return "", false, fmt.Errorf("worktree 当前分支与登记分支 %s 不一致，已保留目录", wt.Branch)
+	}
+	head, err := m.gitOutput(ctx, wt.Path, "rev-parse", "--verify", "HEAD")
+	if err != nil {
+		return "", false, fmt.Errorf("获取 worktree 提交: %w", err)
+	}
+	// 把忽略文件也视为本机成果；Git 的普通 worktree remove 仍可能删除这些文件。
+	status, err := m.gitOutput(ctx, wt.Path, "status", "--porcelain=v1", "--untracked-files=all", "--ignored=matching", "--ignore-submodules=none")
+	if err != nil {
+		return "", false, fmt.Errorf("检查 worktree 状态，已保留目录: %w", err)
+	}
+	if status != "" {
+		return strings.TrimSpace(head), true, nil
+	}
+	// Git 状态可以跳过标记为 skip-worktree 或 assume-unchanged 的路径。
+	flags, err := m.gitOutput(ctx, wt.Path, "ls-files", "-v", "-z")
+	if err != nil {
+		return "", false, fmt.Errorf("检查 worktree 索引，已保留目录: %w", err)
+	}
+	for _, entry := range strings.Split(flags, "\x00") {
+		if entry != "" && (entry[0] == 'S' || (entry[0] >= 'a' && entry[0] <= 'z')) {
+			return strings.TrimSpace(head), true, nil
+		}
+	}
+	return strings.TrimSpace(head), false, nil
 }
 
 // Merge 把 worktree 分支合并回当前工作区；冲突时返回错误并保留 worktree 待人工处理（M6 T5 风险对策）。
-func (m *WorktreeManager) Merge(ctx context.Context, id string) error {
+func (m *WorktreeManager) Merge(ctx context.Context, id, reviewedSnapshot string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
 	wt, err := m.resolve(ctx, id)
 	if err != nil {
 		return err
@@ -234,19 +314,48 @@ func (m *WorktreeManager) Merge(ctx context.Context, id string) error {
 	if wt.Status != storage.WorktreeStatusActive {
 		return fmt.Errorf("worktree %s 状态为 %s，不能合并", wt.ID, wt.Status)
 	}
-	if err := m.git(ctx, m.workspace, "merge", "--no-ff", "-m", "walle: merge "+wt.Branch, wt.Branch); err != nil {
+	if m.inUse[wt.ID] {
+		return fmt.Errorf("子任务正在使用 worktree %s，请等待完成后重新审阅", wt.ID)
+	}
+	snapshot, err := m.snapshot(ctx, wt)
+	if err != nil {
+		return err
+	}
+	if snapshot.dirty {
+		return fmt.Errorf("worktree 含未提交、未跟踪或已忽略的内容，已保留目录，请处理后重新审阅")
+	}
+	if reviewedSnapshot != snapshot.token(wt.ID) {
+		return fmt.Errorf("审阅快照缺失或已过期，请用 worktree_review 重新审阅")
+	}
+	if err := m.git(ctx, m.workspace, "merge", "--no-ff", "--no-overwrite-ignore", "-m", "walle: merge "+wt.Branch, snapshot.source); err != nil {
 		// 冲突即停：不 force、不动 worktree，状态保持 active 交人工
 		return fmt.Errorf("合并 %s 失败（可能存在冲突，worktree 已保留待人工处理）: %w", wt.Branch, err)
 	}
-	// 合并成功后摘除 worktree 目录（提交已在主仓库历史中，不丢代码）
-	if err := m.git(ctx, m.workspace, "worktree", "remove", "--force", wt.Path); err != nil {
-		_ = os.RemoveAll(wt.Path)
+	if err := m.repo.UpdateStatus(ctx, wt.ID, storage.WorktreeStatusMerged, ""); err != nil {
+		return fmt.Errorf("提交已合并，但登记状态更新失败，已保留 worktree: %w", err)
 	}
-	return m.repo.UpdateStatus(ctx, wt.ID, storage.WorktreeStatusMerged, "")
+	source, dirty, err := m.worktreeState(ctx, wt)
+	if err != nil {
+		return fmt.Errorf("提交已合并，已保留 worktree 供检查: %w", err)
+	}
+	if dirty || source != snapshot.source {
+		return fmt.Errorf("已合并审阅快照，worktree 在合并期间发生变更，已保留目录: %s", wt.Path)
+	}
+	if err := m.git(ctx, m.workspace, "worktree", "remove", wt.Path); err != nil {
+		return fmt.Errorf("提交已合并，但 Git 未能移除 worktree，已保留供检查: %w", err)
+	}
+	return nil
 }
 
 // Discard 丢弃 worktree：删除目录与分支，状态落库 discarded。
 func (m *WorktreeManager) Discard(ctx context.Context, id string) error {
+	return m.discard(ctx, id, false)
+}
+
+func (m *WorktreeManager) discard(ctx context.Context, id string, stale bool) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
 	wt, err := m.resolve(ctx, id)
 	if err != nil {
 		return err
@@ -254,26 +363,34 @@ func (m *WorktreeManager) Discard(ctx context.Context, id string) error {
 	if wt.Status != storage.WorktreeStatusActive && wt.Status != storage.WorktreeStatusFailed {
 		return fmt.Errorf("worktree %s 状态为 %s，不能丢弃", wt.ID, wt.Status)
 	}
+	if m.inUse[wt.ID] {
+		return fmt.Errorf("子任务正在使用 worktree %s，请等待完成后再丢弃", wt.ID)
+	}
 
-	removeErr := m.git(ctx, m.workspace, "worktree", "remove", "--force", wt.Path)
-	if _, statErr := os.Stat(wt.Path); statErr == nil {
-		// git 元数据异常时兜底删目录
-		_ = os.RemoveAll(wt.Path)
+	source, dirty, err := m.worktreeState(ctx, wt)
+	if err != nil {
+		return err
 	}
-	if removeErr != nil {
-		if _, statErr := os.Stat(wt.Path); statErr == nil {
-			return fmt.Errorf("清理 worktree 目录 %s 失败: %w", wt.Path, removeErr)
+	if dirty {
+		return fmt.Errorf("worktree 含未提交、未跟踪或已忽略的内容，已保留目录: %s", wt.Path)
+	}
+	branchDeleteFlag := "-D"
+	if stale {
+		if err := m.git(ctx, m.workspace, "merge-base", "--is-ancestor", source, "HEAD"); err != nil {
+			return fmt.Errorf("无法确认 worktree 的提交已包含在当前分支，已保留目录: %w", err)
 		}
+		branchDeleteFlag = "-d"
 	}
-	// 分支删除尽力而为：分支不存在（仓库被重建）不视为失败
-	if err := m.git(ctx, m.workspace, "branch", "-D", wt.Branch); err != nil &&
-		!strings.Contains(err.Error(), "not found") {
+	if err := m.git(ctx, m.workspace, "worktree", "remove", wt.Path); err != nil {
+		return fmt.Errorf("Git 未能移除 worktree，已保留供检查: %w", err)
+	}
+	if err := m.git(ctx, m.workspace, "branch", branchDeleteFlag, wt.Branch); err != nil {
 		return fmt.Errorf("删除分支 %s 失败: %w", wt.Branch, err)
 	}
 	return m.repo.UpdateStatus(ctx, wt.ID, storage.WorktreeStatusDiscarded, "")
 }
 
-// CleanupStale 清理创建超过 maxAge 的 active worktree（启动与每次批量结束时调用，M6 T5）。
+// CleanupStale 清理超期且提交已经进入当前分支的干净 checkout。
 func (m *WorktreeManager) CleanupStale(ctx context.Context, maxAge time.Duration) {
 	if maxAge <= 0 {
 		maxAge = defaultStaleWorktree
@@ -283,7 +400,7 @@ func (m *WorktreeManager) CleanupStale(ctx context.Context, maxAge time.Duration
 		return
 	}
 	for i := range stale {
-		if err := m.Discard(ctx, stale[i].ID); err != nil {
+		if err := m.discard(ctx, stale[i].ID, true); err != nil {
 			continue
 		}
 	}
@@ -356,16 +473,29 @@ type worktreeIDInput struct {
 	ID string `json:"id" jsonschema_description:"worktree ID 或子任务 ID（subagent 事件回传的 worktreeId/taskId）"`
 }
 
+type worktreeMergeInput struct {
+	ID       string `json:"id" jsonschema_description:"worktree ID 或子任务 ID"`
+	Snapshot string `json:"snapshot" jsonschema_description:"审阅摘要中的完整 snapshot 值"`
+}
+
+// ReviewTool 创建 worktree_review 工具，返回待合并快照的摘要或当前改动预览。
+func (m *WorktreeManager) ReviewTool() (tool.InvokableTool, error) {
+	return utils.InferTool("worktree_review", "审阅并行子任务的 Git worktree。只有干净的已提交成果才会返回可用于合并的 snapshot。",
+		func(ctx context.Context, in worktreeIDInput) (string, error) {
+			return m.Diff(ctx, in.ID)
+		})
+}
+
 // MergeTool 创建 worktree_merge 工具（高风险：逐次审批，M6 T5）。
 func (m *WorktreeManager) MergeTool() (tool.InvokableTool, error) {
 	return utils.InferTool("worktree_merge",
-		"把并行子任务的 Git worktree 分支合并回当前工作区。冲突时返回错误并保留现场，不要重复合并。",
-		func(ctx context.Context, in worktreeIDInput) (string, error) {
+		"把已审阅的 Git worktree 提交合并回当前分支。提交或目标分支变化后应先重新审阅。冲突时保留现场。",
+		func(ctx context.Context, in worktreeMergeInput) (string, error) {
 			wt, err := m.resolve(ctx, in.ID)
 			if err != nil {
 				return "", err
 			}
-			if err := m.Merge(ctx, wt.ID); err != nil {
+			if err := m.Merge(ctx, wt.ID, in.Snapshot); err != nil {
 				return "", err
 			}
 			return fmt.Sprintf("已合并分支 %s 并清理 worktree %s", wt.Branch, wt.ID), nil
@@ -375,7 +505,7 @@ func (m *WorktreeManager) MergeTool() (tool.InvokableTool, error) {
 // DiscardTool 创建 worktree_discard 工具（高风险：逐次审批，M6 T5）。
 func (m *WorktreeManager) DiscardTool() (tool.InvokableTool, error) {
 	return utils.InferTool("worktree_discard",
-		"丢弃并行子任务的 Git worktree：删除目录与分支，其上的未提交改动一并丢失。",
+		"丢弃并行子任务的 Git worktree 与分支。存在未提交、未跟踪或已忽略内容时会保留目录。",
 		func(ctx context.Context, in worktreeIDInput) (string, error) {
 			wt, err := m.resolve(ctx, in.ID)
 			if err != nil {

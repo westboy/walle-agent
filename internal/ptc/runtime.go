@@ -15,7 +15,7 @@ import (
 	"github.com/dop251/goja"
 )
 
-// ToolBridge 工具调用桥：由调用方注入（经 tools.ExecuteGuarded 走审批链）。
+// ToolBridge 工具调用桥，沿用当前 Run 已包装的工具。
 type ToolBridge func(ctx context.Context, name string, params map[string]any) (string, error)
 
 // 限额常量。
@@ -37,7 +37,7 @@ func NewRuntime() *Runtime {
 
 // programDesc 是 run_program 工具的说明（引导模型写同步编排代码）。
 const programDesc = `编写 JavaScript 程序编排多个工具调用，适合"多文件读取→提取→汇总"类任务。
-可用：callTool(name, paramsObject) 同步调用任意已注册工具，返回其结果字符串。
+可用：callTool(name, paramsObject) 同步调用当前运行模式允许的工具，返回其结果字符串。
 要求：
 - 程序是普通同步 JS（不要用 async/await/Promise）
 - 把最终结果赋值给全局变量 result（字符串或可 JSON 序列化的值）
@@ -56,20 +56,23 @@ type runProgramInput struct {
 }
 
 // NewRunProgramTool 创建 run_program 工具（中风险）。
-func NewRunProgramTool(reg *tools.Registry, rt *Runtime) (toolInvokable, error) {
+func NewRunProgramTool(rt *Runtime) (toolInvokable, error) {
 	if rt == nil {
 		rt = NewRuntime()
 	}
 	bridge := func(ctx context.Context, name string, params map[string]any) (string, error) {
-		entry, ok := reg.Get(name)
-		if !ok {
-			return "", fmt.Errorf("工具 %q 不存在", name)
+		rc, ok := tools.RunContextFrom(ctx)
+		if !ok || rc.InvokeTool == nil {
+			return "", fmt.Errorf("编排工具缺少当前 Run 的工具策略")
+		}
+		if name == "run_program" {
+			return "", fmt.Errorf("编排工具不能递归调用自身")
 		}
 		argsJSON, err := json.Marshal(params)
 		if err != nil {
 			return "", err
 		}
-		return tools.ExecuteGuarded(ctx, entry, string(argsJSON), nil)
+		return rc.InvokeTool(ctx, name, string(argsJSON))
 	}
 	return newInferredTool("run_program", programDesc, rt, bridge)
 }
@@ -83,16 +86,22 @@ func (r *Runtime) Run(ctx context.Context, program string, bridge ToolBridge) (s
 	vm := goja.New()
 
 	// 超时中断
-	timer := time.AfterFunc(r.Timeout, func() {
-		vm.Interrupt(fmt.Sprintf("PTC 执行超时（%s）", r.Timeout))
+	ctx, cancel := context.WithTimeout(ctx, r.Timeout)
+	defer cancel()
+	stop := context.AfterFunc(ctx, func() {
+		vm.Interrupt(ctx.Err())
 	})
-	defer timer.Stop()
+	defer stop()
 
 	// 调用计数（防失控循环）
 	calls := 0
 
 	// callTool 桥：同步阻塞直到工具返回
 	callTool := func(call goja.FunctionCall) goja.Value {
+		if err := ctx.Err(); err != nil {
+			vm.Interrupt(err)
+			return goja.Undefined()
+		}
 		calls++
 		if calls > r.MaxCalls {
 			// 中断 VM（比 panic 更可靠：goja 会转为运行错误返回）

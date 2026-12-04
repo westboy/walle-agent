@@ -17,6 +17,8 @@ type RunContext struct {
 	MessageID      string
 	PermissionMode PermissionMode
 	Approval       *ApprovalManager
+	Workspace      string
+	InvokeTool     func(context.Context, string, string) (string, error)
 }
 
 type runContextKey struct{}
@@ -30,6 +32,14 @@ func WithRunContext(ctx context.Context, rc *RunContext) context.Context {
 func RunContextFrom(ctx context.Context) (*RunContext, bool) {
 	rc, ok := ctx.Value(runContextKey{}).(*RunContext)
 	return rc, ok
+}
+
+// WorkspaceFrom 返回当前 Run 的工具工作区。无 Run 工作区时兼容显式构造值。
+func WorkspaceFrom(ctx context.Context, fallback string) string {
+	if rc, ok := RunContextFrom(ctx); ok && rc != nil && rc.Workspace != "" {
+		return rc.Workspace
+	}
+	return fallback
 }
 
 // PreToolHook 是工具执行前的钩子（T7 Hooks 接入点）。
@@ -91,6 +101,9 @@ func (g *GuardedTool) Info(ctx context.Context) (*schema.ToolInfo, error) {
 // ExecuteGuarded 执行链：PreToolHook → 审批 → 原工具。
 // GuardedTool 与 PTC 桥共用此逻辑（单一事实来源）。
 func ExecuteGuarded(ctx context.Context, e Entry, argsJSON string, preHook PreToolHook) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	rc, ok := RunContextFrom(ctx)
 	if !ok {
 		return "", fmt.Errorf("tool %s called without run context", e.Name)
@@ -112,6 +125,9 @@ func ExecuteGuarded(ctx context.Context, e Entry, argsJSON string, preHook PreTo
 		}
 	}
 
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	return e.Tool.InvokableRun(ctx, argsJSON)
 }
 

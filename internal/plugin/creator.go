@@ -25,7 +25,8 @@ const maxStagingPlugins = 10
 
 // ToolRegistrar 工具注册门面（由 tools.Registry 实现，避免 plugin 反向依赖具体装配）。
 type ToolRegistrar interface {
-	Register(e tools.Entry) error
+	Get(name string) (tools.Entry, bool)
+	RegisterUnique(e tools.Entry) error
 }
 
 // Creator 创造模式：Agent 自生成插件（create → test → register 三态）。
@@ -105,6 +106,9 @@ func (c *Creator) create(ctx context.Context, in createToolInput) (string, error
 	if _, ok := c.reg.Get(name); ok {
 		return "", fmt.Errorf("插件 %q 已存在（正式或内置）", name)
 	}
+	if _, ok := c.toolReg.Get(name); ok {
+		return "", fmt.Errorf("工具 %q 已注册，请选择其他插件名", name)
+	}
 	dir := filepath.Join(c.stagingDir, name)
 	if _, err := os.Stat(dir); err == nil {
 		return "", fmt.Errorf("staging 插件 %q 已存在，先注册或换名", name)
@@ -146,7 +150,7 @@ func (c *Creator) create(ctx context.Context, in createToolInput) (string, error
 	if err != nil {
 		return "", err
 	}
-	if err := c.toolReg.Register(tools.Entry{Name: name, Risk: tools.RiskHigh, Tool: tl}); err != nil {
+	if err := c.toolReg.RegisterUnique(tools.Entry{Name: name, Risk: tools.RiskHigh, Tool: tl}); err != nil {
 		return "", err
 	}
 

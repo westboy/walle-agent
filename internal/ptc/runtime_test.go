@@ -6,7 +6,31 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"walle-agent/internal/tools"
 )
+
+func TestRunProgramToolUsesCurrentRunPolicy(t *testing.T) {
+	program, err := NewRunProgramTool(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var called []string
+	ctx := tools.WithRunContext(context.Background(), &tools.RunContext{
+		InvokeTool: func(_ context.Context, name, _ string) (string, error) {
+			called = append(called, name)
+			return "读取结果", nil
+		},
+	})
+	result, err := program.InvokableRun(ctx, `{"program":"result = callTool('file_read', {})"}`)
+	if err != nil || result != "读取结果" || len(called) != 1 || called[0] != "file_read" {
+		t.Fatalf("run policy not used: result=%q calls=%v error=%v", result, called, err)
+	}
+	result, err = program.InvokableRun(context.Background(), `{"program":"result = callTool('file_read', {})"}`)
+	if err != nil || !strings.Contains(result, "缺少当前 Run 的工具策略") {
+		t.Fatalf("missing Run context must fail closed: result=%q error=%v", result, err)
+	}
+}
 
 // fakeBridge 测试桥：记录调用并返回预设结果。
 func fakeBridge(calls *[]string, results map[string]string) ToolBridge {

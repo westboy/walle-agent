@@ -3,7 +3,6 @@ package builtin
 import (
 	"context"
 	"fmt"
-	"os"
 	"strings"
 
 	"walle-agent/internal/tools"
@@ -29,11 +28,12 @@ type fileReadInput struct {
 // NewFileRead 创建 file_read 工具（低风险）：带行号读取文本文件，支持分段，输出限长。
 func NewFileRead(workspace string) (tool.InvokableTool, error) {
 	return utils.InferTool("file_read", "读取文本文件内容，返回带行号的文本。大文件用 offset/limit 分段读取。", func(ctx context.Context, in fileReadInput) (string, error) {
-		abs, err := tools.ResolvePath(workspace, in.Path)
+		root, rel, err := tools.OpenWorkspacePath(ctx, workspace, in.Path)
 		if err != nil {
 			return "", err
 		}
-		data, err := os.ReadFile(abs)
+		defer root.Close()
+		data, err := root.ReadFile(rel)
 		if err != nil {
 			return "", fmt.Errorf("read file: %w", err)
 		}
