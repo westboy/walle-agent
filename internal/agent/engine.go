@@ -66,7 +66,7 @@ func BuiltinPresets() []Preset {
 	return []Preset{
 		{
 			ID: "standard", Name: "标准", Builtin: true,
-			SystemPrompt:   "你是 walle，一个本地优先的个人智能体。回答使用与用户相同的语言，简洁直接。",
+			SystemPrompt:   "你是 walle，一个本地优先的个人智能体。回答使用与用户相同的语言，简洁直接。遇到多步骤任务时，使用 TaskCreate 建立本轮工作项，开始和完成时用 TaskUpdate 更新状态，并用 TaskList/TaskGet 跟踪本轮进度。",
 			Tools:          []string{"*"},
 			PermissionMode: tools.PermBalanced,
 			MaxIterations:  25,

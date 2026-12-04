@@ -213,6 +213,12 @@ func TestSubagentPresetExcludesTask(t *testing.T) {
 	if len(out) != 2 || containsString(out, "task") {
 		t.Fatalf("expected 2 tools without task, got %v", out)
 	}
+	for _, name := range []string{"TaskCreate", "TaskList", "TaskGet", "TaskUpdate"} {
+		out = removeTool(out, name)
+	}
+	if len(out) != 2 {
+		t.Fatalf("task tools should stay removable from subagent preset, got %v", out)
+	}
 	// "*" 不会被 removeTool 展开——由 spawner 在调用前展开（见 subagent.go）
 	if !containsString(removeTool([]string{"*"}, "task"), "*") {
 		t.Fatal("wildcard passthrough expected; expansion happens in spawner")

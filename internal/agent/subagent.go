@@ -148,6 +148,10 @@ func (s *SubagentSpawner) spawnOne(ctx context.Context, in taskInput, opts spawn
 	}
 	safePreset.Tools = removeTool(safePreset.Tools, "task")
 	safePreset.Tools = removeTool(safePreset.Tools, "task_batch")
+	// 工作项按 Run 隔离；子智能体使用独立 Run，不能把工作项写进父 Run 的清单。
+	for _, name := range []string{"TaskCreate", "TaskList", "TaskGet", "TaskUpdate"} {
+		safePreset.Tools = removeTool(safePreset.Tools, name)
+	}
 	if len(safePreset.Tools) == 0 {
 		safePreset.Tools = []string{"file_read", "dir_list", "grep"}
 	}

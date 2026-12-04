@@ -1,0 +1,138 @@
+package storage
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/google/uuid"
+)
+
+// WorkItem 是 Run 内的持久化工作项，供 Agent 跟踪本轮多步骤工作。
+type WorkItem struct {
+	ID             string
+	ConversationID string
+	RunID          string
+	Subject        string
+	Description    string
+	ActiveForm     string
+	Status         string
+	CreatedAt      time.Time
+	UpdatedAt      time.Time
+}
+
+// 工作项状态。deleted 是 TaskUpdate 的删除动作，不落库为持久状态。
+const (
+	WorkItemPending    = "pending"
+	WorkItemInProgress = "in_progress"
+	WorkItemCompleted  = "completed"
+)
+
+// WorkItemRepo 工作项数据访问。
+type WorkItemRepo struct{ db *sql.DB }
+
+// WorkItemChanges 中的 nil 字段保留数据库中的当前值。
+type WorkItemChanges struct {
+	Subject     *string
+	Description *string
+	ActiveForm  *string
+	Status      string
+}
+
+// NewWorkItemRepo 创建工作项 repo。
+func NewWorkItemRepo(db *DB) *WorkItemRepo { return &WorkItemRepo{db: db.SQL} }
+
+// Create 插入工作项；ID 与时间自动填充。
+func (r *WorkItemRepo) Create(ctx context.Context, item *WorkItem) error {
+	if item.ID == "" {
+		item.ID = uuid.NewString()
+	}
+	now := time.Now().UTC()
+	if item.CreatedAt.IsZero() {
+		item.CreatedAt = now
+	}
+	if item.UpdatedAt.IsZero() {
+		item.UpdatedAt = now
+	}
+	if item.Status == "" {
+		item.Status = WorkItemPending
+	}
+	_, err := r.db.ExecContext(ctx, `INSERT INTO work_items
+		(id, conversation_id, run_id, subject, description, active_form, status, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		item.ID, item.ConversationID, item.RunID, item.Subject, item.Description, item.ActiveForm, item.Status, item.CreatedAt, item.UpdatedAt)
+	if err != nil {
+		return fmt.Errorf("insert work item: %w", err)
+	}
+	return nil
+}
+
+// GetInRun 按 Run 与 ID 查工作项，防止跨 Run 访问。
+func (r *WorkItemRepo) GetInRun(ctx context.Context, runID, id string) (*WorkItem, error) {
+	row := r.db.QueryRowContext(ctx, `SELECT `+workItemColumns+` FROM work_items WHERE run_id = ? AND id = ?`, runID, id)
+	return scanWorkItem(row)
+}
+
+// ListByRun 返回 Run 的全部工作项，按创建顺序升序。
+func (r *WorkItemRepo) ListByRun(ctx context.Context, runID string) ([]WorkItem, error) {
+	rows, err := r.db.QueryContext(ctx, `SELECT `+workItemColumns+` FROM work_items WHERE run_id = ? ORDER BY created_at ASC, id ASC`, runID)
+	if err != nil {
+		return nil, fmt.Errorf("query work items: %w", err)
+	}
+	defer rows.Close()
+	var out []WorkItem
+	for rows.Next() {
+		item, err := scanWorkItem(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *item)
+	}
+	return out, rows.Err()
+}
+
+// Update 原子地更新调用方提供的字段，避免并行更新覆盖其他字段。
+func (r *WorkItemRepo) Update(ctx context.Context, runID, id string, changes WorkItemChanges) (*WorkItem, error) {
+	row := r.db.QueryRowContext(ctx, `UPDATE work_items SET
+		subject = COALESCE(?, subject), description = COALESCE(?, description),
+		active_form = COALESCE(?, active_form), status = COALESCE(NULLIF(?, ''), status), updated_at = ?
+		WHERE id = ? AND run_id = ?
+		RETURNING `+workItemColumns, changes.Subject, changes.Description, changes.ActiveForm, changes.Status, time.Now().UTC(), id, runID)
+	item, err := scanWorkItem(row)
+	if err != nil {
+		return nil, fmt.Errorf("update work item: %w", err)
+	}
+	return item, nil
+}
+
+// Delete 删除工作项；不存在返回 ErrNotFound。
+func (r *WorkItemRepo) Delete(ctx context.Context, runID, id string) error {
+	res, err := r.db.ExecContext(ctx, `DELETE FROM work_items WHERE id = ? AND run_id = ?`, id, runID)
+	if err != nil {
+		return fmt.Errorf("delete work item: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("delete work item result: %w", err)
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+const workItemColumns = `id, conversation_id, run_id, subject, description, active_form, status, created_at, updated_at`
+
+func scanWorkItem(row interface{ Scan(...any) error }) (*WorkItem, error) {
+	var item WorkItem
+	if err := row.Scan(&item.ID, &item.ConversationID, &item.RunID, &item.Subject, &item.Description, &item.ActiveForm,
+		&item.Status, &item.CreatedAt, &item.UpdatedAt); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	return &item, nil
+}

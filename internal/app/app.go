@@ -42,6 +42,7 @@ import (
 	"walle-agent/internal/tools"
 	"walle-agent/internal/tools/builtin"
 	"walle-agent/internal/trajectory"
+	"walle-agent/internal/workitem"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 )
@@ -192,6 +193,40 @@ func New(opts Options) (*App, error) {
 	if err := toolReg.Register(tools.Entry{Name: "task_batch", Risk: tools.RiskMedium, Tool: batchTool}); err != nil {
 		a.Close()
 		return nil, err
+	}
+
+	// 13.5 Agent 内部任务清单工具（按会话持久化）
+	workItemMgr := workitem.NewManager(storage.NewWorkItemRepo(db))
+	taskCreateTool, err := builtin.NewTaskCreate(workItemMgr)
+	if err != nil {
+		a.Close()
+		return nil, fmt.Errorf("create TaskCreate tool: %w", err)
+	}
+	taskListTool, err := builtin.NewTaskList(workItemMgr)
+	if err != nil {
+		a.Close()
+		return nil, fmt.Errorf("create TaskList tool: %w", err)
+	}
+	taskGetTool, err := builtin.NewTaskGet(workItemMgr)
+	if err != nil {
+		a.Close()
+		return nil, fmt.Errorf("create TaskGet tool: %w", err)
+	}
+	taskUpdateTool, err := builtin.NewTaskUpdate(workItemMgr)
+	if err != nil {
+		a.Close()
+		return nil, fmt.Errorf("create TaskUpdate tool: %w", err)
+	}
+	for _, entry := range []tools.Entry{
+		{Name: "TaskCreate", Risk: tools.RiskLow, Tool: taskCreateTool},
+		{Name: "TaskList", Risk: tools.RiskLow, Tool: taskListTool},
+		{Name: "TaskGet", Risk: tools.RiskLow, Tool: taskGetTool},
+		{Name: "TaskUpdate", Risk: tools.RiskLow, Tool: taskUpdateTool},
+	} {
+		if err := toolReg.Register(entry); err != nil {
+			a.Close()
+			return nil, err
+		}
 	}
 
 	// 14. Worktree 隔离工具
@@ -598,7 +633,7 @@ func resolveWorkspace(explicit string) string {
 // builtinSeedPresets 内置预设种子（与原 main.go 一致）。
 func builtinSeedPresets() []storage.Preset {
 	return []storage.Preset{
-		{ID: "standard", Name: "标准", SystemPrompt: "你是 walle，一个本地优先的个人智能体。回答使用与用户相同的语言，简洁直接。", ToolsJSON: storage.MarshalTools([]string{"*"}), PermissionMode: "balanced", MaxIterations: 25},
+		{ID: "standard", Name: "标准", SystemPrompt: "你是 walle，一个本地优先的个人智能体。回答使用与用户相同的语言，简洁直接。遇到多步骤任务时，使用 TaskCreate 建立本轮工作项，开始和完成时用 TaskUpdate 更新状态，并用 TaskList/TaskGet 跟踪本轮进度。", ToolsJSON: storage.MarshalTools([]string{"*"}), PermissionMode: "balanced", MaxIterations: 25},
 		{ID: "plan", Name: "计划", SystemPrompt: "你是 walle 的计划模式。只读地分析问题并输出实施计划，不做任何修改。计划用编号步骤列出，标注涉及的文件。", ToolsJSON: storage.MarshalTools([]string{"file_read", "dir_list", "grep", "web_fetch"}), PermissionMode: "strict", MaxIterations: 10},
 		{ID: "minimal", Name: "极简", SystemPrompt: "你是 walle 的极简模式。", ToolsJSON: storage.MarshalTools([]string{"file_read", "file_write", "shell_exec"}), PermissionMode: "strict", MaxIterations: 10},
 		{ID: "creator", Name: "创造", SystemPrompt: "你是 walle 的创造模式：按用户需求创建可复用的工具插件。遵循 load_skill(\"plugin-dev\") 加载的插件开发规范；create_tool 生成 → test_tool 验证 → register_tool 固化，三步缺一不可。", ToolsJSON: storage.MarshalTools([]string{"file_read", "dir_list", "grep", "web_fetch", "create_tool", "test_tool", "register_tool"}), PermissionMode: "balanced", MaxIterations: 20},
