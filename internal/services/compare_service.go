@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"walle-agent/internal/agent"
+	"walle-agent/internal/lifecycle"
 	"walle-agent/internal/storage"
 )
 
@@ -58,16 +59,28 @@ type preparedComparison struct {
 
 // CompareService 编排多模型对比、流式结果与接力。每组影子会话绑定同一条主会话提示词。
 type CompareService struct {
-	engine   *agent.Engine
-	convRepo *storage.ConversationRepo
-	msgRepo  *storage.MessageRepo
-	mu       sync.Mutex
-	groups   map[string]*preparedComparison
+	engine    *agent.Engine
+	convRepo  *storage.ConversationRepo
+	msgRepo   *storage.MessageRepo
+	lifecycle *lifecycle.Manager
+	mu        sync.Mutex
+	groups    map[string]*preparedComparison
 }
 
 // NewCompareService 创建 CompareService。
-func NewCompareService(engine *agent.Engine, convRepo *storage.ConversationRepo, msgRepo *storage.MessageRepo) *CompareService {
-	return &CompareService{engine: engine, convRepo: convRepo, msgRepo: msgRepo, groups: make(map[string]*preparedComparison)}
+func NewCompareService(engine *agent.Engine, convRepo *storage.ConversationRepo, msgRepo *storage.MessageRepo, managers ...*lifecycle.Manager) *CompareService {
+	var manager *lifecycle.Manager
+	if len(managers) > 0 {
+		manager = managers[0]
+	}
+	return &CompareService{engine: engine, convRepo: convRepo, msgRepo: msgRepo, lifecycle: manager, groups: make(map[string]*preparedComparison)}
+}
+
+func (s *CompareService) begin(ctx context.Context) (*lifecycle.Operation, error) {
+	if s.lifecycle == nil {
+		return &lifecycle.Operation{Context: ctx, FinishContext: context.WithoutCancel(ctx)}, nil
+	}
+	return s.lifecycle.Begin(ctx)
 }
 
 // CompareModels 保留同步入口，桌面界面用分步入口接收流式状态。
@@ -82,6 +95,12 @@ func (s *CompareService) CompareModels(conversationID, prompt string, modelRefs 
 
 // StartComparison 快照本次预设并准备影子会话，允许前端先订阅再执行。
 func (s *CompareService) StartComparison(ctx context.Context, conversationID, prompt string, modelRefs []string, presetID string) (*CompareStartDTO, error) {
+	op, err := s.begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer op.Done()
+	ctx = op.Context
 	if strings.TrimSpace(prompt) == "" {
 		return nil, errEmptyContent
 	}
@@ -126,7 +145,9 @@ func (s *CompareService) StartComparison(ctx context.Context, conversationID, pr
 			ModelID:       slot.ModelRef,
 			SystemPrompt:  conv.SystemPrompt,
 			PresetID:      preset.ID,
+			ProjectID:     conv.ProjectID,
 			WorkspacePath: conv.WorkspacePath,
+			WorkspaceMode: conv.WorkspaceMode,
 			Archived:      true,
 		}
 	}
@@ -147,6 +168,11 @@ func (s *CompareService) StartComparison(ctx context.Context, conversationID, pr
 
 // RunComparison 执行已准备的模型组，终态汇总修正断线或漏收事件后的显示。
 func (s *CompareService) RunComparison(ctx context.Context, groupID string) ([]CompareSlot, error) {
+	op, err := s.begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer op.Done()
 	s.mu.Lock()
 	group, ok := s.groups[groupID]
 	if !ok || group.started {
@@ -156,9 +182,11 @@ func (s *CompareService) RunComparison(ctx context.Context, groupID string) ([]C
 	group.started = true
 	s.mu.Unlock()
 
-	stop := context.AfterFunc(ctx, group.cancel)
-	defer stop()
-	if ctx.Err() != nil {
+	stopOperation := context.AfterFunc(op.Context, group.cancel)
+	defer stopOperation()
+	stopCaller := context.AfterFunc(ctx, group.cancel)
+	defer stopCaller()
+	if op.Context.Err() != nil || ctx.Err() != nil {
 		group.cancel()
 	}
 	defer func() {
@@ -195,7 +223,7 @@ func (s *CompareService) CancelComparison(groupID string) {
 
 func (s *CompareService) runSlot(ctx context.Context, slot CompareSlot, prompt string, preset *agent.Preset) CompareSlot {
 	start := time.Now()
-	options := agent.RunOptions{PinModel: true, OmitLocalContext: true}
+	options := agent.RunOptions{PinModel: true, OmitLocalContext: true, Source: storage.RunSourceCompare}
 	userMsg, assistantMsg, done, err := s.engine.RunWithPresetAndOptions(ctx, slot.ConversationID, prompt, slot.ModelRef, preset, options)
 	if err != nil {
 		slot.Status = storage.StatusError

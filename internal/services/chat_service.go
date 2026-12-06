@@ -2,24 +2,32 @@ package services
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"time"
 
 	"walle-agent/internal/agent"
 	"walle-agent/internal/storage"
 	"walle-agent/internal/tools"
+	"walle-agent/internal/workspace"
 )
 
 // DTO：前后端数据结构。
 type (
 	ConversationDTO struct {
-		ID           string    `json:"id"`
-		Title        string    `json:"title"`
-		ModelRef     string    `json:"modelRef"`
-		SystemPrompt string    `json:"systemPrompt"`
-		PresetID     string    `json:"presetId"`
-		Pinned       bool      `json:"pinned"`
-		CreatedAt    time.Time `json:"createdAt"`
-		UpdatedAt    time.Time `json:"updatedAt"`
+		ID                 string    `json:"id"`
+		Title              string    `json:"title"`
+		ModelRef           string    `json:"modelRef"`
+		SystemPrompt       string    `json:"systemPrompt"`
+		ProjectID          string    `json:"projectId"`
+		WorkspacePath      string    `json:"workspacePath"`
+		WorkspaceMode      string    `json:"workspaceMode"`
+		EffectiveWorkspace string    `json:"effectiveWorkspace"`
+		WorkspaceError     string    `json:"workspaceError,omitempty"`
+		PresetID           string    `json:"presetId"`
+		Pinned             bool      `json:"pinned"`
+		CreatedAt          time.Time `json:"createdAt"`
+		UpdatedAt          time.Time `json:"updatedAt"`
 	}
 	PartDTO struct {
 		Seq     int    `json:"seq"`
@@ -46,24 +54,58 @@ type ChatService struct {
 	engine   *agent.Engine
 	convRepo *storage.ConversationRepo
 	msgRepo  *storage.MessageRepo
+	resolver *workspace.Resolver
+	planRepo *storage.PlanRepo
 }
 
 // NewChatService 创建 ChatService。
-func NewChatService(engine *agent.Engine, convRepo *storage.ConversationRepo, msgRepo *storage.MessageRepo) *ChatService {
-	return &ChatService{engine: engine, convRepo: convRepo, msgRepo: msgRepo}
+func NewChatService(engine *agent.Engine, convRepo *storage.ConversationRepo, msgRepo *storage.MessageRepo, resolvers ...*workspace.Resolver) *ChatService {
+	var resolver *workspace.Resolver
+	if len(resolvers) > 0 {
+		resolver = resolvers[0]
+	}
+	return &ChatService{engine: engine, convRepo: convRepo, msgRepo: msgRepo, resolver: resolver}
 }
 
-func toConversationDTO(c *storage.Conversation) ConversationDTO {
-	return ConversationDTO{
-		ID:           c.ID,
-		Title:        c.Title,
-		ModelRef:     c.ModelID,
-		SystemPrompt: c.SystemPrompt,
-		PresetID:     c.PresetID,
-		Pinned:       c.Pinned,
-		CreatedAt:    c.CreatedAt,
-		UpdatedAt:    c.UpdatedAt,
+// NewChatServiceWithPlanGuard 创建带未结束计划保护的聊天服务。
+func NewChatServiceWithPlanGuard(engine *agent.Engine, convRepo *storage.ConversationRepo, msgRepo *storage.MessageRepo, resolver *workspace.Resolver, planRepo *storage.PlanRepo) *ChatService {
+	return &ChatService{engine: engine, convRepo: convRepo, msgRepo: msgRepo, resolver: resolver, planRepo: planRepo}
+}
+
+// ActivePlanError 表示普通发送被会话内未结束计划阻止。
+type ActivePlanError struct {
+	PlanID  string
+	Version int
+	Status  string
+}
+
+func (e *ActivePlanError) Error() string {
+	return fmt.Sprintf("当前会话有未结束的计划（版本 %d，状态 %s），请补充计划、取消计划或从新会话发起", e.Version, e.Status)
+}
+
+func toConversationDTO(c *storage.Conversation, resolver *workspace.Resolver) ConversationDTO {
+	dto := ConversationDTO{
+		ID:            c.ID,
+		Title:         c.Title,
+		ModelRef:      c.ModelID,
+		SystemPrompt:  c.SystemPrompt,
+		ProjectID:     c.ProjectID,
+		WorkspacePath: c.WorkspacePath,
+		WorkspaceMode: c.WorkspaceMode,
+		PresetID:      c.PresetID,
+		Pinned:        c.Pinned,
+		CreatedAt:     c.CreatedAt,
+		UpdatedAt:     c.UpdatedAt,
 	}
+	if resolver != nil {
+		effective, err := resolver.Resolve(context.Background(), c.ID)
+		if err != nil {
+			dto.WorkspaceError = err.Error()
+		} else {
+			dto.EffectiveWorkspace = effective.Path
+		}
+	}
+	return dto
 }
 
 // ListConversations 返回会话列表（置顶优先、时间倒序）。
@@ -74,7 +116,7 @@ func (s *ChatService) ListConversations() ([]ConversationDTO, error) {
 	}
 	out := make([]ConversationDTO, 0, len(convs))
 	for i := range convs {
-		out = append(out, toConversationDTO(&convs[i]))
+		out = append(out, toConversationDTO(&convs[i], s.resolver))
 	}
 	return out, nil
 }
@@ -85,14 +127,15 @@ func (s *ChatService) CreateConversation(modelRef, presetID string) (*Conversati
 		presetID = "standard"
 	}
 	c := &storage.Conversation{
-		Title:    "新会话",
-		ModelID:  modelRef,
-		PresetID: presetID,
+		Title:         "新会话",
+		ModelID:       modelRef,
+		PresetID:      presetID,
+		WorkspaceMode: storage.WorkspaceUnbound,
 	}
 	if err := s.convRepo.Create(context.Background(), c); err != nil {
 		return nil, err
 	}
-	dto := toConversationDTO(c)
+	dto := toConversationDTO(c, s.resolver)
 	return &dto, nil
 }
 
@@ -145,6 +188,15 @@ func (s *ChatService) ListMessages(conversationID string) ([]MessageDTO, error) 
 func (s *ChatService) SendMessage(conversationID, content, modelRef, presetID, reasoningEffort string) (*SendResult, error) {
 	if content == "" {
 		return nil, errEmptyContent
+	}
+	if s.planRepo != nil {
+		active, err := s.planRepo.GetActiveByConversation(context.Background(), conversationID)
+		if err == nil {
+			return nil, &ActivePlanError{PlanID: active.ID, Version: active.CurrentVersion, Status: active.Status}
+		}
+		if !errors.Is(err, storage.ErrNotFound) {
+			return nil, err
+		}
 	}
 	userMsg, assistantMsg, _, err := s.engine.RunWithOptions(context.Background(), conversationID, content, modelRef, presetID, agent.RunOptions{ReasoningEffort: reasoningEffort})
 	if err != nil {

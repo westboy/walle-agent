@@ -111,6 +111,9 @@ func (s *SubagentSpawner) spawnOne(ctx context.Context, in taskInput, opts spawn
 		if s.worktrees == nil {
 			return spawnResult{}, fmt.Errorf("当前工作区未启用 Git worktree，未启动隔离子任务")
 		}
+		if !s.worktrees.SupportsWorkspace(rc.Workspace) {
+			return spawnResult{}, fmt.Errorf("当前 Worktree 管理器不支持会话工作区 %q，未启动隔离子任务", rc.Workspace)
+		}
 		taskID := fmt.Sprintf("subtask-%d", time.Now().UnixNano())
 		created, err := s.worktrees.create(ctx, taskID, true)
 		if err != nil {
@@ -122,31 +125,43 @@ func (s *SubagentSpawner) spawnOne(ctx context.Context, in taskInput, opts spawn
 		brief = fmt.Sprintf("【子任务工作区】文件工具的根目录及 Shell 的初始目录为 `%s`（独立分支 %s）。请使用相对路径并将操作限定在此目录。\n\n%s", wt.Path, wt.Branch, brief)
 	}
 
-	// 3. 创建隐藏子会话（archived=1，不出现在会话列表）
+	// 3. 解析子预设；未知预设必须显式报错，不能静默回退标准预设。
+	presetID := in.PresetID
+	if presetID == "" {
+		presetID = "minimal"
+	}
+	childPreset, err := s.engine.ResolvePreset(ctx, presetID, "")
+	if err != nil {
+		return spawnResult{}, fmt.Errorf("子任务预设无效: %w", err)
+	}
+
+	// 4. 创建隐藏子会话（archived=1，不出现在会话列表）
 	title := brief
 	if runes := []rune(title); len(runes) > 40 {
 		title = string(runes[:40]) + "…"
 	}
+	childWorkspaceMode := storage.WorkspaceUnbound
+	if workspace != "" {
+		childWorkspaceMode = storage.WorkspaceBound
+	}
 	childConv := &storage.Conversation{
-		Title:    "[子任务] " + title,
-		ModelID:  parentConv.ModelID,
-		PresetID: "minimal",
-		Archived: true,
+		Title:         "[子任务] " + title,
+		ModelID:       parentConv.ModelID,
+		PresetID:      presetID,
+		ProjectID:     parentConv.ProjectID,
+		WorkspacePath: workspace,
+		WorkspaceMode: childWorkspaceMode,
+		Archived:      true,
 	}
 	if err := s.convRepo.Create(ctx, childConv); err != nil {
 		return spawnResult{}, err
 	}
 
-	// 4. 子预设：剔除 task / task_batch，禁止递归派生。
+	// 5. 子预设：剔除 task / task_batch，禁止递归派生。
 	// "*" 通配先展开为显式列表再剔除，否则防递归无效。
-	presetID := in.PresetID
-	if presetID == "" {
-		presetID = "minimal"
-	}
-	childPreset := s.engine.Preset(presetID)
 	safePreset := *childPreset
 	if containsString(safePreset.Tools, "*") {
-		safePreset.Tools = s.engine.toolReg.Names()
+		safePreset.Tools = s.engine.toolReg.EnabledNames()
 	}
 	safePreset.Tools = removeTool(safePreset.Tools, "task")
 	safePreset.Tools = removeTool(safePreset.Tools, "task_batch")
@@ -154,12 +169,22 @@ func (s *SubagentSpawner) spawnOne(ctx context.Context, in taskInput, opts spawn
 	for _, name := range []string{"TaskCreate", "TaskList", "TaskGet", "TaskUpdate"} {
 		safePreset.Tools = removeTool(safePreset.Tools, name)
 	}
-	if len(safePreset.Tools) == 0 {
-		safePreset.Tools = []string{"file_read", "dir_list", "grep"}
+	if rc.ToolCeilings != nil {
+		safePreset.Tools, err = s.engine.toolReg.WhitelistForCeilings(safePreset.Tools, rc.ToolCeilings)
+		if err != nil {
+			return spawnResult{}, err
+		}
 	}
+	safePreset.PermissionMode = tools.StricterPermissionMode(safePreset.PermissionMode, rc.PermissionMode)
 
 	// 5. 启动子 Run 并通知前端
-	_, assistantMsg, done, err := s.engine.RunWithPresetAndOptions(ctx, childConv.ID, brief, childConv.ModelID, &safePreset, RunOptions{Workspace: workspace})
+	_, assistantMsg, done, err := s.engine.RunWithPresetAndOptions(ctx, childConv.ID, brief, childConv.ModelID, &safePreset, RunOptions{
+		Workspace:         workspace,
+		ToolCeilings:      rc.ToolCeilings,
+		PermissionCeiling: rc.PermissionMode,
+		Source:            storage.RunSourceSubagent,
+		ParentRunID:       rc.RunID,
+	})
 	if err != nil {
 		return spawnResult{}, err
 	}

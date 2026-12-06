@@ -35,7 +35,11 @@ func NewDirList(workspace string) (tool.InvokableTool, error) {
 		}
 		defer root.Close()
 		info, err := root.Stat(rel)
-		if err != nil || !info.IsDir() {
+		if err != nil {
+			err = tools.ObserveWorkspaceFile(ctx, rel, nil, err)
+			return "", fmt.Errorf("not a directory: %s: %w", in.Path, err)
+		}
+		if !info.IsDir() {
 			return "", fmt.Errorf("not a directory: %s", in.Path)
 		}
 
@@ -53,7 +57,7 @@ func NewDirList(workspace string) (tool.InvokableTool, error) {
 			base = "workspace"
 		}
 		sb.WriteString(base + "/\n")
-		walkDir(&sb, root.FS(), filepath.ToSlash(rel), "", depth)
+		walkDir(&sb, tools.ObserveWorkspaceFS(ctx, root.FS()), filepath.ToSlash(rel), "", depth)
 
 		return truncate(sb.String()), nil
 	})

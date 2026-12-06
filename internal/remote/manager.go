@@ -75,6 +75,9 @@ type Manager struct {
 	stopOnce    sync.Once
 	stopCh      chan struct{}
 	appCtx      context.Context
+	cancel      context.CancelFunc
+	workers     sync.WaitGroup
+	stopped     bool
 }
 
 // New 创建 Manager（未启动；Start 后才开始监听与回推）。
@@ -99,31 +102,58 @@ func New(deps Deps) *Manager {
 
 // Start 订阅任务完成事件并启动全部启用的 inbound 渠道长连接。
 func (m *Manager) Start(ctx context.Context) error {
-	m.appCtx = ctx
+	runCtx, cancel := context.WithCancel(ctx)
+	m.appCtx = runCtx
+	m.cancel = cancel
 	ch, unsub := m.deps.Bus.Subscribe("chat:event")
 	m.busUnsub = unsub
 	m.stopCh = make(chan struct{})
-	go m.forwardTaskNotify(ch)
+	m.workers.Add(1)
+	go func() {
+		defer m.workers.Done()
+		m.forwardTaskNotify(ch)
+	}()
 	return m.Reload(ctx)
 }
 
 // Stop 停止全部长连接并退订事件（应用退出时调用）。
 func (m *Manager) Stop() {
+	_ = m.StopContext(context.Background())
+}
+
+// StopContext 停止接入并等待远程监听与通知回推收尾。
+func (m *Manager) StopContext(ctx context.Context) error {
 	m.stopOnce.Do(func() {
+		m.mu.Lock()
+		m.stopped = true
 		if m.stopCh != nil {
 			close(m.stopCh)
 		}
-		if m.busUnsub != nil {
-			m.busUnsub()
+		if m.cancel != nil {
+			m.cancel()
 		}
-		m.mu.Lock()
+		unsub := m.busUnsub
 		listeners := m.listeners
 		m.listeners = map[string]FeishuListener{}
 		m.mu.Unlock()
+		if unsub != nil {
+			unsub()
+		}
 		for _, l := range listeners {
 			l.Stop()
 		}
 	})
+	done := make(chan struct{})
+	go func() {
+		m.workers.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // Reload 按数据库中的启用渠道同步长连接：新增启动、停用/删除的断开。
@@ -134,6 +164,9 @@ func (m *Manager) Reload(ctx context.Context) error {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.stopped {
+		return nil
+	}
 	active := make(map[string]bool, len(channels))
 	for i := range channels {
 		ch := channels[i]
@@ -150,7 +183,11 @@ func (m *Manager) Reload(ctx context.Context) error {
 			},
 		})
 		m.listeners[ch.ID] = listener
-		go m.runListener(listener, ch.ID)
+		m.workers.Add(1)
+		go func() {
+			defer m.workers.Done()
+			m.runListener(listener, ch.ID)
+		}()
 	}
 	for id, l := range m.listeners {
 		if !active[id] {

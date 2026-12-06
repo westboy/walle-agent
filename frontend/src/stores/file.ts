@@ -1,8 +1,9 @@
-/* File Store：用户侧文件浏览状态。目录缓存与展开集合独立于会话，
- * 便于后续在同一接口上接入会话级工作区。 */
-import { computed, ref } from 'vue'
+/* File Store：用户侧文件浏览状态。请求始终携带当前会话 ID，
+ * 切换会话时清空视图并拒绝迟到响应。 */
+import { computed, ref, watch } from 'vue'
 import { defineStore } from 'pinia'
 import { FileService, type FileContentDTO, type FileEntryDTO } from '@/api'
+import { useConversationStore } from './conversation'
 
 /** 目录树中的一行可见数据，depth 用于组件按层级缩进。 */
 export type FileTreeRow = { entry: FileEntryDTO; depth: number }
@@ -30,6 +31,8 @@ function countLines(content: string): number {
 }
 
 export const useFileStore = defineStore('file', () => {
+  const conversationStore = useConversationStore()
+  const conversationId = computed(() => conversationStore.activeId)
   const directories = ref<Record<string, FileEntryDTO[]>>(Object.create(null) as Record<string, FileEntryDTO[]>)
   const expandedPaths = ref<Set<string>>(new Set())
   const currentFile = ref<FileContentDTO | null>(null)
@@ -41,6 +44,26 @@ export const useFileStore = defineStore('file', () => {
   const pendingOperations = ref(0)
   const loading = computed(() => pendingOperations.value > 0)
   let fileRequestId = 0
+  let conversationGeneration = 0
+  const directoryRequests = new Map<string, number>()
+
+  watch(conversationId, () => {
+    conversationGeneration += 1
+    fileRequestId += 1
+    directoryRequests.clear()
+    directories.value = Object.create(null) as Record<string, FileEntryDTO[]>
+    expandedPaths.value = new Set()
+    currentFile.value = null
+    directoryError.value = null
+    fileError.value = null
+    loadingMore.value = false
+    loadingDirectories.value = new Set()
+  }, { immediate: true })
+
+  function requireConversationId(): string {
+    if (!conversationId.value) throw new Error('请先选择会话')
+    return conversationId.value
+  }
 
   /** 扁平化当前展开的目录分支，供树组件直接渲染。 */
   const visibleRows = computed<FileTreeRow[]>(() => {
@@ -61,21 +84,34 @@ export const useFileStore = defineStore('file', () => {
 
   /** 加载目录并缓存；空路径代表工作区根目录。 */
   async function loadDirectory(path = '', force = false): Promise<FileEntryDTO[] | null> {
+    const id = conversationId.value
+    if (!id) {
+      directoryError.value = '请先选择会话'
+      return null
+    }
+    const generation = conversationGeneration
     const key = normalizePath(path)
     if (!force && directories.value[key]) return directories.value[key]
+    const requestId = (directoryRequests.get(key) ?? 0) + 1
+    directoryRequests.set(key, requestId)
 
     pendingOperations.value += 1
     loadingDirectories.value.add(key)
     directoryError.value = null
     try {
-      const entries = await FileService.ListDirectory(key)
+      const entries = await FileService.ListDirectory(id, key)
+      if (generation !== conversationGeneration || id !== conversationId.value || directoryRequests.get(key) !== requestId) return null
       directories.value[key] = entries
       return entries
     } catch (cause) {
-      directoryError.value = errorMessage(cause)
+      if (generation === conversationGeneration && id === conversationId.value && directoryRequests.get(key) === requestId) {
+        directoryError.value = errorMessage(cause)
+      }
       return null
     } finally {
-      loadingDirectories.value.delete(key)
+      if (generation === conversationGeneration && directoryRequests.get(key) === requestId) {
+        loadingDirectories.value.delete(key)
+      }
       pendingOperations.value -= 1
     }
   }
@@ -97,16 +133,18 @@ export const useFileStore = defineStore('file', () => {
 
   /** 打开文件并从第一行开始读取默认分页。 */
   async function openFile(path: string): Promise<void> {
+    const id = requireConversationId()
+    const generation = conversationGeneration
     const requestId = ++fileRequestId
     pendingOperations.value += 1
     fileError.value = null
     currentFile.value = null
     try {
-      const file = await FileService.ReadFile(normalizePath(path), 1, 500)
-      if (requestId !== fileRequestId) return
+      const file = await FileService.ReadFile(id, normalizePath(path), 1, 500)
+      if (requestId !== fileRequestId || generation !== conversationGeneration || id !== conversationId.value) return
       currentFile.value = file
     } catch (cause) {
-      if (requestId !== fileRequestId) return
+      if (requestId !== fileRequestId || generation !== conversationGeneration || id !== conversationId.value) return
       fileError.value = errorMessage(cause)
     } finally {
       pendingOperations.value -= 1
@@ -115,15 +153,18 @@ export const useFileStore = defineStore('file', () => {
 
   /** 展开目标文件的父目录并打开预览，供全局搜索直接定位文件。 */
   async function revealFile(path: string): Promise<void> {
+    const id = requireConversationId()
+    const generation = conversationGeneration
     const normalized = normalizePath(path)
     const parts = normalized.split('/').filter(Boolean)
     let current = ''
     for (let i = 0; i < parts.length - 1; i++) {
+      if (generation !== conversationGeneration || id !== conversationId.value) return
       current = current ? `${current}/${parts[i]}` : parts[i]
       expandedPaths.value.add(current)
       await loadDirectory(current)
     }
-    await openFile(normalized)
+    if (generation === conversationGeneration && id === conversationId.value) await openFile(normalized)
   }
 
   /** 追加下一页；offset 严格累加已返回行数。 */
@@ -131,30 +172,35 @@ export const useFileStore = defineStore('file', () => {
     const file = currentFile.value
     if (!file || !file.truncated || loadingMore.value) return
 
+    const id = requireConversationId()
+    const generation = conversationGeneration
     const requestId = fileRequestId
     const offset = countLines(file.content) + 1
     loadingMore.value = true
     fileError.value = null
     try {
-      const next = await FileService.ReadFile(file.path, offset, 500)
-      if (requestId !== fileRequestId || currentFile.value?.path !== file.path) return
+      const next = await FileService.ReadFile(id, file.path, offset, 500)
+      if (requestId !== fileRequestId || generation !== conversationGeneration || id !== conversationId.value || currentFile.value?.path !== file.path) return
       const separator = file.content && !file.content.endsWith('\n') && next.content ? '\n' : ''
       currentFile.value = {
         ...next,
         content: file.content + separator + next.content,
       }
     } catch (cause) {
-      if (requestId === fileRequestId) fileError.value = errorMessage(cause)
+      if (requestId === fileRequestId && generation === conversationGeneration && id === conversationId.value) fileError.value = errorMessage(cause)
     } finally {
-      loadingMore.value = false
+      if (generation === conversationGeneration) loadingMore.value = false
     }
   }
 
   /** 刷新根目录、已展开目录与当前文件，使外部变更可见。 */
   async function refresh(): Promise<void> {
+    const id = requireConversationId()
+    const generation = conversationGeneration
     const paths = new Set(['', ...expandedPaths.value])
     const filePath = currentFile.value?.path
     await Promise.all([...paths].map((path) => loadDirectory(path, true)))
+    if (generation !== conversationGeneration || id !== conversationId.value) return
     if (filePath && currentFile.value?.path === filePath) await openFile(filePath)
   }
 

@@ -63,22 +63,35 @@ func (s *PluginService) GetPlugin(name string) (*PluginDTO, error) {
 func (s *PluginService) SetPluginEnabled(name string, enabled bool) error {
 	s.reg.SetEnabled(name, enabled)
 	key := "plugin." + name + ".disabled"
+	value := "1"
 	if enabled {
-		return s.settings.Set(context.Background(), key, "0")
+		value = "0"
 	}
-	return s.settings.Set(context.Background(), key, "1")
+	if err := s.settings.Set(context.Background(), key, value); err != nil {
+		s.reg.SetEnabled(name, !enabled)
+		return err
+	}
+	if s.OnReload != nil {
+		s.OnReload()
+	}
+	return nil
 }
 
 // ApplyPersistedState 启动时把 settings 中的停用状态应用到注册表。
 func (s *PluginService) ApplyPersistedState() error {
+	changed := false
 	for _, p := range s.reg.List() {
 		v, err := s.settings.Get(context.Background(), "plugin."+p.Name+".disabled")
 		if err != nil {
 			return err
 		}
-		if v == "1" {
+		if v == "1" && p.Enabled {
 			s.reg.SetEnabled(p.Name, false)
+			changed = true
 		}
+	}
+	if changed && s.OnReload != nil {
+		s.OnReload()
 	}
 	return nil
 }

@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	"walle-agent/internal/tools"
+
 	"github.com/cloudwego/eino/components/tool"
 )
 
@@ -31,6 +33,20 @@ func setupWorkspace(t *testing.T) string {
 func invoke(t *testing.T, tl tool.InvokableTool, args string) (string, error) {
 	t.Helper()
 	return tl.InvokableRun(context.Background(), args)
+}
+
+func TestUnboundRunRejectsFileTool(t *testing.T) {
+	workspace := setupWorkspace(t)
+	fileRead, err := NewFileRead(workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := tools.WithRunContext(context.Background(), &tools.RunContext{
+		WorkspaceMode: "unbound", WorkspaceBound: true, Workspace: workspace,
+	})
+	if _, err := fileRead.InvokableRun(ctx, `{"path":"main.go"}`); err == nil {
+		t.Fatal("unbound run must not execute a workspace file tool")
+	}
 }
 
 func TestFileReadTool(t *testing.T) {

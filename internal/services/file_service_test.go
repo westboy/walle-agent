@@ -10,6 +10,8 @@ import (
 	"time"
 )
 
+const fileTestConversationID = "file-test-conversation"
+
 func TestFileServiceListDirectory(t *testing.T) {
 	t.Run("根目录与子目录返回排序后的相对路径", func(t *testing.T) {
 		workspace := newFileTestWorkspace(t)
@@ -22,7 +24,7 @@ func TestFileServiceListDirectory(t *testing.T) {
 		}
 
 		svc := NewFileService(workspace)
-		entries, err := svc.ListDirectory("")
+		entries, err := svc.ListDirectory(fileTestConversationID, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -45,7 +47,7 @@ func TestFileServiceListDirectory(t *testing.T) {
 			}
 		}
 
-		children, err := svc.ListDirectory("Alpha")
+		children, err := svc.ListDirectory(fileTestConversationID, "Alpha")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -59,7 +61,7 @@ func TestFileServiceListDirectory(t *testing.T) {
 			writeFileTestFile(t, filepath.Join(workspace, fmt.Sprintf("file-%04d.txt", i)), "x")
 		}
 
-		entries, err := NewFileService(workspace).ListDirectory("")
+		entries, err := NewFileService(workspace).ListDirectory(fileTestConversationID, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -80,7 +82,7 @@ func TestFileServiceListDirectory(t *testing.T) {
 		svc := NewFileService(workspace)
 
 		for _, path := range []string{"..", outside} {
-			if _, err := svc.ListDirectory(path); err == nil {
+			if _, err := svc.ListDirectory(fileTestConversationID, path); err == nil {
 				t.Fatalf("ListDirectory(%q) 应拒绝工作区外路径", path)
 			}
 		}
@@ -98,7 +100,7 @@ func TestFileServiceListDirectory(t *testing.T) {
 		}
 
 		svc := NewFileService(workspace)
-		entries, err := svc.ListDirectory("")
+		entries, err := svc.ListDirectory(fileTestConversationID, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -106,10 +108,10 @@ func TestFileServiceListDirectory(t *testing.T) {
 		if entries[0].IsDir {
 			t.Fatal("符号链接目录不应被跟随或标记为目录")
 		}
-		if _, err := svc.ListDirectory("escape"); err == nil {
+		if _, err := svc.ListDirectory(fileTestConversationID, "escape"); err == nil {
 			t.Fatal("ListDirectory 应拒绝指向工作区外的符号链接")
 		}
-		if _, err := svc.ReadFile("escape/secret.txt", 1, 10); err == nil {
+		if _, err := svc.ReadFile(fileTestConversationID, "escape/secret.txt", 1, 10); err == nil {
 			t.Fatal("ReadFile 应拒绝指向工作区外的符号链接")
 		}
 	})
@@ -119,7 +121,7 @@ func TestFileServiceListDirectoryRejectsFile(t *testing.T) {
 	workspace := newFileTestWorkspace(t)
 	writeFileTestFile(t, filepath.Join(workspace, "file.txt"), "content")
 
-	if _, err := NewFileService(workspace).ListDirectory("file.txt"); err == nil {
+	if _, err := NewFileService(workspace).ListDirectory(fileTestConversationID, "file.txt"); err == nil {
 		t.Fatal("列文件路径应返回错误")
 	}
 }
@@ -144,7 +146,7 @@ func TestFileServiceReadFileSegments(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			dto, err := svc.ReadFile("notes.txt", tt.offset, tt.limit)
+			dto, err := svc.ReadFile(fileTestConversationID, "notes.txt", tt.offset, tt.limit)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -170,7 +172,7 @@ func TestFileServiceReadFileLimits(t *testing.T) {
 		lines := makeFileTestLines(501)
 		writeFileTestFile(t, filepath.Join(workspace, "many.txt"), strings.Join(lines, "\n"))
 
-		dto, err := NewFileService(workspace).ReadFile("many.txt", -1, 0)
+		dto, err := NewFileService(workspace).ReadFile(fileTestConversationID, "many.txt", -1, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -185,7 +187,7 @@ func TestFileServiceReadFileLimits(t *testing.T) {
 		lines := makeFileTestLines(2001)
 		writeFileTestFile(t, filepath.Join(workspace, "many.txt"), strings.Join(lines, "\n"))
 
-		dto, err := NewFileService(workspace).ReadFile("many.txt", 1, 5000)
+		dto, err := NewFileService(workspace).ReadFile(fileTestConversationID, "many.txt", 1, 5000)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -209,7 +211,7 @@ func TestFileServiceReadFileBoundaries(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			workspace := newFileTestWorkspace(t)
 			writeFileTestFile(t, filepath.Join(workspace, "file.txt"), tt.content)
-			dto, err := NewFileService(workspace).ReadFile("file.txt", 1, 500)
+			dto, err := NewFileService(workspace).ReadFile(fileTestConversationID, "file.txt", 1, 500)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -235,29 +237,29 @@ func TestFileServiceReadFileRejectsInvalidInput(t *testing.T) {
 	svc := NewFileService(workspace)
 
 	t.Run("拒绝二进制文件", func(t *testing.T) {
-		if _, err := svc.ReadFile("binary.bin", 1, 10); err == nil {
+		if _, err := svc.ReadFile(fileTestConversationID, "binary.bin", 1, 10); err == nil {
 			t.Fatal("二进制文件应返回错误")
 		}
 	})
 
 	t.Run("不存在路径保留错误链", func(t *testing.T) {
-		if _, err := svc.ReadFile("missing.txt", 1, 10); !errors.Is(err, os.ErrNotExist) {
+		if _, err := svc.ReadFile(fileTestConversationID, "missing.txt", 1, 10); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("ReadFile 不存在路径错误 = %v, want os.ErrNotExist", err)
 		}
-		if _, err := svc.ListDirectory("missing"); !errors.Is(err, os.ErrNotExist) {
+		if _, err := svc.ListDirectory(fileTestConversationID, "missing"); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("ListDirectory 不存在路径错误 = %v, want os.ErrNotExist", err)
 		}
 	})
 
 	t.Run("目录不能作为文件读取", func(t *testing.T) {
-		if _, err := svc.ReadFile("dir", 1, 10); err == nil {
+		if _, err := svc.ReadFile(fileTestConversationID, "dir", 1, 10); err == nil {
 			t.Fatal("读取目录应返回错误")
 		}
 	})
 
 	t.Run("拒绝父目录穿越与工作区外绝对路径", func(t *testing.T) {
 		for _, path := range []string{"../outside.txt", outsideFile} {
-			if _, err := svc.ReadFile(path, 1, 10); err == nil {
+			if _, err := svc.ReadFile(fileTestConversationID, path, 1, 10); err == nil {
 				t.Fatalf("ReadFile(%q) 应拒绝工作区外路径", path)
 			}
 		}
@@ -273,20 +275,20 @@ func TestFileServiceSearchFiles(t *testing.T) {
 	writeFileTestFile(t, filepath.Join(workspace, ".git", "config"), "ignored")
 
 	svc := NewFileService(workspace)
-	entries, err := svc.SearchFiles("readme")
+	entries, err := svc.SearchFiles(fileTestConversationID, "readme")
 	if err != nil {
 		t.Fatal(err)
 	}
 	assertFileEntryPaths(t, entries, []string{"README.md"})
 
-	entries, err = svc.SearchFiles("docs")
+	entries, err = svc.SearchFiles(fileTestConversationID, "docs")
 	if err != nil {
 		t.Fatal(err)
 	}
 	assertFileEntryPaths(t, entries, []string{"docs/guide.md", "docs/notes.txt"})
 
 	for _, query := range []string{"node_modules", ".git", ""} {
-		entries, err = svc.SearchFiles(query)
+		entries, err = svc.SearchFiles(fileTestConversationID, query)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -302,7 +304,7 @@ func TestFileServiceSearchFilesLimitsResults(t *testing.T) {
 		writeFileTestFile(t, filepath.Join(workspace, fmt.Sprintf("match-%02d.txt", i)), "x")
 	}
 
-	entries, err := NewFileService(workspace).SearchFiles("match")
+	entries, err := NewFileService(workspace).SearchFiles(fileTestConversationID, "match")
 	if err != nil {
 		t.Fatal(err)
 	}

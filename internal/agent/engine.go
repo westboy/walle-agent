@@ -17,12 +17,15 @@ import (
 	"walle-agent/internal/eventbus"
 	"walle-agent/internal/events"
 	"walle-agent/internal/hooks"
+	"walle-agent/internal/lifecycle"
 	"walle-agent/internal/memory"
+	"walle-agent/internal/plan"
 	"walle-agent/internal/plugin"
 	"walle-agent/internal/provider"
 	"walle-agent/internal/skills"
 	"walle-agent/internal/storage"
 	"walle-agent/internal/tools"
+	workspacepkg "walle-agent/internal/workspace"
 
 	"github.com/cloudwego/eino/adk"
 	"github.com/cloudwego/eino/components/model"
@@ -73,8 +76,8 @@ func BuiltinPresets() []Preset {
 		},
 		{
 			ID: "plan", Name: "计划", Builtin: true,
-			SystemPrompt:   "你是 walle 的计划模式。只读地分析问题并输出实施计划，不做任何修改。计划用编号步骤列出，标注涉及的文件。",
-			Tools:          []string{"file_read", "dir_list", "grep", "web_fetch"},
+			SystemPrompt:   "你是 walle 的计划模式。只读地分析问题并输出实施计划，不做任何修改。" + plan.StructuredOutputInstruction,
+			Tools:          []string{"file_read", "dir_list", "grep"},
 			PermissionMode: tools.PermStrict,
 			MaxIterations:  10,
 		},
@@ -121,6 +124,7 @@ type Engine struct {
 	registry     *provider.Registry
 	convRepo     *storage.ConversationRepo
 	msgRepo      *storage.MessageRepo
+	runRepo      *storage.RunRepo
 	toolReg      *tools.Registry
 	approval     *tools.ApprovalManager
 	hooks        *hooks.Engine
@@ -132,6 +136,8 @@ type Engine struct {
 	presetRepo   *storage.PresetRepo
 	settings     *storage.SettingsRepo // M6：故障转移链 / 上下文压缩等运行期配置
 	modelFactory func(providerID, modelID string) (model.ToolCallingChatModel, error)
+	resolver     *workspacepkg.Resolver
+	lifecycle    *lifecycle.Manager
 	flushPeriod  time.Duration
 	flushBytes   int
 
@@ -147,6 +153,7 @@ type EngineDeps struct {
 	Registry   *provider.Registry
 	ConvRepo   *storage.ConversationRepo
 	MsgRepo    *storage.MessageRepo
+	RunRepo    *storage.RunRepo
 	ToolReg    *tools.Registry
 	Approval   *tools.ApprovalManager
 	Hooks      *hooks.Engine
@@ -159,6 +166,10 @@ type EngineDeps struct {
 	Settings *storage.SettingsRepo
 	// ModelFactory 测试注入点：非空时替代 Registry 创建模型。
 	ModelFactory func(providerID, modelID string) (model.ToolCallingChatModel, error)
+	// Lifecycle 登记 Run；为空时用于独立测试或不接入应用停机的场景。
+	Lifecycle *lifecycle.Manager
+	// Resolver 按会话持久状态解析有效根；为空时兼容应用级 workspace。
+	Resolver *workspacepkg.Resolver
 }
 
 // NewEngine 创建执行引擎。
@@ -176,6 +187,7 @@ func NewEngine(d EngineDeps) *Engine {
 		registry:     d.Registry,
 		convRepo:     d.ConvRepo,
 		msgRepo:      d.MsgRepo,
+		runRepo:      d.RunRepo,
 		toolReg:      d.ToolReg,
 		approval:     d.Approval,
 		hooks:        hooksEngine,
@@ -187,6 +199,8 @@ func NewEngine(d EngineDeps) *Engine {
 		presetRepo:   d.PresetRepo,
 		settings:     d.Settings,
 		modelFactory: d.ModelFactory,
+		resolver:     d.Resolver,
+		lifecycle:    d.Lifecycle,
 		flushPeriod:  500 * time.Millisecond,
 		flushBytes:   2048,
 		active:       make(map[string]string),
@@ -278,11 +292,45 @@ type RunResult struct {
 
 // RunOptions 是单次发送的运行期覆盖项；空值使用模型或会话默认值。
 type RunOptions struct {
-	ReasoningEffort  string
-	Workspace        string // 子智能体独立 Worktree 的有效文件根
-	PinModel         bool   // 固定数据出口和实际执行模型
-	OmitLocalContext bool   // 对比只使用用户提供的共同上下文
-	tokenBudget      *goalTokenBudget
+	ReasoningEffort    string
+	Workspace          string // 子智能体独立 Worktree 的有效文件根
+	WorkspaceOverride  bool   // 显式覆盖会话根；空值表示无目录
+	WorkspaceBound     bool
+	WorkspaceMode      string
+	ProjectID          string
+	ToolCeilings       map[string]tools.ToolCeiling
+	PermissionCeiling  tools.PermissionMode
+	Source             string
+	ParentRunID        string
+	PlanID             string
+	PlanVersion        int
+	PlanMode           bool              // 计划生成、细化与重新规划的强制只读边界
+	ValidationCommands map[string]string // 仅用于当前实施 Run 的已确认验证项
+	EndpointID         string
+	PinModel           bool // 固定数据出口和实际执行模型
+	OmitLocalContext   bool // 对比只使用用户提供的共同上下文
+	tokenBudget        *goalTokenBudget
+	ValidateWorkspace  func(context.Context) error
+}
+
+// PreparedRun 是准备事务完成后交给共同执行入口的不可变执行输入。
+type PreparedRun struct {
+	RunID            string
+	ModelRef         string
+	ProviderID       string
+	ModelID          string
+	Conversation     *storage.Conversation
+	UserMessage      *storage.Message
+	AssistantMessage *storage.Message
+	Preset           *Preset
+	Options          RunOptions
+}
+
+func (e *Engine) beginRunOperation(ctx context.Context) (*lifecycle.Operation, error) {
+	if e.lifecycle == nil {
+		return &lifecycle.Operation{Context: ctx, FinishContext: context.Background()}, nil
+	}
+	return e.lifecycle.Begin(ctx)
 }
 
 // Run 执行一轮对话：发送用户消息，ADK 驱动 ReAct 循环。
@@ -300,7 +348,7 @@ func (e *Engine) RunWithOptions(ctx context.Context, conversationID, content, mo
 // RunBackground 后台运行：不占用会话互斥位，可与前台 Run 并发。
 // 供后台任务和定时任务使用。
 func (e *Engine) RunBackground(ctx context.Context, conversationID, content, modelRef, presetID string) (*storage.Message, *storage.Message, <-chan RunResult, error) {
-	return e.run(ctx, conversationID, content, modelRef, presetID, nil, RunOptions{}, true)
+	return e.run(ctx, conversationID, content, modelRef, presetID, nil, RunOptions{Source: storage.RunSourceTask}, true)
 }
 
 // RunWithPreset 同 Run，但直接指定预设（子智能体用：剔除 task 防递归）。
@@ -315,6 +363,18 @@ func (e *Engine) RunWithPresetAndOptions(ctx context.Context, conversationID, co
 
 // run 是各 Run 变体的共同实现；preset 非空时优先使用。
 func (e *Engine) run(ctx context.Context, conversationID, content, modelRef, presetID string, preset *Preset, options RunOptions, background bool) (*storage.Message, *storage.Message, <-chan RunResult, error) {
+	op, err := e.beginRunOperation(ctx)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	ctx = op.Context
+	started := false
+	defer func() {
+		if !started {
+			op.Done()
+		}
+	}()
+
 	providerID, modelID, err := ParseModelRef(modelRef)
 	if err != nil {
 		return nil, nil, nil, err
@@ -325,10 +385,6 @@ func (e *Engine) run(ctx context.Context, conversationID, content, modelRef, pre
 			return nil, nil, nil, err
 		}
 	}
-	if options.Workspace == "" {
-		options.Workspace = e.workspace
-	}
-
 	runID := newRunID()
 	release := func() {}
 	if !background {
@@ -347,7 +403,6 @@ func (e *Engine) run(ctx context.Context, conversationID, content, modelRef, pre
 			e.mu.Unlock()
 		}
 	}
-	started := false
 	defer func() {
 		if !started {
 			release()
@@ -358,55 +413,292 @@ func (e *Engine) run(ctx context.Context, conversationID, content, modelRef, pre
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("conversation not found: %w", err)
 	}
+	options.ProjectID = conv.ProjectID
+	workspaceExplicit := options.WorkspaceOverride || options.Workspace != ""
+	switch {
+	case options.WorkspaceOverride:
+		if options.Workspace == "" {
+			options.WorkspaceBound = false
+			options.WorkspaceMode = storage.WorkspaceUnbound
+			break
+		}
+		canonical, _, err := workspacepkg.CanonicalizeDirectory(options.Workspace)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		options.Workspace = canonical
+		options.WorkspaceBound = true
+		options.WorkspaceMode = storage.WorkspaceBound
+	case options.Workspace != "":
+		canonical, _, err := workspacepkg.CanonicalizeDirectory(options.Workspace)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		options.Workspace = canonical
+		options.WorkspaceBound = true
+		options.WorkspaceMode = storage.WorkspaceBound
+	case e.resolver != nil:
+		effective, err := e.resolver.Resolve(ctx, conversationID)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		options.Workspace = effective.Path
+		options.WorkspaceBound = effective.Mode != storage.WorkspaceUnbound
+		options.WorkspaceMode = effective.Mode
+		options.ProjectID = effective.ProjectID
+	default:
+		// 兼容独立测试与未接入 Resolver 的旧调用方；应用入口始终注入 Resolver。
+		options.Workspace = e.workspace
+		options.WorkspaceBound = e.workspace != ""
+		if e.workspace != "" {
+			canonical, _, err := workspacepkg.CanonicalizeDirectory(e.workspace)
+			if err != nil {
+				return nil, nil, nil, err
+			}
+			options.Workspace = canonical
+			options.WorkspaceMode = storage.WorkspaceLegacy
+		}
+	}
+	options.ValidateWorkspace = func(validateCtx context.Context) error {
+		if workspaceExplicit {
+			if !options.WorkspaceBound {
+				return nil
+			}
+			canonical, _, err := workspacepkg.CanonicalizeDirectory(options.Workspace)
+			if err != nil {
+				return err
+			}
+			if canonical != options.Workspace {
+				return fmt.Errorf("workspace changed during run")
+			}
+			return nil
+		}
+		if e.resolver != nil {
+			effective, err := e.resolver.Resolve(validateCtx, conversationID)
+			if err != nil {
+				return err
+			}
+			if effective.Mode != options.WorkspaceMode || effective.Path != options.Workspace {
+				return fmt.Errorf("conversation workspace changed during run")
+			}
+			return nil
+		}
+		if options.WorkspaceBound {
+			canonical, _, err := workspacepkg.CanonicalizeDirectory(options.Workspace)
+			if err != nil {
+				return err
+			}
+			if canonical != options.Workspace {
+				return fmt.Errorf("workspace changed during run")
+			}
+		}
+		return nil
+	}
 	if preset == nil {
 		preset, err = e.ResolvePreset(ctx, presetID, conv.PresetID)
 		if err != nil {
 			return nil, nil, nil, err
 		}
 	}
-
-	userMsg := &storage.Message{ConversationID: conversationID, Role: storage.RoleUser, Status: storage.StatusDone}
-	if err := e.msgRepo.Create(ctx, userMsg); err != nil {
+	preset, err = e.applyPlanMode(preset, options)
+	if err != nil {
 		return nil, nil, nil, err
 	}
-	if err := e.msgRepo.AppendPart(ctx, &storage.MessagePart{MessageID: userMsg.ID, Type: storage.PartText, Content: content}); err != nil {
+	effectivePreset := *preset
+	if e.resolver != nil || options.WorkspaceOverride {
+		effectivePreset.Tools = e.toolReg.WhitelistForRegisteredWorkspace(preset.Tools, options.WorkspaceBound)
+	}
+	if options.ToolCeilings != nil {
+		effectivePreset.Tools, err = e.toolReg.WhitelistForCeilings(effectivePreset.Tools, options.ToolCeilings)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+	}
+	if options.PermissionCeiling != "" {
+		effectivePreset.PermissionMode = tools.StricterPermissionMode(effectivePreset.PermissionMode, options.PermissionCeiling)
+	}
+	preset = &effectivePreset
+
+	prepared, err := e.prepareRun(ctx, runID, conv, content, modelRef, providerID, modelID, preset, options)
+	if err != nil {
 		return nil, nil, nil, err
 	}
+	return e.startPrepared(ctx, op, prepared, release, &started)
+}
 
-	assistantMsg := &storage.Message{ConversationID: conversationID, Role: storage.RoleAssistant, Status: storage.StatusStreaming, RunID: runID}
-	if err := e.msgRepo.Create(ctx, assistantMsg); err != nil {
-		return nil, nil, nil, err
+func (e *Engine) prepareRun(ctx context.Context, runID string, conv *storage.Conversation, content, modelRef, providerID, modelID string, preset *Preset, options RunOptions) (*PreparedRun, error) {
+	prepared := &PreparedRun{
+		RunID: runID, ModelRef: modelRef, ProviderID: providerID, ModelID: modelID,
+		Conversation: conv, Preset: preset, Options: options,
+	}
+	if e.runRepo == nil {
+		// 兼容未注入 RunRepo 的独立测试；应用入口始终使用事务准备。
+		userMsg := &storage.Message{ConversationID: conv.ID, Role: storage.RoleUser, Status: storage.StatusDone}
+		if err := e.msgRepo.Create(ctx, userMsg); err != nil {
+			return nil, err
+		}
+		if err := e.msgRepo.AppendPart(ctx, &storage.MessagePart{MessageID: userMsg.ID, Type: storage.PartText, Content: content}); err != nil {
+			return nil, err
+		}
+		assistantMsg := &storage.Message{ConversationID: conv.ID, Role: storage.RoleAssistant, Status: storage.StatusStreaming, RunID: runID}
+		if err := e.msgRepo.Create(ctx, assistantMsg); err != nil {
+			return nil, err
+		}
+		prepared.UserMessage, prepared.AssistantMessage = userMsg, assistantMsg
+		return prepared, nil
 	}
 
+	source := options.Source
+	if options.PlanMode {
+		source = storage.RunSourcePlanGeneration
+	} else if source == "" {
+		source = storage.RunSourceChat
+	}
+	configJSON, err := json.Marshal(map[string]any{
+		"reasoningEffort":  options.ReasoningEffort,
+		"permissionMode":   preset.PermissionMode,
+		"tools":            preset.Tools,
+		"pinModel":         options.PinModel,
+		"omitLocalContext": options.OmitLocalContext,
+		"planMode":         options.PlanMode,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("encode run config: %w", err)
+	}
+	record, err := e.runRepo.Prepare(ctx, storage.PrepareRunInput{
+		RunID: runID, ConversationID: conv.ID, ProjectID: options.ProjectID, Source: source,
+		Status: storage.RunRunning, Content: content, PlanID: options.PlanID, PlanVersion: options.PlanVersion,
+		ParentRunID: options.ParentRunID, ModelRef: modelRef, EndpointID: options.EndpointID,
+		PresetID: preset.ID, WorkspacePath: options.Workspace, WorkspaceMode: options.WorkspaceMode,
+		ConfigJSON: string(configJSON),
+	})
+	if err != nil {
+		return nil, err
+	}
+	prepared.UserMessage, prepared.AssistantMessage = record.UserMessage, record.AssistantMessage
+	return prepared, nil
+}
+
+// RunPrepared 执行已经完成持久化准备的 Run；不再创建初始消息或重新分配 Run ID。
+func (e *Engine) RunPrepared(ctx context.Context, prepared *PreparedRun) (*storage.Message, *storage.Message, <-chan RunResult, error) {
+	if prepared == nil || prepared.Conversation == nil || prepared.UserMessage == nil || prepared.AssistantMessage == nil || prepared.Preset == nil || prepared.RunID == "" {
+		return nil, nil, nil, fmt.Errorf("prepared run is incomplete")
+	}
+	if prepared.UserMessage.ConversationID != prepared.Conversation.ID || prepared.AssistantMessage.ConversationID != prepared.Conversation.ID || prepared.AssistantMessage.RunID != prepared.RunID {
+		return nil, nil, nil, fmt.Errorf("prepared run message ownership mismatch")
+	}
+	preset, err := e.applyPlanMode(prepared.Preset, prepared.Options)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	effectivePreset := *preset
+	if e.resolver != nil || prepared.Options.WorkspaceOverride {
+		effectivePreset.Tools = e.toolReg.WhitelistForRegisteredWorkspace(preset.Tools, prepared.Options.WorkspaceBound)
+	}
+	if prepared.Options.ToolCeilings != nil {
+		effectivePreset.Tools, err = e.toolReg.WhitelistForCeilings(effectivePreset.Tools, prepared.Options.ToolCeilings)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+	}
+	if prepared.Options.PermissionCeiling != "" {
+		effectivePreset.PermissionMode = tools.StricterPermissionMode(effectivePreset.PermissionMode, prepared.Options.PermissionCeiling)
+	}
+	preparedCopy := *prepared
+	preparedCopy.Preset = &effectivePreset
+	prepared = &preparedCopy
+	op, err := e.beginRunOperation(ctx)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	ctx = op.Context
+	started := false
+	defer func() {
+		if !started {
+			op.Done()
+		}
+	}()
+	release := func() {}
+	e.mu.Lock()
+	_, busy := e.active[prepared.Conversation.ID]
+	if !busy {
+		e.active[prepared.Conversation.ID] = prepared.RunID
+	}
+	e.mu.Unlock()
+	if busy {
+		return nil, nil, nil, fmt.Errorf("conversation %s is already generating", prepared.Conversation.ID)
+	}
+	release = func() {
+		e.mu.Lock()
+		delete(e.active, prepared.Conversation.ID)
+		e.mu.Unlock()
+	}
+	defer func() {
+		if !started {
+			release()
+		}
+	}()
+	if prepared.Options.ValidateWorkspace != nil {
+		if err := prepared.Options.ValidateWorkspace(ctx); err != nil {
+			return nil, nil, nil, err
+		}
+	}
+	return e.startPrepared(ctx, op, prepared, release, &started)
+}
+
+func (e *Engine) applyPlanMode(preset *Preset, options RunOptions) (*Preset, error) {
+	if !options.PlanMode {
+		return preset, nil
+	}
+	if preset == nil {
+		return nil, fmt.Errorf("plan mode requires a preset")
+	}
+	if !options.WorkspaceBound || strings.TrimSpace(options.Workspace) == "" {
+		return nil, fmt.Errorf("plan mode requires a bound workspace")
+	}
+	effective := *preset
+	effective.Tools = plan.ReadOnlyWhitelist(preset.Tools)
+	effective.PermissionMode = tools.PermStrict
+	if !strings.Contains(effective.SystemPrompt, plan.StructuredOutputInstruction) {
+		effective.SystemPrompt += plan.StructuredOutputInstruction
+	}
+	return &effective, nil
+}
+
+func (e *Engine) startPrepared(ctx context.Context, op *lifecycle.Operation, prepared *PreparedRun, release func(), started *bool) (*storage.Message, *storage.Message, <-chan RunResult, error) {
 	done := make(chan RunResult, 1)
 	runCtx, cancel := context.WithCancel(ctx)
-	e.cancels.Store(runID, cancel)
-
-	started = true
+	e.cancels.Store(prepared.RunID, cancel)
+	*started = true
 	go func() {
 		defer cancel()
-		result := e.runADK(runCtx, runID, conv, assistantMsg, providerID, modelID, preset, options)
-		e.cancels.Delete(runID)
+		defer op.Done()
+		result := e.runADK(runCtx, op.FinishContext, prepared.RunID, prepared.Conversation, prepared.AssistantMessage,
+			prepared.ProviderID, prepared.ModelID, prepared.Preset, prepared.Options)
+		e.cancels.Delete(prepared.RunID)
 		release()
 		done <- result
 		close(done)
 	}()
-	return userMsg, assistantMsg, done, nil
+	return prepared.UserMessage, prepared.AssistantMessage, done, nil
 }
 
 // buildInstruction 组装系统提示：预设提示词 + AGENTS.md + 记忆索引 + 技能索引。
 func (e *Engine) buildInstruction(preset *Preset) string {
-	return e.buildWorkspaceInstruction(preset, e.workspace)
+	return e.buildWorkspaceInstruction(context.Background(), preset, e.workspace)
 }
 
-func (e *Engine) buildWorkspaceInstruction(preset *Preset, workspace string) string {
+func (e *Engine) buildWorkspaceInstruction(ctx context.Context, preset *Preset, workspace string) string {
 	sb := preset.SystemPrompt
 
 	// AGENTS.md 项目记忆（工作区根目录）
 	if workspace != "" {
 		if root, err := os.OpenRoot(workspace); err == nil {
 			defer root.Close()
-			data, _ := root.ReadFile("AGENTS.md")
+			data, readErr := root.ReadFile("AGENTS.md")
+			if tools.ObserveWorkspaceFile(ctx, "AGENTS.md", data, readErr) != nil {
+				data = nil
+			}
 			content := strings.TrimSpace(string(data))
 			if len(content) > 8000 {
 				content = content[:8000] + "\n（AGENTS.md 过长已截断）"
@@ -444,6 +736,7 @@ func (e *Engine) buildWorkspaceInstruction(preset *Preset, workspace string) str
 // runADK 是 ADK 驱动的单轮执行主流程（后台执行），返回 Run 终态摘要。
 func (e *Engine) runADK(
 	ctx context.Context,
+	finishCtx context.Context,
 	runID string,
 	conv *storage.Conversation,
 	assistantMsg *storage.Message,
@@ -452,7 +745,7 @@ func (e *Engine) runADK(
 	options RunOptions,
 ) (result RunResult) {
 	seq := &seqCounter{}
-	bgCtx := context.Background()
+	bgCtx := finishCtx
 	var fullText strings.Builder
 	defer func() { result.Text = fullText.String() }()
 	recordUsage := func(usage events.UsagePayload) {
@@ -471,12 +764,30 @@ func (e *Engine) runADK(
 			Timestamp:      time.Now().UnixMilli(),
 		})
 	}
-	finish := func(status string) {
-		e.msgRepo.UpdateStatus(bgCtx, assistantMsg.ID, status)
-		e.convRepo.Touch(bgCtx, conv.ID)
+	finish := func(status, failurePhase, failureReason string) error {
+		if e.runRepo != nil {
+			return e.runRepo.Finish(bgCtx, storage.FinishRunInput{
+				RunID: runID, ConversationID: conv.ID, AssistantMessageID: assistantMsg.ID,
+				MessageStatus: status, FailurePhase: failurePhase, FailureReason: failureReason,
+			})
+		}
+		if err := e.msgRepo.UpdateStatus(bgCtx, assistantMsg.ID, status); err != nil {
+			return fmt.Errorf("update message status: %w", err)
+		}
+		if err := e.convRepo.Touch(bgCtx, conv.ID); err != nil {
+			return fmt.Errorf("touch conversation: %w", err)
+		}
+		return nil
+	}
+	persistenceFailure := func(err error) RunResult {
+		emit(events.EventError, events.ErrorPayload{Code: "persistence_error", Message: err.Error(), Retryable: true})
+		result.Status, result.Err = storage.StatusError, err
+		return result
 	}
 	cancelRun := func() RunResult {
-		finish(storage.StatusCancelled)
+		if err := finish(storage.StatusCancelled, "", ""); err != nil {
+			return persistenceFailure(err)
+		}
 		emit(events.EventDone, events.DonePayload{Status: "cancelled"})
 		result.Status, result.Err = storage.StatusCancelled, ctx.Err()
 		return result
@@ -485,13 +796,22 @@ func (e *Engine) runADK(
 		if ctx.Err() != nil {
 			return cancelRun()
 		}
-		finish(storage.StatusError)
+		if finishErr := finish(storage.StatusError, code, err.Error()); finishErr != nil {
+			return persistenceFailure(finishErr)
+		}
 		emit(events.EventError, events.ErrorPayload{Code: code, Message: err.Error(), Retryable: code == "run_error" && !errors.Is(err, errGoalTokenBudget)})
 		result.Status, result.Err = storage.StatusError, err
 		return result
 	}
 	if ctx.Err() != nil {
 		return cancelRun()
+	}
+	if options.PlanMode {
+		for _, event := range []string{hooks.EventPreToolUse, hooks.EventPostToolUse} {
+			if matches := e.hooks.Matching(event, preset.Tools); len(matches) > 0 {
+				return fail("plan_read_only", fmt.Errorf("plan mode blocks executable %s hook matching %q before any model or hook call", event, matches[0].Matcher))
+			}
+		}
 	}
 
 	// 1. 历史 + 系统提示（M6 T8：超窗时中间历史经小模型摘要压缩）
@@ -528,6 +848,7 @@ func (e *Engine) runADK(
 	}
 	allowedTools := make(map[string]*tools.GuardedTool, len(guarded))
 	selectedTools := guarded[:0]
+	toolCeilings := make(map[string]tools.ToolCeiling, len(guarded))
 	for _, base := range guarded {
 		guard := base.(*tools.GuardedTool)
 		if options.tokenBudget != nil && (guard.Name == "task" || guard.Name == "task_batch") {
@@ -535,6 +856,7 @@ func (e *Engine) runADK(
 		}
 		allowedTools[guard.Name] = guard
 		selectedTools = append(selectedTools, guard)
+		toolCeilings[guard.Name] = tools.ToolCeiling{Identity: guard.Identity, Version: guard.Version, Revision: guard.Revision, Risk: guard.Risk}
 	}
 	invokeTool := func(ctx context.Context, name, args string) (string, error) {
 		guard := allowedTools[name]
@@ -563,7 +885,7 @@ func (e *Engine) runADK(
 	// 5. 创建 ADK Agent + Runner
 	instruction := preset.SystemPrompt
 	if !options.OmitLocalContext {
-		instruction = e.buildWorkspaceInstruction(preset, options.Workspace)
+		instruction = e.buildWorkspaceInstruction(ctx, preset, options.Workspace)
 	}
 	agent, err := adk.NewChatModelAgent(bgCtx, &adk.ChatModelAgentConfig{
 		Name:        "walle",
@@ -584,15 +906,28 @@ func (e *Engine) runADK(
 	}
 	runner := adk.NewRunner(bgCtx, adk.RunnerConfig{Agent: agent, EnableStreaming: true})
 
+	// 只把确认过的验证项交给对应实施 Run。子 Run 不继承父 Run 的证据身份。
+	var verification *tools.RunVerification
+	if options.Source == storage.RunSourcePlanImplementation && !options.PlanMode && options.PlanID != "" && options.PlanVersion > 0 && len(options.ValidationCommands) > 0 {
+		verification = &tools.RunVerification{
+			PlanID: options.PlanID, Version: options.PlanVersion, Commands: options.ValidationCommands, FinishContext: bgCtx,
+		}
+	}
 	// RunContext 注入：守卫工具据此审批
 	runCtx := tools.WithRunContext(ctx, &tools.RunContext{
-		ConversationID: conv.ID,
-		RunID:          runID,
-		MessageID:      assistantMsg.ID,
-		Workspace:      options.Workspace,
-		InvokeTool:     invokeTool,
-		PermissionMode: preset.PermissionMode,
-		Approval:       e.approval,
+		ConversationID:    conv.ID,
+		ProjectID:         options.ProjectID,
+		RunID:             runID,
+		MessageID:         assistantMsg.ID,
+		Workspace:         options.Workspace,
+		WorkspaceMode:     options.WorkspaceMode,
+		WorkspaceBound:    options.WorkspaceBound,
+		ToolCeilings:      toolCeilings,
+		ValidateWorkspace: options.ValidateWorkspace,
+		InvokeTool:        invokeTool,
+		PermissionMode:    preset.PermissionMode,
+		Approval:          e.approval,
+		Verification:      verification,
 	})
 
 	// 6. 迭代事件并翻译
@@ -787,7 +1122,9 @@ func (e *Engine) runADK(
 		return cancelRun()
 	}
 	flushUnfinishedTools()
-	finish(storage.StatusDone)
+	if err := finish(storage.StatusDone, "", ""); err != nil {
+		return persistenceFailure(err)
+	}
 	emit(events.EventDone, events.DonePayload{Status: "done"})
 	result.Status = storage.StatusDone
 	return result

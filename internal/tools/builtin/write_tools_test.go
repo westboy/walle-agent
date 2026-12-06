@@ -58,6 +58,25 @@ func TestFileWriteTool(t *testing.T) {
 	}
 }
 
+func TestFileWriteRecordsRunEvidence(t *testing.T) {
+	ws := setupWorkspace(t)
+	var gotRunID, gotWorkspace, gotPath string
+	tl, err := NewFileWriteWithRecorder(ws, func(_ context.Context, runID, workspace, path string) error {
+		gotRunID, gotWorkspace, gotPath = runID, workspace, path
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := tools.WithRunContext(context.Background(), &tools.RunContext{RunID: "run-evidence", Workspace: ws})
+	if _, err := tl.InvokableRun(ctx, `{"path":"evidence.txt","content":"proof"}`); err != nil {
+		t.Fatal(err)
+	}
+	if gotRunID != "run-evidence" || gotWorkspace != ws || gotPath != "evidence.txt" {
+		t.Fatalf("evidence callback = %q %q %q", gotRunID, gotWorkspace, gotPath)
+	}
+}
+
 func TestShellExecTool(t *testing.T) {
 	ws := setupWorkspace(t)
 	tl, err := NewShellExec(ws)

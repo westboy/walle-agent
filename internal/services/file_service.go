@@ -3,16 +3,21 @@ package services
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"time"
 
+	"walle-agent/internal/gitdiff"
+	"walle-agent/internal/storage"
 	"walle-agent/internal/tools"
+	workspacepkg "walle-agent/internal/workspace"
 )
 
 const (
@@ -43,31 +48,62 @@ type FileContentDTO struct {
 	TotalSize int64  `json:"totalSize"`
 }
 
-// FileService 提供限定在工作区内的目录浏览与文本预览能力。
-type FileService struct {
-	workspace string
+// GitChangeDTO 描述当前 Git 工作区中的一处变更。
+type GitChangeDTO struct {
+	Category string `json:"category"`
+	Path     string `json:"path"`
+	OldPath  string `json:"oldPath,omitempty"`
+	Status   string `json:"status"`
 }
 
-// NewFileService 创建文件浏览服务；工作区由应用层统一注入。
-func NewFileService(workspace string) *FileService {
-	return &FileService{workspace: workspace}
+// GitChangesDTO 返回会话根内的当前 Git 变更列表。
+type GitChangesDTO struct {
+	Available bool           `json:"available"`
+	Root      string         `json:"root,omitempty"`
+	Version   string         `json:"version,omitempty"`
+	Changes   []GitChangeDTO `json:"changes"`
+	Message   string         `json:"message,omitempty"`
+}
+
+// GitDiffDTO 返回当前 Git 逐文件差异的一页。
+type GitDiffDTO struct {
+	Category   string `json:"category"`
+	Path       string `json:"path"`
+	OldPath    string `json:"oldPath,omitempty"`
+	Content    string `json:"content"`
+	Offset     int    `json:"offset"`
+	Limit      int    `json:"limit"`
+	NextOffset int    `json:"nextOffset"`
+	Truncated  bool   `json:"truncated"`
+	Version    string `json:"version"`
+	Binary     bool   `json:"binary"`
+	Message    string `json:"message,omitempty"`
+}
+
+// FileService 提供限定在会话有效工作区内的目录浏览、文本预览与 Git 差异能力。
+type FileService struct {
+	workspace string
+	resolver  *workspacepkg.Resolver
+}
+
+// NewFileService 创建文件浏览服务。传入 Resolver 时按会话解析根；未传入时仅用于兼容旧测试与固定根调用方。
+func NewFileService(workspace string, resolvers ...*workspacepkg.Resolver) *FileService {
+	var resolver *workspacepkg.Resolver
+	if len(resolvers) > 0 {
+		resolver = resolvers[0]
+	}
+	return &FileService{workspace: workspace, resolver: resolver}
 }
 
 // ListDirectory 列出目录内容，空路径表示工作区根目录。
-func (s *FileService) ListDirectory(path string) ([]FileEntryDTO, error) {
-	absPath, realPath, workspaceAbs, err := s.resolvePath(path)
+func (s *FileService) ListDirectory(conversationID, path string) ([]FileEntryDTO, error) {
+	root, relPath, _, err := s.openPath(conversationID, path)
 	if err != nil {
 		return nil, err
 	}
-	info, err := os.Stat(realPath)
-	if err != nil {
-		return nil, fmt.Errorf("读取目录 %q: %w", path, err)
-	}
-	if !info.IsDir() {
-		return nil, fmt.Errorf("路径 %q 不是目录", path)
-	}
+	defer root.Close()
 
-	entries, err := os.ReadDir(realPath)
+	entries, err := fs.ReadDir(root.FS(), relPath)
 	if err != nil {
 		return nil, fmt.Errorf("读取目录 %q: %w", path, err)
 	}
@@ -92,13 +128,10 @@ func (s *FileService) ListDirectory(path string) ([]FileEntryDTO, error) {
 		if err != nil {
 			return nil, fmt.Errorf("读取条目 %q 的元数据: %w", entry.Name(), err)
 		}
-		entryPath, err := filepath.Rel(workspaceAbs, filepath.Join(absPath, entry.Name()))
-		if err != nil {
-			return nil, fmt.Errorf("计算条目 %q 的相对路径: %w", entry.Name(), err)
-		}
+		entryPath := filepath.ToSlash(filepath.Join(relPath, entry.Name()))
 		result = append(result, FileEntryDTO{
 			Name:       entry.Name(),
-			Path:       filepath.ToSlash(entryPath),
+			Path:       entryPath,
 			IsDir:      fileEntryIsDir(entry),
 			Size:       entryInfo.Size(),
 			ModifiedAt: entryInfo.ModTime().UTC().Format(time.RFC3339),
@@ -108,36 +141,37 @@ func (s *FileService) ListDirectory(path string) ([]FileEntryDTO, error) {
 }
 
 // SearchFiles 在工作区内按文件名和相对路径搜索文件，跳过依赖、构建和版本控制目录。
-func (s *FileService) SearchFiles(query string) ([]FileEntryDTO, error) {
+func (s *FileService) SearchFiles(conversationID, query string) ([]FileEntryDTO, error) {
+	root, _, _, err := s.openPath(conversationID, ".")
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+
 	query = strings.ToLower(strings.TrimSpace(query))
 	if query == "" {
 		return []FileEntryDTO{}, nil
 	}
 
-	_, root, workspaceAbs, err := s.resolvePath(".")
-	if err != nil {
-		return nil, err
-	}
-
 	results := make([]FileEntryDTO, 0)
 	visited := 0
-	err = filepath.WalkDir(root, func(path string, entry os.DirEntry, walkErr error) error {
+	err = fs.WalkDir(root.FS(), ".", func(path string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			if entry != nil && entry.IsDir() {
-				return filepath.SkipDir
+				return fs.SkipDir
 			}
 			return nil
 		}
-		if path == root {
+		if path == "." {
 			return nil
 		}
 		visited++
 		if visited > maxFileSearchVisited {
-			return filepath.SkipAll
+			return fs.SkipAll
 		}
 		if entry.IsDir() {
 			if skipFileSearchDir(entry.Name()) {
-				return filepath.SkipDir
+				return fs.SkipDir
 			}
 			return nil
 		}
@@ -145,11 +179,7 @@ func (s *FileService) SearchFiles(query string) ([]FileEntryDTO, error) {
 			return nil
 		}
 
-		relPath, err := filepath.Rel(workspaceAbs, path)
-		if err != nil {
-			return nil
-		}
-		relPath = filepath.ToSlash(relPath)
+		relPath := filepath.ToSlash(path)
 		if !strings.Contains(strings.ToLower(relPath), query) {
 			return nil
 		}
@@ -165,11 +195,11 @@ func (s *FileService) SearchFiles(query string) ([]FileEntryDTO, error) {
 			ModifiedAt: info.ModTime().UTC().Format(time.RFC3339),
 		})
 		if len(results) >= maxFileSearchResults {
-			return filepath.SkipAll
+			return fs.SkipAll
 		}
 		return nil
 	})
-	if err != nil && !errors.Is(err, filepath.SkipAll) {
+	if err != nil && !errors.Is(err, fs.SkipAll) {
 		return nil, fmt.Errorf("搜索工作区文件: %w", err)
 	}
 
@@ -207,18 +237,15 @@ func fileSearchScore(path, query string) int {
 }
 
 // ReadFile 按行读取文本文件，offset 从 1 开始且单次最多返回二千行。
-func (s *FileService) ReadFile(path string, offset, limit int) (FileContentDTO, error) {
-	absPath, realPath, workspaceAbs, err := s.resolvePath(path)
+func (s *FileService) ReadFile(conversationID, path string, offset, limit int) (FileContentDTO, error) {
+	root, relPath, _, err := s.openPath(conversationID, path)
 	if err != nil {
 		return FileContentDTO{}, err
 	}
-	relPath, err := filepath.Rel(workspaceAbs, absPath)
-	if err != nil {
-		return FileContentDTO{}, fmt.Errorf("计算文件 %q 的相对路径: %w", path, err)
-	}
-	dto := FileContentDTO{Path: filepath.ToSlash(relPath)}
+	defer root.Close()
+	dto := FileContentDTO{Path: relPath}
 
-	file, err := os.Open(realPath)
+	file, err := root.Open(relPath)
 	if err != nil {
 		return FileContentDTO{}, fmt.Errorf("打开文件 %q: %w", path, err)
 	}
@@ -293,39 +320,81 @@ func (s *FileService) ReadFile(path string, offset, limit int) (FileContentDTO, 
 	return dto, nil
 }
 
-func (s *FileService) resolvePath(path string) (string, string, string, error) {
+// GitChanges 返回会话有效根范围内的当前 Git 变更。
+func (s *FileService) GitChanges(conversationID string) (GitChangesDTO, error) {
+	workspace, err := s.resolveWorkspace(conversationID)
+	if err != nil {
+		return GitChangesDTO{}, err
+	}
+	snapshot, err := gitdiff.Changes(context.Background(), workspace)
+	if err != nil {
+		return GitChangesDTO{}, err
+	}
+	result := GitChangesDTO{
+		Available: snapshot.Available, Root: snapshot.Root, Version: snapshot.Version,
+		Changes: make([]GitChangeDTO, 0, len(snapshot.Changes)), Message: snapshot.Message,
+	}
+	for _, change := range snapshot.Changes {
+		result.Changes = append(result.Changes, GitChangeDTO{Category: change.Category, Path: change.Path, OldPath: change.OldPath, Status: change.Status})
+	}
+	return result, nil
+}
+
+// ReadDiff 按变更类别和根内相对路径读取当前 Git 差异。
+func (s *FileService) ReadDiff(conversationID, category, path string, offset, limit int) (GitDiffDTO, error) {
+	workspace, err := s.resolveWorkspace(conversationID)
+	if err != nil {
+		return GitDiffDTO{}, err
+	}
+	diff, err := gitdiff.ReadDiff(context.Background(), workspace, category, path, offset, limit)
+	if err != nil {
+		return GitDiffDTO{}, err
+	}
+	return GitDiffDTO{
+		Category: diff.Category, Path: diff.Path, OldPath: diff.OldPath, Content: diff.Content,
+		Offset: diff.Offset, Limit: diff.Limit, NextOffset: diff.NextOffset, Truncated: diff.Truncated,
+		Version: diff.Version, Binary: diff.Binary, Message: diff.Message,
+	}, nil
+}
+
+func (s *FileService) resolveWorkspace(conversationID string) (string, error) {
+	if strings.TrimSpace(conversationID) == "" {
+		return "", fmt.Errorf("conversation ID is required")
+	}
+	if s.resolver != nil {
+		effective, err := s.resolver.Resolve(context.Background(), conversationID)
+		if err != nil {
+			return "", err
+		}
+		if effective.Mode == storage.WorkspaceUnbound || effective.Path == "" {
+			return "", workspacepkg.ErrWorkspaceUnbound
+		}
+		return effective.Path, nil
+	}
+	if s.workspace == "" {
+		return "", workspacepkg.ErrWorkspaceUnbound
+	}
+	canonical, _, err := workspacepkg.CanonicalizeDirectory(s.workspace)
+	if err != nil {
+		return "", err
+	}
+	return canonical, nil
+}
+
+func (s *FileService) openPath(conversationID, path string) (*os.Root, string, string, error) {
+	workspace, err := s.resolveWorkspace(conversationID)
+	if err != nil {
+		return nil, "", "", err
+	}
 	input := path
 	if input == "" {
 		input = "."
 	}
-	absPath, err := tools.ResolvePath(s.workspace, input)
+	root, relPath, err := tools.OpenWorkspacePath(context.Background(), workspace, input)
 	if err != nil {
-		return "", "", "", fmt.Errorf("解析工作区路径 %q: %w", path, err)
+		return nil, "", "", fmt.Errorf("解析工作区路径 %q: %w", path, err)
 	}
-	workspaceAbs, err := tools.ResolvePath(s.workspace, ".")
-	if err != nil {
-		return "", "", "", fmt.Errorf("解析工作区根目录: %w", err)
-	}
-	realWorkspace, err := filepath.EvalSymlinks(workspaceAbs)
-	if err != nil {
-		return "", "", "", fmt.Errorf("解析工作区根目录的真实路径: %w", err)
-	}
-	realPath, err := filepath.EvalSymlinks(absPath)
-	if err != nil {
-		return "", "", "", fmt.Errorf("解析路径 %q 的真实路径: %w", path, err)
-	}
-	if !pathWithinWorkspace(realWorkspace, realPath) {
-		return "", "", "", fmt.Errorf("解析后的路径 %q 不在工作区 %q 内", realPath, realWorkspace)
-	}
-	return absPath, realPath, workspaceAbs, nil
-}
-
-func pathWithinWorkspace(workspace, path string) bool {
-	rel, err := filepath.Rel(workspace, path)
-	if err != nil || filepath.IsAbs(rel) {
-		return false
-	}
-	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+	return root, filepath.ToSlash(relPath), workspace, nil
 }
 
 func fileEntryIsDir(entry os.DirEntry) bool {

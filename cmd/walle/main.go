@@ -16,7 +16,9 @@ import (
 	"io/fs"
 	"log"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 
 	"walle-agent/internal/app"
 )
@@ -36,17 +38,22 @@ run 选项：
   --prompt string   提示词（必填）
   --model string    模型引用 providerID::modelID（缺省取第一个可用模型）
   --preset string   运行预设 ID（默认 auto：无审批直接执行）
+  --workspace string 本次执行的工作目录（缺省仅使用文本能力）
 `
 
 func main() {
-	if err := run(os.Args[1:]); err != nil {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := runWithContext(ctx, os.Args[1:]); err != nil {
 		fmt.Fprintf(os.Stderr, "walle: %v\n", err)
 		os.Exit(1)
 	}
 }
 
 // run 解析子命令并分发；无子命令或缺省 "-" 开头参数时走 serve。
-func run(args []string) error {
+func run(args []string) error { return runWithContext(context.Background(), args) }
+
+func runWithContext(ctx context.Context, args []string) error {
 	if len(args) > 0 && (args[0] == "help" || args[0] == "-h" || args[0] == "--help") {
 		fmt.Print(usage)
 		return nil
@@ -58,9 +65,9 @@ func run(args []string) error {
 	}
 	switch cmd {
 	case "serve":
-		return cmdServe(args)
+		return cmdServeWithContext(ctx, args)
 	case "run":
-		return cmdRun(args)
+		return cmdRunWithContext(ctx, args)
 	case "update":
 		return cmdUpdate(args)
 	default:
@@ -70,7 +77,9 @@ func run(args []string) error {
 
 // cmdServe 启动 GUI。CLI 二进制不内嵌前端资产：当前目录存在 frontend/dist 时
 // 从磁盘加载（仓库内开发/发布目录部署），否则以无资产模式启动。
-func cmdServe(args []string) error {
+func cmdServe(args []string) error { return cmdServeWithContext(context.Background(), args) }
+
+func cmdServeWithContext(ctx context.Context, args []string) error {
 	flags := flag.NewFlagSet("serve", flag.ContinueOnError)
 	flags.Usage = func() { fmt.Print(usage) }
 	if err := flags.Parse(args); err != nil {
@@ -88,19 +97,23 @@ func cmdServe(args []string) error {
 	}
 	walleApp, err := app.New(app.Options{Assets: assets})
 	if err != nil {
+		app.PresentStartupError(err)
 		return err
 	}
 	defer walleApp.Close()
-	return walleApp.Run()
+	return walleApp.RunWithContext(ctx)
 }
 
 // cmdRun Headless 单次执行：装配 → 选模型 → 跑一轮 → delta 实时写 stdout。
-func cmdRun(args []string) error {
+func cmdRun(args []string) error { return cmdRunWithContext(context.Background(), args) }
+
+func cmdRunWithContext(ctx context.Context, args []string) error {
 	flags := flag.NewFlagSet("run", flag.ContinueOnError)
 	flags.Usage = func() { fmt.Print(usage) }
 	prompt := flags.String("prompt", "", "提示词（必填）")
 	model := flags.String("model", "", "模型引用 providerID::modelID（缺省取第一个可用模型）")
 	preset := flags.String("preset", "auto", "运行预设 ID")
+	workspace := flags.String("workspace", "", "本次执行的工作目录")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil // -h：flag 已自动打印 usage
@@ -117,7 +130,6 @@ func cmdRun(args []string) error {
 	}
 	defer walleApp.Close()
 
-	ctx := context.Background()
 	modelRef := strings.TrimSpace(*model)
 	if modelRef == "" {
 		modelRef, err = walleApp.FirstModelRef(ctx)
@@ -127,7 +139,7 @@ func cmdRun(args []string) error {
 	}
 
 	// delta 实时写 stdout；最终全文仅用于退出码判定，不重复打印
-	if _, err := walleApp.RunOnce(ctx, *prompt, modelRef, *preset, func(delta string) {
+	if _, err := walleApp.RunOnceWithWorkspace(ctx, *prompt, modelRef, *preset, *workspace, func(delta string) {
 		fmt.Print(delta)
 	}); err != nil {
 		return fmt.Errorf("执行失败（model=%s, preset=%s）: %w", modelRef, *preset, err)

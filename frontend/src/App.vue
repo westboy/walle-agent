@@ -4,24 +4,22 @@
  * n-config-provider 把 walle 设计令牌注入 naive-ui：暗色模式 + 主色/表面/圆角对齐，
  * 否则 naive 组件按默认亮色渲染（默认绿主色、暗色下白色输入框）。 */
 <template>
-  <div class="app-root">
-    <WindowChrome />
-    <div class="app-content">
-      <!-- abstract：不渲染包裹 div。n-config-provider 默认输出 div 会打断
-           .app-content → .layout 的 height:100% 链，导致 composer 不贴底、侧栏页脚浮动。
-           主题上下文经 provide/inject 下发，不受 abstract 影响。 -->
-      <n-config-provider abstract :theme="theme" :theme-overrides="themeOverrides">
-        <n-message-provider>
+  <n-config-provider abstract :theme="theme" :theme-overrides="themeOverrides">
+    <n-message-provider>
+      <div class="app-root">
+        <WindowChrome :can-create-conversation="configStore.hasProvider()" :menu-actions="windowMenuActions" />
+        <div class="app-content">
           <router-view />
-          <!-- 设置弹窗与命令面板必须在 message-provider 内：其设置节用到 useMessage()，
-               缺失时组件 setup 抛错、整节渲染空白（工程契约 §9.2 同类问题） -->
           <SettingsDialog />
           <ApprovalModal />
-        </n-message-provider>
-      </n-config-provider>
-      <CommandPalette :actions="paletteActions" />
-    </div>
-  </div>
+          <n-notification-provider placement="bottom-right">
+            <TaskNotifications />
+          </n-notification-provider>
+          <CommandPalette :actions="paletteActions" />
+        </div>
+      </div>
+    </n-message-provider>
+  </n-config-provider>
 </template>
 
 <script setup lang="ts">
@@ -33,8 +31,10 @@ import { useSettingsDialog, type SettingsCategory } from './composables/useSetti
 import { useCommandPalette, type PaletteAction } from './composables/useCommandPalette'
 import { useConversationStore } from './stores/conversation'
 import { useConfigStore } from './stores/config'
+import { useProjectStore } from './stores/project'
 import SettingsDialog from './components/SettingsDialog.vue'
 import ApprovalModal from './components/ApprovalModal.vue'
+import TaskNotifications from './components/TaskNotifications.vue'
 import CommandPalette from './components/CommandPalette.vue'
 import WindowChrome from './components/WindowChrome.vue'
 
@@ -47,6 +47,30 @@ const { open: openSettings } = useSettingsDialog()
 const palette = useCommandPalette()
 const convStore = useConversationStore()
 const configStore = useConfigStore()
+const projectStore = useProjectStore()
+
+const openChat = () => router.push({ name: 'chat' })
+const openTasks = () => router.push({ name: 'tasks' })
+
+async function createConversation(): Promise<void> {
+  if (!configStore.hasProvider()) return
+  const conversation = await convStore.createConversation(configStore.defaultModelRef)
+  if (conversation) await openChat()
+}
+
+async function addProject(): Promise<void> {
+  const project = await projectStore.chooseAndOpen()
+  if (project) projectStore.expanded.add(project.id)
+}
+
+const windowMenuActions = {
+  'new-conversation': createConversation,
+  'add-project': addProject,
+  search: palette.open,
+  chat: openChat,
+  tasks: openTasks,
+  settings: () => openSettings('general'),
+}
 
 // 命令面板动作：会话切换/新建 + 设置分类 + 页面跳转 + 主题
 const settingsEntries: { key: SettingsCategory; label: string; icon: string }[] = [
@@ -83,10 +107,14 @@ const paletteActions = computed<PaletteAction[]>(() => {
       hint: 'Ctrl+N',
       group: '命令',
       icon: 'plus',
-      run: () => {
-        void router.push('/')
-        void convStore.createConversation(configStore.defaultModelRef)
-      },
+      run: createConversation,
+    },
+    {
+      id: 'cmd:add-project',
+      label: '添加项目',
+      group: '命令',
+      icon: 'folder',
+      run: addProject,
     },
     ...settingsEntries.map<PaletteAction>((e) => ({
       id: `cmd:settings:${e.key}`,
@@ -100,7 +128,7 @@ const paletteActions = computed<PaletteAction[]>(() => {
       label: '打开任务中心',
       group: '命令',
       icon: 'target',
-      run: () => void router.push('/tasks'),
+      run: openTasks,
     },
     {
       id: 'cmd:theme',

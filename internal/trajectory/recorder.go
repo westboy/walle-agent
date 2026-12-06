@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"log"
+	"sync"
 
 	"walle-agent/internal/eventbus"
 	"walle-agent/internal/events"
@@ -19,6 +20,11 @@ type Recorder struct {
 	usageRepo *storage.UsageRepo
 
 	enabled bool // 内存级开关（启动时从 settings 读，运行期可切）
+
+	mu       sync.Mutex
+	unsub    func()
+	done     chan struct{}
+	stopOnce sync.Once
 }
 
 // NewRecorder 创建记录器；enabled 缺省 true。
@@ -35,7 +41,13 @@ func (r *Recorder) Enabled() bool { return r.enabled }
 // Start 订阅 chat:event：轨迹事件落盘；usage 事件转用量记录。
 func (r *Recorder) Start(bus *eventbus.Bus) func() {
 	ch, unsub := bus.Subscribe("chat:event")
+	done := make(chan struct{})
+	r.mu.Lock()
+	r.unsub = unsub
+	r.done = done
+	r.mu.Unlock()
 	go func() {
+		defer close(done)
 		for payload := range ch {
 			if !r.enabled {
 				continue
@@ -48,6 +60,26 @@ func (r *Recorder) Start(bus *eventbus.Bus) func() {
 		}
 	}()
 	return unsub
+}
+
+// Stop 停止接收事件并等待已接收事件处理完成。
+func (r *Recorder) Stop(ctx context.Context) error {
+	r.mu.Lock()
+	unsub := r.unsub
+	done := r.done
+	r.mu.Unlock()
+	if unsub != nil {
+		r.stopOnce.Do(unsub)
+	}
+	if done == nil {
+		return nil
+	}
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // record 落一条事件。

@@ -25,6 +25,11 @@ func setupArtifactEnv(t *testing.T) (*artifact.Manager, *storage.ConversationRep
 	if err := convRepo.Create(context.Background(), conv); err != nil {
 		t.Fatalf("create conv: %v", err)
 	}
+	if _, err := storage.NewRunRepo(db).Prepare(context.Background(), storage.PrepareRunInput{
+		RunID: "run-1", ConversationID: conv.ID, Content: "产物工具测试",
+	}); err != nil {
+		t.Fatalf("create run: %v", err)
+	}
 	mgr := artifact.NewManager(storage.NewArtifactRepo(db), eventbus.New(64))
 	return mgr, convRepo, conv.ID
 }

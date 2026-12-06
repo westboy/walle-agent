@@ -49,7 +49,7 @@ func NewSaveArtifact(mgr *artifact.Manager) (tool.InvokableTool, error) {
 			if a.ConversationID != rc.ConversationID {
 				return "保存失败：该产物不属于当前会话", nil
 			}
-			updated, err := mgr.Update(ctx, in.ArtifactID, in.Content)
+			updated, err := mgr.UpdateForRun(ctx, in.ArtifactID, in.Content, rc.RunID)
 			if err != nil {
 				return fmt.Sprintf("保存失败：%v", err), nil
 			}

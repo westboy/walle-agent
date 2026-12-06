@@ -1,0 +1,112 @@
+import { defineStore } from 'pinia'
+import { computed, ref } from 'vue'
+import { PlanService, type PlanDTO } from '@/api'
+
+/* 计划 Store：当前会话的计划链、不可变版本与实施 Run。
+ * plan_changed 事件只触发重新查询，资格与终态始终以服务端持久状态为准。 */
+export const usePlanStore = defineStore('plan', () => {
+  const plans = ref<Record<string, PlanDTO[]>>({})
+  const activeConversationId = ref<string | null>(null)
+  const loading = ref(false)
+  const error = ref('')
+  let loadSequence = 0
+
+  const latestPlan = computed(() => {
+    const id = activeConversationId.value
+    return id ? plans.value[id]?.[0] ?? null : null
+  })
+  const activePlan = computed(() => {
+    const id = activeConversationId.value
+    return id
+      ? plans.value[id]?.find((entry) => !['done', 'cancelled'].includes(entry.status)) ?? null
+      : null
+  })
+
+  function upsert(plan: PlanDTO): void {
+    const list = plans.value[plan.conversationId] ?? []
+    const index = list.findIndex((entry) => entry.id === plan.id)
+    if (index < 0) list.unshift(plan)
+    else list[index] = plan
+    list.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || b.revision - a.revision)
+    plans.value[plan.conversationId] = list
+  }
+
+  async function load(conversationId: string): Promise<void> {
+    const request = ++loadSequence
+    loading.value = true
+    error.value = ''
+    try {
+      const rows = await PlanService.ListPlans(conversationId)
+      if (request === loadSequence && conversationId === activeConversationId.value) {
+        plans.value[conversationId] = rows
+      }
+    } catch (cause: unknown) {
+      if (request === loadSequence && conversationId === activeConversationId.value) {
+        error.value = cause instanceof Error ? cause.message : String(cause)
+      }
+    } finally {
+      if (request === loadSequence) loading.value = false
+    }
+  }
+
+  async function selectConversation(conversationId: string | null): Promise<void> {
+    activeConversationId.value = conversationId
+    if (conversationId) await load(conversationId)
+  }
+
+  async function refresh(conversationId = activeConversationId.value): Promise<void> {
+    if (conversationId) await load(conversationId)
+  }
+
+  async function generate(conversationId: string, content: string, modelRef: string, presetId: string): Promise<PlanDTO | null> {
+    const plan = await PlanService.GeneratePlan(conversationId, content, modelRef, presetId)
+    if (plan) upsert(plan)
+    return plan
+  }
+
+  async function refine(planId: string, version: number, content: string, modelRef: string, presetId: string): Promise<PlanDTO | null> {
+    const plan = await PlanService.RefinePlan(planId, version, content, modelRef, presetId)
+    if (plan) upsert(plan)
+    return plan
+  }
+
+  async function confirm(planId: string, version: number): Promise<PlanDTO | null> {
+    const plan = await PlanService.ConfirmPlan(planId, version)
+    if (plan) upsert(plan)
+    return plan
+  }
+
+  async function cancel(planId: string, version: number): Promise<PlanDTO | null> {
+    const plan = await PlanService.CancelPlan(planId, version)
+    if (plan) upsert(plan)
+    return plan
+  }
+
+  async function cancelRun(runId: string): Promise<PlanDTO | null> {
+    const plan = await PlanService.CancelRun(runId)
+    if (plan) upsert(plan)
+    return plan
+  }
+
+  function applyChanged(event: { conversationId?: string; payload?: any }): void {
+    const payload = event.payload
+    if (!payload?.planId || !payload?.conversationId) return
+    const list = plans.value[payload.conversationId]
+    const current = list?.find((entry) => entry.id === payload.planId)
+    if (current && payload.revision < current.revision) return
+    if (current) {
+      current.status = payload.status
+      current.currentVersion = payload.version
+      current.revision = payload.revision
+      current.updatedAt = new Date().toISOString()
+    }
+    if (payload.conversationId === activeConversationId.value) {
+      void refresh(payload.conversationId).catch(() => undefined)
+    }
+  }
+
+  return {
+    plans, activeConversationId, loading, error, latestPlan, activePlan,
+    load, selectConversation, refresh, generate, refine, confirm, cancel, cancelRun, upsert, applyChanged,
+  }
+})

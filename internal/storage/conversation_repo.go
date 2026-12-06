@@ -36,20 +36,29 @@ func insertConversation(ctx context.Context, db statementExecutor, c *Conversati
 	if c.PresetID == "" {
 		c.PresetID = "standard"
 	}
+	if c.WorkspaceMode == "" {
+		c.WorkspaceMode = WorkspaceUnbound
+	}
 	_, err := db.ExecContext(ctx, `INSERT INTO conversations
-		(id, title, model_id, system_prompt, workspace_path, preset_id, created_at, updated_at, pinned, archived, compare_group_id)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		c.ID, c.Title, c.ModelID, c.SystemPrompt, c.WorkspacePath, c.PresetID, c.CreatedAt, c.UpdatedAt, c.Pinned, c.Archived, c.CompareGroupID)
+		(id, title, model_id, system_prompt, project_id, workspace_path, workspace_mode, preset_id, created_at, updated_at, pinned, archived, compare_group_id)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		c.ID, c.Title, c.ModelID, c.SystemPrompt, nullIfEmpty(c.ProjectID), c.WorkspacePath, c.WorkspaceMode, c.PresetID, c.CreatedAt, c.UpdatedAt, c.Pinned, c.Archived, c.CompareGroupID)
 	if err != nil {
 		return fmt.Errorf("insert conversation: %w", err)
 	}
 	return nil
 }
 
-// List 返回会话列表：置顶优先，其次按更新时间倒序。
+func nullIfEmpty(value string) any {
+	if value == "" {
+		return nil
+	}
+	return value
+}
+
 // List 返回未归档会话：置顶优先，其余按更新时间倒序。
 func (r *ConversationRepo) List(ctx context.Context) ([]Conversation, error) {
-	rows, err := r.db.QueryContext(ctx, `SELECT id, title, model_id, system_prompt, workspace_path, preset_id, created_at, updated_at, pinned, archived, compare_group_id
+	rows, err := r.db.QueryContext(ctx, `SELECT id, title, model_id, system_prompt, COALESCE(project_id, ''), workspace_path, workspace_mode, preset_id, created_at, updated_at, pinned, archived, compare_group_id
 		FROM conversations WHERE archived = 0 ORDER BY pinned DESC, updated_at DESC`)
 	if err != nil {
 		return nil, fmt.Errorf("query conversations: %w", err)
@@ -58,7 +67,7 @@ func (r *ConversationRepo) List(ctx context.Context) ([]Conversation, error) {
 	var out []Conversation
 	for rows.Next() {
 		var c Conversation
-		if err := rows.Scan(&c.ID, &c.Title, &c.ModelID, &c.SystemPrompt, &c.WorkspacePath, &c.PresetID, &c.CreatedAt, &c.UpdatedAt, &c.Pinned, &c.Archived, &c.CompareGroupID); err != nil {
+		if err := rows.Scan(&c.ID, &c.Title, &c.ModelID, &c.SystemPrompt, &c.ProjectID, &c.WorkspacePath, &c.WorkspaceMode, &c.PresetID, &c.CreatedAt, &c.UpdatedAt, &c.Pinned, &c.Archived, &c.CompareGroupID); err != nil {
 			return nil, err
 		}
 		out = append(out, c)
@@ -68,10 +77,10 @@ func (r *ConversationRepo) List(ctx context.Context) ([]Conversation, error) {
 
 // Get 按 ID 查会话；不存在返回 ErrNotFound。
 func (r *ConversationRepo) Get(ctx context.Context, id string) (*Conversation, error) {
-	row := r.db.QueryRowContext(ctx, `SELECT id, title, model_id, system_prompt, workspace_path, preset_id, created_at, updated_at, pinned, archived, compare_group_id
+	row := r.db.QueryRowContext(ctx, `SELECT id, title, model_id, system_prompt, COALESCE(project_id, ''), workspace_path, workspace_mode, preset_id, created_at, updated_at, pinned, archived, compare_group_id
 		FROM conversations WHERE id = ?`, id)
 	var c Conversation
-	if err := row.Scan(&c.ID, &c.Title, &c.ModelID, &c.SystemPrompt, &c.WorkspacePath, &c.PresetID, &c.CreatedAt, &c.UpdatedAt, &c.Pinned, &c.Archived, &c.CompareGroupID); err != nil {
+	if err := row.Scan(&c.ID, &c.Title, &c.ModelID, &c.SystemPrompt, &c.ProjectID, &c.WorkspacePath, &c.WorkspaceMode, &c.PresetID, &c.CreatedAt, &c.UpdatedAt, &c.Pinned, &c.Archived, &c.CompareGroupID); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
 		}

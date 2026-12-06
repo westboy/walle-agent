@@ -95,8 +95,8 @@ func (c *Creator) create(ctx context.Context, in createToolInput) (string, error
 	if name == "" || !validPluginName(name) {
 		return "", fmt.Errorf("插件名必须是字母/数字/下划线且非空")
 	}
-	if in.Entry == "" || strings.TrimSpace(in.Script) == "" {
-		return "", fmt.Errorf("entry 与 script 不能为空")
+	if !validPluginEntry(in.Entry) || strings.TrimSpace(in.Script) == "" {
+		return "", fmt.Errorf("entry 与 script 不能为空，且 entry 必须是插件目录内的文件名")
 	}
 	if len(in.Script) > 64*1024 {
 		return "", fmt.Errorf("脚本过大（>64KB）")
@@ -150,7 +150,7 @@ func (c *Creator) create(ctx context.Context, in createToolInput) (string, error
 	if err != nil {
 		return "", err
 	}
-	if err := c.toolReg.RegisterUnique(tools.Entry{Name: name, Risk: tools.RiskHigh, Tool: tl}); err != nil {
+	if err := c.toolReg.RegisterUnique(tools.Entry{Name: name, Identity: "plugin:" + name, Version: pl.Version, Risk: tools.RiskHigh, Tool: tl}); err != nil {
 		return "", err
 	}
 
@@ -194,8 +194,11 @@ func (c *Creator) register(ctx context.Context, in registerToolInput) (string, e
 	if !ok {
 		return "", fmt.Errorf("register_tool 缺少 run context")
 	}
-	decision, err := c.approval.Request(ctx, rc.ConversationID, rc.RunID, rc.MessageID,
-		fmt.Sprintf("register_tool:%s", name), json.RawMessage(fmt.Sprintf(`{"plugin":%q}`, name)), tools.RiskHigh)
+	decision, err := c.approval.RequestWithSource(ctx, tools.ApprovalSource{
+		ProjectID: rc.ProjectID, ConversationID: rc.ConversationID, RunID: rc.RunID, MessageID: rc.MessageID,
+		Workspace: rc.Workspace, WorkspaceMode: rc.WorkspaceMode,
+		ToolIdentity: "register_tool",
+	}, fmt.Sprintf("register_tool:%s", name), json.RawMessage(fmt.Sprintf(`{"plugin":%q}`, name)), tools.RiskHigh)
 	if err != nil {
 		return fmt.Sprintf("[审批未完成] %v", err), nil
 	}

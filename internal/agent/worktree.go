@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"walle-agent/internal/storage"
+	workspacepkg "walle-agent/internal/workspace"
 
 	"github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/components/tool/utils"
@@ -44,6 +45,22 @@ type WorktreeManager struct {
 // NewWorktreeManager 创建 Worktree 管理器。
 func NewWorktreeManager(workspace string, repo *storage.WorktreeRepo) *WorktreeManager {
 	return &WorktreeManager{workspace: workspace, repo: repo, inUse: make(map[string]bool)}
+}
+
+// SupportsWorkspace 判断管理器固定根是否与请求根相同。
+func (m *WorktreeManager) SupportsWorkspace(path string) bool {
+	if strings.TrimSpace(path) == "" || strings.TrimSpace(m.workspace) == "" {
+		return false
+	}
+	_, wantKey, err := workspacepkg.CanonicalizeDirectory(m.workspace)
+	if err != nil {
+		return false
+	}
+	_, gotKey, err := workspacepkg.CanonicalizeDirectory(path)
+	if err != nil {
+		return false
+	}
+	return wantKey == gotKey
 }
 
 // worktreePath 生成 worktree 目录：<workspace>/.worktrees/<task-id>（M6 D2 固定约定）。

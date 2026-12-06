@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 
+	"walle-agent/internal/lifecycle"
 	"walle-agent/internal/mcp"
 	"walle-agent/internal/storage"
 )
@@ -50,13 +51,18 @@ type MCPTemplate struct {
 
 // MCPService MCP 管理 API。
 type MCPService struct {
-	manager *mcp.Manager
-	repo    *storage.MCPServerRepo
+	manager   *mcp.Manager
+	repo      *storage.MCPServerRepo
+	lifecycle *lifecycle.Manager
 }
 
 // NewMCPService 创建 MCPService。
-func NewMCPService(manager *mcp.Manager, repo *storage.MCPServerRepo) *MCPService {
-	return &MCPService{manager: manager, repo: repo}
+func NewMCPService(manager *mcp.Manager, repo *storage.MCPServerRepo, managers ...*lifecycle.Manager) *MCPService {
+	var lifecycleManager *lifecycle.Manager
+	if len(managers) > 0 {
+		lifecycleManager = managers[0]
+	}
+	return &MCPService{manager: manager, repo: repo, lifecycle: lifecycleManager}
 }
 
 // ListServers 返回全部 Server（含连接状态与已注册工具）。
@@ -86,7 +92,12 @@ func (s *MCPService) ListServers() ([]MCPServerDTO, error) {
 
 // SaveServer 新建或更新 Server（保存后按需连接/断开）。
 func (s *MCPService) SaveServer(in MCPServerInput) (*MCPServerDTO, error) {
-	ctx := context.Background()
+	op, err := beginServiceOperation(s.lifecycle, context.Background())
+	if err != nil {
+		return nil, err
+	}
+	defer op.Done()
+	ctx := op.Context
 	if in.Name == "" {
 		return nil, fmt.Errorf("Server 名称不能为空")
 	}
@@ -144,7 +155,12 @@ func (s *MCPService) SaveServer(in MCPServerInput) (*MCPServerDTO, error) {
 
 // DeleteServer 删除并断开。
 func (s *MCPService) DeleteServer(id string) error {
-	ctx := context.Background()
+	op, err := beginServiceOperation(s.lifecycle, context.Background())
+	if err != nil {
+		return err
+	}
+	defer op.Done()
+	ctx := op.Context
 	if err := s.manager.Disconnect(ctx, id); err != nil {
 		return err
 	}
@@ -153,7 +169,12 @@ func (s *MCPService) DeleteServer(id string) error {
 
 // SetServerEnabled 启用/停用（停用即断开）。
 func (s *MCPService) SetServerEnabled(id string, enabled bool) error {
-	ctx := context.Background()
+	op, err := beginServiceOperation(s.lifecycle, context.Background())
+	if err != nil {
+		return err
+	}
+	defer op.Done()
+	ctx := op.Context
 	if err := s.repo.SetEnabled(ctx, id, enabled); err != nil {
 		return err
 	}
@@ -174,6 +195,11 @@ func (s *MCPService) SetServerEnabled(id string, enabled bool) error {
 // ImportClaudeConfig 导入 Claude Desktop 的 mcpServers 配置。
 // 格式：{"mcpServers": {"name": {"command": "npx", "args": [...], "env": {...}} 或 {"url": "...", "headers": {...}}}}
 func (s *MCPService) ImportClaudeConfig(configJSON string) (int, error) {
+	op, err := beginServiceOperation(s.lifecycle, context.Background())
+	if err != nil {
+		return 0, err
+	}
+	defer op.Done()
 	var cfg struct {
 		MCPServers map[string]struct {
 			Command string            `json:"command"`

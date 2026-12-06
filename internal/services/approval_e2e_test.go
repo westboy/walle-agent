@@ -99,7 +99,7 @@ func TestApprovalAllowFlow(t *testing.T) {
 	ch, unsub := bus.Subscribe("chat:event")
 	defer unsub()
 
-	_, _, _, err := engine.Run(context.Background(), conv.ID, "跑个命令", agent.MakeModelRef("p", "m"), "")
+	_, assistantMsg, _, err := engine.Run(context.Background(), conv.ID, "跑个命令", agent.MakeModelRef("p", "m"), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -116,6 +116,9 @@ func TestApprovalAllowFlow(t *testing.T) {
 				toolCallID = req.ToolCallID
 				if req.ToolName != "shell_exec" {
 					t.Fatalf("unexpected tool in interrupt: %s", req.ToolName)
+				}
+				if req.ConversationID != conv.ID || req.RunID != assistantMsg.RunID || req.Workspace == "" || req.ToolIdentity != "shell_exec" || req.ToolRevision == 0 {
+					t.Fatalf("approval source mismatch: %+v", req)
 				}
 			}
 		case <-deadline:

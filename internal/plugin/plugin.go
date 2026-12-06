@@ -182,6 +182,14 @@ func parseManifest(data []byte, scope, dir string) (*Plugin, error) {
 	if m.RiskLevel == "" {
 		m.RiskLevel = "high" // 第三方内容从严
 	}
+	switch m.RiskLevel {
+	case "low", "medium", "high":
+	default:
+		return nil, fmt.Errorf("invalid riskLevel %q", m.RiskLevel)
+	}
+	if !validPluginEntry(m.Entry) {
+		return nil, fmt.Errorf("invalid plugin entry %q", m.Entry)
+	}
 	if m.TimeoutMs <= 0 {
 		m.TimeoutMs = 30000
 	}
@@ -195,6 +203,13 @@ func parseManifest(data []byte, scope, dir string) (*Plugin, error) {
 		Author: m.Author, CreatedBy: m.CreatedBy,
 		Scope: scope, Path: dir, Enabled: true,
 	}, nil
+}
+
+func validPluginEntry(entry string) bool {
+	if entry == "" || entry == "." || entry == ".." || strings.ContainsAny(entry, `/\`) {
+		return false
+	}
+	return filepath.IsLocal(entry)
 }
 
 // inferRuntime 按入口文件扩展名推断运行时。

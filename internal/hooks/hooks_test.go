@@ -91,6 +91,30 @@ func TestRunPrePassAndPost(t *testing.T) {
 	e.RunPost(ctx, HookContext{Event: EventPostToolUse, Tool: "any", Output: "x"})
 }
 
+func TestRunPreCanceledBeforeStartDoesNotLaunchHook(t *testing.T) {
+	dir := t.TempDir()
+	marker := filepath.Join(dir, "hook-ran")
+	config, err := json.Marshal(map[string]any{"hooks": []map[string]any{{
+		"event": "PreToolUse", "command": "echo ran > \"" + filepath.ToSlash(marker) + "\"",
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeHooksFile(t, dir, string(config))
+	e, err := Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := e.RunPre(ctx, HookContext{Tool: "any"}); err == nil {
+		t.Fatal("canceled hook must return an error")
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("hook process started after cancellation: %v", err)
+	}
+}
+
 func TestRunPreTimeout(t *testing.T) {
 	dir := t.TempDir()
 	// 睡眠命令 + 1 秒超时（跨平台：Windows 用 ping，其他用 sleep）

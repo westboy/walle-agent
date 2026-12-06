@@ -67,6 +67,11 @@ func (r *ArtifactRepo) Create(ctx context.Context, a *Artifact, content string) 
 	if err := insertVersionTx(ctx, tx, version); err != nil {
 		return err
 	}
+	if a.RunID != "" {
+		if err := insertRunArtifactTx(ctx, tx, a.RunID, a.ID, 1, now); err != nil {
+			return err
+		}
+	}
 	return tx.Commit()
 }
 
@@ -74,6 +79,15 @@ func (r *ArtifactRepo) Create(ctx context.Context, a *Artifact, content string) 
 // 版本号取现有最大版本 +1，并发下以行锁语义由事务保证不重号；
 // 产物不存在返回 ErrNotFound（先查头记录，避免向孤儿 artifact_id 插版本触发 FK 错误）。
 func (r *ArtifactRepo) UpdateContent(ctx context.Context, artifactID, content string) (*Artifact, error) {
+	return r.updateContent(ctx, artifactID, content, "")
+}
+
+// UpdateContentForRun 追加产物版本，并在同一事务中登记本次 Run 的版本引用。
+func (r *ArtifactRepo) UpdateContentForRun(ctx context.Context, artifactID, content, runID string) (*Artifact, error) {
+	return r.updateContent(ctx, artifactID, content, runID)
+}
+
+func (r *ArtifactRepo) updateContent(ctx context.Context, artifactID, content, runID string) (*Artifact, error) {
 	if _, err := r.Get(ctx, artifactID); err != nil {
 		return nil, err
 	}
@@ -98,6 +112,11 @@ func (r *ArtifactRepo) UpdateContent(ctx context.Context, artifactID, content st
 	if n, _ := res.RowsAffected(); n == 0 {
 		return nil, ErrNotFound
 	}
+	if runID != "" {
+		if err := insertRunArtifactTx(ctx, tx, runID, artifactID, next, now); err != nil {
+			return nil, err
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
@@ -105,6 +124,15 @@ func (r *ArtifactRepo) UpdateContent(ctx context.Context, artifactID, content st
 }
 
 // insertVersionTx 在事务内插入一个版本行。
+func insertRunArtifactTx(ctx context.Context, tx *sql.Tx, runID, artifactID string, version int, createdAt time.Time) error {
+	_, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO run_artifacts (id, run_id, artifact_id, version, created_at)
+		VALUES (?, ?, ?, ?, ?)`, uuid.NewString(), runID, artifactID, version, createdAt)
+	if err != nil {
+		return fmt.Errorf("link run artifact: %w", err)
+	}
+	return nil
+}
+
 func insertVersionTx(ctx context.Context, tx *sql.Tx, v *ArtifactVersion) error {
 	if v.ID == "" {
 		v.ID = uuid.NewString()

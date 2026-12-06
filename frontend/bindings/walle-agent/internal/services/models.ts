@@ -7,6 +7,9 @@ import { Create as $Create } from "@wailsio/runtime";
 
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
+import * as json$0 from "../../../encoding/json/models.js";
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
 import * as provider$0 from "../provider/models.js";
 
 /**
@@ -312,6 +315,11 @@ export class ConversationDTO {
     "title": string;
     "modelRef": string;
     "systemPrompt": string;
+    "projectId": string;
+    "workspacePath": string;
+    "workspaceMode": string;
+    "effectiveWorkspace": string;
+    "workspaceError"?: string;
     "presetId": string;
     "pinned": boolean;
     "createdAt": string;
@@ -330,6 +338,18 @@ export class ConversationDTO {
         }
         if (!("systemPrompt" in $$source)) {
             this["systemPrompt"] = "";
+        }
+        if (!("projectId" in $$source)) {
+            this["projectId"] = "";
+        }
+        if (!("workspacePath" in $$source)) {
+            this["workspacePath"] = "";
+        }
+        if (!("workspaceMode" in $$source)) {
+            this["workspaceMode"] = "";
+        }
+        if (!("effectiveWorkspace" in $$source)) {
+            this["effectiveWorkspace"] = "";
         }
         if (!("presetId" in $$source)) {
             this["presetId"] = "";
@@ -601,6 +621,132 @@ export class FileEntryDTO {
     static createFrom($$source: any = {}): FileEntryDTO {
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         return new FileEntryDTO($$parsedSource as Partial<FileEntryDTO>);
+    }
+}
+
+/**
+ * GitChangeDTO 描述当前 Git 工作区中的一处变更。
+ */
+export class GitChangeDTO {
+    "category": string;
+    "path": string;
+    "oldPath"?: string;
+    "status": string;
+
+    /** Creates a new GitChangeDTO instance. */
+    constructor($$source: Partial<GitChangeDTO> = {}) {
+        if (!("category" in $$source)) {
+            this["category"] = "";
+        }
+        if (!("path" in $$source)) {
+            this["path"] = "";
+        }
+        if (!("status" in $$source)) {
+            this["status"] = "";
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new GitChangeDTO instance from a string or object.
+     */
+    static createFrom($$source: any = {}): GitChangeDTO {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new GitChangeDTO($$parsedSource as Partial<GitChangeDTO>);
+    }
+}
+
+/**
+ * GitChangesDTO 返回会话根内的当前 Git 变更列表。
+ */
+export class GitChangesDTO {
+    "available": boolean;
+    "root"?: string;
+    "version"?: string;
+    "changes": GitChangeDTO[];
+    "message"?: string;
+
+    /** Creates a new GitChangesDTO instance. */
+    constructor($$source: Partial<GitChangesDTO> = {}) {
+        if (!("available" in $$source)) {
+            this["available"] = false;
+        }
+        if (!("changes" in $$source)) {
+            this["changes"] = [];
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new GitChangesDTO instance from a string or object.
+     */
+    static createFrom($$source: any = {}): GitChangesDTO {
+        const $$createField3_0 = $$createType9;
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        if ("changes" in $$parsedSource) {
+            $$parsedSource["changes"] = $$createField3_0($$parsedSource["changes"]);
+        }
+        return new GitChangesDTO($$parsedSource as Partial<GitChangesDTO>);
+    }
+}
+
+/**
+ * GitDiffDTO 返回当前 Git 逐文件差异的一页。
+ */
+export class GitDiffDTO {
+    "category": string;
+    "path": string;
+    "oldPath"?: string;
+    "content": string;
+    "offset": number;
+    "limit": number;
+    "nextOffset": number;
+    "truncated": boolean;
+    "version": string;
+    "binary": boolean;
+    "message"?: string;
+
+    /** Creates a new GitDiffDTO instance. */
+    constructor($$source: Partial<GitDiffDTO> = {}) {
+        if (!("category" in $$source)) {
+            this["category"] = "";
+        }
+        if (!("path" in $$source)) {
+            this["path"] = "";
+        }
+        if (!("content" in $$source)) {
+            this["content"] = "";
+        }
+        if (!("offset" in $$source)) {
+            this["offset"] = 0;
+        }
+        if (!("limit" in $$source)) {
+            this["limit"] = 0;
+        }
+        if (!("nextOffset" in $$source)) {
+            this["nextOffset"] = 0;
+        }
+        if (!("truncated" in $$source)) {
+            this["truncated"] = false;
+        }
+        if (!("version" in $$source)) {
+            this["version"] = "";
+        }
+        if (!("binary" in $$source)) {
+            this["binary"] = false;
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new GitDiffDTO instance from a string or object.
+     */
+    static createFrom($$source: any = {}): GitDiffDTO {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new GitDiffDTO($$parsedSource as Partial<GitDiffDTO>);
     }
 }
 
@@ -900,8 +1046,8 @@ export class MCPServerDTO {
      * Creates a new MCPServerDTO instance from a string or object.
      */
     static createFrom($$source: any = {}): MCPServerDTO {
-        const $$createField4_0 = $$createType8;
-        const $$createField10_0 = $$createType8;
+        const $$createField4_0 = $$createType10;
+        const $$createField10_0 = $$createType10;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("args" in $$parsedSource) {
             $$parsedSource["args"] = $$createField4_0($$parsedSource["args"]);
@@ -964,9 +1110,9 @@ export class MCPServerInput {
      * Creates a new MCPServerInput instance from a string or object.
      */
     static createFrom($$source: any = {}): MCPServerInput {
-        const $$createField4_0 = $$createType8;
-        const $$createField5_0 = $$createType9;
-        const $$createField7_0 = $$createType9;
+        const $$createField4_0 = $$createType10;
+        const $$createField5_0 = $$createType11;
+        const $$createField7_0 = $$createType11;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("args" in $$parsedSource) {
             $$parsedSource["args"] = $$createField4_0($$parsedSource["args"]);
@@ -1024,7 +1170,7 @@ export class MCPTemplate {
      * Creates a new MCPTemplate instance from a string or object.
      */
     static createFrom($$source: any = {}): MCPTemplate {
-        const $$createField4_0 = $$createType8;
+        const $$createField4_0 = $$createType10;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("args" in $$parsedSource) {
             $$parsedSource["args"] = $$createField4_0($$parsedSource["args"]);
@@ -1120,7 +1266,7 @@ export class MessageDTO {
      * Creates a new MessageDTO instance from a string or object.
      */
     static createFrom($$source: any = {}): MessageDTO {
-        const $$createField5_0 = $$createType11;
+        const $$createField5_0 = $$createType13;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("parts" in $$parsedSource) {
             $$parsedSource["parts"] = $$createField5_0($$parsedSource["parts"]);
@@ -1282,6 +1428,184 @@ export class PingResult {
 }
 
 /**
+ * PlanDTO 是计划卡与恢复查询使用的持久状态。
+ */
+export class PlanDTO {
+    "id": string;
+    "conversationId": string;
+    "projectId": string;
+    "currentVersion": number;
+    "status": string;
+    "generationRunId": string;
+    "revision": number;
+    "createdAt": string;
+    "updatedAt": string;
+    "versions": PlanVersionDTO[];
+    "runs": PlanRunDTO[];
+
+    /** Creates a new PlanDTO instance. */
+    constructor($$source: Partial<PlanDTO> = {}) {
+        if (!("id" in $$source)) {
+            this["id"] = "";
+        }
+        if (!("conversationId" in $$source)) {
+            this["conversationId"] = "";
+        }
+        if (!("projectId" in $$source)) {
+            this["projectId"] = "";
+        }
+        if (!("currentVersion" in $$source)) {
+            this["currentVersion"] = 0;
+        }
+        if (!("status" in $$source)) {
+            this["status"] = "";
+        }
+        if (!("generationRunId" in $$source)) {
+            this["generationRunId"] = "";
+        }
+        if (!("revision" in $$source)) {
+            this["revision"] = 0;
+        }
+        if (!("createdAt" in $$source)) {
+            this["createdAt"] = "0001-01-01T00:00:00.000Z";
+        }
+        if (!("updatedAt" in $$source)) {
+            this["updatedAt"] = "0001-01-01T00:00:00.000Z";
+        }
+        if (!("versions" in $$source)) {
+            this["versions"] = [];
+        }
+        if (!("runs" in $$source)) {
+            this["runs"] = [];
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new PlanDTO instance from a string or object.
+     */
+    static createFrom($$source: any = {}): PlanDTO {
+        const $$createField9_0 = $$createType15;
+        const $$createField10_0 = $$createType17;
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        if ("versions" in $$parsedSource) {
+            $$parsedSource["versions"] = $$createField9_0($$parsedSource["versions"]);
+        }
+        if ("runs" in $$parsedSource) {
+            $$parsedSource["runs"] = $$createField10_0($$parsedSource["runs"]);
+        }
+        return new PlanDTO($$parsedSource as Partial<PlanDTO>);
+    }
+}
+
+/**
+ * PlanRunDTO 描述计划链中的一次执行。
+ */
+export class PlanRunDTO {
+    "id": string;
+    "source": string;
+    "status": string;
+    "planVersion": number;
+    "failurePhase": string;
+    "failureReason": string;
+    "createdAt": string;
+    "claimedAt"?: string | null;
+    "finishedAt"?: string | null;
+
+    /** Creates a new PlanRunDTO instance. */
+    constructor($$source: Partial<PlanRunDTO> = {}) {
+        if (!("id" in $$source)) {
+            this["id"] = "";
+        }
+        if (!("source" in $$source)) {
+            this["source"] = "";
+        }
+        if (!("status" in $$source)) {
+            this["status"] = "";
+        }
+        if (!("planVersion" in $$source)) {
+            this["planVersion"] = 0;
+        }
+        if (!("failurePhase" in $$source)) {
+            this["failurePhase"] = "";
+        }
+        if (!("failureReason" in $$source)) {
+            this["failureReason"] = "";
+        }
+        if (!("createdAt" in $$source)) {
+            this["createdAt"] = "0001-01-01T00:00:00.000Z";
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new PlanRunDTO instance from a string or object.
+     */
+    static createFrom($$source: any = {}): PlanRunDTO {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new PlanRunDTO($$parsedSource as Partial<PlanRunDTO>);
+    }
+}
+
+/**
+ * PlanVersionDTO 描述一个不可变计划版本。
+ */
+export class PlanVersionDTO {
+    "version": number;
+    "body": string;
+    "structured": json$0.RawMessage;
+    "planningRunId": string;
+    "workspacePath": string;
+    "workspaceMode": string;
+    "baseline": json$0.RawMessage;
+    "config": json$0.RawMessage;
+    "createdAt": string;
+
+    /** Creates a new PlanVersionDTO instance. */
+    constructor($$source: Partial<PlanVersionDTO> = {}) {
+        if (!("version" in $$source)) {
+            this["version"] = 0;
+        }
+        if (!("body" in $$source)) {
+            this["body"] = "";
+        }
+        if (!("structured" in $$source)) {
+            this["structured"] = null;
+        }
+        if (!("planningRunId" in $$source)) {
+            this["planningRunId"] = "";
+        }
+        if (!("workspacePath" in $$source)) {
+            this["workspacePath"] = "";
+        }
+        if (!("workspaceMode" in $$source)) {
+            this["workspaceMode"] = "";
+        }
+        if (!("baseline" in $$source)) {
+            this["baseline"] = null;
+        }
+        if (!("config" in $$source)) {
+            this["config"] = null;
+        }
+        if (!("createdAt" in $$source)) {
+            this["createdAt"] = "0001-01-01T00:00:00.000Z";
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new PlanVersionDTO instance from a string or object.
+     */
+    static createFrom($$source: any = {}): PlanVersionDTO {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new PlanVersionDTO($$parsedSource as Partial<PlanVersionDTO>);
+    }
+}
+
+/**
  * PluginDTO 返回给前端的插件信息。
  */
 export class PluginDTO {
@@ -1404,8 +1728,8 @@ export class PresetDTO {
      * Creates a new PresetDTO instance from a string or object.
      */
     static createFrom($$source: any = {}): PresetDTO {
-        const $$createField5_0 = $$createType8;
-        const $$createField7_0 = $$createType8;
+        const $$createField5_0 = $$createType10;
+        const $$createField7_0 = $$createType10;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("tools" in $$parsedSource) {
             $$parsedSource["tools"] = $$createField5_0($$parsedSource["tools"]);
@@ -1414,6 +1738,50 @@ export class PresetDTO {
             $$parsedSource["skills"] = $$createField7_0($$parsedSource["skills"]);
         }
         return new PresetDTO($$parsedSource as Partial<PresetDTO>);
+    }
+}
+
+/**
+ * ProjectDTO 描述右侧项目入口所需的持久化信息。
+ */
+export class ProjectDTO {
+    "id": string;
+    "name": string;
+    "path": string;
+    "closed": boolean;
+    "createdAt": string;
+    "updatedAt": string;
+
+    /** Creates a new ProjectDTO instance. */
+    constructor($$source: Partial<ProjectDTO> = {}) {
+        if (!("id" in $$source)) {
+            this["id"] = "";
+        }
+        if (!("name" in $$source)) {
+            this["name"] = "";
+        }
+        if (!("path" in $$source)) {
+            this["path"] = "";
+        }
+        if (!("closed" in $$source)) {
+            this["closed"] = false;
+        }
+        if (!("createdAt" in $$source)) {
+            this["createdAt"] = "0001-01-01T00:00:00.000Z";
+        }
+        if (!("updatedAt" in $$source)) {
+            this["updatedAt"] = "0001-01-01T00:00:00.000Z";
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new ProjectDTO instance from a string or object.
+     */
+    static createFrom($$source: any = {}): ProjectDTO {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new ProjectDTO($$parsedSource as Partial<ProjectDTO>);
     }
 }
 
@@ -1464,7 +1832,7 @@ export class ProviderDTO {
      * Creates a new ProviderDTO instance from a string or object.
      */
     static createFrom($$source: any = {}): ProviderDTO {
-        const $$createField4_0 = $$createType13;
+        const $$createField4_0 = $$createType19;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("models" in $$parsedSource) {
             $$parsedSource["models"] = $$createField4_0($$parsedSource["models"]);
@@ -1516,12 +1884,138 @@ export class ProviderInput {
      * Creates a new ProviderInput instance from a string or object.
      */
     static createFrom($$source: any = {}): ProviderInput {
-        const $$createField4_0 = $$createType13;
+        const $$createField4_0 = $$createType19;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("models" in $$parsedSource) {
             $$parsedSource["models"] = $$createField4_0($$parsedSource["models"]);
         }
         return new ProviderInput($$parsedSource as Partial<ProviderInput>);
+    }
+}
+
+/**
+ * RunArtifactDTO 描述 Run 产生的固定产物版本。
+ */
+export class RunArtifactDTO {
+    "artifactId": string;
+    "version": number;
+    "title": string;
+    "type": string;
+    "conversationId": string;
+    "createdAt": string;
+
+    /** Creates a new RunArtifactDTO instance. */
+    constructor($$source: Partial<RunArtifactDTO> = {}) {
+        if (!("artifactId" in $$source)) {
+            this["artifactId"] = "";
+        }
+        if (!("version" in $$source)) {
+            this["version"] = 0;
+        }
+        if (!("title" in $$source)) {
+            this["title"] = "";
+        }
+        if (!("type" in $$source)) {
+            this["type"] = "";
+        }
+        if (!("conversationId" in $$source)) {
+            this["conversationId"] = "";
+        }
+        if (!("createdAt" in $$source)) {
+            this["createdAt"] = "";
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new RunArtifactDTO instance from a string or object.
+     */
+    static createFrom($$source: any = {}): RunArtifactDTO {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new RunArtifactDTO($$parsedSource as Partial<RunArtifactDTO>);
+    }
+}
+
+/**
+ * RunDetailDTO 是某个来源 Run 的持久业务结果。
+ */
+export class RunDetailDTO {
+    "runId": string;
+    "conversationId": string;
+    "source": string;
+    "status": string;
+    "planId": string;
+    "planVersion": number;
+    "failurePhase": string;
+    "failureReason": string;
+    "createdAt": string;
+    "claimedAt"?: string | null;
+    "finishedAt"?: string | null;
+    "validations": RunValidationDTO[];
+    "files": RunFileDTO[];
+    "artifacts": RunArtifactDTO[];
+
+    /** Creates a new RunDetailDTO instance. */
+    constructor($$source: Partial<RunDetailDTO> = {}) {
+        if (!("runId" in $$source)) {
+            this["runId"] = "";
+        }
+        if (!("conversationId" in $$source)) {
+            this["conversationId"] = "";
+        }
+        if (!("source" in $$source)) {
+            this["source"] = "";
+        }
+        if (!("status" in $$source)) {
+            this["status"] = "";
+        }
+        if (!("planId" in $$source)) {
+            this["planId"] = "";
+        }
+        if (!("planVersion" in $$source)) {
+            this["planVersion"] = 0;
+        }
+        if (!("failurePhase" in $$source)) {
+            this["failurePhase"] = "";
+        }
+        if (!("failureReason" in $$source)) {
+            this["failureReason"] = "";
+        }
+        if (!("createdAt" in $$source)) {
+            this["createdAt"] = "";
+        }
+        if (!("validations" in $$source)) {
+            this["validations"] = [];
+        }
+        if (!("files" in $$source)) {
+            this["files"] = [];
+        }
+        if (!("artifacts" in $$source)) {
+            this["artifacts"] = [];
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new RunDetailDTO instance from a string or object.
+     */
+    static createFrom($$source: any = {}): RunDetailDTO {
+        const $$createField11_0 = $$createType21;
+        const $$createField12_0 = $$createType23;
+        const $$createField13_0 = $$createType25;
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        if ("validations" in $$parsedSource) {
+            $$parsedSource["validations"] = $$createField11_0($$parsedSource["validations"]);
+        }
+        if ("files" in $$parsedSource) {
+            $$parsedSource["files"] = $$createField12_0($$parsedSource["files"]);
+        }
+        if ("artifacts" in $$parsedSource) {
+            $$parsedSource["artifacts"] = $$createField13_0($$parsedSource["artifacts"]);
+        }
+        return new RunDetailDTO($$parsedSource as Partial<RunDetailDTO>);
     }
 }
 
@@ -1558,6 +2052,137 @@ export class RunEventDTO {
     static createFrom($$source: any = {}): RunEventDTO {
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         return new RunEventDTO($$parsedSource as Partial<RunEventDTO>);
+    }
+}
+
+/**
+ * RunFileDTO 描述 Run 关联的当前工作区相对路径。
+ */
+export class RunFileDTO {
+    "workspacePath": string;
+    "relativePath": string;
+    "source": string;
+    "createdAt": string;
+
+    /** Creates a new RunFileDTO instance. */
+    constructor($$source: Partial<RunFileDTO> = {}) {
+        if (!("workspacePath" in $$source)) {
+            this["workspacePath"] = "";
+        }
+        if (!("relativePath" in $$source)) {
+            this["relativePath"] = "";
+        }
+        if (!("source" in $$source)) {
+            this["source"] = "";
+        }
+        if (!("createdAt" in $$source)) {
+            this["createdAt"] = "";
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new RunFileDTO instance from a string or object.
+     */
+    static createFrom($$source: any = {}): RunFileDTO {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new RunFileDTO($$parsedSource as Partial<RunFileDTO>);
+    }
+}
+
+/**
+ * RunValidationDTO 描述一次实际验证证据。
+ */
+export class RunValidationDTO {
+    "id": string;
+    "itemId": string;
+    "action": string;
+    "callId": string;
+    "startedAt"?: string | null;
+    "finishedAt"?: string | null;
+    "status": string;
+    "exitCode"?: number | null;
+    "summary": string;
+
+    /** Creates a new RunValidationDTO instance. */
+    constructor($$source: Partial<RunValidationDTO> = {}) {
+        if (!("id" in $$source)) {
+            this["id"] = "";
+        }
+        if (!("itemId" in $$source)) {
+            this["itemId"] = "";
+        }
+        if (!("action" in $$source)) {
+            this["action"] = "";
+        }
+        if (!("callId" in $$source)) {
+            this["callId"] = "";
+        }
+        if (!("status" in $$source)) {
+            this["status"] = "";
+        }
+        if (!("summary" in $$source)) {
+            this["summary"] = "";
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new RunValidationDTO instance from a string or object.
+     */
+    static createFrom($$source: any = {}): RunValidationDTO {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new RunValidationDTO($$parsedSource as Partial<RunValidationDTO>);
+    }
+}
+
+/**
+ * RunWorkItemDTO 是对话中可只读展示的单次 Run 工作项。
+ */
+export class RunWorkItemDTO {
+    "id": string;
+    "subject": string;
+    "description": string;
+    "activeForm": string;
+    "status": string;
+    "createdAt": string;
+    "updatedAt": string;
+
+    /** Creates a new RunWorkItemDTO instance. */
+    constructor($$source: Partial<RunWorkItemDTO> = {}) {
+        if (!("id" in $$source)) {
+            this["id"] = "";
+        }
+        if (!("subject" in $$source)) {
+            this["subject"] = "";
+        }
+        if (!("description" in $$source)) {
+            this["description"] = "";
+        }
+        if (!("activeForm" in $$source)) {
+            this["activeForm"] = "";
+        }
+        if (!("status" in $$source)) {
+            this["status"] = "";
+        }
+        if (!("createdAt" in $$source)) {
+            this["createdAt"] = "";
+        }
+        if (!("updatedAt" in $$source)) {
+            this["updatedAt"] = "";
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new RunWorkItemDTO instance from a string or object.
+     */
+    static createFrom($$source: any = {}): RunWorkItemDTO {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new RunWorkItemDTO($$parsedSource as Partial<RunWorkItemDTO>);
     }
 }
 
@@ -1677,7 +2302,7 @@ export class SkillDTO {
      * Creates a new SkillDTO instance from a string or object.
      */
     static createFrom($$source: any = {}): SkillDTO {
-        const $$createField2_0 = $$createType8;
+        const $$createField2_0 = $$createType10;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("triggers" in $$parsedSource) {
             $$parsedSource["triggers"] = $$createField2_0($$parsedSource["triggers"]);
@@ -1743,6 +2368,7 @@ export class StartGoalInput {
  */
 export class TaskDTO {
     "id": string;
+    "conversationId": string;
     "type": string;
     "status": string;
     "runId": string;
@@ -1760,6 +2386,9 @@ export class TaskDTO {
     constructor($$source: Partial<TaskDTO> = {}) {
         if (!("id" in $$source)) {
             this["id"] = "";
+        }
+        if (!("conversationId" in $$source)) {
+            this["conversationId"] = "";
         }
         if (!("type" in $$source)) {
             this["type"] = "";
@@ -1939,9 +2568,9 @@ export class UsageSummaryDTO {
      * Creates a new UsageSummaryDTO instance from a string or object.
      */
     static createFrom($$source: any = {}): UsageSummaryDTO {
-        const $$createField6_0 = $$createType8;
-        const $$createField7_0 = $$createType15;
-        const $$createField8_0 = $$createType17;
+        const $$createField6_0 = $$createType10;
+        const $$createField7_0 = $$createType27;
+        const $$createField8_0 = $$createType29;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("unpricedModels" in $$parsedSource) {
             $$parsedSource["unpricedModels"] = $$createField6_0($$parsedSource["unpricedModels"]);
@@ -1965,13 +2594,25 @@ const $$createType4 = $Create.Array($$createType3);
 const $$createType5 = DocumentDTO.createFrom;
 const $$createType6 = ChunkDTO.createFrom;
 const $$createType7 = $Create.Array($$createType6);
-const $$createType8 = $Create.Array($Create.Any);
-const $$createType9 = $Create.Map($Create.Any, $Create.Any);
-const $$createType10 = PartDTO.createFrom;
-const $$createType11 = $Create.Array($$createType10);
-const $$createType12 = provider$0.ModelMeta.createFrom;
+const $$createType8 = GitChangeDTO.createFrom;
+const $$createType9 = $Create.Array($$createType8);
+const $$createType10 = $Create.Array($Create.Any);
+const $$createType11 = $Create.Map($Create.Any, $Create.Any);
+const $$createType12 = PartDTO.createFrom;
 const $$createType13 = $Create.Array($$createType12);
-const $$createType14 = ModelUsageDTO.createFrom;
+const $$createType14 = PlanVersionDTO.createFrom;
 const $$createType15 = $Create.Array($$createType14);
-const $$createType16 = DayUsageDTO.createFrom;
+const $$createType16 = PlanRunDTO.createFrom;
 const $$createType17 = $Create.Array($$createType16);
+const $$createType18 = provider$0.ModelMeta.createFrom;
+const $$createType19 = $Create.Array($$createType18);
+const $$createType20 = RunValidationDTO.createFrom;
+const $$createType21 = $Create.Array($$createType20);
+const $$createType22 = RunFileDTO.createFrom;
+const $$createType23 = $Create.Array($$createType22);
+const $$createType24 = RunArtifactDTO.createFrom;
+const $$createType25 = $Create.Array($$createType24);
+const $$createType26 = ModelUsageDTO.createFrom;
+const $$createType27 = $Create.Array($$createType26);
+const $$createType28 = DayUsageDTO.createFrom;
+const $$createType29 = $Create.Array($$createType28);

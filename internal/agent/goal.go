@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"walle-agent/internal/events"
+	"walle-agent/internal/lifecycle"
 	"walle-agent/internal/storage"
 
 	"github.com/cloudwego/eino/schema"
@@ -59,21 +60,27 @@ type GoalProgress struct {
 // GoalEngine 目标驱动执行引擎（M3）。
 // 循环复用 Engine.Run 逐轮推进；自身只负责校验、预算与状态机。
 type GoalEngine struct {
-	engine   *Engine
-	goalRepo *storage.GoalRepo
-	judge    JudgeFunc
+	engine    *Engine
+	goalRepo  *storage.GoalRepo
+	judge     JudgeFunc
+	lifecycle *lifecycle.Manager
 
 	mu      sync.Mutex
 	running map[string]context.CancelFunc
 }
 
 // NewGoalEngine 创建目标引擎。judge 为空时用模型默认实现。
-func NewGoalEngine(engine *Engine, goalRepo *storage.GoalRepo, judge JudgeFunc) *GoalEngine {
+func NewGoalEngine(engine *Engine, goalRepo *storage.GoalRepo, judge JudgeFunc, managers ...*lifecycle.Manager) *GoalEngine {
+	var manager *lifecycle.Manager
+	if len(managers) > 0 {
+		manager = managers[0]
+	}
 	return &GoalEngine{
-		engine:   engine,
-		goalRepo: goalRepo,
-		judge:    judge,
-		running:  make(map[string]context.CancelFunc),
+		engine:    engine,
+		goalRepo:  goalRepo,
+		judge:     judge,
+		lifecycle: manager,
+		running:   make(map[string]context.CancelFunc),
 	}
 }
 
@@ -151,14 +158,31 @@ func (g *GoalEngine) resolveExecution(ctx context.Context, conversationID string
 
 func (g *GoalEngine) startLoop(goal *storage.Goal, execution goalExecution) {
 	budget := parseBudget(goal.BudgetJSON)
-	ctx, cancel := context.WithDeadline(context.Background(), goal.CreatedAt.Add(time.Duration(budget.MaxDurationMs)*time.Millisecond))
+	var op *lifecycle.Operation
+	if g.lifecycle != nil {
+		var err error
+		op, err = g.lifecycle.Begin(context.Background())
+		if err != nil {
+			g.finish(goal, storage.GoalPaused, "应用正在停机，目标已暂停", g.loadProgress(goal))
+			return
+		}
+	} else {
+		op = &lifecycle.Operation{Context: context.Background(), FinishContext: context.Background()}
+	}
+	ctx, cancel := context.WithDeadline(op.Context, goal.CreatedAt.Add(time.Duration(budget.MaxDurationMs)*time.Millisecond))
 	g.running[goal.ID] = cancel
 	go func() {
 		defer func() {
 			cancel()
+			if ctx.Err() != nil {
+				if current, err := g.goalRepo.Get(context.Background(), goal.ID); err == nil && current.Status == storage.GoalActive {
+					g.finish(current, storage.GoalPaused, "应用正在停机，目标已暂停", g.loadProgress(current))
+				}
+			}
 			g.mu.Lock()
 			delete(g.running, goal.ID)
 			g.mu.Unlock()
+			op.Done()
 		}()
 		g.loop(ctx, goal, execution, budget)
 	}()
@@ -285,7 +309,7 @@ func (g *GoalEngine) loop(ctx context.Context, goal *storage.Goal, execution goa
 		}
 		input := g.buildTurnInput(goal, progress)
 		_, _, done, err := g.engine.RunWithPresetAndOptions(ctx, goal.ConversationID, input, execution.ModelRef, execution.Preset,
-			RunOptions{PinModel: true, tokenBudget: tokens})
+			RunOptions{PinModel: true, Source: storage.RunSourceGoal, tokenBudget: tokens})
 		if err != nil {
 			if !checkCancellation() {
 				g.finish(goal, storage.GoalFailed, err.Error(), progress)

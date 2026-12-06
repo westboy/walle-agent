@@ -2,7 +2,7 @@
  * 核心是 onStreamEvent —— StreamEvent 协议的唯一前端入口（工程契约 §6.1）；
  * 对比影子会话在开始运行前登记，按已知 conversationId 路由。 */
 import { defineStore } from 'pinia'
-import { computed, ref } from 'vue'
+import { computed, ref, shallowRef } from 'vue'
 import { ChatService, CompareService, Events, SkillService, type MessageDTO, type StreamEvent } from '@/api'
 import { useConfigStore } from './config'
 
@@ -16,7 +16,15 @@ export interface StreamingState {
 export interface ApprovalRequest {
   toolCallId: string
   runId: string
+  conversationId: string
+  projectId?: string
+  messageId?: string
+  workspace?: string
+  workspaceMode?: string
   toolName: string
+  toolIdentity?: string
+  toolVersion?: string
+  toolRevision?: number
   input: any
   risk: string
 }
@@ -83,9 +91,11 @@ export const useConversationStore = defineStore('conversation', () => {
   const thinking = ref<Record<string, ThinkingState>>({})
   const subagents = ref<Record<string, SubagentState[]>>({})
   const pendingApprovals = ref<ApprovalRequest[]>([])
-  const notifications = ref<{ id: number; title: string; body: string }[]>([])
+  const notifications = ref<{ id: number; title: string; body: string; taskId?: string; conversationId?: string; runId?: string }[]>([])
   const error = ref('')
   const foreground = ref<Record<string, ForegroundSend>>({})
+  const workItemsChanged = shallowRef<StreamEvent | null>(null)
+  const foregroundRunId = computed(() => activeId.value ? foreground.value[activeId.value]?.runId || null : null)
 
   const comparisons = ref<Record<string, CompareState>>({})
   const selectedCompare = computed(() => activeId.value ? comparisons.value[activeId.value] : undefined)
@@ -113,7 +123,14 @@ export const useConversationStore = defineStore('conversation', () => {
     } else if (ev.type === 'task_notify') {
       const { useTaskStore } = await import('./task')
       const n = useTaskStore().applyNotify(ev.payload)
-      notifications.value.push({ id: Date.now() + Math.random(), title: n.title, body: n.body })
+      notifications.value.push({
+        id: Date.now() + Math.random(), title: n.title, body: n.body,
+        taskId: ev.payload?.taskId, conversationId: ev.conversationId || ev.payload?.conversationId,
+        runId: ev.runId || ev.payload?.runId,
+      })
+    } else if (ev.type === 'plan_changed') {
+      const { usePlanStore } = await import('./plan')
+      usePlanStore().applyChanged(ev)
     }
   }
 
@@ -138,6 +155,10 @@ export const useConversationStore = defineStore('conversation', () => {
 
   // ---- 事件入口：StreamEvent 协议 ----
   function onStreamEvent(ev: StreamEvent) {
+    if (ev.type === 'work_items_changed') {
+      if (ev.conversationId === activeId.value) workItemsChanged.value = ev
+      return
+    }
     for (const compare of Object.values(comparisons.value)) {
       if (!compare.running || !ev.conversationId) continue
       const slot = compare.slots.find((candidate) => candidate.conversationId === ev.conversationId)
@@ -146,14 +167,24 @@ export const useConversationStore = defineStore('conversation', () => {
         return
       }
     }
-    if (ev.type === 'goal_progress' || ev.type === 'task_notify') {
+    if (ev.type === 'goal_progress' || ev.type === 'task_notify' || ev.type === 'plan_changed') {
       void forwardToStores(ev)
       return
     }
     if (ev.type === 'interrupt') {
-      const request = ev.payload as Omit<ApprovalRequest, 'runId'>
-      if (!pendingApprovals.value.some((entry) => entry.toolCallId === request.toolCallId)) {
-        pendingApprovals.value.push({ ...request, runId: ev.runId })
+      const request = ev.payload as Partial<ApprovalRequest>
+      const normalized: ApprovalRequest = {
+        ...request,
+        toolCallId: request.toolCallId ?? '',
+        runId: request.runId || ev.runId,
+        conversationId: request.conversationId || ev.conversationId,
+        toolName: request.toolName ?? 'unknown',
+        toolIdentity: request.toolIdentity || request.toolName,
+        input: request.input ?? {},
+        risk: request.risk ?? 'high',
+      }
+      if (normalized.toolCallId && !pendingApprovals.value.some((entry) => entry.toolCallId === normalized.toolCallId)) {
+        pendingApprovals.value.push(normalized)
       }
       return
     }
@@ -432,6 +463,10 @@ export const useConversationStore = defineStore('conversation', () => {
     } catch (cause: unknown) {
       if (!request.runId && foreground.value[conversationId] === request) delete foreground.value[conversationId]
       request.stopping = false
+      if (String(cause).includes('未结束的计划')) {
+        const { usePlanStore } = await import('./plan')
+        await usePlanStore().refresh(conversationId).catch(() => undefined)
+      }
       reportError(conversationId, cause)
     }
   }
@@ -608,6 +643,7 @@ export const useConversationStore = defineStore('conversation', () => {
 
   return {
     conversations, activeId, messages, streaming, thinking, toolCalls, subagents, sending, stopping, error, pendingApprovals, notifications,
+    foregroundRunId, workItemsChanged,
     compareSlots, comparing,
     loadConversations, createConversation, selectConversation,
     renameConversation, togglePin, deleteConversation,

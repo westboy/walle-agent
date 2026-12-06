@@ -5,9 +5,13 @@
 package main
 
 import (
+	"context"
 	"embed"
 	"fmt"
 	"log"
+	"os"
+	"os/signal"
+	"syscall"
 
 	"walle-agent/internal/app"
 )
@@ -16,12 +20,15 @@ import (
 var assets embed.FS
 
 func main() {
-	if err := run(); err != nil {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := run(ctx); err != nil {
+		app.PresentStartupError(err)
 		log.Fatal(err)
 	}
 }
 
-func run() error {
+func run(ctx context.Context) error {
 	walleApp, err := app.New(app.Options{Assets: assets})
 	if err != nil {
 		return fmt.Errorf("[walle] init app: %w", err)
@@ -32,5 +39,5 @@ func run() error {
 		}
 	}()
 
-	return walleApp.Run()
+	return walleApp.RunWithContext(ctx)
 }

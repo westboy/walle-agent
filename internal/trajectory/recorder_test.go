@@ -85,6 +85,29 @@ func TestRecorderCapturesEvents(t *testing.T) {
 	}
 }
 
+// TestRecorderStopDrainsAcceptedEvents 验证停止后退订并等待已接收事件全部落盘。
+func TestRecorderStopDrainsAcceptedEvents(t *testing.T) {
+	rec, trajRepo, _ := newTestRecorder(t, true)
+	bus := eventbus.New(64)
+	rec.Start(bus)
+	for seq := int64(1); seq <= 3; seq++ {
+		bus.Publish("chat:event", events.StreamEvent{
+			RunID: "run-drain", Seq: seq, Type: events.EventDelta,
+			Payload: events.DeltaPayload{Text: "x"}, Timestamp: seq,
+		})
+	}
+	if err := rec.Stop(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	list, err := trajRepo.ListByRun(context.Background(), "run-drain")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 3 {
+		t.Fatalf("drained events = %d, want 3", len(list))
+	}
+}
+
 // TestRecorderDisabled 验证关闭开关不落盘。
 func TestRecorderDisabled(t *testing.T) {
 	rec, trajRepo, _ := newTestRecorder(t, false)

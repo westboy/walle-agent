@@ -1,7 +1,7 @@
 /* AssistantMessage：助手消息。左侧执行步骤时间线 + 右侧 Markdown 正文，
  * 流式思考/工具调用/子任务统一在时间线中展示。 */
 <template>
-  <div v-if="message.status === 'streaming' || hasBody" class="msg assistant" :class="{ error: message.status === 'error' }">
+  <div v-if="message.status === 'streaming' || hasBody" class="msg assistant" :class="{ error: message.status === 'error' }" :data-run-id="message.runId">
     <div class="assistant-layout">
       <ExecutionTimeline
         v-if="hasTimeline"
@@ -32,6 +32,9 @@
           <span class="message-time">{{ formattedTime }}</span>
           <n-button quaternary size="tiny" title="复制" :disabled="!hasText" @click="copyText">
             <template #icon><Icon name="copy" /></template>
+          </n-button>
+          <n-button v-if="message.runId" quaternary size="tiny" title="查看执行详情" @click="openExecution">
+            <template #icon><Icon name="activity" /></template>
           </n-button>
           <n-button quaternary size="tiny" title="分支（尚未实现）" disabled>
             <template #icon><Icon name="git" /></template>
@@ -67,11 +70,13 @@ import { renderMarkdown } from '@/composables/useMarkdown'
 import ExecutionTimeline from './ExecutionTimeline.vue'
 import Icon from './Icon.vue'
 import { useConversationStore } from '@/stores/conversation'
+import { useWorkspaceStore } from '@/stores/workspace'
 import type { MessageDTO } from '@/api'
 
 const props = defineProps<{ message: MessageDTO }>()
 const store = useConversationStore()
-const message = useMessage()
+const workspaceStore = useWorkspaceStore()
+const messageApi = useMessage()
 const streamState = computed(() => store.streaming[props.message.id])
 
 // 流式时用 store buffer（rAF flush 后的内容），完成后用落库 parts
@@ -141,7 +146,11 @@ function toggleFeedback(value: 'up' | 'down') {
   } catch {
     // 本地反馈不可持久化时仍保留本次会话状态
   }
-  message.success(feedback.value ? '已记录反馈' : '已取消反馈')
+  messageApi.success(feedback.value ? '已记录反馈' : '已取消反馈')
+}
+
+function openExecution() {
+  if (props.message.runId) workspaceStore.openRun(props.message.runId)
 }
 
 // 复制整条回答的纯文本（代码块复制由 useMarkdown 的全局委托处理）
@@ -150,9 +159,9 @@ async function copyText() {
   if (!text.trim()) return
   try {
     await navigator.clipboard.writeText(text)
-    message.success('已复制回答')
+    messageApi.success('已复制回答')
   } catch {
-    message.error('复制失败')
+    messageApi.error('复制失败')
   }
 }
 </script>

@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -209,5 +210,79 @@ func TestNeedsApproval(t *testing.T) {
 		if got := NeedsApproval(c.mode, c.risk); got != c.want {
 			t.Fatalf("NeedsApproval(%s,%s)=%v want %v", c.mode, c.risk, got, c.want)
 		}
+	}
+}
+
+func TestWorkspaceFromModes(t *testing.T) {
+	workspace := t.TempDir()
+	if got, ok := WorkspaceFrom(context.Background(), workspace); !ok || got != workspace {
+		t.Fatalf("without run context = %q, %v", got, ok)
+	}
+
+	cases := []struct {
+		name string
+		rc   RunContext
+		want bool
+	}{
+		{name: "未绑定优先于残留路径", rc: RunContext{WorkspaceMode: "unbound", WorkspaceBound: true, Workspace: workspace}, want: false},
+		{name: "已绑定模式", rc: RunContext{WorkspaceMode: "bound", Workspace: workspace}, want: true},
+		{name: "旧兼容模式", rc: RunContext{WorkspaceMode: "legacy", Workspace: workspace}, want: true},
+		{name: "旧调用方空模式", rc: RunContext{Workspace: workspace}, want: true},
+		{name: "空根", rc: RunContext{WorkspaceMode: "bound", WorkspaceBound: true}, want: false},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := WithRunContext(context.Background(), &tt.rc)
+			got, ok := WorkspaceFrom(ctx, workspace)
+			if ok != tt.want || (ok && got != workspace) {
+				t.Fatalf("WorkspaceFrom = %q, %v; want %v", got, ok, tt.want)
+			}
+		})
+	}
+
+	ctx := WithRunContext(context.Background(), &RunContext{WorkspaceMode: "unbound", WorkspaceBound: true, Workspace: workspace})
+	if _, _, err := OpenWorkspacePath(ctx, workspace, "a.txt"); err == nil {
+		t.Fatal("unbound run must not open the fallback workspace")
+	}
+}
+
+func TestWhitelistForRegisteredWorkspace(t *testing.T) {
+	registry := NewRegistry()
+	echo := newEchoTool(t)
+	for _, name := range []string{"web_fetch", "file_read", "shell_exec"} {
+		if err := registry.Register(Entry{Name: name, Tool: echo}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := registry.WhitelistForRegisteredWorkspace([]string{"*"}, false); len(got) != 1 || got[0] != "web_fetch" {
+		t.Fatalf("unbound tools = %v, want [web_fetch]", got)
+	}
+	if got := registry.WhitelistForRegisteredWorkspace([]string{"*"}, true); len(got) != 1 || got[0] != "*" {
+		t.Fatalf("bound tools = %v, want [*]", got)
+	}
+
+	partial := NewRegistry()
+	if err := partial.Register(Entry{Name: "file_read", Tool: echo}); err != nil {
+		t.Fatal(err)
+	}
+	if got := partial.WhitelistForRegisteredWorkspace([]string{"*"}, false); len(got) != 0 {
+		t.Fatalf("unregistered safe tools must be omitted, got %v", got)
+	}
+}
+
+func TestOpenWorkspacePathBoundRoot(t *testing.T) {
+	workspace := t.TempDir()
+	if err := os.WriteFile(filepath.Join(workspace, "a.txt"), []byte("a"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ctx := WithRunContext(context.Background(), &RunContext{WorkspaceMode: "bound", Workspace: workspace})
+	root, rel, err := OpenWorkspacePath(ctx, t.TempDir(), "a.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	data, err := root.ReadFile(rel)
+	if err != nil || string(data) != "a" {
+		t.Fatalf("ReadFile = %q, %v", data, err)
 	}
 }

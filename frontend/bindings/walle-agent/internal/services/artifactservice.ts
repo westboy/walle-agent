@@ -16,26 +16,26 @@ import { Call as $Call, CancellablePromise as $CancellablePromise, Create as $Cr
 import * as $models from "./models.js";
 
 /**
- * Delete 删除产物（级联版本）。
+ * Delete 删除会话范围内的产物（级联版本）。
  */
-export function Delete(id: string): $CancellablePromise<void> {
-    return $Call.ByID(2259674795, id);
+export function Delete(conversationID: string, id: string): $CancellablePromise<void> {
+    return $Call.ByID(2259674795, conversationID, id);
 }
 
 /**
- * GetDetail 返回产物与全部版本；不存在返回 storage.ErrNotFound。
+ * GetDetail 返回会话范围内的产物与全部版本；不存在返回 storage.ErrNotFound。
  */
-export function GetDetail(id: string): $CancellablePromise<$models.ArtifactDetailDTO | null> {
-    return $Call.ByID(2743529533, id).then(($result: any) => {
+export function GetDetail(conversationID: string, id: string): $CancellablePromise<$models.ArtifactDetailDTO | null> {
+    return $Call.ByID(2743529533, conversationID, id).then(($result: any) => {
         return $$createType1($result);
     });
 }
 
 /**
- * GetVersions 返回产物的全部版本（按版本号升序）。
+ * GetVersions 返回会话范围内的产物全部版本（按版本号升序）。
  */
-export function GetVersions(artifactID: string): $CancellablePromise<$models.ArtifactVersionDTO[]> {
-    return $Call.ByID(1061446761, artifactID).then(($result: any) => {
+export function GetVersions(conversationID: string, artifactID: string): $CancellablePromise<$models.ArtifactVersionDTO[]> {
+    return $Call.ByID(1061446761, conversationID, artifactID).then(($result: any) => {
         return $$createType3($result);
     });
 }
@@ -59,10 +59,10 @@ export function SaveNew(conversationID: string, title: string, artifactType: str
 }
 
 /**
- * UpdateContent 更新产物内容（生成新版本）；返回更新后的产物。
+ * UpdateContent 更新会话范围内的产物内容（生成新版本）；返回更新后的产物。
  */
-export function UpdateContent(artifactID: string, content: string): $CancellablePromise<$models.ArtifactDTO | null> {
-    return $Call.ByID(2982202838, artifactID, content).then(($result: any) => {
+export function UpdateContent(conversationID: string, artifactID: string, content: string): $CancellablePromise<$models.ArtifactDTO | null> {
+    return $Call.ByID(2982202838, conversationID, artifactID, content).then(($result: any) => {
         return $$createType6($result);
     });
 }

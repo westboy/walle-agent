@@ -24,6 +24,9 @@ const (
 	EventArtifactUpdated EventType = "artifact_updated"    // M5+：{artifactId, version}
 	EventRagDocStatus    EventType = "rag_document_status" // M5+：{documentId, name, status, error?}
 	EventModelFailover   EventType = "model_failover"      // M6+：{from, to, reason}
+	EventPlanChanged     EventType = "plan_changed"        // Phase 2：{conversationId, runId, planId, version, status, revision}
+
+	EventWorkItemsChanged EventType = "work_items_changed" // 工作项已落库，按事件的会话和 Run 重新查询。
 )
 
 // StreamEvent 是后端推送前端的唯一流式事件协议。
@@ -61,5 +64,13 @@ type (
 		Code      string `json:"code"`
 		Message   string `json:"message"`
 		Retryable bool   `json:"retryable"`
+	}
+	PlanChangedPayload struct {
+		ConversationID string `json:"conversationId"`
+		RunID          string `json:"runId,omitempty"`
+		PlanID         string `json:"planId"`
+		Version        int    `json:"version"`
+		Status         string `json:"status"`
+		Revision       int64  `json:"revision"`
 	}
 )

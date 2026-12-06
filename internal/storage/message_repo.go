@@ -40,7 +40,16 @@ func insertMessage(ctx context.Context, db statementExecutor, m *Message) error 
 
 // Get 按 ID 查消息；不存在返回 ErrNotFound。
 func (r *MessageRepo) Get(ctx context.Context, id string) (*Message, error) {
-	row := r.db.QueryRowContext(ctx, `SELECT id, conversation_id, role, status, parent_id, run_id, created_at FROM messages WHERE id = ?`, id)
+	return scanMessage(r.db.QueryRowContext(ctx, `SELECT id, conversation_id, role, status, parent_id, run_id, created_at FROM messages WHERE id = ?`, id))
+}
+
+// GetAssistantByRun 只在指定会话查找带 Run ID 的助手消息，供旧版历史读取。
+func (r *MessageRepo) GetAssistantByRun(ctx context.Context, conversationID, runID string) (*Message, error) {
+	return scanMessage(r.db.QueryRowContext(ctx, `SELECT id, conversation_id, role, status, parent_id, run_id, created_at
+		FROM messages WHERE conversation_id = ? AND run_id = ? AND role = ? ORDER BY created_at DESC, id DESC LIMIT 1`, conversationID, runID, RoleAssistant))
+}
+
+func scanMessage(row *sql.Row) (*Message, error) {
 	var m Message
 	if err := row.Scan(&m.ID, &m.ConversationID, &m.Role, &m.Status, &m.ParentID, &m.RunID, &m.CreatedAt); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -156,6 +165,18 @@ func (r *MessageRepo) ListParts(ctx context.Context, messageID string) ([]Messag
 type MessageWithParts struct {
 	Message Message
 	Parts   []MessagePart
+}
+
+// HasRunReference 判断会话是否保存了某个 Run 的明确消息来源关联。
+func (r *MessageRepo) HasRunReference(ctx context.Context, conversationID, runID string) (bool, error) {
+	if conversationID == "" || runID == "" {
+		return false, nil
+	}
+	var exists bool
+	if err := r.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM messages WHERE conversation_id = ? AND run_id = ?)`, conversationID, runID).Scan(&exists); err != nil {
+		return false, err
+	}
+	return exists, nil
 }
 
 // MarkStreamingInterrupted 启动时把遗留的 streaming 消息标记为 error（应用崩溃恢复）。

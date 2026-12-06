@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -116,6 +117,71 @@ func (r *GoalRepo) ListActive(ctx context.Context) ([]Goal, error) {
 		out = append(out, *g)
 	}
 	return out, rows.Err()
+}
+
+// RecoverInterrupted 将失去执行者的活动目标转为 paused，并保留累计进度。
+// 原截止时间由创建时间和预算决定，不因恢复而延长。
+func (r *GoalRepo) RecoverInterrupted(ctx context.Context) (int64, error) {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+
+	rows, err := tx.QueryContext(ctx, `SELECT id, progress_json FROM goals WHERE status = ?`, GoalActive)
+	if err != nil {
+		return 0, err
+	}
+	type interruptedGoal struct {
+		id       string
+		progress string
+	}
+	var goals []interruptedGoal
+	for rows.Next() {
+		var goal interruptedGoal
+		if err := rows.Scan(&goal.id, &goal.progress); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		goals = append(goals, goal)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return 0, err
+	}
+	if err := rows.Close(); err != nil {
+		return 0, err
+	}
+
+	var recovered int64
+	for _, goal := range goals {
+		var progress map[string]any
+		if err := json.Unmarshal([]byte(goal.progress), &progress); err != nil {
+			return 0, fmt.Errorf("decode goal %s progress: %w", goal.id, err)
+		}
+		if progress == nil {
+			progress = make(map[string]any)
+		}
+		progress["detail"] = "目标在上次应用退出时中断，等待人工继续"
+		payload, err := json.Marshal(progress)
+		if err != nil {
+			return 0, fmt.Errorf("encode goal %s progress: %w", goal.id, err)
+		}
+		res, err := tx.ExecContext(ctx, `UPDATE goals SET status = ?, progress_json = ?, updated_at = CURRENT_TIMESTAMP
+			WHERE id = ? AND status = ?`, GoalPaused, string(payload), goal.id, GoalActive)
+		if err != nil {
+			return 0, err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return 0, err
+		}
+		recovered += n
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return recovered, nil
 }
 
 // UpdateStatus 更新目标状态。

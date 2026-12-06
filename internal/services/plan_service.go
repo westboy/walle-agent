@@ -1,0 +1,773 @@
+package services
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/google/uuid"
+	"walle-agent/internal/agent"
+	"walle-agent/internal/eventbus"
+	"walle-agent/internal/events"
+	"walle-agent/internal/lifecycle"
+	"walle-agent/internal/plan"
+	"walle-agent/internal/storage"
+	"walle-agent/internal/tools"
+	"walle-agent/internal/workspace"
+)
+
+var (
+	ErrPlanConflict = errors.New("plan version or status conflict")
+	ErrPlanActive   = errors.New("conversation already has an active plan")
+)
+
+// PlanDTO 是计划卡与恢复查询使用的持久状态。
+type PlanDTO struct {
+	ID              string           `json:"id"`
+	ConversationID  string           `json:"conversationId"`
+	ProjectID       string           `json:"projectId"`
+	CurrentVersion  int              `json:"currentVersion"`
+	Status          string           `json:"status"`
+	GenerationRunID string           `json:"generationRunId"`
+	Revision        int64            `json:"revision"`
+	CreatedAt       time.Time        `json:"createdAt"`
+	UpdatedAt       time.Time        `json:"updatedAt"`
+	Versions        []PlanVersionDTO `json:"versions"`
+	Runs            []PlanRunDTO     `json:"runs"`
+}
+
+// PlanVersionDTO 描述一个不可变计划版本。
+type PlanVersionDTO struct {
+	Version       int             `json:"version"`
+	Body          string          `json:"body"`
+	Structured    json.RawMessage `json:"structured"`
+	PlanningRunID string          `json:"planningRunId"`
+	WorkspacePath string          `json:"workspacePath"`
+	WorkspaceMode string          `json:"workspaceMode"`
+	Baseline      json.RawMessage `json:"baseline"`
+	Config        json.RawMessage `json:"config"`
+	CreatedAt     time.Time       `json:"createdAt"`
+}
+
+// PlanRunDTO 描述计划链中的一次执行。
+type PlanRunDTO struct {
+	ID            string     `json:"id"`
+	Source        string     `json:"source"`
+	Status        string     `json:"status"`
+	PlanVersion   int        `json:"planVersion"`
+	FailurePhase  string     `json:"failurePhase"`
+	FailureReason string     `json:"failureReason"`
+	CreatedAt     time.Time  `json:"createdAt"`
+	ClaimedAt     *time.Time `json:"claimedAt,omitempty"`
+	FinishedAt    *time.Time `json:"finishedAt,omitempty"`
+}
+
+// PlanService 编排计划生成、细化、确认、实施与取消。
+type PlanService struct {
+	engine       *agent.Engine
+	planRepo     *storage.PlanRepo
+	runRepo      *storage.RunRepo
+	convRepo     *storage.ConversationRepo
+	resolver     *workspace.Resolver
+	toolReg      *tools.Registry
+	providerRepo *storage.ProviderRepo
+	bus          *eventbus.Bus
+	lifecycle    *lifecycle.Manager
+
+	implementationCancels sync.Map
+}
+
+// NewPlanService 创建 PlanService。
+func NewPlanService(engine *agent.Engine, planRepo *storage.PlanRepo, runRepo *storage.RunRepo, convRepo *storage.ConversationRepo, resolver *workspace.Resolver, toolReg *tools.Registry, providerRepo *storage.ProviderRepo, bus *eventbus.Bus, managers ...*lifecycle.Manager) *PlanService {
+	var manager *lifecycle.Manager
+	if len(managers) > 0 {
+		manager = managers[0]
+	}
+	return &PlanService{engine: engine, planRepo: planRepo, runRepo: runRepo, convRepo: convRepo, resolver: resolver, toolReg: toolReg, providerRepo: providerRepo, bus: bus, lifecycle: manager}
+}
+
+// GeneratePlan 在原会话启动一次只读计划生成。
+func (s *PlanService) GeneratePlan(conversationID, content, modelRef, presetID string) (*PlanDTO, error) {
+	if strings.TrimSpace(content) == "" {
+		return nil, errEmptyContent
+	}
+	op, err := beginServiceOperation(s.lifecycle, context.Background())
+	if err != nil {
+		return nil, err
+	}
+	started := false
+	defer func() {
+		if !started {
+			op.Done()
+		}
+	}()
+	conversation, effective, err := s.planWorkspace(op.Context, conversationID)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := s.planRepo.GetActiveByConversation(op.Context, conversationID); err == nil {
+		return nil, ErrPlanActive
+	} else if !errors.Is(err, storage.ErrNotFound) {
+		return nil, err
+	}
+	chain := &storage.Plan{ConversationID: conversationID, ProjectID: effective.ProjectID, Status: storage.PlanDraft}
+	if err := s.planRepo.Create(op.Context, chain); err != nil {
+		return nil, err
+	}
+	config, err := s.configSnapshot(op.Context, conversation, effective, modelRef, presetID)
+	if err != nil {
+		_ = s.transition(op.Context, chain.ID, storage.PlanDraft, storage.PlanNeedsUpdate, 0, "")
+		return nil, err
+	}
+	started, err = s.startGeneration(op, chain, 0, storage.PlanDraft, content, modelRef, config, effective)
+	if err != nil {
+		return nil, err
+	}
+	return s.GetPlan(chain.ID)
+}
+
+// RefinePlan 基于当前版本启动只读细化并产生新版本。
+func (s *PlanService) RefinePlan(planID string, expectedVersion int, content, modelRef, presetID string) (*PlanDTO, error) {
+	if strings.TrimSpace(content) == "" {
+		return nil, errEmptyContent
+	}
+	op, err := beginServiceOperation(s.lifecycle, context.Background())
+	if err != nil {
+		return nil, err
+	}
+	started := false
+	defer func() {
+		if !started {
+			op.Done()
+		}
+	}()
+	chain, err := s.planRepo.Get(op.Context, planID)
+	if err != nil {
+		return nil, err
+	}
+	if chain.CurrentVersion != expectedVersion {
+		return nil, ErrPlanConflict
+	}
+	switch chain.Status {
+	case storage.PlanAwaiting, storage.PlanNeedsUpdate, storage.PlanInterrupted:
+		if err := s.transition(op.Context, planID, chain.Status, storage.PlanRefining, expectedVersion, ""); err != nil {
+			return nil, err
+		}
+	default:
+		return nil, ErrPlanConflict
+	}
+	conversation, effective, err := s.planWorkspace(op.Context, chain.ConversationID)
+	if err != nil {
+		_ = s.transition(op.Context, planID, storage.PlanRefining, storage.PlanNeedsUpdate, expectedVersion, "")
+		return nil, err
+	}
+	config, err := s.configSnapshot(op.Context, conversation, effective, modelRef, presetID)
+	if err != nil {
+		_ = s.transition(op.Context, planID, storage.PlanRefining, storage.PlanNeedsUpdate, expectedVersion, "")
+		return nil, err
+	}
+	started, err = s.startGeneration(op, chain, expectedVersion, storage.PlanRefining, content, modelRef, config, effective)
+	if err != nil {
+		return nil, err
+	}
+	return s.GetPlan(planID)
+}
+
+func (s *PlanService) startGeneration(op *lifecycle.Operation, chain *storage.Plan, expectedVersion int, fromStatus, content, modelRef string, config *plan.ConfigSnapshot, effective workspace.EffectiveWorkspace) (bool, error) {
+	tracking, err := plan.NewGenerationBaseline(op.Context, effective.Path)
+	if err != nil {
+		_ = s.transition(op.FinishContext, chain.ID, fromStatus, storage.PlanNeedsUpdate, expectedVersion, "")
+		return false, fmt.Errorf("无法建立规划基线: %w", err)
+	}
+	ctx := tools.WithWorkspaceObserver(op.Context, tracking)
+	_, assistant, done, err := s.engine.RunWithOptions(ctx, chain.ConversationID, content, modelRef, "plan", agent.RunOptions{
+		PlanMode: true, PlanID: chain.ID, PlanVersion: expectedVersion,
+		Source: storage.RunSourcePlanGeneration, EndpointID: config.EndpointID, PinModel: true,
+	})
+	if err != nil {
+		_ = s.transition(op.Context, chain.ID, fromStatus, storage.PlanNeedsUpdate, expectedVersion, "")
+		return false, err
+	}
+	if err := s.planRepo.SetGenerationRun(op.Context, chain.ID, expectedVersion, fromStatus, assistant.RunID); err != nil {
+		s.engine.Cancel(assistant.RunID)
+		_ = s.transition(op.Context, chain.ID, fromStatus, storage.PlanNeedsUpdate, expectedVersion, "")
+		return false, err
+	}
+	go s.watchGeneration(op, chain.ID, expectedVersion, fromStatus, assistant.RunID, done, config, effective, tracking)
+	return true, nil
+}
+
+func (s *PlanService) watchGeneration(op *lifecycle.Operation, planID string, expectedVersion int, fromStatus, runID string, done <-chan agent.RunResult, config *plan.ConfigSnapshot, effective workspace.EffectiveWorkspace, tracking *plan.GenerationBaseline) {
+	defer op.Done()
+	result := <-done
+	finishCtx := op.FinishContext
+	chain, err := s.planRepo.Get(finishCtx, planID)
+	if err != nil || chain.GenerationRunID != runID || chain.CurrentVersion != expectedVersion || chain.Status != fromStatus {
+		return
+	}
+	if result.Err != nil || result.Status != storage.StatusDone {
+		status := storage.PlanNeedsUpdate
+		if op.Context.Err() != nil || result.Status == storage.StatusCancelled {
+			status = storage.PlanInterrupted
+		}
+		_ = s.transition(finishCtx, planID, fromStatus, status, expectedVersion, runID)
+		return
+	}
+	structured, err := plan.Decode([]byte(result.Text))
+	if err != nil {
+		_ = s.transition(finishCtx, planID, fromStatus, storage.PlanNeedsUpdate, expectedVersion, runID)
+		return
+	}
+	baseline, err := tracking.Capture(finishCtx, structured)
+	if err != nil {
+		_ = s.transition(finishCtx, planID, fromStatus, storage.PlanNeedsUpdate, expectedVersion, runID)
+		return
+	}
+	structuredJSON, _ := json.Marshal(structured)
+	baselineJSON, _ := json.Marshal(baseline)
+	configJSON, _ := json.Marshal(config)
+	version := storage.PlanVersion{
+		PlanID: planID, Version: expectedVersion + 1, Body: structured.Body(), StructuredJSON: string(structuredJSON),
+		PlanningRunID: runID, WorkspacePath: effective.Path, WorkspaceMode: effective.Mode,
+		BaselineJSON: string(baselineJSON), ConfigJSON: string(configJSON),
+	}
+	if err := s.planRepo.PublishVersion(finishCtx, storage.PublishVersionInput{
+		PlanID: planID, ExpectedVersion: expectedVersion, FromStatus: fromStatus, ToStatus: storage.PlanAwaiting,
+		GenerationRunID: runID, Version: version,
+	}); err != nil {
+		_ = s.transition(finishCtx, planID, fromStatus, storage.PlanNeedsUpdate, expectedVersion, runID)
+		return
+	}
+	s.emitPlanChanged(finishCtx, planID)
+}
+
+// ConfirmPlan 显式确认当前版本并预留唯一实施 Run。
+func (s *PlanService) ConfirmPlan(planID string, expectedVersion int) (*PlanDTO, error) {
+	op, err := beginServiceOperation(s.lifecycle, context.Background())
+	if err != nil {
+		return nil, err
+	}
+	started := false
+	defer func() {
+		if !started {
+			op.Done()
+		}
+	}()
+	chain, err := s.planRepo.Get(op.Context, planID)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := s.runRepo.GetPlanImplementation(op.Context, planID, expectedVersion); err == nil {
+		return s.GetPlan(planID)
+	} else if !errors.Is(err, storage.ErrNotFound) {
+		return nil, err
+	}
+	if chain.CurrentVersion != expectedVersion || chain.Status != storage.PlanAwaiting {
+		return nil, ErrPlanConflict
+	}
+	version, err := s.planRepo.GetVersion(op.Context, planID, expectedVersion)
+	if err != nil {
+		return nil, err
+	}
+	verified, err := s.verifyPlanVersion(op.Context, chain, version)
+	if err != nil {
+		_ = s.transition(op.Context, planID, storage.PlanAwaiting, storage.PlanNeedsUpdate, expectedVersion, chain.GenerationRunID)
+		return nil, err
+	}
+	runID := uuid.NewString()
+	config := verified.config
+	if err := s.planRepo.ConfirmVersion(op.Context, storage.ConfirmPlanInput{
+		PlanID: planID, ExpectedVersion: expectedVersion, ExpectedRevision: chain.Revision,
+		RunID: runID, ConversationID: chain.ConversationID, ProjectID: chain.ProjectID,
+		ModelRef: config.ModelRef, EndpointID: config.EndpointID, PresetID: config.PresetID,
+		WorkspacePath: version.WorkspacePath, WorkspaceMode: version.WorkspaceMode, ConfigJSON: version.ConfigJSON,
+	}); err != nil {
+		// 确认可能已提交，按版本回读身份，只交接本次预留且尚待启动的 Run。
+		existing, lookupErr := s.runRepo.GetPlanImplementation(op.FinishContext, planID, expectedVersion)
+		switch {
+		case lookupErr == nil:
+			if existing.ID != runID || existing.Status != storage.RunPending {
+				return s.GetPlan(planID)
+			}
+		case !errors.Is(lookupErr, storage.ErrNotFound):
+			return nil, fmt.Errorf("确认后无法查询实施记录: %w", errors.Join(err, lookupErr))
+		case errors.Is(err, storage.ErrNotFound):
+			return nil, ErrPlanConflict
+		default:
+			return nil, fmt.Errorf("无法确认计划: %w", err)
+		}
+	}
+	runCtx, cancel := context.WithCancel(op.Context)
+	s.implementationCancels.Store(runID, cancel)
+	go s.runImplementation(op, runCtx, cancel, planID, expectedVersion, runID, chain.ConversationID)
+	started = true
+	return s.GetPlan(planID)
+}
+
+func (s *PlanService) runImplementation(op *lifecycle.Operation, runCtx context.Context, cancel context.CancelFunc, planID string, version int, runID, conversationID string) {
+	defer op.Done()
+	defer cancel()
+	defer s.implementationCancels.Delete(runID)
+	finishCtx := op.FinishContext
+	chain, err := s.planRepo.Get(finishCtx, planID)
+	if err != nil {
+		s.finishPendingImplementation(op, planID, version, runID, conversationID, "无法读取已确认计划，实施未启动")
+		return
+	}
+	planVersion, err := s.planRepo.GetVersion(finishCtx, planID, version)
+	if err != nil {
+		s.finishPendingImplementation(op, planID, version, runID, conversationID, "无法读取已确认版本，实施未启动")
+		return
+	}
+	verified, err := s.verifyPlanVersion(runCtx, chain, planVersion)
+	if err != nil {
+		s.finishPendingImplementation(op, planID, version, runID, conversationID, err.Error())
+		return
+	}
+	conversation, effective, config := verified.conversation, verified.effective, verified.config
+	if s.engine.IsBusy(conversation.ID) {
+		s.finishPendingImplementation(op, planID, version, runID, conversationID, "会话正在生成其他回复，实施未启动")
+		return
+	}
+	content := "请按已确认的计划实施：\n\n" + planVersion.Body
+	validationCommands := make(map[string]string, len(verified.structured.Validations))
+	for _, item := range verified.structured.Validations {
+		validationCommands[item.ID] = item.Action
+	}
+	prepared, err := s.runRepo.ClaimPendingWithMessages(runCtx, storage.ClaimPendingInput{
+		RunID: runID, ConversationID: chain.ConversationID, Content: content,
+	})
+	if err != nil {
+		s.finishPendingImplementation(op, planID, version, runID, conversationID, "无法初始化实施记录，实施未启动")
+		return
+	}
+	preset, err := s.engine.ResolvePreset(runCtx, config.PresetID, conversation.PresetID)
+	if err != nil {
+		s.failBeforeStart(finishCtx, op, runCtx, prepared, planID, version, "implementation_not_started", err.Error())
+		return
+	}
+	presetCopy := *preset
+	if len(validationCommands) > 0 {
+		presetCopy.SystemPrompt += "\n\n执行已确认的 Shell 验证时，使用已授权的 shell_exec，将验证动作原样传入 command，并提供相应的 validationItemId。描述性验证项只在确有结果时说明已核实。"
+	}
+	presetCopy.Tools = make([]string, 0, len(config.Tools))
+	ceilings := make(map[string]tools.ToolCeiling, len(config.Tools))
+	for _, snapshot := range config.Tools {
+		entry, ok := s.toolReg.Get(snapshot.Name)
+		if !ok || entry.Disabled || entry.Identity != snapshot.Identity || entry.Version != snapshot.Version || string(entry.Risk) != snapshot.Risk {
+			s.failBeforeStart(finishCtx, op, runCtx, prepared, planID, version, "implementation_not_started", "tool authorization changed before implementation")
+			return
+		}
+		presetCopy.Tools = append(presetCopy.Tools, entry.Name)
+		ceilings[entry.Name] = tools.ToolCeiling{Identity: entry.Identity, Version: entry.Version, Revision: entry.Revision, Risk: entry.Risk}
+	}
+	providerID, modelID, err := agent.ParseModelRef(config.ModelRef)
+	if err != nil {
+		s.failBeforeStart(finishCtx, op, runCtx, prepared, planID, version, "implementation_not_started", err.Error())
+		return
+	}
+	validateWorkspace := func(ctx context.Context) error {
+		current, err := s.resolver.Resolve(ctx, conversation.ID)
+		if err != nil {
+			return err
+		}
+		if current.Path != effective.Path || current.Mode != effective.Mode {
+			return fmt.Errorf("conversation workspace changed before implementation")
+		}
+		return nil
+	}
+	_, _, done, err := s.engine.RunPrepared(runCtx, &agent.PreparedRun{
+		RunID: runID, ModelRef: config.ModelRef, ProviderID: providerID, ModelID: modelID,
+		Conversation: conversation, UserMessage: prepared.UserMessage, AssistantMessage: prepared.AssistantMessage,
+		Preset: &presetCopy, Options: agent.RunOptions{
+			Source: storage.RunSourcePlanImplementation, PlanID: planID, PlanVersion: version,
+			WorkspaceOverride: true, Workspace: effective.Path, WorkspaceBound: true, WorkspaceMode: effective.Mode,
+			ProjectID: effective.ProjectID, EndpointID: config.EndpointID, PinModel: true,
+			ToolCeilings: ceilings, PermissionCeiling: tools.PermissionMode(config.PermissionMode), ValidateWorkspace: validateWorkspace,
+			ValidationCommands: validationCommands,
+		},
+	})
+	if err != nil {
+		s.failBeforeStart(finishCtx, op, runCtx, prepared, planID, version, "implementation_not_started", err.Error())
+		return
+	}
+	result := <-done
+	if op.Context.Err() != nil {
+		interrupted, err := s.runRepo.MarkInterrupted(finishCtx, runID, chain.ConversationID, "application stopped during implementation")
+		if err != nil {
+			log.Printf("[plan] could not reconcile implementation %s during shutdown: %v", runID, err)
+			return
+		}
+		if interrupted {
+			_ = s.transition(finishCtx, planID, storage.PlanConfirmed, storage.PlanInterrupted, version, runID)
+			return
+		}
+		// 停机可能发生在 Run 已提交终态之后，此时应保留已落库的结果。
+	}
+	switch result.Status {
+	case storage.StatusDone:
+		_ = s.transition(finishCtx, planID, storage.PlanConfirmed, storage.PlanDone, version, runID)
+	case storage.StatusCancelled:
+		_ = s.transition(finishCtx, planID, storage.PlanConfirmed, storage.PlanCancelled, version, runID)
+	default:
+		_ = s.transition(finishCtx, planID, storage.PlanConfirmed, storage.PlanNeedsUpdate, version, runID)
+	}
+}
+
+func (s *PlanService) finishPendingImplementation(op *lifecycle.Operation, planID string, version int, runID, conversationID, reason string) {
+	ctx := op.FinishContext
+	var updated bool
+	var err error
+	if op.Context.Err() != nil {
+		updated, err = s.planRepo.InterruptPendingImplementation(ctx, planID, version, runID, conversationID, "应用停机，实施未启动")
+	} else {
+		updated, err = s.planRepo.FailPendingImplementation(ctx, planID, version, runID, conversationID, reason)
+	}
+	if err != nil {
+		log.Printf("[plan] could not finalize unstarted implementation %s: %v", runID, err)
+		if s.bus != nil {
+			s.bus.Publish("chat:event", events.StreamEvent{
+				ConversationID: conversationID, RunID: runID, Type: events.EventError,
+				Payload:   events.ErrorPayload{Code: "plan_claim_finalize_failed", Message: "实施未启动，暂时无法保存状态。重启应用后可查看恢复结果。"},
+				Timestamp: time.Now().UnixMilli(),
+			})
+		}
+	} else if updated {
+		s.emitPlanChanged(ctx, planID)
+	}
+}
+
+type verifiedPlanVersion struct {
+	conversation *storage.Conversation
+	effective    workspace.EffectiveWorkspace
+	structured   *plan.StructuredPlan
+	config       plan.ConfigSnapshot
+}
+
+func (s *PlanService) verifyPlanVersion(ctx context.Context, chain *storage.Plan, version *storage.PlanVersion) (*verifiedPlanVersion, error) {
+	conversation, effective, err := s.planWorkspace(ctx, chain.ConversationID)
+	if err != nil {
+		return nil, err
+	}
+	if version.WorkspacePath != effective.Path || version.WorkspaceMode != effective.Mode {
+		return nil, fmt.Errorf("plan workspace changed")
+	}
+	structured, err := plan.Decode([]byte(version.StructuredJSON))
+	if err != nil {
+		return nil, err
+	}
+	var baseline plan.Baseline
+	if err := json.Unmarshal([]byte(version.BaselineJSON), &baseline); err != nil {
+		return nil, err
+	}
+	changes, err := plan.Verify(ctx, effective.Path, structured, &baseline)
+	if err != nil {
+		return nil, err
+	}
+	if len(changes) > 0 {
+		return nil, fmt.Errorf("plan baseline changed: %s", changes[0].Detail)
+	}
+	var expected plan.ConfigSnapshot
+	if err := json.Unmarshal([]byte(version.ConfigJSON), &expected); err != nil {
+		return nil, err
+	}
+	current, err := s.configSnapshot(ctx, conversation, effective, expected.ModelRef, expected.PresetID)
+	if err != nil {
+		return nil, err
+	}
+	changes, err = plan.VerifyConfig(&expected, current)
+	if err != nil {
+		return nil, err
+	}
+	if len(changes) > 0 {
+		return nil, fmt.Errorf("plan configuration changed: %s", changes[0].Detail)
+	}
+	return &verifiedPlanVersion{conversation: conversation, effective: effective, structured: structured, config: expected}, nil
+}
+
+func (s *PlanService) finishUnstarted(ctx context.Context, prepared *storage.PreparedRunRecord, phase, reason string) error {
+	return s.runRepo.Finish(ctx, storage.FinishRunInput{
+		RunID: prepared.Run.ID, ConversationID: prepared.Run.ConversationID,
+		AssistantMessageID: prepared.AssistantMessage.ID, MessageStatus: storage.StatusError,
+		FailurePhase: phase, FailureReason: reason,
+	})
+}
+
+func (s *PlanService) finishCancelled(ctx context.Context, prepared *storage.PreparedRunRecord) error {
+	return s.runRepo.Finish(ctx, storage.FinishRunInput{
+		RunID: prepared.Run.ID, ConversationID: prepared.Run.ConversationID,
+		AssistantMessageID: prepared.AssistantMessage.ID, MessageStatus: storage.StatusCancelled,
+	})
+}
+
+func (s *PlanService) failBeforeStart(ctx context.Context, op *lifecycle.Operation, runCtx context.Context, prepared *storage.PreparedRunRecord, planID string, version int, phase, reason string) {
+	if op.Context.Err() != nil {
+		_, _ = s.runRepo.MarkInterrupted(ctx, prepared.Run.ID, prepared.Run.ConversationID, "application stopped before implementation start")
+		_ = s.transition(ctx, planID, storage.PlanConfirmed, storage.PlanInterrupted, version, prepared.Run.ID)
+		return
+	}
+	if runCtx.Err() != nil {
+		_ = s.finishCancelled(ctx, prepared)
+		_ = s.transition(ctx, planID, storage.PlanConfirmed, storage.PlanCancelled, version, prepared.Run.ID)
+		return
+	}
+	_ = s.finishUnstarted(ctx, prepared, phase, reason)
+	_ = s.transition(ctx, planID, storage.PlanConfirmed, storage.PlanNeedsUpdate, version, prepared.Run.ID)
+}
+
+// CancelPlan 取消计划链；实施中取消沿用 Engine 的 Run 取消入口。
+func (s *PlanService) CancelPlan(planID string, expectedVersion int) (*PlanDTO, error) {
+	op, err := beginServiceOperation(s.lifecycle, context.Background())
+	if err != nil {
+		return nil, err
+	}
+	defer op.Done()
+	chain, err := s.planRepo.Get(op.Context, planID)
+	if err != nil {
+		return nil, err
+	}
+	if chain.CurrentVersion != expectedVersion {
+		return nil, ErrPlanConflict
+	}
+	switch chain.Status {
+	case storage.PlanDraft, storage.PlanRefining:
+		if err := s.transition(op.Context, planID, chain.Status, storage.PlanCancelled, chain.CurrentVersion, chain.GenerationRunID); err != nil {
+			return nil, err
+		}
+		if chain.GenerationRunID != "" {
+			s.engine.Cancel(chain.GenerationRunID)
+		}
+	case storage.PlanAwaiting, storage.PlanNeedsUpdate, storage.PlanInterrupted:
+		if err := s.transition(op.Context, planID, chain.Status, storage.PlanCancelled, chain.CurrentVersion, chain.GenerationRunID); err != nil {
+			return nil, err
+		}
+	case storage.PlanConfirmed:
+		runs, err := s.runRepo.ListByPlanVersion(op.Context, planID, chain.CurrentVersion)
+		if err != nil {
+			return nil, err
+		}
+		for _, run := range runs {
+			if run.Source != storage.RunSourcePlanImplementation {
+				continue
+			}
+			switch run.Status {
+			case storage.RunPending:
+				cancelled, err := s.planRepo.CancelPendingImplementation(op.Context, planID, chain.CurrentVersion, run.ID, chain.ConversationID)
+				if err != nil {
+					return nil, err
+				}
+				if cancel, ok := s.implementationCancels.Load(run.ID); ok {
+					cancel.(context.CancelFunc)()
+				}
+				if cancelled {
+					s.emitPlanChanged(op.Context, planID)
+				} else {
+					s.engine.Cancel(run.ID)
+				}
+			case storage.RunRunning:
+				if cancel, ok := s.implementationCancels.Load(run.ID); ok {
+					cancel.(context.CancelFunc)()
+				}
+				s.engine.Cancel(run.ID)
+			}
+		}
+	case storage.PlanDone, storage.PlanCancelled:
+		return s.GetPlan(planID)
+	default:
+		return nil, ErrPlanConflict
+	}
+	return s.GetPlan(planID)
+}
+
+// CancelRun 按实施 Run ID 取消并核对计划归属。
+func (s *PlanService) CancelRun(runID string) (*PlanDTO, error) {
+	op, err := beginServiceOperation(s.lifecycle, context.Background())
+	if err != nil {
+		return nil, err
+	}
+	defer op.Done()
+	run, err := s.runRepo.Get(op.Context, runID)
+	if err != nil {
+		return nil, err
+	}
+	if run.Source != storage.RunSourcePlanImplementation || run.PlanID == "" {
+		return nil, ErrPlanConflict
+	}
+	return s.CancelPlan(run.PlanID, run.PlanVersion)
+}
+
+// GetPlan 查询计划链、不可变版本和 Run 记录。
+func (s *PlanService) GetPlan(planID string) (*PlanDTO, error) {
+	op, err := beginServiceOperation(s.lifecycle, context.Background())
+	if err != nil {
+		return nil, err
+	}
+	defer op.Done()
+	chain, err := s.planRepo.Get(op.Context, planID)
+	if err != nil {
+		return nil, err
+	}
+	versions, err := s.planRepo.ListVersions(op.Context, planID)
+	if err != nil {
+		return nil, err
+	}
+	runs, err := s.runRepo.ListByPlan(op.Context, planID)
+	if err != nil {
+		return nil, err
+	}
+	dto := &PlanDTO{
+		ID: chain.ID, ConversationID: chain.ConversationID, ProjectID: chain.ProjectID,
+		CurrentVersion: chain.CurrentVersion, Status: chain.Status, GenerationRunID: chain.GenerationRunID,
+		Revision: chain.Revision, CreatedAt: chain.CreatedAt, UpdatedAt: chain.UpdatedAt,
+		Versions: make([]PlanVersionDTO, 0, len(versions)), Runs: make([]PlanRunDTO, 0, len(runs)),
+	}
+	for _, version := range versions {
+		dto.Versions = append(dto.Versions, PlanVersionDTO{
+			Version: version.Version, Body: version.Body, Structured: json.RawMessage(version.StructuredJSON),
+			PlanningRunID: version.PlanningRunID, WorkspacePath: version.WorkspacePath, WorkspaceMode: version.WorkspaceMode,
+			Baseline: json.RawMessage(version.BaselineJSON), Config: json.RawMessage(version.ConfigJSON), CreatedAt: version.CreatedAt,
+		})
+	}
+	for _, run := range runs {
+		dto.Runs = append(dto.Runs, PlanRunDTO{
+			ID: run.ID, Source: run.Source, Status: run.Status, PlanVersion: run.PlanVersion,
+			FailurePhase: run.FailurePhase, FailureReason: run.FailureReason, CreatedAt: run.CreatedAt,
+			ClaimedAt: run.ClaimedAt, FinishedAt: run.FinishedAt,
+		})
+	}
+	return dto, nil
+}
+
+// ListPlans 返回会话的全部计划链。
+func (s *PlanService) ListPlans(conversationID string) ([]PlanDTO, error) {
+	op, err := beginServiceOperation(s.lifecycle, context.Background())
+	if err != nil {
+		return nil, err
+	}
+	defer op.Done()
+	chains, err := s.planRepo.ListByConversation(op.Context, conversationID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]PlanDTO, 0, len(chains))
+	for i := range chains {
+		dto, err := s.GetPlan(chains[i].ID)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *dto)
+	}
+	return out, nil
+}
+
+// GetActivePlan 返回会话当前未结束的计划链。
+func (s *PlanService) GetActivePlan(conversationID string) (*PlanDTO, error) {
+	op, err := beginServiceOperation(s.lifecycle, context.Background())
+	if err != nil {
+		return nil, err
+	}
+	defer op.Done()
+	chain, err := s.planRepo.GetActiveByConversation(op.Context, conversationID)
+	if err != nil {
+		return nil, err
+	}
+	return s.GetPlan(chain.ID)
+}
+
+func (s *PlanService) planWorkspace(ctx context.Context, conversationID string) (*storage.Conversation, workspace.EffectiveWorkspace, error) {
+	conversation, err := s.convRepo.Get(ctx, conversationID)
+	if err != nil {
+		return nil, workspace.EffectiveWorkspace{}, err
+	}
+	if s.resolver == nil {
+		return nil, workspace.EffectiveWorkspace{}, fmt.Errorf("workspace resolver is required")
+	}
+	effective, err := s.resolver.Resolve(ctx, conversationID)
+	if err != nil {
+		return nil, workspace.EffectiveWorkspace{}, err
+	}
+	if effective.Mode == storage.WorkspaceUnbound || effective.Path == "" {
+		return nil, workspace.EffectiveWorkspace{}, fmt.Errorf("plan mode requires a bound workspace")
+	}
+	return conversation, effective, nil
+}
+
+func (s *PlanService) configSnapshot(ctx context.Context, conversation *storage.Conversation, effective workspace.EffectiveWorkspace, modelRef, presetID string) (*plan.ConfigSnapshot, error) {
+	if presetID == "" {
+		presetID = conversation.PresetID
+	}
+	preset, err := s.engine.ResolvePreset(ctx, presetID, conversation.PresetID)
+	if err != nil {
+		return nil, err
+	}
+	providerID, modelID, err := agent.ParseModelRef(modelRef)
+	if err != nil {
+		return nil, err
+	}
+	entries, err := s.toolReg.SnapshotWhitelist(preset.Tools)
+	if err != nil {
+		return nil, err
+	}
+	toolSnapshots := make([]plan.ToolSnapshot, 0, len(entries))
+	for _, entry := range entries {
+		toolSnapshots = append(toolSnapshots, plan.ToolSnapshot{Name: entry.Name, Identity: entry.Identity, Version: entry.Version, Risk: string(entry.Risk)})
+	}
+	endpointID := providerID
+	if s.providerRepo != nil {
+		provider, err := s.providerRepo.Get(ctx, providerID)
+		if err != nil {
+			return nil, err
+		}
+		endpointID = provider.ID + "|" + provider.BaseURL
+	}
+	config := &plan.ConfigSnapshot{
+		ModelRef: modelRef, ProviderID: providerID, ModelID: modelID, EndpointID: endpointID,
+		PresetID: preset.ID, PermissionMode: string(preset.PermissionMode), WorkspacePath: effective.Path,
+		WorkspaceMode: effective.Mode, Tools: toolSnapshots, PinModel: true,
+	}
+	if err := config.Validate(); err != nil {
+		return nil, err
+	}
+	return config, nil
+}
+
+func (s *PlanService) transition(ctx context.Context, planID, from, to string, version int, runID string) error {
+	if !plan.TransitionAllowed(from, to) {
+		return ErrPlanConflict
+	}
+	if err := s.planRepo.Transition(ctx, planID, from, to, version, runID); err != nil {
+		return err
+	}
+	s.emitPlanChanged(ctx, planID)
+	return nil
+}
+
+func (s *PlanService) emitPlanChanged(ctx context.Context, planID string) {
+	if s.bus == nil {
+		return
+	}
+	chain, err := s.planRepo.Get(ctx, planID)
+	if err != nil {
+		return
+	}
+	runID := chain.GenerationRunID
+	if runs, err := s.runRepo.ListByPlanVersion(ctx, chain.ID, chain.CurrentVersion); err == nil {
+		for _, run := range runs {
+			if run.Source == storage.RunSourcePlanImplementation {
+				runID = run.ID
+				break
+			}
+		}
+	}
+	s.bus.Publish("chat:event", events.StreamEvent{
+		ConversationID: chain.ConversationID, RunID: runID, Type: events.EventPlanChanged,
+		Payload: events.PlanChangedPayload{ConversationID: chain.ConversationID, RunID: runID,
+			PlanID: chain.ID, Version: chain.CurrentVersion, Status: chain.Status, Revision: chain.Revision},
+		Timestamp: time.Now().UnixMilli(),
+	})
+}

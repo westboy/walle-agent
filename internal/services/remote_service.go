@@ -6,6 +6,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"walle-agent/internal/lifecycle"
 	"walle-agent/internal/remote"
 	"walle-agent/internal/secret"
 	"walle-agent/internal/storage"
@@ -46,14 +47,19 @@ type IMBindingDTO struct {
 
 // IMService IM 远程控制管理 API：渠道 CRUD、配对码重置、绑定管理与监听热重载。
 type IMService struct {
-	manager  *remote.Manager
-	channels *storage.IMChannelRepo
-	bindings *storage.IMBindingRepo
+	manager   *remote.Manager
+	channels  *storage.IMChannelRepo
+	bindings  *storage.IMBindingRepo
+	lifecycle *lifecycle.Manager
 }
 
 // NewIMService 创建 IMService。
-func NewIMService(manager *remote.Manager, channels *storage.IMChannelRepo, bindings *storage.IMBindingRepo) *IMService {
-	return &IMService{manager: manager, channels: channels, bindings: bindings}
+func NewIMService(manager *remote.Manager, channels *storage.IMChannelRepo, bindings *storage.IMBindingRepo, managers ...*lifecycle.Manager) *IMService {
+	var managerLifecycle *lifecycle.Manager
+	if len(managers) > 0 {
+		managerLifecycle = managers[0]
+	}
+	return &IMService{manager: manager, channels: channels, bindings: bindings, lifecycle: managerLifecycle}
 }
 
 // ListChannels 返回全部渠道（Webhook 掩码、密钥只报有无）。
@@ -72,7 +78,12 @@ func (s *IMService) ListChannels() ([]IMChannelDTO, error) {
 // SaveChannel 新建或更新渠道。校验通过后热重载 inbound 监听；
 // inbound 新建时自动生成配对码。
 func (s *IMService) SaveChannel(in IMChannelInput) (*IMChannelDTO, error) {
-	ctx := context.Background()
+	op, err := beginServiceOperation(s.lifecycle, context.Background())
+	if err != nil {
+		return nil, err
+	}
+	defer op.Done()
+	ctx := op.Context
 	if in.Name == "" {
 		return nil, fmt.Errorf("渠道名称不能为空")
 	}
@@ -145,7 +156,12 @@ func (s *IMService) SaveChannel(in IMChannelInput) (*IMChannelDTO, error) {
 
 // DeleteChannel 删除渠道（联动解绑、停监听、清 Keychain 密钥）。
 func (s *IMService) DeleteChannel(id string) error {
-	ctx := context.Background()
+	op, err := beginServiceOperation(s.lifecycle, context.Background())
+	if err != nil {
+		return err
+	}
+	defer op.Done()
+	ctx := op.Context
 	if err := s.channels.Delete(ctx, id); err != nil {
 		return err
 	}
@@ -158,7 +174,12 @@ func (s *IMService) DeleteChannel(id string) error {
 
 // SetChannelEnabled 启用/停用渠道并热重载监听。
 func (s *IMService) SetChannelEnabled(id string, enabled bool) error {
-	ctx := context.Background()
+	op, err := beginServiceOperation(s.lifecycle, context.Background())
+	if err != nil {
+		return err
+	}
+	defer op.Done()
+	ctx := op.Context
 	if err := s.channels.SetEnabled(ctx, id, enabled); err != nil {
 		return err
 	}
@@ -170,7 +191,12 @@ func (s *IMService) SetChannelEnabled(id string, enabled bool) error {
 
 // ResetBindCode 重置 inbound 渠道配对码并返回新码。
 func (s *IMService) ResetBindCode(id string) (string, error) {
-	ctx := context.Background()
+	op, err := beginServiceOperation(s.lifecycle, context.Background())
+	if err != nil {
+		return "", err
+	}
+	defer op.Done()
+	ctx := op.Context
 	code := remote.NewBindCode()
 	if err := s.channels.ResetBindCode(ctx, id, code); err != nil {
 		return "", err
@@ -196,7 +222,12 @@ func (s *IMService) ListBindings(channelID string) ([]IMBindingDTO, error) {
 
 // Unbind 解绑指定 open_id（前端"移除设备"用）。
 func (s *IMService) Unbind(channelID, openID string) error {
-	return s.bindings.Unbind(context.Background(), channelID, openID)
+	op, err := beginServiceOperation(s.lifecycle, context.Background())
+	if err != nil {
+		return err
+	}
+	defer op.Done()
+	return s.bindings.Unbind(op.Context, channelID, openID)
 }
 
 func toIMChannelDTO(c *storage.IMChannel) IMChannelDTO {

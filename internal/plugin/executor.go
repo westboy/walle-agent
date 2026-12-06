@@ -23,6 +23,14 @@ const maxPluginOutput = 64 * 1024
 // NewInvokableTool 把插件包装为 Eino InvokableTool。
 // 执行：fork 子进程，stdin 写参数 JSON，stdout 读 {"output": ...} / {"error": ...}。
 func NewInvokableTool(p *Plugin) (tool.InvokableTool, error) {
+	if p == nil || !validPluginEntry(p.Entry) {
+		return nil, fmt.Errorf("plugin entry is invalid")
+	}
+	switch p.RiskLevel {
+	case "low", "medium", "high":
+	default:
+		return nil, fmt.Errorf("plugin %s has invalid risk level %q", p.Name, p.RiskLevel)
+	}
 	var info schema.ToolInfo
 	info.Name = p.Name
 	info.Desc = p.Description
@@ -44,8 +52,12 @@ func execute(ctx context.Context, p *Plugin, args map[string]any) (string, error
 	}
 
 	entryPath := filepath.Join(p.Path, p.Entry)
-	if _, err := os.Stat(entryPath); err != nil {
+	info, err := os.Stat(entryPath)
+	if err != nil {
 		return "", fmt.Errorf("插件入口不存在: %s", p.Entry)
+	}
+	if !info.Mode().IsRegular() {
+		return "", fmt.Errorf("插件入口不是普通文件: %s", p.Entry)
 	}
 
 	timeout := time.Duration(p.TimeoutMs) * time.Millisecond

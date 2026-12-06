@@ -149,6 +149,9 @@ func matchTool(matcher, tool string) bool {
 }
 
 func runCommand(ctx context.Context, command string, stdin []byte) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	var cmd *exec.Cmd
 	if runtime.GOOS == "windows" {
 		cmd = exec.Command("cmd", "/c", command)
@@ -209,4 +212,20 @@ func (e *Engine) HasHooks(event string) bool {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
 	return len(e.config[event]) > 0
+}
+
+// Matching 返回会命中给定工具集合的钩子配置副本。
+func (e *Engine) Matching(event string, toolNames []string) []HookConfig {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	var out []HookConfig
+	for _, config := range e.config[event] {
+		for _, name := range toolNames {
+			if matchTool(config.Matcher, name) {
+				out = append(out, config)
+				break
+			}
+		}
+	}
+	return out
 }

@@ -22,8 +22,60 @@
       </div>
     </div>
 
+    <div class="project-section">
+      <div class="section-label project-label">
+        <span>项目</span>
+        <button type="button" class="project-add" title="添加项目" aria-label="添加项目" @click="onAddProject">
+          <Icon name="plus" />
+        </button>
+      </div>
+      <p v-if="projectStore.loading" class="empty-hint">正在加载项目…</p>
+      <div v-for="project in projectStore.projects" v-else :key="project.id" class="project-group">
+        <div class="project-row">
+          <button type="button" class="project-main" :title="project.path" @click="projectStore.toggle(project.id)">
+            <Icon name="chevron-down" class="project-chevron" :class="{ collapsed: !projectStore.expanded.has(project.id) }" />
+            <Icon name="folder" class="project-folder" />
+            <span class="project-name">{{ project.name }}</span>
+          </button>
+          <button type="button" class="project-action" title="从项目新建会话" aria-label="从项目新建会话" :disabled="!canCreate" @click="onNewProjectConversation(project)">
+            <Icon name="plus" />
+          </button>
+          <n-dropdown trigger="click" :options="projectMenuOptions(project)" @select="(key) => onProjectMenu(key, project)">
+            <n-button quaternary size="tiny" class="more" @click.stop>
+              <template #icon><Icon name="dots" /></template>
+            </n-button>
+          </n-dropdown>
+        </div>
+        <div v-if="projectStore.expanded.has(project.id)" class="project-conversations">
+          <div
+            v-for="conv in conversationsForProject(project.id)"
+            :key="conv.id"
+            class="conv-item"
+            :class="{ active: conv.id === activeId }"
+            @mouseenter="showConversationPreview(conv, $event)"
+            @mouseleave="scheduleHidePreview"
+            @focus="showConversationPreview(conv, $event)"
+            @blur="scheduleHidePreview"
+            @click="select(conv.id)"
+          >
+            <Icon name="chat" class="conv-icon" />
+            <span class="conv-title" :title="conv.title">{{ conv.title || '新会话' }}</span>
+            <n-dropdown trigger="click" :options="menuOptions(conv)" @select="(key) => onMenu(key, conv)">
+              <n-button quaternary size="tiny" class="more" @click.stop>
+                <template #icon><Icon name="dots" /></template>
+              </n-button>
+            </n-dropdown>
+          </div>
+          <p v-if="!conversationsForProject(project.id).length" class="project-empty">暂无会话</p>
+        </div>
+      </div>
+      <button v-if="!projectStore.loading && !projectStore.projects.length" type="button" class="add-project" @click="onAddProject">
+        <Icon name="plus" />添加项目
+      </button>
+    </div>
+
     <div class="conv-section">
-      <div class="section-label">会话</div>
+      <div class="section-label">未分组</div>
       <div class="conv-list">
         <template v-for="group in groupedConversations" :key="group.label">
           <div class="group-label">{{ group.label }}</div>
@@ -47,7 +99,7 @@
             </n-dropdown>
           </div>
         </template>
-        <p v-if="conversations.length === 0" class="empty-hint">暂无会话</p>
+        <p v-if="conversations.length === 0 && projectStore.projects.length === 0" class="empty-hint">暂无会话</p>
       </div>
     </div>
 
@@ -98,17 +150,21 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
+import { useMessage } from 'naive-ui'
 import { useConversationStore } from '@/stores/conversation'
 import { useConfigStore } from '@/stores/config'
+import { useProjectStore } from '@/stores/project'
 import { useTheme } from '@/composables/useTheme'
 import { useSettingsDialog } from '@/composables/useSettingsDialog'
 import { useCommandPalette } from '@/composables/useCommandPalette'
 import { useMessageJump } from '@/composables/useMessageJump'
-import { ChatService, type ConversationDTO, type MessageDTO } from '@/api'
+import { ChatService, type ConversationDTO, type MessageDTO, type ProjectDTO } from '@/api'
 import Icon from './Icon.vue'
 
 const convStore = useConversationStore()
 const configStore = useConfigStore()
+const projectStore = useProjectStore()
+const message = useMessage()
 const router = useRouter()
 const { effective, toggle } = useTheme()
 const { open: openSettings } = useSettingsDialog()
@@ -145,7 +201,10 @@ function onKeydown(e: KeyboardEvent) {
   }
 }
 
-onMounted(() => window.addEventListener('keydown', onKeydown))
+onMounted(() => {
+  window.addEventListener('keydown', onKeydown)
+  void projectStore.load().catch((error) => message.error(String(error)))
+})
 onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 
 // 侧栏即对话入口：新建/选择会话时若不在对话页，一并导航回去
@@ -169,6 +228,7 @@ const groupedConversations = computed(() => {
   const yesterday: any[] = []
   const earlier: any[] = []
   for (const c of conversations.value) {
+    if (c.projectId) continue
     const t = new Date(c.updatedAt).getTime()
     if (t >= startOfToday.getTime()) today.push(c)
     else if (t >= startOfYesterday) yesterday.push(c)
@@ -181,10 +241,77 @@ const groupedConversations = computed(() => {
   return groups
 })
 
+function conversationsForProject(projectID: string): ConversationDTO[] {
+  return conversations.value.filter((conversation) => conversation.projectId === projectID)
+}
+
+function projectMenuOptions(project: ProjectDTO) {
+  return [
+    { label: '新建会话', key: 'new-conversation', icon: () => null },
+    { label: '重命名', key: 'rename', icon: () => null },
+    { label: '关闭项目', key: 'close', icon: () => null },
+  ]
+}
+
+async function onAddProject(): Promise<void> {
+  try {
+    const project = await projectStore.chooseAndOpen()
+    if (project) projectStore.expanded.add(project.id)
+  } catch (error) {
+    message.error(String(error))
+  }
+}
+
+async function onNewProjectConversation(project: ProjectDTO): Promise<void> {
+  if (!canCreate.value) return
+  try {
+    const conversation = await projectStore.createConversation(project.id, configStore.defaultModelRef)
+    if (!conversation) return
+    convStore.conversations.unshift(conversation)
+    projectStore.expanded.add(project.id)
+    await convStore.selectConversation(conversation.id)
+    if (router.currentRoute.value.name !== 'chat') await router.push('/')
+  } catch (error) {
+    message.error(String(error))
+  }
+}
+
+async function onProjectMenu(key: string, project: ProjectDTO): Promise<void> {
+  if (key === 'new-conversation') {
+    await onNewProjectConversation(project)
+  } else if (key === 'rename') {
+    const name = window.prompt('项目名称', project.name)
+    if (!name?.trim()) return
+    try {
+      await projectStore.rename(project.id, name.trim())
+    } catch (error) {
+      message.error(String(error))
+    }
+  } else if (key === 'close') {
+    try {
+      await projectStore.close(project.id)
+    } catch (error) {
+      message.error(String(error))
+    }
+  }
+}
+
+async function onBindWorkspace(conversation: ConversationDTO): Promise<void> {
+  try {
+    const updated = await projectStore.chooseAndBind(conversation.id)
+    if (!updated) return
+    const target = convStore.conversations.find((item) => item.id === updated.id)
+    if (target) Object.assign(target, updated)
+  } catch (error) {
+    message.error(String(error))
+  }
+}
+
 function menuOptions(conv: any) {
   return [
     { label: conv.pinned ? '取消置顶' : '置顶', key: 'pin', icon: () => null },
     { label: '重命名', key: 'rename' },
+    ...(conv.workspaceMode === 'unbound' ? [{ label: '选择工作目录', key: 'workspace', icon: () => null }] : []),
     { label: '删除', key: 'delete' },
   ]
 }
@@ -195,6 +322,8 @@ async function onMenu(key: string, conv: any) {
   } else if (key === 'rename') {
     const title = window.prompt('新标题', conv.title)
     if (title) await convStore.renameConversation(conv.id, title)
+  } else if (key === 'workspace') {
+    await onBindWorkspace(conv)
   } else if (key === 'delete') {
     if (window.confirm(`删除会话「${conv.title}」？此操作不可恢复。`)) {
       await convStore.deleteConversation(conv.id)
@@ -329,6 +458,70 @@ onBeforeUnmount(() => {
   color: var(--w-color-text-3); text-transform: uppercase;
   padding: var(--w-space-1) var(--w-space-2);
 }
+
+/* ---- 项目分组 ---- */
+.project-section {
+  flex-shrink: 0;
+  max-height: 40%;
+  overflow-y: auto;
+  border-top: 1px solid var(--w-color-border);
+  padding-top: var(--w-space-2);
+}
+.project-label { display: flex; align-items: center; justify-content: space-between; }
+.project-add, .project-action {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--w-radius-sm);
+  background: transparent;
+  color: var(--w-color-text-3);
+  cursor: pointer;
+}
+.project-add:hover, .project-action:hover:not(:disabled) { background: var(--w-color-surface-2); color: var(--w-color-primary); }
+.project-action:disabled { opacity: 0.4; cursor: default; }
+.project-row { display: flex; align-items: center; gap: 2px; padding-right: var(--w-space-1); }
+.project-main {
+  display: flex;
+  align-items: center;
+  gap: var(--w-space-2);
+  flex: 1;
+  min-width: 0;
+  padding: var(--w-space-2);
+  border: 0;
+  border-radius: var(--w-radius-sm);
+  background: transparent;
+  color: var(--w-color-text-2);
+  font: inherit;
+  cursor: pointer;
+  text-align: left;
+}
+.project-main:hover { background: var(--w-color-surface-2); color: var(--w-color-text); }
+.project-chevron { font-size: 12px; transition: transform 0.15s ease; }
+.project-chevron.collapsed { transform: rotate(-90deg); }
+.project-folder { color: var(--w-color-primary); }
+.project-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.project-conversations { margin-left: var(--w-space-5); }
+.project-empty, .add-project {
+  margin: var(--w-space-1) var(--w-space-2);
+  padding: var(--w-space-2);
+  color: var(--w-color-text-3);
+  font-size: var(--w-font-size-sm);
+}
+.add-project {
+  display: flex;
+  align-items: center;
+  gap: var(--w-space-2);
+  width: calc(100% - var(--w-space-4));
+  border: 1px dashed var(--w-color-border);
+  border-radius: var(--w-radius-sm);
+  background: transparent;
+  cursor: pointer;
+  text-align: left;
+}
+.add-project:hover { border-color: var(--w-color-primary); color: var(--w-color-primary); }
 
 /* ---- 会话列表（主体，可滚动） ---- */
 .conv-section {

@@ -9,6 +9,7 @@ package app
 
 import (
 	"context"
+	_ "embed"
 	"errors"
 	"fmt"
 	"io"
@@ -27,9 +28,11 @@ import (
 	"walle-agent/internal/eventbus"
 	"walle-agent/internal/events"
 	"walle-agent/internal/hooks"
+	"walle-agent/internal/lifecycle"
 	"walle-agent/internal/mcp"
 	"walle-agent/internal/memory"
 	"walle-agent/internal/notify"
+	"walle-agent/internal/plan"
 	"walle-agent/internal/plugin"
 	"walle-agent/internal/provider"
 	"walle-agent/internal/ptc"
@@ -43,9 +46,13 @@ import (
 	"walle-agent/internal/tools/builtin"
 	"walle-agent/internal/trajectory"
 	"walle-agent/internal/workitem"
+	workspacepkg "walle-agent/internal/workspace"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 )
+
+//go:embed appicon.png
+var appIcon []byte
 
 // Options 装配选项。
 type Options struct {
@@ -57,15 +64,19 @@ type Options struct {
 
 // App 是装配完成的应用：持有存储、总线、引擎、工具表、全部 Service 与后台服务句柄。
 type App struct {
-	db        *storage.DB
-	bus       *eventbus.Bus
-	engine    *agent.Engine
-	registry  *provider.Registry
-	convRepo  *storage.ConversationRepo
-	msgRepo   *storage.MessageRepo
-	toolReg   *tools.Registry
-	workspace string
-	assets    fs.FS
+	db            *storage.DB
+	bus           *eventbus.Bus
+	engine        *agent.Engine
+	registry      *provider.Registry
+	convRepo      *storage.ConversationRepo
+	msgRepo       *storage.MessageRepo
+	planRepo      *storage.PlanRepo
+	runRepo       *storage.RunRepo
+	runResultRepo *storage.RunResultRepo
+	toolReg       *tools.Registry
+	workspace     string
+	dataDir       string
+	assets        fs.FS
 
 	services []application.Service
 
@@ -75,12 +86,56 @@ type App struct {
 	imManager  *remote.Manager
 	recorder   *trajectory.Recorder
 
-	closeOnce sync.Once // Close 幂等：sqlite 双关闭会 panic
+	lifecycle       *lifecycle.Manager
+	shutdownOnce    sync.Once
+	shutdownDone    chan struct{}
+	shutdownErr     error
+	stopRecorder    func(context.Context) error
+	stopEventBridge func()
+}
+
+const defaultShutdownTimeout = 10 * time.Second
+
+func recoverInterrupted(ctx context.Context, db *storage.DB) error {
+	if n, err := storage.NewMessageRepo(db).MarkStreamingInterrupted(ctx); err != nil {
+		return fmt.Errorf("mark interrupted messages: %w", err)
+	} else if n > 0 {
+		log.Printf("[walle] marked %d interrupted streaming messages as error", n)
+	}
+	if err := storage.NewTaskRepo(db).RecoverInterrupted(ctx); err != nil {
+		return fmt.Errorf("recover interrupted tasks: %w", err)
+	}
+	if n, err := storage.NewGoalRepo(db).RecoverInterrupted(ctx); err != nil {
+		return fmt.Errorf("recover interrupted goals: %w", err)
+	} else if n > 0 {
+		log.Printf("[walle] paused %d interrupted goals", n)
+	}
+	if n, err := storage.NewRunRepo(db).RecoverInterrupted(ctx); err != nil {
+		return fmt.Errorf("recover interrupted runs: %w", err)
+	} else if n > 0 {
+		log.Printf("[walle] interrupted %d unfinished runs", n)
+	}
+	planRepo := storage.NewPlanRepo(db)
+	if n, err := planRepo.RecoverInterrupted(ctx); err != nil {
+		return fmt.Errorf("recover interrupted plans: %w", err)
+	} else if n > 0 {
+		log.Printf("[walle] interrupted %d unfinished plan generations", n)
+	}
+	if n, err := planRepo.RecoverConfirmedFromRuns(ctx); err != nil {
+		return fmt.Errorf("recover confirmed plans: %w", err)
+	} else if n > 0 {
+		log.Printf("[walle] synchronized %d confirmed plans from recovered runs", n)
+	}
+	return nil
 }
 
 // New 装配应用（不启动 GUI、不连后台服务）。任何装配失败返回 error，不 panic。
 func New(opts Options) (*App, error) {
-	a := &App{assets: opts.Assets}
+	a := &App{
+		assets:       opts.Assets,
+		lifecycle:    lifecycle.New(),
+		shutdownDone: make(chan struct{}),
+	}
 
 	// 1. 存储
 	db, err := storage.Open()
@@ -88,12 +143,12 @@ func New(opts Options) (*App, error) {
 		return nil, fmt.Errorf("open storage: %w", err)
 	}
 	a.db = db
+	a.dataDir = db.DataDir()
 
-	// 2. 崩溃恢复：遗留 streaming 消息标记为 error
-	if n, err := storage.NewMessageRepo(db).MarkStreamingInterrupted(context.Background()); err != nil {
-		log.Printf("[walle] mark interrupted: %v", err)
-	} else if n > 0 {
-		log.Printf("[walle] marked %d interrupted streaming messages as error", n)
+	// 2. 崩溃恢复仅由持锁进程执行，失败时关闭数据库并释放锁。
+	if err := recoverInterrupted(context.Background(), db); err != nil {
+		a.Close()
+		return nil, err
 	}
 
 	// 3. 事件总线
@@ -113,18 +168,17 @@ func New(opts Options) (*App, error) {
 	a.workspace = workspace
 
 	// 6. Hooks：用户级 ~/.walle + 项目级 <workspace>/.agent
-	dataDir, _ := storage.DataDir()
-	hooksEngine, err := hooks.Load(dataDir, filepath.Join(workspace, ".agent"))
+	hooksEngine, err := hooks.Load(a.dataDir, filepath.Join(workspace, ".agent"))
 	if err != nil {
 		a.Close()
 		return nil, fmt.Errorf("load hooks: %w", err)
 	}
 	if hooksEngine.HasHooks(hooks.EventPreToolUse) {
-		log.Printf("[walle] PreToolUse hooks active (user: %s, project: %s)", dataDir, filepath.Join(workspace, ".agent"))
+		log.Printf("[walle] PreToolUse hooks active (user: %s, project: %s)", a.dataDir, filepath.Join(workspace, ".agent"))
 	}
 
 	// 7. Skills：内置 + 用户级 + 项目级
-	skillsReg, err := skills.New(filepath.Join(dataDir, "skills"), filepath.Join(workspace, ".agent", "skills"))
+	skillsReg, err := skills.New(filepath.Join(a.dataDir, "skills"), filepath.Join(workspace, ".agent", "skills"))
 	if err != nil {
 		a.Close()
 		return nil, fmt.Errorf("load skills: %w", err)
@@ -135,7 +189,7 @@ func New(opts Options) (*App, error) {
 	memoryMgr := memory.NewManager(storage.NewMemoryRepo(db))
 
 	// 9. 插件：内置 + 用户级 + 项目级
-	pluginReg, err := plugin.New(filepath.Join(dataDir, "plugins"), filepath.Join(workspace, ".agent", "plugins"))
+	pluginReg, err := plugin.New(filepath.Join(a.dataDir, "plugins"), filepath.Join(workspace, ".agent", "plugins"))
 	if err != nil {
 		a.Close()
 		return nil, fmt.Errorf("load plugins: %w", err)
@@ -150,9 +204,10 @@ func New(opts Options) (*App, error) {
 	}
 
 	// 11. 工具注册表：内置六件套 + 记忆/技能
+	runResultRepo := storage.NewRunResultRepo(db)
 	toolReg := tools.NewRegistry()
 	a.toolReg = toolReg
-	if err := registerBuiltinTools(toolReg, workspace, skillsReg, memoryMgr); err != nil {
+	if err := registerBuiltinTools(toolReg, workspace, skillsReg, memoryMgr, runResultRepo); err != nil {
 		a.Close()
 		return nil, fmt.Errorf("register builtin tools: %w", err)
 	}
@@ -162,15 +217,25 @@ func New(opts Options) (*App, error) {
 	approval := tools.NewApprovalManager(bus)
 	convRepo := storage.NewConversationRepo(db)
 	msgRepo := storage.NewMessageRepo(db)
+	planRepo := storage.NewPlanRepo(db)
+	runRepo := storage.NewRunRepo(db)
+	projectRepo := storage.NewProjectRepo(db)
+	workspaceManager := workspacepkg.NewManager(projectRepo, convRepo)
+	workspaceResolver := workspacepkg.NewResolver(convRepo, workspace)
 	a.convRepo = convRepo
 	a.msgRepo = msgRepo
+	a.planRepo = planRepo
+	a.runRepo = runRepo
+	a.runResultRepo = runResultRepo
 	engine := agent.NewEngine(agent.EngineDeps{
 		Bus: bus, Registry: registry,
-		ConvRepo: convRepo, MsgRepo: msgRepo,
+		ConvRepo: convRepo, MsgRepo: msgRepo, RunRepo: runRepo,
 		ToolReg: toolReg, Approval: approval,
 		Hooks: hooksEngine, Skills: skillsReg, Plugins: pluginReg,
 		PresetRepo: presetRepo, Memory: memoryMgr,
 		Settings: settings, Workspace: workspace,
+		Lifecycle: a.lifecycle,
+		Resolver:  workspaceResolver,
 	})
 	a.engine = engine
 
@@ -196,7 +261,8 @@ func New(opts Options) (*App, error) {
 	}
 
 	// 13.5 Agent 内部任务清单工具（按会话持久化）
-	workItemMgr := workitem.NewManager(storage.NewWorkItemRepo(db))
+	workItemRepo := storage.NewWorkItemRepo(db)
+	workItemMgr := workitem.NewManager(workItemRepo, bus)
 	taskCreateTool, err := builtin.NewTaskCreate(workItemMgr)
 	if err != nil {
 		a.Close()
@@ -255,21 +321,48 @@ func New(opts Options) (*App, error) {
 	toolReg.Register(tools.Entry{Name: "worktree_merge", Risk: tools.RiskHigh, Tool: mergeTool})
 	toolReg.Register(tools.Entry{Name: "worktree_discard", Risk: tools.RiskHigh, Tool: discardTool})
 
-	// 15. 插件工具（manifest 风险级进入统一门面）
-	for _, p := range pluginReg.EnabledPlugins() {
-		tl, err := plugin.NewInvokableTool(p)
-		if err != nil {
-			log.Printf("[walle] plugin %s tool build failed: %v", p.Name, err)
-			continue
+	// 15. 插件工具（manifest 风险级进入统一门面）。启停、重载与固化都走同一同步入口，
+	// 停用或移除会删除旧工具，同名换版会替换注册项并使旧守卫失效。
+	pluginToolNames := make(map[string]bool)
+	syncPluginTools := func() {
+		enabled := make(map[string]bool)
+		for _, p := range pluginReg.EnabledPlugins() {
+			tl, err := plugin.NewInvokableTool(p)
+			if err != nil {
+				log.Printf("[walle] plugin %s tool build failed: %v", p.Name, err)
+				continue
+			}
+			entry := tools.Entry{Name: p.Name, Identity: "plugin:" + p.Name, Version: p.Version, Risk: tools.RiskLevel(p.RiskLevel), Tool: tl}
+			if existing, ok := toolReg.Get(p.Name); ok {
+				if existing.Identity != entry.Identity {
+					log.Printf("[walle] plugin %s conflicts with built-in tool", p.Name)
+					continue
+				}
+				if err := toolReg.Register(entry); err != nil {
+					log.Printf("[walle] plugin %s replace failed: %v", p.Name, err)
+					continue
+				}
+			} else if err := toolReg.RegisterUnique(entry); err != nil {
+				log.Printf("[walle] plugin %s register failed: %v", p.Name, err)
+				continue
+			}
+			enabled[p.Name] = true
+			pluginToolNames[p.Name] = true
 		}
-		if err := toolReg.RegisterUnique(tools.Entry{Name: p.Name, Risk: tools.RiskLevel(p.RiskLevel), Tool: tl}); err != nil {
-			log.Printf("[walle] plugin %s register failed: %v", p.Name, err)
+		for name := range pluginToolNames {
+			if !enabled[name] {
+				toolReg.Remove(name)
+				delete(pluginToolNames, name)
+			}
 		}
+		log.Printf("[walle] plugins reloaded: %v", toolReg.Names())
 	}
+	syncPluginTools()
 
 	// 16. 创造模式元工具 + staging 生命周期
-	userPluginsDir := filepath.Join(dataDir, "plugins")
+	userPluginsDir := filepath.Join(a.dataDir, "plugins")
 	pluginCreator := plugin.NewCreator(userPluginsDir, pluginReg, toolReg, approval, bus)
+	pluginCreator.OnSolidify = func(string) { syncPluginTools() }
 	if err := pluginCreator.CleanStaging(); err != nil {
 		log.Printf("[walle] clean staging: %v", err)
 	}
@@ -308,7 +401,7 @@ func New(opts Options) (*App, error) {
 		return nil, fmt.Errorf("create knowledge_search tool: %w", err)
 	}
 	toolReg.Register(tools.Entry{Name: "knowledge_search", Risk: tools.RiskLow, Tool: knowledgeTool})
-	ragService := services.NewRAGService(ragStore)
+	ragService := services.NewRAGService(ragStore, a.lifecycle)
 
 	// 20.5 Artifacts 产物（M5）：管理器 + save_artifact 工具（medium 风险）
 	artifactMgr := artifact.NewManager(storage.NewArtifactRepo(db), bus)
@@ -318,10 +411,11 @@ func New(opts Options) (*App, error) {
 		return nil, fmt.Errorf("create save_artifact tool: %w", err)
 	}
 	toolReg.Register(tools.Entry{Name: "save_artifact", Risk: tools.RiskMedium, Tool: saveArtifactTool})
-	artifactService := services.NewArtifactService(artifactMgr)
+	artifactService := services.NewArtifactService(artifactMgr, msgRepo)
+	runResultService := services.NewRunResultService(runRepo, runResultRepo, storage.NewArtifactRepo(db), msgRepo, storage.NewTrajectoryRepo(db), planRepo, workItemRepo)
 
 	// 20.6 多模型对比（M5）：影子会话 fan-out + 接力
-	compareService := services.NewCompareService(engine, convRepo, msgRepo)
+	compareService := services.NewCompareService(engine, convRepo, msgRepo, a.lifecycle)
 
 	// 20. 用量与成本
 	priceRepo := storage.NewPriceRepo(db)
@@ -334,10 +428,12 @@ func New(opts Options) (*App, error) {
 	log.Printf("[walle] tools registered: %v (workspace: %s)", toolReg.Names(), workspace)
 
 	// 21. 核心服务
-	mcpService := services.NewMCPService(a.mcpManager, mcpRepo)
-	chatService := services.NewChatService(engine, convRepo, msgRepo)
-	goalEngine := agent.NewGoalEngine(engine, storage.NewGoalRepo(db), nil)
-	goalService := services.NewGoalService(goalEngine, storage.NewGoalRepo(db))
+	mcpService := services.NewMCPService(a.mcpManager, mcpRepo, a.lifecycle)
+	chatService := services.NewChatServiceWithPlanGuard(engine, convRepo, msgRepo, workspaceResolver, planRepo)
+	projectService := services.NewProjectService(workspaceManager, workspaceResolver, a.lifecycle)
+	planService := services.NewPlanService(engine, planRepo, runRepo, convRepo, workspaceResolver, toolReg, providerRepoMain, bus, a.lifecycle)
+	goalEngine := agent.NewGoalEngine(engine, storage.NewGoalRepo(db), nil, a.lifecycle)
+	goalService := services.NewGoalService(goalEngine, storage.NewGoalRepo(db), a.lifecycle)
 
 	// 22. 后台任务管理器（OS 系统通知经 notify.Show；M5 起替换原 log 占位）
 	//     + 调度器（仅构造；Start 延后到 Run）。
@@ -347,9 +443,9 @@ func New(opts Options) (*App, error) {
 		if err := notify.Show(title, body); err != nil {
 			log.Printf("[walle] notify %q failed: %v", title, err)
 		}
-	})
+	}, a.lifecycle)
 	a.scheduler = task.NewScheduler(taskManager, taskRepoMain, convRepo)
-	taskService := services.NewTaskService(taskManager, a.scheduler, taskRepoMain)
+	taskService := services.NewTaskService(taskManager, a.scheduler, taskRepoMain, a.lifecycle)
 
 	// 23. IM 远程控制（仅构造；Start 延后到 Run）
 	a.imManager = remote.New(remote.Deps{
@@ -361,7 +457,7 @@ func New(opts Options) (*App, error) {
 		Dispatcher: taskManager,
 		Bus:        bus,
 	})
-	imService := services.NewIMService(a.imManager, storage.NewIMChannelRepo(db), storage.NewIMBindingRepo(db))
+	imService := services.NewIMService(a.imManager, storage.NewIMChannelRepo(db), storage.NewIMBindingRepo(db), a.lifecycle)
 
 	// 24. 其余服务 + 轨迹记录器（仅构造；Start 延后到 Run）
 	configService := services.NewConfigService(providerRepoMain, settings, presetRepo, registry)
@@ -370,23 +466,9 @@ func New(opts Options) (*App, error) {
 		log.Printf("[walle] apply skill states: %v", err)
 	}
 	memoryService := services.NewMemoryService(memoryMgr)
-	fileService := services.NewFileService(workspace)
+	fileService := services.NewFileService(workspace, workspaceResolver)
 	pluginService := services.NewPluginService(pluginReg, storage.NewSettingsRepo(db), userPluginsDir, filepath.Join(workspace, ".agent", "plugins"))
-	pluginService.OnReload = func() {
-		for _, p := range pluginReg.EnabledPlugins() {
-			if _, ok := toolReg.Get(p.Name); ok {
-				continue
-			}
-			tl, err := plugin.NewInvokableTool(p)
-			if err != nil {
-				continue
-			}
-			if err := toolReg.RegisterUnique(tools.Entry{Name: p.Name, Risk: tools.RiskLevel(p.RiskLevel), Tool: tl}); err != nil {
-				log.Printf("[walle] plugin %s register failed: %v", p.Name, err)
-			}
-		}
-		log.Printf("[walle] plugins reloaded: %v", toolReg.Names())
-	}
+	pluginService.OnReload = syncPluginTools
 	if err := pluginService.ApplyPersistedState(); err != nil {
 		log.Printf("[walle] apply plugin states: %v", err)
 	}
@@ -397,6 +479,8 @@ func New(opts Options) (*App, error) {
 
 	a.services = []application.Service{
 		application.NewService(chatService),
+		application.NewService(projectService),
+		application.NewService(planService),
 		application.NewService(goalService),
 		application.NewService(taskService),
 		application.NewService(configService),
@@ -410,6 +494,7 @@ func New(opts Options) (*App, error) {
 		application.NewService(usageService),
 		application.NewService(imService),
 		application.NewService(artifactService),
+		application.NewService(runResultService),
 		application.NewService(compareService),
 		application.NewService(&services.PingService{}),
 	}
@@ -453,27 +538,39 @@ func (a *App) FirstModelRef(ctx context.Context) (string, error) {
 }
 
 // Run 启动后台服务并运行 Wails GUI 窗口（阻塞至窗口关闭）。资产取自 Options.Assets。
-func (a *App) Run() (err error) {
-	// 后台服务启动（顺序对齐原 main.go：MCP → 调度器 → 轨迹 → IM）
-	if err = a.mcpManager.Start(context.Background()); err != nil {
+func (a *App) Run() error { return a.RunWithContext(context.Background()) }
+
+// RunWithContext 在给定上下文内运行 GUI；上下文取消时进入统一停机。
+func (a *App) RunWithContext(ctx context.Context) (err error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	defer func() {
+		shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), defaultShutdownTimeout)
+		defer shutdownCancel()
+		if shutdownErr := a.Shutdown(shutdownCtx); shutdownErr != nil && err == nil {
+			err = shutdownErr
+		}
+	}()
+
+	if err = a.startOperation(runCtx, a.mcpManager.Start); err != nil {
 		return fmt.Errorf("start mcp manager: %w", err)
 	}
-	defer a.mcpManager.Stop()
-
-	if err = a.scheduler.Start(context.Background()); err != nil {
+	if err = a.startOperation(runCtx, a.scheduler.Start); err != nil {
 		return fmt.Errorf("start scheduler: %w", err)
 	}
-	defer a.scheduler.Stop()
-
-	unsubRecorder := a.recorder.Start(a.bus)
-	defer unsubRecorder()
-
-	a.imManager.Start(context.Background())
-	defer a.imManager.Stop()
+	a.recorder.Start(a.bus)
+	a.stopRecorder = a.recorder.Stop
+	if err = a.startOperation(runCtx, a.imManager.Start); err != nil {
+		return fmt.Errorf("start im manager: %w", err)
+	}
 
 	app := application.New(application.Options{
 		Name:        "walle",
 		Description: "本地优先的个人智能体工作台",
+		Icon:        appIcon,
 		Services:    a.services,
 		Assets:      application.AssetOptions{Handler: assetHandler(a.assets)},
 		Mac: application.MacOptions{
@@ -483,14 +580,32 @@ func (a *App) Run() (err error) {
 
 	// 事件桥：chat:event → 前端（断言 events.StreamEvent 后 Emit）
 	eventsCh, unsub := a.bus.Subscribe("chat:event")
-	defer unsub()
+	bridgeDone := make(chan struct{})
 	go func() {
+		defer close(bridgeDone)
 		for payload := range eventsCh {
 			ev, ok := payload.(events.StreamEvent)
 			if !ok {
 				continue
 			}
 			app.Event.Emit("chat:event", ev)
+		}
+	}()
+	a.stopEventBridge = func() {
+		unsub()
+		<-bridgeDone
+	}
+
+	signalDone := make(chan struct{})
+	defer close(signalDone)
+	go func() {
+		select {
+		case <-runCtx.Done():
+			shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), defaultShutdownTimeout)
+			defer shutdownCancel()
+			_ = a.Shutdown(shutdownCtx)
+			app.Quit()
+		case <-signalDone:
 		}
 	}()
 
@@ -514,9 +629,41 @@ func (a *App) Run() (err error) {
 	return app.Run()
 }
 
+func (a *App) startOperation(ctx context.Context, start func(context.Context) error) error {
+	op, err := a.lifecycle.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer op.Done()
+
+	// 启动阶段受 Operation 的停机门控，启动成功后由运行上下文和组件 Stop 管理生命周期。
+	serviceCtx, cancelService := context.WithCancel(ctx)
+	stopStartupCancel := context.AfterFunc(op.Context, cancelService)
+	err = start(serviceCtx)
+	stopStartupCancel()
+	if err == nil {
+		err = op.Context.Err()
+	}
+	if err != nil {
+		cancelService()
+	}
+	return err
+}
+
 // RunOnce headless 单次对话：创建临时会话，跑一轮 prompt，delta 经 onDelta 实时回调，
 // 返回助手回答全文。不启动 GUI 与后台服务（MCP/调度器/IM），供 cmd/walle run 使用。
 func (a *App) RunOnce(ctx context.Context, prompt, modelRef, preset string, onDelta func(string)) (string, error) {
+	return a.RunOnceWithWorkspace(ctx, prompt, modelRef, preset, "", onDelta)
+}
+
+// RunOnceWithWorkspace 为单次执行显式绑定工作区；空值表示仅使用文本能力。
+func (a *App) RunOnceWithWorkspace(ctx context.Context, prompt, modelRef, preset, workspace string, onDelta func(string)) (string, error) {
+	op, err := a.lifecycle.Begin(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer op.Done()
+	ctx = op.Context
 	if strings.TrimSpace(prompt) == "" {
 		return "", errors.New("提示词不能为空")
 	}
@@ -524,9 +671,18 @@ func (a *App) RunOnce(ctx context.Context, prompt, modelRef, preset string, onDe
 		return "", fmt.Errorf("无效的模型引用 %q：应为 providerID::modelID", modelRef)
 	}
 	conv := &storage.Conversation{
-		Title:    deriveConvTitle(prompt),
-		ModelID:  modelRef,
-		PresetID: preset,
+		Title:         deriveConvTitle(prompt),
+		ModelID:       modelRef,
+		PresetID:      preset,
+		WorkspaceMode: storage.WorkspaceUnbound,
+	}
+	if strings.TrimSpace(workspace) != "" {
+		canonical, _, err := workspacepkg.CanonicalizeDirectory(workspace)
+		if err != nil {
+			return "", fmt.Errorf("无效的工作目录: %w", err)
+		}
+		conv.WorkspacePath = canonical
+		conv.WorkspaceMode = storage.WorkspaceBound
 	}
 	if conv.PresetID == "" {
 		conv.PresetID = "auto" // headless 默认自动档：无审批人，medium/high 工具直接放行（Hooks 仍可拦截）
@@ -568,15 +724,71 @@ func (a *App) RunOnce(ctx context.Context, prompt, modelRef, preset string, onDe
 	return a.lastAssistantText(ctx, conv.ID), nil
 }
 
-// Close 关闭存储连接（幂等：重复调用不 panic，sqlite 双关闭会 panic 故用 Once 守护）。
+// Close 使用默认截止时间执行统一停机。
 func (a *App) Close() error {
-	var err error
-	a.closeOnce.Do(func() {
-		if a.db != nil {
-			err = a.db.Close()
-		}
+	ctx, cancel := context.WithTimeout(context.Background(), defaultShutdownTimeout)
+	defer cancel()
+	return a.Shutdown(ctx)
+}
+
+// Shutdown 幂等停止应用。超时只影响当前等待者，后台清理会继续，直到写入者结束再关库和解锁。
+func (a *App) Shutdown(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	a.shutdownOnce.Do(func() {
+		go a.runShutdown(ctx)
 	})
-	return err
+	select {
+	case <-a.shutdownDone:
+		return a.shutdownErr
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (a *App) runShutdown(ctx context.Context) {
+	cleanupCtx, cancel := context.WithTimeout(context.Background(), defaultShutdownTimeout)
+	if deadline, ok := ctx.Deadline(); ok {
+		cancel()
+		cleanupCtx, cancel = context.WithDeadline(context.Background(), deadline)
+	}
+	defer cancel()
+
+	var shutdownErr error
+	a.lifecycle.BeginStop(cleanupCtx)
+	if a.scheduler != nil {
+		a.scheduler.Stop()
+	}
+	if a.imManager != nil {
+		if err := a.imManager.StopContext(cleanupCtx); err != nil {
+			log.Printf("[walle] im stop wait timed out, continuing shutdown: %v", err)
+			_ = a.imManager.StopContext(context.Background())
+		}
+	}
+	if err := a.lifecycle.Wait(cleanupCtx); err != nil {
+		log.Printf("[walle] operation wait timed out, continuing shutdown: %v", err)
+		_ = a.lifecycle.Wait(context.Background())
+	}
+	if a.mcpManager != nil {
+		a.mcpManager.Stop()
+	}
+	if a.stopRecorder != nil {
+		recorderCtx, recorderCancel := context.WithTimeout(context.Background(), defaultShutdownTimeout)
+		if err := a.stopRecorder(recorderCtx); err != nil {
+			log.Printf("[walle] recorder drain timed out, continuing shutdown: %v", err)
+			_ = a.stopRecorder(context.Background())
+		}
+		recorderCancel()
+	}
+	if a.stopEventBridge != nil {
+		a.stopEventBridge()
+	}
+	if a.db != nil {
+		shutdownErr = errors.Join(shutdownErr, a.db.Close())
+	}
+	a.shutdownErr = shutdownErr
+	close(a.shutdownDone)
 }
 
 // assetHandler 前端资产处理器；assets 为 nil 时返回占位页（无资产模式）。
@@ -645,7 +857,7 @@ func resolveWorkspace(explicit string) string {
 func builtinSeedPresets() []storage.Preset {
 	return []storage.Preset{
 		{ID: "standard", Name: "标准", SystemPrompt: "你是 walle，一个本地优先的个人智能体。回答使用与用户相同的语言，简洁直接。遇到多步骤任务时，使用 TaskCreate 建立本轮工作项，开始和完成时用 TaskUpdate 更新状态，并用 TaskList/TaskGet 跟踪本轮进度。", ToolsJSON: storage.MarshalTools([]string{"*"}), PermissionMode: "balanced", MaxIterations: 25},
-		{ID: "plan", Name: "计划", SystemPrompt: "你是 walle 的计划模式。只读地分析问题并输出实施计划，不做任何修改。计划用编号步骤列出，标注涉及的文件。", ToolsJSON: storage.MarshalTools([]string{"file_read", "dir_list", "grep", "web_fetch"}), PermissionMode: "strict", MaxIterations: 10},
+		{ID: "plan", Name: "计划", SystemPrompt: "你是 walle 的计划模式。只读地分析问题并输出实施计划，不做任何修改。" + plan.StructuredOutputInstruction, ToolsJSON: storage.MarshalTools([]string{"file_read", "dir_list", "grep"}), PermissionMode: "strict", MaxIterations: 10},
 		{ID: "minimal", Name: "极简", SystemPrompt: "你是 walle 的极简模式。", ToolsJSON: storage.MarshalTools([]string{"file_read", "file_write", "shell_exec"}), PermissionMode: "strict", MaxIterations: 10},
 		{ID: "creator", Name: "创造", SystemPrompt: "你是 walle 的创造模式：按用户需求创建可复用的工具插件。遵循 load_skill(\"plugin-dev\") 加载的插件开发规范；create_tool 生成 → test_tool 验证 → register_tool 固化，三步缺一不可。", ToolsJSON: storage.MarshalTools([]string{"file_read", "dir_list", "grep", "web_fetch", "create_tool", "test_tool", "register_tool"}), PermissionMode: "balanced", MaxIterations: 20},
 		{ID: "ptc", Name: "编排", SystemPrompt: "你是 walle 的编排模式（PTC）：优先用 run_program 编写 JavaScript 程序编排多个工具调用，中间结果在程序内处理，只把最终结果返回给用户。单步简单操作可直接调用工具。", ToolsJSON: storage.MarshalTools([]string{"*"}), PermissionMode: "balanced", MaxIterations: 15},
@@ -654,7 +866,7 @@ func builtinSeedPresets() []storage.Preset {
 }
 
 // registerBuiltinTools 注册内置工具（file/dir/grep/web/shell/skill/memory）。
-func registerBuiltinTools(reg *tools.Registry, workspace string, skillsReg *skills.Registry, memoryMgr *memory.Manager) error {
+func registerBuiltinTools(reg *tools.Registry, workspace string, skillsReg *skills.Registry, memoryMgr *memory.Manager, runResultRepo *storage.RunResultRepo) error {
 	fileRead, err := builtin.NewFileRead(workspace)
 	if err != nil {
 		return err
@@ -671,11 +883,15 @@ func registerBuiltinTools(reg *tools.Registry, workspace string, skillsReg *skil
 	if err != nil {
 		return err
 	}
-	fileWrite, err := builtin.NewFileWrite(workspace)
+	fileWrite, err := builtin.NewFileWriteWithRecorder(workspace, func(ctx context.Context, runID, workspacePath, relativePath string) error {
+		return runResultRepo.AddFile(ctx, &storage.RunFile{
+			RunID: runID, WorkspacePath: workspacePath, RelativePath: relativePath, Source: "file_write",
+		})
+	})
 	if err != nil {
 		return err
 	}
-	shellExec, err := builtin.NewShellExec(workspace)
+	shellExec, err := builtin.NewShellExecWithRecorder(workspace, runResultRepo)
 	if err != nil {
 		return err
 	}

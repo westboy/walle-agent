@@ -12,13 +12,27 @@ import (
 
 // RunContext 携带一次 Run 的上下文，供守卫工具做审批判定。
 type RunContext struct {
-	ConversationID string
-	RunID          string
-	MessageID      string
-	PermissionMode PermissionMode
-	Approval       *ApprovalManager
-	Workspace      string
-	InvokeTool     func(context.Context, string, string) (string, error)
+	ConversationID    string
+	ProjectID         string
+	RunID             string
+	MessageID         string
+	PermissionMode    PermissionMode
+	Approval          *ApprovalManager
+	Workspace         string
+	WorkspaceMode     string
+	WorkspaceBound    bool
+	ToolCeilings      map[string]ToolCeiling
+	ValidateWorkspace func(context.Context) error
+	InvokeTool        func(context.Context, string, string) (string, error)
+	Verification      *RunVerification
+}
+
+// RunVerification 只携带本实施 Run 已获确认的验证身份和命令。
+type RunVerification struct {
+	PlanID        string
+	Version       int
+	Commands      map[string]string
+	FinishContext context.Context
 }
 
 type runContextKey struct{}
@@ -34,12 +48,23 @@ func RunContextFrom(ctx context.Context) (*RunContext, bool) {
 	return rc, ok
 }
 
-// WorkspaceFrom 返回当前 Run 的工具工作区。无 Run 工作区时兼容显式构造值。
-func WorkspaceFrom(ctx context.Context, fallback string) string {
-	if rc, ok := RunContextFrom(ctx); ok && rc != nil && rc.Workspace != "" {
-		return rc.Workspace
+// WorkspaceFrom 返回当前 Run 的有效工作区与是否存在有效根。
+// 未绑定会话不会回退到应用目录；无 RunContext 时才兼容显式构造值。
+func WorkspaceFrom(ctx context.Context, fallback string) (string, bool) {
+	if rc, ok := RunContextFrom(ctx); ok && rc != nil {
+		if rc.WorkspaceMode == "unbound" {
+			return "", false
+		}
+		bound := rc.WorkspaceBound || rc.WorkspaceMode == "bound" || rc.WorkspaceMode == "legacy" || (rc.WorkspaceMode == "" && rc.Workspace != "")
+		if !bound || rc.Workspace == "" {
+			return "", false
+		}
+		return rc.Workspace, true
 	}
-	return fallback
+	if fallback == "" {
+		return "", false
+	}
+	return fallback, true
 }
 
 // PreToolHook 是工具执行前的钩子（T7 Hooks 接入点）。
@@ -52,6 +77,7 @@ type PostToolHook func(ctx context.Context, name string, input json.RawMessage, 
 // GuardedTool 包装 InvokableTool，加入审批与 Hook 链。
 type GuardedTool struct {
 	Entry
+	registry *Registry
 	preHook  PreToolHook
 	postHook PostToolHook
 }
@@ -67,12 +93,14 @@ func (r *Registry) WrapWhitelist(whitelist []string, preHook PreToolHook, postHo
 		switch {
 		case pattern == "*":
 			for n, e := range r.entries {
-				selected[n] = e
+				if !e.Disabled {
+					selected[n] = e
+				}
 			}
 		case strings.HasSuffix(pattern, "*"):
 			prefix := strings.TrimSuffix(pattern, "*")
 			for n, e := range r.entries {
-				if strings.HasPrefix(n, prefix) {
+				if !e.Disabled && strings.HasPrefix(n, prefix) {
 					selected[n] = e
 				}
 			}
@@ -81,13 +109,16 @@ func (r *Registry) WrapWhitelist(whitelist []string, preHook PreToolHook, postHo
 			if !ok {
 				return nil, fmt.Errorf("tool %q not registered", pattern)
 			}
+			if e.Disabled {
+				return nil, fmt.Errorf("tool %q is disabled", pattern)
+			}
 			selected[pattern] = e
 		}
 	}
 
 	out := make([]tool.BaseTool, 0, len(selected))
 	for _, e := range selected {
-		out = append(out, &GuardedTool{Entry: e, preHook: preHook, postHook: postHook})
+		out = append(out, &GuardedTool{Entry: e, registry: r, preHook: preHook, postHook: postHook})
 	}
 	return out, nil
 }
@@ -98,43 +129,85 @@ func (g *GuardedTool) Info(ctx context.Context) (*schema.ToolInfo, error) {
 	return g.Entry.Tool.Info(ctx)
 }
 
+func (g *GuardedTool) validate(ctx context.Context) error {
+	if g.registry != nil {
+		if err := g.registry.ValidateEntry(g.Entry); err != nil {
+			return err
+		}
+	}
+	if rc, ok := RunContextFrom(ctx); ok && rc != nil && rc.ValidateWorkspace != nil {
+		return rc.ValidateWorkspace(ctx)
+	}
+	return nil
+}
+
 // ExecuteGuarded 执行链：PreToolHook → 审批 → 原工具。
 // GuardedTool 与 PTC 桥共用此逻辑（单一事实来源）。
 func ExecuteGuarded(ctx context.Context, e Entry, argsJSON string, preHook PreToolHook) (string, error) {
+	out, _, err := executeGuarded(ctx, e, argsJSON, preHook, nil)
+	return out, err
+}
+
+func executeGuarded(ctx context.Context, e Entry, argsJSON string, preHook PreToolHook, validate func(context.Context) error) (string, bool, error) {
 	if err := ctx.Err(); err != nil {
-		return "", err
+		return "", false, err
 	}
 	rc, ok := RunContextFrom(ctx)
-	if !ok {
-		return "", fmt.Errorf("tool %s called without run context", e.Name)
+	if !ok || rc == nil {
+		return "", false, fmt.Errorf("tool %s called without run context", e.Name)
+	}
+
+	reject := func(err error) (string, bool, error) {
+		return fmt.Sprintf("[工具调用已拒绝] %v", err), false, nil
+	}
+	if validate != nil {
+		if err := validate(ctx); err != nil {
+			return reject(err)
+		}
 	}
 
 	if preHook != nil {
 		if err := preHook(ctx, e.Name, json.RawMessage(argsJSON)); err != nil {
-			return fmt.Sprintf("[被 Hook 拦截] %v", err), nil
+			return fmt.Sprintf("[被 Hook 拦截] %v", err), false, nil
+		}
+	}
+	if validate != nil {
+		if err := validate(ctx); err != nil {
+			return reject(err)
 		}
 	}
 
 	if NeedsApproval(rc.PermissionMode, e.Risk) {
-		decision, err := rc.Approval.Request(ctx, rc.ConversationID, rc.RunID, rc.MessageID, e.Name, json.RawMessage(argsJSON), e.Risk)
+		source := ApprovalSource{
+			ProjectID: rc.ProjectID, ConversationID: rc.ConversationID, RunID: rc.RunID, MessageID: rc.MessageID,
+			Workspace: rc.Workspace, WorkspaceMode: rc.WorkspaceMode,
+			ToolIdentity: e.Identity, ToolVersion: e.Version, ToolRevision: e.Revision,
+		}
+		decision, err := rc.Approval.RequestWithSource(ctx, source, e.Name, json.RawMessage(argsJSON), e.Risk)
 		if err != nil {
-			return fmt.Sprintf("[审批未完成] %v", err), nil
+			return fmt.Sprintf("[审批未完成] %v", err), false, nil
 		}
 		if !decision.Allow {
-			return "[用户拒绝了此次工具调用]", nil
+			return "[用户拒绝了此次工具调用]", false, nil
+		}
+	}
+	if validate != nil {
+		if err := validate(ctx); err != nil {
+			return reject(err)
 		}
 	}
 
 	if err := ctx.Err(); err != nil {
-		return "", err
+		return "", false, err
 	}
-	return e.Tool.InvokableRun(ctx, argsJSON)
+	out, err := e.Tool.InvokableRun(ctx, argsJSON)
+	return out, true, err
 }
 
 // InvokableRun 执行链：ExecuteGuarded（Hook→审批→执行）→ PostToolHook。
 func (g *GuardedTool) InvokableRun(ctx context.Context, argumentsInJSON string, opts ...tool.Option) (string, error) {
-	out, err := ExecuteGuarded(ctx, g.Entry, argumentsInJSON, g.preHook)
-	if g.postHook != nil {
+	out, executed, err := executeGuarded(ctx, g.Entry, argumentsInJSON, g.preHook, g.validate)
+	if executed && g.postHook != nil && ctx.Err() == nil && g.validate(ctx) == nil {
 		g.postHook(ctx, g.Name, json.RawMessage(argumentsInJSON), out, err)
 	}
 	return out, err

@@ -106,6 +106,43 @@ func TestWorktreePathAndBranch(t *testing.T) {
 	}
 }
 
+func TestWorktreeRejectsUnsupportedSourceRoot(t *testing.T) {
+	workspace := initGitRepo(t)
+	otherRoot := t.TempDir()
+	manager, _, db := newWorktreeTestManager(t, workspace)
+	if !manager.SupportsWorkspace(workspace) {
+		t.Fatal("manager should support its configured root")
+	}
+	if manager.SupportsWorkspace(otherRoot) {
+		t.Fatal("manager must reject a different project root")
+	}
+
+	bus := eventbus.New(32)
+	conversations := storage.NewConversationRepo(db)
+	messages := storage.NewMessageRepo(db)
+	modelCalls := 0
+	engine := NewEngine(EngineDeps{
+		Bus: bus, ConvRepo: conversations, MsgRepo: messages,
+		ModelFactory: func(string, string) (model.ToolCallingChatModel, error) {
+			modelCalls++
+			return &probeModel{}, nil
+		},
+	})
+	spawner := NewSubagentSpawner(engine, conversations, messages, bus)
+	spawner.UseWorktrees(manager)
+	parent := &storage.Conversation{Title: "parent", ModelID: MakeModelRef("p", "m")}
+	if err := conversations.Create(context.Background(), parent); err != nil {
+		t.Fatal(err)
+	}
+	ctx := tools.WithRunContext(context.Background(), &tools.RunContext{ConversationID: parent.ID, Workspace: otherRoot})
+	if _, err := spawner.spawnOne(ctx, taskInput{Brief: "isolated"}, spawnOptions{worktree: true}); err == nil || !strings.Contains(err.Error(), "不支持") {
+		t.Fatalf("unsupported worktree root error = %v", err)
+	}
+	if modelCalls != 0 {
+		t.Fatal("unsupported worktree root must not start a child run")
+	}
+}
+
 // TestWorktreeMergeDiscardTools 覆盖工具入口：入参解析、按 worktree ID 或任务 ID 定位、状态文案。
 func TestWorktreeMergeDiscardTools(t *testing.T) {
 	ws := initGitRepo(t)

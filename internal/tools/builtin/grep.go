@@ -36,7 +36,7 @@ func NewGrep(workspace string) (tool.InvokableTool, error) {
 		}
 
 		defer root.Close()
-		workspaceFS := root.FS()
+		workspaceFS := tools.ObserveWorkspaceFS(ctx, root.FS())
 		searchRoot := filepath.ToSlash(rel)
 		var files []string
 		info, statErr := root.Stat(rel)

@@ -26,6 +26,18 @@
   --w-color-primary: #6E56F7;
   --w-color-primary-hover: #5B43E3;
   --w-color-primary-soft: #F0EDFE;
+
+  --w-logo-tile: var(--w-color-primary-soft);
+  --w-logo-tile-border: #DCD4FC;
+  --w-logo-track: #7463A8;
+  --w-logo-tread: #D9D0FF;
+  --w-logo-neck: #534385;
+  --w-logo-body: #6E56F7;
+  --w-logo-body-edge: #5B43E3;
+  --w-logo-head: #876FE9;
+  --w-logo-visor: #3B2E73;
+  --w-logo-feature: #F0EDFE;
+
   --w-color-bg: #F7F7F8;
   --w-color-surface: #FFFFFF;
   --w-color-surface-2: #F0F0F2;
@@ -50,6 +62,14 @@
   --w-color-primary: #9D8DF1;
   --w-color-primary-hover: #B4A6F6;
   --w-color-primary-soft: #2C2852;
+
+  --w-logo-tile: #201B31;
+  --w-logo-tile-border: transparent;
+  --w-logo-track: #61538D;
+  --w-logo-tread: var(--w-color-primary-hover);
+  --w-logo-head: var(--w-color-primary);
+  --w-logo-visor: var(--w-color-primary-soft);
+
   --w-color-bg: #161617;
   --w-color-surface: #1E1E20;
   --w-color-surface-2: #262629;

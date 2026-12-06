@@ -10,6 +10,7 @@ import (
 	"walle-agent/internal/agent"
 	"walle-agent/internal/eventbus"
 	"walle-agent/internal/events"
+	"walle-agent/internal/lifecycle"
 	"walle-agent/internal/storage"
 	"walle-agent/internal/tools"
 
@@ -116,6 +117,9 @@ func TestBackgroundTaskCompletes(t *testing.T) {
 				if p.TaskID != tk.ID || p.Status != storage.TaskDone {
 					t.Fatalf("unexpected notify: %+v", p)
 				}
+				if ev.ConversationID != conv.ID || ev.RunID == "" || p.ConversationID != conv.ID || p.RunID != ev.RunID {
+					t.Fatalf("task notification source missing: event=%+v payload=%+v", ev, p)
+				}
 				if !strings.Contains(p.Summary, "后台任务第一批结果") {
 					t.Fatalf("summary missing: %q", p.Summary)
 				}
@@ -217,6 +221,33 @@ func TestTaskCancel(t *testing.T) {
 			}
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestTaskShutdownWaitsForRunCompletion(t *testing.T) {
+	started := make(chan struct{}, 1)
+	mgr, taskRepo, _, _, conv, _ := setupTaskMgr(t, &slowModel{delay: 10 * time.Second, started: started})
+	manager := lifecycle.New()
+	mgr.lifecycle = manager
+	task, err := mgr.RunBackground(context.Background(), conv.ID, "长任务", agent.MakeModelRef("p", "m"), "standard")
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("background model did not start")
+	}
+	manager.BeginStop(context.Background())
+	if err := manager.Wait(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	final, err := taskRepo.Get(context.Background(), task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if final.Status != storage.TaskError || final.ResultSummary != "应用关闭，任务执行中断" {
+		t.Fatalf("task after shutdown = %+v", final)
 	}
 }
 

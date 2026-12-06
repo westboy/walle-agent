@@ -85,10 +85,19 @@ func (m *Manager) Create(ctx context.Context, conversationID, runID, typ, title,
 
 // Update 追加新版本（version+1）并发 artifact_updated 事件；返回更新后的头记录。
 func (m *Manager) Update(ctx context.Context, artifactID, content string) (*storage.Artifact, error) {
+	return m.update(ctx, artifactID, content, "")
+}
+
+// UpdateForRun 追加新版本，并在同一事务中登记本次 Run 的固定版本引用。
+func (m *Manager) UpdateForRun(ctx context.Context, artifactID, content, runID string) (*storage.Artifact, error) {
+	return m.update(ctx, artifactID, content, runID)
+}
+
+func (m *Manager) update(ctx context.Context, artifactID, content, runID string) (*storage.Artifact, error) {
 	if strings.TrimSpace(content) == "" {
 		return nil, ErrEmptyContent
 	}
-	a, err := m.repo.UpdateContent(ctx, artifactID, content)
+	a, err := m.repo.UpdateContentForRun(ctx, artifactID, content, runID)
 	if err != nil {
 		return nil, err
 	}
@@ -99,6 +108,16 @@ func (m *Manager) Update(ctx context.Context, artifactID, content string) (*stor
 // List 返回会话的全部产物（创建时间倒序）。
 func (m *Manager) List(ctx context.Context, conversationID string) ([]storage.Artifact, error) {
 	return m.repo.ListByConversation(ctx, conversationID)
+}
+
+// Get 返回产物头记录。
+func (m *Manager) Get(ctx context.Context, id string) (*storage.Artifact, error) {
+	return m.repo.Get(ctx, id)
+}
+
+// Versions 返回产物的全部版本（按版本号升序）。
+func (m *Manager) Versions(ctx context.Context, id string) ([]storage.ArtifactVersion, error) {
+	return m.repo.Versions(ctx, id)
 }
 
 // Detail 返回产物头记录与全部版本（面板编辑/版本回切用）。

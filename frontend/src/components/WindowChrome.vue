@@ -1,9 +1,33 @@
 <template>
   <div class="window-chrome" :class="{ 'is-mac': isMac }">
     <router-link to="/" class="chrome-brand" title="返回对话">
-      <span class="chrome-logo">W</span>
+      <WalleLogo />
       <span class="chrome-name">walle</span>
     </router-link>
+    <nav class="chrome-menus" aria-label="应用菜单">
+      <n-dropdown
+        v-for="menu in menus"
+        :key="menu.id"
+        placement="bottom-start"
+        trigger="click"
+        size="small"
+        :show="openMenu === menu.id"
+        :options="menu.items"
+        @update:show="(show) => updateMenu(menu.id, show)"
+        @select="selectMenu"
+      >
+        <button
+          type="button"
+          class="chrome-menu-button"
+          aria-haspopup="menu"
+          :aria-expanded="openMenu === menu.id"
+          @keydown.down.stop.prevent="openMenu = menu.id"
+          @keydown.tab="updateMenu(menu.id, false)"
+        >
+          {{ menu.label }}
+        </button>
+      </n-dropdown>
+    </nav>
     <div class="chrome-drag" aria-hidden="true"></div>
     <div v-if="!isMac" class="window-controls" role="toolbar" aria-label="窗口控制">
       <button type="button" class="window-button" title="最小化" aria-label="最小化" @click="minimise">
@@ -20,9 +44,55 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { useMessage } from 'naive-ui'
 import { Events, System, Window } from '../api'
 import Icon from './Icon.vue'
+import WalleLogo from './WalleLogo.vue'
+
+type MenuId = 'file' | 'view'
+type MenuAction = 'new-conversation' | 'add-project' | 'search' | 'chat' | 'tasks' | 'settings'
+const props = defineProps<{
+  canCreateConversation: boolean
+  menuActions: Record<MenuAction, () => unknown>
+}>()
+
+const message = useMessage()
+const openMenu = ref<MenuId | null>(null)
+const menus = computed(() => [
+  {
+    id: 'file' as const,
+    label: '文件',
+    items: [
+      { key: 'new-conversation', label: '新建会话', disabled: !props.canCreateConversation },
+      { key: 'add-project', label: '添加项目' },
+    ],
+  },
+  {
+    id: 'view' as const,
+    label: '视图',
+    items: [
+      { key: 'search', label: '搜索' },
+      { key: 'chat', label: '对话' },
+      { key: 'tasks', label: '自动化' },
+      { key: 'settings', label: '设置' },
+    ],
+  },
+])
+
+function updateMenu(id: MenuId, show: boolean): void {
+  if (show) openMenu.value = id
+  else if (openMenu.value === id) openMenu.value = null
+}
+
+async function selectMenu(key: string | number): Promise<void> {
+  openMenu.value = null
+  try {
+    await props.menuActions[key as MenuAction]?.()
+  } catch (cause: unknown) {
+    message.error(cause instanceof Error ? cause.message : String(cause))
+  }
+}
 
 const isMac = System.IsMac()
 const maximised = ref(false)
@@ -65,18 +135,30 @@ onUnmounted(() => unsubscribers.forEach((unsubscribe) => unsubscribe()))
   text-decoration: none;
   cursor: pointer;
 }
-.chrome-logo {
-  width: 20px;
-  height: 20px;
-  display: grid;
-  place-items: center;
-  border-radius: 6px;
-  background: var(--w-color-primary);
-  color: #fff;
-  font-size: 11px;
-  font-weight: 700;
-}
 .chrome-name { font-size: 14px; font-weight: 600; }
+.chrome-menus {
+  display: flex;
+  align-items: center;
+  gap: var(--w-space-1);
+  flex-shrink: 0;
+  --wails-draggable: no-drag;
+}
+.chrome-menu-button {
+  padding: var(--w-space-1) var(--w-space-2);
+  border: 0;
+  border-radius: var(--w-radius-sm);
+  background: transparent;
+  color: var(--w-color-text-2);
+  font: inherit;
+  font-size: var(--w-font-size-sm);
+  line-height: 1.2;
+  cursor: pointer;
+}
+.chrome-menu-button:hover, .chrome-menu-button[aria-expanded="true"] {
+  background: var(--w-color-surface-2);
+  color: var(--w-color-text);
+}
+.chrome-menu-button:focus-visible { outline: 1px solid var(--w-color-primary); }
 .chrome-drag {
   flex: 1;
   height: 100%;

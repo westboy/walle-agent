@@ -34,7 +34,7 @@ func NewFileRead(workspace string) (tool.InvokableTool, error) {
 		}
 		defer root.Close()
 		data, err := root.ReadFile(rel)
-		if err != nil {
+		if err := tools.ObserveWorkspaceFile(ctx, rel, data, err); err != nil {
 			return "", fmt.Errorf("read file: %w", err)
 		}
 		if isBinary(data) {

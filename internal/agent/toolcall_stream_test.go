@@ -112,8 +112,9 @@ func TestStreamingToolCallFragments(t *testing.T) {
 
 	engine := NewEngine(EngineDeps{
 		Bus: bus, ConvRepo: convRepo, MsgRepo: msgRepo,
-		ToolReg:  toolReg,
-		Approval: tools.NewApprovalManager(bus),
+		Workspace: ws,
+		ToolReg:   toolReg,
+		Approval:  tools.NewApprovalManager(bus),
 		ModelFactory: func(providerID, modelID string) (model.ToolCallingChatModel, error) {
 			return &fragmentModel{}, nil
 		},

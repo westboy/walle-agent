@@ -11,7 +11,7 @@ import (
 )
 
 // newTestManager 搭建临时 DB + 总线 + 产物管理器。
-func newTestManager(t *testing.T) (*Manager, *storage.ArtifactRepo, *storage.ConversationRepo, *eventbus.Bus) {
+func newTestManager(t *testing.T) (*Manager, *storage.ArtifactRepo, *storage.ConversationRepo, *eventbus.Bus, *storage.DB) {
 	t.Helper()
 	dir := t.TempDir()
 	t.Setenv("WALLE_DATA_DIR", dir)
@@ -21,17 +21,20 @@ func newTestManager(t *testing.T) (*Manager, *storage.ArtifactRepo, *storage.Con
 	}
 	t.Cleanup(func() { db.Close() })
 	bus := eventbus.New(64)
-	return NewManager(storage.NewArtifactRepo(db), bus), storage.NewArtifactRepo(db), storage.NewConversationRepo(db), bus
+	return NewManager(storage.NewArtifactRepo(db), bus), storage.NewArtifactRepo(db), storage.NewConversationRepo(db), bus, db
 }
 
 // TestManagerVersioning 覆盖版本递增与事件负载契约：
 // 创建发 artifact_created{v1}，更新发 artifact_updated{version+1}。
 func TestManagerVersioning(t *testing.T) {
 	ctx := context.Background()
-	mgr, _, convRepo, bus := newTestManager(t)
+	mgr, _, convRepo, bus, db := newTestManager(t)
 	conv := &storage.Conversation{Title: "t"}
 	if err := convRepo.Create(ctx, conv); err != nil {
 		t.Fatalf("create conv: %v", err)
+	}
+	if _, err := storage.NewRunRepo(db).Prepare(ctx, storage.PrepareRunInput{RunID: "run-1", ConversationID: conv.ID, Content: "产物测试"}); err != nil {
+		t.Fatalf("create run: %v", err)
 	}
 
 	eventCh, unsub := bus.Subscribe("chat:event")
@@ -86,7 +89,7 @@ func TestManagerVersioning(t *testing.T) {
 // 空内容/非法类型拒绝；标题缺省取内容首行前 30 字。
 func TestManagerValidation(t *testing.T) {
 	ctx := context.Background()
-	mgr, _, convRepo, _ := newTestManager(t)
+	mgr, _, convRepo, _, _ := newTestManager(t)
 	conv := &storage.Conversation{Title: "t"}
 	if err := convRepo.Create(ctx, conv); err != nil {
 		t.Fatalf("create conv: %v", err)

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"walle-agent/internal/agent"
+	"walle-agent/internal/lifecycle"
 	"walle-agent/internal/storage"
 )
 
@@ -47,15 +48,25 @@ type StartGoalInput struct {
 type GoalService struct {
 	goalEngine *agent.GoalEngine
 	goalRepo   *storage.GoalRepo
+	lifecycle  *lifecycle.Manager
 }
 
 // NewGoalService 创建 GoalService。
-func NewGoalService(goalEngine *agent.GoalEngine, goalRepo *storage.GoalRepo) *GoalService {
-	return &GoalService{goalEngine: goalEngine, goalRepo: goalRepo}
+func NewGoalService(goalEngine *agent.GoalEngine, goalRepo *storage.GoalRepo, managers ...*lifecycle.Manager) *GoalService {
+	var manager *lifecycle.Manager
+	if len(managers) > 0 {
+		manager = managers[0]
+	}
+	return &GoalService{goalEngine: goalEngine, goalRepo: goalRepo, lifecycle: manager}
 }
 
 // Start 创建并启动目标（异步循环）。
 func (s *GoalService) Start(in StartGoalInput) (*GoalDTO, error) {
+	op, err := beginServiceOperation(s.lifecycle, context.Background())
+	if err != nil {
+		return nil, err
+	}
+	defer op.Done()
 	criterion := strings.TrimSpace(in.Criterion)
 	if criterion == "" {
 		return nil, errors.New("请填写用于验收的完成标准")
@@ -73,7 +84,7 @@ func (s *GoalService) Start(in StartGoalInput) (*GoalDTO, error) {
 	if in.MaxDurationMin > 0 {
 		budget.MaxDurationMs = int64(in.MaxDurationMin) * 60 * 1000
 	}
-	goal, err := s.goalEngine.StartWithOptions(context.Background(), in.ConversationID, in.Objective, criterion, budget,
+	goal, err := s.goalEngine.StartWithOptions(op.Context, in.ConversationID, in.Objective, criterion, budget,
 		agent.GoalOptions{PresetID: in.PresetID, ModelRef: in.ModelRef})
 	if err != nil {
 		return nil, err
@@ -83,12 +94,22 @@ func (s *GoalService) Start(in StartGoalInput) (*GoalDTO, error) {
 
 // Confirm 在用户核验结果后将待验收目标标为达成。
 func (s *GoalService) Confirm(goalID string) error {
-	return s.goalEngine.Confirm(context.Background(), goalID)
+	op, err := beginServiceOperation(s.lifecycle, context.Background())
+	if err != nil {
+		return err
+	}
+	defer op.Done()
+	return s.goalEngine.Confirm(op.Context, goalID)
 }
 
 // List 返回会话的全部目标（新到旧）。
 func (s *GoalService) List(conversationID string) ([]GoalDTO, error) {
-	goals, err := s.goalRepo.ListByConversation(context.Background(), conversationID)
+	op, err := beginServiceOperation(s.lifecycle, context.Background())
+	if err != nil {
+		return nil, err
+	}
+	defer op.Done()
+	goals, err := s.goalRepo.ListByConversation(op.Context, conversationID)
 	if err != nil {
 		return nil, err
 	}
@@ -101,17 +122,32 @@ func (s *GoalService) List(conversationID string) ([]GoalDTO, error) {
 
 // Pause 暂停目标。
 func (s *GoalService) Pause(goalID string) error {
-	return s.goalEngine.Pause(context.Background(), goalID)
+	op, err := beginServiceOperation(s.lifecycle, context.Background())
+	if err != nil {
+		return err
+	}
+	defer op.Done()
+	return s.goalEngine.Pause(op.Context, goalID)
 }
 
 // Resume 恢复目标。
 func (s *GoalService) Resume(goalID string) error {
-	return s.goalEngine.Resume(context.Background(), goalID)
+	op, err := beginServiceOperation(s.lifecycle, context.Background())
+	if err != nil {
+		return err
+	}
+	defer op.Done()
+	return s.goalEngine.Resume(op.Context, goalID)
 }
 
 // Cancel 取消目标。
 func (s *GoalService) Cancel(goalID string) error {
-	return s.goalEngine.Cancel(context.Background(), goalID)
+	op, err := beginServiceOperation(s.lifecycle, context.Background())
+	if err != nil {
+		return err
+	}
+	defer op.Done()
+	return s.goalEngine.Cancel(op.Context, goalID)
 }
 
 // toGoalDTO 转换并解析进度 JSON。

@@ -5,10 +5,12 @@ import (
 	"errors"
 	"testing"
 
+	"walle-agent/internal/eventbus"
+	"walle-agent/internal/events"
 	"walle-agent/internal/storage"
 )
 
-func setupWorkItemManager(t *testing.T) (*Manager, string) {
+func setupWorkItemManager(t *testing.T, bus *eventbus.Bus) (*Manager, string) {
 	t.Helper()
 	t.Setenv("WALLE_DATA_DIR", t.TempDir())
 	db, err := storage.Open()
@@ -21,11 +23,11 @@ func setupWorkItemManager(t *testing.T) (*Manager, string) {
 	if err := convRepo.Create(context.Background(), conv); err != nil {
 		t.Fatal(err)
 	}
-	return NewManager(storage.NewWorkItemRepo(db)), conv.ID
+	return NewManager(storage.NewWorkItemRepo(db), bus), conv.ID
 }
 
 func TestWorkItemLifecycle(t *testing.T) {
-	mgr, convID := setupWorkItemManager(t)
+	mgr, convID := setupWorkItemManager(t, nil)
 	ctx := context.Background()
 	const runID = "run-1"
 	item, err := mgr.Create(ctx, convID, runID, CreateInput{Subject: "实现工作项", Description: "对齐 Agent 内部任务清单", ActiveForm: "正在实现工作项"})
@@ -60,8 +62,75 @@ func TestWorkItemLifecycle(t *testing.T) {
 	}
 }
 
+func TestWorkItemPublishesOnlyPersistedChangesForItsRun(t *testing.T) {
+	ctx := context.Background()
+	bus := eventbus.New(8)
+	changes, unsubscribe := bus.Subscribe("chat:event")
+	t.Cleanup(unsubscribe)
+	mgr, conversationID := setupWorkItemManager(t, bus)
+	const runID = "run-items"
+	expectChange := func() {
+		t.Helper()
+		select {
+		case value := <-changes:
+			event, ok := value.(events.StreamEvent)
+			if !ok || event.Type != events.EventWorkItemsChanged || event.ConversationID != conversationID || event.RunID != runID || event.Payload != nil || event.MessageID != "" || event.Seq != 0 || event.Timestamp <= 0 {
+				t.Fatalf("unexpected work item notification: %+v", value)
+			}
+		default:
+			t.Fatal("missing work item notification")
+		}
+	}
+	expectNoChange := func() {
+		t.Helper()
+		select {
+		case event := <-changes:
+			t.Fatalf("unexpected notification for uncommitted change: %+v", event)
+		default:
+		}
+	}
+
+	item, err := mgr.Create(ctx, conversationID, runID, CreateInput{Subject: "结项检查"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	expectChange()
+	if stored, err := mgr.Get(ctx, runID, item.ID); err != nil || stored.Status != storage.WorkItemPending {
+		t.Fatalf("create notification had no persisted item: %+v, %v", stored, err)
+	}
+	if _, err := mgr.Update(ctx, "another-run", item.ID, UpdateInput{Status: storage.WorkItemCompleted}); !errors.Is(err, storage.ErrNotFound) {
+		t.Fatalf("cross-run update error = %v", err)
+	}
+	if err := mgr.Delete(ctx, "another-run", item.ID); !errors.Is(err, storage.ErrNotFound) {
+		t.Fatalf("cross-run deletion error = %v", err)
+	}
+	if _, err := mgr.Create(ctx, "absent-conversation", runID, CreateInput{Subject: "无所属会话"}); err == nil {
+		t.Fatal("create unexpectedly succeeded without an owning conversation")
+	}
+	expectNoChange()
+
+	if _, err := mgr.Update(ctx, runID, item.ID, UpdateInput{Status: storage.WorkItemCompleted}); err != nil {
+		t.Fatal(err)
+	}
+	expectChange()
+	if stored, err := mgr.Get(ctx, runID, item.ID); err != nil || stored.Status != storage.WorkItemCompleted {
+		t.Fatalf("update notification had no persisted result: %+v, %v", stored, err)
+	}
+	if err := mgr.Delete(ctx, runID, item.ID); err != nil {
+		t.Fatal(err)
+	}
+	expectChange()
+	if _, err := mgr.Get(ctx, runID, item.ID); !errors.Is(err, storage.ErrNotFound) {
+		t.Fatalf("delete notification still has a persisted item: %v", err)
+	}
+	if err := mgr.Delete(ctx, runID, item.ID); !errors.Is(err, storage.ErrNotFound) {
+		t.Fatalf("repeat deletion error = %v", err)
+	}
+	expectNoChange()
+}
+
 func TestWorkItemRunIsolationAndDelete(t *testing.T) {
-	mgr, convID := setupWorkItemManager(t)
+	mgr, convID := setupWorkItemManager(t, nil)
 	ctx := context.Background()
 	const runID = "run-1"
 	const otherRunID = "run-2"
@@ -94,7 +163,7 @@ func TestWorkItemRunIsolationAndDelete(t *testing.T) {
 }
 
 func TestWorkItemRejectsInvalidInput(t *testing.T) {
-	mgr, convID := setupWorkItemManager(t)
+	mgr, convID := setupWorkItemManager(t, nil)
 	ctx := context.Background()
 	if _, err := mgr.Create(ctx, convID, "", CreateInput{Subject: "任务"}); err == nil {
 		t.Fatal("expected empty run ID to be rejected")
@@ -125,7 +194,7 @@ func TestWorkItemReopenKeepsIndependentUpdatesInOriginalRun(t *testing.T) {
 		if err := storage.NewConversationRepo(db).Create(ctx, conv); err != nil {
 			t.Fatal(err)
 		}
-		mgr := NewManager(storage.NewWorkItemRepo(db))
+		mgr := NewManager(storage.NewWorkItemRepo(db), nil)
 		item, err := mgr.Create(ctx, conv.ID, originalRun, CreateInput{Subject: "本轮任务"})
 		if err != nil {
 			t.Fatal(err)
@@ -156,7 +225,7 @@ func TestWorkItemReopenKeepsIndependentUpdatesInOriginalRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	mgr := NewManager(storage.NewWorkItemRepo(db))
+	mgr := NewManager(storage.NewWorkItemRepo(db), nil)
 	item, err := mgr.Get(ctx, originalRun, id)
 	if err != nil {
 		t.Fatal(err)

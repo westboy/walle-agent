@@ -6,6 +6,8 @@
  * 生成文件勿手改；本文件是组件访问 API 的唯一入口。 */
 export {
   ChatService,
+  ProjectService,
+  PlanService,
   ConfigService,
   MemoryService,
   SkillService,
@@ -18,10 +20,15 @@ export {
   UsageService,
   IMService,
   ArtifactService,
+  RunResultService,
   CompareService,
   PingService,
   FileService,
   type ConversationDTO,
+  type ProjectDTO,
+  type PlanDTO,
+  type PlanVersionDTO,
+  type PlanRunDTO,
   type MessageDTO,
   type PartDTO,
   type PingResult,
@@ -38,6 +45,14 @@ export {
   type PresetDTO,
   type FileEntryDTO,
   type FileContentDTO,
+  type GitChangeDTO,
+  type GitChangesDTO,
+  type GitDiffDTO,
+  type RunDetailDTO,
+  type RunValidationDTO,
+  type RunFileDTO,
+  type RunArtifactDTO,
+  type RunWorkItemDTO,
 } from '../../bindings/walle-agent/internal/services/index.js'
 
 export type StreamEvent = {
@@ -50,4 +65,4 @@ export type StreamEvent = {
   timestamp: number
 }
 
-export { Events, System, Window } from '@wailsio/runtime'
+export { Dialogs, Events, System, Window } from '@wailsio/runtime'

@@ -11,8 +11,11 @@ import * as IMService from "./imservice.js";
 import * as MCPService from "./mcpservice.js";
 import * as MemoryService from "./memoryservice.js";
 import * as PingService from "./pingservice.js";
+import * as PlanService from "./planservice.js";
 import * as PluginService from "./pluginservice.js";
+import * as ProjectService from "./projectservice.js";
 import * as RAGService from "./ragservice.js";
+import * as RunResultService from "./runresultservice.js";
 import * as SkillService from "./skillservice.js";
 import * as TaskService from "./taskservice.js";
 import * as TrajectoryService from "./trajectoryservice.js";
@@ -28,8 +31,11 @@ export {
     MCPService,
     MemoryService,
     PingService,
+    PlanService,
     PluginService,
+    ProjectService,
     RAGService,
+    RunResultService,
     SkillService,
     TaskService,
     TrajectoryService,
@@ -51,6 +57,9 @@ export {
     DocumentDetailDTO,
     FileContentDTO,
     FileEntryDTO,
+    GitChangeDTO,
+    GitChangesDTO,
+    GitDiffDTO,
     GoalDTO,
     IMBindingDTO,
     IMChannelDTO,
@@ -64,11 +73,20 @@ export {
     ModelUsageDTO,
     PartDTO,
     PingResult,
+    PlanDTO,
+    PlanRunDTO,
+    PlanVersionDTO,
     PluginDTO,
     PresetDTO,
+    ProjectDTO,
     ProviderDTO,
     ProviderInput,
+    RunArtifactDTO,
+    RunDetailDTO,
     RunEventDTO,
+    RunFileDTO,
+    RunValidationDTO,
+    RunWorkItemDTO,
     SendResult,
     SetPriceInput,
     SkillDTO,

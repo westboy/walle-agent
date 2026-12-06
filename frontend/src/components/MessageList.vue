@@ -3,7 +3,7 @@
 <template>
   <div class="message-list-wrap">
     <ConversationMinimap :messages="messages" :conversation-id="conversationId" />
-    <div ref="scrollEl" class="message-list" @scroll="updateBottomFade">
+    <div ref="scrollEl" class="message-list" @scroll="onScroll">
       <div ref="innerEl" class="inner">
         <div
           v-for="m in messages"
@@ -31,12 +31,20 @@ import UserMessage from './UserMessage.vue'
 import AssistantMessage from './AssistantMessage.vue'
 import ConversationMinimap from './ConversationMinimap.vue'
 import type { MessageDTO } from '@/api'
+import { useWorkspaceStore } from '@/stores/workspace'
 
 const props = defineProps<{ messages: MessageDTO[]; sending: boolean; conversationId: string | null }>()
+const workspaceStore = useWorkspaceStore()
 const scrollEl = ref<HTMLElement>()
 const innerEl = ref<HTMLElement>()
 const showBottomFade = ref(false)
 let resizeObserver: ResizeObserver | undefined
+let restoredConversation: string | null = null
+
+function onScroll(): void {
+  updateBottomFade()
+  if (scrollEl.value) workspaceStore.setMessageScrollTop(scrollEl.value.scrollTop)
+}
 
 function updateBottomFade() {
   const el = scrollEl.value
@@ -51,16 +59,29 @@ function updateBottomFade() {
 
 // 新消息/流式时自动滚底（用户在手动浏览时不打扰）
 watch(
-  () => props.messages.map((m) => m.id + m.parts.length).join(),
+  [() => props.messages.map((m) => m.id + m.parts.length).join(), () => workspaceStore.stateKey],
   async () => {
+    if (props.messages.length === 0) return
     await nextTick()
     const el = scrollEl.value
-    if (el) el.scrollTop = el.scrollHeight
+    if (!el) return
+    if (restoredConversation !== props.conversationId) {
+      el.scrollTop = workspaceStore.state.messageScrollTop
+      restoredConversation = props.conversationId
+    } else {
+      el.scrollTop = el.scrollHeight
+    }
     updateBottomFade()
   },
 )
 
-onMounted(() => {
+onMounted(async () => {
+  await nextTick()
+  if (props.messages.length > 0 && restoredConversation !== props.conversationId) {
+    if (scrollEl.value) scrollEl.value.scrollTop = workspaceStore.state.messageScrollTop
+    restoredConversation = props.conversationId
+    updateBottomFade()
+  }
   resizeObserver = new ResizeObserver(updateBottomFade)
   if (scrollEl.value) resizeObserver.observe(scrollEl.value)
   if (innerEl.value) resizeObserver.observe(innerEl.value)

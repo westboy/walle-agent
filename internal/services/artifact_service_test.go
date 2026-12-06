@@ -36,7 +36,7 @@ func TestArtifactServiceDTO(t *testing.T) {
 	}
 
 	// 更新 → v2
-	updated, err := svc.UpdateContent(dto.ID, "func main() { println(1) }")
+	updated, err := svc.UpdateContent(conv.ID, dto.ID, "func main() { println(1) }")
 	if err != nil {
 		t.Fatalf("update: %v", err)
 	}
@@ -45,7 +45,7 @@ func TestArtifactServiceDTO(t *testing.T) {
 	}
 
 	// 版本列表（升序、含内容）
-	versions, err := svc.GetVersions(dto.ID)
+	versions, err := svc.GetVersions(conv.ID, dto.ID)
 	if err != nil {
 		t.Fatalf("get versions: %v", err)
 	}
@@ -54,7 +54,7 @@ func TestArtifactServiceDTO(t *testing.T) {
 	}
 
 	// 详情（头记录 + 版本）
-	detail, err := svc.GetDetail(dto.ID)
+	detail, err := svc.GetDetail(conv.ID, dto.ID)
 	if err != nil {
 		t.Fatalf("get detail: %v", err)
 	}
@@ -67,10 +67,10 @@ func TestArtifactServiceDTO(t *testing.T) {
 	if err != nil || len(list) != 1 || list[0].ID != dto.ID {
 		t.Fatalf("list: %v %+v", err, list)
 	}
-	if err := svc.Delete(dto.ID); err != nil {
+	if err := svc.Delete(conv.ID, dto.ID); err != nil {
 		t.Fatalf("delete: %v", err)
 	}
-	if _, err := svc.GetDetail(dto.ID); err != storage.ErrNotFound {
+	if _, err := svc.GetDetail(conv.ID, dto.ID); err != storage.ErrNotFound {
 		t.Fatalf("expected ErrNotFound after delete, got %v", err)
 	}
 }

@@ -35,12 +35,17 @@ type (
 // ArtifactService 产物面板 API（M5 T6）：列表/详情/新建/更新/版本/删除。
 // 只做编排，业务规则（类型白名单、标题派生、版本递增）在 artifact.Manager。
 type ArtifactService struct {
-	mgr *artifact.Manager
+	mgr     *artifact.Manager
+	msgRepo *storage.MessageRepo
 }
 
 // NewArtifactService 创建 ArtifactService。
-func NewArtifactService(mgr *artifact.Manager) *ArtifactService {
-	return &ArtifactService{mgr: mgr}
+func NewArtifactService(mgr *artifact.Manager, messageRepos ...*storage.MessageRepo) *ArtifactService {
+	var messageRepo *storage.MessageRepo
+	if len(messageRepos) > 0 {
+		messageRepo = messageRepos[0]
+	}
+	return &ArtifactService{mgr: mgr, msgRepo: messageRepo}
 }
 
 // ListByConversation 返回会话的全部产物（创建时间倒序）。
@@ -56,9 +61,13 @@ func (s *ArtifactService) ListByConversation(conversationID string) ([]ArtifactD
 	return out, nil
 }
 
-// GetDetail 返回产物与全部版本；不存在返回 storage.ErrNotFound。
-func (s *ArtifactService) GetDetail(id string) (*ArtifactDetailDTO, error) {
-	a, versions, err := s.mgr.Detail(context.Background(), id)
+// GetDetail 返回会话范围内的产物与全部版本；不存在返回 storage.ErrNotFound。
+func (s *ArtifactService) GetDetail(conversationID, id string) (*ArtifactDetailDTO, error) {
+	a, err := s.authorizeArtifact(context.Background(), conversationID, id)
+	if err != nil {
+		return nil, err
+	}
+	versions, err := s.mgr.Versions(context.Background(), id)
 	if err != nil {
 		return nil, err
 	}
@@ -84,8 +93,11 @@ func (s *ArtifactService) SaveNew(conversationID, title, artifactType, content s
 	return &dto, nil
 }
 
-// UpdateContent 更新产物内容（生成新版本）；返回更新后的产物。
-func (s *ArtifactService) UpdateContent(artifactID, content string) (*ArtifactDTO, error) {
+// UpdateContent 更新会话范围内的产物内容（生成新版本）；返回更新后的产物。
+func (s *ArtifactService) UpdateContent(conversationID, artifactID, content string) (*ArtifactDTO, error) {
+	if _, err := s.authorizeArtifact(context.Background(), conversationID, artifactID); err != nil {
+		return nil, err
+	}
 	a, err := s.mgr.Update(context.Background(), artifactID, content)
 	if err != nil {
 		return nil, err
@@ -94,9 +106,12 @@ func (s *ArtifactService) UpdateContent(artifactID, content string) (*ArtifactDT
 	return &dto, nil
 }
 
-// GetVersions 返回产物的全部版本（按版本号升序）。
-func (s *ArtifactService) GetVersions(artifactID string) ([]ArtifactVersionDTO, error) {
-	_, versions, err := s.mgr.Detail(context.Background(), artifactID)
+// GetVersions 返回会话范围内的产物全部版本（按版本号升序）。
+func (s *ArtifactService) GetVersions(conversationID, artifactID string) ([]ArtifactVersionDTO, error) {
+	if _, err := s.authorizeArtifact(context.Background(), conversationID, artifactID); err != nil {
+		return nil, err
+	}
+	versions, err := s.mgr.Versions(context.Background(), artifactID)
 	if err != nil {
 		return nil, err
 	}
@@ -111,9 +126,32 @@ func (s *ArtifactService) GetVersions(artifactID string) ([]ArtifactVersionDTO, 
 	return out, nil
 }
 
-// Delete 删除产物（级联版本）。
-func (s *ArtifactService) Delete(id string) error {
+// Delete 删除会话范围内的产物（级联版本）。
+func (s *ArtifactService) Delete(conversationID, id string) error {
+	if _, err := s.authorizeArtifact(context.Background(), conversationID, id); err != nil {
+		return err
+	}
 	return s.mgr.Delete(context.Background(), id)
+}
+
+func (s *ArtifactService) authorizeArtifact(ctx context.Context, conversationID, artifactID string) (*storage.Artifact, error) {
+	if conversationID == "" || artifactID == "" {
+		return nil, storage.ErrNotFound
+	}
+	a, err := s.mgr.Get(ctx, artifactID)
+	if err != nil {
+		return nil, err
+	}
+	if a.ConversationID == conversationID {
+		return a, nil
+	}
+	if a.RunID != "" && s.msgRepo != nil {
+		linked, err := s.msgRepo.HasRunReference(ctx, conversationID, a.RunID)
+		if err == nil && linked {
+			return a, nil
+		}
+	}
+	return nil, storage.ErrNotFound
 }
 
 // toArtifactDTO 产物实体转 DTO。

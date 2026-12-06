@@ -2,8 +2,12 @@
  * 内容预览（Markdown 消毒渲染 / 代码等宽 / HTML sandbox 隔离）+ 编辑保存（生成新版本）+ 删除。
  * 由 MainLayout 以 props 挂载（conversationId 跟随活跃会话）。 */
 <template>
-  <n-drawer v-model:show="visible" :width="480" placement="right">
-    <n-drawer-content :title="`产物（Artifacts）${props.conversationId ? '' : '· 无会话'}`">
+  <component
+    :is="embedded ? 'div' : 'n-drawer'"
+    v-bind="embedded ? { class: 'artifacts-embedded' } : { show: visible, width: 480, placement: 'right' }"
+    @update:show="(value) => { if (!embedded) visible = value }"
+  >
+    <component :is="embedded ? 'div' : 'n-drawer-content'" v-bind="embedded ? {} : { title: `产物（Artifacts）${props.conversationId ? '' : '· 无会话'}` }" class="artifacts-panel-body">
       <template v-if="props.conversationId">
         <div class="artifacts">
           <div class="list-head">
@@ -77,8 +81,8 @@
         </div>
       </template>
       <p v-else class="empty">选择或创建一个会话后查看其产物。</p>
-    </n-drawer-content>
-  </n-drawer>
+    </component>
+  </component>
 </template>
 
 <script setup lang="ts">
@@ -87,8 +91,11 @@ import { useMessage } from 'naive-ui'
 import { ArtifactService } from '@/api'
 import { renderMarkdown } from '@/composables/useMarkdown'
 
-const props = defineProps<{ modelValue: boolean; conversationId: string | null }>()
-const emit = defineEmits<{ (e: 'update:modelValue', v: boolean): void }>()
+const props = defineProps<{ modelValue: boolean; conversationId: string | null; embedded?: boolean; artifactId?: string | null; version?: number }>()
+const emit = defineEmits<{
+  (e: 'update:modelValue', v: boolean): void
+  (e: 'open-artifact', id: string): void
+}>()
 
 const message = useMessage()
 
@@ -121,15 +128,17 @@ const renderedPreview = computed(() =>
   detail.value?.artifact.type === 'markdown' ? renderMarkdown(viewingContent.value) : '',
 )
 
-watch(visible, async (v) => {
-  if (v && props.conversationId) await reload()
-})
-
 watch(() => props.conversationId, () => {
   currentId.value = null
   detail.value = null
   if (visible.value && props.conversationId) void reload()
 })
+
+watch([visible, () => props.artifactId, () => props.version], async ([isVisible, artifactId]) => {
+  if (!isVisible || !props.conversationId) return
+  if (!list.value.length) await reload()
+  if (artifactId) await select(artifactId, props.version)
+}, { immediate: true })
 
 async function reload() {
   if (!props.conversationId) return
@@ -141,14 +150,16 @@ async function reload() {
   }
 }
 
-async function select(id: string) {
-  if (currentId.value === id) return
+async function select(id: string, requestedVersion?: number) {
+  if (currentId.value === id && requestedVersion === undefined) return
   currentId.value = id
   mode.value = 'preview'
-  const d = await ArtifactService.GetDetail(id)
+  if (!props.conversationId) return
+  const d = await ArtifactService.GetDetail(props.conversationId, id)
   detail.value = d
-  viewingVersion.value = d?.artifact.currentVersion ?? 0
+  viewingVersion.value = requestedVersion ?? d?.artifact.currentVersion ?? 0
   editContent.value = (d?.versions ?? []).find((v) => v.version === viewingVersion.value)?.content ?? ''
+  emit('open-artifact', id)
 }
 
 function onVersionChange(version: number) {
@@ -160,10 +171,11 @@ async function save() {
   if (!detail.value) return
   saving.value = true
   try {
-    const updated = await ArtifactService.UpdateContent(detail.value.artifact.id, editContent.value)
+    if (!props.conversationId) return
+    const updated = await ArtifactService.UpdateContent(props.conversationId, detail.value.artifact.id, editContent.value)
     await reload()
     if (updated) {
-      detail.value = await ArtifactService.GetDetail(updated.id)
+      detail.value = await ArtifactService.GetDetail(props.conversationId, updated.id)
       viewingVersion.value = updated.currentVersion
     }
     message.success(`已保存为 v${updated?.currentVersion ?? ''}`)
@@ -177,7 +189,8 @@ async function save() {
 async function remove(a: ArtifactItem) {
   if (!window.confirm(`删除产物「${a.title}」？其全部版本将一并删除。`)) return
   try {
-    await ArtifactService.Delete(a.id)
+    if (!props.conversationId) return
+    await ArtifactService.Delete(props.conversationId, a.id)
     if (currentId.value === a.id) {
       currentId.value = null
       detail.value = null
@@ -190,6 +203,8 @@ async function remove(a: ArtifactItem) {
 </script>
 
 <style scoped>
+.artifacts-embedded { height: 100%; min-height: 0; }
+.artifacts-panel-body { height: 100%; min-height: 0; overflow: auto; padding: var(--w-space-3); }
 .artifacts { display: flex; flex-direction: column; gap: var(--w-space-1); }
 .list-head { display: flex; justify-content: flex-end; }
 .empty { color: var(--w-color-text-3); font-size: var(--w-font-size-sm); line-height: var(--w-line-height); }
@@ -204,6 +219,7 @@ async function remove(a: ArtifactItem) {
 .version-select { width: 220px; }
 .stale-note { color: var(--w-color-warning); font-size: var(--w-font-size-sm); }
 .preview { max-height: calc(100vh - 220px); overflow-y: auto; }
+.artifacts-embedded .preview { max-height: none; }
 .code-view pre {
   font-family: var(--w-font-mono); font-size: var(--w-font-size-sm);
   white-space: pre-wrap; word-break: break-word;

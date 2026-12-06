@@ -30,6 +30,8 @@
 | **可观测** | 运行轨迹回放 · token 与成本统计 |
 | **产物** | Artifacts 面板：文档/代码/HTML 版本化存储与实时预览 |
 | **文件** | 工作区文件树：目录浏览 + 只读文本预览 + 分段加载 |
+| **项目与计划** | 本地项目绑定 · 原会话只读计划生成与细化 · 不可变计划版本 · 显式确认后实施 · 基线/配置过期复核 |
+| **右侧工作区** | 文件、当前 Git 变更、产物版本与 Run 执行结果同栏审阅 · 拖宽/折叠 · 窄窗切换 · 会话级标签与草稿恢复 |
 | **双形态** | GUI（Wails v3）+ CLI（`serve` / `run` headless 单次执行） |
 
 ---
@@ -81,7 +83,7 @@ bash scripts/build.sh                     # 三平台打包
 ./bin/walle-cli.exe run --prompt "总结当前目录结构"   # Headless 单次执行，流式输出后退出
 ```
 
-`run` 选项：`--model providerID::modelID`（缺省取第一个可用模型）、`--preset` 运行预设 ID（默认 `auto`）。
+`run` 选项：`--model providerID::modelID`（缺省取第一个可用模型）、`--preset` 运行预设 ID（默认 `auto`）、`--workspace` 显式绑定本地工作目录。
 
 **首次使用**
 
@@ -103,6 +105,10 @@ walle-agent/
 │   ├── services/               # Wails Services（编排层）
 │   ├── agent/                  # Agent 运行时：Engine / Goal / 子智能体 / 预设
 │   ├── app/                    # 应用装配：依赖创建与生命周期
+│   ├── lifecycle/              # 应用 Operation 登记、取消与停机等待
+│   ├── workspace/              # 项目绑定、目录规范化与会话有效根
+│   ├── plan/                   # 计划版本、基线复核与实施配置快照
+│   ├── gitdiff/                # 会话根限定的当前 Git 变更与逐文件 diff
 │   ├── provider/               # 模型 Provider 注册表与端点模板
 │   ├── tools/                  # 工具框架：注册表 / 审批 / 守卫（builtin/ 内置工具）
 │   ├── hooks/  skills/  memory/# 声明式扩展与记忆

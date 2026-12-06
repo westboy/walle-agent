@@ -2,34 +2,48 @@ package builtin
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"os"
 	"os/exec"
 	"runtime"
 	"strings"
 	"time"
 
+	"walle-agent/internal/storage"
 	"walle-agent/internal/tools"
 
 	"github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/components/tool/utils"
+	"github.com/cloudwego/eino/compose"
+	"github.com/google/uuid"
 )
 
 type shellExecInput struct {
-	Command string `json:"command" jsonschema_description:"要执行的 shell 命令"`
-	Timeout int    `json:"timeout" jsonschema_description:"超时秒数（默认 60，最大 300）"`
+	Command          string `json:"command" jsonschema_description:"要执行的 shell 命令"`
+	Timeout          int    `json:"timeout" jsonschema_description:"超时秒数（默认 60，最大 300）"`
+	ValidationItemID string `json:"validationItemId,omitempty" jsonschema_description:"实施计划中的验证项 ID；填入时命令必须逐字匹配当前已确认的验证动作"`
 }
 
 const (
-	maxShellTimeout  = 300
-	maxShellOutput   = 64 * 1024
-	defaultShellTime = 60
+	maxShellTimeout         = 300
+	maxShellOutput          = 64 * 1024
+	defaultShellTime        = 60
+	validationFinishTimeout = 5 * time.Second
 )
 
-// NewShellExec 创建 shell_exec 工具（高风险）。
-// cwd 限定 workspace；Windows 走 cmd /c，其他平台 sh -c。
-// NewShellExec 创建 shell_exec 工具（高风险）：在 workspace 内执行 shell，超时强杀、输出限长。
+// ShellValidationRecorder 保存真实命令执行证据，独立于诊断轨迹。
+type ShellValidationRecorder interface {
+	StartValidation(context.Context, *storage.RunValidation) error
+	FinishValidation(context.Context, string, string, *int, string) error
+}
+
+// NewShellExec 创建以有效工作区为启动目录的高风险 Shell 工具。
 func NewShellExec(workspace string) (tool.InvokableTool, error) {
+	return NewShellExecWithRecorder(workspace, nil)
+}
+
+// NewShellExecWithRecorder 为匹配已确认验证项的命令保存执行证据。
+func NewShellExecWithRecorder(workspace string, recorder ShellValidationRecorder) (tool.InvokableTool, error) {
 	return utils.InferTool("shell_exec", "在 workspace 目录下执行 shell 命令，返回合并的 stdout/stderr。用于构建、测试、运行脚本等。", func(ctx context.Context, in shellExecInput) (string, error) {
 		if strings.TrimSpace(in.Command) == "" {
 			return "", fmt.Errorf("command is required")
@@ -52,16 +66,44 @@ func NewShellExec(workspace string) (tool.InvokableTool, error) {
 		} else {
 			cmd = exec.CommandContext(runCtx, "sh", "-c", in.Command)
 		}
-		cmd.Dir = tools.WorkspaceFrom(ctx, workspace)
+		workspaceDir, ok := tools.WorkspaceFrom(ctx, workspace)
+		if !ok || workspaceDir == "" {
+			return "", fmt.Errorf("conversation workspace is not bound")
+		}
+		cmd.Dir = workspaceDir
+
+		validation, finishCtx, err := shellValidation(ctx, in)
+		if err != nil {
+			return "", err
+		}
+		if validation != nil {
+			if recorder == nil {
+				return "", errors.New("验证结果存储不可用，命令未执行")
+			}
+			if err := recorder.StartValidation(runCtx, validation); err != nil {
+				return "", fmt.Errorf("登记验证失败，命令未执行: %w", err)
+			}
+		}
 
 		out, err := cmd.CombinedOutput()
 		result := string(out)
 		if len(result) > maxShellOutput {
 			result = result[:maxShellOutput] + fmt.Sprintf("\n（输出超过 %d 字节已截断）", maxShellOutput)
 		}
+		if validation != nil {
+			status, exitCode, summary := shellValidationOutcome(runCtx, cmd, err)
+			writeCtx, stop := context.WithTimeout(finishCtx, validationFinishTimeout)
+			defer stop()
+			if recordErr := recorder.FinishValidation(writeCtx, validation.ID, status, exitCode, summary); recordErr != nil {
+				return "", fmt.Errorf("无法保存命令验证结果，请查看待核验记录: %w", recordErr)
+			}
+		}
 
 		if runCtx.Err() == context.DeadlineExceeded {
 			return result, fmt.Errorf("command timed out after %ds", timeout)
+		}
+		if err != nil && errors.Is(runCtx.Err(), context.Canceled) {
+			return result, context.Canceled
 		}
 		// 非零退出不作为 error 返回：退出码写入输出文本，让模型看到失败并自行调整，
 		// 避免一次命令失败中断整个 Agent 运行（ADK 会把工具 error 当作运行错误）。
@@ -78,5 +120,67 @@ func NewShellExec(workspace string) (tool.InvokableTool, error) {
 	})
 }
 
-// 平台相关：exec.Command 需要 os/exec（已引入）
-var _ = os.Getenv
+func shellValidation(ctx context.Context, in shellExecInput) (*storage.RunValidation, context.Context, error) {
+	itemID := strings.TrimSpace(in.ValidationItemID)
+	run, ok := tools.RunContextFrom(ctx)
+	if !ok || run == nil || run.Verification == nil || run.RunID == "" {
+		if itemID != "" {
+			return nil, nil, errors.New("当前 Run 没有已确认的验证项")
+		}
+		return nil, nil, nil
+	}
+	verification := run.Verification
+	if itemID != "" {
+		// 比较实际送给 Shell 的同一字符串，保留参数、引号和换行的语义。
+		if action, exists := verification.Commands[itemID]; !exists || action != in.Command {
+			return nil, nil, errors.New("命令与已确认验证项不一致，命令未执行")
+		}
+	} else {
+		for id, action := range verification.Commands {
+			if action != in.Command {
+				continue
+			}
+			if itemID != "" {
+				return nil, nil, errors.New("命令对应多个验证项，请指定 validationItemId")
+			}
+			itemID = id
+		}
+		if itemID == "" {
+			return nil, nil, nil
+		}
+	}
+	callID := compose.GetToolCallID(ctx)
+	if callID == "" {
+		callID = uuid.NewString()
+	}
+	finishCtx := verification.FinishContext
+	if finishCtx == nil {
+		finishCtx = context.WithoutCancel(ctx)
+	}
+	return &storage.RunValidation{
+		RunID: run.RunID, PlanID: verification.PlanID, PlanVersion: verification.Version,
+		ItemID: itemID, Action: "shell_exec", CallID: callID,
+	}, finishCtx, nil
+}
+
+func shellValidationOutcome(ctx context.Context, cmd *exec.Cmd, err error) (string, *int, string) {
+	if err == nil {
+		code := 0
+		return storage.ValidationPassed, &code, "命令正常退出"
+	}
+	if ctx.Err() == context.Canceled {
+		return storage.ValidationCancelled, nil, "命令执行已取消，效果待核验"
+	}
+	if ctx.Err() == context.DeadlineExceeded {
+		return storage.ValidationUnknown, nil, "命令超时，效果待核验"
+	}
+	if cmd.Process == nil {
+		return storage.ValidationFailed, nil, "无法启动验证命令"
+	}
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) && exitErr.ExitCode() >= 0 {
+		code := exitErr.ExitCode()
+		return storage.ValidationFailed, &code, "命令非零退出"
+	}
+	return storage.ValidationUnknown, nil, "无法确定命令的退出结果"
+}

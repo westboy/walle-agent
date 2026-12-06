@@ -30,10 +30,17 @@
           <span class="page-section-hint">{{ g.hint }}</span>
         </div>
         <div class="list-rows">
-          <div v-for="t in g.items" :key="t.id" class="list-row task-row">
+          <div
+            v-for="t in g.items"
+            :id="`task-${t.id}`"
+            :key="t.id"
+            class="list-row task-row"
+            :class="{ 'notification-target': notificationTaskId === t.id }"
+          >
             <div class="task-main">
               <div class="task-tags">
                 <n-tag size="small" :bordered="false" :type="typeType(t.type)">{{ typeLabel(t.type) }}</n-tag>
+                <n-tag v-if="notificationTaskId === t.id" size="small" :bordered="false" type="info">通知中的任务</n-tag>
                 <n-tag v-if="t.scheduleActive && t.status !== 'running'" size="small" :bordered="false" type="info">周期已启用</n-tag>
                 <n-tag size="small" :bordered="false" :type="statusType(t.status)">{{ t.scheduleActive && t.finishedAt && t.status !== 'running' ? '上次' : '' }}{{ statusLabel(t.status) }}</n-tag>
                 <span v-if="t.scheduleCron" class="cron">{{ t.scheduleCron }}</span>
@@ -51,6 +58,7 @@
               <n-button v-if="t.scheduleActive || t.status === 'running' || t.status === 'pending'" size="tiny" @click="cancel(t.id)">
                 {{ t.scheduleActive ? '停止计划' : '取消' }}
               </n-button>
+              <n-button v-if="t.conversationId" size="tiny" @click="viewSource(t)">查看来源</n-button>
               <n-button size="tiny" quaternary type="error" @click="remove(t.id)">删除</n-button>
             </div>
           </div>
@@ -99,10 +107,12 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import { useMessage } from 'naive-ui'
 import { useConversationStore } from '@/stores/conversation'
 import { useTaskStore } from '@/stores/task'
+import { useTaskSource } from '@/composables/useTaskSource'
 import { ConfigService, type PresetDTO, type TaskDTO } from '@/api'
 import Icon from '@/components/Icon.vue'
 import PageHeader from '@/components/PageHeader.vue'
@@ -110,8 +120,12 @@ import EmptyState from '@/components/EmptyState.vue'
 
 const convStore = useConversationStore()
 const taskStore = useTaskStore()
+const { openTaskSource } = useTaskSource()
+const route = useRoute()
 const message = useMessage()
 const tasks = computed(() => taskStore.tasks)
+const notificationTaskId = computed(() => typeof route.query.taskId === 'string' ? route.query.taskId : '')
+const hasNotificationTask = computed(() => tasks.value.some((task) => task.id === notificationTaskId.value))
 const presets = ref<PresetDTO[]>([])
 const filter = ref('')
 
@@ -206,6 +220,15 @@ async function remove(id: string) {
   }
 }
 
+async function viewSource(task: TaskDTO) {
+  if (!task.conversationId) return
+  try {
+    await openTaskSource(task.conversationId, task.runId)
+  } catch (cause: unknown) {
+    message.error(cause instanceof Error ? cause.message : '无法打开任务来源')
+  }
+}
+
 async function create() {
   const { conversationId, presetId, prompt, type, cron, runAt } = form.value
   if (!conversationId || !canCreate.value) return
@@ -239,7 +262,24 @@ function statusLabel(s: string) {
   return s === 'done' ? '已完成' : s === 'error' ? '失败' : s === 'running' ? '执行中' : s === 'cancelled' ? '已取消' : '待触发'
 }
 
-onMounted(reload)
+function scrollToNotificationTask() {
+  const id = notificationTaskId.value
+  if (id && hasNotificationTask.value) {
+    document.getElementById(`task-${id}`)?.scrollIntoView({ block: 'nearest' })
+  }
+}
+
+onMounted(() => {
+  scrollToNotificationTask()
+  void reload()
+})
+
+watch(notificationTaskId, (id) => {
+  if (!id) return
+  filter.value = ''
+  void reload()
+})
+watch([notificationTaskId, hasNotificationTask], scrollToNotificationTask, { flush: 'post' })
 </script>
 
 <style scoped>
@@ -271,6 +311,7 @@ onMounted(reload)
 
 /* ---- 任务行：多行内容顶部对齐，操作 hover 显现（与侧栏 more 按钮同习惯） ---- */
 .task-row { align-items: flex-start; }
+.task-row.notification-target { background: var(--w-color-primary-soft); }
 .task-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: var(--w-space-1); }
 .task-tags { display: flex; align-items: center; gap: var(--w-space-2); flex-wrap: wrap; }
 .cron { font-family: var(--w-font-mono); font-size: var(--w-font-size-sm); color: var(--w-color-text-2); }

@@ -13,6 +13,7 @@ import (
 	"walle-agent/internal/agent"
 	"walle-agent/internal/eventbus"
 	"walle-agent/internal/events"
+	"walle-agent/internal/lifecycle"
 	"walle-agent/internal/storage"
 )
 
@@ -21,10 +22,12 @@ type Notifier func(title, body string)
 
 // TaskNotify 是任务完成事件的负载。
 type TaskNotify struct {
-	TaskID  string `json:"taskId"`
-	Type    string `json:"type"`
-	Status  string `json:"status"`
-	Summary string `json:"summary"`
+	TaskID         string `json:"taskId"`
+	ConversationID string `json:"conversationId"`
+	RunID          string `json:"runId"`
+	Type           string `json:"type"`
+	Status         string `json:"status"`
+	Summary        string `json:"summary"`
 }
 
 type scheduleTrigger struct {
@@ -35,18 +38,30 @@ type scheduleTrigger struct {
 // Manager 后台任务管理器：把 Agent Run 包装为可追踪的后台任务，
 // 完成时落结果摘要并发系统通知。
 type Manager struct {
-	engine   *agent.Engine
-	taskRepo *storage.TaskRepo
-	convRepo *storage.ConversationRepo
-	msgRepo  *storage.MessageRepo
-	bus      *eventbus.Bus
-	notify   Notifier
-	startMu  sync.Mutex // 使任务认领、Run 关联与取消/删除在同一进程中有序。
+	engine    *agent.Engine
+	taskRepo  *storage.TaskRepo
+	convRepo  *storage.ConversationRepo
+	msgRepo   *storage.MessageRepo
+	bus       *eventbus.Bus
+	notify    Notifier
+	lifecycle *lifecycle.Manager
+	startMu   sync.Mutex // 使任务认领、Run 关联与取消/删除在同一进程中有序。
 }
 
 // NewManager 创建任务管理器。notify 为空时只发应用内事件。
-func NewManager(engine *agent.Engine, taskRepo *storage.TaskRepo, convRepo *storage.ConversationRepo, msgRepo *storage.MessageRepo, bus *eventbus.Bus, notify Notifier) *Manager {
-	return &Manager{engine: engine, taskRepo: taskRepo, convRepo: convRepo, msgRepo: msgRepo, bus: bus, notify: notify}
+func NewManager(engine *agent.Engine, taskRepo *storage.TaskRepo, convRepo *storage.ConversationRepo, msgRepo *storage.MessageRepo, bus *eventbus.Bus, notify Notifier, managers ...*lifecycle.Manager) *Manager {
+	var manager *lifecycle.Manager
+	if len(managers) > 0 {
+		manager = managers[0]
+	}
+	return &Manager{engine: engine, taskRepo: taskRepo, convRepo: convRepo, msgRepo: msgRepo, bus: bus, notify: notify, lifecycle: manager}
+}
+
+func (m *Manager) begin(ctx context.Context) (*lifecycle.Operation, error) {
+	if m.lifecycle == nil {
+		return &lifecycle.Operation{Context: ctx, FinishContext: context.WithoutCancel(ctx)}, nil
+	}
+	return m.lifecycle.Begin(ctx)
 }
 
 // RunBackground 把一次提示词投递为后台任务（不阻塞对话）。
@@ -54,6 +69,11 @@ func (m *Manager) RunBackground(ctx context.Context, conversationID, prompt, mod
 	if strings.TrimSpace(prompt) == "" {
 		return nil, fmt.Errorf("任务提示词不能为空")
 	}
+	op, err := m.begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	ctx = op.Context
 	task := &storage.Task{
 		Type:           storage.TaskBackground,
 		Status:         storage.TaskRunning,
@@ -62,10 +82,14 @@ func (m *Manager) RunBackground(ctx context.Context, conversationID, prompt, mod
 		Prompt:         prompt,
 	}
 	if err := m.taskRepo.Create(ctx, task); err != nil {
+		op.Done()
 		return nil, err
 	}
 
-	go m.runTask(context.WithoutCancel(ctx), task.ID, modelRef, nil)
+	go func() {
+		defer op.Done()
+		m.runTaskWithOperation(op, task.ID, modelRef, nil)
+	}()
 	return task, nil
 }
 
@@ -124,8 +148,21 @@ func (m *Manager) startRun(ctx context.Context, id, modelRef string, trigger *sc
 
 // runTask 独立于界面请求等待结果，周期调度停止时以中断状态收尾。
 func (m *Manager) runTask(ctx context.Context, id, modelRef string, trigger *scheduleTrigger) {
+	op, err := m.begin(ctx)
+	if err != nil {
+		if !errors.Is(err, lifecycle.ErrStopping) {
+			log.Printf("[task] begin operation: %v", err)
+		}
+		return
+	}
+	defer op.Done()
+	m.runTaskWithOperation(op, id, modelRef, trigger)
+}
+
+func (m *Manager) runTaskWithOperation(op *lifecycle.Operation, id, modelRef string, trigger *scheduleTrigger) {
+	ctx := op.Context
 	task, assistant, done, err := m.startRun(ctx, id, modelRef, trigger)
-	finishCtx := context.WithoutCancel(ctx)
+	finishCtx := op.FinishContext
 	if err != nil {
 		if task != nil {
 			summary := "任务无法启动，请检查目标会话和模型配置"
@@ -137,26 +174,32 @@ func (m *Manager) runTask(ctx context.Context, id, modelRef string, trigger *sch
 	}
 
 	var result agent.RunResult
+	interrupted := false
 	select {
 	case result = <-done:
 	case <-ctx.Done():
+		interrupted = true
 		m.engine.Cancel(assistant.RunID)
-		m.complete(finishCtx, task, storage.TaskError, "应用关闭，任务执行中断")
-		return
+		result = <-done
 	}
 
 	status := storage.TaskDone
 	summary := "任务完成（无文本输出）"
-	switch result.Status {
-	case storage.StatusCancelled:
-		status = storage.TaskCancelled
-		summary = "任务执行已取消"
-	case storage.StatusError:
+	if interrupted {
 		status = storage.TaskError
-		summary = "任务执行失败，请查看会话中的错误信息"
-	default:
-		if output := m.assistantText(finishCtx, assistant.ID); output != "" {
-			summary = output
+		summary = "应用关闭，任务执行中断"
+	} else {
+		switch result.Status {
+		case storage.StatusCancelled:
+			status = storage.TaskCancelled
+			summary = "任务执行已取消"
+		case storage.StatusError:
+			status = storage.TaskError
+			summary = "任务执行失败，请查看会话中的错误信息"
+		default:
+			if output := m.assistantText(finishCtx, assistant.ID); output != "" {
+				summary = output
+			}
 		}
 	}
 	m.complete(finishCtx, task, status, truncate(summary, 500))
@@ -176,9 +219,14 @@ func (m *Manager) complete(ctx context.Context, task *storage.Task, status, summ
 // notifyDone 发应用内事件 + 系统通知（可被调度器复用）。
 func (m *Manager) notifyDone(task *storage.Task, status, summary string) {
 	m.bus.Publish("chat:event", events.StreamEvent{
-		Type:      events.EventTaskNotify,
-		Seq:       0,
-		Payload:   TaskNotify{TaskID: task.ID, Type: task.Type, Status: status, Summary: summary},
+		ConversationID: task.ConversationID,
+		RunID:          task.RunID,
+		Type:           events.EventTaskNotify,
+		Seq:            0,
+		Payload: TaskNotify{
+			TaskID: task.ID, ConversationID: task.ConversationID, RunID: task.RunID,
+			Type: task.Type, Status: status, Summary: summary,
+		},
 		Timestamp: time.Now().UnixMilli(),
 	})
 	if m.notify != nil {

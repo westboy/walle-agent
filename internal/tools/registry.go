@@ -4,9 +4,11 @@ package tools
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 
@@ -23,20 +25,35 @@ const (
 	RiskHigh   RiskLevel = "high"
 )
 
+var (
+	// ErrToolDisabled 表示工具当前被停用。
+	ErrToolDisabled = errors.New("tool is disabled")
+	// ErrToolRemoved 表示工具已从注册表移除。
+	ErrToolRemoved = errors.New("tool is removed")
+	// ErrToolChanged 表示工具在守卫创建后发生了同名换版或权限变化。
+	ErrToolChanged = errors.New("tool identity or permission changed")
+)
+
 // Entry 是注册表中的一项。
 // Entry 注册表中的一项工具。
 type Entry struct {
 	Name        string
 	Description string
+	Identity    string
+	Version     string
 	Risk        RiskLevel
+	Disabled    bool
 	Tool        tool.InvokableTool
+
+	Revision uint64
 }
 
 // Registry 工具注册表。
 // Registry 工具注册表（并发安全）。
 type Registry struct {
-	mu      sync.RWMutex
-	entries map[string]Entry
+	mu           sync.RWMutex
+	entries      map[string]Entry
+	nextRevision uint64
 }
 
 // NewRegistry 创建空注册表。
@@ -62,11 +79,21 @@ func (r *Registry) register(e Entry, replace bool) error {
 	if e.Risk == "" {
 		e.Risk = RiskLow
 	}
+	switch e.Risk {
+	case RiskLow, RiskMedium, RiskHigh:
+	default:
+		return fmt.Errorf("tool %q has invalid risk level %q", e.Name, e.Risk)
+	}
+	if e.Identity == "" {
+		e.Identity = e.Name
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if _, exists := r.entries[e.Name]; exists && !replace {
 		return fmt.Errorf("工具 %q 已注册", e.Name)
 	}
+	r.nextRevision++
+	e.Revision = r.nextRevision
 	r.entries[e.Name] = e
 	return nil
 }
@@ -78,6 +105,37 @@ func (r *Registry) Get(name string) (Entry, bool) {
 	defer r.mu.RUnlock()
 	e, ok := r.entries[name]
 	return e, ok
+}
+
+// SetEnabled 动态启用或停用工具，并使已有守卫失效。
+func (r *Registry) SetEnabled(name string, enabled bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	e, ok := r.entries[name]
+	if !ok || e.Disabled == !enabled {
+		return
+	}
+	e.Disabled = !enabled
+	r.nextRevision++
+	e.Revision = r.nextRevision
+	r.entries[name] = e
+}
+
+// ValidateEntry 核验守卫创建时的工具身份、版本、风险和启用状态仍然有效。
+func (r *Registry) ValidateEntry(snapshot Entry) error {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	current, ok := r.entries[snapshot.Name]
+	if !ok {
+		return ErrToolRemoved
+	}
+	if current.Disabled {
+		return ErrToolDisabled
+	}
+	if current.Revision != snapshot.Revision || current.Identity != snapshot.Identity || current.Version != snapshot.Version || current.Risk != snapshot.Risk {
+		return ErrToolChanged
+	}
+	return nil
 }
 
 // Names 返回全部已注册工具名（排序稳定）。
@@ -93,6 +151,44 @@ func (r *Registry) Names() []string {
 	return names
 }
 
+// EnabledNames 返回当前启用的工具名（排序稳定）。
+func (r *Registry) EnabledNames() []string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	names := make([]string, 0, len(r.entries))
+	for n, e := range r.entries {
+		if !e.Disabled {
+			names = append(names, n)
+		}
+	}
+	sortStrings(names)
+	return names
+}
+
+// ToolCeiling 是父 Run 允许子 Run 继承的工具身份与权限上限。
+type ToolCeiling struct {
+	Identity string
+	Version  string
+	Revision uint64
+	Risk     RiskLevel
+}
+
+// Allows 判断当前工具是否仍在父 Run 授权范围内。
+func (c ToolCeiling) Allows(e Entry) bool {
+	return c.Identity == e.Identity && c.Version == e.Version && c.Revision == e.Revision && riskRank(c.Risk) >= riskRank(e.Risk)
+}
+
+func riskRank(risk RiskLevel) int {
+	switch risk {
+	case RiskLow:
+		return 0
+	case RiskMedium:
+		return 1
+	default:
+		return 2
+	}
+}
+
 // Resolve 按白名单生成 ADK 工具集。
 // 支持 "*"（全部）与后缀通配（如 "mcp__*"）。
 // Resolve 按白名单生成 ADK 工具集；支持 "*" 与后缀通配（如 mcp__*）。
@@ -105,12 +201,14 @@ func (r *Registry) Resolve(whitelist []string) ([]tool.BaseTool, error) {
 		switch {
 		case pattern == "*":
 			for n, e := range r.entries {
-				selected[n] = e
+				if !e.Disabled {
+					selected[n] = e
+				}
 			}
 		case strings.HasSuffix(pattern, "*"):
 			prefix := strings.TrimSuffix(pattern, "*")
 			for n, e := range r.entries {
-				if strings.HasPrefix(n, prefix) {
+				if !e.Disabled && strings.HasPrefix(n, prefix) {
 					selected[n] = e
 				}
 			}
@@ -118,6 +216,9 @@ func (r *Registry) Resolve(whitelist []string) ([]tool.BaseTool, error) {
 			e, ok := r.entries[pattern]
 			if !ok {
 				return nil, fmt.Errorf("tool %q not registered", pattern)
+			}
+			if e.Disabled {
+				return nil, fmt.Errorf("tool %q is disabled", pattern)
 			}
 			selected[pattern] = e
 		}
@@ -127,6 +228,89 @@ func (r *Registry) Resolve(whitelist []string) ([]tool.BaseTool, error) {
 	for _, e := range selected {
 		out = append(out, e.Tool)
 	}
+	return out, nil
+}
+
+// WhitelistForCeilings 将白名单收敛到父 Run 的工具身份与权限上限内。
+func (r *Registry) WhitelistForCeilings(whitelist []string, ceilings map[string]ToolCeiling) ([]string, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	selected := make(map[string]Entry)
+	for _, pattern := range whitelist {
+		switch {
+		case pattern == "*":
+			for n, e := range r.entries {
+				if !e.Disabled {
+					selected[n] = e
+				}
+			}
+		case strings.HasSuffix(pattern, "*"):
+			prefix := strings.TrimSuffix(pattern, "*")
+			for n, e := range r.entries {
+				if !e.Disabled && strings.HasPrefix(n, prefix) {
+					selected[n] = e
+				}
+			}
+		default:
+			e, ok := r.entries[pattern]
+			if !ok {
+				return nil, fmt.Errorf("tool %q not registered", pattern)
+			}
+			if e.Disabled {
+				continue
+			}
+			selected[pattern] = e
+		}
+	}
+
+	out := make([]string, 0, len(selected))
+	for name, entry := range selected {
+		ceiling, ok := ceilings[name]
+		if ok && ceiling.Allows(entry) {
+			out = append(out, name)
+		}
+	}
+	sortStrings(out)
+	return out, nil
+}
+
+// SnapshotWhitelist 展开白名单并返回当前启用工具的非秘密身份快照。
+func (r *Registry) SnapshotWhitelist(whitelist []string) ([]Entry, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	selected := make(map[string]Entry)
+	for _, pattern := range whitelist {
+		switch {
+		case pattern == "*":
+			for name, entry := range r.entries {
+				if !entry.Disabled {
+					selected[name] = entry
+				}
+			}
+		case strings.HasSuffix(pattern, "*"):
+			prefix := strings.TrimSuffix(pattern, "*")
+			for name, entry := range r.entries {
+				if !entry.Disabled && strings.HasPrefix(name, prefix) {
+					selected[name] = entry
+				}
+			}
+		default:
+			entry, ok := r.entries[pattern]
+			if !ok {
+				return nil, fmt.Errorf("tool %q not registered", pattern)
+			}
+			if entry.Disabled {
+				return nil, fmt.Errorf("tool %q is disabled", pattern)
+			}
+			selected[pattern] = entry
+		}
+	}
+	out := make([]Entry, 0, len(selected))
+	for _, entry := range selected {
+		out = append(out, entry)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out, nil
 }
 
@@ -176,7 +360,11 @@ func ResolvePath(workspace, p string) (string, error) {
 
 // OpenWorkspacePath 返回限定在有效 Run 工作区内的文件根和相对路径。调用者关闭文件根。
 func OpenWorkspacePath(ctx context.Context, fallback, path string) (*os.Root, string, error) {
-	workspace, err := filepath.Abs(WorkspaceFrom(ctx, fallback))
+	workspace, ok := WorkspaceFrom(ctx, fallback)
+	if !ok || workspace == "" {
+		return nil, "", fmt.Errorf("conversation workspace is not bound")
+	}
+	workspace, err := filepath.Abs(workspace)
 	if err != nil {
 		return nil, "", err
 	}
@@ -193,6 +381,79 @@ func OpenWorkspacePath(ctx context.Context, fallback, path string) (*os.Root, st
 		return nil, "", fmt.Errorf("打开工作区: %w", err)
 	}
 	return root, rel, nil
+}
+
+var workspaceSafeTools = []string{
+	"web_fetch",
+	"load_skill",
+	"save_memory",
+	"recall_memory",
+	"knowledge_search",
+	"TaskCreate",
+	"TaskList",
+	"TaskGet",
+	"TaskUpdate",
+	"task",
+	"task_batch",
+}
+
+// WhitelistForWorkspace 将预设白名单收敛到当前目录能力。
+// 未绑定会话只保留不依赖本地目录的文本、网络与全局知识能力。
+func WhitelistForWorkspace(whitelist []string, workspaceBound bool) []string {
+	if workspaceBound {
+		return append([]string(nil), whitelist...)
+	}
+	safe := make(map[string]bool, len(workspaceSafeTools))
+	for _, name := range workspaceSafeTools {
+		safe[name] = true
+	}
+	selected := make(map[string]bool)
+	for _, pattern := range whitelist {
+		switch {
+		case pattern == "*":
+			for _, name := range workspaceSafeTools {
+				selected[name] = true
+			}
+		case strings.HasSuffix(pattern, "*"):
+			prefix := strings.TrimSuffix(pattern, "*")
+			for _, name := range workspaceSafeTools {
+				if strings.HasPrefix(name, prefix) {
+					selected[name] = true
+				}
+			}
+		default:
+			if safe[pattern] {
+				selected[pattern] = true
+			}
+		}
+	}
+	out := make([]string, 0, len(selected))
+	for _, name := range workspaceSafeTools {
+		if selected[name] {
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
+// WhitelistForRegisteredWorkspace 在目录能力过滤后再与当前注册表取交集。
+// 避免安全工具未注册时把通配白名单变成显式缺失工具。
+func (r *Registry) WhitelistForRegisteredWorkspace(whitelist []string, workspaceBound bool) []string {
+	if workspaceBound {
+		return append([]string(nil), whitelist...)
+	}
+	registered := make(map[string]bool)
+	for _, name := range r.EnabledNames() {
+		registered[name] = true
+	}
+	filtered := WhitelistForWorkspace(whitelist, false)
+	out := filtered[:0]
+	for _, name := range filtered {
+		if registered[name] {
+			out = append(out, name)
+		}
+	}
+	return out
 }
 
 // Remove 从注册表移除工具（MCP Server 断开时用）。

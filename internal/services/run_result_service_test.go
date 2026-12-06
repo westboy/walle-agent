@@ -1,0 +1,290 @@
+package services
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"walle-agent/internal/artifact"
+	"walle-agent/internal/eventbus"
+	"walle-agent/internal/storage"
+	"walle-agent/internal/tools"
+	"walle-agent/internal/tools/builtin"
+
+	"github.com/cloudwego/eino/components/tool"
+)
+
+func TestRunResultServiceEnforcesConversationAndSourceOwnership(t *testing.T) {
+	t.Setenv("WALLE_DATA_DIR", t.TempDir())
+	db, err := storage.Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+	convRepo := storage.NewConversationRepo(db)
+	msgRepo := storage.NewMessageRepo(db)
+	runRepo := storage.NewRunRepo(db)
+	resultRepo := storage.NewRunResultRepo(db)
+	artifactRepo := storage.NewArtifactRepo(db)
+	trajRepo := storage.NewTrajectoryRepo(db)
+	conversation := &storage.Conversation{Title: "来源会话"}
+	other := &storage.Conversation{Title: "其他会话"}
+	childConversation := &storage.Conversation{Title: "子会话"}
+	for _, item := range []*storage.Conversation{conversation, other, childConversation} {
+		if err := convRepo.Create(ctx, item); err != nil {
+			t.Fatal(err)
+		}
+	}
+	prepared, err := runRepo.Prepare(ctx, storage.PrepareRunInput{ConversationID: conversation.ID, Content: "执行"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	validation := &storage.RunValidation{RunID: prepared.Run.ID, ItemID: "v1", Action: "go test ./...", CallID: "call-1"}
+	if err := resultRepo.StartValidation(ctx, validation); err != nil {
+		t.Fatal(err)
+	}
+	exitCode := 0
+	if err := resultRepo.FinishValidation(ctx, validation.ID, storage.ValidationPassed, &exitCode, "通过"); err != nil {
+		t.Fatal(err)
+	}
+	if err := resultRepo.AddFile(ctx, &storage.RunFile{RunID: prepared.Run.ID, WorkspacePath: "/workspace", RelativePath: "main.go", Source: "file_write"}); err != nil {
+		t.Fatal(err)
+	}
+	artifactRecord := &storage.Artifact{ConversationID: conversation.ID, RunID: prepared.Run.ID, Title: "报告", Type: "markdown"}
+	if err := artifactRepo.Create(ctx, artifactRecord, "第一版"); err != nil {
+		t.Fatal(err)
+	}
+	service := NewRunResultService(runRepo, resultRepo, artifactRepo, msgRepo, trajRepo, storage.NewPlanRepo(db), storage.NewWorkItemRepo(db))
+	detail, err := service.GetRunDetail(conversation.ID, prepared.Run.ID)
+	if err != nil || len(detail.Validations) != 1 || len(detail.Files) != 1 || len(detail.Artifacts) != 1 || detail.Artifacts[0].Version != 1 {
+		t.Fatalf("run detail = %+v, %v", detail, err)
+	}
+	if _, err := service.GetRunDetail(other.ID, prepared.Run.ID); !errors.Is(err, storage.ErrNotFound) {
+		t.Fatalf("cross-conversation run read error = %v", err)
+	}
+	artifactService := NewArtifactService(artifact.NewManager(artifactRepo, eventbus.New(64)), msgRepo)
+	if _, err := artifactService.GetDetail(other.ID, artifactRecord.ID); !errors.Is(err, storage.ErrNotFound) {
+		t.Fatalf("cross-conversation artifact read error = %v", err)
+	}
+
+	child, err := runRepo.Prepare(ctx, storage.PrepareRunInput{
+		ConversationID: childConversation.ID, ParentRunID: prepared.Run.ID, Content: "子任务",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.GetRunDetail(conversation.ID, child.Run.ID); err != nil {
+		t.Fatalf("child run should be readable from parent conversation: %v", err)
+	}
+
+	adopted := &storage.Message{ConversationID: other.ID, Role: storage.RoleAssistant, Status: storage.StatusDone, RunID: prepared.Run.ID}
+	if err := msgRepo.Create(ctx, adopted); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.GetRunDetail(other.ID, prepared.Run.ID); err != nil {
+		t.Fatalf("compare adoption source should be readable: %v", err)
+	}
+	if _, err := artifactService.GetDetail(other.ID, artifactRecord.ID); err != nil {
+		t.Fatalf("compare adoption artifact should be readable: %v", err)
+	}
+
+	if _, err := artifactService.UpdateContent(conversation.ID, artifactRecord.ID, "第二版"); err != nil {
+		t.Fatal(err)
+	}
+	detail, err = service.GetRunDetail(conversation.ID, prepared.Run.ID)
+	if err != nil || detail.Artifacts[0].Version != 1 {
+		t.Fatalf("run must keep the original artifact version: %+v, %v", detail, err)
+	}
+
+	const legacyID = "legacy-run-without-execution-row"
+	legacy := &storage.Message{ConversationID: conversation.ID, Role: storage.RoleAssistant, Status: storage.StatusDone, RunID: legacyID}
+	if err := msgRepo.Create(ctx, legacy); err != nil {
+		t.Fatal(err)
+	}
+	comparison := &storage.Message{ConversationID: other.ID, Role: storage.RoleUser, Status: storage.StatusDone, RunID: legacyID}
+	if err := msgRepo.Create(ctx, comparison); err != nil {
+		t.Fatal(err)
+	}
+	if err := trajRepo.Append(ctx, &storage.RunEvent{RunID: legacyID, Seq: 1, Type: "delta", Payload: []byte(`{"text":"legacy output"}`)}); err != nil {
+		t.Fatal(err)
+	}
+	legacyDetail, err := service.GetRunDetail(conversation.ID, legacyID)
+	if err != nil || legacyDetail.Source != "legacy" || legacyDetail.Status != storage.RunDone || legacyDetail.CreatedAt != legacy.CreatedAt.Format("2006-01-02 15:04:05") {
+		t.Fatalf("legacy run detail = %+v, %v", legacyDetail, err)
+	}
+	if events, err := service.GetRunEvents(conversation.ID, legacyID); err != nil || len(events) != 1 {
+		t.Fatalf("legacy trace = %+v, %v", events, err)
+	}
+	if _, err := service.GetRunDetail(other.ID, legacyID); !errors.Is(err, storage.ErrNotFound) {
+		t.Fatalf("other conversation must not read legacy evidence: %v", err)
+	}
+}
+
+func TestRunResultServiceReadsActualShellEvidenceWithoutTrajectory(t *testing.T) {
+	t.Setenv("WALLE_DATA_DIR", t.TempDir())
+	workspace := t.TempDir()
+	db, err := storage.Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := db.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	ctx := context.Background()
+	planRepo := storage.NewPlanRepo(db)
+	runRepo := storage.NewRunRepo(db)
+	resultRepo := storage.NewRunResultRepo(db)
+	conversation := &storage.Conversation{Title: "计划验证"}
+	if err := storage.NewConversationRepo(db).Create(ctx, conversation); err != nil {
+		t.Fatal(err)
+	}
+	chain := &storage.Plan{ConversationID: conversation.ID, Status: storage.PlanDraft}
+	if err := planRepo.Create(ctx, chain); err != nil {
+		t.Fatal(err)
+	}
+	const structured = `{
+		"goal":"生成报告","writePaths":["report.txt"],"steps":[{"title":"生成"}],"validations":[
+			{"id":"success","name":"成功命令","action":"echo evidence-fixture","expected":"退出码为 0"},
+			{"id":"failure","name":"失败命令","action":"exit 7","expected":"退出码为 0"},
+			{"id":"cancelled","name":"取消命令","action":"echo cancelled > cancelled-marker.txt","expected":"退出码为 0"},
+			{"id":"unknown","name":"未能保存结果","action":"echo finished","expected":"退出码为 0"},
+			{"id":"untouched","name":"尚未执行","action":"echo untouched","expected":"退出码为 0"}
+		]
+	}`
+	if err := planRepo.PublishVersion(ctx, storage.PublishVersionInput{
+		PlanID: chain.ID, ExpectedVersion: 0, FromStatus: storage.PlanDraft, ToStatus: storage.PlanAwaiting,
+		Version: storage.PlanVersion{PlanID: chain.ID, Version: 1, Body: "已确认的验证", StructuredJSON: structured},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	chain, err = planRepo.Get(ctx, chain.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const runID = "test-confirmed-validation"
+	if err := planRepo.ConfirmVersion(ctx, storage.ConfirmPlanInput{
+		PlanID: chain.ID, ExpectedVersion: 1, ExpectedRevision: chain.Revision,
+		RunID: runID, ConversationID: conversation.ID, ModelRef: "p::m", EndpointID: "endpoint", PresetID: "standard",
+		WorkspacePath: workspace, WorkspaceMode: storage.WorkspaceBound, ConfigJSON: `{}`,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runRepo.ClaimPendingWithMessages(ctx, storage.ClaimPendingInput{
+		RunID: runID, ConversationID: conversation.ID, Content: "开始验证",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	trajRepo := storage.NewTrajectoryRepo(db)
+	service := NewRunResultService(runRepo, resultRepo, storage.NewArtifactRepo(db), storage.NewMessageRepo(db), trajRepo, planRepo, storage.NewWorkItemRepo(db))
+	runContext := &tools.RunContext{
+		ConversationID: conversation.ID, RunID: runID, Workspace: workspace, WorkspaceBound: true,
+		PermissionMode: tools.PermAuto,
+		Verification: &tools.RunVerification{
+			PlanID: chain.ID, Version: 1, FinishContext: ctx,
+			Commands: map[string]string{
+				"success": "echo evidence-fixture", "failure": "exit 7", "cancelled": "echo cancelled > cancelled-marker.txt",
+				"unknown": "echo finished", "untouched": "echo untouched",
+			},
+		},
+	}
+	shell := runEvidenceShell(t, workspace, resultRepo)
+	invocation := tools.WithRunContext(ctx, runContext)
+	if _, err := shell.InvokableRun(invocation, `{"command":"echo mismatched > rejected-marker.txt","validationItemId":"success"}`); err == nil {
+		t.Fatal("shell accepted a different command for the confirmed item")
+	}
+	if _, err := shell.InvokableRun(invocation, `{"command":"echo evidence-fixture","validationItemId":"success"}`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := shell.InvokableRun(invocation, `{"command":"exit 7"}`); err != nil {
+		t.Fatalf("configured shell reports nonzero exit in output: %v", err)
+	}
+	cancelCtx, cancel := context.WithCancel(invocation)
+	defer cancel()
+	cancelShell := runEvidenceShell(t, workspace, evidenceRecorder{RunResultRepo: resultRepo, afterStart: cancel})
+	if _, err := cancelShell.InvokableRun(cancelCtx, `{"command":"echo cancelled > cancelled-marker.txt","validationItemId":"cancelled"}`); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled command error = %v", err)
+	}
+	unknownShell := runEvidenceShell(t, workspace, evidenceRecorder{RunResultRepo: resultRepo, finishErr: errors.New("write unavailable")})
+	if _, err := unknownShell.InvokableRun(invocation, `{"command":"echo finished","validationItemId":"unknown"}`); err == nil {
+		t.Fatal("execution should surface failure to persist validation evidence")
+	}
+	for _, name := range []string{"rejected-marker.txt", "cancelled-marker.txt"} {
+		if _, err := os.Stat(filepath.Join(workspace, name)); !os.IsNotExist(err) {
+			t.Fatalf("command ran unexpectedly, marker %s: %v", name, err)
+		}
+	}
+
+	detail, err := service.GetRunDetail(conversation.ID, runID)
+	if err != nil || len(detail.Validations) != 5 {
+		t.Fatalf("validation details = %+v, %v", detail, err)
+	}
+	verdicts := make(map[string]RunValidationDTO, len(detail.Validations))
+	for _, validation := range detail.Validations {
+		verdicts[validation.ItemID] = validation
+	}
+	for itemID, want := range map[string]string{
+		"success": storage.ValidationPassed, "failure": storage.ValidationFailed, "cancelled": storage.ValidationCancelled,
+		"unknown": storage.ValidationUnknown, "untouched": storage.ValidationNotRun,
+	} {
+		if got := verdicts[itemID].Status; got != want {
+			t.Errorf("%s = %q, want %q", itemID, got, want)
+		}
+	}
+	for itemID, code := range map[string]int{"success": 0, "failure": 7} {
+		evidence := verdicts[itemID]
+		if evidence.ExitCode == nil || *evidence.ExitCode != code || evidence.CallID == "" || evidence.StartedAt == nil || evidence.FinishedAt == nil {
+			t.Errorf("incomplete %s evidence: %+v", itemID, evidence)
+		}
+	}
+	if verdicts["unknown"].StartedAt == nil || verdicts["unknown"].FinishedAt != nil || verdicts["untouched"].StartedAt != nil {
+		t.Fatal("unknown and unexecuted checks must retain distinct timestamps")
+	}
+	if events, err := trajRepo.ListByRun(ctx, runID); err != nil || len(events) != 0 {
+		t.Fatalf("test must remain independent of diagnostic traces: %v, %v", events, err)
+	}
+}
+
+func runEvidenceShell(t *testing.T, workspace string, recorder builtin.ShellValidationRecorder) tool.InvokableTool {
+	t.Helper()
+	shell, err := builtin.NewShellExecWithRecorder(workspace, recorder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry := tools.NewRegistry()
+	if err := registry.Register(tools.Entry{Name: "shell_exec", Tool: shell, Risk: tools.RiskHigh}); err != nil {
+		t.Fatal(err)
+	}
+	guarded, err := registry.WrapWhitelist([]string{"shell_exec"}, nil, nil)
+	if err != nil || len(guarded) != 1 {
+		t.Fatalf("shell must use the common tool guard: %v", err)
+	}
+	return guarded[0].(tool.InvokableTool)
+}
+
+type evidenceRecorder struct {
+	*storage.RunResultRepo
+	afterStart func()
+	finishErr  error
+}
+
+func (r evidenceRecorder) StartValidation(ctx context.Context, validation *storage.RunValidation) error {
+	if err := r.RunResultRepo.StartValidation(ctx, validation); err != nil {
+		return err
+	}
+	if r.afterStart != nil {
+		r.afterStart()
+	}
+	return nil
+}
+
+func (r evidenceRecorder) FinishValidation(ctx context.Context, id, status string, exitCode *int, summary string) error {
+	if r.finishErr != nil {
+		return r.finishErr
+	}
+	return r.RunResultRepo.FinishValidation(ctx, id, status, exitCode, summary)
+}

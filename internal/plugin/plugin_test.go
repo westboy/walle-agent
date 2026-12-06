@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -88,6 +89,14 @@ func TestManifestValidation(t *testing.T) {
 	}
 	if p.RiskLevel != "high" || p.TimeoutMs != 30000 || p.Runtime != "python3" {
 		t.Fatalf("bad defaults: %+v", p)
+	}
+	if _, err := parseManifest([]byte(`{"name":"x","description":"y","entry":"run.py","riskLevel":"unknown"}`), ScopeUser, "/tmp"); err == nil {
+		t.Fatal("invalid risk level should error")
+	}
+	for _, entry := range []string{"../run.py", "dir/run.py", `dir\run.py`, "/tmp/run.py"} {
+		if _, err := parseManifest([]byte(`{"name":"x","description":"y","entry":`+strconv.Quote(entry)+`}`), ScopeUser, "/tmp"); err == nil {
+			t.Fatalf("unsafe entry %q should error", entry)
+		}
 	}
 }
 

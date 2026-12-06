@@ -1,8 +1,12 @@
 /* FileTreePanel：工作区文件浏览抽屉。左侧按层级展示目录，右侧以只读
  * 等宽文本预览文件；分页加载由 File Store 统一管理。 */
 <template>
-  <n-drawer v-model:show="visible" :width="560" placement="right">
-    <n-drawer-content title="文件" class="file-drawer-content">
+  <component
+    :is="embedded ? 'div' : 'n-drawer'"
+    v-bind="embedded ? { class: 'file-embedded' } : { show: visible, width: 560, placement: 'right' }"
+    @update:show="(value) => { if (!embedded) visible = value }"
+  >
+    <component :is="embedded ? 'div' : 'n-drawer-content'" v-bind="embedded ? {} : { title: '文件' }" class="file-drawer-content">
       <div class="file-browser">
         <nav class="tree-pane" aria-label="工作区文件">
           <header class="pane-toolbar">
@@ -19,12 +23,21 @@
             </n-button>
           </header>
 
-          <p v-if="fileStore.directoryError" class="pane-error" role="alert">
+          <p v-if="workspaceError" class="pane-error" role="alert">
+            {{ workspaceError }}
+          </p>
+          <p v-else-if="fileStore.directoryError" class="pane-error" role="alert">
             {{ fileStore.directoryError }}
           </p>
 
           <div class="tree-scroll" :aria-busy="treeLoading">
-            <p v-if="treeLoading" class="state">正在加载目录…</p>
+            <div v-if="workspaceUnbound" class="state workspace-state">
+              <p>尚未选择工作目录</p>
+              <n-button size="tiny" type="primary" secondary :loading="bindingWorkspace" @click="chooseWorkspace">
+                选择工作目录
+              </n-button>
+            </div>
+            <p v-else-if="treeLoading" class="state">正在加载目录…</p>
             <p v-else-if="treeEmpty" class="state">工作区为空</p>
             <ul v-else-if="fileStore.visibleRows.length" class="tree-list">
               <li v-for="row in fileStore.visibleRows" :key="row.entry.path">
@@ -80,46 +93,82 @@
                 </div>
               </div>
             </template>
+            <p v-else-if="workspaceUnbound" class="state">选择工作目录后可预览文件</p>
             <p v-else-if="fileStore.loading" class="state">正在读取文件…</p>
             <p v-else class="state">选择一个文本文件查看内容</p>
           </div>
         </section>
       </div>
-    </n-drawer-content>
-  </n-drawer>
+    </component>
+  </component>
 </template>
 
 <script setup lang="ts">
-import { computed, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
+import { useMessage } from 'naive-ui'
 import Icon from '@/components/Icon.vue'
 import { useFileStore, type FileTreeRow } from '@/stores/file'
+import { useConversationStore } from '@/stores/conversation'
+import { useProjectStore } from '@/stores/project'
 
-const props = defineProps<{ show: boolean }>()
-const emit = defineEmits<{ (e: 'update:show', value: boolean): void }>()
+const props = defineProps<{ show: boolean; embedded?: boolean }>()
+const emit = defineEmits<{
+  (e: 'update:show', value: boolean): void
+  (e: 'open-file', path: string): void
+}>()
 
 const fileStore = useFileStore()
+const conversationStore = useConversationStore()
+const projectStore = useProjectStore()
+const message = useMessage()
+const bindingWorkspace = ref(false)
 const visible = computed({
   get: () => props.show,
   set: (value) => emit('update:show', value),
 })
 
+const activeConversation = computed(() =>
+  conversationStore.conversations.find((item) => item.id === conversationStore.activeId),
+)
+const workspaceUnbound = computed(() => activeConversation.value?.workspaceMode === 'unbound')
+const workspaceError = computed(() => activeConversation.value?.workspaceError ?? '')
 const hasRootDirectory = computed(() => fileStore.directories[''] !== undefined)
-const treeLoading = computed(() => fileStore.loading && !hasRootDirectory.value)
+const treeLoading = computed(() => !workspaceUnbound.value && !workspaceError.value && fileStore.loading && !hasRootDirectory.value)
 const treeEmpty = computed(() => hasRootDirectory.value && fileStore.visibleRows.length === 0)
 const currentName = computed(() => {
   const path = fileStore.currentFile?.path ?? ''
   return path.split('/').filter(Boolean).pop() ?? ''
 })
 const previewError = computed(() => {
-  const message = fileStore.fileError ?? ''
-  return /binary|二进制|nul|utf-?8/i.test(message)
+  const text = fileStore.fileError ?? ''
+  return /binary|二进制|nul|utf-?8/i.test(text)
     ? '该文件是二进制文件，无法进行文本预览。'
-    : message
+    : text
 })
 
-watch(visible, (show) => {
-  if (show && !hasRootDirectory.value) void fileStore.loadDirectory()
+watch([visible, () => conversationStore.activeId], ([show]) => {
+  if (show && !workspaceUnbound.value && !workspaceError.value && !hasRootDirectory.value) {
+    void fileStore.loadDirectory()
+  }
 }, { immediate: true })
+
+async function chooseWorkspace(): Promise<void> {
+  const id = conversationStore.activeId
+  if (!id || bindingWorkspace.value) return
+  bindingWorkspace.value = true
+  try {
+    const updated = await projectStore.chooseAndBind(id)
+    if (!updated) return
+    const target = conversationStore.conversations.find((item) => item.id === id)
+    if (target) Object.assign(target, updated)
+    await fileStore.refresh()
+    message.success('工作目录已绑定')
+  } catch (error: unknown) {
+    message.error(error instanceof Error ? error.message : '选择工作目录失败')
+  } finally {
+    bindingWorkspace.value = false
+  }
+}
 
 function treeIndent(row: FileTreeRow): Record<string, string> {
   return { '--tree-indent': `${row.depth * 12}px` }
@@ -140,6 +189,7 @@ async function onEntryClick(entry: FileTreeRow['entry']): Promise<void> {
     return
   }
   await fileStore.openFile(entry.path)
+  emit('open-file', entry.path)
 }
 
 async function onRefresh(): Promise<void> {
@@ -154,7 +204,8 @@ function formatSize(bytes: number): string {
 </script>
 
 <style scoped>
-.file-drawer-content { display: flex; flex-direction: column; height: 100%; }
+.file-embedded { height: 100%; min-height: 0; }
+.file-drawer-content { display: flex; flex-direction: column; height: 100%; min-height: 0; }
 .file-drawer-content :deep(.n-drawer-content-content) { flex: 1; min-height: 0; overflow: hidden; }
 .file-browser {
   display: grid;
@@ -186,6 +237,8 @@ function formatSize(bytes: number): string {
   line-height: var(--w-line-height);
 }
 .tree-scroll { flex: 1; min-height: 0; overflow: auto; padding: var(--w-space-1); }
+.workspace-state { display: flex; flex-direction: column; align-items: center; gap: var(--w-space-3); text-align: center; }
+.workspace-state p { margin: 0; }
 .tree-list { list-style: none; margin: 0; padding: 0; }
 .tree-item {
   display: flex;

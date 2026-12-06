@@ -13,11 +13,12 @@
       <n-popover :show="slashOpen && filteredSlashSkills.length > 0" trigger="manual" placement="top-start" :show-arrow="false" style="padding: 0">
         <template #trigger>
           <n-input
+            ref="inputRef"
             v-model:value="text"
             type="textarea"
             :autosize="{ minRows: 2, maxRows: 8 }"
-            placeholder="输入消息，以 / 开头使用命令或技能"
-            :disabled="!canSend"
+            :placeholder="placeholder"
+            :disabled="inputDisabled"
             :bordered="false"
             class="composer-input"
             @keydown.enter.exact.prevent="onSend"
@@ -52,7 +53,7 @@
           icon="sliders"
           :label="modeLabel"
           :title="`运行模式：${modeLabel}`"
-          :disabled="sending"
+          :disabled="sending || planLocked"
           caret
           trigger-class="mode-chip"
           :items="modeMenuItems"
@@ -68,7 +69,7 @@
           size="small"
           class="model-select"
           placeholder="选择模型"
-          :disabled="sending"
+          :disabled="sending || planLocked"
         />
         <n-select
           v-else
@@ -79,7 +80,7 @@
           size="small"
           class="model-select compare-select"
           placeholder="选择 1-4 个对比模型"
-          :disabled="sending"
+          :disabled="sending || planLocked"
           :max-tag-count="1"
         />
         <n-popover
@@ -110,6 +111,9 @@
           </div>
         </n-popover>
         <span v-if="compareMode" class="compare-hint">对比 <b class="compare-count">{{ compareModels.length }}</b>/4 · 仅比较回答</span>
+        <span v-else-if="planLocked" class="composer-hint"><Icon name="clock" class="hint-icon" />计划处理中，普通发送已暂停</span>
+        <span v-else-if="refineTarget" class="composer-hint"><Icon name="edit" class="hint-icon" />补充计划 · 实施请从计划卡确认</span>
+        <span v-else-if="planAction" class="composer-hint"><Icon name="file-text" class="hint-icon" />下一条消息先出计划，确认后实施</span>
         <span v-else-if="!canSend" class="composer-hint"><Icon name="alert" class="hint-icon" />请先创建会话</span>
 
         <n-button
@@ -117,7 +121,7 @@
           type="primary"
           circle
           class="send-btn"
-          :disabled="!canSend || !text.trim() || !sendReady"
+          :disabled="!canSend || planLocked || !text.trim() || !sendReady"
           title="发送（Enter）"
           @click="onSend"
         >
@@ -132,9 +136,10 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
-import { ConfigService, SkillService, type PresetDTO } from '@/api'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { ConfigService, SkillService, type PlanDTO, type PresetDTO } from '@/api'
 import { useConfigStore } from '@/stores/config'
+import { useWorkspaceStore } from '@/stores/workspace'
 import { useGoalCreate } from '@/composables/useGoalCreate'
 import Icon from './Icon.vue'
 import ComposerMenu, { type ComposerMenuItem } from './ComposerMenu.vue'
@@ -148,16 +153,24 @@ const props = defineProps<{
   activePresetId?: string
   goalRunning?: boolean
   goalPresent?: boolean
+  activePlan?: PlanDTO | null
+  workspaceBound?: boolean
 }>()
 const emit = defineEmits<{
   (e: 'send', content: string, modelRef: string, presetId: string, reasoningEffort: string): void
   (e: 'compare', content: string, modelRefs: string[], presetId: string): void
+  (e: 'plan', content: string, modelRef: string, presetId: string): void
+  (e: 'refine', target: { planId: string; version: number }, content: string, modelRef: string, presetId: string): void
+  (e: 'choose-workspace'): void
   (e: 'cancel'): void
 }>()
 
 const configStore = useConfigStore()
+const workspaceStore = useWorkspaceStore()
 const { requestOpen: requestGoalCreate } = useGoalCreate()
-const text = ref('')
+const text = ref(workspaceStore.state.composerDraft)
+const inputRef = ref<any>(null)
+const planAction = ref(false)
 // 从 props 初始化：组件随空态/会话态切换会重挂载，watch 不会在挂载时补同步
 const modelRef = ref(props.activeModelRef || configStore.defaultModelRef)
 const reasoningEffort = ref('')
@@ -210,8 +223,33 @@ watch(
 // 对比模式比较相同提示词下的文字回答，工具在后端禁用。
 const compareMode = ref(false)
 const compareModels = ref<string[]>([])
-watch(() => props.conversationId, () => {
+const refineTarget = computed<{ planId: string; version: number } | null>(() => {
+  const plan = props.activePlan
+  if (!plan || !['awaiting', 'needs_update', 'interrupted'].includes(plan.status)) return null
+  return { planId: plan.id, version: plan.currentVersion }
+})
+const planLocked = computed(() => {
+  const plan = props.activePlan
+  return !!plan && ['draft', 'refining', 'confirmed'].includes(plan.status)
+})
+const inputDisabled = computed(() => !props.canSend || planLocked.value)
+const placeholder = computed(() => {
+  if (planLocked.value) return '计划正在处理，请等待计划卡更新'
+  if (refineTarget.value) {
+    const version = refineTarget.value.version
+    return version > 0 ? `补充计划 v${version}，Enter 提交` : '补充计划，Enter 提交'
+  }
+  if (planAction.value) return '描述要交付的结果，Enter 生成只读计划'
+  return '输入消息，以 / 开头使用命令或技能'
+})
+watch([() => props.conversationId, () => workspaceStore.stateKey], () => {
+  text.value = workspaceStore.state.composerDraft
   compareMode.value = false
+  planAction.value = false
+})
+watch(text, (value) => workspaceStore.setComposerDraft(value))
+watch(() => props.activePlan?.status, (status) => {
+  if (!status || ['done', 'cancelled'].includes(status)) planAction.value = false
 })
 
 const modelOptions = computed(() =>
@@ -305,6 +343,7 @@ function pickSlashSkill(name: string) {
 // 轨迹、产物属查看面板，不放此处——移入 ChatView 页头图标按钮
 const goalDisabledReason = computed(() => {
   if (compareMode.value) return '退出对比模式后可设定目标'
+  if (planAction.value || refineTarget.value || props.activePlan) return '请先完成或取消当前计划'
   if (presetId.value === 'plan') return '计划模式为只读，无法启动目标'
   if (props.goalPresent) return '请先完成或终止当前目标'
   if (!modelRef.value) return '请先选择模型'
@@ -313,13 +352,25 @@ const goalDisabledReason = computed(() => {
 
 const plusItems = computed<ComposerMenuItem[]>(() => [
   {
+    key: 'plan',
+    icon: 'file-text',
+    label: '计划',
+    desc: props.activePlan
+      ? '当前会话已有计划，请在计划卡继续'
+      : !props.workspaceBound
+        ? '先为当前会话选择工作目录'
+        : '下一条消息先出计划，确认后实施',
+    active: planAction.value,
+    disabled: !!props.activePlan || compareMode.value,
+  },
+  {
     key: 'goal',
     icon: 'target',
     label: '目标',
     desc: goalDisabledReason.value || '设定完成标准并持续推进',
     disabled: !!goalDisabledReason.value,
   },
-  { key: 'compare', icon: 'columns', label: '对比模式', desc: '多模型并行回答同一问题，工具不可用', active: compareMode.value },
+  { key: 'compare', icon: 'columns', label: '对比模式', desc: '多模型并行回答同一问题，工具不可用', active: compareMode.value, disabled: planAction.value || !!refineTarget.value || !!props.activePlan },
 ])
 
 // 运行模式菜单：常用模式（主）+ 专用预设（次）
@@ -350,7 +401,16 @@ const modeMenuItems = computed<ComposerMenuItem[]>(() => {
 })
 
 function onPlusSelect(key: string) {
-  if (key === 'goal') {
+  if (key === 'plan') {
+    if (props.activePlan || compareMode.value) return
+    if (!props.workspaceBound) {
+      emit('choose-workspace')
+      return
+    }
+    planAction.value = true
+    compareMode.value = false
+    nextTick(() => inputRef.value?.focus())
+  } else if (key === 'goal') {
     if (!props.conversationId || goalDisabledReason.value) return
     requestGoalCreate({
       conversationId: props.conversationId,
@@ -370,16 +430,23 @@ function onModeSelect(key: string) {
 
 function onSend() {
   const content = text.value.trim()
-  if (!content || !sendReady.value) return
-  if (compareMode.value) {
+  if (!content || !sendReady.value || planLocked.value) return
+  if (planAction.value) {
+    emit('plan', content, modelRef.value, presetId.value)
+  } else if (refineTarget.value) {
+    emit('refine', refineTarget.value, content, modelRef.value, presetId.value)
+  } else if (compareMode.value) {
     // 去重后交给 store 走 CompareModels（后端同样拒绝重复引用）
     emit('compare', content, [...new Set(compareModels.value)], presetId.value)
   } else {
     emit('send', content, modelRef.value, presetId.value, effectiveReasoningEffort.value)
   }
   text.value = ''
+  planAction.value = false
   slashOpen.value = false
 }
+
+defineExpose({ focus: () => inputRef.value?.focus() })
 
 function onCancel() {
   emit('cancel')

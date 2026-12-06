@@ -1,0 +1,172 @@
+package gitdiff
+
+import (
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestChangesReadsStagedUnstagedAndUntracked(t *testing.T) {
+	repo := initRepo(t)
+	writeFile(t, repo, "a.txt", "alpha\n")
+	runGit(t, repo, "add", "a.txt")
+	runGit(t, repo, "commit", "-q", "-m", "initial")
+	writeFile(t, repo, "a.txt", "alpha\nstaged\n")
+	runGit(t, repo, "add", "a.txt")
+	writeFile(t, repo, "a.txt", "alpha\nstaged\nunstaged\n")
+	writeFile(t, repo, "untracked.txt", "untracked\n")
+
+	snapshot, err := Changes(context.Background(), repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !snapshot.Available || len(snapshot.Changes) != 3 {
+		t.Fatalf("snapshot = %+v", snapshot)
+	}
+	assertChange(t, snapshot.Changes, CategoryStaged, "a.txt", "")
+	assertChange(t, snapshot.Changes, CategoryUnstaged, "a.txt", "")
+	assertChange(t, snapshot.Changes, CategoryUntracked, "untracked.txt", "")
+
+	staged, err := ReadDiff(context.Background(), repo, CategoryStaged, "a.txt", 1, 500)
+	if err != nil || !strings.Contains(staged.Content, "+staged") || strings.Contains(staged.Content, "+unstaged") {
+		t.Fatalf("staged diff = %+v, %v", staged, err)
+	}
+	unstaged, err := ReadDiff(context.Background(), repo, CategoryUnstaged, "a.txt", 1, 500)
+	if err != nil || !strings.Contains(unstaged.Content, "+unstaged") {
+		t.Fatalf("unstaged diff = %+v, %v", unstaged, err)
+	}
+	untracked, err := ReadDiff(context.Background(), repo, CategoryUntracked, "untracked.txt", 1, 500)
+	if err != nil || !strings.Contains(untracked.Content, "+untracked") {
+		t.Fatalf("untracked diff = %+v, %v", untracked, err)
+	}
+}
+
+func TestChangesFiltersRepositorySubdirectory(t *testing.T) {
+	repo := initRepo(t)
+	writeFile(t, repo, "inside/sub/file.txt", "inside\n")
+	writeFile(t, repo, "outside.txt", "outside\n")
+	runGit(t, repo, "add", ".")
+	runGit(t, repo, "commit", "-q", "-m", "initial")
+	writeFile(t, repo, "inside/sub/file.txt", "inside changed\n")
+	writeFile(t, repo, "outside.txt", "outside changed\n")
+
+	workspace := filepath.Join(repo, "inside")
+	snapshot, err := Changes(context.Background(), workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snapshot.Changes) != 1 || snapshot.Changes[0].Path != "sub/file.txt" {
+		t.Fatalf("subdirectory snapshot = %+v", snapshot)
+	}
+	diff, err := ReadDiff(context.Background(), workspace, CategoryUnstaged, "sub/file.txt", 1, 500)
+	if err != nil || !strings.Contains(diff.Content, "+inside changed") {
+		t.Fatalf("subdirectory diff = %+v, %v", diff, err)
+	}
+	outside, err := ReadDiff(context.Background(), workspace, CategoryUnstaged, "outside.txt", 1, 500)
+	if err != nil || outside.Content != "" || outside.Message == "" {
+		t.Fatalf("outside path must not expose a diff: %+v, %v", outside, err)
+	}
+}
+
+func TestChangesReportsRenameEndpoints(t *testing.T) {
+	repo := initRepo(t)
+	writeFile(t, repo, "old.txt", "rename\n")
+	runGit(t, repo, "add", "old.txt")
+	runGit(t, repo, "commit", "-q", "-m", "initial")
+	runGit(t, repo, "mv", "old.txt", "new.txt")
+
+	snapshot, err := Changes(context.Background(), repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertChange(t, snapshot.Changes, CategoryStaged, "new.txt", "old.txt")
+	diff, err := ReadDiff(context.Background(), repo, CategoryStaged, "new.txt", 1, 500)
+	if err != nil || !strings.Contains(diff.Content, "rename from old.txt") || !strings.Contains(diff.Content, "rename to new.txt") {
+		t.Fatalf("rename diff = %+v, %v", diff, err)
+	}
+}
+
+func TestReadDiffMarksBinaryAndPaginatesWithVersion(t *testing.T) {
+	repo := initRepo(t)
+	writeFile(t, repo, "binary.bin", "text\x00more")
+	snapshot, err := Changes(context.Background(), repo)
+	if err != nil || len(snapshot.Changes) != 1 {
+		t.Fatalf("binary snapshot = %+v, %v", snapshot, err)
+	}
+	binary, err := ReadDiff(context.Background(), repo, CategoryUntracked, "binary.bin", 1, 500)
+	if err != nil || !binary.Binary || binary.Content != "" {
+		t.Fatalf("binary diff = %+v, %v", binary, err)
+	}
+
+	lines := make([]string, 600)
+	for i := range lines {
+		lines[i] = "line"
+	}
+	writeFile(t, repo, "large.txt", strings.Join(lines, "\n"))
+	first, err := ReadDiff(context.Background(), repo, CategoryUntracked, "large.txt", 1, 500)
+	if err != nil || !first.Truncated || first.NextOffset != 501 || first.Version == "" {
+		t.Fatalf("first page = %+v, %v", first, err)
+	}
+	second, err := ReadDiff(context.Background(), repo, CategoryUntracked, "large.txt", first.NextOffset, 500)
+	if err != nil || second.Truncated || second.Version != first.Version {
+		t.Fatalf("second page = %+v, %v", second, err)
+	}
+	writeFile(t, repo, "large.txt", strings.Join(lines, "\n")+"changed")
+	changed, err := ReadDiff(context.Background(), repo, CategoryUntracked, "large.txt", 1, 500)
+	if err != nil || changed.Version == first.Version {
+		t.Fatalf("changed version = %+v, %v", changed, err)
+	}
+}
+
+func TestNonGitWorkspaceReturnsExplicitState(t *testing.T) {
+	workspace := t.TempDir()
+	snapshot, err := Changes(context.Background(), workspace)
+	if err != nil || snapshot.Available || snapshot.Message == "" {
+		t.Fatalf("non-git snapshot = %+v, %v", snapshot, err)
+	}
+	diff, err := ReadDiff(context.Background(), workspace, CategoryUnstaged, "a.txt", 1, 500)
+	if err != nil || diff.Message == "" || diff.Content != "" {
+		t.Fatalf("non-git diff = %+v, %v", diff, err)
+	}
+}
+
+func assertChange(t *testing.T, changes []Change, category, path, oldPath string) {
+	t.Helper()
+	for _, change := range changes {
+		if change.Category == category && change.Path == path && change.OldPath == oldPath {
+			return
+		}
+	}
+	t.Fatalf("change %s %s %q not found in %+v", category, path, oldPath, changes)
+}
+
+func initRepo(t *testing.T) string {
+	t.Helper()
+	repo := t.TempDir()
+	runGit(t, repo, "init", "-q")
+	runGit(t, repo, "config", "user.email", "test@example.com")
+	runGit(t, repo, "config", "user.name", "Test")
+	return repo
+}
+
+func runGit(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	command := exec.Command("git", append([]string{"-C", dir}, args...)...)
+	if output, err := command.CombinedOutput(); err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, output)
+	}
+}
+
+func writeFile(t *testing.T, root, path, content string) {
+	t.Helper()
+	full := filepath.Join(root, filepath.FromSlash(path))
+	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}

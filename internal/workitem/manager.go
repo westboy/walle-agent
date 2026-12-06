@@ -6,8 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 	"unicode/utf8"
 
+	"walle-agent/internal/eventbus"
+	"walle-agent/internal/events"
 	"walle-agent/internal/storage"
 )
 
@@ -40,11 +43,12 @@ type UpdateInput struct {
 // Manager 工作项领域管理器。
 type Manager struct {
 	repo *storage.WorkItemRepo
+	bus  *eventbus.Bus
 }
 
 // NewManager 创建工作项管理器。
-func NewManager(repo *storage.WorkItemRepo) *Manager {
-	return &Manager{repo: repo}
+func NewManager(repo *storage.WorkItemRepo, bus *eventbus.Bus) *Manager {
+	return &Manager{repo: repo, bus: bus}
 }
 
 // Create 在 Run 内创建工作项；conversationID 仅作为父级归属保存。
@@ -79,6 +83,7 @@ func (m *Manager) Create(ctx context.Context, conversationID, runID string, in C
 	if err := m.repo.Create(ctx, item); err != nil {
 		return nil, err
 	}
+	m.publishChange(item.ConversationID, item.RunID)
 	return item, nil
 }
 
@@ -131,7 +136,12 @@ func (m *Manager) Update(ctx context.Context, runID, id string, in UpdateInput) 
 		activeForm := strings.TrimSpace(*in.ActiveForm)
 		changes.ActiveForm = &activeForm
 	}
-	return m.repo.Update(ctx, runID, id, changes)
+	item, err := m.repo.Update(ctx, runID, id, changes)
+	if err != nil {
+		return nil, err
+	}
+	m.publishChange(item.ConversationID, item.RunID)
+	return item, nil
 }
 
 // Delete 删除 Run 内工作项。
@@ -139,7 +149,21 @@ func (m *Manager) Delete(ctx context.Context, runID, id string) error {
 	if strings.TrimSpace(runID) == "" || strings.TrimSpace(id) == "" {
 		return errors.New("Run ID 和工作项 ID 不能为空")
 	}
-	return m.repo.Delete(ctx, runID, id)
+	conversationID, err := m.repo.DeleteReturningConversation(ctx, runID, id)
+	if err != nil {
+		return err
+	}
+	m.publishChange(conversationID, runID)
+	return nil
+}
+
+func (m *Manager) publishChange(conversationID, runID string) {
+	if m.bus != nil {
+		m.bus.Publish("chat:event", events.StreamEvent{
+			ConversationID: conversationID, RunID: runID,
+			Type: events.EventWorkItemsChanged, Timestamp: time.Now().UnixMilli(),
+		})
+	}
 }
 
 func validStatus(status string) bool {

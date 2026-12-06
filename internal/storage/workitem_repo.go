@@ -77,7 +77,17 @@ func (r *WorkItemRepo) GetInRun(ctx context.Context, runID, id string) (*WorkIte
 
 // ListByRun 返回 Run 的全部工作项，按创建顺序升序。
 func (r *WorkItemRepo) ListByRun(ctx context.Context, runID string) ([]WorkItem, error) {
-	rows, err := r.db.QueryContext(ctx, `SELECT `+workItemColumns+` FROM work_items WHERE run_id = ? ORDER BY created_at ASC, id ASC`, runID)
+	return r.list(ctx, `SELECT `+workItemColumns+` FROM work_items WHERE run_id = ? ORDER BY created_at ASC, id ASC`, runID)
+}
+
+// ListByConversationRun 只返回来源会话中属于指定 Run 的工作项，避免旧数据的 Run 引用串用。
+func (r *WorkItemRepo) ListByConversationRun(ctx context.Context, conversationID, runID string) ([]WorkItem, error) {
+	return r.list(ctx, `SELECT `+workItemColumns+` FROM work_items
+		WHERE run_id = ? AND conversation_id = ? ORDER BY created_at ASC, id ASC`, runID, conversationID)
+}
+
+func (r *WorkItemRepo) list(ctx context.Context, query string, args ...any) ([]WorkItem, error) {
+	rows, err := r.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("query work items: %w", err)
 	}
@@ -109,18 +119,21 @@ func (r *WorkItemRepo) Update(ctx context.Context, runID, id string, changes Wor
 
 // Delete 删除工作项；不存在返回 ErrNotFound。
 func (r *WorkItemRepo) Delete(ctx context.Context, runID, id string) error {
-	res, err := r.db.ExecContext(ctx, `DELETE FROM work_items WHERE id = ? AND run_id = ?`, id, runID)
+	_, err := r.DeleteReturningConversation(ctx, runID, id)
+	return err
+}
+
+// DeleteReturningConversation 删除 Run 内工作项并返回被删除记录的实际会话归属。
+func (r *WorkItemRepo) DeleteReturningConversation(ctx context.Context, runID, id string) (string, error) {
+	var conversationID string
+	err := r.db.QueryRowContext(ctx, `DELETE FROM work_items WHERE id = ? AND run_id = ? RETURNING conversation_id`, id, runID).Scan(&conversationID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrNotFound
+	}
 	if err != nil {
-		return fmt.Errorf("delete work item: %w", err)
+		return "", fmt.Errorf("delete work item: %w", err)
 	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("delete work item result: %w", err)
-	}
-	if n == 0 {
-		return ErrNotFound
-	}
-	return nil
+	return conversationID, nil
 }
 
 const workItemColumns = `id, conversation_id, run_id, subject, description, active_form, status, created_at, updated_at`
