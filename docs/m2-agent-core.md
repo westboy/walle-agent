@@ -146,6 +146,10 @@ for {
 | 审批请求 | `interrupt` |
 | `ResponseMeta.Usage` | `usage` |
 
+当前助手消息保存 `text`、`thinking` 和 `error` 片段。工具事件供实时卡片使用，已记录的诊断轨迹可按 Run 查阅。
+
+[对话执行过程展示](conversation-progress-design.md) 在一次 Run 的助手消息中按顺序保存可见正文与脱敏工具批次。运行中使用兼容新增事件更新同批调用，重新打开会话时按已提交顺序读取，关闭诊断轨迹时也能恢复。缺少可靠结果的调用显示「结果未知」，有关联核验记录的调用显示「待核验」。缺少批次位置的旧消息保留原正文，已有的工具记录可单独查看。
+
 ### 3.4 Hooks（T7）
 
 - 配置：`~/.walle/hooks.json` 与 `<workspace>/.agent/hooks.json`，格式 `[{event, matcher, command, timeoutMs}]`
@@ -203,7 +207,9 @@ ALTER TABLE conversations ADD COLUMN preset_id TEXT;
 
 接口草案以会话 ID 创建和查询计划，以计划 ID 与当前版本细化、确认或取消。计划与 Run 的资格判断以持久状态为准。流式通知沿用现有事件契约，界面重新连接后从服务查询当前状态。
 
-计划确认记录用户在实施前批准的方案版本。[Goal](m3-autonomy.md) 的验收用于核对执行结果，[M7 工作项](m7-work-items.md) 记录单个 Run 内的任务进度。
+计划确认记录用户在实施前批准的方案版本。[Goal](m3-autonomy.md) 的验收用于核对执行结果。Phase 2 的工作项按各自来源 Run 留存。
+
+[M7 会话任务后续设计](m7-work-items.md) 在同一会话内保存可续作的工作进度。普通消息先启动普通 Run，首次创建工作项、获准发起需记录结果的副作用或发生可续作中断时才建立任务。计划续作可关联原会话任务和新 Run，仍须生成并确认新的计划版本。旧版、原 Run 和既有结果保留，应用恢复时不会自动重放操作。
 
 ### 3.7 记忆（T10）
 

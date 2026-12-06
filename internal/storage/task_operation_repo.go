@@ -1,0 +1,320 @@
+package storage
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+)
+
+// TaskOperationStatus distinguishes a recorded intent, a known result and an unknown effect.
+type TaskOperationStatus string
+
+const (
+	TaskOperationPending            TaskOperationStatus = "pending"
+	TaskOperationSucceeded          TaskOperationStatus = "succeeded"
+	TaskOperationFailed             TaskOperationStatus = "failed"
+	TaskOperationUnknown            TaskOperationStatus = "unknown"
+	TaskOperationVerifiedApplied    TaskOperationStatus = "verified_applied"
+	TaskOperationVerifiedNotApplied TaskOperationStatus = "verified_not_applied"
+	TaskOperationRetryAuthorized    TaskOperationStatus = "retry_authorized"
+)
+
+// ErrTaskOperationDuplicate prevents an equivalent operation from executing twice.
+var ErrTaskOperationDuplicate = errors.New("等价操作已有记录，请核对其结果或取得明确重做授权")
+
+// TaskOperation is the business receipt for one potentially effectful operation.
+type TaskOperation struct {
+	ID, ConversationID, TaskID, RunID, OperationKey, ToolName string
+	ToolIdentity, ToolVersion, Scope, WorkItemID, RetryOf     string
+	Evidence                                                  string
+	Status                                                    TaskOperationStatus
+	CreatedAt, UpdatedAt                                      time.Time
+}
+
+// TaskOperationInput is assembled after ordinary tool admission and before dispatch.
+type TaskOperationInput struct {
+	ConversationID, RunID, OperationKey, ToolName, ToolIdentity, ToolVersion, Scope, WorkItemID, RetryOf string
+}
+
+// FinishTaskOperationInput records a trusted tool receipt and optionally advances its checkpoint.
+type FinishTaskOperationInput struct {
+	ConversationID, RunID, OperationID, Evidence string
+	Status                                       TaskOperationStatus
+	Checkpoint                                   *TaskCheckpointInput
+}
+
+// ResolveTaskOperationInput records a separately confirmed user decision.
+type ResolveTaskOperationInput struct {
+	ConversationID, TaskID, OperationID, Decision, Evidence string
+	ExpectedRevision                                        int64
+}
+
+const taskOperationColumns = `o.id,t.conversation_id,o.task_id,o.run_id,o.operation_key,o.tool_name,o.tool_identity,
+	o.tool_version,o.scope,COALESCE(o.work_item_id,''),COALESCE(o.retry_of,''),o.evidence,o.status,o.created_at,o.updated_at`
+
+const taskOperationJoin = ` FROM conversation_task_operations o JOIN conversation_tasks t ON o.task_id = t.id`
+
+func scanTaskOperation(row interface{ Scan(...any) error }) (*TaskOperation, error) {
+	var item TaskOperation
+	err := row.Scan(&item.ID, &item.ConversationID, &item.TaskID, &item.RunID, &item.OperationKey, &item.ToolName, &item.ToolIdentity,
+		&item.ToolVersion, &item.Scope, &item.WorkItemID, &item.RetryOf, &item.Evidence, &item.Status, &item.CreatedAt, &item.UpdatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	return &item, err
+}
+
+// ListOperations returns receipts for one owned task; the UI may select unresolved ones.
+func (r *ConversationTaskRepo) ListOperations(ctx context.Context, conversationID, taskID string) ([]TaskOperation, error) {
+	if _, err := r.Get(ctx, conversationID, taskID); err != nil {
+		return nil, err
+	}
+	return listTaskOperations(ctx, r.db, conversationID, taskID)
+}
+
+func listTaskOperations(ctx context.Context, q taskQueryer, conversationID, taskID string) ([]TaskOperation, error) {
+	rows, err := q.QueryContext(ctx, `SELECT `+taskOperationColumns+taskOperationJoin+`
+		WHERE t.conversation_id = ? AND t.id = ? ORDER BY o.created_at ASC, o.id ASC`, conversationID, taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var operations []TaskOperation
+	for rows.Next() {
+		operation, err := scanTaskOperation(rows)
+		if err != nil {
+			return nil, err
+		}
+		operations = append(operations, *operation)
+	}
+	return operations, rows.Err()
+}
+
+// BeginOperation persists the unknown-effect boundary before control returns to the tool guard.
+func (r *WorkItemRepo) BeginOperation(ctx context.Context, input TaskOperationInput) (*TaskOperation, error) {
+	if input.ConversationID == "" || input.RunID == "" || strings.TrimSpace(input.OperationKey) == "" ||
+		strings.TrimSpace(input.ToolIdentity) == "" || strings.TrimSpace(input.ToolName) == "" ||
+		!validTaskEvidence(input.OperationKey, 200) || !validTaskEvidence(input.ToolName, 128) ||
+		!validTaskEvidence(input.ToolIdentity, 256) || !validTaskEvidence(input.ToolVersion, 128) || !validTaskEvidence(input.Scope, 600) {
+		return nil, ErrTaskConflict
+	}
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	run, err := getRunIn(ctx, tx, input.ConversationID, input.RunID)
+	if err != nil {
+		return nil, err
+	}
+	if run.Source == RunSourcePlanGeneration {
+		return nil, ErrTaskNotApplicable
+	}
+	task, err := ensureActiveTask(ctx, tx, run)
+	if err != nil {
+		return nil, err
+	}
+	var blocked bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM conversation_task_operations
+		WHERE task_id = ? AND status = 'unknown')`, task.ID).Scan(&blocked); err != nil {
+		return nil, err
+	}
+	if blocked {
+		return nil, ErrTaskNeedsReview
+	}
+	var priorID, priorItemID, priorIdentity, priorVersion string
+	var priorStatus TaskOperationStatus
+	err = tx.QueryRowContext(ctx, `SELECT o.id,o.status,COALESCE(o.work_item_id,''),o.tool_identity,o.tool_version FROM conversation_task_operations o
+		WHERE o.task_id = ? AND o.operation_key = ? AND NOT EXISTS
+		(SELECT 1 FROM conversation_task_operations next WHERE next.retry_of = o.id)`, task.ID, input.OperationKey).
+		Scan(&priorID, &priorStatus, &priorItemID, &priorIdentity, &priorVersion)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
+	if priorID != "" && (input.RetryOf != priorID || priorStatus != TaskOperationRetryAuthorized ||
+		input.ToolIdentity != priorIdentity || input.ToolVersion != priorVersion) || priorID == "" && input.RetryOf != "" {
+		return nil, ErrTaskOperationDuplicate
+	}
+	if input.WorkItemID == "" {
+		input.WorkItemID = priorItemID
+	}
+	if input.WorkItemID == "" {
+		var err error
+		input.WorkItemID, err = soleInProgressItem(ctx, tx, task)
+		if err != nil {
+			return nil, err
+		}
+	}
+	var item *WorkItem
+	if input.WorkItemID != "" {
+		item, err = getTaskItem(ctx, tx, task, input.WorkItemID)
+		if err != nil {
+			return nil, err
+		}
+	}
+	now := time.Now().UTC()
+	operation := &TaskOperation{ID: uuid.NewString(), ConversationID: run.ConversationID, TaskID: task.ID, RunID: run.ID,
+		OperationKey: input.OperationKey, ToolName: input.ToolName, ToolIdentity: input.ToolIdentity, ToolVersion: input.ToolVersion,
+		Scope: input.Scope, WorkItemID: input.WorkItemID, RetryOf: input.RetryOf, Status: TaskOperationPending, CreatedAt: now, UpdatedAt: now}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO conversation_task_operations
+		(id,task_id,run_id,operation_key,tool_name,tool_identity,tool_version,scope,work_item_id,retry_of,status,created_at,updated_at)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`, operation.ID, task.ID, run.ID, operation.OperationKey, operation.ToolName,
+		operation.ToolIdentity, operation.ToolVersion, operation.Scope, nullIfEmpty(operation.WorkItemID), nullIfEmpty(operation.RetryOf), operation.Status, now, now); err != nil {
+		return nil, err
+	}
+	if err := bumpTaskRevision(ctx, tx, task, now); err != nil {
+		return nil, err
+	}
+	if err := writeItemReviewRevision(ctx, tx, task, item, run.ID, true, now); err != nil {
+		return nil, err
+	}
+	return operation, tx.Commit()
+}
+
+func soleInProgressItem(ctx context.Context, q taskQueryer, task *ConversationTask) (string, error) {
+	var id string
+	err := q.QueryRowContext(ctx, `SELECT MIN(i.id)`+taskItemJoin+` AND v.status = 'in_progress' HAVING COUNT(*) = 1`,
+		task.Revision, task.ConversationID, task.ID).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return id, err
+}
+
+func writeItemReviewRevision(ctx context.Context, tx *sql.Tx, task *ConversationTask, item *WorkItem, runID string, review bool, now time.Time) error {
+	if item == nil || item.NeedsReview == review {
+		return nil
+	}
+	item.NeedsReview, item.Revision, item.RunID, item.UpdatedByRunID, item.UpdatedAt = review, task.Revision, runID, runID, now
+	return appendTaskItemRevision(ctx, tx, item, false)
+}
+
+// FinishOperation records the actual result. A duplicate identical receipt has no new side effect.
+func (r *WorkItemRepo) FinishOperation(ctx context.Context, input FinishTaskOperationInput) error {
+	if !validTaskEvidence(input.Evidence, 2000) || input.Status != TaskOperationSucceeded && input.Status != TaskOperationFailed && input.Status != TaskOperationUnknown {
+		return ErrTaskConflict
+	}
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	operation, err := scanTaskOperation(tx.QueryRowContext(ctx, `SELECT `+taskOperationColumns+taskOperationJoin+`
+		WHERE t.conversation_id = ? AND o.run_id = ? AND o.id = ?`, input.ConversationID, input.RunID, input.OperationID))
+	if err != nil {
+		return err
+	}
+	if operation.Status == input.Status && operation.Evidence == input.Evidence {
+		return tx.Commit()
+	}
+	if operation.Status != TaskOperationPending {
+		return ErrTaskConflict
+	}
+	task, err := activeTaskForRun(ctx, tx, input.RunID)
+	if err != nil {
+		return err
+	}
+	if task.ID != operation.TaskID {
+		return ErrNotFound
+	}
+	now := time.Now().UTC()
+	if err := updateTaskOperation(ctx, tx, task, operation, input.Status, strings.TrimSpace(input.Evidence), now); err != nil {
+		return err
+	}
+	if input.Checkpoint != nil {
+		if _, err := writeTaskCheckpoint(ctx, tx, task, input.RunID, *input.Checkpoint, now); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func updateTaskOperation(ctx context.Context, tx *sql.Tx, task *ConversationTask, operation *TaskOperation, status TaskOperationStatus, evidence string, now time.Time) error {
+	if _, err := tx.ExecContext(ctx, `UPDATE conversation_task_operations SET status = ?, evidence = ?, updated_at = ? WHERE id = ?`, status, evidence, now, operation.ID); err != nil {
+		return err
+	}
+	var item *WorkItem
+	var remains bool
+	if operation.WorkItemID != "" {
+		var err error
+		item, err = getTaskItem(ctx, tx, task, operation.WorkItemID)
+		if err != nil {
+			return err
+		}
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM conversation_task_operations o
+			WHERE o.task_id = ? AND o.work_item_id = ? AND (o.status IN ('pending','unknown') OR
+			(o.status = 'retry_authorized' AND NOT EXISTS (SELECT 1 FROM conversation_task_operations next WHERE next.retry_of = o.id))))`,
+			task.ID, item.ID).Scan(&remains); err != nil {
+			return err
+		}
+	}
+	if err := bumpTaskRevision(ctx, tx, task, now); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO conversation_task_operation_resolutions
+		(operation_id,task_revision,decision,evidence,created_at) VALUES (?,?,?,?,?)`, operation.ID, task.Revision, status, evidence, now); err != nil {
+		return err
+	}
+	return writeItemReviewRevision(ctx, tx, task, item, operation.RunID, remains, now)
+}
+
+// ResolveOperation reconciles unknown effects or records the user's decision to retry once.
+func (r *ConversationTaskRepo) ResolveOperation(ctx context.Context, input ResolveTaskOperationInput) (*ConversationTask, error) {
+	status := TaskOperationStatus(input.Decision)
+	evidence := strings.TrimSpace(input.Evidence)
+	if evidence == "" || !validTaskEvidence(evidence, 2000) || status != TaskOperationVerifiedApplied && status != TaskOperationVerifiedNotApplied && status != TaskOperationRetryAuthorized {
+		return nil, ErrTaskConflict
+	}
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	task, err := queryTask(ctx, tx, `t.conversation_id = ? AND t.id = ?`, input.ConversationID, input.TaskID)
+	if err != nil {
+		return nil, err
+	}
+	if task.ActiveRunID != "" || task.Revision != input.ExpectedRevision || task.State == ConversationTaskCompleted || task.State == ConversationTaskEnded {
+		return nil, ErrTaskConflict
+	}
+	operation, err := scanTaskOperation(tx.QueryRowContext(ctx, `SELECT `+taskOperationColumns+taskOperationJoin+`
+		WHERE t.conversation_id = ? AND t.id = ? AND o.id = ?`, input.ConversationID, input.TaskID, input.OperationID))
+	if err != nil {
+		return nil, err
+	}
+	if operation.Status != TaskOperationUnknown && !(operation.Status == TaskOperationVerifiedNotApplied && status == TaskOperationRetryAuthorized) {
+		return nil, ErrTaskConflict
+	}
+	now := time.Now().UTC()
+	if err := updateTaskOperation(ctx, tx, task, operation, status, evidence, now); err != nil {
+		return nil, err
+	}
+	unknown, err := taskHasUnknownEffects(ctx, tx, task.ID)
+	if err != nil {
+		return nil, err
+	}
+	if !unknown && task.StopReason != RunStopScopeChanged {
+		if _, err := tx.ExecContext(ctx, `UPDATE conversation_tasks SET state = ?, stop_reason = '' WHERE id = ?`, ConversationTaskReady, task.ID); err != nil {
+			return nil, err
+		}
+	}
+	if status != TaskOperationRetryAuthorized {
+		if _, err := writeTaskCheckpoint(ctx, tx, task, operation.RunID, TaskCheckpointInput{
+			Step: "operation_verified", Summary: "用户已提交操作核验证据", OperationIDs: []string{operation.ID},
+		}, now); err != nil {
+			return nil, err
+		}
+	}
+	return commitTask(ctx, tx, task.ID)
+}
+
+func taskHasUnknownEffects(ctx context.Context, q taskQueryer, taskID string) (bool, error) {
+	var unknown bool
+	err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM conversation_task_operations
+		WHERE task_id = ? AND status IN ('pending','unknown'))`, taskID).Scan(&unknown)
+	return unknown, err
+}

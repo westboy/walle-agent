@@ -377,6 +377,86 @@ export class ConversationDTO {
 }
 
 /**
+ * ConversationTaskDTO 是当前会话任务及其清单的持久视图。
+ */
+export class ConversationTaskDTO {
+    "id": string;
+    "conversationId": string;
+    "title": string;
+    "source": string;
+    "status": string;
+    "stopReason": string;
+    "revision": number;
+    "activeRunId": string;
+    "lastRunId": string;
+    "planId": string;
+    "goalId": string;
+    "workItems": RunWorkItemDTO[];
+    "operations": TaskOperationDTO[];
+
+    /** Creates a new ConversationTaskDTO instance. */
+    constructor($$source: Partial<ConversationTaskDTO> = {}) {
+        if (!("id" in $$source)) {
+            this["id"] = "";
+        }
+        if (!("conversationId" in $$source)) {
+            this["conversationId"] = "";
+        }
+        if (!("title" in $$source)) {
+            this["title"] = "";
+        }
+        if (!("source" in $$source)) {
+            this["source"] = "";
+        }
+        if (!("status" in $$source)) {
+            this["status"] = "";
+        }
+        if (!("stopReason" in $$source)) {
+            this["stopReason"] = "";
+        }
+        if (!("revision" in $$source)) {
+            this["revision"] = 0;
+        }
+        if (!("activeRunId" in $$source)) {
+            this["activeRunId"] = "";
+        }
+        if (!("lastRunId" in $$source)) {
+            this["lastRunId"] = "";
+        }
+        if (!("planId" in $$source)) {
+            this["planId"] = "";
+        }
+        if (!("goalId" in $$source)) {
+            this["goalId"] = "";
+        }
+        if (!("workItems" in $$source)) {
+            this["workItems"] = [];
+        }
+        if (!("operations" in $$source)) {
+            this["operations"] = [];
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new ConversationTaskDTO instance from a string or object.
+     */
+    static createFrom($$source: any = {}): ConversationTaskDTO {
+        const $$createField11_0 = $$createType6;
+        const $$createField12_0 = $$createType8;
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        if ("workItems" in $$parsedSource) {
+            $$parsedSource["workItems"] = $$createField11_0($$parsedSource["workItems"]);
+        }
+        if ("operations" in $$parsedSource) {
+            $$parsedSource["operations"] = $$createField12_0($$parsedSource["operations"]);
+        }
+        return new ConversationTaskDTO($$parsedSource as Partial<ConversationTaskDTO>);
+    }
+}
+
+/**
  * ConversationUsageDTO 会话用量 TopN 行。
  */
 export class ConversationUsageDTO {
@@ -535,8 +615,8 @@ export class DocumentDetailDTO {
      * Creates a new DocumentDetailDTO instance from a string or object.
      */
     static createFrom($$source: any = {}): DocumentDetailDTO {
-        const $$createField0_0 = $$createType5;
-        const $$createField1_0 = $$createType7;
+        const $$createField0_0 = $$createType9;
+        const $$createField1_0 = $$createType11;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("document" in $$parsedSource) {
             $$parsedSource["document"] = $$createField0_0($$parsedSource["document"]);
@@ -633,6 +713,10 @@ export class FullAccessInput {
     "modelRef": string;
     "presetId": string;
     "reasoningEffort": string;
+    "taskId"?: string;
+    "legacyRunId"?: string;
+    "requestId"?: string;
+    "expectedRevision"?: number;
 
     /** Creates a new FullAccessInput instance. */
     constructor($$source: Partial<FullAccessInput> = {}) {
@@ -671,6 +755,7 @@ export class FullAccessPreviewDTO {
     "id": string;
     "conversationId": string;
     "conversationTitle": string;
+    "taskTitle"?: string;
     "projectId": string;
     "projectName": string;
     "workspace": string;
@@ -723,10 +808,10 @@ export class FullAccessPreviewDTO {
      * Creates a new FullAccessPreviewDTO instance from a string or object.
      */
     static createFrom($$source: any = {}): FullAccessPreviewDTO {
-        const $$createField9_0 = $$createType8;
+        const $$createField10_0 = $$createType12;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("tools" in $$parsedSource) {
-            $$parsedSource["tools"] = $$createField9_0($$parsedSource["tools"]);
+            $$parsedSource["tools"] = $$createField10_0($$parsedSource["tools"]);
         }
         return new FullAccessPreviewDTO($$parsedSource as Partial<FullAccessPreviewDTO>);
     }
@@ -827,7 +912,7 @@ export class GitChangesDTO {
      * Creates a new GitChangesDTO instance from a string or object.
      */
     static createFrom($$source: any = {}): GitChangesDTO {
-        const $$createField3_0 = $$createType10;
+        const $$createField3_0 = $$createType14;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("changes" in $$parsedSource) {
             $$parsedSource["changes"] = $$createField3_0($$parsedSource["changes"]);
@@ -1128,6 +1213,62 @@ export class IMChannelInput {
 }
 
 /**
+ * LegacyTaskContinueRequest 从明确选中的历史执行开始续作。
+ */
+export class LegacyTaskContinueRequest {
+    "conversationId": string;
+    "runId": string;
+    "expectedRevision": number;
+    "requestId": string;
+    "content": string;
+    "modelRef": string;
+    "presetId": string;
+    "reasoningEffort": string;
+    "approvalMode": string;
+
+    /** Creates a new LegacyTaskContinueRequest instance. */
+    constructor($$source: Partial<LegacyTaskContinueRequest> = {}) {
+        if (!("conversationId" in $$source)) {
+            this["conversationId"] = "";
+        }
+        if (!("runId" in $$source)) {
+            this["runId"] = "";
+        }
+        if (!("expectedRevision" in $$source)) {
+            this["expectedRevision"] = 0;
+        }
+        if (!("requestId" in $$source)) {
+            this["requestId"] = "";
+        }
+        if (!("content" in $$source)) {
+            this["content"] = "";
+        }
+        if (!("modelRef" in $$source)) {
+            this["modelRef"] = "";
+        }
+        if (!("presetId" in $$source)) {
+            this["presetId"] = "";
+        }
+        if (!("reasoningEffort" in $$source)) {
+            this["reasoningEffort"] = "";
+        }
+        if (!("approvalMode" in $$source)) {
+            this["approvalMode"] = "";
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new LegacyTaskContinueRequest instance from a string or object.
+     */
+    static createFrom($$source: any = {}): LegacyTaskContinueRequest {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new LegacyTaskContinueRequest($$parsedSource as Partial<LegacyTaskContinueRequest>);
+    }
+}
+
+/**
  * MCPServerDTO 返回给前端的 Server 信息。
  */
 export class MCPServerDTO {
@@ -1190,8 +1331,8 @@ export class MCPServerDTO {
      * Creates a new MCPServerDTO instance from a string or object.
      */
     static createFrom($$source: any = {}): MCPServerDTO {
-        const $$createField4_0 = $$createType8;
-        const $$createField10_0 = $$createType8;
+        const $$createField4_0 = $$createType12;
+        const $$createField10_0 = $$createType12;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("args" in $$parsedSource) {
             $$parsedSource["args"] = $$createField4_0($$parsedSource["args"]);
@@ -1254,9 +1395,9 @@ export class MCPServerInput {
      * Creates a new MCPServerInput instance from a string or object.
      */
     static createFrom($$source: any = {}): MCPServerInput {
-        const $$createField4_0 = $$createType8;
-        const $$createField5_0 = $$createType11;
-        const $$createField7_0 = $$createType11;
+        const $$createField4_0 = $$createType12;
+        const $$createField5_0 = $$createType15;
+        const $$createField7_0 = $$createType15;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("args" in $$parsedSource) {
             $$parsedSource["args"] = $$createField4_0($$parsedSource["args"]);
@@ -1314,7 +1455,7 @@ export class MCPTemplate {
      * Creates a new MCPTemplate instance from a string or object.
      */
     static createFrom($$source: any = {}): MCPTemplate {
-        const $$createField4_0 = $$createType8;
+        const $$createField4_0 = $$createType12;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("args" in $$parsedSource) {
             $$parsedSource["args"] = $$createField4_0($$parsedSource["args"]);
@@ -1381,6 +1522,7 @@ export class MessageDTO {
     "runId": string;
     "createdAt": string;
     "parts": PartDTO[];
+    "progress"?: MessageProgressDTO | null;
 
     /** Creates a new MessageDTO instance. */
     constructor($$source: Partial<MessageDTO> = {}) {
@@ -1410,12 +1552,68 @@ export class MessageDTO {
      * Creates a new MessageDTO instance from a string or object.
      */
     static createFrom($$source: any = {}): MessageDTO {
-        const $$createField5_0 = $$createType13;
+        const $$createField5_0 = $$createType17;
+        const $$createField6_0 = $$createType19;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("parts" in $$parsedSource) {
             $$parsedSource["parts"] = $$createField5_0($$parsedSource["parts"]);
         }
+        if ("progress" in $$parsedSource) {
+            $$parsedSource["progress"] = $$createField6_0($$parsedSource["progress"]);
+        }
         return new MessageDTO($$parsedSource as Partial<MessageDTO>);
+    }
+}
+
+/**
+ * MessageProgressDTO 描述同一助手消息已提交的正文和工具批次顺序。
+ */
+export class MessageProgressDTO {
+    "conversationId": string;
+    "runId": string;
+    "messageId": string;
+    "version": number;
+    "revision": number;
+    "finalized": boolean;
+    "parts": ProgressPartDTO[];
+
+    /** Creates a new MessageProgressDTO instance. */
+    constructor($$source: Partial<MessageProgressDTO> = {}) {
+        if (!("conversationId" in $$source)) {
+            this["conversationId"] = "";
+        }
+        if (!("runId" in $$source)) {
+            this["runId"] = "";
+        }
+        if (!("messageId" in $$source)) {
+            this["messageId"] = "";
+        }
+        if (!("version" in $$source)) {
+            this["version"] = 0;
+        }
+        if (!("revision" in $$source)) {
+            this["revision"] = 0;
+        }
+        if (!("finalized" in $$source)) {
+            this["finalized"] = false;
+        }
+        if (!("parts" in $$source)) {
+            this["parts"] = [];
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new MessageProgressDTO instance from a string or object.
+     */
+    static createFrom($$source: any = {}): MessageProgressDTO {
+        const $$createField6_0 = $$createType21;
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        if ("parts" in $$parsedSource) {
+            $$parsedSource["parts"] = $$createField6_0($$parsedSource["parts"]);
+        }
+        return new MessageProgressDTO($$parsedSource as Partial<MessageProgressDTO>);
     }
 }
 
@@ -1630,8 +1828,8 @@ export class PlanDTO {
      * Creates a new PlanDTO instance from a string or object.
      */
     static createFrom($$source: any = {}): PlanDTO {
-        const $$createField9_0 = $$createType15;
-        const $$createField10_0 = $$createType17;
+        const $$createField9_0 = $$createType23;
+        const $$createField10_0 = $$createType25;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("versions" in $$parsedSource) {
             $$parsedSource["versions"] = $$createField9_0($$parsedSource["versions"]);
@@ -1872,8 +2070,8 @@ export class PresetDTO {
      * Creates a new PresetDTO instance from a string or object.
      */
     static createFrom($$source: any = {}): PresetDTO {
-        const $$createField5_0 = $$createType8;
-        const $$createField7_0 = $$createType8;
+        const $$createField5_0 = $$createType12;
+        const $$createField7_0 = $$createType12;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("tools" in $$parsedSource) {
             $$parsedSource["tools"] = $$createField5_0($$parsedSource["tools"]);
@@ -1882,6 +2080,147 @@ export class PresetDTO {
             $$parsedSource["skills"] = $$createField7_0($$parsedSource["skills"]);
         }
         return new PresetDTO($$parsedSource as Partial<PresetDTO>);
+    }
+}
+
+/**
+ * ProgressCallDTO 保留调用标识和可公开的执行状态。
+ */
+export class ProgressCallDTO {
+    "id": string;
+    "tool": string;
+    "label": string;
+    "status": string;
+    "reason": string;
+    "ordinal": number;
+    "revision": number;
+    "started": boolean;
+    "reviewable"?: boolean;
+    "durationMs"?: number | null;
+
+    /** Creates a new ProgressCallDTO instance. */
+    constructor($$source: Partial<ProgressCallDTO> = {}) {
+        if (!("id" in $$source)) {
+            this["id"] = "";
+        }
+        if (!("tool" in $$source)) {
+            this["tool"] = "";
+        }
+        if (!("label" in $$source)) {
+            this["label"] = "";
+        }
+        if (!("status" in $$source)) {
+            this["status"] = "";
+        }
+        if (!("reason" in $$source)) {
+            this["reason"] = "";
+        }
+        if (!("ordinal" in $$source)) {
+            this["ordinal"] = 0;
+        }
+        if (!("revision" in $$source)) {
+            this["revision"] = 0;
+        }
+        if (!("started" in $$source)) {
+            this["started"] = false;
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new ProgressCallDTO instance from a string or object.
+     */
+    static createFrom($$source: any = {}): ProgressCallDTO {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new ProgressCallDTO($$parsedSource as Partial<ProgressCallDTO>);
+    }
+}
+
+/**
+ * ProgressPartDTO 是已提交的可见正文片段或工具批次。
+ */
+export class ProgressPartDTO {
+    "id": string;
+    "kind": string;
+    "text": string;
+    "ordinal": number;
+    "revision": number;
+    "committedLength": number;
+    "sealed": boolean;
+    "breakBefore": boolean;
+    "calls": ProgressCallDTO[];
+
+    /** Creates a new ProgressPartDTO instance. */
+    constructor($$source: Partial<ProgressPartDTO> = {}) {
+        if (!("id" in $$source)) {
+            this["id"] = "";
+        }
+        if (!("kind" in $$source)) {
+            this["kind"] = "";
+        }
+        if (!("text" in $$source)) {
+            this["text"] = "";
+        }
+        if (!("ordinal" in $$source)) {
+            this["ordinal"] = 0;
+        }
+        if (!("revision" in $$source)) {
+            this["revision"] = 0;
+        }
+        if (!("committedLength" in $$source)) {
+            this["committedLength"] = 0;
+        }
+        if (!("sealed" in $$source)) {
+            this["sealed"] = false;
+        }
+        if (!("breakBefore" in $$source)) {
+            this["breakBefore"] = false;
+        }
+        if (!("calls" in $$source)) {
+            this["calls"] = [];
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new ProgressPartDTO instance from a string or object.
+     */
+    static createFrom($$source: any = {}): ProgressPartDTO {
+        const $$createField8_0 = $$createType27;
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        if ("calls" in $$parsedSource) {
+            $$parsedSource["calls"] = $$createField8_0($$parsedSource["calls"]);
+        }
+        return new ProgressPartDTO($$parsedSource as Partial<ProgressPartDTO>);
+    }
+}
+
+/**
+ * ProgressToolDetailDTO 是批次展开后可读取的有限诊断内容。
+ */
+export class ProgressToolDetailDTO {
+    "callId": string;
+    "input"?: string;
+    "output"?: string;
+    "error"?: string;
+
+    /** Creates a new ProgressToolDetailDTO instance. */
+    constructor($$source: Partial<ProgressToolDetailDTO> = {}) {
+        if (!("callId" in $$source)) {
+            this["callId"] = "";
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new ProgressToolDetailDTO instance from a string or object.
+     */
+    static createFrom($$source: any = {}): ProgressToolDetailDTO {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new ProgressToolDetailDTO($$parsedSource as Partial<ProgressToolDetailDTO>);
     }
 }
 
@@ -1976,7 +2315,7 @@ export class ProviderDTO {
      * Creates a new ProviderDTO instance from a string or object.
      */
     static createFrom($$source: any = {}): ProviderDTO {
-        const $$createField4_0 = $$createType19;
+        const $$createField4_0 = $$createType29;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("models" in $$parsedSource) {
             $$parsedSource["models"] = $$createField4_0($$parsedSource["models"]);
@@ -2028,7 +2367,7 @@ export class ProviderInput {
      * Creates a new ProviderInput instance from a string or object.
      */
     static createFrom($$source: any = {}): ProviderInput {
-        const $$createField4_0 = $$createType19;
+        const $$createField4_0 = $$createType29;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("models" in $$parsedSource) {
             $$parsedSource["models"] = $$createField4_0($$parsedSource["models"]);
@@ -2100,6 +2439,10 @@ export class RunDetailDTO {
     "files": RunFileDTO[];
     "artifacts": RunArtifactDTO[];
     "fullAccess"?: RunFullAccessDTO | null;
+    "taskId": string;
+    "continuationOfRunId": string;
+    "legacyContinuable": boolean;
+    "stopReason": string;
 
     /** Creates a new RunDetailDTO instance. */
     constructor($$source: Partial<RunDetailDTO> = {}) {
@@ -2139,6 +2482,18 @@ export class RunDetailDTO {
         if (!("artifacts" in $$source)) {
             this["artifacts"] = [];
         }
+        if (!("taskId" in $$source)) {
+            this["taskId"] = "";
+        }
+        if (!("continuationOfRunId" in $$source)) {
+            this["continuationOfRunId"] = "";
+        }
+        if (!("legacyContinuable" in $$source)) {
+            this["legacyContinuable"] = false;
+        }
+        if (!("stopReason" in $$source)) {
+            this["stopReason"] = "";
+        }
 
         Object.assign(this, $$source);
     }
@@ -2147,10 +2502,10 @@ export class RunDetailDTO {
      * Creates a new RunDetailDTO instance from a string or object.
      */
     static createFrom($$source: any = {}): RunDetailDTO {
-        const $$createField11_0 = $$createType21;
-        const $$createField12_0 = $$createType23;
-        const $$createField13_0 = $$createType25;
-        const $$createField14_0 = $$createType27;
+        const $$createField11_0 = $$createType31;
+        const $$createField12_0 = $$createType33;
+        const $$createField13_0 = $$createType35;
+        const $$createField14_0 = $$createType37;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("validations" in $$parsedSource) {
             $$parsedSource["validations"] = $$createField11_0($$parsedSource["validations"]);
@@ -2305,7 +2660,7 @@ export class RunFullAccessDTO {
      * Creates a new RunFullAccessDTO instance from a string or object.
      */
     static createFrom($$source: any = {}): RunFullAccessDTO {
-        const $$createField12_0 = $$createType8;
+        const $$createField12_0 = $$createType12;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("tools" in $$parsedSource) {
             $$parsedSource["tools"] = $$createField12_0($$parsedSource["tools"]);
@@ -2370,6 +2725,7 @@ export class RunWorkItemDTO {
     "description": string;
     "activeForm": string;
     "status": string;
+    "needsReview": boolean;
     "createdAt": string;
     "updatedAt": string;
 
@@ -2389,6 +2745,9 @@ export class RunWorkItemDTO {
         }
         if (!("status" in $$source)) {
             this["status"] = "";
+        }
+        if (!("needsReview" in $$source)) {
+            this["needsReview"] = false;
         }
         if (!("createdAt" in $$source)) {
             this["createdAt"] = "";
@@ -2525,7 +2884,7 @@ export class SkillDTO {
      * Creates a new SkillDTO instance from a string or object.
      */
     static createFrom($$source: any = {}): SkillDTO {
-        const $$createField2_0 = $$createType8;
+        const $$createField2_0 = $$createType12;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("triggers" in $$parsedSource) {
             $$parsedSource["triggers"] = $$createField2_0($$parsedSource["triggers"]);
@@ -2584,6 +2943,98 @@ export class StartGoalInput {
     static createFrom($$source: any = {}): StartGoalInput {
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         return new StartGoalInput($$parsedSource as Partial<StartGoalInput>);
+    }
+}
+
+/**
+ * TaskContinueRequest 描述用户明确选定的任务和本轮执行配置。
+ */
+export class TaskContinueRequest {
+    "conversationId": string;
+    "taskId": string;
+    "expectedRevision": number;
+    "requestId": string;
+    "content": string;
+    "modelRef": string;
+    "presetId": string;
+    "reasoningEffort": string;
+    "approvalMode": string;
+
+    /** Creates a new TaskContinueRequest instance. */
+    constructor($$source: Partial<TaskContinueRequest> = {}) {
+        if (!("conversationId" in $$source)) {
+            this["conversationId"] = "";
+        }
+        if (!("taskId" in $$source)) {
+            this["taskId"] = "";
+        }
+        if (!("expectedRevision" in $$source)) {
+            this["expectedRevision"] = 0;
+        }
+        if (!("requestId" in $$source)) {
+            this["requestId"] = "";
+        }
+        if (!("content" in $$source)) {
+            this["content"] = "";
+        }
+        if (!("modelRef" in $$source)) {
+            this["modelRef"] = "";
+        }
+        if (!("presetId" in $$source)) {
+            this["presetId"] = "";
+        }
+        if (!("reasoningEffort" in $$source)) {
+            this["reasoningEffort"] = "";
+        }
+        if (!("approvalMode" in $$source)) {
+            this["approvalMode"] = "";
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new TaskContinueRequest instance from a string or object.
+     */
+    static createFrom($$source: any = {}): TaskContinueRequest {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new TaskContinueRequest($$parsedSource as Partial<TaskContinueRequest>);
+    }
+}
+
+/**
+ * TaskContinueResult 关联本轮消息，并标明幂等回读。
+ */
+export class TaskContinueResult {
+    "userMessageId": string;
+    "assistantMessageId": string;
+    "runId": string;
+    "existing": boolean;
+
+    /** Creates a new TaskContinueResult instance. */
+    constructor($$source: Partial<TaskContinueResult> = {}) {
+        if (!("userMessageId" in $$source)) {
+            this["userMessageId"] = "";
+        }
+        if (!("assistantMessageId" in $$source)) {
+            this["assistantMessageId"] = "";
+        }
+        if (!("runId" in $$source)) {
+            this["runId"] = "";
+        }
+        if (!("existing" in $$source)) {
+            this["existing"] = false;
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new TaskContinueResult instance from a string or object.
+     */
+    static createFrom($$source: any = {}): TaskContinueResult {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new TaskContinueResult($$parsedSource as Partial<TaskContinueResult>);
     }
 }
 
@@ -2660,6 +3111,54 @@ export class TaskDTO {
     static createFrom($$source: any = {}): TaskDTO {
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         return new TaskDTO($$parsedSource as Partial<TaskDTO>);
+    }
+}
+
+/**
+ * TaskOperationDTO 展示用于判断续作资格的实际操作记录。
+ */
+export class TaskOperationDTO {
+    "id": string;
+    "runId": string;
+    "tool": string;
+    "status": string;
+    "scope": string;
+    "evidence": string;
+    "retryOf": string;
+
+    /** Creates a new TaskOperationDTO instance. */
+    constructor($$source: Partial<TaskOperationDTO> = {}) {
+        if (!("id" in $$source)) {
+            this["id"] = "";
+        }
+        if (!("runId" in $$source)) {
+            this["runId"] = "";
+        }
+        if (!("tool" in $$source)) {
+            this["tool"] = "";
+        }
+        if (!("status" in $$source)) {
+            this["status"] = "";
+        }
+        if (!("scope" in $$source)) {
+            this["scope"] = "";
+        }
+        if (!("evidence" in $$source)) {
+            this["evidence"] = "";
+        }
+        if (!("retryOf" in $$source)) {
+            this["retryOf"] = "";
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new TaskOperationDTO instance from a string or object.
+     */
+    static createFrom($$source: any = {}): TaskOperationDTO {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new TaskOperationDTO($$parsedSource as Partial<TaskOperationDTO>);
     }
 }
 
@@ -2792,9 +3291,9 @@ export class UsageSummaryDTO {
      * Creates a new UsageSummaryDTO instance from a string or object.
      */
     static createFrom($$source: any = {}): UsageSummaryDTO {
-        const $$createField6_0 = $$createType8;
-        const $$createField7_0 = $$createType29;
-        const $$createField8_0 = $$createType31;
+        const $$createField6_0 = $$createType12;
+        const $$createField7_0 = $$createType39;
+        const $$createField8_0 = $$createType41;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("unpricedModels" in $$parsedSource) {
             $$parsedSource["unpricedModels"] = $$createField6_0($$parsedSource["unpricedModels"]);
@@ -2815,30 +3314,40 @@ const $$createType1 = ArtifactVersionDTO.createFrom;
 const $$createType2 = $Create.Array($$createType1);
 const $$createType3 = CompareSlot.createFrom;
 const $$createType4 = $Create.Array($$createType3);
-const $$createType5 = DocumentDTO.createFrom;
-const $$createType6 = ChunkDTO.createFrom;
-const $$createType7 = $Create.Array($$createType6);
-const $$createType8 = $Create.Array($Create.Any);
-const $$createType9 = GitChangeDTO.createFrom;
-const $$createType10 = $Create.Array($$createType9);
-const $$createType11 = $Create.Map($Create.Any, $Create.Any);
-const $$createType12 = PartDTO.createFrom;
-const $$createType13 = $Create.Array($$createType12);
-const $$createType14 = PlanVersionDTO.createFrom;
-const $$createType15 = $Create.Array($$createType14);
-const $$createType16 = PlanRunDTO.createFrom;
+const $$createType5 = RunWorkItemDTO.createFrom;
+const $$createType6 = $Create.Array($$createType5);
+const $$createType7 = TaskOperationDTO.createFrom;
+const $$createType8 = $Create.Array($$createType7);
+const $$createType9 = DocumentDTO.createFrom;
+const $$createType10 = ChunkDTO.createFrom;
+const $$createType11 = $Create.Array($$createType10);
+const $$createType12 = $Create.Array($Create.Any);
+const $$createType13 = GitChangeDTO.createFrom;
+const $$createType14 = $Create.Array($$createType13);
+const $$createType15 = $Create.Map($Create.Any, $Create.Any);
+const $$createType16 = PartDTO.createFrom;
 const $$createType17 = $Create.Array($$createType16);
-const $$createType18 = provider$0.ModelMeta.createFrom;
-const $$createType19 = $Create.Array($$createType18);
-const $$createType20 = RunValidationDTO.createFrom;
+const $$createType18 = MessageProgressDTO.createFrom;
+const $$createType19 = $Create.Nullable($$createType18);
+const $$createType20 = ProgressPartDTO.createFrom;
 const $$createType21 = $Create.Array($$createType20);
-const $$createType22 = RunFileDTO.createFrom;
+const $$createType22 = PlanVersionDTO.createFrom;
 const $$createType23 = $Create.Array($$createType22);
-const $$createType24 = RunArtifactDTO.createFrom;
+const $$createType24 = PlanRunDTO.createFrom;
 const $$createType25 = $Create.Array($$createType24);
-const $$createType26 = RunFullAccessDTO.createFrom;
-const $$createType27 = $Create.Nullable($$createType26);
-const $$createType28 = ModelUsageDTO.createFrom;
+const $$createType26 = ProgressCallDTO.createFrom;
+const $$createType27 = $Create.Array($$createType26);
+const $$createType28 = provider$0.ModelMeta.createFrom;
 const $$createType29 = $Create.Array($$createType28);
-const $$createType30 = DayUsageDTO.createFrom;
+const $$createType30 = RunValidationDTO.createFrom;
 const $$createType31 = $Create.Array($$createType30);
+const $$createType32 = RunFileDTO.createFrom;
+const $$createType33 = $Create.Array($$createType32);
+const $$createType34 = RunArtifactDTO.createFrom;
+const $$createType35 = $Create.Array($$createType34);
+const $$createType36 = RunFullAccessDTO.createFrom;
+const $$createType37 = $Create.Nullable($$createType36);
+const $$createType38 = ModelUsageDTO.createFrom;
+const $$createType39 = $Create.Array($$createType38);
+const $$createType40 = DayUsageDTO.createFrom;
+const $$createType41 = $Create.Array($$createType40);

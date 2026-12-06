@@ -63,6 +63,52 @@ func (r *TrajectoryRepo) ListByRun(ctx context.Context, runID string) ([]RunEven
 	return out, rows.Err()
 }
 
+// ToolDiagnosticEvent 是展开工具批次时读取的有限详情。
+type ToolDiagnosticEvent struct {
+	CallID string
+	Type   string
+	Input  string
+	Output string
+	Error  string
+}
+
+// ListToolDetails 只读取属于指定 Run 和明确关联调用的最新工具事件。
+func (r *TrajectoryRepo) ListToolDetails(ctx context.Context, runID string, callIDs []string) ([]ToolDiagnosticEvent, error) {
+	if len(callIDs) == 0 {
+		return nil, nil
+	}
+	keys, err := json.Marshal(callIDs)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := r.db.QueryContext(ctx, `WITH scoped AS (
+		SELECT seq, id, type, CASE WHEN json_valid(payload_json) THEN payload_json ELSE '{}' END AS payload
+		FROM run_events WHERE run_id = ? AND type IN ('tool_call', 'tool_result')
+	), selected AS (
+		SELECT type, payload, json_extract(payload, '$.toolCallId') AS call_id,
+			ROW_NUMBER() OVER (PARTITION BY json_extract(payload, '$.toolCallId'), type ORDER BY seq DESC, id DESC) AS latest
+		FROM scoped WHERE json_extract(payload, '$.toolCallId') IN (SELECT value FROM json_each(?))
+	)
+	SELECT call_id, type,
+		SUBSTR(COALESCE(CAST(json_extract(payload, '$.input') AS TEXT), ''), 1, 2048),
+		SUBSTR(COALESCE(CAST(json_extract(payload, '$.output') AS TEXT), ''), 1, 4096),
+		SUBSTR(COALESCE(CAST(json_extract(payload, '$.error') AS TEXT), ''), 1, 1024)
+	FROM selected WHERE latest = 1`, runID, string(keys))
+	if err != nil {
+		return nil, fmt.Errorf("list batch tool diagnostics: %w", err)
+	}
+	defer rows.Close()
+	var details []ToolDiagnosticEvent
+	for rows.Next() {
+		var entry ToolDiagnosticEvent
+		if err := rows.Scan(&entry.CallID, &entry.Type, &entry.Input, &entry.Output, &entry.Error); err != nil {
+			return nil, err
+		}
+		details = append(details, entry)
+	}
+	return details, rows.Err()
+}
+
 // RunIDs 返回近期有轨迹的 RunID 列表（轨迹视图入口，最新在前）。
 func (r *TrajectoryRepo) RunIDs(ctx context.Context, limit int) ([]string, error) {
 	rows, err := r.db.QueryContext(ctx, `SELECT run_id, MAX(created_at) AS latest

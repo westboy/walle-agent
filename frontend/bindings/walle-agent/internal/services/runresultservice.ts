@@ -15,11 +15,20 @@ import { Call as $Call, CancellablePromise as $CancellablePromise, Create as $Cr
 import * as $models from "./models.js";
 
 /**
+ * GetProgressToolDetails 只查看调用标识可证明且属于所选批次的现有诊断。
+ */
+export function GetProgressToolDetails(conversationID: string, runID: string, messageID: string, batchID: string): $CancellablePromise<$models.ProgressToolDetailDTO[]> {
+    return $Call.ByID(1720263513, conversationID, runID, messageID, batchID).then(($result: any) => {
+        return $$createType1($result);
+    });
+}
+
+/**
  * GetRunDetail 查询来源 Run 的状态、验证、相关文件和固定产物版本。
  */
 export function GetRunDetail(conversationID: string, runID: string): $CancellablePromise<$models.RunDetailDTO | null> {
     return $Call.ByID(458397416, conversationID, runID).then(($result: any) => {
-        return $$createType1($result);
+        return $$createType3($result);
     });
 }
 
@@ -28,7 +37,7 @@ export function GetRunDetail(conversationID: string, runID: string): $Cancellabl
  */
 export function GetRunEvents(conversationID: string, runID: string): $CancellablePromise<$models.RunEventDTO[]> {
     return $Call.ByID(460052576, conversationID, runID).then(($result: any) => {
-        return $$createType3($result);
+        return $$createType5($result);
     });
 }
 
@@ -37,14 +46,16 @@ export function GetRunEvents(conversationID: string, runID: string): $Cancellabl
  */
 export function GetRunWorkItems(conversationID: string, runID: string): $CancellablePromise<$models.RunWorkItemDTO[]> {
     return $Call.ByID(1702872872, conversationID, runID).then(($result: any) => {
-        return $$createType5($result);
+        return $$createType7($result);
     });
 }
 
 // Private type creation functions
-const $$createType0 = $models.RunDetailDTO.createFrom;
-const $$createType1 = $Create.Nullable($$createType0);
-const $$createType2 = $models.RunEventDTO.createFrom;
-const $$createType3 = $Create.Array($$createType2);
-const $$createType4 = $models.RunWorkItemDTO.createFrom;
+const $$createType0 = $models.ProgressToolDetailDTO.createFrom;
+const $$createType1 = $Create.Array($$createType0);
+const $$createType2 = $models.RunDetailDTO.createFrom;
+const $$createType3 = $Create.Nullable($$createType2);
+const $$createType4 = $models.RunEventDTO.createFrom;
 const $$createType5 = $Create.Array($$createType4);
+const $$createType6 = $models.RunWorkItemDTO.createFrom;
+const $$createType7 = $Create.Array($$createType6);

@@ -1,5 +1,5 @@
 <template>
-  <section v-if="steps.length" class="execution-timeline" aria-label="执行过程" @keydown.esc="collapseOnEscape">
+  <section v-if="steps.length || archiveEntry" class="execution-timeline" aria-label="执行过程" @keydown.esc="collapseOnEscape">
     <button
       ref="summaryButton"
       type="button"
@@ -10,7 +10,7 @@
     >
       <Icon :name="running ? 'activity' : failedCount ? 'alert' : 'list'" class="summary-icon" :class="{ 'is-running': running }" />
       <span class="summary-title">{{ running ? '执行中' : '执行过程' }}</span>
-      <span class="summary-count">{{ summaryCounts }}</span>
+      <span v-if="summaryCounts" class="summary-count">{{ summaryCounts }}</span>
       <span v-if="failedCount" class="summary-failure">{{ failedCount }} 项失败</span>
       <span v-if="elapsedTime" class="summary-time">{{ elapsedTime }}</span>
       <Icon name="chevron-down" class="disclosure-icon" :class="{ expanded }" />
@@ -50,6 +50,7 @@
           </div>
         </li>
       </ol>
+      <p v-if="!steps.length" class="step-empty">{{ historyLoading ? '正在读取执行记录…' : '暂无可查看的执行步骤' }}</p>
       <button v-if="runId" type="button" class="detail-link" @click="emit('view-run', runId)">
         查看执行详情
       </button>
@@ -69,6 +70,8 @@ const props = defineProps<{
   running?: boolean
   elapsedMs?: number
   thinkingText?: string
+  allowHistory?: boolean
+  showArchiveEntry?: boolean
   toolList: ToolCallState[]
   subagents: SubagentState[]
 }>()
@@ -95,6 +98,10 @@ const expanded = ref(false)
 const openSteps = ref(new Set<string>())
 const historicalTools = ref<ToolCallState[]>([])
 const historicalSubagents = ref<SubagentState[]>([])
+const historyLoading = ref(false)
+const archiveEntry = computed(() => props.allowHistory !== false && props.showArchiveEntry &&
+  !props.running && !!props.conversationId && !!props.runId,
+)
 const tools = computed(() => props.toolList.length ? props.toolList : historicalTools.value)
 const subagents = computed(() => props.subagents.length ? props.subagents : historicalSubagents.value)
 const thinkingViewport = useTemplateRef<HTMLPreElement[]>('thinkingViewport')
@@ -111,6 +118,8 @@ watch([() => props.conversationId, () => props.runId], () => {
   expanded.value = false
   openSteps.value.clear()
   cancelThinkingUpdate()
+  historicalTools.value = []
+  historicalSubagents.value = []
 })
 
 watch(
@@ -162,19 +171,22 @@ function onThinkingScroll(event: Event): void {
 }
 
 watch(
-  [() => props.conversationId, () => props.runId, () => !!props.running, () => props.toolList.length > 0, () => props.subagents.length > 0],
-  async ([conversationId, runId, running, hasTools, hasSubagents], _, onCleanup) => {
-    historicalTools.value = []
-    historicalSubagents.value = []
-    if (!conversationId || !runId || running || (hasTools && hasSubagents)) return
+  [() => props.conversationId, () => props.runId, () => !!props.running, expanded, () => props.allowHistory],
+  async ([conversationId, runId, running, open, allow], _, onCleanup) => {
+    historyLoading.value = false
+    if (!conversationId || !runId || running || !open || allow === false ||
+        (props.toolList.length && props.subagents.length)) return
 
     let current = true
     onCleanup(() => { current = false })
+    historyLoading.value = true
     try {
       const events = await RunResultService.GetRunEvents(conversationId, runId)
       if (current) restoreHistory(events)
     } catch {
       // 诊断轨迹可以关闭，已有实时执行记录仍显示。
+    } finally {
+      if (current) historyLoading.value = false
     }
   },
   { immediate: true },
@@ -246,12 +258,12 @@ const steps = computed<Step[]>(() => [
   ...childSteps.value,
 ])
 
-watch(() => steps.value.length > 0, (visible) => emit('visibility-change', visible), { immediate: true })
+watch(() => steps.value.length > 0 || !!archiveEntry.value, (visible) => emit('visibility-change', visible), { immediate: true })
 
 const summaryCounts = computed(() => [
   tools.value.length ? `${tools.value.length} 次工具调用` : '',
   subagents.value.length ? `${subagents.value.length} 个子任务` : '',
-].filter(Boolean).join(' · ') || '思考记录')
+].filter(Boolean).join(' · ') || (hasThinking.value ? '思考记录' : ''))
 const failedCount = computed(() => steps.value.filter((step) => step.status === 'error').length)
 const elapsedTime = computed(() => {
   const ms = props.elapsedMs

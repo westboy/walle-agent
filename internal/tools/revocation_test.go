@@ -36,8 +36,9 @@ func TestGuardedToolRejectsRevokedIdentity(t *testing.T) {
 			if err := registry.Register(Entry{Name: "dynamic", Identity: "plugin:dynamic", Version: "1", Risk: RiskLow, Tool: newRevocationTool(t, "dynamic", &oldCalls)}); err != nil {
 				t.Fatal(err)
 			}
-			guarded, err := registry.WrapWhitelist([]string{"dynamic"}, nil, func(context.Context, string, json.RawMessage, string, error) {
+			guarded, err := registry.WrapWhitelist([]string{"dynamic"}, nil, func(context.Context, string, json.RawMessage, string, error) error {
 				postCalls.Add(1)
+				return nil
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -73,8 +74,9 @@ func TestGuardedToolApprovalWaitRevocation(t *testing.T) {
 	if err := registry.Register(Entry{Name: "danger", Identity: "plugin:danger", Version: "1", Risk: RiskHigh, Tool: newRevocationTool(t, "danger", &calls)}); err != nil {
 		t.Fatal(err)
 	}
-	guarded, err := registry.WrapWhitelist([]string{"danger"}, nil, func(context.Context, string, json.RawMessage, string, error) {
+	guarded, err := registry.WrapWhitelist([]string{"danger"}, nil, func(context.Context, string, json.RawMessage, string, error) error {
 		postCalls.Add(1)
+		return nil
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -133,8 +135,9 @@ func TestGuardedToolPostHookRequiresActualExecution(t *testing.T) {
 	}
 	guarded, err := registry.WrapWhitelist([]string{"blocked"}, func(context.Context, string, json.RawMessage) error {
 		return errors.New("blocked by hook")
-	}, func(context.Context, string, json.RawMessage, string, error) {
+	}, func(context.Context, string, json.RawMessage, string, error) error {
 		postCalls.Add(1)
+		return nil
 	})
 	if err != nil {
 		t.Fatal(err)

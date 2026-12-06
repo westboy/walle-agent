@@ -44,6 +44,7 @@ type Entry struct {
 	Risk        RiskLevel
 	Disabled    bool
 	Tool        tool.InvokableTool
+	Effect      ToolEffectMode
 
 	Revision          uint64
 	fullAccessBuiltin bool

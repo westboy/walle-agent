@@ -1,5 +1,5 @@
 <template>
-  <section class="plan-card" aria-label="实施计划">
+  <section class="plan-card" :data-plan-id="plan.id" tabindex="-1" aria-label="实施计划">
     <header class="plan-head">
       <div class="plan-title">
         <Icon name="file-text" class="plan-icon" />

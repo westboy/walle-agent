@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"walle-agent/internal/agent"
+	"walle-agent/internal/eventbus"
 	"walle-agent/internal/lifecycle"
 	"walle-agent/internal/storage"
 	"walle-agent/internal/tools"
@@ -37,12 +38,13 @@ type (
 		Content string `json:"content"`
 	}
 	MessageDTO struct {
-		ID        string    `json:"id"`
-		Role      string    `json:"role"`
-		Status    string    `json:"status"`
-		RunID     string    `json:"runId"`
-		CreatedAt time.Time `json:"createdAt"`
-		Parts     []PartDTO `json:"parts"`
+		ID        string              `json:"id"`
+		Role      string              `json:"role"`
+		Status    string              `json:"status"`
+		RunID     string              `json:"runId"`
+		CreatedAt time.Time           `json:"createdAt"`
+		Parts     []PartDTO           `json:"parts"`
+		Progress  *MessageProgressDTO `json:"progress,omitempty"`
 	}
 	SendResult struct {
 		UserMessageID      string `json:"userMessageId"`
@@ -60,6 +62,8 @@ type ChatService struct {
 	planRepo   *storage.PlanRepo
 	lifecycle  *lifecycle.Manager
 	fullAccess *fullAccessState
+	taskRepo   *storage.ConversationTaskRepo
+	taskBus    *eventbus.Bus
 }
 
 // NewChatService 创建 ChatService。
@@ -190,7 +194,7 @@ func (s *ChatService) DeleteConversation(id string) error {
 
 // ListMessages 返回会话的全部消息（含片段）。
 func (s *ChatService) ListMessages(conversationID string) ([]MessageDTO, error) {
-	all, err := s.msgRepo.ListByConversation(context.Background(), conversationID)
+	all, err := s.msgRepo.ListByConversationWithProgress(context.Background(), conversationID)
 	if err != nil {
 		return nil, err
 	}
@@ -207,6 +211,7 @@ func (s *ChatService) ListMessages(conversationID string) ([]MessageDTO, error) 
 			RunID:     mwp.Message.RunID,
 			CreatedAt: mwp.Message.CreatedAt,
 			Parts:     parts,
+			Progress:  toMessageProgressDTO(mwp.Progress),
 		})
 	}
 	return out, nil

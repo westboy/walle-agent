@@ -15,6 +15,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"walle-agent/internal/gitdiff"
 )
 
 // Baseline 是计划相关路径在生成时的只读快照。
@@ -73,6 +75,19 @@ func Capture(ctx context.Context, workspacePath string, structured *StructuredPl
 	if err := structured.Validate(); err != nil {
 		return nil, err
 	}
+	return capturePaths(ctx, workspacePath, structured.RelevantPaths())
+}
+
+// CapturePaths records the same read-only worktree and Git checks for persisted task effect paths.
+func CapturePaths(ctx context.Context, workspacePath string, paths []string) (*Baseline, error) {
+	relevant, err := normalizePaths(paths, "workspace evidence path")
+	if err != nil {
+		return nil, err
+	}
+	return capturePaths(ctx, workspacePath, relevant)
+}
+
+func capturePaths(ctx context.Context, workspacePath string, relevant []string) (*Baseline, error) {
 	root, err := openBaselineWorkspace(workspacePath)
 	if err != nil {
 		return nil, err
@@ -90,7 +105,6 @@ func Capture(ctx context.Context, workspacePath string, structured *StructuredPl
 		gitRoot = git.Root
 	}
 
-	relevant := structured.RelevantPaths()
 	for _, relative := range relevant {
 		file, err := captureFile(ctx, root, relative, gitRoot, gitPrefix)
 		if err != nil {
@@ -375,8 +389,7 @@ func gitOutput(ctx context.Context, dir string, args ...string) (string, error) 
 func gitRawOutput(ctx context.Context, dir string, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...)
-	cmd.Env = append(os.Environ(), "GIT_OPTIONAL_LOCKS=0", "GIT_PAGER=cat", "GIT_EXTERNAL_DIFF=")
+	cmd := gitdiff.NewReadCommand(ctx, dir, args...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -404,8 +417,7 @@ func (e *gitExitError) Unwrap() error { return e.err }
 func hashGitBlob(ctx context.Context, dir, object string) (string, int64, error) {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", "-C", dir, "cat-file", "blob", object)
-	cmd.Env = append(os.Environ(), "GIT_OPTIONAL_LOCKS=0", "GIT_PAGER=cat")
+	cmd := gitdiff.NewReadCommand(ctx, dir, "cat-file", "blob", object)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return "", 0, err

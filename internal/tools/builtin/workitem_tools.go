@@ -52,17 +52,17 @@ type taskToolSummary struct {
 // NewTaskCreate 创建 TaskCreate 工具。
 func NewTaskCreate(mgr *workitem.Manager) (tool.InvokableTool, error) {
 	return utils.InferTool("TaskCreate",
-		"在当前 Run 的任务清单中创建工作项。用于多步骤任务、用户给出的任务清单或需要跨工具调用跟踪的长任务；创建后返回 taskId。",
+		"在当前执行绑定的会话任务中创建工作项。用于多步骤工作、用户给出的清单或需要持续跟踪的工作；创建后返回工作项 ID。",
 		func(ctx context.Context, in taskCreateInput) (string, error) {
 			conversationID, runID, ok := workItemContext(ctx)
 			if !ok {
-				return "工作项创建失败：工具缺少 Run 上下文", nil
+				return taskToolFailure(ctx, "工作项创建失败：工具缺少 Run 上下文")
 			}
 			item, err := mgr.Create(ctx, conversationID, runID, workitem.CreateInput{
 				Subject: in.Subject, Description: in.Description, ActiveForm: in.ActiveForm,
 			})
 			if err != nil {
-				return fmt.Sprintf("工作项创建失败：%v", err), nil
+				return taskToolFailure(ctx, fmt.Sprintf("工作项创建失败：%v", err))
 			}
 			return taskToolJSON(map[string]any{"task": toTaskToolView(item)}), nil
 		})
@@ -71,15 +71,15 @@ func NewTaskCreate(mgr *workitem.Manager) (tool.InvokableTool, error) {
 // NewTaskList 创建 TaskList 工具。
 func NewTaskList(mgr *workitem.Manager) (tool.InvokableTool, error) {
 	return utils.InferTool("TaskList",
-		"列出当前 Run 的全部工作项摘要（id、subject、status），用于查看进度和选择下一步工作。",
+		"列出当前执行绑定任务的工作项摘要（id、subject、status），用于读取已有进度和选择下一步工作。",
 		func(ctx context.Context, _ struct{}) (string, error) {
 			_, runID, ok := workItemContext(ctx)
 			if !ok {
-				return "工作项查询失败：工具缺少 Run 上下文", nil
+				return taskToolFailure(ctx, "工作项查询失败：工具缺少 Run 上下文")
 			}
 			items, err := mgr.List(ctx, runID)
 			if err != nil {
-				return fmt.Sprintf("工作项查询失败：%v", err), nil
+				return taskToolFailure(ctx, fmt.Sprintf("工作项查询失败：%v", err))
 			}
 			summaries := make([]taskToolSummary, 0, len(items))
 			for i := range items {
@@ -92,21 +92,21 @@ func NewTaskList(mgr *workitem.Manager) (tool.InvokableTool, error) {
 // NewTaskGet 创建 TaskGet 工具。
 func NewTaskGet(mgr *workitem.Manager) (tool.InvokableTool, error) {
 	return utils.InferTool("TaskGet",
-		"获取当前 Run 指定工作项的完整详情，包括描述和进行中显示文本。",
+		"获取当前任务指定工作项的完整详情，包括描述和进行中显示文本。",
 		func(ctx context.Context, in taskGetInput) (string, error) {
 			_, runID, ok := workItemContext(ctx)
 			if !ok {
-				return "工作项查询失败：工具缺少 Run 上下文", nil
+				return taskToolFailure(ctx, "工作项查询失败：工具缺少 Run 上下文")
 			}
 			if strings.TrimSpace(in.TaskID) == "" {
-				return "工作项查询失败：taskId 不能为空", nil
+				return taskToolFailure(ctx, "工作项查询失败：taskId 不能为空")
 			}
 			item, err := mgr.Get(ctx, runID, in.TaskID)
 			if errors.Is(err, storage.ErrNotFound) {
 				return taskToolJSON(map[string]any{"task": nil}), nil
 			}
 			if err != nil {
-				return fmt.Sprintf("工作项查询失败：%v", err), nil
+				return taskToolFailure(ctx, fmt.Sprintf("工作项查询失败：%v", err))
 			}
 			return taskToolJSON(map[string]any{"task": toTaskToolView(item)}), nil
 		})
@@ -115,18 +115,18 @@ func NewTaskGet(mgr *workitem.Manager) (tool.InvokableTool, error) {
 // NewTaskUpdate 创建 TaskUpdate 工具。
 func NewTaskUpdate(mgr *workitem.Manager) (tool.InvokableTool, error) {
 	return utils.InferTool("TaskUpdate",
-		"更新当前 Run 工作项的状态、主题、描述或进行中显示文本。status=deleted 表示删除工作项。",
+		"更新当前任务工作项的状态、主题、描述或进行中显示文本。status=deleted 表示删除工作项。",
 		func(ctx context.Context, in taskUpdateInput) (string, error) {
 			_, runID, ok := workItemContext(ctx)
 			if !ok {
-				return "工作项更新失败：工具缺少 Run 上下文", nil
+				return taskToolFailure(ctx, "工作项更新失败：工具缺少 Run 上下文")
 			}
 			if strings.TrimSpace(in.TaskID) == "" {
-				return "工作项更新失败：taskId 不能为空", nil
+				return taskToolFailure(ctx, "工作项更新失败：taskId 不能为空")
 			}
 			if in.Status == "deleted" {
 				if err := mgr.Delete(ctx, runID, in.TaskID); err != nil {
-					return fmt.Sprintf("工作项删除失败：%v", err), nil
+					return taskToolFailure(ctx, fmt.Sprintf("工作项删除失败：%v", err))
 				}
 				return taskToolJSON(map[string]any{"deleted": true, "taskId": in.TaskID}), nil
 			}
@@ -134,10 +134,15 @@ func NewTaskUpdate(mgr *workitem.Manager) (tool.InvokableTool, error) {
 				Status: in.Status, Subject: in.Subject, Description: in.Description, ActiveForm: in.ActiveForm,
 			})
 			if err != nil {
-				return fmt.Sprintf("工作项更新失败：%v", err), nil
+				return taskToolFailure(ctx, fmt.Sprintf("工作项更新失败：%v", err))
 			}
 			return taskToolJSON(map[string]any{"task": toTaskToolView(item)}), nil
 		})
+}
+
+func taskToolFailure(ctx context.Context, message string) (string, error) {
+	tools.ReportToolEffect(ctx, storage.TaskOperationFailed, tools.EffectEvidence{Summary: "工作项操作失败"})
+	return message, nil
 }
 
 func workItemContext(ctx context.Context) (conversationID, runID string, ok bool) {

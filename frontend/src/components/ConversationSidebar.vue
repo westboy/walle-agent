@@ -531,12 +531,13 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .sidebar {
+  --sidebar-inline-inset: var(--w-space-3);
   display: flex;
   flex-direction: column;
   height: 100%;
   background: var(--w-shell-bg);
   border-right: 1px solid var(--w-color-border);
-  padding: var(--w-space-3);
+  padding: var(--w-space-3) var(--sidebar-inline-inset);
   gap: var(--w-space-2);
 }
 
@@ -615,6 +616,7 @@ onBeforeUnmount(() => {
   flex: 1;
   min-height: 0;
   min-width: 0;
+  margin-inline: calc(var(--w-space-2) - var(--sidebar-inline-inset)) calc(0px - var(--sidebar-inline-inset));
   overflow-y: auto;
   scrollbar-gutter: stable;
 }
@@ -627,7 +629,7 @@ onBeforeUnmount(() => {
   }
 
   .conversation-scroll:is(:hover, :focus-visible, :has(:focus-visible), [data-scrolling]) {
-    --conversation-scroll-thumb: var(--w-color-text-2);
+    --conversation-scroll-thumb: var(--w-color-border);
   }
 
   @supports selector(::-webkit-scrollbar) {
@@ -655,12 +657,9 @@ onBeforeUnmount(() => {
       background: var(--conversation-scroll-thumb) padding-box;
     }
 
-    .conversation-scroll::-webkit-scrollbar-thumb:hover {
-      background-color: var(--w-color-text-2);
-    }
-
+    .conversation-scroll::-webkit-scrollbar-thumb:hover,
     .conversation-scroll::-webkit-scrollbar-thumb:active {
-      background-color: var(--w-color-text);
+      background-color: var(--w-color-border);
     }
   }
 }
@@ -686,7 +685,8 @@ onBeforeUnmount(() => {
 }
 .project-add:hover, .project-action:hover:not(:disabled) { background: var(--w-color-surface-2); color: var(--w-color-primary); }
 .project-action:disabled { opacity: 0.4; cursor: default; }
-.project-row { display: flex; align-items: center; gap: 2px; padding-right: var(--w-space-1); }
+.project-row { display: flex; align-items: center; gap: 2px; padding-inline-end: var(--w-space-1); }
+.project-row:hover { background: var(--w-color-surface-2); }
 .project-main {
   display: flex;
   align-items: center;
@@ -694,22 +694,22 @@ onBeforeUnmount(() => {
   flex: 1;
   min-width: 0;
   padding: var(--w-space-2);
+  padding-inline-start: var(--sidebar-inline-inset);
   border: 0;
-  border-radius: var(--w-radius-sm);
   background: transparent;
   color: var(--w-color-text-2);
   font: inherit;
   cursor: pointer;
   text-align: left;
 }
-.project-main:hover { background: var(--w-color-surface-2); color: var(--w-color-text); }
+.project-main:hover { color: var(--w-color-text); }
 .project-chevron { font-size: 12px; transition: transform 0.15s ease; }
 .project-chevron.collapsed { transform: rotate(-90deg); }
 .project-folder { color: var(--w-color-primary); }
 .project-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.project-conversations { margin-left: var(--w-space-4); }
 .project-empty {
   margin: var(--w-space-1) var(--w-space-2);
+  margin-inline-start: calc(var(--sidebar-inline-inset) + var(--w-space-4));
   padding: var(--w-space-1) var(--w-space-2);
   color: var(--w-color-text-3);
   font-size: var(--w-font-size-sm);
@@ -721,13 +721,13 @@ onBeforeUnmount(() => {
   font-size: var(--w-font-size-sm);
   font-weight: 500;
   padding: var(--w-space-2) var(--w-space-2) var(--w-space-1);
+  padding-inline-start: var(--sidebar-inline-inset);
 }
 .conv-item {
   display: flex;
   align-items: center;
   min-width: 0;
-  padding-right: var(--w-space-1);
-  border-radius: var(--w-radius-sm);
+  padding-inline-end: var(--w-space-1);
   color: var(--w-color-text-2);
 }
 
@@ -738,13 +738,21 @@ onBeforeUnmount(() => {
   flex: 1;
   min-width: 0;
   padding: var(--w-space-2);
+  padding-inline-start: var(--sidebar-inline-inset);
   border: 0;
   background: transparent;
-  border-radius: var(--w-radius-sm);
   color: inherit;
   font: inherit;
   text-align: left;
   cursor: pointer;
+}
+
+.project-conversations .conv-select {
+  padding-inline-start: calc(var(--sidebar-inline-inset) + var(--w-space-4));
+}
+
+.project-row, .project-main, .conv-item, .conv-select {
+  border-radius: var(--w-radius-sm);
 }
 
 .view-mode:focus-visible, .project-add:focus-visible, .project-action:focus-visible,

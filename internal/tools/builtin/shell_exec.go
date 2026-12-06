@@ -44,6 +44,7 @@ func NewShellExec(workspace string) (tool.InvokableTool, error) {
 // NewShellExecWithRecorder 为匹配已确认验证项的命令保存执行证据。
 func NewShellExecWithRecorder(workspace string, recorder ShellValidationRecorder) (tool.InvokableTool, error) {
 	return utils.InferTool("shell_exec", "在 workspace 目录下执行 shell 命令，返回合并的 stdout/stderr。用于构建、测试、运行脚本等。", func(ctx context.Context, in shellExecInput) (string, error) {
+		tools.ReportToolEffect(ctx, storage.TaskOperationFailed, tools.EffectEvidence{Summary: "命令未启动"})
 		if strings.TrimSpace(in.Command) == "" {
 			return "", fmt.Errorf("command is required")
 		}
@@ -71,6 +72,7 @@ func NewShellExecWithRecorder(workspace string, recorder ShellValidationRecorder
 			if in.ValidationItemID != "" {
 				return "", errors.New("完全访问仅适用于普通会话")
 			}
+			tools.ReportToolEffect(ctx, storage.TaskOperationUnknown, tools.EffectEvidence{Summary: "受管命令结果待核验"})
 			output, exitCode, err := runFullAccessShell(runCtx, workspaceDir, in.Command)
 			if errors.Is(err, context.DeadlineExceeded) {
 				return output, fmt.Errorf("命令执行超过 %d 秒: %w", timeout, err)
@@ -78,6 +80,7 @@ func NewShellExecWithRecorder(workspace string, recorder ShellValidationRecorder
 			if err != nil {
 				return output, err
 			}
+			reportShellExit(ctx, int(exitCode))
 			if exitCode != 0 {
 				return output + fmt.Sprintf("\n（命令退出码非零：%d）", exitCode), nil
 			}
@@ -105,7 +108,13 @@ func NewShellExecWithRecorder(workspace string, recorder ShellValidationRecorder
 			}
 		}
 
+		tools.ReportToolEffect(ctx, storage.TaskOperationUnknown, tools.EffectEvidence{Summary: "命令已尝试启动，结果待核验"})
 		out, err := cmd.CombinedOutput()
+		if cmd.Process == nil {
+			tools.ReportToolEffect(ctx, storage.TaskOperationFailed, tools.EffectEvidence{Summary: "命令未启动"})
+		} else if runCtx.Err() == nil && cmd.ProcessState != nil && cmd.ProcessState.ExitCode() >= 0 {
+			reportShellExit(ctx, cmd.ProcessState.ExitCode())
+		}
 		result := string(out)
 		if len(result) > maxShellOutput {
 			result = result[:maxShellOutput] + fmt.Sprintf("\n（输出超过 %d 字节已截断）", maxShellOutput)
@@ -138,6 +147,16 @@ func NewShellExecWithRecorder(workspace string, recorder ShellValidationRecorder
 		}
 		return result, nil
 	})
+}
+
+func reportShellExit(ctx context.Context, exitCode int) {
+	state := storage.TaskOperationSucceeded
+	summary := "命令进程已退出"
+	if exitCode != 0 {
+		state = storage.TaskOperationUnknown
+		summary = "命令非零退出，可能已有部分效果"
+	}
+	tools.ReportToolEffect(ctx, state, tools.EffectEvidence{Summary: summary, ExitCode: &exitCode})
 }
 
 func shellValidation(ctx context.Context, in shellExecInput) (*storage.RunValidation, context.Context, error) {

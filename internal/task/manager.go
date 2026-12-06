@@ -134,7 +134,7 @@ func (m *Manager) startRun(ctx context.Context, id, modelRef string, trigger *sc
 		modelRef = conv.ModelID
 	}
 
-	_, assistant, done, err := m.engine.RunBackground(ctx, task.ConversationID, task.Prompt, modelRef, task.PresetID)
+	_, assistant, done, err := m.engine.RunBackgroundWithOptions(ctx, task.ConversationID, task.Prompt, modelRef, task.PresetID, agent.RunOptions{ScheduleTaskID: task.ID})
 	if err != nil {
 		return task, nil, nil, err
 	}

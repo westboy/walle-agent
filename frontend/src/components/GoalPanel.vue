@@ -1,5 +1,5 @@
 <template>
-  <div v-if="goal" class="goal-panel">
+  <div v-if="goal" class="goal-panel" :data-goal-id="goal.id" tabindex="-1">
     <div class="goal-main">
       <n-tag size="small" :bordered="false" :type="statusType">{{ statusLabel }}</n-tag>
       <span class="goal-objective" :title="goal.objective">{{ goal.objective }}</span>

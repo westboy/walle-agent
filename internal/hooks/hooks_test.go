@@ -3,7 +3,9 @@ package hooks
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 	"time"
@@ -89,6 +91,19 @@ func TestRunPrePassAndPost(t *testing.T) {
 	}
 	// Post 不阻断（即使命令失败也不返回错误）
 	e.RunPost(ctx, HookContext{Event: EventPostToolUse, Tool: "any", Output: "x"})
+}
+
+func TestRunPostResultPreservesProcessExit(t *testing.T) {
+	dir := t.TempDir()
+	writeHooksFile(t, dir, `{"hooks":[{"event":"PostToolUse","command":"exit 7"}]}`)
+	engine, err := Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var exited *exec.ExitError
+	if err := engine.RunPostResult(context.Background(), HookContext{Event: EventPostToolUse, Tool: "tested"}); !errors.As(err, &exited) || exited.ExitCode() != 7 {
+		t.Fatalf("hook process result = %v", err)
+	}
 }
 
 func TestRunPreCanceledBeforeStartDoesNotLaunchHook(t *testing.T) {

@@ -33,6 +33,32 @@
         </div>
       </n-popover>
 
+      <div v-if="taskTarget" class="composer-task" aria-label="继续任务的发送目标">
+        <Icon name="list" />
+        <span class="task-target-name" :title="taskTarget.title">继续 {{ taskTarget.title }}</span>
+        <n-button size="tiny" quaternary aria-label="清除继续任务的目标" :disabled="taskSubmitting || fullAccessWaiting" @click="continuation.clearTarget">
+          <Icon name="close" />
+        </n-button>
+        <n-button v-if="taskTargetStale" size="tiny" secondary @click="continuation.reselectTarget">刷新任务</n-button>
+      </div>
+      <div v-else-if="taskChoiceNeeded || taskLookupPending" class="composer-task">
+        <n-dropdown
+          v-if="taskChoiceNeeded"
+          v-model:show="taskChoicesOpen"
+          :options="taskOptions"
+          placement="top-start"
+          trigger="click"
+          @select="onChooseTask"
+        >
+          <n-button size="tiny" secondary>选择要继续的任务</n-button>
+        </n-dropdown>
+        <template v-else>
+          <span role="status">{{ taskLookupError ? '无法确认当前会话的任务' : '正在读取当前会话任务…' }}</span>
+          <n-button v-if="taskLookupError" quaternary size="tiny" @click="continuation.reloadTasks">重试</n-button>
+        </template>
+        <n-button size="tiny" quaternary @click="continuation.clearTarget">作为普通消息</n-button>
+      </div>
+
       <!-- 发送和停止固定在尾列，其他控件随输入卡的可用宽度排列。 -->
       <div class="composer-foot">
         <div class="composer-options">
@@ -126,8 +152,8 @@
           type="primary"
           circle
           class="send-btn"
-          :disabled="!canSend || planLocked || !text.trim() || !sendReady || fullAccessWaiting"
-          :loading="fullAccessWaiting"
+          :disabled="!canSend || planLocked || (!text.trim() && !taskTarget) || !sendReady || fullAccessWaiting || taskSubmitting"
+          :loading="fullAccessWaiting || taskSubmitting"
           title="发送（Enter）"
           @click="onSend"
         >
@@ -141,6 +167,9 @@
         <span v-else-if="planLocked" class="composer-hint"><Icon name="clock" class="hint-icon" />计划处理中，普通发送已暂停</span>
         <span v-else-if="refineTarget" class="composer-hint"><Icon name="edit" class="hint-icon" />补充计划 · 实施请从计划卡确认</span>
         <span v-else-if="planAction" class="composer-hint"><Icon name="file-text" class="hint-icon" />下一条消息先出计划，确认后实施</span>
+        <span v-else-if="taskError || taskTargetStale" class="composer-hint full-access-error" role="alert">
+          {{ taskError || '任务状态已更新，刷新后再继续。' }}
+        </span>
         <span v-else-if="fullAccessError" class="composer-hint full-access-error" role="alert">{{ fullAccessError }}</span>
         <span v-else-if="fullAccessPreparing && !conversationStore.fullAccessConfirming" class="composer-hint" role="status">正在核对授权范围</span>
         <span v-else-if="!canSend" class="composer-hint"><Icon name="alert" class="hint-icon" />请先创建会话</span>
@@ -151,14 +180,18 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
-import { ConfigService, SkillService, type PlanDTO, type PresetDTO } from '@/api'
+import { ConfigService, SkillService, type ConversationTaskDTO, type PlanDTO, type PresetDTO } from '@/api'
 import { useConfigStore } from '@/stores/config'
 import { useConversationStore } from '@/stores/conversation'
+import {
+  conversationTaskActive, conversationTaskContinuable, useConversationTasksStore, type TaskResumeTarget,
+} from '@/stores/conversationTasks'
 import { useFullAccessStore } from '@/stores/fullAccess'
 import { useWorkspaceStore } from '@/stores/workspace'
 import { approvalModeDescription, approvalModeLabel } from '@/composables/approvalLabels'
 import { useGoalCreate } from '@/composables/useGoalCreate'
 import { useSettingsDialog } from '@/composables/useSettingsDialog'
+import { useTaskContinuation } from '@/composables/useTaskContinuation'
 import Icon from './Icon.vue'
 import ComposerMenu, { type ComposerMenuItem } from './ComposerMenu.vue'
 
@@ -181,12 +214,15 @@ const emit = defineEmits<{
   (e: 'plan', content: string, modelRef: string, presetId: string, approvalMode: string): void
   (e: 'refine', target: { planId: string; version: number }, content: string, modelRef: string, presetId: string, approvalMode: string): void
   (e: 'update-approval', approvalMode: string): void
+  (e: 'view-task-source', task: ConversationTaskDTO): void
+  (e: 'view-task-run', runId: string): void
   (e: 'choose-workspace', source?: 'full-access'): void
   (e: 'cancel'): void
 }>()
 
 const configStore = useConfigStore()
 const conversationStore = useConversationStore()
+const taskStore = useConversationTasksStore()
 const fullAccessStore = useFullAccessStore()
 const workspaceStore = useWorkspaceStore()
 const { requestOpen: requestGoalCreate } = useGoalCreate()
@@ -198,6 +234,9 @@ const fullAccessSelected = ref(false)
 const fullAccessPreparing = ref(false)
 const fullAccessWaiting = computed(() => fullAccessPreparing.value || conversationStore.fullAccessConfirming)
 const fullAccessError = ref('')
+const taskError = ref('')
+const taskChoicesOpen = ref(false)
+const taskSubmitting = ref(false)
 let fullAccessIntent = 0
 let mounted = true
 // 从 props 初始化：组件随空态/会话态切换会重挂载，watch 不会在挂载时补同步
@@ -243,6 +282,13 @@ const planLocked = computed(() => {
   const plan = props.activePlan
   return !!plan && ['draft', 'refining', 'confirmed'].includes(plan.status)
 })
+const ordinary = computed(() => !props.activePlan && !compareMode.value && !planAction.value)
+const continuation = useTaskContinuation(() => props.conversationId, text, () => ordinary.value)
+const {
+  target: taskTarget, targetTask, stale: taskTargetStale, awaitingLookup: taskLookupPending,
+  lookupError: taskLookupError, chooseTarget: taskChoiceNeeded,
+} = continuation
+const taskOptions = computed(() => continuation.candidates.value.map((task) => ({ label: task.title, key: task.id })))
 const fullAccessEligible = computed(() =>
   fullAccessStore.available && !!props.conversationId && !props.activePlan &&
   !compareMode.value && !planAction.value && presetId.value !== 'plan',
@@ -297,9 +343,10 @@ const effectiveReasoningEffortLabel = computed(() =>
   reasoningEffortLabels[effectiveReasoningEffort.value] ?? (effectiveReasoningEffort.value || '默认'),
 )
 
-watch([text, modelRef, presetId, effectiveReasoningEffort], () => {
+watch([text, modelRef, presetId, effectiveReasoningEffort, taskTarget], () => {
   fullAccessIntent += 1
   fullAccessError.value = ''
+  taskError.value = ''
 }, { flush: 'sync' })
 onBeforeUnmount(() => { mounted = false })
 
@@ -431,11 +478,13 @@ function onPlusSelect(key: string) {
       emit('choose-workspace')
       return
     }
+    continuation.clearTarget()
     planAction.value = true
     compareMode.value = false
     nextTick(() => inputRef.value?.focus())
   } else if (key === 'goal') {
     if (!props.conversationId || goalDisabledReason.value) return
+    continuation.clearTarget()
     clearFullAccessChoice()
     requestGoalCreate({
       conversationId: props.conversationId,
@@ -447,6 +496,7 @@ function onPlusSelect(key: string) {
       modelLabel: selectedModel.value?.label ?? modelRef.value,
     })
   } else if (key === 'compare') {
+    if (!compareMode.value) continuation.clearTarget()
     compareMode.value = !compareMode.value
   }
 }
@@ -475,7 +525,64 @@ function clearFullAccessChoice(): void {
   fullAccessIntent += 1
 }
 
-async function sendWithFullAccess(content: string): Promise<void> {
+function onChooseTask(taskId: string | number): void {
+  taskChoicesOpen.value = false
+  if (typeof taskId === 'string') continuation.selectTarget(taskId)
+}
+
+function continuationInput(target: TaskResumeTarget, content: string) {
+  const input = {
+    content, modelRef: modelRef.value, presetId: presetId.value, reasoningEffort: effectiveReasoningEffort.value,
+    approvalMode: approvalMode.value,
+  }
+  const requestTarget = target.kind === 'task'
+    ? { taskId: target.taskId, expectedRevision: target.revision }
+    : { legacyRunId: target.runId }
+  const requestId = taskStore.requestId(target.conversationId, JSON.stringify({ ...requestTarget, ...input, fullAccess: fullAccessSelected.value }))
+  return { input: { ...input, requestId }, requestTarget }
+}
+
+function consumeTaskDraft(target: TaskResumeTarget, requestId: string, draftKey: string, draft: string): void {
+  const cleared = workspaceStore.clearComposerDraft(draftKey, draft)
+  if (mounted && workspaceStore.stateKey === draftKey && cleared && text.value === draft) text.value = ''
+  if (taskStore.resumeTarget === target) taskStore.clearResume(target.conversationId)
+  taskStore.finishRequest(target.conversationId, requestId)
+  void taskStore.refresh(target.conversationId)
+}
+
+async function sendTask(target: TaskResumeTarget, content: string): Promise<void> {
+  const draft = text.value
+  const draftKey = workspaceStore.stateKey
+  const { input } = continuationInput(target, content)
+  taskSubmitting.value = true
+  taskError.value = ''
+  try {
+    const result = await conversationStore.continueTask(target, input)
+    if (!result) return
+    consumeTaskDraft(target, input.requestId, draftKey, draft)
+    if (result.existing && conversationStore.activeId === target.conversationId) emit('view-task-run', result.runId)
+  } catch (cause: unknown) {
+    if (mounted && taskTarget.value === target) taskError.value = cause instanceof Error ? cause.message : String(cause)
+    void refreshTaskAfterFailure(target)
+  } finally {
+    taskSubmitting.value = false
+  }
+}
+
+async function refreshTaskAfterFailure(target: TaskResumeTarget): Promise<void> {
+  await taskStore.refresh(target.conversationId)
+  if (conversationStore.activeId !== target.conversationId || taskStore.resumeTarget !== target) return
+  const reviewed = taskStore.lists[target.conversationId]?.find((task) =>
+    task.status === 'needs_review' && (target.kind === 'task'
+      ? task.id === target.taskId
+      : task.source === 'legacy' && task.lastRunId === target.runId),
+  )
+  if (!reviewed) return
+  if (target.kind === 'legacy') taskStore.requestResume(reviewed)
+  taskStore.openOverview(reviewed)
+}
+
+async function sendWithFullAccess(content: string, target: TaskResumeTarget | null): Promise<void> {
   const conversationId = props.conversationId
   if (!conversationId || !fullAccessEligible.value || !props.workspaceBound) return
   const draft = text.value
@@ -484,38 +591,78 @@ async function sendWithFullAccess(content: string): Promise<void> {
   const isSource = () => mounted &&
     conversationStore.activeId === conversationId && workspaceStore.stateKey === draftKey
   const isCurrent = () => isSource() && intent === fullAccessIntent
+  const continuationRequest = target ? continuationInput(target, content) : null
   fullAccessPreparing.value = true
   fullAccessError.value = ''
   try {
     const preview = await conversationStore.prepareFullAccess({
       conversationId, content, modelRef: modelRef.value, presetId: presetId.value,
       reasoningEffort: effectiveReasoningEffort.value,
+      ...(continuationRequest ? { ...continuationRequest.requestTarget, requestId: continuationRequest.input.requestId } : {}),
     })
     if (!isCurrent()) return
+    if (target && taskTargetStale.value) {
+      taskError.value = '任务状态已更新，刷新后再继续。'
+      return
+    }
     if (!preview?.id || preview.conversationId !== conversationId) throw new Error('未取得当前会话的授权范围，请重新发送。')
     const result = await conversationStore.confirmFullAccess(conversationId, preview.id)
     if (!result) {
       if (isSource()) clearFullAccessChoice()
       return
     }
-    const draftCleared = workspaceStore.clearComposerDraft(draftKey, draft)
+    if (target && continuationRequest) {
+      consumeTaskDraft(target, continuationRequest.input.requestId, draftKey, draft)
+    } else {
+      const cleared = workspaceStore.clearComposerDraft(draftKey, draft)
+      if (isSource() && cleared && text.value === draft) text.value = ''
+    }
     if (isSource()) {
-      if (draftCleared && text.value === draft) text.value = ''
       clearFullAccessChoice()
     }
     void fullAccessStore.refresh()
   } catch (cause: unknown) {
     if (isCurrent()) fullAccessError.value = cause instanceof Error ? cause.message : String(cause)
+    if (target) void refreshTaskAfterFailure(target)
   } finally {
     fullAccessPreparing.value = false
   }
 }
 
 function onSend() {
-  const content = text.value.trim()
-  if (!content || !sendReady.value || planLocked.value || props.sending || fullAccessWaiting.value) return
+  const target = taskTarget.value
+  const content = text.value.trim() || (target ? '继续' : '')
+  const task = targetTask.value
+  if (target?.kind === 'task' && task && conversationTaskActive(task) && taskStore.currentRevision(task)) {
+    emit('view-task-run', task.activeRunId)
+    return
+  }
+  if (!content || !sendReady.value || planLocked.value || props.sending || fullAccessWaiting.value || taskSubmitting.value) return
+  if (taskLookupPending.value) {
+    continuation.reloadTasks()
+    return
+  }
+  if (taskChoiceNeeded.value) {
+    taskChoicesOpen.value = true
+    return
+  }
+  if (target?.kind === 'task') {
+    if (!task || taskTargetStale.value || !conversationTaskContinuable(task)) {
+      taskError.value = '任务状态已更新，请刷新任务或重新选择。'
+      continuation.reloadTasks()
+      return
+    }
+    if (task.planId || task.goalId) {
+      emit('view-task-source', task)
+      return
+    }
+  }
   if (fullAccessSelected.value) {
-    void sendWithFullAccess(content)
+    void sendWithFullAccess(content, target)
+    return
+  }
+  if (target) {
+    void sendTask(target, content)
     return
   }
   // 首次发送会立即切换到常规输入区，先清除共享草稿以免重挂载时读回已发送的内容。
@@ -592,6 +739,16 @@ watch(presetId, async (_, _previous, onCleanup) => {
 .composer-card :deep(.n-input .n-input-wrapper) { padding: 0; }
 .composer-card :deep(.n-input textarea) { caret-color: var(--w-color-primary); }
 .composer-input { font-size: var(--w-font-size); }
+.composer-task {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--w-space-1);
+  margin-top: var(--w-space-1);
+  color: var(--w-color-text-2);
+  font-size: var(--w-font-size-sm);
+}
+.task-target-name { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* 底栏的发送按钮保持固定，其他控件以可用宽度换行。 */
 .composer-foot {

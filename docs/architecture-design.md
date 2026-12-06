@@ -107,6 +107,8 @@ walle 不是聊天客户端，也不是单纯的编程工具。它的目标是�
 
 **D8 · 用户确认具体计划版本后启动实施（Phase 2）。** 规划与实施使用各自的 Run。确认与启动复核目录、相关文件基线、实施模型和有效工具权限。确认一次版本即绑定一个实施 Run；过期或中断后，以新版本重新审阅与确认。实施固定使用已确认模型，工具调用仍须通过当前守卫。 [计划确认与实施](m2-agent-core.md#361-计划确认与实施)
 
+**D9 · 同一会话内的会话任务跨 Run 保存进度（M7）。** 普通消息先启动普通 Run，首次创建工作项、获准发起需记录结果的副作用或发生可续作中断时才建立会话任务。来自同一个 `PlanID` 或 `GoalID` 的工作沿用已关联的任务。每次实际执行或续作各有 Run ID，旧 Run 的记录和证据继续按原来源查看。 [会话任务设计](m7-work-items.md)
+
 ---
 
 ## 3. 领域模型与存储
@@ -118,12 +120,13 @@ walle 不是聊天客户端，也不是单纯的编程工具。它的目标是�
 | **Project（Phase 2）** | 独立保存的本地目录入口 | 0─n Conversation，可关闭后重开 |
 | **Conversation** | 用户交互的上下文，按需绑定工作目录 | 1─n Message，可归属项目 |
 | **Plan（Phase 2）** | 会话内同一件计划工作的持久标识及不可变版本 | 同一 `PlanID` 串联版本和续作，每个确认版本最多绑定一个实施 Run |
-| **Message / MessagePart** | 消息与其有序组成（文本/思考/工具调用/错误） | Message 通过 `parent_id` 支持分支 |
-| **Run** | 一次 Agent 执行的统一单元，保存唯一来源 | 可关联计划版本、Goal 轮次或自动化触发。消息和结果可以引用该 Run，用量只归属一次。 |
+| **Message / MessagePart** | 消息及持久化片段（文本、思考、错误） | Message 通过 `parent_id` 支持分支。有序助手回复关联正文片段及工具批次。 |
+| **Run** | 一次 Agent 执行尝试，保存唯一来源 | 可关联计划版本、Goal 轮次或自动化触发。后续也可与同一会话任务关联。消息、证据和用量仍归属实际执行的 Run。 |
 | **Preset** | 运行模式与智能体预设 | 被 Conversation / Task 引用 |
 | **Goal** | 目标驱动执行：目标 + 完成标准 + 预算 | 1─n Run（每轮迭代一个 Run） |
 | **Task** | 后台执行或自动化触发配置 | 每次触发关联一个 Run。任务列表查看最近一次，完成通知定位本次。 |
-| **WorkItem** | Agent 在单次 Run 中使用的工作项 | 随来源 Run 留存。续作启动新 Run 时按当前状态重新拆分。 |
+| **会话任务（M7 后续设计）** | 在原会话内持久保存同一件工作的进度和续作归属 | 可关联多次 Run。同一明确来源的续作沿用原任务。Run 的终态、快照和证据按原记录保留。 |
+| **WorkItem** | Agent 使用的工作清单条目 | 已有条目按来源 Run 留存。后续由会话任务维护可续作清单，每次操作保留实际来源 Run。 |
 | **Plugin** | 脚本插件，含声明与执行体 | 注册进工具门面，三态生命周期 |
 | **Skill / Hook** | 声明式扩展（Markdown / 脚本配置） | 项目 > 用户 > 内置作用域 |
 | **Memory** | 跨会话个人记忆条目 | 索引注入 + 按需召回 |
@@ -134,7 +137,7 @@ walle 不是聊天客户端，也不是单纯的编程工具。它的目标是�
 ```sql
 conversations(id, title, preset_id, model_id, system_prompt, workspace_path, compare_group_id, created_at, updated_at, pinned, archived)
 messages(id, conversation_id, role, status, parent_id, run_id, created_at)
-message_parts(id, message_id, seq, type, content, tool_name, tool_input, tool_output, error)
+message_parts(id, message_id, seq, type, content, created_at, progress_part_id)
 presets(id, name, icon, system_prompt, model_id, tools_json, permission_mode, skills_json, max_iterations, builtin, created_at)
 providers(id, type, base_url, models_json, enabled)
 goals(id, conversation_id, objective, criterion, budget_json, status, progress_json, created_at, updated_at)
@@ -159,6 +162,7 @@ model_prices(provider_id, model, input_per_million, output_per_million, currency
 约束与说明：
 
 - 本表为摘要，schema 以 `internal/storage/migrations/` 为唯一权威。Phase 2 的项目、会话归属和计划版本通过后续追加迁移定义。
+- 现有 `work_items` 行保留其 Run 归属。会话任务、续作关联和历史兼容的后续数据设计见 [M7](m7-work-items.md)。
 - `run_events` 追加写入并按保留期清理。计划确认与执行结果由业务记录保存。
 - `plugins.status`：`staging / active / disabled`；staging 仅存内存，固化才落库
 - API Key 不入库，`providers` 存 Keychain 引用；`im_channels.webhook_url` 内含密钥，日志与轨迹禁打印全串；SQLite 驱动用 `modernc.org/sqlite`（纯 Go，免 CGO）
@@ -255,9 +259,11 @@ for {
 }
 ```
 
-Run 生命周期为 `pending → running → (waiting_approval) → completed / failed / cancelled`。运行中可通过 `CancelRun` 取消。启动时对遗留流式消息做中断标记。计划续作与周期调度各有独立的恢复规则。
+Run 持久状态为 `pending / running / done / failed / cancelled / interrupted`。有预留流程的 Run 从 `pending` 认领到 `running`。等待审批是执行中的一个阶段，可通过 `CancelRun` 停止该次执行。启动时收尾遗留 Run 和流式消息。计划、Goal 与周期调度按既有恢复规则处理。
 
-Run 存储待整改。启动时将用户消息、正文和助手占位作为一笔事务提交。只有正文和终态成功落库后才发布完成事件，写入失败与取消分别回传可判定的状态。对话、Goal 和多模型对比共用这一约束。
+Phase 2 的 Run 准备或认领事务写入用户消息、正文和助手占位。只有正文和终态成功落库后才发布完成事件，写入失败与取消分别回传可判定的状态。对话、Goal 和多模型对比共用这一约束。
+
+M7 将步数到达上限与进程中断分别记录。用户从原会话任务继续时，新的 Run 读取已保存的进度和已知证据，并复核当前目录、配置和权限。对效果未知的操作先核验，重启或继续均不自动重放已执行或结果未知的操作。计划实施中断后仍须重新规划并确认新版本，Goal 仍由用户按完成标准验收。 [会话任务与续作](m7-work-items.md)
 
 #### 4.2.1 数据目录执行归属
 
@@ -272,6 +278,8 @@ Phase 2 拟让每个规范化的 `WALLE_DATA_DIR` 同时只有一个执行进程
 Agent 事件沿用 `StreamEvent`。诊断轨迹按 Run 存入 `run_events`，落盘字段应按事件类型选择并脱敏，遵守工程契约 §10.1。完整原始事件与调试内容的落盘路径属于本节整改范围。
 
 计划版本、确认结果、Run 状态、验证结果及产物版本引用属于业务记录。界面重开时查询服务端状态，流式事件用于刷新。关闭或清理诊断轨迹后，原会话仍能恢复待确认计划、实施状态与已保存结果。
+
+[对话执行过程展示](conversation-progress-design.md) 以助手消息为归属。`message_progress`、`message_progress_parts` 和 `message_progress_calls` 保存展示版本、逻辑位置与脱敏调用状态；正文仍从 `message_parts` 读取。工具结果更新对应调用的状态，批次的位置保持稳定。重载以已提交的显示顺序为准，诊断轨迹按现有设置独立记录。没有可靠结果的已结束调用显示「结果未知」。旧消息沿用已有正文和可单独查看的过程记录。
 
 ### 4.4 Goal Engine
 
@@ -408,7 +416,7 @@ return summarize(apis);   // 中间结果不占上下文
 - **cron 定时**。`robfig/cron` 注册仍启用的周期规则，重启后等待下一个触发点。任务条目和完成通知可回到来源会话与对应 Run。
 - **闲时任务**：监听系统空闲（Windows `GetLastInputInfo` / macOS CGEventSource），空闲超阈值时执行排队任务
 - **一次性任务**。调度器处理指定时刻的执行，启动时补触发错过不超过一小时的待执行任务。
-- **工作项**：Run 级持久化的 Agent 内部任务清单，提供 `TaskCreate/TaskList/TaskGet/TaskUpdate` 工具；`conversation_id` 仅保留父级归属，不提供任务中心 UI，与后台执行任务分离，详见 `docs/m7-work-items.md`
+- **工作项与会话任务**。`TaskCreate/TaskList/TaskGet/TaskUpdate` 维护当前会话任务的清单。历史 Run 保留当次清单修订、来源和结果。后台任务与触发规则仍由任务中心管理。 [会话任务设计](m7-work-items.md)
 
 ### 4.12 Provider 与上下文管理
 
@@ -527,6 +535,8 @@ type StreamEvent struct {
 | `done` / `error` | 结束/失败 | 消息定稿 |
 
 该契约在 M1 阶段冻结，前后端据此并行开发。
+
+对话执行过程的实时更新采用兼容新增事件或字段，沿用 `chat:event`。历史及漏收事件后的显示使用服务端已提交的正文和批次位置。 [对话执行过程展示](conversation-progress-design.md)
 
 ### 6.2 Service API 概览
 

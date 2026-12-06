@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -12,20 +13,26 @@ import (
 
 // RunContext 携带一次 Run 的上下文，供守卫工具做审批判定。
 type RunContext struct {
-	ConversationID    string
-	ProjectID         string
-	RunID             string
-	MessageID         string
-	PermissionMode    PermissionMode
-	Approval          *ApprovalManager
-	Workspace         string
-	WorkspaceMode     string
-	WorkspaceBound    bool
-	ToolCeilings      map[string]ToolCeiling
-	ValidateWorkspace func(context.Context) error
-	InvokeTool        func(context.Context, string, string) (string, error)
-	Verification      *RunVerification
-	FullAccess        *FullAccessGrant
+	ConversationID             string
+	ProjectID                  string
+	RunID                      string
+	MessageID                  string
+	PermissionMode             PermissionMode
+	Approval                   *ApprovalManager
+	Workspace                  string
+	WorkspaceMode              string
+	WorkspaceBound             bool
+	ToolCeilings               map[string]ToolCeiling
+	ValidateWorkspace          func(context.Context) error
+	InvokeTool                 func(context.Context, string, string) (string, error)
+	Verification               *RunVerification
+	FullAccess                 *FullAccessGrant
+	OperationJournal           OperationJournal
+	OperationFinishContext     context.Context
+	AuthorizedOperationRetries map[string]string
+	RequireFreshApproval       bool
+	ApprovalWaiting            *ApprovalWaitState
+	Progress                   ProgressObserver
 	// MarkFullAccessUnverified records admitted operations whose external effects cannot be fully observed.
 	MarkFullAccessUnverified func(context.Context) error
 }
@@ -74,8 +81,8 @@ func WorkspaceFrom(ctx context.Context, fallback string) (string, bool) {
 // 返回 error 非 nil 表示拦截，工具不执行。
 type PreToolHook func(ctx context.Context, name string, input json.RawMessage) error
 
-// PostToolHook 是工具执行后的钩子（不阻断）。
-type PostToolHook func(ctx context.Context, name string, input json.RawMessage, output string, execErr error)
+// PostToolHook 在调用后执行，操作证据无法持久化时可中止后续执行。
+type PostToolHook func(ctx context.Context, name string, input json.RawMessage, output string, execErr error) error
 
 // GuardedTool 包装 InvokableTool，加入审批与 Hook 链。
 type GuardedTool struct {
@@ -164,7 +171,7 @@ func ExecuteGuarded(ctx context.Context, e Entry, argsJSON string, preHook PreTo
 	return out, err
 }
 
-func executeGuarded(ctx context.Context, e Entry, argsJSON string, preHook PreToolHook, validate func(context.Context) error, registry *Registry) (string, bool, error) {
+func executeGuarded(ctx context.Context, e Entry, argsJSON string, preHook PreToolHook, validate func(context.Context) error, registry *Registry) (output string, executed bool, resultErr error) {
 	if err := ctx.Err(); err != nil {
 		return "", false, err
 	}
@@ -172,8 +179,21 @@ func executeGuarded(ctx context.Context, e Entry, argsJSON string, preHook PreTo
 	if !ok || rc == nil {
 		return "", false, fmt.Errorf("tool %s called without run context", e.Name)
 	}
+	ctx, progress, err := attachToolCallProgress(ctx, rc, e)
+	if err != nil {
+		return "", false, err
+	}
+	defer func() {
+		if err := progress.finish(ctx, e.Effect, resultErr); err != nil {
+			resultErr = errors.Join(resultErr, err)
+		}
+	}()
 
 	reject := func(err error) (string, bool, error) {
+		progress.block("blocked")
+		if errors.Is(err, ErrOperationScope) {
+			return "", false, err
+		}
 		return fmt.Sprintf("[工具调用已拒绝] %v", err), false, nil
 	}
 	if rc.FullAccess != nil && !rc.FullAccess.matches(rc) {
@@ -201,12 +221,15 @@ func executeGuarded(ctx context.Context, e Entry, argsJSON string, preHook PreTo
 				return reject(fmt.Errorf("无法保存完全访问的操作结果"))
 			}
 		}
-		out, err := e.Tool.InvokableRun(callCtx, argsJSON)
-		return out, true, err
+		return invokeJournaledTool(callCtx, rc, e, argsJSON, validate)
 	}
 
 	if preHook != nil {
 		if err := preHook(ctx, e.Name, json.RawMessage(argsJSON)); err != nil {
+			progress.block("blocked")
+			if errors.Is(err, ErrOperationEvidence) || errors.Is(err, ErrOperationOutcome) {
+				return "", false, err
+			}
 			return fmt.Sprintf("[被 Hook 拦截] %v", err), false, nil
 		}
 	}
@@ -218,6 +241,7 @@ func executeGuarded(ctx context.Context, e Entry, argsJSON string, preHook PreTo
 
 	if NeedsApproval(rc.PermissionMode, e.Risk) {
 		if rc.Approval == nil {
+			progress.block("unavailable")
 			return "[工具调用已拒绝] 审批服务不可用", false, nil
 		}
 		source := ApprovalSource{
@@ -227,9 +251,14 @@ func executeGuarded(ctx context.Context, e Entry, argsJSON string, preHook PreTo
 		}
 		decision, err := rc.Approval.RequestWithSource(ctx, source, e.Name, json.RawMessage(argsJSON), e.Risk)
 		if err != nil {
+			if errors.Is(err, ErrOperationEvidence) || errors.Is(err, ErrConversationProgress) {
+				progress.block("unavailable")
+				return "", false, err
+			}
 			return fmt.Sprintf("[审批未完成] %v", err), false, nil
 		}
 		if !decision.Allow {
+			progress.block("denied")
 			return "[用户拒绝了此次工具调用]", false, nil
 		}
 	}
@@ -242,8 +271,7 @@ func executeGuarded(ctx context.Context, e Entry, argsJSON string, preHook PreTo
 	if err := ctx.Err(); err != nil {
 		return "", false, err
 	}
-	out, err := e.Tool.InvokableRun(ctx, argsJSON)
-	return out, true, err
+	return invokeJournaledTool(ctx, rc, e, argsJSON, validate)
 }
 
 // InvokableRun 执行链：ExecuteGuarded（Hook→审批→执行）→ PostToolHook。
@@ -252,8 +280,10 @@ func (g *GuardedTool) InvokableRun(ctx context.Context, argumentsInJSON string, 
 		return "[工具调用已拒绝] 完全访问不允许运行 Hook", nil
 	}
 	out, executed, err := executeGuarded(ctx, g.Entry, argumentsInJSON, g.preHook, g.validate, g.registry)
-	if executed && g.postHook != nil && ctx.Err() == nil && g.validate(ctx) == nil {
-		g.postHook(ctx, g.Name, json.RawMessage(argumentsInJSON), out, err)
+	if executed && g.postHook != nil && ctx.Err() == nil && !errors.Is(err, ErrOperationOutcome) && !errors.Is(err, ErrOperationEvidence) && !errors.Is(err, ErrConversationProgress) && g.validate(ctx) == nil {
+		if hookErr := g.postHook(ctx, g.Name, json.RawMessage(argumentsInJSON), out, err); hookErr != nil {
+			return "", hookErr
+		}
 	}
 	return out, err
 }

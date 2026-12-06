@@ -9,6 +9,9 @@ import (
 	"strings"
 	"time"
 
+	"walle-agent/internal/storage"
+	"walle-agent/internal/tools"
+
 	"github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/components/tool/utils"
 )
@@ -24,6 +27,7 @@ const maxWebFetchBytes = 100 * 1024
 func NewWebFetch() (tool.InvokableTool, error) {
 	client := &http.Client{Timeout: 30 * time.Second}
 	return utils.InferTool("web_fetch", "抓取网页并提取正文文本（去除脚本样式和标签）。用于查阅在线文档。", func(ctx context.Context, in webFetchInput) (string, error) {
+		tools.ReportToolEffect(ctx, storage.TaskOperationFailed, tools.EffectEvidence{Summary: "HTTP 请求未发起"})
 		if !strings.HasPrefix(in.URL, "http://") && !strings.HasPrefix(in.URL, "https://") {
 			return "", fmt.Errorf("only http/https urls are supported")
 		}
@@ -34,11 +38,19 @@ func NewWebFetch() (tool.InvokableTool, error) {
 		req.Header.Set("User-Agent", "Mozilla/5.0 (compatible; walle/0.1)")
 		req.Header.Set("Accept", "text/html,application/xhtml+xml,text/plain")
 
+		tools.ReportToolEffect(ctx, storage.TaskOperationUnknown, tools.EffectEvidence{Summary: "HTTP 请求已提交，结果待核验"})
 		resp, err := client.Do(req)
 		if err != nil {
 			return "", fmt.Errorf("fetch: %w", err)
 		}
 		defer resp.Body.Close()
+		status := storage.TaskOperationSucceeded
+		summary := "已收到 HTTP 响应"
+		if resp.StatusCode >= 400 {
+			status = storage.TaskOperationUnknown
+			summary = "HTTP 请求返回错误状态，外部效果待核验"
+		}
+		tools.ReportToolEffect(ctx, status, tools.EffectEvidence{Summary: summary, HTTPStatus: resp.StatusCode})
 		if resp.StatusCode >= 400 {
 			return "", fmt.Errorf("http %d %s", resp.StatusCode, resp.Status)
 		}

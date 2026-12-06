@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"log"
 	"sync"
+	"sync/atomic"
 
 	"walle-agent/internal/eventbus"
 	"walle-agent/internal/events"
@@ -19,7 +20,7 @@ type Recorder struct {
 	trajRepo  *storage.TrajectoryRepo
 	usageRepo *storage.UsageRepo
 
-	enabled bool // 内存级开关（启动时从 settings 读，运行期可切）
+	enabled atomic.Bool // 内存级开关（启动时从 settings 读，运行期可切）
 
 	mu       sync.Mutex
 	unsub    func()
@@ -29,14 +30,16 @@ type Recorder struct {
 
 // NewRecorder 创建记录器；enabled 缺省 true。
 func NewRecorder(trajRepo *storage.TrajectoryRepo, usageRepo *storage.UsageRepo, enabled bool) *Recorder {
-	return &Recorder{trajRepo: trajRepo, usageRepo: usageRepo, enabled: enabled}
+	r := &Recorder{trajRepo: trajRepo, usageRepo: usageRepo}
+	r.enabled.Store(enabled)
+	return r
 }
 
 // SetEnabled 运行期开关（下一次事件生效）。
-func (r *Recorder) SetEnabled(enabled bool) { r.enabled = enabled }
+func (r *Recorder) SetEnabled(enabled bool) { r.enabled.Store(enabled) }
 
 // Enabled 返回当前开关状态。
-func (r *Recorder) Enabled() bool { return r.enabled }
+func (r *Recorder) Enabled() bool { return r.enabled.Load() }
 
 // Start 订阅 chat:event：轨迹事件落盘；usage 事件转用量记录。
 func (r *Recorder) Start(bus *eventbus.Bus) func() {
@@ -49,7 +52,7 @@ func (r *Recorder) Start(bus *eventbus.Bus) func() {
 	go func() {
 		defer close(done)
 		for payload := range ch {
-			if !r.enabled {
+			if !r.Enabled() {
 				continue
 			}
 			ev, ok := payload.(events.StreamEvent)
@@ -84,7 +87,7 @@ func (r *Recorder) Stop(ctx context.Context) error {
 
 // record 落一条事件。
 func (r *Recorder) record(ev events.StreamEvent) {
-	if ev.Type == events.EventRunMetrics {
+	if ev.Type == events.EventRunMetrics || ev.Type == events.EventConversationProgressChanged {
 		return
 	}
 	if ev.OmitDiagnostics {

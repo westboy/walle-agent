@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"walle-agent/internal/artifact"
+	"walle-agent/internal/storage"
 	"walle-agent/internal/tools"
 
 	"github.com/cloudwego/eino/components/tool"
@@ -31,6 +32,7 @@ func NewSaveArtifact(mgr *artifact.Manager) (tool.InvokableTool, error) {
 		func(ctx context.Context, in saveArtifactInput) (string, error) {
 			rc, ok := tools.RunContextFrom(ctx)
 			if !ok {
+				tools.ReportToolEffect(ctx, storage.TaskOperationFailed, tools.EffectEvidence{Summary: "缺少会话上下文，产物未保存"})
 				return "保存失败：工具缺少会话上下文", nil
 			}
 			if strings.TrimSpace(in.ArtifactID) == "" {
@@ -38,21 +40,25 @@ func NewSaveArtifact(mgr *artifact.Manager) (tool.InvokableTool, error) {
 				if err != nil {
 					return fmt.Sprintf("保存失败：%v", err), nil
 				}
+				tools.ReportToolEffect(ctx, storage.TaskOperationSucceeded, tools.EffectEvidence{Summary: "产物版本已保存"})
 				return fmt.Sprintf("已保存产物《%s》（artifactId=%s，version=%d）。后续更新请传同一 artifactId。",
 					a.Title, a.ID, a.CurrentVersion), nil
 			}
 			// 更新路径：校验产物归属当前会话，防止跨会话误改
 			a, _, err := mgr.Detail(ctx, in.ArtifactID)
 			if err != nil {
+				tools.ReportToolEffect(ctx, storage.TaskOperationFailed, tools.EffectEvidence{Summary: "无法读取已有产物，更新未开始"})
 				return fmt.Sprintf("保存失败：%v", err), nil
 			}
 			if a.ConversationID != rc.ConversationID {
+				tools.ReportToolEffect(ctx, storage.TaskOperationFailed, tools.EffectEvidence{Summary: "产物不属于当前会话，更新未开始"})
 				return "保存失败：该产物不属于当前会话", nil
 			}
 			updated, err := mgr.UpdateForRun(ctx, in.ArtifactID, in.Content, rc.RunID)
 			if err != nil {
 				return fmt.Sprintf("保存失败：%v", err), nil
 			}
+			tools.ReportToolEffect(ctx, storage.TaskOperationSucceeded, tools.EffectEvidence{Summary: "产物版本已更新"})
 			return fmt.Sprintf("已更新产物《%s》（artifactId=%s，version=%d，历史版本可在面板回切）。",
 				updated.Title, updated.ID, updated.CurrentVersion), nil
 		})

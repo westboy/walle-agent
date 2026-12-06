@@ -2,6 +2,7 @@ package ptc
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -29,6 +30,22 @@ func TestRunProgramToolUsesCurrentRunPolicy(t *testing.T) {
 	result, err = program.InvokableRun(context.Background(), `{"program":"result = callTool('file_read', {})"}`)
 	if err != nil || !strings.Contains(result, "缺少当前 Run 的工具策略") {
 		t.Fatalf("missing Run context must fail closed: result=%q error=%v", result, err)
+	}
+}
+
+func TestRunProgramStopsBeforeNextToolAfterOperationBoundaryError(t *testing.T) {
+	const program = `callTool("first", {}); result = callTool("second", {});`
+	for _, boundary := range []error{tools.ErrOperationOutcome, tools.ErrOperationEvidence, tools.ErrOperationScope} {
+		t.Run(boundary.Error(), func(t *testing.T) {
+			var calls []string
+			_, err := NewRuntime().Run(context.Background(), program, func(_ context.Context, name string, _ map[string]any) (string, error) {
+				calls = append(calls, name)
+				return "", fmt.Errorf("guard: %w", boundary)
+			})
+			if !errors.Is(err, boundary) || len(calls) != 1 || calls[0] != "first" {
+				t.Fatalf("boundary did not interrupt the tool program: calls=%v error=%v", calls, err)
+			}
+		})
 	}
 }
 

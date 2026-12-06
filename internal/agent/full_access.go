@@ -19,6 +19,13 @@ import (
 
 var errFullAccessChanged = errors.New("完全访问的会话或工具范围已变化，请重新确认")
 
+var (
+	// ErrFullAccessExpired 表示本轮授权的已签发期限到达。
+	ErrFullAccessExpired = errors.New("本轮完全访问已到期")
+	// ErrFullAccessRevoked 表示本轮授权已被撤回或其范围失效。
+	ErrFullAccessRevoked = errors.New("本轮完全访问已撤回")
+)
+
 // FullAccessScope is the server-side snapshot of the authorized execution boundary.
 type FullAccessScope struct {
 	ConversationID, ProjectID, Workspace, ModelRef, PresetID string
@@ -168,14 +175,18 @@ type fullAccessExecution struct {
 // RunFullAccess starts only the prepared native desktop scope as a foreground chat.
 // Authority becomes available to the tools only after the shared Run transaction succeeds.
 func (e *Engine) RunFullAccess(ctx context.Context, content string, scope *FullAccessScope, authorization storage.FullAccessAuthorization,
-	validateScope func(context.Context) error, onScopeChanged func(),
+	validateScope func(context.Context) error, onScopeChanged func(), continuations ...*RunTaskContinuation,
 ) (*storage.Message, *storage.Message, <-chan RunResult, *tools.FullAccessGrant, error) {
 	if scope == nil || validateScope == nil || onScopeChanged == nil || e.runRepo == nil {
 		return nil, nil, nil, nil, errFullAccessChanged
 	}
 	execution := &fullAccessExecution{scope: scope, authorization: authorization, validateScope: validateScope, onScopeChanged: onScopeChanged}
+	var continuation *RunTaskContinuation
+	if len(continuations) > 0 {
+		continuation = continuations[0]
+	}
 	user, assistant, done, err := e.run(ctx, scope.ConversationID, content, scope.ModelRef, scope.PresetID, scope.preset, RunOptions{
-		PinModel: true, ReasoningEffort: scope.ReasoningEffort, EndpointID: scope.endpoint.Revision, fullAccess: execution,
+		PinModel: true, ReasoningEffort: scope.ReasoningEffort, EndpointID: scope.endpoint.Revision, fullAccess: execution, TaskContinuation: continuation,
 	}, false)
 	return user, assistant, done, execution.grant, err
 }

@@ -1,0 +1,169 @@
+package storage
+
+import (
+	"context"
+	"database/sql"
+)
+
+// GetMessageProgress returns one consistent snapshot for an explicitly identified assistant message.
+func (r *MessageRepo) GetMessageProgress(ctx context.Context, conversationID, runID, messageID string) (*MessageProgress, error) {
+	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	progress, err := getProgressManifest(ctx, tx, ProgressOwner{ConversationID: conversationID, RunID: runID, MessageID: messageID})
+	if err != nil {
+		return nil, err
+	}
+	if progress.Version == ProgressVersionOrdered {
+		if err := loadMessageProgressBlocks(ctx, tx, conversationID, messageID, map[string]*MessageProgress{messageID: progress}); err != nil {
+			return nil, err
+		}
+	}
+	return progress, tx.Commit()
+}
+
+// ListByConversationWithProgress loads canonical parts and ordered progress with a bounded number of SQL queries.
+func (r *MessageRepo) ListByConversationWithProgress(ctx context.Context, conversationID string) ([]MessageWithParts, error) {
+	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	items, ordered, err := listProgressConversationMessages(ctx, tx, conversationID)
+	if err != nil {
+		return nil, err
+	}
+	if err := loadConversationMessageParts(ctx, tx, conversationID, items); err != nil {
+		return nil, err
+	}
+	if len(ordered) > 0 {
+		if err := loadMessageProgressBlocks(ctx, tx, conversationID, "", ordered); err != nil {
+			return nil, err
+		}
+	}
+	return items, tx.Commit()
+}
+
+func listProgressConversationMessages(ctx context.Context, tx *sql.Tx, conversationID string) ([]MessageWithParts, map[string]*MessageProgress, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT m.id,m.conversation_id,m.role,m.status,m.parent_id,COALESCE(m.run_id,''),m.created_at,
+		COALESCE(p.version,0),COALESCE(p.revision,0),COALESCE(p.finalized,0)
+		FROM messages m LEFT JOIN message_progress p ON p.message_id = m.id AND p.conversation_id = m.conversation_id AND p.run_id = m.run_id
+		WHERE m.conversation_id = ? ORDER BY m.created_at,m.rowid`, conversationID)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+	items := []MessageWithParts{}
+	ordered := map[string]*MessageProgress{}
+	for rows.Next() {
+		var message Message
+		progress := &MessageProgress{Parts: []ProgressPart{}}
+		if err := rows.Scan(&message.ID, &message.ConversationID, &message.Role, &message.Status, &message.ParentID, &message.RunID,
+			&message.CreatedAt, &progress.Version, &progress.Revision, &progress.Finalized); err != nil {
+			return nil, nil, err
+		}
+		item := MessageWithParts{Message: message}
+		if message.Role == RoleAssistant {
+			progress.ConversationID, progress.RunID, progress.MessageID = message.ConversationID, message.RunID, message.ID
+			item.Progress = progress
+			if progress.Version == ProgressVersionOrdered {
+				ordered[message.ID] = progress
+			}
+		}
+		items = append(items, item)
+	}
+	return items, ordered, rows.Err()
+}
+
+func loadConversationMessageParts(ctx context.Context, tx *sql.Tx, conversationID string, items []MessageWithParts) error {
+	if len(items) == 0 {
+		return nil
+	}
+	positions := make(map[string]int, len(items))
+	for i := range items {
+		positions[items[i].Message.ID] = i
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT p.id,p.message_id,p.seq,p.type,p.content,p.created_at
+		FROM message_parts p JOIN messages m ON p.message_id = m.id WHERE m.conversation_id = ?
+		ORDER BY p.message_id,p.seq,p.rowid`, conversationID)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var part MessagePart
+		if err := rows.Scan(&part.ID, &part.MessageID, &part.Seq, &part.Type, &part.Content, &part.CreatedAt); err != nil {
+			return err
+		}
+		index := positions[part.MessageID]
+		items[index].Parts = append(items[index].Parts, part)
+	}
+	return rows.Err()
+}
+
+type progressPartLocation struct {
+	message *MessageProgress
+	index   int
+}
+
+func loadMessageProgressBlocks(ctx context.Context, tx *sql.Tx, conversationID, messageID string, messages map[string]*MessageProgress) error {
+	locations, err := loadProgressPositions(ctx, tx, conversationID, messageID, messages)
+	if err != nil {
+		return err
+	}
+	if len(locations) == 0 {
+		return nil
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT `+progressCallColumns+` FROM message_progress_calls c
+		JOIN message_progress_parts p ON p.id = c.batch_id JOIN message_progress m ON m.message_id = p.message_id
+		WHERE m.conversation_id = ? AND (? = '' OR m.message_id = ?) ORDER BY p.message_id,p.ordinal,c.ordinal`, conversationID, messageID, messageID)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		call, err := scanProgressCall(rows)
+		if err != nil {
+			return err
+		}
+		location, exists := locations[call.BatchID]
+		if !exists {
+			return ErrProgressConflict
+		}
+		part := &location.message.Parts[location.index]
+		part.Calls = append(part.Calls, *call)
+	}
+	return rows.Err()
+}
+
+func loadProgressPositions(ctx context.Context, tx *sql.Tx, conversationID, messageID string, messages map[string]*MessageProgress) (map[string]progressPartLocation, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT p.message_id,p.id,p.kind,p.ordinal,p.revision,p.committed_length,p.sealed,p.break_before,
+		COALESCE((SELECT GROUP_CONCAT(content,'') FROM (SELECT content FROM message_parts b WHERE b.progress_part_id = p.id
+		AND b.message_id = p.message_id AND b.type = 'text' ORDER BY b.seq,b.id)),'')
+		FROM message_progress_parts p JOIN message_progress m ON m.message_id = p.message_id
+		WHERE m.conversation_id = ? AND (? = '' OR m.message_id = ?) ORDER BY p.message_id,p.ordinal`, conversationID, messageID, messageID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	locations := map[string]progressPartLocation{}
+	for rows.Next() {
+		var ownerID string
+		part := ProgressPart{Calls: []ProgressCall{}}
+		if err := rows.Scan(&ownerID, &part.ID, &part.Kind, &part.Ordinal, &part.Revision, &part.CommittedLength, &part.Sealed,
+			&part.BreakBefore, &part.Text); err != nil {
+			return nil, err
+		}
+		progress, exists := messages[ownerID]
+		if !exists || int64(len(part.Text)) != part.CommittedLength {
+			return nil, ErrProgressConflict
+		}
+		if part.Kind == ProgressPartToolBatch {
+			locations[part.ID] = progressPartLocation{message: progress, index: len(progress.Parts)}
+		}
+		progress.Parts = append(progress.Parts, part)
+	}
+	return locations, rows.Err()
+}

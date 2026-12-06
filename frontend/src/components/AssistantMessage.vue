@@ -4,8 +4,10 @@
     <ExecutionTimeline
       v-if="hasTimeline"
       :thinking-text="hasVisibleThinking ? thinkingText : ''"
-      :tool-list="toolList"
+      :tool-list="ordered ? [] : toolList"
       :subagents="subagentList"
+      :allow-history="!ordered"
+      :show-archive-entry="!ordered && !hasText"
       :conversation-id="conversationId"
       :run-id="message.runId"
       :running="message.status === 'streaming'"
@@ -20,7 +22,28 @@
       <span v-if="usage" class="usage">{{ usage.inputTokens + usage.outputTokens }} tokens</span>
     </div>
 
-    <div v-if="hasText" class="content markdown-body" v-html="rendered"></div>
+    <div v-if="unmatchedApprovals.length || (ordered && messageTask?.status === 'needs_review')" class="message-conditions">
+      <n-button
+        v-for="approval in unmatchedApprovals"
+        :key="approval.toolCallId"
+        size="tiny"
+        secondary
+        @click="showApproval(approval.toolCallId)"
+      >查看审批 · {{ approval.toolName }}</n-button>
+      <n-button v-if="ordered && messageTask?.status === 'needs_review'" size="tiny" secondary @click="openMessageTask">
+        查看待核验事项
+      </n-button>
+    </div>
+    <MessageProgress
+      v-if="ordered?.parts.length && conversationId"
+      :parts="ordered.parts"
+      :conversation-id="conversationId"
+      :run-id="message.runId"
+      :message-id="message.id"
+      :needs-review="messageTask?.status === 'needs_review'"
+      @view-run="openRun(message.runId)"
+    />
+    <div v-else-if="!ordered && hasText" class="content markdown-body" v-html="rendered"></div>
     <div v-else-if="showStreamStatus" class="content-skeleton" aria-label="正在生成回答">
       <span></span><span></span><span></span>
     </div>
@@ -38,6 +61,14 @@
       <n-button v-if="message.runId" quaternary size="tiny" title="查看执行详情" @click="openRun(message.runId)">
         <template #icon><Icon name="activity" /></template>
       </n-button>
+      <n-button
+        v-if="messageTask"
+        quaternary
+        size="tiny"
+        :disabled="!taskStore.currentRevision(messageTask)"
+        :aria-label="(messageTask.status === 'ready' ? '继续任务 ' : '查看任务 ') + messageTask.title"
+        @click="openMessageTask"
+      >{{ messageTask.status === 'ready' ? '继续任务' : '查看任务' }}</n-button>
       <n-button quaternary size="tiny" title="分支（尚未实现）" disabled>
         <template #icon><Icon name="git" /></template>
       </n-button>
@@ -69,15 +100,25 @@ import { useMessage } from 'naive-ui'
 import { renderMarkdown } from '@/composables/useMarkdown'
 import ExecutionTimeline from './ExecutionTimeline.vue'
 import Icon from './Icon.vue'
+import MessageProgress from './MessageProgress.vue'
 import { useConversationStore } from '@/stores/conversation'
+import { useConversationTasksStore } from '@/stores/conversationTasks'
+import { useMessageProgressStore } from '@/stores/messageProgress'
 import { useWorkspaceStore } from '@/stores/workspace'
 import type { MessageDTO } from '@/api'
 
 const props = defineProps<{ message: MessageDTO; conversationId: string | null }>()
 const store = useConversationStore()
+const taskStore = useConversationTasksStore()
+const progressStore = useMessageProgressStore()
 const workspaceStore = useWorkspaceStore()
 const messageApi = useMessage()
 const streamState = computed(() => store.streaming[props.message.id])
+const ordered = computed(() => {
+  const { conversationId, message } = props
+  if (!conversationId || !message.runId) return
+  return progressStore.view({ conversationId, messageId: message.id, runId: message.runId })
+})
 const executionVisible = ref(false)
 const showStreamStatus = computed(() => props.message.status === 'streaming' && !executionVisible.value)
 const elapsedMs = computed(() => {
@@ -88,6 +129,9 @@ const elapsedMs = computed(() => {
 
 // 流式时用 store buffer（rAF flush 后的内容），完成后用落库 parts
 const rawText = computed(() => {
+  if (ordered.value?.parts.length) {
+    return ordered.value.parts.filter((part) => part.kind === 'text').map((part) => part.text).join('')
+  }
   if (props.message.status === 'streaming' && streamState.value) {
     return streamState.value.buffer
   }
@@ -96,7 +140,10 @@ const rawText = computed(() => {
 const rendered = computed(() => renderMarkdown(rawText.value))
 // 零宽字符不算可见内容，避免空消息渲染出空白卡片
 const visibleText = /[^\s\u200B-\u200D\uFEFF]/
-const hasText = computed(() => visibleText.test(rawText.value))
+const hasText = computed(() => ordered.value
+  ? ordered.value.parts.some((part) => part.kind === 'text' && visibleText.test(part.text))
+  : visibleText.test(rawText.value),
+)
 
 const thinkingText = computed(() => {
   const live = store.thinking[props.message.id]?.buffer ?? ''
@@ -108,9 +155,24 @@ const toolList = computed(() => store.toolCalls[props.message.id] ?? [])
 
 // 子智能体嵌套卡片（subagent_start/end 事件）
 const subagentList = computed(() => store.subagents[props.message.id] ?? [])
-const hasTimeline = computed(() => hasVisibleThinking.value || toolList.value.length > 0 || subagentList.value.length > 0 || !!props.message.runId)
+const hasTimeline = computed(() => hasVisibleThinking.value || subagentList.value.length > 0 ||
+  (!ordered.value && (toolList.value.length > 0 || !!props.message.runId)),
+)
 
 const usage = computed(() => (props.message as any).usage)
+const unmatchedApprovals = computed(() => !ordered.value ? [] : store.pendingApprovals.filter((approval) =>
+  approval.conversationId === props.conversationId && approval.runId === props.message.runId &&
+  !ordered.value?.parts.some((part) => part.id === approval.progressBatchId &&
+    part.calls.some((call) => call.id === approval.progressCallId)),
+))
+const messageTask = computed(() => {
+  const { message, conversationId } = props
+  if (!conversationId || !message.runId || message.status === 'streaming') return undefined
+  return taskStore.lists[conversationId]?.find((task) =>
+    task.lastRunId === message.runId && !task.planId && !task.goalId &&
+    (task.status === 'ready' || task.status === 'needs_review'),
+  )
+})
 
 const errorText = computed(() => {
   const errParts = props.message.parts.filter((p) => p.type === 'error')
@@ -126,6 +188,8 @@ const hasBody = computed(
     toolList.value.length > 0 ||
     subagentList.value.length > 0 ||
     executionVisible.value ||
+    !!ordered.value?.parts.length ||
+    !!messageTask.value ||
     props.message.status === 'error' ||
     props.message.status === 'cancelled',
 )
@@ -161,6 +225,17 @@ function openRun(runId: string): void {
   if (runId) workspaceStore.openRun(runId)
 }
 
+function showApproval(toolCallId: string): void {
+  if (props.conversationId) store.showRunApproval(props.conversationId, props.message.runId, toolCallId)
+}
+
+function openMessageTask(): void {
+  const task = messageTask.value
+  if (!task || !taskStore.currentRevision(task)) return
+  if (task.status === 'ready') taskStore.requestResume(task)
+  else taskStore.openOverview(task)
+}
+
 // 复制整条回答的纯文本（代码块复制由 useMarkdown 的全局委托处理）
 async function copyText() {
   const text = rawText.value
@@ -184,6 +259,7 @@ async function copyText() {
   border-radius: 0;
 }
 .meta { display: flex; align-items: center; gap: var(--w-space-2); margin-bottom: var(--w-space-2); min-height: 24px; }
+.message-conditions { display: flex; flex-wrap: wrap; gap: var(--w-space-1); margin-bottom: var(--w-space-1); }
 .status { font-size: var(--w-font-size-sm); }
 .status.streaming { color: var(--w-color-info); }
 .status.cancelled { color: var(--w-color-text-3); }
@@ -192,6 +268,7 @@ async function copyText() {
 .message-actions {
   margin-top: var(--w-space-2);
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: flex-start;
   gap: 2px;

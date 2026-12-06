@@ -1,0 +1,192 @@
+package storage
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"strings"
+	"unicode/utf8"
+)
+
+const (
+	ProgressVersionLegacy  = 0
+	ProgressVersionOrdered = 1
+
+	ProgressPartText      = "text"
+	ProgressPartToolBatch = "tool_batch"
+
+	ProgressCallQueued          = "queued"
+	ProgressCallWaitingApproval = "waiting_approval"
+	ProgressCallRunning         = "running"
+	ProgressCallSucceeded       = "succeeded"
+	ProgressCallFailed          = "failed"
+	ProgressCallNotExecuted     = "not_executed"
+	ProgressCallStopped         = "stopped"
+	ProgressCallUnknown         = "unknown"
+
+	ProgressReasonDenied               = "denied"
+	ProgressReasonBlocked              = "blocked"
+	ProgressReasonInvalidRequest       = "invalid_request"
+	ProgressReasonCancelledBeforeStart = "cancelled_before_start"
+	ProgressReasonInterrupted          = "interrupted"
+	ProgressReasonFailed               = "failed"
+	ProgressReasonUnknown              = "unknown"
+	ProgressReasonUnavailable          = "unavailable"
+)
+
+// ErrProgressConflict means an update disagreed with the stored position or call state.
+var ErrProgressConflict = errors.New("对话进度版本或状态冲突")
+
+// ProgressOwner identifies the original assistant message. It is required on all writes.
+type ProgressOwner struct{ ConversationID, RunID, MessageID string }
+
+// MessageProgress is the persisted presentation snapshot of exactly one assistant message.
+type MessageProgress struct {
+	ConversationID, RunID, MessageID string
+	Version                          int
+	Revision                         int64
+	Finalized                        bool
+	Parts                            []ProgressPart
+}
+
+// ProgressPart is a logical user-visible text segment or the position of one tool batch.
+type ProgressPart struct {
+	ID, Kind, Text                     string
+	Ordinal, Revision, CommittedLength int64
+	Sealed, BreakBefore                bool
+	Calls                              []ProgressCall
+}
+
+// ProgressCall contains only safe presentation data and authoritative execution state.
+type ProgressCall struct {
+	ID, BatchID, UpstreamID, Name, State, Reason, OperationID string
+	Ordinal                                                   int
+	Revision                                                  int64
+	Started                                                   bool
+	DurationMS                                                *int64
+}
+
+// ProgressTextInput describes an append at the committed UTF-8 byte position.
+type ProgressTextInput struct {
+	PartID, Text string
+	Offset       int64
+	Seal         bool
+}
+
+// RegisterProgressBatchInput seals the previous text and reserves ordered calls atomically.
+type RegisterProgressBatchInput struct {
+	BatchID     string
+	BreakBefore bool
+	TextTail    *ProgressTextInput
+	Calls       []ProgressCallInput
+}
+
+// ProgressCallInput reserves a provider-declared slot with no raw request fields.
+type ProgressCallInput struct{ ID, UpstreamID, Name, State, Reason string }
+
+// ProgressCallUpdate is scoped to one reserved slot and contains no argument or output payload.
+type ProgressCallUpdate struct {
+	BatchID, CallID, State, Reason, OperationID string
+	DurationMS                                  *int64
+}
+
+// ProgressCommit describes a committed absolute position for snapshot invalidation.
+type ProgressCommit struct {
+	Revision, Ordinal, CommittedLength int64
+	PartID                             string
+	Replayed                           bool
+}
+
+func insertProgressManifest(ctx context.Context, tx *sql.Tx, owner ProgressOwner, version int) error {
+	if version == ProgressVersionLegacy {
+		return nil
+	}
+	if version != ProgressVersionOrdered {
+		return fmt.Errorf("unsupported message progress version %d", version)
+	}
+	_, err := tx.ExecContext(ctx, `INSERT INTO message_progress (message_id,conversation_id,run_id,version) VALUES (?,?,?,?)`,
+		owner.MessageID, owner.ConversationID, owner.RunID, version)
+	return err
+}
+
+func getProgressManifest(ctx context.Context, q taskQueryer, owner ProgressOwner) (*MessageProgress, error) {
+	if owner.ConversationID == "" || owner.RunID == "" || owner.MessageID == "" {
+		return nil, ErrNotFound
+	}
+	progress := &MessageProgress{ConversationID: owner.ConversationID, RunID: owner.RunID, MessageID: owner.MessageID, Parts: []ProgressPart{}}
+	err := q.QueryRowContext(ctx, `SELECT COALESCE(p.version,0),COALESCE(p.revision,0),COALESCE(p.finalized,0)
+		FROM messages m LEFT JOIN message_progress p ON p.message_id = m.id AND p.conversation_id = m.conversation_id AND p.run_id = m.run_id
+		WHERE m.id = ? AND m.conversation_id = ? AND m.run_id = ? AND m.role = 'assistant'`,
+		owner.MessageID, owner.ConversationID, owner.RunID).Scan(&progress.Version, &progress.Revision, &progress.Finalized)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	return progress, err
+}
+
+func getWritableProgress(ctx context.Context, tx *sql.Tx, owner ProgressOwner) (*MessageProgress, error) {
+	progress, err := getProgressManifest(ctx, tx, owner)
+	if err != nil {
+		return nil, err
+	}
+	if progress.Version != ProgressVersionOrdered || progress.Finalized {
+		return nil, ErrProgressConflict
+	}
+	var admitted bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM runs r JOIN messages m ON m.id = ?
+		WHERE r.id = ? AND r.conversation_id = ? AND r.status = 'running' AND m.status = 'streaming'
+		AND r.assistant_message_id = m.id AND m.run_id = r.id AND m.conversation_id = r.conversation_id)`,
+		owner.MessageID, owner.RunID, owner.ConversationID).Scan(&admitted); err != nil {
+		return nil, err
+	}
+	if !admitted {
+		return nil, ErrProgressConflict
+	}
+	return progress, nil
+}
+
+func commitProgressRevision(ctx context.Context, tx *sql.Tx, messageID string, current int64, final bool) error {
+	result, err := tx.ExecContext(ctx, `UPDATE message_progress SET revision = revision + 1, finalized = ?
+		WHERE message_id = ? AND revision = ? AND finalized = 0`, final, messageID, current)
+	if err != nil {
+		return err
+	}
+	if n, _ := result.RowsAffected(); n != 1 {
+		return ErrProgressConflict
+	}
+	return nil
+}
+
+// Progress IDs may be generated by the engine or upstream provider and are bounded opaque tokens.
+func isProgressToken(value string, maxLength int) bool {
+	if value == "" || len(value) > maxLength {
+		return false
+	}
+	return strings.IndexFunc(value, func(r rune) bool {
+		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_' || r == '.' || r == ':')
+	}) == -1
+}
+
+func safeProgressTraceID(value string) bool {
+	if !isProgressToken(value, 256) {
+		return false
+	}
+	value = strings.ToLower(value)
+	return !strings.HasPrefix(value, "sk-") && !strings.HasPrefix(value, "ghp_") && !strings.HasPrefix(value, "github_pat_") &&
+		!strings.HasPrefix(value, "xox") && !strings.HasPrefix(value, "eyj")
+}
+
+func validProgressReason(value string) bool {
+	switch value {
+	case "", ProgressReasonDenied, ProgressReasonBlocked, ProgressReasonInvalidRequest, ProgressReasonCancelledBeforeStart,
+		ProgressReasonInterrupted, ProgressReasonFailed, ProgressReasonUnknown, ProgressReasonUnavailable:
+		return true
+	default:
+		return false
+	}
+}
+
+func validProgressText(input ProgressTextInput) bool {
+	return isProgressToken(input.PartID, 160) && input.Offset >= 0 && utf8.ValidString(input.Text)
+}

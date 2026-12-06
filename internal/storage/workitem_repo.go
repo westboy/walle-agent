@@ -21,6 +21,12 @@ type WorkItem struct {
 	Status         string
 	CreatedAt      time.Time
 	UpdatedAt      time.Time
+	TaskID         string
+	LegacyItemID   string
+	CreatedByRunID string
+	UpdatedByRunID string
+	Revision       int64
+	NeedsReview    bool
 }
 
 // 工作项状态。deleted 是 TaskUpdate 的删除动作，不落库为持久状态。
@@ -46,6 +52,10 @@ func NewWorkItemRepo(db *DB) *WorkItemRepo { return &WorkItemRepo{db: db.SQL} }
 
 // Create 插入工作项；ID 与时间自动填充。
 func (r *WorkItemRepo) Create(ctx context.Context, item *WorkItem) error {
+	return insertLegacyWorkItem(ctx, r.db, item)
+}
+
+func insertLegacyWorkItem(ctx context.Context, executor statementExecutor, item *WorkItem) error {
 	if item.ID == "" {
 		item.ID = uuid.NewString()
 	}
@@ -59,7 +69,7 @@ func (r *WorkItemRepo) Create(ctx context.Context, item *WorkItem) error {
 	if item.Status == "" {
 		item.Status = WorkItemPending
 	}
-	_, err := r.db.ExecContext(ctx, `INSERT INTO work_items
+	_, err := executor.ExecContext(ctx, `INSERT INTO work_items
 		(id, conversation_id, run_id, subject, description, active_form, status, created_at, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		item.ID, item.ConversationID, item.RunID, item.Subject, item.Description, item.ActiveForm, item.Status, item.CreatedAt, item.UpdatedAt)
@@ -82,6 +92,21 @@ func (r *WorkItemRepo) ListByRun(ctx context.Context, runID string) ([]WorkItem,
 
 // ListByConversationRun 只返回来源会话中属于指定 Run 的工作项，避免旧数据的 Run 引用串用。
 func (r *WorkItemRepo) ListByConversationRun(ctx context.Context, conversationID, runID string) ([]WorkItem, error) {
+	run, err := getRunIn(ctx, r.db, conversationID, runID)
+	if err == nil && run.ConversationTaskID != "" {
+		revision := run.TaskRevision
+		if revision == 0 {
+			task, err := queryTask(ctx, r.db, `t.id = ? AND t.conversation_id = ?`, run.ConversationTaskID, conversationID)
+			if err != nil {
+				return nil, err
+			}
+			revision = task.Revision
+		}
+		return listTaskItems(ctx, r.db, conversationID, run.ConversationTaskID, revision)
+	}
+	if err != nil && !errors.Is(err, ErrNotFound) {
+		return nil, err
+	}
 	return r.list(ctx, `SELECT `+workItemColumns+` FROM work_items
 		WHERE run_id = ? AND conversation_id = ? ORDER BY created_at ASC, id ASC`, runID, conversationID)
 }
@@ -105,7 +130,11 @@ func (r *WorkItemRepo) list(ctx context.Context, query string, args ...any) ([]W
 
 // Update 原子地更新调用方提供的字段，避免并行更新覆盖其他字段。
 func (r *WorkItemRepo) Update(ctx context.Context, runID, id string, changes WorkItemChanges) (*WorkItem, error) {
-	row := r.db.QueryRowContext(ctx, `UPDATE work_items SET
+	return updateLegacyWorkItem(ctx, r.db, runID, id, changes)
+}
+
+func updateLegacyWorkItem(ctx context.Context, q taskQueryer, runID, id string, changes WorkItemChanges) (*WorkItem, error) {
+	row := q.QueryRowContext(ctx, `UPDATE work_items SET
 		subject = COALESCE(?, subject), description = COALESCE(?, description),
 		active_form = COALESCE(?, active_form), status = COALESCE(NULLIF(?, ''), status), updated_at = ?
 		WHERE id = ? AND run_id = ?
@@ -125,8 +154,12 @@ func (r *WorkItemRepo) Delete(ctx context.Context, runID, id string) error {
 
 // DeleteReturningConversation 删除 Run 内工作项并返回被删除记录的实际会话归属。
 func (r *WorkItemRepo) DeleteReturningConversation(ctx context.Context, runID, id string) (string, error) {
+	return deleteLegacyWorkItem(ctx, r.db, runID, id)
+}
+
+func deleteLegacyWorkItem(ctx context.Context, q taskQueryer, runID, id string) (string, error) {
 	var conversationID string
-	err := r.db.QueryRowContext(ctx, `DELETE FROM work_items WHERE id = ? AND run_id = ? RETURNING conversation_id`, id, runID).Scan(&conversationID)
+	err := q.QueryRowContext(ctx, `DELETE FROM work_items WHERE id = ? AND run_id = ? RETURNING conversation_id`, id, runID).Scan(&conversationID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", ErrNotFound
 	}

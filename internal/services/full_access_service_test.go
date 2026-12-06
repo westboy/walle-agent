@@ -21,6 +21,7 @@ import (
 	"walle-agent/internal/secret"
 	"walle-agent/internal/storage"
 	"walle-agent/internal/tools"
+	"walle-agent/internal/workitem"
 	"walle-agent/internal/workspace"
 
 	"github.com/cloudwego/eino/components/tool/utils"
@@ -36,6 +37,7 @@ type fullAccessFixture struct {
 	provider  *storage.Provider
 	providers *storage.ProviderRepo
 	bus       *eventbus.Bus
+	workItems *storage.WorkItemRepo
 	input     FullAccessInput
 	workspace string
 	projectID string
@@ -86,18 +88,21 @@ func newFullAccessFixture(t *testing.T, server http.HandlerFunc) *fullAccessFixt
 		t.Fatal(err)
 	}
 	toolsRegistry := tools.NewRegistry()
-	if err := toolsRegistry.RegisterFullAccessBuiltin(tools.Entry{Name: "file_read", Tool: tool}); err != nil {
+	if err := toolsRegistry.RegisterFullAccessBuiltin(tools.Entry{Name: "file_read", Tool: tool, Effect: tools.EffectNone}); err != nil {
 		t.Fatal(err)
 	}
 	bus, life := eventbus.New(128), lifecycle.New()
 	resolver := workspace.NewResolver(convRepo, root)
+	workItems, taskRepo := storage.NewWorkItemRepo(db), storage.NewConversationTaskRepo(db)
 	engine := agent.NewEngine(agent.EngineDeps{
 		Bus: bus, Registry: registry, ConvRepo: convRepo, MsgRepo: msgRepo, RunRepo: runRepo,
 		ToolReg: toolsRegistry, Approval: tools.NewApprovalManager(bus), Resolver: resolver, Lifecycle: life,
+		WorkTasks: workitem.NewManager(workItems, bus),
 	})
 	chat := NewChatServiceWithPlanGuard(engine, convRepo, msgRepo, resolver, planRepo, life)
 	projects := NewProjectService(manager, resolver, life)
 	ConfigureFullAccessStorage(chat, projects, projectRepo, runRepo, bus)
+	ConfigureConversationTasks(chat, taskRepo, bus)
 	t.Cleanup(func() {
 		_ = StopDesktopFullAccess(chat)
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -107,8 +112,8 @@ func newFullAccessFixture(t *testing.T, server http.HandlerFunc) *fullAccessFixt
 			t.Error(err)
 		}
 	})
-	return &fullAccessFixture{chat: chat, projects: projects, runs: runRepo, messages: msgRepo, provider: p, providers: providers,
-		result:    NewRunResultService(runRepo, storage.NewRunResultRepo(db), storage.NewArtifactRepo(db), msgRepo, storage.NewTrajectoryRepo(db), planRepo, storage.NewWorkItemRepo(db)),
+	return &fullAccessFixture{chat: chat, projects: projects, runs: runRepo, messages: msgRepo, provider: p, providers: providers, workItems: workItems,
+		result:    NewRunResultService(runRepo, storage.NewRunResultRepo(db), storage.NewArtifactRepo(db), msgRepo, storage.NewTrajectoryRepo(db), planRepo, workItems, taskRepo),
 		input:     FullAccessInput{ConversationID: conv.ID, Content: "请整理测试结果", ModelRef: conv.ModelID, PresetID: conv.PresetID},
 		workspace: root, projectID: project.ID, bus: bus}
 }

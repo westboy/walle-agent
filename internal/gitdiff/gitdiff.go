@@ -306,8 +306,7 @@ func detectRepo(ctx context.Context, workspace string) (canonical, root, prefix 
 func runGitLimited(ctx context.Context, dir string, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	command := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...)
-	command.Env = append(os.Environ(), "GIT_OPTIONAL_LOCKS=0", "GIT_PAGER=cat", "GIT_EXTERNAL_DIFF=")
+	command := NewReadCommand(ctx, dir, args...)
 	stdout := &cappedBuffer{limit: maxDiffBytes}
 	stderr := &cappedBuffer{limit: 64 * 1024}
 	command.Stdout = stdout

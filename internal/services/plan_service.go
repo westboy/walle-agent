@@ -369,6 +369,11 @@ func (s *PlanService) runImplementation(op *lifecycle.Operation, runCtx context.
 		return
 	}
 	conversation, effective, config := verified.conversation, verified.effective, verified.config
+	workspaceIdentity, err := agent.TaskWorkspaceIdentity(effective.Path)
+	if err != nil {
+		s.finishPendingImplementation(op, planID, version, runID, conversationID, "无法校验工作区身份，实施未启动")
+		return
+	}
 	if s.engine.IsBusy(conversation.ID) {
 		s.finishPendingImplementation(op, planID, version, runID, conversationID, "会话正在生成其他回复，实施未启动")
 		return
@@ -379,7 +384,8 @@ func (s *PlanService) runImplementation(op *lifecycle.Operation, runCtx context.
 		validationCommands[item.ID] = item.Action
 	}
 	prepared, err := s.runRepo.ClaimPendingWithMessages(runCtx, storage.ClaimPendingInput{
-		RunID: runID, ConversationID: chain.ConversationID, Content: content,
+		RunID: runID, ConversationID: chain.ConversationID, Content: content, WorkspaceIdentity: workspaceIdentity,
+		ProgressVersion: s.engine.ConversationProgressVersion(storage.RunSourcePlanImplementation),
 	})
 	if err != nil {
 		s.finishPendingImplementation(op, planID, version, runID, conversationID, "无法初始化实施记录，实施未启动")
@@ -417,6 +423,10 @@ func (s *PlanService) runImplementation(op *lifecycle.Operation, runCtx context.
 		}
 		if current.Path != effective.Path || current.Mode != effective.Mode {
 			return fmt.Errorf("conversation workspace changed before implementation")
+		}
+		identity, err := agent.TaskWorkspaceIdentity(current.Path)
+		if err != nil || identity != workspaceIdentity {
+			return fmt.Errorf("工作区身份发生变化，实施已停止")
 		}
 		return nil
 	}

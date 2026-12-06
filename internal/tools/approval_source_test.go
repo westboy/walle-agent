@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 	"time"
 
@@ -192,5 +193,100 @@ func TestDeclinedApprovalCannotBecomeRememberedGrant(t *testing.T) {
 		if got := <-resultCh; got.err != nil || got.decision.Allow {
 			t.Fatalf("approval for %s was not denied: %+v", runID, got)
 		}
+	}
+}
+
+func TestApprovalWaitProjectionSpansConcurrentRequests(t *testing.T) {
+	bus := eventbus.New(8)
+	manager := NewApprovalManager(bus)
+	eventCh, unsubscribe := bus.Subscribe("chat:event")
+	defer unsubscribe()
+	transitions := make(chan bool, 4)
+	rc := &RunContext{
+		ConversationID: "conversation", RunID: "run",
+		ApprovalWaiting: NewApprovalWaitState(context.Background(), func(_ context.Context, waiting bool) error {
+			transitions <- waiting
+			return nil
+		}),
+	}
+	ctx, cancel := context.WithTimeout(WithRunContext(context.Background(), rc), 3*time.Second)
+	defer cancel()
+	cancelled, cancelFirst := context.WithCancel(ctx)
+	defer cancelFirst()
+	first, second := make(chan error, 1), make(chan error, 1)
+	request := func(requestCtx context.Context, tool string, result chan<- error) {
+		_, err := manager.Request(requestCtx, rc.ConversationID, rc.RunID, "message", tool, json.RawMessage(`{}`), RiskHigh)
+		result <- err
+	}
+	go request(cancelled, "first", first)
+	go request(ctx, "second", second)
+	pending := make(map[string]string)
+	for len(pending) < 2 {
+		select {
+		case value := <-eventCh:
+			request := value.(events.StreamEvent).Payload.(ApprovalRequest)
+			pending[request.ToolName] = request.ToolCallID
+		case <-ctx.Done():
+			t.Fatal("missing one of the two pending requests")
+		}
+	}
+	select {
+	case transition := <-transitions:
+		if !transition {
+			t.Fatal("first waiter did not persist a waiting state")
+		}
+	case <-ctx.Done():
+		t.Fatal("first waiter did not publish a task transition")
+	}
+	cancelFirst()
+	if err := <-first; !errors.Is(err, context.Canceled) {
+		t.Fatalf("first approval did not cancel: %v", err)
+	}
+	select {
+	case value := <-transitions:
+		t.Fatalf("first resolution cleared the second wait: %v", value)
+	default:
+	}
+	if err := manager.Resolve(pending["second"], ApprovalDecision{Allow: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-second; err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case value := <-transitions:
+		if value {
+			t.Fatal("last waiter did not restore running state")
+		}
+	default:
+		t.Fatal("last resolution did not update the task")
+	}
+	if err := manager.Resolve(pending["second"], ApprovalDecision{Allow: true}); err == nil {
+		t.Fatal("second resolution of the same request was accepted")
+	}
+}
+
+func TestApprovalWaitPersistenceFailurePreventsRegistration(t *testing.T) {
+	bus := eventbus.New(8)
+	manager := NewApprovalManager(bus)
+	eventCh, unsubscribe := bus.Subscribe("chat:event")
+	defer unsubscribe()
+	ctx := WithRunContext(context.Background(), &RunContext{
+		ConversationID: "conversation", RunID: "run",
+		ApprovalWaiting: NewApprovalWaitState(context.Background(), func(context.Context, bool) error {
+			return errors.New("database unavailable")
+		}),
+	})
+	decision, err := manager.Request(ctx, "conversation", "run", "message", "file_write", json.RawMessage(`{}`), RiskHigh)
+	if decision.Allow || !errors.Is(err, ErrOperationEvidence) {
+		t.Fatalf("request without saved waiting state = %+v, %v", decision, err)
+	}
+	if len(manager.pending) != 0 {
+		t.Fatal("approval was registered despite the failed wait transition")
+	}
+	select {
+	case value := <-eventCh:
+		t.Fatalf("unexpected event for an unregistered approval: %+v", value)
+	default:
 	}
 }

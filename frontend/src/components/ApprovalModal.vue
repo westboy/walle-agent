@@ -49,13 +49,13 @@
 import { computed, ref } from 'vue'
 import { useMessage } from 'naive-ui'
 import { useRouter } from 'vue-router'
-import { useConversationStore, type ApprovalRequest } from '@/stores/conversation'
+import { useConversationStore } from '@/stores/conversation'
 
 const store = useConversationStore()
 const router = useRouter()
 const message = useMessage()
 const deciding = ref(false)
-const current = computed<ApprovalRequest | undefined>(() => store.pendingApprovals[0])
+const current = computed(() => store.currentApproval)
 
 const riskType = computed(() => (current.value?.risk === 'high' ? 'error' : 'warning'))
 const sourceTitle = computed(() => {

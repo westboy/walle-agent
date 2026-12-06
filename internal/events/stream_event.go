@@ -26,9 +26,11 @@ const (
 	EventModelFailover   EventType = "model_failover"      // M6+：{from, to, reason}
 	EventPlanChanged     EventType = "plan_changed"        // Phase 2：{conversationId, runId, planId, version, status, revision}
 
-	EventWorkItemsChanged  EventType = "work_items_changed"  // 工作项已落库，按事件的会话和 Run 重新查询。
-	EventRunMetrics        EventType = "run_metrics"         // 当前 Run 的实时计量快照。
-	EventFullAccessChanged EventType = "full_access_changed" // 一轮完全访问的业务状态变更。
+	EventWorkItemsChanged            EventType = "work_items_changed"            // 工作项已落库，按事件的会话和 Run 重新查询。
+	EventRunMetrics                  EventType = "run_metrics"                   // 当前 Run 的实时计量快照。
+	EventFullAccessChanged           EventType = "full_access_changed"           // 一轮完全访问的业务状态变更。
+	EventConversationTaskChanged     EventType = "conversation_task_changed"     // 会话任务已落库，按归属和修订查询。
+	EventConversationProgressChanged EventType = "conversation_progress_changed" // 对话进度已落库，按消息和修订查询。
 )
 
 // StreamEvent 是后端推送前端的唯一流式事件协议。
@@ -52,7 +54,15 @@ type StreamEvent struct {
 // 各事件的 Payload 结构（M1 实现部分）。
 type (
 	DeltaPayload struct {
-		Text string `json:"text"`
+		Text      string `json:"text"`
+		SegmentID string `json:"segmentId,omitempty"`
+		Offset    int    `json:"offset,omitempty"` // 正文增量在片段内的 UTF-8 字节位置。
+	}
+	// ConversationProgressChangedPayload 定位已提交的片段或批次及消息修订。
+	ConversationProgressChangedPayload struct {
+		Revision int64  `json:"revision"`
+		PartID   string `json:"partId,omitempty"`
+		CallID   string `json:"callId,omitempty"`
 	}
 	UsagePayload struct {
 		InputTokens  int    `json:"inputTokens"`
@@ -89,6 +99,11 @@ type (
 		Version        int    `json:"version"`
 		Status         string `json:"status"`
 		Revision       int64  `json:"revision"`
+	}
+	// ConversationTaskChangedPayload 标识已经提交的会话任务修订。
+	ConversationTaskChangedPayload struct {
+		TaskID   string `json:"taskId"`
+		Revision int64  `json:"revision"`
 	}
 	FullAccessChangedPayload struct {
 		ConversationID string `json:"conversationId"`

@@ -1,4 +1,4 @@
-// Package workitem 实现 Run 级 Agent 内部任务清单。
+// Package workitem 管理已认领执行的任务清单及业务证据。
 package workitem
 
 import (
@@ -80,10 +80,10 @@ func (m *Manager) Create(ctx context.Context, conversationID, runID string, in C
 		ActiveForm:     strings.TrimSpace(in.ActiveForm),
 		Status:         storage.WorkItemPending,
 	}
-	if err := m.repo.Create(ctx, item); err != nil {
+	if err := m.repo.CreateForExecution(ctx, item); err != nil {
 		return nil, err
 	}
-	m.publishChange(item.ConversationID, item.RunID)
+	m.publishChange(item)
 	return item, nil
 }
 
@@ -92,7 +92,7 @@ func (m *Manager) List(ctx context.Context, runID string) ([]storage.WorkItem, e
 	if strings.TrimSpace(runID) == "" {
 		return nil, errors.New("Run ID 不能为空")
 	}
-	return m.repo.ListByRun(ctx, runID)
+	return m.repo.ListForExecution(ctx, runID)
 }
 
 // Get 返回 Run 内指定工作项。
@@ -100,7 +100,7 @@ func (m *Manager) Get(ctx context.Context, runID, id string) (*storage.WorkItem,
 	if strings.TrimSpace(runID) == "" || strings.TrimSpace(id) == "" {
 		return nil, errors.New("Run ID 和工作项 ID 不能为空")
 	}
-	return m.repo.GetInRun(ctx, runID, id)
+	return m.repo.GetForExecution(ctx, runID, id)
 }
 
 // Update 更新 Run 内工作项字段与状态。
@@ -136,11 +136,11 @@ func (m *Manager) Update(ctx context.Context, runID, id string, in UpdateInput) 
 		activeForm := strings.TrimSpace(*in.ActiveForm)
 		changes.ActiveForm = &activeForm
 	}
-	item, err := m.repo.Update(ctx, runID, id, changes)
+	item, err := m.repo.UpdateForExecution(ctx, runID, id, changes)
 	if err != nil {
 		return nil, err
 	}
-	m.publishChange(item.ConversationID, item.RunID)
+	m.publishChange(item)
 	return item, nil
 }
 
@@ -149,21 +149,75 @@ func (m *Manager) Delete(ctx context.Context, runID, id string) error {
 	if strings.TrimSpace(runID) == "" || strings.TrimSpace(id) == "" {
 		return errors.New("Run ID 和工作项 ID 不能为空")
 	}
-	conversationID, err := m.repo.DeleteReturningConversation(ctx, runID, id)
+	item, err := m.repo.DeleteForExecution(ctx, runID, id)
 	if err != nil {
 		return err
 	}
-	m.publishChange(conversationID, runID)
+	m.publishChange(item)
 	return nil
 }
 
-func (m *Manager) publishChange(conversationID, runID string) {
+func (m *Manager) publishChange(item *storage.WorkItem) {
 	if m.bus != nil {
 		m.bus.Publish("chat:event", events.StreamEvent{
-			ConversationID: conversationID, RunID: runID,
+			ConversationID: item.ConversationID, RunID: item.RunID,
 			Type: events.EventWorkItemsChanged, Timestamp: time.Now().UnixMilli(),
 		})
+		if item.TaskID != "" {
+			m.publishTaskChange(item.ConversationID, item.RunID, item.TaskID, item.Revision)
+		}
 	}
+}
+
+func (m *Manager) publishTaskChange(conversationID, runID, taskID string, revision int64) {
+	if m.bus != nil {
+		m.bus.Publish("chat:event", events.StreamEvent{
+			ConversationID: conversationID, RunID: runID, Type: events.EventConversationTaskChanged,
+			Timestamp: time.Now().UnixMilli(), Payload: events.ConversationTaskChangedPayload{TaskID: taskID, Revision: revision},
+		})
+	}
+}
+
+// BeginOperation records a tool's effect boundary before execution.
+func (m *Manager) BeginOperation(ctx context.Context, input storage.TaskOperationInput) (*storage.TaskOperation, error) {
+	operation, err := m.repo.BeginOperation(ctx, input)
+	if err == nil {
+		m.publishOperationChange(ctx, input.ConversationID, input.RunID)
+	}
+	return operation, err
+}
+
+// FinishOperation persists the actual result or records that its effect requires review.
+func (m *Manager) FinishOperation(ctx context.Context, input storage.FinishTaskOperationInput) error {
+	err := m.repo.FinishOperation(ctx, input)
+	if err == nil {
+		m.publishOperationChange(ctx, input.ConversationID, input.RunID)
+	}
+	return err
+}
+
+func (m *Manager) publishOperationChange(ctx context.Context, conversationID, runID string) {
+	if m.bus == nil {
+		return
+	}
+	task, err := m.repo.TaskForActiveExecution(ctx, conversationID, runID)
+	if err == nil {
+		m.publishTaskChange(conversationID, runID, task.ID, task.Revision)
+	}
+}
+
+// ResumeFacts returns the persisted bounded context for the exact admitted Run.
+func (m *Manager) ResumeFacts(ctx context.Context, conversationID, runID string) (*storage.TaskResumeFacts, error) {
+	return m.repo.ResumeFacts(ctx, conversationID, runID)
+}
+
+// SetApprovalWaiting changes the persisted phase of an existing task and emits its revision.
+func (m *Manager) SetApprovalWaiting(ctx context.Context, conversationID, runID string, waiting bool) error {
+	task, err := m.repo.SetApprovalWaiting(ctx, conversationID, runID, waiting)
+	if err == nil && task != nil {
+		m.publishTaskChange(conversationID, runID, task.ID, task.Revision)
+	}
+	return err
 }
 
 func validStatus(status string) bool {

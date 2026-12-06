@@ -11,6 +11,7 @@ import (
 
 	"walle-agent/internal/eventbus"
 	"walle-agent/internal/events"
+	"walle-agent/internal/storage"
 
 	"github.com/google/uuid"
 )
@@ -30,11 +31,13 @@ type ApprovalSource struct {
 
 // ApprovalRequest 是发起审批时推送前端的数据。
 type ApprovalRequest struct {
-	ToolCallID  string          `json:"toolCallId"`
-	ToolName    string          `json:"toolName"`
-	Input       json.RawMessage `json:"input"`
-	Risk        RiskLevel       `json:"risk"`
-	Description string          `json:"description"` // 人类可读的操作摘要
+	ToolCallID      string          `json:"toolCallId"`
+	ToolName        string          `json:"toolName"`
+	Input           json.RawMessage `json:"input"`
+	Risk            RiskLevel       `json:"risk"`
+	Description     string          `json:"description"` // 人类可读的操作摘要
+	ProgressBatchID string          `json:"progressBatchId,omitempty"`
+	ProgressCallID  string          `json:"progressCallId,omitempty"`
 	ApprovalSource
 }
 
@@ -42,6 +45,44 @@ type ApprovalRequest struct {
 type ApprovalDecision struct {
 	Allow    bool `json:"allow"`
 	Remember bool `json:"remember"` // 本会话总是允许该工具
+}
+
+// ApprovalWaitState projects overlapping approvals for a single Run to one durable task state.
+type ApprovalWaitState struct {
+	mu            sync.Mutex
+	waiting       int
+	finishContext context.Context
+	setWaiting    func(context.Context, bool) error
+}
+
+// NewApprovalWaitState takes the current Run's authoritative task transition callback.
+func NewApprovalWaitState(finishContext context.Context, setWaiting func(context.Context, bool) error) *ApprovalWaitState {
+	return &ApprovalWaitState{finishContext: finishContext, setWaiting: setWaiting}
+}
+
+func (s *ApprovalWaitState) enter(ctx context.Context) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.waiting == 0 {
+		if err := s.setWaiting(ctx, true); err != nil {
+			return fmt.Errorf("%w: 无法登记待审批状态", ErrOperationEvidence)
+		}
+	}
+	s.waiting++
+	return nil
+}
+
+func (s *ApprovalWaitState) leave() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.waiting--
+	if s.waiting != 0 {
+		return nil
+	}
+	if err := s.setWaiting(s.finishContext, false); err != nil {
+		return fmt.Errorf("%w: 无法保存审批结束状态", ErrOperationEvidence)
+	}
+	return nil
 }
 
 // PermissionMode 权限模式。
@@ -85,6 +126,7 @@ type ApprovalManager struct {
 }
 
 type approvalAllowKey struct {
+	RunID         string
 	ProjectID     string
 	Workspace     string
 	WorkspaceMode string
@@ -149,6 +191,9 @@ func (m *ApprovalManager) RequestWithSource(ctx context.Context, source Approval
 		ToolName: toolName, ToolIdentity: source.ToolIdentity, ToolVersion: source.ToolVersion,
 		ToolRevision: source.ToolRevision, Risk: risk,
 	}
+	if rc, _ := RunContextFrom(ctx); rc != nil && rc.RequireFreshApproval && rc.RunID == source.RunID {
+		allowKey.RunID = source.RunID
+	}
 
 	m.sessionMu.Lock()
 	allowed := m.sessionAllow[source.ConversationID][allowKey]
@@ -158,6 +203,15 @@ func (m *ApprovalManager) RequestWithSource(ctx context.Context, source Approval
 	}
 	if disabled, _ := ctx.Value(noApprovalPromptsKey{}).(bool); disabled {
 		return ApprovalDecision{}, errInteractiveApprovalUnavailable
+	}
+	var waiting *ApprovalWaitState
+	if rc, _ := RunContextFrom(ctx); rc != nil && rc.RunID == source.RunID && rc.ConversationID == source.ConversationID {
+		waiting = rc.ApprovalWaiting
+	}
+	if waiting != nil {
+		if err := waiting.enter(ctx); err != nil {
+			return ApprovalDecision{}, err
+		}
 	}
 
 	ch := make(chan ApprovalDecision, 1)
@@ -169,6 +223,17 @@ func (m *ApprovalManager) RequestWithSource(ctx context.Context, source Approval
 		delete(m.pending, toolCallID)
 		m.mu.Unlock()
 	}()
+	progress := progressCallFrom(ctx)
+	var progressBatchID, progressCallID string
+	if progress != nil {
+		if err := progress.update(storage.ProgressCallWaitingApproval, "", nil); err != nil {
+			if waiting != nil {
+				err = errors.Join(err, waiting.leave())
+			}
+			return ApprovalDecision{}, err
+		}
+		progressBatchID, progressCallID = progress.identity.BatchID, progress.identity.CallID
+	}
 
 	m.bus.Publish("chat:event", events.StreamEvent{
 		ConversationID: source.ConversationID,
@@ -177,36 +242,51 @@ func (m *ApprovalManager) RequestWithSource(ctx context.Context, source Approval
 		Type:           events.EventInterrupt,
 		Seq:            0,
 		Payload: ApprovalRequest{
-			ToolCallID:     toolCallID,
-			ToolName:       toolName,
-			Input:          input,
-			Risk:           risk,
-			ApprovalSource: source,
+			ToolCallID:      toolCallID,
+			ToolName:        toolName,
+			Input:           input,
+			Risk:            risk,
+			ApprovalSource:  source,
+			ProgressBatchID: progressBatchID,
+			ProgressCallID:  progressCallID,
 		},
 		Timestamp: nowMs(),
 	})
 
+	var decision ApprovalDecision
+	var waitErr error
 	select {
-	case d := <-ch:
-		if d.Allow && d.Remember {
-			m.remember(source.ConversationID, allowKey)
-		}
-		return d, nil
+	case decision = <-ch:
 	case <-ctx.Done():
-		return ApprovalDecision{Allow: false}, ctx.Err()
+		waitErr = ctx.Err()
 	case <-time.After(5 * time.Minute):
-		return ApprovalDecision{Allow: false}, fmt.Errorf("approval timed out")
+		waitErr = fmt.Errorf("approval timed out")
 	}
+	if waiting != nil {
+		if err := waiting.leave(); err != nil {
+			return ApprovalDecision{}, errors.Join(waitErr, err)
+		}
+	}
+	if progress != nil && !progress.start.IsZero() && decision.Allow {
+		if err := progress.update(storage.ProgressCallRunning, "", nil); err != nil {
+			return ApprovalDecision{}, err
+		}
+	}
+	if decision.Allow && decision.Remember {
+		m.remember(source.ConversationID, allowKey)
+	}
+	return decision, waitErr
 }
 
 // Resolve 前端提交审批决策。
 func (m *ApprovalManager) Resolve(toolCallID string, d ApprovalDecision) error {
 	m.mu.Lock()
+	defer m.mu.Unlock()
 	p, ok := m.pending[toolCallID]
-	m.mu.Unlock()
 	if !ok {
 		return fmt.Errorf("approval %s not found or expired", toolCallID)
 	}
+	delete(m.pending, toolCallID)
 	p.ch <- d
 	return nil
 }
@@ -229,6 +309,17 @@ func (m *ApprovalManager) ClearSessionAllow(conversationID string) {
 	m.sessionMu.Lock()
 	delete(m.sessionAllow, conversationID)
 	m.sessionMu.Unlock()
+}
+
+// ClearRunAllow 收回专用于续作尝试的临时授权。
+func (m *ApprovalManager) ClearRunAllow(conversationID, runID string) {
+	m.sessionMu.Lock()
+	defer m.sessionMu.Unlock()
+	for key := range m.sessionAllow[conversationID] {
+		if key.RunID == runID {
+			delete(m.sessionAllow[conversationID], key)
+		}
+	}
 }
 
 func (m *ApprovalManager) remember(conversationID string, key approvalAllowKey) {

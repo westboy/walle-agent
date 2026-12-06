@@ -1,0 +1,197 @@
+package storage
+
+import (
+	"context"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/google/uuid"
+)
+
+// TaskCheckpointInput advances recovery only with already durable operation receipts.
+type TaskCheckpointInput struct {
+	Step, Summary  string
+	OperationIDs   []string
+	BaselineDigest string
+}
+
+// TaskCheckpoint is a versioned read boundary for a future attempt.
+type TaskCheckpoint struct {
+	ID, TaskID, RunID, Step, Summary string
+	BaselineDigest                   string
+	OperationIDs                     []string
+	Sequence, TaskRevision           int64
+	CreatedAt                        time.Time
+}
+
+// ConversationTaskView is a consistent read of task ownership, checklist and operations.
+type ConversationTaskView struct {
+	Task       *ConversationTask
+	Items      []WorkItem
+	Operations []TaskOperation
+}
+
+// TaskResumeFacts is the committed business context for an admitted continuation.
+type TaskResumeFacts struct {
+	Task       *ConversationTask
+	Checkpoint *TaskCheckpoint
+	Items      []WorkItem
+	Operations []TaskOperation
+}
+
+// GetView reads the task, current checklist revision and operation receipts under one SQLite snapshot.
+func (r *ConversationTaskRepo) GetView(ctx context.Context, conversationID, taskID string) (*ConversationTaskView, error) {
+	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	task, err := queryTask(ctx, tx, `t.conversation_id = ? AND t.id = ?`, conversationID, taskID)
+	if err != nil {
+		return nil, err
+	}
+	view, err := loadTaskView(ctx, tx, task)
+	if err != nil {
+		return nil, err
+	}
+	return view, tx.Commit()
+}
+
+func loadTaskView(ctx context.Context, q taskQueryer, task *ConversationTask) (*ConversationTaskView, error) {
+	items, err := listTaskItems(ctx, q, task.ConversationID, task.ID, task.Revision)
+	if err != nil {
+		return nil, err
+	}
+	operations, err := listTaskOperations(ctx, q, task.ConversationID, task.ID)
+	if err != nil {
+		return nil, err
+	}
+	return &ConversationTaskView{Task: task, Items: items, Operations: operations}, nil
+}
+
+// GetCheckpoint requires single-task and conversation ownership for the referenced checkpoint.
+func (r *ConversationTaskRepo) GetCheckpoint(ctx context.Context, conversationID, taskID, checkpointID string) (*TaskCheckpoint, error) {
+	if _, err := r.Get(ctx, conversationID, taskID); err != nil {
+		return nil, err
+	}
+	return getTaskCheckpoint(ctx, r.db, taskID, checkpointID)
+}
+
+// ResumeFacts reads facts for the exact admitted Run. A caller cannot choose another task.
+func (r *WorkItemRepo) ResumeFacts(ctx context.Context, conversationID, runID string) (*TaskResumeFacts, error) {
+	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	run, err := getRunIn(ctx, tx, conversationID, runID)
+	if err != nil {
+		return nil, err
+	}
+	if run.Status != RunRunning || run.ConversationTaskID == "" {
+		return nil, ErrNotFound
+	}
+	task, err := activeTaskForRun(ctx, tx, runID)
+	if err != nil {
+		return nil, err
+	}
+	view, err := loadTaskView(ctx, tx, task)
+	if err != nil {
+		return nil, err
+	}
+	checkpoint, err := getTaskCheckpoint(ctx, tx, task.ID, run.CheckpointID)
+	if err != nil {
+		return nil, err
+	}
+	return &TaskResumeFacts{Task: task, Checkpoint: checkpoint, Items: view.Items, Operations: view.Operations}, tx.Commit()
+}
+
+func getTaskCheckpoint(ctx context.Context, q taskQueryer, taskID, checkpointID string) (*TaskCheckpoint, error) {
+	if checkpointID == "" {
+		return nil, nil
+	}
+	var checkpoint TaskCheckpoint
+	var operationIDs string
+	err := q.QueryRowContext(ctx, `SELECT id,task_id,run_id,sequence,task_revision,step,summary,operation_ids_json,baseline_digest,created_at
+		FROM conversation_task_checkpoints WHERE task_id = ? AND id = ?`, taskID, checkpointID).
+		Scan(&checkpoint.ID, &checkpoint.TaskID, &checkpoint.RunID, &checkpoint.Sequence, &checkpoint.TaskRevision,
+			&checkpoint.Step, &checkpoint.Summary, &operationIDs, &checkpoint.BaselineDigest, &checkpoint.CreatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal([]byte(operationIDs), &checkpoint.OperationIDs); err != nil {
+		return nil, err
+	}
+	return &checkpoint, nil
+}
+
+func writeTaskCheckpoint(ctx context.Context, tx *sql.Tx, task *ConversationTask, runID string, input TaskCheckpointInput, now time.Time) (*TaskCheckpoint, error) {
+	inheritedBaseline := false
+	if input.BaselineDigest == "" && task.CheckpointID != "" {
+		previous, err := getTaskCheckpoint(ctx, tx, task.ID, task.CheckpointID)
+		if err != nil {
+			return nil, err
+		}
+		if previous.BaselineDigest != "" {
+			input.BaselineDigest, input.OperationIDs = previous.BaselineDigest, previous.OperationIDs
+			inheritedBaseline = true
+		}
+	}
+	if input.BaselineDigest != "" {
+		if digest, err := hex.DecodeString(input.BaselineDigest); err != nil || len(digest) != 32 {
+			return nil, ErrTaskConflict
+		}
+	}
+	if strings.TrimSpace(input.Step) == "" || !validTaskEvidence(input.Step, 200) || !validTaskEvidence(input.Summary, 4000) || len(input.OperationIDs) > 128 {
+		return nil, ErrTaskConflict
+	}
+	receipts := make([]string, 0, len(input.OperationIDs))
+	seen := make(map[string]bool, len(input.OperationIDs))
+	for _, operationID := range input.OperationIDs {
+		if seen[operationID] {
+			continue
+		}
+		seen[operationID] = true
+		var status TaskOperationStatus
+		if err := tx.QueryRowContext(ctx, `SELECT status FROM conversation_task_operations WHERE id = ? AND task_id = ?`, operationID, task.ID).Scan(&status); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil, ErrNotFound
+			}
+			return nil, err
+		}
+		if !inheritedBaseline && (status == TaskOperationPending || status == TaskOperationUnknown || status == TaskOperationRetryAuthorized) {
+			return nil, ErrTaskNeedsReview
+		}
+		receipts = append(receipts, operationID)
+	}
+	data, err := json.Marshal(receipts)
+	if err != nil {
+		return nil, err
+	}
+	checkpoint := &TaskCheckpoint{ID: uuid.NewString(), TaskID: task.ID, RunID: runID, Step: input.Step, Summary: input.Summary,
+		OperationIDs: receipts, BaselineDigest: input.BaselineDigest, TaskRevision: task.Revision, CreatedAt: now}
+	if err := tx.QueryRowContext(ctx, `INSERT INTO conversation_task_checkpoints
+		(id,task_id,run_id,sequence,task_revision,step,summary,operation_ids_json,baseline_digest,created_at)
+		VALUES (?,?,?,(SELECT COALESCE(MAX(sequence),0)+1 FROM conversation_task_checkpoints WHERE task_id = ?),?,?,?,?,?,?)
+		RETURNING sequence`, checkpoint.ID, task.ID, runID, task.ID, checkpoint.TaskRevision,
+		checkpoint.Step, checkpoint.Summary, string(data), checkpoint.BaselineDigest, now).Scan(&checkpoint.Sequence); err != nil {
+		return nil, err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE conversation_tasks SET checkpoint_id = ? WHERE id = ?`, checkpoint.ID, task.ID); err != nil {
+		return nil, err
+	}
+	task.CheckpointID = checkpoint.ID
+	return checkpoint, nil
+}
+
+func validTaskEvidence(value string, limit int) bool {
+	return utf8.ValidString(value) && utf8.RuneCountInString(value) <= limit
+}

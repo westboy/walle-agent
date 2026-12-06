@@ -163,8 +163,9 @@ func (r *MessageRepo) ListParts(ctx context.Context, messageID string) ([]Messag
 
 // MessageWithParts 是消息 + 片段的聚合视图。
 type MessageWithParts struct {
-	Message Message
-	Parts   []MessagePart
+	Message  Message
+	Parts    []MessagePart
+	Progress *MessageProgress
 }
 
 // HasRunReference 判断会话是否保存了某个 Run 的明确消息来源关联。
@@ -182,7 +183,9 @@ func (r *MessageRepo) HasRunReference(ctx context.Context, conversationID, runID
 // MarkStreamingInterrupted 启动时把遗留的 streaming 消息标记为 error（应用崩溃恢复）。
 // MarkStreamingInterrupted 把遗留的 streaming 消息标记为 error（启动崩溃恢复），返回影响行数。
 func (r *MessageRepo) MarkStreamingInterrupted(ctx context.Context) (int64, error) {
-	res, err := r.db.ExecContext(ctx, `UPDATE messages SET status = ? WHERE status = ?`, StatusError, StatusStreaming)
+	// Ordered messages are finalized with their owning Run so readers cannot observe a half-closed view.
+	res, err := r.db.ExecContext(ctx, `UPDATE messages SET status = ? WHERE status = ?
+		AND NOT EXISTS (SELECT 1 FROM message_progress p WHERE p.message_id = messages.id)`, StatusError, StatusStreaming)
 	if err != nil {
 		return 0, err
 	}

@@ -7,6 +7,7 @@ package ptc
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
@@ -95,6 +96,7 @@ func (r *Runtime) Run(ctx context.Context, program string, bridge ToolBridge) (s
 
 	// 调用计数（防失控循环）
 	calls := 0
+	var operationFailure error
 
 	// callTool 桥：同步阻塞直到工具返回
 	callTool := func(call goja.FunctionCall) goja.Value {
@@ -122,6 +124,11 @@ func (r *Runtime) Run(ctx context.Context, program string, bridge ToolBridge) (s
 		}
 		out, err := bridge(ctx, name, params)
 		if err != nil {
+			if errors.Is(err, tools.ErrOperationOutcome) || errors.Is(err, tools.ErrOperationEvidence) || errors.Is(err, tools.ErrOperationScope) {
+				operationFailure = err
+				vm.Interrupt(err)
+				return goja.Undefined()
+			}
 			// 工具失败不中断程序：把错误作为字符串返回，让模型程序自行处理
 			out = fmt.Sprintf("[工具调用失败] %s: %v", name, err)
 		}
@@ -131,6 +138,9 @@ func (r *Runtime) Run(ctx context.Context, program string, bridge ToolBridge) (s
 
 	// 执行
 	if _, err := vm.RunString(program); err != nil {
+		if operationFailure != nil {
+			return "", operationFailure
+		}
 		return "", fmt.Errorf("程序执行错误: %w", err)
 	}
 

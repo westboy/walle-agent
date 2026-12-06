@@ -197,18 +197,19 @@ func (r *PlanRepo) SetGenerationRun(ctx context.Context, planID string, expected
 
 // ConfirmPlanInput 是确认事务输入；Run ID 由服务端预分配。
 type ConfirmPlanInput struct {
-	PlanID           string
-	ExpectedVersion  int
-	ExpectedRevision int64
-	RunID            string
-	ConversationID   string
-	ProjectID        string
-	ModelRef         string
-	EndpointID       string
-	PresetID         string
-	WorkspacePath    string
-	WorkspaceMode    string
-	ConfigJSON       string
+	PlanID            string
+	ExpectedVersion   int
+	ExpectedRevision  int64
+	RunID             string
+	ConversationID    string
+	ProjectID         string
+	ModelRef          string
+	EndpointID        string
+	PresetID          string
+	WorkspacePath     string
+	WorkspaceMode     string
+	WorkspaceIdentity string
+	ConfigJSON        string
 }
 
 // ConfirmVersion 在一个事务中把待确认版本转为已确认并预留唯一实施 Run。
@@ -246,14 +247,30 @@ func (r *PlanRepo) ConfirmVersion(ctx context.Context, input ConfirmPlanInput) e
 		return ErrNotFound
 	}
 	now := time.Now().UTC()
+	var taskRun Run
+	task, err := queryTask(ctx, tx, `t.conversation_id = ? AND t.source = 'plan' AND t.source_id = ?`, input.ConversationID, input.PlanID)
+	if err != nil && !errors.Is(err, ErrNotFound) {
+		return err
+	}
+	if task != nil {
+		if input.WorkspaceIdentity == "" {
+			input.WorkspaceIdentity = task.WorkspaceIdentity
+		}
+		taskRun = Run{ID: input.RunID, ConversationID: input.ConversationID, ProjectID: input.ProjectID, WorkspaceMode: input.WorkspaceMode,
+			WorkspacePath: input.WorkspacePath, WorkspaceIdentity: input.WorkspaceIdentity, Status: RunPending, ConversationTaskID: task.ID}
+		if err := claimConversationTask(ctx, tx, task, &taskRun, now); err != nil {
+			return err
+		}
+	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO runs
 		(id, conversation_id, project_id, source, status, plan_id, plan_version, parent_run_id,
 		 failure_phase, failure_reason, model_ref, endpoint_id, preset_id, workspace_path, workspace_mode,
-		 config_json, created_at, claimed_at, finished_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, '', '', '', ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?)`,
+		 config_json, created_at, claimed_at, finished_at, updated_at, conversation_task_id, continuation_of_run_id, checkpoint_id, workspace_identity)
+		VALUES (?, ?, ?, ?, ?, ?, ?, '', '', '', ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?)`,
 		input.RunID, input.ConversationID, nullIfEmpty(input.ProjectID), RunSourcePlanImplementation, RunPending,
 		input.PlanID, input.ExpectedVersion, input.ModelRef, input.EndpointID, input.PresetID,
-		input.WorkspacePath, input.WorkspaceMode, input.ConfigJSON, now, now); err != nil {
+		input.WorkspacePath, input.WorkspaceMode, input.ConfigJSON, now, now, nullIfEmpty(taskRun.ConversationTaskID),
+		nullIfEmpty(taskRun.ContinuationOfRunID), nullIfEmpty(taskRun.CheckpointID), input.WorkspaceIdentity); err != nil {
 		return fmt.Errorf("reserve implementation run: %w", err)
 	}
 	return tx.Commit()
@@ -281,9 +298,23 @@ func (r *PlanRepo) finishPendingImplementation(ctx context.Context, planID strin
 	}
 	defer tx.Rollback()
 	now := time.Now().UTC()
-	result, err := tx.ExecContext(ctx, `UPDATE runs SET status = ?, failure_phase = ?, failure_reason = ?, finished_at = ?, updated_at = ?
+	run, err := getRunIn(ctx, tx, conversationID, runID)
+	if errors.Is(err, ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	stop := RunStopScopeChanged
+	switch runStatus {
+	case RunCancelled:
+		stop = RunStopUserCancelled
+	case RunInterrupted:
+		stop = RunStopInterrupted
+	}
+	result, err := tx.ExecContext(ctx, `UPDATE runs SET status = ?, failure_phase = ?, failure_reason = ?, stop_reason = ?, finished_at = ?, updated_at = ?
 		WHERE id = ? AND conversation_id = ? AND plan_id = ? AND plan_version = ? AND source = ? AND status = ?`,
-		runStatus, phase, reason, now, now, runID, conversationID, planID, version, RunSourcePlanImplementation, RunPending)
+		runStatus, phase, reason, stop, now, now, runID, conversationID, planID, version, RunSourcePlanImplementation, RunPending)
 	if err != nil {
 		return false, fmt.Errorf("finish pending implementation: %w", err)
 	}
@@ -302,6 +333,9 @@ func (r *PlanRepo) finishPendingImplementation(ctx context.Context, planID strin
 	}
 	if n != 1 {
 		return false, nil
+	}
+	if err := finishTaskAttempt(ctx, tx, run, runStatus, stop, nil, false, now, false); err != nil {
+		return false, err
 	}
 	if err := tx.Commit(); err != nil {
 		return false, err

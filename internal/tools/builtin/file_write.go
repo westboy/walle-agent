@@ -2,11 +2,14 @@ package builtin
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"os"
 	"path/filepath"
 	"time"
 
+	"walle-agent/internal/storage"
 	"walle-agent/internal/tools"
 
 	"github.com/cloudwego/eino/components/tool"
@@ -28,6 +31,7 @@ func NewFileWrite(workspace string) (tool.InvokableTool, error) {
 // NewFileWriteWithRecorder 创建文件写入工具，并在成功写入后登记 Run 相关文件证据。
 func NewFileWriteWithRecorder(workspace string, recordFile func(context.Context, string, string, string) error) (tool.InvokableTool, error) {
 	return utils.InferTool("file_write", "写入文件内容（默认覆盖，可追加）。目录会自动创建。用于创建或修改文件。", func(ctx context.Context, in fileWriteInput) (string, error) {
+		tools.ReportToolEffect(ctx, storage.TaskOperationFailed, tools.EffectEvidence{Summary: "写入未启动"})
 		target, err := tools.OpenFileToolPath(ctx, "file_write", workspace, in.Path)
 		if err != nil {
 			return "", err
@@ -36,6 +40,7 @@ func NewFileWriteWithRecorder(workspace string, recordFile func(context.Context,
 		if err := ctx.Err(); err != nil {
 			return "", err
 		}
+		tools.ReportToolEffect(ctx, storage.TaskOperationUnknown, tools.EffectEvidence{Summary: "文件操作已发起，结果待核验", Path: target.DisplayPath(target.Relative)})
 		if err := target.Root.MkdirAll(filepath.Dir(target.Relative), 0o755); err != nil {
 			return "", fmt.Errorf("create dir: %w", err)
 		}
@@ -85,6 +90,12 @@ func NewFileWriteWithRecorder(workspace string, recordFile func(context.Context,
 		if err != nil {
 			return "", fmt.Errorf("write: %w", err)
 		}
+		receipt := tools.EffectEvidence{Summary: "文件写入完成", Path: evidencePath}
+		if !in.Append {
+			digest := sha256.Sum256([]byte(in.Content))
+			receipt.SHA256 = hex.EncodeToString(digest[:])
+		}
+		tools.ReportToolEffect(ctx, storage.TaskOperationSucceeded, receipt)
 
 		if recordFile != nil && rc != nil && rc.RunID != "" {
 			recordCtx := ctx

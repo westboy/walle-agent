@@ -1,0 +1,61 @@
+<template>
+  <ul v-if="items.length" class="work-items">
+    <li v-for="item in items" :key="item.id" class="work-item" :data-status="item.status">
+      <Icon :name="statusIcon(item)" class="work-item-icon" />
+      <div class="work-item-body">
+        <strong>{{ item.subject }}</strong>
+        <p v-if="description(item)">{{ description(item) }}</p>
+      </div>
+      <span class="work-item-status">{{ statusLabel(item) }}</span>
+    </li>
+  </ul>
+  <p v-else class="work-items-empty">{{ emptyLabel }}</p>
+</template>
+
+<script setup lang="ts">
+import type { RunWorkItemDTO } from '@/api'
+import Icon from './Icon.vue'
+
+type WorkItem = RunWorkItemDTO & { needsReview?: boolean }
+withDefaults(defineProps<{ items: WorkItem[]; emptyLabel?: string }>(), { emptyLabel: '暂无工作项' })
+
+function statusLabel(item: WorkItem): string {
+  if (item.needsReview) return '待核验'
+  if (item.status === 'completed') return '已完成'
+  if (item.status === 'in_progress') return '进行中'
+  return '待处理'
+}
+
+function statusIcon(item: WorkItem): string {
+  if (item.needsReview) return 'alert'
+  if (item.status === 'completed') return 'check'
+  if (item.status === 'in_progress') return 'activity'
+  return 'clock'
+}
+
+function description(item: WorkItem): string {
+  if (item.status === 'in_progress' && item.activeForm && item.activeForm !== item.subject) return item.activeForm
+  return item.description === item.subject ? '' : item.description
+}
+</script>
+
+<style scoped>
+.work-items { margin: 0; padding: 0; list-style: none; }
+.work-item {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: var(--w-space-2);
+  align-items: start;
+  padding: var(--w-space-2) var(--w-space-3);
+  font-size: var(--w-font-size-sm);
+}
+.work-item + .work-item { border-top: 1px solid var(--w-color-border); }
+.work-item-icon { margin-top: var(--w-space-1); color: var(--w-color-text-2); }
+.work-item-body { overflow-wrap: anywhere; }
+.work-item-body p { margin: 0; color: var(--w-color-text-2); }
+.work-item-status, .work-items-empty { color: var(--w-color-text-2); font-size: var(--w-font-size-sm); }
+.work-item-status { white-space: nowrap; }
+.work-items-empty { margin: 0; padding: var(--w-space-3); }
+.work-item[data-status='in_progress'] :is(.work-item-icon, .work-item-status) { color: var(--w-color-primary); }
+.work-item[data-status='completed'] .work-item-icon { color: var(--w-color-success); }
+</style>

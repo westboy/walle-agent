@@ -33,26 +33,37 @@ const (
 
 // Run 是一次 Agent 执行的持久归属记录。
 type Run struct {
-	ID             string
-	ConversationID string
-	ProjectID      string
-	Source         string
-	Status         string
-	PlanID         string
-	PlanVersion    int
-	ParentRunID    string
-	FailurePhase   string
-	FailureReason  string
-	ModelRef       string
-	EndpointID     string
-	PresetID       string
-	WorkspacePath  string
-	WorkspaceMode  string
-	ConfigJSON     string
-	CreatedAt      time.Time
-	ClaimedAt      *time.Time
-	FinishedAt     *time.Time
-	UpdatedAt      time.Time
+	ID                  string
+	ConversationID      string
+	ProjectID           string
+	Source              string
+	Status              string
+	PlanID              string
+	PlanVersion         int
+	ParentRunID         string
+	FailurePhase        string
+	FailureReason       string
+	ModelRef            string
+	EndpointID          string
+	PresetID            string
+	WorkspacePath       string
+	WorkspaceMode       string
+	ConfigJSON          string
+	CreatedAt           time.Time
+	ClaimedAt           *time.Time
+	FinishedAt          *time.Time
+	UpdatedAt           time.Time
+	ConversationTaskID  string
+	ContinuationOfRunID string
+	CheckpointID        string
+	TaskRevision        int64
+	StopReason          RunStopReason
+	WorkspaceIdentity   string
+	GoalID              string
+	ScheduleTaskID      string
+	UserMessageID       string
+	AssistantMessageID  string
+	ProgressVersion     int
 }
 
 // PrepareRunInput 是共同准备事务的输入。
@@ -75,6 +86,11 @@ type PrepareRunInput struct {
 	UserMessageID      string
 	AssistantMessageID string
 	FullAccess         *FullAccessAuthorization
+	WorkspaceIdentity  string
+	GoalID             string
+	ScheduleTaskID     string
+	TaskContinuation   *TaskContinuationInput
+	ProgressVersion    int
 }
 
 // PreparedRunRecord 是准备事务成功提交后的持久记录。
@@ -82,16 +98,25 @@ type PreparedRunRecord struct {
 	Run              *Run
 	UserMessage      *Message
 	AssistantMessage *Message
+	Checkpoint       *TaskCheckpoint
+	Replayed         bool
+	ProgressVersion  int
 }
 
 // FinishRunInput 是终态事务输入；MessageStatus 使用消息状态，Run 状态由仓储映射。
 type FinishRunInput struct {
-	RunID              string
-	ConversationID     string
-	AssistantMessageID string
-	MessageStatus      string
-	FailurePhase       string
-	FailureReason      string
+	RunID                     string
+	ConversationID            string
+	AssistantMessageID        string
+	MessageStatus             string
+	FailurePhase              string
+	FailureReason             string
+	StopReason                RunStopReason
+	Checkpoint                *TaskCheckpointInput
+	TaskCompletion            bool
+	TaskCheckpointUnavailable bool
+	ProgressTail              *ProgressTextInput
+	ProgressCommit            *ProgressCommit // Set only after the terminal transaction succeeds.
 }
 
 // RunRepo 提供 Run 准备、认领、终态和恢复数据访问。
@@ -104,7 +129,10 @@ const runColumns = `id, conversation_id, COALESCE(project_id, ''), source, statu
 	COALESCE(plan_id, ''), COALESCE(plan_version, 0), COALESCE(parent_run_id, ''),
 	COALESCE(failure_phase, ''), COALESCE(failure_reason, ''), COALESCE(model_ref, ''),
 	COALESCE(endpoint_id, ''), COALESCE(preset_id, ''), COALESCE(workspace_path, ''),
-	COALESCE(workspace_mode, ''), COALESCE(config_json, '{}'), created_at, claimed_at, finished_at, updated_at`
+	COALESCE(workspace_mode, ''), COALESCE(config_json, '{}'), created_at, claimed_at, finished_at, updated_at,
+	COALESCE(conversation_task_id,''), COALESCE(continuation_of_run_id,''), COALESCE(checkpoint_id,''), task_revision,
+	stop_reason, workspace_identity, COALESCE(goal_id,''), COALESCE(schedule_task_id,''), COALESCE(user_message_id,''), COALESCE(assistant_message_id,''),
+	COALESCE((SELECT version FROM message_progress p WHERE p.message_id = assistant_message_id),0)`
 
 // Prepare 在一个事务中建立 Run、用户消息、正文和助手占位。
 func (r *RunRepo) Prepare(ctx context.Context, input PrepareRunInput) (*PreparedRunRecord, error) {
@@ -136,6 +164,8 @@ func (r *RunRepo) Prepare(ctx context.Context, input PrepareRunInput) (*Prepared
 		ParentRunID: input.ParentRunID, ModelRef: input.ModelRef, EndpointID: input.EndpointID,
 		PresetID: input.PresetID, WorkspacePath: input.WorkspacePath, WorkspaceMode: input.WorkspaceMode,
 		ConfigJSON: input.ConfigJSON, CreatedAt: now, UpdatedAt: now,
+		WorkspaceIdentity: input.WorkspaceIdentity, GoalID: input.GoalID, ScheduleTaskID: input.ScheduleTaskID,
+		UserMessageID: input.UserMessageID, AssistantMessageID: input.AssistantMessageID, ProgressVersion: input.ProgressVersion,
 	}
 	if input.Status == RunRunning {
 		run.ClaimedAt = &now
@@ -148,14 +178,54 @@ func (r *RunRepo) Prepare(ctx context.Context, input PrepareRunInput) (*Prepared
 		return nil, err
 	}
 	defer tx.Rollback()
+	if run.ScheduleTaskID != "" {
+		var owned bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM tasks WHERE id = ? AND conversation_id = ?)`,
+			run.ScheduleTaskID, run.ConversationID).Scan(&owned); err != nil {
+			return nil, err
+		}
+		if run.Source != RunSourceTask || !owned {
+			return nil, ErrNotFound
+		}
+	}
+	if run.GoalID != "" {
+		var owned bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM goals WHERE id = ? AND conversation_id = ?)`,
+			run.GoalID, run.ConversationID).Scan(&owned); err != nil {
+			return nil, err
+		}
+		if run.Source != RunSourceGoal || !owned {
+			return nil, ErrNotFound
+		}
+	}
+	if input.TaskContinuation != nil {
+		replay, err := findTaskContinuation(ctx, tx, input.ConversationID, *input.TaskContinuation, []string{input.Content})
+		if err == nil {
+			return replay, tx.Commit()
+		}
+		if !errors.Is(err, ErrNotFound) {
+			return nil, err
+		}
+		if _, err := prepareTaskContinuation(ctx, tx, run, input.TaskContinuation, now); err != nil {
+			if errors.Is(err, ErrTaskNeedsReview) && input.TaskContinuation.LegacyRunID != "" {
+				if commitErr := tx.Commit(); commitErr != nil {
+					return nil, commitErr
+				}
+			}
+			return nil, err
+		}
+	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO runs
 		(id, conversation_id, project_id, source, status, plan_id, plan_version, parent_run_id,
 		 failure_phase, failure_reason, model_ref, endpoint_id, preset_id, workspace_path, workspace_mode,
-		 config_json, created_at, claimed_at, finished_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, '', '', ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)`,
+		 config_json, created_at, claimed_at, finished_at, updated_at, conversation_task_id, continuation_of_run_id,
+		 checkpoint_id, workspace_identity, goal_id, schedule_task_id, user_message_id, assistant_message_id)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, '', '', ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		run.ID, run.ConversationID, nullIfEmpty(run.ProjectID), run.Source, run.Status, nullIfEmpty(run.PlanID),
 		nullablePlanVersion(run.PlanVersion), nullIfEmpty(run.ParentRunID), run.ModelRef, run.EndpointID,
-		run.PresetID, run.WorkspacePath, run.WorkspaceMode, run.ConfigJSON, run.CreatedAt, nullableTime(run.ClaimedAt), run.UpdatedAt); err != nil {
+		run.PresetID, run.WorkspacePath, run.WorkspaceMode, run.ConfigJSON, run.CreatedAt, nullableTime(run.ClaimedAt), run.UpdatedAt,
+		nullIfEmpty(run.ConversationTaskID), nullIfEmpty(run.ContinuationOfRunID), nullIfEmpty(run.CheckpointID), run.WorkspaceIdentity,
+		nullIfEmpty(run.GoalID), nullIfEmpty(run.ScheduleTaskID), run.UserMessageID, run.AssistantMessageID); err != nil {
 		return nil, fmt.Errorf("insert run: %w", err)
 	}
 	if err := insertMessage(ctx, tx, userMessage); err != nil {
@@ -167,15 +237,33 @@ func (r *RunRepo) Prepare(ctx context.Context, input PrepareRunInput) (*Prepared
 	if err := insertMessage(ctx, tx, assistantMessage); err != nil {
 		return nil, err
 	}
+	if err := insertProgressManifest(ctx, tx, ProgressOwner{ConversationID: run.ConversationID, RunID: run.ID,
+		MessageID: assistantMessage.ID}, input.ProgressVersion); err != nil {
+		return nil, err
+	}
+	if input.TaskContinuation != nil {
+		if err := recordTaskContinuation(ctx, tx, run, *input.TaskContinuation, input.Content); err != nil {
+			return nil, err
+		}
+	} else if source, _ := taskSource(run); source == ConversationTaskSourcePlan || source == ConversationTaskSourceGoal {
+		if _, err := ensureActiveTask(ctx, tx, run); err != nil && !errors.Is(err, ErrTaskNotApplicable) {
+			return nil, err
+		}
+	}
 	if input.FullAccess != nil {
 		if err := insertFullAccess(ctx, tx, run, userMessage.ID, assistantMessage.ID, *input.FullAccess); err != nil {
 			return nil, err
 		}
 	}
+	checkpoint, err := getTaskCheckpoint(ctx, tx, run.ConversationTaskID, run.CheckpointID)
+	if err != nil {
+		return nil, err
+	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
-	return &PreparedRunRecord{Run: run, UserMessage: userMessage, AssistantMessage: assistantMessage}, nil
+	return &PreparedRunRecord{Run: run, UserMessage: userMessage, AssistantMessage: assistantMessage, Checkpoint: checkpoint,
+		ProgressVersion: run.ProgressVersion}, nil
 }
 
 // Get 按 ID 查询 Run。
@@ -262,6 +350,8 @@ type ClaimPendingInput struct {
 	Content            string
 	UserMessageID      string
 	AssistantMessageID string
+	WorkspaceIdentity  string
+	ProgressVersion    int
 }
 
 // ClaimPendingWithMessages 原子认领待启动 Run 并建立初始消息。
@@ -308,7 +398,10 @@ func (r *RunRepo) ClaimPendingWithMessages(ctx context.Context, input ClaimPendi
 		return nil, ErrNotFound
 	}
 	now := time.Now().UTC()
-	result, err := tx.ExecContext(ctx, `UPDATE runs SET status = ?, claimed_at = ?, updated_at = ? WHERE id = ? AND status = ?`, RunRunning, now, now, input.RunID, RunPending)
+	result, err := tx.ExecContext(ctx, `UPDATE runs SET status = ?, claimed_at = ?, updated_at = ?, user_message_id = ?, assistant_message_id = ?,
+		workspace_identity = CASE WHEN ? = '' THEN workspace_identity ELSE ? END WHERE id = ? AND status = ?
+		AND (workspace_identity = '' OR ? = '' OR workspace_identity = ?)`, RunRunning, now, now, input.UserMessageID, input.AssistantMessageID,
+		input.WorkspaceIdentity, input.WorkspaceIdentity, input.RunID, RunPending, input.WorkspaceIdentity, input.WorkspaceIdentity)
 	if err != nil {
 		return nil, err
 	}
@@ -326,14 +419,37 @@ func (r *RunRepo) ClaimPendingWithMessages(ctx context.Context, input ClaimPendi
 	if err := insertMessage(ctx, tx, assistantMessage); err != nil {
 		return nil, err
 	}
+	if err := insertProgressManifest(ctx, tx, ProgressOwner{ConversationID: input.ConversationID, RunID: input.RunID,
+		MessageID: assistantMessage.ID}, input.ProgressVersion); err != nil {
+		return nil, err
+	}
 	run, err := scanRun(tx.QueryRowContext(ctx, `SELECT `+runColumns+` FROM runs WHERE id = ?`, input.RunID))
+	if err != nil {
+		return nil, err
+	}
+	if run.ConversationTaskID == "" {
+		if _, err := ensureActiveTask(ctx, tx, run); err != nil && !errors.Is(err, ErrTaskNotApplicable) {
+			return nil, err
+		}
+	} else {
+		result, err := tx.ExecContext(ctx, `UPDATE conversation_tasks SET state = 'running', revision = revision + 1, updated_at = ?
+			WHERE id = ? AND active_run_id = ? AND state = 'pending'`, now, run.ConversationTaskID, run.ID)
+		if err != nil {
+			return nil, err
+		}
+		if n, _ := result.RowsAffected(); n != 1 {
+			return nil, ErrTaskConflict
+		}
+	}
+	checkpoint, err := getTaskCheckpoint(ctx, tx, run.ConversationTaskID, run.CheckpointID)
 	if err != nil {
 		return nil, err
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
-	return &PreparedRunRecord{Run: run, UserMessage: userMessage, AssistantMessage: assistantMessage}, nil
+	return &PreparedRunRecord{Run: run, UserMessage: userMessage, AssistantMessage: assistantMessage, Checkpoint: checkpoint,
+		ProgressVersion: run.ProgressVersion}, nil
 }
 
 // MarkInterrupted 把已取消但实际由停机导致的 Run 与消息恢复为可判定中断。
@@ -344,8 +460,15 @@ func (r *RunRepo) MarkInterrupted(ctx context.Context, runID, conversationID, re
 	}
 	defer tx.Rollback()
 	now := time.Now().UTC()
-	result, err := tx.ExecContext(ctx, `UPDATE runs SET status = ?, failure_phase = 'shutdown', failure_reason = ?, finished_at = ?, updated_at = ?
-		WHERE id = ? AND conversation_id = ? AND status IN (?, ?)`, RunInterrupted, reason, now, now, runID, conversationID, RunRunning, RunCancelled)
+	run, err := getRunIn(ctx, tx, conversationID, runID)
+	if errors.Is(err, ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	result, err := tx.ExecContext(ctx, `UPDATE runs SET status = ?, failure_phase = 'shutdown', failure_reason = ?, stop_reason = ?, finished_at = ?, updated_at = ?
+		WHERE id = ? AND conversation_id = ? AND status IN (?, ?)`, RunInterrupted, reason, RunStopInterrupted, now, now, runID, conversationID, RunRunning, RunCancelled)
 	if err != nil {
 		return false, err
 	}
@@ -354,6 +477,21 @@ func (r *RunRepo) MarkInterrupted(ctx context.Context, runID, conversationID, re
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE messages SET status = ? WHERE run_id = ? AND conversation_id = ? AND status IN (?, ?)`, StatusError, runID, conversationID, StatusCancelled, StatusStreaming); err != nil {
 		return false, err
+	}
+	if _, err := finalizeMessageProgress(ctx, tx, ProgressOwner{ConversationID: conversationID, RunID: runID, MessageID: run.AssistantMessageID},
+		nil, ProgressReasonInterrupted); err != nil {
+		return false, err
+	}
+	if run.Status == RunRunning {
+		if err := finishTaskAttempt(ctx, tx, run, RunInterrupted, RunStopInterrupted, nil, false, now, false); err != nil {
+			return false, err
+		}
+	} else if run.ConversationTaskID != "" {
+		if _, err := tx.ExecContext(ctx, `UPDATE conversation_tasks SET stop_reason = ?, revision = revision + 1, updated_at = ?
+			WHERE id = ? AND latest_run_id = ? AND active_run_id IS NULL AND state = ? AND stop_reason = ?`,
+			RunStopInterrupted, now, run.ConversationTaskID, run.ID, ConversationTaskReady, RunStopUserCancelled); err != nil {
+			return false, err
+		}
 	}
 	return true, tx.Commit()
 }
@@ -373,9 +511,16 @@ func (r *RunRepo) Finish(ctx context.Context, input FinishRunInput) error {
 		return err
 	}
 	defer tx.Rollback()
-	res, err := tx.ExecContext(ctx, `UPDATE runs SET status = ?, failure_phase = ?, failure_reason = ?,
-		finished_at = ?, updated_at = ? WHERE id = ? AND status IN (?, ?)`,
-		runStatus, input.FailurePhase, input.FailureReason, now, now, input.RunID, RunPending, RunRunning)
+	if input.StopReason == "" && input.MessageStatus == StatusCancelled {
+		input.StopReason = RunStopUserCancelled
+	}
+	run, err := getRunIn(ctx, tx, input.ConversationID, input.RunID)
+	if err != nil {
+		return err
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE runs SET status = ?, failure_phase = ?, failure_reason = ?, stop_reason = ?,
+		finished_at = ?, updated_at = ? WHERE id = ? AND conversation_id = ? AND status IN (?, ?)`,
+		runStatus, input.FailurePhase, input.FailureReason, input.StopReason, now, now, input.RunID, input.ConversationID, RunPending, RunRunning)
 	if err != nil {
 		return fmt.Errorf("finish run: %w", err)
 	}
@@ -415,7 +560,25 @@ func (r *RunRepo) Finish(ctx context.Context, input FinishRunInput) error {
 		finished_at = ?, revision = revision + 1 WHERE run_id = ? AND finished_at IS NULL`, runStatus, now, input.RunID); err != nil {
 		return err
 	}
-	return tx.Commit()
+	unstarted := ProgressReasonUnavailable
+	if runStatus == RunCancelled {
+		unstarted = ProgressReasonCancelledBeforeStart
+	}
+	progress, err := finalizeMessageProgress(ctx, tx, ProgressOwner{ConversationID: input.ConversationID, RunID: input.RunID,
+		MessageID: input.AssistantMessageID}, input.ProgressTail, unstarted)
+	if err != nil {
+		return err
+	}
+	if err := finishTaskAttempt(ctx, tx, run, runStatus, input.StopReason, input.Checkpoint, input.TaskCompletion, now, input.TaskCheckpointUnavailable); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if progress != nil && input.ProgressCommit != nil {
+		*input.ProgressCommit = *progress
+	}
+	return nil
 }
 
 // RecoverInterrupted 将失去执行者的待启动和实施中 Run 转为中断。
@@ -426,7 +589,25 @@ func (r *RunRepo) RecoverInterrupted(ctx context.Context) (int64, error) {
 		return 0, err
 	}
 	defer tx.Rollback()
-	res, err := tx.ExecContext(ctx, `UPDATE runs SET status = ?, failure_phase = 'recovery',
+	rows, err := tx.QueryContext(ctx, `SELECT `+runColumns+` FROM runs WHERE status IN (?, ?)`, RunPending, RunRunning)
+	if err != nil {
+		return 0, err
+	}
+	var orphaned []*Run
+	for rows.Next() {
+		run, err := scanRun(rows)
+		if err != nil {
+			rows.Close()
+			return 0, err
+		}
+		orphaned = append(orphaned, run)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return 0, err
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE runs SET status = ?, failure_phase = 'recovery', stop_reason = 'interrupted',
 		failure_reason = '应用在上次退出时中断', finished_at = ?, updated_at = ?
 		WHERE status IN (?, ?)`, RunInterrupted, now, now, RunPending, RunRunning)
 	if err != nil {
@@ -437,6 +618,20 @@ func (r *RunRepo) RecoverInterrupted(ctx context.Context) (int64, error) {
 		reason = CASE WHEN state = 'active' THEN 'interrupted' ELSE reason END,
 		outcome = 'needs_review', finished_at = ?, revision = revision + 1 WHERE finished_at IS NULL`, now); err != nil {
 		return 0, err
+	}
+	for _, run := range orphaned {
+		if _, err := tx.ExecContext(ctx, `UPDATE messages SET status = ?
+			WHERE run_id = ? AND conversation_id = ? AND role = ? AND status = ?`,
+			StatusError, run.ID, run.ConversationID, RoleAssistant, StatusStreaming); err != nil {
+			return 0, err
+		}
+		if _, err := finalizeMessageProgress(ctx, tx, ProgressOwner{ConversationID: run.ConversationID, RunID: run.ID,
+			MessageID: run.AssistantMessageID}, nil, ProgressReasonInterrupted); err != nil {
+			return 0, err
+		}
+		if err := finishTaskAttempt(ctx, tx, run, RunInterrupted, RunStopInterrupted, nil, false, now, false); err != nil {
+			return 0, err
+		}
 	}
 	n, err := res.RowsAffected()
 	if err != nil {
@@ -465,7 +660,9 @@ func scanRun(row interface{ Scan(...any) error }) (*Run, error) {
 	if err := row.Scan(&run.ID, &run.ConversationID, &run.ProjectID, &run.Source, &run.Status,
 		&run.PlanID, &run.PlanVersion, &run.ParentRunID, &run.FailurePhase, &run.FailureReason,
 		&run.ModelRef, &run.EndpointID, &run.PresetID, &run.WorkspacePath, &run.WorkspaceMode,
-		&run.ConfigJSON, &run.CreatedAt, &claimedAt, &finishedAt, &run.UpdatedAt); err != nil {
+		&run.ConfigJSON, &run.CreatedAt, &claimedAt, &finishedAt, &run.UpdatedAt, &run.ConversationTaskID, &run.ContinuationOfRunID,
+		&run.CheckpointID, &run.TaskRevision, &run.StopReason, &run.WorkspaceIdentity, &run.GoalID, &run.ScheduleTaskID,
+		&run.UserMessageID, &run.AssistantMessageID, &run.ProgressVersion); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
 		}

@@ -1,0 +1,392 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"walle-agent/internal/eventbus"
+	"walle-agent/internal/events"
+	"walle-agent/internal/storage"
+	"walle-agent/internal/tools"
+	"walle-agent/internal/tools/builtin"
+
+	"github.com/cloudwego/eino/adk"
+	"github.com/cloudwego/eino/components/model"
+	"github.com/cloudwego/eino/compose"
+	"github.com/cloudwego/eino/schema"
+)
+
+type progressScriptModel struct {
+	turn   int
+	finish <-chan struct{}
+}
+
+func (m *progressScriptModel) WithTools([]*schema.ToolInfo) (model.ToolCallingChatModel, error) {
+	return m, nil
+}
+
+func (m *progressScriptModel) Generate(context.Context, []*schema.Message, ...model.Option) (*schema.Message, error) {
+	m.turn++
+	return m.output(), nil
+}
+
+func (m *progressScriptModel) output() *schema.Message {
+	switch m.turn {
+	case 1:
+		return &schema.Message{Role: schema.Assistant, Content: "先读取并尝试写入。", ReasoningContent: "private reasoning sentinel", ToolCalls: []schema.ToolCall{
+			{ID: "upstream-read", Type: "function", Function: schema.FunctionCall{Name: "file_read", Arguments: `{"path":"existing.txt"}`}},
+			{ID: "upstream-denied", Type: "function", Function: schema.FunctionCall{Name: "file_write", Arguments: `{"path":"denied.txt","content":"raw argument sentinel"}`}},
+		}}
+	case 2:
+		return &schema.Message{Role: schema.Assistant, Content: "接着保存结果。", ToolCalls: []schema.ToolCall{
+			{ID: "upstream-allowed", Type: "function", Function: schema.FunctionCall{Name: "file_write", Arguments: `{"path":"allowed.txt","content":"accepted"}`}},
+		}}
+	default:
+		return schema.AssistantMessage("完成。", nil)
+	}
+}
+
+func (m *progressScriptModel) Stream(ctx context.Context, _ []*schema.Message, _ ...model.Option) (*schema.StreamReader[*schema.Message], error) {
+	m.turn++
+	if m.finish != nil {
+		reader, writer := schema.Pipe[*schema.Message](1)
+		go func() {
+			defer writer.Close()
+			if writer.Send(schema.AssistantMessage("等待流恢复。", nil), nil) {
+				return
+			}
+			select {
+			case <-ctx.Done():
+			case <-m.finish:
+				writer.Send(schema.AssistantMessage("继续。", nil), nil)
+			}
+		}()
+		return reader, nil
+	}
+	message := m.output()
+	chunks := []*schema.Message{{Role: schema.Assistant, Content: message.Content, ReasoningContent: message.ReasoningContent}}
+	for i, call := range message.ToolCalls {
+		index := i
+		first, rest := call, call.Function.Arguments[1:]
+		first.Index = &index
+		first.Function.Arguments = call.Function.Arguments[:1]
+		chunks = append(chunks, &schema.Message{Role: schema.Assistant, ToolCalls: []schema.ToolCall{first}})
+		chunks = append(chunks, &schema.Message{Role: schema.Assistant, ToolCalls: []schema.ToolCall{{Index: &index, Function: schema.FunctionCall{Arguments: rest}}}})
+	}
+	return schema.StreamReaderFromArray(chunks), nil
+}
+
+type progressTestFixture struct {
+	db           *storage.DB
+	engine       *Engine
+	bus          *eventbus.Bus
+	messages     *storage.MessageRepo
+	trajectory   *storage.TrajectoryRepo
+	conversation *storage.Conversation
+	workspace    string
+}
+
+func newProgressTestFixture(t *testing.T, script *progressScriptModel) progressTestFixture {
+	t.Helper()
+	bus, db := newTestEnv(t)
+	workspace := t.TempDir()
+	if err := os.WriteFile(filepath.Join(workspace, "existing.txt"), []byte("raw tool result sentinel"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	read, err := builtin.NewFileRead(workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write, err := builtin.NewFileWrite(workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry := tools.NewRegistry()
+	for _, entry := range []tools.Entry{
+		{Name: "file_read", Tool: read, Risk: tools.RiskLow, Effect: tools.EffectNone},
+		{Name: "file_write", Tool: write, Risk: tools.RiskHigh, Effect: tools.EffectReported},
+	} {
+		if err := registry.Register(entry); err != nil {
+			t.Fatal(err)
+		}
+	}
+	conversations := storage.NewConversationRepo(db)
+	conversation := &storage.Conversation{Title: "执行过程"}
+	if err := conversations.Create(context.Background(), conversation); err != nil {
+		t.Fatal(err)
+	}
+	messages := storage.NewMessageRepo(db)
+	return progressTestFixture{
+		db: db, bus: bus, messages: messages, trajectory: storage.NewTrajectoryRepo(db), conversation: conversation, workspace: workspace,
+		engine: NewEngine(EngineDeps{
+			Bus: bus, ConvRepo: conversations, MsgRepo: messages, RunRepo: storage.NewRunRepo(db),
+			Workspace: workspace, ToolReg: registry, Approval: tools.NewApprovalManager(bus), EnableConversationProgress: true,
+			ModelFactory: func(string, string) (model.ToolCallingChatModel, error) { return script, nil },
+		}),
+	}
+}
+
+type generatedProgressModel struct{ called bool }
+
+func (m *generatedProgressModel) WithTools([]*schema.ToolInfo) (model.ToolCallingChatModel, error) {
+	return m, nil
+}
+
+func (m *generatedProgressModel) Generate(context.Context, []*schema.Message, ...model.Option) (*schema.Message, error) {
+	if m.called {
+		return schema.AssistantMessage("读取结束。", nil), nil
+	}
+	m.called = true
+	return schema.AssistantMessage("先读文件。", []schema.ToolCall{{ID: "generated-read", Type: "function", Function: schema.FunctionCall{
+		Name: "file_read", Arguments: `{"path":"existing.txt"}`,
+	}}}), nil
+}
+
+func (m *generatedProgressModel) Stream(context.Context, []*schema.Message, ...model.Option) (*schema.StreamReader[*schema.Message], error) {
+	return nil, errors.New("expected Generate in the nonstreaming Runner")
+}
+
+func TestConversationProgressUsesSameBoundaryForNonStreamingADK(t *testing.T) {
+	fixture := newProgressTestFixture(t, &progressScriptModel{})
+	ctx, stop := context.WithCancelCause(context.Background())
+	defer stop(nil)
+	prepared, err := fixture.engine.runRepo.Prepare(ctx, storage.PrepareRunInput{
+		ConversationID: fixture.conversation.ID, Content: "读取文件", ProgressVersion: storage.ProgressVersionOrdered,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner := storage.ProgressOwner{ConversationID: fixture.conversation.ID, RunID: prepared.Run.ID, MessageID: prepared.AssistantMessage.ID}
+	progress := newConversationProgress(fixture.messages, owner, ctx, func(events.ConversationProgressChangedPayload) {}, stop)
+	progress.allowed = map[string]bool{"file_read": true}
+	guarded, err := fixture.engine.toolReg.WrapWhitelist([]string{"file_read"}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	chatAgent, err := adk.NewChatModelAgent(ctx, &adk.ChatModelAgentConfig{
+		Name: "test", Description: "ordered message test", Model: &generatedProgressModel{},
+		ToolsConfig: adk.ToolsConfig{ToolsNodeConfig: compose.ToolsNodeConfig{Tools: guarded}},
+		Handlers:    []adk.ChatModelAgentMiddleware{progress},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx = tools.WithRunContext(ctx, &tools.RunContext{
+		ConversationID: owner.ConversationID, RunID: owner.RunID, MessageID: owner.MessageID, Workspace: fixture.workspace, Progress: progress,
+	})
+	runner := adk.NewRunner(ctx, adk.RunnerConfig{Agent: chatAgent, EnableStreaming: false})
+	iterator := runner.Run(ctx, []*schema.Message{schema.UserMessage("读取文件")})
+	for event, ok := iterator.Next(); ok; event, ok = iterator.Next() {
+		if event.Err != nil {
+			t.Fatal(event.Err)
+		}
+	}
+	if err := fixture.engine.runRepo.Finish(ctx, storage.FinishRunInput{
+		RunID: owner.RunID, ConversationID: owner.ConversationID, AssistantMessageID: owner.MessageID,
+		MessageStatus: storage.StatusDone, ProgressTail: progress.terminalTail(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := fixture.messages.GetMessageProgress(ctx, owner.ConversationID, owner.RunID, owner.MessageID)
+	if err != nil || len(snapshot.Parts) != 3 || snapshot.Parts[0].Text != "先读文件。" || snapshot.Parts[1].Kind != storage.ProgressPartToolBatch || len(snapshot.Parts[1].Calls) != 1 || snapshot.Parts[1].Calls[0].State != storage.ProgressCallSucceeded || snapshot.Parts[2].Text != "读取结束。" {
+		t.Fatalf("nonstreaming model order = %+v, %v", snapshot, err)
+	}
+}
+
+func TestConversationProgressBatchPersistenceFailurePreventsDispatch(t *testing.T) {
+	fixture := newProgressTestFixture(t, &progressScriptModel{})
+	if _, err := fixture.db.SQL.Exec(`CREATE TRIGGER reject_progress_batch BEFORE INSERT ON message_progress_calls
+		BEGIN SELECT RAISE(ABORT, 'isolated progress batch failpoint'); END`); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	eventsCh, unsubscribe := fixture.bus.Subscribe("chat:event")
+	defer unsubscribe()
+	_, assistant, done, err := fixture.engine.Run(ctx, fixture.conversation.ID, "核查文件", MakeModelRef("p", "m"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for {
+		select {
+		case value := <-eventsCh:
+			event := value.(events.StreamEvent)
+			if event.Type == events.EventInterrupt || event.Type == events.EventToolResult {
+				t.Fatalf("batch escaped into tool execution after its failed transaction: %+v", event)
+			}
+			if event.Type == events.EventError {
+				outcome := <-done
+				if !errors.Is(outcome.Err, tools.ErrConversationProgress) {
+					t.Fatalf("unexpected terminal result: %+v", outcome)
+				}
+				snapshot, err := fixture.messages.GetMessageProgress(ctx, fixture.conversation.ID, assistant.RunID, assistant.ID)
+				if err != nil || !snapshot.Finalized || len(snapshot.Parts) != 1 || snapshot.Parts[0].Text != "先读取并尝试写入。" {
+					t.Fatalf("final progress after rejected batch = %+v, %v", snapshot, err)
+				}
+				return
+			}
+		case <-ctx.Done():
+			t.Fatal("run did not stop after the batch-write error")
+		}
+	}
+}
+
+func TestConversationProgressOrdersVisibleTextAndApprovedToolsWithoutDiagnostics(t *testing.T) {
+	fixture := newProgressTestFixture(t, &progressScriptModel{})
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	channel, unsubscribe := fixture.bus.Subscribe("chat:event")
+	defer unsubscribe()
+	_, assistant, done, err := fixture.engine.Run(ctx, fixture.conversation.ID, "核查并保存结果", MakeModelRef("p", "m"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner := storage.ProgressOwner{ConversationID: fixture.conversation.ID, RunID: assistant.RunID, MessageID: assistant.ID}
+	var finalRevision int64
+	seenApprovals := make(map[string]bool)
+	for {
+		select {
+		case value := <-channel:
+			event := value.(events.StreamEvent)
+			switch event.Type {
+			case events.EventDelta:
+				if event.Payload.(events.DeltaPayload).SegmentID == "" {
+					t.Fatal("ordered reply's live body is missing a segment identity")
+				}
+			case events.EventConversationProgressChanged:
+				finalRevision = max(finalRevision, event.Payload.(events.ConversationProgressChangedPayload).Revision)
+			case events.EventInterrupt:
+				request := event.Payload.(tools.ApprovalRequest)
+				if request.ProgressBatchID == "" || request.ProgressCallID == "" || request.ToolCallID == request.ProgressCallID {
+					t.Fatalf("approval is not linked to its persisted call: %+v", request)
+				}
+				snapshot, err := fixture.messages.GetMessageProgress(ctx, owner.ConversationID, owner.RunID, owner.MessageID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				found := false
+				for _, part := range snapshot.Parts {
+					for _, call := range part.Calls {
+						if call.ID == request.ProgressCallID && call.BatchID == request.ProgressBatchID && call.State == storage.ProgressCallWaitingApproval && !call.Started {
+							found = true
+						}
+					}
+				}
+				if !found {
+					t.Fatalf("interrupt arrived before durable projection: %+v", snapshot)
+				}
+				allow := len(seenApprovals) != 0
+				name := "denied.txt"
+				if allow {
+					name = "allowed.txt"
+				}
+				if _, err := os.Stat(filepath.Join(fixture.workspace, name)); !os.IsNotExist(err) {
+					t.Fatalf("write happened before approval: %v", err)
+				}
+				seenApprovals[request.ProgressCallID] = true
+				if err := fixture.engine.Approval().Resolve(request.ToolCallID, tools.ApprovalDecision{Allow: allow}); err != nil {
+					t.Fatal(err)
+				}
+			case events.EventDone:
+				if outcome := <-done; outcome.Err != nil {
+					t.Fatal(outcome.Err)
+				}
+				assertDurableProgress(t, fixture, owner, finalRevision)
+				return
+			case events.EventError:
+				t.Fatalf("unexpected run error: %+v", event.Payload)
+			}
+		case <-ctx.Done():
+			t.Fatalf("run timed out: %v", ctx.Err())
+		}
+	}
+}
+
+func assertDurableProgress(t *testing.T, fixture progressTestFixture, owner storage.ProgressOwner, revision int64) {
+	t.Helper()
+	ctx := context.Background()
+	snapshot, err := fixture.messages.GetMessageProgress(ctx, owner.ConversationID, owner.RunID, owner.MessageID)
+	if err != nil || len(snapshot.Parts) != 5 || !snapshot.Finalized || snapshot.Revision != revision {
+		t.Fatalf("unexpected persisted progress: %+v, %v; latest event revision %d", snapshot, err, revision)
+	}
+	for i, text := range []string{"先读取并尝试写入。", "接着保存结果。", "完成。"} {
+		part := snapshot.Parts[i*2]
+		if part.Kind != storage.ProgressPartText || part.Text != text || !part.Sealed || part.CommittedLength != int64(len(text)) {
+			t.Fatalf("text part %d: %+v", i, part)
+		}
+	}
+	first, second := snapshot.Parts[1], snapshot.Parts[3]
+	if first.Kind != storage.ProgressPartToolBatch || second.Kind != storage.ProgressPartToolBatch || len(first.Calls) != 2 || len(second.Calls) != 1 {
+		t.Fatalf("incorrect tool grouping: %+v, %+v", first, second)
+	}
+	read, denied, allowed := first.Calls[0], first.Calls[1], second.Calls[0]
+	if read.UpstreamID != "upstream-read" || !read.Started || read.State != storage.ProgressCallSucceeded || denied.UpstreamID != "upstream-denied" || denied.Started || denied.State != storage.ProgressCallNotExecuted || denied.Reason != "denied" || allowed.UpstreamID != "upstream-allowed" || !allowed.Started || allowed.State != storage.ProgressCallSucceeded {
+		t.Fatalf("unexpected guard receipts: %+v, %+v, %+v", read, denied, allowed)
+	}
+	data, err := json.Marshal(snapshot)
+	if err != nil || strings.Contains(string(data), "sentinel") || strings.Contains(string(data), "denied.txt") {
+		t.Fatalf("unsafe progress snapshot: %s, %v", data, err)
+	}
+	if got, err := os.ReadFile(filepath.Join(fixture.workspace, "allowed.txt")); err != nil || string(got) != "accepted" {
+		t.Fatalf("approved tool did not execute: %q, %v", got, err)
+	}
+	if _, err := os.Stat(filepath.Join(fixture.workspace, "denied.txt")); !os.IsNotExist(err) {
+		t.Fatalf("denied write happened: %v", err)
+	}
+	if records, err := fixture.trajectory.ListByRun(ctx, owner.RunID); err != nil || len(records) != 0 {
+		t.Fatalf("fixture unexpectedly recorded diagnostics: %v, %v", records, err)
+	}
+}
+
+func TestConversationProgressFlushesWhileProviderStreamIsBlocked(t *testing.T) {
+	release := make(chan struct{})
+	fixture := newProgressTestFixture(t, &progressScriptModel{finish: release})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	channel, unsubscribe := fixture.bus.Subscribe("chat:event")
+	defer unsubscribe()
+	_, assistant, done, err := fixture.engine.Run(ctx, fixture.conversation.ID, "等待后给出说明", MakeModelRef("p", "m"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner := storage.ProgressOwner{ConversationID: fixture.conversation.ID, RunID: assistant.RunID, MessageID: assistant.ID}
+	for {
+		select {
+		case value := <-channel:
+			event := value.(events.StreamEvent)
+			if event.Type != events.EventConversationProgressChanged {
+				continue
+			}
+			snapshot, err := fixture.messages.GetMessageProgress(ctx, owner.ConversationID, owner.RunID, owner.MessageID)
+			if err != nil || snapshot.Finalized || len(snapshot.Parts) != 1 || snapshot.Parts[0].Text != "等待流恢复。" {
+				t.Fatalf("pending stream prefix did not commit: %+v, %v", snapshot, err)
+			}
+			partID := snapshot.Parts[0].ID
+			close(release)
+			select {
+			case outcome := <-done:
+				if outcome.Err != nil {
+					t.Fatal(outcome.Err)
+				}
+			case <-ctx.Done():
+				t.Fatal("stream did not finish after being released")
+			}
+			final, err := fixture.messages.GetMessageProgress(ctx, owner.ConversationID, owner.RunID, owner.MessageID)
+			if err != nil || !final.Finalized || len(final.Parts) != 1 || final.Parts[0].ID != partID || final.Parts[0].Text != "等待流恢复。继续。" {
+				t.Fatalf("terminal tail is not in the same segment: %+v, %v", final, err)
+			}
+			return
+		case outcome := <-done:
+			t.Fatalf("run ended while its stream was held: %v", outcome.Err)
+		case <-ctx.Done():
+			t.Fatal(fmt.Errorf("no periodic commit arrived for a blocked stream: %w", ctx.Err()))
+		}
+	}
+}

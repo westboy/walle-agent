@@ -1,0 +1,328 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+
+	"walle-agent/internal/events"
+	"walle-agent/internal/storage"
+	"walle-agent/internal/tools"
+
+	"github.com/cloudwego/eino/adk"
+	"github.com/cloudwego/eino/schema"
+	"github.com/google/uuid"
+)
+
+const (
+	progressFlushBytes = 4 * 1024
+	progressFlushDelay = 250 * time.Millisecond
+)
+
+type progressText struct {
+	id string
+	// Displayed tracks only bytes received from the legacy stream. AfterModel can seal a complete
+	// response before the subscriber finishes reading that stream. Those late deltas keep their offsets.
+	displayed strings.Builder
+	offset    int64
+	committed int64
+	full      string
+	sealed    bool
+}
+
+type requestedProgressCall struct {
+	name    string
+	batchID string
+	id      string
+	valid   bool
+	bound   bool
+}
+
+// conversationProgress is the single writer for projection ordering and the admission map during one Run.
+type conversationProgress struct {
+	adk.BaseChatModelAgentMiddleware
+	mu       sync.Mutex
+	repo     *storage.MessageRepo
+	owner    storage.ProgressOwner
+	finish   context.Context
+	notify   func(events.ConversationProgressChangedPayload)
+	stop     context.CancelCauseFunc
+	allowed  map[string]bool
+	texts    map[string]*progressText
+	active   *progressText
+	final    *progressText
+	timer    *time.Timer
+	timerGen uint64
+	calls    map[string]*requestedProgressCall
+	err      error
+	closed   bool
+}
+
+func newConversationProgress(repo *storage.MessageRepo, owner storage.ProgressOwner, finish context.Context, notify func(events.ConversationProgressChangedPayload), stop context.CancelCauseFunc) *conversationProgress {
+	return &conversationProgress{repo: repo, owner: owner, finish: finish, notify: notify, stop: stop, texts: make(map[string]*progressText)}
+}
+
+func (p *conversationProgress) failure() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.err
+}
+
+func (p *conversationProgress) recordErrorLocked(err error) error {
+	if p.err == nil {
+		p.err = fmt.Errorf("%w: %w", tools.ErrConversationProgress, err)
+		p.stop(p.err)
+	}
+	return p.err
+}
+
+func (p *conversationProgress) announce(commit *storage.ProgressCommit, callID string) {
+	if commit != nil && commit.Revision > 0 {
+		p.notify(events.ConversationProgressChangedPayload{Revision: commit.Revision, PartID: commit.PartID, CallID: callID})
+	}
+}
+
+func (p *conversationProgress) turn(modelID string) *progressText {
+	text := p.texts[modelID]
+	if text == nil {
+		text = &progressText{id: uuid.NewString()}
+		p.texts[modelID] = text
+	}
+	return text
+}
+
+func (p *conversationProgress) stopTimerLocked() {
+	p.timerGen++
+	if p.timer != nil {
+		p.timer.Stop()
+		p.timer = nil
+	}
+}
+
+func (p *conversationProgress) scheduleLocked() {
+	if p.timer != nil {
+		return
+	}
+	gen := p.timerGen
+	p.timer = time.AfterFunc(progressFlushDelay, func() {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		if p.closed || p.err != nil || gen != p.timerGen {
+			return
+		}
+		p.timer = nil
+		if p.active != nil {
+			_ = p.flushLocked(p.active, p.active.displayed.String(), false)
+		}
+	})
+}
+
+func (p *conversationProgress) delta(modelID, text string) (events.DeltaPayload, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.err != nil {
+		return events.DeltaPayload{}, p.err
+	}
+	if modelID == "" {
+		return events.DeltaPayload{}, p.recordErrorLocked(errors.New("missing assistant model output identity"))
+	}
+	if !utf8.ValidString(text) {
+		return events.DeltaPayload{}, p.recordErrorLocked(errors.New("invalid assistant text encoding"))
+	}
+	turn := p.turn(modelID)
+	payload := events.DeltaPayload{Text: text, SegmentID: turn.id, Offset: int(turn.offset)}
+	turn.offset += int64(len(text))
+	if turn.sealed {
+		return payload, nil
+	}
+	if err := p.switchTextLocked(turn); err != nil {
+		return events.DeltaPayload{}, err
+	}
+	turn.displayed.WriteString(text)
+	if int64(turn.displayed.Len())-turn.committed >= progressFlushBytes {
+		if err := p.flushLocked(turn, turn.displayed.String(), false); err != nil {
+			return events.DeltaPayload{}, err
+		}
+	} else {
+		p.scheduleLocked()
+	}
+	return payload, nil
+}
+
+func (p *conversationProgress) switchTextLocked(turn *progressText) error {
+	if p.active == turn {
+		return nil
+	}
+	if p.active != nil && !p.active.sealed {
+		// An abandoned model attempt may have visible text even though it never produced a tool batch.
+		if err := p.flushLocked(p.active, p.active.displayed.String(), true); err != nil {
+			return err
+		}
+		p.active.sealed = true
+	}
+	p.active = turn
+	return nil
+}
+
+func (p *conversationProgress) flushLocked(turn *progressText, text string, seal bool) error {
+	p.stopTimerLocked()
+	if len(text) == 0 || int64(len(text)) == turn.committed && !seal {
+		return nil
+	}
+	commit, err := p.repo.AppendProgressText(p.finish, p.owner, storage.ProgressTextInput{
+		PartID: turn.id, Text: text[turn.committed:], Offset: turn.committed, Seal: seal,
+	})
+	if err != nil {
+		return p.recordErrorLocked(err)
+	}
+	turn.committed = int64(len(text))
+	p.announce(commit, "")
+	return nil
+}
+
+func (p *conversationProgress) AfterModelRewriteState(ctx context.Context, state *adk.ChatModelAgentState, _ *adk.ModelContext) (context.Context, *adk.ChatModelAgentState, error) {
+	if len(state.Messages) == 0 {
+		return ctx, state, nil
+	}
+	message := state.Messages[len(state.Messages)-1]
+	if message == nil || message.Role != schema.Assistant {
+		return ctx, state, nil
+	}
+	return ctx, state, p.completeAssistant(ctx, message)
+}
+
+// completeAssistant runs after the ADK has joined the output and before it hands the batch to ToolsNode.
+func (p *conversationProgress) completeAssistant(ctx context.Context, message *schema.Message) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.err != nil {
+		return p.err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	modelID := adk.GetMessageID(message)
+	if modelID == "" {
+		return p.recordErrorLocked(errors.New("missing completed model output identity"))
+	}
+	turn := p.turn(modelID)
+	if turn.sealed || !utf8.ValidString(message.Content) || !strings.HasPrefix(message.Content, turn.displayed.String()) {
+		return p.recordErrorLocked(errors.New("inconsistent assistant model output"))
+	}
+	if err := p.switchTextLocked(turn); err != nil {
+		return err
+	}
+	p.stopTimerLocked()
+	turn.sealed = true
+	turn.full = message.Content
+	turn.displayed.Reset()
+	p.active = nil
+	p.final = turn
+	if len(message.ToolCalls) == 0 {
+		return nil
+	}
+	batchID := uuid.NewString()
+	input := storage.RegisterProgressBatchInput{BatchID: batchID, TextTail: pendingProgressTail(turn, message.Content)}
+	calls := make(map[string]*requestedProgressCall, len(message.ToolCalls))
+	counts := make(map[string]int, len(message.ToolCalls))
+	for _, tool := range message.ToolCalls {
+		counts[tool.ID]++
+	}
+	for _, tool := range message.ToolCalls {
+		name := tool.Function.Name
+		valid := tool.ID != "" && counts[tool.ID] == 1 && p.allowed[name] && json.Valid([]byte(tool.Function.Arguments))
+		safeName := progressToolLabel(name, p.allowed[name])
+		call := &requestedProgressCall{name: name, batchID: batchID, id: uuid.NewString(), valid: valid}
+		entry := storage.ProgressCallInput{ID: call.id, UpstreamID: tool.ID, Name: safeName}
+		if !valid {
+			entry.State, entry.Reason = storage.ProgressCallNotExecuted, "invalid_request"
+		}
+		calls[tool.ID] = call
+		input.Calls = append(input.Calls, entry)
+	}
+	commit, err := p.repo.RegisterProgressBatch(p.finish, p.owner, input)
+	if err != nil {
+		return p.recordErrorLocked(err)
+	}
+	turn.committed = int64(len(message.Content))
+	turn.full = ""
+	p.final = nil
+	p.calls = calls
+	p.announce(commit, "")
+	return nil
+}
+
+func progressToolLabel(name string, allowed bool) string {
+	if !allowed {
+		return "unknown_tool"
+	}
+	switch name {
+	case "file_read", "dir_list", "grep", "file_write", "shell_exec", "web_fetch",
+		"TaskCreate", "TaskList", "TaskGet", "TaskUpdate", "task", "task_batch", "run_program",
+		"load_skill", "recall_memory", "save_memory", "knowledge_search", "save_artifact",
+		"create_tool", "test_tool", "register_tool", "worktree_review", "worktree_merge", "worktree_discard":
+		return name
+	default:
+		if strings.HasPrefix(name, "mcp__") {
+			return "mcp"
+		}
+		return "extension_tool"
+	}
+}
+
+func pendingProgressTail(turn *progressText, text string) *storage.ProgressTextInput {
+	if turn == nil || len(text) == 0 || !utf8.ValidString(text) {
+		return nil
+	}
+	return &storage.ProgressTextInput{PartID: turn.id, Offset: turn.committed, Text: text[turn.committed:], Seal: true}
+}
+
+func (p *conversationProgress) terminalTail() *storage.ProgressTextInput {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.closed = true
+	p.stopTimerLocked()
+	if p.final != nil {
+		return pendingProgressTail(p.final, p.final.full)
+	}
+	if p.active != nil {
+		return pendingProgressTail(p.active, p.active.displayed.String())
+	}
+	return nil
+}
+
+func (p *conversationProgress) BindCall(upstreamID, toolName string) (tools.ProgressCallIdentity, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.err != nil {
+		return tools.ProgressCallIdentity{}, p.err
+	}
+	call := p.calls[upstreamID]
+	if call == nil || call.name != toolName || call.bound || !call.valid || p.closed {
+		return tools.ProgressCallIdentity{}, tools.ErrProgressCallUnavailable
+	}
+	call.bound = true
+	return tools.ProgressCallIdentity{BatchID: call.batchID, CallID: call.id}, nil
+}
+
+func (p *conversationProgress) UpdateCall(input storage.ProgressCallUpdate) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.err != nil {
+		return p.err
+	}
+	if p.closed {
+		return tools.ErrProgressCallUnavailable
+	}
+	commit, err := p.repo.UpdateProgressCall(p.finish, p.owner, input)
+	if err != nil {
+		return p.recordErrorLocked(err)
+	}
+	p.announce(commit, input.CallID)
+	return nil
+}

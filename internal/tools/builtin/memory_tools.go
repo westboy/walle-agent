@@ -4,6 +4,8 @@ import (
 	"context"
 
 	"walle-agent/internal/memory"
+	"walle-agent/internal/storage"
+	"walle-agent/internal/tools"
 
 	"github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/components/tool/utils"
@@ -21,7 +23,11 @@ type recallMemoryInput struct {
 // NewSaveMemory 创建 save_memory 工具（中风险，balanced 模式下需审批）。
 func NewSaveMemory(mgr *memory.Manager) (tool.InvokableTool, error) {
 	return utils.InferTool("save_memory", "把用户的偏好、事实或项目背景存入长期记忆，跨会话生效。仅在用户明确要求记住，或信息对后续对话有长期价值时使用。", func(ctx context.Context, in saveMemoryInput) (string, error) {
-		return mgr.Save(ctx, in.Category, in.Content, "agent")
+		out, err := mgr.Save(ctx, in.Category, in.Content, "agent")
+		if err == nil {
+			tools.ReportToolEffect(ctx, storage.TaskOperationSucceeded, tools.EffectEvidence{Summary: "记忆操作已返回已知结果"})
+		}
+		return out, err
 	})
 }
 

@@ -25,9 +25,13 @@ func desktopFullAccessConfirmation(window application.Window) func(context.Conte
 		if project == "" {
 			project = "独立会话"
 		}
+		taskDetails := ""
+		if preview.TaskTitle != "" {
+			taskDetails = "\n继续任务  " + confirmationLine(preview.TaskTitle)
+		}
 		details := fmt.Sprintf(
-			"选择「确定」授权并运行，仅限本轮，最长 30 分钟。工具可以访问项目外文件、运行命令，并将数据发送至模型或命令连接的服务。\n\n项目  %s\n会话  %s\n初始目录  %s\n模型  %s\n端点  %s\nAgent  %s\n工具  %s\n消息摘要  %s",
-			project, confirmationLine(preview.ConversationTitle), confirmationLine(preview.Workspace),
+			"选择「确定」授权并运行，仅限本轮，最长 30 分钟。工具可以访问项目外文件、运行命令，并将数据发送至模型或命令连接的服务。\n\n项目  %s\n会话  %s%s\n初始目录  %s\n模型  %s\n端点  %s\nAgent  %s\n工具  %s\n消息摘要  %s",
+			project, confirmationLine(preview.ConversationTitle), taskDetails, confirmationLine(preview.Workspace),
 			confirmationLine(preview.ModelRef), confirmationLine(preview.Endpoint), confirmationLine(preview.PresetID),
 			strings.Join(preview.Tools, "、"), summary,
 		)

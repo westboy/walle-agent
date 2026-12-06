@@ -106,7 +106,12 @@ func (e *Engine) RunPre(ctx context.Context, hc HookContext) error {
 
 // RunPost 执行 PostToolUse 钩子链（不拦截，仅记录/注入）。
 func (e *Engine) RunPost(ctx context.Context, hc HookContext) {
-	_ = e.run(ctx, EventPostToolUse, hc)
+	_ = e.RunPostResult(ctx, hc)
+}
+
+// RunPostResult reports the execution outcome for callers that persist a receipt for the hook.
+func (e *Engine) RunPostResult(ctx context.Context, hc HookContext) error {
+	return e.run(ctx, EventPostToolUse, hc)
 }
 
 func (e *Engine) run(ctx context.Context, event string, hc HookContext) error {
@@ -131,7 +136,7 @@ func (e *Engine) run(ctx context.Context, event string, hc HookContext) error {
 		out, err := runCommand(runCtx, h.Command, payload)
 		cancel()
 		if err != nil {
-			return fmt.Errorf("hook %q blocked %s: %v%s", h.Command, event, err, formatOut(out))
+			return fmt.Errorf("hook %q blocked %s: %w%s", h.Command, event, err, formatOut(out))
 		}
 	}
 	return nil

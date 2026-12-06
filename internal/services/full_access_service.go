@@ -31,11 +31,15 @@ var (
 
 // FullAccessInput is the exact ordinary chat request to be confirmed.
 type FullAccessInput struct {
-	ConversationID  string `json:"conversationId"`
-	Content         string `json:"content"`
-	ModelRef        string `json:"modelRef"`
-	PresetID        string `json:"presetId"`
-	ReasoningEffort string `json:"reasoningEffort"`
+	ConversationID   string `json:"conversationId"`
+	Content          string `json:"content"`
+	ModelRef         string `json:"modelRef"`
+	PresetID         string `json:"presetId"`
+	ReasoningEffort  string `json:"reasoningEffort"`
+	TaskID           string `json:"taskId,omitempty"`
+	LegacyRunID      string `json:"legacyRunId,omitempty"`
+	RequestID        string `json:"requestId,omitempty"`
+	ExpectedRevision int64  `json:"expectedRevision,omitempty"`
 }
 
 // FullAccessPreviewDTO is the credential-free confirmation snapshot for one request.
@@ -43,6 +47,7 @@ type FullAccessPreviewDTO struct {
 	ID                string    `json:"id"`
 	ConversationID    string    `json:"conversationId"`
 	ConversationTitle string    `json:"conversationTitle"`
+	TaskTitle         string    `json:"taskTitle,omitempty"`
 	ProjectID         string    `json:"projectId"`
 	ProjectName       string    `json:"projectName"`
 	Workspace         string    `json:"workspace"`
@@ -69,14 +74,16 @@ type fullAccessEvidence struct {
 	Tools           []string                     `json:"tools"`
 	ScopeDigest     string                       `json:"scopeDigest"`
 	MessageDigest   string                       `json:"messageDigest"`
+	TaskDigest      string                       `json:"taskDigest,omitempty"`
 	ReasoningEffort string                       `json:"reasoningEffort,omitempty"`
 	ToolIdentities  map[string]tools.ToolCeiling `json:"toolIdentities"`
 }
 
 type fullAccessPreparation struct {
-	preview FullAccessPreviewDTO
-	content string
-	scope   *agent.FullAccessScope
+	preview      FullAccessPreviewDTO
+	content      string
+	scope        *agent.FullAccessScope
+	continuation *agent.RunTaskContinuation
 }
 
 type fullAccessRun struct {
@@ -85,7 +92,7 @@ type fullAccessRun struct {
 	reason       string
 	receiptError bool
 	grant        *tools.FullAccessGrant
-	cancel       context.CancelFunc
+	cancel       context.CancelCauseFunc
 }
 
 type fullAccessState struct {
@@ -158,6 +165,18 @@ func (s *ChatService) PrepareFullAccess(input FullAccessInput) (*FullAccessPrevi
 	if s.engine.IsBusy(input.ConversationID) {
 		return nil, errors.New("当前会话已有运行中的任务")
 	}
+	var continuation *agent.RunTaskContinuation
+	var taskTitle string
+	if input.TaskID != "" || input.LegacyRunID != "" || input.RequestID != "" || input.ExpectedRevision != 0 {
+		continuation, err = taskContinuation(input.TaskID, input.LegacyRunID, input.RequestID, input.ExpectedRevision)
+		if err != nil {
+			return nil, err
+		}
+		taskTitle, err = s.fullAccessTaskTitle(op.Context, input.ConversationID, continuation)
+		if err != nil {
+			return nil, err
+		}
+	}
 	scope, err := s.engine.InspectFullAccess(op.Context, input.ConversationID, input.ModelRef, input.PresetID, input.ReasoningEffort)
 	if err != nil {
 		return nil, err
@@ -171,7 +190,7 @@ func (s *ChatService) PrepareFullAccess(input FullAccessInput) (*FullAccessPrevi
 		return nil, err
 	}
 	preview := FullAccessPreviewDTO{
-		ID: uuid.NewString(), ConversationID: scope.ConversationID, ConversationTitle: conv.Title, ProjectID: scope.ProjectID,
+		ID: uuid.NewString(), ConversationID: scope.ConversationID, ConversationTitle: conv.Title, ProjectID: scope.ProjectID, TaskTitle: taskTitle,
 		Workspace: scope.Workspace, ModelRef: scope.ModelRef, Endpoint: scope.Endpoint, PresetID: scope.PresetID,
 		Tools: append([]string(nil), scope.ToolNames...), ExpiresAt: time.Now().UTC().Add(fullAccessPreparationTTL),
 	}
@@ -184,7 +203,7 @@ func (s *ChatService) PrepareFullAccess(input FullAccessInput) (*FullAccessPrevi
 	if state.confirm == nil || op.Context.Err() != nil {
 		return nil, errFullAccessUnavailable
 	}
-	pending := &fullAccessPreparation{preview: preview, content: input.Content, scope: scope}
+	pending := &fullAccessPreparation{preview: preview, content: input.Content, scope: scope, continuation: continuation}
 	state.clearPendingLocked()
 	state.pending = pending
 	state.pendingTTL = time.AfterFunc(time.Until(preview.ExpiresAt), func() {
@@ -273,6 +292,12 @@ func (s *ChatService) validateFullAccess(ctx context.Context, prepared *fullAcce
 		if err != nil || conv.Title != prepared.preview.ConversationTitle || (project != nil && project.Name != prepared.preview.ProjectName) {
 			return errFullAccessPreparation
 		}
+		if prepared.continuation != nil {
+			title, err := s.fullAccessTaskTitle(ctx, prepared.scope.ConversationID, prepared.continuation)
+			if err != nil || title != prepared.preview.TaskTitle {
+				return errFullAccessPreparation
+			}
+		}
 	}
 	return s.engine.ValidateFullAccess(ctx, prepared.scope)
 }
@@ -282,20 +307,33 @@ func (s *ChatService) startConfirmedFullAccess(confirmCtx context.Context, pendi
 		return nil, err
 	}
 	scope := pending.scope
+	var taskDigest string
+	if pending.continuation != nil {
+		taskJSON, err := json.Marshal(pending.continuation)
+		if err != nil {
+			return nil, err
+		}
+		taskDigest = fullAccessDigest(string(taskJSON))
+	}
 	evidence, err := json.Marshal(fullAccessEvidence{
 		ModelRef: scope.ModelRef, Endpoint: scope.Endpoint, ModelRevision: scope.ModelRevision, PresetID: scope.PresetID,
 		Tools: scope.ToolNames, ScopeDigest: scope.EvidenceDigest(), MessageDigest: fullAccessDigest(pending.content),
-		ReasoningEffort: scope.ReasoningEffort, ToolIdentities: scope.ToolIdentities(),
+		ReasoningEffort: scope.ReasoningEffort, ToolIdentities: scope.ToolIdentities(), TaskDigest: taskDigest,
 	})
 	if err != nil {
 		return nil, err
 	}
 	expires := time.Now().UTC().Add(tools.MaxFullAccessDuration)
 	auth := storage.FullAccessAuthorization{ID: uuid.NewString(), PreparationDigest: digest, SnapshotJSON: string(evidence), ExpiresAt: expires}
-	runCtx, cancel := context.WithDeadline(context.Background(), expires)
+	deadlineCtx, cancelDeadline := context.WithDeadlineCause(context.Background(), expires, agent.ErrFullAccessExpired)
+	runCtx, cancelCause := context.WithCancelCause(deadlineCtx)
+	cancel := func(cause error) {
+		cancelCause(cause)
+		cancelDeadline()
+	}
 	operation, err := beginServiceOperation(s.lifecycle, runCtx)
 	if err != nil {
-		cancel()
+		cancel(nil)
 		return nil, err
 	}
 	state := s.fullAccess
@@ -306,17 +344,47 @@ func (s *ChatService) startConfirmedFullAccess(confirmCtx context.Context, pendi
 		_ = state.stopRunLocked(run, "revoked", "scope_changed")
 	}
 	validate := func(ctx context.Context) error { return s.validateFullAccess(ctx, pending, false) }
-	user, assistant, done, grant, err := s.engine.RunFullAccess(operation.Context, pending.content, scope, auth, validate, onScopeChanged)
+	user, assistant, done, grant, err := s.engine.RunFullAccess(operation.Context, pending.content, scope, auth, validate, onScopeChanged, pending.continuation)
 	if err != nil {
-		cancel()
+		cancel(nil)
 		operation.Done()
 		return nil, err
+	}
+	if grant == nil || done == nil {
+		cancel(nil)
+		operation.Done()
+		return &SendResult{RunID: assistant.RunID, UserMessageID: user.ID, AssistantMessageID: assistant.ID}, nil
 	}
 	run.grant, run.item.RunID = grant, assistant.RunID
 	state.active[assistant.RunID] = run
 	state.publish(run, "active", "pending")
 	go state.watch(run, operation, done, validate)
 	return &SendResult{RunID: assistant.RunID, UserMessageID: user.ID, AssistantMessageID: assistant.ID}, nil
+}
+
+func (s *ChatService) fullAccessTaskTitle(ctx context.Context, conversationID string, continuation *agent.RunTaskContinuation) (string, error) {
+	if s.taskRepo == nil {
+		return "", errTaskUnavailable
+	}
+	if continuation.LegacyRunID != "" {
+		ok, err := s.taskRepo.CanAdoptLegacyRun(ctx, conversationID, continuation.LegacyRunID)
+		if err != nil {
+			return "", err
+		}
+		if !ok {
+			return "", errFullAccessPreparation
+		}
+		return fmt.Sprintf("历史执行 %s", continuation.LegacyRunID), nil
+	}
+	task, err := s.taskRepo.Get(ctx, conversationID, continuation.TaskID)
+	if err != nil {
+		return "", err
+	}
+	if task.Revision != continuation.ExpectedRevision || task.State != storage.ConversationTaskReady ||
+		(task.Source != storage.ConversationTaskSourceChat && task.Source != storage.ConversationTaskSourceLegacy) {
+		return "", errFullAccessPreparation
+	}
+	return task.Title, nil
 }
 
 func (s *fullAccessState) openProject(ctx context.Context, id string) (*storage.Project, error) {
@@ -371,7 +439,14 @@ func (s *fullAccessState) stopRunLocked(run *fullAccessRun, state, reason string
 	}
 	run.grant.Revoke()
 	run.state, run.reason = state, reason
-	run.cancel()
+	switch {
+	case state == "expired":
+		run.cancel(agent.ErrFullAccessExpired)
+	case reason == "cancelled" || reason == "shutdown":
+		run.cancel(nil)
+	default:
+		run.cancel(agent.ErrFullAccessRevoked)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	defer cancel()
 	err := s.runs.RevokeFullAccess(ctx, run.item.RunID, state, reason)
@@ -437,7 +512,7 @@ func (s *fullAccessState) finish(run *fullAccessRun, result agent.RunResult) {
 	if run.state == "active" && !time.Now().Before(run.item.ExpiresAt) && result.Status == storage.StatusCancelled {
 		_ = s.stopRunLocked(run, "expired", "deadline")
 	}
-	run.cancel()
+	run.cancel(nil)
 	delete(s.active, run.item.RunID)
 	if run.reason == "" {
 		run.reason = "run_finished"

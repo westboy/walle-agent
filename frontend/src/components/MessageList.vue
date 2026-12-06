@@ -40,8 +40,11 @@ const innerEl = ref<HTMLElement>()
 const showBottomFade = ref(false)
 let resizeObserver: ResizeObserver | undefined
 let restoredConversation: string | null = null
+let followingBottom = false
+let readingAnchor: { paragraph: HTMLElement; block: HTMLElement; offset: number; blockOffset: number } | undefined
 
 function onScroll(): void {
+  rememberPosition()
   updateBottomFade()
   if (scrollEl.value) workspaceStore.setMessageScrollTop(scrollEl.value.scrollTop)
 }
@@ -58,6 +61,42 @@ function updateBottomFade() {
 
 function isAtBottom(el: HTMLElement): boolean {
   return el.scrollTop + el.clientHeight >= el.scrollHeight - 8
+}
+
+function rememberPosition(): void {
+  const el = scrollEl.value
+  const inner = innerEl.value
+  if (!el || !inner || !el.clientHeight) return
+  followingBottom = isAtBottom(el)
+  readingAnchor = undefined
+  if (followingBottom || typeof document.elementsFromPoint !== 'function') return
+  const viewport = el.getBoundingClientRect()
+  const hit = document.elementsFromPoint(viewport.left + viewport.width / 2, viewport.top + 12)
+    .find((node) => node !== inner && inner.contains(node))
+  const block = hit?.closest<HTMLElement>('[data-progress-anchor], .message-row')
+  if (!block) return
+  const paragraph = hit?.closest<HTMLElement>('p, pre, li, h1, h2, h3, h4') ?? block
+  readingAnchor = {
+    paragraph, block,
+    offset: paragraph.getBoundingClientRect().top - viewport.top,
+    blockOffset: block.getBoundingClientRect().top - viewport.top,
+  }
+}
+
+function keepPositionOnResize(): void {
+  const el = scrollEl.value
+  if (el && el.clientHeight && restoredConversation === props.conversationId) {
+    if (followingBottom) {
+      el.scrollTop = el.scrollHeight
+    } else if (readingAnchor?.block.isConnected && innerEl.value?.contains(readingAnchor.block)) {
+      const { paragraph, block, offset, blockOffset } = readingAnchor
+      const paragraphStillExists = paragraph.isConnected && block.contains(paragraph)
+      const top = (paragraphStillExists ? paragraph : block).getBoundingClientRect().top
+      const delta = top - el.getBoundingClientRect().top - (paragraphStillExists ? offset : blockOffset)
+      if (Math.abs(delta) >= 1) el.scrollTop += delta
+    }
+  }
+  updateBottomFade()
 }
 
 // 新消息进入视野；已有消息落库时，只在用户原来就在底部时继续跟随。
@@ -82,6 +121,7 @@ watch(
     } else if (follow) {
       el.scrollTop = el.scrollHeight
     }
+    rememberPosition()
     updateBottomFade()
   },
 )
@@ -93,7 +133,8 @@ onMounted(async () => {
     restoredConversation = props.conversationId
     updateBottomFade()
   }
-  resizeObserver = new ResizeObserver(updateBottomFade)
+  rememberPosition()
+  resizeObserver = new ResizeObserver(keepPositionOnResize)
   if (scrollEl.value) resizeObserver.observe(scrollEl.value)
   if (innerEl.value) resizeObserver.observe(innerEl.value)
   updateBottomFade()

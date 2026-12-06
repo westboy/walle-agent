@@ -315,7 +315,7 @@ func (g *GoalEngine) loop(ctx context.Context, goal *storage.Goal, execution goa
 		}
 		input := g.buildTurnInput(goal, progress)
 		_, _, done, err := g.engine.RunWithPresetAndOptions(ctx, goal.ConversationID, input, execution.ModelRef, execution.Preset,
-			RunOptions{PinModel: true, Source: storage.RunSourceGoal, tokenBudget: tokens})
+			RunOptions{PinModel: true, Source: storage.RunSourceGoal, GoalID: goal.ID, tokenBudget: tokens})
 		if err != nil {
 			if !checkCancellation() {
 				g.finish(goal, storage.GoalFailed, err.Error(), progress)
@@ -343,7 +343,16 @@ func (g *GoalEngine) loop(ctx context.Context, goal *storage.Goal, execution goa
 			if result.Err != nil {
 				detail = result.Err.Error()
 			}
-			g.finish(goal, storage.GoalFailed, detail, progress)
+			status := storage.GoalFailed
+			if g.engine.workTasks != nil {
+				switch result.StopReason {
+				case storage.RunStopIterationLimit, storage.RunStopTemporaryFailure:
+					status = storage.GoalPaused
+				case storage.RunStopUnknownEffect, storage.RunStopScopeChanged:
+					status = storage.GoalBlocked
+				}
+			}
+			g.finish(goal, status, detail, progress)
 			return
 		}
 		g.emitProgress(goal, progress, "running", fmt.Sprintf("第 %d 轮完成", turn+1))

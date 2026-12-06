@@ -11,12 +11,27 @@
     <p v-if="error" class="run-error" role="alert">{{ error }}</p>
     <p v-if="loading" class="run-state">正在读取 Run 结果…</p>
     <template v-else-if="detail">
-      <p v-if="detail.failureReason" class="run-failure">{{ detail.failureReason }}</p>
+      <p v-if="stopReason || detail.failureReason" class="run-failure">{{ stopReason || detail.failureReason }}</p>
       <div class="run-meta">
         <span>来源：{{ detail.source }}</span>
         <span v-if="detail.planId">计划：{{ detail.planId }} · v{{ detail.planVersion }}</span>
         <span v-if="detail.finishedAt">结束：{{ detail.finishedAt }}</span>
       </div>
+
+      <section class="run-section">
+        <h3>本次工作项</h3>
+        <p v-if="detail.taskId" class="run-task-source">来源任务 {{ linkedTask?.title || detail.taskId }}</p>
+        <p v-if="workItemsError" class="run-error" role="alert">
+          {{ workItemsError }}
+          <n-button quaternary size="tiny" @click="load(true)">重试</n-button>
+        </p>
+        <WorkItemsList v-else :items="workItems" empty-label="该 Run 没有记录工作项。" />
+        <div v-if="detail.continuationOfRunId || laterRunId || detail.legacyContinuable" class="run-task-actions">
+          <n-button v-if="detail.continuationOfRunId" quaternary size="tiny" @click="workspaceStore.openRun(detail.continuationOfRunId)">查看上次执行</n-button>
+          <n-button v-if="laterRunId" quaternary size="tiny" @click="workspaceStore.openRun(laterRunId)">查看最近执行</n-button>
+          <n-button v-if="detail.legacyContinuable && conversationId" secondary size="tiny" @click="requestLegacyResume">从此轮继续</n-button>
+        </div>
+      </section>
 
       <section v-if="detail.fullAccess" class="run-section">
         <h3>完全访问权限</h3>
@@ -95,20 +110,34 @@
 
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { RunResultService, type RunDetailDTO } from '@/api'
+import { RunResultService, type RunDetailDTO, type RunWorkItemDTO } from '@/api'
+import { fullAccessStopReason } from '@/composables/approvalLabels'
+import { useConversationTasksStore } from '@/stores/conversationTasks'
 import { useFullAccessStore } from '@/stores/fullAccess'
 import { useWorkspaceStore } from '@/stores/workspace'
 import Icon from './Icon.vue'
 import TrajectoryDrawer from './TrajectoryDrawer.vue'
+import WorkItemsList from './WorkItemsList.vue'
 
 const props = defineProps<{ conversationId: string | null; runId: string }>()
 const workspaceStore = useWorkspaceStore()
 const fullAccessStore = useFullAccessStore()
+const taskStore = useConversationTasksStore()
 const detail = ref<RunDetailDTO | null>(null)
+const workItems = ref<RunWorkItemDTO[]>([])
+const workItemsError = ref('')
 const loading = ref(false)
 const error = ref('')
 const showTrajectory = ref(false)
 let requestId = 0
+const stopReason = computed(() => fullAccessStopReason(detail.value?.stopReason))
+const linkedTask = computed(() =>
+  taskStore.lists[props.conversationId ?? '']?.find((task) => task.id === detail.value?.taskId),
+)
+const laterRunId = computed(() => {
+  const id = linkedTask.value?.activeRunId || linkedTask.value?.lastRunId
+  return id && id !== props.runId && id !== detail.value?.continuationOfRunId ? id : ''
+})
 
 const statusLabel = computed(() => {
   switch (detail.value?.status) {
@@ -141,24 +170,51 @@ watch(() => fullAccessStore.lastChanged, (change) => {
     void load(!!detail.value)
   }
 })
+watch(() => taskStore.lastChanged, (change) => {
+  if (change?.conversationId === props.conversationId && change?.runId === props.runId) {
+    void load(!!detail.value)
+  }
+})
 
 async function load(keepDetails = false): Promise<void> {
   const conversationId = props.conversationId
   const runId = props.runId
   const request = ++requestId
-  if (!keepDetails) detail.value = null
+  if (!keepDetails) {
+    detail.value = null
+    workItems.value = []
+    workItemsError.value = ''
+  }
   loading.value = !keepDetails && !!conversationId && !!runId
   error.value = ''
   if (!conversationId || !runId) return
   try {
-    const result = await RunResultService.GetRunDetail(conversationId, runId)
-    if (request === requestId && conversationId === props.conversationId && runId === props.runId) detail.value = result
+    const [result, items] = await Promise.allSettled([
+      RunResultService.GetRunDetail(conversationId, runId),
+      RunResultService.GetRunWorkItems(conversationId, runId),
+    ])
+    if (request !== requestId || conversationId !== props.conversationId || runId !== props.runId) return
+    if (result.status === 'rejected') throw result.reason
+    detail.value = result.value
+    if (items.status === 'fulfilled') {
+      workItems.value = items.value ?? []
+      workItemsError.value = ''
+    } else {
+      const cause: unknown = items.reason
+      workItemsError.value = cause instanceof Error ? cause.message : '未能读取本次工作项。'
+    }
   } catch (cause: unknown) {
     if (request === requestId && conversationId === props.conversationId && runId === props.runId) {
       error.value = cause instanceof Error ? cause.message : String(cause)
     }
   } finally {
     if (request === requestId) loading.value = false
+  }
+}
+
+function requestLegacyResume(): void {
+  if (props.conversationId && detail.value?.runId === props.runId && detail.value.legacyContinuable) {
+    taskStore.requestLegacyResume(props.conversationId, props.runId, '执行 ' + props.runId.slice(0, 6))
   }
 }
 
@@ -224,6 +280,8 @@ function validationLabel(status: string): string {
 .run-meta { display: flex; flex-wrap: wrap; gap: var(--w-space-1) var(--w-space-3); margin-top: var(--w-space-2); color: var(--w-color-text-3); font-size: var(--w-font-size-sm); }
 .run-section { margin-top: var(--w-space-4); }
 .run-section h3 { margin: 0 0 var(--w-space-2); font-size: var(--w-font-size); font-weight: 600; }
+.run-task-source { color: var(--w-color-text-2); font-size: var(--w-font-size-sm); overflow-wrap: anywhere; }
+.run-task-actions { display: flex; flex-wrap: wrap; gap: var(--w-space-1); }
 .access-evidence { display: grid; gap: var(--w-space-1); font-size: var(--w-font-size-sm); }
 .access-evidence > div { display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: var(--w-space-2); }
 .access-evidence dt { color: var(--w-color-text-3); }

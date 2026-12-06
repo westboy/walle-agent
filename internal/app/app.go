@@ -126,6 +126,11 @@ func recoverInterrupted(ctx context.Context, db *storage.DB) error {
 	} else if n > 0 {
 		log.Printf("[walle] synchronized %d confirmed plans from recovered runs", n)
 	}
+	if n, err := storage.NewConversationTaskRepo(db).RecoverInterrupted(ctx); err != nil {
+		return fmt.Errorf("recover interrupted conversation tasks: %w", err)
+	} else if n > 0 {
+		log.Printf("[walle] reconciled %d interrupted conversation tasks", n)
+	}
 	return nil
 }
 
@@ -222,6 +227,9 @@ func New(opts Options) (*App, error) {
 	projectRepo := storage.NewProjectRepo(db)
 	workspaceManager := workspacepkg.NewManager(projectRepo, convRepo)
 	workspaceResolver := workspacepkg.NewResolver(convRepo, workspace)
+	conversationTaskRepo := storage.NewConversationTaskRepo(db)
+	workItemRepo := storage.NewWorkItemRepo(db)
+	workItemMgr := workitem.NewManager(workItemRepo, bus)
 	a.convRepo = convRepo
 	a.msgRepo = msgRepo
 	a.planRepo = planRepo
@@ -234,8 +242,11 @@ func New(opts Options) (*App, error) {
 		Hooks: hooksEngine, Skills: skillsReg, Plugins: pluginReg,
 		PresetRepo: presetRepo, Memory: memoryMgr,
 		Settings: settings, Workspace: workspace,
-		Lifecycle: a.lifecycle,
-		Resolver:  workspaceResolver,
+		Lifecycle:                  a.lifecycle,
+		Resolver:                   workspaceResolver,
+		WorkTasks:                  workItemMgr,
+		TaskRepo:                   conversationTaskRepo,
+		EnableConversationProgress: true,
 	})
 	a.engine = engine
 
@@ -260,9 +271,7 @@ func New(opts Options) (*App, error) {
 		return nil, err
 	}
 
-	// 13.5 Agent 内部任务清单工具（按会话持久化）
-	workItemRepo := storage.NewWorkItemRepo(db)
-	workItemMgr := workitem.NewManager(workItemRepo, bus)
+	// 13.5 会话任务清单工具自行持久化工作项变更。
 	taskCreateTool, err := builtin.NewTaskCreate(workItemMgr)
 	if err != nil {
 		a.Close()
@@ -284,10 +293,10 @@ func New(opts Options) (*App, error) {
 		return nil, fmt.Errorf("create TaskUpdate tool: %w", err)
 	}
 	for _, entry := range []tools.Entry{
-		{Name: "TaskCreate", Risk: tools.RiskLow, Tool: taskCreateTool},
-		{Name: "TaskList", Risk: tools.RiskLow, Tool: taskListTool},
-		{Name: "TaskGet", Risk: tools.RiskLow, Tool: taskGetTool},
-		{Name: "TaskUpdate", Risk: tools.RiskLow, Tool: taskUpdateTool},
+		{Name: "TaskCreate", Risk: tools.RiskLow, Tool: taskCreateTool, Effect: tools.EffectNone},
+		{Name: "TaskList", Risk: tools.RiskLow, Tool: taskListTool, Effect: tools.EffectNone},
+		{Name: "TaskGet", Risk: tools.RiskLow, Tool: taskGetTool, Effect: tools.EffectNone},
+		{Name: "TaskUpdate", Risk: tools.RiskLow, Tool: taskUpdateTool, Effect: tools.EffectNone},
 	} {
 		if err := toolReg.Register(entry); err != nil {
 			a.Close()
@@ -314,7 +323,7 @@ func New(opts Options) (*App, error) {
 		a.Close()
 		return nil, fmt.Errorf("create worktree_discard tool: %w", err)
 	}
-	if err := toolReg.Register(tools.Entry{Name: "worktree_review", Risk: tools.RiskLow, Tool: reviewTool}); err != nil {
+	if err := toolReg.Register(tools.Entry{Name: "worktree_review", Risk: tools.RiskLow, Tool: reviewTool, Effect: tools.EffectNone}); err != nil {
 		a.Close()
 		return nil, err
 	}
@@ -381,7 +390,7 @@ func New(opts Options) (*App, error) {
 		a.Close()
 		return nil, fmt.Errorf("create run_program tool: %w", err)
 	}
-	toolReg.Register(tools.Entry{Name: "run_program", Risk: tools.RiskMedium, Tool: ptcTool})
+	toolReg.Register(tools.Entry{Name: "run_program", Risk: tools.RiskMedium, Tool: ptcTool, Effect: tools.EffectNone})
 
 	// 18. MCP Host（仅构造；Start 延后到 Run）
 	mcpRepo := storage.NewMCPServerRepo(db)
@@ -400,7 +409,7 @@ func New(opts Options) (*App, error) {
 		a.Close()
 		return nil, fmt.Errorf("create knowledge_search tool: %w", err)
 	}
-	toolReg.Register(tools.Entry{Name: "knowledge_search", Risk: tools.RiskLow, Tool: knowledgeTool})
+	toolReg.Register(tools.Entry{Name: "knowledge_search", Risk: tools.RiskLow, Tool: knowledgeTool, Effect: tools.EffectNone})
 	ragService := services.NewRAGService(ragStore, a.lifecycle)
 
 	// 20.5 Artifacts 产物（M5）：管理器 + save_artifact 工具（medium 风险）
@@ -412,7 +421,7 @@ func New(opts Options) (*App, error) {
 	}
 	toolReg.Register(tools.Entry{Name: "save_artifact", Risk: tools.RiskMedium, Tool: saveArtifactTool})
 	artifactService := services.NewArtifactService(artifactMgr, msgRepo)
-	runResultService := services.NewRunResultService(runRepo, runResultRepo, storage.NewArtifactRepo(db), msgRepo, storage.NewTrajectoryRepo(db), planRepo, workItemRepo)
+	runResultService := services.NewRunResultService(runRepo, runResultRepo, storage.NewArtifactRepo(db), msgRepo, storage.NewTrajectoryRepo(db), planRepo, workItemRepo, conversationTaskRepo)
 
 	// 20.6 多模型对比（M5）：影子会话 fan-out + 接力
 	compareService := services.NewCompareService(engine, convRepo, msgRepo, a.lifecycle)
@@ -430,6 +439,7 @@ func New(opts Options) (*App, error) {
 	// 21. 核心服务
 	mcpService := services.NewMCPService(a.mcpManager, mcpRepo, a.lifecycle)
 	chatService := services.NewChatServiceWithPlanGuard(engine, convRepo, msgRepo, workspaceResolver, planRepo, a.lifecycle)
+	services.ConfigureConversationTasks(chatService, conversationTaskRepo, bus)
 	projectService := services.NewProjectService(workspaceManager, workspaceResolver, a.lifecycle)
 	services.ConfigureFullAccessStorage(chatService, projectService, projectRepo, runRepo, bus)
 	a.chatService = chatService
@@ -698,7 +708,7 @@ func (a *App) RunOnceWithWorkspace(ctx context.Context, prompt, modelRef, preset
 
 	// 订阅 delta 事件（Run 之前订阅，避免漏首批增量）
 	eventsCh, unsub := a.bus.Subscribe("chat:event")
-	_, assistantMsg, done, err := a.engine.Run(tools.WithoutApprovalPrompts(ctx), conv.ID, prompt, modelRef, preset)
+	_, assistantMsg, done, err := a.engine.RunWithOptions(tools.WithoutApprovalPrompts(ctx), conv.ID, prompt, modelRef, preset, agent.RunOptions{Source: "cli"})
 	if err != nil {
 		unsub()
 		return "", err
@@ -919,12 +929,12 @@ func registerBuiltinTools(reg *tools.Registry, workspace string, skillsReg *skil
 	}
 
 	entries := []tools.Entry{
-		{Name: "file_read", Risk: tools.RiskLow, Tool: fileRead},
-		{Name: "dir_list", Risk: tools.RiskLow, Tool: dirList},
-		{Name: "grep", Risk: tools.RiskLow, Tool: grep},
-		{Name: "web_fetch", Risk: tools.RiskMedium, Tool: webFetch},
-		{Name: "file_write", Risk: tools.RiskHigh, Tool: fileWrite},
-		{Name: "shell_exec", Risk: tools.RiskHigh, Tool: shellExec},
+		{Name: "file_read", Risk: tools.RiskLow, Tool: fileRead, Effect: tools.EffectNone},
+		{Name: "dir_list", Risk: tools.RiskLow, Tool: dirList, Effect: tools.EffectNone},
+		{Name: "grep", Risk: tools.RiskLow, Tool: grep, Effect: tools.EffectNone},
+		{Name: "web_fetch", Risk: tools.RiskMedium, Tool: webFetch, Effect: tools.EffectReported},
+		{Name: "file_write", Risk: tools.RiskHigh, Tool: fileWrite, Effect: tools.EffectReported},
+		{Name: "shell_exec", Risk: tools.RiskHigh, Tool: shellExec, Effect: tools.EffectReported},
 	}
 	for _, e := range entries {
 		if err := reg.RegisterFullAccessBuiltin(e); err != nil {
@@ -932,9 +942,9 @@ func registerBuiltinTools(reg *tools.Registry, workspace string, skillsReg *skil
 		}
 	}
 	entries = []tools.Entry{
-		{Name: "load_skill", Risk: tools.RiskLow, Tool: loadSkill},
+		{Name: "load_skill", Risk: tools.RiskLow, Tool: loadSkill, Effect: tools.EffectNone},
 		{Name: "save_memory", Risk: tools.RiskMedium, Tool: saveMemory},
-		{Name: "recall_memory", Risk: tools.RiskLow, Tool: recallMemory},
+		{Name: "recall_memory", Risk: tools.RiskLow, Tool: recallMemory, Effect: tools.EffectNone},
 	}
 	for _, e := range entries {
 		if err := reg.Register(e); err != nil {
