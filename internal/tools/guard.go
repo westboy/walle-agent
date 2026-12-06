@@ -25,6 +25,9 @@ type RunContext struct {
 	ValidateWorkspace func(context.Context) error
 	InvokeTool        func(context.Context, string, string) (string, error)
 	Verification      *RunVerification
+	FullAccess        *FullAccessGrant
+	// MarkFullAccessUnverified records admitted operations whose external effects cannot be fully observed.
+	MarkFullAccessUnverified func(context.Context) error
 }
 
 // RunVerification 只携带本实施 Run 已获确认的验证身份和命令。
@@ -130,12 +133,25 @@ func (g *GuardedTool) Info(ctx context.Context) (*schema.ToolInfo, error) {
 }
 
 func (g *GuardedTool) validate(ctx context.Context) error {
-	if g.registry != nil {
-		if err := g.registry.ValidateEntry(g.Entry); err != nil {
+	rc, _ := RunContextFrom(ctx)
+	if rc != nil && rc.FullAccess != nil {
+		if rc.ValidateWorkspace == nil {
+			return errFullAccessScope
+		}
+		if err := rc.ValidateWorkspace(ctx); err != nil {
+			rc.FullAccess.Revoke()
 			return err
 		}
 	}
-	if rc, ok := RunContextFrom(ctx); ok && rc != nil && rc.ValidateWorkspace != nil {
+	if g.registry != nil {
+		if err := g.registry.ValidateEntry(g.Entry); err != nil {
+			if rc != nil && rc.FullAccess != nil {
+				rc.FullAccess.Revoke()
+			}
+			return err
+		}
+	}
+	if rc != nil && rc.FullAccess == nil && rc.ValidateWorkspace != nil {
 		return rc.ValidateWorkspace(ctx)
 	}
 	return nil
@@ -144,11 +160,11 @@ func (g *GuardedTool) validate(ctx context.Context) error {
 // ExecuteGuarded 执行链：PreToolHook → 审批 → 原工具。
 // GuardedTool 与 PTC 桥共用此逻辑（单一事实来源）。
 func ExecuteGuarded(ctx context.Context, e Entry, argsJSON string, preHook PreToolHook) (string, error) {
-	out, _, err := executeGuarded(ctx, e, argsJSON, preHook, nil)
+	out, _, err := executeGuarded(ctx, e, argsJSON, preHook, nil, nil)
 	return out, err
 }
 
-func executeGuarded(ctx context.Context, e Entry, argsJSON string, preHook PreToolHook, validate func(context.Context) error) (string, bool, error) {
+func executeGuarded(ctx context.Context, e Entry, argsJSON string, preHook PreToolHook, validate func(context.Context) error, registry *Registry) (string, bool, error) {
 	if err := ctx.Err(); err != nil {
 		return "", false, err
 	}
@@ -160,10 +176,33 @@ func executeGuarded(ctx context.Context, e Entry, argsJSON string, preHook PreTo
 	reject := func(err error) (string, bool, error) {
 		return fmt.Sprintf("[工具调用已拒绝] %v", err), false, nil
 	}
+	if rc.FullAccess != nil && !rc.FullAccess.matches(rc) {
+		return reject(errFullAccessScope)
+	}
 	if validate != nil {
 		if err := validate(ctx); err != nil {
 			return reject(err)
 		}
+	}
+	if rc.FullAccess != nil {
+		if preHook != nil {
+			return reject(fmt.Errorf("完全访问不允许运行 Hook"))
+		}
+		callCtx, finish, err := rc.Approval.admitFullAccess(ctx, rc, registry, e)
+		if err != nil {
+			return reject(err)
+		}
+		defer finish()
+		if _, err := FullAccessInvocation(callCtx, e.Name); err != nil {
+			return reject(err)
+		}
+		if rc.MarkFullAccessUnverified != nil && (e.Name == "shell_exec" || e.Name == "web_fetch") {
+			if err := rc.MarkFullAccessUnverified(callCtx); err != nil {
+				return reject(fmt.Errorf("无法保存完全访问的操作结果"))
+			}
+		}
+		out, err := e.Tool.InvokableRun(callCtx, argsJSON)
+		return out, true, err
 	}
 
 	if preHook != nil {
@@ -178,6 +217,9 @@ func executeGuarded(ctx context.Context, e Entry, argsJSON string, preHook PreTo
 	}
 
 	if NeedsApproval(rc.PermissionMode, e.Risk) {
+		if rc.Approval == nil {
+			return "[工具调用已拒绝] 审批服务不可用", false, nil
+		}
 		source := ApprovalSource{
 			ProjectID: rc.ProjectID, ConversationID: rc.ConversationID, RunID: rc.RunID, MessageID: rc.MessageID,
 			Workspace: rc.Workspace, WorkspaceMode: rc.WorkspaceMode,
@@ -206,7 +248,10 @@ func executeGuarded(ctx context.Context, e Entry, argsJSON string, preHook PreTo
 
 // InvokableRun 执行链：ExecuteGuarded（Hook→审批→执行）→ PostToolHook。
 func (g *GuardedTool) InvokableRun(ctx context.Context, argumentsInJSON string, opts ...tool.Option) (string, error) {
-	out, executed, err := executeGuarded(ctx, g.Entry, argumentsInJSON, g.preHook, g.validate)
+	if rc, _ := RunContextFrom(ctx); rc != nil && rc.FullAccess != nil && g.postHook != nil {
+		return "[工具调用已拒绝] 完全访问不允许运行 Hook", nil
+	}
+	out, executed, err := executeGuarded(ctx, g.Entry, argumentsInJSON, g.preHook, g.validate, g.registry)
 	if executed && g.postHook != nil && ctx.Err() == nil && g.validate(ctx) == nil {
 		g.postHook(ctx, g.Name, json.RawMessage(argumentsInJSON), out, err)
 	}

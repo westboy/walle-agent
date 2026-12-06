@@ -45,7 +45,8 @@ type Entry struct {
 	Disabled    bool
 	Tool        tool.InvokableTool
 
-	Revision uint64
+	Revision          uint64
+	fullAccessBuiltin bool
 }
 
 // Registry 工具注册表。
@@ -64,11 +65,22 @@ func NewRegistry() *Registry {
 
 // Register 注册工具；同名覆盖，Risk 缺省 low。
 func (r *Registry) Register(e Entry) error {
+	e.fullAccessBuiltin = false
 	return r.register(e, true)
 }
 
 // RegisterUnique 注册扩展工具，防止同名扩展改变已有工具的权限和行为。
 func (r *Registry) RegisterUnique(e Entry) error {
+	e.fullAccessBuiltin = false
+	return r.register(e, false)
+}
+
+// RegisterFullAccessBuiltin 供应用装配已知内置实现。扩展注册无法保留此标记。
+func (r *Registry) RegisterFullAccessBuiltin(e Entry) error {
+	if !IsFullAccessBuiltinName(e.Name) {
+		return fmt.Errorf("工具 %q 不支持完全访问", e.Name)
+	}
+	e.fullAccessBuiltin = true
 	return r.register(e, false)
 }
 
@@ -125,6 +137,10 @@ func (r *Registry) SetEnabled(name string, enabled bool) {
 func (r *Registry) ValidateEntry(snapshot Entry) error {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
+	return r.validateEntryLocked(snapshot)
+}
+
+func (r *Registry) validateEntryLocked(snapshot Entry) error {
 	current, ok := r.entries[snapshot.Name]
 	if !ok {
 		return ErrToolRemoved
@@ -132,7 +148,7 @@ func (r *Registry) ValidateEntry(snapshot Entry) error {
 	if current.Disabled {
 		return ErrToolDisabled
 	}
-	if current.Revision != snapshot.Revision || current.Identity != snapshot.Identity || current.Version != snapshot.Version || current.Risk != snapshot.Risk {
+	if current.Revision != snapshot.Revision || current.Identity != snapshot.Identity || current.Version != snapshot.Version || current.Risk != snapshot.Risk || current.fullAccessBuiltin != snapshot.fullAccessBuiltin {
 		return ErrToolChanged
 	}
 	return nil
@@ -312,6 +328,21 @@ func (r *Registry) SnapshotWhitelist(whitelist []string) ([]Entry, error) {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out, nil
+}
+
+// SnapshotFullAccessTools 返回预设允许且来自应用内置注册的完全访问工具。
+func (r *Registry) SnapshotFullAccessTools(whitelist []string) ([]Entry, error) {
+	entries, err := r.SnapshotWhitelist(whitelist)
+	if err != nil {
+		return nil, err
+	}
+	selected := entries[:0]
+	for _, entry := range entries {
+		if entry.fullAccessBuiltin {
+			selected = append(selected, entry)
+		}
+	}
+	return selected, nil
 }
 
 // RiskOf 返回工具风险级（未注册默认 high——未知工具从严）。

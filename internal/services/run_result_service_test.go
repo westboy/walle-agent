@@ -6,9 +6,11 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"walle-agent/internal/artifact"
 	"walle-agent/internal/eventbus"
+	"walle-agent/internal/events"
 	"walle-agent/internal/storage"
 	"walle-agent/internal/tools"
 	"walle-agent/internal/tools/builtin"
@@ -181,9 +183,13 @@ func TestRunResultServiceReadsActualShellEvidenceWithoutTrajectory(t *testing.T)
 	}
 	trajRepo := storage.NewTrajectoryRepo(db)
 	service := NewRunResultService(runRepo, resultRepo, storage.NewArtifactRepo(db), storage.NewMessageRepo(db), trajRepo, planRepo, storage.NewWorkItemRepo(db))
+	bus := eventbus.New(8)
+	approval := tools.NewApprovalManager(bus)
+	approvalEvents, unsubscribe := bus.Subscribe("chat:event")
+	defer unsubscribe()
 	runContext := &tools.RunContext{
 		ConversationID: conversation.ID, RunID: runID, Workspace: workspace, WorkspaceBound: true,
-		PermissionMode: tools.PermAuto,
+		PermissionMode: tools.PermAuto, Approval: approval,
 		Verification: &tools.RunVerification{
 			PlanID: chain.ID, Version: 1, FinishContext: ctx,
 			Commands: map[string]string{
@@ -193,8 +199,28 @@ func TestRunResultServiceReadsActualShellEvidenceWithoutTrajectory(t *testing.T)
 		},
 	}
 	shell := runEvidenceShell(t, workspace, resultRepo)
-	invocation := tools.WithRunContext(ctx, runContext)
-	if _, err := shell.InvokableRun(invocation, `{"command":"echo mismatched > rejected-marker.txt","validationItemId":"success"}`); err == nil {
+	invocationCtx, cancelInvocation := context.WithTimeout(ctx, 10*time.Second)
+	defer cancelInvocation()
+	invocation := tools.WithRunContext(invocationCtx, runContext)
+	validationErr := make(chan error, 1)
+	go func() {
+		_, err := shell.InvokableRun(invocation, `{"command":"echo mismatched > rejected-marker.txt","validationItemId":"success"}`)
+		validationErr <- err
+	}()
+	select {
+	case value := <-approvalEvents:
+		event := value.(events.StreamEvent)
+		if event.Type != events.EventInterrupt || event.RunID != runID {
+			t.Fatalf("unexpected shell approval event: %+v", event)
+		}
+		request := event.Payload.(tools.ApprovalRequest)
+		if err := approval.Resolve(request.ToolCallID, tools.ApprovalDecision{Allow: true, Remember: true}); err != nil {
+			t.Fatal(err)
+		}
+	case <-invocationCtx.Done():
+		t.Fatal("high-risk shell did not request approval")
+	}
+	if err := <-validationErr; err == nil {
 		t.Fatal("shell accepted a different command for the confirmed item")
 	}
 	if _, err := shell.InvokableRun(invocation, `{"command":"echo evidence-fixture","validationItemId":"success"}`); err != nil {

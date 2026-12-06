@@ -22,11 +22,20 @@ export function CancelRun(runID: string): $CancellablePromise<void> {
 }
 
 /**
+ * ConfirmFullAccess presents the frozen native confirmation and admits its sole Run on approval.
+ */
+export function ConfirmFullAccess(preparationID: string): $CancellablePromise<$models.SendResult | null> {
+    return $Call.ByID(338208643, preparationID).then(($result: any) => {
+        return $$createType1($result);
+    });
+}
+
+/**
  * CreateConversation 创建会话。presetID 为空时使用标准预设。
  */
 export function CreateConversation(modelRef: string, presetID: string): $CancellablePromise<$models.ConversationDTO | null> {
     return $Call.ByID(632766939, modelRef, presetID).then(($result: any) => {
-        return $$createType1($result);
+        return $$createType3($result);
     });
 }
 
@@ -38,6 +47,13 @@ export function DeleteConversation(id: string): $CancellablePromise<void> {
 }
 
 /**
+ * FullAccessAvailable reports whether the native desktop route has been enabled.
+ */
+export function FullAccessAvailable(): $CancellablePromise<boolean> {
+    return $Call.ByID(2993993434);
+}
+
+/**
  * IsGenerating 返回会话是否正在生成。
  */
 export function IsGenerating(conversationID: string): $CancellablePromise<boolean> {
@@ -45,11 +61,20 @@ export function IsGenerating(conversationID: string): $CancellablePromise<boolea
 }
 
 /**
+ * ListActiveFullAccess lists currently authorized Runs for a conversation or all active conversations.
+ */
+export function ListActiveFullAccess(conversationID: string): $CancellablePromise<$models.FullAccessRunDTO[]> {
+    return $Call.ByID(765690105, conversationID).then(($result: any) => {
+        return $$createType5($result);
+    });
+}
+
+/**
  * ListConversations 返回会话列表（置顶优先、时间倒序）。
  */
 export function ListConversations(): $CancellablePromise<$models.ConversationDTO[]> {
     return $Call.ByID(2281092700).then(($result: any) => {
-        return $$createType2($result);
+        return $$createType6($result);
     });
 }
 
@@ -58,7 +83,16 @@ export function ListConversations(): $CancellablePromise<$models.ConversationDTO
  */
 export function ListMessages(conversationID: string): $CancellablePromise<$models.MessageDTO[]> {
     return $Call.ByID(1647682700, conversationID).then(($result: any) => {
-        return $$createType4($result);
+        return $$createType8($result);
+    });
+}
+
+/**
+ * PrepareFullAccess freezes the message and its verified execution context for confirmation.
+ */
+export function PrepareFullAccess(input: $models.FullAccessInput): $CancellablePromise<$models.FullAccessPreviewDTO | null> {
+    return $Call.ByID(3981157376, input).then(($result: any) => {
+        return $$createType10($result);
     });
 }
 
@@ -77,13 +111,29 @@ export function ResolveApproval(toolCallID: string, allow: boolean, remember: bo
 }
 
 /**
+ * RevokeFullAccess removes this Run's authority before asking it to stop.
+ */
+export function RevokeFullAccess(runID: string): $CancellablePromise<void> {
+    return $Call.ByID(456291941, runID);
+}
+
+/**
  * SendMessage 发送用户消息并触发流式生成。
  * 同步返回消息 ID，后续流式事件通过 chat:event 推送。
- * presetID 为空时使用标准预设；reasoningEffort 为空时使用模型默认强度。
+ * 未指定审批档位时沿用所选预设的默认审批规则。
  */
 export function SendMessage(conversationID: string, content: string, modelRef: string, presetID: string, reasoningEffort: string): $CancellablePromise<$models.SendResult | null> {
     return $Call.ByID(3546385141, conversationID, content, modelRef, presetID, reasoningEffort).then(($result: any) => {
-        return $$createType6($result);
+        return $$createType1($result);
+    });
+}
+
+/**
+ * SendMessageWithApproval 为本轮对话选择审批档位，不修改会话或预设的默认值。
+ */
+export function SendMessageWithApproval(conversationID: string, content: string, modelRef: string, presetID: string, reasoningEffort: string, approvalMode: string): $CancellablePromise<$models.SendResult | null> {
+    return $Call.ByID(1006804770, conversationID, content, modelRef, presetID, reasoningEffort, approvalMode).then(($result: any) => {
+        return $$createType1($result);
     });
 }
 
@@ -94,11 +144,22 @@ export function SetConversationPinned(id: string, pinned: boolean): $Cancellable
     return $Call.ByID(636085305, id, pinned);
 }
 
+/**
+ * SetConversationPreset 保存会话默认执行预设，单次审批选择仍只作用于 Run。
+ */
+export function SetConversationPreset(conversationID: string, presetID: string): $CancellablePromise<void> {
+    return $Call.ByID(2973594616, conversationID, presetID);
+}
+
 // Private type creation functions
-const $$createType0 = $models.ConversationDTO.createFrom;
+const $$createType0 = $models.SendResult.createFrom;
 const $$createType1 = $Create.Nullable($$createType0);
-const $$createType2 = $Create.Array($$createType0);
-const $$createType3 = $models.MessageDTO.createFrom;
-const $$createType4 = $Create.Array($$createType3);
-const $$createType5 = $models.SendResult.createFrom;
-const $$createType6 = $Create.Nullable($$createType5);
+const $$createType2 = $models.ConversationDTO.createFrom;
+const $$createType3 = $Create.Nullable($$createType2);
+const $$createType4 = $models.FullAccessRunDTO.createFrom;
+const $$createType5 = $Create.Array($$createType4);
+const $$createType6 = $Create.Array($$createType2);
+const $$createType7 = $models.MessageDTO.createFrom;
+const $$createType8 = $Create.Array($$createType7);
+const $$createType9 = $models.FullAccessPreviewDTO.createFrom;
+const $$createType10 = $Create.Nullable($$createType9);

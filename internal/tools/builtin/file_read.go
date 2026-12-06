@@ -19,7 +19,7 @@ const (
 )
 
 type fileReadInput struct {
-	Path   string `json:"path" jsonschema_description:"文件路径（相对 workspace 或绝对路径，必须在 workspace 内）"`
+	Path   string `json:"path" jsonschema_description:"文件路径（相对工作区或绝对路径；项目外绝对路径需要本轮完全访问授权）"`
 	Offset int    `json:"offset" jsonschema_description:"起始行号（从 1 开始，默认 1）"`
 	Limit  int    `json:"limit" jsonschema_description:"读取行数上限（默认 500，最大 2000）"`
 }
@@ -28,13 +28,13 @@ type fileReadInput struct {
 // NewFileRead 创建 file_read 工具（低风险）：带行号读取文本文件，支持分段，输出限长。
 func NewFileRead(workspace string) (tool.InvokableTool, error) {
 	return utils.InferTool("file_read", "读取文本文件内容，返回带行号的文本。大文件用 offset/limit 分段读取。", func(ctx context.Context, in fileReadInput) (string, error) {
-		root, rel, err := tools.OpenWorkspacePath(ctx, workspace, in.Path)
+		target, err := tools.OpenFileToolPath(ctx, "file_read", workspace, in.Path)
 		if err != nil {
 			return "", err
 		}
-		defer root.Close()
-		data, err := root.ReadFile(rel)
-		if err := tools.ObserveWorkspaceFile(ctx, rel, data, err); err != nil {
+		defer target.Close()
+		data, err := target.ReadFile(ctx, target.Relative)
+		if err := tools.ObserveWorkspaceFile(ctx, target.Relative, data, err); err != nil {
 			return "", fmt.Errorf("read file: %w", err)
 		}
 		if isBinary(data) {

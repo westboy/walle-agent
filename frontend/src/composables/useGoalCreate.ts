@@ -1,4 +1,4 @@
-/* useGoalCreate：把用户打开目标弹窗时的模型与模式一并传递。 */
+/* useGoalCreate：把打开目标弹窗时的执行配置一并传递。 */
 import { shallowRef } from 'vue'
 
 export interface GoalSelection {
@@ -7,6 +7,8 @@ export interface GoalSelection {
   presetLabel: string
   modelRef: string
   modelLabel: string
+  approvalMode: string
+  effectiveApprovalMode: string
 }
 
 const openRequest = shallowRef<GoalSelection | null>(null)

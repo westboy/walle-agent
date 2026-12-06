@@ -1,64 +1,64 @@
-/* AssistantMessage：助手消息。左侧执行步骤时间线 + 右侧 Markdown 正文，
- * 流式思考/工具调用/子任务统一在时间线中展示。 */
+/* AssistantMessage：正文独占会话列，执行过程按需展开。 */
 <template>
-  <div v-if="message.status === 'streaming' || hasBody" class="msg assistant" :class="{ error: message.status === 'error' }" :data-run-id="message.runId">
-    <div class="assistant-layout">
-      <ExecutionTimeline
-        v-if="hasTimeline"
-        :thinking-text="hasVisibleThinking ? thinkingText : ''"
-        :tool-list="toolList"
-        :subagents="subagentList"
-        :run-id="message.runId"
-      />
-      <div class="assistant-main">
-        <div v-if="message.status === 'streaming' || message.status === 'cancelled' || message.status === 'error' || usage" class="meta">
-          <span v-if="message.status === 'streaming'" class="status streaming">生成中…</span>
-          <span v-else-if="message.status === 'cancelled'" class="status cancelled">已取消</span>
-          <span v-else-if="message.status === 'error'" class="status error">出错了</span>
-          <span v-if="usage" class="usage">{{ usage.inputTokens + usage.outputTokens }} tokens</span>
-        </div>
+  <div v-show="message.status === 'streaming' || hasBody" class="msg assistant" :class="{ error: message.status === 'error' }" :data-run-id="message.runId">
+    <ExecutionTimeline
+      v-if="hasTimeline"
+      :thinking-text="hasVisibleThinking ? thinkingText : ''"
+      :tool-list="toolList"
+      :subagents="subagentList"
+      :conversation-id="conversationId"
+      :run-id="message.runId"
+      :running="message.status === 'streaming'"
+      :elapsed-ms="elapsedMs"
+      @visibility-change="executionVisible = $event"
+      @view-run="openRun"
+    />
+    <div v-if="showStreamStatus || message.status === 'cancelled' || message.status === 'error' || usage" class="meta">
+      <span v-if="showStreamStatus" class="status streaming">生成中…</span>
+      <span v-else-if="message.status === 'cancelled'" class="status cancelled">已取消</span>
+      <span v-else-if="message.status === 'error'" class="status error">出错了</span>
+      <span v-if="usage" class="usage">{{ usage.inputTokens + usage.outputTokens }} tokens</span>
+    </div>
 
-        <div v-if="hasText" class="content markdown-body" v-html="rendered"></div>
-        <div v-else-if="message.status === 'streaming'" class="content-skeleton" aria-label="正在生成回答">
-          <span></span><span></span><span></span>
-        </div>
-        <span v-if="message.status === 'streaming' && hasText" class="w-cursor"></span>
+    <div v-if="hasText" class="content markdown-body" v-html="rendered"></div>
+    <div v-else-if="showStreamStatus" class="content-skeleton" aria-label="正在生成回答">
+      <span></span><span></span><span></span>
+    </div>
+    <span v-if="message.status === 'streaming' && hasText" class="stream-spinner" aria-hidden="true"></span>
 
-        <div v-if="message.status === 'error'" class="error-box">
-          <p>{{ errorText }}</p>
-        </div>
+    <div v-if="message.status === 'error'" class="error-box">
+      <p>{{ errorText }}</p>
+    </div>
 
-        <div class="message-actions">
-          <span class="message-time">{{ formattedTime }}</span>
-          <n-button quaternary size="tiny" title="复制" :disabled="!hasText" @click="copyText">
-            <template #icon><Icon name="copy" /></template>
-          </n-button>
-          <n-button v-if="message.runId" quaternary size="tiny" title="查看执行详情" @click="openExecution">
-            <template #icon><Icon name="activity" /></template>
-          </n-button>
-          <n-button quaternary size="tiny" title="分支（尚未实现）" disabled>
-            <template #icon><Icon name="git" /></template>
-          </n-button>
-          <n-button
-            quaternary
-            size="tiny"
-            :title="feedback === 'up' ? '取消有用' : '有用'"
-            :type="feedback === 'up' ? 'primary' : 'tertiary'"
-            @click="toggleFeedback('up')"
-          >
-            <template #icon><Icon name="thumb-up" /></template>
-          </n-button>
-          <n-button
-            quaternary
-            size="tiny"
-            :title="feedback === 'down' ? '取消没用' : '没用'"
-            :type="feedback === 'down' ? 'primary' : 'tertiary'"
-            @click="toggleFeedback('down')"
-          >
-            <template #icon><Icon name="thumb-down" /></template>
-          </n-button>
-        </div>
-      </div>
+    <div v-if="hasBody" class="message-actions">
+      <span class="message-time">{{ formattedTime }}</span>
+      <n-button quaternary size="tiny" title="复制" :disabled="!hasText" @click="copyText">
+        <template #icon><Icon name="copy" /></template>
+      </n-button>
+      <n-button v-if="message.runId" quaternary size="tiny" title="查看执行详情" @click="openRun(message.runId)">
+        <template #icon><Icon name="activity" /></template>
+      </n-button>
+      <n-button quaternary size="tiny" title="分支（尚未实现）" disabled>
+        <template #icon><Icon name="git" /></template>
+      </n-button>
+      <n-button
+        quaternary
+        size="tiny"
+        :title="feedback === 'up' ? '取消有用' : '有用'"
+        :type="feedback === 'up' ? 'primary' : 'tertiary'"
+        @click="toggleFeedback('up')"
+      >
+        <template #icon><Icon name="thumb-up" /></template>
+      </n-button>
+      <n-button
+        quaternary
+        size="tiny"
+        :title="feedback === 'down' ? '取消没用' : '没用'"
+        :type="feedback === 'down' ? 'primary' : 'tertiary'"
+        @click="toggleFeedback('down')"
+      >
+        <template #icon><Icon name="thumb-down" /></template>
+      </n-button>
     </div>
   </div>
 </template>
@@ -73,11 +73,18 @@ import { useConversationStore } from '@/stores/conversation'
 import { useWorkspaceStore } from '@/stores/workspace'
 import type { MessageDTO } from '@/api'
 
-const props = defineProps<{ message: MessageDTO }>()
+const props = defineProps<{ message: MessageDTO; conversationId: string | null }>()
 const store = useConversationStore()
 const workspaceStore = useWorkspaceStore()
 const messageApi = useMessage()
 const streamState = computed(() => store.streaming[props.message.id])
+const executionVisible = ref(false)
+const showStreamStatus = computed(() => props.message.status === 'streaming' && !executionVisible.value)
+const elapsedMs = computed(() => {
+  if (!props.message.runId) return undefined
+  const metrics = store.getRunMetrics(props.conversationId, props.message.runId)
+  return metrics?.running ? undefined : metrics?.elapsedMs
+})
 
 // 流式时用 store buffer（rAF flush 后的内容），完成后用落库 parts
 const rawText = computed(() => {
@@ -88,15 +95,14 @@ const rawText = computed(() => {
 })
 const rendered = computed(() => renderMarkdown(rawText.value))
 // 零宽字符不算可见内容，避免空消息渲染出空白卡片
-const visibleText = (s: string) => s.replace(/[\u200B-\u200D\uFEFF]/g, '').trim()
-const hasText = computed(() => visibleText(rawText.value).length > 0)
+const visibleText = /[^\s\u200B-\u200D\uFEFF]/
+const hasText = computed(() => visibleText.test(rawText.value))
 
 const thinkingText = computed(() => {
   const live = store.thinking[props.message.id]?.buffer ?? ''
-  const persisted = props.message.parts.filter((p) => p.type === 'thinking').map((p) => p.content).join('')
-  return live || persisted
+  return live || props.message.parts.filter((p) => p.type === 'thinking').map((p) => p.content).join('')
 })
-const hasVisibleThinking = computed(() => visibleText(thinkingText.value).length > 0)
+const hasVisibleThinking = computed(() => visibleText.test(thinkingText.value))
 
 const toolList = computed(() => store.toolCalls[props.message.id] ?? [])
 
@@ -112,14 +118,16 @@ const errorText = computed(() => {
   return streamState.value?.error ?? '生成失败'
 })
 
-// 完成后没有任何可见内容的消息不渲染，避免空白卡片；流式消息保留骨架屏
+// 轨迹回查可以让只有工具操作的历史回复重新显示。
 const hasBody = computed(
   () =>
     hasText.value ||
     hasVisibleThinking.value ||
     toolList.value.length > 0 ||
     subagentList.value.length > 0 ||
-    props.message.status === 'error',
+    executionVisible.value ||
+    props.message.status === 'error' ||
+    props.message.status === 'cancelled',
 )
 
 const formattedTime = computed(() => {
@@ -149,8 +157,8 @@ function toggleFeedback(value: 'up' | 'down') {
   messageApi.success(feedback.value ? '已记录反馈' : '已取消反馈')
 }
 
-function openExecution() {
-  if (props.message.runId) workspaceStore.openRun(props.message.runId)
+function openRun(runId: string): void {
+  if (runId) workspaceStore.openRun(runId)
 }
 
 // 复制整条回答的纯文本（代码块复制由 useMarkdown 的全局委托处理）
@@ -168,6 +176,7 @@ async function copyText() {
 
 <style scoped>
 .msg {
+  min-width: 0;
   margin-bottom: var(--w-space-4);
   padding: var(--w-space-1) 0;
   background: transparent;
@@ -200,18 +209,20 @@ async function copyText() {
 .message-actions :deep(.n-button) { color: var(--w-color-text-3); }
 .message-actions :deep(.n-button:hover:not(:disabled)) { color: var(--w-color-primary); }
 .message-actions :deep(.n-button:disabled) { opacity: 0.35; }
-.assistant-layout { min-width: 0; }
-.assistant-layout:has(.execution-timeline) {
-  display: grid;
-  grid-template-columns: 260px minmax(0, 1fr);
-  gap: var(--w-space-6);
-  align-items: start;
-}
-.assistant-main { min-width: 0; }
-@media (max-width: 1200px) {
-  .assistant-layout:has(.execution-timeline) { grid-template-columns: minmax(0, 1fr); gap: var(--w-space-3); }
-}
 .content { font-size: var(--w-font-size-lg); line-height: var(--w-line-height); }
+.stream-spinner {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  margin-left: 2px;
+  border: 1.5px solid var(--w-color-border);
+  border-top-color: var(--w-color-primary);
+  border-radius: 50%;
+  vertical-align: text-bottom;
+  animation: stream-spinner-turn 0.9s linear infinite;
+}
+@keyframes stream-spinner-turn { to { transform: rotate(360deg); } }
+
 /* 流式无正文时的轻量骨架屏，避免留下空白卡片 */
 .content-skeleton {
   display: flex; flex-direction: column; gap: var(--w-space-2);
@@ -233,6 +244,7 @@ async function copyText() {
   100% { background-position: 0 50%; }
 }
 @media (prefers-reduced-motion: reduce) {
+  .stream-spinner,
   .content-skeleton span { animation: none; }
 }
 .msg.error .content { border-left: 3px solid var(--w-color-danger); padding-left: var(--w-space-3); }

@@ -24,7 +24,9 @@
     <template v-if="displayVersion">
       <div class="plan-meta">
         <span class="plan-workspace" :title="displayVersion.workspacePath">{{ displayVersion.workspacePath }}</span>
-        <span v-if="config.modelRef" class="plan-config">{{ config.modelRef }} · {{ config.presetId }} · {{ config.permissionMode }}</span>
+        <span v-if="config.modelRef" class="plan-config">
+          {{ config.modelRef }} · {{ config.presetId }} · {{ approvalModeLabel(config.permissionMode) }}
+        </span>
       </div>
 
       <section v-if="structured.goal" class="plan-section">
@@ -85,6 +87,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import type { PlanDTO } from '@/api'
+import { approvalModeLabel } from '@/composables/approvalLabels'
 import Icon from './Icon.vue'
 
 const props = defineProps<{ plan: PlanDTO; busy?: boolean }>()

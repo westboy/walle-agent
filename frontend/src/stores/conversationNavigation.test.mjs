@@ -1,0 +1,292 @@
+import assert from 'node:assert/strict'
+import { registerHooks } from 'node:module'
+import { extname } from 'node:path'
+import test from 'node:test'
+import { createPinia, setActivePinia } from 'pinia'
+
+const api = { ChatService: {}, ProjectService: {}, Events: {} }
+const mockApi = `export const { ChatService, ProjectService, Events } = globalThis[Symbol.for('walle.navigation.tests')];
+  export const CompareService = {}, SkillService = {}, Dialogs = {}, ConfigService = {};`
+globalThis[Symbol.for('walle.navigation.tests')] = api
+const hooks = registerHooks({
+  resolve(specifier, context, next) {
+    if (specifier === '@/api') {
+      return { url: `data:text/javascript,${encodeURIComponent(mockApi)}`, shortCircuit: true }
+    }
+    if (specifier.startsWith('./') && !extname(specifier) && context.parentURL?.includes('/src/stores/')) {
+      return next(`${specifier}.ts`, context)
+    }
+    return next(specifier, context)
+  },
+})
+const { useConversationStore } = await import('./conversation.ts')
+const { useProjectStore } = await import('./project.ts')
+hooks.deregister()
+delete globalThis[Symbol.for('walle.navigation.tests')]
+
+function row(id, projectId = '', { pinned = false, day = 1, workspaceMode = 'unbound' } = {}) {
+  return { id, projectId, pinned, updatedAt: new Date(Date.UTC(2026, 0, day)).toISOString(), workspaceMode }
+}
+
+function setup(rows, projects) {
+  setActivePinia(createPinia())
+  api.ChatService.ListConversations = async () => rows
+  api.ChatService.ListMessages = async () => []
+  api.ProjectService.ListProjects = async () => projects
+  return { conversations: useConversationStore(), projects: useProjectStore() }
+}
+
+function visibleIds(conversations) {
+  return conversations.visibleConversations.map(({ id }) => id)
+}
+
+test('startup waits for open projects and selects the first shared visible row', async () => {
+  const rows = [
+    row('closed', 'closed-project', { pinned: true, day: 9 }),
+    row('unknown', 'unknown-project', { pinned: true, day: 8 }),
+    row('recent', '', { day: 3, workspaceMode: 'bound' }),
+    row('pinned', 'open-project', { pinned: true }),
+    row('old'),
+  ]
+  const { conversations } = setup(rows, [])
+  const ready = Promise.withResolvers()
+  const requested = Promise.withResolvers()
+  api.ProjectService.ListProjects = () => {
+    requested.resolve()
+    return ready.promise
+  }
+  const loading = conversations.loadConversations()
+  await requested.promise
+  assert.equal(conversations.activeId, null)
+  ready.resolve([{ id: 'open-project', closed: false }, { id: 'closed-project', closed: true }])
+  await loading
+  assert.deepEqual(visibleIds(conversations), ['pinned', 'recent', 'old'])
+  assert.equal(conversations.activeId, 'pinned')
+  assert.ok(conversations.conversations.some(({ id }) => id === 'closed'))
+})
+
+test('explicit navigation while projects load keeps a hidden conversation selected', async () => {
+  const { conversations } = setup([row('hidden', 'closed-project'), row('visible')], [])
+  const ready = Promise.withResolvers()
+  const requested = Promise.withResolvers()
+  api.ProjectService.ListProjects = () => {
+    requested.resolve()
+    return ready.promise
+  }
+  const loading = conversations.loadConversations()
+  await requested.promise
+  await conversations.selectConversation('hidden')
+  ready.resolve([])
+  await loading
+  assert.equal(conversations.activeId, 'hidden')
+  assert.deepEqual(visibleIds(conversations), ['visible'])
+})
+
+test('closing the active project survives late refresh and deleting its active row chooses visible fallback', async () => {
+  const rows = [row('active', 'open-project', { pinned: true }), row('fallback', '', { day: 2 })]
+  const openProject = { id: 'open-project', closed: false }
+  const { conversations, projects } = setup(rows, [openProject])
+  await conversations.loadConversations()
+  assert.equal(conversations.activeId, 'active')
+  const staleProjectList = Promise.withResolvers()
+  api.ProjectService.ListProjects = () => staleProjectList.promise
+  api.ProjectService.CloseProject = async () => undefined
+  const projectRefresh = projects.load()
+  await projects.close(openProject.id)
+  staleProjectList.resolve([openProject])
+  await projectRefresh
+  assert.equal(conversations.activeId, 'active')
+  assert.deepEqual(visibleIds(conversations), ['fallback'])
+
+  const staleConversationList = Promise.withResolvers()
+  api.ChatService.ListConversations = () => staleConversationList.promise
+  api.ChatService.DeleteConversation = async () => undefined
+  const conversationRefresh = conversations.loadConversations()
+  await conversations.deleteConversation('active')
+  staleConversationList.resolve(rows)
+  await conversationRefresh
+  assert.equal(conversations.activeId, 'fallback')
+  assert.ok(conversations.conversations.every(({ id }) => id !== 'active'))
+})
+
+test('send recency, pin and conversation upsert survive list responses', async () => {
+  const rows = [row('recent', '', { day: 2 }), row('send')]
+  const { conversations } = setup(rows, [])
+  await conversations.loadConversations()
+  await conversations.selectConversation('send')
+  api.ChatService.SendMessage = async () => ({ runId: 'run', assistantMessageId: 'assistant' })
+  const previousWindow = globalThis.window
+  globalThis.window = { setTimeout() {} }
+  try {
+    await conversations.send('hi', 'p::m')
+  } finally {
+    if (previousWindow === undefined) delete globalThis.window
+    else globalThis.window = previousWindow
+  }
+
+  const staleConversationList = Promise.withResolvers()
+  api.ChatService.ListConversations = () => staleConversationList.promise
+  api.ChatService.SetConversationPinned = async () => undefined
+  const refresh = conversations.loadConversations()
+  conversations.upsertConversation(row('new'))
+  conversations.upsertConversation(row('new', '', { day: 3 }))
+  const pin = conversations.togglePin('recent', true)
+  await Promise.resolve()
+  const updatedRecent = row('recent', '', { day: 4 })
+  staleConversationList.resolve([updatedRecent, row('send')])
+  await Promise.all([refresh, pin])
+  assert.deepEqual(visibleIds(conversations), ['recent', 'send', 'new'])
+  assert.equal(conversations.visibleConversations[0].updatedAt, updatedRecent.updatedAt)
+})
+
+function subscribe(conversations) {
+  let handle
+  api.Events.On = (_topic, listener) => {
+    handle = listener
+    return () => { handle = undefined }
+  }
+  conversations.startListening()
+  return (conversationId, runId, seq, type, payload) => handle?.({
+    data: { conversationId, runId, messageId: `message-${runId}`, seq, type, payload, timestamp: Date.now() },
+  })
+}
+
+test('run metrics received before send acknowledgement stay scoped across conversation and message reloads', async () => {
+  const { conversations } = setup([row('chat-a'), row('chat-b')], [])
+  await conversations.loadConversations()
+  await conversations.selectConversation('chat-a')
+  const emit = subscribe(conversations)
+  const sent = Promise.withResolvers()
+  const request = Promise.withResolvers()
+  api.ChatService.SendMessage = () => {
+    sent.resolve()
+    return request.promise
+  }
+  const previousWindow = globalThis.window
+  globalThis.window = { setTimeout() {} }
+  try {
+    const sending = conversations.send('hi', 'p::m')
+    await sent.promise
+    const running = { source: 'chat', startedAtMs: 1000, running: true, elapsedMs: 500, firstReplyMs: 50, totalTokens: 38 }
+    emit('chat-a', 'run-a', 3, 'run_metrics', running)
+    emit('chat-a', 'run-a', 2, 'run_metrics', { ...running, totalTokens: 1 })
+    emit('chat-a', 'run-a', 3, 'run_metrics', { ...running, totalTokens: 1 })
+    emit('chat-b', 'compare-run', 1, 'run_metrics', { ...running, source: 'compare' })
+    assert.equal(conversations.getRunMetrics('chat-a', 'run-a').totalTokens, 38)
+    await conversations.selectConversation('chat-b')
+    assert.equal(conversations.getRunMetrics('chat-b', 'run-a'), null)
+    assert.equal(conversations.getRunMetrics('chat-b', null), null)
+    request.resolve({ runId: 'run-a', assistantMessageId: 'message-run-a' })
+    await sending
+
+    const final = { ...running, running: false, elapsedMs: 850, totalTokens: 41 }
+    emit('chat-a', 'run-a', 4, 'run_metrics', final)
+    emit('chat-a', 'run-a', 5, 'done', { status: 'done' })
+    await conversations.selectConversation('chat-a')
+    assert.deepEqual(conversations.getRunMetrics('chat-a', 'run-a'), final)
+  } finally {
+    conversations.stopListening()
+    if (previousWindow === undefined) delete globalThis.window
+    else globalThis.window = previousWindow
+  }
+})
+
+test('the terminal event stops pending metrics without allowing late snapshots to restart the timer', () => {
+  const { conversations } = setup([], [])
+  const emit = subscribe(conversations)
+  try {
+    const running = { source: 'plan_implementation', startedAtMs: 1200, running: true, elapsedMs: 500 }
+    emit('plan-chat', 'run-plan', 1, 'run_metrics', running)
+    emit('plan-chat', 'run-plan', 4, 'done', { status: 'cancelled' })
+    emit('plan-chat', 'run-plan', 2, 'run_metrics', { ...running, elapsedMs: 600 })
+    assert.equal(conversations.getRunMetrics('plan-chat', null).running, false)
+    assert.equal(conversations.getRunMetrics('plan-chat', null).elapsedMs, undefined)
+
+    const final = { ...running, running: false, elapsedMs: 700 }
+    emit('plan-chat', 'run-plan', 3, 'run_metrics', final)
+    assert.deepEqual(conversations.getRunMetrics('plan-chat', 'run-plan'), final)
+  } finally {
+    conversations.stopListening()
+  }
+})
+
+test('thinking text stays visible between frames and until the final message is loaded', async () => {
+  const { conversations } = setup([row('thinking-chat')], [])
+  await conversations.selectConversation('thinking-chat')
+  const frames = []
+  const previousRAF = globalThis.requestAnimationFrame
+  globalThis.requestAnimationFrame = (callback) => frames.push(callback)
+  let emit
+  api.Events.On = (_, handler) => {
+    emit = (type, seq, payload) => handler({
+      conversationId: 'thinking-chat', messageId: 'thinking-message', runId: 'thinking-run', type, seq, payload,
+    })
+    return () => {}
+  }
+  const persisted = Promise.withResolvers()
+  api.ChatService.ListMessages = () => persisted.promise
+  conversations.startListening()
+  try {
+    emit('thinking', 1, { text: '第一段' })
+    emit('thinking', 2, { text: '，第二段' })
+    assert.equal(frames.length, 1)
+    frames.shift()()
+    assert.equal(conversations.thinking['thinking-message'].buffer, '第一段，第二段')
+
+    emit('thinking', 3, { text: '，最后一段' })
+    assert.equal(conversations.thinking['thinking-message'].buffer, '第一段，第二段')
+    emit('done', 4, { status: 'done' })
+    assert.equal(conversations.thinking['thinking-message'].buffer, '第一段，第二段，最后一段')
+    emit('thinking', 2, { text: '，迟到的片段' })
+    frames.shift()()
+    assert.equal(conversations.thinking['thinking-message'].buffer, '第一段，第二段，最后一段')
+
+    persisted.resolve([{
+      id: 'thinking-message', runId: 'thinking-run', role: 'assistant', status: 'done',
+      parts: [{ type: 'thinking', content: '第一段，第二段，最后一段' }],
+    }])
+    await persisted.promise
+    assert.equal(conversations.thinking['thinking-message'], undefined)
+    assert.equal(conversations.messages['thinking-chat'][0].parts[0].content, '第一段，第二段，最后一段')
+  } finally {
+    conversations.stopListening()
+    if (previousRAF === undefined) delete globalThis.requestAnimationFrame
+    else globalThis.requestAnimationFrame = previousRAF
+  }
+})
+
+test('approval belongs to the conversation and stays independent of its Agent preset', async () => {
+  const { conversations } = setup([row('agent-a'), row('agent-b')], [])
+  await conversations.loadConversations()
+  await conversations.selectConversation('agent-a')
+  conversations.setApprovalMode('auto')
+  api.ChatService.SetConversationPreset = async (...args) => {
+    assert.deepEqual(args, ['agent-a', 'creator'])
+  }
+  await conversations.setConversationPreset('creator')
+  assert.equal(conversations.conversations.find(({ id }) => id === 'agent-a').presetId, 'creator')
+  assert.equal(conversations.activeApprovalMode, 'auto')
+
+  await conversations.selectConversation('agent-b')
+  assert.equal(conversations.activeApprovalMode, '')
+  await conversations.selectConversation('agent-a')
+  assert.equal(conversations.activeApprovalMode, 'auto')
+
+  let explicitCalls = 0
+  api.ChatService.SendMessageWithApproval = async (...args) => {
+    explicitCalls++
+    assert.deepEqual(args, ['agent-a', '检查现有工具', 'p::m', 'creator', '', 'auto'])
+    return { runId: 'approval-run', assistantMessageId: 'approval-message' }
+  }
+  const previousWindow = globalThis.window
+  globalThis.window = { setTimeout() {} }
+  try {
+    await conversations.send('检查现有工具', 'p::m', 'creator', '', conversations.activeApprovalMode)
+  } finally {
+    if (previousWindow === undefined) delete globalThis.window
+    else globalThis.window = previousWindow
+  }
+  assert.equal(explicitCalls, 1)
+  conversations.setApprovalMode('')
+  assert.equal(conversations.activeApprovalMode, '')
+})

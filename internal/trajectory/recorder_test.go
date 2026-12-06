@@ -96,6 +96,10 @@ func TestRecorderStopDrainsAcceptedEvents(t *testing.T) {
 			Payload: events.DeltaPayload{Text: "x"}, Timestamp: seq,
 		})
 	}
+	bus.Publish("chat:event", events.StreamEvent{
+		RunID: "run-drain", Seq: 4, Type: events.EventRunMetrics,
+		Payload: events.RunMetricsPayload{ElapsedMs: 100, TotalTokens: 10},
+	})
 	if err := rec.Stop(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -104,7 +108,36 @@ func TestRecorderStopDrainsAcceptedEvents(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(list) != 3 {
-		t.Fatalf("drained events = %d, want 3", len(list))
+		t.Fatalf("drained events = %d, want only 3 non-metric events", len(list))
+	}
+}
+
+func TestFullAccessRecorderOmitsSensitivePayloads(t *testing.T) {
+	rec, trajRepo, usageRepo := newTestRecorder(t, true)
+	bus := eventbus.New(64)
+	rec.Start(bus)
+	bus.Publish("chat:event", events.StreamEvent{
+		RunID: "run-full", Seq: 1, Type: events.EventToolCall, OmitDiagnostics: true,
+		Payload: map[string]any{"input": "private command arguments"},
+	})
+	bus.Publish("chat:event", events.StreamEvent{
+		RunID: "run-full", Seq: 2, Type: events.EventDelta, OmitDiagnostics: true,
+		Payload: events.DeltaPayload{Text: "private file content"},
+	})
+	bus.Publish("chat:event", events.StreamEvent{
+		RunID: "run-full", Seq: 3, Type: events.EventUsage, OmitDiagnostics: true,
+		Payload: events.UsagePayload{InputTokens: 10, OutputTokens: 5, ProviderID: "p", Model: "m"},
+	})
+	if err := rec.Stop(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	list, err := trajRepo.ListByRun(t.Context(), "run-full")
+	if err != nil || len(list) != 1 || list[0].Type != string(events.EventUsage) {
+		t.Fatalf("expected usage metadata only: %+v, %v", list, err)
+	}
+	input, output, err := usageRepo.SumByRunIDs(t.Context(), []string{"run-full"})
+	if err != nil || input != 10 || output != 5 {
+		t.Fatalf("usage sum = %d/%d, %v", input, output, err)
 	}
 }
 

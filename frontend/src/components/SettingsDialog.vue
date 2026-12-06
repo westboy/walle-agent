@@ -102,7 +102,7 @@ const navGroups: { label: string; items: { key: SettingsCategory; label: string;
       { key: 'im', label: 'IM 远程', icon: 'radio' },
       { key: 'usage', label: '用量与成本', icon: 'chart' },
       { key: 'memory', label: '跨会话记忆', icon: 'brain' },
-      { key: 'presets', label: '运行模式预设', icon: 'layers' },
+      { key: 'presets', label: 'Agent 预设', icon: 'layers' },
       { key: 'trajectory', label: '数据与轨迹', icon: 'activity' },
     ],
   },

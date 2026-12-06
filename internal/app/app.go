@@ -32,7 +32,6 @@ import (
 	"walle-agent/internal/mcp"
 	"walle-agent/internal/memory"
 	"walle-agent/internal/notify"
-	"walle-agent/internal/plan"
 	"walle-agent/internal/plugin"
 	"walle-agent/internal/provider"
 	"walle-agent/internal/ptc"
@@ -81,10 +80,11 @@ type App struct {
 	services []application.Service
 
 	// 后台服务：New 只构造不启动，Start 统一在 Run 内调用（headless 不启动）。
-	mcpManager *mcp.Manager
-	scheduler  *task.Scheduler
-	imManager  *remote.Manager
-	recorder   *trajectory.Recorder
+	mcpManager  *mcp.Manager
+	scheduler   *task.Scheduler
+	imManager   *remote.Manager
+	recorder    *trajectory.Recorder
+	chatService *services.ChatService
 
 	lifecycle       *lifecycle.Manager
 	shutdownOnce    sync.Once
@@ -429,8 +429,10 @@ func New(opts Options) (*App, error) {
 
 	// 21. 核心服务
 	mcpService := services.NewMCPService(a.mcpManager, mcpRepo, a.lifecycle)
-	chatService := services.NewChatServiceWithPlanGuard(engine, convRepo, msgRepo, workspaceResolver, planRepo)
+	chatService := services.NewChatServiceWithPlanGuard(engine, convRepo, msgRepo, workspaceResolver, planRepo, a.lifecycle)
 	projectService := services.NewProjectService(workspaceManager, workspaceResolver, a.lifecycle)
+	services.ConfigureFullAccessStorage(chatService, projectService, projectRepo, runRepo, bus)
+	a.chatService = chatService
 	planService := services.NewPlanService(engine, planRepo, runRepo, convRepo, workspaceResolver, toolReg, providerRepoMain, bus, a.lifecycle)
 	goalEngine := agent.NewGoalEngine(engine, storage.NewGoalRepo(db), nil, a.lifecycle)
 	goalService := services.NewGoalService(goalEngine, storage.NewGoalRepo(db), a.lifecycle)
@@ -624,7 +626,10 @@ func (a *App) RunWithContext(ctx context.Context) (err error) {
 	} else {
 		options.Frameless = true
 	}
-	app.Window.NewWithOptions(options)
+	window := app.Window.NewWithOptions(options)
+	if builtin.FullAccessShellAvailable() {
+		services.EnableDesktopFullAccess(a.chatService, desktopFullAccessConfirmation(window))
+	}
 
 	return app.Run()
 }
@@ -685,7 +690,7 @@ func (a *App) RunOnceWithWorkspace(ctx context.Context, prompt, modelRef, preset
 		conv.WorkspaceMode = storage.WorkspaceBound
 	}
 	if conv.PresetID == "" {
-		conv.PresetID = "auto" // headless 默认自动档：无审批人，medium/high 工具直接放行（Hooks 仍可拦截）
+		conv.PresetID = "auto"
 	}
 	if err := a.convRepo.Create(ctx, conv); err != nil {
 		return "", fmt.Errorf("创建会话: %w", err)
@@ -693,7 +698,7 @@ func (a *App) RunOnceWithWorkspace(ctx context.Context, prompt, modelRef, preset
 
 	// 订阅 delta 事件（Run 之前订阅，避免漏首批增量）
 	eventsCh, unsub := a.bus.Subscribe("chat:event")
-	_, assistantMsg, done, err := a.engine.Run(ctx, conv.ID, prompt, modelRef, preset)
+	_, assistantMsg, done, err := a.engine.Run(tools.WithoutApprovalPrompts(ctx), conv.ID, prompt, modelRef, preset)
 	if err != nil {
 		unsub()
 		return "", err
@@ -757,6 +762,9 @@ func (a *App) runShutdown(ctx context.Context) {
 
 	var shutdownErr error
 	a.lifecycle.BeginStop(cleanupCtx)
+	if a.chatService != nil {
+		shutdownErr = errors.Join(shutdownErr, services.StopDesktopFullAccess(a.chatService))
+	}
 	if a.scheduler != nil {
 		a.scheduler.Stop()
 	}
@@ -853,16 +861,18 @@ func resolveWorkspace(explicit string) string {
 	return home
 }
 
-// builtinSeedPresets 内置预设种子（与原 main.go 一致）。
+// builtinSeedPresets 将运行时定义转换为内置预设种子。
 func builtinSeedPresets() []storage.Preset {
-	return []storage.Preset{
-		{ID: "standard", Name: "标准", SystemPrompt: "你是 walle，一个本地优先的个人智能体。回答使用与用户相同的语言，简洁直接。遇到多步骤任务时，使用 TaskCreate 建立本轮工作项，开始和完成时用 TaskUpdate 更新状态，并用 TaskList/TaskGet 跟踪本轮进度。", ToolsJSON: storage.MarshalTools([]string{"*"}), PermissionMode: "balanced", MaxIterations: 25},
-		{ID: "plan", Name: "计划", SystemPrompt: "你是 walle 的计划模式。只读地分析问题并输出实施计划，不做任何修改。" + plan.StructuredOutputInstruction, ToolsJSON: storage.MarshalTools([]string{"file_read", "dir_list", "grep"}), PermissionMode: "strict", MaxIterations: 10},
-		{ID: "minimal", Name: "极简", SystemPrompt: "你是 walle 的极简模式。", ToolsJSON: storage.MarshalTools([]string{"file_read", "file_write", "shell_exec"}), PermissionMode: "strict", MaxIterations: 10},
-		{ID: "creator", Name: "创造", SystemPrompt: "你是 walle 的创造模式：按用户需求创建可复用的工具插件。遵循 load_skill(\"plugin-dev\") 加载的插件开发规范；create_tool 生成 → test_tool 验证 → register_tool 固化，三步缺一不可。", ToolsJSON: storage.MarshalTools([]string{"file_read", "dir_list", "grep", "web_fetch", "create_tool", "test_tool", "register_tool"}), PermissionMode: "balanced", MaxIterations: 20},
-		{ID: "ptc", Name: "编排", SystemPrompt: "你是 walle 的编排模式（PTC）：优先用 run_program 编写 JavaScript 程序编排多个工具调用，中间结果在程序内处理，只把最终结果返回给用户。单步简单操作可直接调用工具。", ToolsJSON: storage.MarshalTools([]string{"*"}), PermissionMode: "balanced", MaxIterations: 15},
-		{ID: "auto", Name: "自动", SystemPrompt: "你是 walle 的自动模式：所有工具直接执行，无需逐次审批。适用于可信的自动化场景（headless/定时任务）；Hooks 仍可拦截。", ToolsJSON: storage.MarshalTools([]string{"*"}), PermissionMode: "auto", MaxIterations: 25},
+	definitions := agent.BuiltinPresets()
+	presets := make([]storage.Preset, 0, len(definitions))
+	for _, preset := range definitions {
+		presets = append(presets, storage.Preset{
+			ID: preset.ID, Name: preset.Name, SystemPrompt: preset.SystemPrompt,
+			ToolsJSON: storage.MarshalTools(preset.Tools), PermissionMode: string(preset.PermissionMode),
+			MaxIterations: preset.MaxIterations,
+		})
 	}
+	return presets
 }
 
 // registerBuiltinTools 注册内置工具（file/dir/grep/web/shell/skill/memory）。
@@ -915,6 +925,13 @@ func registerBuiltinTools(reg *tools.Registry, workspace string, skillsReg *skil
 		{Name: "web_fetch", Risk: tools.RiskMedium, Tool: webFetch},
 		{Name: "file_write", Risk: tools.RiskHigh, Tool: fileWrite},
 		{Name: "shell_exec", Risk: tools.RiskHigh, Tool: shellExec},
+	}
+	for _, e := range entries {
+		if err := reg.RegisterFullAccessBuiltin(e); err != nil {
+			return err
+		}
+	}
+	entries = []tools.Entry{
 		{Name: "load_skill", Risk: tools.RiskLow, Tool: loadSkill},
 		{Name: "save_memory", Risk: tools.RiskMedium, Tool: saveMemory},
 		{Name: "recall_memory", Risk: tools.RiskLow, Tool: recallMemory},

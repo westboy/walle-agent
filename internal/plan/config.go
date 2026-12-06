@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+
+	"walle-agent/internal/tools"
 )
 
 // ConfigSnapshot 是计划版本确认所需的非秘密实施配置。
@@ -14,6 +16,7 @@ type ConfigSnapshot struct {
 	EndpointID     string         `json:"endpointId"`
 	PresetID       string         `json:"presetId"`
 	PermissionMode string         `json:"permissionMode"`
+	ApprovalMode   string         `json:"approvalMode,omitempty"` // 仅记录显式覆盖，缺省沿用执行预设。
 	WorkspacePath  string         `json:"workspacePath"`
 	WorkspaceMode  string         `json:"workspaceMode"`
 	Tools          []ToolSnapshot `json:"tools"`
@@ -42,10 +45,17 @@ func (c *ConfigSnapshot) Validate() error {
 	if strings.TrimSpace(c.PresetID) == "" {
 		return fmt.Errorf("preset ID is required")
 	}
-	switch c.PermissionMode {
-	case "strict", "balanced", "auto":
-	default:
-		return fmt.Errorf("invalid permission mode %q", c.PermissionMode)
+	if c.PermissionMode == "" {
+		return fmt.Errorf("effective permission mode is required")
+	}
+	if err := tools.ValidateApprovalMode(tools.PermissionMode(c.PermissionMode)); err != nil {
+		return err
+	}
+	if err := tools.ValidateApprovalMode(tools.PermissionMode(c.ApprovalMode)); err != nil {
+		return err
+	}
+	if c.ApprovalMode != "" && c.ApprovalMode != c.PermissionMode {
+		return fmt.Errorf("explicit approval mode does not match the effective permission mode")
 	}
 	if strings.TrimSpace(c.WorkspacePath) == "" {
 		return fmt.Errorf("workspace path is required")
@@ -74,6 +84,19 @@ func (c *ConfigSnapshot) Validate() error {
 	return nil
 }
 
+// RetainApprovalForSamePreset 在旧细化入口无法传递审批档时保留同一预设下的显式选择。
+func (c *ConfigSnapshot) RetainApprovalForSamePreset(previous *ConfigSnapshot) error {
+	if previous == nil || previous.ApprovalMode == "" || previous.PresetID != c.PresetID {
+		return nil
+	}
+	if err := previous.Validate(); err != nil {
+		return err
+	}
+	c.ApprovalMode = previous.ApprovalMode
+	c.PermissionMode = previous.PermissionMode
+	return nil
+}
+
 // VerifyConfig 比较确认快照与当前非秘密配置，返回需要重新确认的漂移。
 func VerifyConfig(expected, current *ConfigSnapshot) ([]Change, error) {
 	if expected == nil || current == nil {
@@ -97,6 +120,7 @@ func VerifyConfig(expected, current *ConfigSnapshot) ([]Change, error) {
 	compare("endpointId", expected.EndpointID, current.EndpointID)
 	compare("presetId", expected.PresetID, current.PresetID)
 	compare("permissionMode", expected.PermissionMode, current.PermissionMode)
+	compare("approvalMode", expected.ApprovalMode, current.ApprovalMode)
 	compare("workspacePath", expected.WorkspacePath, current.WorkspacePath)
 	compare("workspaceMode", expected.WorkspaceMode, current.WorkspaceMode)
 	if expected.PinModel != current.PinModel {

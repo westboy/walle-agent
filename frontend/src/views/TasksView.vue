@@ -114,6 +114,7 @@ import { useConversationStore } from '@/stores/conversation'
 import { useTaskStore } from '@/stores/task'
 import { useTaskSource } from '@/composables/useTaskSource'
 import { ConfigService, type PresetDTO, type TaskDTO } from '@/api'
+import { approvalModeLabel } from '@/composables/approvalLabels'
 import Icon from '@/components/Icon.vue'
 import PageHeader from '@/components/PageHeader.vue'
 import EmptyState from '@/components/EmptyState.vue'
@@ -136,7 +137,7 @@ const form = ref<{ type: string; prompt: string; cron: string; runAt: number | n
 })
 const conversationOptions = computed(() => convStore.conversations.map((conv) => ({ label: conv.title || '未命名会话', value: conv.id })))
 const presetOptions = computed(() => presets.value.map((preset) => {
-  const access = preset.id === 'plan' ? '只读' : preset.permissionMode === 'auto' ? '无需逐次审批' : '按风险审批'
+  const access = preset.id === 'plan' ? '只读' : approvalModeLabel(preset.permissionMode)
   return { label: `${preset.name} · ${access}`, value: preset.id }
 }))
 const canCreate = computed(() => !!form.value.conversationId && !!form.value.prompt.trim()

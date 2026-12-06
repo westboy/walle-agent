@@ -49,7 +49,7 @@
 ## 环境要求
 
 - Go **1.26+** · Node.js **24+**
-- `wails3` CLI（仅开发模式 `wails3 dev` 需要；`go build` 直接构建不需要）
+- `wails3` CLI（用于开发模式和重新生成 Windows 图标资源）
 - Windows 开箱即用；macOS / Linux 交叉编译需 `-tags purego`
 
 ---
@@ -74,6 +74,8 @@ go build -o bin/walle.exe .               # GUI 二进制
 go build -o bin/walle-cli.exe ./cmd/walle # CLI 二进制
 bash scripts/build.sh                     # 三平台打包
 ```
+
+Windows 的 GUI 构建会自动链接对应架构的 `walle_gui_windows_*.syso`。更新 [应用图标](internal/app/appicon.png) 后，在 PowerShell 中用与 `go.mod` 对应的 `wails3` 版本运行 `./scripts/generate-windows-icon.ps1`，并随图标提交重新生成的资源。
 
 **运行**
 
@@ -139,9 +141,9 @@ walle-agent/
 | 创造 | balanced | 启用插件元工具（create/test/register） |
 | 编排（PTC） | balanced | 用 `run_program` 编写程序编排多个工具调用 |
 | 极简 | strict | 基础文件与命令工具（模型评测用） |
-| 自动 | auto | 所有工具直接执行，无需逐次审批（Hooks 仍可拦截） |
+| 自动 | auto | 中低风险工具直接运行，高风险工具需批准 |
 
-输入区模式芯片按权限级别呈现：**始终询问 / 必要时询问 / 完全自动**。
+桌面输入区提供**请求批准**和**仅高风险需批准**。两档都对写文件、执行 Shell 等高风险工具应用审批。命令行单次运行无法请求人工批准，需要新授权的操作会被拒绝。
 
 ---
 

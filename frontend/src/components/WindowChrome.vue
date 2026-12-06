@@ -51,9 +51,11 @@ import Icon from './Icon.vue'
 import WalleLogo from './WalleLogo.vue'
 
 type MenuId = 'file' | 'view'
-type MenuAction = 'new-conversation' | 'add-project' | 'search' | 'chat' | 'tasks' | 'settings'
+type MenuAction = 'new-conversation' | 'add-project' | 'search' | 'chat' | 'tasks' | 'settings' | 'pending-approvals' | 'full-access-runs'
 const props = defineProps<{
   canCreateConversation: boolean
+  pendingApprovalCount: number
+  hasFullAccessRuns: boolean
   menuActions: Record<MenuAction, () => unknown>
 }>()
 
@@ -76,6 +78,8 @@ const menus = computed(() => [
       { key: 'chat', label: '对话' },
       { key: 'tasks', label: '自动化' },
       { key: 'settings', label: '设置' },
+      ...(props.pendingApprovalCount ? [{ key: 'pending-approvals', label: '待审批（' + props.pendingApprovalCount + '）' }] : []),
+      ...(props.hasFullAccessRuns ? [{ key: 'full-access-runs', label: '完全访问权限' }] : []),
     ],
   },
 ])

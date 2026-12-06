@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -47,10 +48,29 @@ type ApprovalDecision struct {
 type PermissionMode string
 
 const (
-	PermStrict   PermissionMode = "strict"   // 所有非 low 工具逐次审批
+	PermStrict   PermissionMode = "strict"   // 所有非 low 工具经审批
 	PermBalanced PermissionMode = "balanced" // low 放行，medium/high 审批
-	PermAuto     PermissionMode = "auto"     // 全放行（Hooks 仍可拦截）
+	PermAuto     PermissionMode = "auto"     // low/medium 放行，high 审批
 )
+
+type noApprovalPromptsKey struct{}
+
+var errInteractiveApprovalUnavailable = errors.New("当前为非交互运行，无法请求批准，请在桌面会话执行该操作")
+
+// WithoutApprovalPrompts 标记无法交互审批的执行。需要新授权的操作直接拒绝。
+func WithoutApprovalPrompts(ctx context.Context) context.Context {
+	return context.WithValue(ctx, noApprovalPromptsKey{}, true)
+}
+
+// ValidateApprovalMode 校验用户的审批覆盖项。空值沿用所选预设的默认档位。
+func ValidateApprovalMode(mode PermissionMode) error {
+	switch mode {
+	case "", PermStrict, PermBalanced, PermAuto:
+		return nil
+	default:
+		return fmt.Errorf("无效的审批档位 %q", mode)
+	}
+}
 
 // ApprovalManager 管理高风险工具的阻塞式审批。
 type ApprovalManager struct {
@@ -90,6 +110,23 @@ func NewApprovalManager(bus *eventbus.Bus) *ApprovalManager {
 	}
 }
 
+// admitFullAccess 校验受保护的本轮授权，独立于常规审批和会话授权记忆。
+func (m *ApprovalManager) admitFullAccess(ctx context.Context, rc *RunContext, registry *Registry, entry Entry) (context.Context, func(), error) {
+	if m == nil || registry == nil || rc.FullAccess == nil {
+		return nil, nil, errFullAccessMissing
+	}
+	if disabled, _ := ctx.Value(noApprovalPromptsKey{}).(bool); disabled {
+		return nil, nil, errInteractiveApprovalUnavailable
+	}
+	registry.mu.RLock()
+	defer registry.mu.RUnlock()
+	if err := registry.validateEntryLocked(entry); err != nil {
+		rc.FullAccess.Revoke()
+		return nil, nil, err
+	}
+	return rc.FullAccess.admit(ctx, rc, registry, entry)
+}
+
 // Request 对一次工具调用请求审批并阻塞等待决策。
 // ctx 取消（Run 取消）时自动返回拒绝。
 func (m *ApprovalManager) Request(ctx context.Context, conversationID, runID, messageID, toolName string, input json.RawMessage, risk RiskLevel) (ApprovalDecision, error) {
@@ -118,6 +155,9 @@ func (m *ApprovalManager) RequestWithSource(ctx context.Context, source Approval
 	m.sessionMu.Unlock()
 	if allowed {
 		return ApprovalDecision{Allow: true}, nil
+	}
+	if disabled, _ := ctx.Value(noApprovalPromptsKey{}).(bool); disabled {
+		return ApprovalDecision{}, errInteractiveApprovalUnavailable
 	}
 
 	ch := make(chan ApprovalDecision, 1)
@@ -148,7 +188,7 @@ func (m *ApprovalManager) RequestWithSource(ctx context.Context, source Approval
 
 	select {
 	case d := <-ch:
-		if d.Remember {
+		if d.Allow && d.Remember {
 			m.remember(source.ConversationID, allowKey)
 		}
 		return d, nil
@@ -228,7 +268,7 @@ func StricterPermissionMode(modes ...PermissionMode) PermissionMode {
 func NeedsApproval(mode PermissionMode, risk RiskLevel) bool {
 	switch mode {
 	case PermAuto:
-		return false
+		return risk == RiskHigh
 	case PermStrict:
 		return risk != RiskLow
 	default: // balanced

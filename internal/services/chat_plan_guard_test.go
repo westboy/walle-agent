@@ -46,6 +46,10 @@ func TestChatServiceRejectsOrdinarySendWhilePlanActive(t *testing.T) {
 	if !errors.As(err, &activeErr) || activeErr.PlanID != chain.ID {
 		t.Fatalf("send error = %v, want ActivePlanError for %s", err, chain.ID)
 	}
+	_, err = chat.SendMessageWithApproval(conversation.ID, "普通消息", conversation.ModelID, "standard", "", string(tools.PermAuto))
+	if !errors.As(err, &activeErr) || activeErr.PlanID != chain.ID {
+		t.Fatalf("send with approval error = %v, want ActivePlanError for %s", err, chain.ID)
+	}
 	if fakeModel.callCount() != 0 {
 		t.Fatalf("model calls after blocked send = %d", fakeModel.callCount())
 	}

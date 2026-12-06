@@ -19,6 +19,21 @@
       <template #todos>
         <RunTodosButton :conversation-id="activeId" :run-id="todosRunId" :running="!!liveRunId" />
       </template>
+      <template v-if="activeFullAccess" #full-access>
+        <div class="full-access-status">
+          <span role="status">{{ fullAccessStatus(activeFullAccess) }}</span>
+          <n-button
+            v-if="activeFullAccess.state === 'active'"
+            size="tiny"
+            quaternary
+            type="error"
+            aria-label="撤回本轮完全访问权限"
+            :loading="fullAccessStore.revoking.includes(activeFullAccess.runId)"
+            @click="onRevokeFullAccess(activeFullAccess.runId)"
+          >撤回</n-button>
+          <n-button v-else-if="activeFullAccess.state === 'ended'" size="tiny" quaternary @click="onViewRun(activeFullAccess.runId)">查看运行</n-button>
+        </div>
+      </template>
     </ChatHeader>
 
     <div class="chat-main" :class="{ 'is-narrow': narrow }">
@@ -52,11 +67,13 @@
           :conversation-id="activeId"
           :active-model-ref="activeModelRef"
           :active-preset-id="activePresetId"
+          :approval-mode="convStore.activeApprovalMode"
           :goal-running="hasRunningGoal"
           :goal-present="hasActiveGoal"
           :active-plan="activePlan"
           :workspace-bound="workspaceBound"
           @send="onSend"
+          @update-approval="convStore.setApprovalMode"
           @compare="onCompareSend"
           @plan="onPlan"
           @refine="onRefine"
@@ -115,27 +132,30 @@
           </template>
         </MessageList>
 
-        <Composer
-          v-if="hasProvider"
-          ref="dockedComposerEl"
-          class="docked"
-          :sending="sending"
-          :stopping="stopping"
-          :can-send="!!activeId"
-          :conversation-id="activeId"
-          :active-model-ref="activeModelRef"
-          :active-preset-id="activePresetId"
-          :goal-running="hasRunningGoal"
-          :goal-present="hasActiveGoal"
-          :active-plan="activePlan"
-          :workspace-bound="workspaceBound"
-          @send="onSend"
-          @compare="onCompareSend"
-          @plan="onPlan"
-          @refine="onRefine"
-          @choose-workspace="onChooseWorkspace"
-          @cancel="onCancel"
-        />
+        <div v-if="hasProvider" ref="composerDockEl" class="composer-dock">
+          <Composer
+            ref="dockedComposerEl"
+            :sending="sending"
+            :stopping="stopping"
+            :can-send="!!activeId"
+            :conversation-id="activeId"
+            :active-model-ref="activeModelRef"
+            :active-preset-id="activePresetId"
+            :approval-mode="convStore.activeApprovalMode"
+            :goal-running="hasRunningGoal"
+            :goal-present="hasActiveGoal"
+            :active-plan="activePlan"
+            :workspace-bound="workspaceBound"
+            @send="onSend"
+            @update-approval="convStore.setApprovalMode"
+            @compare="onCompareSend"
+            @plan="onPlan"
+            @refine="onRefine"
+            @choose-workspace="onChooseWorkspace"
+            @cancel="onCancel"
+          />
+          <RunMetricsBar :metrics="composerMetrics" />
+        </div>
         <div v-else class="no-provider-card">
           还没有配置模型 Provider —— <a class="no-provider-link" @click="openSettings('provider')">去设置</a>
         </div>
@@ -144,20 +164,26 @@
       <p v-if="displayError" class="error-banner">{{ displayError }}</p>
       </main>
       </div>
-      <div
-        v-if="showWorkspace && !narrow"
-        class="workspace-resizer"
-        role="separator"
-        aria-label="调整工作区宽度"
-        aria-orientation="vertical"
-        :aria-valuenow="workspaceWidth"
-        tabindex="0"
-        @pointerdown="startResize"
-        @keydown.left.prevent="resizeByKeyboard(8)"
-        @keydown.right.prevent="resizeByKeyboard(-8)"
-      ></div>
       <WorkspacePanel v-show="showWorkspace" class="workspace-pane" />
     </div>
+    <div
+      v-if="showWorkspace && !narrow"
+      class="workspace-resizer"
+      role="separator"
+      aria-label="调整工作区宽度"
+      aria-orientation="vertical"
+      :aria-valuemin="MIN_WORKSPACE_WIDTH"
+      :aria-valuemax="maxWorkspaceWidth"
+      :aria-valuenow="workspaceWidth"
+      tabindex="0"
+      @pointerdown="startResize"
+      @pointermove="onResize"
+      @pointerup="stopResize"
+      @pointercancel="stopResize"
+      @lostpointercapture="stopResize"
+      @keydown.left.prevent="resizeByKeyboard(8)"
+      @keydown.right.prevent="resizeByKeyboard(-8)"
+    ></div>
     <nav v-if="narrow && workspaceOpen" class="mobile-pane-switch" aria-label="窄窗区域切换">
       <n-button size="tiny" :type="mobilePane === 'chat' ? 'primary' : 'tertiary'" @click="workspaceStore.setMobilePane('chat')">对话</n-button>
       <n-button size="tiny" :type="mobilePane === 'workspace' ? 'primary' : 'tertiary'" @click="workspaceStore.setMobilePane('workspace')">工作区</n-button>
@@ -170,6 +196,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useMessage } from 'naive-ui'
 import MessageList from '@/components/MessageList.vue'
 import Composer from '@/components/Composer.vue'
+import RunMetricsBar from '@/components/RunMetricsBar.vue'
 import GoalPanel from '@/components/GoalPanel.vue'
 import PlanCard from '@/components/PlanCard.vue'
 import WorkspacePanel from '@/components/WorkspacePanel.vue'
@@ -180,16 +207,18 @@ import { renderMarkdown } from '@/composables/useMarkdown'
 import { useSettingsDialog } from '@/composables/useSettingsDialog'
 import { useConversationStore, type CompareSlotState } from '@/stores/conversation'
 import { useConfigStore } from '@/stores/config'
+import { fullAccessStatus, useFullAccessStore } from '@/stores/fullAccess'
 import { useGoalStore } from '@/stores/goal'
 import { usePlanStore } from '@/stores/plan'
 import { useProjectStore } from '@/stores/project'
-import { useWorkspaceStore } from '@/stores/workspace'
+import { MIN_WORKSPACE_WIDTH, useWorkspaceStore } from '@/stores/workspace'
 import { useFileStore } from '@/stores/file'
 import { useFilePreview } from '@/composables/useFilePreview'
 import { useMessageJump } from '@/composables/useMessageJump'
 
 const convStore = useConversationStore()
 const configStore = useConfigStore()
+const fullAccessStore = useFullAccessStore()
 const goalStore = useGoalStore()
 const planStore = usePlanStore()
 const projectStore = useProjectStore()
@@ -208,21 +237,21 @@ const chatBodyEl = ref<HTMLElement>()
 const chatHeaderEl = ref<{ focusWorkspaceToggle: () => void }>()
 const centerComposerEl = ref<any>(null)
 const dockedComposerEl = ref<any>(null)
-const narrow = ref(false)
-let composerObserver: ResizeObserver | undefined
+const composerDockEl = ref<HTMLElement>()
+const narrowViewportWidth = 1000
+const minChatWidth = 400
+const workspaceResizerWidth = 12
+const chatViewWidth = ref(narrowViewportWidth)
+const narrow = computed(() => chatViewWidth.value < narrowViewportWidth)
 let viewResizeObserver: ResizeObserver | undefined
-let resizing = false
-
-// 输入卡浮动覆盖在消息区上：把实时高度写给 CSS，用于消息底部留白与遮罩位置
-function syncComposerHeight() {
-  const body = chatBodyEl.value
-  const el = dockedComposerEl.value?.$el as HTMLElement | undefined
-  if (!body || !el) return
-  body.style.setProperty('--composer-height', `${el.offsetHeight}px`)
-}
+let workspaceDrag: { pointerId: number; startX: number; startWidth: number; handle: HTMLElement } | undefined
 
 const activeId = computed(() => convStore.activeId)
 const activeConversation = computed(() => convStore.conversations.find((entry) => entry.id === activeId.value))
+const activeFullAccess = computed(() => {
+  const runs = fullAccessStore.runs.filter((run) => run.conversationId === activeId.value)
+  return runs.find((run) => run.state !== 'ended') ?? runs[0]
+})
 const activeTitle = computed(() => activeConversation.value?.title || '新会话')
 const currentMessages = computed(() =>
   activeId.value ? convStore.messages[activeId.value] ?? [] : [],
@@ -239,7 +268,7 @@ const directoryPath = computed(() =>
 const directoryName = computed(() => directoryPath.value.split(/[\\/]/).filter(Boolean).pop() || directoryPath.value)
 const activeProjectName = computed(() => {
   const projectId = activeConversation.value?.projectId
-  if (!projectId) return '未分组'
+  if (!projectId) return '独立会话'
   return projectStore.projects.find((entry) => entry.id === projectId)?.name || directoryName.value || '项目'
 })
 const directoryLabel = computed(() => {
@@ -252,11 +281,17 @@ const directoryTooltip = computed(() => {
   return error ? `${detail}\n${error}` : detail
 })
 const workspaceOpen = computed(() => workspaceStore.open)
-const workspaceWidth = computed(() => workspaceStore.width)
+const maxWorkspaceWidth = computed(() =>
+  Math.max(MIN_WORKSPACE_WIDTH, chatViewWidth.value - minChatWidth - workspaceResizerWidth),
+)
+const workspaceWidth = computed(() => Math.min(workspaceStore.width, maxWorkspaceWidth.value))
 const mobilePane = computed(() => workspaceStore.mobilePane)
 const showChat = computed(() => !narrow.value || mobilePane.value === 'chat')
 const showWorkspace = computed(() => workspaceOpen.value && (!narrow.value || mobilePane.value === 'workspace'))
-const workspaceStyle = computed(() => ({ '--workspace-width': `${workspaceWidth.value}px` }))
+const workspaceStyle = computed(() => ({
+  '--workspace-width': `${workspaceWidth.value}px`,
+  '--workspace-resizer-width': `${workspaceResizerWidth}px`,
+}))
 const compareSlots = computed(() => convStore.compareSlots)
 const comparing = computed(() => convStore.comparing)
 const hasProvider = computed(() => configStore.hasProvider())
@@ -270,9 +305,9 @@ const activeImplementation = computed(() => {
     ['pending', 'running'].includes(run.status),
   )
 })
+const explicitRunId = computed(() => activeImplementation.value?.id || convStore.foregroundRunId)
 const liveRunId = computed(() =>
-  activeImplementation.value?.id ||
-  convStore.foregroundRunId ||
+  explicitRunId.value ||
   currentMessages.value.findLast((item) => item.role === 'assistant' && item.status === 'streaming' && item.runId)?.runId ||
   null,
 )
@@ -281,6 +316,7 @@ const latestAssistantRunId = computed(() =>
 )
 const headerStatus = computed(() => {
   if (stopping.value) return { label: '正在停止', type: 'info' } as const
+  if (convStore.fullAccessConfirming) return { label: '等待授权', type: 'warning' } as const
   if (activeImplementation.value?.status === 'pending') return { label: '待启动', type: 'info' } as const
   if (activeImplementation.value?.status === 'running') return { label: '实施中', type: 'info' } as const
   if (comparing.value) return { label: '对比中', type: 'info' } as const
@@ -293,15 +329,34 @@ const headerStatus = computed(() => {
   if (activeConversation.value?.workspaceError) return { label: '目录不可用', type: 'error' } as const
   return undefined
 })
+const hasActiveExecution = computed(() =>
+  sending.value || planActing.value || hasRunningGoal.value || ['draft', 'refining', 'confirmed'].includes(activePlan.value?.status ?? ''),
+)
 const todosRunId = computed(() => {
   if (liveRunId.value) return liveRunId.value
-  if (sending.value || planActing.value || hasRunningGoal.value || ['draft', 'refining', 'confirmed'].includes(activePlan.value?.status ?? '')) {
-    return null
-  }
+  if (hasActiveExecution.value) return null
   const tab = workspaceStore.activeTab
   if (workspaceOpen.value && tab?.kind === 'run') return tab.runId
   return latestAssistantRunId.value
 })
+const composerMetrics = computed(() => {
+  if (!activeId.value || comparing.value) return null
+  if (explicitRunId.value) return convStore.getRunMetrics(activeId.value, explicitRunId.value)
+  if (hasActiveExecution.value) {
+    const candidate = convStore.getRunMetrics(activeId.value, liveRunId.value)
+    return candidate?.running && matchesActiveSource(candidate.source) ? candidate : null
+  }
+  return convStore.getRunMetrics(activeId.value, liveRunId.value || latestAssistantRunId.value)
+})
+
+function matchesActiveSource(source: string): boolean {
+  if (sending.value) return source === 'chat'
+  const planStatus = activePlan.value?.status
+  if (planStatus === 'confirmed') return source === 'plan_implementation'
+  if (planStatus === 'draft' || planStatus === 'refining') return source === 'plan_generation'
+  if (planActing.value) return source === 'plan_generation' || source === 'plan_implementation'
+  return hasRunningGoal.value && source === 'goal'
+}
 // 空会话（含生成前的瞬态）：问候 + 输入卡整体居中
 const isEmpty = computed(() => currentMessages.value.length === 0 && !sending.value)
 // 主会话绑定模型：切换会话 / 接力后同步给 Composer 的模型选择
@@ -346,24 +401,31 @@ watch(requestedFilePath, async (path) => {
   consumeFilePreview()
 }, { immediate: true })
 
-watch(isEmpty, async () => {
-  await nextTick()
-  composerObserver?.disconnect()
-  const el = dockedComposerEl.value?.$el as HTMLElement | undefined
-  if (!el) return
-  composerObserver = new ResizeObserver(syncComposerHeight)
-  composerObserver.observe(el)
-  syncComposerHeight()
-}, { immediate: true })
+watch([composerDockEl, chatBodyEl], ([dock, body], _, onCleanup) => {
+  if (!body) return
+  if (!dock) {
+    body.style.removeProperty('--composer-height')
+    return
+  }
+
+  // 消息底部留白和遮罩覆盖完整输入区域，包括窄窗换行后的运行指标。
+  const syncHeight = () => {
+    const height = dock.offsetHeight
+    if (height) body.style.setProperty('--composer-height', `${height}px`)
+  }
+  const observer = new ResizeObserver(syncHeight)
+  observer.observe(dock)
+  syncHeight()
+  onCleanup(() => observer.disconnect())
+}, { flush: 'post' })
 
 onBeforeUnmount(() => {
-  composerObserver?.disconnect()
   viewResizeObserver?.disconnect()
   stopResize()
 })
 
-function updateNarrow(): void {
-  narrow.value = (chatViewEl.value?.clientWidth ?? 0) < 1000
+function updateChatViewWidth(): void {
+  if (chatViewEl.value) chatViewWidth.value = chatViewEl.value.clientWidth
 }
 
 function toggleWorkspace(): void {
@@ -372,32 +434,34 @@ function toggleWorkspace(): void {
 }
 
 function startResize(event: PointerEvent): void {
-  if (narrow.value) return
-  resizing = true
-  document.body.style.cursor = 'col-resize'
-  document.body.style.userSelect = 'none'
-  window.addEventListener('pointermove', onResize)
-  window.addEventListener('pointerup', stopResize)
+  if (narrow.value || event.button !== 0 || workspaceDrag) return
+  const handle = event.currentTarget as HTMLElement
+  handle.setPointerCapture(event.pointerId)
+  workspaceDrag = { pointerId: event.pointerId, startX: event.clientX, startWidth: workspaceWidth.value, handle }
   event.preventDefault()
 }
 
 function onResize(event: PointerEvent): void {
-  if (!resizing || !chatViewEl.value) return
-  const right = chatViewEl.value.getBoundingClientRect().right
-  workspaceStore.setWidth(right - event.clientX)
+  if (!workspaceDrag || workspaceDrag.pointerId !== event.pointerId) return
+  setWorkspaceWidth(workspaceDrag.startWidth + workspaceDrag.startX - event.clientX)
 }
 
-function stopResize(): void {
-  if (!resizing) return
-  resizing = false
-  document.body.style.cursor = ''
-  document.body.style.userSelect = ''
-  window.removeEventListener('pointermove', onResize)
-  window.removeEventListener('pointerup', stopResize)
+function stopResize(event?: PointerEvent): void {
+  const drag = workspaceDrag
+  if (!drag || (event && drag.pointerId !== event.pointerId)) return
+  workspaceDrag = undefined
+  if (drag.handle.hasPointerCapture(drag.pointerId)) drag.handle.releasePointerCapture(drag.pointerId)
+}
+
+watch([showWorkspace, narrow, () => workspaceStore.stateKey], () => stopResize(), { flush: 'sync' })
+
+function setWorkspaceWidth(value: number): void {
+  const nextWidth = Math.max(MIN_WORKSPACE_WIDTH, Math.min(maxWorkspaceWidth.value, Math.round(value)))
+  if (nextWidth !== workspaceWidth.value) workspaceStore.setWidth(nextWidth)
 }
 
 function resizeByKeyboard(delta: number): void {
-  workspaceStore.setWidth(workspaceWidth.value + delta)
+  setWorkspaceWidth(workspaceWidth.value + delta)
 }
 
 // 对比结果出现时滚入可见区（消息流自动滚底会把它挤到折叠下方）
@@ -415,20 +479,20 @@ function statusLabel(s: CompareSlotState['status']) {
   return s === 'done' ? '已完成' : s === 'error' ? '失败' : s === 'streaming' ? '生成中' : '等待中'
 }
 
-async function onSend(content: string, modelRef: string, presetId: string, reasoningEffort: string) {
-  await convStore.send(content, modelRef, presetId, reasoningEffort)
+async function onSend(content: string, modelRef: string, presetId: string, reasoningEffort: string, approvalMode: string) {
+  await convStore.send(content, modelRef, presetId, reasoningEffort, approvalMode)
 }
 
 async function onCompareSend(content: string, modelRefs: string[], presetId: string) {
   await convStore.sendCompare(content, modelRefs, presetId)
 }
 
-async function onPlan(content: string, modelRef: string, presetId: string) {
+async function onPlan(content: string, modelRef: string, presetId: string, approvalMode: string) {
   const conversationId = activeId.value
   if (!conversationId || planActing.value) return
   planActing.value = true
   try {
-    await planStore.generate(conversationId, content, modelRef, presetId)
+    await planStore.generate(conversationId, content, modelRef, presetId, approvalMode)
     await convStore.reloadMessages(conversationId)
   } catch (cause: unknown) {
     message.error(cause instanceof Error ? cause.message : '生成计划失败')
@@ -437,11 +501,11 @@ async function onPlan(content: string, modelRef: string, presetId: string) {
   }
 }
 
-async function onRefine(target: { planId: string; version: number }, content: string, modelRef: string, presetId: string) {
+async function onRefine(target: { planId: string; version: number }, content: string, modelRef: string, presetId: string, approvalMode: string) {
   if (planActing.value) return
   planActing.value = true
   try {
-    await planStore.refine(target.planId, target.version, content, modelRef, presetId)
+    await planStore.refine(target.planId, target.version, content, modelRef, presetId, approvalMode)
     await convStore.reloadMessages()
   } catch (cause: unknown) {
     message.error(cause instanceof Error ? cause.message : '细化计划失败')
@@ -493,15 +557,31 @@ async function onCancelImplementation(runId: string) {
   }
 }
 
-async function onChooseWorkspace() {
+async function onRevokeFullAccess(runId: string): Promise<void> {
+  try {
+    await fullAccessStore.revoke(runId)
+  } catch (cause: unknown) {
+    message.error(cause instanceof Error ? cause.message : String(cause))
+  }
+}
+
+async function onChooseWorkspace(source?: 'full-access') {
   const conversationId = activeId.value
   if (!conversationId) return
   try {
     const updated = await projectStore.chooseAndBind(conversationId)
     if (!updated) return
-    const target = convStore.conversations.find((entry) => entry.id === conversationId)
-    if (target) Object.assign(target, updated)
-    message.success('工作目录已绑定，可以再次选择「计划」')
+    if (source === 'full-access' && activeId.value === conversationId) {
+      const previousKey = workspaceStore.stateKey
+      const draft = workspaceStore.state.composerDraft
+      workspaceStore.syncConversation(conversationId, updated.effectiveWorkspace || updated.workspacePath || 'unbound')
+      if (workspaceStore.stateKey !== previousKey && !workspaceStore.state.composerDraft) {
+        workspaceStore.setComposerDraft(draft)
+        workspaceStore.clearComposerDraft(previousKey, draft)
+      }
+    }
+    convStore.upsertConversation(updated)
+    message.success(source === 'full-access' ? '工作目录已绑定，可以再次选择「完全访问权限」' : '工作目录已绑定，可以再次选择「计划」')
   } catch (cause: unknown) {
     message.error(cause instanceof Error ? cause.message : '选择工作目录失败')
   }
@@ -547,31 +627,54 @@ async function onCancel() {
 }
 
 onMounted(async () => {
-  viewResizeObserver = new ResizeObserver(updateNarrow)
+  viewResizeObserver = new ResizeObserver(updateChatViewWidth)
   if (chatViewEl.value) viewResizeObserver.observe(chatViewEl.value)
-  updateNarrow()
+  updateChatViewWidth()
   await configStore.load()
   await convStore.loadConversations()
 })
 </script>
 
 <style scoped>
-.chat-view { display: flex; flex-direction: column; height: 100%; min-width: 0; background: var(--w-chat-bg); }
+.full-access-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--w-space-1) var(--w-space-2);
+  color: var(--w-color-danger);
+  font-size: var(--w-font-size-sm);
+}
+.chat-view { position: relative; display: flex; flex-direction: column; height: 100%; min-width: 0; background: var(--w-chat-bg); }
 .chat-main { flex: 1; min-height: 0; min-width: 0; display: flex; overflow: hidden; }
 .chat-column { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
-.workspace-pane { width: var(--workspace-width, 460px); flex-shrink: 0; min-width: 0; min-height: 0; border-left: 1px solid var(--w-color-border); }
-.workspace-resizer { width: 6px; flex-shrink: 0; cursor: col-resize; background: transparent; transition: background 0.15s ease; }
-.workspace-resizer:hover, .workspace-resizer:focus-visible { background: var(--w-color-primary-soft); outline: none; }
-.chat-main.is-narrow .workspace-pane { width: 100%; border-left: 0; }
+.workspace-pane { width: var(--workspace-width, 460px); margin-left: var(--workspace-resizer-width); flex-shrink: 0; min-width: 0; min-height: 0; border-left: 1px solid var(--w-color-border); }
+.workspace-resizer {
+  position: absolute;
+  inset-block: 0;
+  right: var(--workspace-width);
+  z-index: 5;
+  width: var(--workspace-resizer-width);
+  cursor: col-resize;
+  touch-action: none;
+  user-select: none;
+}
+.workspace-resizer:hover, .workspace-resizer:active, .workspace-resizer:focus-visible {
+  background: var(--w-color-primary-soft);
+  outline: none;
+}
+.chat-main.is-narrow .workspace-pane { width: 100%; margin-left: 0; border-left: 0; }
 .mobile-pane-switch { display: flex; justify-content: center; gap: var(--w-space-1); padding: var(--w-space-1); border-top: 1px solid var(--w-color-border); background: var(--w-color-surface); }
 .chat-body { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
 /* 会话态：消息区铺满整个 chat-body，输入卡浮动覆盖，滚动条可一直到窗口底部 */
 .chat-body.has-messages .message-list-wrap { position: absolute; inset: 0; }
-.chat-body.has-messages .composer.docked {
+.composer-dock {
   position: absolute; left: 0; right: 0; bottom: 0;
+  z-index: 3;
+  padding-bottom: var(--w-space-4);
   pointer-events: none;
 }
-.chat-body.has-messages .composer.docked :deep(.composer-card) { pointer-events: auto; }
+.composer-dock :deep(.composer) { padding-bottom: 0; }
+.composer-dock :deep(.composer-card) { pointer-events: auto; }
 .chat-body.has-messages .no-provider-card {
   position: absolute; left: 50%; bottom: var(--w-space-4);
   transform: translateX(-50%); z-index: 4;

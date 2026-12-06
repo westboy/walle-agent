@@ -1,21 +1,42 @@
 import { defineStore } from 'pinia'
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { Dialogs, ProjectService, type ConversationDTO, type ProjectDTO } from '@/api'
+import { mergeListChanges } from './conversationNavigation'
 
 export const useProjectStore = defineStore('project', () => {
   const projects = ref<ProjectDTO[]>([])
   const loading = ref(false)
   const expanded = ref<Set<string>>(new Set())
-  let loadSequence = 0
+  const openProjects = computed(() => projects.value.filter((project) => !project.closed))
+  let loaded = false
+  let pending: {
+    includeClosed: boolean
+    changes: Map<string, ProjectDTO | null>
+    promise: Promise<void>
+  } | null = null
 
-  async function load(includeClosed = false): Promise<void> {
-    const sequence = ++loadSequence
+  function load(includeClosed = false): Promise<void> {
+    if (pending?.includeClosed === includeClosed) return pending.promise
+    const changes = new Map<string, ProjectDTO | null>()
     loading.value = true
-    try {
-      const rows = await ProjectService.ListProjects(includeClosed)
-      if (sequence === loadSequence) projects.value = rows
-    } finally {
-      if (sequence === loadSequence) loading.value = false
+    const promise = ProjectService.ListProjects(includeClosed)
+      .then((rows) => {
+        if (pending?.changes !== changes) return
+        projects.value = mergeListChanges(rows, changes)
+        loaded = true
+      })
+      .finally(() => {
+        if (pending?.changes !== changes) return
+        pending = null
+        loading.value = false
+      })
+    pending = { includeClosed, changes, promise }
+    return promise
+  }
+
+  async function ensureLoaded(): Promise<void> {
+    while (!loaded) {
+      await (pending?.promise ?? load())
     }
   }
 
@@ -23,6 +44,7 @@ export const useProjectStore = defineStore('project', () => {
     const index = projects.value.findIndex((item) => item.id === project.id)
     if (index < 0) projects.value.unshift(project)
     else projects.value[index] = project
+    pending?.changes.set(project.id, project)
   }
 
   async function open(path: string): Promise<ProjectDTO | null> {
@@ -66,12 +88,13 @@ export const useProjectStore = defineStore('project', () => {
   async function rename(projectID: string, name: string): Promise<void> {
     await ProjectService.RenameProject(projectID, name)
     const project = projects.value.find((item) => item.id === projectID)
-    if (project) project.name = name
+    if (project) upsert({ ...project, name })
   }
 
   async function close(projectID: string): Promise<void> {
     await ProjectService.CloseProject(projectID)
     projects.value = projects.value.filter((item) => item.id !== projectID)
+    pending?.changes.set(projectID, null)
   }
 
   function toggle(projectID: string): void {
@@ -79,5 +102,5 @@ export const useProjectStore = defineStore('project', () => {
     else expanded.value.add(projectID)
   }
 
-  return { projects, loading, expanded, load, upsert, open, chooseAndOpen, createConversation, bindConversation, chooseAndBind, rename, close, toggle }
+  return { projects, openProjects, loading, expanded, load, ensureLoaded, upsert, open, chooseAndOpen, createConversation, bindConversation, chooseAndBind, rename, close, toggle }
 })

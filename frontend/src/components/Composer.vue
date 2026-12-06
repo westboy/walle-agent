@@ -1,11 +1,4 @@
-/* Composer：对话输入区。单一悬浮卡片结构（对齐成熟桌面 Agent）：
- *  ┌─ 输入框（/ 触发技能浮层，锚定输入框顶部展开）
- *  └─ 底栏：「+」快捷菜单（目标/对比）→ 运行模式芯片（计划只读/必要时询问/完全自动）
- *           → 模型选择 → 发送/停止
- * 原四联快捷 chip 行收敛进「+」菜单且只保留发起动作；轨迹/产物移入 ChatView 页头；
- * 运行模式以预设语义为主语言，专用预设（极简/创造/编排）在菜单内单独分区。
- * variant：父级经 class 落下——is-center 为空态悬浮样式（无停靠边框、带投影），
- * 缺省为消息流下方的停靠样式。 */
+/* Composer：会话输入、发起动作与本轮审批选择。Agent 配置由当前会话提供。 */
 <template>
   <div class="composer" :class="{ 'is-disabled': !canSend }">
     <div class="composer-card">
@@ -40,88 +33,101 @@
         </div>
       </n-popover>
 
-      <!-- 底栏：+ 菜单 / 模式 / 模型 / 发送 -->
+      <!-- 发送和停止固定在尾列，其他控件随输入卡的可用宽度排列。 -->
       <div class="composer-foot">
-        <ComposerMenu
-          icon="plus"
-          title="快捷操作"
-          :disabled="!canSend"
-          :items="plusItems"
-          @select="onPlusSelect"
-        />
-        <ComposerMenu
-          icon="sliders"
-          :label="modeLabel"
-          :title="`运行模式：${modeLabel}`"
-          :disabled="sending || planLocked"
-          caret
-          trigger-class="mode-chip"
-          :items="modeMenuItems"
-          @select="onModeSelect"
-        />
-
-        <span class="foot-spacer" />
-
-        <n-select
-          v-if="!compareMode"
-          v-model:value="modelRef"
-          :options="modelOptions"
-          size="small"
-          class="model-select"
-          placeholder="选择模型"
-          :disabled="sending || planLocked"
-        />
-        <n-select
-          v-else
-          v-model:value="compareModels"
-          :options="compareOptions"
-          multiple
-          filterable
-          size="small"
-          class="model-select compare-select"
-          placeholder="选择 1-4 个对比模型"
-          :disabled="sending || planLocked"
-          :max-tag-count="1"
-        />
-        <n-popover
-          v-if="!compareMode && reasoningEffortOptions.length"
-          trigger="click"
-          placement="top-end"
-          :show-arrow="false"
-        >
-          <template #trigger>
-            <n-button quaternary size="tiny" class="effort-chip" :disabled="sending">
-              <Icon name="brain" class="effort-icon" />
-              思考：{{ effectiveReasoningEffortLabel }}
-            </n-button>
-          </template>
-          <div class="effort-menu">
-            <div class="effort-title">思考强度</div>
-            <div class="effort-options">
-              <n-button
-                v-for="option in reasoningEffortOptions"
-                :key="option.value"
-                :type="effectiveReasoningEffort === option.value ? 'primary' : 'tertiary'"
-                size="tiny"
-                @click="reasoningEffort = option.value"
-              >
-                {{ option.label }}
-              </n-button>
-            </div>
+        <div class="composer-options">
+          <div class="composer-mode-controls">
+            <ComposerMenu
+              icon="plus"
+              title="快捷操作"
+              :disabled="!canSend"
+              :items="plusItems"
+              @select="onPlusSelect"
+            />
+            <ComposerMenu
+              v-if="!compareMode"
+              class="composer-mode-control"
+              icon="key"
+              :label="approvalLabel"
+              :title="approvalTitle"
+              :disabled="sending || planLocked || !canSend"
+              caret
+              :trigger-class="fullAccessSelected ? 'approval-chip full-access-chip' : 'approval-chip'"
+              :items="approvalItems"
+              @select="onApprovalSelect"
+            />
           </div>
-        </n-popover>
-        <span v-if="compareMode" class="compare-hint">对比 <b class="compare-count">{{ compareModels.length }}</b>/4 · 仅比较回答</span>
-        <span v-else-if="planLocked" class="composer-hint"><Icon name="clock" class="hint-icon" />计划处理中，普通发送已暂停</span>
-        <span v-else-if="refineTarget" class="composer-hint"><Icon name="edit" class="hint-icon" />补充计划 · 实施请从计划卡确认</span>
-        <span v-else-if="planAction" class="composer-hint"><Icon name="file-text" class="hint-icon" />下一条消息先出计划，确认后实施</span>
-        <span v-else-if="!canSend" class="composer-hint"><Icon name="alert" class="hint-icon" />请先创建会话</span>
+
+          <button
+            v-if="presetId !== 'standard'"
+            type="button"
+            class="composer-agent"
+            :title="`当前 Agent · ${agentName}`"
+            :aria-label="`当前 Agent · ${agentName}，打开 Agent 预设`"
+            @click="openSettings('presets')"
+          >
+            <Icon name="layers" />
+            <span class="agent-name">{{ agentName }}</span>
+          </button>
+
+          <n-select
+            v-if="!compareMode"
+            v-model:value="modelRef"
+            :options="modelOptions"
+            size="small"
+            class="model-select"
+            :title="selectedModel?.label || '选择模型'"
+            placeholder="选择模型"
+            :disabled="sending || planLocked"
+          />
+          <n-select
+            v-else
+            v-model:value="compareModels"
+            :options="compareOptions"
+            multiple
+            filterable
+            size="small"
+            class="model-select compare-select"
+            placeholder="选择 1-4 个对比模型"
+            :disabled="sending || planLocked"
+            max-tag-count="responsive"
+          />
+          <n-popover
+            v-if="!compareMode && reasoningEffortOptions.length"
+            trigger="click"
+            placement="top-end"
+            :show-arrow="false"
+          >
+            <template #trigger>
+              <n-button quaternary size="tiny" class="effort-chip" :title="`思考强度：${effectiveReasoningEffortLabel}`" :disabled="sending">
+                <Icon name="brain" class="effort-icon" />
+                <span class="effort-label">思考：{{ effectiveReasoningEffortLabel }}</span>
+              </n-button>
+            </template>
+            <div class="effort-menu">
+              <div class="effort-title">思考强度</div>
+              <div class="effort-options">
+                <n-button
+                  v-for="option in reasoningEffortOptions"
+                  :key="option.value"
+                  :type="effectiveReasoningEffort === option.value ? 'primary' : 'tertiary'"
+                  size="tiny"
+                  @click="reasoningEffort = option.value"
+                >
+                  {{ option.label }}
+                </n-button>
+              </div>
+            </div>
+          </n-popover>
+        </div>
 
         <n-button
           v-if="!sending"
           type="primary"
           circle
           class="send-btn"
-          :disabled="!canSend || planLocked || !text.trim() || !sendReady"
+          :disabled="!canSend || planLocked || !text.trim() || !sendReady || fullAccessWaiting"
+          :loading="fullAccessWaiting"
           title="发送（Enter）"
           @click="onSend"
         >
@@ -130,17 +136,29 @@
         <n-button v-else type="error" circle class="send-btn" :title="stopping ? '正在停止' : '停止生成'" :loading="stopping" @click="onCancel">
           <template #icon><Icon name="square" /></template>
         </n-button>
+
+        <span v-if="compareMode" class="composer-hint">对比 <b class="compare-count">{{ compareModels.length }}</b>/4 · 仅比较回答</span>
+        <span v-else-if="planLocked" class="composer-hint"><Icon name="clock" class="hint-icon" />计划处理中，普通发送已暂停</span>
+        <span v-else-if="refineTarget" class="composer-hint"><Icon name="edit" class="hint-icon" />补充计划 · 实施请从计划卡确认</span>
+        <span v-else-if="planAction" class="composer-hint"><Icon name="file-text" class="hint-icon" />下一条消息先出计划，确认后实施</span>
+        <span v-else-if="fullAccessError" class="composer-hint full-access-error" role="alert">{{ fullAccessError }}</span>
+        <span v-else-if="fullAccessPreparing && !conversationStore.fullAccessConfirming" class="composer-hint" role="status">正在核对授权范围</span>
+        <span v-else-if="!canSend" class="composer-hint"><Icon name="alert" class="hint-icon" />请先创建会话</span>
       </div>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { ConfigService, SkillService, type PlanDTO, type PresetDTO } from '@/api'
 import { useConfigStore } from '@/stores/config'
+import { useConversationStore } from '@/stores/conversation'
+import { useFullAccessStore } from '@/stores/fullAccess'
 import { useWorkspaceStore } from '@/stores/workspace'
+import { approvalModeDescription, approvalModeLabel } from '@/composables/approvalLabels'
 import { useGoalCreate } from '@/composables/useGoalCreate'
+import { useSettingsDialog } from '@/composables/useSettingsDialog'
 import Icon from './Icon.vue'
 import ComposerMenu, { type ComposerMenuItem } from './ComposerMenu.vue'
 
@@ -151,74 +169,67 @@ const props = defineProps<{
   conversationId: string | null
   activeModelRef?: string
   activePresetId?: string
+  approvalMode?: string
   goalRunning?: boolean
   goalPresent?: boolean
   activePlan?: PlanDTO | null
   workspaceBound?: boolean
 }>()
 const emit = defineEmits<{
-  (e: 'send', content: string, modelRef: string, presetId: string, reasoningEffort: string): void
+  (e: 'send', content: string, modelRef: string, presetId: string, reasoningEffort: string, approvalMode: string): void
   (e: 'compare', content: string, modelRefs: string[], presetId: string): void
-  (e: 'plan', content: string, modelRef: string, presetId: string): void
-  (e: 'refine', target: { planId: string; version: number }, content: string, modelRef: string, presetId: string): void
-  (e: 'choose-workspace'): void
+  (e: 'plan', content: string, modelRef: string, presetId: string, approvalMode: string): void
+  (e: 'refine', target: { planId: string; version: number }, content: string, modelRef: string, presetId: string, approvalMode: string): void
+  (e: 'update-approval', approvalMode: string): void
+  (e: 'choose-workspace', source?: 'full-access'): void
   (e: 'cancel'): void
 }>()
 
 const configStore = useConfigStore()
+const conversationStore = useConversationStore()
+const fullAccessStore = useFullAccessStore()
 const workspaceStore = useWorkspaceStore()
 const { requestOpen: requestGoalCreate } = useGoalCreate()
+const { open: openSettings } = useSettingsDialog()
 const text = ref(workspaceStore.state.composerDraft)
 const inputRef = ref<any>(null)
 const planAction = ref(false)
+const fullAccessSelected = ref(false)
+const fullAccessPreparing = ref(false)
+const fullAccessWaiting = computed(() => fullAccessPreparing.value || conversationStore.fullAccessConfirming)
+const fullAccessError = ref('')
+let fullAccessIntent = 0
+let mounted = true
 // 从 props 初始化：组件随空态/会话态切换会重挂载，watch 不会在挂载时补同步
 const modelRef = ref(props.activeModelRef || configStore.defaultModelRef)
 const reasoningEffort = ref('')
 
-// 运行模式（预设）：跟随会话绑定，用户可在发送前临时改选（按消息覆盖）
-const presetId = ref(props.activePresetId || 'standard')
+const presetId = computed(() => props.activePresetId || 'standard')
 const presets = ref<PresetDTO[]>([])
+const selectedPreset = computed(() => presets.value.find((preset) => preset.id === presetId.value))
+const agentName = computed(() => {
+  if (presetId.value === 'plan') return '只读分析（旧版）'
+  if (presetId.value === 'auto') return '自动（旧版）'
+  return selectedPreset.value?.name || (presetId.value === 'standard' ? '标准' : 'Agent 预设')
+})
 
-// 常用运行模式：计划档=strict（只读分析）/ 标准档=balanced / 自动档=auto。
-// 芯片与菜单以预设语义为主语言，专用预设单独分区
-const PERMISSION_LEVELS: { presetId: string; icon: string; label: string; desc: string }[] = [
-  { presetId: 'plan', icon: 'alert', label: '计划（只读分析）', desc: '只读分析并输出实施计划，不修改文件或执行命令' },
-  { presetId: 'standard', icon: 'check', label: '标准 · 必要时询问', desc: '低风险工具直接运行，中高风险工具需要审批' },
-  { presetId: 'auto', icon: 'zap', label: '自动 · 无需审批', desc: '允许可用工具直接执行，仍受工具限制和钩子约束' },
-]
-// 运行模式名（按 presetId 反查，用于芯片标签；不依赖预设列表加载完成）
-const LEVEL_NAME_BY_PRESET: Record<string, string> = {
-  plan: '计划（只读分析）',
-  standard: '标准 · 必要时询问',
-  auto: '自动 · 无需审批',
-}
-// 专用预设的一句话说明（非权限语义的 workflow 模式）
-const PRESET_DESC: Record<string, string> = {
-  minimal: '基础文件与命令工具',
-  creator: '创建并验证工具插件',
-  ptc: '用程序编排多个工具调用',
-}
-const PERMISSION_DESC: Record<string, string> = {
-  balanced: '中高风险工具需审批',
-  strict: '非低风险工具需审批',
-  auto: '工具直接执行，无需审批',
-}
-
-// 芯片标签：标准/计划/自动 档显示运行模式名，专用预设显示预设名
-const modeLabel = computed(
-  () =>
-    LEVEL_NAME_BY_PRESET[presetId.value] ??
-    presets.value.find((p) => p.id === presetId.value)?.name ??
-    '标准',
+const approvalMode = computed(() => props.approvalMode ?? '')
+const inheritedApprovalMode = computed(() => {
+  if (selectedPreset.value) return selectedPreset.value.permissionMode
+  if (presetId.value === 'auto') return 'auto'
+  if (presetId.value === 'plan' || presetId.value === 'minimal') return 'strict'
+  if (['standard', 'creator', 'ptc'].includes(presetId.value)) return 'balanced'
+  return ''
+})
+const effectiveApprovalMode = computed(() => approvalMode.value || inheritedApprovalMode.value)
+const approvalLabel = computed(() =>
+  fullAccessSelected.value ? '完全访问权限 · 待确认' : approvalModeLabel(effectiveApprovalMode.value),
 )
-
-// 跟随主会话绑定预设：切换会话时同步（空值回落标准档，与后端默认一致）
-watch(
-  [() => props.conversationId, () => props.activePresetId],
-  ([, preset]) => {
-    presetId.value = preset || 'standard'
-  },
-)
+const approvalTitle = computed(() => {
+  if (fullAccessSelected.value) return '完全访问权限 · 待确认。发送时查看范围并确认，仅用于这条消息。'
+  const description = approvalModeDescription(effectiveApprovalMode.value)
+  return description ? `${approvalLabel.value}。${description}。` : approvalLabel.value
+})
 
 // 对比模式比较相同提示词下的文字回答，工具在后端禁用。
 const compareMode = ref(false)
@@ -232,6 +243,10 @@ const planLocked = computed(() => {
   const plan = props.activePlan
   return !!plan && ['draft', 'refining', 'confirmed'].includes(plan.status)
 })
+const fullAccessEligible = computed(() =>
+  fullAccessStore.available && !!props.conversationId && !props.activePlan &&
+  !compareMode.value && !planAction.value && presetId.value !== 'plan',
+)
 const inputDisabled = computed(() => !props.canSend || planLocked.value)
 const placeholder = computed(() => {
   if (planLocked.value) return '计划正在处理，请等待计划卡更新'
@@ -247,7 +262,11 @@ watch([() => props.conversationId, () => workspaceStore.stateKey], () => {
   compareMode.value = false
   planAction.value = false
 })
+watch([() => props.conversationId, () => workspaceStore.stateKey, fullAccessEligible], clearFullAccessChoice, { flush: 'sync' })
 watch(text, (value) => workspaceStore.setComposerDraft(value))
+watch(() => workspaceStore.state.composerDraft, (draft) => {
+  if (draft !== text.value) text.value = draft
+})
 watch(() => props.activePlan?.status, (status) => {
   if (!status || ['done', 'cancelled'].includes(status)) planAction.value = false
 })
@@ -277,6 +296,12 @@ const effectiveReasoningEffort = computed(() => {
 const effectiveReasoningEffortLabel = computed(() =>
   reasoningEffortLabels[effectiveReasoningEffort.value] ?? (effectiveReasoningEffort.value || '默认'),
 )
+
+watch([text, modelRef, presetId, effectiveReasoningEffort], () => {
+  fullAccessIntent += 1
+  fullAccessError.value = ''
+}, { flush: 'sync' })
+onBeforeUnmount(() => { mounted = false })
 
 watch(modelRef, () => {
   reasoningEffort.value = ''
@@ -344,7 +369,7 @@ function pickSlashSkill(name: string) {
 const goalDisabledReason = computed(() => {
   if (compareMode.value) return '退出对比模式后可设定目标'
   if (planAction.value || refineTarget.value || props.activePlan) return '请先完成或取消当前计划'
-  if (presetId.value === 'plan') return '计划模式为只读，无法启动目标'
+  if (presetId.value === 'plan') return '当前 Agent 为只读预设，无法启动目标'
   if (props.goalPresent) return '请先完成或终止当前目标'
   if (!modelRef.value) return '请先选择模型'
   return ''
@@ -357,11 +382,13 @@ const plusItems = computed<ComposerMenuItem[]>(() => [
     label: '计划',
     desc: props.activePlan
       ? '当前会话已有计划，请在计划卡继续'
-      : !props.workspaceBound
-        ? '先为当前会话选择工作目录'
-        : '下一条消息先出计划，确认后实施',
+      : presetId.value === 'plan'
+        ? '请先更换只读 Agent 预设'
+        : !props.workspaceBound
+          ? '先为当前会话选择工作目录'
+          : '下一条消息先出计划，确认后实施',
     active: planAction.value,
-    disabled: !!props.activePlan || compareMode.value,
+    disabled: !!props.activePlan || compareMode.value || presetId.value === 'plan',
   },
   {
     key: 'goal',
@@ -373,36 +400,33 @@ const plusItems = computed<ComposerMenuItem[]>(() => [
   { key: 'compare', icon: 'columns', label: '对比模式', desc: '多模型并行回答同一问题，工具不可用', active: compareMode.value, disabled: planAction.value || !!refineTarget.value || !!props.activePlan },
 ])
 
-// 运行模式菜单：常用模式（主）+ 专用预设（次）
-const modeMenuItems = computed<ComposerMenuItem[]>(() => {
-  const levels = PERMISSION_LEVELS.map((lv) => ({
-    key: lv.presetId,
-    icon: lv.icon,
-    label: lv.label,
-    desc:
-      lv.presetId === 'plan' && props.goalRunning
-        ? '目标进行中，请先暂停或终止目标'
-        : lv.desc,
-    section: '运行模式',
-    active: presetId.value === lv.presetId,
-    disabled: lv.presetId === 'plan' && props.goalRunning,
-  }))
-  const specialized = presets.value
-    .filter((p) => !LEVEL_NAME_BY_PRESET[p.id])
-    .map((p) => ({
-      key: p.id,
-      icon: 'sliders',
-      label: p.name,
-      desc: PRESET_DESC[p.id] ?? PERMISSION_DESC[p.permissionMode] ?? '',
-      section: '专用模式',
-      active: presetId.value === p.id,
-    }))
-  return [...levels, ...specialized]
-})
+const approvalItems = computed<ComposerMenuItem[]>(() => [
+  {
+    key: 'balanced',
+    icon: 'key',
+    label: approvalModeLabel('balanced'),
+    desc: approvalModeDescription('balanced'),
+    active: !fullAccessSelected.value && ['strict', 'balanced'].includes(effectiveApprovalMode.value),
+  },
+  {
+    key: 'auto',
+    icon: 'zap',
+    label: approvalModeLabel('auto'),
+    desc: approvalModeDescription('auto'),
+    active: !fullAccessSelected.value && effectiveApprovalMode.value === 'auto',
+  },
+  ...(fullAccessEligible.value ? [{
+    key: 'full-access',
+    icon: 'key',
+    label: '完全访问权限',
+    desc: props.workspaceBound ? '仅授权下一条消息，发送时确认' : '先为当前会话选择工作目录',
+    active: fullAccessSelected.value,
+  }] : []),
+])
 
 function onPlusSelect(key: string) {
   if (key === 'plan') {
-    if (props.activePlan || compareMode.value) return
+    if (props.activePlan || compareMode.value || presetId.value === 'plan') return
     if (!props.workspaceBound) {
       emit('choose-workspace')
       return
@@ -412,10 +436,13 @@ function onPlusSelect(key: string) {
     nextTick(() => inputRef.value?.focus())
   } else if (key === 'goal') {
     if (!props.conversationId || goalDisabledReason.value) return
+    clearFullAccessChoice()
     requestGoalCreate({
       conversationId: props.conversationId,
       presetId: presetId.value,
-      presetLabel: modeLabel.value,
+      presetLabel: agentName.value,
+      approvalMode: approvalMode.value,
+      effectiveApprovalMode: effectiveApprovalMode.value,
       modelRef: modelRef.value,
       modelLabel: selectedModel.value?.label ?? modelRef.value,
     })
@@ -424,24 +451,86 @@ function onPlusSelect(key: string) {
   }
 }
 
-function onModeSelect(key: string) {
-  presetId.value = key
+function onApprovalSelect(key: string) {
+  const cancelling = fullAccessSelected.value
+  clearFullAccessChoice()
+  if (key === 'full-access') {
+    if (!fullAccessEligible.value || cancelling) return
+    if (props.workspaceBound) fullAccessSelected.value = true
+    else emit('choose-workspace', 'full-access')
+    return
+  }
+  if (key === 'balanced') {
+    if (!cancelling || effectiveApprovalMode.value === 'auto') {
+      emit('update-approval', inheritedApprovalMode.value === 'strict' ? 'strict' : 'balanced')
+    }
+  } else if (key === 'auto') {
+    if (!cancelling || effectiveApprovalMode.value !== 'auto') emit('update-approval', key)
+  }
+}
+
+function clearFullAccessChoice(): void {
+  fullAccessSelected.value = false
+  fullAccessError.value = ''
+  fullAccessIntent += 1
+}
+
+async function sendWithFullAccess(content: string): Promise<void> {
+  const conversationId = props.conversationId
+  if (!conversationId || !fullAccessEligible.value || !props.workspaceBound) return
+  const draft = text.value
+  const draftKey = workspaceStore.stateKey
+  const intent = ++fullAccessIntent
+  const isSource = () => mounted &&
+    conversationStore.activeId === conversationId && workspaceStore.stateKey === draftKey
+  const isCurrent = () => isSource() && intent === fullAccessIntent
+  fullAccessPreparing.value = true
+  fullAccessError.value = ''
+  try {
+    const preview = await conversationStore.prepareFullAccess({
+      conversationId, content, modelRef: modelRef.value, presetId: presetId.value,
+      reasoningEffort: effectiveReasoningEffort.value,
+    })
+    if (!isCurrent()) return
+    if (!preview?.id || preview.conversationId !== conversationId) throw new Error('未取得当前会话的授权范围，请重新发送。')
+    const result = await conversationStore.confirmFullAccess(conversationId, preview.id)
+    if (!result) {
+      if (isSource()) clearFullAccessChoice()
+      return
+    }
+    const draftCleared = workspaceStore.clearComposerDraft(draftKey, draft)
+    if (isSource()) {
+      if (draftCleared && text.value === draft) text.value = ''
+      clearFullAccessChoice()
+    }
+    void fullAccessStore.refresh()
+  } catch (cause: unknown) {
+    if (isCurrent()) fullAccessError.value = cause instanceof Error ? cause.message : String(cause)
+  } finally {
+    fullAccessPreparing.value = false
+  }
 }
 
 function onSend() {
   const content = text.value.trim()
-  if (!content || !sendReady.value || planLocked.value) return
+  if (!content || !sendReady.value || planLocked.value || props.sending || fullAccessWaiting.value) return
+  if (fullAccessSelected.value) {
+    void sendWithFullAccess(content)
+    return
+  }
+  // 首次发送会立即切换到常规输入区，先清除共享草稿以免重挂载时读回已发送的内容。
+  text.value = ''
+  workspaceStore.setComposerDraft('')
   if (planAction.value) {
-    emit('plan', content, modelRef.value, presetId.value)
+    emit('plan', content, modelRef.value, presetId.value, approvalMode.value)
   } else if (refineTarget.value) {
-    emit('refine', refineTarget.value, content, modelRef.value, presetId.value)
+    emit('refine', refineTarget.value, content, modelRef.value, presetId.value, approvalMode.value)
   } else if (compareMode.value) {
     // 去重后交给 store 走 CompareModels（后端同样拒绝重复引用）
     emit('compare', content, [...new Set(compareModels.value)], presetId.value)
   } else {
-    emit('send', content, modelRef.value, presetId.value, effectiveReasoningEffort.value)
+    emit('send', content, modelRef.value, presetId.value, effectiveReasoningEffort.value, approvalMode.value)
   }
-  text.value = ''
   planAction.value = false
   slashOpen.value = false
 }
@@ -452,13 +541,16 @@ function onCancel() {
   emit('cancel')
 }
 
-onMounted(() => {
-  ConfigService.ListPresets()
-    .then((list) => {
-      presets.value = list
-    })
-    .catch(() => {})
-})
+watch(presetId, async (_, _previous, onCleanup) => {
+  let current = true
+  onCleanup(() => { current = false })
+  try {
+    const list = await ConfigService.ListPresets()
+    if (current) presets.value = list
+  } catch {
+    // 保留当前 Agent 选择，设置页仍可复核预设。
+  }
+}, { immediate: true })
 </script>
 
 <style scoped>
@@ -501,30 +593,56 @@ onMounted(() => {
 .composer-card :deep(.n-input textarea) { caret-color: var(--w-color-primary); }
 .composer-input { font-size: var(--w-font-size); }
 
-/* 底栏：+ 菜单 / 模式 / 模型 / 发送 */
+/* 底栏的发送按钮保持固定，其他控件以可用宽度换行。 */
 .composer-foot {
-  display: flex; align-items: center; gap: var(--w-space-1);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: var(--w-space-1) var(--w-space-2);
   margin-top: var(--w-space-1);
 }
-.foot-spacer { flex: 1; }
-.mode-chip { font-weight: 500; color: var(--w-color-text-2); }
-.mode-chip .trigger-label { max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.model-select { width: 200px; }
+.composer-options,
+.composer-mode-controls { display: flex; align-items: center; min-width: 0; gap: var(--w-space-1); }
+.composer-options { flex-wrap: wrap; }
+.composer-mode-controls { max-width: 100%; }
+.composer-mode-controls .composer-mode-control { min-width: 0; flex-shrink: 1; }
+.composer-mode-control :deep(.approval-chip) { min-width: 0; max-width: 100%; font-weight: 500; color: var(--w-color-text-2); }
+.composer-mode-control :deep(.full-access-chip), .full-access-error { color: var(--w-color-danger); }
+.composer-mode-control :deep(.trigger-label),
+.effort-label,
+.agent-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.composer-mode-control :deep(.trigger-label) { max-width: 120px; }
+.composer-agent {
+  display: inline-flex; align-items: center; gap: var(--w-space-1);
+  padding: var(--w-space-1) var(--w-space-2);
+  max-width: min(100%, 144px); min-width: 0;
+  border: 0; border-radius: var(--w-radius-sm); background: transparent;
+  color: var(--w-color-text-2); font: inherit; font-size: var(--w-font-size-sm);
+  cursor: pointer;
+}
+.composer-agent:hover { background: var(--w-color-surface-2); color: var(--w-color-text); }
+.composer-agent:focus-visible { outline: 1px solid var(--w-color-primary); }
+.model-select {
+  flex: 1 1 112px;
+  min-width: 0;
+  max-width: min(100%, 200px);
+  margin-inline-start: auto;
+}
 .model-select :deep(.n-base-selection) { background-color: transparent !important; }
-.effort-chip { color: var(--w-color-text-2); font-weight: 500; }
+.effort-chip { max-width: 100%; color: var(--w-color-text-2); font-weight: 500; }
+.effort-chip :deep(.n-button__content) { min-width: 0; }
 .effort-icon { color: var(--w-color-thinking); font-size: 13px; }
 .effort-menu { min-width: 220px; padding: var(--w-space-1); }
 .effort-title { padding: var(--w-space-1) var(--w-space-2); color: var(--w-color-text-3); font-size: var(--w-font-size-sm); }
 .effort-options { display: flex; gap: var(--w-space-1); padding: var(--w-space-1); }
-.compare-select { width: 260px; }
-.compare-hint { color: var(--w-color-text-3); font-size: var(--w-font-size-sm); white-space: nowrap; }
+.compare-select { max-width: min(100%, 260px); }
 .compare-count { color: var(--w-color-primary); font-family: var(--w-font-mono); font-weight: 600; }
 .composer-hint {
-  display: inline-flex; align-items: center; gap: var(--w-space-1);
-  color: var(--w-color-text-3); font-size: var(--w-font-size-sm); white-space: nowrap;
+  grid-column: 1 / -1;
+  overflow-wrap: anywhere;
+  color: var(--w-color-text-3); font-size: var(--w-font-size-sm);
 }
-.hint-icon { color: var(--w-color-warning); font-size: 13px; }
-.send-btn { margin-left: var(--w-space-1); flex-shrink: 0; }
+.hint-icon { color: var(--w-color-warning); font-size: 13px; vertical-align: -2px; margin-inline-end: var(--w-space-1); }
 
 /* 斜杠菜单：与 ComposerMenu 同款行结构（图标 + 名称 + 描述） */
 .slash-menu { min-width: 280px; max-width: 420px; max-height: 240px; overflow-y: auto; padding: var(--w-space-1); }

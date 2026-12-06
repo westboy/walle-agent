@@ -13,6 +13,7 @@ import (
 	"walle-agent/internal/events"
 	"walle-agent/internal/lifecycle"
 	"walle-agent/internal/storage"
+	"walle-agent/internal/tools"
 
 	"github.com/cloudwego/eino/schema"
 )
@@ -28,10 +29,11 @@ type GoalBudget struct {
 	MaxDurationMs int64 `json:"maxDurationMs"` // 最大时长 ms，默认 30 分钟
 }
 
-// GoalOptions 固定目标各轮使用的模型和预设，避免输入框与任务执行范围不一致。
+// GoalOptions 固定目标各轮使用的模型、预设和审批档位，避免执行范围变化。
 type GoalOptions struct {
-	ModelRef string
-	PresetID string
+	ModelRef     string
+	PresetID     string
+	ApprovalMode tools.PermissionMode
 }
 
 type goalExecution struct {
@@ -146,6 +148,10 @@ func (g *GoalEngine) resolveExecution(ctx context.Context, conversationID string
 	}
 	if preset.ID == "plan" {
 		return goalExecution{}, errGoalInPlanMode
+	}
+	preset, err = presetWithApprovalMode(preset, options.ApprovalMode)
+	if err != nil {
+		return goalExecution{}, err
 	}
 	if options.ModelRef == "" {
 		options.ModelRef = conv.ModelID

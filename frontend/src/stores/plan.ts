@@ -58,14 +58,14 @@ export const usePlanStore = defineStore('plan', () => {
     if (conversationId) await load(conversationId)
   }
 
-  async function generate(conversationId: string, content: string, modelRef: string, presetId: string): Promise<PlanDTO | null> {
-    const plan = await PlanService.GeneratePlan(conversationId, content, modelRef, presetId)
+  async function generate(conversationId: string, content: string, modelRef: string, presetId: string, approvalMode = ''): Promise<PlanDTO | null> {
+    const plan = await PlanService.GeneratePlanWithApproval(conversationId, content, modelRef, presetId, approvalMode)
     if (plan) upsert(plan)
     return plan
   }
 
-  async function refine(planId: string, version: number, content: string, modelRef: string, presetId: string): Promise<PlanDTO | null> {
-    const plan = await PlanService.RefinePlan(planId, version, content, modelRef, presetId)
+  async function refine(planId: string, version: number, content: string, modelRef: string, presetId: string, approvalMode = ''): Promise<PlanDTO | null> {
+    const plan = await PlanService.RefinePlanWithApproval(planId, version, content, modelRef, presetId, approvalMode)
     if (plan) upsert(plan)
     return plan
   }

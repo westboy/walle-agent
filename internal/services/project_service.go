@@ -21,9 +21,10 @@ type ProjectDTO struct {
 
 // ProjectService 提供项目目录、项目内会话和会话绑定 API。
 type ProjectService struct {
-	manager   *workspace.Manager
-	resolver  *workspace.Resolver
-	lifecycle *lifecycle.Manager
+	manager    *workspace.Manager
+	resolver   *workspace.Resolver
+	lifecycle  *lifecycle.Manager
+	fullAccess *fullAccessState
 }
 
 // NewProjectService 创建 ProjectService。
@@ -84,6 +85,12 @@ func (s *ProjectService) CloseProject(projectID string) error {
 		return err
 	}
 	defer op.Done()
+	if s.fullAccess != nil {
+		s.fullAccess.mu.Lock()
+		defer s.fullAccess.mu.Unlock()
+		return s.fullAccess.stopMatching(func() error { return s.manager.CloseProject(op.Context, projectID, true) },
+			func(run FullAccessRunDTO) bool { return run.ProjectID == projectID }, "project_closed")
+	}
 	return s.manager.CloseProject(op.Context, projectID, true)
 }
 

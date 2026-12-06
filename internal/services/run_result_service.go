@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"time"
 
 	"walle-agent/internal/plan"
@@ -27,6 +28,7 @@ type RunDetailDTO struct {
 	Validations    []RunValidationDTO `json:"validations"`
 	Files          []RunFileDTO       `json:"files"`
 	Artifacts      []RunArtifactDTO   `json:"artifacts"`
+	FullAccess     *RunFullAccessDTO  `json:"fullAccess,omitempty"`
 }
 
 // RunValidationDTO 描述一次实际验证证据。
@@ -42,12 +44,30 @@ type RunValidationDTO struct {
 	Summary    string  `json:"summary"`
 }
 
-// RunFileDTO 描述 Run 关联的当前工作区相对路径。
+// RunFileDTO describes a file written by the Run and its scope relative to the workspace.
 type RunFileDTO struct {
-	WorkspacePath string `json:"workspacePath"`
-	RelativePath  string `json:"relativePath"`
-	Source        string `json:"source"`
-	CreatedAt     string `json:"createdAt"`
+	WorkspacePath    string `json:"workspacePath"`
+	RelativePath     string `json:"relativePath"`
+	OutsideWorkspace bool   `json:"outsideWorkspace"`
+	Source           string `json:"source"`
+	CreatedAt        string `json:"createdAt"`
+}
+
+// RunFullAccessDTO exposes approved scope and outcome without diagnostic credentials or parameters.
+type RunFullAccessDTO struct {
+	ID          string     `json:"id"`
+	State       string     `json:"state"`
+	Reason      string     `json:"reason"`
+	Outcome     string     `json:"outcome"`
+	ConfirmedAt time.Time  `json:"confirmedAt"`
+	ExpiresAt   time.Time  `json:"expiresAt"`
+	RevokedAt   *time.Time `json:"revokedAt,omitempty"`
+	FinishedAt  *time.Time `json:"finishedAt,omitempty"`
+	Revision    int64      `json:"revision"`
+	ModelRef    string     `json:"modelRef"`
+	Endpoint    string     `json:"endpoint"`
+	PresetID    string     `json:"presetId"`
+	Tools       []string   `json:"tools"`
 }
 
 // RunArtifactDTO 描述 Run 产生的固定产物版本。
@@ -138,6 +158,21 @@ func (s *RunResultService) GetRunDetail(conversationID, runID string) (*RunDetai
 		Validations: make([]RunValidationDTO, 0, len(validations)), Files: make([]RunFileDTO, 0, len(files)),
 		Artifacts: make([]RunArtifactDTO, 0, len(artifacts)),
 	}
+	receipt, err := s.runRepo.GetFullAccess(context.Background(), run.ConversationID, run.ID)
+	if err == nil {
+		var evidence fullAccessEvidence
+		if err := json.Unmarshal([]byte(receipt.SnapshotJSON), &evidence); err != nil {
+			return nil, fmt.Errorf("读取完全访问回执: %w", err)
+		}
+		dto.FullAccess = &RunFullAccessDTO{
+			ID: receipt.ID, State: receipt.State, Reason: receipt.Reason, Outcome: receipt.Outcome,
+			ConfirmedAt: receipt.ConfirmedAt, ExpiresAt: receipt.ExpiresAt, RevokedAt: receipt.RevokedAt,
+			FinishedAt: receipt.FinishedAt, Revision: receipt.Revision,
+			ModelRef: evidence.ModelRef, Endpoint: evidence.Endpoint, PresetID: evidence.PresetID, Tools: evidence.Tools,
+		}
+	} else if !errors.Is(err, storage.ErrNotFound) {
+		return nil, err
+	}
 	for _, validation := range validations {
 		dto.Validations = append(dto.Validations, RunValidationDTO{
 			ID: validation.ID, ItemID: validation.ItemID, Action: validation.Action, CallID: validation.CallID,
@@ -155,7 +190,7 @@ func (s *RunResultService) GetRunDetail(conversationID, runID string) (*RunDetai
 	for _, file := range files {
 		dto.Files = append(dto.Files, RunFileDTO{
 			WorkspacePath: file.WorkspacePath, RelativePath: file.RelativePath, Source: file.Source,
-			CreatedAt: file.CreatedAt.Format("2006-01-02 15:04:05"),
+			OutsideWorkspace: filepath.IsAbs(file.RelativePath), CreatedAt: file.CreatedAt.Format("2006-01-02 15:04:05"),
 		})
 	}
 	for _, reference := range artifacts {

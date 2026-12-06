@@ -2,9 +2,16 @@
  * 核心是 onStreamEvent —— StreamEvent 协议的唯一前端入口（工程契约 §6.1）；
  * 对比影子会话在开始运行前登记，按已知 conversationId 路由。 */
 import { defineStore } from 'pinia'
-import { computed, ref, shallowRef } from 'vue'
-import { ChatService, CompareService, Events, SkillService, type MessageDTO, type StreamEvent } from '@/api'
+import { computed, ref, shallowReactive, shallowRef } from 'vue'
+import {
+  ChatService, CompareService, Events, SkillService,
+  type ConversationDTO, type FullAccessInput, type MessageDTO, type SendResult, type StreamEvent,
+} from '@/api'
 import { useConfigStore } from './config'
+import { conversationTime, mergeListChanges, orderedVisibleConversations } from './conversationNavigation'
+import { useFullAccessStore } from './fullAccess'
+import { useProjectStore } from './project'
+import type { RunMetricsSnapshot } from './runMetrics'
 
 export interface StreamingState {
   buffer: string
@@ -78,22 +85,40 @@ interface CompareState {
 interface ForegroundSend {
   runId: string
   messageId: string
+  awaitingAuthorization: boolean
   stopping: boolean
   earlyEvents: StreamEvent[]
 }
 
+interface RunMetricsEntry {
+  conversationId: string
+  seq: number
+  terminal: boolean
+  snapshot: RunMetricsSnapshot | null
+}
+
 export const useConversationStore = defineStore('conversation', () => {
-  const conversations = ref<any[]>([])
+  const projectStore = useProjectStore()
+  const conversations = ref<ConversationDTO[]>([])
   const activeId = ref<string | null>(null)
+  const approvalChoices = ref<Record<string, string>>({})
+  const activeApprovalMode = computed(() => activeId.value ? approvalChoices.value[activeId.value] ?? '' : '')
+  const visibleConversations = computed(() => orderedVisibleConversations(
+    conversations.value, new Set(projectStore.openProjects.map((project) => project.id)),
+  ))
+  const recentActivity = new Map<string, string>()
+  let pendingList: { changes: Map<string, ConversationDTO | null>; promise: Promise<void> } | null = null
   const messages = ref<Record<string, MessageDTO[]>>({})
   const streaming = ref<Record<string, StreamingState>>({})
   const toolCalls = ref<Record<string, ToolCallState[]>>({})
   const thinking = ref<Record<string, ThinkingState>>({})
   const subagents = ref<Record<string, SubagentState[]>>({})
   const pendingApprovals = ref<ApprovalRequest[]>([])
+  const deferredApprovalId = ref('')
   const notifications = ref<{ id: number; title: string; body: string; taskId?: string; conversationId?: string; runId?: string }[]>([])
   const error = ref('')
   const foreground = ref<Record<string, ForegroundSend>>({})
+  const runMetrics = shallowReactive(new Map<string, RunMetricsEntry>())
   const workItemsChanged = shallowRef<StreamEvent | null>(null)
   const foregroundRunId = computed(() => activeId.value ? foreground.value[activeId.value]?.runId || null : null)
 
@@ -101,7 +126,9 @@ export const useConversationStore = defineStore('conversation', () => {
   const selectedCompare = computed(() => activeId.value ? comparisons.value[activeId.value] : undefined)
   const compareSlots = computed(() => selectedCompare.value?.slots ?? [])
   const comparing = computed(() => selectedCompare.value?.running ?? false)
-  const sending = computed(() => comparing.value || !!(activeId.value && foreground.value[activeId.value]))
+  const fullAccessConfirming = computed(() => !!(activeId.value && foreground.value[activeId.value]?.awaitingAuthorization))
+  const busy = computed(() => comparing.value || !!(activeId.value && foreground.value[activeId.value]))
+  const sending = computed(() => busy.value && !fullAccessConfirming.value)
   const stopping = computed(() =>
     selectedCompare.value?.running
       ? selectedCompare.value.stopping
@@ -134,27 +161,39 @@ export const useConversationStore = defineStore('conversation', () => {
     }
   }
 
-  // 思考流：raw 累积 + rAF flush
-  const thinkRaw = new Map<string, string>()
+  // 只缓冲新片段，保持已渲染的思考内容和展开状态直到下一帧。
+  const pendingThinking = new Map<string, string>()
   let thinkRafId = 0
 
-  function scheduleThinkingFlush(messageId: string) {
-    const th = thinking.value[messageId]
-    thinkRaw.set(messageId, (thinkRaw.get(messageId) ?? '') + th.buffer)
-    th.buffer = ''
+  function flushThinking(messageId: string): void {
+    const pending = pendingThinking.get(messageId)
+    if (!pending) return
+    pendingThinking.delete(messageId)
+    const displayed = thinking.value[messageId]
+    if (displayed) displayed.buffer += pending
+    else thinking.value[messageId] = { buffer: pending }
+  }
+
+  function queueThinking(messageId: string, text: string): void {
+    if (!messageId || !text) return
+    pendingThinking.set(messageId, (pendingThinking.get(messageId) ?? '') + text)
     if (thinkRafId) return
     thinkRafId = requestAnimationFrame(() => {
       thinkRafId = 0
-      for (const [id, raw] of thinkRaw) {
-        const t = thinking.value[id]
-        if (t) t.buffer += raw
-      }
-      thinkRaw.clear()
+      for (const id of pendingThinking.keys()) flushThinking(id)
     })
   }
 
   // ---- 事件入口：StreamEvent 协议 ----
   function onStreamEvent(ev: StreamEvent) {
+    if (ev.type === 'full_access_changed') {
+      useFullAccessStore().applyChanged(ev)
+      return
+    }
+    if (ev.type === 'run_metrics') {
+      recordRunMetrics(ev)
+      return
+    }
     if (ev.type === 'work_items_changed') {
       if (ev.conversationId === activeId.value) workItemsChanged.value = ev
       return
@@ -191,9 +230,13 @@ export const useConversationStore = defineStore('conversation', () => {
     const finished = ev.type === 'done' || ev.type === 'error'
     if (finished) {
       pendingApprovals.value = pendingApprovals.value.filter((entry) => entry.runId !== ev.runId)
+      if (ev.conversationId && ev.messageId) {
+        noteConversationActivity(ev.conversationId, ev.timestamp)
+        settleRunMetrics(ev.conversationId, ev.runId)
+      }
     }
     const send = foreground.value[ev.conversationId]
-    if (send && !send.messageId && ev.messageId && (finished || ev.type === 'delta' || ev.type === 'usage')) {
+    if (send && !send.messageId && ev.messageId && (finished || ev.type === 'delta' || ev.type === 'thinking' || ev.type === 'usage')) {
       send.earlyEvents.push(ev)
       return
     }
@@ -207,13 +250,7 @@ export const useConversationStore = defineStore('conversation', () => {
         break
       }
       case 'thinking': {
-        let th = thinking.value[ev.messageId]
-        if (!th) {
-          th = { buffer: '' }
-          thinking.value[ev.messageId] = th
-        }
-        th.buffer += (ev.payload as any).text ?? ''
-        scheduleThinkingFlush(ev.messageId)
+        if (!runMetrics.get(ev.runId)?.terminal) queueThinking(ev.messageId, ev.payload?.text ?? '')
         break
       }
       case 'tool_call': {
@@ -294,6 +331,46 @@ export const useConversationStore = defineStore('conversation', () => {
     }
   }
 
+  function recordRunMetrics(ev: StreamEvent): void {
+    const snapshot = ev.payload as RunMetricsSnapshot | undefined
+    if (!ev.runId || !ev.conversationId || !ev.messageId || ev.seq <= 0 || !snapshot ||
+        typeof snapshot.running !== 'boolean' || typeof snapshot.source !== 'string' ||
+        !Number.isFinite(snapshot.startedAtMs) || snapshot.startedAtMs <= 0) return
+    if (snapshot.source === 'compare' || snapshot.source === 'subagent') return
+
+    const previous = runMetrics.get(ev.runId)
+    if (previous && (previous.conversationId !== ev.conversationId || ev.seq <= previous.seq ||
+        (previous.terminal && snapshot.running))) return
+    runMetrics.set(ev.runId, {
+      conversationId: ev.conversationId, seq: ev.seq, terminal: !snapshot.running, snapshot,
+    })
+  }
+
+  function settleRunMetrics(conversationId: string, runId: string): void {
+    if (!runId) return
+    const previous = runMetrics.get(runId)
+    if (previous && (previous.terminal || previous.conversationId !== conversationId)) return
+    // 终态事件还在时先停止本地计时，等正式终态快照给出精确耗时。
+    runMetrics.set(runId, {
+      conversationId, seq: previous?.seq ?? 0, terminal: true,
+      snapshot: previous?.snapshot ? { ...previous.snapshot, running: false, elapsedMs: undefined } : null,
+    })
+  }
+
+  function getRunMetrics(conversationId: string | null, runId: string | null): RunMetricsSnapshot | null {
+    if (!conversationId) return null
+    if (runId) {
+      const run = runMetrics.get(runId)
+      return run?.conversationId === conversationId ? run.snapshot : null
+    }
+    let latest: RunMetricsSnapshot | null = null
+    for (const entry of runMetrics.values()) {
+      if (entry.conversationId === conversationId && entry.snapshot &&
+          (!latest || entry.snapshot.startedAtMs >= latest.startedAtMs)) latest = entry.snapshot
+    }
+    return latest
+  }
+
   // 对比槽位事件归位：delta 累积回答、usage 记 token、done/error 收尾计时
   function applyCompareSlotEvent(slot: CompareSlotState, ev: StreamEvent, startedAt: number) {
     if (ev.seq && ev.seq <= slot.lastSeq) return
@@ -330,6 +407,7 @@ export const useConversationStore = defineStore('conversation', () => {
   }
 
   function finishMessage(conversationId: string, messageId: string, status: StreamingState['status'], errMsg?: string) {
+    flushThinking(messageId)
     const st = streaming.value[messageId]
     if (st) {
       st.status = status
@@ -343,7 +421,6 @@ export const useConversationStore = defineStore('conversation', () => {
         }
       }
       delete streaming.value[messageId]
-      delete thinking.value[messageId]
     }
     // 终态收敛：仍有 running/pending 的工具说明结果事件缺失，标记错误而非永久转圈
     for (const call of toolCalls.value[messageId] ?? []) {
@@ -360,17 +437,73 @@ export const useConversationStore = defineStore('conversation', () => {
   }
 
   // ---- API 动作 ----
-  async function loadConversations() {
-    conversations.value = await ChatService.ListConversations()
-    if (!activeId.value && conversations.value.length > 0) {
-      await selectConversation(conversations.value[0].id)
+  function upsertConversation(conversation: ConversationDTO): void {
+    const row = withConversationActivity(conversation)
+    const index = conversations.value.findIndex((current) => current.id === row.id)
+    if (index < 0) conversations.value.unshift(row)
+    else conversations.value[index] = row
+    pendingList?.changes.set(row.id, row)
+  }
+
+  function withConversationActivity(conversation: ConversationDTO): ConversationDTO {
+    const recent = recentActivity.get(conversation.id)
+    if (recent && conversationTime(recent) > conversationTime(conversation.updatedAt)) {
+      return { ...conversation, updatedAt: recent }
     }
+    return conversation
+  }
+
+  function noteConversationActivity(id: string, timestamp = Date.now()): void {
+    const row = conversations.value.find((entry) => entry.id === id)
+    if (!row || !Number.isFinite(timestamp) || timestamp <= conversationTime(row.updatedAt)) return
+    row.updatedAt = new Date(timestamp).toISOString()
+    recentActivity.set(id, row.updatedAt)
+  }
+
+  function refreshConversationList(): Promise<void> {
+    if (pendingList) return pendingList.promise
+    const changes = new Map<string, ConversationDTO | null>()
+    const promise = ChatService.ListConversations()
+      .then((rows) => {
+        const remoteActivity = new Map(rows.map((row) => [row.id, row.updatedAt]))
+        for (const row of rows) {
+          const recent = recentActivity.get(row.id)
+          if (recent && conversationTime(row.updatedAt) >= conversationTime(recent)) recentActivity.delete(row.id)
+        }
+        conversations.value = mergeListChanges(rows, changes).map((row) => {
+          const updatedAt = remoteActivity.get(row.id)
+          const current = updatedAt && conversationTime(updatedAt) > conversationTime(row.updatedAt)
+            ? { ...row, updatedAt }
+            : row
+          return withConversationActivity(current)
+        })
+      })
+      .finally(() => { pendingList = null })
+    pendingList = { changes, promise }
+    return promise
+  }
+
+  async function selectDefaultConversation() {
+    if (activeId.value) return
+    try {
+      await projectStore.ensureLoaded()
+    } catch {
+      // 项目无法加载时，导航仅能使用已知打开项目与未分组会话。
+    }
+    if (activeId.value) return
+    const next = visibleConversations.value[0]
+    if (next) await selectConversation(next.id)
+  }
+
+  async function loadConversations() {
+    await refreshConversationList()
+    await selectDefaultConversation()
   }
 
   async function createConversation(modelRef: string, presetId = '') {
     const conv = await ChatService.CreateConversation(modelRef, presetId)
     if (!conv) return null
-    conversations.value.unshift(conv)
+    upsertConversation(conv)
     await selectConversation(conv.id)
     return conv
   }
@@ -381,6 +514,21 @@ export const useConversationStore = defineStore('conversation', () => {
     await reloadMessages(id)
   }
 
+  function setApprovalMode(mode: string): void {
+    const id = activeId.value
+    if (!id) return
+    if (mode === '') delete approvalChoices.value[id]
+    else if (mode === 'strict' || mode === 'balanced' || mode === 'auto') approvalChoices.value[id] = mode
+  }
+
+  async function setConversationPreset(presetId: string): Promise<void> {
+    const id = activeId.value
+    if (!id) throw new Error('请先打开一个会话')
+    await ChatService.SetConversationPreset(id, presetId)
+    const conversation = conversations.value.find((entry) => entry.id === id)
+    if (conversation) upsertConversation({ ...conversation, presetId })
+  }
+
   async function reloadMessages(id = activeId.value) {
     if (!id) return
     const request = (messageRequests.get(id) ?? 0) + 1
@@ -388,26 +536,43 @@ export const useConversationStore = defineStore('conversation', () => {
     const data = await ChatService.ListMessages(id)
     if (messageRequests.get(id) === request) {
       messages.value[id] = data
+      for (const message of data) {
+        if (message.status !== 'streaming' && thinking.value[message.id] && message.parts.some((part) => part.type === 'thinking' && part.content)) {
+          delete thinking.value[message.id]
+        }
+      }
     }
   }
 
   async function renameConversation(id: string, title: string) {
     await ChatService.RenameConversation(id, title)
     const conv = conversations.value.find((c) => c.id === id)
-    if (conv) conv.title = title
+    if (conv) {
+      upsertConversation({ ...conv, title })
+      noteConversationActivity(id)
+    }
   }
 
   async function togglePin(id: string, pinned: boolean) {
     await ChatService.SetConversationPinned(id, pinned)
+    const conv = conversations.value.find((c) => c.id === id)
+    if (conv) upsertConversation({ ...conv, pinned })
     await loadConversations()
   }
 
   async function deleteConversation(id: string) {
     await ChatService.DeleteConversation(id)
+    delete approvalChoices.value[id]
+    for (const [runId, entry] of runMetrics) {
+      if (entry.conversationId === id) runMetrics.delete(runId)
+    }
+    pendingList?.changes.set(id, null)
+    recentActivity.delete(id)
     conversations.value = conversations.value.filter((c) => c.id !== id)
     if (activeId.value === id) {
-      activeId.value = conversations.value[0]?.id ?? null
-      await reloadMessages()
+      activeId.value = null
+      error.value = ''
+      await selectDefaultConversation()
     }
   }
 
@@ -428,24 +593,54 @@ export const useConversationStore = defineStore('conversation', () => {
     return text
   }
 
-  async function send(content: string, modelRef: string, presetID = '', reasoningEffort = '') {
+  async function send(content: string, modelRef: string, presetID = '', reasoningEffort = '', approvalMode = '') {
     const conversationId = activeId.value
-    if (!conversationId || !content.trim() || sending.value) return
-    foreground.value[conversationId] = { runId: '', messageId: '', stopping: false, earlyEvents: [] }
+    if (!conversationId || !content.trim() || busy.value) return
+    try {
+      await startForeground(conversationId, async (request) => {
+        const text = await expandSlashCommand(content)
+        if (request.stopping) return null
+        const result = approvalMode
+          ? await ChatService.SendMessageWithApproval(conversationId, text, modelRef, presetID, reasoningEffort, approvalMode)
+          : await ChatService.SendMessage(conversationId, text, modelRef, presetID, reasoningEffort)
+        if (!result) throw new Error('发送失败，未获取到运行信息')
+        return result
+      })
+    } catch (cause: unknown) {
+      if (String(cause).includes('未结束的计划')) {
+        const { usePlanStore } = await import('./plan')
+        await usePlanStore().refresh(conversationId).catch(() => undefined)
+      }
+      reportError(conversationId, cause)
+    }
+  }
+
+  async function prepareFullAccess(input: FullAccessInput) {
+    const content = await expandSlashCommand(input.content)
+    return ChatService.PrepareFullAccess({ ...input, content })
+  }
+
+  async function confirmFullAccess(conversationId: string, preparationId: string): Promise<SendResult | null> {
+    if (activeId.value !== conversationId || busy.value) return null
+    return startForeground(conversationId, () => ChatService.ConfirmFullAccess(preparationId), true)
+  }
+
+  async function startForeground(
+    conversationId: string,
+    start: (request: ForegroundSend) => Promise<SendResult | null>,
+    awaitingAuthorization = false,
+  ): Promise<SendResult | null> {
+    foreground.value[conversationId] = { runId: '', messageId: '', awaitingAuthorization, stopping: false, earlyEvents: [] }
     const request = foreground.value[conversationId]
     error.value = ''
     try {
-      const text = await expandSlashCommand(content)
-      if (request.stopping) {
-        delete foreground.value[conversationId]
-        return
-      }
-      const result = await ChatService.SendMessage(conversationId, text, modelRef, presetID, reasoningEffort)
-      if (!result) {
-        throw new Error('发送失败，未获取到运行信息')
-      }
+      const result = await start(request)
+      if (!result) return null
+      if (awaitingAuthorization && !result.runId) throw new Error('未收到运行回执，请先检查运行记录。')
+      noteConversationActivity(conversationId)
       request.runId = result.runId
       request.messageId = result.assistantMessageId
+      request.awaitingAuthorization = false
       streaming.value[result.assistantMessageId] = {
         buffer: '',
         status: 'streaming',
@@ -458,16 +653,16 @@ export const useConversationStore = defineStore('conversation', () => {
       void reloadMessages(conversationId).catch((cause: unknown) => reportError(conversationId, cause))
       if (foreground.value[conversationId] === request) {
         reconcileRun(conversationId, request)
-        if (request.stopping) await ChatService.CancelRun(result.runId)
+        if (request.stopping) {
+          await ChatService.CancelRun(result.runId).catch((cause: unknown) => {
+            request.stopping = false
+            reportError(conversationId, cause)
+          })
+        }
       }
-    } catch (cause: unknown) {
+      return result
+    } finally {
       if (!request.runId && foreground.value[conversationId] === request) delete foreground.value[conversationId]
-      request.stopping = false
-      if (String(cause).includes('未结束的计划')) {
-        const { usePlanStore } = await import('./plan')
-        await usePlanStore().refresh(conversationId).catch(() => undefined)
-      }
-      reportError(conversationId, cause)
     }
   }
 
@@ -481,6 +676,8 @@ export const useConversationStore = defineStore('conversation', () => {
           const status = list.find((entry) => entry.id === request.messageId)?.status
           if (foreground.value[conversationId] !== request) return
           if (status === 'done' || status === 'error' || status === 'cancelled') {
+            noteConversationActivity(conversationId)
+            settleRunMetrics(conversationId, request.runId)
             finishMessage(conversationId, request.messageId, status)
             return
           }
@@ -495,7 +692,7 @@ export const useConversationStore = defineStore('conversation', () => {
   async function cancelActiveRun() {
     const conversationId = activeId.value
     const request = conversationId ? foreground.value[conversationId] : undefined
-    if (!conversationId || !request || request.stopping) return
+    if (!conversationId || !request || request.awaitingAuthorization || request.stopping) return
     request.stopping = true
     if (!request.runId) return
     try {
@@ -513,7 +710,7 @@ export const useConversationStore = defineStore('conversation', () => {
   // 先建立影子会话的事件映射，再启动实际模型调用。
   async function sendCompare(content: string, modelRefs: string[], presetId: string) {
     const convId = activeId.value
-    if (!convId || !content.trim() || sending.value) return
+    if (!convId || !content.trim() || busy.value) return
     if (modelRefs.length < 1 || modelRefs.length > 4) {
       error.value = '对比模式需要选择 1-4 个模型'
       return
@@ -550,6 +747,7 @@ export const useConversationStore = defineStore('conversation', () => {
       }
       const prepared = await CompareService.StartComparison(convId, text, modelRefs, presetId)
       if (!prepared) throw new Error('创建模型对比失败')
+      noteConversationActivity(convId)
       state.groupId = prepared.groupId
       state.slots = prepared.slots.map((slot) => ({
         ...slot,
@@ -619,6 +817,14 @@ export const useConversationStore = defineStore('conversation', () => {
   }
 
   // ---- 审批 ----
+  function deferApproval(toolCallId: string): void {
+    deferredApprovalId.value = toolCallId
+  }
+
+  function showDeferredApproval(): void {
+    deferredApprovalId.value = ''
+  }
+
   async function resolveApproval(toolCallId: string, allow: boolean, remember: boolean) {
     try {
       await ChatService.ResolveApproval(toolCallId, allow, remember)
@@ -642,10 +848,13 @@ export const useConversationStore = defineStore('conversation', () => {
   }
 
   return {
-    conversations, activeId, messages, streaming, thinking, toolCalls, subagents, sending, stopping, error, pendingApprovals, notifications,
-    foregroundRunId, workItemsChanged,
+    conversations, visibleConversations, activeId, messages, streaming, thinking, toolCalls, subagents, sending, stopping, error, pendingApprovals, notifications,
+    foregroundRunId, fullAccessConfirming, workItemsChanged,
+    getRunMetrics,
     compareSlots, comparing,
-    loadConversations, createConversation, selectConversation,
+    activeApprovalMode, setApprovalMode, setConversationPreset, prepareFullAccess, confirmFullAccess,
+    deferredApprovalId, deferApproval, showDeferredApproval,
+    loadConversations, createConversation, upsertConversation, selectConversation,
     renameConversation, togglePin, deleteConversation,
     send, cancelActiveRun, resolveApproval, reloadMessages,
     sendCompare, adoptCompare, cancelCompare,

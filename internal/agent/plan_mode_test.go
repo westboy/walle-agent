@@ -92,8 +92,8 @@ func TestEnginePlanModeUsesFixedReadOnlyWhitelist(t *testing.T) {
 			return capture, nil
 		},
 	})
-	preset := &Preset{ID: "custom", Tools: []string{"*"}, PermissionMode: tools.PermAuto, MaxIterations: 1}
-	_, assistant, done, err := engine.RunWithPresetAndOptions(context.Background(), conversation.ID, "make a plan", MakeModelRef("p", "m"), preset, RunOptions{PlanMode: true})
+	preset := &Preset{ID: "custom", Tools: []string{"*"}, PermissionMode: tools.PermBalanced, MaxIterations: 1}
+	_, assistant, done, err := engine.RunWithPresetAndOptions(context.Background(), conversation.ID, "make a plan", MakeModelRef("p", "m"), preset, RunOptions{PlanMode: true, ApprovalMode: tools.PermAuto})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,7 +107,7 @@ func TestEnginePlanModeUsesFixedReadOnlyWhitelist(t *testing.T) {
 		t.Fatal("structured plan instruction missing")
 	}
 	run, err := runs.Get(context.Background(), assistant.RunID)
-	if err != nil || run.Source != storage.RunSourcePlanGeneration || !strings.Contains(run.ConfigJSON, `"planMode":true`) {
+	if err != nil || run.Source != storage.RunSourcePlanGeneration || !strings.Contains(run.ConfigJSON, `"planMode":true`) || !strings.Contains(run.ConfigJSON, `"permissionMode":"strict"`) {
 		t.Fatalf("plan run = %+v, %v", run, err)
 	}
 }
@@ -257,11 +257,11 @@ func TestRunPreparedCannotBypassPlanMode(t *testing.T) {
 		ToolReg: registry, Approval: tools.NewApprovalManager(bus), Workspace: workspaceDir,
 		ModelFactory: func(string, string) (model.ToolCallingChatModel, error) { return capture, nil },
 	})
-	preset := &Preset{ID: "custom", Tools: []string{"*"}, PermissionMode: tools.PermAuto, MaxIterations: 1}
+	preset := &Preset{ID: "custom", Tools: []string{"*"}, PermissionMode: tools.PermBalanced, MaxIterations: 1}
 	_, _, done, err := engine.RunPrepared(context.Background(), &PreparedRun{
 		RunID: prepared.Run.ID, ModelRef: MakeModelRef("p", "m"), ProviderID: "p", ModelID: "m",
 		Conversation: conversation, UserMessage: prepared.UserMessage, AssistantMessage: prepared.AssistantMessage,
-		Preset: preset, Options: RunOptions{PlanMode: true, Workspace: workspaceDir, WorkspaceBound: true, WorkspaceMode: storage.WorkspaceBound},
+		Preset: preset, Options: RunOptions{PlanMode: true, Workspace: workspaceDir, WorkspaceBound: true, WorkspaceMode: storage.WorkspaceBound, ApprovalMode: tools.PermAuto},
 	})
 	if err != nil {
 		t.Fatal(err)

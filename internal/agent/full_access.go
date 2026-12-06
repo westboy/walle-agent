@@ -1,0 +1,188 @@
+package agent
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"os"
+	"sort"
+
+	"walle-agent/internal/hooks"
+	"walle-agent/internal/provider"
+	"walle-agent/internal/storage"
+	"walle-agent/internal/tools"
+)
+
+var errFullAccessChanged = errors.New("完全访问的会话或工具范围已变化，请重新确认")
+
+// FullAccessScope is the server-side snapshot of the authorized execution boundary.
+type FullAccessScope struct {
+	ConversationID, ProjectID, Workspace, ModelRef, PresetID string
+	Endpoint, ModelRevision, ReasoningEffort                 string
+	ToolNames                                                []string
+	toolCeilings                                             map[string]tools.ToolCeiling
+	root                                                     os.FileInfo
+	preset                                                   *Preset
+	requestedPreset                                          string
+	usesConversationModel                                    bool
+	conversationPrompt                                       string
+	endpoint                                                 *provider.FullAccessModelSnapshot
+}
+
+// EvidenceDigest binds the directory and preset to the receipt without retaining raw paths or prompts.
+func (s *FullAccessScope) EvidenceDigest() string {
+	data, _ := json.Marshal(struct {
+		Workspace string
+		Mode      uint32
+		Preset    *Preset
+		Tools     map[string]tools.ToolCeiling
+	}{s.Workspace, uint32(s.root.Mode()), s.preset, s.toolCeilings})
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
+// ToolIdentities returns the approved tool identity, risk and registration revision for each name.
+func (s *FullAccessScope) ToolIdentities() map[string]tools.ToolCeiling {
+	return maps.Clone(s.toolCeilings)
+}
+
+// InspectFullAccess resolves and validates a prospective desktop chat Run without starting it.
+func (e *Engine) InspectFullAccess(ctx context.Context, conversationID, modelRef, presetID, effort string) (*FullAccessScope, error) {
+	if e.registry == nil || e.runRepo == nil || e.resolver == nil || e.approval == nil || e.modelFactory != nil {
+		return nil, errors.New("当前运行环境不支持完全访问")
+	}
+	conv, err := e.convRepo.Get(ctx, conversationID)
+	if err != nil {
+		return nil, err
+	}
+	if conv.Archived || conv.CompareGroupID != "" {
+		return nil, errors.New("完全访问只支持当前普通聊天会话")
+	}
+	resolved, err := e.resolver.Resolve(ctx, conversationID)
+	if err != nil || resolved.Mode != storage.WorkspaceBound || resolved.Path == "" {
+		return nil, errors.New("完全访问需要先为当前会话绑定有效目录")
+	}
+	root, err := os.Stat(resolved.Path)
+	if err != nil || !root.IsDir() {
+		return nil, errFullAccessChanged
+	}
+	usesConversationModel := modelRef == ""
+	if usesConversationModel {
+		modelRef = conv.ModelID
+	}
+	providerID, modelID, err := ParseModelRef(modelRef)
+	if err != nil {
+		return nil, errors.New("请先选择完全访问所用的模型")
+	}
+	endpoint, err := e.registry.SnapshotFullAccessModel(ctx, providerID, modelID, effort)
+	if err != nil {
+		return nil, err
+	}
+	preset, err := e.ResolvePreset(ctx, presetID, conv.PresetID)
+	if err != nil {
+		return nil, err
+	}
+	names, ceilings, err := e.fullAccessTools(preset)
+	if err != nil {
+		return nil, err
+	}
+	return &FullAccessScope{
+		ConversationID: conv.ID, ProjectID: resolved.ProjectID, Workspace: resolved.Path, ModelRef: modelRef, PresetID: preset.ID,
+		Endpoint: endpoint.Endpoint, ModelRevision: endpoint.Revision, ReasoningEffort: endpoint.Effort,
+		ToolNames: names, toolCeilings: ceilings, root: root, preset: preset, requestedPreset: presetID, endpoint: endpoint,
+		usesConversationModel: usesConversationModel, conversationPrompt: conv.SystemPrompt,
+	}, nil
+}
+
+func (e *Engine) fullAccessTools(preset *Preset) ([]string, map[string]tools.ToolCeiling, error) {
+	entries, err := e.toolReg.SnapshotFullAccessTools(preset.Tools)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(entries) == 0 {
+		return nil, nil, errors.New("当前预设没有启用可授权的内置工具")
+	}
+	names := make([]string, 0, len(entries))
+	ceilings := make(map[string]tools.ToolCeiling, len(entries))
+	for _, entry := range entries {
+		names = append(names, entry.Name)
+		ceilings[entry.Name] = tools.ToolCeiling{Identity: entry.Identity, Version: entry.Version, Revision: entry.Revision, Risk: entry.Risk}
+	}
+	sort.Strings(names)
+	if e.hooks != nil {
+		for _, event := range []string{hooks.EventPreToolUse, hooks.EventPostToolUse} {
+			if matches := e.hooks.Matching(event, names); len(matches) > 0 {
+				return nil, nil, fmt.Errorf("完全访问禁止执行匹配工具 %q 的 %s Hook", matches[0].Matcher, event)
+			}
+		}
+	}
+	return names, ceilings, nil
+}
+
+// ValidateFullAccess rechecks the original directory identity, model revision and current tool ceiling.
+func (e *Engine) ValidateFullAccess(ctx context.Context, scope *FullAccessScope) error {
+	resolved, err := e.resolver.Resolve(ctx, scope.ConversationID)
+	if err != nil || resolved.Mode != storage.WorkspaceBound || resolved.ProjectID != scope.ProjectID || resolved.Path != scope.Workspace {
+		return errFullAccessChanged
+	}
+	root, err := os.Stat(scope.Workspace)
+	if err != nil || !os.SameFile(scope.root, root) {
+		return errFullAccessChanged
+	}
+	conv, err := e.convRepo.Get(ctx, scope.ConversationID)
+	if err != nil || conv.Archived || conv.CompareGroupID != "" || conv.SystemPrompt != scope.conversationPrompt ||
+		(scope.usesConversationModel && conv.ModelID != scope.ModelRef) {
+		return errFullAccessChanged
+	}
+	preset, err := e.ResolvePreset(ctx, scope.requestedPreset, conv.PresetID)
+	if err != nil {
+		return errFullAccessChanged
+	}
+	current, _ := json.Marshal(preset)
+	confirmed, _ := json.Marshal(scope.preset)
+	if string(current) != string(confirmed) {
+		return errFullAccessChanged
+	}
+	_, ceiling, err := e.fullAccessTools(preset)
+	if err != nil {
+		return err
+	}
+	if !maps.Equal(ceiling, scope.toolCeilings) {
+		return errFullAccessChanged
+	}
+	return e.registry.ValidateFullAccessModel(ctx, scope.endpoint)
+}
+
+type fullAccessExecution struct {
+	scope          *FullAccessScope
+	authorization  storage.FullAccessAuthorization
+	validateScope  func(context.Context) error
+	onScopeChanged func()
+	grant          *tools.FullAccessGrant
+}
+
+// RunFullAccess starts only the prepared native desktop scope as a foreground chat.
+// Authority becomes available to the tools only after the shared Run transaction succeeds.
+func (e *Engine) RunFullAccess(ctx context.Context, content string, scope *FullAccessScope, authorization storage.FullAccessAuthorization,
+	validateScope func(context.Context) error, onScopeChanged func(),
+) (*storage.Message, *storage.Message, <-chan RunResult, *tools.FullAccessGrant, error) {
+	if scope == nil || validateScope == nil || onScopeChanged == nil || e.runRepo == nil {
+		return nil, nil, nil, nil, errFullAccessChanged
+	}
+	execution := &fullAccessExecution{scope: scope, authorization: authorization, validateScope: validateScope, onScopeChanged: onScopeChanged}
+	user, assistant, done, err := e.run(ctx, scope.ConversationID, content, scope.ModelRef, scope.PresetID, scope.preset, RunOptions{
+		PinModel: true, ReasoningEffort: scope.ReasoningEffort, EndpointID: scope.endpoint.Revision, fullAccess: execution,
+	}, false)
+	return user, assistant, done, execution.grant, err
+}
+
+func (e *Engine) newFullAccessGrant(runID string, access *fullAccessExecution) (*tools.FullAccessGrant, error) {
+	return tools.NewFullAccessGrant(tools.FullAccessGrantSpec{
+		ID: access.authorization.ID, RunID: runID, ConversationID: access.scope.ConversationID, ProjectID: access.scope.ProjectID,
+		Workspace: access.scope.Workspace, ExpiresAt: access.authorization.ExpiresAt, Tools: access.scope.toolCeilings,
+	})
+}

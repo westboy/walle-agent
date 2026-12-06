@@ -26,7 +26,9 @@ const (
 	EventModelFailover   EventType = "model_failover"      // M6+：{from, to, reason}
 	EventPlanChanged     EventType = "plan_changed"        // Phase 2：{conversationId, runId, planId, version, status, revision}
 
-	EventWorkItemsChanged EventType = "work_items_changed" // 工作项已落库，按事件的会话和 Run 重新查询。
+	EventWorkItemsChanged  EventType = "work_items_changed"  // 工作项已落库，按事件的会话和 Run 重新查询。
+	EventRunMetrics        EventType = "run_metrics"         // 当前 Run 的实时计量快照。
+	EventFullAccessChanged EventType = "full_access_changed" // 一轮完全访问的业务状态变更。
 )
 
 // StreamEvent 是后端推送前端的唯一流式事件协议。
@@ -43,6 +45,8 @@ type StreamEvent struct {
 	Seq            int64       `json:"seq"`
 	Payload        interface{} `json:"payload"`
 	Timestamp      int64       `json:"timestamp"`
+	// OmitDiagnostics applies only to the in-process recorder and is outside the wire contract.
+	OmitDiagnostics bool `json:"-"`
 }
 
 // 各事件的 Payload 结构（M1 实现部分）。
@@ -55,6 +59,19 @@ type (
 		OutputTokens int    `json:"outputTokens"`
 		ProviderID   string `json:"providerId,omitempty"` // M3 增量：供用量落库
 		Model        string `json:"model,omitempty"`      // M3 增量：供用量落库
+	}
+	// RunMetricsPayload 汇总当前 Run 观测到的指标，缺失的供应商统计保持空值。
+	RunMetricsPayload struct {
+		Source                string  `json:"source"`
+		StartedAtMs           int64   `json:"startedAtMs"`
+		Running               bool    `json:"running"`
+		ElapsedMs             int64   `json:"elapsedMs"`
+		FirstReplyMs          *int64  `json:"firstReplyMs,omitempty"`
+		TotalTokens           int     `json:"totalTokens,omitempty"`
+		InputTokens           int     `json:"inputTokens,omitempty"`
+		OutputTokens          int     `json:"outputTokens,omitempty"`
+		OutputTokensPerSecond float64 `json:"outputTokensPerSecond,omitempty"`
+		CacheHitTokens        int     `json:"cacheHitTokens,omitempty"`
 	}
 	DonePayload struct {
 		Status       string `json:"status"` // done / cancelled
@@ -72,5 +89,14 @@ type (
 		Version        int    `json:"version"`
 		Status         string `json:"status"`
 		Revision       int64  `json:"revision"`
+	}
+	FullAccessChangedPayload struct {
+		ConversationID string `json:"conversationId"`
+		ProjectID      string `json:"projectId,omitempty"`
+		RunID          string `json:"runId"`
+		State          string `json:"state"`
+		Reason         string `json:"reason,omitempty"`
+		Outcome        string `json:"outcome"`
+		ReceiptError   bool   `json:"receiptError,omitempty"`
 	}
 )

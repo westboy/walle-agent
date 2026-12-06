@@ -9,11 +9,11 @@
           v-for="m in messages"
           :key="m.id"
           class="message-row"
-          :class="[m.role, { 'is-active': activeMessageId === m.id }]"
+          :class="m.role"
           :data-message-id="m.id"
         >
           <UserMessage v-if="m.role === 'user'" :message="m" />
-          <AssistantMessage v-else-if="m.role === 'assistant'" :message="m" />
+          <AssistantMessage v-else-if="m.role === 'assistant'" :message="m" :conversation-id="conversationId" />
         </div>
         <p v-if="messages.length === 0 && !sending" class="empty-hint">
           发送第一条消息开始对话
@@ -53,22 +53,33 @@ function updateBottomFade() {
     return
   }
   const overflow = el.scrollHeight > el.clientHeight + 2
-  const atBottom = el.scrollTop + el.clientHeight >= el.scrollHeight - 8
-  showBottomFade.value = overflow && !atBottom
+  showBottomFade.value = overflow && !isAtBottom(el)
 }
 
-// 新消息/流式时自动滚底（用户在手动浏览时不打扰）
+function isAtBottom(el: HTMLElement): boolean {
+  return el.scrollTop + el.clientHeight >= el.scrollHeight - 8
+}
+
+// 新消息进入视野；已有消息落库时，只在用户原来就在底部时继续跟随。
 watch(
-  [() => props.messages.map((m) => m.id + m.parts.length).join(), () => workspaceStore.stateKey],
-  async () => {
+  [
+    () => props.messages.map((m) => m.id + m.parts.length).join(),
+    () => workspaceStore.stateKey,
+    () => props.messages.at(-1)?.id,
+  ],
+  async ([, , lastId], [, , previousLastId], onCleanup) => {
     if (props.messages.length === 0) return
-    await nextTick()
     const el = scrollEl.value
     if (!el) return
+    const follow = lastId !== previousLastId || isAtBottom(el)
+    let current = true
+    onCleanup(() => { current = false })
+    await nextTick()
+    if (!current || scrollEl.value !== el) return
     if (restoredConversation !== props.conversationId) {
       el.scrollTop = workspaceStore.state.messageScrollTop
       restoredConversation = props.conversationId
-    } else {
+    } else if (follow) {
       el.scrollTop = el.scrollHeight
     }
     updateBottomFade()

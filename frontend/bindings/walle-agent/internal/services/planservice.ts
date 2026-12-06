@@ -51,6 +51,15 @@ export function GeneratePlan(conversationID: string, content: string, modelRef: 
 }
 
 /**
+ * GeneratePlanWithApproval 保存实施审批档；此选择不改变规划 Run 的只读边界。
+ */
+export function GeneratePlanWithApproval(conversationID: string, content: string, modelRef: string, presetID: string, approvalMode: string): $CancellablePromise<$models.PlanDTO | null> {
+    return $Call.ByID(4079754102, conversationID, content, modelRef, presetID, approvalMode).then(($result: any) => {
+        return $$createType1($result);
+    });
+}
+
+/**
  * GetActivePlan 返回会话当前未结束的计划链。
  */
 export function GetActivePlan(conversationID: string): $CancellablePromise<$models.PlanDTO | null> {
@@ -82,6 +91,15 @@ export function ListPlans(conversationID: string): $CancellablePromise<$models.P
  */
 export function RefinePlan(planID: string, expectedVersion: number, content: string, modelRef: string, presetID: string): $CancellablePromise<$models.PlanDTO | null> {
     return $Call.ByID(959457379, planID, expectedVersion, content, modelRef, presetID).then(($result: any) => {
+        return $$createType1($result);
+    });
+}
+
+/**
+ * RefinePlanWithApproval 为新版本指定实施审批档；显式空值让新版本沿用执行预设。
+ */
+export function RefinePlanWithApproval(planID: string, expectedVersion: number, content: string, modelRef: string, presetID: string, approvalMode: string): $CancellablePromise<$models.PlanDTO | null> {
+    return $Call.ByID(258623120, planID, expectedVersion, content, modelRef, presetID, approvalMode).then(($result: any) => {
         return $$createType1($result);
     });
 }

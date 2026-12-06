@@ -1,229 +1,419 @@
 <template>
-  <section v-if="steps.length" class="execution-timeline" aria-label="执行过程">
-    <header class="timeline-title">执行过程</header>
-    <div
-      v-for="step in steps"
-      :key="step.key"
-      class="timeline-step"
-      :class="[step.kind, { open: openSteps.has(step.key) }]"
+  <section v-if="steps.length" class="execution-timeline" aria-label="执行过程" @keydown.esc="collapseOnEscape">
+    <button
+      ref="summaryButton"
+      type="button"
+      class="execution-summary"
+      :aria-expanded="expanded"
+      :aria-controls="detailsId"
+      @click="expanded = !expanded"
     >
-      <span class="step-node" :class="step.status"></span>
-      <button type="button" class="step-header" @click="toggle(step.key)">
-        <Icon :name="step.icon" class="step-icon" />
-        <span class="step-heading">
-          <span class="step-name">{{ step.title }}</span>
-          <span v-if="step.subtitle" class="step-subtitle">{{ step.subtitle }}</span>
-        </span>
-        <Icon name="chevron-down" class="step-caret" />
+      <Icon :name="running ? 'activity' : failedCount ? 'alert' : 'list'" class="summary-icon" :class="{ 'is-running': running }" />
+      <span class="summary-title">{{ running ? '执行中' : '执行过程' }}</span>
+      <span class="summary-count">{{ summaryCounts }}</span>
+      <span v-if="failedCount" class="summary-failure">{{ failedCount }} 项失败</span>
+      <span v-if="elapsedTime" class="summary-time">{{ elapsedTime }}</span>
+      <Icon name="chevron-down" class="disclosure-icon" :class="{ expanded }" />
+    </button>
+
+    <div v-if="expanded" :id="detailsId" class="execution-details">
+      <ol class="step-list">
+        <li v-for="(step, index) in steps" :key="step.key" class="execution-step">
+          <button
+            type="button"
+            class="step-toggle"
+            :aria-expanded="openSteps.has(step.key)"
+            :aria-controls="`${detailsId}-step-${index}`"
+            @click="toggleStep(step.key)"
+          >
+            <Icon :name="step.icon" class="step-icon" />
+            <span class="step-text">
+              <span class="step-title">{{ step.title }}</span>
+              <span v-if="step.path" class="step-path" :title="step.path">{{ step.path }}</span>
+            </span>
+            <span v-if="step.status" class="step-state" :class="step.status">{{ statusLabel(step.status) }}</span>
+            <Icon name="chevron-down" class="disclosure-icon" :class="{ expanded: openSteps.has(step.key) }" />
+          </button>
+          <div v-if="openSteps.has(step.key)" :id="`${detailsId}-step-${index}`" class="step-detail">
+            <template v-if="step.key === 'thinking'">
+              <p v-if="running && liveThinkingTruncated" class="thinking-note">流式显示最新片段，执行结束后可查看完整记录。</p>
+              <pre ref="thinkingViewport" class="step-code thinking-code" tabindex="0" aria-label="思考记录" @scroll="onThinkingScroll">{{ shownThinking }}</pre>
+            </template>
+            <pre v-else-if="step.tool" class="step-code">{{ toolDetail(step.tool) }}</pre>
+            <pre v-else-if="step.detail" class="step-code">{{ step.detail }}</pre>
+            <p v-else class="step-empty">暂无详细记录</p>
+            <div v-if="step.childRunId" class="step-actions">
+              <button type="button" class="detail-link" @click="emit('view-run', step.childRunId)">
+                查看子任务详情
+              </button>
+            </div>
+          </div>
+        </li>
+      </ol>
+      <button v-if="runId" type="button" class="detail-link" @click="emit('view-run', runId)">
+        查看执行详情
       </button>
-      <div v-if="openSteps.has(step.key)" class="step-detail">
-        <pre v-if="step.detail" class="step-code" v-html="step.detail"></pre>
-        <p v-else class="step-empty">暂无详细信息</p>
-      </div>
     </div>
   </section>
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
-import { TrajectoryService, type RunEventDTO } from '@/api'
+import { computed, onBeforeUnmount, ref, useId, useTemplateRef, watch, type ComputedRef } from 'vue'
+import { RunResultService, type RunEventDTO } from '@/api'
 import type { SubagentState, ToolCallState } from '@/stores/conversation'
-import { highlightJson } from '@/composables/useMarkdown'
 import Icon from './Icon.vue'
 
 const props = defineProps<{
+  conversationId?: string | null
+  runId?: string
+  running?: boolean
+  elapsedMs?: number
   thinkingText?: string
   toolList: ToolCallState[]
   subagents: SubagentState[]
-  runId?: string
+}>()
+const emit = defineEmits<{
+  (e: 'visibility-change', visible: boolean): void
+  (e: 'view-run', runId: string): void
 }>()
 
-const historicalTools = ref<ToolCallState[]>([])
-const openSteps = ref(new Set<string>())
-const userToggled = ref(new Set<string>())
-
-watch(() => props.runId, async (runId) => {
-  historicalTools.value = []
-  if (!runId || props.toolList.length) return
-  try {
-    const events = await TrajectoryService.GetRunEvents(runId)
-    historicalTools.value = toolsFromEvents(events)
-  } catch {
-    historicalTools.value = []
-  }
-}, { immediate: true })
-
-function toolsFromEvents(events: RunEventDTO[]): ToolCallState[] {
-  const calls = new Map<string, ToolCallState>()
-  for (const event of events) {
-    const payload = event.payload as any
-    if (event.type === 'tool_call') {
-      const id = String(payload?.toolCallId ?? '')
-      if (!id) continue
-      calls.set(id, {
-        toolCallId: id,
-        name: String(payload?.name ?? ''),
-        input: payload?.input,
-        status: payload?.status === 'done' ? 'done' : 'running',
-      })
-    } else if (event.type === 'tool_result') {
-      const id = String(payload?.toolCallId ?? '')
-      const call = calls.get(id)
-      if (!call) continue
-      call.status = payload?.error ? 'error' : 'done'
-      call.output = payload?.output == null ? '' : String(payload.output)
-      call.error = payload?.error == null ? '' : String(payload.error)
-      call.durationMs = payload?.durationMs
-    }
-  }
-  return [...calls.values()]
-}
-
-const tools = computed(() => props.toolList.length ? props.toolList : historicalTools.value)
-
+type StepState = ToolCallState['status'] | 'unknown'
 type Step = {
   key: string
-  kind: 'thinking' | 'tool' | 'subagent'
-  status: string
-  icon: string
   title: string
-  subtitle?: string
+  icon: string
+  status?: StepState
   detail?: string
+  tool?: ToolCallState
+  path?: string
+  childRunId?: string
 }
 
-const hasToolSteps = computed(() => tools.value.length > 0 || props.subagents.length > 0)
+const detailsId = useId()
+const summaryButton = ref<HTMLButtonElement>()
+const expanded = ref(false)
+const openSteps = ref(new Set<string>())
+const historicalTools = ref<ToolCallState[]>([])
+const historicalSubagents = ref<SubagentState[]>([])
+const tools = computed(() => props.toolList.length ? props.toolList : historicalTools.value)
+const subagents = computed(() => props.subagents.length ? props.subagents : historicalSubagents.value)
+const thinkingViewport = useTemplateRef<HTMLPreElement[]>('thinkingViewport')
+const thinkingOpen = computed(() => expanded.value && openSteps.value.has('thinking'))
+const liveThinking = ref('')
+const liveThinkingTruncated = ref(false)
+const shownThinking = computed(() => props.running ? liveThinking.value : props.thinkingText ?? '')
+const hasThinking = computed(() => !!props.thinkingText)
+const liveThinkingLimit = 6_000
+let thinkingTimer: number | undefined
+let followThinkingTail = true
 
-const steps = computed<Step[]>(() => {
-  const result: Step[] = []
-  if (props.thinkingText && hasToolSteps.value) {
-    result.push({
-      key: 'thinking',
-      kind: 'thinking',
-      status: 'done',
-      icon: 'brain',
-      title: '思考',
-      subtitle: `${props.thinkingText.length} 字`,
-      detail: highlightJson(props.thinkingText),
-    })
-  }
-  for (const call of tools.value) {
-    const fileChange = /file_write|write_file|create_file|edit|apply_patch/.test(call.name)
-    const path = typeof call.input === 'object' && call.input
-      ? String(call.input.path ?? call.input.file_path ?? call.input.filePath ?? '')
-      : ''
-    result.push({
-      key: `tool:${call.toolCallId}`,
-      kind: 'tool',
-      status: call.status,
-      icon: fileChange ? 'file' : 'zap',
-      title: fileChange ? '改动内容' : call.name,
-      subtitle: path || statusLabel(call.status),
-      detail: highlightJson(JSON.stringify(call.input ?? {}, null, 2)) +
-        (call.output ? `\n\n${highlightJson(call.output)}` : ''),
-    })
-  }
-  for (const subagent of props.subagents) {
-    result.push({
-      key: `subagent:${subagent.childRunId}`,
-      kind: 'subagent',
-      status: subagent.status,
-      icon: 'git',
-      title: subagent.brief,
-      subtitle: subagent.status === 'running' ? '执行中' : '已完成',
-      detail: subagent.summary ? highlightJson(subagent.summary) : undefined,
-    })
-  }
-  return result
+watch([() => props.conversationId, () => props.runId], () => {
+  expanded.value = false
+  openSteps.value.clear()
+  cancelThinkingUpdate()
 })
 
-function statusLabel(status: string): string {
-  return ({ pending: '等待中', running: '运行中', done: '已完成', error: '失败' } as Record<string, string>)[status] ?? status
+watch(
+  () => thinkingOpen.value && props.running ? props.thinkingText ?? '' : null,
+  (text, previous) => {
+    if (text === null) {
+      cancelThinkingUpdate()
+      liveThinking.value = ''
+      liveThinkingTruncated.value = false
+    } else if (previous === null) {
+      renderThinkingTail(text)
+    } else if (thinkingTimer === undefined) {
+      thinkingTimer = window.setTimeout(() => {
+        thinkingTimer = undefined
+        if (thinkingOpen.value && props.running) renderThinkingTail(props.thinkingText ?? '')
+      }, 100)
+    }
+  },
+  { immediate: true },
+)
+onBeforeUnmount(cancelThinkingUpdate)
+
+watch([shownThinking, thinkingOpen, () => !!props.running], ([, open, running], [, wasOpen, wasRunning]) => {
+  const viewport = thinkingViewport.value?.[0]
+  if (!open || !viewport) return
+  if (!wasOpen) followThinkingTail = true
+  if (followThinkingTail && (running || wasRunning)) viewport.scrollTop = viewport.scrollHeight
+}, { flush: 'post' })
+
+function cancelThinkingUpdate(): void {
+  if (thinkingTimer === undefined) return
+  window.clearTimeout(thinkingTimer)
+  thinkingTimer = undefined
 }
 
-function toggle(key: string) {
-  if (openSteps.value.has(key)) openSteps.value.delete(key)
-  else openSteps.value.add(key)
-  userToggled.value.add(key)
-  openSteps.value = new Set(openSteps.value)
+function renderThinkingTail(text: string): void {
+  const start = Math.max(0, text.length - liveThinkingLimit)
+  // 裁剪流式预览时保留 UTF-16 代理对的完整性。
+  const first = text.charCodeAt(start)
+  const skipLowSurrogate = start > 0 && first >= 0xdc00 && first <= 0xdfff
+  liveThinking.value = text.slice(start + Number(skipLowSurrogate))
+  liveThinkingTruncated.value = start > 0
 }
 
-watch(steps, (list) => {
-  for (const step of list) {
-    if (step.kind === 'tool' && step.title === '改动内容' && !userToggled.value.has(step.key)) {
-      openSteps.value.add(step.key)
+function onThinkingScroll(event: Event): void {
+  if (!props.running) return
+  const viewport = event.currentTarget as HTMLPreElement
+  followThinkingTail = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight <= 12
+}
+
+watch(
+  [() => props.conversationId, () => props.runId, () => !!props.running, () => props.toolList.length > 0, () => props.subagents.length > 0],
+  async ([conversationId, runId, running, hasTools, hasSubagents], _, onCleanup) => {
+    historicalTools.value = []
+    historicalSubagents.value = []
+    if (!conversationId || !runId || running || (hasTools && hasSubagents)) return
+
+    let current = true
+    onCleanup(() => { current = false })
+    try {
+      const events = await RunResultService.GetRunEvents(conversationId, runId)
+      if (current) restoreHistory(events)
+    } catch {
+      // 诊断轨迹可以关闭，已有实时执行记录仍显示。
+    }
+  },
+  { immediate: true },
+)
+
+function restoreHistory(events: RunEventDTO[]): void {
+  const calls = new Map<string, ToolCallState>()
+  const children = new Map<string, SubagentState>()
+  for (const event of events) {
+    const payload = event.payload
+    if (event.type === 'tool_call' && payload?.toolCallId) {
+      calls.set(payload.toolCallId, {
+        toolCallId: payload.toolCallId,
+        name: payload.name ?? '',
+        input: payload.input,
+        status: payload.status === 'done' ? 'done' : 'running',
+      })
+    } else if (event.type === 'tool_result' && payload?.toolCallId) {
+      const call = calls.get(payload.toolCallId)
+      if (!call) continue
+      call.status = payload.status === 'error' || payload.error ? 'error' : 'done'
+      call.output = payload.output == null ? undefined : String(payload.output)
+      call.error = payload.error == null ? undefined : String(payload.error)
+      call.durationMs = payload.durationMs
+    } else if (event.type === 'subagent_start' && payload?.childRunId) {
+      children.set(payload.childRunId, {
+        childRunId: payload.childRunId,
+        childConversationId: payload.childConversationId ?? '',
+        brief: payload.brief ?? '',
+        status: 'running',
+      })
+    } else if (event.type === 'subagent_end' && payload?.childRunId) {
+      const child = children.get(payload.childRunId)
+      if (child) {
+        child.status = 'done'
+        child.summary = payload.summary
+      }
     }
   }
-  openSteps.value = new Set(openSteps.value)
-}, { immediate: true })
+  historicalTools.value = [...calls.values()]
+  historicalSubagents.value = [...children.values()]
+}
+
+const fileWritingTools = new Set(['file_write', 'write_file', 'create_file', 'edit', 'apply_patch'])
+
+const thinkingStep: Step = { key: 'thinking', title: '思考记录', icon: 'brain' }
+const toolSteps = computed<Step[]>(() => tools.value.map((call) => {
+  const fileChange = fileWritingTools.has(call.name)
+  return {
+    key: `tool:${call.toolCallId}`,
+    title: fileChange ? '文件改动' : (call.name || '工具调用'),
+    icon: fileChange ? 'file-text' : 'zap',
+    status: stepState(call.status),
+    path: displayPath(call.input),
+    tool: call,
+  }
+}))
+const childSteps = computed<Step[]>(() => subagents.value.map((child) => ({
+  key: `subagent:${child.childRunId}`,
+  title: child.brief || '子任务',
+  icon: 'git',
+  status: stepState(child.status),
+  childRunId: child.childRunId,
+  detail: child.summary,
+})))
+const steps = computed<Step[]>(() => [
+  ...(hasThinking.value ? [thinkingStep] : []),
+  ...toolSteps.value,
+  ...childSteps.value,
+])
+
+watch(() => steps.value.length > 0, (visible) => emit('visibility-change', visible), { immediate: true })
+
+const summaryCounts = computed(() => [
+  tools.value.length ? `${tools.value.length} 次工具调用` : '',
+  subagents.value.length ? `${subagents.value.length} 个子任务` : '',
+].filter(Boolean).join(' · ') || '思考记录')
+const failedCount = computed(() => steps.value.filter((step) => step.status === 'error').length)
+const elapsedTime = computed(() => {
+  const ms = props.elapsedMs
+  if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0) return ''
+  if (ms < 1_000) return `${Math.round(ms)} ms`
+  if (ms < 60_000) return `${(ms / 1_000).toFixed(1)} 秒`
+  return `${Math.floor(ms / 60_000)} 分 ${Math.floor(ms / 1_000) % 60} 秒`
+})
+
+function stepState(status: ToolCallState['status'] | SubagentState['status']): StepState {
+  if (!props.running && (status === 'pending' || status === 'running')) return 'unknown'
+  return status
+}
+
+function statusLabel(status: StepState): string {
+  return { pending: '等待中', running: '运行中', done: '已完成', error: '失败', unknown: '记录不完整' }[status]
+}
+
+const formattedTools = new WeakMap<ToolCallState, ComputedRef<string>>()
+
+function toolDetail(call: ToolCallState): string {
+  let detail = formattedTools.get(call)
+  if (!detail) {
+    const input = computed(() => typeof call.input === 'string' ? call.input : JSON.stringify(call.input ?? {}, null, 2))
+    detail = computed(() => [
+      call.name,
+      `参数\n${input.value}`,
+      call.output ? `结果\n${call.output}` : '',
+      call.error ? `错误\n${call.error}` : '',
+    ].filter(Boolean).join('\n\n'))
+    formattedTools.set(call, detail)
+  }
+  return detail.value
+}
+
+function displayPath(input: unknown): string | undefined {
+  if (!input || typeof input !== 'object') return undefined
+  const fields = input as Record<string, unknown>
+  const value = fields.path ?? fields.file_path ?? fields.filePath
+  return typeof value === 'string' ? value.trim() : undefined
+}
+
+function toggleStep(key: string): void {
+  if (openSteps.value.has(key)) openSteps.value.delete(key)
+  else openSteps.value.add(key)
+}
+
+function collapseOnEscape(event: KeyboardEvent): void {
+  if (!expanded.value) return
+  event.stopPropagation()
+  expanded.value = false
+  summaryButton.value?.focus()
+}
 </script>
 
 <style scoped>
 .execution-timeline {
   min-width: 0;
-  border-left: 1px solid var(--w-color-border);
-  margin-left: 6px;
-  padding-left: var(--w-space-4);
+  margin: 0 0 var(--w-space-2);
+  font-size: var(--w-font-size-sm);
 }
-.timeline-title {
-  margin-bottom: var(--w-space-3);
-  color: var(--w-color-text-3);
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: .06em;
-  text-transform: uppercase;
-}
-.timeline-step { position: relative; padding-bottom: var(--w-space-3); }
-.step-node {
-  position: absolute;
-  left: -21px;
-  top: 7px;
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--w-color-text-3);
-  border: 2px solid var(--w-chat-bg);
-  box-sizing: content-box;
-}
-.step-node.running { background: var(--w-color-info); }
-.step-node.done { background: var(--w-color-success); }
-.step-node.error { background: var(--w-color-danger); }
-.step-header {
-  width: 100%;
-  display: flex;
-  align-items: flex-start;
-  gap: var(--w-space-2);
-  padding: 0;
+
+.execution-summary, .step-toggle, .detail-link {
   border: 0;
   background: transparent;
-  color: var(--w-color-text-2);
+  border-radius: var(--w-radius-sm);
+  color: inherit;
   font: inherit;
   text-align: left;
   cursor: pointer;
 }
-.step-header:hover { color: var(--w-color-text); }
-.step-icon { margin-top: 2px; color: var(--w-color-text-3); font-size: 14px; }
-.step-heading { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-.step-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
-.step-subtitle { color: var(--w-color-text-3); font-size: var(--w-font-size-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.step-caret { margin-top: 3px; color: var(--w-color-text-3); font-size: 12px; transition: transform .15s ease; }
-.timeline-step.open .step-caret { transform: rotate(180deg); }
+
+.execution-summary {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--w-space-1) var(--w-space-2);
+  padding: var(--w-space-1) var(--w-space-2);
+  min-height: 28px;
+  max-width: 100%;
+  color: var(--w-color-text-2);
+}
+
+.execution-summary:hover, .step-toggle:hover, .detail-link:hover {
+  background: var(--w-color-surface-2);
+  color: var(--w-color-text);
+}
+
+.execution-summary:focus-visible, .step-toggle:focus-visible, .detail-link:focus-visible {
+  outline: 1px solid var(--w-color-primary);
+  outline-offset: -1px;
+}
+
+.summary-title { font-weight: 600; }
+.summary-icon { color: var(--w-color-agent); }
+.summary-icon.is-running { animation: execution-pulse 1.5s ease-in-out infinite; }
+@keyframes execution-pulse {
+  0%, 100% { opacity: .6; transform: scale(.94); }
+  50% { opacity: 1; transform: scale(1.08); }
+}
+.summary-failure, .step-state.error { color: var(--w-color-danger); }
+.summary-time { font-variant-numeric: tabular-nums; }
+.disclosure-icon { transition: transform .15s ease; }
+.disclosure-icon.expanded { transform: rotate(180deg); }
+
+.execution-details {
+  margin: var(--w-space-1) 0 0 var(--w-space-2);
+  padding: 0 0 0 var(--w-space-2);
+  border-left: 1px solid var(--w-color-border);
+}
+
+.step-list { margin: 0; padding: 0; list-style: none; }
+.execution-step + .execution-step { margin-top: var(--w-space-1); }
+.step-toggle {
+  display: flex;
+  align-items: center;
+  gap: var(--w-space-2);
+  width: 100%;
+  min-height: 28px;
+  padding: var(--w-space-1) var(--w-space-2);
+  color: var(--w-color-text-2);
+}
+
+.step-text { flex: 1; min-width: 0; display: flex; align-items: baseline; gap: var(--w-space-2); }
+.step-title, .step-path { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.step-title { font-weight: 500; }
+.step-path { color: var(--w-color-text-3); }
+.step-state { flex-shrink: 0; white-space: nowrap; }
+.step-state.running, .step-state.pending { color: var(--w-color-info); }
+
 .step-detail {
-  margin-top: var(--w-space-2);
+  margin: var(--w-space-1) var(--w-space-2) var(--w-space-2);
   overflow: hidden;
   border: 1px solid var(--w-color-border);
   border-radius: var(--w-radius-sm);
   background: var(--w-color-surface-2);
 }
+
 .step-code {
   margin: 0;
-  padding: var(--w-space-3);
-  max-height: 280px;
+  padding: var(--w-space-2) var(--w-space-3);
+  max-height: 240px;
   overflow: auto;
   white-space: pre-wrap;
-  word-break: break-word;
+  overflow-wrap: anywhere;
   font-family: var(--w-font-mono);
-  font-size: 12px;
+  font-size: var(--w-font-size-sm);
   line-height: 1.6;
 }
-.step-empty { margin: 0; padding: var(--w-space-3); color: var(--w-color-text-3); font-size: var(--w-font-size-sm); }
+
+.thinking-note {
+  padding: var(--w-space-2) var(--w-space-3) 0;
+  color: var(--w-color-text-2);
+}
+.thinking-code { overscroll-behavior: contain; }
+.thinking-code:focus-visible { outline: 1px solid var(--w-color-primary); outline-offset: -1px; }
+.step-empty { margin: 0; padding: var(--w-space-2) var(--w-space-3); color: var(--w-color-text-2); }
+.step-actions { display: flex; flex-wrap: wrap; gap: var(--w-space-1); padding: var(--w-space-1) var(--w-space-2); }
+.detail-link { padding: var(--w-space-1) var(--w-space-2); color: var(--w-color-primary); }
+
+@media (prefers-reduced-motion: reduce) {
+  .disclosure-icon { transition: none; }
+  .summary-icon.is-running { animation: none; }
+}
 </style>

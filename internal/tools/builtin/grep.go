@@ -16,7 +16,7 @@ import (
 
 type grepInput struct {
 	Pattern string `json:"pattern" jsonschema_description:"正则表达式（Go regexp 语法）"`
-	Path    string `json:"path" jsonschema_description:"搜索范围（文件或目录，相对 workspace，默认当前目录）"`
+	Path    string `json:"path" jsonschema_description:"搜索范围（默认工作区；项目外绝对路径需要本轮完全访问授权）"`
 	Glob    string `json:"glob" jsonschema_description:"文件名过滤（如 *.go），可选"`
 }
 
@@ -25,21 +25,21 @@ const maxGrepResults = 100
 // NewGrep 创建 grep 工具。
 // NewGrep 创建 grep 工具（低风险）：正则搜索文件内容，返回 文件:行号:内容。
 func NewGrep(workspace string) (tool.InvokableTool, error) {
-	return utils.InferTool("grep", "在 workspace 内用正则搜索文件内容，返回 文件:行号:内容。用于定位代码、配置、文本。", func(ctx context.Context, in grepInput) (string, error) {
+	return utils.InferTool("grep", "用正则搜索文件内容，返回 文件:行号:内容。用于定位代码、配置、文本。", func(ctx context.Context, in grepInput) (string, error) {
 		re, err := regexp.Compile(in.Pattern)
 		if err != nil {
 			return "", fmt.Errorf("invalid pattern: %w", err)
 		}
-		root, rel, err := tools.OpenWorkspacePath(ctx, workspace, orDefault(in.Path, "."))
+		target, err := tools.OpenFileToolPath(ctx, "grep", workspace, orDefault(in.Path, "."))
 		if err != nil {
 			return "", err
 		}
 
-		defer root.Close()
-		workspaceFS := tools.ObserveWorkspaceFS(ctx, root.FS())
-		searchRoot := filepath.ToSlash(rel)
+		defer target.Close()
+		workspaceFS := tools.ObserveWorkspaceFS(ctx, target.Root.FS())
+		searchRoot := filepath.ToSlash(target.Relative)
 		var files []string
-		info, statErr := root.Stat(rel)
+		info, statErr := target.Root.Stat(target.Relative)
 		if statErr == nil && !info.IsDir() {
 			files = []string{searchRoot}
 		} else {
@@ -78,13 +78,19 @@ func NewGrep(workspace string) (tool.InvokableTool, error) {
 			if err := ctx.Err(); err != nil {
 				return "", err
 			}
-			data, err := fs.ReadFile(workspaceFS, f)
+			var data []byte
+			var err error
+			if target.IsFullAccess() {
+				data, err = target.ReadFile(ctx, f)
+			} else {
+				data, err = fs.ReadFile(workspaceFS, f)
+			}
 			if err != nil || isBinary(data) {
 				continue
 			}
 			for i, line := range strings.Split(string(data), "\n") {
 				if re.MatchString(line) {
-					matches = append(matches, fmt.Sprintf("%s:%d:%s", f, i+1, strings.TrimSpace(line)))
+					matches = append(matches, fmt.Sprintf("%s:%d:%s", target.DisplayPath(f), i+1, strings.TrimSpace(line)))
 					if len(matches) >= maxGrepResults {
 						return truncate(strings.Join(matches, "\n") + fmt.Sprintf("\n（超过 %d 条已截断，请缩小 pattern）", maxGrepResults)), nil
 					}

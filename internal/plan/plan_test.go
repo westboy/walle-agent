@@ -86,6 +86,34 @@ func TestConfigSnapshotValidationAndDrift(t *testing.T) {
 	}
 }
 
+func TestConfigSnapshotKeepsLegacyApprovalOnlyForSamePreset(t *testing.T) {
+	previous := ConfigSnapshot{
+		ModelRef: "p::m", ProviderID: "p", ModelID: "m", EndpointID: "endpoint",
+		PresetID: "standard", PermissionMode: "auto", ApprovalMode: "auto",
+		WorkspacePath: "workspace", WorkspaceMode: "bound",
+	}
+	samePreset := ConfigSnapshot{PresetID: "standard", PermissionMode: "balanced"}
+	if err := samePreset.RetainApprovalForSamePreset(&previous); err != nil {
+		t.Fatal(err)
+	}
+	if samePreset.PermissionMode != "auto" || samePreset.ApprovalMode != "auto" {
+		t.Fatalf("legacy refinement changed an explicit approval: %+v", samePreset)
+	}
+	differentPreset := ConfigSnapshot{PresetID: "minimal", PermissionMode: "strict"}
+	if err := differentPreset.RetainApprovalForSamePreset(&previous); err != nil {
+		t.Fatal(err)
+	}
+	if differentPreset.PermissionMode != "strict" || differentPreset.ApprovalMode != "" {
+		t.Fatalf("legacy refinement expanded a different preset's approval: %+v", differentPreset)
+	}
+	current := previous
+	current.ApprovalMode = ""
+	changes, err := VerifyConfig(&previous, &current)
+	if err != nil || len(changes) != 1 || changes[0].Path != "approvalMode" {
+		t.Fatalf("override drift = %+v, %v", changes, err)
+	}
+}
+
 func TestTransitionAllowedFollowsPlanStateMachine(t *testing.T) {
 	allowed := [][2]string{{"draft", "awaiting"}, {"refining", "needs_update"}, {"awaiting", "confirmed"}, {"confirmed", "done"}, {"interrupted", "refining"}}
 	for _, pair := range allowed {

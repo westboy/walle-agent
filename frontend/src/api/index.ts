@@ -33,6 +33,8 @@ export {
   type PartDTO,
   type PingResult,
   type SendResult,
+  type FullAccessInput,
+  type FullAccessRunDTO,
   type SkillDTO,
   type MemoryDTO,
   type GoalDTO,

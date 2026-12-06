@@ -74,6 +74,7 @@ type PrepareRunInput struct {
 	ConfigJSON         string
 	UserMessageID      string
 	AssistantMessageID string
+	FullAccess         *FullAccessAuthorization
 }
 
 // PreparedRunRecord 是准备事务成功提交后的持久记录。
@@ -165,6 +166,11 @@ func (r *RunRepo) Prepare(ctx context.Context, input PrepareRunInput) (*Prepared
 	}
 	if err := insertMessage(ctx, tx, assistantMessage); err != nil {
 		return nil, err
+	}
+	if input.FullAccess != nil {
+		if err := insertFullAccess(ctx, tx, run, userMessage.ID, assistantMessage.ID, *input.FullAccess); err != nil {
+			return nil, err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
@@ -402,19 +408,41 @@ func (r *RunRepo) Finish(ctx context.Context, input FinishRunInput) error {
 	if n, _ := conversationResult.RowsAffected(); n != 1 {
 		return ErrNotFound
 	}
+	if _, err := tx.ExecContext(ctx, `UPDATE run_full_access SET
+		state = CASE WHEN state = 'active' THEN 'ended' ELSE state END,
+		reason = CASE WHEN state = 'active' THEN 'run_finished' ELSE reason END,
+		outcome = CASE WHEN state = 'active' AND outcome = 'pending' AND ? = 'done' THEN 'checked' ELSE 'needs_review' END,
+		finished_at = ?, revision = revision + 1 WHERE run_id = ? AND finished_at IS NULL`, runStatus, now, input.RunID); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 
 // RecoverInterrupted 将失去执行者的待启动和实施中 Run 转为中断。
 func (r *RunRepo) RecoverInterrupted(ctx context.Context) (int64, error) {
 	now := time.Now().UTC()
-	res, err := r.db.ExecContext(ctx, `UPDATE runs SET status = ?, failure_phase = 'recovery',
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, `UPDATE runs SET status = ?, failure_phase = 'recovery',
 		failure_reason = '应用在上次退出时中断', finished_at = ?, updated_at = ?
 		WHERE status IN (?, ?)`, RunInterrupted, now, now, RunPending, RunRunning)
 	if err != nil {
 		return 0, err
 	}
-	return res.RowsAffected()
+	if _, err := tx.ExecContext(ctx, `UPDATE run_full_access SET
+		state = CASE WHEN state = 'active' THEN 'ended' ELSE state END,
+		reason = CASE WHEN state = 'active' THEN 'interrupted' ELSE reason END,
+		outcome = 'needs_review', finished_at = ?, revision = revision + 1 WHERE finished_at IS NULL`, now); err != nil {
+		return 0, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, err
+	}
+	return n, tx.Commit()
 }
 
 func nullablePlanVersion(version int) any {

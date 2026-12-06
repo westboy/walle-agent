@@ -125,6 +125,22 @@ func (r *ConversationRepo) SetModel(ctx context.Context, id, modelRef string) er
 	return nil
 }
 
+// SetPreset 保存会话选择的执行预设；选择预设不改变会话的活动时间。
+func (r *ConversationRepo) SetPreset(ctx context.Context, id, presetID string) error {
+	result, err := r.db.ExecContext(ctx, `UPDATE conversations SET preset_id = ? WHERE id = ?`, presetID, id)
+	if err != nil {
+		return fmt.Errorf("update conversation preset: %w", err)
+	}
+	changed, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("count updated conversation presets: %w", err)
+	}
+	if changed == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 // Delete 级联删除消息与片段（foreign_keys=ON）。
 // Delete 删除会话（级联删除消息与片段，依赖 foreign_keys=ON）。
 func (r *ConversationRepo) Delete(ctx context.Context, id string) error {

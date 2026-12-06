@@ -7,11 +7,17 @@
   <n-config-provider abstract :theme="theme" :theme-overrides="themeOverrides">
     <n-message-provider>
       <div class="app-root">
-        <WindowChrome :can-create-conversation="configStore.hasProvider()" :menu-actions="windowMenuActions" />
+        <WindowChrome
+          :can-create-conversation="configStore.hasProvider()"
+          :pending-approval-count="convStore.pendingApprovals.length"
+          :has-full-access-runs="fullAccessStore.runs.length > 0"
+          :menu-actions="windowMenuActions"
+        />
         <div class="app-content">
           <router-view />
           <SettingsDialog />
           <ApprovalModal />
+          <FullAccessRunsDialog v-model:show="showFullAccessRuns" />
           <n-notification-provider placement="bottom-right">
             <TaskNotifications />
           </n-notification-provider>
@@ -23,7 +29,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { useNaiveTheme } from './theme/naive'
 import { useTheme } from './composables/useTheme'
@@ -31,9 +37,11 @@ import { useSettingsDialog, type SettingsCategory } from './composables/useSetti
 import { useCommandPalette, type PaletteAction } from './composables/useCommandPalette'
 import { useConversationStore } from './stores/conversation'
 import { useConfigStore } from './stores/config'
+import { useFullAccessStore } from './stores/fullAccess'
 import { useProjectStore } from './stores/project'
 import SettingsDialog from './components/SettingsDialog.vue'
 import ApprovalModal from './components/ApprovalModal.vue'
+import FullAccessRunsDialog from './components/FullAccessRunsDialog.vue'
 import TaskNotifications from './components/TaskNotifications.vue'
 import CommandPalette from './components/CommandPalette.vue'
 import WindowChrome from './components/WindowChrome.vue'
@@ -47,7 +55,9 @@ const { open: openSettings } = useSettingsDialog()
 const palette = useCommandPalette()
 const convStore = useConversationStore()
 const configStore = useConfigStore()
+const fullAccessStore = useFullAccessStore()
 const projectStore = useProjectStore()
+const showFullAccessRuns = ref(false)
 
 const openChat = () => router.push({ name: 'chat' })
 const openTasks = () => router.push({ name: 'tasks' })
@@ -70,6 +80,8 @@ const windowMenuActions = {
   chat: openChat,
   tasks: openTasks,
   settings: () => openSettings('general'),
+  'pending-approvals': convStore.showDeferredApproval,
+  'full-access-runs': () => { showFullAccessRuns.value = true },
 }
 
 // 命令面板动作：会话切换/新建 + 设置分类 + 页面跳转 + 主题
@@ -84,7 +96,7 @@ const settingsEntries: { key: SettingsCategory; label: string; icon: string }[] 
   { key: 'im', label: 'IM 远程', icon: 'radio' },
   { key: 'usage', label: '用量与成本', icon: 'chart' },
   { key: 'memory', label: '跨会话记忆', icon: 'brain' },
-  { key: 'presets', label: '运行模式预设', icon: 'layers' },
+  { key: 'presets', label: 'Agent 预设', icon: 'layers' },
   { key: 'trajectory', label: '数据与轨迹', icon: 'activity' },
 ]
 
@@ -151,6 +163,7 @@ function onKeydown(e: KeyboardEvent) {
 }
 onMounted(() => {
   convStore.startListening()
+  void fullAccessStore.initialize()
   window.addEventListener('keydown', onKeydown)
 })
 onUnmounted(() => {

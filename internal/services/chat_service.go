@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"walle-agent/internal/agent"
+	"walle-agent/internal/lifecycle"
 	"walle-agent/internal/storage"
 	"walle-agent/internal/tools"
 	"walle-agent/internal/workspace"
@@ -51,11 +53,13 @@ type (
 
 // ChatService 会话与对话 API（T5）。
 type ChatService struct {
-	engine   *agent.Engine
-	convRepo *storage.ConversationRepo
-	msgRepo  *storage.MessageRepo
-	resolver *workspace.Resolver
-	planRepo *storage.PlanRepo
+	engine     *agent.Engine
+	convRepo   *storage.ConversationRepo
+	msgRepo    *storage.MessageRepo
+	resolver   *workspace.Resolver
+	planRepo   *storage.PlanRepo
+	lifecycle  *lifecycle.Manager
+	fullAccess *fullAccessState
 }
 
 // NewChatService 创建 ChatService。
@@ -68,8 +72,12 @@ func NewChatService(engine *agent.Engine, convRepo *storage.ConversationRepo, ms
 }
 
 // NewChatServiceWithPlanGuard 创建带未结束计划保护的聊天服务。
-func NewChatServiceWithPlanGuard(engine *agent.Engine, convRepo *storage.ConversationRepo, msgRepo *storage.MessageRepo, resolver *workspace.Resolver, planRepo *storage.PlanRepo) *ChatService {
-	return &ChatService{engine: engine, convRepo: convRepo, msgRepo: msgRepo, resolver: resolver, planRepo: planRepo}
+func NewChatServiceWithPlanGuard(engine *agent.Engine, convRepo *storage.ConversationRepo, msgRepo *storage.MessageRepo, resolver *workspace.Resolver, planRepo *storage.PlanRepo, managers ...*lifecycle.Manager) *ChatService {
+	service := &ChatService{engine: engine, convRepo: convRepo, msgRepo: msgRepo, resolver: resolver, planRepo: planRepo}
+	if len(managers) > 0 {
+		service.lifecycle = managers[0]
+	}
+	return service
 }
 
 // ActivePlanError 表示普通发送被会话内未结束计划阻止。
@@ -144,6 +152,23 @@ func (s *ChatService) RenameConversation(id, title string) error {
 	return s.convRepo.Rename(context.Background(), id, title)
 }
 
+// SetConversationPreset 保存会话默认执行预设，单次审批选择仍只作用于 Run。
+func (s *ChatService) SetConversationPreset(conversationID, presetID string) error {
+	if strings.TrimSpace(presetID) == "" {
+		return errors.New("请选择会话的执行预设")
+	}
+	op, err := beginServiceOperation(s.lifecycle, context.Background())
+	if err != nil {
+		return err
+	}
+	defer op.Done()
+	preset, err := s.engine.ResolvePreset(op.Context, presetID, "")
+	if err != nil {
+		return err
+	}
+	return s.convRepo.SetPreset(op.Context, conversationID, preset.ID)
+}
+
 // SetConversationPinned 置顶/取消置顶。
 func (s *ChatService) SetConversationPinned(id string, pinned bool) error {
 	return s.convRepo.SetPinned(context.Background(), id, pinned)
@@ -151,6 +176,11 @@ func (s *ChatService) SetConversationPinned(id string, pinned bool) error {
 
 // DeleteConversation 删除会话（级联消息）。
 func (s *ChatService) DeleteConversation(id string) error {
+	if access := s.fullAccess; access != nil {
+		access.mu.Lock()
+		defer access.mu.Unlock()
+		access.stopMatching(nil, func(run FullAccessRunDTO) bool { return run.ConversationID == id }, "cancelled")
+	}
 	if err := s.convRepo.Delete(context.Background(), id); err != nil {
 		return err
 	}
@@ -184,21 +214,26 @@ func (s *ChatService) ListMessages(conversationID string) ([]MessageDTO, error) 
 
 // SendMessage 发送用户消息并触发流式生成。
 // 同步返回消息 ID，后续流式事件通过 chat:event 推送。
-// presetID 为空时使用标准预设；reasoningEffort 为空时使用模型默认强度。
+// 未指定审批档位时沿用所选预设的默认审批规则。
 func (s *ChatService) SendMessage(conversationID, content, modelRef, presetID, reasoningEffort string) (*SendResult, error) {
+	return s.sendMessage(conversationID, content, modelRef, presetID, reasoningEffort, "")
+}
+
+// SendMessageWithApproval 为本轮对话选择审批档位，不修改会话或预设的默认值。
+func (s *ChatService) SendMessageWithApproval(conversationID, content, modelRef, presetID, reasoningEffort, approvalMode string) (*SendResult, error) {
+	return s.sendMessage(conversationID, content, modelRef, presetID, reasoningEffort, tools.PermissionMode(approvalMode))
+}
+
+func (s *ChatService) sendMessage(conversationID, content, modelRef, presetID, reasoningEffort string, approvalMode tools.PermissionMode) (*SendResult, error) {
 	if content == "" {
 		return nil, errEmptyContent
 	}
-	if s.planRepo != nil {
-		active, err := s.planRepo.GetActiveByConversation(context.Background(), conversationID)
-		if err == nil {
-			return nil, &ActivePlanError{PlanID: active.ID, Version: active.CurrentVersion, Status: active.Status}
-		}
-		if !errors.Is(err, storage.ErrNotFound) {
-			return nil, err
-		}
+	if err := s.requireNoActivePlan(context.Background(), conversationID); err != nil {
+		return nil, err
 	}
-	userMsg, assistantMsg, _, err := s.engine.RunWithOptions(context.Background(), conversationID, content, modelRef, presetID, agent.RunOptions{ReasoningEffort: reasoningEffort})
+	userMsg, assistantMsg, _, err := s.engine.RunWithOptions(context.Background(), conversationID, content, modelRef, presetID, agent.RunOptions{
+		ReasoningEffort: reasoningEffort, ApprovalMode: approvalMode,
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -211,8 +246,27 @@ func (s *ChatService) SendMessage(conversationID, content, modelRef, presetID, r
 
 // CancelRun 取消一次生成。
 func (s *ChatService) CancelRun(runID string) error {
+	if access := s.fullAccess; access != nil {
+		if err := access.stop(runID, "revoked", "cancelled"); err != nil {
+			return err
+		}
+	}
 	s.engine.Cancel(runID)
 	return nil
+}
+
+func (s *ChatService) requireNoActivePlan(ctx context.Context, conversationID string) error {
+	if s.planRepo == nil {
+		return nil
+	}
+	active, err := s.planRepo.GetActiveByConversation(ctx, conversationID)
+	if err == nil {
+		return &ActivePlanError{PlanID: active.ID, Version: active.CurrentVersion, Status: active.Status}
+	}
+	if errors.Is(err, storage.ErrNotFound) {
+		return nil
+	}
+	return err
 }
 
 // ResolveApproval 前端提交工具审批决策（T6 审批流入口）。

@@ -10,6 +10,7 @@ import (
 	"walle-agent/internal/agent"
 	"walle-agent/internal/lifecycle"
 	"walle-agent/internal/storage"
+	"walle-agent/internal/tools"
 )
 
 // GoalDTO 返回给前端的目标信息。
@@ -39,6 +40,7 @@ type StartGoalInput struct {
 	Criterion      string `json:"criterion"`
 	PresetID       string `json:"presetId"`
 	ModelRef       string `json:"modelRef"`
+	ApprovalMode   string `json:"approvalMode,omitempty"`
 	MaxTurns       int    `json:"maxTurns"`
 	MaxTokens      int    `json:"maxTokens"`
 	MaxDurationMin int    `json:"maxDurationMin"`
@@ -85,7 +87,7 @@ func (s *GoalService) Start(in StartGoalInput) (*GoalDTO, error) {
 		budget.MaxDurationMs = int64(in.MaxDurationMin) * 60 * 1000
 	}
 	goal, err := s.goalEngine.StartWithOptions(op.Context, in.ConversationID, in.Objective, criterion, budget,
-		agent.GoalOptions{PresetID: in.PresetID, ModelRef: in.ModelRef})
+		agent.GoalOptions{PresetID: in.PresetID, ModelRef: in.ModelRef, ApprovalMode: tools.PermissionMode(in.ApprovalMode)})
 	if err != nil {
 		return nil, err
 	}

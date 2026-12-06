@@ -159,8 +159,8 @@ func TestCreatorFullCycle(t *testing.T) {
 	}
 }
 
-// TestCreatorDenyKeepsStaging 验证：拒绝固化 → 插件保持 staging。
-func TestCreatorDenyKeepsStaging(t *testing.T) {
+// TestCreatorDenyKeepsStagingWithAutoApproval 保证自动审批下的插件固化仍需单独授权。
+func TestCreatorDenyKeepsStagingWithAutoApproval(t *testing.T) {
 	creator, _, toolReg, approval, bus, pluginsDir := setupCreator(t)
 	_, _, register, err := creator.Tools()
 	if err != nil {
@@ -175,7 +175,7 @@ func TestCreatorDenyKeepsStaging(t *testing.T) {
 		`{"name":"deny_plugin","description":"x","entry":"run.py","runtime":"python3"}`), 0o644)
 	os.WriteFile(filepath.Join(staging, "run.py"), []byte("print('{}')"), 0o644)
 
-	rc := &tools.RunContext{ConversationID: "c1", RunID: "r1", MessageID: "m1", PermissionMode: tools.PermBalanced, Approval: approval}
+	rc := &tools.RunContext{ConversationID: "c1", RunID: "r1", MessageID: "m1", PermissionMode: tools.PermAuto, Approval: approval}
 	ctx := tools.WithRunContext(context.Background(), rc)
 
 	ch, unsub := bus.Subscribe("chat:event")

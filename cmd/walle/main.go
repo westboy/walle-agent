@@ -37,7 +37,7 @@ const usage = `walle - 本地优先的个人智能体
 run 选项：
   --prompt string   提示词（必填）
   --model string    模型引用 providerID::modelID（缺省取第一个可用模型）
-  --preset string   运行预设 ID（默认 auto：无审批直接执行）
+  --preset string   运行预设 ID（默认 auto。需要人工批准的操作会被拒绝）
   --workspace string 本次执行的工作目录（缺省仅使用文本能力）
 `
 

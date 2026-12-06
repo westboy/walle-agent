@@ -154,3 +154,43 @@ func TestRememberedApprovalIsBoundToWorkspaceAndToolIdentity(t *testing.T) {
 		t.Fatal("changed workspace must not inherit remembered approval")
 	}
 }
+
+func TestDeclinedApprovalCannotBecomeRememberedGrant(t *testing.T) {
+	bus := eventbus.New(8)
+	manager := NewApprovalManager(bus)
+	eventCh, unsubscribe := bus.Subscribe("chat:event")
+	defer unsubscribe()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	type result struct {
+		decision ApprovalDecision
+		err      error
+	}
+	for _, runID := range []string{"run-1", "run-2"} {
+		source := ApprovalSource{ConversationID: "conv", RunID: runID, Workspace: "/workspace", ToolIdentity: "file_write"}
+		resultCh := make(chan result, 1)
+		go func() {
+			decision, err := manager.RequestWithSource(ctx, source, "file_write", json.RawMessage(`{}`), RiskHigh)
+			resultCh <- result{decision: decision, err: err}
+		}()
+		select {
+		case value := <-eventCh:
+			event := value.(events.StreamEvent)
+			if event.Type != events.EventInterrupt || event.RunID != runID {
+				t.Fatalf("unexpected approval event: %+v", event)
+			}
+			request := event.Payload.(ApprovalRequest)
+			if err := manager.Resolve(request.ToolCallID, ApprovalDecision{Remember: true}); err != nil {
+				t.Fatal(err)
+			}
+		case got := <-resultCh:
+			t.Fatalf("approval for %s resolved without asking: %+v", runID, got)
+		case <-ctx.Done():
+			t.Fatalf("approval for %s was not requested: %v", runID, ctx.Err())
+		}
+		if got := <-resultCh; got.err != nil || got.decision.Allow {
+			t.Fatalf("approval for %s was not denied: %+v", runID, got)
+		}
+	}
+}

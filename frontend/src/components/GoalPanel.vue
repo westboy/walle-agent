@@ -25,7 +25,9 @@
   <!-- 创建入口已移至 Composer 快捷操作行（设定目标 chip，经 useGoalCreate 触发同一弹窗） -->
 
   <n-modal v-model:show="showCreate" preset="card" style="width: 520px" title="设定目标">
-    <p v-if="selection" class="selected-mode">{{ selection.presetLabel }} · {{ selection.modelLabel }}</p>
+    <p v-if="selection" class="selected-mode">
+      {{ selection.presetLabel }} · {{ selection.modelLabel }} · {{ approvalModeLabel(selection.effectiveApprovalMode) }}
+    </p>
     <n-form label-placement="top">
       <n-form-item label="目标">
         <n-input v-model:value="form.objective" type="textarea" :autosize="{ minRows: 2, maxRows: 6 }" placeholder="要达成什么，如：把 README 翻译成英文并保持格式" />
@@ -59,6 +61,7 @@ import { computed, ref, watch } from 'vue'
 import { useMessage } from 'naive-ui'
 import { useGoalStore } from '@/stores/goal'
 import { useGoalCreate, type GoalSelection } from '@/composables/useGoalCreate'
+import { approvalModeLabel } from '@/composables/approvalLabels'
 
 const props = defineProps<{ conversationId: string | null }>()
 const goalStore = useGoalStore()
@@ -138,6 +141,7 @@ async function create() {
     await goalStore.start({
       conversationId: options.conversationId,
       presetId: options.presetId,
+      approvalMode: options.approvalMode,
       modelRef: options.modelRef,
       objective: objective.trim(),
       criterion: criterion.trim(),

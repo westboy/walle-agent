@@ -93,8 +93,20 @@ func NewPlanService(engine *agent.Engine, planRepo *storage.PlanRepo, runRepo *s
 
 // GeneratePlan 在原会话启动一次只读计划生成。
 func (s *PlanService) GeneratePlan(conversationID, content, modelRef, presetID string) (*PlanDTO, error) {
+	return s.generatePlan(conversationID, content, modelRef, presetID, "")
+}
+
+// GeneratePlanWithApproval 保存实施审批档；此选择不改变规划 Run 的只读边界。
+func (s *PlanService) GeneratePlanWithApproval(conversationID, content, modelRef, presetID, approvalMode string) (*PlanDTO, error) {
+	return s.generatePlan(conversationID, content, modelRef, presetID, tools.PermissionMode(approvalMode))
+}
+
+func (s *PlanService) generatePlan(conversationID, content, modelRef, presetID string, approvalMode tools.PermissionMode) (*PlanDTO, error) {
 	if strings.TrimSpace(content) == "" {
 		return nil, errEmptyContent
+	}
+	if err := tools.ValidateApprovalMode(approvalMode); err != nil {
+		return nil, err
 	}
 	op, err := beginServiceOperation(s.lifecycle, context.Background())
 	if err != nil {
@@ -115,13 +127,12 @@ func (s *PlanService) GeneratePlan(conversationID, content, modelRef, presetID s
 	} else if !errors.Is(err, storage.ErrNotFound) {
 		return nil, err
 	}
-	chain := &storage.Plan{ConversationID: conversationID, ProjectID: effective.ProjectID, Status: storage.PlanDraft}
-	if err := s.planRepo.Create(op.Context, chain); err != nil {
+	config, err := s.configSnapshot(op.Context, conversation, effective, modelRef, presetID, approvalMode)
+	if err != nil {
 		return nil, err
 	}
-	config, err := s.configSnapshot(op.Context, conversation, effective, modelRef, presetID)
-	if err != nil {
-		_ = s.transition(op.Context, chain.ID, storage.PlanDraft, storage.PlanNeedsUpdate, 0, "")
+	chain := &storage.Plan{ConversationID: conversationID, ProjectID: effective.ProjectID, Status: storage.PlanDraft}
+	if err := s.planRepo.Create(op.Context, chain); err != nil {
 		return nil, err
 	}
 	started, err = s.startGeneration(op, chain, 0, storage.PlanDraft, content, modelRef, config, effective)
@@ -133,8 +144,25 @@ func (s *PlanService) GeneratePlan(conversationID, content, modelRef, presetID s
 
 // RefinePlan 基于当前版本启动只读细化并产生新版本。
 func (s *PlanService) RefinePlan(planID string, expectedVersion int, content, modelRef, presetID string) (*PlanDTO, error) {
+	return s.refinePlan(planID, expectedVersion, content, modelRef, presetID, nil)
+}
+
+// RefinePlanWithApproval 为新版本指定实施审批档；显式空值让新版本沿用执行预设。
+func (s *PlanService) RefinePlanWithApproval(planID string, expectedVersion int, content, modelRef, presetID, approvalMode string) (*PlanDTO, error) {
+	mode := tools.PermissionMode(approvalMode)
+	return s.refinePlan(planID, expectedVersion, content, modelRef, presetID, &mode)
+}
+
+func (s *PlanService) refinePlan(planID string, expectedVersion int, content, modelRef, presetID string, approvalMode *tools.PermissionMode) (*PlanDTO, error) {
 	if strings.TrimSpace(content) == "" {
 		return nil, errEmptyContent
+	}
+	var mode tools.PermissionMode
+	if approvalMode != nil {
+		mode = *approvalMode
+		if err := tools.ValidateApprovalMode(mode); err != nil {
+			return nil, err
+		}
 	}
 	op, err := beginServiceOperation(s.lifecycle, context.Background())
 	if err != nil {
@@ -155,20 +183,31 @@ func (s *PlanService) RefinePlan(planID string, expectedVersion int, content, mo
 	}
 	switch chain.Status {
 	case storage.PlanAwaiting, storage.PlanNeedsUpdate, storage.PlanInterrupted:
-		if err := s.transition(op.Context, planID, chain.Status, storage.PlanRefining, expectedVersion, ""); err != nil {
-			return nil, err
-		}
 	default:
 		return nil, ErrPlanConflict
 	}
 	conversation, effective, err := s.planWorkspace(op.Context, chain.ConversationID)
 	if err != nil {
-		_ = s.transition(op.Context, planID, storage.PlanRefining, storage.PlanNeedsUpdate, expectedVersion, "")
 		return nil, err
 	}
-	config, err := s.configSnapshot(op.Context, conversation, effective, modelRef, presetID)
+	config, err := s.configSnapshot(op.Context, conversation, effective, modelRef, presetID, mode)
 	if err != nil {
-		_ = s.transition(op.Context, planID, storage.PlanRefining, storage.PlanNeedsUpdate, expectedVersion, "")
+		return nil, err
+	}
+	if approvalMode == nil && expectedVersion > 0 {
+		previousVersion, err := s.planRepo.GetVersion(op.Context, planID, expectedVersion)
+		if err != nil {
+			return nil, err
+		}
+		var previous plan.ConfigSnapshot
+		if err := json.Unmarshal([]byte(previousVersion.ConfigJSON), &previous); err != nil {
+			return nil, fmt.Errorf("读取上个版本的实施配置: %w", err)
+		}
+		if err := config.RetainApprovalForSamePreset(&previous); err != nil {
+			return nil, err
+		}
+	}
+	if err := s.transition(op.Context, planID, chain.Status, storage.PlanRefining, expectedVersion, ""); err != nil {
 		return nil, err
 	}
 	started, err = s.startGeneration(op, chain, expectedVersion, storage.PlanRefining, content, modelRef, config, effective)
@@ -388,7 +427,8 @@ func (s *PlanService) runImplementation(op *lifecycle.Operation, runCtx context.
 			Source: storage.RunSourcePlanImplementation, PlanID: planID, PlanVersion: version,
 			WorkspaceOverride: true, Workspace: effective.Path, WorkspaceBound: true, WorkspaceMode: effective.Mode,
 			ProjectID: effective.ProjectID, EndpointID: config.EndpointID, PinModel: true,
-			ToolCeilings: ceilings, PermissionCeiling: tools.PermissionMode(config.PermissionMode), ValidateWorkspace: validateWorkspace,
+			ToolCeilings: ceilings, ApprovalMode: tools.PermissionMode(config.ApprovalMode),
+			PermissionCeiling: tools.PermissionMode(config.PermissionMode), ValidateWorkspace: validateWorkspace,
 			ValidationCommands: validationCommands,
 		},
 	})
@@ -476,7 +516,7 @@ func (s *PlanService) verifyPlanVersion(ctx context.Context, chain *storage.Plan
 	if err := json.Unmarshal([]byte(version.ConfigJSON), &expected); err != nil {
 		return nil, err
 	}
-	current, err := s.configSnapshot(ctx, conversation, effective, expected.ModelRef, expected.PresetID)
+	current, err := s.configSnapshot(ctx, conversation, effective, expected.ModelRef, expected.PresetID, tools.PermissionMode(expected.ApprovalMode))
 	if err != nil {
 		return nil, err
 	}
@@ -697,7 +737,7 @@ func (s *PlanService) planWorkspace(ctx context.Context, conversationID string) 
 	return conversation, effective, nil
 }
 
-func (s *PlanService) configSnapshot(ctx context.Context, conversation *storage.Conversation, effective workspace.EffectiveWorkspace, modelRef, presetID string) (*plan.ConfigSnapshot, error) {
+func (s *PlanService) configSnapshot(ctx context.Context, conversation *storage.Conversation, effective workspace.EffectiveWorkspace, modelRef, presetID string, approvalMode tools.PermissionMode) (*plan.ConfigSnapshot, error) {
 	if presetID == "" {
 		presetID = conversation.PresetID
 	}
@@ -725,9 +765,13 @@ func (s *PlanService) configSnapshot(ctx context.Context, conversation *storage.
 		}
 		endpointID = provider.ID + "|" + provider.BaseURL
 	}
+	permissionMode := preset.PermissionMode
+	if approvalMode != "" {
+		permissionMode = approvalMode
+	}
 	config := &plan.ConfigSnapshot{
 		ModelRef: modelRef, ProviderID: providerID, ModelID: modelID, EndpointID: endpointID,
-		PresetID: preset.ID, PermissionMode: string(preset.PermissionMode), WorkspacePath: effective.Path,
+		PresetID: preset.ID, PermissionMode: string(permissionMode), ApprovalMode: string(approvalMode), WorkspacePath: effective.Path,
 		WorkspaceMode: effective.Mode, Tools: toolSnapshots, PinModel: true,
 	}
 	if err := config.Validate(); err != nil {

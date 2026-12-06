@@ -38,6 +38,9 @@
       :latest-run-id="latestRunId"
       @close="emit('toggle-workspace')"
     />
+    <div v-if="$slots['full-access']" class="full-access-context">
+      <slot name="full-access" />
+    </div>
   </header>
 </template>
 
@@ -166,4 +169,10 @@ defineExpose({ focusWorkspaceToggle })
 
 .workspace-toggle:focus-visible { outline: 1px solid var(--w-color-primary); }
 .workspace-controls { border-left: 1px solid var(--w-color-border); }
+.full-access-context {
+  grid-column: 1 / -1;
+  min-width: 0;
+  padding: var(--w-space-1) var(--w-space-4);
+  border-top: 1px solid var(--w-color-border);
+}
 </style>

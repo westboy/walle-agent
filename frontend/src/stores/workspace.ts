@@ -22,8 +22,7 @@ export interface WorkspaceViewState {
 type WithoutId<T> = T extends unknown ? Omit<T, 'id'> : never
 type WorkspaceTabInput = WithoutId<WorkspaceTab>
 
-const MIN_WIDTH = 320
-const MAX_WIDTH = 760
+export const MIN_WORKSPACE_WIDTH = 320
 const DEFAULT_WIDTH = 460
 
 function normalizePath(path: string): string {
@@ -80,7 +79,7 @@ export const useWorkspaceStore = defineStore('workspace', () => {
   function toggle(): void { setOpen(!open.value) }
 
   function setWidth(value: number): void {
-    state.value.width = Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, Math.round(value)))
+    if (Number.isFinite(value)) state.value.width = Math.max(MIN_WORKSPACE_WIDTH, Math.round(value))
   }
 
   function setMobilePane(value: 'chat' | 'workspace'): void {
@@ -136,6 +135,12 @@ export const useWorkspaceStore = defineStore('workspace', () => {
   }
 
   function setComposerDraft(value: string): void { state.value.composerDraft = value }
+  function clearComposerDraft(key: string, expected: string): boolean {
+    const draftState = states.value[key]
+    if (!draftState || draftState.composerDraft !== expected) return false
+    draftState.composerDraft = ''
+    return true
+  }
   function setMessageScrollTop(value: number): void { state.value.messageScrollTop = Math.max(0, value) }
 
   return {
@@ -143,6 +148,6 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     open, width, tabs, activeTab, mobilePane,
     syncConversation, setOpen, toggle, setWidth, setMobilePane, addTab,
     openFile, openArtifact, openRun, openDiff, setActiveTab, closeTab,
-    setComposerDraft, setMessageScrollTop,
+    setComposerDraft, clearComposerDraft, setMessageScrollTop,
   }
 })

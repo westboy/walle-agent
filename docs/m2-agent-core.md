@@ -108,7 +108,7 @@ func (m *ApprovalManager) Request(ctx context.Context, req ApprovalRequest) (App
 func (m *ApprovalManager) Resolve(toolCallID string, d ApprovalDecision) error // AgentService 调用
 ```
 
-工具包装链（每次调用）：`PreToolUse Hook → 权限判定（auto 放行 / 需审批则 Request）→ 执行 → PostToolUse Hook`。审批通过后该会话记住（session 级 allowlist）。
+工具包装链（每次调用）按 `PreToolUse Hook → 权限判定与审批 → 执行 → PostToolUse Hook` 执行。高风险工具始终经过审批管理器。`auto` 仅放行中低风险工具。用户显式选择「本会话总是允许」时，审批管理器才记录该工具在当前来源范围内的授权。
 
 ### 3.2 内置工具（T3/T4）
 
@@ -228,7 +228,7 @@ ALTER TABLE conversations ADD COLUMN preset_id TEXT;
 
 - [x] balanced 模式：`shell_exec` 触发审批弹层，允许后执行、拒绝后模型收到"被用户拒绝"（`TestApprovalAllowFlow` / `TestApprovalDenyFlow`）
 - [x] "本会话总是允许"后同类工具不再询问（`TestApprovalRememberFlow`）
-- [ ] strict 模式：所有写工具逐次审批；auto 模式：只读/写都直接执行（逻辑有单测 `TestNeedsApproval`；真实 UI 档位切换在设置页，待人工确认）
+- [x] strict 和 balanced 对中高风险工具走审批链，auto 对中低风险放行，高风险继续走审批链（`TestNeedsApproval`）
 - [x] 计划模式预设：写工具不在工具集（`TestPresetWhitelist`）
 
 **Hooks**

@@ -2,9 +2,9 @@
  * 拒绝 / 允许一次 / 本会话总是允许。 */
 <template>
   <n-modal
-    :show="!!current"
+    :show="!!current && current.toolCallId !== store.deferredApprovalId"
     preset="card"
-    style="width: 520px"
+    style="width: min(520px, calc(100vw - 32px))"
     :bordered="false"
     size="small"
     :closable="false"
@@ -26,7 +26,7 @@
         <strong class="source-title">{{ sourceTitle }}</strong>
         <dl class="source-meta">
           <div><dt>工作目录</dt><dd :title="current?.workspace">{{ workspaceLabel }}</dd></div>
-          <div><dt>工具身份</dt><dd :title="toolIdentity">{{ toolIdentityLabel }}</dd></div>
+          <div><dt>工具身份</dt><dd :title="toolIdentityLabel">{{ toolIdentityLabel }}</dd></div>
           <div><dt>Run</dt><dd :title="current?.runId">{{ shortRunID }}</dd></div>
         </dl>
       </section>
@@ -36,6 +36,7 @@
 
     <template #footer>
       <div class="approval-footer">
+        <n-button size="small" quaternary :disabled="deciding" @click="defer">稍后处理</n-button>
         <n-button size="small" quaternary type="error" :disabled="deciding" @click="decide(false, false)">拒绝</n-button>
         <n-button size="small" :disabled="deciding" @click="decide(true, false)">允许一次</n-button>
         <n-button size="small" type="primary" :disabled="deciding" @click="decide(true, true)">本会话总是允许</n-button>
@@ -77,6 +78,10 @@ async function locateSource(): Promise<void> {
   if (!id) return
   await store.selectConversation(id)
   await router.push('/')
+}
+
+function defer(): void {
+  if (current.value && !deciding.value) store.deferApproval(current.value.toolCallId)
 }
 
 const formattedInput = computed(() => {
@@ -132,5 +137,5 @@ async function decide(allow: boolean, remember: boolean) {
   white-space: pre-wrap;
   word-break: break-all;
 }
-.approval-footer { display: flex; justify-content: flex-end; gap: var(--w-space-2); }
+.approval-footer { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--w-space-2); }
 </style>

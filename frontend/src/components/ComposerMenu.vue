@@ -1,4 +1,4 @@
-/* ComposerMenu：输入区通用弹出菜单（「+」快捷操作 / 运行模式选择共用）。
+/* ComposerMenu：输入区通用弹出菜单（快捷操作和审批选择）。
  * 触发器为图标按钮（可带文字），菜单项 = 图标 + 标签 + 描述 + 右侧快捷键/选中态，
  * 参考成熟桌面 Agent 的单卡片输入区交互：入口收敛进菜单，底栏只留必要控件。
  * 菜单为锚点内绝对定位面板（向上展开）：点击项 emit select 后收起；
@@ -7,11 +7,14 @@
 <template>
   <div class="cmenu-anchor" ref="rootEl">
     <button
+      ref="triggerEl"
       type="button"
       class="cmenu-trigger"
       :class="[{ active: show }, triggerClass]"
       :disabled="disabled"
       :title="title"
+      :aria-label="title"
+      :aria-expanded="show"
       @click="show = !show"
     >
       <Icon :name="icon" class="trigger-icon" />
@@ -25,8 +28,9 @@
           type="button"
           class="cmenu-item"
           :class="{ active: item.active, disabled: item.disabled }"
+          :aria-pressed="item.active"
           :disabled="item.disabled"
-          @mousedown.prevent="pick(item)"
+          @click="pick(item)"
         >
           <Icon :name="item.icon" class="cmenu-icon" />
           <span class="cmenu-text">
@@ -42,7 +46,7 @@
 </template>
 
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { onBeforeUnmount, ref, watch } from 'vue'
 import Icon from './Icon.vue'
 
 export interface ComposerMenuItem {
@@ -72,30 +76,40 @@ const emit = defineEmits<{
 
 const show = ref(false)
 const rootEl = ref<HTMLElement>()
+const triggerEl = ref<HTMLButtonElement>()
 
-// 面板打开期间挂全局监听：点击面板（含触发器）外 / Esc 收起。
-// mousedown 而非 click：菜单项用 mousedown.prevent 消费，避免焦点转移引发闪烁
-watch(show, async (v) => {
-  if (!v) return
-  await nextTick()
-  document.addEventListener('mousedown', onDocMouseDown, true)
-  document.addEventListener('keydown', onDocKeydown, true)
+// 面板打开期间监听外部点击和 Esc，菜单项沿用原生按钮的键盘行为。
+watch(show, (visible) => {
+  if (visible) {
+    document.addEventListener('mousedown', onDocMouseDown, true)
+    document.addEventListener('keydown', onDocKeydown, true)
+  } else {
+    removeDocumentListeners()
+  }
 })
-onBeforeUnmount(() => {
+watch(() => props.disabled, (disabled) => {
+  if (disabled) show.value = false
+})
+onBeforeUnmount(removeDocumentListeners)
+
+function removeDocumentListeners() {
   document.removeEventListener('mousedown', onDocMouseDown, true)
   document.removeEventListener('keydown', onDocKeydown, true)
-})
+}
 
 function onDocMouseDown(e: MouseEvent) {
   if (!rootEl.value?.contains(e.target as Node)) show.value = false
 }
 function onDocKeydown(e: KeyboardEvent) {
-  if (e.key === 'Escape') show.value = false
+  if (e.key !== 'Escape') return
+  if (rootEl.value?.contains(e.target as Node)) triggerEl.value?.focus()
+  show.value = false
 }
 
 function pick(item: ComposerMenuItem) {
-  if (item.disabled) return
+  if (props.disabled || item.disabled) return
   show.value = false
+  triggerEl.value?.focus()
   emit('select', item.key)
 }
 </script>

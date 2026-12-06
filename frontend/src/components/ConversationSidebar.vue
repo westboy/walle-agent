@@ -1,6 +1,4 @@
-/* ConversationSidebar：侧栏。平铺主菜单（新建/搜索/插件/任务）+
- * 会话列表（按日期分组）+ 底部设置与主题切换。
- * 信息架构：主操作平铺置顶 → 会话主体 → 次级/设置沉底。 */
+/* ConversationSidebar：项目分组与合并列表共用一个会话区域。 */
 <template>
   <aside class="sidebar">
     <div class="sidebar-head">
@@ -22,86 +20,110 @@
       </div>
     </div>
 
-    <div class="project-section">
-      <div class="section-label project-label">
-        <span>项目</span>
-        <button type="button" class="project-add" title="添加项目" aria-label="添加项目" @click="onAddProject">
-          <Icon name="plus" />
-        </button>
-      </div>
-      <p v-if="projectStore.loading" class="empty-hint">正在加载项目…</p>
-      <div v-for="project in projectStore.projects" v-else :key="project.id" class="project-group">
-        <div class="project-row">
-          <button type="button" class="project-main" :title="project.path" @click="projectStore.toggle(project.id)">
-            <Icon name="chevron-down" class="project-chevron" :class="{ collapsed: !projectStore.expanded.has(project.id) }" />
-            <Icon name="folder" class="project-folder" />
-            <span class="project-name">{{ project.name }}</span>
-          </button>
-          <button type="button" class="project-action" title="从项目新建会话" aria-label="从项目新建会话" :disabled="!canCreate" @click="onNewProjectConversation(project)">
-            <Icon name="plus" />
-          </button>
-          <n-dropdown trigger="click" :options="projectMenuOptions(project)" @select="(key) => onProjectMenu(key, project)">
-            <n-button quaternary size="tiny" class="more" @click.stop>
-              <template #icon><Icon name="dots" /></template>
-            </n-button>
+    <section class="conversation-section" aria-labelledby="sidebar-conversation-heading">
+      <div class="conversation-header">
+        <h2 id="sidebar-conversation-heading" class="section-label">会话</h2>
+        <div class="conversation-controls">
+          <n-dropdown
+            trigger="click"
+            placement="bottom-end"
+            :options="viewOptions"
+            :value="listMode"
+            v-model:show="viewMenuOpen"
+            @select="setListMode"
+          >
+            <button
+              type="button"
+              class="view-mode"
+              aria-haspopup="menu"
+              :aria-expanded="viewMenuOpen"
+              :aria-label="`会话视图：${viewLabel}`"
+              @keydown.down.stop.prevent="viewMenuOpen = true"
+              @keydown.tab="viewMenuOpen = false"
+            >
+              <span>{{ viewLabel }}</span>
+              <Icon name="chevron-down" aria-hidden="true" />
+            </button>
           </n-dropdown>
-        </div>
-        <div v-if="projectStore.expanded.has(project.id)" class="project-conversations">
-          <div
-            v-for="conv in conversationsForProject(project.id)"
-            :key="conv.id"
-            class="conv-item"
-            :class="{ active: conv.id === activeId }"
-            @mouseenter="showConversationPreview(conv, $event)"
-            @mouseleave="scheduleHidePreview"
-            @focus="showConversationPreview(conv, $event)"
-            @blur="scheduleHidePreview"
-            @click="select(conv.id)"
-          >
-            <Icon name="chat" class="conv-icon" />
-            <span class="conv-title" :title="conv.title">{{ conv.title || '新会话' }}</span>
-            <n-dropdown trigger="click" :options="menuOptions(conv)" @select="(key) => onMenu(key, conv)">
-              <n-button quaternary size="tiny" class="more" @click.stop>
-                <template #icon><Icon name="dots" /></template>
-              </n-button>
-            </n-dropdown>
-          </div>
-          <p v-if="!conversationsForProject(project.id).length" class="project-empty">暂无会话</p>
+          <button type="button" class="project-add" title="添加项目" aria-label="添加项目" @click="onAddProject">
+            <Icon name="plus" aria-hidden="true" />
+          </button>
         </div>
       </div>
-      <button v-if="!projectStore.loading && !projectStore.projects.length" type="button" class="add-project" @click="onAddProject">
-        <Icon name="plus" />添加项目
-      </button>
-    </div>
 
-    <div class="conv-section">
-      <div class="section-label">未分组</div>
-      <div class="conv-list">
-        <template v-for="group in groupedConversations" :key="group.label">
-          <div class="group-label">{{ group.label }}</div>
-          <div
-            v-for="conv in group.items"
-            :key="conv.id"
-            class="conv-item"
-            :class="{ active: conv.id === activeId }"
-            @mouseenter="showConversationPreview(conv, $event)"
-            @mouseleave="scheduleHidePreview"
-            @focus="showConversationPreview(conv, $event)"
-            @blur="scheduleHidePreview"
-            @click="select(conv.id)"
-          >
-            <Icon name="chat" class="conv-icon" />
-            <span class="conv-title" :title="conv.title">{{ conv.title || '新会话' }}</span>
-            <n-dropdown trigger="click" :options="menuOptions(conv)" @select="(key) => onMenu(key, conv)">
-              <n-button quaternary size="tiny" class="more" @click.stop>
-                <template #icon><Icon name="dots" /></template>
+      <div ref="conversationScrollEl" class="conversation-scroll" @scroll.passive="onConversationScroll">
+        <div v-for="group in conversationGroups" :key="group.id" class="conversation-group">
+          <div v-if="group.project" class="project-row">
+            <button
+              type="button"
+              class="project-main"
+              :title="group.project.path"
+              :aria-expanded="projectStore.expanded.has(group.project.id)"
+              @click="projectStore.toggle(group.project.id)"
+            >
+              <Icon name="chevron-down" class="project-chevron" :class="{ collapsed: !projectStore.expanded.has(group.project.id) }" aria-hidden="true" />
+              <Icon name="folder" class="project-folder" aria-hidden="true" />
+              <span class="project-name">{{ group.project.name }}</span>
+            </button>
+            <button
+              type="button"
+              class="project-action"
+              title="从项目新建会话"
+              :aria-label="`从项目 ${group.project.name} 新建会话`"
+              :disabled="!canCreate"
+              @click="onNewProjectConversation(group.project)"
+            >
+              <Icon name="plus" aria-hidden="true" />
+            </button>
+            <n-dropdown trigger="click" :options="projectMenuOptions" @select="(key) => onProjectMenu(key, group.project)">
+              <n-button quaternary size="tiny" class="more" :aria-label="`项目 ${group.project.name} 的操作`">
+                <template #icon><Icon name="dots" aria-hidden="true" /></template>
               </n-button>
             </n-dropdown>
           </div>
-        </template>
-        <p v-if="conversations.length === 0 && projectStore.projects.length === 0" class="empty-hint">暂无会话</p>
+          <h3 v-else-if="group.label" class="group-label">{{ group.label }}</h3>
+
+          <div
+            v-if="!group.project || projectStore.expanded.has(group.project.id)"
+            :class="{ 'project-conversations': group.project }"
+          >
+            <div v-for="conv in group.items" :key="conv.id" class="conv-item" :class="{ active: conv.id === activeId }">
+              <button
+                type="button"
+                class="conv-select"
+                :data-conversation-id="conv.id"
+                :aria-current="conv.id === activeId ? 'page' : undefined"
+                :aria-label="conversationLabel(conv)"
+                @mouseenter="showConversationPreview(conv, $event)"
+                @mouseleave="scheduleHidePreview"
+                @focus="showConversationPreview(conv, $event)"
+                @blur="scheduleHidePreview"
+                @keydown.esc.stop="hidePreview"
+                @click="select(conv.id)"
+              >
+                <Icon name="chat" class="conv-icon" aria-hidden="true" />
+                <span class="conv-title" :title="conv.title">{{ conv.title || '新会话' }}</span>
+                <Icon v-if="conv.pinned" name="pin" class="conv-pin" title="已置顶" />
+                <span
+                  v-if="listMode === 'flat' && projectById.get(conv.projectId)"
+                  class="conv-project"
+                  :title="projectById.get(conv.projectId)?.name"
+                >{{ projectById.get(conv.projectId)?.name }}</span>
+              </button>
+              <n-dropdown trigger="click" :options="menuOptions(conv)" @select="(key) => onMenu(key, conv)">
+                <n-button quaternary size="tiny" class="more" :aria-label="`会话 ${conv.title || '新会话'} 的操作`">
+                  <template #icon><Icon name="dots" aria-hidden="true" /></template>
+                </n-button>
+              </n-dropdown>
+            </div>
+            <p v-if="group.project && !group.items.length" class="project-empty">暂无会话</p>
+          </div>
+        </div>
+        <p v-if="!conversationGroups.length" class="empty-hint">
+          {{ listMode === 'projects' && projectStore.loading ? '正在加载项目…' : '暂无会话' }}
+        </p>
       </div>
-    </div>
+    </section>
 
     <div class="sidebar-foot">
       <div class="foot-row">
@@ -148,7 +170,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useMessage } from 'naive-ui'
 import { useConversationStore } from '@/stores/conversation'
@@ -171,9 +193,116 @@ const { open: openSettings } = useSettingsDialog()
 const { open: openPalette } = useCommandPalette()
 const { request: requestMessageJump } = useMessageJump()
 
-const conversations = computed(() => convStore.conversations)
+type ListMode = 'projects' | 'flat'
+type ConversationGroup = { id: string; label?: string; project?: ProjectDTO; items: ConversationDTO[] }
+const listModeKey = 'walle:conversation-list-mode'
+const listMode = ref<ListMode>(readListMode())
+const viewMenuOpen = ref(false)
+const conversationScrollEl = ref<HTMLElement>()
+const scrollbarIdleMs = 750
+let scrollbarHideAt = 0
+let scrollbarTimer: number | undefined
+const viewOptions = [
+  { label: '按项目显示', key: 'projects' },
+  { label: '合并显示', key: 'flat' },
+]
+const viewLabel = computed(() => listMode.value === 'projects' ? '按项目显示' : '合并显示')
+
+const conversations = computed(() => convStore.visibleConversations)
+const projectById = computed(() => new Map(projectStore.openProjects.map((project) => [project.id, project])))
 const activeId = computed(() => convStore.activeId)
+const activeProjectId = computed(() => conversations.value.find((conv) => conv.id === activeId.value)?.projectId)
 const canCreate = computed(() => configStore.hasProvider())
+
+const conversationGroups = computed<ConversationGroup[]>(() => {
+  if (listMode.value === 'flat') {
+    return conversations.value.length ? [{ id: 'merged', items: conversations.value }] : []
+  }
+
+  const byProject = new Map<string, ConversationDTO[]>()
+  const standalone: ConversationDTO[] = []
+  for (const conv of conversations.value) {
+    if (conv.projectId) {
+      const items = byProject.get(conv.projectId) ?? []
+      items.push(conv)
+      byProject.set(conv.projectId, items)
+    } else {
+      standalone.push(conv)
+    }
+  }
+
+  const groups: ConversationGroup[] = projectStore.openProjects.map((project) => ({
+    id: `project:${project.id}`,
+    project,
+    items: byProject.get(project.id) ?? [],
+  }))
+  if (standalone.length) groups.push({ id: 'standalone', label: '独立会话', items: standalone })
+  return groups
+})
+
+function readListMode(): ListMode {
+  try {
+    return localStorage.getItem(listModeKey) === 'flat' ? 'flat' : 'projects'
+  } catch {
+    return 'projects'
+  }
+}
+
+function setListMode(key: string | number): void {
+  viewMenuOpen.value = false
+  if ((key !== 'projects' && key !== 'flat') || listMode.value === key) return
+  hidePreview()
+  listMode.value = key
+  try {
+    localStorage.setItem(listModeKey, key)
+  } catch {
+    // 本次切换仍有效。
+  }
+}
+
+function conversationLabel(conversation: ConversationDTO): string {
+  const label = [conversation.title || '新会话']
+  const project = listMode.value === 'flat' ? projectById.value.get(conversation.projectId) : undefined
+  if (project) label.push(project.name)
+  if (conversation.pinned) label.push('已置顶')
+  return label.join('，')
+}
+
+function onConversationScroll(): void {
+  const el = conversationScrollEl.value
+  if (!el) return
+  if (scrollbarTimer === undefined && !el.matches(':hover')) {
+    const focused = document.activeElement
+    if (!focused || !el.contains(focused) || !focused.matches(':focus-visible')) return
+  }
+  scrollbarHideAt = performance.now() + scrollbarIdleMs
+  // 一段连续滚动只切换一次可见状态，避免会话列表随滚动重渲染。
+  if (scrollbarTimer === undefined) {
+    el.setAttribute('data-scrolling', '')
+    scrollbarTimer = window.setTimeout(hideIdleScrollbar, scrollbarIdleMs)
+  }
+}
+
+function hideIdleScrollbar(): void {
+  const remaining = scrollbarHideAt - performance.now()
+  if (remaining > 0) {
+    scrollbarTimer = window.setTimeout(hideIdleScrollbar, remaining)
+    return
+  }
+  scrollbarTimer = undefined
+  conversationScrollEl.value?.removeAttribute('data-scrolling')
+}
+
+watch([activeId, activeProjectId, listMode], async ([id, projectId, mode]) => {
+  if (!id) return
+  if (mode === 'projects' && projectId && projectById.value.has(projectId)) {
+    projectStore.expanded.add(projectId)
+  }
+  await nextTick()
+  if (id !== activeId.value) return
+  const rows = conversationScrollEl.value?.querySelectorAll<HTMLButtonElement>('[data-conversation-id]')
+  Array.from(rows ?? []).find((row) => row.dataset.conversationId === id)?.scrollIntoView({ block: 'nearest' })
+}, { immediate: true })
 
 const mainMenuItems = [
   { key: 'new', label: '新建会话', icon: 'plus', shortcut: 'Ctrl+N' },
@@ -214,44 +343,21 @@ async function onNew() {
   if (router.currentRoute.value.name !== 'chat') await router.push('/')
 }
 
-function select(id: string) {
-  convStore.selectConversation(id)
-  if (router.currentRoute.value.name !== 'chat') void router.push('/')
-}
-
-// 会话按更新时间分组：今天 / 昨天 / 更早
-const groupedConversations = computed(() => {
-  const startOfToday = new Date()
-  startOfToday.setHours(0, 0, 0, 0)
-  const startOfYesterday = startOfToday.getTime() - 86400000
-  const today: any[] = []
-  const yesterday: any[] = []
-  const earlier: any[] = []
-  for (const c of conversations.value) {
-    if (c.projectId) continue
-    const t = new Date(c.updatedAt).getTime()
-    if (t >= startOfToday.getTime()) today.push(c)
-    else if (t >= startOfYesterday) yesterday.push(c)
-    else earlier.push(c)
+async function select(id: string): Promise<void> {
+  hidePreview()
+  try {
+    await convStore.selectConversation(id)
+    if (activeId.value === id && router.currentRoute.value.name !== 'chat') await router.push('/')
+  } catch (error) {
+    message.error(String(error))
   }
-  const groups: { label: string; items: any[] }[] = []
-  if (today.length) groups.push({ label: '今天', items: today })
-  if (yesterday.length) groups.push({ label: '昨天', items: yesterday })
-  if (earlier.length) groups.push({ label: '更早', items: earlier })
-  return groups
-})
-
-function conversationsForProject(projectID: string): ConversationDTO[] {
-  return conversations.value.filter((conversation) => conversation.projectId === projectID)
 }
 
-function projectMenuOptions(project: ProjectDTO) {
-  return [
-    { label: '新建会话', key: 'new-conversation', icon: () => null },
-    { label: '重命名', key: 'rename', icon: () => null },
-    { label: '关闭项目', key: 'close', icon: () => null },
-  ]
-}
+const projectMenuOptions = computed(() => [
+  { label: '新建会话', key: 'new-conversation', icon: () => null, disabled: !canCreate.value },
+  { label: '重命名', key: 'rename', icon: () => null },
+  { label: '关闭项目', key: 'close', icon: () => null },
+])
 
 async function onAddProject(): Promise<void> {
   try {
@@ -262,12 +368,12 @@ async function onAddProject(): Promise<void> {
   }
 }
 
-async function onNewProjectConversation(project: ProjectDTO): Promise<void> {
-  if (!canCreate.value) return
+async function onNewProjectConversation(project: ProjectDTO | undefined): Promise<void> {
+  if (!project || !canCreate.value) return
   try {
     const conversation = await projectStore.createConversation(project.id, configStore.defaultModelRef)
     if (!conversation) return
-    convStore.conversations.unshift(conversation)
+    convStore.upsertConversation(conversation)
     projectStore.expanded.add(project.id)
     await convStore.selectConversation(conversation.id)
     if (router.currentRoute.value.name !== 'chat') await router.push('/')
@@ -276,7 +382,8 @@ async function onNewProjectConversation(project: ProjectDTO): Promise<void> {
   }
 }
 
-async function onProjectMenu(key: string, project: ProjectDTO): Promise<void> {
+async function onProjectMenu(key: string, project: ProjectDTO | undefined): Promise<void> {
+  if (!project) return
   if (key === 'new-conversation') {
     await onNewProjectConversation(project)
   } else if (key === 'rename') {
@@ -300,14 +407,13 @@ async function onBindWorkspace(conversation: ConversationDTO): Promise<void> {
   try {
     const updated = await projectStore.chooseAndBind(conversation.id)
     if (!updated) return
-    const target = convStore.conversations.find((item) => item.id === updated.id)
-    if (target) Object.assign(target, updated)
+    convStore.upsertConversation(updated)
   } catch (error) {
     message.error(String(error))
   }
 }
 
-function menuOptions(conv: any) {
+function menuOptions(conv: ConversationDTO) {
   return [
     { label: conv.pinned ? '取消置顶' : '置顶', key: 'pin', icon: () => null },
     { label: '重命名', key: 'rename' },
@@ -316,7 +422,7 @@ function menuOptions(conv: any) {
   ]
 }
 
-async function onMenu(key: string, conv: any) {
+async function onMenu(key: string, conv: ConversationDTO) {
   if (key === 'pin') {
     await convStore.togglePin(conv.id, !conv.pinned)
   } else if (key === 'rename') {
@@ -339,6 +445,10 @@ const previewPosition = ref({ left: 0, top: 0 })
 const previewCache = new Map<string, MessageDTO[]>()
 let previewRequestId = 0
 let previewHideTimer: ReturnType<typeof setTimeout> | undefined
+
+watch(conversations, (rows) => {
+  if (previewId.value && !rows.some((conv) => conv.id === previewId.value)) hidePreview()
+})
 
 function messagePreviewText(message: MessageDTO): string {
   const text = message.parts
@@ -363,7 +473,7 @@ async function showConversationPreview(conv: ConversationDTO, event: MouseEvent 
   cancelHidePreview()
   if (previewId.value === conv.id) return
   const target = event.currentTarget as HTMLElement
-  const rect = target.getBoundingClientRect()
+  const rect = (target.closest('.conv-item') ?? target).getBoundingClientRect()
   previewPosition.value = {
     left: rect.right + 8,
     top: Math.max(8, Math.min(rect.top, window.innerHeight - 380)),
@@ -391,7 +501,7 @@ async function showConversationPreview(conv: ConversationDTO, event: MouseEvent 
 
 function scheduleHidePreview() {
   cancelHidePreview()
-  previewHideTimer = setTimeout(() => { previewId.value = null }, 150)
+  previewHideTimer = setTimeout(hidePreview, 150)
 }
 
 function cancelHidePreview() {
@@ -401,6 +511,7 @@ function cancelHidePreview() {
 
 function hidePreview() {
   cancelHidePreview()
+  previewRequestId++
   previewId.value = null
 }
 
@@ -412,6 +523,7 @@ async function jumpToConversationMessage(conversationId: string, messageId: stri
 }
 
 onBeforeUnmount(() => {
+  if (scrollbarTimer !== undefined) window.clearTimeout(scrollbarTimer)
   cancelHidePreview()
   previewRequestId++
 })
@@ -452,22 +564,114 @@ onBeforeUnmount(() => {
   border: 1px solid var(--w-color-border); border-radius: 4px;
   padding: 1px 5px; flex-shrink: 0;
 }
-/* ---- 分区标签 ---- */
-.section-label {
-  font-size: 11px; font-weight: 600; letter-spacing: 0.06em;
-  color: var(--w-color-text-3); text-transform: uppercase;
-  padding: var(--w-space-1) var(--w-space-2);
-}
-
-/* ---- 项目分组 ---- */
-.project-section {
-  flex-shrink: 0;
-  max-height: 40%;
-  overflow-y: auto;
+.conversation-section {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
   border-top: 1px solid var(--w-color-border);
   padding-top: var(--w-space-2);
 }
-.project-label { display: flex; align-items: center; justify-content: space-between; }
+
+.conversation-header, .conversation-controls, .view-mode {
+  display: flex;
+  align-items: center;
+  gap: var(--w-space-1);
+}
+
+.conversation-header {
+  flex-shrink: 0;
+  justify-content: space-between;
+  padding-right: var(--w-space-1);
+  padding-bottom: var(--w-space-1);
+}
+
+.section-label {
+  margin: 0;
+  color: var(--w-color-text-2);
+  font-size: var(--w-font-size-sm);
+  font-weight: 600;
+  padding: var(--w-space-1) var(--w-space-2);
+}
+
+.view-mode {
+  min-height: 24px;
+  padding: 0 var(--w-space-1) 0 var(--w-space-2);
+  border: 0;
+  border-radius: var(--w-radius-sm);
+  background: transparent;
+  color: var(--w-color-text-2);
+  font: inherit;
+  font-size: var(--w-font-size-sm);
+  cursor: pointer;
+}
+
+.view-mode:hover, .view-mode[aria-expanded="true"] {
+  background: var(--w-color-surface-2);
+  color: var(--w-color-text);
+}
+
+.conversation-scroll {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+}
+
+@media (forced-colors: none) {
+  .conversation-scroll {
+    --conversation-scroll-thumb: transparent;
+    scrollbar-width: thin;
+    scrollbar-color: var(--conversation-scroll-thumb) transparent;
+  }
+
+  .conversation-scroll:is(:hover, :focus-visible, :has(:focus-visible), [data-scrolling]) {
+    --conversation-scroll-thumb: var(--w-color-text-2);
+  }
+
+  @supports selector(::-webkit-scrollbar) {
+    .conversation-scroll {
+      scrollbar-width: auto;
+      scrollbar-color: auto;
+    }
+
+    .conversation-scroll::-webkit-scrollbar {
+      width: 10px;
+    }
+
+    .conversation-scroll::-webkit-scrollbar-track {
+      background: transparent;
+    }
+
+    .conversation-scroll::-webkit-scrollbar-button {
+      display: none;
+    }
+
+    .conversation-scroll::-webkit-scrollbar-thumb {
+      min-height: 24px;
+      border: 2px solid transparent;
+      border-radius: 999px;
+      background: var(--conversation-scroll-thumb) padding-box;
+    }
+
+    .conversation-scroll::-webkit-scrollbar-thumb:hover {
+      background-color: var(--w-color-text-2);
+    }
+
+    .conversation-scroll::-webkit-scrollbar-thumb:active {
+      background-color: var(--w-color-text);
+    }
+  }
+}
+
+@media (forced-colors: active) {
+  .conversation-scroll { scrollbar-width: auto; scrollbar-color: auto; }
+  .conversation-scroll::-webkit-scrollbar { width: 10px; }
+  .conversation-scroll::-webkit-scrollbar-track { background: Canvas; }
+  .conversation-scroll::-webkit-scrollbar-thumb { background: ButtonText; }
+}
+
 .project-add, .project-action {
   display: grid;
   place-items: center;
@@ -503,50 +707,68 @@ onBeforeUnmount(() => {
 .project-chevron.collapsed { transform: rotate(-90deg); }
 .project-folder { color: var(--w-color-primary); }
 .project-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.project-conversations { margin-left: var(--w-space-5); }
-.project-empty, .add-project {
+.project-conversations { margin-left: var(--w-space-4); }
+.project-empty {
   margin: var(--w-space-1) var(--w-space-2);
-  padding: var(--w-space-2);
+  padding: var(--w-space-1) var(--w-space-2);
   color: var(--w-color-text-3);
   font-size: var(--w-font-size-sm);
 }
-.add-project {
-  display: flex;
-  align-items: center;
-  gap: var(--w-space-2);
-  width: calc(100% - var(--w-space-4));
-  border: 1px dashed var(--w-color-border);
-  border-radius: var(--w-radius-sm);
-  background: transparent;
-  cursor: pointer;
-  text-align: left;
-}
-.add-project:hover { border-color: var(--w-color-primary); color: var(--w-color-primary); }
 
-/* ---- 会话列表（主体，可滚动） ---- */
-.conv-section {
-  flex: 1; min-height: 0; display: flex; flex-direction: column;
-  border-top: 1px solid var(--w-color-border);
-  padding-top: var(--w-space-2);
-}
-.conv-list { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 1px; }
 .group-label {
-  font-size: 11px; color: var(--w-color-text-3);
+  margin: 0;
+  color: var(--w-color-text-3);
+  font-size: var(--w-font-size-sm);
+  font-weight: 500;
   padding: var(--w-space-2) var(--w-space-2) var(--w-space-1);
 }
 .conv-item {
-  display: flex; align-items: center; gap: var(--w-space-2);
-  padding: var(--w-space-2) var(--w-space-2);
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  padding-right: var(--w-space-1);
   border-radius: var(--w-radius-sm);
-  cursor: pointer; color: var(--w-color-text-2);
-  font-size: var(--w-font-size);
+  color: var(--w-color-text-2);
+}
+
+.conv-select {
+  display: flex;
+  align-items: center;
+  gap: var(--w-space-2);
+  flex: 1;
+  min-width: 0;
+  padding: var(--w-space-2);
+  border: 0;
+  background: transparent;
+  border-radius: var(--w-radius-sm);
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.view-mode:focus-visible, .project-add:focus-visible, .project-action:focus-visible,
+.project-main:focus-visible, .conv-select:focus-visible {
+  outline: 1px solid var(--w-color-primary);
+  outline-offset: -1px;
 }
 .conv-item:hover { background: var(--w-color-surface-2); color: var(--w-color-text); }
 .conv-item.active { background: var(--w-color-primary-soft); color: var(--w-color-primary); }
-.conv-icon { font-size: 14px; opacity: 0.7; }
-.conv-title { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.conv-icon { font-size: var(--w-font-size); opacity: 0.7; flex-shrink: 0; }
+.conv-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.conv-pin { color: var(--w-color-primary); font-size: var(--w-font-size-sm); flex-shrink: 0; }
+.conv-project {
+  max-width: 10ch;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--w-color-text-3);
+  font-size: var(--w-font-size-sm);
+}
 .more { opacity: 0; }
-.conv-item:hover .more { opacity: 1; }
+.conv-item:hover .more, .conv-item:focus-within .more,
+.project-row:hover .more, .project-row:focus-within .more { opacity: 1; }
 .empty-hint { color: var(--w-color-text-3); font-size: var(--w-font-size-sm); text-align: center; padding: var(--w-space-4); }
 
 /* ---- 功能导航 ---- */

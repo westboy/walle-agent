@@ -15,7 +15,7 @@ import (
 )
 
 type dirListInput struct {
-	Path  string `json:"path" jsonschema_description:"目录路径（相对 workspace 或绝对路径，默认当前目录）"`
+	Path  string `json:"path" jsonschema_description:"目录路径（默认工作区；项目外绝对路径需要本轮完全访问授权）"`
 	Depth int    `json:"depth" jsonschema_description:"递归深度（默认 2，最大 5）"`
 }
 
@@ -29,14 +29,14 @@ var ignoredDirs = map[string]bool{
 // NewDirList 创建 dir_list 工具（低风险）：树形列举目录，跳过 .git/node_modules 等。
 func NewDirList(workspace string) (tool.InvokableTool, error) {
 	return utils.InferTool("dir_list", "列出目录结构（树形），自动跳过 .git/node_modules 等。用于快速了解项目布局。", func(ctx context.Context, in dirListInput) (string, error) {
-		root, rel, err := tools.OpenWorkspacePath(ctx, workspace, orDefault(in.Path, "."))
+		target, err := tools.OpenFileToolPath(ctx, "dir_list", workspace, orDefault(in.Path, "."))
 		if err != nil {
 			return "", err
 		}
-		defer root.Close()
-		info, err := root.Stat(rel)
+		defer target.Close()
+		info, err := target.Root.Stat(target.Relative)
 		if err != nil {
-			err = tools.ObserveWorkspaceFile(ctx, rel, nil, err)
+			err = tools.ObserveWorkspaceFile(ctx, target.Relative, nil, err)
 			return "", fmt.Errorf("not a directory: %s: %w", in.Path, err)
 		}
 		if !info.IsDir() {
@@ -52,20 +52,23 @@ func NewDirList(workspace string) (tool.InvokableTool, error) {
 		}
 
 		var sb strings.Builder
-		base := filepath.Base(filepath.Join(root.Name(), rel))
+		base := filepath.Base(filepath.Join(target.Root.Name(), target.Relative))
 		if base == "" || base == "." {
 			base = "workspace"
 		}
 		sb.WriteString(base + "/\n")
-		walkDir(&sb, tools.ObserveWorkspaceFS(ctx, root.FS()), filepath.ToSlash(rel), "", depth)
+		walkDir(ctx, &sb, tools.ObserveWorkspaceFS(ctx, target.Root.FS()), filepath.ToSlash(target.Relative), "", depth)
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
 
 		return truncate(sb.String()), nil
 	})
 }
 
 // walkDir 递归列举目录，深度受限，单层超过 200 项截断。
-func walkDir(sb *strings.Builder, workspace fs.FS, dir, prefix string, depth int) {
-	if depth <= 0 {
+func walkDir(ctx context.Context, sb *strings.Builder, workspace fs.FS, dir, prefix string, depth int) {
+	if depth <= 0 || ctx.Err() != nil {
 		return
 	}
 	entries, err := fs.ReadDir(workspace, dir)
@@ -74,6 +77,9 @@ func walkDir(sb *strings.Builder, workspace fs.FS, dir, prefix string, depth int
 	}
 	count := 0
 	for _, e := range entries {
+		if ctx.Err() != nil {
+			return
+		}
 		if e.IsDir() && ignoredDirs[e.Name()] {
 			continue
 		}
@@ -84,7 +90,7 @@ func walkDir(sb *strings.Builder, workspace fs.FS, dir, prefix string, depth int
 		count++
 		if e.IsDir() {
 			sb.WriteString(prefix + "  " + e.Name() + "/\n")
-			walkDir(sb, workspace, path.Join(dir, e.Name()), prefix+"  ", depth-1)
+			walkDir(ctx, sb, workspace, path.Join(dir, e.Name()), prefix+"  ", depth-1)
 		} else {
 			sb.WriteString(prefix + "  " + e.Name() + "\n")
 		}

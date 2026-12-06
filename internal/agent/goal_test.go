@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"sync"
@@ -114,7 +115,10 @@ func TestGoalLoopCompletes(t *testing.T) {
 	ch, unsub := bus.Subscribe("chat:event")
 	defer unsub()
 
-	goal, err := goalEngine.Start(context.Background(), conv.ID, "完成测试任务", "输出包含任务完成", DefaultGoalBudget())
+	if _, err := goalEngine.StartWithOptions(context.Background(), conv.ID, "完成测试任务", "", DefaultGoalBudget(), GoalOptions{ApprovalMode: "unknown"}); err == nil {
+		t.Fatal("invalid Goal approval mode was accepted")
+	}
+	goal, err := goalEngine.StartWithOptions(context.Background(), conv.ID, "完成测试任务", "输出包含任务完成", DefaultGoalBudget(), GoalOptions{ApprovalMode: tools.PermAuto})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -150,6 +154,16 @@ done:
 	}
 	if final.Status != storage.GoalCompleted {
 		t.Fatalf("status = %s", final.Status)
+	}
+	var execution goalExecution
+	if err := json.Unmarshal([]byte(final.ExecutionJSON), &execution); err != nil {
+		t.Fatal(err)
+	}
+	if execution.Preset == nil || execution.Preset.ID != "standard" || execution.Preset.PermissionMode != tools.PermAuto {
+		t.Fatalf("stored Goal preset = %+v, want standard with auto approval", execution.Preset)
+	}
+	if preset := goalEngine.engine.Preset("standard"); preset.PermissionMode != tools.PermBalanced {
+		t.Fatalf("preset default changed to %q", preset.PermissionMode)
 	}
 }
 

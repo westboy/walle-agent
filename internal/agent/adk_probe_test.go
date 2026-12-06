@@ -107,6 +107,9 @@ func TestADKToolCallSequence(t *testing.T) {
 			if ev.MessageID != assistantMsg.ID {
 				continue
 			}
+			if ev.Type == events.EventRunMetrics {
+				continue
+			}
 			seq = append(seq, string(ev.Type))
 			if ev.Type == events.EventDone || ev.Type == events.EventError {
 				if ev.Type == events.EventError {

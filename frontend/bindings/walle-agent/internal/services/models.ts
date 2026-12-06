@@ -625,6 +625,150 @@ export class FileEntryDTO {
 }
 
 /**
+ * FullAccessInput is the exact ordinary chat request to be confirmed.
+ */
+export class FullAccessInput {
+    "conversationId": string;
+    "content": string;
+    "modelRef": string;
+    "presetId": string;
+    "reasoningEffort": string;
+
+    /** Creates a new FullAccessInput instance. */
+    constructor($$source: Partial<FullAccessInput> = {}) {
+        if (!("conversationId" in $$source)) {
+            this["conversationId"] = "";
+        }
+        if (!("content" in $$source)) {
+            this["content"] = "";
+        }
+        if (!("modelRef" in $$source)) {
+            this["modelRef"] = "";
+        }
+        if (!("presetId" in $$source)) {
+            this["presetId"] = "";
+        }
+        if (!("reasoningEffort" in $$source)) {
+            this["reasoningEffort"] = "";
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new FullAccessInput instance from a string or object.
+     */
+    static createFrom($$source: any = {}): FullAccessInput {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new FullAccessInput($$parsedSource as Partial<FullAccessInput>);
+    }
+}
+
+/**
+ * FullAccessPreviewDTO is the credential-free confirmation snapshot for one request.
+ */
+export class FullAccessPreviewDTO {
+    "id": string;
+    "conversationId": string;
+    "conversationTitle": string;
+    "projectId": string;
+    "projectName": string;
+    "workspace": string;
+    "modelRef": string;
+    "endpoint": string;
+    "presetId": string;
+    "tools": string[];
+    "expiresAt": string;
+
+    /** Creates a new FullAccessPreviewDTO instance. */
+    constructor($$source: Partial<FullAccessPreviewDTO> = {}) {
+        if (!("id" in $$source)) {
+            this["id"] = "";
+        }
+        if (!("conversationId" in $$source)) {
+            this["conversationId"] = "";
+        }
+        if (!("conversationTitle" in $$source)) {
+            this["conversationTitle"] = "";
+        }
+        if (!("projectId" in $$source)) {
+            this["projectId"] = "";
+        }
+        if (!("projectName" in $$source)) {
+            this["projectName"] = "";
+        }
+        if (!("workspace" in $$source)) {
+            this["workspace"] = "";
+        }
+        if (!("modelRef" in $$source)) {
+            this["modelRef"] = "";
+        }
+        if (!("endpoint" in $$source)) {
+            this["endpoint"] = "";
+        }
+        if (!("presetId" in $$source)) {
+            this["presetId"] = "";
+        }
+        if (!("tools" in $$source)) {
+            this["tools"] = [];
+        }
+        if (!("expiresAt" in $$source)) {
+            this["expiresAt"] = "0001-01-01T00:00:00.000Z";
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new FullAccessPreviewDTO instance from a string or object.
+     */
+    static createFrom($$source: any = {}): FullAccessPreviewDTO {
+        const $$createField9_0 = $$createType8;
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        if ("tools" in $$parsedSource) {
+            $$parsedSource["tools"] = $$createField9_0($$parsedSource["tools"]);
+        }
+        return new FullAccessPreviewDTO($$parsedSource as Partial<FullAccessPreviewDTO>);
+    }
+}
+
+/**
+ * FullAccessRunDTO locates an active grant without exposing a confirmation reference.
+ */
+export class FullAccessRunDTO {
+    "runId": string;
+    "conversationId": string;
+    "projectId": string;
+    "expiresAt": string;
+
+    /** Creates a new FullAccessRunDTO instance. */
+    constructor($$source: Partial<FullAccessRunDTO> = {}) {
+        if (!("runId" in $$source)) {
+            this["runId"] = "";
+        }
+        if (!("conversationId" in $$source)) {
+            this["conversationId"] = "";
+        }
+        if (!("projectId" in $$source)) {
+            this["projectId"] = "";
+        }
+        if (!("expiresAt" in $$source)) {
+            this["expiresAt"] = "0001-01-01T00:00:00.000Z";
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new FullAccessRunDTO instance from a string or object.
+     */
+    static createFrom($$source: any = {}): FullAccessRunDTO {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new FullAccessRunDTO($$parsedSource as Partial<FullAccessRunDTO>);
+    }
+}
+
+/**
  * GitChangeDTO 描述当前 Git 工作区中的一处变更。
  */
 export class GitChangeDTO {
@@ -683,7 +827,7 @@ export class GitChangesDTO {
      * Creates a new GitChangesDTO instance from a string or object.
      */
     static createFrom($$source: any = {}): GitChangesDTO {
-        const $$createField3_0 = $$createType9;
+        const $$createField3_0 = $$createType10;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("changes" in $$parsedSource) {
             $$parsedSource["changes"] = $$createField3_0($$parsedSource["changes"]);
@@ -1046,8 +1190,8 @@ export class MCPServerDTO {
      * Creates a new MCPServerDTO instance from a string or object.
      */
     static createFrom($$source: any = {}): MCPServerDTO {
-        const $$createField4_0 = $$createType10;
-        const $$createField10_0 = $$createType10;
+        const $$createField4_0 = $$createType8;
+        const $$createField10_0 = $$createType8;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("args" in $$parsedSource) {
             $$parsedSource["args"] = $$createField4_0($$parsedSource["args"]);
@@ -1110,7 +1254,7 @@ export class MCPServerInput {
      * Creates a new MCPServerInput instance from a string or object.
      */
     static createFrom($$source: any = {}): MCPServerInput {
-        const $$createField4_0 = $$createType10;
+        const $$createField4_0 = $$createType8;
         const $$createField5_0 = $$createType11;
         const $$createField7_0 = $$createType11;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
@@ -1170,7 +1314,7 @@ export class MCPTemplate {
      * Creates a new MCPTemplate instance from a string or object.
      */
     static createFrom($$source: any = {}): MCPTemplate {
-        const $$createField4_0 = $$createType10;
+        const $$createField4_0 = $$createType8;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("args" in $$parsedSource) {
             $$parsedSource["args"] = $$createField4_0($$parsedSource["args"]);
@@ -1728,8 +1872,8 @@ export class PresetDTO {
      * Creates a new PresetDTO instance from a string or object.
      */
     static createFrom($$source: any = {}): PresetDTO {
-        const $$createField5_0 = $$createType10;
-        const $$createField7_0 = $$createType10;
+        const $$createField5_0 = $$createType8;
+        const $$createField7_0 = $$createType8;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("tools" in $$parsedSource) {
             $$parsedSource["tools"] = $$createField5_0($$parsedSource["tools"]);
@@ -1955,6 +2099,7 @@ export class RunDetailDTO {
     "validations": RunValidationDTO[];
     "files": RunFileDTO[];
     "artifacts": RunArtifactDTO[];
+    "fullAccess"?: RunFullAccessDTO | null;
 
     /** Creates a new RunDetailDTO instance. */
     constructor($$source: Partial<RunDetailDTO> = {}) {
@@ -2005,6 +2150,7 @@ export class RunDetailDTO {
         const $$createField11_0 = $$createType21;
         const $$createField12_0 = $$createType23;
         const $$createField13_0 = $$createType25;
+        const $$createField14_0 = $$createType27;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("validations" in $$parsedSource) {
             $$parsedSource["validations"] = $$createField11_0($$parsedSource["validations"]);
@@ -2014,6 +2160,9 @@ export class RunDetailDTO {
         }
         if ("artifacts" in $$parsedSource) {
             $$parsedSource["artifacts"] = $$createField13_0($$parsedSource["artifacts"]);
+        }
+        if ("fullAccess" in $$parsedSource) {
+            $$parsedSource["fullAccess"] = $$createField14_0($$parsedSource["fullAccess"]);
         }
         return new RunDetailDTO($$parsedSource as Partial<RunDetailDTO>);
     }
@@ -2056,11 +2205,12 @@ export class RunEventDTO {
 }
 
 /**
- * RunFileDTO 描述 Run 关联的当前工作区相对路径。
+ * RunFileDTO describes a file written by the Run and its scope relative to the workspace.
  */
 export class RunFileDTO {
     "workspacePath": string;
     "relativePath": string;
+    "outsideWorkspace": boolean;
     "source": string;
     "createdAt": string;
 
@@ -2071,6 +2221,9 @@ export class RunFileDTO {
         }
         if (!("relativePath" in $$source)) {
             this["relativePath"] = "";
+        }
+        if (!("outsideWorkspace" in $$source)) {
+            this["outsideWorkspace"] = false;
         }
         if (!("source" in $$source)) {
             this["source"] = "";
@@ -2088,6 +2241,76 @@ export class RunFileDTO {
     static createFrom($$source: any = {}): RunFileDTO {
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         return new RunFileDTO($$parsedSource as Partial<RunFileDTO>);
+    }
+}
+
+/**
+ * RunFullAccessDTO exposes approved scope and outcome without diagnostic credentials or parameters.
+ */
+export class RunFullAccessDTO {
+    "id": string;
+    "state": string;
+    "reason": string;
+    "outcome": string;
+    "confirmedAt": string;
+    "expiresAt": string;
+    "revokedAt"?: string | null;
+    "finishedAt"?: string | null;
+    "revision": number;
+    "modelRef": string;
+    "endpoint": string;
+    "presetId": string;
+    "tools": string[];
+
+    /** Creates a new RunFullAccessDTO instance. */
+    constructor($$source: Partial<RunFullAccessDTO> = {}) {
+        if (!("id" in $$source)) {
+            this["id"] = "";
+        }
+        if (!("state" in $$source)) {
+            this["state"] = "";
+        }
+        if (!("reason" in $$source)) {
+            this["reason"] = "";
+        }
+        if (!("outcome" in $$source)) {
+            this["outcome"] = "";
+        }
+        if (!("confirmedAt" in $$source)) {
+            this["confirmedAt"] = "0001-01-01T00:00:00.000Z";
+        }
+        if (!("expiresAt" in $$source)) {
+            this["expiresAt"] = "0001-01-01T00:00:00.000Z";
+        }
+        if (!("revision" in $$source)) {
+            this["revision"] = 0;
+        }
+        if (!("modelRef" in $$source)) {
+            this["modelRef"] = "";
+        }
+        if (!("endpoint" in $$source)) {
+            this["endpoint"] = "";
+        }
+        if (!("presetId" in $$source)) {
+            this["presetId"] = "";
+        }
+        if (!("tools" in $$source)) {
+            this["tools"] = [];
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new RunFullAccessDTO instance from a string or object.
+     */
+    static createFrom($$source: any = {}): RunFullAccessDTO {
+        const $$createField12_0 = $$createType8;
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        if ("tools" in $$parsedSource) {
+            $$parsedSource["tools"] = $$createField12_0($$parsedSource["tools"]);
+        }
+        return new RunFullAccessDTO($$parsedSource as Partial<RunFullAccessDTO>);
     }
 }
 
@@ -2302,7 +2525,7 @@ export class SkillDTO {
      * Creates a new SkillDTO instance from a string or object.
      */
     static createFrom($$source: any = {}): SkillDTO {
-        const $$createField2_0 = $$createType10;
+        const $$createField2_0 = $$createType8;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("triggers" in $$parsedSource) {
             $$parsedSource["triggers"] = $$createField2_0($$parsedSource["triggers"]);
@@ -2320,6 +2543,7 @@ export class StartGoalInput {
     "criterion": string;
     "presetId": string;
     "modelRef": string;
+    "approvalMode"?: string;
     "maxTurns": number;
     "maxTokens": number;
     "maxDurationMin": number;
@@ -2568,9 +2792,9 @@ export class UsageSummaryDTO {
      * Creates a new UsageSummaryDTO instance from a string or object.
      */
     static createFrom($$source: any = {}): UsageSummaryDTO {
-        const $$createField6_0 = $$createType10;
-        const $$createField7_0 = $$createType27;
-        const $$createField8_0 = $$createType29;
+        const $$createField6_0 = $$createType8;
+        const $$createField7_0 = $$createType29;
+        const $$createField8_0 = $$createType31;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("unpricedModels" in $$parsedSource) {
             $$parsedSource["unpricedModels"] = $$createField6_0($$parsedSource["unpricedModels"]);
@@ -2594,9 +2818,9 @@ const $$createType4 = $Create.Array($$createType3);
 const $$createType5 = DocumentDTO.createFrom;
 const $$createType6 = ChunkDTO.createFrom;
 const $$createType7 = $Create.Array($$createType6);
-const $$createType8 = GitChangeDTO.createFrom;
-const $$createType9 = $Create.Array($$createType8);
-const $$createType10 = $Create.Array($Create.Any);
+const $$createType8 = $Create.Array($Create.Any);
+const $$createType9 = GitChangeDTO.createFrom;
+const $$createType10 = $Create.Array($$createType9);
 const $$createType11 = $Create.Map($Create.Any, $Create.Any);
 const $$createType12 = PartDTO.createFrom;
 const $$createType13 = $Create.Array($$createType12);
@@ -2612,7 +2836,9 @@ const $$createType22 = RunFileDTO.createFrom;
 const $$createType23 = $Create.Array($$createType22);
 const $$createType24 = RunArtifactDTO.createFrom;
 const $$createType25 = $Create.Array($$createType24);
-const $$createType26 = ModelUsageDTO.createFrom;
-const $$createType27 = $Create.Array($$createType26);
-const $$createType28 = DayUsageDTO.createFrom;
+const $$createType26 = RunFullAccessDTO.createFrom;
+const $$createType27 = $Create.Nullable($$createType26);
+const $$createType28 = ModelUsageDTO.createFrom;
 const $$createType29 = $Create.Array($$createType28);
+const $$createType30 = DayUsageDTO.createFrom;
+const $$createType31 = $Create.Array($$createType30);

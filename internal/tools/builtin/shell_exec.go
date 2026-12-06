@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
-	"runtime"
 	"strings"
 	"time"
 
@@ -60,18 +59,39 @@ func NewShellExecWithRecorder(workspace string, recorder ShellValidationRecorder
 		runCtx, cancel := context.WithTimeout(ctx, time.Duration(timeout)*time.Second)
 		defer cancel()
 
-		var cmd *exec.Cmd
-		if runtime.GOOS == "windows" {
-			cmd = exec.CommandContext(runCtx, "cmd", "/c", in.Command)
-		} else {
-			cmd = exec.CommandContext(runCtx, "sh", "-c", in.Command)
-		}
 		workspaceDir, ok := tools.WorkspaceFrom(ctx, workspace)
 		if !ok || workspaceDir == "" {
 			return "", fmt.Errorf("conversation workspace is not bound")
 		}
-		cmd.Dir = workspaceDir
+		fullAccess, err := tools.FullAccessInvocation(ctx, "shell_exec")
+		if err != nil {
+			return "", err
+		}
+		if fullAccess {
+			if in.ValidationItemID != "" {
+				return "", errors.New("完全访问仅适用于普通会话")
+			}
+			output, exitCode, err := runFullAccessShell(runCtx, workspaceDir, in.Command)
+			if errors.Is(err, context.DeadlineExceeded) {
+				return output, fmt.Errorf("命令执行超过 %d 秒: %w", timeout, err)
+			}
+			if err != nil {
+				return output, err
+			}
+			if exitCode != 0 {
+				return output + fmt.Sprintf("\n（命令退出码非零：%d）", exitCode), nil
+			}
+			if output == "" {
+				output = "（无输出）"
+			}
+			return output, nil
+		}
 
+		cmd, err := newShellCommand(runCtx, in.Command)
+		if err != nil {
+			return "", err
+		}
+		cmd.Dir = workspaceDir
 		validation, finishCtx, err := shellValidation(ctx, in)
 		if err != nil {
 			return "", err

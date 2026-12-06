@@ -104,7 +104,7 @@ func BuiltinPresets() []Preset {
 		},
 		{
 			ID: "auto", Name: "自动", Builtin: true,
-			SystemPrompt:   "你是 walle 的自动模式：所有工具直接执行，无需逐次审批。适用于可信的自动化场景（headless/定时任务）；Hooks 仍可拦截。",
+			SystemPrompt:   "你是 walle 的自动模式：中低风险工具可直接执行，高风险工具须经审批。所有工具仍受工作区限制和 Hooks 约束。",
 			Tools:          []string{"*"},
 			PermissionMode: tools.PermAuto,
 			MaxIterations:  25,
@@ -300,6 +300,7 @@ type RunOptions struct {
 	ProjectID          string
 	ToolCeilings       map[string]tools.ToolCeiling
 	PermissionCeiling  tools.PermissionMode
+	ApprovalMode       tools.PermissionMode // 空值沿用预设默认审批档位
 	Source             string
 	ParentRunID        string
 	PlanID             string
@@ -311,6 +312,7 @@ type RunOptions struct {
 	OmitLocalContext   bool // 对比只使用用户提供的共同上下文
 	tokenBudget        *goalTokenBudget
 	ValidateWorkspace  func(context.Context) error
+	fullAccess         *fullAccessExecution
 }
 
 // PreparedRun 是准备事务完成后交给共同执行入口的不可变执行输入。
@@ -500,6 +502,10 @@ func (e *Engine) run(ctx context.Context, conversationID, content, modelRef, pre
 			return nil, nil, nil, err
 		}
 	}
+	preset, err = presetWithApprovalMode(preset, options.ApprovalMode)
+	if err != nil {
+		return nil, nil, nil, err
+	}
 	preset, err = e.applyPlanMode(preset, options)
 	if err != nil {
 		return nil, nil, nil, err
@@ -518,6 +524,32 @@ func (e *Engine) run(ctx context.Context, conversationID, content, modelRef, pre
 		effectivePreset.PermissionMode = tools.StricterPermissionMode(effectivePreset.PermissionMode, options.PermissionCeiling)
 	}
 	preset = &effectivePreset
+	if access := options.fullAccess; access != nil {
+		if options.WorkspaceMode != storage.WorkspaceBound || options.Workspace != access.scope.Workspace || options.ProjectID != access.scope.ProjectID {
+			return nil, nil, nil, errFullAccessChanged
+		}
+		if err := access.validateScope(ctx); err != nil {
+			return nil, nil, nil, err
+		}
+		preset.Tools = append([]string(nil), access.scope.ToolNames...)
+		// Construct before the transaction and keep detached until commit succeeds.
+		grant, err := e.newFullAccessGrant(runID, access)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		access.grant = grant
+		options.ValidateWorkspace = func(validateCtx context.Context) error {
+			if err := validateCtx.Err(); err != nil {
+				return err
+			}
+			if err := access.validateScope(validateCtx); err != nil {
+				grant.Revoke()
+				access.onScopeChanged()
+				return err
+			}
+			return nil
+		}
+	}
 
 	prepared, err := e.prepareRun(ctx, runID, conv, content, modelRef, providerID, modelID, preset, options)
 	if err != nil {
@@ -561,17 +593,22 @@ func (e *Engine) prepareRun(ctx context.Context, runID string, conv *storage.Con
 		"pinModel":         options.PinModel,
 		"omitLocalContext": options.OmitLocalContext,
 		"planMode":         options.PlanMode,
+		"fullAccess":       options.fullAccess != nil,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("encode run config: %w", err)
 	}
-	record, err := e.runRepo.Prepare(ctx, storage.PrepareRunInput{
+	recordInput := storage.PrepareRunInput{
 		RunID: runID, ConversationID: conv.ID, ProjectID: options.ProjectID, Source: source,
 		Status: storage.RunRunning, Content: content, PlanID: options.PlanID, PlanVersion: options.PlanVersion,
 		ParentRunID: options.ParentRunID, ModelRef: modelRef, EndpointID: options.EndpointID,
 		PresetID: preset.ID, WorkspacePath: options.Workspace, WorkspaceMode: options.WorkspaceMode,
 		ConfigJSON: string(configJSON),
-	})
+	}
+	if options.fullAccess != nil {
+		recordInput.FullAccess = &options.fullAccess.authorization
+	}
+	record, err := e.runRepo.Prepare(ctx, recordInput)
 	if err != nil {
 		return nil, err
 	}
@@ -587,7 +624,11 @@ func (e *Engine) RunPrepared(ctx context.Context, prepared *PreparedRun) (*stora
 	if prepared.UserMessage.ConversationID != prepared.Conversation.ID || prepared.AssistantMessage.ConversationID != prepared.Conversation.ID || prepared.AssistantMessage.RunID != prepared.RunID {
 		return nil, nil, nil, fmt.Errorf("prepared run message ownership mismatch")
 	}
-	preset, err := e.applyPlanMode(prepared.Preset, prepared.Options)
+	preset, err := presetWithApprovalMode(prepared.Preset, prepared.Options.ApprovalMode)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	preset, err = e.applyPlanMode(preset, prepared.Options)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -646,6 +687,18 @@ func (e *Engine) RunPrepared(ctx context.Context, prepared *PreparedRun) (*stora
 	return e.startPrepared(ctx, op, prepared, release, &started)
 }
 
+func presetWithApprovalMode(preset *Preset, mode tools.PermissionMode) (*Preset, error) {
+	if err := tools.ValidateApprovalMode(mode); err != nil {
+		return nil, err
+	}
+	if mode == "" {
+		return preset, nil
+	}
+	effective := *preset
+	effective.PermissionMode = mode
+	return &effective, nil
+}
+
 func (e *Engine) applyPlanMode(preset *Preset, options RunOptions) (*Preset, error) {
 	if !options.PlanMode {
 		return preset, nil
@@ -675,6 +728,9 @@ func (e *Engine) startPrepared(ctx context.Context, op *lifecycle.Operation, pre
 		defer op.Done()
 		result := e.runADK(runCtx, op.FinishContext, prepared.RunID, prepared.Conversation, prepared.AssistantMessage,
 			prepared.ProviderID, prepared.ModelID, prepared.Preset, prepared.Options)
+		if access := prepared.Options.fullAccess; access != nil {
+			access.grant.Revoke()
+		}
 		e.cancels.Delete(prepared.RunID)
 		release()
 		done <- result
@@ -744,27 +800,52 @@ func (e *Engine) runADK(
 	preset *Preset,
 	options RunOptions,
 ) (result RunResult) {
+	source := options.Source
+	if source == "" {
+		source = storage.RunSourceChat
+	}
+	metrics := runMetrics{started: time.Now(), payload: events.RunMetricsPayload{Source: source}}
 	seq := &seqCounter{}
 	bgCtx := finishCtx
 	var fullText strings.Builder
 	defer func() { result.Text = fullText.String() }()
-	recordUsage := func(usage events.UsagePayload) {
-		result.InputTokens += usage.InputTokens
-		result.OutputTokens += usage.OutputTokens
+	recordUsage := func(usage *schema.TokenUsage) {
+		result.InputTokens += usage.PromptTokens
+		result.OutputTokens += usage.CompletionTokens
+		metrics.recordUsage(usage)
 	}
 
-	emit := func(t events.EventType, payload any) {
+	publish := func(t events.EventType, payload any) {
 		e.bus.Publish("chat:event", events.StreamEvent{
-			ConversationID: conv.ID,
-			MessageID:      assistantMsg.ID,
-			RunID:          runID,
-			Type:           t,
-			Seq:            seq.Next(),
-			Payload:        payload,
-			Timestamp:      time.Now().UnixMilli(),
+			ConversationID:  conv.ID,
+			MessageID:       assistantMsg.ID,
+			RunID:           runID,
+			Type:            t,
+			Seq:             seq.Next(),
+			Payload:         payload,
+			Timestamp:       time.Now().UnixMilli(),
+			OmitDiagnostics: options.fullAccess != nil,
 		})
 	}
+	emit := func(t events.EventType, payload any) {
+		now := time.Now()
+		if t == events.EventDone || t == events.EventError {
+			publish(events.EventRunMetrics, metrics.snapshot(now, false))
+		}
+		firstReply := false
+		if delta, ok := payload.(events.DeltaPayload); t == events.EventDelta && ok {
+			firstReply = metrics.observeReply(now, delta.Text)
+		}
+		publish(t, payload)
+		if firstReply || t == events.EventUsage {
+			publish(events.EventRunMetrics, metrics.snapshot(now, true))
+		}
+	}
+	publish(events.EventRunMetrics, metrics.snapshot(metrics.started, true))
 	finish := func(status, failurePhase, failureReason string) error {
+		if access := options.fullAccess; access != nil {
+			access.grant.Revoke()
+		}
 		if e.runRepo != nil {
 			return e.runRepo.Finish(bgCtx, storage.FinishRunInput{
 				RunID: runID, ConversationID: conv.ID, AssistantMessageID: assistantMsg.ID,
@@ -796,6 +877,9 @@ func (e *Engine) runADK(
 		if ctx.Err() != nil {
 			return cancelRun()
 		}
+		if options.fullAccess != nil && (code == "run_error" || code == "provider_error") {
+			err = fmt.Errorf("完全访问 Run 无法继续，已停止本轮")
+		}
 		if finishErr := finish(storage.StatusError, code, err.Error()); finishErr != nil {
 			return persistenceFailure(finishErr)
 		}
@@ -821,7 +905,12 @@ func (e *Engine) runADK(
 	}
 
 	// 2. ChatModel
-	cm, err := e.chatModelWithEffort(ctx, providerID, modelID, options.ReasoningEffort)
+	var cm model.ToolCallingChatModel
+	if access := options.fullAccess; access != nil {
+		cm, err = e.registry.OpenFullAccessModel(ctx, access.scope.endpoint, options.ValidateWorkspace)
+	} else {
+		cm, err = e.chatModelWithEffort(ctx, providerID, modelID, options.ReasoningEffort)
+	}
 	if err != nil {
 		return fail("provider_error", err)
 	}
@@ -830,17 +919,20 @@ func (e *Engine) runADK(
 	}
 
 	// 3. 工具集（守卫包装 + 白名单过滤 + Hooks 链）
-	preHook := func(ctx context.Context, name string, input json.RawMessage) error {
+	var preHook tools.PreToolHook = func(ctx context.Context, name string, input json.RawMessage) error {
 		return e.hooks.RunPre(ctx, hooks.HookContext{
 			Event: hooks.EventPreToolUse, Tool: name, Input: input,
 			Workspace: options.Workspace, ConversationID: conv.ID, RunID: runID,
 		})
 	}
-	postHook := func(ctx context.Context, name string, input json.RawMessage, output string, execErr error) {
+	var postHook tools.PostToolHook = func(ctx context.Context, name string, input json.RawMessage, output string, execErr error) {
 		e.hooks.RunPost(ctx, hooks.HookContext{
 			Event: hooks.EventPostToolUse, Tool: name, Input: input, Output: output,
 			Workspace: options.Workspace, ConversationID: conv.ID, RunID: runID,
 		})
+	}
+	if options.fullAccess != nil {
+		preHook, postHook = nil, nil
 	}
 	guarded, err := e.toolReg.WrapWhitelist(preset.Tools, preHook, postHook)
 	if err != nil {
@@ -914,7 +1006,7 @@ func (e *Engine) runADK(
 		}
 	}
 	// RunContext 注入：守卫工具据此审批
-	runCtx := tools.WithRunContext(ctx, &tools.RunContext{
+	toolContext := &tools.RunContext{
 		ConversationID:    conv.ID,
 		ProjectID:         options.ProjectID,
 		RunID:             runID,
@@ -928,7 +1020,14 @@ func (e *Engine) runADK(
 		PermissionMode:    preset.PermissionMode,
 		Approval:          e.approval,
 		Verification:      verification,
-	})
+	}
+	if options.fullAccess != nil {
+		toolContext.FullAccess = options.fullAccess.grant
+		toolContext.MarkFullAccessUnverified = func(callCtx context.Context) error {
+			return e.runRepo.MarkFullAccessUnverified(callCtx, runID)
+		}
+	}
+	runCtx := tools.WithRunContext(ctx, toolContext)
 
 	// 6. 迭代事件并翻译
 	var buf strings.Builder
@@ -999,7 +1098,9 @@ func (e *Engine) runADK(
 				cancelled = true
 				break
 			}
-			e.msgRepo.AppendPart(bgCtx, &storage.MessagePart{MessageID: assistantMsg.ID, Type: storage.PartError, Content: ev.Err.Error()})
+			if options.fullAccess == nil {
+				e.msgRepo.AppendPart(bgCtx, &storage.MessagePart{MessageID: assistantMsg.ID, Type: storage.PartError, Content: ev.Err.Error()})
+			}
 			flushUnfinishedTools()
 			return fail("run_error", ev.Err)
 		}
@@ -1014,6 +1115,7 @@ func (e *Engine) runADK(
 			if mo.MessageStream != nil {
 				var usage *schema.TokenUsage
 				var streamErr error
+				var timing textStreamTiming
 				for {
 					chunk, recvErr := mo.MessageStream.Recv()
 					if recvErr != nil {
@@ -1025,6 +1127,7 @@ func (e *Engine) runADK(
 					if chunk == nil {
 						continue
 					}
+					timing.observe(chunk, time.Now())
 					if chunk.ReasoningContent != "" {
 						thinkBuf.WriteString(chunk.ReasoningContent)
 						emit(events.EventThinking, map[string]any{"text": chunk.ReasoningContent})
@@ -1070,8 +1173,13 @@ func (e *Engine) runADK(
 				}
 				mo.MessageStream.Close()
 				if usage != nil {
+					if mo.Role == schema.Assistant && streamErr == nil && ctx.Err() == nil {
+						if rate := timing.tokensPerSecond(usage); rate > 0 {
+							metrics.payload.OutputTokensPerSecond = rate
+						}
+					}
 					entry := events.UsagePayload{InputTokens: usage.PromptTokens, OutputTokens: usage.CompletionTokens, ProviderID: curProviderID, Model: curModelID}
-					recordUsage(entry)
+					recordUsage(usage)
 					emit(events.EventUsage, entry)
 				}
 				// 模型流结束：补发累积完整的工具调用（此时参数才是合法 JSON）
@@ -1102,7 +1210,7 @@ func (e *Engine) runADK(
 			}
 			if rm := msg.ResponseMeta; rm != nil && rm.Usage != nil {
 				usage := events.UsagePayload{InputTokens: rm.Usage.PromptTokens, OutputTokens: rm.Usage.CompletionTokens, ProviderID: curProviderID, Model: curModelID}
-				recordUsage(usage)
+				recordUsage(rm.Usage)
 				emit(events.EventUsage, usage)
 			}
 		case schema.Tool:

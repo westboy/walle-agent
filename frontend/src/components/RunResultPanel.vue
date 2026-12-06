@@ -18,6 +18,20 @@
         <span v-if="detail.finishedAt">结束：{{ detail.finishedAt }}</span>
       </div>
 
+      <section v-if="detail.fullAccess" class="run-section">
+        <h3>完全访问权限</h3>
+        <dl class="access-evidence">
+          <div><dt>状态</dt><dd>{{ accessStateLabel(detail.fullAccess.state) }}<template v-if="detail.fullAccess.reason"> · {{ accessReasonLabel(detail.fullAccess.reason) }}</template></dd></div>
+          <div><dt>结果</dt><dd>{{ accessOutcomeLabel(detail.fullAccess.outcome) }}</dd></div>
+          <div><dt>授权时间</dt><dd>{{ accessTime(detail.fullAccess.confirmedAt) }}</dd></div>
+          <div><dt>到期时间</dt><dd>{{ accessTime(detail.fullAccess.expiresAt) }}</dd></div>
+          <div v-if="detail.fullAccess.revokedAt"><dt>收回时间</dt><dd>{{ accessTime(detail.fullAccess.revokedAt) }}</dd></div>
+          <div v-if="detail.fullAccess.finishedAt"><dt>结束时间</dt><dd>{{ accessTime(detail.fullAccess.finishedAt) }}</dd></div>
+          <div><dt>模型端点</dt><dd>{{ detail.fullAccess.modelRef }} · {{ detail.fullAccess.endpoint }}</dd></div>
+          <div><dt>获准工具</dt><dd>{{ detail.fullAccess.tools.join('、') }}</dd></div>
+        </dl>
+      </section>
+
       <section class="run-section">
         <h3>执行验证</h3>
         <p v-if="!detail.validations.length" class="run-empty">该 Run 没有关联的验证项。</p>
@@ -39,7 +53,12 @@
         <p v-if="!detail.files.length" class="run-empty">该 Run 没有登记相关文件。</p>
         <ul v-else class="file-list">
           <li v-for="file in detail.files" :key="`${file.workspacePath}:${file.relativePath}:${file.source}`">
-            <button type="button" @click="openFile(file.relativePath)">
+            <div v-if="file.outsideWorkspace" class="outside-file">
+              <Icon name="file-text" />
+              <span>{{ file.relativePath }}</span>
+              <small>项目外</small>
+            </div>
+            <button v-else type="button" @click="openFile(file.relativePath)">
               <Icon name="file-text" />
               <span>{{ file.relativePath }}</span>
               <small>当前文件</small>
@@ -77,12 +96,14 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { RunResultService, type RunDetailDTO } from '@/api'
+import { useFullAccessStore } from '@/stores/fullAccess'
 import { useWorkspaceStore } from '@/stores/workspace'
 import Icon from './Icon.vue'
 import TrajectoryDrawer from './TrajectoryDrawer.vue'
 
 const props = defineProps<{ conversationId: string | null; runId: string }>()
 const workspaceStore = useWorkspaceStore()
+const fullAccessStore = useFullAccessStore()
 const detail = ref<RunDetailDTO | null>(null)
 const loading = ref(false)
 const error = ref('')
@@ -95,7 +116,7 @@ const statusLabel = computed(() => {
     case 'failed': return detail.value.failurePhase === 'implementation_not_started' ? '实施未启动' : '失败'
     case 'cancelled': return '已取消'
     case 'interrupted': return '已中断'
-    case 'running': return '实施中'
+    case 'running': return detail.value.source === 'plan_implementation' ? '实施中' : '运行中'
     case 'pending': return '待启动'
     default: return '未知'
   }
@@ -115,13 +136,18 @@ watch([() => props.conversationId, () => props.runId], () => {
   showTrajectory.value = false
   void load()
 }, { immediate: true })
+watch(() => fullAccessStore.lastChanged, (change) => {
+  if (change?.conversationId === props.conversationId && change?.runId === props.runId) {
+    void load(!!detail.value)
+  }
+})
 
-async function load(): Promise<void> {
+async function load(keepDetails = false): Promise<void> {
   const conversationId = props.conversationId
   const runId = props.runId
   const request = ++requestId
-  detail.value = null
-  loading.value = !!conversationId && !!runId
+  if (!keepDetails) detail.value = null
+  loading.value = !keepDetails && !!conversationId && !!runId
   error.value = ''
   if (!conversationId || !runId) return
   try {
@@ -138,6 +164,40 @@ async function load(): Promise<void> {
 
 function openFile(path: string): void { workspaceStore.openFile(path) }
 function openArtifact(artifactId: string, version: number): void { workspaceStore.openArtifact(artifactId, version) }
+function accessStateLabel(state: string): string {
+  switch (state) {
+    case 'active': return '授权有效'
+    case 'revoked': return '已收回'
+    case 'expired': return '已到期'
+    case 'ended': return '已结束'
+    default: return state
+  }
+}
+function accessOutcomeLabel(outcome: string): string {
+  switch (outcome) {
+    case 'pending': return '等待运行结束'
+    case 'checked': return '运行结果已记录'
+    case 'needs_review': return '结果待核验'
+    default: return outcome
+  }
+}
+function accessReasonLabel(reason: string): string {
+  switch (reason) {
+    case 'user_revoked': return '用户撤回'
+    case 'deadline': return '授权到期'
+    case 'scope_changed': return '授权范围发生变化'
+    case 'project_closed': return '项目已关闭'
+    case 'shutdown': return '应用退出'
+    case 'cancelled': return '运行取消'
+    case 'run_finished': return '运行结束'
+    case 'interrupted': return '运行中断'
+    default: return reason
+  }
+}
+function accessTime(value: string): string {
+  const time = new Date(value)
+  return Number.isNaN(time.getTime()) ? value : time.toLocaleString()
+}
 function validationType(status: string): string {
   if (status === 'passed') return 'success'
   if (status === 'failed') return 'error'
@@ -164,14 +224,21 @@ function validationLabel(status: string): string {
 .run-meta { display: flex; flex-wrap: wrap; gap: var(--w-space-1) var(--w-space-3); margin-top: var(--w-space-2); color: var(--w-color-text-3); font-size: var(--w-font-size-sm); }
 .run-section { margin-top: var(--w-space-4); }
 .run-section h3 { margin: 0 0 var(--w-space-2); font-size: var(--w-font-size); font-weight: 600; }
+.access-evidence { display: grid; gap: var(--w-space-1); font-size: var(--w-font-size-sm); }
+.access-evidence > div { display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: var(--w-space-2); }
+.access-evidence dt { color: var(--w-color-text-3); }
+.access-evidence dd { margin: 0; overflow-wrap: anywhere; }
 .validation-list, .file-list, .artifact-list { list-style: none; margin: 0; padding: 0; }
 .validation-list li { padding: var(--w-space-2); border-bottom: 1px solid var(--w-color-border); }
 .validation-head { display: flex; align-items: center; justify-content: space-between; gap: var(--w-space-2); }
 .validation-action, .validation-summary, .validation-exit { margin: var(--w-space-1) 0 0; color: var(--w-color-text-2); font-size: var(--w-font-size-sm); }
-.file-list button, .artifact-list button { display: flex; align-items: center; gap: var(--w-space-2); width: 100%; padding: var(--w-space-2); border: 0; border-radius: var(--w-radius-sm); background: transparent; color: var(--w-color-text-2); font: inherit; text-align: left; cursor: pointer; }
+.file-list button, .artifact-list button, .outside-file { display: flex; align-items: center; gap: var(--w-space-2); width: 100%; padding: var(--w-space-2); border: 0; border-radius: var(--w-radius-sm); background: transparent; color: var(--w-color-text-2); font: inherit; text-align: left; }
+.file-list button, .artifact-list button { cursor: pointer; }
 .file-list button:hover, .artifact-list button:hover { background: var(--w-color-surface-2); color: var(--w-color-primary); }
 .file-list span, .artifact-list span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .file-list small, .artifact-list small { color: var(--w-color-text-3); font-size: 11px; }
+.outside-file span { overflow-wrap: anywhere; white-space: normal; }
+.outside-file small { flex-shrink: 0; }
 .diagnostics { padding-top: var(--w-space-3); border-top: 1px solid var(--w-color-border); }
 .diagnostics-toggle { display: flex; align-items: center; gap: var(--w-space-2); width: 100%; padding: var(--w-space-2); border: 0; border-radius: var(--w-radius-sm); background: transparent; color: var(--w-color-text-2); font: inherit; cursor: pointer; }
 .diagnostics-toggle:hover { background: var(--w-color-surface-2); }

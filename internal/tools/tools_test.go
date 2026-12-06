@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -193,18 +194,40 @@ func TestApprovalCtxCancel(t *testing.T) {
 	}
 }
 
+func TestNonInteractiveApprovalDeniesWithoutPrompt(t *testing.T) {
+	bus := eventbus.New(8)
+	approval := NewApprovalManager(bus)
+	eventsCh, unsubscribe := bus.Subscribe("chat:event")
+	defer unsubscribe()
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+
+	decision, err := approval.Request(WithoutApprovalPrompts(ctx), "conversation", "run", "message", "shell_exec", nil, RiskHigh)
+	if decision.Allow || !errors.Is(err, errInteractiveApprovalUnavailable) {
+		t.Fatalf("non-interactive approval = %+v, %v", decision, err)
+	}
+	select {
+	case event := <-eventsCh:
+		t.Fatalf("non-interactive approval published an event: %+v", event)
+	default:
+	}
+}
+
 func TestNeedsApproval(t *testing.T) {
 	cases := []struct {
 		mode PermissionMode
 		risk RiskLevel
 		want bool
 	}{
-		{PermAuto, RiskHigh, false},
+		{PermAuto, RiskLow, false},
+		{PermAuto, RiskMedium, false},
+		{PermAuto, RiskHigh, true},
 		{PermBalanced, RiskLow, false},
 		{PermBalanced, RiskMedium, true},
 		{PermBalanced, RiskHigh, true},
 		{PermStrict, RiskLow, false},
 		{PermStrict, RiskMedium, true},
+		{PermStrict, RiskHigh, true},
 	}
 	for _, c := range cases {
 		if got := NeedsApproval(c.mode, c.risk); got != c.want {

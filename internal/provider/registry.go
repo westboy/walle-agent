@@ -20,9 +20,10 @@ import (
 type Registry struct {
 	repo *storage.ProviderRepo
 
-	mu     sync.RWMutex
-	cache  map[string]model.ToolCallingChatModel // key: providerID + "|" + modelID + "|" + reasoningEffort
-	models map[string]*storage.Provider          // providerID → 配置缓存
+	mu       sync.RWMutex
+	cache    map[string]model.ToolCallingChatModel // key: providerID + "|" + modelID + "|" + reasoningEffort
+	models   map[string]*storage.Provider          // providerID → 配置缓存
+	revision uint64
 }
 
 // NewRegistry 创建注册表并加载已有 Provider。
@@ -47,6 +48,7 @@ func (r *Registry) Reload(ctx context.Context) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.cache = make(map[string]model.ToolCallingChatModel)
+	r.revision++
 	r.models = make(map[string]*storage.Provider, len(providers))
 	for i := range providers {
 		p := providers[i]
@@ -219,6 +221,7 @@ func classifyError(err error) error {
 func (r *Registry) Invalidate(providerID string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.revision++
 	for key := range r.cache {
 		if strings.HasPrefix(key, providerID+"|") {
 			delete(r.cache, key)

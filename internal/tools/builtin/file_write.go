@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"time"
 
 	"walle-agent/internal/tools"
 
@@ -13,7 +14,7 @@ import (
 )
 
 type fileWriteInput struct {
-	Path    string `json:"path" jsonschema_description:"目标文件路径（相对 workspace 或绝对路径，必须在 workspace 内）"`
+	Path    string `json:"path" jsonschema_description:"目标文件路径（相对工作区或绝对路径；项目外绝对路径需要本轮完全访问授权）"`
 	Content string `json:"content" jsonschema_description:"要写入的完整文件内容（整文件覆盖）"`
 	Append  bool   `json:"append" jsonschema_description:"是否追加而非覆盖（默认 false）"`
 }
@@ -27,12 +28,15 @@ func NewFileWrite(workspace string) (tool.InvokableTool, error) {
 // NewFileWriteWithRecorder 创建文件写入工具，并在成功写入后登记 Run 相关文件证据。
 func NewFileWriteWithRecorder(workspace string, recordFile func(context.Context, string, string, string) error) (tool.InvokableTool, error) {
 	return utils.InferTool("file_write", "写入文件内容（默认覆盖，可追加）。目录会自动创建。用于创建或修改文件。", func(ctx context.Context, in fileWriteInput) (string, error) {
-		root, rel, err := tools.OpenWorkspacePath(ctx, workspace, in.Path)
+		target, err := tools.OpenFileToolPath(ctx, "file_write", workspace, in.Path)
 		if err != nil {
 			return "", err
 		}
-		defer root.Close()
-		if err := root.MkdirAll(filepath.Dir(rel), 0o755); err != nil {
+		defer target.Close()
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		if err := target.Root.MkdirAll(filepath.Dir(target.Relative), 0o755); err != nil {
 			return "", fmt.Errorf("create dir: %w", err)
 		}
 
@@ -40,21 +44,57 @@ func NewFileWriteWithRecorder(workspace string, recordFile func(context.Context,
 		if in.Append {
 			flag = os.O_WRONLY | os.O_CREATE | os.O_APPEND
 		}
-		f, err := root.OpenFile(rel, flag, 0o644)
+		if target.IsFullAccess() {
+			flag &^= os.O_TRUNC
+		}
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		f, err := target.Root.OpenFile(target.Relative, flag, 0o644)
 		if err != nil {
 			return "", fmt.Errorf("open file: %w", err)
 		}
-		defer f.Close()
+		defer target.TrackHandle(ctx, f)()
+		rc, _ := tools.RunContextFrom(ctx)
+		evidencePath := filepath.ToSlash(target.Relative)
+		if target.IsFullAccess() {
+			info, err := f.Stat()
+			if err != nil {
+				return "", fmt.Errorf("inspect file: %w", err)
+			}
+			if !info.Mode().IsRegular() {
+				return "", fmt.Errorf("只支持写入普通文件")
+			}
+			evidencePath, err = target.EvidencePath(f, rc.Workspace)
+			if err != nil {
+				return "", fmt.Errorf("核验实际写入路径: %w", err)
+			}
+			if err := ctx.Err(); err != nil {
+				return "", err
+			}
+			if !in.Append {
+				if err := f.Truncate(0); err != nil {
+					return "", fmt.Errorf("truncate: %w", err)
+				}
+			}
+		}
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
 		n, err := f.WriteString(in.Content)
 		if err != nil {
 			return "", fmt.Errorf("write: %w", err)
 		}
 
-		if recordFile != nil {
-			if rc, ok := tools.RunContextFrom(ctx); ok && rc.RunID != "" {
-				if err := recordFile(ctx, rc.RunID, rc.Workspace, filepath.ToSlash(rel)); err != nil {
-					return "", fmt.Errorf("file written but result evidence could not be saved: %w", err)
-				}
+		if recordFile != nil && rc != nil && rc.RunID != "" {
+			recordCtx := ctx
+			if target.IsFullAccess() {
+				var cancel context.CancelFunc
+				recordCtx, cancel = context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+				defer cancel()
+			}
+			if err := recordFile(recordCtx, rc.RunID, rc.Workspace, evidencePath); err != nil {
+				return "", fmt.Errorf("file written but result evidence could not be saved: %w", err)
 			}
 		}
 
@@ -62,6 +102,6 @@ func NewFileWriteWithRecorder(workspace string, recordFile func(context.Context,
 		if in.Append {
 			action = "已追加"
 		}
-		return fmt.Sprintf("%s %s（%d 字节）", action, filepath.ToSlash(rel), n), nil
+		return fmt.Sprintf("%s %s（%d 字节）", action, evidencePath, n), nil
 	})
 }

@@ -84,6 +84,14 @@ func (r *Recorder) Stop(ctx context.Context) error {
 
 // record 落一条事件。
 func (r *Recorder) record(ev events.StreamEvent) {
+	if ev.Type == events.EventRunMetrics {
+		return
+	}
+	if ev.OmitDiagnostics {
+		if _, safeUsage := ev.Payload.(events.UsagePayload); ev.Type != events.EventUsage || !safeUsage {
+			return
+		}
+	}
 	ctx := context.Background()
 
 	payload, err := json.Marshal(ev.Payload)

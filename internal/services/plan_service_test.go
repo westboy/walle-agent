@@ -2,6 +2,7 @@ package services
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"walle-agent/internal/agent"
 	"walle-agent/internal/eventbus"
 	"walle-agent/internal/events"
+	"walle-agent/internal/plan"
 	"walle-agent/internal/storage"
 	"walle-agent/internal/tools"
 	"walle-agent/internal/workspace"
@@ -42,6 +44,7 @@ type planServiceModel struct {
 	implementationStarted chan struct{}
 	implementationOnce    sync.Once
 	blockImplementation   chan struct{}
+	implementationTool    string
 }
 
 func (m *planServiceModel) Generate(ctx context.Context, in []*schema.Message, _ ...model.Option) (*schema.Message, error) {
@@ -76,6 +79,24 @@ func (m *planServiceModel) Generate(ctx context.Context, in []*schema.Message, _
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		case <-m.blockImplementation:
+		}
+	}
+	if m.implementationTool != "" {
+		hasResult := false
+		for _, message := range in {
+			if message.Role == schema.Tool {
+				hasResult = true
+				break
+			}
+		}
+		if !hasResult {
+			return &schema.Message{
+				Role: schema.Assistant,
+				ToolCalls: []schema.ToolCall{{
+					ID: "approval-probe-1", Type: "function",
+					Function: schema.FunctionCall{Name: m.implementationTool, Arguments: `{}`},
+				}},
+			}, nil
 		}
 	}
 	return &schema.Message{Role: schema.Assistant, Content: "implementation done"}, nil
@@ -237,6 +258,117 @@ func TestPlanServiceRefineCreatesNewImmutableVersion(t *testing.T) {
 	}
 	if model.callCount() != 3 {
 		t.Fatalf("model calls = %d, want two generations + one implementation", model.callCount())
+	}
+}
+
+func TestPlanServiceApprovalIsImmutableAcrossRefinements(t *testing.T) {
+	ctx := context.Background()
+	fixture := newPlanServiceFixture(t, &planServiceModel{planText: validPlanJSON})
+	modelRef := agent.MakeModelRef("p", "m")
+	generated, err := fixture.service.GeneratePlan(fixture.conversation.ID, "生成计划", modelRef, "standard")
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitForPlanStatus(t, fixture.service, generated.ID, storage.PlanAwaiting)
+
+	if _, err := fixture.service.RefinePlanWithApproval(generated.ID, 1, "选择自动审批", modelRef, "standard", "auto"); err != nil {
+		t.Fatal(err)
+	}
+	waitForPlanStatus(t, fixture.service, generated.ID, storage.PlanAwaiting)
+	if _, err := fixture.service.RefinePlan(generated.ID, 2, "旧入口继续细化", modelRef, "standard"); err != nil {
+		t.Fatal(err)
+	}
+	waitForPlanStatus(t, fixture.service, generated.ID, storage.PlanAwaiting)
+	if _, err := fixture.service.RefinePlanWithApproval(generated.ID, 3, "沿用预设默认", modelRef, "standard", ""); err != nil {
+		t.Fatal(err)
+	}
+	waitForPlanStatus(t, fixture.service, generated.ID, storage.PlanAwaiting)
+
+	versions, err := fixture.planRepo.ListVersions(ctx, generated.ID)
+	if err != nil || len(versions) != 4 {
+		t.Fatalf("versions = %+v, %v", versions, err)
+	}
+	wantEffective := map[int]string{1: "balanced", 2: "auto", 3: "auto", 4: "balanced"}
+	wantOverride := map[int]string{2: "auto", 3: "auto"}
+	for _, version := range versions {
+		var config plan.ConfigSnapshot
+		if err := json.Unmarshal([]byte(version.ConfigJSON), &config); err != nil {
+			t.Fatal(err)
+		}
+		if config.PresetID != "standard" || config.PermissionMode != wantEffective[version.Version] || config.ApprovalMode != wantOverride[version.Version] {
+			t.Fatalf("version %d approval config = %+v", version.Version, config)
+		}
+	}
+	if _, err := fixture.service.ConfirmPlan(generated.ID, 2); !errors.Is(err, ErrPlanConflict) {
+		t.Fatalf("stale approval version confirmation = %v", err)
+	}
+}
+
+func TestPlanServiceExplicitAutoReachesImplementationWithoutChangingPreset(t *testing.T) {
+	const toolName = "approval_probe"
+	fixture := newPlanServiceFixture(t, &planServiceModel{planText: validPlanJSON, implementationTool: toolName})
+	calls := make(chan tools.PermissionMode, 1)
+	probe, err := utils.InferTool(toolName, "record effective approval mode", func(ctx context.Context, _ struct{}) (string, error) {
+		rc, ok := tools.RunContextFrom(ctx)
+		if !ok {
+			return "", errors.New("tool has no Run context")
+		}
+		calls <- rc.PermissionMode
+		return "called", nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := fixture.service.toolReg.Register(tools.Entry{Name: toolName, Risk: tools.RiskMedium, Tool: probe}); err != nil {
+		t.Fatal(err)
+	}
+	generated, err := fixture.service.GeneratePlanWithApproval(fixture.conversation.ID, "生成计划", agent.MakeModelRef("p", "m"), "standard", "auto")
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitForPlanStatus(t, fixture.service, generated.ID, storage.PlanAwaiting)
+	if _, err := fixture.service.ConfirmPlan(generated.ID, 1); err != nil {
+		t.Fatal(err)
+	}
+	implementation := onlyImplementationRun(t, fixture.service, generated.ID)
+	t.Cleanup(func() { fixture.engine.Cancel(implementation.ID) })
+	select {
+	case mode := <-calls:
+		if mode != tools.PermAuto {
+			t.Fatalf("tool approval mode = %q", mode)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("explicit auto was replaced by preset approval; medium-risk probe did not execute")
+	}
+	waitForPlanStatus(t, fixture.service, generated.ID, storage.PlanDone)
+	run, err := fixture.runRepo.Get(context.Background(), implementation.ID)
+	if err != nil || run.PresetID != "standard" {
+		t.Fatalf("implementation run = %+v, %v", run, err)
+	}
+}
+
+func TestPlanServiceInvalidApprovalDoesNotChangePlanState(t *testing.T) {
+	ctx := context.Background()
+	fixture := newPlanServiceFixture(t, &planServiceModel{planText: validPlanJSON})
+	modelRef := agent.MakeModelRef("p", "m")
+	if _, err := fixture.service.GeneratePlanWithApproval(fixture.conversation.ID, "生成计划", modelRef, "standard", "follow"); err == nil {
+		t.Fatal("unexpected success with invalid approval")
+	}
+	chains, err := fixture.planRepo.ListByConversation(ctx, fixture.conversation.ID)
+	if err != nil || len(chains) != 0 {
+		t.Fatalf("invalid approval created an active plan: %+v, %v", chains, err)
+	}
+	generated, err := fixture.service.GeneratePlan(fixture.conversation.ID, "生成计划", modelRef, "standard")
+	if err != nil {
+		t.Fatal(err)
+	}
+	awaiting := waitForPlanStatus(t, fixture.service, generated.ID, storage.PlanAwaiting)
+	if _, err := fixture.service.RefinePlanWithApproval(generated.ID, 1, "细化", modelRef, "standard", "follow"); err == nil {
+		t.Fatal("unexpected refinement with invalid approval")
+	}
+	current, err := fixture.planRepo.Get(ctx, generated.ID)
+	if err != nil || current.Status != storage.PlanAwaiting || current.CurrentVersion != 1 || current.Revision != awaiting.Revision {
+		t.Fatalf("invalid approval changed a confirmed candidate: %+v, %v", current, err)
 	}
 }
 
