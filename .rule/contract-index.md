@@ -8,12 +8,12 @@
 - 复用优先（禁止重复实现）：工程契约 §2
 - 代码组织与命名：工程契约 §3（Go 命名 §3.2 / 前端命名 §3.3 / 注释 §3.4）
 - 错误处理：工程契约 §4（错误链 §4.1 / 用户可见错误 §4.2）
-- 存储：工程契约 §5（迁移 §5.1 / 参数化 §5.2）
-- 事件契约（StreamEvent 冻结）：工程契约 §6
-- Wails 应用（服务注册/启动顺序/绑定生成）：工程契约 §7
-- 测试：工程契约 §8（分层 §8.1 / 测试价值 §8.2 / 命名 §8.3）
+- 存储：工程契约 §5（迁移 §5.1 / 参数化 §5.2 / 数据目录执行权 §5.3 / 项目与会话工作区 §5.4 / 计划与结果证据 §5.5 / 右侧审阅 §5.6 / 会话任务与续作 §5.7 / 对话进度与工具批次 §5.8）
+- 事件契约（StreamEvent 冻结 §6.1 / 绑定生成 §6.2 / 计划变更通知 §6.3 / 会话任务变更通知 §6.4 / 对话进度通知与回查 §6.5）：工程契约 §6
+- Wails 应用（服务注册与领域边界 §7.1 / 启动顺序 §7.2 / 停机顺序 §7.3 / 绑定生成 §6.2）：工程契约 §6、§7
+- 测试：工程契约 §8（分层 §8.1 / 测试价值 §8.2 / 命名 §8.3 / 会话任务续作验收 §8.4 / 对话进度及工具批次验收 §8.5）
 - 静态检查与完成标准：工程契约 §9
-- 安全红线：工程契约 §10
+- 安全红线与单轮完全访问：工程契约 §10（通用禁令 §10.1 / 单轮授权与撤回 §10.2）
 - Git 提交规范：工程契约 §11
 - **标准包结构：package-structure.md**
 
@@ -29,7 +29,11 @@
 - 绑定 / wails3 generate bindings / frontend/bindings / 禁止手改
 - Wails / main.go / 服务注册 / 启动顺序 / 崩溃恢复
 - 测试 / 单元测试 / E2E / mock OpenAI / fake 模型 / WALLE_DATA_DIR / 禁止反射 private
-- 工作项 / workitem / TaskCreate / TaskList / TaskGet / TaskUpdate
+- 会话任务 / 工作项 / workitem / TaskCreate / TaskList / TaskGet / TaskUpdate / 跨 Run 续作 / 检查点 / 待核验 / 旧清单迁移 / Windows 真机验收
+- 对话进度 / 消息分段 / 工具批次 / 逻辑位置 / 修订 / 旧消息 / 关闭诊断轨迹 / 长任务与右侧工作区验收
+- 计划 / plan / PlanID / plan_versions / runs / PreparedRun / 基线 / 只读 / 确认 / 认领 / 中断恢复
+- 右侧工作区 / Git diff / 当前工作区变更 / 产物版本 / 来源 Run / 跨会话归属
 - go build / go vet / go test / npm run build / gofmt
 - 安全 / Keychain / 日志脱敏 / ResolvePath / workspace / 审批链 / Hook 超时
+- 完全访问权限 / 宿主范围 / 单次确认 / 运行准入 / 撤回 / 进程树 / 授权回执
 - Git / Conventional Commits / type / scope / 原子提交 / 禁止 --no-verify / 禁止 force push

@@ -32,9 +32,13 @@ walle-agent/
 └── internal/
     ├── services/                # Wails Services（编排层，不写业务逻辑）
     ├── agent/                   # Agent 运行时：Engine / Goal / 子智能体 / 预设
-    ├── workitem/                # Agent 内部任务清单：Run 级持久化与 Task 工具领域逻辑
+    ├── workitem/                # 会话任务、清单归属和续作状态规则
     ├── artifact/                # 产物领域：长文档/代码/HTML 版本化存储与事件
     ├── app/                     # 应用装配：依赖创建、生命周期、GUI/Headless 入口
+    ├── lifecycle/               # 应用 Operation 登记、取消与停机等待
+    ├── workspace/               # 项目持久化编排、目录规范化与会话有效根解析
+    ├── plan/                    # 计划链状态机、不可变版本、基线复核与实施配置快照
+    ├── gitdiff/                 # 会话根限定的当前 Git 变更列表与逐文件只读 diff
     ├── notify/                  # OS 级系统通知（Windows go-toast；其余平台 no-op）
     ├── provider/                # 模型 Provider 注册表与端点模板
     ├── tools/                   # 工具框架：注册表 / 审批 / 守卫包装
@@ -56,12 +60,16 @@ walle-agent/
 | 包 | 职责 | 禁止 |
 |---|---|---|
 | `main` | GUI 薄入口：内嵌前端资产 → internal/app 装配 → Run | 写业务逻辑 |
-| `app` | 应用装配：依赖创建、生命周期编排、GUI/Headless 入口 | 写业务规则、直接 SQL |
+| `app` | 应用装配：依赖创建、生命周期与数据目录执行锁、GUI/Headless 入口 | 写业务规则、直接 SQL |
+| `lifecycle` | 应用 Operation 登记、取消、收尾上下文与停机等待 | 写业务规则、直接 SQL |
+| `workspace` | 项目持久化编排、目录规范化、路径去重与会话有效根解析 | 直接 SQL、写 Wails DTO |
+| `plan` | 计划链状态机、不可变版本、结构化校验、基线复核与实施配置快照 | 直接 SQL、调用模型、写 Wails DTO |
+| `gitdiff` | 固定只读 Git 参数、根内变更列表、逐文件 diff 分页与内容版本 | 修改工作区、调用外部 diff/textconv、写 Wails DTO |
 | `notify` | OS 级系统通知：Windows go-toast 推送、其余平台 no-op | 知悉任务语义、弹交互对话框 |
 | `artifact` | 产物领域：长文档/代码/HTML 的版本化存储与 artifact_* 事件 | 执行产物内容、直接 SQL（经 storage.ArtifactRepo） |
 | `services` | Wails Service：参数校验、DTO 转换、调用领域包 | 直接 SQL、直接调模型、写领域规则 |
-| `agent` | Run 生命周期、ReAct 循环、预设、Goal/子智能体 | import `services`、直接 SQL |
-| `workitem` | Agent 内部任务清单、Run 级持久化与状态校验 | 直接 SQL、跨 Run 访问 |
+| `agent` | Run 生命周期、ReAct 循环、预设、Goal/子智能体、续作上下文与执行检查点 | import `services`、直接 SQL |
+| `workitem` | 会话任务与工作项状态、归属校验和旧清单兼容；续作按工程契约 §5.7 实施 | 直接 SQL、绕过任务归属跨 Run 读写 |
 | `provider` | ChatModel 创建/缓存/连通性测试 | 知悉会话概念 |
 | `tools` | 工具注册、白名单、审批、守卫链 | 调用模型、直接 SQL |
 | `tools/builtin` | 单个工具实现（InvokableTool） | 跨工具共享状态 |
