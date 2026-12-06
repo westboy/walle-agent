@@ -8,6 +8,19 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
+# Git Bash 调用 Windows Go 时，用户配置的 CRLF 会把回车留在路径等值中。
+if [[ "${OSTYPE:-}" == msys* && "${GOENV:-}" != off ]] &&
+    walle_goenv=$(GOTOOLCHAIN=local go env GOENV) && [[ -n "$walle_goenv" ]]; then
+  walle_goenv=$(cygpath -u -- "$walle_goenv")
+  if [[ -f "$walle_goenv" ]] && grep -Uq $'\r$' -- "$walle_goenv"; then
+    walle_goenv_lf=$(mktemp)
+    trap 'rm -f -- "$walle_goenv_lf"' EXIT
+    sed -b 's/\r$//' -- "$walle_goenv" > "$walle_goenv_lf"
+    GOENV=$(cygpath -am -- "$walle_goenv_lf")
+    export GOENV
+  fi
+fi
+
 APP=walle
 OUT=bin
 TARGETS=(windows/amd64 darwin/amd64 darwin/arm64 linux/amd64)
