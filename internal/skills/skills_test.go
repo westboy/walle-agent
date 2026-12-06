@@ -123,3 +123,14 @@ func TestParseSkillInvalid(t *testing.T) {
 		t.Fatal("missing name should error")
 	}
 }
+
+func TestParseSkillWindowsLineEndings(t *testing.T) {
+	raw := "---\r\nname: windows-skill\r\ndescription: Windows checkout\r\n---\r\n第一行\r\n第二行\r\n"
+	skill, err := parseSkill(raw, ScopeUser, "windows/SKILL.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if skill.Name != "windows-skill" || skill.Description != "Windows checkout" || skill.Content != "第一行\n第二行" {
+		t.Fatalf("parsed skill = %+v", skill)
+	}
+}

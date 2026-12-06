@@ -149,6 +149,7 @@ func (r *Registry) loadDir(dir, scope string) error {
 
 // parseSkill 解析 SKILL.md：YAML frontmatter + Markdown 正文。
 func parseSkill(raw, scope, path string) (*Skill, error) {
+	raw = strings.ReplaceAll(raw, "\r\n", "\n")
 	s := &Skill{Scope: scope, Path: path, Enabled: true}
 	body := raw
 	if strings.HasPrefix(raw, "---\n") {
