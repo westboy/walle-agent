@@ -48,6 +48,7 @@ type goalBudgetModel struct {
 	model.ToolCallingChatModel
 	budget          *goalTokenBudget
 	toolSchemaRunes int
+	contextWindow   int
 }
 
 func (m *goalBudgetModel) WithTools(info []*schema.ToolInfo) (model.ToolCallingChatModel, error) {
@@ -63,17 +64,33 @@ func (m *goalBudgetModel) WithTools(info []*schema.ToolInfo) (model.ToolCallingC
 		ToolCallingChatModel: bound,
 		budget:               m.budget,
 		toolSchemaRunes:      utf8.RuneCount(encoded),
+		contextWindow:        m.contextWindow,
 	}, nil
 }
 
 func (m *goalBudgetModel) requestOptions(messages []*schema.Message, options []model.Option) (int, []model.Option, error) {
-	estimatedInput := estimateTokens(messages) + m.toolSchemaRunes + 4*len(messages)
+	common := model.GetCommonOptions(nil, options...)
+	toolSchemaRunes := m.toolSchemaRunes
+	if len(common.Tools) > 0 {
+		encoded, err := json.Marshal(common.Tools)
+		if err != nil {
+			return 0, nil, err
+		}
+		toolSchemaRunes = utf8.RuneCount(encoded)
+	}
+	estimatedInput := estimateTokens(messages) + toolSchemaRunes + 4*len(messages)
 	input, output := m.budget.totals()
 	maxOutput := m.budget.limit - input - output - estimatedInput
 	if maxOutput <= 0 {
 		return 0, nil, errGoalTokenBudget
 	}
-	if bound := model.GetCommonOptions(nil, options...).MaxTokens; bound != nil && *bound > 0 {
+	if m.contextWindow > 0 {
+		maxOutput = min(maxOutput, m.contextWindow-estimatedInput)
+		if maxOutput <= 0 {
+			return 0, nil, errors.New("目标当前输入按估算已占满模型上下文窗口")
+		}
+	}
+	if bound := common.MaxTokens; bound != nil && *bound > 0 {
 		maxOutput = min(maxOutput, *bound)
 	}
 	requestOptions := append([]model.Option{}, options...)

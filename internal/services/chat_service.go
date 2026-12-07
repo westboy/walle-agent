@@ -64,6 +64,8 @@ type ChatService struct {
 	fullAccess *fullAccessState
 	taskRepo   *storage.ConversationTaskRepo
 	taskBus    *eventbus.Bus
+	usageRepo  *storage.UsageRepo
+	models     observabilityModelCatalog
 }
 
 // NewChatService 创建 ChatService。

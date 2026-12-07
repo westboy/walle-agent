@@ -53,10 +53,7 @@ export function SetPrice($in: $models.SetPriceInput): $CancellablePromise<$model
 }
 
 /**
- * Summary 汇总 [from, to] 的 token 与成本（含日界对齐：from 取当天 00:00:00、
- * to 取当天 23:59:59.999999999，均 UTC；from 晚于 to 时返回全零汇总）。
- * 无价格配置（精确行与通配行均缺失）的模型列入 UnpricedModels，供前端标注。
- * Currency 取价格表首行币种（报表假设单一币种），无价格行时缺省 CNY。
+ * Summary reads one immutable ledger snapshot across all groups for the selected UTC days.
  */
 export function Summary($from: string, to: string): $CancellablePromise<$models.UsageSummaryDTO | null> {
     return $Call.ByID(2484811329, $from, to).then(($result: any) => {

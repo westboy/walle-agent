@@ -9,6 +9,7 @@ import {
   type TaskContinueRequest, type TaskContinueResult,
 } from '@/api'
 import { useConfigStore } from './config'
+import { useConversationObservabilityStore } from './conversationObservability'
 import { useConversationTasksStore, type TaskResumeTarget } from './conversationTasks'
 import { conversationTime, mergeListChanges, orderedVisibleConversations } from './conversationNavigation'
 import { useFullAccessStore } from './fullAccess'
@@ -195,6 +196,10 @@ export const useConversationStore = defineStore('conversation', () => {
 
   // ---- 事件入口：StreamEvent 协议 ----
   function onStreamEvent(ev: StreamEvent) {
+    if (ev.type === 'conversation_observability_changed') {
+      useConversationObservabilityStore().applyChanged(ev)
+      return
+    }
     if (ev.type === 'conversation_progress_changed') {
       if (ev.conversationId === activeId.value || foreground.value[ev.conversationId]) {
         useMessageProgressStore().changed(ev)
@@ -250,6 +255,7 @@ export const useConversationStore = defineStore('conversation', () => {
     if (finished) {
       pendingApprovals.value = pendingApprovals.value.filter((entry) => entry.runId !== ev.runId)
       if (ev.conversationId && ev.messageId) {
+        useConversationObservabilityStore().recheck(ev.conversationId)
         useMessageProgressStore().finish(ev)
         noteConversationActivity(ev.conversationId, ev.timestamp)
         settleRunMetrics(ev.conversationId, ev.runId)
@@ -589,6 +595,7 @@ export const useConversationStore = defineStore('conversation', () => {
 
   async function deleteConversation(id: string) {
     await ChatService.DeleteConversation(id)
+    useConversationObservabilityStore().forget(id)
     useMessageProgressStore().forgetConversation(id)
     delete approvalChoices.value[id]
     for (const [runId, entry] of runMetrics) {

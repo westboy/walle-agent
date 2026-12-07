@@ -126,6 +126,8 @@ type Engine struct {
 	convRepo             *storage.ConversationRepo
 	msgRepo              *storage.MessageRepo
 	runRepo              *storage.RunRepo
+	usageRepo            *storage.UsageRepo
+	onUsageCommitted     func(*storage.UsageAttempt)
 	workTasks            *workitem.Manager
 	taskRepo             *storage.ConversationTaskRepo
 	toolReg              *tools.Registry
@@ -154,21 +156,23 @@ type Engine struct {
 
 // EngineDeps 引擎依赖。
 type EngineDeps struct {
-	Bus        *eventbus.Bus
-	Registry   *provider.Registry
-	ConvRepo   *storage.ConversationRepo
-	MsgRepo    *storage.MessageRepo
-	RunRepo    *storage.RunRepo
-	WorkTasks  *workitem.Manager
-	TaskRepo   *storage.ConversationTaskRepo
-	ToolReg    *tools.Registry
-	Approval   *tools.ApprovalManager
-	Hooks      *hooks.Engine
-	Skills     *skills.Registry
-	Plugins    *plugin.Registry
-	PresetRepo *storage.PresetRepo
-	Memory     *memory.Manager
-	Workspace  string
+	Bus              *eventbus.Bus
+	Registry         *provider.Registry
+	ConvRepo         *storage.ConversationRepo
+	MsgRepo          *storage.MessageRepo
+	RunRepo          *storage.RunRepo
+	UsageRepo        *storage.UsageRepo
+	OnUsageCommitted func(*storage.UsageAttempt)
+	WorkTasks        *workitem.Manager
+	TaskRepo         *storage.ConversationTaskRepo
+	ToolReg          *tools.Registry
+	Approval         *tools.ApprovalManager
+	Hooks            *hooks.Engine
+	Skills           *skills.Registry
+	Plugins          *plugin.Registry
+	PresetRepo       *storage.PresetRepo
+	Memory           *memory.Manager
+	Workspace        string
 	// Settings 运行期配置（M6：failover.* 故障转移链、context.* 上下文压缩）。
 	Settings *storage.SettingsRepo
 	// ModelFactory 测试注入点：非空时替代 Registry 创建模型。
@@ -196,6 +200,8 @@ func NewEngine(d EngineDeps) *Engine {
 		convRepo:             d.ConvRepo,
 		msgRepo:              d.MsgRepo,
 		runRepo:              d.RunRepo,
+		usageRepo:            d.UsageRepo,
+		onUsageCommitted:     d.OnUsageCommitted,
 		workTasks:            d.WorkTasks,
 		taskRepo:             d.TaskRepo,
 		toolReg:              d.ToolReg,
@@ -904,6 +910,7 @@ func (e *Engine) runADK(
 	metrics := runMetrics{started: time.Now(), payload: events.RunMetricsPayload{Source: source}}
 	seq := &seqCounter{}
 	bgCtx := finishCtx
+	ctx, usageObserver := e.observeRunUsage(ctx, bgCtx, runID, options, providerID, modelID)
 	var fullText strings.Builder
 	defer func() { result.Text = fullText.String() }()
 	recordUsage := func(usage *schema.TokenUsage) {
@@ -921,7 +928,7 @@ func (e *Engine) runADK(
 			Seq:             seq.Next(),
 			Payload:         payload,
 			Timestamp:       time.Now().UnixMilli(),
-			OmitDiagnostics: options.fullAccess != nil || t == events.EventConversationProgressChanged,
+			OmitDiagnostics: options.fullAccess != nil || t == events.EventConversationProgressChanged || t == events.EventConversationObservabilityChanged,
 		})
 	}
 	emit := func(t events.EventType, payload any) {
@@ -929,12 +936,8 @@ func (e *Engine) runADK(
 		if t == events.EventDone || t == events.EventError {
 			publish(events.EventRunMetrics, metrics.snapshot(now, false))
 		}
-		firstReply := false
-		if delta, ok := payload.(events.DeltaPayload); t == events.EventDelta && ok {
-			firstReply = metrics.observeReply(now, delta.Text)
-		}
 		publish(t, payload)
-		if firstReply || t == events.EventUsage {
+		if t == events.EventUsage {
 			publish(events.EventRunMetrics, metrics.snapshot(now, true))
 		}
 	}
@@ -960,6 +963,10 @@ func (e *Engine) runADK(
 				MessageStatus: status, FailurePhase: failurePhase, FailureReason: failureReason,
 				StopReason: result.StopReason,
 			}
+			if usageObserver != nil {
+				input.UsageMetrics = runUsageMetrics(metrics.started, metrics.payload.FirstReplyMs)
+				input.UsageMetricsRevision = new(int64)
+			}
 			if e.workTasks != nil && managesConversationTask(options) {
 				if input.StopReason != storage.RunStopScopeChanged && input.StopReason != storage.RunStopUnknownEffect {
 					checkpoint, err := e.buildTaskCheckpoint(bgCtx, options.Workspace, conv.ID, runID)
@@ -980,6 +987,9 @@ func (e *Engine) runADK(
 			}
 			if progress != nil {
 				progress.announce(input.ProgressCommit, "")
+			}
+			if input.UsageMetricsRevision != nil && *input.UsageMetricsRevision > 0 {
+				publish(events.EventConversationObservabilityChanged, events.ConversationObservabilityChangedPayload{Revision: *input.UsageMetricsRevision})
 			}
 			return nil
 		}
@@ -1052,6 +1062,16 @@ func (e *Engine) runADK(
 			}
 		}
 		emit(events.EventDelta, payload)
+		now := time.Now()
+		if role == schema.Assistant && metrics.observeReply(now, text) {
+			publish(events.EventRunMetrics, metrics.snapshot(now, true))
+			if usageObserver != nil {
+				// The terminal transaction retries the timing even if the live write is unavailable.
+				if revision, err := e.usageRepo.RecordRunFirstReply(bgCtx, runID, metrics.started, *metrics.payload.FirstReplyMs); err == nil && revision > 0 {
+					publish(events.EventConversationObservabilityChanged, events.ConversationObservabilityChangedPayload{Revision: revision})
+				}
+			}
+		}
 		return nil
 	}
 	if ctx.Err() != nil {
@@ -1108,7 +1128,7 @@ func (e *Engine) runADK(
 		return fail("provider_error", err)
 	}
 	if options.tokenBudget != nil {
-		cm = &goalBudgetModel{ToolCallingChatModel: cm, budget: options.tokenBudget}
+		cm = &goalBudgetModel{ToolCallingChatModel: cm, budget: options.tokenBudget, contextWindow: e.modelContextWindow(providerID, modelID)}
 	}
 
 	// 3. 工具集（守卫包装 + 白名单过滤 + Hooks 链）
@@ -1186,6 +1206,9 @@ func (e *Engine) runADK(
 			progress.allowed[name] = true
 		}
 		handlers = append(handlers, progress)
+	}
+	if usageObserver != nil {
+		handlers = append(handlers, &usageLogicalMiddleware{})
 	}
 	agent, err := adk.NewChatModelAgent(bgCtx, &adk.ChatModelAgentConfig{
 		Name:        "walle",
@@ -1490,6 +1513,9 @@ func (e *Engine) runADK(
 		return cancelRun()
 	}
 	flushUnfinishedTools()
+	if usageObserver != nil && usageObserver.failed.Load() {
+		return fail("usage_persistence", provider.ErrUsagePersistence)
+	}
 	if err := finish(storage.StatusDone, "", ""); err != nil {
 		return persistenceFailure(err)
 	}
@@ -1537,9 +1563,13 @@ func (e *Engine) buildRunMessages(ctx context.Context, conv *storage.Conversatio
 	}
 
 	if pinModel {
+		setUsageCompression(ctx, "pinned")
 		return msgs, nil
 	}
 	cfg := e.loadCompressSettings(ctx)
+	if cfg.SummarizeModel == "" && usageObservationFrom(ctx) != nil {
+		cfg.SummarizeModel = MakeModelRef(providerID, modelID)
+	}
 	maxTokens := e.resolveMaxTokens(ctx, cfg, providerID, modelID)
 	return e.compressHistory(ctx, msgs, cfg, maxTokens), nil
 }

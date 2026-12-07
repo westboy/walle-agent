@@ -57,6 +57,7 @@ const addOptions = computed(() => {
     { label: '产物', key: 'artifact' },
   ]
   if (props.latestRunId) options.push({ label: '执行详情', key: 'run' })
+  options.push({ label: '上下文', key: 'context' })
   return options
 })
 
@@ -66,6 +67,7 @@ function tabIcon(tab: WorkspaceTab): string {
     case 'artifact': return 'layers'
     case 'run': return 'activity'
     case 'diff': return 'git'
+    case 'context': return 'layers'
   }
 }
 
@@ -75,6 +77,7 @@ function tabLabel(tab: WorkspaceTab): string {
     case 'artifact': return tab.version == null ? '产物' : `产物 v${tab.version}`
     case 'run': return `执行 ${tab.runId.slice(0, 6)}`
     case 'diff': return tab.path ? `变更 · ${tab.path.split('/').pop()}` : '当前工作区变更'
+    case 'context': return '上下文'
   }
 }
 
@@ -89,6 +92,7 @@ function addTab(key: string): void {
   else if (key === 'diff') workspaceStore.openDiff()
   else if (key === 'artifact') workspaceStore.openArtifact('')
   else if (key === 'run' && props.latestRunId) workspaceStore.openRun(props.latestRunId)
+  else if (key === 'context') workspaceStore.openContext()
 }
 
 function moveTab(index: number, delta: number): void {

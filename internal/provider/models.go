@@ -10,6 +10,7 @@ type ModelMeta struct {
 	ID               string   `json:"id"`
 	Name             string   `json:"name"`
 	ContextWindow    int      `json:"contextWindow"`
+	InputTokenLimit  int      `json:"inputTokenLimit,omitempty"`
 	Capabilities     []string `json:"capabilities"` // tools / vision / reasoning
 	ReasoningEfforts []string `json:"reasoningEfforts,omitempty"`
 	ReasoningEffort  string   `json:"reasoningEffort,omitempty"`

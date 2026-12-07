@@ -76,6 +76,7 @@
           @view-task-source="onContinueTask"
           @view-task-run="onViewRun"
           @update-approval="convStore.setApprovalMode"
+          @update-model="rememberComposerModel"
           @compare="onCompareSend"
           @plan="onPlan"
           @refine="onRefine"
@@ -85,6 +86,7 @@
         <div v-else class="no-provider-card">
           还没有配置模型 Provider —— <a class="no-provider-link" @click="openSettings('provider')">去设置</a>
         </div>
+        <RunMetricsBar v-if="hasProvider && activeId" v-bind="footerMetrics" @open-context="workspaceStore.openContext" />
       </template>
 
       <!-- 会话态：消息流铺满整个 chat-body，输入卡浮动覆盖在底部 -->
@@ -152,13 +154,14 @@
             @view-task-source="onContinueTask"
             @view-task-run="onViewRun"
             @update-approval="convStore.setApprovalMode"
+            @update-model="rememberComposerModel"
             @compare="onCompareSend"
             @plan="onPlan"
             @refine="onRefine"
             @choose-workspace="onChooseWorkspace"
             @cancel="onCancel"
           />
-          <RunMetricsBar :metrics="composerMetrics" />
+          <RunMetricsBar v-bind="footerMetrics" @open-context="workspaceStore.openContext" />
         </div>
         <div v-else class="no-provider-card">
           还没有配置模型 Provider —— <a class="no-provider-link" @click="openSettings('provider')">去设置</a>
@@ -168,7 +171,7 @@
       <p v-if="displayError" class="error-banner">{{ displayError }}</p>
       </main>
       </div>
-      <WorkspacePanel v-show="showWorkspace" class="workspace-pane" />
+      <WorkspacePanel v-show="showWorkspace" :visible="showWorkspace" class="workspace-pane" />
     </div>
     <div
       v-if="showWorkspace && !narrow"
@@ -221,8 +224,12 @@ import { MIN_WORKSPACE_WIDTH, useWorkspaceStore } from '@/stores/workspace'
 import { useFileStore } from '@/stores/file'
 import { useFilePreview } from '@/composables/useFilePreview'
 import { useMessageJump } from '@/composables/useMessageJump'
+import { contextPercent, isMeasured } from '@/composables/observabilityFormat'
+import { useConversationObservabilityStore } from '@/stores/conversationObservability'
 
 const convStore = useConversationStore()
+const observability = useConversationObservabilityStore()
+const composerModels = ref<Record<string, string>>({})
 const taskStore = useConversationTasksStore()
 const configStore = useConfigStore()
 const fullAccessStore = useFullAccessStore()
@@ -363,6 +370,44 @@ const isEmpty = computed(() => currentMessages.value.length === 0 && !sending.va
 const activeModelRef = computed(
   () => convStore.conversations.find((c) => c.id === convStore.activeId)?.modelRef ?? '',
 )
+const selectedModelRef = computed(() =>
+  composerModels.value[activeId.value ?? ''] || activeModelRef.value || configStore.defaultModelRef,
+)
+const observedRun = computed(() => {
+  const run = observability.run
+  if (comparing.value || !run || (hasActiveExecution.value && !liveRunId.value && !run.running)) return undefined
+  return run
+})
+const footerMetrics = computed(() => {
+  const run = observedRun.value
+  const data = observability.data
+  const snapshot = data?.conversationId === activeId.value ? data : undefined
+  const context = snapshot?.context
+  const currentModel = !context?.modelRef || !selectedModelRef.value || context.modelRef === selectedModelRef.value
+  const visibleContext = (currentModel || context?.runId === liveRunId.value) ? context : undefined
+  const metrics = run ? convStore.getRunMetrics(activeId.value, run.runId) : composerMetrics.value
+  const sessionTokens = snapshot?.session.totalTokens
+  const cachePercent = snapshot?.session.cacheHitPercent
+  return {
+    metrics,
+    observedRun: run,
+    conversation: !!activeId.value && !!(run || liveRunId.value || metrics || context?.requestId ||
+      isMeasured(sessionTokens) || isMeasured(cachePercent)),
+    sessionTokens,
+    cachePercent,
+    contextUsedPercent: contextPercent(visibleContext),
+    contextInputTokens: visibleContext?.inputTokens,
+    contextWindowTokens: visibleContext?.windowTokens,
+  }
+})
+
+function rememberComposerModel(conversationId: string | null, modelRef: string): void {
+  if (conversationId && conversationId === activeId.value) composerModels.value[conversationId] = modelRef
+}
+
+watch([activeId, liveRunId, selectedModelRef], ([id, runId, modelRef]) => {
+  observability.setScope(id, runId ?? '', modelRef)
+}, { immediate: true })
 // 主会话绑定预设（运行模式）：切换会话时同步给 Composer 的模式选择
 const activePresetId = computed(
   () => convStore.conversations.find((c) => c.id === convStore.activeId)?.presetId ?? '',
@@ -433,6 +478,7 @@ watch([composerDockEl, chatBodyEl], ([dock, body], _, onCleanup) => {
 }, { flush: 'post' })
 
 onBeforeUnmount(() => {
+  observability.setScope(null)
   viewResizeObserver?.disconnect()
   stopResize()
 })

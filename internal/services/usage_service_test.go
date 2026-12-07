@@ -123,6 +123,48 @@ func TestUsageSummaryDayBoundaryAlignment(t *testing.T) {
 	}
 }
 
+func TestUsageSummarySharesDateScopeWithoutMixingEstimateCurrencies(t *testing.T) {
+	svc, usage, prices, db := setupUsageService(t)
+	ctx := t.Context()
+	convs, messages := storage.NewConversationRepo(db), storage.NewMessageRepo(db)
+	base := time.Date(2026, 12, 6, 0, 0, 0, 0, time.UTC)
+	for _, row := range []struct {
+		id, owner, currency string
+		when                time.Time
+	}{
+		{"a", "selected", "CNY", base},
+		{"b", "selected", "USD", base.Add(23 * time.Hour)},
+		{"c", "excluded", "CNY", base.AddDate(0, 0, 1)},
+	} {
+		if _, err := convs.Get(ctx, row.owner); errors.Is(err, storage.ErrNotFound) {
+			if err := convs.Create(ctx, &storage.Conversation{ID: row.owner, Title: row.owner}); err != nil {
+				t.Fatal(err)
+			}
+		} else if err != nil {
+			t.Fatal(err)
+		}
+		if err := messages.Create(ctx, &storage.Message{RunID: row.id, ConversationID: row.owner,
+			Role: storage.RoleAssistant, Status: storage.StatusDone}); err != nil {
+			t.Fatal(err)
+		}
+		if err := prices.Set(ctx, &storage.ModelPrice{ProviderID: row.id, Model: "same-model", Currency: row.currency, InputPerMillion: 1}); err != nil {
+			t.Fatal(err)
+		}
+		seedUsageRecord(t, usage, row.id, row.id, "same-model", 1_000_000, 0, row.when)
+	}
+	result, err := svc.Summary(base, base)
+	if err != nil || len(result.ByModel) != 2 || len(result.ByDay) != 1 || len(result.ByConversation) != 1 ||
+		result.ByConversation[0].ConversationID != "selected" || result.ByConversation[0].InputTokens != 2_000_000 ||
+		result.TotalTokens == nil || *result.TotalTokens != 2_000_000 || len(result.Costs) != 2 || result.Cost != 0 || result.Currency != "" {
+		t.Fatalf("date/currency scope not shared: %+v, %v", result, err)
+	}
+	for index, currency := range []string{"CNY", "USD"} {
+		if result.Costs[index].Currency != currency || result.Costs[index].Amount != 1 || result.ByConversation[0].Costs[index] != result.Costs[index] {
+			t.Fatalf("individual currency subtotal lost: %+v", result.Costs)
+		}
+	}
+}
+
 func TestUsageSummaryEmptyAndInvertedRange(t *testing.T) {
 	svc, usageRepo, _, _ := setupUsageService(t)
 	seedUsageRecord(t, usageRepo, "r1", "p1", "m1", 5, 5, time.Date(2026, 11, 20, 9, 0, 0, 0, time.UTC))

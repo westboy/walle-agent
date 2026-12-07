@@ -17,6 +17,7 @@
         :run-id="activeTab.runId"
       />
       <WorkspaceDiffPanel v-else-if="activeTab?.kind === 'diff'" />
+      <ConversationContextPanel v-else-if="activeTab?.kind === 'context' && conversationId" :conversation-id="conversationId" :visible="visible" />
       <div v-else class="workspace-state">
         <Icon name="folder" class="state-icon" />
         <strong>工作区</strong>
@@ -33,10 +34,13 @@ import FileTreePanel from './FileTreePanel.vue'
 import ArtifactsPanel from './ArtifactsPanel.vue'
 import RunResultPanel from './RunResultPanel.vue'
 import WorkspaceDiffPanel from './WorkspaceDiffPanel.vue'
+import ConversationContextPanel from './ConversationContextPanel.vue'
 import Icon from './Icon.vue'
 import { useWorkspaceStore } from '@/stores/workspace'
 import { useFileStore } from '@/stores/file'
 import { useConversationStore } from '@/stores/conversation'
+
+defineProps<{ visible: boolean }>()
 
 const workspaceStore = useWorkspaceStore()
 const fileStore = useFileStore()

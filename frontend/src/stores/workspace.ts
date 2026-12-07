@@ -7,6 +7,19 @@ export type WorkspaceTab =
   | { id: string; kind: 'artifact'; artifactId: string; version?: number }
   | { id: string; kind: 'run'; runId: string }
   | { id: string; kind: 'diff'; path?: string; category?: string }
+  | { id: string; kind: 'context' }
+
+export type ContextSection = 'context' | 'session'
+export type ContextHistoryRole = '' | 'user' | 'assistant' | 'tool'
+
+interface ContextViewState {
+  section: ContextSection
+  navigation: number
+  navigationApplied: number
+  scrollTop: number
+  historyRole: ContextHistoryRole
+  historyPage: number
+}
 
 export interface WorkspaceViewState {
   rootKey: string
@@ -35,6 +48,7 @@ function tabId(tab: WorkspaceTabInput): string {
     case 'artifact': return `artifact:${tab.artifactId}:${tab.version ?? 'current'}`
     case 'run': return `run:${tab.runId}`
     case 'diff': return `diff:${tab.category ?? 'all'}:${normalizePath(tab.path ?? '')}`
+    case 'context': return 'context'
   }
 }
 
@@ -43,6 +57,8 @@ export const useWorkspaceStore = defineStore('workspace', () => {
   const states = ref<Record<string, WorkspaceViewState>>({})
   const activeConversationId = ref<string | null>(null)
   const activeRootKey = ref('unbound')
+  const contextStates = ref<Record<string, ContextViewState>>({})
+  const latestRoot = new Map<string, string>()
 
   const activeConversation = computed(() =>
     conversationStore.conversations.find((entry) => entry.id === activeConversationId.value),
@@ -63,11 +79,30 @@ export const useWorkspaceStore = defineStore('workspace', () => {
   const tabs = computed(() => state.value.tabs)
   const activeTab = computed(() => tabs.value.find((tab) => tab.id === state.value.activeTabId) ?? null)
   const mobilePane = computed(() => state.value.mobilePane)
+  const contextView = computed(() => {
+    const key = activeConversationId.value ?? ''
+    if (!contextStates.value[key]) {
+      contextStates.value[key] = { section: 'context', navigation: 0, navigationApplied: 0, scrollTop: 0, historyRole: '', historyPage: 0 }
+    }
+    return contextStates.value[key]
+  })
 
   function syncConversation(conversationId: string | null, rootKey: string): void {
+    const previousRoot = conversationId ? latestRoot.get(conversationId) : undefined
+    const previous = previousRoot ? states.value[conversationId + '|' + previousRoot] : undefined
     activeConversationId.value = conversationId
     activeRootKey.value = rootKey || 'unbound'
-    void state.value
+    const next = state.value
+    if (conversationId) latestRoot.set(conversationId, activeRootKey.value)
+    if (previous && previous !== next) {
+      const context = previous.tabs.find((tab) => tab.kind === 'context')
+      if (context && !next.tabs.some((tab) => tab.kind === 'context')) next.tabs.push(context)
+      if (context && previous.activeTabId === context.id) {
+        next.activeTabId = context.id
+        next.open = previous.open
+        next.mobilePane = previous.mobilePane
+      }
+    }
   }
 
   function setOpen(value: boolean): void {
@@ -121,6 +156,14 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     addTab({ kind: 'diff', path: normalizePath(path), category })
   }
 
+  function openContext(section: ContextSection = 'context'): void {
+    if (!activeConversationId.value) return
+    contextView.value.section = section
+    contextView.value.navigation++
+    setMobilePane('workspace')
+    addTab({ kind: 'context' })
+  }
+
   function setActiveTab(id: string): void {
     if (tabs.value.some((tab) => tab.id === id)) state.value.activeTabId = id
   }
@@ -144,10 +187,10 @@ export const useWorkspaceStore = defineStore('workspace', () => {
   function setMessageScrollTop(value: number): void { state.value.messageScrollTop = Math.max(0, value) }
 
   return {
-    states, activeConversationId, activeRootKey, activeConversation, stateKey, state,
+    states, activeConversationId, activeRootKey, activeConversation, stateKey, state, contextView,
     open, width, tabs, activeTab, mobilePane,
     syncConversation, setOpen, toggle, setWidth, setMobilePane, addTab,
-    openFile, openArtifact, openRun, openDiff, setActiveTab, closeTab,
+    openFile, openArtifact, openRun, openDiff, openContext, setActiveTab, closeTab,
     setComposerDraft, clearComposerDraft, setMessageScrollTop,
   }
 })

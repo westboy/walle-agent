@@ -74,13 +74,16 @@
         <n-form-item label="模型">
           <n-dynamic-input
             v-model:value="modelRows"
-            :on-create="() => ({ id: '', name: '', contextWindow: 32768, capabilities: ['tools'], reasoningEfforts: [], reasoningEffort: '' })"
+            :on-create="() => ({ id: '', name: '', contextWindow: null, inputTokenLimit: null, capabilities: ['tools'], reasoningEfforts: [], reasoningEffort: '' })"
           >
             <template #default="{ value }">
               <div class="model-row">
                 <n-input v-model:value="value.id" placeholder="模型 ID，如 deepseek-chat" size="small" />
                 <n-input v-model:value="value.name" placeholder="显示名" size="small" />
-                <n-input-number v-model:value="value.contextWindow" size="small" :min="1024" :step="1024" style="width: 130px" />
+                <n-input-number v-model:value="value.contextWindow" size="small" :min="1" :step="1024"
+                  placeholder="上下文上限" aria-label="上下文上限，留空为未知" style="width: 140px" />
+                <n-input-number v-model:value="value.inputTokenLimit" size="small" :min="1" :step="1024"
+                  placeholder="输入上限" aria-label="独立输入上限，留空为未知" style="width: 130px" />
                 <n-select
                   v-model:value="value.reasoningEfforts"
                   :options="reasoningEffortOptions"
@@ -144,6 +147,14 @@ function defaultReasoningEffortOptions(efforts: string[] = []) {
   return efforts.map((value) => ({ label: reasoningEffortLabels[value] ?? value, value }))
 }
 
+function editableModel(model: any) {
+  return {
+    ...model,
+    contextWindow: model.contextWindow > 0 ? model.contextWindow : null,
+    inputTokenLimit: model.inputTokenLimit > 0 ? model.inputTokenLimit : null,
+  }
+}
+
 function openNew() {
   editing.id = ''
   editing.name = ''
@@ -162,7 +173,7 @@ function openEdit(p: any) {
   editing.baseUrl = p.baseUrl
   editing.apiKey = ''
   editing.enabled = p.enabled
-  modelRows.value = (p.models ?? []).map((m: any) => ({ ...m }))
+  modelRows.value = (p.models ?? []).map(editableModel)
   templateKey.value = ''
   showEditor.value = true
 }
@@ -172,7 +183,7 @@ function applyTemplate(name: string) {
   if (!tpl) return
   editing.name = tpl.name
   editing.baseUrl = tpl.baseUrl
-  modelRows.value = tpl.models.map((m: any) => ({ ...m }))
+  modelRows.value = tpl.models.map(editableModel)
 }
 
 async function save() {
@@ -184,7 +195,9 @@ async function save() {
       baseUrl: editing.baseUrl,
       apiKey: editing.apiKey || undefined,
       enabled: editing.enabled,
-      models: modelRows.value.filter((m: any) => m.id),
+      models: modelRows.value.filter((m: any) => m.id).map((m: any) => ({
+        ...m, contextWindow: m.contextWindow ?? 0, inputTokenLimit: m.inputTokenLimit ?? 0,
+      })),
     })
     showEditor.value = false
   } finally {

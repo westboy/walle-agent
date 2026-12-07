@@ -200,11 +200,9 @@ internal/artifact/
 
 ### 3.5 用量报表（T8/T9）
 
-- `UsageRepo` 扩展（仅 T8 改 `usage_repo.go`）：`Create` 内部按 `(provider_id, model)` 查 `model_prices` 填 `cost_estimate = input/1e6*inPrice + output/1e6*outPrice`；未命中记 0。新增 `SumCostByRunIDs`（Goal 成本预算备用，M5 不接入预算控制）。
-- `PriceRepo`：`List/Set/SeedBuiltinPrices`；价格主键 `(provider_id, model)`，用户改价即时生效于后续写入。
-- `UsageService`：`Summary(from, to)`（总量 token/成本、按模型分布、按日分布）、`ByConversation(topN)`、`RecentRecords(limit)`、`ListPrices()/SetPrice(...)`。
-- 前端设置页"用量报表"Tab：总量卡片 + 按模型 SVG 条形图 + 按日 SVG 条形图 + 会话 TopN 表格 + 价格表编辑（原生 SVG，D9）。历史记录（0004 起的 cost=0 数据）在报表中如实展示并标注。
-- 用量归属待整改。接力目前复用影子 Run ID，按会话汇总可能把同一份用量算入主会话和影子会话。应以 Run 的唯一执行归属汇总，接力只增加来源引用。
+- 每次实际模型请求幂等记录用量，写入独立于诊断轨迹。会话用量按唯一计量归属累计，接力沿用影子 Run 的来源引用。
+- `PriceRepo` 保留按供应商和模型管理的费率。请求登记时保存可用计价依据及币种，之后修改费率应用于新的请求。旧记录按可核实归属累计，缺失的用量、缓存或费用字段保持未知。
+- 设置页「用量报表」的总量、模型、按日和会话统计使用同一日期范围。费用按币种汇总，同时显示未计价请求和旧费用的可用范围。 [对话可观测性设计](conversation-observability-design.md)
 
 ### 3.6 事件契约扩展（D10，最终文案预分配）
 

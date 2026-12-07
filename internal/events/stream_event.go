@@ -26,11 +26,12 @@ const (
 	EventModelFailover   EventType = "model_failover"      // M6+：{from, to, reason}
 	EventPlanChanged     EventType = "plan_changed"        // Phase 2：{conversationId, runId, planId, version, status, revision}
 
-	EventWorkItemsChanged            EventType = "work_items_changed"            // 工作项已落库，按事件的会话和 Run 重新查询。
-	EventRunMetrics                  EventType = "run_metrics"                   // 当前 Run 的实时计量快照。
-	EventFullAccessChanged           EventType = "full_access_changed"           // 一轮完全访问的业务状态变更。
-	EventConversationTaskChanged     EventType = "conversation_task_changed"     // 会话任务已落库，按归属和修订查询。
-	EventConversationProgressChanged EventType = "conversation_progress_changed" // 对话进度已落库，按消息和修订查询。
+	EventWorkItemsChanged                 EventType = "work_items_changed"                 // 工作项已落库，按事件的会话和 Run 重新查询。
+	EventRunMetrics                       EventType = "run_metrics"                        // 当前 Run 的实时计量快照。
+	EventFullAccessChanged                EventType = "full_access_changed"                // 一轮完全访问的业务状态变更。
+	EventConversationTaskChanged          EventType = "conversation_task_changed"          // 会话任务已落库，按归属和修订查询。
+	EventConversationProgressChanged      EventType = "conversation_progress_changed"      // 对话进度已落库，按消息和修订查询。
+	EventConversationObservabilityChanged EventType = "conversation_observability_changed" // 会话计量已落库，按修订重新查询。
 )
 
 // StreamEvent 是后端推送前端的唯一流式事件协议。
@@ -57,6 +58,11 @@ type (
 		Text      string `json:"text"`
 		SegmentID string `json:"segmentId,omitempty"`
 		Offset    int    `json:"offset,omitempty"` // 正文增量在片段内的 UTF-8 字节位置。
+	}
+	// ConversationObservabilityChangedPayload 定位已提交的会话计量修订。
+	ConversationObservabilityChangedPayload struct {
+		RequestID string `json:"requestId,omitempty"`
+		Revision  int64  `json:"revision"`
 	}
 	// ConversationProgressChangedPayload 定位已提交的片段或批次及消息修订。
 	ConversationProgressChangedPayload struct {

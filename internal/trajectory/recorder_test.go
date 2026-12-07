@@ -21,14 +21,14 @@ func newTestRecorder(t *testing.T, enabled bool) (*Recorder, *storage.Trajectory
 	t.Cleanup(func() { db.Close() })
 	trajRepo := storage.NewTrajectoryRepo(db)
 	usageRepo := storage.NewUsageRepo(db)
-	return NewRecorder(trajRepo, usageRepo, enabled), trajRepo, usageRepo
+	return NewRecorder(trajRepo, enabled), trajRepo, usageRepo
 }
 
 type deltaPayload struct {
 	Text string `json:"text"`
 }
 
-// TestRecorderCapturesEvents 验证事件落盘与 usage 转换。
+// TestRecorderCapturesEvents 验证诊断落盘与业务用量隔离。
 func TestRecorderCapturesEvents(t *testing.T) {
 	rec, trajRepo, usageRepo := newTestRecorder(t, true)
 	bus := eventbus.New(64)
@@ -69,12 +69,12 @@ func TestRecorderCapturesEvents(t *testing.T) {
 		t.Fatalf("payload lost: %+v", delta)
 	}
 
-	// usage 转用量记录
+	// 诊断事件只写轨迹，避免和模型请求账本重复计数。
 	in, out, err := usageRepo.SumByRunIDs(context.Background(), []string{"run-1"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if in != 100 || out != 50 {
+	if in != 0 || out != 0 {
 		t.Fatalf("usage sum = %d/%d", in, out)
 	}
 
@@ -136,7 +136,7 @@ func TestFullAccessRecorderOmitsSensitivePayloads(t *testing.T) {
 		t.Fatalf("expected usage metadata only: %+v, %v", list, err)
 	}
 	input, output, err := usageRepo.SumByRunIDs(t.Context(), []string{"run-full"})
-	if err != nil || input != 10 || output != 5 {
+	if err != nil || input != 0 || output != 0 {
 		t.Fatalf("usage sum = %d/%d, %v", input, output, err)
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"strings"
 	"sync"
 	"time"
@@ -136,12 +137,37 @@ func (r *Registry) ChatModelWithEffort(ctx context.Context, providerID, modelID,
 	if apiKey == "" && p.BaseURL != "http://localhost:11434/v1" {
 		return nil, fmt.Errorf("provider %s has no api key configured", p.Name)
 	}
+	meta, err := modelMetadata(p, modelID)
+	if err != nil {
+		return nil, err
+	}
+	client := &http.Client{
+		Timeout: 5 * time.Minute,
+		Transport: usageTransport{next: http.DefaultTransport, providerID: p.ID, modelID: modelID, baseURL: p.BaseURL, meta: meta,
+			validate: func(dispatchCtx context.Context, _ *http.Request) error {
+				current, err := r.repo.Get(dispatchCtx, p.ID)
+				if err != nil || !current.Enabled || !sameFullAccessProvider(current, p) {
+					return ErrUsageRoute
+				}
+				return nil
+			}},
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			observation, _ := req.Context().Value(modelUsageContextKey{}).(modelUsageContext)
+			if observation.config != nil {
+				return ErrUsageRoute
+			}
+			if len(via) >= 10 {
+				return fmt.Errorf("stopped after 10 redirects")
+			}
+			return nil
+		},
+	}
 
 	cm, err := openaicomponent.NewChatModel(ctx, &openaicomponent.ChatModelConfig{
 		BaseURL:         p.BaseURL,
 		APIKey:          apiKey,
 		Model:           modelID,
-		Timeout:         5 * time.Minute,
+		HTTPClient:      client,
 		ReasoningEffort: openaicomponent.ReasoningEffortLevel(effort),
 	})
 	if err != nil {
@@ -152,6 +178,19 @@ func (r *Registry) ChatModelWithEffort(ctx context.Context, providerID, modelID,
 	r.cache[cacheKey] = cm
 	r.mu.Unlock()
 	return cm, nil
+}
+
+func modelMetadata(p *storage.Provider, modelID string) (ModelMeta, error) {
+	var models []ModelMeta
+	if err := json.Unmarshal([]byte(p.ModelsJSON), &models); err != nil {
+		return ModelMeta{}, fmt.Errorf("解析模型配置: %w", err)
+	}
+	for _, meta := range models {
+		if meta.ID == modelID {
+			return meta, nil
+		}
+	}
+	return ModelMeta{}, fmt.Errorf("找不到已选模型 %q", modelID)
 }
 
 // FirstChatModel 返回第一个可用 Provider 的第一个模型的 ChatModel（judge 等场景用）。

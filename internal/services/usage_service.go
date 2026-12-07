@@ -10,41 +10,67 @@ import (
 
 // UsageSummaryDTO 用量汇总：区间总量 + 按模型/按日分布。
 type UsageSummaryDTO struct {
-	From           time.Time       `json:"from"`
-	To             time.Time       `json:"to"`
-	InputTokens    int             `json:"inputTokens"`
-	OutputTokens   int             `json:"outputTokens"`
-	Cost           float64         `json:"cost"`
-	Currency       string          `json:"currency"`
-	UnpricedModels []string        `json:"unpricedModels"`
-	ByModel        []ModelUsageDTO `json:"byModel"`
-	ByDay          []DayUsageDTO   `json:"byDay"`
+	From                             time.Time               `json:"from"`
+	To                               time.Time               `json:"to"`
+	InputTokens                      int                     `json:"inputTokens"`
+	OutputTokens                     int                     `json:"outputTokens"`
+	Cost                             float64                 `json:"cost"`
+	Currency                         string                  `json:"currency"`
+	UnpricedModels                   []string                `json:"unpricedModels"`
+	ByModel                          []ModelUsageDTO         `json:"byModel"`
+	ByDay                            []DayUsageDTO           `json:"byDay"`
+	ByConversation                   []ConversationUsageDTO  `json:"byConversation"`
+	KnownInputTokens                 *int64                  `json:"knownInputTokens,omitempty"`
+	KnownOutputTokens                *int64                  `json:"knownOutputTokens,omitempty"`
+	TotalTokens                      *int64                  `json:"totalTokens,omitempty"`
+	Costs                            []UsageCurrencyTotalDTO `json:"costs"`
+	RecordedRequests                 int64                   `json:"recordedRequests"`
+	IncompleteRequests               int64                   `json:"incompleteRequests"`
+	LegacyRecords                    int64                   `json:"legacyRecords"`
+	UnpricedRequests                 int64                   `json:"unpricedRequests"`
+	LegacyCostUnknownCurrency        float64                 `json:"legacyCostUnknownCurrency"`
+	LegacyCostUnknownCurrencyRecords int64                   `json:"legacyCostUnknownCurrencyRecords"`
+}
+
+// UsageCurrencyTotalDTO is a subtotal in the recorded currency.
+type UsageCurrencyTotalDTO struct {
+	Currency string  `json:"currency"`
+	Amount   float64 `json:"amount"`
 }
 
 // ModelUsageDTO 单模型区间用量。
 type ModelUsageDTO struct {
-	ProviderID   string  `json:"providerId"`
-	Model        string  `json:"model"`
-	InputTokens  int     `json:"inputTokens"`
-	OutputTokens int     `json:"outputTokens"`
-	Cost         float64 `json:"cost"`
+	ProviderID        string                  `json:"providerId"`
+	Model             string                  `json:"model"`
+	InputTokens       int                     `json:"inputTokens"`
+	OutputTokens      int                     `json:"outputTokens"`
+	Cost              float64                 `json:"cost"`
+	Costs             []UsageCurrencyTotalDTO `json:"costs"`
+	KnownInputTokens  *int64                  `json:"knownInputTokens,omitempty"`
+	KnownOutputTokens *int64                  `json:"knownOutputTokens,omitempty"`
 }
 
 // DayUsageDTO 单日用量（UTC 日界）。
 type DayUsageDTO struct {
-	Day          string  `json:"day"`
-	InputTokens  int     `json:"inputTokens"`
-	OutputTokens int     `json:"outputTokens"`
-	Cost         float64 `json:"cost"`
+	Day               string                  `json:"day"`
+	InputTokens       int                     `json:"inputTokens"`
+	OutputTokens      int                     `json:"outputTokens"`
+	Cost              float64                 `json:"cost"`
+	Costs             []UsageCurrencyTotalDTO `json:"costs"`
+	KnownInputTokens  *int64                  `json:"knownInputTokens,omitempty"`
+	KnownOutputTokens *int64                  `json:"knownOutputTokens,omitempty"`
 }
 
 // ConversationUsageDTO 会话用量 TopN 行。
 type ConversationUsageDTO struct {
-	ConversationID string  `json:"conversationId"`
-	Title          string  `json:"title"`
-	InputTokens    int     `json:"inputTokens"`
-	OutputTokens   int     `json:"outputTokens"`
-	Cost           float64 `json:"cost"`
+	ConversationID    string                  `json:"conversationId"`
+	Title             string                  `json:"title"`
+	InputTokens       int                     `json:"inputTokens"`
+	OutputTokens      int                     `json:"outputTokens"`
+	Cost              float64                 `json:"cost"`
+	Costs             []UsageCurrencyTotalDTO `json:"costs"`
+	KnownInputTokens  *int64                  `json:"knownInputTokens,omitempty"`
+	KnownOutputTokens *int64                  `json:"knownOutputTokens,omitempty"`
 }
 
 // UsageRecordDTO 单条用量记录。
@@ -57,27 +83,35 @@ type UsageRecordDTO struct {
 	OutputTokens int       `json:"outputTokens"`
 	CostEstimate float64   `json:"costEstimate"`
 	CreatedAt    time.Time `json:"createdAt"`
+	State        string    `json:"state"`
+	Currency     string    `json:"currency"`
+	CostKnown    bool      `json:"costKnown"`
+	Legacy       bool      `json:"legacy"`
 }
 
 // ModelPriceDTO 模型价格行。
 type ModelPriceDTO struct {
-	ProviderID       string    `json:"providerId"`
-	Model            string    `json:"model"`
-	InputPerMillion  float64   `json:"inputPerMillion"`
-	OutputPerMillion float64   `json:"outputPerMillion"`
-	Currency         string    `json:"currency"`
-	Note             string    `json:"note"`
-	UpdatedAt        time.Time `json:"updatedAt"`
+	ProviderID           string    `json:"providerId"`
+	Model                string    `json:"model"`
+	InputPerMillion      float64   `json:"inputPerMillion"`
+	OutputPerMillion     float64   `json:"outputPerMillion"`
+	Currency             string    `json:"currency"`
+	Note                 string    `json:"note"`
+	UpdatedAt            time.Time `json:"updatedAt"`
+	CacheReadPerMillion  *float64  `json:"cacheReadPerMillion,omitempty"`
+	CacheWritePerMillion *float64  `json:"cacheWritePerMillion,omitempty"`
 }
 
 // SetPriceInput 价格编辑入参。
 type SetPriceInput struct {
-	ProviderID       string  `json:"providerId"`
-	Model            string  `json:"model"`
-	InputPerMillion  float64 `json:"inputPerMillion"`
-	OutputPerMillion float64 `json:"outputPerMillion"`
-	Currency         string  `json:"currency"`
-	Note             string  `json:"note"`
+	ProviderID           string   `json:"providerId"`
+	Model                string   `json:"model"`
+	InputPerMillion      float64  `json:"inputPerMillion"`
+	OutputPerMillion     float64  `json:"outputPerMillion"`
+	Currency             string   `json:"currency"`
+	Note                 string   `json:"note"`
+	CacheReadPerMillion  *float64 `json:"cacheReadPerMillion,omitempty"`
+	CacheWritePerMillion *float64 `json:"cacheWritePerMillion,omitempty"`
 }
 
 // UsageService 用量报表与价格管理 API。
@@ -91,59 +125,86 @@ func NewUsageService(usageRepo *storage.UsageRepo, priceRepo *storage.PriceRepo)
 	return &UsageService{usageRepo: usageRepo, priceRepo: priceRepo}
 }
 
-// Summary 汇总 [from, to] 的 token 与成本（含日界对齐：from 取当天 00:00:00、
-// to 取当天 23:59:59.999999999，均 UTC；from 晚于 to 时返回全零汇总）。
-// 无价格配置（精确行与通配行均缺失）的模型列入 UnpricedModels，供前端标注。
-// Currency 取价格表首行币种（报表假设单一币种），无价格行时缺省 CNY。
+// Summary reads one immutable ledger snapshot across all groups for the selected UTC days.
 func (s *UsageService) Summary(from, to time.Time) (*UsageSummaryDTO, error) {
 	from, to = alignDayRange(from, to)
-	dto := &UsageSummaryDTO{From: from, To: to, Currency: "CNY", UnpricedModels: []string{}}
+	dto := &UsageSummaryDTO{From: from, To: to, Currency: "CNY", UnpricedModels: []string{}, Costs: []UsageCurrencyTotalDTO{},
+		ByModel: []ModelUsageDTO{}, ByDay: []DayUsageDTO{}, ByConversation: []ConversationUsageDTO{}}
 	if !from.IsZero() && !to.IsZero() && from.After(to) {
 		return dto, nil
 	}
 
-	input, output, cost, err := s.usageRepo.SumRange(context.Background(), from, to)
+	toExclusive := to
+	if !to.IsZero() {
+		toExclusive = to.Add(time.Nanosecond)
+	}
+	report, err := s.usageRepo.GetUsageReport(context.Background(), from, toExclusive, 10)
 	if err != nil {
 		return nil, err
 	}
-	dto.InputTokens, dto.OutputTokens, dto.Cost = input, output, cost
-
-	byModel, err := s.usageRepo.AggregateByModel(context.Background(), from, to)
-	if err != nil {
-		return nil, err
+	totals := report.Totals
+	dto.KnownInputTokens, dto.KnownOutputTokens, dto.TotalTokens = totals.InputTokens, totals.OutputTokens, totals.TotalTokens
+	dto.InputTokens, dto.OutputTokens = usageCounter(totals.InputTokens), usageCounter(totals.OutputTokens)
+	dto.RecordedRequests, dto.IncompleteRequests, dto.LegacyRecords = totals.RecordedRequests, totals.IncompleteRequests, totals.LegacyRecords
+	dto.UnpricedRequests, dto.LegacyCostUnknownCurrency = totals.UnpricedRequests, totals.LegacyCostUnknownCurrency
+	dto.LegacyCostUnknownCurrencyRecords = totals.LegacyCostUnknownCurrencyRecords
+	dto.Costs, dto.Cost = usageCosts(totals.Costs), comparableUsageCost(totals.Costs)
+	if len(totals.Costs) == 1 {
+		dto.Currency = totals.Costs[0].Currency
+	} else if len(totals.Costs) > 1 {
+		dto.Currency = ""
 	}
-	byDay, err := s.usageRepo.AggregateByDay(context.Background(), from, to)
-	if err != nil {
-		return nil, err
-	}
-	prices, err := s.priceRepo.List(context.Background())
-	if err != nil {
-		return nil, err
-	}
-	known := make(map[string]bool, len(prices))
-	for i := range prices {
-		if i == 0 && prices[i].Currency != "" {
-			dto.Currency = prices[i].Currency
-		}
-		known[prices[i].ProviderID+"::"+prices[i].Model] = true
-		known[storage.PriceWildcardProvider+"::"+prices[i].Model] = true
-	}
-
-	for _, m := range byModel {
+	seenUnpriced := make(map[string]bool)
+	for _, m := range report.ByModel {
 		dto.ByModel = append(dto.ByModel, ModelUsageDTO{
-			ProviderID: m.ProviderID, Model: m.Model,
-			InputTokens: m.InputTokens, OutputTokens: m.OutputTokens, Cost: m.Cost,
+			ProviderID: m.Key, Model: m.Detail, InputTokens: usageCounter(m.Totals.InputTokens), OutputTokens: usageCounter(m.Totals.OutputTokens),
+			Cost: comparableUsageCost(m.Totals.Costs), Costs: usageCosts(m.Totals.Costs), KnownInputTokens: m.Totals.InputTokens, KnownOutputTokens: m.Totals.OutputTokens,
 		})
-		if !known[m.ProviderID+"::"+m.Model] && !known[storage.PriceWildcardProvider+"::"+m.Model] {
-			dto.UnpricedModels = append(dto.UnpricedModels, m.Model)
+		if m.Totals.UnpricedRequests > 0 && !seenUnpriced[m.Detail] {
+			dto.UnpricedModels = append(dto.UnpricedModels, m.Detail)
+			seenUnpriced[m.Detail] = true
 		}
 	}
-	for _, d := range byDay {
+	for _, d := range report.ByDay {
 		dto.ByDay = append(dto.ByDay, DayUsageDTO{
-			Day: d.Day, InputTokens: d.InputTokens, OutputTokens: d.OutputTokens, Cost: d.Cost,
+			Day: d.Key, InputTokens: usageCounter(d.Totals.InputTokens), OutputTokens: usageCounter(d.Totals.OutputTokens),
+			Cost: comparableUsageCost(d.Totals.Costs), Costs: usageCosts(d.Totals.Costs), KnownInputTokens: d.Totals.InputTokens, KnownOutputTokens: d.Totals.OutputTokens,
 		})
 	}
+	dto.ByConversation = usageConversationDTOs(report.ByConversation)
 	return dto, nil
+}
+
+func usageCounter(value *int64) int {
+	if value == nil {
+		return 0
+	}
+	return int(*value)
+}
+
+func comparableUsageCost(costs []storage.UsageCurrencyTotal) float64 {
+	if len(costs) == 1 {
+		return costs[0].Amount
+	}
+	return 0
+}
+
+func usageCosts(costs []storage.UsageCurrencyTotal) []UsageCurrencyTotalDTO {
+	out := make([]UsageCurrencyTotalDTO, 0, len(costs))
+	for _, cost := range costs {
+		out = append(out, UsageCurrencyTotalDTO{Currency: cost.Currency, Amount: cost.Amount})
+	}
+	return out
+}
+
+func usageConversationDTOs(rows []storage.UsageReportGroup) []ConversationUsageDTO {
+	out := make([]ConversationUsageDTO, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, ConversationUsageDTO{ConversationID: row.Key, Title: row.Detail,
+			InputTokens: usageCounter(row.Totals.InputTokens), OutputTokens: usageCounter(row.Totals.OutputTokens),
+			Cost: comparableUsageCost(row.Totals.Costs), Costs: usageCosts(row.Totals.Costs), KnownInputTokens: row.Totals.InputTokens, KnownOutputTokens: row.Totals.OutputTokens})
+	}
+	return out
 }
 
 // ByConversation 返回用量最高的 topN 个会话（topN<=0 取 10，上限 100）。
@@ -155,22 +216,11 @@ func (s *UsageService) ByConversation(topN int) ([]ConversationUsageDTO, error) 
 	if topN > 100 {
 		topN = 100
 	}
-	rows, err := s.usageRepo.AggregateByConversation(context.Background(), topN)
+	rows, err := s.usageRepo.ConversationUsageGroups(context.Background(), time.Time{}, time.Time{}, topN)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]ConversationUsageDTO, 0, len(rows))
-	for _, c := range rows {
-		title := c.Title
-		if c.ConversationID == "" {
-			title = "未关联会话"
-		}
-		out = append(out, ConversationUsageDTO{
-			ConversationID: c.ConversationID, Title: title,
-			InputTokens: c.InputTokens, OutputTokens: c.OutputTokens, Cost: c.Cost,
-		})
-	}
-	return out, nil
+	return usageConversationDTOs(rows), nil
 }
 
 // RecentRecords 返回最近 limit 条用量记录（limit<=0 取 20，上限 200）。
@@ -191,6 +241,7 @@ func (s *UsageService) RecentRecords(limit int) ([]UsageRecordDTO, error) {
 			ID: u.ID, RunID: u.RunID, ProviderID: u.ProviderID, Model: u.Model,
 			InputTokens: u.InputTokens, OutputTokens: u.OutputTokens,
 			CostEstimate: u.CostEstimate, CreatedAt: u.CreatedAt,
+			State: u.State, Currency: u.Currency, CostKnown: u.CostKnown, Legacy: u.Legacy,
 		})
 	}
 	return out, nil
@@ -213,12 +264,14 @@ func (s *UsageService) ListPrices() ([]ModelPriceDTO, error) {
 // 校验：provider/model 非空、单价非负（storage.ErrInvalidPrice）。
 func (s *UsageService) SetPrice(in SetPriceInput) (*ModelPriceDTO, error) {
 	p := storage.ModelPrice{
-		ProviderID:       in.ProviderID,
-		Model:            in.Model,
-		InputPerMillion:  in.InputPerMillion,
-		OutputPerMillion: in.OutputPerMillion,
-		Currency:         in.Currency,
-		Note:             in.Note,
+		ProviderID:           in.ProviderID,
+		Model:                in.Model,
+		InputPerMillion:      in.InputPerMillion,
+		OutputPerMillion:     in.OutputPerMillion,
+		CacheReadPerMillion:  in.CacheReadPerMillion,
+		CacheWritePerMillion: in.CacheWritePerMillion,
+		Currency:             in.Currency,
+		Note:                 in.Note,
 	}
 	if err := s.priceRepo.Set(context.Background(), &p); err != nil {
 		return nil, fmt.Errorf("set price: %w", err)
@@ -229,13 +282,15 @@ func (s *UsageService) SetPrice(in SetPriceInput) (*ModelPriceDTO, error) {
 
 func toPriceDTO(p *storage.ModelPrice) ModelPriceDTO {
 	return ModelPriceDTO{
-		ProviderID:       p.ProviderID,
-		Model:            p.Model,
-		InputPerMillion:  p.InputPerMillion,
-		OutputPerMillion: p.OutputPerMillion,
-		Currency:         p.Currency,
-		Note:             p.Note,
-		UpdatedAt:        p.UpdatedAt,
+		ProviderID:           p.ProviderID,
+		Model:                p.Model,
+		InputPerMillion:      p.InputPerMillion,
+		OutputPerMillion:     p.OutputPerMillion,
+		CacheReadPerMillion:  p.CacheReadPerMillion,
+		CacheWritePerMillion: p.CacheWritePerMillion,
+		Currency:             p.Currency,
+		Note:                 p.Note,
+		UpdatedAt:            p.UpdatedAt,
 	}
 }
 

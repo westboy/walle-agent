@@ -214,6 +214,7 @@ const emit = defineEmits<{
   (e: 'plan', content: string, modelRef: string, presetId: string, approvalMode: string): void
   (e: 'refine', target: { planId: string; version: number }, content: string, modelRef: string, presetId: string, approvalMode: string): void
   (e: 'update-approval', approvalMode: string): void
+  (e: 'update-model', conversationId: string | null, modelRef: string): void
   (e: 'view-task-source', task: ConversationTaskDTO): void
   (e: 'view-task-run', runId: string): void
   (e: 'choose-workspace', source?: 'full-access'): void
@@ -353,6 +354,9 @@ onBeforeUnmount(() => { mounted = false })
 watch(modelRef, () => {
   reasoningEffort.value = ''
 })
+watch([() => props.conversationId, modelRef], ([conversationId, selected]) => {
+  emit('update-model', conversationId, selected)
+}, { immediate: true, flush: 'post' })
 
 // 达到 4 路上限后禁用未选项，与后端 MaxCompareModels 对齐
 const compareOptions = computed(() =>

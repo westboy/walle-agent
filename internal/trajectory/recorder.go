@@ -1,6 +1,4 @@
-// Package trajectory 实现运行轨迹记录：
-// 作为事件总线订阅者，把 chat:event 全量 append-only 落盘，
-// 并按需把 usage 事件转换为 usage_records。
+// Package trajectory 将 chat:event 中可记录的诊断事件追加到运行轨迹。
 package trajectory
 
 import (
@@ -15,10 +13,9 @@ import (
 	"walle-agent/internal/storage"
 )
 
-// Recorder 轨迹与用量记录器（事件总线订阅者）。
+// Recorder 订阅事件总线并记录运行轨迹。
 type Recorder struct {
-	trajRepo  *storage.TrajectoryRepo
-	usageRepo *storage.UsageRepo
+	trajRepo *storage.TrajectoryRepo
 
 	enabled atomic.Bool // 内存级开关（启动时从 settings 读，运行期可切）
 
@@ -29,8 +26,8 @@ type Recorder struct {
 }
 
 // NewRecorder 创建记录器；enabled 缺省 true。
-func NewRecorder(trajRepo *storage.TrajectoryRepo, usageRepo *storage.UsageRepo, enabled bool) *Recorder {
-	r := &Recorder{trajRepo: trajRepo, usageRepo: usageRepo}
+func NewRecorder(trajRepo *storage.TrajectoryRepo, enabled bool) *Recorder {
+	r := &Recorder{trajRepo: trajRepo}
 	r.enabled.Store(enabled)
 	return r
 }
@@ -41,7 +38,7 @@ func (r *Recorder) SetEnabled(enabled bool) { r.enabled.Store(enabled) }
 // Enabled 返回当前开关状态。
 func (r *Recorder) Enabled() bool { return r.enabled.Load() }
 
-// Start 订阅 chat:event：轨迹事件落盘；usage 事件转用量记录。
+// Start 订阅 chat:event 并保存诊断轨迹。
 func (r *Recorder) Start(bus *eventbus.Bus) func() {
 	ch, unsub := bus.Subscribe("chat:event")
 	done := make(chan struct{})
@@ -87,7 +84,8 @@ func (r *Recorder) Stop(ctx context.Context) error {
 
 // record 落一条事件。
 func (r *Recorder) record(ev events.StreamEvent) {
-	if ev.Type == events.EventRunMetrics || ev.Type == events.EventConversationProgressChanged {
+	switch ev.Type {
+	case events.EventRunMetrics, events.EventConversationProgressChanged, events.EventConversationObservabilityChanged:
 		return
 	}
 	if ev.OmitDiagnostics {
@@ -109,24 +107,5 @@ func (r *Recorder) record(ev events.StreamEvent) {
 		Payload: payload,
 	}); err != nil {
 		log.Printf("[trajectory] append failed: %v", err)
-		return
-	}
-
-	// usage 事件额外转用量记录（Goal 预算与成本统计的数据源）
-	if ev.Type == events.EventUsage {
-		u, ok := ev.Payload.(events.UsagePayload)
-		if !ok || (u.InputTokens == 0 && u.OutputTokens == 0) {
-			return
-		}
-		if err := r.usageRepo.Create(ctx, &storage.UsageRecord{
-			RunID:        ev.RunID,
-			ProviderID:   u.ProviderID,
-			Model:        u.Model,
-			InputTokens:  u.InputTokens,
-			OutputTokens: u.OutputTokens,
-			CostEstimate: 0, // 价格表在 M5 用量报表补齐
-		}); err != nil {
-			log.Printf("[trajectory] usage record failed: %v", err)
-		}
 	}
 }

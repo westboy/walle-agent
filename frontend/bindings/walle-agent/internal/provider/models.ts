@@ -12,6 +12,7 @@ export class ModelMeta {
     "id": string;
     "name": string;
     "contextWindow": number;
+    "inputTokenLimit"?: number;
 
     /**
      * tools / vision / reasoning
@@ -42,14 +43,14 @@ export class ModelMeta {
      * Creates a new ModelMeta instance from a string or object.
      */
     static createFrom($$source: any = {}): ModelMeta {
-        const $$createField3_0 = $$createType0;
         const $$createField4_0 = $$createType0;
+        const $$createField5_0 = $$createType0;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("capabilities" in $$parsedSource) {
-            $$parsedSource["capabilities"] = $$createField3_0($$parsedSource["capabilities"]);
+            $$parsedSource["capabilities"] = $$createField4_0($$parsedSource["capabilities"]);
         }
         if ("reasoningEfforts" in $$parsedSource) {
-            $$parsedSource["reasoningEfforts"] = $$createField4_0($$parsedSource["reasoningEfforts"]);
+            $$parsedSource["reasoningEfforts"] = $$createField5_0($$parsedSource["reasoningEfforts"]);
         }
         return new ModelMeta($$parsedSource as Partial<ModelMeta>);
     }

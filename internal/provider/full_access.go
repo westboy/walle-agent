@@ -117,9 +117,20 @@ func (r *Registry) OpenFullAccessModel(ctx context.Context, snapshot *FullAccess
 	if err != nil || sha256.Sum256([]byte(key)) != snapshot.keyDigest {
 		return nil, errFullAccessEndpointChanged
 	}
+	meta, err := modelMetadata(&snapshot.provider, snapshot.modelID)
+	if err != nil {
+		return nil, err
+	}
+	strict := fullAccessTransport{origin: snapshot.origin, validate: validate}
 	client := &http.Client{
-		Timeout:   5 * time.Minute,
-		Transport: fullAccessTransport{origin: snapshot.origin, validate: validate},
+		Timeout: 5 * time.Minute,
+		Transport: usageTransport{next: strict, providerID: snapshot.provider.ID, modelID: snapshot.modelID,
+			baseURL: snapshot.provider.BaseURL, meta: meta, validate: func(ctx context.Context, request *http.Request) error {
+				if err := r.ValidateFullAccessModel(ctx, snapshot); err != nil {
+					return err
+				}
+				return strict.check(request)
+			}},
 		CheckRedirect: func(*http.Request, []*http.Request) error {
 			return errors.New("完全访问模型端点不允许重定向")
 		},
@@ -140,11 +151,18 @@ type fullAccessTransport struct {
 }
 
 func (t fullAccessTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	if err := t.validate(req.Context()); err != nil {
+	if err := t.check(req); err != nil {
 		return nil, err
 	}
-	if req.URL.Scheme+"://"+req.URL.Host != t.origin || req.URL.User != nil || req.URL.RawQuery != "" {
-		return nil, errFullAccessEndpointChanged
-	}
 	return http.DefaultTransport.RoundTrip(req)
+}
+
+func (t fullAccessTransport) check(req *http.Request) error {
+	if err := t.validate(req.Context()); err != nil {
+		return err
+	}
+	if req.URL.Scheme+"://"+req.URL.Host != t.origin || req.URL.User != nil || req.URL.RawQuery != "" {
+		return errFullAccessEndpointChanged
+	}
+	return nil
 }

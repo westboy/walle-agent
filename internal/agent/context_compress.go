@@ -7,6 +7,8 @@ import (
 	"strings"
 	"time"
 
+	"walle-agent/internal/provider"
+
 	"github.com/cloudwego/eino/components/model"
 	"github.com/cloudwego/eino/schema"
 )
@@ -98,23 +100,33 @@ func estimateTokens(msgs []*schema.Message) int {
 // 关闭、未超窗、无中间历史或摘要失败时原样返回（降级不改变现有行为）。
 func (e *Engine) compressHistory(ctx context.Context, msgs []*schema.Message, cfg CompressSettings, maxTokens int) []*schema.Message {
 	if !cfg.Enabled || len(msgs) == 0 {
+		setUsageCompression(ctx, "disabled")
 		return msgs
 	}
 	if estimateTokens(msgs) <= maxTokens {
+		setUsageCompression(ctx, "not_needed")
 		return msgs
 	}
 	start := 0
-	if msgs[0].Role == schema.System {
-		start = 1
+	for start < len(msgs) && msgs[start] != nil && msgs[start].Role == schema.System {
+		start++
 	}
 	recentCount := cfg.KeepTurns * 2 // user+assistant 一对为一轮
 	if len(msgs)-start <= recentCount {
+		setUsageCompression(ctx, "unavailable")
 		return msgs // 没有可压缩的中间历史
 	}
 	split := len(msgs) - recentCount
 	middle := msgs[start:split]
+	for _, message := range middle {
+		if message == nil || message.Role == schema.System {
+			setUsageCompression(ctx, "unavailable")
+			return msgs
+		}
+	}
 	summary, err := e.summarizeHistory(ctx, cfg, middle)
 	if err != nil {
+		setUsageCompression(ctx, "failed")
 		// 摘要失败保持原样：超窗由模型自身报错，好过静默丢历史
 		return msgs
 	}
@@ -122,6 +134,7 @@ func (e *Engine) compressHistory(ctx context.Context, msgs []*schema.Message, cf
 	out = append(out, msgs[:start]...)
 	out = append(out, schema.UserMessage("【上下文压缩摘要】更早的对话已由小模型摘要压缩：\n"+summary))
 	out = append(out, msgs[split:]...)
+	setUsageCompression(ctx, "applied")
 	return out
 }
 
@@ -141,6 +154,7 @@ func (e *Engine) summarizeHistory(ctx context.Context, cfg CompressSettings, mid
 	}
 	sumCtx, cancel := context.WithTimeout(ctx, contextSummaryTimeout)
 	defer cancel()
+	sumCtx = provider.WithUsagePurpose(sumCtx, "history_summary", cfg.SummarizeModel)
 	resp, err := cm.Generate(sumCtx, []*schema.Message{
 		schema.SystemMessage(contextSummaryPrompt),
 		schema.UserMessage(sb.String()),

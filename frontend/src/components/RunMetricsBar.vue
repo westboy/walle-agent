@@ -1,57 +1,64 @@
 <template>
-  <n-popover
-    v-if="items.length"
-    :show="detailsOpen"
-    trigger="manual"
-    placement="top"
-    :content-style="{ padding: '0' }"
-    @clickoutside="closeDetails"
-  >
-    <template #trigger>
-      <button
-        ref="triggerEl"
-        type="button"
-        class="run-metrics"
-        :aria-label="summaryLabel"
-        :aria-expanded="detailsOpen"
-        :aria-controls="detailsOpen ? detailsId : undefined"
-        @mouseenter="openDetails"
-        @mouseleave="scheduleClose"
-        @focus="focusDetails"
-        @blur="blurDetails"
-        @click="activateDetails"
-      >
-        <span v-for="item in items" :key="item.key" class="run-metric">
-          <span v-if="item.shortLabel !== ''">{{ item.shortLabel ?? item.label }}</span>
-          <span class="metric-value">{{ item.value }}</span>
-        </span>
-      </button>
-    </template>
-    <section
-      :id="detailsId"
-      ref="detailsEl"
-      class="metric-details"
-      aria-label="本轮运行指标"
-      tabindex="-1"
-      @mouseenter="openDetails"
-      @mouseleave="scheduleClose"
-      @focus="openDetails"
-      @blur="blurDetails"
-    >
-      <dl>
-        <div v-for="item in items" :key="item.key" class="metric-detail">
-          <dt>{{ item.label }} <span class="metric-value">{{ item.value }}</span></dt>
-          <dd>{{ item.definition }}</dd>
-          <dd v-if="item.breakdown" class="metric-breakdown">{{ item.breakdown }}</dd>
-        </div>
-      </dl>
-    </section>
-  </n-popover>
+  <div v-if="items.length || conversation" class="metrics-strip">
+    <RunMetricPopover
+      v-for="item in visibleItems" :key="item.key" :open="activeDetail === item.key"
+      :label="item.label" :short-label="item.shortLabel" :value="item.value"
+      :definition="item.definition" :breakdown="item.breakdown" :scope="scopeLabel"
+      :icon="item.key === 'first-reply' ? 'clock' : item.key === 'speed' ? 'zap' : undefined"
+      @update:open="(open) => updateDetail(item.key, open)"
+    />
+    <n-tooltip v-if="conversation && isMeasured(sessionTokens)" v-model:show="sessionHelpOpen" trigger="hover" placement="top">
+      <template #trigger>
+        <button type="button" class="run-metrics metric-entry"
+          :aria-label="'查看会话累计用量，' + metricNumber(sessionTokens) + ' Token'"
+          @focus="sessionHelpOpen = true" @blur="sessionHelpOpen = false" @keydown.esc.stop="sessionHelpOpen = false"
+          @click="openContext('session')">
+          <span class="run-metric"><Icon name="database" /><span class="metric-value">{{ compactTokens(sessionTokens) }}</span></span>
+        </button>
+      </template>
+      会话累计 {{ metricNumber(sessionTokens) }} Token
+    </n-tooltip>
+    <n-tooltip v-if="conversation && isMeasured(cachePercent)" v-model:show="cacheHelpOpen" trigger="hover" placement="top">
+      <template #trigger>
+        <button type="button" class="run-metrics metric-entry"
+          :aria-label="'查看会话缓存命中率，' + metricNumber(cachePercent) + '%'"
+          @focus="cacheHelpOpen = true" @blur="cacheHelpOpen = false" @keydown.esc.stop="cacheHelpOpen = false"
+          @click="openContext('session')">
+          <span class="run-metric"><Icon name="layers" /><span class="metric-value">{{ metricNumber(cachePercent) }}%</span></span>
+        </button>
+      </template>
+      会话缓存命中率 {{ metricNumber(cachePercent) }}%
+    </n-tooltip>
+    <n-tooltip v-if="conversation" v-model:show="contextHelpOpen" trigger="hover" placement="top">
+      <template #trigger>
+        <button type="button" class="run-metrics metric-entry context-entry"
+          :aria-label="'查看会话上下文，' + contextHint"
+          @focus="contextHelpOpen = true"
+          @blur="contextHelpOpen = false"
+          @keydown.esc.stop="contextHelpOpen = false"
+          @click="openContext('context')"
+        >
+          <svg class="context-ring" viewBox="0 0 18 18" fill="none" aria-hidden="true">
+            <circle cx="9" cy="9" r="6" stroke="currentColor" stroke-width="1.6" opacity=".55" />
+            <circle v-if="isMeasured(contextUsedPercent) && contextUsedPercent > 0"
+              cx="9" cy="9" r="6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"
+              pathLength="100" :stroke-dasharray="Math.min(100, contextUsedPercent) + ' 100'" transform="rotate(-90 9 9)" />
+          </svg>
+        </button>
+      </template>
+      {{ contextHint }}
+    </n-tooltip>
+  </div>
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, useId, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
+import { compactTokens, isMeasured, metricNumber } from '@/composables/observabilityFormat'
+import type { ObservabilityRun } from '@/stores/conversationObservability'
 import type { RunMetricsSnapshot } from '@/stores/runMetrics'
+import type { ContextSection } from '@/stores/workspace'
+import Icon from './Icon.vue'
+import RunMetricPopover from './RunMetricPopover.vue'
 
 interface MetricItem {
   key: string
@@ -59,138 +66,135 @@ interface MetricItem {
   shortLabel?: string
   value: string
   definition: string
-  breakdown?: string
+  breakdown?: string[]
 }
 
-const props = defineProps<{ metrics: RunMetricsSnapshot | null }>()
-const detailsId = useId()
-const detailsOpen = ref(false)
-const triggerEl = ref<HTMLButtonElement>()
-const detailsEl = ref<HTMLElement>()
-let restoringFocus = false
-let closeTimer: number | undefined
+const props = defineProps<{
+  metrics: RunMetricsSnapshot | null
+  observedRun?: ObservabilityRun
+  conversation?: boolean
+  sessionTokens?: number | null
+  cachePercent?: number | null
+  contextUsedPercent?: number | null
+  contextInputTokens?: number | null
+  contextWindowTokens?: number | null
+}>()
+const emit = defineEmits<{ (e: 'open-context', section: ContextSection): void }>()
+const activeDetail = ref('')
+const contextHelpOpen = ref(false)
+const sessionHelpOpen = ref(false)
+const cacheHelpOpen = ref(false)
 const now = ref(Date.now())
 const elapsedMilliseconds = computed(() => {
   const metrics = props.metrics
+  const run = props.observedRun
+  if (run && !run.running && isMeasured(run.elapsedMs)) return run.elapsedMs
   if (metrics?.running && isMeasured(metrics.startedAtMs)) {
-    const measuredElapsed = isMeasured(metrics.elapsedMs) ? metrics.elapsedMs : 0
+    const measuredElapsed = run?.elapsedMs ?? metrics.elapsedMs ?? 0
     return Math.max(measuredElapsed, now.value - metrics.startedAtMs)
   }
-  return metrics?.elapsedMs
+  return run?.elapsedMs ?? metrics?.elapsedMs
 })
 const numbers = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 1 })
 
-function isMeasured(value: number | null | undefined): value is number {
-  return typeof value === 'number' && Number.isFinite(value) && value >= 0
-}
-
-function duration(ms: number): string {
-  if (ms < 1_000) return `${Math.round(ms)} ms`
+function duration(ms: number, showMinutes = true): string {
+  if (ms < 1_000) return `${Math.round(ms)}ms`
   const seconds = ms / 1_000
-  if (seconds < 60) return `${numbers.format(seconds)} 秒`
-  return `${Math.floor(seconds / 60)} 分 ${Math.floor(seconds % 60)} 秒`
+  if (!showMinutes || seconds < 60) return `${numbers.format(seconds)}s`
+  return `${Math.floor(seconds / 60)}m ${Math.floor(seconds % 60)}s`
 }
 
 const items = computed<MetricItem[]>(() => {
   const metrics = props.metrics
-  if (!metrics) return []
+  const run = props.observedRun
 
   const result: MetricItem[] = []
-  if (isMeasured(metrics.firstReplyMs)) {
+  const firstReply = run?.firstReplyMs ?? metrics?.firstReplyMs
+  if (isMeasured(firstReply)) {
     result.push({
-      key: 'first-reply', label: '首响', value: duration(metrics.firstReplyMs),
-      definition: '从本轮启动到首段可见回答，包含前置推理和工具执行。',
+      key: 'first-reply', label: 'TTFT', value: duration(firstReply, false),
+      definition: '首响时间，从该 Run 启动到首段可见助手正文，包含此前的推理和工具执行。',
     })
   }
-  if (isMeasured(metrics.outputTokensPerSecond)) {
+  const observedSpeed = run?.outputTokensPerSecond
+  const speed = observedSpeed ?? metrics?.outputTokensPerSecond
+  if (isMeasured(speed)) {
+    const breakdown: string[] = []
+    if (run) {
+      if (isMeasured(run.sampleCount) && isMeasured(run.requestCount)) breakdown.push(`有效测速 ${metricNumber(run.sampleCount)} / ${metricNumber(run.requestCount)} 次请求`)
+      if (isMeasured(run.sampleOutputTokens)) breakdown.push(`计入输出 ${metricNumber(run.sampleOutputTokens)} Token`)
+      if (isMeasured(run.sampleDurationMs)) breakdown.push(`计入时长 ${duration(run.sampleDurationMs)}`)
+      if (isMeasured(run.endToEndTokensPerSecond)) breakdown.push(`端到端平均 ${metricNumber(run.endToEndTokensPerSecond)} tok/s`)
+    }
+    if (isMeasured(elapsedMilliseconds.value)) breakdown.push(`本轮总耗时 ${duration(elapsedMilliseconds.value)}`)
     result.push({
-      key: 'speed', label: '输出速率', shortLabel: '', value: `${numbers.format(metrics.outputTokensPerSecond)} tok/s`,
-      definition: '最近一次可测的纯文本流。用输出 Token 除以首末正文分片的接收间隔。',
+      key: 'speed', label: 'TPS', shortLabel: '', value: `${metricNumber(speed)} tok/s`,
+      definition: isMeasured(observedSpeed)
+        ? `有效样本的输出 Token 除以对应时长之和。${speedSource(run?.speedSource)}`
+        : '最近一次可测的纯文本流，以正文分片接收间隔估算。',
+      breakdown,
     })
   }
-  if (isMeasured(metrics.totalTokens)) {
+  if (isMeasured(metrics?.totalTokens)) {
     const breakdown = []
     if (isMeasured(metrics.inputTokens)) breakdown.push(`输入 ${numbers.format(metrics.inputTokens)}`)
     if (isMeasured(metrics.outputTokens)) breakdown.push(`输出 ${numbers.format(metrics.outputTokens)}`)
     result.push({
-      key: 'total', label: '本轮 Token', shortLabel: 'Token', value: numbers.format(metrics.totalTokens),
+      key: 'total', label: 'Tokens', value: numbers.format(metrics.totalTokens),
       definition: '本轮各次模型调用上报的 Token 用量合计。',
-      breakdown: breakdown.join(' · '),
+      breakdown: breakdown.length ? [breakdown.join(' · ')] : undefined,
     })
   }
-  if (isMeasured(metrics.cacheHitTokens)) {
+  if (isMeasured(metrics?.cacheHitTokens)) {
     result.push({
-      key: 'cache', label: '缓存', value: numbers.format(metrics.cacheHitTokens),
+      key: 'cache', label: 'Cache', value: numbers.format(metrics.cacheHitTokens),
       definition: '本轮累计命中的输入 Token 数。',
     })
   }
   if (isMeasured(elapsedMilliseconds.value)) {
     result.push({
-      key: 'elapsed', label: '耗时', value: duration(elapsedMilliseconds.value),
+      key: 'elapsed', label: 'Elapsed', value: duration(elapsedMilliseconds.value),
       definition: '从本轮启动开始计时，结束后保留实际耗时。',
     })
   }
   return result
 })
-const summaryLabel = computed(() => '本轮运行指标，' + items.value.map((item) => item.label + ' ' + item.value).join('，'))
-
-function clearCloseTimer(): void {
-  if (closeTimer === undefined) return
-  window.clearTimeout(closeTimer)
-  closeTimer = undefined
-}
-
-function openDetails(): void {
-  clearCloseTimer()
-  detailsOpen.value = true
-}
-
-function closeDetails(): void {
-  clearCloseTimer()
-  detailsOpen.value = false
-}
-
-function scheduleClose(): void {
-  if (isWithinDetails(document.activeElement)) return
-  clearCloseTimer()
-  closeTimer = window.setTimeout(closeDetails, 160)
-}
-
-function isWithinDetails(target: EventTarget | null): boolean {
-  return target === triggerEl.value || !!(target && detailsEl.value?.contains(target as Node))
-}
-
-function focusDetails(): void {
-  if (!restoringFocus) openDetails()
-}
-
-function blurDetails(event: FocusEvent): void {
-  if (!isWithinDetails(event.relatedTarget)) closeDetails()
-}
-
-async function activateDetails(): Promise<void> {
-  openDetails()
-  await nextTick()
-  if (detailsOpen.value) detailsEl.value?.focus()
-}
-
-function dismissWithEscape(event: KeyboardEvent): void {
-  if (event.key !== 'Escape') return
-  if (detailsEl.value?.contains(document.activeElement)) {
-    restoringFocus = true
-    triggerEl.value?.focus()
-    restoringFocus = false
-  }
-  closeDetails()
-}
-
-watch(detailsOpen, (open, _, onCleanup) => {
-  if (!open) return
-  document.addEventListener('keydown', dismissWithEscape)
-  onCleanup(() => document.removeEventListener('keydown', dismissWithEscape))
+const visibleItems = computed(() => {
+  if (!props.conversation) return items.value
+  return items.value.filter((item) => item.key === 'first-reply' || item.key === 'speed')
 })
-watch(() => props.metrics?.startedAtMs, closeDetails)
-onBeforeUnmount(clearCloseTimer)
+const contextHint = computed(() => {
+  if (!isMeasured(props.contextUsedPercent)) return '上下文占用暂无数据'
+  const parts = ['上下文已用 ' + metricNumber(props.contextUsedPercent) + '%']
+  if (isMeasured(props.contextInputTokens) && isMeasured(props.contextWindowTokens)) {
+    parts.push(metricNumber(props.contextInputTokens) + ' / ' + metricNumber(props.contextWindowTokens) + ' Token')
+  }
+  return parts.join(' · ')
+})
+const scopeLabel = computed(() => (props.observedRun?.running ?? props.metrics?.running) ? '本轮' : '上一轮')
+
+function speedSource(source?: string): string {
+  if (source === 'provider') return '计时来自供应商。'
+  if (source === 'stream' || source === 'reception') return '以流式接收间隔估算。'
+  return '详细计时来源未记录。'
+}
+
+function openContext(section: ContextSection): void {
+  activeDetail.value = ''
+  contextHelpOpen.value = false
+  sessionHelpOpen.value = false
+  cacheHelpOpen.value = false
+  emit('open-context', section)
+}
+
+function updateDetail(key: string, open: boolean): void {
+  if (open) activeDetail.value = key
+  else if (activeDetail.value === key) activeDetail.value = ''
+}
+
+watch([() => props.observedRun?.runId, () => props.metrics?.startedAtMs, () => props.conversation], () => {
+  activeDetail.value = ''
+})
 
 watch([() => props.metrics?.running, () => props.metrics?.startedAtMs], ([running, startedAt], _, onCleanup) => {
   now.value = Date.now()
@@ -202,16 +206,25 @@ watch([() => props.metrics?.running, () => props.metrics?.startedAtMs], ([runnin
 </script>
 
 <style scoped>
-.run-metrics {
+.metrics-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 0 var(--w-space-1);
+  max-width: min(var(--w-chat-max-width), calc(100% - 2 * var(--w-space-6)));
+  min-width: 0;
+  margin: var(--w-space-1) auto 0;
+}
+.metrics-strip :deep(.run-metrics) {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: center;
   gap: 2px var(--w-space-3);
-  max-width: min(var(--w-chat-max-width), calc(100% - 2 * var(--w-space-6)));
+  max-width: 100%;
   min-width: 0;
   min-height: 24px;
-  margin: var(--w-space-1) auto 0;
   padding: var(--w-space-1) var(--w-space-2);
   border: 0;
   border-radius: var(--w-radius-sm);
@@ -224,40 +237,28 @@ watch([() => props.metrics?.running, () => props.metrics?.startedAtMs], ([runnin
   pointer-events: auto;
 }
 
-.run-metrics:hover,
-.run-metrics[aria-expanded="true"] { background: var(--w-color-surface-2); }
-.run-metrics:focus-visible { outline: 1px solid var(--w-color-primary); outline-offset: 1px; }
+.metrics-strip :deep(.run-metrics:hover),
+.metrics-strip :deep(.run-metrics[aria-expanded="true"]) { background: var(--w-color-surface-2); }
+.metrics-strip :deep(.run-metrics:focus-visible) { outline: 1px solid var(--w-color-primary); outline-offset: 1px; }
+.metric-entry { min-width: 24px; gap: 0; }
+.context-entry { padding-inline: var(--w-space-1); }
+.context-ring { display: block; width: 15px; height: 15px; flex-shrink: 0; }
 
-.run-metric {
+.metrics-strip :deep(.run-metric) {
   display: inline-flex;
-  flex-wrap: wrap;
   align-items: baseline;
   justify-content: center;
   gap: var(--w-space-1);
   min-width: 0;
   max-width: 100%;
+  white-space: nowrap;
 }
 
-.metric-value {
-  color: var(--w-color-text);
+.metrics-strip :deep(.metric-value) {
+  color: inherit;
   font-family: var(--w-font-mono);
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
 }
 
-.metric-details {
-  width: min(336px, calc(100vw - var(--w-space-8)));
-  max-height: min(400px, 55vh);
-  overflow: auto;
-  padding: var(--w-space-3);
-  color: var(--w-color-text-2);
-  font-size: var(--w-font-size-sm);
-  line-height: 1.5;
-}
-
-.metric-details dl { display: grid; gap: var(--w-space-2); margin: 0; }
-.metric-detail + .metric-detail { padding-top: var(--w-space-2); border-top: 1px solid var(--w-color-border); }
-.metric-detail dt { display: flex; justify-content: space-between; gap: var(--w-space-2); color: var(--w-color-text); font-weight: 600; }
-.metric-detail dd { margin: var(--w-space-1) 0 0; }
-.metric-breakdown { font-variant-numeric: tabular-nums; }
 </style>

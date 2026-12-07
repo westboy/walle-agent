@@ -127,7 +127,8 @@ func (e *Engine) buildFailoverConfig(fs FailoverSettings, currentRef string, onF
 				if onFailover != nil {
 					onFailover(currentRef, ref, fctx.FailoverAttempt, failoverReason(fctx.LastErr))
 				}
-				return cm, nil, nil
+				prepared := e.prepareFailoverHistory(ctx, providerID, modelID, fctx.InputMessages)
+				return cm, prepared, nil
 			}
 			return nil, nil, fmt.Errorf("故障转移链已耗尽（%s）", strings.Join(chain, " → "))
 		},

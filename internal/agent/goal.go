@@ -12,6 +12,7 @@ import (
 
 	"walle-agent/internal/events"
 	"walle-agent/internal/lifecycle"
+	"walle-agent/internal/provider"
 	"walle-agent/internal/storage"
 	"walle-agent/internal/tools"
 
@@ -190,7 +191,7 @@ func (g *GoalEngine) startLoop(goal *storage.Goal, execution goalExecution) {
 			g.mu.Unlock()
 			op.Done()
 		}()
-		g.loop(ctx, goal, execution, budget)
+		g.loop(ctx, op.FinishContext, goal, execution, budget)
 	}()
 }
 
@@ -279,7 +280,7 @@ func (g *GoalEngine) Cancel(ctx context.Context, goalID string) error {
 }
 
 // loop 在统一截止时间和剩余用量内推进目标，建议达成后等待用户验收。
-func (g *GoalEngine) loop(ctx context.Context, goal *storage.Goal, execution goalExecution, budget GoalBudget) {
+func (g *GoalEngine) loop(ctx, finishCtx context.Context, goal *storage.Goal, execution goalExecution, budget GoalBudget) {
 	progress := g.loadProgress(goal)
 	tokens := &goalTokenBudget{
 		limit:  budget.MaxTokens,
@@ -314,7 +315,7 @@ func (g *GoalEngine) loop(ctx context.Context, goal *storage.Goal, execution goa
 			return
 		}
 		input := g.buildTurnInput(goal, progress)
-		_, _, done, err := g.engine.RunWithPresetAndOptions(ctx, goal.ConversationID, input, execution.ModelRef, execution.Preset,
+		_, assistant, done, err := g.engine.RunWithPresetAndOptions(ctx, goal.ConversationID, input, execution.ModelRef, execution.Preset,
 			RunOptions{PinModel: true, Source: storage.RunSourceGoal, GoalID: goal.ID, tokenBudget: tokens})
 		if err != nil {
 			if !checkCancellation() {
@@ -357,7 +358,9 @@ func (g *GoalEngine) loop(ctx context.Context, goal *storage.Goal, execution goa
 		}
 		g.emitProgress(goal, progress, "running", fmt.Sprintf("第 %d 轮完成", turn+1))
 
-		achieved, _, err := g.judgeRound(ctx, execution.ModelRef, goal, result.Text, tokens)
+		judgeCtx, observation := g.engine.beginUsageObservation(ctx, finishCtx, assistant.RunID, execution.ModelRef, "")
+		judgeCtx = provider.WithUsagePurpose(judgeCtx, "goal_judge", execution.ModelRef)
+		achieved, _, err := g.judgeRound(judgeCtx, execution.ModelRef, goal, result.Text, tokens)
 		collectUsage()
 		if saveErr := g.saveProgress(goal.ID, progress); saveErr != nil {
 			g.finish(goal, storage.GoalFailed, "保存验收用量失败", progress)
@@ -368,6 +371,10 @@ func (g *GoalEngine) loop(ctx context.Context, goal *storage.Goal, execution goa
 		}
 		if errors.Is(err, errGoalTokenBudget) {
 			g.finish(goal, storage.GoalFailed, err.Error(), progress)
+			return
+		}
+		if errors.Is(err, provider.ErrUsagePersistence) || observation != nil && observation.failed.Load() {
+			g.finish(goal, storage.GoalPaused, provider.ErrUsagePersistence.Error(), progress)
 			return
 		}
 		if err != nil {
@@ -498,7 +505,7 @@ func (g *GoalEngine) judgeRound(ctx context.Context, modelRef string, goal *stor
 
 根据已知信息判断是否建议交给用户验收。输出一行，以 YES 或 NO 开头并附上一句理由。`,
 		goal.Objective, criterionOr(goal.Criterion), truncateStr(lastOutput, 4000))
-	budgetModel := goalBudgetModel{ToolCallingChatModel: cm, budget: tokens}
+	budgetModel := goalBudgetModel{ToolCallingChatModel: cm, budget: tokens, contextWindow: g.engine.modelContextWindow(providerID, modelID)}
 	resp, err := budgetModel.Generate(ctx, []*schema.Message{schema.UserMessage(prompt)})
 	if err != nil || resp == nil {
 		return false, "", err

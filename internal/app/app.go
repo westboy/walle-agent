@@ -235,9 +235,23 @@ func New(opts Options) (*App, error) {
 	a.planRepo = planRepo
 	a.runRepo = runRepo
 	a.runResultRepo = runResultRepo
+	usageRepo := storage.NewUsageRepo(db)
 	engine := agent.NewEngine(agent.EngineDeps{
 		Bus: bus, Registry: registry,
 		ConvRepo: convRepo, MsgRepo: msgRepo, RunRepo: runRepo,
+		UsageRepo: usageRepo,
+		OnUsageCommitted: func(attempt *storage.UsageAttempt) {
+			if attempt != nil && attempt.OwnerConversationID != "" && attempt.Revision > 0 {
+				bus.Publish("chat:event", events.StreamEvent{
+					ConversationID:  attempt.OwnerConversationID,
+					RunID:           attempt.RunID,
+					Type:            events.EventConversationObservabilityChanged,
+					Payload:         events.ConversationObservabilityChangedPayload{RequestID: attempt.ID, Revision: attempt.Revision},
+					Timestamp:       time.Now().UnixMilli(),
+					OmitDiagnostics: true,
+				})
+			}
+		},
 		ToolReg: toolReg, Approval: approval,
 		Hooks: hooksEngine, Skills: skillsReg, Plugins: pluginReg,
 		PresetRepo: presetRepo, Memory: memoryMgr,
@@ -432,7 +446,7 @@ func New(opts Options) (*App, error) {
 		a.Close()
 		return nil, fmt.Errorf("seed model prices: %w", err)
 	}
-	usageService := services.NewUsageService(storage.NewUsageRepo(db), priceRepo)
+	usageService := services.NewUsageService(usageRepo, priceRepo)
 
 	log.Printf("[walle] tools registered: %v (workspace: %s)", toolReg.Names(), workspace)
 
@@ -440,6 +454,7 @@ func New(opts Options) (*App, error) {
 	mcpService := services.NewMCPService(a.mcpManager, mcpRepo, a.lifecycle)
 	chatService := services.NewChatServiceWithPlanGuard(engine, convRepo, msgRepo, workspaceResolver, planRepo, a.lifecycle)
 	services.ConfigureConversationTasks(chatService, conversationTaskRepo, bus)
+	services.ConfigureConversationObservability(chatService, usageRepo, registry)
 	projectService := services.NewProjectService(workspaceManager, workspaceResolver, a.lifecycle)
 	services.ConfigureFullAccessStorage(chatService, projectService, projectRepo, runRepo, bus)
 	a.chatService = chatService
@@ -486,7 +501,7 @@ func New(opts Options) (*App, error) {
 	}
 
 	trajEnabled, _ := settings.Get(context.Background(), "trajectory.enabled")
-	a.recorder = trajectory.NewRecorder(storage.NewTrajectoryRepo(db), storage.NewUsageRepo(db), trajEnabled != "0")
+	a.recorder = trajectory.NewRecorder(storage.NewTrajectoryRepo(db), trajEnabled != "0")
 	trajectoryService := services.NewTrajectoryService(storage.NewTrajectoryRepo(db), a.recorder)
 
 	a.services = []application.Service{

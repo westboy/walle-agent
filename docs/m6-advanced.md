@@ -159,6 +159,8 @@ agent, err := adk.NewChatModelAgent(bgCtx, &adk.ChatModelAgentConfig{
 - 每次触发发 `model_failover` 事件（`{fromModel, toModel, reason, attempt}`，D10），前端消息流内显示"已切换至 <模型>"；用量记录按实际模型归属（`usage` 事件已带 `providerId`/`model`，trajectory recorder 无需改）。
 - 配置 UI（T11）：设置页故障转移链编辑器（从已启用 provider 的模型列表拖选排序）；`failover.enabled` 总开关，缺省开。
 
+故障转移以同一逻辑请求关联每次实际派发，分别保存备用模型的窗口与输入估算。模型和端点选择继续遵守来源 Run 的授权。 [对话观测设计](conversation-observability-design.md)
+
 ### 3.6 IM 远程控制（T7）
 
 ```
@@ -200,10 +202,14 @@ CREATE TABLE im_bindings (
 
 ### 3.7 上下文压缩（T8）
 
+以下保留 M6 的方案条目。
+
 - `engine.buildMessages` 增加估算与压缩：以 rune 数粗估 token（阈值 `context.maxTokens`，缺省按模型 contextWindow 的 80%，未知模型 32000）；超阈值时保留 system + 最近 `context.keepTurns`（缺省 4）轮，中间历史经 `context.summarizeModel`（缺省第一个可用模型）生成压缩摘要作为一条 user 消息注入，摘要 prompt 固定（"用不超过 500 字概括以下对话历史的关键决策与状态"）。
 - 工具输出：`shell_exec`/`grep` 结果超 `context.toolOutputLimit`（缺省 8000 字符）截断并附"输出已截断，请缩小范围或用 offset/limit 分段"（与 `file_read` 既有 offset/limit 惯例一致）。
 - 压缩事件：发 `usage` 之外不新增事件；压缩发生时消息内不展示（内部机制），轨迹中落一条 `context_compressed` 类型事件（trajectory 落盘用，非 StreamEvent 契约，不走前端）。
 - 开关：`context.compressEnabled`，缺省开；关闭时维持现状（超窗由模型自身报错）。
+
+普通 Run 在会话历史准备时依设置尝试摘要。预设指令和工作区资料在组装时加入，工具返回结果随 Run 进入后续调用。固定模型路径由计划实施和完全访问各自管理端点授权。每次实际请求分别记录最终输入估算、供应商上报用量和压缩状态，重启后可从业务记录恢复。 [对话观测设计](conversation-observability-design.md)
 
 ### 3.8 自动更新（T9）
 
