@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -19,6 +20,7 @@ import (
 
 	"github.com/cloudwego/eino/adk"
 	"github.com/cloudwego/eino/components/model"
+	"github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/compose"
 	"github.com/cloudwego/eino/schema"
 )
@@ -91,6 +93,17 @@ type progressTestFixture struct {
 	trajectory   *storage.TrajectoryRepo
 	conversation *storage.Conversation
 	workspace    string
+	invocations  *atomic.Int32
+}
+
+type countedProgressTool struct {
+	tool.InvokableTool
+	invocations *atomic.Int32
+}
+
+func (t countedProgressTool) InvokableRun(ctx context.Context, args string, opts ...tool.Option) (string, error) {
+	t.invocations.Add(1)
+	return t.InvokableTool.InvokableRun(ctx, args, opts...)
 }
 
 func newProgressTestFixture(t *testing.T, script *progressScriptModel) progressTestFixture {
@@ -109,9 +122,10 @@ func newProgressTestFixture(t *testing.T, script *progressScriptModel) progressT
 		t.Fatal(err)
 	}
 	registry := tools.NewRegistry()
+	invocations := new(atomic.Int32)
 	for _, entry := range []tools.Entry{
-		{Name: "file_read", Tool: read, Risk: tools.RiskLow, Effect: tools.EffectNone},
-		{Name: "file_write", Tool: write, Risk: tools.RiskHigh, Effect: tools.EffectReported},
+		{Name: "file_read", Tool: countedProgressTool{read, invocations}, Risk: tools.RiskLow, Effect: tools.EffectNone},
+		{Name: "file_write", Tool: countedProgressTool{write, invocations}, Risk: tools.RiskHigh, Effect: tools.EffectReported},
 	} {
 		if err := registry.Register(entry); err != nil {
 			t.Fatal(err)
@@ -124,7 +138,7 @@ func newProgressTestFixture(t *testing.T, script *progressScriptModel) progressT
 	}
 	messages := storage.NewMessageRepo(db)
 	return progressTestFixture{
-		db: db, bus: bus, messages: messages, trajectory: storage.NewTrajectoryRepo(db), conversation: conversation, workspace: workspace,
+		db: db, bus: bus, messages: messages, trajectory: storage.NewTrajectoryRepo(db), conversation: conversation, workspace: workspace, invocations: invocations,
 		engine: NewEngine(EngineDeps{
 			Bus: bus, ConvRepo: conversations, MsgRepo: messages, RunRepo: storage.NewRunRepo(db),
 			Workspace: workspace, ToolReg: registry, Approval: tools.NewApprovalManager(bus), EnableConversationProgress: true,
@@ -218,13 +232,22 @@ func TestConversationProgressBatchPersistenceFailurePreventsDispatch(t *testing.
 		select {
 		case value := <-eventsCh:
 			event := value.(events.StreamEvent)
-			if event.Type == events.EventInterrupt || event.Type == events.EventToolResult {
-				t.Fatalf("batch escaped into tool execution after its failed transaction: %+v", event)
-			}
-			if event.Type == events.EventError {
+			switch event.Type {
+			case events.EventInterrupt:
+				t.Fatalf("rejected batch reached approval: %+v", event)
+			case events.EventToolResult:
+				// The legacy stream closes announced calls when a run aborts before dispatch.
+				payload, ok := event.Payload.(map[string]any)
+				if !ok || payload["status"] != "error" || payload["error"] != "运行结束，但工具未返回结果" {
+					t.Fatalf("rejected batch reported a tool result: %+v", event)
+				}
+			case events.EventError:
 				outcome := <-done
 				if !errors.Is(outcome.Err, tools.ErrConversationProgress) {
 					t.Fatalf("unexpected terminal result: %+v", outcome)
+				}
+				if count := fixture.invocations.Load(); count != 0 {
+					t.Fatalf("rejected batch invoked %d tools", count)
 				}
 				snapshot, err := fixture.messages.GetMessageProgress(ctx, fixture.conversation.ID, assistant.RunID, assistant.ID)
 				if err != nil || !snapshot.Finalized || len(snapshot.Parts) != 1 || snapshot.Parts[0].Text != "先读取并尝试写入。" {

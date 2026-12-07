@@ -24,6 +24,8 @@ type batchScriptModel struct {
 	parentTurn  int
 	inFlight    int32
 	maxInFlight int32
+	overlap     chan struct{}
+	overlapOnce sync.Once
 }
 
 func (m *batchScriptModel) Generate(ctx context.Context, in []*schema.Message, opts ...model.Option) (*schema.Message, error) {
@@ -61,8 +63,16 @@ func (m *batchScriptModel) Generate(ctx context.Context, in []*schema.Message, o
 			break
 		}
 	}
-	time.Sleep(40 * time.Millisecond) // 拉长执行窗口以观测并行重叠
-	atomic.AddInt32(&m.inFlight, -1)
+	defer atomic.AddInt32(&m.inFlight, -1)
+	// 子模型在至少两个子任务实际就绪后继续，避免依赖本机 I/O 耗时。
+	if cur >= 2 {
+		m.overlapOnce.Do(func() { close(m.overlap) })
+	}
+	select {
+	case <-m.overlap:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 
 	switch {
 	case strings.Contains(text, "子任务A"):
@@ -100,7 +110,7 @@ func TestTaskBatchParallelFlow(t *testing.T) {
 	convRepo := storage.NewConversationRepo(db)
 	msgRepo := storage.NewMessageRepo(db)
 
-	shared := &batchScriptModel{}
+	shared := &batchScriptModel{overlap: make(chan struct{})}
 	toolReg := tools.NewRegistry()
 	echo, err := newEchoToolForTest()
 	if err != nil {
@@ -136,7 +146,7 @@ func TestTaskBatchParallelFlow(t *testing.T) {
 	ch, unsub := bus.Subscribe("chat:event")
 	defer unsub()
 
-	_, assistantMsg, done, err := engine.Run(context.Background(), conv.ID, "批量处理三个目录", MakeModelRef("p", "m"), "")
+	_, assistantMsg, done, err := engine.Run(t.Context(), conv.ID, "批量处理三个目录", MakeModelRef("p", "m"), "")
 	if err != nil {
 		t.Fatal(err)
 	}
