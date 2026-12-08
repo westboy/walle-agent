@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"strings"
 
 	"github.com/cloudwego/eino/components/tool"
+	"github.com/cloudwego/eino/compose"
 	"github.com/cloudwego/eino/schema"
 )
 
@@ -285,5 +287,32 @@ func (g *GuardedTool) InvokableRun(ctx context.Context, argumentsInJSON string, 
 			return "", hookErr
 		}
 	}
+	if err != nil {
+		log.Printf("[tools] execution failed name=%s call_id=%s effect=%s error_type=%T", g.Name, compose.GetToolCallID(ctx), toolEffectName(g.Effect), err)
+		if g.Effect == EffectNone && !fatalToolError(err) {
+			return fmt.Sprintf("[工具调用失败] %s: %v", g.Name, err), nil
+		}
+	}
 	return out, err
+}
+
+func fatalToolError(err error) bool {
+	if _, ok := compose.IsInterruptRerunError(err); ok {
+		return true
+	}
+	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
+		errors.Is(err, ErrOperationOutcome) || errors.Is(err, ErrOperationEvidence) ||
+		errors.Is(err, ErrOperationScope) || errors.Is(err, ErrConversationProgress) ||
+		errors.Is(err, ErrProgressCallUnavailable)
+}
+
+func toolEffectName(effect ToolEffectMode) string {
+	switch effect {
+	case EffectNone:
+		return "none"
+	case EffectReported:
+		return "reported"
+	default:
+		return "opaque"
+	}
 }

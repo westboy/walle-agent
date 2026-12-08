@@ -83,6 +83,32 @@ func TestFileReadTool(t *testing.T) {
 	}
 }
 
+func TestFileReadMissingThroughGuardReturnsToolResult(t *testing.T) {
+	ws := setupWorkspace(t)
+	native, err := NewFileRead(ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry := tools.NewRegistry()
+	if err := registry.Register(tools.Entry{Name: "file_read", Tool: native, Risk: tools.RiskLow, Effect: tools.EffectNone}); err != nil {
+		t.Fatal(err)
+	}
+	guarded, err := registry.WrapWhitelist([]string{"file_read"}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := tools.WithRunContext(context.Background(), &tools.RunContext{
+		PermissionMode: tools.PermAuto, WorkspaceMode: "bound", WorkspaceBound: true, Workspace: ws,
+	})
+	out, err := guarded[0].(*tools.GuardedTool).InvokableRun(ctx, `{"path":"missing.go"}`)
+	if err != nil {
+		t.Fatalf("missing file must not escape the tool boundary: %v", err)
+	}
+	if !strings.Contains(out, "文件不存在") || !strings.Contains(out, "missing.go") {
+		t.Fatalf("unexpected missing-file tool result: %q", out)
+	}
+}
+
 func TestDirListTool(t *testing.T) {
 	ws := setupWorkspace(t)
 	tl, err := NewDirList(ws)

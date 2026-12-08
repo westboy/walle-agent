@@ -2,7 +2,10 @@ package builtin
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
+	"log"
 	"strings"
 
 	"walle-agent/internal/tools"
@@ -24,6 +27,14 @@ type fileReadInput struct {
 	Limit  int    `json:"limit" jsonschema_description:"读取行数上限（默认 500，最大 2000）"`
 }
 
+type fileReadNotFoundError struct {
+	path string
+	err  error
+}
+
+func (e *fileReadNotFoundError) Error() string { return "文件不存在 " + e.path }
+func (e *fileReadNotFoundError) Unwrap() error { return e.err }
+
 // NewFileRead 创建 file_read 工具。
 // NewFileRead 创建 file_read 工具（低风险）：带行号读取文本文件，支持分段，输出限长。
 func NewFileRead(workspace string) (tool.InvokableTool, error) {
@@ -35,6 +46,10 @@ func NewFileRead(workspace string) (tool.InvokableTool, error) {
 		defer target.Close()
 		data, err := target.ReadFile(ctx, target.Relative)
 		if err := tools.ObserveWorkspaceFile(ctx, target.Relative, data, err); err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				log.Printf("[file_read] missing path=%s", strings.ReplaceAll(target.Relative, "\\", "/"))
+				return "", &fileReadNotFoundError{path: target.DisplayPath(target.Relative), err: err}
+			}
 			return "", fmt.Errorf("read file: %w", err)
 		}
 		if isBinary(data) {

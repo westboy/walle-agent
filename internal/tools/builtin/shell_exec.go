@@ -153,8 +153,8 @@ func reportShellExit(ctx context.Context, exitCode int) {
 	state := storage.TaskOperationSucceeded
 	summary := "命令进程已退出"
 	if exitCode != 0 {
-		state = storage.TaskOperationUnknown
-		summary = "命令非零退出，可能已有部分效果"
+		state = storage.TaskOperationFailed
+		summary = "命令进程已结束，退出码非零"
 	}
 	tools.ReportToolEffect(ctx, state, tools.EffectEvidence{Summary: summary, ExitCode: &exitCode})
 }
