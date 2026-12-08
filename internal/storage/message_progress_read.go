@@ -139,9 +139,11 @@ func loadMessageProgressBlocks(ctx context.Context, tx *sql.Tx, conversationID, 
 }
 
 func loadProgressPositions(ctx context.Context, tx *sql.Tx, conversationID, messageID string, messages map[string]*MessageProgress) (map[string]progressPartLocation, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT p.message_id,p.id,p.kind,p.ordinal,p.revision,p.committed_length,p.sealed,p.break_before,
+	rows, err := tx.QueryContext(ctx, `SELECT p.message_id,p.id,p.kind,p.ordinal,p.revision,p.committed_length,p.sealed,p.break_before,p.is_thinking,
 		COALESCE((SELECT GROUP_CONCAT(content,'') FROM (SELECT content FROM message_parts b WHERE b.progress_part_id = p.id
-		AND b.message_id = p.message_id AND b.type = 'text' ORDER BY b.seq,b.id)),'')
+		AND b.message_id = p.message_id AND b.type = 'text' ORDER BY b.seq,b.id)),''),
+		COALESCE((SELECT GROUP_CONCAT(content,'') FROM (SELECT content FROM message_parts b WHERE b.progress_part_id = p.id
+		AND b.message_id = p.message_id AND b.type = 'thinking' ORDER BY b.seq,b.id)),'')
 		FROM message_progress_parts p JOIN message_progress m ON m.message_id = p.message_id
 		WHERE m.conversation_id = ? AND (? = '' OR m.message_id = ?) ORDER BY p.message_id,p.ordinal`, conversationID, messageID, messageID)
 	if err != nil {
@@ -153,7 +155,7 @@ func loadProgressPositions(ctx context.Context, tx *sql.Tx, conversationID, mess
 		var ownerID string
 		part := ProgressPart{Calls: []ProgressCall{}}
 		if err := rows.Scan(&ownerID, &part.ID, &part.Kind, &part.Ordinal, &part.Revision, &part.CommittedLength, &part.Sealed,
-			&part.BreakBefore, &part.Text); err != nil {
+			&part.BreakBefore, &part.IsThinking, &part.Text, &part.Thinking); err != nil {
 			return nil, err
 		}
 		progress, exists := messages[ownerID]

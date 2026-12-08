@@ -139,6 +139,37 @@ func TestMessageProgressBatchCommitKeepsCanonicalTextAndStableCallPositions(t *t
 	}
 }
 
+func TestMessageProgressLinksThinkingToOrderedPositions(t *testing.T) {
+	ctx := context.Background()
+	f := newMessageProgressFixture(t)
+	first, err := f.messages.AppendProgressThinking(ctx, f.owner, ProgressThinkingInput{PartID: "thinking-A", Text: "第一段思考", Seal: true})
+	if err != nil || first.Ordinal != 1 || first.Revision != 1 {
+		t.Fatalf("first thinking commit: %+v, %v", first, err)
+	}
+	if _, err := f.messages.AppendProgressText(ctx, f.owner, ProgressTextInput{PartID: "text-A", Text: "第一段正文"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.messages.RegisterProgressBatch(ctx, f.owner, RegisterProgressBatchInput{BatchID: "batch-A", Calls: []ProgressCallInput{
+		{ID: "call-A", Name: "file_read"},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	second, err := f.messages.AppendProgressThinking(ctx, f.owner, ProgressThinkingInput{PartID: "thinking-B", Text: "第二段思考", Seal: true})
+	if err != nil || second.Ordinal != 4 || second.Revision != 4 {
+		t.Fatalf("second thinking commit: %+v, %v", second, err)
+	}
+	replay, err := f.messages.AppendProgressThinking(ctx, f.owner, ProgressThinkingInput{PartID: "thinking-B", Text: "第二段思考", Seal: true})
+	if err != nil || !replay.Replayed || replay.Revision != second.Revision {
+		t.Fatalf("thinking replay changed history: %+v, %v", replay, err)
+	}
+	snapshot := f.snapshot(t)
+	if len(snapshot.Parts) != 4 || !snapshot.Parts[0].IsThinking || snapshot.Parts[0].Thinking != "第一段思考" ||
+		snapshot.Parts[1].Text != "第一段正文" || snapshot.Parts[2].Kind != ProgressPartToolBatch ||
+		!snapshot.Parts[3].IsThinking || snapshot.Parts[3].Thinking != "第二段思考" || !snapshot.Parts[3].Sealed {
+		t.Fatalf("thinking order = %+v", snapshot)
+	}
+}
+
 func TestMessageProgressFinishAtomicallySealsTailAndClassifiesOpenCalls(t *testing.T) {
 	ctx := context.Background()
 	f := newMessageProgressFixture(t)

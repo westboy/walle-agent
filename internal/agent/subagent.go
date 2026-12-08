@@ -60,6 +60,8 @@ type subagentEvent struct {
 	ChildConversationID string `json:"childConversationId"`
 	Brief               string `json:"brief"`
 	Summary             string `json:"summary,omitempty"`
+	ProgressBatchID     string `json:"progressBatchId,omitempty"`
+	ProgressCallID      string `json:"progressCallId,omitempty"`
 	// M6 T5 增量（D10 只增字段，前端忽略未知字段）：worktree 隔离信息。
 	Worktree   string `json:"worktree,omitempty"`
 	Branch     string `json:"branch,omitempty"`
@@ -193,6 +195,10 @@ func (s *SubagentSpawner) spawnOne(ctx context.Context, in taskInput, opts spawn
 		_ = s.worktrees.AttachRun(ctx, wt.ID, assistantMsg.RunID, childConv.ID)
 	}
 	startPayload := subagentEvent{ChildRunID: assistantMsg.RunID, ChildConversationID: childConv.ID, Brief: in.Brief}
+	if identity, ok := tools.ProgressCallIdentityFromContext(ctx); ok {
+		startPayload.ProgressBatchID = identity.BatchID
+		startPayload.ProgressCallID = identity.CallID
+	}
 	if wt != nil {
 		startPayload.Worktree = wt.Path
 		startPayload.Branch = wt.Branch

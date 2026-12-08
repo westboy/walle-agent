@@ -50,11 +50,11 @@ type MessageProgress struct {
 	Parts                            []ProgressPart
 }
 
-// ProgressPart is a logical user-visible text segment or the position of one tool batch.
+// ProgressPart is a logical user-visible text/thinking segment or the position of one tool batch.
 type ProgressPart struct {
-	ID, Kind, Text                     string
+	ID, Kind, Text, Thinking           string
 	Ordinal, Revision, CommittedLength int64
-	Sealed, BreakBefore                bool
+	Sealed, BreakBefore, IsThinking    bool
 	Calls                              []ProgressCall
 }
 
@@ -69,6 +69,13 @@ type ProgressCall struct {
 
 // ProgressTextInput describes an append at the committed UTF-8 byte position.
 type ProgressTextInput struct {
+	PartID, Text string
+	Offset       int64
+	Seal         bool
+}
+
+// ProgressThinkingInput describes an append at the committed UTF-8 byte position of a thinking step.
+type ProgressThinkingInput struct {
 	PartID, Text string
 	Offset       int64
 	Seal         bool

@@ -1725,7 +1725,7 @@ export class MessageDTO {
 }
 
 /**
- * MessageProgressDTO 描述同一助手消息已提交的正文和工具批次顺序。
+ * MessageProgressDTO 描述同一助手消息已提交的正文、思考和工具批次顺序。
  */
 export class MessageProgressDTO {
     "conversationId": string;
@@ -2476,12 +2476,13 @@ export class ProgressCallDTO {
 }
 
 /**
- * ProgressPartDTO 是已提交的可见正文片段或工具批次。
+ * ProgressPartDTO 是已提交的可见正文/思考片段或工具批次。
  */
 export class ProgressPartDTO {
     "id": string;
     "kind": string;
     "text": string;
+    "thinking": string;
     "ordinal": number;
     "revision": number;
     "committedLength": number;
@@ -2499,6 +2500,9 @@ export class ProgressPartDTO {
         }
         if (!("text" in $$source)) {
             this["text"] = "";
+        }
+        if (!("thinking" in $$source)) {
+            this["thinking"] = "";
         }
         if (!("ordinal" in $$source)) {
             this["ordinal"] = 0;
@@ -2526,10 +2530,10 @@ export class ProgressPartDTO {
      * Creates a new ProgressPartDTO instance from a string or object.
      */
     static createFrom($$source: any = {}): ProgressPartDTO {
-        const $$createField8_0 = $$createType38;
+        const $$createField9_0 = $$createType38;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("calls" in $$parsedSource) {
-            $$parsedSource["calls"] = $$createField8_0($$parsedSource["calls"]);
+            $$parsedSource["calls"] = $$createField9_0($$parsedSource["calls"]);
         }
         return new ProgressPartDTO($$parsedSource as Partial<ProgressPartDTO>);
     }

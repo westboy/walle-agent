@@ -42,16 +42,16 @@ func (m *progressScriptModel) Generate(context.Context, []*schema.Message, ...mo
 func (m *progressScriptModel) output() *schema.Message {
 	switch m.turn {
 	case 1:
-		return &schema.Message{Role: schema.Assistant, Content: "先读取并尝试写入。", ReasoningContent: "private reasoning sentinel", ToolCalls: []schema.ToolCall{
+		return &schema.Message{Role: schema.Assistant, Content: "先读取并尝试写入。", ReasoningContent: "first reasoning sentinel", ToolCalls: []schema.ToolCall{
 			{ID: "upstream-read", Type: "function", Function: schema.FunctionCall{Name: "file_read", Arguments: `{"path":"existing.txt"}`}},
 			{ID: "upstream-denied", Type: "function", Function: schema.FunctionCall{Name: "file_write", Arguments: `{"path":"denied.txt","content":"raw argument sentinel"}`}},
 		}}
 	case 2:
-		return &schema.Message{Role: schema.Assistant, Content: "接着保存结果。", ToolCalls: []schema.ToolCall{
+		return &schema.Message{Role: schema.Assistant, Content: "接着保存结果。", ReasoningContent: "second reasoning sentinel", ToolCalls: []schema.ToolCall{
 			{ID: "upstream-allowed", Type: "function", Function: schema.FunctionCall{Name: "file_write", Arguments: `{"path":"allowed.txt","content":"accepted"}`}},
 		}}
 	default:
-		return schema.AssistantMessage("完成。", nil)
+		return &schema.Message{Role: schema.Assistant, Content: "完成。", ReasoningContent: "final reasoning sentinel"}
 	}
 }
 
@@ -106,7 +106,7 @@ func (t countedProgressTool) InvokableRun(ctx context.Context, args string, opts
 	return t.InvokableTool.InvokableRun(ctx, args, opts...)
 }
 
-func newProgressTestFixture(t *testing.T, script *progressScriptModel) progressTestFixture {
+func newProgressTestFixture(t *testing.T, script model.ToolCallingChatModel) progressTestFixture {
 	t.Helper()
 	bus, db := newTestEnv(t)
 	workspace := t.TempDir()
@@ -145,6 +145,30 @@ func newProgressTestFixture(t *testing.T, script *progressScriptModel) progressT
 			ModelFactory: func(string, string) (model.ToolCallingChatModel, error) { return script, nil },
 		}),
 	}
+}
+
+type missingFileModel struct{ turn int }
+
+func (m *missingFileModel) WithTools([]*schema.ToolInfo) (model.ToolCallingChatModel, error) {
+	return m, nil
+}
+
+func (m *missingFileModel) Generate(context.Context, []*schema.Message, ...model.Option) (*schema.Message, error) {
+	return m.next(), nil
+}
+
+func (m *missingFileModel) Stream(context.Context, []*schema.Message, ...model.Option) (*schema.StreamReader[*schema.Message], error) {
+	return schema.StreamReaderFromArray([]*schema.Message{m.next()}), nil
+}
+
+func (m *missingFileModel) next() *schema.Message {
+	m.turn++
+	if m.turn == 1 {
+		return schema.AssistantMessage("先读取指定文件。", []schema.ToolCall{{
+			ID: "missing-read", Type: "function", Function: schema.FunctionCall{Name: "file_read", Arguments: `{"path":"missing.txt"}`},
+		}})
+	}
+	return schema.AssistantMessage("已收到文件不存在的结果，继续按可用信息处理。", nil)
 }
 
 type generatedProgressModel struct{ called bool }
@@ -214,6 +238,44 @@ func TestConversationProgressUsesSameBoundaryForNonStreamingADK(t *testing.T) {
 	}
 }
 
+func TestReadOnlyToolErrorDoesNotAbortRun(t *testing.T) {
+	fixture := newProgressTestFixture(t, &missingFileModel{})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, assistant, done, err := fixture.engine.Run(ctx, fixture.conversation.ID, "读取缺失文件", MakeModelRef("p", "m"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case outcome := <-done:
+		if outcome.Err != nil || outcome.Status != storage.StatusDone {
+			t.Fatalf("read-only tool error aborted the run: %+v", outcome)
+		}
+	case <-ctx.Done():
+		t.Fatal("run did not finish after the read-only tool error")
+	}
+	snapshot, err := fixture.messages.GetMessageProgress(ctx, fixture.conversation.ID, assistant.RunID, assistant.ID)
+	if err != nil || !snapshot.Finalized {
+		t.Fatalf("final progress = %+v, %v", snapshot, err)
+	}
+	var failedCall, finalText bool
+	for _, part := range snapshot.Parts {
+		if part.Kind == storage.ProgressPartToolBatch {
+			for _, call := range part.Calls {
+				if call.Name == "file_read" && call.State == storage.ProgressCallFailed {
+					failedCall = true
+				}
+			}
+		}
+		if part.Kind == storage.ProgressPartText && strings.Contains(part.Text, "继续按可用信息处理") {
+			finalText = true
+		}
+	}
+	if !failedCall || !finalText {
+		t.Fatalf("progress lost the failed call or final model response: %+v", snapshot.Parts)
+	}
+}
+
 func TestConversationProgressBatchPersistenceFailurePreventsDispatch(t *testing.T) {
 	fixture := newProgressTestFixture(t, &progressScriptModel{})
 	if _, err := fixture.db.SQL.Exec(`CREATE TRIGGER reject_progress_batch BEFORE INSERT ON message_progress_calls
@@ -250,7 +312,9 @@ func TestConversationProgressBatchPersistenceFailurePreventsDispatch(t *testing.
 					t.Fatalf("rejected batch invoked %d tools", count)
 				}
 				snapshot, err := fixture.messages.GetMessageProgress(ctx, fixture.conversation.ID, assistant.RunID, assistant.ID)
-				if err != nil || !snapshot.Finalized || len(snapshot.Parts) != 1 || snapshot.Parts[0].Text != "先读取并尝试写入。" {
+				if err != nil || !snapshot.Finalized || len(snapshot.Parts) != 2 ||
+					!snapshot.Parts[0].IsThinking || snapshot.Parts[0].Thinking != "first reasoning sentinel" ||
+					snapshot.Parts[1].Text != "先读取并尝试写入。" {
 					t.Fatalf("final progress after rejected batch = %+v, %v", snapshot, err)
 				}
 				return
@@ -336,16 +400,22 @@ func assertDurableProgress(t *testing.T, fixture progressTestFixture, owner stor
 	t.Helper()
 	ctx := context.Background()
 	snapshot, err := fixture.messages.GetMessageProgress(ctx, owner.ConversationID, owner.RunID, owner.MessageID)
-	if err != nil || len(snapshot.Parts) != 5 || !snapshot.Finalized || snapshot.Revision != revision {
+	if err != nil || len(snapshot.Parts) != 8 || !snapshot.Finalized || snapshot.Revision != revision {
 		t.Fatalf("unexpected persisted progress: %+v, %v; latest event revision %d", snapshot, err, revision)
 	}
-	for i, text := range []string{"先读取并尝试写入。", "接着保存结果。", "完成。"} {
-		part := snapshot.Parts[i*2]
-		if part.Kind != storage.ProgressPartText || part.Text != text || !part.Sealed || part.CommittedLength != int64(len(text)) {
-			t.Fatalf("text part %d: %+v", i, part)
+	texts := []string{"先读取并尝试写入。", "接着保存结果。", "完成。"}
+	thinking := []string{"first reasoning sentinel", "second reasoning sentinel", "final reasoning sentinel"}
+	for i, text := range texts {
+		thinkingPart := snapshot.Parts[i*3]
+		textPart := snapshot.Parts[i*3+1]
+		if !thinkingPart.IsThinking || thinkingPart.Thinking != thinking[i] || !thinkingPart.Sealed {
+			t.Fatalf("thinking part %d: %+v", i, thinkingPart)
+		}
+		if textPart.Kind != storage.ProgressPartText || textPart.IsThinking || textPart.Text != text || !textPart.Sealed || textPart.CommittedLength != int64(len(text)) {
+			t.Fatalf("text part %d: %+v", i, textPart)
 		}
 	}
-	first, second := snapshot.Parts[1], snapshot.Parts[3]
+	first, second := snapshot.Parts[2], snapshot.Parts[5]
 	if first.Kind != storage.ProgressPartToolBatch || second.Kind != storage.ProgressPartToolBatch || len(first.Calls) != 2 || len(second.Calls) != 1 {
 		t.Fatalf("incorrect tool grouping: %+v, %+v", first, second)
 	}
@@ -354,7 +424,7 @@ func assertDurableProgress(t *testing.T, fixture progressTestFixture, owner stor
 		t.Fatalf("unexpected guard receipts: %+v, %+v, %+v", read, denied, allowed)
 	}
 	data, err := json.Marshal(snapshot)
-	if err != nil || strings.Contains(string(data), "sentinel") || strings.Contains(string(data), "denied.txt") {
+	if err != nil || strings.Contains(string(data), "raw argument sentinel") || strings.Contains(string(data), "denied.txt") {
 		t.Fatalf("unsafe progress snapshot: %s, %v", data, err)
 	}
 	if got, err := os.ReadFile(filepath.Join(fixture.workspace, "allowed.txt")); err != nil || string(got) != "accepted" {

@@ -11,15 +11,23 @@
       :conversation-id="conversationId"
       :run-id="message.runId"
       :running="message.status === 'streaming'"
+      :message-status="message.status"
       :elapsed-ms="elapsedMs"
       @visibility-change="executionVisible = $event"
       @view-run="openRun"
     />
-    <div v-if="showStreamStatus || message.status === 'cancelled' || message.status === 'error' || usage" class="meta">
-      <span v-if="showStreamStatus" class="status streaming">生成中…</span>
-      <span v-else-if="message.status === 'cancelled'" class="status cancelled">已取消</span>
-      <span v-else-if="message.status === 'error'" class="status error">出错了</span>
-      <span v-if="usage" class="usage">{{ usage.inputTokens + usage.outputTokens }} tokens</span>
+    <MessageStatusLine
+      v-if="showOrderedStatusLine"
+      :state="executionState"
+      :thinking-only="thinkingOnly"
+      :elapsed-label="executionElapsedLabel"
+    />
+    <div v-if="showStreamStatus || (message.status === 'cancelled' && !ordered && !hasTimeline)" class="meta">
+      <span v-if="showStreamStatus" class="status streaming">
+        <LoadingRing />
+        <span>生成中…</span>
+      </span>
+      <span v-else-if="message.status === 'cancelled' && !ordered && !hasTimeline" class="status cancelled">已取消</span>
     </div>
 
     <div v-if="unmatchedApprovals.length || (ordered && messageTask?.status === 'needs_review')" class="message-conditions">
@@ -35,22 +43,45 @@
       </n-button>
     </div>
     <MessageProgress
-      v-if="ordered?.parts.length && conversationId"
+      v-if="ordered && (ordered.parts.length || hasVisibleThinking || subagentList.length) && conversationId"
       :parts="ordered.parts"
       :conversation-id="conversationId"
       :run-id="message.runId"
       :message-id="message.id"
       :needs-review="messageTask?.status === 'needs_review'"
-      @view-run="openRun(message.runId)"
+      :thinking-text="thinkingText"
+      :live-thinking-text="liveThinkingText"
+      :has-thinking="hasVisibleThinking"
+      :subagents="subagentList"
+      :status="message.status"
+      :running-title="runningTitle"
+      :tool-calls="toolList"
+      :allow-live-details="allowLiveToolDetails"
+      @view-run="openRun"
     />
     <div v-else-if="!ordered && hasText" class="content markdown-body" v-html="rendered"></div>
-    <div v-else-if="showStreamStatus" class="content-skeleton" aria-label="正在生成回答">
+    <div v-else-if="showStreamSkeleton" class="content-skeleton" aria-label="正在生成回答">
       <span></span><span></span><span></span>
     </div>
-    <span v-if="message.status === 'streaming' && hasText" class="stream-spinner" aria-hidden="true"></span>
+    <LoadingRing v-if="!ordered && message.status === 'streaming' && hasText && !showStreamStatus" class="stream-spinner" />
+    <div
+      v-if="ordered && message.status === 'streaming'"
+      class="running-indicator"
+      role="status"
+      :aria-label="thinkingOnly ? '正在思考' : '正在执行'"
+    >
+      <LoadingRing />
+      <span class="running-label">运行中</span>
+      <span v-if="executionElapsedLabel" class="running-separator">·</span>
+      <span v-if="executionElapsedLabel" class="running-time">{{ executionElapsedLabel }}</span>
+    </div>
 
-    <div v-if="message.status === 'error'" class="error-box">
-      <p>{{ errorText }}</p>
+    <div v-if="message.status === 'error'" class="error-box" role="alert">
+      <div class="error-heading">
+        <span class="error-icon"><Icon name="alert" /></span>
+        <strong>处理失败</strong>
+      </div>
+      <p class="error-message">{{ errorText }}</p>
     </div>
 
     <div v-if="hasBody" class="message-actions">
@@ -95,23 +126,32 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useMessage } from 'naive-ui'
+import { executionDuration, isMeasured } from '@/composables/observabilityFormat'
+import { countUniqueProgressCalls } from '@/composables/progressTools'
 import { renderMarkdown } from '@/composables/useMarkdown'
+import { runningActivityLabel } from '@/composables/toolPresentation'
+import { useConversationObservabilityStore } from '@/stores/conversationObservability'
 import ExecutionTimeline from './ExecutionTimeline.vue'
 import Icon from './Icon.vue'
+import LoadingRing from './LoadingRing.vue'
 import MessageProgress from './MessageProgress.vue'
+import MessageStatusLine from './MessageStatusLine.vue'
 import { useConversationStore } from '@/stores/conversation'
 import { useConversationTasksStore } from '@/stores/conversationTasks'
+import { useFullAccessStore } from '@/stores/fullAccess'
 import { useMessageProgressStore } from '@/stores/messageProgress'
 import { useWorkspaceStore } from '@/stores/workspace'
 import type { MessageDTO } from '@/api'
 
 const props = defineProps<{ message: MessageDTO; conversationId: string | null }>()
 const store = useConversationStore()
+const observability = useConversationObservabilityStore()
 const taskStore = useConversationTasksStore()
 const progressStore = useMessageProgressStore()
 const workspaceStore = useWorkspaceStore()
+const fullAccessStore = useFullAccessStore()
 const messageApi = useMessage()
 const streamState = computed(() => store.streaming[props.message.id])
 const ordered = computed(() => {
@@ -119,12 +159,41 @@ const ordered = computed(() => {
   if (!conversationId || !message.runId) return
   return progressStore.view({ conversationId, messageId: message.id, runId: message.runId })
 })
+const orderedToolCount = computed(() => countUniqueProgressCalls(ordered.value?.parts ?? []))
+type ExecutionState = 'running' | 'done' | 'error' | 'cancelled'
+
 const executionVisible = ref(false)
-const showStreamStatus = computed(() => props.message.status === 'streaming' && !executionVisible.value)
+const executionState = computed<ExecutionState>(() => {
+  if (props.message.status === 'streaming') return 'running'
+  if (props.message.status === 'error') return 'error'
+  if (props.message.status === 'cancelled') return 'cancelled'
+  return 'done'
+})
+const nowMs = ref(Date.now())
+let elapsedTimer: number | undefined
+
+function stopElapsedTimer(): void {
+  if (elapsedTimer !== undefined) window.clearInterval(elapsedTimer)
+  elapsedTimer = undefined
+}
+
+watch(() => props.message.status === 'streaming', (running) => {
+  stopElapsedTimer()
+  if (running) elapsedTimer = window.setInterval(() => { nowMs.value = Date.now() }, 1_000)
+}, { immediate: true })
+onBeforeUnmount(stopElapsedTimer)
+
 const elapsedMs = computed(() => {
   if (!props.message.runId) return undefined
   const metrics = store.getRunMetrics(props.conversationId, props.message.runId)
-  return metrics?.running ? undefined : metrics?.elapsedMs
+  if (metrics?.running) return Math.max(metrics.elapsedMs ?? 0, nowMs.value - metrics.startedAtMs)
+  const observed = observability.run
+  if (observed?.runId === props.message.runId && isMeasured(observed.elapsedMs)) return observed.elapsedMs
+  return metrics?.elapsedMs
+})
+const executionElapsedLabel = computed(() => {
+  const duration = executionDuration(elapsedMs.value)
+  return duration ? `${executionState.value === 'running' ? '已用时' : '用时'} ${duration}` : ''
 })
 
 // 流式时用 store buffer（rAF flush 后的内容），完成后用落库 parts
@@ -145,21 +214,41 @@ const hasText = computed(() => ordered.value
   : visibleText.test(rawText.value),
 )
 
-const thinkingText = computed(() => {
+const orderedThinkingText = computed(() => (ordered.value?.parts ?? []).map((part) => part.thinking ?? '').join(''))
+const liveThinkingText = computed(() => {
   const live = store.thinking[props.message.id]?.buffer ?? ''
-  return live || props.message.parts.filter((p) => p.type === 'thinking').map((p) => p.content).join('')
+  if (!live) return ''
+  if (orderedThinkingText.value && live.startsWith(orderedThinkingText.value)) return live.slice(orderedThinkingText.value.length)
+  return orderedThinkingText.value ? '' : live
 })
+const thinkingText = computed(() => orderedThinkingText.value || liveThinkingText.value ||
+  props.message.parts.filter((p) => p.type === 'thinking').map((p) => p.content).join(''))
 const hasVisibleThinking = computed(() => visibleText.test(thinkingText.value))
-
 const toolList = computed(() => store.toolCalls[props.message.id] ?? [])
 
 // 子智能体嵌套卡片（subagent_start/end 事件）
 const subagentList = computed(() => store.subagents[props.message.id] ?? [])
-const hasTimeline = computed(() => hasVisibleThinking.value || subagentList.value.length > 0 ||
-  (!ordered.value && (toolList.value.length > 0 || !!props.message.runId)),
+const hasOrderedExecutionSummary = computed(() => !!ordered.value &&
+  (orderedToolCount.value > 0 || hasVisibleThinking.value || subagentList.value.length > 0))
+const showOrderedStatusLine = computed(() => !!ordered.value && (
+  (props.message.status !== 'streaming' && hasOrderedExecutionSummary.value) ||
+  props.message.status === 'error' || props.message.status === 'cancelled' ||
+  (props.message.status === 'streaming' && !hasOrderedExecutionSummary.value)
+))
+const thinkingOnly = computed(() => hasVisibleThinking.value && orderedToolCount.value === 0 && subagentList.value.length === 0)
+const activeToolCall = computed(() => toolList.value.find((call) => call.status === 'running') ??
+  toolList.value.find((call) => call.status === 'pending'))
+const runningTitle = computed(() => activeToolCall.value
+  ? runningActivityLabel(activeToolCall.value.name, activeToolCall.value.input)
+  : liveThinkingText.value || thinkingOnly.value ? '正在思考' : '正在执行')
+const allowLiveToolDetails = computed(() => !fullAccessStore.runs.some((run) => run.runId === props.message.runId))
+const showStreamStatus = computed(() => props.message.status === 'streaming' && !ordered.value && !executionVisible.value)
+const showStreamSkeleton = computed(() => props.message.status === 'streaming' && !hasText.value &&
+  !hasVisibleThinking.value && orderedToolCount.value === 0 && subagentList.value.length === 0 && !executionVisible.value)
+const hasTimeline = computed(() => !ordered.value && (hasVisibleThinking.value || subagentList.value.length > 0 ||
+  toolList.value.length > 0 || !!props.message.runId),
 )
 
-const usage = computed(() => (props.message as any).usage)
 const unmatchedApprovals = computed(() => !ordered.value ? [] : store.pendingApprovals.filter((approval) =>
   approval.conversationId === props.conversationId && approval.runId === props.message.runId &&
   !ordered.value?.parts.some((part) => part.id === approval.progressBatchId &&
@@ -258,47 +347,59 @@ async function copyText() {
   border: none;
   border-radius: 0;
 }
-.meta { display: flex; align-items: center; gap: var(--w-space-2); margin-bottom: var(--w-space-2); min-height: 24px; }
+.meta { display: flex; align-items: center; gap: var(--w-space-2); margin-bottom: var(--w-space-1); min-height: 24px; }
 .message-conditions { display: flex; flex-wrap: wrap; gap: var(--w-space-1); margin-bottom: var(--w-space-1); }
 .status { font-size: var(--w-font-size-sm); }
-.status.streaming { color: var(--w-color-info); }
-.status.cancelled { color: var(--w-color-text-3); }
+.status.streaming {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--w-space-1);
+  min-height: 24px;
+  padding: 0 var(--w-space-2);
+  border-radius: var(--w-radius-sm);
+  background: var(--w-color-surface-2);
+  color: var(--w-color-text-2);
+  font-weight: 500;
+}
+.status.streaming .loading-ring { color: var(--w-color-info); }
+.status.cancelled { color: var(--w-color-text-2); }
 .status.error { color: var(--w-color-danger); }
-.usage { font-size: var(--w-font-size-sm); color: var(--w-color-text-3); font-family: var(--w-font-mono); }
 .message-actions {
   margin-top: var(--w-space-2);
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: flex-start;
-  gap: 2px;
-  opacity: 0.45;
-  transition: opacity 0.15s ease;
+  gap: var(--w-space-1);
 }
-.msg:hover .message-actions,
-.msg:focus-within .message-actions { opacity: 1; }
 .message-time {
   margin-right: var(--w-space-1);
-  color: var(--w-color-text-3);
+  color: var(--w-color-text-2);
   font-size: var(--w-font-size-sm);
   font-family: var(--w-font-mono);
 }
-.message-actions :deep(.n-button) { color: var(--w-color-text-3); }
+.message-actions :deep(.n-button) { min-width: 28px; min-height: 28px; color: var(--w-color-text-2); }
+.message-actions :deep(.w-icon) { font-size: 15px; }
 .message-actions :deep(.n-button:hover:not(:disabled)) { color: var(--w-color-primary); }
 .message-actions :deep(.n-button:disabled) { opacity: 0.35; }
 .content { font-size: var(--w-font-size-lg); line-height: var(--w-line-height); }
-.stream-spinner {
-  display: inline-block;
-  width: 12px;
-  height: 12px;
-  margin-left: 2px;
-  border: 1.5px solid var(--w-color-border);
-  border-top-color: var(--w-color-primary);
-  border-radius: 50%;
-  vertical-align: text-bottom;
-  animation: stream-spinner-turn 0.9s linear infinite;
+.stream-spinner { margin-left: var(--w-space-1); color: var(--w-color-primary); vertical-align: text-bottom; }
+.running-indicator {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--w-space-1);
+  min-height: 24px;
+  margin-top: var(--w-space-2);
+  padding: 0 var(--w-space-2);
+  border-radius: var(--w-radius-sm);
+  background: var(--w-color-surface-2);
+  color: var(--w-color-text-2);
+  font-size: var(--w-font-size-sm);
 }
-@keyframes stream-spinner-turn { to { transform: rotate(360deg); } }
+.running-indicator .loading-ring { color: var(--w-color-info); }
+.running-label { font-weight: 500; }
+.running-separator { color: var(--w-color-text-3); }
+.running-time { font-variant-numeric: tabular-nums; white-space: nowrap; }
 
 /* 流式无正文时的轻量骨架屏，避免留下空白卡片 */
 .content-skeleton {
@@ -321,13 +422,37 @@ async function copyText() {
   100% { background-position: 0 50%; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .stream-spinner,
   .content-skeleton span { animation: none; }
 }
-.msg.error .content { border-left: 3px solid var(--w-color-danger); padding-left: var(--w-space-3); }
 .error-box {
-  margin-top: var(--w-space-2); padding: var(--w-space-2) var(--w-space-3);
-  background: var(--w-color-surface-2); border-radius: var(--w-radius-sm);
-  color: var(--w-color-danger); font-size: var(--w-font-size-sm);
+  margin-top: var(--w-space-2);
+  padding: var(--w-space-3);
+  border: 1px solid var(--w-color-danger-border);
+  border-radius: var(--w-radius-md);
+  background: var(--w-color-danger-soft);
+}
+.error-heading {
+  display: flex;
+  align-items: center;
+  gap: var(--w-space-2);
+  color: var(--w-color-danger);
+  font-size: var(--w-font-size);
+}
+.error-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  flex-shrink: 0;
+  font-size: 16px;
+}
+.error-message {
+  margin: var(--w-space-1) 0 0 var(--w-space-6);
+  color: var(--w-color-text-2);
+  font-size: var(--w-font-size-sm);
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 </style>

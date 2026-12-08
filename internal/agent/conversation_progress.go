@@ -35,6 +35,13 @@ type progressText struct {
 	sealed    bool
 }
 
+type progressThinking struct {
+	id        string
+	displayed strings.Builder
+	offset    int64
+	sealed    bool
+}
+
 type requestedProgressCall struct {
 	name    string
 	batchID string
@@ -46,25 +53,28 @@ type requestedProgressCall struct {
 // conversationProgress is the single writer for projection ordering and the admission map during one Run.
 type conversationProgress struct {
 	adk.BaseChatModelAgentMiddleware
-	mu       sync.Mutex
-	repo     *storage.MessageRepo
-	owner    storage.ProgressOwner
-	finish   context.Context
-	notify   func(events.ConversationProgressChangedPayload)
-	stop     context.CancelCauseFunc
-	allowed  map[string]bool
-	texts    map[string]*progressText
-	active   *progressText
-	final    *progressText
-	timer    *time.Timer
-	timerGen uint64
-	calls    map[string]*requestedProgressCall
-	err      error
-	closed   bool
+	mu            sync.Mutex
+	repo          *storage.MessageRepo
+	owner         storage.ProgressOwner
+	finish        context.Context
+	notify        func(events.ConversationProgressChangedPayload)
+	stop          context.CancelCauseFunc
+	allowed       map[string]bool
+	texts         map[string]*progressText
+	active        *progressText
+	final         *progressText
+	timer         *time.Timer
+	timerGen      uint64
+	thinkings     map[string]*progressThinking
+	thinkingTimer *time.Timer
+	thinkingGen   uint64
+	calls         map[string]*requestedProgressCall
+	err           error
+	closed        bool
 }
 
 func newConversationProgress(repo *storage.MessageRepo, owner storage.ProgressOwner, finish context.Context, notify func(events.ConversationProgressChangedPayload), stop context.CancelCauseFunc) *conversationProgress {
-	return &conversationProgress{repo: repo, owner: owner, finish: finish, notify: notify, stop: stop, texts: make(map[string]*progressText)}
+	return &conversationProgress{repo: repo, owner: owner, finish: finish, notify: notify, stop: stop, texts: make(map[string]*progressText), thinkings: make(map[string]*progressThinking)}
 }
 
 func (p *conversationProgress) failure() error {
@@ -94,6 +104,103 @@ func (p *conversationProgress) turn(modelID string) *progressText {
 		p.texts[modelID] = text
 	}
 	return text
+}
+
+func (p *conversationProgress) thinkingTurn(modelID string) *progressThinking {
+	turn := p.thinkings[modelID]
+	if turn == nil {
+		turn = &progressThinking{id: uuid.NewString()}
+		p.thinkings[modelID] = turn
+	}
+	return turn
+}
+
+func (p *conversationProgress) stopThinkingTimerLocked() {
+	p.thinkingGen++
+	if p.thinkingTimer != nil {
+		p.thinkingTimer.Stop()
+		p.thinkingTimer = nil
+	}
+}
+
+func (p *conversationProgress) scheduleThinkingLocked() {
+	if p.thinkingTimer != nil {
+		return
+	}
+	gen := p.thinkingGen
+	p.thinkingTimer = time.AfterFunc(progressFlushDelay, func() {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		if p.closed || p.err != nil || gen != p.thinkingGen {
+			return
+		}
+		p.thinkingTimer = nil
+		for _, turn := range p.thinkings {
+			if !turn.sealed {
+				_ = p.flushThinkingLocked(turn, false)
+			}
+		}
+	})
+}
+
+func (p *conversationProgress) thinking(modelID, text string) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.err != nil {
+		return p.err
+	}
+	if modelID == "" {
+		return p.recordErrorLocked(errors.New("missing assistant model output identity"))
+	}
+	if !utf8.ValidString(text) {
+		return p.recordErrorLocked(errors.New("invalid assistant thinking encoding"))
+	}
+	turn := p.thinkingTurn(modelID)
+	if turn.sealed {
+		return nil
+	}
+	turn.displayed.WriteString(text)
+	if int64(turn.displayed.Len())-turn.offset >= progressFlushBytes {
+		return p.flushThinkingLocked(turn, false)
+	}
+	p.scheduleThinkingLocked()
+	return nil
+}
+
+func (p *conversationProgress) flushThinkingLocked(turn *progressThinking, seal bool) error {
+	p.stopThinkingTimerLocked()
+	text := turn.displayed.String()
+	if text == "" && !seal {
+		return nil
+	}
+	commit, err := p.repo.AppendProgressThinking(p.finish, p.owner, storage.ProgressThinkingInput{
+		PartID: turn.id, Text: text[turn.offset:], Offset: turn.offset, Seal: seal,
+	})
+	if err != nil {
+		return p.recordErrorLocked(err)
+	}
+	turn.offset = int64(len(text))
+	turn.sealed = seal
+	p.announce(commit, "")
+	return nil
+}
+
+func (p *conversationProgress) completeThinkingLocked(modelID, full string) error {
+	turn := p.thinkings[modelID]
+	if turn == nil {
+		if full == "" {
+			return nil
+		}
+		turn = p.thinkingTurn(modelID)
+	}
+	if full != "" {
+		if !strings.HasPrefix(full, turn.displayed.String()) {
+			return p.recordErrorLocked(errors.New("inconsistent assistant thinking output"))
+		}
+		turn.displayed.Reset()
+		turn.displayed.WriteString(full)
+	}
+	return p.flushThinkingLocked(turn, true)
 }
 
 func (p *conversationProgress) stopTimerLocked() {
@@ -217,6 +324,9 @@ func (p *conversationProgress) completeAssistant(ctx context.Context, message *s
 	if err := p.switchTextLocked(turn); err != nil {
 		return err
 	}
+	if err := p.completeThinkingLocked(modelID, message.ReasoningContent); err != nil {
+		return err
+	}
 	p.stopTimerLocked()
 	turn.sealed = true
 	turn.full = message.Content
@@ -287,6 +397,7 @@ func (p *conversationProgress) terminalTail() *storage.ProgressTextInput {
 	defer p.mu.Unlock()
 	p.closed = true
 	p.stopTimerLocked()
+	p.stopThinkingTimerLocked()
 	if p.final != nil {
 		return pendingProgressTail(p.final, p.final.full)
 	}

@@ -192,7 +192,7 @@ export const useMessageProgressStore = defineStore('messageProgress', () => {
       hasGap ||= gap || unplaced.length > 1
       if (suffix) {
         parts.push({
-          id, kind: 'text', text: suffix, ordinal: 0, revision: 0,
+          id, kind: 'text', text: suffix, thinking: '', ordinal: 0, revision: 0,
           committedLength: 0, sealed: false, breakBefore: false, calls: [],
         })
       }

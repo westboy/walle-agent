@@ -8,12 +8,17 @@
       :aria-controls="detailsId"
       @click="expanded = !expanded"
     >
-      <Icon :name="running ? 'activity' : failedCount ? 'alert' : 'list'" class="summary-icon" :class="{ 'is-running': running }" />
-      <span class="summary-title">{{ running ? '执行中' : '执行过程' }}</span>
+      <span class="disclosure-slot">
+        <Icon :name="expanded ? 'chevron-down' : 'chevron-right'" class="disclosure-icon" />
+      </span>
+      <span class="summary-title">{{ summaryTitle }}</span>
+      <span class="summary-status" :class="summaryState">
+        <LoadingRing v-if="summaryState === 'running'" />
+        <Icon v-else :name="summaryStatusIcon" class="summary-status-icon" />
+      </span>
+      <span v-if="elapsedTime" class="summary-time">{{ elapsedTime }}</span>
       <span v-if="summaryCounts" class="summary-count">{{ summaryCounts }}</span>
       <span v-if="failedCount" class="summary-failure">{{ failedCount }} 项失败</span>
-      <span v-if="elapsedTime" class="summary-time">{{ elapsedTime }}</span>
-      <Icon name="chevron-down" class="disclosure-icon" :class="{ expanded }" />
     </button>
 
     <div v-if="expanded" :id="detailsId" class="execution-details">
@@ -32,7 +37,7 @@
               <span v-if="step.path" class="step-path" :title="step.path">{{ step.path }}</span>
             </span>
             <span v-if="step.status" class="step-state" :class="step.status">{{ statusLabel(step.status) }}</span>
-            <Icon name="chevron-down" class="disclosure-icon" :class="{ expanded: openSteps.has(step.key) }" />
+            <Icon :name="openSteps.has(step.key) ? 'chevron-down' : 'chevron-right'" class="disclosure-icon" />
           </button>
           <div v-if="openSteps.has(step.key)" :id="`${detailsId}-step-${index}`" class="step-detail">
             <template v-if="step.key === 'thinking'">
@@ -51,9 +56,6 @@
         </li>
       </ol>
       <p v-if="!steps.length" class="step-empty">{{ historyLoading ? '正在读取执行记录…' : '暂无可查看的执行步骤' }}</p>
-      <button v-if="runId" type="button" class="detail-link" @click="emit('view-run', runId)">
-        查看执行详情
-      </button>
     </div>
   </section>
 </template>
@@ -61,13 +63,16 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, useId, useTemplateRef, watch, type ComputedRef } from 'vue'
 import { RunResultService, type RunEventDTO } from '@/api'
+import { executionDuration } from '@/composables/observabilityFormat'
 import type { SubagentState, ToolCallState } from '@/stores/conversation'
 import Icon from './Icon.vue'
+import LoadingRing from './LoadingRing.vue'
 
 const props = defineProps<{
   conversationId?: string | null
   runId?: string
   running?: boolean
+  messageStatus?: string
   elapsedMs?: number
   thinkingText?: string
   allowHistory?: boolean
@@ -265,12 +270,24 @@ const summaryCounts = computed(() => [
   subagents.value.length ? `${subagents.value.length} 个子任务` : '',
 ].filter(Boolean).join(' · ') || (hasThinking.value ? '思考记录' : ''))
 const failedCount = computed(() => steps.value.filter((step) => step.status === 'error').length)
+const summaryState = computed(() => {
+  if (props.running) return 'running'
+  if (props.messageStatus === 'error' || failedCount.value > 0) return 'error'
+  if (props.messageStatus === 'cancelled') return 'cancelled'
+  return 'done'
+})
+const summaryTitle = computed(() => {
+  if (summaryState.value === 'running') {
+    return hasThinking.value && !tools.value.length && !subagents.value.length ? '正在思考' : '正在执行'
+  }
+  return { done: '已完成', error: '执行失败', cancelled: '已停止' }[summaryState.value]
+})
+const summaryStatusIcon = computed(() => ({
+  done: 'check', error: 'alert', cancelled: 'square', running: 'activity',
+}[summaryState.value]))
 const elapsedTime = computed(() => {
-  const ms = props.elapsedMs
-  if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0) return ''
-  if (ms < 1_000) return `${Math.round(ms)} ms`
-  if (ms < 60_000) return `${(ms / 1_000).toFixed(1)} 秒`
-  return `${Math.floor(ms / 60_000)} 分 ${Math.floor(ms / 1_000) % 60} 秒`
+  const duration = executionDuration(props.elapsedMs)
+  return duration ? `${props.running ? '已用时' : '用时'} ${duration}` : ''
 })
 
 function stepState(status: ToolCallState['status'] | SubagentState['status']): StepState {
@@ -337,13 +354,13 @@ function collapseOnEscape(event: KeyboardEvent): void {
 }
 
 .execution-summary {
-  display: inline-flex;
+  display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: var(--w-space-1) var(--w-space-2);
-  padding: var(--w-space-1) var(--w-space-2);
-  min-height: 28px;
-  max-width: 100%;
+  width: 100%;
+  min-height: 32px;
+  padding: 0;
   color: var(--w-color-text-2);
 }
 
@@ -357,22 +374,35 @@ function collapseOnEscape(event: KeyboardEvent): void {
   outline-offset: -1px;
 }
 
-.summary-title { font-weight: 600; }
-.summary-icon { color: var(--w-color-agent); }
-.summary-icon.is-running { animation: execution-pulse 1.5s ease-in-out infinite; }
-@keyframes execution-pulse {
-  0%, 100% { opacity: .6; transform: scale(.94); }
-  50% { opacity: 1; transform: scale(1.08); }
+.summary-title { font-size: var(--w-font-size); font-weight: 600; }
+.disclosure-slot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  flex-shrink: 0;
 }
+.step-icon { font-size: 16px; flex-shrink: 0; }
+.summary-status {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+}
+.summary-status.running { color: var(--w-color-info); }
+.summary-status.done { color: var(--w-color-success); }
+.summary-status.error { color: var(--w-color-danger); }
+.summary-status.cancelled { color: var(--w-color-text-2); }
+.summary-status-icon { font-size: 14px; }
 .summary-failure, .step-state.error { color: var(--w-color-danger); }
-.summary-time { font-variant-numeric: tabular-nums; }
-.disclosure-icon { transition: transform .15s ease; }
-.disclosure-icon.expanded { transform: rotate(180deg); }
+.summary-time { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.disclosure-icon { font-size: 14px; flex-shrink: 0; }
 
 .execution-details {
-  margin: var(--w-space-1) 0 0 var(--w-space-2);
-  padding: 0 0 0 var(--w-space-2);
-  border-left: 1px solid var(--w-color-border);
+  margin: 0 0 var(--w-space-1) var(--w-space-6);
 }
 
 .step-list { margin: 0; padding: 0; list-style: none; }
@@ -382,20 +412,20 @@ function collapseOnEscape(event: KeyboardEvent): void {
   align-items: center;
   gap: var(--w-space-2);
   width: 100%;
-  min-height: 28px;
+  min-height: 32px;
   padding: var(--w-space-1) var(--w-space-2);
   color: var(--w-color-text-2);
 }
 
 .step-text { flex: 1; min-width: 0; display: flex; align-items: baseline; gap: var(--w-space-2); }
 .step-title, .step-path { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.step-title { font-weight: 500; }
+.step-title { font-size: var(--w-font-size); font-weight: 500; }
 .step-path { color: var(--w-color-text-3); }
 .step-state { flex-shrink: 0; white-space: nowrap; }
 .step-state.running, .step-state.pending { color: var(--w-color-info); }
 
 .step-detail {
-  margin: var(--w-space-1) var(--w-space-2) var(--w-space-2);
+  margin: var(--w-space-1) 0 var(--w-space-2);
   overflow: hidden;
   border: 1px solid var(--w-color-border);
   border-radius: var(--w-radius-sm);
@@ -420,12 +450,8 @@ function collapseOnEscape(event: KeyboardEvent): void {
 }
 .thinking-code { overscroll-behavior: contain; }
 .thinking-code:focus-visible { outline: 1px solid var(--w-color-primary); outline-offset: -1px; }
-.step-empty { margin: 0; padding: var(--w-space-2) var(--w-space-3); color: var(--w-color-text-2); }
-.step-actions { display: flex; flex-wrap: wrap; gap: var(--w-space-1); padding: var(--w-space-1) var(--w-space-2); }
-.detail-link { padding: var(--w-space-1) var(--w-space-2); color: var(--w-color-primary); }
+.step-empty { margin: 0; padding: var(--w-space-1) 0; color: var(--w-color-text-2); }
+.step-actions { display: flex; flex-wrap: wrap; gap: var(--w-space-1); padding: var(--w-space-1) 0; }
+.detail-link { padding: var(--w-space-1) 0; color: var(--w-color-primary); }
 
-@media (prefers-reduced-motion: reduce) {
-  .disclosure-icon { transition: none; }
-  .summary-icon.is-running { animation: none; }
-}
 </style>

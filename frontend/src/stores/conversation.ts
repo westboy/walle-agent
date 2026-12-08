@@ -62,6 +62,8 @@ export interface SubagentState {
   brief: string
   status: 'running' | 'done'
   summary?: string
+  progressBatchId?: string
+  progressCallId?: string
 }
 
 /** 对比槽位按影子会话关联事件，最终与后端结果对账。 */
@@ -330,6 +332,8 @@ export const useConversationStore = defineStore('conversation', () => {
           childConversationId: p.childConversationId ?? '',
           brief: p.brief ?? '',
           status: 'running',
+          progressBatchId: p.progressBatchId || undefined,
+          progressCallId: p.progressCallId || undefined,
         })
         subagents.value[ev.messageId] = list
         break
@@ -459,7 +463,6 @@ export const useConversationStore = defineStore('conversation', () => {
     if (foreground.value[conversationId]?.messageId === messageId) {
       delete foreground.value[conversationId]
     }
-    if (errMsg && activeId.value === conversationId) error.value = errMsg
     void reloadMessages(conversationId).catch((cause: unknown) => reportError(conversationId, cause))
   }
 

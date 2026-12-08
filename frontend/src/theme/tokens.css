@@ -49,6 +49,8 @@
   --w-color-success: #2EA44F;
   --w-color-warning: #D48806;
   --w-color-danger: #D4380D;
+  --w-color-danger-soft: #FFF6F3;
+  --w-color-danger-border: #F1B7A8;
   --w-color-info: #1677FF;
   --w-shell-bg: #FAFAFC;
   --w-chat-bg: var(--w-color-surface);
@@ -81,6 +83,8 @@
   --w-color-success: #4CC26A;
   --w-color-warning: #E5A63A;
   --w-color-danger: #F0603C;
+  --w-color-danger-soft: #35211D;
+  --w-color-danger-border: #6E382D;
   --w-color-info: #5B9BFF;
   --w-shell-bg: var(--w-color-surface);
   --w-chat-bg: var(--w-color-bg);

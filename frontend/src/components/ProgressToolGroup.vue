@@ -1,19 +1,21 @@
 <template>
-  <section class="progress-tools" data-progress-anchor @keydown.esc="onEscape">
+  <section class="progress-tools" :class="{ 'is-headless': !showHeader }" data-progress-anchor @keydown.esc="onEscape">
     <button
+      v-if="showHeader"
       ref="trigger"
       type="button"
       class="batch-trigger"
-      :aria-expanded="expanded"
-      :aria-controls="expanded ? panelId : undefined"
-      @click="expanded ? collapse() : expanded = true"
+      :aria-expanded="isExpanded"
+      :aria-controls="isExpanded ? panelId : undefined"
+      @click="toggleExpanded"
     >
-      <Icon :name="running ? 'activity' : 'list'" :class="{ 'batch-running': running }" />
+      <span class="batch-disclosure">
+        <Icon :name="isExpanded ? 'chevron-down' : 'chevron-right'" class="batch-chevron" />
+      </span>
       <strong>{{ summary }}</strong>
       <span v-for="state in counts" :key="state.status" class="batch-state" :data-status="state.status">
         {{ state.count }} {{ statusLabel(state.status) }}
       </span>
-      <Icon name="chevron-down" class="batch-chevron" :class="{ expanded }" />
     </button>
 
     <div v-if="waitingApprovals.length" class="batch-approvals">
@@ -25,7 +27,7 @@
         @click="conversation.showRunApproval(conversationId, runId, approval.toolCallId)"
       >查看审批 · {{ approval.toolName }}</button>
     </div>
-    <div v-if="expanded" :id="panelId" class="batch-panel">
+    <div v-if="isExpanded" :id="panelId" class="batch-panel">
       <ul v-if="calls.length" class="batch-calls">
         <li v-for="row in calls.slice(0, shown)" :key="row.key" class="batch-call">
           <button
@@ -34,31 +36,32 @@
             :aria-expanded="detailTarget === row.key"
             @click="detailTarget = detailTarget === row.key ? '' : row.key"
           >
-            <span class="call-name">{{ row.call.label || row.call.tool || '工具调用' }}</span>
+            <Icon :name="toolIconName(row.call.tool)" class="call-icon" />
+            <span class="call-name">{{ toolDisplayName(row.call.tool) }}</span>
+            <span v-if="callTarget(row.key)" class="call-target" :title="callTarget(row.key)">{{ callTarget(row.key) }}</span>
             <span v-if="reasonLabel(row.call.reason)" class="call-reason">{{ reasonLabel(row.call.reason) }}</span>
             <span class="batch-state" :data-status="displayStatus(row.call)">{{ statusLabel(displayStatus(row.call)) }}</span>
             <span v-if="row.call.durationMs != null" class="call-duration">{{ row.call.durationMs }} ms</span>
-            <Icon name="chevron-down" class="batch-chevron" :class="{ expanded: detailTarget === row.key }" />
+            <Icon :name="detailTarget === row.key ? 'chevron-down' : 'chevron-right'" class="batch-chevron" />
           </button>
           <div v-if="detailTarget === row.key" class="call-details" :aria-busy="detailLoading">
-            <p v-if="detailLoading" role="status">正在读取详情…</p>
+            <p v-if="detailLoading && !shownDetail" role="status">正在读取详情…</p>
+            <template v-else-if="shownDetail">
+              <div v-if="shownDetail.input && showDetailInput(opened)"><strong>参数</strong><pre>{{ shownDetail.input }}</pre></div>
+              <div v-if="shownDetail.output"><strong>结果</strong><pre>{{ shownDetail.output }}</pre></div>
+              <div v-if="shownDetail.error"><strong>错误</strong><pre>{{ shownDetail.error }}</pre></div>
+            </template>
             <div v-else-if="detailError" role="alert">
               <p>未能读取工具详情。</p>
               <button type="button" class="batch-link" @click="retryCounter++">重试</button>
             </div>
-            <template v-else-if="detail?.input || detail?.output || detail?.error">
-              <div v-if="detail.input"><strong>参数</strong><pre>{{ detail.input }}</pre></div>
-              <div v-if="detail.output"><strong>结果</strong><pre>{{ detail.output }}</pre></div>
-              <div v-if="detail.error"><strong>错误</strong><pre>{{ detail.error }}</pre></div>
-            </template>
-            <p v-else>这次调用未保存可查看的详情。</p>
+            <p v-else class="call-details-empty">这次调用没有可查看的已保存详情。历史运行需开启“运行轨迹记录”；完全访问运行不会保存原始参数和结果。</p>
           </div>
         </li>
       </ul>
       <button v-if="shown < calls.length" type="button" class="batch-link" @click="shown += pageSize">
         显示更多调用
       </button>
-      <button type="button" class="batch-link" @click="emit('view-run')">查看执行详情</button>
     </div>
   </section>
 </template>
@@ -66,21 +69,35 @@
 <script setup lang="ts">
 import { computed, ref, useId, watch } from 'vue'
 import { RunResultService, type ProgressCallDTO, type ProgressPartDTO, type ProgressToolDetailDTO } from '@/api'
-import { useConversationStore } from '@/stores/conversation'
+import { uniqueProgressCalls, type ProgressCallRow } from '@/composables/progressTools'
+import { liveToolCallFor, shortToolTarget, toolDisplayName, toolIconName, toolInputIsSummaryOnly, toolInputTarget } from '@/composables/toolPresentation'
+import { useConversationStore, type ToolCallState } from '@/stores/conversation'
 import Icon from './Icon.vue'
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   batches: ProgressPartDTO[]
   conversationId: string
   runId: string
   messageId: string
   needsReview: boolean
+  showHeader?: boolean
+  expanded?: boolean
+  toolCalls?: ToolCallState[]
+  toolCallIndexes?: Record<string, number>
+  allowLiveDetails?: boolean
+}>(), {
+  showHeader: true,
+  allowLiveDetails: true,
+})
+const emit = defineEmits<{
+  (e: 'toggle'): void
+  (e: 'collapse'): void
 }>()
-const emit = defineEmits<{ (e: 'view-run'): void }>()
 const conversation = useConversationStore()
 const panelId = useId()
 const trigger = ref<HTMLButtonElement>()
-const expanded = ref(false)
+const internalExpanded = ref(false)
+const isExpanded = computed(() => props.expanded ?? internalExpanded.value)
 const pageSize = 24
 const shown = ref(pageSize)
 const detailTarget = ref('')
@@ -90,25 +107,24 @@ const detailError = ref(false)
 const retryCounter = ref(0)
 const detailsByBatch = new Map<string, { revision: number; rows: ProgressToolDetailDTO[] }>()
 
-const calls = computed(() => {
-  const seen = new Set<string>()
-  return props.batches.flatMap((batch) => [...batch.calls].sort((a, b) => a.ordinal - b.ordinal)
-    .filter((call) => {
-      if (seen.has(call.id)) return false
-      seen.add(call.id)
-      return true
-    })
-    .map((call) => ({ key: batch.id + ':' + call.id, batchId: batch.id, revision: batch.revision, call })),
-  )
+const calls = computed(() => uniqueProgressCalls(props.batches))
+const liveCallByKey = computed(() => {
+  const used = new Map<string, number>()
+  const result = new Map<string, ToolCallState>()
+  for (const row of calls.value) {
+    const index = props.toolCallIndexes?.[row.key] ?? used.get(row.call.tool) ?? 0
+    used.set(row.call.tool, index + 1)
+    const live = liveToolCallFor(props.toolCalls, row.call.tool, index)
+    if (live) result.set(row.key, live)
+  }
+  return result
 })
-const running = computed(() => calls.value.some(({ call }) => call.status === 'running'))
-const executed = computed(() => calls.value.filter(({ call }) => call.started).length)
 const waitingApprovals = computed(() => conversation.pendingApprovals.filter((approval) =>
   approval.conversationId === props.conversationId && approval.runId === props.runId &&
   !!approval.progressBatchId && !!approval.progressCallId &&
   calls.value.some(({ batchId, call }) => batchId === approval.progressBatchId && call.id === approval.progressCallId),
 ))
-const summary = computed(() => executed.value ? '执行工具 ' + executed.value + ' 次' : '工具批次')
+const summary = computed(() => calls.value.length ? '执行工具 ' + calls.value.length + ' 次' : '工具批次')
 const counts = computed(() => {
   const statuses = ['waiting_approval', 'queued', 'running', 'failed', 'denied', 'not_executed', 'stopped', 'needs_review', 'unknown']
   return statuses.map((status) => ({
@@ -119,12 +135,34 @@ const counts = computed(() => {
 })
 const opened = computed(() => {
   const key = detailTarget.value
-  return expanded.value && key ? calls.value.find((row) => row.key === key) : undefined
+  return isExpanded.value && key ? calls.value.find((row) => row.key === key) : undefined
+})
+const shownDetail = computed<ProgressToolDetailDTO | undefined>(() => {
+  const saved = detail.value
+  const live = props.allowLiveDetails ? liveCallByKey.value.get(opened.value?.key ?? '') : undefined
+  const input = saved?.input || formatLiveInput(live?.input)
+  const rawOutput = saved?.output || live?.output || ''
+  const rawError = saved?.error || live?.error || ''
+  const wrappedFailure = rawOutput.includes('【工具调用失败】')
+  const output = wrappedFailure ? '' : rawOutput
+  const failure = rawError || (wrappedFailure ? rawOutput : '')
+  const error = friendlyToolFailure(failure, toolInputTarget(live?.input))
+  if (!input && !output && !error) return undefined
+  return { callId: saved?.callId || live?.toolCallId || '', input, output, error }
 })
 
 watch([() => props.conversationId, () => props.runId, () => props.messageId], () => {
-  collapse()
+  internalExpanded.value = false
+  detailTarget.value = ''
+  shown.value = pageSize
   detailsByBatch.clear()
+})
+
+watch(isExpanded, (value) => {
+  if (!value) {
+    detailTarget.value = ''
+    shown.value = pageSize
+  }
 })
 
 watch([() => opened.value?.key, () => opened.value?.revision, retryCounter], async (_, _previous, onCleanup) => {
@@ -157,17 +195,61 @@ watch([() => opened.value?.key, () => opened.value?.revision, retryCounter], asy
   }
 })
 
+function toggleExpanded(): void {
+  if (props.expanded !== undefined) {
+    emit('toggle')
+    return
+  }
+  internalExpanded.value = !internalExpanded.value
+}
+
 function collapse(): void {
-  expanded.value = false
+  if (props.expanded !== undefined) {
+    emit('collapse')
+    return
+  }
+  internalExpanded.value = false
   detailTarget.value = ''
   shown.value = pageSize
 }
 
 function onEscape(event: KeyboardEvent): void {
-  if (!expanded.value) return
+  if (!isExpanded.value || props.expanded !== undefined) return
   event.stopPropagation()
   collapse()
   trigger.value?.focus()
+}
+
+function formatLiveInput(input: unknown): string {
+  if (input == null) return ''
+  if (typeof input === 'string') return input
+  try {
+    return JSON.stringify(input, null, 2)
+  } catch {
+    return String(input)
+  }
+}
+
+function friendlyToolFailure(text: string, target: string): string {
+  if (!text) return ''
+  if (text.includes('文件不存在') && target) return `文件不存在: ${target}`
+  const marker = text.lastIndexOf('err=')
+  if (marker >= 0) {
+    const extracted = text.slice(marker + 4).split('\\n')[0].trim()
+    if (extracted) return extracted
+  }
+  return text.replace(/^【工具调用失败】[^:]+:\s*/, '').trim()
+}
+
+function callTarget(key: string): string {
+  const target = toolInputTarget(liveCallByKey.value.get(key)?.input)
+  return target ? shortToolTarget(target) : ''
+}
+
+function showDetailInput(row?: ProgressCallRow): boolean {
+  if (!row) return false
+  const live = liveCallByKey.value.get(row.key)
+  return !toolInputIsSummaryOnly(live?.input ?? shownDetail.value?.input)
 }
 
 function displayStatus(call: ProgressCallDTO): string {
@@ -217,29 +299,32 @@ function reasonLabel(reason: string): string {
   text-align: left;
   cursor: pointer;
 }
-.batch-trigger, .call-trigger { display: flex; flex-wrap: wrap; align-items: center; gap: var(--w-space-1) var(--w-space-2); max-width: 100%; min-height: 28px; padding: var(--w-space-1) var(--w-space-2); }
+.batch-trigger, .call-trigger { display: flex; flex-wrap: wrap; align-items: center; gap: var(--w-space-1) var(--w-space-2); width: 100%; max-width: 100%; min-height: 28px; padding: 0; }
+.batch-trigger { min-height: 32px; }
 .batch-trigger:hover, .call-trigger:hover, .batch-link:hover { background: var(--w-color-surface-2); color: var(--w-color-text); }
 .batch-trigger:focus-visible, .call-trigger:focus-visible, .batch-link:focus-visible { outline: 1px solid var(--w-color-primary); outline-offset: -1px; }
-.batch-chevron { margin-inline-start: auto; transition: transform .15s ease; }
-.batch-chevron.expanded { transform: rotate(180deg); }
+.batch-trigger strong { font-size: var(--w-font-size); }
+.batch-disclosure { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; flex-shrink: 0; }
+.batch-chevron { font-size: 14px; flex-shrink: 0; }
+.call-trigger .batch-chevron { margin-inline-start: 0; }
+.call-trigger .batch-state { margin-inline-start: auto; }
+.call-icon { flex-shrink: 0; font-size: 16px; color: var(--w-color-text-3); }
 .batch-state { white-space: nowrap; }
 .batch-state[data-status='running'], .batch-state[data-status='waiting_approval'] { color: var(--w-color-info); }
 .batch-state[data-status='failed'], .batch-state[data-status='unknown'], .batch-state[data-status='needs_review'], .batch-state[data-status='not_executed'], .batch-state[data-status='denied'] { color: var(--w-color-danger); }
-.batch-panel { margin-inline-start: var(--w-space-2); padding-inline-start: var(--w-space-2); border-inline-start: 1px solid var(--w-color-border); }
+.batch-panel { margin-inline-start: var(--w-space-6); }
+.progress-tools.is-headless .batch-panel,
+.progress-tools.is-headless .batch-approvals { margin-inline-start: 0; }
 .batch-calls { list-style: none; padding: 0; margin: 0; }
-.call-trigger { width: 100%; }
-.call-name { min-width: 0; overflow-wrap: anywhere; }
+.call-trigger { width: 100%; min-height: 32px; padding: var(--w-space-1) 0; }
+.call-name { min-width: 0; overflow-wrap: anywhere; font-size: var(--w-font-size); }
+.call-target { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--w-color-text-3); }
 .call-reason { min-width: 0; overflow-wrap: anywhere; color: var(--w-color-text-3); }
 .call-duration { font-variant-numeric: tabular-nums; white-space: nowrap; }
-.call-details { margin: var(--w-space-1) var(--w-space-2); padding: var(--w-space-2); border: 1px solid var(--w-color-border); border-radius: var(--w-radius-sm); }
-.call-details pre { max-height: 210px; overflow: auto; padding: var(--w-space-1); font: inherit; font-family: var(--w-font-mono); white-space: pre; }
+.call-details { margin: var(--w-space-1) 0 var(--w-space-2); padding: var(--w-space-2); border: 1px solid var(--w-color-border); border-radius: var(--w-radius-sm); }
+.call-details pre { max-height: 240px; overflow: auto; padding: var(--w-space-1); font: inherit; font-family: var(--w-font-mono); white-space: pre; }
+.call-details-empty { margin: 0; color: var(--w-color-text-2); line-height: 1.6; }
 .call-details > div + div { margin-top: var(--w-space-2); }
-.batch-link { min-height: 24px; padding: var(--w-space-1) var(--w-space-2); color: var(--w-color-primary); }
-.batch-approvals { display: flex; flex-wrap: wrap; margin-inline-start: var(--w-space-2); }
-.batch-running { animation: progress-pulse 1.5s ease-in-out infinite; }
-@keyframes progress-pulse { 0%, 100% { opacity: .65; } 50% { opacity: 1; } }
-@media (prefers-reduced-motion: reduce) {
-  .batch-chevron { transition: none; }
-  .batch-running { animation: none; }
-}
+.batch-link { min-height: 24px; padding: var(--w-space-1) 0; color: var(--w-color-primary); }
+.batch-approvals { display: flex; flex-wrap: wrap; margin-inline-start: var(--w-space-6); }
 </style>

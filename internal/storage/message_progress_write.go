@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 )
@@ -14,11 +15,11 @@ type progressPosition struct {
 	actionBoundary bool
 }
 
-const progressPositionColumns = `id,kind,ordinal,revision,committed_length,sealed,break_before,action_boundary`
+const progressPositionColumns = `id,kind,ordinal,revision,committed_length,sealed,break_before,action_boundary,is_thinking`
 
 func scanProgressPosition(row interface{ Scan(...any) error }) (*progressPosition, error) {
 	var p progressPosition
-	err := row.Scan(&p.ID, &p.Kind, &p.Ordinal, &p.Revision, &p.CommittedLength, &p.Sealed, &p.BreakBefore, &p.actionBoundary)
+	err := row.Scan(&p.ID, &p.Kind, &p.Ordinal, &p.Revision, &p.CommittedLength, &p.Sealed, &p.BreakBefore, &p.actionBoundary, &p.IsThinking)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -39,9 +40,9 @@ func readProgressPosition(ctx context.Context, q taskQueryer, messageID, partID 
 		WHERE message_id = ? AND id = ?`, messageID, partID))
 }
 
-func insertProgressPosition(ctx context.Context, tx *sql.Tx, messageID, partID, kind string, ordinal, revision int64, sealed, breakBefore bool) error {
+func insertProgressPosition(ctx context.Context, tx *sql.Tx, messageID, partID, kind string, ordinal, revision int64, sealed, breakBefore, isThinking bool) error {
 	_, err := tx.ExecContext(ctx, `INSERT INTO message_progress_parts
-		(id,message_id,kind,ordinal,revision,sealed,break_before) VALUES (?,?,?,?,?,?,?)`, partID, messageID, kind, ordinal, revision, sealed, breakBefore)
+		(id,message_id,kind,ordinal,revision,sealed,break_before,is_thinking) VALUES (?,?,?,?,?,?,?,?)`, partID, messageID, kind, ordinal, revision, sealed, breakBefore, isThinking)
 	return err
 }
 
@@ -104,7 +105,7 @@ func writeProgressText(ctx context.Context, tx *sql.Tx, messageID string, revisi
 		if err := sealProgressText(ctx, tx, last, revision); err != nil {
 			return nil, false, err
 		}
-		if err := insertProgressPosition(ctx, tx, messageID, input.PartID, ProgressPartText, ordinal, revision, false, false); err != nil {
+		if err := insertProgressPosition(ctx, tx, messageID, input.PartID, ProgressPartText, ordinal, revision, false, false, false); err != nil {
 			return nil, false, err
 		}
 		p = &progressPosition{ProgressPart: ProgressPart{ID: input.PartID, Kind: ProgressPartText, Ordinal: ordinal, Revision: revision}}
@@ -173,6 +174,170 @@ func insertProgressMessagePart(ctx context.Context, tx *sql.Tx, messageID, progr
 		VALUES (?,?,(SELECT COALESCE(MAX(seq),0)+1 FROM message_parts WHERE message_id = ?),?,?,?,?)`,
 		uuid.NewString(), messageID, messageID, typ, content, time.Now().UTC(), progressPartID)
 	return err
+}
+
+// AppendProgressThinking creates or appends an independent ordered thinking step for one model turn.
+func (r *MessageRepo) AppendProgressThinking(ctx context.Context, owner ProgressOwner, input ProgressThinkingInput) (*ProgressCommit, error) {
+	if !isProgressToken(input.PartID, 160) || !utf8.ValidString(input.Text) || input.Offset < 0 || input.Text == "" && !input.Seal {
+		return nil, ErrProgressConflict
+	}
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	progress, err := getWritableProgress(ctx, tx, owner)
+	if err != nil {
+		return nil, err
+	}
+	revision := progress.Revision + 1
+	p, err := readProgressPosition(ctx, tx, owner.MessageID, input.PartID)
+	if errors.Is(err, ErrNotFound) {
+		if input.Offset != 0 {
+			return nil, ErrProgressConflict
+		}
+		last, lastErr := lastProgressPosition(ctx, tx, owner.MessageID)
+		if lastErr != nil {
+			return nil, lastErr
+		}
+		ordinal := int64(1)
+		if last != nil {
+			if err := sealProgressText(ctx, tx, last, revision); err != nil {
+				return nil, err
+			}
+			ordinal = last.Ordinal + 1
+		}
+		if err := insertProgressPosition(ctx, tx, owner.MessageID, input.PartID, ProgressPartText, ordinal, revision, false, false, true); err != nil {
+			return nil, err
+		}
+		p = &progressPosition{ProgressPart: ProgressPart{ID: input.PartID, Kind: ProgressPartText, Ordinal: ordinal, Revision: revision, IsThinking: true}}
+	} else if err != nil {
+		return nil, err
+	}
+	if !p.IsThinking {
+		return nil, ErrProgressConflict
+	}
+	var existing string
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(GROUP_CONCAT(content,''),'') FROM (
+		SELECT content FROM message_parts WHERE progress_part_id = ? AND type = 'thinking' ORDER BY seq,id)`, input.PartID).Scan(&existing); err != nil {
+		return nil, err
+	}
+	end := input.Offset + int64(len(input.Text))
+	changed := false
+	replayed := false
+	switch {
+	case input.Offset < int64(len(existing)):
+		if end > int64(len(existing)) || existing[input.Offset:end] != input.Text {
+			return nil, ErrProgressConflict
+		}
+		replayed = true
+	case input.Offset > int64(len(existing)):
+		return nil, ErrProgressConflict
+	case input.Text != "":
+		if p.Sealed {
+			return nil, ErrProgressConflict
+		}
+		if err := insertProgressMessagePart(ctx, tx, owner.MessageID, input.PartID, PartThinking, input.Text); err != nil {
+			return nil, err
+		}
+		changed = true
+	}
+	if input.Seal && !p.Sealed {
+		if _, err := tx.ExecContext(ctx, `UPDATE message_progress_parts SET sealed = 1, revision = ? WHERE id = ?`, revision, input.PartID); err != nil {
+			return nil, err
+		}
+		p.Sealed, p.Revision = true, revision
+		changed = true
+	}
+	if changed {
+		if err := commitProgressRevision(ctx, tx, owner.MessageID, progress.Revision, false); err != nil {
+			return nil, err
+		}
+		progress.Revision = revision
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	commit := positionProgressCommit(p, progress.Revision)
+	commit.Replayed = replayed && !changed
+	return commit, nil
+}
+
+// LinkProgressThinking attaches one model turn's reasoning to its ordered text position.
+// A missing position is created for reasoning-only output, so no schema extension is required.
+func (r *MessageRepo) LinkProgressThinking(ctx context.Context, owner ProgressOwner, partID, text string, seal bool) (*ProgressCommit, error) {
+	if !isProgressToken(partID, 160) || !utf8.ValidString(text) || text == "" {
+		return nil, ErrProgressConflict
+	}
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	progress, err := getWritableProgress(ctx, tx, owner)
+	if err != nil {
+		return nil, err
+	}
+	revision := progress.Revision + 1
+	p, err := readProgressPosition(ctx, tx, owner.MessageID, partID)
+	if errors.Is(err, ErrNotFound) {
+		last, lastErr := lastProgressPosition(ctx, tx, owner.MessageID)
+		if lastErr != nil {
+			return nil, lastErr
+		}
+		ordinal := int64(1)
+		if last != nil {
+			if err := sealProgressText(ctx, tx, last, revision); err != nil {
+				return nil, err
+			}
+			ordinal = last.Ordinal + 1
+		}
+		if err := insertProgressPosition(ctx, tx, owner.MessageID, partID, ProgressPartText, ordinal, revision, seal, false, false); err != nil {
+			return nil, err
+		}
+		p = &progressPosition{ProgressPart: ProgressPart{ID: partID, Kind: ProgressPartText, Ordinal: ordinal, Revision: revision, Sealed: seal}}
+	} else if err != nil {
+		return nil, err
+	}
+	if p.Kind != ProgressPartText {
+		return nil, ErrProgressConflict
+	}
+	var existing string
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(GROUP_CONCAT(content,''),'') FROM (
+		SELECT content FROM message_parts WHERE progress_part_id = ? AND type = 'thinking' ORDER BY seq,id)`, partID).Scan(&existing); err != nil {
+		return nil, err
+	}
+	changed := false
+	replayed := false
+	if existing == "" {
+		if err := insertProgressMessagePart(ctx, tx, owner.MessageID, partID, PartThinking, text); err != nil {
+			return nil, err
+		}
+		changed = true
+	} else if existing != text {
+		return nil, ErrProgressConflict
+	} else {
+		replayed = true
+	}
+	if seal && !p.Sealed {
+		if _, err := tx.ExecContext(ctx, `UPDATE message_progress_parts SET sealed = 1, revision = ? WHERE id = ?`, revision, partID); err != nil {
+			return nil, err
+		}
+		p.Sealed, p.Revision = true, revision
+		changed = true
+	}
+	if changed {
+		if err := commitProgressRevision(ctx, tx, owner.MessageID, progress.Revision, false); err != nil {
+			return nil, err
+		}
+		progress.Revision = revision
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	commit := positionProgressCommit(p, progress.Revision)
+	commit.Replayed = replayed && !changed
+	return commit, nil
 }
 
 // RegisterProgressBatch seals preceding text and reserves the batch before any call may execute.
@@ -244,7 +409,7 @@ func (r *MessageRepo) RegisterProgressBatch(ctx context.Context, owner ProgressO
 	if err := sealProgressText(ctx, tx, previous, revision); err != nil {
 		return nil, err
 	}
-	if err := insertProgressPosition(ctx, tx, owner.MessageID, input.BatchID, ProgressPartToolBatch, ordinal, revision, true, breakBefore); err != nil {
+	if err := insertProgressPosition(ctx, tx, owner.MessageID, input.BatchID, ProgressPartToolBatch, ordinal, revision, true, breakBefore, false); err != nil {
 		return nil, err
 	}
 	if err := insertProgressMessagePart(ctx, tx, owner.MessageID, input.BatchID, ProgressPartToolBatch, ""); err != nil {

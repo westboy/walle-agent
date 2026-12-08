@@ -16,6 +16,17 @@ export function compactTokens(value: number | null | undefined): string {
   return isMeasured(value) ? compactFormatter.format(value) : ''
 }
 
+export function executionDuration(value: number | null | undefined): string {
+  if (!isMeasured(value)) return ''
+  if (value < 1_000) return `${Math.round(value)}ms`
+  const totalSeconds = Math.floor(value / 1_000)
+  if (totalSeconds < 60) return `${totalSeconds}s`
+  const minutes = Math.floor(totalSeconds / 60)
+  const seconds = totalSeconds % 60
+  if (minutes < 60) return `${minutes}m ${seconds}s`
+  return `${Math.floor(minutes / 60)}h ${minutes % 60}m ${seconds}s`
+}
+
 export function contextPercent(data: ObservabilityContext | null | undefined): number | undefined {
   if (!data || !isMeasured(data.inputTokens) || !isMeasured(data.windowTokens) || data.windowTokens === 0) return
   return data.inputTokens / data.windowTokens * 100

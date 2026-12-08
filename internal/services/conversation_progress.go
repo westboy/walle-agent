@@ -7,7 +7,7 @@ import (
 	"walle-agent/internal/storage"
 )
 
-// MessageProgressDTO 描述同一助手消息已提交的正文和工具批次顺序。
+// MessageProgressDTO 描述同一助手消息已提交的正文、思考和工具批次顺序。
 type MessageProgressDTO struct {
 	ConversationID string            `json:"conversationId"`
 	RunID          string            `json:"runId"`
@@ -18,11 +18,12 @@ type MessageProgressDTO struct {
 	Parts          []ProgressPartDTO `json:"parts"`
 }
 
-// ProgressPartDTO 是已提交的可见正文片段或工具批次。
+// ProgressPartDTO 是已提交的可见正文/思考片段或工具批次。
 type ProgressPartDTO struct {
 	ID              string            `json:"id"`
 	Kind            string            `json:"kind"`
 	Text            string            `json:"text"`
+	Thinking        string            `json:"thinking"`
 	Ordinal         int64             `json:"ordinal"`
 	Revision        int64             `json:"revision"`
 	CommittedLength int64             `json:"committedLength"`
@@ -149,11 +150,13 @@ func toMessageProgressDTO(progress *storage.MessageProgress) *MessageProgressDTO
 	}
 	for _, part := range progress.Parts {
 		kind := part.Kind
-		if kind == storage.ProgressPartToolBatch {
+		if part.IsThinking {
+			kind = "thinking"
+		} else if kind == storage.ProgressPartToolBatch {
 			kind = "tools"
 		}
 		item := ProgressPartDTO{
-			ID: part.ID, Kind: kind, Text: part.Text, Ordinal: part.Ordinal, Revision: part.Revision,
+			ID: part.ID, Kind: kind, Text: part.Text, Thinking: part.Thinking, Ordinal: part.Ordinal, Revision: part.Revision,
 			CommittedLength: part.CommittedLength, Sealed: part.Sealed, BreakBefore: part.BreakBefore,
 			Calls: make([]ProgressCallDTO, 0, len(part.Calls)),
 		}

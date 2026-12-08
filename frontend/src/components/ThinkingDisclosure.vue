@@ -1,0 +1,72 @@
+<template>
+  <section class="thinking-disclosure">
+    <button
+      type="button"
+      class="thinking-trigger"
+      :aria-expanded="expanded"
+      :aria-controls="panelId"
+      @click="expanded = !expanded"
+    >
+      <Icon name="brain" class="thinking-icon" />
+      <span class="thinking-title">思考</span>
+      <Icon :name="expanded ? 'chevron-down' : 'chevron-right'" class="thinking-chevron" />
+    </button>
+    <div v-if="expanded" :id="panelId" class="thinking-content">
+      <p v-if="truncated" class="thinking-note">流式显示最新片段，执行结束后可查看完整思考记录。</p>
+      <pre tabindex="0">{{ displayText }}</pre>
+    </div>
+  </section>
+</template>
+
+<script setup lang="ts">
+import { computed, ref, useId } from 'vue'
+import Icon from './Icon.vue'
+
+const props = defineProps<{
+  text: string
+  running?: boolean
+}>()
+const panelId = useId()
+const expanded = ref(false)
+const limit = 6_000
+const truncated = computed(() => !!props.running && props.text.length > limit)
+const displayText = computed(() => truncated.value ? props.text.slice(-limit) : props.text)
+</script>
+
+<style scoped>
+.thinking-disclosure { min-width: 0; }
+.thinking-trigger {
+  display: flex;
+  align-items: center;
+  gap: var(--w-space-2);
+  width: 100%;
+  min-height: 32px;
+  padding: var(--w-space-1) 0;
+  border: 0;
+  border-radius: var(--w-radius-sm);
+  background: transparent;
+  color: var(--w-color-text-2);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.thinking-trigger:hover { background: var(--w-color-surface-2); color: var(--w-color-text); }
+.thinking-trigger:focus-visible { outline: 1px solid var(--w-color-primary); outline-offset: 2px; }
+.thinking-icon { flex-shrink: 0; font-size: 16px; }
+.thinking-title { font-size: var(--w-font-size); font-weight: 500; }
+.thinking-chevron { margin-left: auto; flex-shrink: 0; font-size: 14px; }
+.thinking-content { margin: var(--w-space-1) 0 var(--w-space-2) 24px; }
+.thinking-content pre {
+  max-height: 240px;
+  margin: 0;
+  overflow: auto;
+  max-width: 75ch;
+  color: var(--w-color-text-2);
+  font-family: var(--w-font-family);
+  font-size: var(--w-font-size);
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.thinking-note { margin: 0 0 var(--w-space-1); color: var(--w-color-text-2); font-size: var(--w-font-size-sm); }
+</style>

@@ -61,6 +61,15 @@ func progressCallFrom(ctx context.Context) *toolCallProgress {
 	return call
 }
 
+// ProgressCallIdentityFromContext exposes the parent display slot to task tools.
+func ProgressCallIdentityFromContext(ctx context.Context) (ProgressCallIdentity, bool) {
+	call := progressCallFrom(ctx)
+	if call == nil {
+		return ProgressCallIdentity{}, false
+	}
+	return call.identity, true
+}
+
 func (p *toolCallProgress) update(state, reason string, duration *int64) error {
 	if p == nil {
 		return nil

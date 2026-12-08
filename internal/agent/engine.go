@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"strings"
 	"sync"
@@ -1031,6 +1032,7 @@ func (e *Engine) runADK(
 			return cancelRun()
 		}
 		result.StopReason = stopReason
+		log.Printf("[walle] run failed code=%s stop_reason=%s", code, stopReason)
 		notice := err.Error()
 		if stopReason == storage.RunStopIterationLimit {
 			code = "iteration_limit"
@@ -1396,6 +1398,12 @@ func (e *Engine) runADK(
 					timing.observe(chunk, time.Now())
 					if chunk.ReasoningContent != "" {
 						thinkBuf.WriteString(chunk.ReasoningContent)
+						if progress != nil {
+							if err := progress.thinking(modelOutputID, chunk.ReasoningContent); err != nil {
+								streamErr = err
+								break
+							}
+						}
 						emit(events.EventThinking, map[string]any{"text": chunk.ReasoningContent})
 					}
 					if chunk.Content != "" {
