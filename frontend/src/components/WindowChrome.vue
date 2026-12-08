@@ -179,12 +179,12 @@ onUnmounted(() => unsubscribers.forEach((unsubscribe) => unsubscribe()))
   background: transparent;
   color: var(--w-color-text);
   font: inherit;
-  font-size: 12px;
+  font-size: 14px;
   cursor: default;
 }
 .window-button:hover { background: var(--w-color-surface-2); }
 .window-button:active { background: var(--w-color-border); }
 .window-button:focus-visible { outline: 2px solid var(--w-color-text); outline-offset: -3px; }
-.window-button .w-icon { stroke-width: 1.2; }
+.window-button .w-icon { stroke-width: 1.6; }
 .window-close:hover, .window-close:active { background: var(--w-color-danger); color: #fff; }
 </style>

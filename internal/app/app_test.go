@@ -2,6 +2,8 @@ package app
 
 import (
 	"testing"
+
+	"github.com/wailsapp/wails/v3/pkg/application"
 )
 
 // TestNewAssemblesDependencies 覆盖装配契约（契约 §7.2 可测拆分）：
@@ -55,6 +57,29 @@ func TestResolveWorkspace(t *testing.T) {
 	}
 	if got := resolveWorkspace("/tmp/explicit"); got != "/tmp/explicit" {
 		t.Fatalf("explicit workspace = %q", got)
+	}
+}
+
+func TestInitialWindowSize(t *testing.T) {
+	tests := []struct {
+		name       string
+		screen     *application.Screen
+		wantWidth  int
+		wantHeight int
+	}{
+		{name: "桌面使用默认尺寸", screen: &application.Screen{WorkArea: application.Rect{Width: 1920, Height: 1040}}, wantWidth: 1440, wantHeight: 900},
+		{name: "小屏保留工作区余量", screen: &application.Screen{WorkArea: application.Rect{Width: 1366, Height: 728}}, wantWidth: 1229, wantHeight: 655},
+		{name: "不低于窗口最小尺寸", screen: &application.Screen{WorkArea: application.Rect{Width: 1000, Height: 650}}, wantWidth: 960, wantHeight: 600},
+		{name: "缺少屏幕信息使用默认尺寸", screen: nil, wantWidth: 1440, wantHeight: 900},
+		{name: "空工作区使用默认尺寸", screen: &application.Screen{}, wantWidth: 1440, wantHeight: 900},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			width, height := initialWindowSize(tt.screen)
+			if width != tt.wantWidth || height != tt.wantHeight {
+				t.Fatalf("initialWindowSize() = %dx%d, want %dx%d", width, height, tt.wantWidth, tt.wantHeight)
+			}
+		})
 	}
 }
 

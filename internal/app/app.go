@@ -61,6 +61,13 @@ type Options struct {
 	Workspace string
 }
 
+const (
+	initialWindowWidth  = 1440
+	initialWindowHeight = 900
+	minimumWindowWidth  = 960
+	minimumWindowHeight = 600
+)
+
 // App 是装配完成的应用：持有存储、总线、引擎、工具表、全部 Service 与后台服务句柄。
 type App struct {
 	db            *storage.DB
@@ -636,13 +643,16 @@ func (a *App) RunWithContext(ctx context.Context) (err error) {
 		}
 	}()
 
+	primaryScreen := app.Screen.GetPrimary()
+	width, height := initialWindowSize(primaryScreen)
 	options := application.WebviewWindowOptions{
 		Title:            "walle",
-		Width:            1280,
-		Height:           800,
-		MinWidth:         960,
-		MinHeight:        600,
+		Width:            width,
+		Height:           height,
+		MinWidth:         minimumWindowWidth,
+		MinHeight:        minimumWindowHeight,
 		BackgroundColour: application.NewRGB(22, 22, 23),
+		Screen:           primaryScreen,
 		URL:              "/",
 	}
 	if runtime.GOOS == "darwin" {
@@ -657,6 +667,23 @@ func (a *App) RunWithContext(ctx context.Context) (err error) {
 	}
 
 	return app.Run()
+}
+
+// initialWindowSize 使用与 Wails 窗口选项一致的 DIP 工作区，避免高分屏下混用物理像素。
+func initialWindowSize(screen *application.Screen) (int, int) {
+	if screen == nil {
+		return initialWindowWidth, initialWindowHeight
+	}
+	return fitInitialWindowDimension(initialWindowWidth, minimumWindowWidth, screen.WorkArea.Width),
+		fitInitialWindowDimension(initialWindowHeight, minimumWindowHeight, screen.WorkArea.Height)
+}
+
+func fitInitialWindowDimension(preferred, minimum, workArea int) int {
+	if workArea <= 0 {
+		return preferred
+	}
+	// 小屏保留约一成的桌面空间；极低分辨率仍与 MinWidth/MinHeight 保持一致。
+	return min(preferred, max(minimum, workArea*9/10))
 }
 
 func (a *App) startOperation(ctx context.Context, start func(context.Context) error) error {

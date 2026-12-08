@@ -181,13 +181,13 @@ async function closeTab(id: string): Promise<void> {
 }
 
 .tab-close {
-  width: 22px;
-  height: 22px;
+  width: 24px;
+  height: 24px;
   margin-right: 2px;
-  opacity: .7;
+  opacity: .8;
 }
 
-.tab-close .w-icon { font-size: 11px; }
+.tab-close .w-icon { font-size: 14px; }
 .workspace-action {
   width: 26px;
   height: 26px;
