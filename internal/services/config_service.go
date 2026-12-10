@@ -3,6 +3,8 @@ package services
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"time"
 
 	"walle-agent/internal/agent"
@@ -42,17 +44,28 @@ type (
 	}
 )
 
+type configProviderRegistry interface {
+	Reload(context.Context) error
+	Invalidate(string)
+	TestConnection(context.Context, string) error
+}
+
 // ConfigService Provider 与设置管理 API。
 type ConfigService struct {
-	repo       *storage.ProviderRepo
-	settings   *storage.SettingsRepo
-	presetRepo *storage.PresetRepo
-	registry   *provider.Registry
+	repo              *storage.ProviderRepo
+	settings          *storage.SettingsRepo
+	presetRepo        *storage.PresetRepo
+	registry          configProviderRegistry
+	setProviderKey    func(string, string) error
+	deleteProviderKey func(string) error
 }
 
 // NewConfigService 创建 ConfigService。
-func NewConfigService(repo *storage.ProviderRepo, settings *storage.SettingsRepo, presetRepo *storage.PresetRepo, registry *provider.Registry) *ConfigService {
-	return &ConfigService{repo: repo, settings: settings, presetRepo: presetRepo, registry: registry}
+func NewConfigService(repo *storage.ProviderRepo, settings *storage.SettingsRepo, presetRepo *storage.PresetRepo, registry configProviderRegistry) *ConfigService {
+	return &ConfigService{
+		repo: repo, settings: settings, presetRepo: presetRepo, registry: registry,
+		setProviderKey: secret.SetProviderKey, deleteProviderKey: secret.DeleteProviderKey,
+	}
 }
 
 // toProviderDTO 转换存储形态为 DTO；API Key 只以 hasKey 布尔透出，绝不下发明文。
@@ -116,6 +129,13 @@ func (s *ConfigService) SaveProvider(in ProviderInput) (*ProviderDTO, error) {
 		ID: in.ID, Type: in.Type, Name: in.Name, BaseURL: in.BaseURL,
 		ModelsJSON: modelsJSON, Enabled: in.Enabled,
 	}
+	var previous *storage.Provider
+	if p.ID != "" {
+		previous, err = s.repo.Get(ctx, p.ID)
+		if err != nil {
+			return nil, err
+		}
+	}
 	if p.ID == "" {
 		if err := s.repo.Create(ctx, p); err != nil {
 			return nil, err
@@ -126,23 +146,50 @@ func (s *ConfigService) SaveProvider(in ProviderInput) (*ProviderDTO, error) {
 		}
 	}
 	if in.APIKey != "" {
-		if err := secret.SetProviderKey(p.ID, in.APIKey); err != nil {
-			return nil, err
+		if err := s.setProviderKey(p.ID, in.APIKey); err != nil {
+			restoreErr := s.restoreProvider(ctx, previous, p.ID)
+			if restoreErr != nil {
+				s.registry.Invalidate(p.ID)
+			}
+			return nil, errors.Join(fmt.Errorf("保存 Provider 密钥: %w", err), restoreErr)
 		}
 	}
-	s.registry.Reload(ctx)
+	if err := s.registry.Reload(ctx); err != nil {
+		s.registry.Invalidate(p.ID)
+		return nil, fmt.Errorf("刷新 Provider 缓存: %w", err)
+	}
 	return toProviderDTO(p)
 }
 
-// DeleteProvider 删除 Provider 及其 Keychain 条目。
-// DeleteProvider 删除 Provider 并同步清除 Keychain 条目。
+// DeleteProvider 删除 Provider 并同步清除 Keychain；失败时恢复记录或使旧缓存失效。
 func (s *ConfigService) DeleteProvider(id string) error {
-	if err := s.repo.Delete(context.Background(), id); err != nil {
+	ctx := context.Background()
+	previous, err := s.repo.Get(ctx, id)
+	if err != nil {
 		return err
 	}
-	secret.DeleteProviderKey(id)
-	s.registry.Reload(context.Background())
+	if err := s.repo.Delete(ctx, id); err != nil {
+		return err
+	}
+	if err := s.deleteProviderKey(id); err != nil {
+		restoreErr := s.repo.Create(ctx, previous)
+		if restoreErr != nil {
+			s.registry.Invalidate(id)
+		}
+		return errors.Join(fmt.Errorf("删除 Provider 密钥: %w", err), restoreErr)
+	}
+	if err := s.registry.Reload(ctx); err != nil {
+		s.registry.Invalidate(id)
+		return fmt.Errorf("刷新 Provider 缓存: %w", err)
+	}
 	return nil
+}
+
+func (s *ConfigService) restoreProvider(ctx context.Context, previous *storage.Provider, id string) error {
+	if previous == nil {
+		return s.repo.Delete(ctx, id)
+	}
+	return s.repo.Update(ctx, previous)
 }
 
 // TestProvider 测试连通性。
