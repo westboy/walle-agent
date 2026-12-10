@@ -91,7 +91,7 @@
             size="tiny"
             type="primary"
             :disabled="!taskStore.currentRevision(messageTask)"
-            @click="emitTaskAction(messageTask.recovery.primaryAction)"
+            @click="emitPrimaryTaskAction"
           >{{ taskPrimaryLabel(messageTask) }}</n-button>
           <n-button
             v-if="messageTask.recovery.primaryAction !== 'view_run' && messageTask.recovery.allowedActions.includes('view_run')"
@@ -343,14 +343,15 @@ const formattedTime = computed(() => {
 })
 
 const feedbackKey = `walle:feedback:${props.message.id}`
-const feedback = ref<'up' | 'down' | null>(() => {
+function readFeedback(): 'up' | 'down' | null {
   try {
     const value = localStorage.getItem(feedbackKey)
     return value === 'up' || value === 'down' ? value : null
   } catch {
     return null
   }
-})
+}
+const feedback = ref<'up' | 'down' | null>(readFeedback())
 
 function toggleFeedback(value: 'up' | 'down') {
   feedback.value = feedback.value === value ? null : value
@@ -381,6 +382,15 @@ function emitTaskAction(action: TaskAction): void {
   const task = messageTask.value
   if (!task || !taskStore.currentRevision(task)) return
   emit('task-action', action, task)
+}
+
+const taskActionValues = new Set<TaskAction>([
+  'continue', 'supplement', 'review', 'recheck', 'view_run', 'view_plan', 'view_goal', 'open_settings', 'end',
+])
+
+function emitPrimaryTaskAction(): void {
+  const action = messageTask.value?.recovery.primaryAction as TaskAction | undefined
+  if (action && taskActionValues.has(action)) emitTaskAction(action)
 }
 
 // 复制整条回答的纯文本（代码块复制由 useMarkdown 的全局委托处理）

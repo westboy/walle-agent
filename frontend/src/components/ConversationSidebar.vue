@@ -96,7 +96,7 @@
               <p v-else-if="row.kind === 'empty-project'" class="project-empty">暂无对话</p>
               <p v-else-if="row.kind === 'empty-dialogues'" class="project-empty">暂无对话</p>
 
-              <div v-else class="conv-item" :class="{ active: row.conversation.id === activeId, 'in-project': row.inProject }">
+              <div v-else-if="row.kind === 'conversation'" class="conv-item" :class="{ active: row.conversation.id === activeId, 'in-project': row.inProject }">
                 <button
                   type="button"
                   class="conv-select"

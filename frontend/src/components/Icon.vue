@@ -13,9 +13,8 @@
     aria-hidden="true"
   >
     <template v-for="(d, i) in paths" :key="i">
-      <path v-if="typeof d === 'string'" :d="d" />
-      <circle v-else-if="d.circle" :cx="d.circle[0]" :cy="d.circle[1]" :r="d.circle[2]" />
-      <path v-else :d="d.d" />
+      <path v-if="isPath(d)" :d="pathData(d)" />
+      <circle v-else-if="isCircle(d)" :cx="circleData(d)[0]" :cy="circleData(d)[1]" :r="circleData(d)[2]" />
     </template>
   </svg>
 </template>
@@ -23,7 +22,26 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 
-const PATHS: Record<string, (string | { d: string } | { circle: [number, number, number] })[]> = {
+type IconPath = string | { d: string }
+type IconCircle = { circle: [number, number, number] }
+
+function isPath(value: IconPath | IconCircle): value is IconPath {
+  return typeof value === 'string' || 'd' in value
+}
+
+function isCircle(value: IconPath | IconCircle): value is IconCircle {
+  return !isPath(value)
+}
+
+function pathData(value: IconPath): string {
+  return typeof value === 'string' ? value : value.d
+}
+
+function circleData(value: IconCircle): [number, number, number] {
+  return value.circle
+}
+
+const PATHS: Record<string, (IconPath | IconCircle)[]> = {
   plus: ['M12 5v14', 'M5 12h14'],
   chat: ['M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z', 'M8 9h8', 'M8 13h5'],
   'chat-plus': ['M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z', 'M12 7v6', 'M9 10h6'],
@@ -92,8 +110,7 @@ const PATHS: Record<string, (string | { d: string } | { circle: [number, number,
   'expand-all': ['M7 10l5-5 5 5', 'M7 14l5 5 5-5'],
   'collapse-all': ['M7 4l5 5 5-5', 'M7 20l5-5 5 5'],
   git: ['M6 3v12', { circle: [6, 18, 3] }, { circle: [18, 6, 3] }, 'M18 9v9', 'M15 6h6'],
-  layers: ['M12 2L2 7l10 5 10-5z', 'M2 12l10 5 10-5', 'M2 17l10 5 10-5'],
-  eye: ['M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z', '{ circle: [12, 12, 3] }'],
+  eye: ['M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z', { circle: [12, 12, 3] }],
 }
 
 const props = defineProps<{ name: keyof typeof PATHS | string }>()

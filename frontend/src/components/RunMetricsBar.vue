@@ -154,7 +154,7 @@ const items = computed<MetricItem[]>(() => {
     })
   }
   if (isMeasured(metrics?.totalTokens)) {
-    const breakdown = []
+    const breakdown: string[] = []
     if (isMeasured(metrics.inputTokens)) breakdown.push(`输入 ${numbers.format(metrics.inputTokens)}`)
     if (isMeasured(metrics.outputTokens)) breakdown.push(`输出 ${numbers.format(metrics.outputTokens)}`)
     result.push({

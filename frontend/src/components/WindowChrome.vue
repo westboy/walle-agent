@@ -59,7 +59,8 @@
 
 <script setup lang="ts">
 import { computed, h, onMounted, onUnmounted, ref, shallowRef } from 'vue'
-import { useMessage, type DropdownThemeOverrides } from 'naive-ui'
+import { useMessage } from 'naive-ui'
+import type { DropdownThemeOverrides } from 'naive-ui/es/dropdown/styles/light.js'
 import { Browser, Dialogs, Events, System, Window } from '../api'
 import { sidebarVisible, toggleSidebar } from '../composables/useSidebarVisibility'
 import {

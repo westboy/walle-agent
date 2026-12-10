@@ -12,7 +12,7 @@
 <script setup lang="ts">
 import Icon from './Icon.vue'
 
-defineProps<{ icon?: string; title: string; description?: string }>()
+withDefaults(defineProps<{ icon?: string; title: string; description?: string }>(), { icon: 'file' })
 </script>
 
 <style scoped>

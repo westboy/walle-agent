@@ -1,4 +1,5 @@
 import { ref } from 'vue'
+import type { SettingsCategory } from './useSettingsDialog'
 import type { ConversationTaskDTO } from '@/api'
 import { useConversationStore } from '@/stores/conversation'
 import { useConversationTasksStore, type TaskResumeTarget } from '@/stores/conversationTasks'
@@ -12,7 +13,7 @@ interface TaskActionsOptions {
   approvalMode: () => string
   focusComposer: () => Promise<void>
   locateSource: (task: ConversationTaskDTO) => Promise<void>
-  openSettings: (section: string) => void
+  openSettings: (section: SettingsCategory) => void
 }
 
 export function useTaskActions(options: TaskActionsOptions) {
