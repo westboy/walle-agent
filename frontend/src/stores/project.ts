@@ -8,6 +8,8 @@ export const useProjectStore = defineStore('project', () => {
   const loading = ref(false)
   const expanded = ref<Set<string>>(new Set())
   const openProjects = computed(() => projects.value.filter((project) => !project.closed))
+  const allExpanded = computed(() => openProjects.value.length > 0
+    && openProjects.value.every((project) => expanded.value.has(project.id)))
   let loaded = false
   let pending: {
     includeClosed: boolean
@@ -102,5 +104,14 @@ export const useProjectStore = defineStore('project', () => {
     else expanded.value.add(projectID)
   }
 
-  return { projects, openProjects, loading, expanded, load, ensureLoaded, upsert, open, chooseAndOpen, createConversation, bindConversation, chooseAndBind, rename, close, toggle }
+  function toggleAll(): void {
+    const collapse = allExpanded.value
+    // 只改变当前可见项目，避免批量操作抹掉已关闭项目的独立展开状态。
+    for (const project of openProjects.value) {
+      if (collapse) expanded.value.delete(project.id)
+      else expanded.value.add(project.id)
+    }
+  }
+
+  return { projects, openProjects, loading, expanded, allExpanded, load, ensureLoaded, upsert, open, chooseAndOpen, createConversation, bindConversation, chooseAndBind, rename, close, toggle, toggleAll }
 })

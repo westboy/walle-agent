@@ -34,6 +34,7 @@ import { useRouter } from 'vue-router'
 import { useNaiveTheme } from './theme/naive'
 import { useTheme } from './composables/useTheme'
 import { toggleSidebar } from './composables/useSidebarVisibility'
+import { useSidebarSections } from './composables/useSidebarSections'
 import { useSettingsDialog, type SettingsCategory } from './composables/useSettingsDialog'
 import { useCommandPalette, type PaletteAction } from './composables/useCommandPalette'
 import { dialogueDisplayTitle } from './composables/dialogueLabels'
@@ -53,6 +54,7 @@ import WindowChrome from './components/WindowChrome.vue'
 const { theme, themeOverrides } = useNaiveTheme()
 const router = useRouter()
 const { toggle: toggleTheme } = useTheme()
+const { expandProjects, expandDialogues } = useSidebarSections()
 const { open: openSettings } = useSettingsDialog()
 const palette = useCommandPalette()
 const convStore = useConversationStore()
@@ -67,12 +69,18 @@ const openTasks = () => router.push({ name: 'tasks' })
 async function createConversation(): Promise<void> {
   if (!configStore.hasProvider()) return
   const conversation = await convStore.createConversation(configStore.defaultModelRef)
-  if (conversation) await openChat()
+  if (conversation) {
+    expandDialogues()
+    await openChat()
+  }
 }
 
 async function addProject(): Promise<void> {
   const project = await projectStore.chooseAndOpen()
-  if (project) projectStore.expanded.add(project.id)
+  if (project) {
+    projectStore.expanded.add(project.id)
+    expandProjects()
+  }
 }
 
 const windowMenuActions = {

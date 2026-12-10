@@ -21,83 +21,108 @@
     </div>
 
     <section class="conversation-section" aria-label="项目与对话">
-      <div class="conversation-header">
-        <h2 class="section-label">项目</h2>
-        <div class="conversation-controls">
-          <button type="button" class="project-add" title="添加项目" aria-label="添加项目" @click="onAddProject">
-            <Icon name="plus" aria-hidden="true" />
-          </button>
-        </div>
-      </div>
-
       <div ref="conversationScrollEl" class="conversation-scroll" @scroll.passive="onConversationScroll">
-        <template v-for="row in sidebarRows" :key="sidebarRowKey(row)">
-          <div v-if="row.kind === 'project'" class="project-row">
+        <section v-for="group in sidebarGroups" :key="group.key" class="sidebar-group" :aria-label="group.label">
+          <div class="section-heading">
+            <h2 class="section-title">
+              <button
+                type="button"
+                class="section-toggle"
+                :aria-label="`${group.collapsed ? '展开' : '折叠'}${group.label}分区`"
+                :aria-expanded="!group.collapsed"
+                :aria-controls="`sidebar-${group.key}-content`"
+                @click="toggleSection(group.key)"
+              >
+                <Icon name="chevron-down" class="section-chevron" :class="{ collapsed: group.collapsed }" aria-hidden="true" />
+                <span>{{ group.label }}</span>
+              </button>
+            </h2>
+            <button
+              v-if="group.key === 'projects'"
+              type="button"
+              class="project-add"
+              :title="toggleAllProjectsLabel"
+              :aria-label="toggleAllProjectsLabel"
+              aria-controls="sidebar-projects-content"
+              :disabled="projectStore.loading || !projectStore.openProjects.length"
+              @click="toggleAllProjects"
+            >
+              <Icon :name="projectStore.allExpanded ? 'collapse-all' : 'expand-all'" aria-hidden="true" />
+            </button>
             <button
               type="button"
-              class="project-main"
-              :title="row.project.path"
-              :aria-expanded="projectStore.expanded.has(row.project.id)"
-              @click="projectStore.toggle(row.project.id)"
+              class="project-add"
+              :title="group.addLabel"
+              :aria-label="group.addLabel"
+              :disabled="group.key === 'dialogues' && !canCreate"
+              @click="group.key === 'projects' ? onAddProject() : onNew()"
             >
-              <Icon name="chevron-down" class="project-chevron" :class="{ collapsed: !projectStore.expanded.has(row.project.id) }" aria-hidden="true" />
-              <Icon name="folder" class="project-folder" aria-hidden="true" />
-              <span class="project-name">{{ row.project.name }}</span>
-            </button>
-            <button
-              type="button"
-              class="project-action"
-              title="从项目新建对话"
-              :aria-label="`从项目 ${row.project.name} 新建对话`"
-              :disabled="!canCreate"
-              @click="onNewProjectConversation(row.project)"
-            >
-              <Icon name="plus" aria-hidden="true" />
-            </button>
-            <n-dropdown trigger="click" :options="projectMenuOptions" @select="(key) => onProjectMenu(key, row.project)">
-              <n-button quaternary size="tiny" class="more" :aria-label="`项目 ${row.project.name} 的操作`">
-                <template #icon><Icon name="dots" aria-hidden="true" /></template>
-              </n-button>
-            </n-dropdown>
-          </div>
-
-          <div v-else-if="row.kind === 'dialogue-heading'" class="dialogue-heading">
-            <h3 class="group-label">对话</h3>
-            <button type="button" class="project-action" title="新建对话" aria-label="新建对话" :disabled="!canCreate" @click="onNew">
-              <Icon name="plus" aria-hidden="true" />
+              <Icon :name="group.key === 'projects' ? 'folder-plus' : 'chat-plus'" aria-hidden="true" />
             </button>
           </div>
+          <div :id="`sidebar-${group.key}-content`" v-show="!group.collapsed">
+            <template v-for="row in group.rows" :key="sidebarRowKey(row)">
+              <div v-if="row.kind === 'project'" class="project-row">
+                <button
+                  type="button"
+                  class="project-main"
+                  :title="row.project.path"
+                  :aria-expanded="projectStore.expanded.has(row.project.id)"
+                  @click="projectStore.toggle(row.project.id)"
+                >
+                  <Icon name="chevron-down" class="project-chevron" :class="{ collapsed: !projectStore.expanded.has(row.project.id) }" aria-hidden="true" />
+                  <Icon name="folder" class="project-folder" aria-hidden="true" />
+                  <span class="project-name">{{ row.project.name }}</span>
+                </button>
+                <button
+                  type="button"
+                  class="project-action"
+                  title="从项目新建对话"
+                  :aria-label="`从项目 ${row.project.name} 新建对话`"
+                  :disabled="!canCreate"
+                  @click="onNewProjectConversation(row.project)"
+                >
+                  <Icon name="chat-plus" aria-hidden="true" />
+                </button>
+                <n-dropdown trigger="click" :options="projectMenuOptions" @select="(key) => onProjectMenu(key, row.project)">
+                  <n-button quaternary size="tiny" class="more" :aria-label="`项目 ${row.project.name} 的操作`">
+                    <template #icon><Icon name="dots" aria-hidden="true" /></template>
+                  </n-button>
+                </n-dropdown>
+              </div>
 
-          <p v-else-if="row.kind === 'loading-projects'" class="empty-hint">正在加载项目…</p>
-          <p v-else-if="row.kind === 'empty-projects'" class="empty-hint">暂无项目</p>
-          <p v-else-if="row.kind === 'empty-project'" class="project-empty">暂无对话</p>
-          <p v-else-if="row.kind === 'empty-dialogues'" class="project-empty">暂无对话</p>
+              <p v-else-if="row.kind === 'loading-projects'" class="empty-hint">正在加载项目…</p>
+              <p v-else-if="row.kind === 'empty-projects'" class="empty-hint">暂无项目</p>
+              <p v-else-if="row.kind === 'empty-project'" class="project-empty">暂无对话</p>
+              <p v-else-if="row.kind === 'empty-dialogues'" class="project-empty">暂无对话</p>
 
-          <div v-else class="conv-item" :class="{ active: row.conversation.id === activeId, 'in-project': row.inProject }">
-            <button
-              type="button"
-              class="conv-select"
-              :data-conversation-id="row.conversation.id"
-              :aria-current="row.conversation.id === activeId ? 'page' : undefined"
-              :aria-label="conversationLabel(row.conversation)"
-              @mouseenter="showConversationPreview(row.conversation, $event)"
-              @mouseleave="scheduleHidePreview"
-              @focus="showConversationPreview(row.conversation, $event)"
-              @blur="scheduleHidePreview"
-              @keydown.esc.stop="hidePreview"
-              @click="select(row.conversation.id)"
-            >
-              <Icon name="chat" class="conv-icon" aria-hidden="true" />
-              <span class="conv-title" :title="dialogueTitle(row.conversation.title)">{{ dialogueTitle(row.conversation.title) }}</span>
-              <Icon v-if="row.conversation.pinned" name="pin" class="conv-pin" title="已置顶" />
-            </button>
-            <n-dropdown trigger="click" :options="menuOptions(row.conversation)" @select="(key) => onMenu(key, row.conversation)">
-              <n-button quaternary size="tiny" class="more" :aria-label="`对话 ${dialogueTitle(row.conversation.title)} 的操作`">
-                <template #icon><Icon name="dots" aria-hidden="true" /></template>
-              </n-button>
-            </n-dropdown>
+              <div v-else class="conv-item" :class="{ active: row.conversation.id === activeId, 'in-project': row.inProject }">
+                <button
+                  type="button"
+                  class="conv-select"
+                  :data-conversation-id="row.conversation.id"
+                  :aria-current="row.conversation.id === activeId ? 'page' : undefined"
+                  :aria-label="conversationLabel(row.conversation)"
+                  @mouseenter="showConversationPreview(row.conversation, $event)"
+                  @mouseleave="scheduleHidePreview"
+                  @focus="showConversationPreview(row.conversation, $event)"
+                  @blur="scheduleHidePreview"
+                  @keydown.esc.stop="hidePreview"
+                  @click="select(row.conversation.id)"
+                >
+                  <Icon name="chat" class="conv-icon" aria-hidden="true" />
+                  <span class="conv-title" :title="dialogueTitle(row.conversation.title)">{{ dialogueTitle(row.conversation.title) }}</span>
+                  <Icon v-if="row.conversation.pinned" name="pin" class="conv-pin" title="已置顶" />
+                </button>
+                <n-dropdown trigger="click" :options="menuOptions(row.conversation)" @select="(key) => onMenu(key, row.conversation)">
+                  <n-button quaternary size="tiny" class="more" :aria-label="`对话 ${dialogueTitle(row.conversation.title)} 的操作`">
+                    <template #icon><Icon name="dots" aria-hidden="true" /></template>
+                  </n-button>
+                </n-dropdown>
+              </div>
+            </template>
           </div>
-        </template>
+        </section>
       </div>
     </section>
 
@@ -156,6 +181,7 @@ import { useTheme } from '@/composables/useTheme'
 import { useSettingsDialog } from '@/composables/useSettingsDialog'
 import { useCommandPalette } from '@/composables/useCommandPalette'
 import { useMessageJump } from '@/composables/useMessageJump'
+import { useSidebarSections } from '@/composables/useSidebarSections'
 import { dialogueDisplayTitle } from '@/composables/dialogueLabels'
 import { groupConversationsForNavigation } from '@/stores/conversationNavigation'
 import { ChatService, type ConversationDTO, type MessageDTO, type ProjectDTO } from '@/api'
@@ -170,12 +196,15 @@ const { effective, toggle } = useTheme()
 const { open: openSettings } = useSettingsDialog()
 const { open: openPalette } = useCommandPalette()
 const { request: requestMessageJump } = useMessageJump()
+const { projectsCollapsed, dialoguesCollapsed, toggleProjects, toggleDialogues, expandProjects, expandDialogues } = useSidebarSections()
 
 type SidebarRow =
   | { kind: 'project'; project: ProjectDTO }
   | { kind: 'conversation'; conversation: ConversationDTO; inProject: boolean }
-  | { kind: 'dialogue-heading' }
   | { kind: 'loading-projects' | 'empty-projects' | 'empty-project' | 'empty-dialogues' }
+
+type SidebarSection = 'projects' | 'dialogues'
+type SidebarGroup = { key: SidebarSection; label: string; addLabel: string; collapsed: boolean; rows: SidebarRow[] }
 
 const conversationScrollEl = ref<HTMLElement>()
 const scrollbarIdleMs = 750
@@ -187,8 +216,17 @@ const activeId = computed(() => convStore.activeId)
 const activeProjectId = computed(() => conversations.value.find((conv) => conv.id === activeId.value)?.projectId)
 const canCreate = computed(() => configStore.hasProvider())
 const dialogueTitle = dialogueDisplayTitle
+const toggleAllProjectsLabel = computed(() => projectStore.allExpanded ? '收起全部项目' : '展开全部项目')
 
-const sidebarRows = computed<SidebarRow[]>(() => {
+function toggleAllProjects(): void {
+  if (projectStore.loading || !projectStore.openProjects.length) return
+  hidePreview()
+  const expanding = !projectStore.allExpanded
+  projectStore.toggleAll()
+  if (expanding) expandProjects()
+}
+
+const sidebarGroups = computed<SidebarGroup[]>(() => {
   const { projects, dialogues } = groupConversationsForNavigation(conversations.value, projectStore.openProjects)
   const rows: SidebarRow[] = []
   if (projectStore.loading && projects.length === 0) rows.push({ kind: 'loading-projects' })
@@ -204,17 +242,24 @@ const sidebarRows = computed<SidebarRow[]>(() => {
     for (const conversation of group.items) rows.push({ kind: 'conversation', conversation, inProject: true })
   }
 
-  rows.push({ kind: 'dialogue-heading' })
-  if (dialogues.length === 0) rows.push({ kind: 'empty-dialogues' })
-  else for (const conversation of dialogues) rows.push({ kind: 'conversation', conversation, inProject: false })
-  return rows
+  const dialogueRows: SidebarRow[] = dialogues.length === 0
+    ? [{ kind: 'empty-dialogues' }]
+    : dialogues.map((conversation) => ({ kind: 'conversation', conversation, inProject: false }))
+  return [
+    { key: 'projects', label: '项目', addLabel: '添加项目', collapsed: projectsCollapsed.value, rows },
+    { key: 'dialogues', label: '对话', addLabel: '新建对话', collapsed: dialoguesCollapsed.value, rows: dialogueRows },
+  ]
 })
+
+function toggleSection(section: SidebarSection): void {
+  if (section === 'projects') toggleProjects()
+  else toggleDialogues()
+}
 
 function sidebarRowKey(row: SidebarRow): string {
   switch (row.kind) {
     case 'project': return `project:${row.project.id}`
     case 'conversation': return `conversation:${row.conversation.id}`
-    case 'dialogue-heading': return 'dialogues'
     default: return row.kind
   }
 }
@@ -255,11 +300,26 @@ watch([activeId, activeProjectId], async ([id, projectId]) => {
   if (projectId && projectStore.openProjects.some((project) => project.id === projectId)) {
     projectStore.expanded.add(projectId)
   }
+  await scrollActiveConversationIntoView()
+}, { immediate: true })
+
+watch([projectsCollapsed, dialoguesCollapsed], ([projects, dialogues], [previousProjects, previousDialogues]) => {
+  hidePreview()
+  const inProject = activeProjectId.value && projectStore.openProjects.some((project) => project.id === activeProjectId.value)
+  if (inProject ? previousProjects && !projects : previousDialogues && !dialogues) {
+    void scrollActiveConversationIntoView()
+  }
+})
+
+async function scrollActiveConversationIntoView(): Promise<void> {
+  const id = activeId.value
+  if (!id) return
   await nextTick()
   if (id !== activeId.value) return
   const rows = conversationScrollEl.value?.querySelectorAll<HTMLButtonElement>('[data-conversation-id]')
-  Array.from(rows ?? []).find((row) => row.dataset.conversationId === id)?.scrollIntoView({ block: 'nearest' })
-}, { immediate: true })
+  const row = Array.from(rows ?? []).find((item) => item.dataset.conversationId === id)
+  if (row?.getClientRects().length) row.scrollIntoView({ block: 'nearest' })
+}
 
 const mainMenuItems = [
   { key: 'new', label: '新建对话', icon: 'plus', shortcut: 'Ctrl+N' },
@@ -301,7 +361,9 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 // 侧栏即对话入口：新建/选择对话时若不在对话页，一并导航回去
 // （「对话」菜单项因此冗余，已移除；品牌 logo 同样链回对话页）
 async function onNew() {
-  await convStore.createConversation(configStore.defaultModelRef)
+  const conversation = await convStore.createConversation(configStore.defaultModelRef)
+  if (!conversation) return
+  expandDialogues()
   if (router.currentRoute.value.name !== 'chat') await router.push('/')
 }
 
@@ -324,7 +386,10 @@ const projectMenuOptions = computed(() => [
 async function onAddProject(): Promise<void> {
   try {
     const project = await projectStore.chooseAndOpen()
-    if (project) projectStore.expanded.add(project.id)
+    if (project) {
+      projectStore.expanded.add(project.id)
+      expandProjects()
+    }
   } catch (error) {
     message.error(String(error))
   }
@@ -337,6 +402,7 @@ async function onNewProjectConversation(project: ProjectDTO | undefined): Promis
     if (!conversation) return
     convStore.upsertConversation(conversation)
     projectStore.expanded.add(project.id)
+    expandProjects()
     await convStore.selectConversation(conversation.id)
     if (router.currentRoute.value.name !== 'chat') await router.push('/')
   } catch (error) {
@@ -538,26 +604,37 @@ onBeforeUnmount(() => {
   padding-top: var(--w-space-2);
 }
 
-.conversation-header, .conversation-controls {
+.section-heading {
   display: flex;
   align-items: center;
   gap: var(--w-space-1);
+  padding-inline-end: var(--w-space-1);
 }
 
-.conversation-header {
-  flex-shrink: 0;
-  justify-content: space-between;
-  padding-right: var(--w-space-1);
-  padding-bottom: var(--w-space-1);
-}
-
-.section-label {
+.sidebar-group + .sidebar-group { margin-top: var(--w-space-2); }
+.section-title { flex: 1; min-width: 0; margin: 0; }
+.section-toggle {
+  display: flex;
+  align-items: center;
+  gap: var(--w-space-2);
+  width: 100%;
+  min-height: 28px;
+  border: 0;
+  border-radius: var(--w-radius-sm);
+  background: transparent;
+  padding: var(--w-space-1) var(--w-space-2);
+  padding-inline-start: var(--sidebar-inline-inset);
   margin: 0;
   color: var(--w-color-text-2);
+  font-family: inherit;
   font-size: var(--w-font-size-sm);
-  font-weight: 600;
-  padding: var(--w-space-1) var(--w-space-2);
+  font-weight: var(--w-font-weight-semibold);
+  text-align: left;
+  cursor: pointer;
 }
+.section-toggle:hover { background: var(--w-color-surface-2); color: var(--w-color-text); }
+.section-chevron { flex-shrink: 0; font-size: var(--w-font-size-xs); transition: transform 0.15s ease; }
+.section-chevron.collapsed { transform: rotate(-90deg); }
 
 .conversation-scroll {
   flex: 1;
@@ -631,8 +708,8 @@ onBeforeUnmount(() => {
   font-size: var(--w-icon-size);
   cursor: pointer;
 }
-.project-add:hover, .project-action:hover:not(:disabled) { background: var(--w-color-surface-2); color: var(--w-color-primary); }
-.project-action:disabled { opacity: 0.4; cursor: default; }
+.project-add:hover:not(:disabled), .project-action:hover:not(:disabled) { background: var(--w-color-surface-2); color: var(--w-color-primary); }
+.project-add:disabled, .project-action:disabled { opacity: 0.4; cursor: default; }
 .project-row { display: flex; align-items: center; gap: 2px; padding-inline-end: var(--w-space-1); }
 .project-row:hover { background: var(--w-color-surface-2); }
 .project-main {
@@ -664,23 +741,6 @@ onBeforeUnmount(() => {
   font-size: var(--w-font-size-sm);
 }
 
-.dialogue-heading {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-top: var(--w-space-2);
-  padding-inline-end: var(--w-space-1);
-  border-top: 1px solid var(--w-color-border);
-}
-
-.group-label {
-  margin: 0;
-  color: var(--w-color-text-3);
-  font-size: var(--w-font-size-sm);
-  font-weight: 600;
-  padding: var(--w-space-2) var(--w-space-2) var(--w-space-1);
-  padding-inline-start: var(--sidebar-inline-inset);
-}
 .conv-item {
   display: flex;
   align-items: center;
@@ -714,7 +774,7 @@ onBeforeUnmount(() => {
 }
 
 .project-add:focus-visible, .project-action:focus-visible,
-.project-main:focus-visible, .conv-select:focus-visible {
+.project-main:focus-visible, .conv-select:focus-visible, .section-toggle:focus-visible {
   outline: 1px solid var(--w-color-primary);
   outline-offset: -1px;
 }
@@ -724,9 +784,16 @@ onBeforeUnmount(() => {
 .conv-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .conv-pin { color: var(--w-color-primary); font-size: var(--w-font-size-sm); flex-shrink: 0; }
 .more { opacity: 0; }
+.project-row .project-action { opacity: 0; pointer-events: none; }
 .conv-item:hover .more, .conv-item:focus-within .more,
 .project-row:hover .more, .project-row:focus-within .more { opacity: 1; }
+.project-row:is(:hover, :focus-within) .project-action { opacity: 1; pointer-events: auto; }
+.project-row:is(:hover, :focus-within) .project-action:disabled { opacity: 0.4; }
 .empty-hint { color: var(--w-color-text-3); font-size: var(--w-font-size-sm); text-align: center; padding: var(--w-space-4); }
+
+@media (prefers-reduced-motion: reduce) {
+  .section-chevron, .project-chevron { transition: none; }
+}
 
 /* ---- 功能导航 ---- */
 .nav-section { display: flex; flex-direction: column; gap: 1px; }

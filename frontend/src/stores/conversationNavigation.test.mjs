@@ -41,6 +41,78 @@ function visibleIds(conversations) {
   return conversations.visibleConversations.map(({ id }) => id)
 }
 
+test('bulk project toggle expands a partial selection before collapsing every open project', async () => {
+  const { projects } = setup([], [{ id: 'project-a' }, { id: 'project-b' }])
+  await projects.load()
+  assert.equal(projects.allExpanded, false)
+  projects.toggle('project-a')
+  assert.equal(projects.allExpanded, false)
+
+  projects.toggleAll()
+  assert.equal(projects.allExpanded, true)
+  assert.deepEqual([...projects.expanded].sort(), ['project-a', 'project-b'])
+
+  projects.toggleAll()
+  assert.equal(projects.allExpanded, false)
+  assert.deepEqual([...projects.expanded], [])
+
+  projects.toggleAll()
+  projects.toggle('project-a')
+  assert.equal(projects.allExpanded, false)
+  projects.toggle('project-a')
+  assert.equal(projects.allExpanded, true)
+})
+
+test('closed and stale project keys neither determine bulk state nor get removed by it', async () => {
+  const { projects } = setup([], [
+    { id: 'project-a' }, { id: 'project-b' }, { id: 'closed-project', closed: true },
+  ])
+  await projects.load()
+  projects.expanded.add('project-a')
+  projects.expanded.add('closed-project')
+  projects.expanded.add('stale-project')
+  assert.equal(projects.allExpanded, false)
+
+  projects.toggleAll()
+  assert.equal(projects.allExpanded, true)
+  projects.toggleAll()
+  assert.deepEqual([...projects.expanded].sort(), ['closed-project', 'stale-project'])
+  assert.equal(projects.allExpanded, false)
+})
+
+test('bulk project toggle is a no-op when there are no open projects', async () => {
+  const { projects } = setup([], [{ id: 'closed-project', closed: true }])
+  await projects.load()
+  projects.expanded.add('closed-project')
+  projects.expanded.add('stale-project')
+  assert.equal(projects.allExpanded, false)
+  projects.toggleAll()
+  assert.equal(projects.allExpanded, false)
+  assert.deepEqual([...projects.expanded].sort(), ['closed-project', 'stale-project'])
+})
+
+test('bulk project state follows newly opened and closed projects', async () => {
+  const { projects } = setup([], [{ id: 'project-a' }])
+  await projects.load()
+  projects.toggleAll()
+  assert.equal(projects.allExpanded, true)
+
+  projects.upsert({ id: 'project-b', closed: false })
+  assert.equal(projects.allExpanded, false)
+  projects.toggleAll()
+  assert.equal(projects.allExpanded, true)
+  projects.toggle('project-b')
+  assert.equal(projects.allExpanded, false)
+
+  api.ProjectService.CloseProject = async () => undefined
+  await projects.close('project-b')
+  assert.equal(projects.allExpanded, true)
+  projects.upsert({ id: 'project-b', closed: false })
+  assert.equal(projects.allExpanded, false)
+  projects.upsert({ id: 'project-b', closed: true })
+  assert.equal(projects.allExpanded, true)
+})
+
 test('groups project dialogues separately from standalone dialogues', () => {
   const rows = [
     row('project-a', 'project-1'),
