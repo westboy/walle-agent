@@ -432,8 +432,8 @@ func New(opts Options) (*App, error) {
 		return nil, fmt.Errorf("create save_artifact tool: %w", err)
 	}
 	toolReg.Register(tools.Entry{Name: "save_artifact", Risk: tools.RiskMedium, Tool: saveArtifactTool, Effect: tools.EffectNone})
-	artifactService := services.NewArtifactService(artifactMgr, msgRepo)
-	runResultService := services.NewRunResultService(runRepo, runResultRepo, storage.NewArtifactRepo(db), msgRepo, storage.NewTrajectoryRepo(db), planRepo, workItemRepo, conversationTaskRepo)
+	artifactService := services.NewArtifactServiceWithLifecycle(artifactMgr, msgRepo, a.lifecycle)
+	runResultService := services.NewRunResultServiceWithLifecycle(runRepo, runResultRepo, storage.NewArtifactRepo(db), msgRepo, storage.NewTrajectoryRepo(db), planRepo, workItemRepo, conversationTaskRepo, a.lifecycle)
 
 	// 20.6 多模型对比（M5）：影子会话 fan-out + 接力
 	compareService := services.NewCompareService(engine, convRepo, msgRepo, a.lifecycle)
@@ -444,7 +444,7 @@ func New(opts Options) (*App, error) {
 		a.Close()
 		return nil, fmt.Errorf("seed model prices: %w", err)
 	}
-	usageService := services.NewUsageService(usageRepo, priceRepo)
+	usageService := services.NewUsageService(usageRepo, priceRepo, a.lifecycle)
 
 	log.Printf("[walle] tools registered: %v (workspace: %s)", toolReg.Names(), workspace)
 
@@ -485,14 +485,14 @@ func New(opts Options) (*App, error) {
 	imService := services.NewIMService(a.imManager, storage.NewIMChannelRepo(db), storage.NewIMBindingRepo(db), a.lifecycle)
 
 	// 24. 其余服务 + 轨迹记录器（仅构造；Start 延后到 Run）
-	configService := services.NewConfigService(providerRepoMain, settings, presetRepo, registry)
-	skillService := services.NewSkillService(skillsReg, storage.NewSettingsRepo(db))
+	configService := services.NewConfigService(providerRepoMain, settings, presetRepo, registry, a.lifecycle)
+	skillService := services.NewSkillService(skillsReg, storage.NewSettingsRepo(db), a.lifecycle)
 	if err := skillService.ApplyPersistedState(); err != nil {
 		log.Printf("[walle] apply skill states: %v", err)
 	}
-	memoryService := services.NewMemoryService(memoryMgr)
-	fileService := services.NewFileService(workspace, workspaceResolver)
-	pluginService := services.NewPluginService(pluginReg, storage.NewSettingsRepo(db), userPluginsDir, filepath.Join(workspace, ".agent", "plugins"))
+	memoryService := services.NewMemoryService(memoryMgr, a.lifecycle)
+	fileService := services.NewFileServiceWithLifecycle(workspace, workspaceResolver, a.lifecycle)
+	pluginService := services.NewPluginService(pluginReg, storage.NewSettingsRepo(db), userPluginsDir, filepath.Join(workspace, ".agent", "plugins"), a.lifecycle)
 	pluginService.OnReload = syncPluginTools
 	if err := pluginService.ApplyPersistedState(); err != nil {
 		log.Printf("[walle] apply plugin states: %v", err)
@@ -500,7 +500,7 @@ func New(opts Options) (*App, error) {
 
 	trajEnabled, _ := settings.Get(context.Background(), "trajectory.enabled")
 	a.recorder = trajectory.NewRecorder(storage.NewTrajectoryRepo(db), trajEnabled != "0")
-	trajectoryService := services.NewTrajectoryService(storage.NewTrajectoryRepo(db), a.recorder)
+	trajectoryService := services.NewTrajectoryService(storage.NewTrajectoryRepo(db), a.recorder, a.lifecycle)
 
 	a.services = []application.Service{
 		application.NewService(chatService),

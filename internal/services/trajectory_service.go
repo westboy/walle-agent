@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 
+	"walle-agent/internal/lifecycle"
 	"walle-agent/internal/storage"
 	"walle-agent/internal/trajectory"
 )
@@ -18,26 +19,41 @@ type RunEventDTO struct {
 
 // TrajectoryService 轨迹查询与管理 API。
 type TrajectoryService struct {
-	trajRepo *storage.TrajectoryRepo
-	recorder *trajectory.Recorder
+	trajRepo  *storage.TrajectoryRepo
+	recorder  *trajectory.Recorder
+	lifecycle *lifecycle.Manager
 }
 
 // NewTrajectoryService 创建 TrajectoryService。
-func NewTrajectoryService(trajRepo *storage.TrajectoryRepo, recorder *trajectory.Recorder) *TrajectoryService {
-	return &TrajectoryService{trajRepo: trajRepo, recorder: recorder}
+func NewTrajectoryService(trajRepo *storage.TrajectoryRepo, recorder *trajectory.Recorder, managers ...*lifecycle.Manager) *TrajectoryService {
+	var manager *lifecycle.Manager
+	if len(managers) > 0 {
+		manager = managers[0]
+	}
+	return &TrajectoryService{trajRepo: trajRepo, recorder: recorder, lifecycle: manager}
 }
 
 // ListRunIDs 返回近期有轨迹的 RunID（最新在前）。
 func (s *TrajectoryService) ListRunIDs(limit int) ([]string, error) {
+	op, err := beginServiceOperation(s.lifecycle, context.Background())
+	if err != nil {
+		return nil, err
+	}
+	defer op.Done()
 	if limit <= 0 || limit > 200 {
 		limit = 50
 	}
-	return s.trajRepo.RunIDs(context.Background(), limit)
+	return s.trajRepo.RunIDs(op.Context, limit)
 }
 
 // GetRunEvents 回放指定 Run 的全部事件。
 func (s *TrajectoryService) GetRunEvents(runID string) ([]RunEventDTO, error) {
-	list, err := s.trajRepo.ListByRun(context.Background(), runID)
+	op, err := beginServiceOperation(s.lifecycle, context.Background())
+	if err != nil {
+		return nil, err
+	}
+	defer op.Done()
+	list, err := s.trajRepo.ListByRun(op.Context, runID)
 	if err != nil {
 		return nil, err
 	}
@@ -55,6 +71,11 @@ func (s *TrajectoryService) GetRunEvents(runID string) ([]RunEventDTO, error) {
 
 // SetEnabled 开关轨迹落盘（下一次事件生效）。
 func (s *TrajectoryService) SetEnabled(enabled bool) error {
+	op, err := beginServiceOperation(s.lifecycle, context.Background())
+	if err != nil {
+		return err
+	}
+	defer op.Done()
 	s.recorder.SetEnabled(enabled)
 	return nil
 }

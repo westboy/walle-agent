@@ -68,7 +68,12 @@ func NewMCPService(manager *mcp.Manager, repo *storage.MCPServerRepo, managers .
 
 // ListServers 返回全部 Server（含连接状态与已注册工具）。
 func (s *MCPService) ListServers() ([]MCPServerDTO, error) {
-	servers, err := s.repo.List(context.Background())
+	op, err := beginServiceOperation(s.lifecycle, context.Background())
+	if err != nil {
+		return nil, err
+	}
+	defer op.Done()
+	servers, err := s.repo.List(op.Context)
 	if err != nil {
 		return nil, err
 	}
@@ -247,6 +252,11 @@ func (s *MCPService) ImportClaudeConfig(configJSON string) (int, error) {
 
 // ListTemplates 返回发现目录（curated 社区 Server 列表）。
 func (s *MCPService) ListTemplates() ([]MCPTemplate, error) {
+	op, err := beginServiceOperation(s.lifecycle, context.Background())
+	if err != nil {
+		return nil, err
+	}
+	defer op.Done()
 	return []MCPTemplate{
 		{Name: "fetch", Description: "网页内容抓取（转 markdown）", Transport: "stdio", Command: "uvx", Args: []string{"mcp-server-fetch"}, Official: true},
 		{Name: "filesystem", Description: "文件系统访问（限定目录）", Transport: "stdio", Command: "npx", Args: []string{"-y", "@modelcontextprotocol/server-filesystem", "/path/to/dir"}, Official: true},

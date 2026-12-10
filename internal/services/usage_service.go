@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	"walle-agent/internal/lifecycle"
 	"walle-agent/internal/storage"
 )
 
@@ -118,15 +119,25 @@ type SetPriceInput struct {
 type UsageService struct {
 	usageRepo *storage.UsageRepo
 	priceRepo *storage.PriceRepo
+	lifecycle *lifecycle.Manager
 }
 
 // NewUsageService 创建 UsageService。
-func NewUsageService(usageRepo *storage.UsageRepo, priceRepo *storage.PriceRepo) *UsageService {
-	return &UsageService{usageRepo: usageRepo, priceRepo: priceRepo}
+func NewUsageService(usageRepo *storage.UsageRepo, priceRepo *storage.PriceRepo, managers ...*lifecycle.Manager) *UsageService {
+	var manager *lifecycle.Manager
+	if len(managers) > 0 {
+		manager = managers[0]
+	}
+	return &UsageService{usageRepo: usageRepo, priceRepo: priceRepo, lifecycle: manager}
 }
 
 // Summary reads one immutable ledger snapshot across all groups for the selected UTC days.
 func (s *UsageService) Summary(from, to time.Time) (*UsageSummaryDTO, error) {
+	op, err := beginServiceOperation(s.lifecycle, context.Background())
+	if err != nil {
+		return nil, err
+	}
+	defer op.Done()
 	from, to = alignDayRange(from, to)
 	dto := &UsageSummaryDTO{From: from, To: to, Currency: "CNY", UnpricedModels: []string{}, Costs: []UsageCurrencyTotalDTO{},
 		ByModel: []ModelUsageDTO{}, ByDay: []DayUsageDTO{}, ByConversation: []ConversationUsageDTO{}}
@@ -138,7 +149,7 @@ func (s *UsageService) Summary(from, to time.Time) (*UsageSummaryDTO, error) {
 	if !to.IsZero() {
 		toExclusive = to.Add(time.Nanosecond)
 	}
-	report, err := s.usageRepo.GetUsageReport(context.Background(), from, toExclusive, 10)
+	report, err := s.usageRepo.GetUsageReport(op.Context, from, toExclusive, 10)
 	if err != nil {
 		return nil, err
 	}
@@ -210,13 +221,18 @@ func usageConversationDTOs(rows []storage.UsageReportGroup) []ConversationUsageD
 // ByConversation 返回用量最高的 topN 个会话（topN<=0 取 10，上限 100）。
 // 未关联会话（Run 无对应消息）以空 ConversationID 呈现，标题回退为"未关联会话"。
 func (s *UsageService) ByConversation(topN int) ([]ConversationUsageDTO, error) {
+	op, err := beginServiceOperation(s.lifecycle, context.Background())
+	if err != nil {
+		return nil, err
+	}
+	defer op.Done()
 	if topN <= 0 {
 		topN = 10
 	}
 	if topN > 100 {
 		topN = 100
 	}
-	rows, err := s.usageRepo.ConversationUsageGroups(context.Background(), time.Time{}, time.Time{}, topN)
+	rows, err := s.usageRepo.ConversationUsageGroups(op.Context, time.Time{}, time.Time{}, topN)
 	if err != nil {
 		return nil, err
 	}
@@ -225,13 +241,18 @@ func (s *UsageService) ByConversation(topN int) ([]ConversationUsageDTO, error) 
 
 // RecentRecords 返回最近 limit 条用量记录（limit<=0 取 20，上限 200）。
 func (s *UsageService) RecentRecords(limit int) ([]UsageRecordDTO, error) {
+	op, err := beginServiceOperation(s.lifecycle, context.Background())
+	if err != nil {
+		return nil, err
+	}
+	defer op.Done()
 	if limit <= 0 {
 		limit = 20
 	}
 	if limit > 200 {
 		limit = 200
 	}
-	records, err := s.usageRepo.Recent(context.Background(), limit)
+	records, err := s.usageRepo.Recent(op.Context, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -249,7 +270,12 @@ func (s *UsageService) RecentRecords(limit int) ([]UsageRecordDTO, error) {
 
 // ListPrices 返回全部价格行（含通配参考价）。
 func (s *UsageService) ListPrices() ([]ModelPriceDTO, error) {
-	prices, err := s.priceRepo.List(context.Background())
+	op, err := beginServiceOperation(s.lifecycle, context.Background())
+	if err != nil {
+		return nil, err
+	}
+	defer op.Done()
+	prices, err := s.priceRepo.List(op.Context)
 	if err != nil {
 		return nil, err
 	}
@@ -263,6 +289,11 @@ func (s *UsageService) ListPrices() ([]ModelPriceDTO, error) {
 // SetPrice 写入或更新价格（即时生效于后续用量写入）。
 // 校验：provider/model 非空、单价非负（storage.ErrInvalidPrice）。
 func (s *UsageService) SetPrice(in SetPriceInput) (*ModelPriceDTO, error) {
+	op, err := beginServiceOperation(s.lifecycle, context.Background())
+	if err != nil {
+		return nil, err
+	}
+	defer op.Done()
 	p := storage.ModelPrice{
 		ProviderID:           in.ProviderID,
 		Model:                in.Model,
@@ -273,7 +304,7 @@ func (s *UsageService) SetPrice(in SetPriceInput) (*ModelPriceDTO, error) {
 		Currency:             in.Currency,
 		Note:                 in.Note,
 	}
-	if err := s.priceRepo.Set(context.Background(), &p); err != nil {
+	if err := s.priceRepo.Set(op.Context, &p); err != nil {
 		return nil, fmt.Errorf("set price: %w", err)
 	}
 	dto := toPriceDTO(&p)

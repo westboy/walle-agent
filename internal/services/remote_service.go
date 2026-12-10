@@ -64,7 +64,12 @@ func NewIMService(manager *remote.Manager, channels *storage.IMChannelRepo, bind
 
 // ListChannels 返回全部渠道（Webhook 掩码、密钥只报有无）。
 func (s *IMService) ListChannels() ([]IMChannelDTO, error) {
-	channels, err := s.channels.List(context.Background())
+	op, err := beginServiceOperation(s.lifecycle, context.Background())
+	if err != nil {
+		return nil, err
+	}
+	defer op.Done()
+	channels, err := s.channels.List(op.Context)
 	if err != nil {
 		return nil, err
 	}
@@ -206,7 +211,12 @@ func (s *IMService) ResetBindCode(id string) (string, error) {
 
 // ListBindings 返回渠道的配对绑定列表。
 func (s *IMService) ListBindings(channelID string) ([]IMBindingDTO, error) {
-	bindings, err := s.bindings.ListByChannel(context.Background(), channelID)
+	op, err := beginServiceOperation(s.lifecycle, context.Background())
+	if err != nil {
+		return nil, err
+	}
+	defer op.Done()
+	bindings, err := s.bindings.ListByChannel(op.Context, channelID)
 	if err != nil {
 		return nil, err
 	}

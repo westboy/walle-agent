@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"walle-agent/internal/agent"
+	"walle-agent/internal/lifecycle"
 	"walle-agent/internal/provider"
 	"walle-agent/internal/secret"
 	"walle-agent/internal/storage"
@@ -56,14 +57,19 @@ type ConfigService struct {
 	settings          *storage.SettingsRepo
 	presetRepo        *storage.PresetRepo
 	registry          configProviderRegistry
+	lifecycle         *lifecycle.Manager
 	setProviderKey    func(string, string) error
 	deleteProviderKey func(string) error
 }
 
 // NewConfigService 创建 ConfigService。
-func NewConfigService(repo *storage.ProviderRepo, settings *storage.SettingsRepo, presetRepo *storage.PresetRepo, registry configProviderRegistry) *ConfigService {
+func NewConfigService(repo *storage.ProviderRepo, settings *storage.SettingsRepo, presetRepo *storage.PresetRepo, registry configProviderRegistry, managers ...*lifecycle.Manager) *ConfigService {
+	var manager *lifecycle.Manager
+	if len(managers) > 0 {
+		manager = managers[0]
+	}
 	return &ConfigService{
-		repo: repo, settings: settings, presetRepo: presetRepo, registry: registry,
+		repo: repo, settings: settings, presetRepo: presetRepo, registry: registry, lifecycle: manager,
 		setProviderKey: secret.SetProviderKey, deleteProviderKey: secret.DeleteProviderKey,
 	}
 }
@@ -89,7 +95,12 @@ func toProviderDTO(p *storage.Provider) (*ProviderDTO, error) {
 // ListProviders 返回全部 Provider。
 // ListProviders 返回全部 Provider（不含 Key，含 hasKey 标记）。
 func (s *ConfigService) ListProviders() ([]ProviderDTO, error) {
-	providers, err := s.repo.List(context.Background())
+	op, err := beginServiceOperation(s.lifecycle, context.Background())
+	if err != nil {
+		return nil, err
+	}
+	defer op.Done()
+	providers, err := s.repo.List(op.Context)
 	if err != nil {
 		return nil, err
 	}
@@ -107,7 +118,12 @@ func (s *ConfigService) ListProviders() ([]ProviderDTO, error) {
 // SaveProvider 新建或更新 Provider；ApiKey 非空时写入 Keychain。
 // SaveProvider 新建或更新 Provider；ApiKey 非空时写入 Keychain（工程契约 §10.1）。
 func (s *ConfigService) SaveProvider(in ProviderInput) (*ProviderDTO, error) {
-	ctx := context.Background()
+	op, err := beginServiceOperation(s.lifecycle, context.Background())
+	if err != nil {
+		return nil, err
+	}
+	defer op.Done()
+	ctx := op.Context
 	if in.Name == "" || in.BaseURL == "" {
 		return nil, errInvalidProvider
 	}
@@ -163,7 +179,12 @@ func (s *ConfigService) SaveProvider(in ProviderInput) (*ProviderDTO, error) {
 
 // DeleteProvider 删除 Provider 并同步清除 Keychain；失败时恢复记录或使旧缓存失效。
 func (s *ConfigService) DeleteProvider(id string) error {
-	ctx := context.Background()
+	op, err := beginServiceOperation(s.lifecycle, context.Background())
+	if err != nil {
+		return err
+	}
+	defer op.Done()
+	ctx := op.Context
 	previous, err := s.repo.Get(ctx, id)
 	if err != nil {
 		return err
@@ -195,8 +216,13 @@ func (s *ConfigService) restoreProvider(ctx context.Context, previous *storage.P
 // TestProvider 测试连通性。
 // TestProvider 用最小请求测试连通性，返回耗时与分类错误。
 func (s *ConfigService) TestProvider(id string) (*TestResult, error) {
+	op, err := beginServiceOperation(s.lifecycle, context.Background())
+	if err != nil {
+		return nil, err
+	}
+	defer op.Done()
 	start := time.Now()
-	err := s.registry.TestConnection(context.Background(), id)
+	err = s.registry.TestConnection(op.Context, id)
 	result := &TestResult{LatencyMs: time.Since(start).Milliseconds()}
 	if err != nil {
 		result.OK = false
@@ -210,18 +236,33 @@ func (s *ConfigService) TestProvider(id string) (*TestResult, error) {
 // ListProviderTemplates 返回内置端点模板。
 // ListProviderTemplates 返回内置端点模板。
 func (s *ConfigService) ListProviderTemplates() ([]provider.ProviderTemplate, error) {
+	op, err := beginServiceOperation(s.lifecycle, context.Background())
+	if err != nil {
+		return nil, err
+	}
+	defer op.Done()
 	return provider.Templates(), nil
 }
 
 // GetSetting / SetSetting 读写全局设置。
 // GetSetting 读全局设置；键不存在返回空串。
 func (s *ConfigService) GetSetting(key string) (string, error) {
-	return s.settings.Get(context.Background(), key)
+	op, err := beginServiceOperation(s.lifecycle, context.Background())
+	if err != nil {
+		return "", err
+	}
+	defer op.Done()
+	return s.settings.Get(op.Context, key)
 }
 
 // SetSetting 写全局设置。
 func (s *ConfigService) SetSetting(key, value string) error {
-	return s.settings.Set(context.Background(), key, value)
+	op, err := beginServiceOperation(s.lifecycle, context.Background())
+	if err != nil {
+		return err
+	}
+	defer op.Done()
+	return s.settings.Set(op.Context, key, value)
 }
 
 // PresetDTO 返回给前端的运行模式摘要，不暴露工具标识、提示词或执行限制。
@@ -239,6 +280,11 @@ type PresetDTO struct {
 
 // ListPresets 返回内嵌运行模式；旧版自定义预设仅作为不可选中的兼容项返回。
 func (s *ConfigService) ListPresets() ([]PresetDTO, error) {
+	op, err := beginServiceOperation(s.lifecycle, context.Background())
+	if err != nil {
+		return nil, err
+	}
+	defer op.Done()
 	presets, err := agent.LoadBuiltinPresets()
 	if err != nil {
 		return nil, err
@@ -251,7 +297,7 @@ func (s *ConfigService) ListPresets() ([]PresetDTO, error) {
 		return out, nil
 	}
 
-	legacy, err := s.presetRepo.List(context.Background())
+	legacy, err := s.presetRepo.List(op.Context)
 	if err != nil {
 		return nil, err
 	}

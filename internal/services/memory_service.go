@@ -3,6 +3,7 @@ package services
 import (
 	"context"
 
+	"walle-agent/internal/lifecycle"
 	"walle-agent/internal/memory"
 )
 
@@ -19,17 +20,27 @@ type MemoryDTO struct {
 
 // MemoryService 记忆管理 API。
 type MemoryService struct {
-	mgr *memory.Manager
+	mgr       *memory.Manager
+	lifecycle *lifecycle.Manager
 }
 
 // NewMemoryService 创建 MemoryService。
-func NewMemoryService(mgr *memory.Manager) *MemoryService {
-	return &MemoryService{mgr: mgr}
+func NewMemoryService(mgr *memory.Manager, managers ...*lifecycle.Manager) *MemoryService {
+	var manager *lifecycle.Manager
+	if len(managers) > 0 {
+		manager = managers[0]
+	}
+	return &MemoryService{mgr: mgr, lifecycle: manager}
 }
 
 // ListMemories 返回全部记忆（含停用）。
 func (s *MemoryService) ListMemories() ([]MemoryDTO, error) {
-	list, err := s.mgr.List(context.Background())
+	op, err := beginServiceOperation(s.lifecycle, context.Background())
+	if err != nil {
+		return nil, err
+	}
+	defer op.Done()
+	list, err := s.mgr.List(op.Context)
 	if err != nil {
 		return nil, err
 	}
@@ -46,10 +57,20 @@ func (s *MemoryService) ListMemories() ([]MemoryDTO, error) {
 
 // DeleteMemory 删除记忆。
 func (s *MemoryService) DeleteMemory(id string) error {
-	return s.mgr.Delete(context.Background(), id)
+	op, err := beginServiceOperation(s.lifecycle, context.Background())
+	if err != nil {
+		return err
+	}
+	defer op.Done()
+	return s.mgr.Delete(op.Context, id)
 }
 
 // SetMemoryEnabled 启用/停用记忆。
 func (s *MemoryService) SetMemoryEnabled(id string, enabled bool) error {
-	return s.mgr.SetEnabled(context.Background(), id, enabled)
+	op, err := beginServiceOperation(s.lifecycle, context.Background())
+	if err != nil {
+		return err
+	}
+	defer op.Done()
+	return s.mgr.SetEnabled(op.Context, id, enabled)
 }

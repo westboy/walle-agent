@@ -256,7 +256,12 @@ func (s *CompareService) runSlot(ctx context.Context, slot CompareSlot, prompt s
 // AdoptComparison 接力：把影子会话中选中的回答落入主会话（assistant 消息 + 原文），
 // 并把主会话绑定模型切换为选中模型（设计文档 M5 D6）；影子会话保留为归档记录供审计。
 func (s *CompareService) AdoptComparison(conversationID, shadowConversationID string) (*AdoptResult, error) {
-	ctx := context.Background()
+	op, err := beginServiceOperation(s.lifecycle, context.Background())
+	if err != nil {
+		return nil, err
+	}
+	defer op.Done()
+	ctx := op.Context
 	if _, err := s.convRepo.Get(ctx, conversationID); err != nil {
 		return nil, fmt.Errorf("conversation not found: %w", err)
 	}
