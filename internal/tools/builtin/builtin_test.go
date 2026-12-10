@@ -2,10 +2,14 @@ package builtin
 
 import (
 	"context"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
+	"testing/fstest"
 
 	"walle-agent/internal/tools"
 
@@ -189,4 +193,62 @@ func TestShellExecLargeOutputIsBounded(t *testing.T) {
 	if len(out) > maxShellOutput+128 {
 		t.Fatalf("returned output is not bounded: %d bytes", len(out))
 	}
+}
+
+type grepErrorFS struct{}
+
+func (grepErrorFS) Open(string) (fs.File, error) { return nil, errors.New("injected walk failure") }
+
+func TestGrepInFSErrors(t *testing.T) {
+	ctx := context.Background()
+	re := regexp.MustCompile("match")
+	display := func(path string) string { return path }
+	readFrom := func(fsys fs.FS) func(string) ([]byte, error) {
+		return func(path string) ([]byte, error) { return fs.ReadFile(fsys, path) }
+	}
+
+	t.Run("invalid glob", func(t *testing.T) {
+		_, err := grepInFS(ctx, fstest.MapFS{}, ".", re, "[", readFrom(fstest.MapFS{}), display)
+		if err == nil || !strings.Contains(err.Error(), "glob") {
+			t.Fatalf("invalid glob error = %v", err)
+		}
+	})
+
+	t.Run("read failure is not no match", func(t *testing.T) {
+		files := fstest.MapFS{"bad.txt": {Data: []byte("match")}}
+		read := func(path string) ([]byte, error) { return nil, errors.New("injected read failure") }
+		_, err := grepInFS(ctx, files, ".", re, "", read, display)
+		if err == nil || !strings.Contains(err.Error(), "bad.txt") || strings.Contains(err.Error(), "无匹配") {
+			t.Fatalf("read failure error = %v", err)
+		}
+	})
+
+	t.Run("partial matches cannot hide failure", func(t *testing.T) {
+		files := fstest.MapFS{"good.txt": {Data: []byte("match")}, "bad.txt": {Data: []byte("match")}}
+		read := func(path string) ([]byte, error) {
+			if path == "bad.txt" {
+				return nil, errors.New("injected read failure")
+			}
+			return fs.ReadFile(files, path)
+		}
+		_, err := grepInFS(ctx, files, ".", re, "", read, display)
+		if err == nil || !strings.Contains(err.Error(), "搜索未完成") {
+			t.Fatalf("partial search error = %v", err)
+		}
+	})
+
+	t.Run("walk failure", func(t *testing.T) {
+		_, err := grepInFS(ctx, grepErrorFS{}, ".", re, "", readFrom(grepErrorFS{}), display)
+		if err == nil || !strings.Contains(err.Error(), "injected walk failure") {
+			t.Fatalf("walk failure error = %v", err)
+		}
+	})
+
+	t.Run("valid no match", func(t *testing.T) {
+		files := fstest.MapFS{"plain.txt": {Data: []byte("plain")}}
+		out, err := grepInFS(ctx, files, ".", re, "", readFrom(files), display)
+		if err != nil || !strings.Contains(out, "无匹配") {
+			t.Fatalf("valid empty result = %q, %v", out, err)
+		}
+	})
 }
