@@ -207,6 +207,7 @@ const props = defineProps<{
   goalPresent?: boolean
   activePlan?: PlanDTO | null
   workspaceBound?: boolean
+  showWorkspaceAction?: boolean
 }>()
 const emit = defineEmits<{
   (e: 'send', content: string, modelRef: string, presetId: string, reasoningEffort: string, approvalMode: string): void
@@ -449,6 +450,13 @@ const plusItems = computed<ComposerMenuItem[]>(() => [
     disabled: !!goalDisabledReason.value,
   },
   { key: 'compare', icon: 'columns', label: '对比模式', desc: '多模型并行回答同一问题，工具不可用', active: compareMode.value, disabled: planAction.value || !!refineTarget.value || !!props.activePlan },
+  ...(props.showWorkspaceAction ? [{
+    key: 'workspace',
+    icon: 'columns',
+    label: '工作区',
+    desc: workspaceStore.open ? '折叠右侧工作区' : '打开右侧工作区',
+    active: workspaceStore.open,
+  }] : []),
 ])
 
 const approvalItems = computed<ComposerMenuItem[]>(() => [
@@ -502,6 +510,8 @@ function onPlusSelect(key: string) {
   } else if (key === 'compare') {
     if (!compareMode.value) continuation.clearTarget()
     compareMode.value = !compareMode.value
+  } else if (key === 'workspace') {
+    workspaceStore.toggle()
   }
 }
 

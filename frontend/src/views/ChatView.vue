@@ -2,7 +2,7 @@
 <template>
   <section ref="chatViewEl" class="chat-view" :class="{ 'is-narrow': narrow }" :style="workspaceStyle">
     <ChatHeader
-      v-if="activeId"
+      v-if="activeId && (!isEmpty || workspaceOpen)"
       ref="chatHeaderEl"
       :project-name="activeProjectName"
       :conversation-title="activeTitle"
@@ -72,6 +72,7 @@
           :goal-present="hasActiveGoal"
           :active-plan="activePlan"
           :workspace-bound="workspaceBound"
+          :show-workspace-action="isEmpty && !workspaceOpen"
           @send="onSend"
           @view-task-source="onContinueTask"
           @view-task-run="onViewRun"
