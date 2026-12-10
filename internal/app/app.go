@@ -773,10 +773,13 @@ func (a *App) RunOnceWithWorkspace(ctx context.Context, prompt, modelRef, preset
 	result := <-done
 	unsub() // 关闭事件通道，令转发 goroutine 收尾
 	wg.Wait()
-	if result.Status == storage.StatusError {
-		return "", result.Err
+	if result.Status != storage.StatusDone {
+		if result.Err != nil {
+			return "", result.Err
+		}
+		return "", fmt.Errorf("执行未成功完成：%s", result.Status)
 	}
-	return a.lastAssistantText(ctx, conv.ID), nil
+	return a.lastAssistantText(ctx, conv.ID)
 }
 
 // Close 使用默认截止时间执行统一停机。
@@ -860,11 +863,11 @@ func assetHandler(assets fs.FS) http.Handler {
 	return application.AssetFileServerFS(assets)
 }
 
-// lastAssistantText 返回会话最后一条含文本的 assistant 消息全文。
-func (a *App) lastAssistantText(ctx context.Context, conversationID string) string {
+// lastAssistantText 返回会话最后一条含文本的 assistant 消息全文，读取失败与空结果分开处理。
+func (a *App) lastAssistantText(ctx context.Context, conversationID string) (string, error) {
 	history, err := a.msgRepo.ListByConversation(ctx, conversationID)
 	if err != nil {
-		return ""
+		return "", fmt.Errorf("读取会话结果: %w", err)
 	}
 	for i := len(history) - 1; i >= 0; i-- {
 		if history[i].Message.Role != storage.RoleAssistant {
@@ -877,10 +880,10 @@ func (a *App) lastAssistantText(ctx context.Context, conversationID string) stri
 			}
 		}
 		if sb.Len() > 0 {
-			return sb.String()
+			return sb.String(), nil
 		}
 	}
-	return ""
+	return "", nil
 }
 
 // deriveConvTitle 由 prompt 派生临时会话标题（前 30 字）。

@@ -271,3 +271,18 @@ func waitTaskNotify(t *testing.T, ch <-chan any, taskID string) TaskNotify {
 		}
 	}
 }
+
+func TestAssistantTextReturnsReadError(t *testing.T) {
+	t.Setenv("WALLE_DATA_DIR", t.TempDir())
+	db, err := storage.Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager := &Manager{msgRepo: storage.NewMessageRepo(db)}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := manager.assistantText(context.Background(), "message"); err == nil {
+		t.Fatal("message read failure must be returned")
+	}
+}

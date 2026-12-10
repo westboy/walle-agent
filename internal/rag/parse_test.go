@@ -1,11 +1,14 @@
 package rag
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/ledongthuc/pdf"
 )
 
 func writeTemp(t *testing.T, name, content string) string {
@@ -89,4 +92,26 @@ func buildTestPDF(text string) string {
 	}
 	fmt.Fprintf(&sb, "trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n", len(objects)+1, xrefStart)
 	return sb.String()
+}
+
+type fakePDFPage struct {
+	text string
+	err  error
+}
+
+func (p fakePDFPage) GetPlainText(map[string]*pdf.Font) (string, error) { return p.text, p.err }
+
+type fakePDFReader struct{ pages []fakePDFPage }
+
+func (r fakePDFReader) NumPage() int            { return len(r.pages) }
+func (r fakePDFReader) page(index int) textPage { return r.pages[index-1] }
+
+func TestExtractPDFTextRejectsPartialPageFailure(t *testing.T) {
+	reader := fakePDFReader{pages: []fakePDFPage{
+		{text: "first"},
+		{text: "", err: errors.New("broken second page")},
+	}}
+	if _, err := extractPDFText(reader); err == nil || !strings.Contains(err.Error(), "第 2 页") {
+		t.Fatalf("partial PDF page failure = %v", err)
+	}
 }

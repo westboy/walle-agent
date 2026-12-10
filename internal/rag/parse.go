@@ -52,7 +52,21 @@ func readText(path string) (string, error) {
 	return string(b), nil
 }
 
-// parsePDF 逐页提取 PDF 文本层；提取为空判定为扫描件，明确报错。
+type textPage interface {
+	GetPlainText(map[string]*pdf.Font) (string, error)
+}
+
+type pageReader interface {
+	NumPage() int
+	page(int) textPage
+}
+
+type nativePDFReader struct{ reader *pdf.Reader }
+
+func (r nativePDFReader) NumPage() int            { return r.reader.NumPage() }
+func (r nativePDFReader) page(index int) textPage { return r.reader.Page(index) }
+
+// parsePDF 逐页提取 PDF 文本层；任何一页失败都显式返回，避免把不完整文档标为可用。
 func parsePDF(path string) (string, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -67,13 +81,15 @@ func parsePDF(path string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("解析 PDF 结构失败（文件可能损坏或非 PDF）: %w", err)
 	}
+	return extractPDFText(nativePDFReader{reader: reader})
+}
+
+func extractPDFText(reader pageReader) (string, error) {
 	var sb strings.Builder
 	for i := 1; i <= reader.NumPage(); i++ {
-		text, err := reader.Page(i).GetPlainText(nil)
+		text, err := reader.page(i).GetPlainText(nil)
 		if err != nil {
-			// 单页解析失败不阻断整篇：跳过该页，最终以是否有文本判定
-			fmt.Fprintf(&sb, "\n")
-			continue
+			return "", fmt.Errorf("解析 PDF 第 %d 页: %w", i, err)
 		}
 		sb.WriteString(text)
 		sb.WriteString("\n")

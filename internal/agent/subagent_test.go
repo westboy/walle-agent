@@ -319,3 +319,18 @@ func newEchoToolForTest() (tool.InvokableTool, error) {
 		return in.Text, nil
 	})
 }
+
+func TestSubagentLastAssistantTextReturnsReadError(t *testing.T) {
+	t.Setenv("WALLE_DATA_DIR", t.TempDir())
+	db, err := storage.Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	spawner := &SubagentSpawner{msgRepo: storage.NewMessageRepo(db)}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := spawner.lastAssistantText(context.Background(), "child"); err == nil {
+		t.Fatal("child history read failure must be returned")
+	}
+}

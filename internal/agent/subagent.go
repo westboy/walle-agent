@@ -210,7 +210,10 @@ func (s *SubagentSpawner) spawnOne(ctx context.Context, in taskInput, opts spawn
 	result := <-done
 
 	// 6. 摘要回收
-	summary := s.lastAssistantText(ctx, childConv.ID)
+	summary, err := s.lastAssistantText(ctx, childConv.ID)
+	if err != nil {
+		return spawnResult{}, fmt.Errorf("读取子任务结果: %w", err)
+	}
 	if summary == "" {
 		if result.Err != nil {
 			summary = fmt.Sprintf("子任务失败: %v", result.Err)
@@ -258,10 +261,10 @@ func (s *SubagentSpawner) emit(rc *tools.RunContext, t events.EventType, payload
 	})
 }
 
-func (s *SubagentSpawner) lastAssistantText(ctx context.Context, conversationID string) string {
+func (s *SubagentSpawner) lastAssistantText(ctx context.Context, conversationID string) (string, error) {
 	history, err := s.msgRepo.ListByConversation(ctx, conversationID)
 	if err != nil {
-		return ""
+		return "", fmt.Errorf("读取子任务历史: %w", err)
 	}
 	for i := len(history) - 1; i >= 0; i-- {
 		m := history[i]
@@ -275,10 +278,10 @@ func (s *SubagentSpawner) lastAssistantText(ctx context.Context, conversationID 
 			}
 		}
 		if sb.Len() > 0 {
-			return sb.String()
+			return sb.String(), nil
 		}
 	}
-	return ""
+	return "", nil
 }
 
 // filterSubagentTools 先按注册表语义展开白名单，再排除递归派生和跨 Run 工作项工具。

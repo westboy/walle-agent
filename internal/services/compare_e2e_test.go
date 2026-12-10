@@ -514,3 +514,18 @@ func TestCompareValidation(t *testing.T) {
 		t.Fatal("adopting missing shadow should fail")
 	}
 }
+
+func TestCompareLastAssistantAnswerReturnsReadError(t *testing.T) {
+	t.Setenv("WALLE_DATA_DIR", t.TempDir())
+	db, err := storage.Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	service := &CompareService{msgRepo: storage.NewMessageRepo(db)}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := service.lastAssistantAnswer(context.Background(), "shadow"); err == nil {
+		t.Fatal("comparison history read failure must be returned")
+	}
+}
