@@ -145,3 +145,52 @@ approved:
 		t.Fatal("unknown preset must not start a child run")
 	}
 }
+
+func TestSubagentLegacyWildcardCannotRecursiveSpawn(t *testing.T) {
+	bus, db := newTestEnv(t)
+	conversations := storage.NewConversationRepo(db)
+	messages := storage.NewMessageRepo(db)
+	registry := tools.NewRegistry()
+	for _, name := range []string{"file_read", "task", "task_batch"} {
+		tl, err := utils.InferTool(name, "permission test tool", func(context.Context, struct{}) (string, error) {
+			return "ok", nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := registry.Register(tools.Entry{Name: name, Risk: tools.RiskLow, Tool: tl}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	presets := storage.NewPresetRepo(db)
+	if err := presets.Upsert(context.Background(), &storage.Preset{
+		ID: "legacy-recursive", Name: "legacy-recursive", SystemPrompt: "test",
+		ToolsJSON: `["task*","file_read"]`, PermissionMode: string(tools.PermAuto), MaxIterations: 3,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	capture := &subagentPermissionModel{}
+	engine := NewEngine(EngineDeps{
+		Bus: bus, ConvRepo: conversations, MsgRepo: messages, PresetRepo: presets,
+		ToolReg: registry, Approval: tools.NewApprovalManager(bus),
+		ModelFactory: func(string, string) (model.ToolCallingChatModel, error) { return capture, nil },
+	})
+	spawner := NewSubagentSpawner(engine, conversations, messages, bus)
+	parent := &storage.Conversation{Title: "parent", ModelID: MakeModelRef("p", "m")}
+	if err := conversations.Create(context.Background(), parent); err != nil {
+		t.Fatal(err)
+	}
+	ctx := tools.WithRunContext(context.Background(), &tools.RunContext{
+		ConversationID: parent.ID, RunID: "parent-run", Workspace: t.TempDir(), PermissionMode: tools.PermAuto,
+	})
+	result, err := spawner.spawnOne(ctx, taskInput{Brief: "child", PresetID: "legacy-recursive"}, spawnOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.err != nil {
+		t.Fatal(result.err)
+	}
+	if len(capture.toolNames) != 1 || capture.toolNames[0] != "file_read" {
+		t.Fatalf("legacy wildcard exposed recursive tools: %v", capture.toolNames)
+	}
+}
