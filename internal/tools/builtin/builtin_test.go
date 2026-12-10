@@ -165,3 +165,28 @@ func TestExtractText(t *testing.T) {
 		t.Fatalf("script/style leaked: %q", got)
 	}
 }
+
+func TestShellExecLargeOutputIsBounded(t *testing.T) {
+	workspace := setupWorkspace(t)
+	tl, err := NewShellExec(workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	command := "i=0; while [ $i -lt 4000 ]; do echo 12345678901234567890; i=$((i+1)); done"
+	if os.PathSeparator == '\\' {
+		command = "for /l %i in (1,1,4000) do @echo 12345678901234567890"
+	}
+	ctx := tools.WithRunContext(context.Background(), &tools.RunContext{
+		Workspace: workspace, WorkspaceMode: "bound", WorkspaceBound: true,
+	})
+	out, err := tl.InvokableRun(ctx, `{"command":"`+command+`"}`)
+	if err != nil {
+		t.Fatalf("large-output shell: %v", err)
+	}
+	if !strings.Contains(out, "已截断") {
+		t.Fatalf("missing truncation marker in %q", out)
+	}
+	if len(out) > maxShellOutput+128 {
+		t.Fatalf("returned output is not bounded: %d bytes", len(out))
+	}
+}

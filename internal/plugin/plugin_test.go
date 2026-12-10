@@ -164,3 +164,36 @@ func osExecLookPath(name string) (string, error) {
 func lookPath(name string) (string, error) {
 	return exec.LookPath(name)
 }
+
+func TestExecuteLargeJSONOutputReturnsExplicitError(t *testing.T) {
+	pythonOK := false
+	for _, name := range []string{"python3", "python"} {
+		if err := exec.Command(name, "--version").Run(); err == nil {
+			pythonOK = true
+			break
+		}
+	}
+	if !pythonOK {
+		t.Skip("python not available")
+	}
+	dir := t.TempDir()
+	writePlugin(t, dir, "echo_plugin", samplePlugin)
+	entry := filepath.Join(dir, "echo_plugin", "run.py")
+	if err := os.WriteFile(entry, []byte(`import json
+print(json.dumps({"output":"x"*70000}))`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	registry, err := New(dir, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, _ := registry.Get("echo_plugin")
+	tl, err := NewInvokableTool(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := tl.InvokableRun(context.Background(), `{}`)
+	if err == nil || !strings.Contains(err.Error(), "输出超过") {
+		t.Fatalf("truncated JSON must fail explicitly, got out=%q err=%v", out, err)
+	}
+}

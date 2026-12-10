@@ -15,6 +15,8 @@ import (
 	"github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/components/tool/utils"
 	"github.com/cloudwego/eino/schema"
+
+	"walle-agent/internal/tools"
 )
 
 // maxPluginOutput 插件输出上限。
@@ -67,9 +69,10 @@ func execute(ctx context.Context, p *Plugin, args map[string]any) (string, error
 	cmd := buildCommand(runCtx, p.Runtime, entryPath)
 	cmd.Stdin = bytes.NewReader(input)
 
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
+	stdout := tools.NewBoundedBuffer(maxPluginOutput)
+	stderr := tools.NewBoundedBuffer(maxPluginOutput)
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
 
 	if err := cmd.Start(); err != nil {
 		return "", fmt.Errorf("插件启动失败（runtime=%s）: %w", p.Runtime, err)
@@ -93,9 +96,6 @@ func execute(ctx context.Context, p *Plugin, args map[string]any) (string, error
 	}
 
 	out := stdout.String()
-	if len(out) > maxPluginOutput {
-		out = out[:maxPluginOutput] + fmt.Sprintf("\n（输出超过 %d 字节已截断）", maxPluginOutput)
-	}
 
 	// 协议：stdout 为 JSON，含 output 或 error 字段
 	var result struct {
@@ -103,8 +103,11 @@ func execute(ctx context.Context, p *Plugin, args map[string]any) (string, error
 		Error  string `json:"error"`
 	}
 	if err := json.Unmarshal([]byte(out), &result); err != nil {
+		if stdout.Truncated() {
+			return "", fmt.Errorf("插件输出超过 %d 字节，无法解析完整结果: %w", maxPluginOutput, err)
+		}
 		// 非 JSON 输出：原样返回（宽松兼容）
-		return truncate(strings.TrimSpace(out), maxPluginOutput), nil
+		return strings.TrimSpace(out), nil
 	}
 	if result.Error != "" {
 		return "", fmt.Errorf("插件返回错误: %s", result.Error)
