@@ -31,7 +31,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, watch } from 'vue'
+import { computed } from 'vue'
 import FileTreePanel from './FileTreePanel.vue'
 import ArtifactsPanel from './ArtifactsPanel.vue'
 import RunResultPanel from './RunResultPanel.vue'
@@ -39,7 +39,7 @@ import WorkspaceDiffPanel from './WorkspaceDiffPanel.vue'
 import ConversationContextPanel from './ConversationContextPanel.vue'
 import Icon from './Icon.vue'
 import { useWorkspaceStore } from '@/stores/workspace'
-import { useFileStore } from '@/stores/file'
+import { openWorkspaceFile } from '@/composables/useWorkspaceFile'
 import { useConversationStore } from '@/stores/conversation'
 import type { ConversationTaskDTO } from '@/api'
 import type { TaskAction } from '@/composables/taskPresentation'
@@ -51,16 +51,11 @@ const emit = defineEmits<{
 }>()
 
 const workspaceStore = useWorkspaceStore()
-const fileStore = useFileStore()
 const conversationStore = useConversationStore()
 const activeTab = computed(() => workspaceStore.activeTab)
 const conversationId = computed(() => conversationStore.activeId)
 
-watch(activeTab, async (tab) => {
-  if (tab?.kind === 'file' && tab.path) await fileStore.revealFile(tab.path)
-}, { immediate: true })
-
-function onOpenFile(path: string): void { workspaceStore.openFile(path) }
+function onOpenFile(path: string): void { void openWorkspaceFile(path) }
 function onOpenArtifact(id: string, title?: string, type?: string): void {
   const tab = activeTab.value
   if (id && tab?.kind === 'artifact') workspaceStore.openArtifact(id, tab.version, title, type)

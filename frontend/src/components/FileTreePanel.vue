@@ -146,7 +146,7 @@ const previewError = computed(() => {
     : text
 })
 
-watch([visible, () => conversationStore.activeId], ([show]) => {
+watch([visible, () => fileStore.scopeKey], ([show]) => {
   if (show && !workspaceUnbound.value && !workspaceError.value && !hasRootDirectory.value) {
     void fileStore.loadDirectory()
   }
@@ -188,7 +188,6 @@ async function onEntryClick(entry: FileTreeRow['entry']): Promise<void> {
     await fileStore.toggleDir(entry.path)
     return
   }
-  await fileStore.openFile(entry.path)
   emit('open-file', entry.path)
 }
 

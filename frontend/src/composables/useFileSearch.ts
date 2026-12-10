@@ -1,15 +1,17 @@
 import { onBeforeUnmount, ref, watch, type Ref } from 'vue'
 import { FileService, type FileEntryDTO } from '@/api'
 import { useConversationStore } from '@/stores/conversation'
+import { useFileStore } from '@/stores/file'
 
 export function useFileSearch(query: Ref<string>) {
   const conversationStore = useConversationStore()
+  const fileStore = useFileStore()
   const results = ref<FileEntryDTO[]>([])
   const loading = ref(false)
   let timer: ReturnType<typeof setTimeout> | undefined
   let requestId = 0
 
-  watch([query, () => conversationStore.activeId], ([value]) => {
+  watch([query, () => fileStore.scopeKey], ([value]) => {
     if (timer) clearTimeout(timer)
     const keyword = String(value ?? '').trim()
     const conversationId = conversationStore.activeId
