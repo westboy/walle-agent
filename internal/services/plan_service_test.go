@@ -123,6 +123,7 @@ func (m *planServiceModel) callCount() int {
 type planServiceFixture struct {
 	service      *PlanService
 	engine       *agent.Engine
+	db           *storage.DB
 	planRepo     *storage.PlanRepo
 	runRepo      *storage.RunRepo
 	msgRepo      *storage.MessageRepo
@@ -184,7 +185,7 @@ func newPlanServiceFixture(t *testing.T, fakeModel *planServiceModel) *planServi
 		ModelFactory: func(string, string) (model.ToolCallingChatModel, error) { return fakeModel, nil },
 	})
 	service := NewPlanService(engine, planRepo, runRepo, convRepo, workspace.NewResolver(convRepo, t.TempDir()), toolReg, providerRepo, bus)
-	return &planServiceFixture{service: service, engine: engine, planRepo: planRepo, runRepo: runRepo, msgRepo: msgRepo, bus: bus, model: fakeModel, workspace: workspaceDir, conversation: conversation}
+	return &planServiceFixture{service: service, engine: engine, db: db, planRepo: planRepo, runRepo: runRepo, msgRepo: msgRepo, bus: bus, model: fakeModel, workspace: workspaceDir, conversation: conversation}
 }
 
 func TestPlanServiceGenerateConfirmAndRepeat(t *testing.T) {
@@ -646,4 +647,65 @@ func assertPlanChangedEvent(t *testing.T, ch <-chan any, planID string) {
 			t.Fatal(fmt.Sprintf("plan_changed event for %s not received", planID))
 		}
 	}
+}
+
+func TestPlanImplementationFinalizeFailureIsObservableAndRecoverable(t *testing.T) {
+	fixture := newPlanServiceFixture(t, &planServiceModel{planText: validPlanJSON})
+	generated, err := fixture.service.GeneratePlan(fixture.conversation.ID, "生成计划", agent.MakeModelRef("p", "m"), "standard")
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitForPlanStatus(t, fixture.service, generated.ID, storage.PlanAwaiting)
+	eventCh, unsubscribe := fixture.bus.Subscribe("chat:event")
+	defer unsubscribe()
+	if _, err := fixture.db.SQL.ExecContext(context.Background(), `CREATE TRIGGER fail_plan_done BEFORE UPDATE ON plans
+		WHEN NEW.status = 'done' BEGIN SELECT RAISE(ABORT, 'injected plan finalization failure'); END;`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fixture.service.ConfirmPlan(generated.ID, 1); err != nil {
+		t.Fatal(err)
+	}
+	implementation := onlyImplementationRun(t, fixture.service, generated.ID)
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		run, err := fixture.runRepo.Get(context.Background(), implementation.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if run.Status == storage.RunDone {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("implementation did not finish: %+v", run)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	current, err := fixture.service.GetPlan(generated.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if current.Status != storage.PlanConfirmed {
+		t.Fatalf("failed transition should leave plan confirmed, got %q", current.Status)
+	}
+	foundError := false
+	eventDeadline := time.After(3 * time.Second)
+	for !foundError {
+		select {
+		case value := <-eventCh:
+			event := value.(events.StreamEvent)
+			if event.Type == events.EventError {
+				payload := event.Payload.(events.ErrorPayload)
+				foundError = payload.Code == "plan_finalize_failed" && event.RunID == implementation.ID
+			}
+		case <-eventDeadline:
+			t.Fatal("plan finalization failure was not reported")
+		}
+	}
+	if _, err := fixture.db.SQL.ExecContext(context.Background(), `DROP TRIGGER fail_plan_done`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fixture.planRepo.RecoverConfirmedFromRuns(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	waitForPlanStatus(t, fixture.service, generated.ID, storage.PlanDone)
 }

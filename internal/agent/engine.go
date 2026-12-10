@@ -118,7 +118,6 @@ type Engine struct {
 	resolver             *workspacepkg.Resolver
 	lifecycle            *lifecycle.Manager
 	conversationProgress bool
-	flushPeriod          time.Duration
 	flushBytes           int
 
 	mu     sync.Mutex
@@ -192,7 +191,6 @@ func NewEngine(d EngineDeps) *Engine {
 		resolver:             d.Resolver,
 		lifecycle:            d.Lifecycle,
 		conversationProgress: d.EnableConversationProgress,
-		flushPeriod:          500 * time.Millisecond,
 		flushBytes:           2048,
 		active:               make(map[string]string),
 	}
@@ -1343,22 +1341,25 @@ func (e *Engine) runADK(
 	var thinkBuf strings.Builder
 	cancelled := false
 
-	ticker := time.NewTicker(e.flushPeriod)
-	defer ticker.Stop()
-	flush := func() {
+	flush := func() error {
 		if buf.Len() > 0 {
 			content := buf.String()
+			if progress == nil {
+				if err := e.msgRepo.AppendPart(bgCtx, &storage.MessagePart{MessageID: assistantMsg.ID, Type: storage.PartText, Content: content}); err != nil {
+					return fmt.Errorf("append assistant text: %w", err)
+				}
+			}
 			buf.Reset()
 			fullText.WriteString(content)
-			if progress == nil {
-				e.msgRepo.AppendPart(bgCtx, &storage.MessagePart{MessageID: assistantMsg.ID, Type: storage.PartText, Content: content})
-			}
 		}
 		if thinkBuf.Len() > 0 {
 			content := thinkBuf.String()
+			if err := e.msgRepo.AppendPart(bgCtx, &storage.MessagePart{MessageID: assistantMsg.ID, Type: storage.PartThinking, Content: content}); err != nil {
+				return fmt.Errorf("append assistant thinking: %w", err)
+			}
 			thinkBuf.Reset()
-			e.msgRepo.AppendPart(bgCtx, &storage.MessagePart{MessageID: assistantMsg.ID, Type: storage.PartThinking, Content: content})
 		}
+		return nil
 	}
 
 	iter := runner.Run(runCtx, msgs)
@@ -1366,7 +1367,10 @@ func (e *Engine) runADK(
 		ev, ok := iter.Next()
 		if progress != nil {
 			if err := progress.failure(); err != nil {
-				flush()
+				if flushErr := flush(); flushErr != nil {
+					flushUnfinishedTools()
+					return fail("persistence_error", flushErr)
+				}
 				flushUnfinishedTools()
 				return fail("conversation_progress", err)
 			}
@@ -1376,7 +1380,10 @@ func (e *Engine) runADK(
 		}
 
 		if ev.Err != nil {
-			flush()
+			if err := flush(); err != nil {
+				flushUnfinishedTools()
+				return fail("persistence_error", err)
+			}
 			if ctx.Err() != nil || errors.Is(ev.Err, context.Canceled) {
 				cancelled = true
 				break
@@ -1443,7 +1450,11 @@ func (e *Engine) runADK(
 							break
 						}
 						if buf.Len() >= e.flushBytes {
-							flush()
+							if err := flush(); err != nil {
+								mo.MessageStream.Close()
+								flushUnfinishedTools()
+								return fail("persistence_error", err)
+							}
 						}
 					}
 					for _, tc := range chunk.ToolCalls {
@@ -1492,7 +1503,10 @@ func (e *Engine) runADK(
 				// 模型流结束：补发累积完整的工具调用（此时参数才是合法 JSON）
 				flushToolFrags()
 				if streamErr != nil {
-					flush()
+					if err := flush(); err != nil {
+						flushUnfinishedTools()
+						return fail("persistence_error", err)
+					}
 					flushUnfinishedTools()
 					if progress != nil {
 						if err := progress.failure(); err != nil {
@@ -1522,7 +1536,10 @@ func (e *Engine) runADK(
 			if msg.Content != "" {
 				buf.WriteString(msg.Content)
 				if err := emitDelta(adk.GetMessageID(msg), mo.Role, msg.Content); err != nil {
-					flush()
+					if flushErr := flush(); flushErr != nil {
+						flushUnfinishedTools()
+						return fail("persistence_error", flushErr)
+					}
 					flushUnfinishedTools()
 					return fail("conversation_progress", err)
 				}
@@ -1543,7 +1560,10 @@ func (e *Engine) runADK(
 		}
 	}
 
-	flush()
+	if err := flush(); err != nil {
+		flushUnfinishedTools()
+		return fail("persistence_error", err)
+	}
 	if cancelled || ctx.Err() != nil {
 		flushUnfinishedTools()
 		return cancelRun()
