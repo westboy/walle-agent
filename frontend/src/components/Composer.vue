@@ -761,7 +761,7 @@ watch(presetId, async (_, _previous, onCleanup) => {
 }
 .composer-card :deep(.n-input .n-input-wrapper) { padding: 0; }
 .composer-card :deep(.n-input textarea) { caret-color: var(--w-color-primary); }
-.composer-input { font-size: var(--w-font-size); }
+.composer-input { font-size: var(--w-font-size-lg); }
 .composer-task {
   display: flex;
   flex-wrap: wrap;
@@ -776,7 +776,7 @@ watch(presetId, async (_, _previous, onCleanup) => {
   min-height: 34px;
   padding-inline: var(--w-space-3);
   border-radius: var(--w-radius-md);
-  font-weight: 600;
+  font-weight: var(--w-font-weight-semibold);
   white-space: nowrap;
 }
 
@@ -793,7 +793,7 @@ watch(presetId, async (_, _previous, onCleanup) => {
 .composer-options { flex-wrap: wrap; }
 .composer-mode-controls { max-width: 100%; }
 .composer-mode-controls .composer-mode-control { min-width: 0; flex-shrink: 1; }
-.composer-mode-control :deep(.approval-chip) { min-width: 0; max-width: 100%; font-weight: 500; color: var(--w-color-text-2); }
+.composer-mode-control :deep(.approval-chip) { min-width: 0; max-width: 100%; font-weight: var(--w-font-weight-medium); color: var(--w-color-text-2); }
 .composer-mode-control :deep(.full-access-chip), .full-access-error { color: var(--w-color-danger); }
 .composer-mode-control :deep(.trigger-label),
 .effort-label,
@@ -805,6 +805,7 @@ watch(presetId, async (_, _previous, onCleanup) => {
   max-width: min(100%, 144px); min-width: 0;
   border: 0; border-radius: var(--w-radius-sm); background: transparent;
   color: var(--w-color-text-2); font: inherit; font-size: var(--w-font-size-sm);
+  font-weight: var(--w-font-weight-medium);
   cursor: pointer;
 }
 .composer-agent:hover { background: var(--w-color-surface-2); color: var(--w-color-text); }
@@ -816,20 +817,20 @@ watch(presetId, async (_, _previous, onCleanup) => {
   margin-inline-start: auto;
 }
 .model-select :deep(.n-base-selection) { background-color: transparent !important; }
-.effort-chip { max-width: 100%; color: var(--w-color-text-2); font-weight: 500; }
+.effort-chip { max-width: 100%; color: var(--w-color-text-2); font-weight: var(--w-font-weight-medium); }
 .effort-chip :deep(.n-button__content) { min-width: 0; }
-.effort-icon { color: var(--w-color-thinking); font-size: 13px; }
+.effort-icon { color: var(--w-color-thinking); font-size: var(--w-icon-size); }
 .effort-menu { min-width: 220px; padding: var(--w-space-1); }
 .effort-title { padding: var(--w-space-1) var(--w-space-2); color: var(--w-color-text-3); font-size: var(--w-font-size-sm); }
 .effort-options { display: flex; gap: var(--w-space-1); padding: var(--w-space-1); }
 .compare-select { max-width: min(100%, 260px); }
-.compare-count { color: var(--w-color-primary); font-family: var(--w-font-mono); font-weight: 600; }
+.compare-count { color: var(--w-color-primary); font-family: var(--w-font-mono); font-weight: var(--w-font-weight-semibold); }
 .composer-hint {
   grid-column: 1 / -1;
   overflow-wrap: anywhere;
   color: var(--w-color-text-3); font-size: var(--w-font-size-sm);
 }
-.hint-icon { color: var(--w-color-warning); font-size: 13px; vertical-align: -2px; margin-inline-end: var(--w-space-1); }
+.hint-icon { color: var(--w-color-warning); font-size: var(--w-font-size-sm); vertical-align: -2px; margin-inline-end: var(--w-space-1); }
 
 /* 斜杠菜单：与 ComposerMenu 同款行结构（图标 + 名称 + 描述） */
 .slash-menu { min-width: 280px; max-width: 420px; max-height: 240px; overflow-y: auto; padding: var(--w-space-1); }
@@ -839,10 +840,10 @@ watch(presetId, async (_, _previous, onCleanup) => {
   border-radius: var(--w-radius-sm);
 }
 .slash-item:hover { background: var(--w-color-surface-2); }
-.slash-icon { color: var(--w-color-primary); font-size: 14px; flex-shrink: 0; }
+.slash-icon { color: var(--w-color-primary); font-size: var(--w-icon-size); flex-shrink: 0; }
 .slash-name {
   font-family: var(--w-font-mono); color: var(--w-color-primary);
-  font-size: var(--w-font-size-sm); font-weight: 600; flex-shrink: 0;
+  font-size: var(--w-font-size-sm); font-weight: var(--w-font-weight-semibold); flex-shrink: 0;
 }
 .slash-desc {
   color: var(--w-color-text-3); font-size: var(--w-font-size-sm);

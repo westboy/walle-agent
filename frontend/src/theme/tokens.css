@@ -3,9 +3,15 @@
   --w-font-family: system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
   --w-font-mono: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
 
-  --w-font-size: 13px;
+  --w-font-size: 14px;
   --w-font-size-lg: 15px;
-  --w-font-size-sm: 12px;
+  --w-font-size-sm: 13px;
+  --w-font-size-xs: 12px;
+  --w-font-size-menu: 13px;
+  --w-font-weight-normal: 400;
+  --w-font-weight-medium: 500;
+  --w-font-weight-semibold: 600;
+  --w-icon-size: 16px;
   --w-line-height: 1.7;
 
   --w-space-1: 4px;  --w-space-2: 8px;  --w-space-3: 12px;
@@ -43,8 +49,10 @@
   --w-color-surface-2: #F0F0F2;
   --w-color-border: #E4E4E7;
   --w-color-text: #1F2329;
-  --w-color-text-2: #646A73;
-  --w-color-text-3: #8F959E;
+  --w-color-text-2: #555B65;
+  --w-color-text-3: #686E78;
+  --w-color-menu-text: #646A73;
+  --w-color-menu-text-muted: #8F959E;
 
   --w-color-success: #2EA44F;
   --w-color-warning: #D48806;
@@ -78,8 +86,10 @@
   --w-color-surface-2: #262629;
   --w-color-border: #333336;
   --w-color-text: #E8E8EA;
-  --w-color-text-2: #9C9CA3;
-  --w-color-text-3: #6B6B72;
+  --w-color-text-2: #B8B8C0;
+  --w-color-text-3: #9696A0;
+  --w-color-menu-text: #9C9CA3;
+  --w-color-menu-text-muted: #6B6B72;
 
   --w-color-success: #4CC26A;
   --w-color-warning: #E5A63A;

@@ -84,10 +84,12 @@ function buildOverrides(): GlobalThemeOverrides {
       borderRadiusSmall: '4px',
       fontFamily: c('--w-font-family'),
       fontFamilyMono: c('--w-font-mono'),
+      fontWeight: c('--w-font-weight-normal'),
+      fontWeightStrong: c('--w-font-weight-semibold'),
       fontSize: c('--w-font-size'),
       fontSizeSmall: c('--w-font-size-sm'),
-      fontSizeMini: '11px',
-      fontSizeTiny: '11px',
+      fontSizeMini: c('--w-font-size-xs'),
+      fontSizeTiny: c('--w-font-size-xs'),
       fontSizeMedium: c('--w-font-size-lg'),
       fontSizeLarge: '16px',
       lineHeight: '1.6',
@@ -146,13 +148,13 @@ function buildOverrides(): GlobalThemeOverrides {
 }
 
 /** naive-ui 主题：暗色用内置 darkTheme 打底 + 令牌覆盖，亮色仅覆盖。
- * themeOverrides 显式依赖 mode：令牌经 getComputedStyle 读取（非响应式），
+ * themeOverrides 显式依赖 effective：令牌经 getComputedStyle 读取（非响应式），
  * 主题切换时必须重新求值，否则覆盖值停留在旧主题。 */
 export function useNaiveTheme() {
-  const { mode } = useTheme()
-  const theme = computed<GlobalTheme | null>(() => (mode.value === 'dark' ? darkTheme : null))
+  const { effective } = useTheme()
+  const theme = computed<GlobalTheme | null>(() => (effective.value === 'dark' ? darkTheme : null))
   const themeOverrides = computed<GlobalThemeOverrides>(() => {
-    void mode.value
+    void effective.value
     return buildOverrides()
   })
   return { theme, themeOverrides }

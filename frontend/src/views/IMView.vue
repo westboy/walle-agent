@@ -328,7 +328,7 @@ onMounted(() => imStore.load())
   display: flex; flex-direction: column; gap: var(--w-space-2);
 }
 .bind-label {
-  font-size: 11px; font-weight: 600; letter-spacing: 0.06em;
+  font-size: var(--w-font-size-sm); font-weight: var(--w-font-weight-semibold); letter-spacing: 0.06em;
   color: var(--w-color-text-3); text-transform: uppercase; flex-shrink: 0;
 }
 .bind-code-row { display: flex; align-items: center; gap: var(--w-space-2); flex-wrap: wrap; }

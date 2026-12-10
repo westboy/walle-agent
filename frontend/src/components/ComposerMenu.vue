@@ -120,7 +120,7 @@ function pick(item: ComposerMenuItem) {
   display: inline-flex; align-items: center; gap: var(--w-space-1);
   border: none; background: transparent; cursor: pointer;
   font-family: inherit; font-size: var(--w-font-size-sm);
-  color: var(--w-color-text-3);
+  color: var(--w-color-text-2);
   padding: var(--w-space-1) var(--w-space-2);
   border-radius: var(--w-radius-sm);
   transition: color 0.15s ease, background 0.15s ease;
@@ -128,9 +128,9 @@ function pick(item: ComposerMenuItem) {
 .cmenu-trigger:hover:not(:disabled) { color: var(--w-color-text); background: var(--w-color-surface-2); }
 .cmenu-trigger.active { color: var(--w-color-primary); background: var(--w-color-primary-soft); }
 .cmenu-trigger:disabled { opacity: 0.5; cursor: not-allowed; }
-.trigger-icon { font-size: 14px; }
-.trigger-label { font-weight: 500; }
-.trigger-caret { font-size: 12px; opacity: 0.7; }
+.trigger-icon { font-size: var(--w-icon-size); }
+.trigger-label { font-weight: var(--w-font-weight-medium); }
+.trigger-caret { font-size: var(--w-font-size-xs); }
 
 /* 面板：向上展开，锚点左对齐 */
 .cmenu-panel {
@@ -154,25 +154,25 @@ function pick(item: ComposerMenuItem) {
 .cmenu-item:hover:not(:disabled) { background: var(--w-color-surface-2); color: var(--w-color-text); }
 .cmenu-item.active { color: var(--w-color-primary); }
 .cmenu-item.disabled { opacity: 0.5; cursor: not-allowed; }
-.cmenu-icon { font-size: 14px; flex-shrink: 0; }
+.cmenu-icon { font-size: var(--w-icon-size); flex-shrink: 0; }
 .cmenu-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
-.cmenu-label { font-size: var(--w-font-size); font-weight: 600; }
+.cmenu-label { font-size: var(--w-font-size); font-weight: var(--w-font-weight-semibold); }
 .cmenu-item.active .cmenu-label { color: var(--w-color-primary); }
 .cmenu-desc {
   font-size: var(--w-font-size-sm); color: var(--w-color-text-3);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .cmenu-kbd {
-  font-family: var(--w-font-mono); font-size: 11px;
+  font-family: var(--w-font-mono); font-size: var(--w-font-size-xs);
   color: var(--w-color-text-3);
   border: 1px solid var(--w-color-border); border-radius: 4px;
   padding: 1px 5px; flex-shrink: 0;
 }
-.cmenu-check { font-size: 13px; color: var(--w-color-primary); flex-shrink: 0; }
+.cmenu-check { font-size: var(--w-font-size-sm); color: var(--w-color-primary); flex-shrink: 0; }
 /* 分组标题：运行模式 / 专用模式 分区 */
 .cmenu-section {
   display: flex; align-items: center; gap: var(--w-space-2);
-  font-size: 11px; font-weight: 600; letter-spacing: 0.06em;
+  font-size: var(--w-font-size-sm); font-weight: var(--w-font-weight-semibold); letter-spacing: 0.06em;
   color: var(--w-color-text-3);
   padding: var(--w-space-2) var(--w-space-2) var(--w-space-1);
 }

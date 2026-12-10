@@ -2,7 +2,7 @@
 
 > 配套文档：[总体架构](architecture-design.md)、[会话级工作区设计](workspace-design.md)、《M1 详细设计》
 > 定位：**设计令牌 + 关键组件样式约定**。不做高保真视觉稿，视觉细节以本规范为唯一事实来源（Single Source of Truth）
-> 文档版本 v1.6 · 2026-12-04
+> 文档版本 v1.7 · 2026-12-10
 >
 > 项目分组、右侧工作区、计划卡和跨会话审批归属描述 Phase 2 的目标界面。当前实现进度见[总体架构 §8.1](architecture-design.md#81-演进方向)。
 > 会话任务清单跨 Run 保留，执行历史按各次 Run 查询。 [会话任务续作](workspace-design.md#38-会话任务续跑)
@@ -14,7 +14,7 @@
 1. **内容优先**：界面chrome（边框/阴影/装饰）保持克制，注意力留给消息内容与 Agent 执行过程
 2. **语义化颜色**：所有颜色通过语义令牌引用（`--w-color-*`），禁止组件内写死色值——暗色主题与后续换肤依赖这一点
 3. **状态可辨**：Agent 的运行状态（流式中/待审批/执行中/成功/失败）必须一眼可辨，颜色 + 图标双通道（不只靠颜色，照顾色弱）
-4. **桌面密度**：作为桌面生产力工具，信息密度高于普通网页，默认字号与间距偏紧凑
+4. **桌面密度**：保留紧凑间距，常规界面文字使用 14px、辅助信息 13px、消息与输入正文 15px；导航和选中项适度增加字重，兼顾列表密度与中文可读性
 
 ## 2. 设计令牌（Design Tokens）
 
@@ -34,8 +34,10 @@ walle 采用紫色品牌主色，搭配中性灰阶。双镜头履带机器人�
 | `--w-color-surface-2` | `#F0F0F2` | `#262629` | 次级背景（输入区、代码块、工具卡片） |
 | `--w-color-border` | `#E4E4E7` | `#333336` | 分隔线/边框 |
 | `--w-color-text` | `#1F2329` | `#E8E8EA` | 正文 |
-| `--w-color-text-2` | `#646A73` | `#9C9CA3` | 次要文字（时间、说明） |
-| `--w-color-text-3` | `#8F959E` | `#6B6B72` | 弱化文字（占位符） |
+| `--w-color-text-2` | `#555B65` | `#B8B8C0` | 次要文字（导航、时间、说明） |
+| `--w-color-text-3` | `#686E78` | `#9696A0` | 辅助文字与占位符，保留可读对比度 |
+| `--w-color-menu-text` | `#646A73` | `#9C9CA3` | 窗体菜单原有文字色 |
+| `--w-color-menu-text-muted` | `#8F959E` | `#6B6B72` | 窗体菜单原有快捷键文字色 |
 
 ### 2.2 语义色（状态）
 
@@ -56,12 +58,18 @@ walle 采用紫色品牌主色，搭配中性灰阶。双镜头履带机器人�
 |---|---|---|
 | `--w-font-family` | `system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif` | 全局 |
 | `--w-font-mono` | `"JetBrains Mono", "Cascadia Code", Consolas, monospace` | 代码/命令/参数 |
-| `--w-font-size` | `13px` | 桌面端正文基准 |
-| `--w-font-size-lg` | `15px` | 消息正文（阅读舒适度） |
-| `--w-font-size-sm` | `12px` | 辅助信息、工具卡片 |
+| `--w-font-size` | `14px` | 常规界面文字、导航、项目与会话列表 |
+| `--w-font-size-lg` | `15px` | 消息与输入正文 |
+| `--w-font-size-sm` | `13px` | 辅助信息、审批与模型选择、工具卡片 |
+| `--w-font-size-xs` | `12px` | 快捷键与极小控件 |
+| `--w-font-size-menu` | `13px` | 窗体菜单栏，独立于界面基础字号 |
+| `--w-font-weight-normal` | `400` | 正文与非选中列表项 |
+| `--w-font-weight-medium` | `500` | 导航、项目与选中会话 |
+| `--w-font-weight-semibold` | `600` | 标题与分组标签 |
+| `--w-icon-size` | `16px` | 侧栏及常用导航图标 |
 | `--w-line-height` | `1.7` | 消息正文行高 |
 
-标题层级：页面标题 18px/600，面板标题 15px/600，卡片标题 13px/600。
+标题使用 600 字重，面板标题 15px，卡片标题 14px，分组标签 13px。欢迎标题保持 20px/600。窗体菜单栏保留 13px/400，下拉菜单保持 15px；菜单字体、字重和文字色不随本轮调整改变。
 
 ### 2.4 间距、圆角、阴影
 
@@ -82,7 +90,7 @@ walle 采用紫色品牌主色，搭配中性灰阶。双镜头履带机器人�
 ### 2.5 暗色模式
 
 - 默认**跟随系统**，设置页可强制浅色/暗色
-- 实现：CSS 变量挂 `:root` 与 `[data-theme="dark"]`，Naive UI 用 `darkTheme` + `themeOverrides` 同步切换，代码高亮主题同步切换
+- 实现：CSS 变量挂 `:root` 与 `[data-theme="dark"]`，Naive UI 用最终生效的 `effective` 主题选择 `darkTheme` 并刷新 `themeOverrides`；跟随系统与手动指定保持一致，代码高亮主题同步切换
 - 暗色模式下避免纯黑背景（用 `#161617` 而非 `#000`），降低长时间使用的视觉疲劳
 
 ## 3. 关键组件样式约定
@@ -105,7 +113,7 @@ walle 采用紫色品牌主色，搭配中性灰阶。双镜头履带机器人�
 
 ```
 ┌─ [图标] file_read · ./src/main.go ──────── [状态] ─┐
-│  参数（可展开，mono 12px）                         │
+│  参数（可展开，mono 13px）                         │
 │  结果（可展开，默认折叠，超 20 行内部滚动）         │
 └───────────────────────────────────────────────────┘
 ```
@@ -144,8 +152,8 @@ walle 采用紫色品牌主色，搭配中性灰阶。双镜头履带机器人�
 
 ### 3.6 代码块
 
-- 背景 `--w-color-surface-2`，圆角 sm，等宽字体 12.5px
-- 头部条：语言名（次要色 12px）+ 复制按钮（hover 显示）
+- 背景 `--w-color-surface-2`，圆角 sm，等宽字体 13px
+- 头部条：语言名（次要色 13px）+ 复制按钮（hover 显示）
 - 行内 code：surface-2 底色 + 2px 圆角 + 0.9em 字号
 
 ### 3.7 侧栏
@@ -221,7 +229,7 @@ const themeOverrides: GlobalThemeOverrides = {
     primaryColor:        '#E07A3F',
     primaryColorHover:   '#C96532',
     borderRadius:        '6px',
-    fontSize:            '13px',
+    fontSize:            '14px',
     bodyColor:           'var(--w-color-bg)',
     cardColor:           'var(--w-color-surface)',
     textColorBase:       'var(--w-color-text)',

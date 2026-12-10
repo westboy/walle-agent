@@ -859,7 +859,7 @@ onMounted(async () => {
 }
 .col-body {
   flex: 1; max-height: 420px; overflow-y: auto;
-  font-size: var(--w-font-size); line-height: var(--w-line-height);
+  font-size: var(--w-font-size-lg); line-height: var(--w-line-height);
   word-break: break-word;
 }
 .col-error {

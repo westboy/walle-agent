@@ -5,6 +5,7 @@ html, body, #app { height: 100%; }
 body {
   font-family: var(--w-font-family);
   font-size: var(--w-font-size);
+  font-weight: var(--w-font-weight-normal);
   color: var(--w-color-text);
   background: var(--w-color-bg);
   -webkit-font-smoothing: antialiased;
@@ -29,7 +30,7 @@ body {
 .page-section { display: flex; flex-direction: column; gap: var(--w-space-2); }
 .page-section-label {
   display: flex; align-items: center; gap: var(--w-space-2);
-  font-size: 11px; font-weight: 600; letter-spacing: 0.06em;
+  font-size: var(--w-font-size-sm); font-weight: var(--w-font-weight-semibold); letter-spacing: 0.06em;
   color: var(--w-color-text-3); text-transform: uppercase;
   padding: 0 var(--w-space-1);
 }
@@ -69,15 +70,16 @@ body {
   border-radius: var(--w-radius-sm);
   color: var(--w-color-text-2);
   font-size: var(--w-font-size);
+  font-weight: var(--w-font-weight-medium);
   cursor: pointer;
   border: none; background: transparent;
   text-align: left; font-family: inherit;
 }
 .settings-nav-item:hover { background: var(--w-color-surface-2); color: var(--w-color-text); }
 .settings-nav-item.active { background: var(--w-color-primary-soft); color: var(--w-color-primary); }
-.settings-nav-item .w-icon { font-size: 14px; }
+.settings-nav-item .w-icon { font-size: var(--w-icon-size); }
 .settings-nav-group {
-  font-size: 11px; font-weight: 600; letter-spacing: 0.06em;
+  font-size: var(--w-font-size-sm); font-weight: var(--w-font-weight-semibold); letter-spacing: 0.06em;
   color: var(--w-color-text-3); text-transform: uppercase;
   padding: var(--w-space-2) var(--w-space-2) var(--w-space-1);
 }
@@ -113,7 +115,7 @@ body {
 }
 
 /* ---- Markdown 正文排版（全局：助手消息 / 对比分列 / 产物预览共用） ---- */
-.markdown-body { font-size: var(--w-font-size); line-height: var(--w-line-height); word-break: break-word; }
+.markdown-body { font-size: var(--w-font-size-lg); line-height: var(--w-line-height); word-break: break-word; }
 .markdown-body > *:first-child { margin-top: 0; }
 .markdown-body > *:last-child { margin-bottom: 0; }
 .markdown-body p { margin: 0 0 var(--w-space-2); }
@@ -126,7 +128,7 @@ body {
 }
 .markdown-body h1 { font-size: var(--w-font-size-lg); }
 .markdown-body h2 { font-size: var(--w-font-size-lg); }
-.markdown-body h3, .markdown-body h4 { font-size: var(--w-font-size); }
+.markdown-body h3, .markdown-body h4 { font-size: var(--w-font-size-lg); }
 .markdown-body a { color: var(--w-color-primary); }
 .markdown-body blockquote {
   margin: 0 0 var(--w-space-2);

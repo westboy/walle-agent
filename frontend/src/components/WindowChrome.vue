@@ -22,6 +22,7 @@
         placement="bottom-start"
         trigger="click"
         size="medium"
+        :theme-overrides="menuThemeOverrides"
         :show="openMenu === menu.id"
         :options="menu.items"
         :render-label="renderMenuLabel"
@@ -58,7 +59,7 @@
 
 <script setup lang="ts">
 import { computed, h, onMounted, onUnmounted, ref, shallowRef } from 'vue'
-import { useMessage } from 'naive-ui'
+import { useMessage, type DropdownThemeOverrides } from 'naive-ui'
 import { Browser, Dialogs, Events, System, Window } from '../api'
 import { sidebarVisible, toggleSidebar } from '../composables/useSidebarVisibility'
 import {
@@ -79,6 +80,13 @@ import {
 import Icon from './Icon.vue'
 import WindowControlIcon from './WindowControlIcon.vue'
 import WalleLogo from './WalleLogo.vue'
+
+// 窗体菜单保留原有排版与文字色，不随内容区可读性调整变化。
+const menuThemeOverrides: DropdownThemeOverrides = {
+  fontSizeMedium: 'var(--w-font-size-lg)',
+  optionTextColor: 'var(--w-color-menu-text)',
+  optionTextColorHover: 'var(--w-color-menu-text)',
+}
 
 type MenuId = 'file' | 'edit' | 'view' | 'help'
 type MenuAction = 'new-conversation' | 'add-project' | 'search' | 'chat' | 'tasks' | 'settings' | 'pending-approvals' | 'full-access-runs'
@@ -144,7 +152,7 @@ function renderMenuLabel(option: { label?: string; shortcut?: string }) {
     h('span', option.label ?? ''),
     option.shortcut ? h('span', {
       class: 'chrome-menu-shortcut',
-      style: { color: 'var(--w-color-text-3)', whiteSpace: 'nowrap' },
+      style: { color: 'var(--w-color-menu-text-muted)', whiteSpace: 'nowrap' },
     }, option.shortcut) : null,
   ])
 }
@@ -232,6 +240,8 @@ onUnmounted(() => {
 
 <style scoped>
 .window-chrome {
+  font-size: var(--w-font-size-menu);
+  font-weight: var(--w-font-weight-normal);
   height: var(--w-chrome-height);
   flex-shrink: 0;
   display: flex;
@@ -265,7 +275,7 @@ onUnmounted(() => {
   border: 0;
   border-radius: var(--w-radius-sm);
   background: transparent;
-  color: var(--w-color-text-2);
+  color: var(--w-color-menu-text);
   cursor: pointer;
   --wails-draggable: no-drag;
 }
@@ -284,9 +294,9 @@ onUnmounted(() => {
   border: 0;
   border-radius: var(--w-radius-sm);
   background: transparent;
-  color: var(--w-color-text-2);
+  color: var(--w-color-menu-text);
   font: inherit;
-  font-size: var(--w-font-size);
+  font-size: var(--w-font-size-menu);
   line-height: 1.2;
   cursor: pointer;
 }

@@ -271,7 +271,7 @@ function validationLabel(status: string): string {
 .run-result-panel { display: flex; flex-direction: column; height: 100%; min-height: 0; overflow: auto; padding: var(--w-space-3); }
 .run-header { display: flex; align-items: center; justify-content: space-between; gap: var(--w-space-2); padding-bottom: var(--w-space-2); border-bottom: 1px solid var(--w-color-border); }
 .run-header > div { display: flex; flex-direction: column; min-width: 0; }
-.run-id { color: var(--w-color-text-3); font-family: var(--w-font-mono); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.run-id { color: var(--w-color-text-3); font-family: var(--w-font-mono); font-size: var(--w-font-size-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .run-error, .run-failure { margin: var(--w-space-2) 0; padding: var(--w-space-2); border-radius: var(--w-radius-sm); background: var(--w-color-surface-2); color: var(--w-color-danger); font-size: var(--w-font-size-sm); }
 .run-state, .run-empty { color: var(--w-color-text-3); font-size: var(--w-font-size-sm); }
 .run-meta { display: flex; flex-wrap: wrap; gap: var(--w-space-1) var(--w-space-3); margin-top: var(--w-space-2); color: var(--w-color-text-3); font-size: var(--w-font-size-sm); }
@@ -292,7 +292,7 @@ function validationLabel(status: string): string {
 .file-list button, .artifact-list button { cursor: pointer; }
 .file-list button:hover, .artifact-list button:hover { background: var(--w-color-surface-2); color: var(--w-color-primary); }
 .file-list span, .artifact-list span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.file-list small, .artifact-list small { color: var(--w-color-text-3); font-size: 11px; }
+.file-list small, .artifact-list small { color: var(--w-color-text-3); font-size: var(--w-font-size-sm); }
 .outside-file span { overflow-wrap: anywhere; white-space: normal; }
 .outside-file small { flex-shrink: 0; }
 .diagnostics { padding-top: var(--w-space-3); border-top: 1px solid var(--w-color-border); }
