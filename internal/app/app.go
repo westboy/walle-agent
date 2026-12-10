@@ -427,7 +427,7 @@ func New(opts Options) (*App, error) {
 	// 19. RAG 知识库
 	providerRepoMain := storage.NewProviderRepo(db)
 	ragStore := rag.NewStore(
-		storage.NewDocumentRepo(db), storage.NewChunkRepo(db), settings, bus,
+		storage.NewDocumentRepo(db), storage.NewChunkRepo(db), storage.NewRAGRepo(db), bus,
 		func(ctx context.Context, modelRef string) (provider.Embedder, error) {
 			return provider.NewEmbedderFromRef(ctx, providerRepoMain, modelRef)
 		},

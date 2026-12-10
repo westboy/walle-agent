@@ -49,6 +49,12 @@ func (failingEmbedder) EmbedStrings(context.Context, []string) ([][]float64, err
 // newTestStore 临时库 + 不发事件的 Store；factory 注入嵌入客户端来源。
 func newTestStore(t *testing.T, factory EmbedderFactory) *Store {
 	t.Helper()
+	store, _ := newTestStoreWithDB(t, factory)
+	return store
+}
+
+func newTestStoreWithDB(t *testing.T, factory EmbedderFactory) (*Store, *storage.DB) {
+	t.Helper()
 	dir := t.TempDir()
 	t.Setenv("WALLE_DATA_DIR", dir)
 	db, err := storage.Open()
@@ -59,10 +65,10 @@ func newTestStore(t *testing.T, factory EmbedderFactory) *Store {
 	return NewStore(
 		storage.NewDocumentRepo(db),
 		storage.NewChunkRepo(db),
-		storage.NewSettingsRepo(db),
+		storage.NewRAGRepo(db),
 		nil,
 		factory,
-	)
+	), db
 }
 
 func setModel(t *testing.T, store *Store, ref string) {
@@ -331,4 +337,45 @@ func TestImportPDFEndToEnd(t *testing.T) {
 		t.Fatalf("expected 1 citation from pdf, got %d (%v)", len(cits), err)
 	}
 	_ = os.Remove(path)
+}
+
+func TestReembedDocumentInsertFailureKeepsPreviousChunks(t *testing.T) {
+	ctx := context.Background()
+	store, db := newTestStoreWithDB(t, func(context.Context, string) (provider.Embedder, error) {
+		return newFakeEmbedder("replacement"), nil
+	})
+	setModel(t, store, "p1::emb")
+
+	doc := &storage.Document{
+		Name: "guide.md", Path: writeDoc(t, "guide.md", "replacement content"),
+		Status: storage.DocumentStatusReady, EmbeddingModel: "p1::emb",
+	}
+	if err := store.docRepo.Create(ctx, doc); err != nil {
+		t.Fatalf("create document: %v", err)
+	}
+	if err := store.chunkRepo.InsertBatch(ctx, doc.ID, []string{"previous content"}, [][]byte{{1, 2, 3, 4}}); err != nil {
+		t.Fatalf("insert previous chunk: %v", err)
+	}
+	if _, err := db.SQL.ExecContext(ctx, `CREATE TRIGGER fail_reembed_chunk_insert BEFORE INSERT ON chunks
+		BEGIN SELECT RAISE(ABORT, 'injected chunk insert failure'); END;`); err != nil {
+		t.Fatalf("create failure trigger: %v", err)
+	}
+
+	if _, err := store.ReembedDocument(ctx, doc.ID); err == nil {
+		t.Fatal("expected injected insert failure")
+	}
+	chunks, err := store.chunkRepo.ListByDocument(ctx, doc.ID)
+	if err != nil {
+		t.Fatalf("list previous chunks: %v", err)
+	}
+	if len(chunks) != 1 || chunks[0].Content != "previous content" {
+		t.Fatalf("previous chunks were not preserved: %+v", chunks)
+	}
+	stored, err := store.docRepo.Get(ctx, doc.ID)
+	if err != nil {
+		t.Fatalf("get document: %v", err)
+	}
+	if stored.Status == storage.DocumentStatusReady {
+		t.Fatal("failed replacement must not report ready")
+	}
 }
