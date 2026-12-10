@@ -1,19 +1,19 @@
-/* ArtifactsPanel：产物面板（右侧抽屉）。当前会话的产物列表 + 版本回切 +
+/* ArtifactsPanel：产物面板（右侧抽屉）。当前对话的产物列表 + 版本回切 +
  * 内容预览（Markdown 消毒渲染 / 代码等宽 / HTML sandbox 隔离）+ 编辑保存（生成新版本）+ 删除。
- * 由 MainLayout 以 props 挂载（conversationId 跟随活跃会话）。 */
+ * 由 MainLayout 以 props 挂载（conversationId 跟随活跃对话）。 */
 <template>
   <component
     :is="embedded ? 'div' : 'n-drawer'"
     v-bind="embedded ? { class: 'artifacts-embedded' } : { show: visible, width: 480, placement: 'right' }"
     @update:show="(value) => { if (!embedded) visible = value }"
   >
-    <component :is="embedded ? 'div' : 'n-drawer-content'" v-bind="embedded ? {} : { title: `产物（Artifacts）${props.conversationId ? '' : '· 无会话'}` }" class="artifacts-panel-body">
+    <component :is="embedded ? 'div' : 'n-drawer-content'" v-bind="embedded ? {} : { title: `产物（Artifacts）${props.conversationId ? '' : '· 无对话'}` }" class="artifacts-panel-body">
       <template v-if="props.conversationId">
         <div class="artifacts">
           <div class="list-head">
             <n-button size="tiny" quaternary :loading="loading" @click="reload">刷新</n-button>
           </div>
-          <p v-if="!list.length" class="empty">本次会话还没有产物。Agent 可通过 write_artifact 保存长文档/代码/HTML。</p>
+          <p v-if="!list.length" class="empty">本次对话还没有产物。Agent 可通过 write_artifact 保存长文档/代码/HTML。</p>
           <div
             v-for="a in list"
             :key="a.id"
@@ -80,7 +80,7 @@
           </div>
         </div>
       </template>
-      <p v-else class="empty">选择或创建一个会话后查看其产物。</p>
+      <p v-else class="empty">选择或创建一个对话后查看其产物。</p>
     </component>
   </component>
 </template>
@@ -94,7 +94,7 @@ import { renderMarkdown } from '@/composables/useMarkdown'
 const props = defineProps<{ modelValue: boolean; conversationId: string | null; embedded?: boolean; artifactId?: string | null; version?: number }>()
 const emit = defineEmits<{
   (e: 'update:modelValue', v: boolean): void
-  (e: 'open-artifact', id: string): void
+  (e: 'open-artifact', id: string, title?: string, type?: string): void
 }>()
 
 const message = useMessage()
@@ -159,7 +159,7 @@ async function select(id: string, requestedVersion?: number) {
   detail.value = d
   viewingVersion.value = requestedVersion ?? d?.artifact.currentVersion ?? 0
   editContent.value = (d?.versions ?? []).find((v) => v.version === viewingVersion.value)?.content ?? ''
-  emit('open-artifact', id)
+  emit('open-artifact', id, d?.artifact.title, d?.artifact.type)
 }
 
 function onVersionChange(version: number) {

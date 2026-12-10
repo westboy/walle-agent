@@ -12,7 +12,7 @@ export function fullAccessStatus(run: FullAccessRun): string {
   switch (run.state) {
     case 'revoked': return run.receiptError ? '权限已撤回，正在停止（授权记录保存失败）' : '权限已撤回，正在停止'
     case 'expired': return run.receiptError ? '权限已到期，正在停止（授权记录保存失败）' : '权限已到期，正在停止'
-    case 'ended': return run.receiptError ? '结果待核验，授权记录保存失败' : '结果待核验'
+    case 'ended': return run.receiptError ? '结果待确认，授权记录保存失败' : '结果待确认'
     default: return '完全访问权限'
   }
 }

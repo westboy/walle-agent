@@ -90,7 +90,7 @@ func TestSaveArtifactTool(t *testing.T) {
 	if err != nil {
 		t.Fatalf("missing rc should not error: %v", err)
 	}
-	if !strings.Contains(out, "会话上下文") {
+	if !strings.Contains(out, "对话上下文") {
 		t.Fatalf("missing rc output = %q", out)
 	}
 
@@ -104,7 +104,7 @@ func TestSaveArtifactTool(t *testing.T) {
 	if err != nil {
 		t.Fatalf("cross-conversation should not error: %v", err)
 	}
-	if !strings.Contains(out, "不属于当前会话") {
+	if !strings.Contains(out, "不属于当前对话") {
 		t.Fatalf("cross-conversation output = %q", out)
 	}
 }

@@ -73,11 +73,11 @@ export const useConversationObservabilityStore = defineStore('conversationObserv
     try {
       const snapshot = await ChatService.GetConversationObservability(scope.conversationId, scope.runId, scope.modelRef)
       if (attempt !== request || active.value !== scope) return
-      if (!snapshot || snapshot.conversationId !== scope.conversationId) throw new Error('未能读取当前会话的指标。')
+      if (!snapshot || snapshot.conversationId !== scope.conversationId) throw new Error('未能读取当前对话的指标。')
       const floor = Math.max(saved.get(scope.conversationId)?.snapshot.revision ?? 0, expectedRevisions.get(scope.conversationId) ?? 0)
       if (snapshot.revision < floor) {
         if (++retryCount <= 3) scheduleRefresh(200)
-        else error.value = '会话指标正在同步，请刷新后重试。'
+        else error.value = '对话指标正在同步，请刷新后重试。'
         return
       }
       retryCount = 0

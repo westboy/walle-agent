@@ -31,6 +31,10 @@ const (
 	ConversationTaskSourcePlan   = "plan"
 	ConversationTaskSourceGoal   = "goal"
 	ConversationTaskSourceLegacy = "legacy"
+
+	DefaultTaskMaxTurns      = 10
+	DefaultTaskMaxTokens     = 200000
+	DefaultTaskMaxDurationMs = 30 * 60 * 1000
 )
 
 // RunStopReason explains why an attempt stopped, independently of the attempt status.
@@ -52,7 +56,7 @@ var (
 	// ErrTaskConflict requests a fresh task read before retrying a stale or busy command.
 	ErrTaskConflict = errors.New("任务状态已变化，请刷新后重试")
 	// ErrTaskNotApplicable distinguishes existing independent or legacy Run entry points.
-	ErrTaskNotApplicable = errors.New("此执行不属于可续作会话任务")
+	ErrTaskNotApplicable = errors.New("此执行不属于可续作对话任务")
 )
 
 // ConversationTask describes a durable work scope owned by one conversation.
@@ -65,6 +69,8 @@ type ConversationTask struct {
 	State                                                  ConversationTaskState
 	StopReason                                             RunStopReason
 	Revision                                               int64
+	MaxTurns, MaxTokens                                    int
+	MaxDurationMs                                          int64
 	CreatedAt, UpdatedAt                                   time.Time
 }
 
@@ -97,7 +103,7 @@ const conversationTaskColumns = `t.id, t.conversation_id, COALESCE(t.project_id,
 		WHEN 'cancelled' THEN 'ended' WHEN 'failed' THEN 'ended' ELSE t.state END
 		FROM goals g WHERE g.id = t.source_id AND g.conversation_id = t.conversation_id),t.state)
 	ELSE t.state END, t.stop_reason,
-	t.revision, t.created_at, t.updated_at`
+	t.revision, t.max_turns, t.max_tokens, t.max_duration_ms, t.created_at, t.updated_at`
 
 type taskQueryer interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
@@ -113,7 +119,7 @@ func scanConversationTask(row interface{ Scan(...any) error }) (*ConversationTas
 	err := row.Scan(&task.ID, &task.ConversationID, &task.ProjectID, &task.WorkspacePath, &task.WorkspaceMode, &task.WorkspaceIdentity,
 		&task.OriginalMessageID, &task.OriginalRunID, &task.OriginalRequest, &task.Title, &task.Objective, &task.CompletionCriteria,
 		&task.Source, &task.SourceID, &task.ActiveRunID, &task.LatestRunID, &task.CheckpointID, &task.State, &task.StopReason,
-		&task.Revision, &task.CreatedAt, &task.UpdatedAt)
+		&task.Revision, &task.MaxTurns, &task.MaxTokens, &task.MaxDurationMs, &task.CreatedAt, &task.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -128,6 +134,11 @@ func (r *ConversationTaskRepo) Get(ctx context.Context, conversationID, taskID s
 // GetByLegacyRun returns the already adopted task for the exact historical source.
 func (r *ConversationTaskRepo) GetByLegacyRun(ctx context.Context, conversationID, runID string) (*ConversationTask, error) {
 	return queryTask(ctx, r.db, `t.conversation_id = ? AND t.source = 'legacy' AND t.source_id = ?`, conversationID, runID)
+}
+
+// GetByRun returns the task associated with an active or latest execution.
+func (r *ConversationTaskRepo) GetByRun(ctx context.Context, conversationID, runID string) (*ConversationTask, error) {
+	return queryTask(ctx, r.db, `t.conversation_id = ? AND (t.active_run_id = ? OR t.latest_run_id = ?)`, conversationID, runID, runID)
 }
 
 // List returns current task views. Old standalone Runs are queried through the Run API.
@@ -151,6 +162,15 @@ func (r *ConversationTaskRepo) List(ctx context.Context, conversationID string) 
 
 // End preserves evidence and makes the task terminal after its current attempt stops.
 func (r *ConversationTaskRepo) End(ctx context.Context, conversationID, taskID string, expectedRevision int64) (*ConversationTask, error) {
+	return r.end(ctx, conversationID, taskID, expectedRevision, "")
+}
+
+// EndWithReason preserves evidence and records why the Harness terminalized the task.
+func (r *ConversationTaskRepo) EndWithReason(ctx context.Context, conversationID, taskID string, expectedRevision int64, reason RunStopReason) (*ConversationTask, error) {
+	return r.end(ctx, conversationID, taskID, expectedRevision, reason)
+}
+
+func (r *ConversationTaskRepo) end(ctx context.Context, conversationID, taskID string, expectedRevision int64, reason RunStopReason) (*ConversationTask, error) {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
@@ -167,11 +187,49 @@ func (r *ConversationTaskRepo) End(ctx context.Context, conversationID, taskID s
 		task.Source == ConversationTaskSourcePlan || task.Source == ConversationTaskSourceGoal {
 		return nil, ErrTaskConflict
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE conversation_tasks SET state = ?, revision = revision + 1, updated_at = ? WHERE id = ?`,
-		ConversationTaskEnded, time.Now().UTC(), taskID); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE conversation_tasks SET state = ?, stop_reason = CASE WHEN ? = '' THEN stop_reason ELSE ? END,
+		revision = revision + 1, updated_at = ? WHERE id = ?`, ConversationTaskEnded, reason, reason, time.Now().UTC(), taskID); err != nil {
 		return nil, err
 	}
 	return commitTask(ctx, tx, taskID)
+}
+
+// MarkScopeChanged preserves the task and requires an explicit workspace recheck.
+func (r *ConversationTaskRepo) MarkScopeChanged(ctx context.Context, conversationID, taskID string, expectedRevision int64) (*ConversationTask, error) {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	task, err := queryTask(ctx, tx, `t.conversation_id = ? AND t.id = ?`, conversationID, taskID)
+	if err != nil {
+		return nil, err
+	}
+	if task.Revision != expectedRevision || task.ActiveRunID != "" || task.State != ConversationTaskReady {
+		return nil, ErrTaskConflict
+	}
+	now := time.Now().UTC()
+	if _, err := tx.ExecContext(ctx, `UPDATE conversation_tasks SET state = ?, stop_reason = ?, revision = revision + 1, updated_at = ? WHERE id = ?`,
+		ConversationTaskNeedsReview, RunStopScopeChanged, now, taskID); err != nil {
+		return nil, err
+	}
+	return commitTask(ctx, tx, taskID)
+}
+
+// TaskBudgetUsage is computed from durable Run and metering facts.
+type TaskBudgetUsage struct {
+	Runs   int
+	Tokens int
+}
+
+// BudgetUsage returns the number of task Runs and their metered token total.
+func (r *ConversationTaskRepo) BudgetUsage(ctx context.Context, conversationID, taskID string) (TaskBudgetUsage, error) {
+	var usage TaskBudgetUsage
+	err := r.db.QueryRowContext(ctx, `SELECT COUNT(DISTINCT r.id),
+		COALESCE(SUM(COALESCE(l.input_tokens,0) + COALESCE(l.output_tokens,0)),0)
+		FROM runs r LEFT JOIN metered_usage_ledger l ON l.run_id = r.id
+		WHERE r.conversation_id = ? AND r.conversation_task_id = ?`, conversationID, taskID).Scan(&usage.Runs, &usage.Tokens)
+	return usage, err
 }
 
 func commitTask(ctx context.Context, tx *sql.Tx, taskID string) (*ConversationTask, error) {
@@ -215,12 +273,16 @@ func createConversationTask(ctx context.Context, tx *sql.Tx, run *Run, source, s
 	if state == ConversationTaskRunning || state == ConversationTaskPending {
 		activeID = run.ID
 	}
+	criteria := ""
+	if source == ConversationTaskSourceChat || source == ConversationTaskSourceLegacy {
+		criteria = "所有工作项完成，无未决操作，并提交明确完成证据。"
+	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO conversation_tasks
 		(id,conversation_id,project_id,workspace_path,workspace_mode,workspace_identity,original_message_id,original_run_id,
-		 title,objective,source,source_id,state,stop_reason,active_run_id,latest_run_id,created_at,updated_at)
-		 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, id, run.ConversationID, nullIfEmpty(run.ProjectID),
+		 title,objective,completion_criteria,source,source_id,state,stop_reason,active_run_id,latest_run_id,created_at,updated_at)
+		 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, id, run.ConversationID, nullIfEmpty(run.ProjectID),
 		run.WorkspacePath, run.WorkspaceMode, run.WorkspaceIdentity, originalMessageID, run.ID, title, truncateTaskText(request, 8000),
-		source, sourceID, state, stop, activeID, latestRunID, now, now); err != nil {
+		criteria, source, sourceID, state, stop, activeID, latestRunID, now, now); err != nil {
 		return nil, fmt.Errorf("create conversation task: %w", err)
 	}
 	if source == ConversationTaskSourceGoal {
@@ -249,7 +311,7 @@ func (r *ConversationTaskRepo) ResolveScopeReview(ctx context.Context, conversat
 	if task.Revision != expectedRevision || task.ActiveRunID != "" || task.State != ConversationTaskNeedsReview || task.StopReason != RunStopScopeChanged {
 		return nil, ErrTaskConflict
 	}
-	unknown, err := taskHasUnknownEffects(ctx, tx, taskID)
+	unknown, err := taskHasReviewRequiredEffects(ctx, tx, taskID)
 	if err != nil {
 		return nil, err
 	}
@@ -333,9 +395,17 @@ func ensureActiveTask(ctx context.Context, tx *sql.Tx, run *Run) (*ConversationT
 }
 
 func claimConversationTask(ctx context.Context, tx *sql.Tx, task *ConversationTask, run *Run, now time.Time) error {
-	if task.ActiveRunID != "" || task.State == ConversationTaskCompleted || task.State == ConversationTaskEnded ||
-		task.State == ConversationTaskNeedsReview && run.Source != RunSourcePlanGeneration {
+	if task.ActiveRunID != "" || task.State == ConversationTaskCompleted || task.State == ConversationTaskEnded {
 		return ErrTaskConflict
+	}
+	if task.State == ConversationTaskNeedsReview && run.Source != RunSourcePlanGeneration {
+		blocked, err := taskReviewBlocksResume(ctx, tx, task)
+		if err != nil {
+			return err
+		}
+		if blocked {
+			return ErrTaskNeedsReview
+		}
 	}
 	if !taskWorkspaceMatches(task, run) {
 		firstBinding, err := confirmedFirstTaskBinding(ctx, tx, task, run)

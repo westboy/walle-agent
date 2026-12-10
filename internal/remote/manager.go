@@ -303,7 +303,7 @@ func (m *Manager) cmdRun(ctx context.Context, ch *storage.IMChannel, openID, pro
 	}
 	if err := m.deps.ConvRepo.Create(ctx, conv); err != nil {
 		m.logf("[remote] create im conversation: %v", err)
-		return "任务创建失败：无法建立任务会话"
+		return "任务创建失败：无法建立任务对话"
 	}
 	t, err := m.deps.Dispatcher.RunBackground(ctx, conv.ID, prompt, modelRef, "")
 	if err != nil {

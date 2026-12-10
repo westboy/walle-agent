@@ -128,7 +128,7 @@ func (g *GoalEngine) StartWithOptions(ctx context.Context, conversationID, objec
 	for _, current := range currentGoals {
 		switch current.Status {
 		case storage.GoalActive, storage.GoalPaused, storage.GoalBlocked, storage.GoalAwaitingReview:
-			return nil, errors.New("该会话已有未结束的目标，请先完成或终止它")
+			return nil, errors.New("该对话已有未结束的目标，请先完成或终止它")
 		}
 	}
 	if err := g.goalRepo.Create(ctx, goal); err != nil {
@@ -141,7 +141,7 @@ func (g *GoalEngine) StartWithOptions(ctx context.Context, conversationID, objec
 func (g *GoalEngine) resolveExecution(ctx context.Context, conversationID string, options GoalOptions) (goalExecution, error) {
 	conv, err := g.engine.convRepo.Get(ctx, conversationID)
 	if err != nil {
-		return goalExecution{}, fmt.Errorf("会话不存在: %w", err)
+		return goalExecution{}, fmt.Errorf("对话不存在: %w", err)
 	}
 	preset, err := g.engine.ResolvePreset(ctx, options.PresetID, conv.PresetID)
 	if err != nil {

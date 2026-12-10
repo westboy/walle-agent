@@ -64,7 +64,11 @@ wails3 dev                   # 完整应用开发模式（前端热重载 + Go �
 cd frontend && npm run dev   # 仅前端 UI 调试（不接后端）
 ```
 
-> `Taskfile.yml` 中的平台子文件（`build/`）尚未入库，`task dev/build` 暂不可用，请使用上方直接命令。
+`wails3 dev` 会同时启动 Vite 开发服务器和原生 WebView2 窗口。不要手动打开终端输出的 `http://127.0.0.1:9245`；那只是浏览器预览，会提示 `Only UI previews are available in the browser`，不具备完整桌面能力。原生窗口可在任务栏或 Alt+Tab 中找到。
+
+开发配置通过 `scripts/dev-go.mjs` 启动 Go，并自动使用系统临时目录，避免本机 `GOTMPDIR` 路径格式错误导致 `go run` 退出。
+
+> `wails3 dev` 已可通过 `build/config.yml` 启动；`Taskfile.yml` 引用的平台 Taskfile（`build/Taskfile.yml` 等）尚未入库，因此 `task dev/build` 仍暂不可用。
 
 **构建**
 
@@ -85,7 +89,7 @@ Windows 的 GUI 构建会自动链接对应架构的 `walle_gui_windows_*.syso`�
 ./bin/walle-cli.exe run --prompt "总结当前目录结构"   # Headless 单次执行，流式输出后退出
 ```
 
-`run` 选项：`--model providerID::modelID`（缺省取第一个可用模型）、`--preset` 运行预设 ID（默认 `auto`）、`--workspace` 显式绑定本地工作目录。
+`run` 选项：`--model providerID::modelID`（缺省取第一个可用模型）、`--preset` 运行模式 ID（默认 `auto`）、`--workspace` 显式绑定本地工作目录。
 
 **首次使用**
 
@@ -105,7 +109,7 @@ walle-agent/
 ├── cmd/walle/                  # CLI 入口：serve / run / update
 ├── internal/
 │   ├── services/               # Wails Services（编排层）
-│   ├── agent/                  # Agent 运行时：Engine / Goal / 子智能体 / 预设
+│   ├── agent/                  # Agent 运行时：Engine / Goal / 子智能体 / 运行模式
 │   ├── app/                    # 应用装配：依赖创建与生命周期
 │   ├── lifecycle/              # 应用 Operation 登记、取消与停机等待
 │   ├── workspace/              # 项目绑定、目录规范化与会话有效根
@@ -130,18 +134,18 @@ walle-agent/
 
 ---
 
-## 运行模式（预设）
+## 运行模式
 
-预设 = 系统提示词 + 工具白名单 + 权限档位 + 技能组合 + 迭代上限，可导入导出为单个 JSON。
+运行模式是程序内置的能力组合，定义在 `internal/agent/presets/*.json` 并随应用打包。用户只需为当前对话选择，不需要编辑 JSON、工具白名单或迭代上限。
 
-| 预设 | 权限档 | 说明 |
-|---|---|---|
-| 标准 | balanced | 全量工具，中高风险需审批 |
-| 计划 | strict | 只读分析并输出实施计划，不做修改 |
-| 创造 | balanced | 启用插件元工具（create/test/register） |
-| 编排（PTC） | balanced | 用 `run_program` 编写程序编排多个工具调用 |
-| 极简 | strict | 基础文件与命令工具（模型评测用） |
-| 自动 | auto | 中低风险工具直接运行，高风险工具需批准 |
+| 运行模式 | 说明 |
+|---|---|
+| 标准 | 日常问答、文件处理与多步骤任务 |
+| 创造 | 创建、测试并注册可复用工具插件 |
+| 编排（PTC） | 用程序编排多个工具调用，处理复杂流程 |
+| 极简 | 只提供基础文件与命令能力 |
+
+旧版「计划」和「自动」预设仅用于已有会话兼容，不再出现在新选择器中。
 
 桌面输入区提供**请求批准**和**仅高风险需批准**。两档都对写文件、执行 Shell 等高风险工具应用审批。命令行单次运行无法请求人工批准，需要新授权的操作会被拒绝。
 

@@ -22,6 +22,7 @@ type RunDetailDTO struct {
 	PlanVersion         int                `json:"planVersion"`
 	FailurePhase        string             `json:"failurePhase"`
 	FailureReason       string             `json:"failureReason"`
+	FailureCode         string             `json:"failureCode"`
 	CreatedAt           string             `json:"createdAt"`
 	ClaimedAt           *string            `json:"claimedAt,omitempty"`
 	FinishedAt          *string            `json:"finishedAt,omitempty"`
@@ -82,6 +83,12 @@ type RunArtifactDTO struct {
 	Type           string `json:"type"`
 	ConversationID string `json:"conversationId"`
 	CreatedAt      string `json:"createdAt"`
+}
+
+// RunOutputsDTO 是消息卡片需要的轻量 Run 输出，不加载验证或诊断内容。
+type RunOutputsDTO struct {
+	Files     []RunFileDTO     `json:"files"`
+	Artifacts []RunArtifactDTO `json:"artifacts"`
 }
 
 // RunWorkItemDTO 是对话中可只读展示的单次 Run 工作项。
@@ -146,21 +153,28 @@ func toRunWorkItemDTO(item storage.WorkItem) RunWorkItemDTO {
 	}
 }
 
+// GetRunOutputs 查询消息卡片所需的实际文件与固定产物版本。
+func (s *RunResultService) GetRunOutputs(conversationID, runID string) (*RunOutputsDTO, error) {
+	ctx := context.Background()
+	run, err := s.authorizeRun(ctx, conversationID, runID)
+	if err != nil {
+		return nil, err
+	}
+	return s.getRunOutputs(ctx, run, conversationID)
+}
+
 // GetRunDetail 查询来源 Run 的状态、验证、相关文件和固定产物版本。
 func (s *RunResultService) GetRunDetail(conversationID, runID string) (*RunDetailDTO, error) {
-	run, err := s.authorizeRun(context.Background(), conversationID, runID)
+	ctx := context.Background()
+	run, err := s.authorizeRun(ctx, conversationID, runID)
 	if err != nil {
 		return nil, err
 	}
-	validations, err := s.resultRepo.ListValidations(context.Background(), runID)
+	validations, err := s.resultRepo.ListValidations(ctx, runID)
 	if err != nil {
 		return nil, err
 	}
-	files, err := s.resultRepo.ListFiles(context.Background(), runID)
-	if err != nil {
-		return nil, err
-	}
-	artifacts, err := s.resultRepo.ListArtifacts(context.Background(), runID)
+	outputs, err := s.getRunOutputs(ctx, run, conversationID)
 	if err != nil {
 		return nil, err
 	}
@@ -168,10 +182,9 @@ func (s *RunResultService) GetRunDetail(conversationID, runID string) (*RunDetai
 		RunID: run.ID, ConversationID: run.ConversationID, Source: run.Source, Status: run.Status,
 		TaskID: run.ConversationTaskID, ContinuationOfRunID: run.ContinuationOfRunID, StopReason: string(run.StopReason),
 		PlanID: run.PlanID, PlanVersion: run.PlanVersion, FailurePhase: run.FailurePhase,
-		FailureReason: run.FailureReason, CreatedAt: run.CreatedAt.Format("2006-01-02 15:04:05"),
+		FailureReason: run.FailureReason, FailureCode: run.FailureCode, CreatedAt: run.CreatedAt.Format("2006-01-02 15:04:05"),
 		ClaimedAt: formatOptionalTime(run.ClaimedAt), FinishedAt: formatOptionalTime(run.FinishedAt),
-		Validations: make([]RunValidationDTO, 0, len(validations)), Files: make([]RunFileDTO, 0, len(files)),
-		Artifacts: make([]RunArtifactDTO, 0, len(artifacts)),
+		Validations: make([]RunValidationDTO, 0, len(validations)), Files: outputs.Files, Artifacts: outputs.Artifacts,
 	}
 	if s.taskRepo != nil && run.ConversationID == conversationID && run.ConversationTaskID == "" {
 		continuable, err := s.taskRepo.CanAdoptLegacyRun(context.Background(), conversationID, runID)
@@ -209,6 +222,21 @@ func (s *RunResultService) GetRunDetail(conversationID, runID string) (*RunDetai
 		}
 		dto.Validations = append(dto.Validations, notRun...)
 	}
+	return dto, nil
+}
+
+func (s *RunResultService) getRunOutputs(ctx context.Context, run *storage.Run, conversationID string) (*RunOutputsDTO, error) {
+	files, err := s.resultRepo.ListFiles(ctx, run.ID)
+	if err != nil {
+		return nil, err
+	}
+	artifacts, err := s.resultRepo.ListArtifacts(ctx, run.ID)
+	if err != nil {
+		return nil, err
+	}
+	dto := &RunOutputsDTO{
+		Files: make([]RunFileDTO, 0, len(files)), Artifacts: make([]RunArtifactDTO, 0, len(artifacts)),
+	}
 	for _, file := range files {
 		dto.Files = append(dto.Files, RunFileDTO{
 			WorkspacePath: file.WorkspacePath, RelativePath: file.RelativePath, Source: file.Source,
@@ -216,14 +244,14 @@ func (s *RunResultService) GetRunDetail(conversationID, runID string) (*RunDetai
 		})
 	}
 	for _, reference := range artifacts {
-		artifact, err := s.artifactRepo.Get(context.Background(), reference.ArtifactID)
+		artifact, err := s.artifactRepo.Get(ctx, reference.ArtifactID)
 		if err != nil {
 			return nil, err
 		}
 		if artifact.ConversationID != run.ConversationID && artifact.ConversationID != conversationID {
 			return nil, storage.ErrNotFound
 		}
-		version, err := s.artifactRepo.Version(context.Background(), reference.ArtifactID, reference.Version)
+		version, err := s.artifactRepo.Version(ctx, reference.ArtifactID, reference.Version)
 		if err != nil {
 			return nil, err
 		}

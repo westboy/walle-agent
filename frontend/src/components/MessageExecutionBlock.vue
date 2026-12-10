@@ -1,5 +1,5 @@
 <template>
-  <section class="execution-block" @keydown.esc="onEscape">
+  <section class="execution-block" :class="{ 'has-rail': rail }" @keydown.esc="onEscape">
     <button
       ref="headerEl"
       type="button"
@@ -27,6 +27,7 @@ const props = defineProps<{
   title: string
   expanded?: boolean
   defaultExpanded?: boolean
+  rail?: boolean
 }>()
 const emit = defineEmits<{ (e: 'update:expanded', value: boolean): void }>()
 
@@ -73,7 +74,6 @@ function onEscape(event: KeyboardEvent): void {
   text-align: left;
   cursor: pointer;
 }
-.execution-block-header:hover { background: var(--w-color-surface-2); color: var(--w-color-text); }
 .execution-block-header:focus-visible { outline: 1px solid var(--w-color-primary); outline-offset: 2px; }
 .disclosure-slot {
   display: inline-flex;
@@ -84,6 +84,17 @@ function onEscape(event: KeyboardEvent): void {
   flex-shrink: 0;
   font-size: 14px;
 }
-.block-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--w-font-size); font-weight: 600; }
+.block-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--w-font-size-sm); font-weight: 600; letter-spacing: 0.01em; }
 .execution-block-body { margin-left: var(--w-space-6); }
+.execution-block.has-rail .execution-block-body { position: relative; }
+.execution-block.has-rail .execution-block-body::before {
+  content: '';
+  position: absolute;
+  left: -14px;
+  top: 8px;
+  bottom: 8px;
+  border-left: 1px dashed var(--w-color-border);
+  pointer-events: none;
+}
+.execution-block.has-rail .execution-block-body > * { position: relative; }
 </style>

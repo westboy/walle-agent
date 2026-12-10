@@ -1,0 +1,229 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>walle-agent · 鼠标跟随</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      font-family: system-ui, sans-serif;
+      color: CanvasText;
+      background: Canvas;
+    }
+
+    body {
+      display: grid;
+      min-height: 100svh;
+      margin: 0;
+      place-items: center;
+    }
+
+    main {
+      box-sizing: border-box;
+      width: min(100%, 44rem);
+      padding: 1.5rem 1rem;
+      text-align: center;
+    }
+
+    h1 { margin: 0 0 .5rem; font-size: 1.5rem; }
+    #walle-pointer-help { margin: 0; }
+
+    .btn {
+      min-height: 44px;
+      padding: .4rem 1rem;
+      border: 1px solid color-mix(in srgb, CanvasText 24%, Canvas);
+      border-radius: 2rem;
+      color: CanvasText;
+      background: Canvas;
+      font: inherit;
+      cursor: pointer;
+    }
+
+    .btn-primary { color: white; background: #5B43E3; border-color: #5B43E3; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>walle-agent</h1>
+    <p id="walle-pointer-help">在标志周围移动鼠标，或聚焦预览后按方向键。</p>
+
+<section id="walle-pointer-preview" data-palette="light" aria-label="walle-agent 鼠标跟随预览">
+  <style>
+    #walle-pointer-preview {
+      --tile: #F0EDFE;
+      --tile-edge: #DCD4FC;
+      --tracks: #7463A8;
+      --treads: #D9D0FF;
+      --head-shell: #876FE9;
+      --visor: #3B2E73;
+      display: grid;
+      justify-items: center;
+      width: 100%;
+    }
+
+    #walle-pointer-preview[data-palette="dark"] {
+      --tile: #201B31;
+      --tile-edge: transparent;
+      --tracks: #61538D;
+      --treads: #B4A6F6;
+      --head-shell: #9D8DF1;
+      --visor: #2C2852;
+    }
+
+    #walle-pointer-preview .walle-field {
+      display: grid;
+      place-items: center;
+      width: 100%;
+      min-height: 18.5rem;
+    }
+
+    #walle-pointer-preview .walle-robot {
+      position: relative;
+      width: min(76%, 15rem);
+      aspect-ratio: 1;
+      pointer-events: none;
+      user-select: none;
+    }
+
+    #walle-pointer-preview :is(.walle-layer, .walle-head) {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+    }
+
+    #walle-pointer-preview .walle-head {
+      transform-origin: 50% 46.484375%;
+      transform: perspective(360px) rotate(var(--roll, -7deg))
+        rotateY(var(--yaw, 0deg)) rotateX(var(--pitch, 0deg));
+      transition: transform 180ms cubic-bezier(.2, .65, .25, 1);
+    }
+
+    #walle-pointer-preview .walle-pupils {
+      transform: translate(var(--gaze-x, 0%), var(--gaze-y, 0%));
+      transition: transform 150ms ease-out;
+    }
+
+    #walle-pointer-preview .walle-palette {
+      display: flex;
+      justify-content: center;
+      gap: .5rem;
+      padding-bottom: .5rem;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      #walle-pointer-preview :is(.walle-head, .walle-pupils) { transition: none; }
+    }
+  </style>
+
+  <div class="walle-field" tabindex="0" aria-label="标志预览" aria-describedby="walle-pointer-help">
+    <div class="walle-robot" role="img" aria-label="紫色双镜头履带机器人">
+      <svg class="walle-layer" viewBox="0 0 256 256" aria-hidden="true">
+        <rect x="8" y="8" width="240" height="240" rx="56" fill="var(--tile)" stroke="var(--tile-edge)" stroke-width="2"/>
+        <rect x="48" y="157" width="65" height="40" rx="20" fill="var(--tracks)"/>
+        <rect x="143" y="157" width="65" height="40" rx="20" fill="var(--tracks)"/>
+        <path d="M65 173h10m-10 11h10m106-11h10m-10 11h10" fill="none" stroke="var(--treads)" stroke-width="5" stroke-linecap="round"/>
+        <path d="M118 111h20v30h-20z" fill="#534385"/>
+        <path d="M96 129h64l16 13v40a10 10 0 0 1-10 10H90a10 10 0 0 1-10-10v-40z" fill="#6E56F7"/>
+        <path d="M80 181h96v1a10 10 0 0 1-10 10H90a10 10 0 0 1-10-10z" fill="#5B43E3"/>
+        <path d="m107 150 11 10-11 10M134 170h15" fill="none" stroke="#F0EDFE" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+      <div class="walle-head" aria-hidden="true">
+        <svg class="walle-layer" viewBox="0 0 256 256">
+          <path d="M74 57h108a22 22 0 0 1 22 22v16a22 22 0 0 1-22 22h-26l-12 5h-32l-12-5H74a22 22 0 0 1-22-22V79a22 22 0 0 1 22-22z" fill="var(--head-shell)"/>
+          <rect x="63" y="68" width="130" height="39" rx="15" fill="var(--visor)"/>
+          <circle cx="98" cy="87.5" r="12" fill="#F0EDFE"/>
+          <circle cx="158" cy="87.5" r="12" fill="#F0EDFE"/>
+        </svg>
+        <svg class="walle-layer walle-pupils" viewBox="0 0 256 256" fill="var(--visor)">
+          <circle cx="100.5" cy="88" r="5.5"/>
+          <circle cx="160.5" cy="88" r="5.5"/>
+        </svg>
+      </div>
+    </div>
+  </div>
+
+  <div class="walle-palette" role="group" aria-label="配色">
+    <button class="btn btn-primary" type="button" data-palette="light" aria-pressed="true">浅紫</button>
+    <button class="btn" type="button" data-palette="dark" aria-pressed="false">深紫</button>
+  </div>
+
+  <script>
+    (() => {
+      const preview = document.getElementById('walle-pointer-preview');
+      const field = preview.querySelector('.walle-field');
+      const paletteButtons = preview.querySelectorAll('button[data-palette]');
+      const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+      const keyboardPoses = {
+        ArrowLeft: [-1, 0],
+        ArrowRight: [1, 0],
+        ArrowUp: [0, -1],
+        ArrowDown: [0, 1],
+        Escape: [0, 0],
+      };
+
+      function setPose(x, y) {
+        const distance = Math.hypot(x, y);
+        const pupilTravel = 5 / Math.max(1, distance);
+        const neutralBias = Math.min(1, distance);
+        // The pupils start slightly off-center in the original art.
+        const pupilX = x * pupilTravel - 2.5 * neutralBias;
+        const pupilY = y * pupilTravel - 0.5 * neutralBias;
+
+        field.style.setProperty('--roll', `${-7 + 9 * x}deg`);
+        field.style.setProperty('--yaw', `${28 * x}deg`);
+        field.style.setProperty('--pitch', `${-16 * y}deg`);
+        field.style.setProperty('--gaze-x', `${100 * pupilX / 256}%`);
+        field.style.setProperty('--gaze-y', `${100 * pupilY / 256}%`);
+      }
+
+      function resetPose() {
+        setPose(0, 0);
+      }
+
+      function normalize(value, start, size) {
+        return Math.max(-1, Math.min(1, 2 * (value - start) / size - 1));
+      }
+
+      function followPointer(event) {
+        if (reducedMotion.matches || !event.isPrimary) return;
+        const bounds = field.getBoundingClientRect();
+        setPose(
+          normalize(event.clientX, bounds.left, bounds.width),
+          normalize(event.clientY, bounds.top, bounds.height),
+        );
+      }
+
+      field.addEventListener('pointermove', followPointer);
+      field.addEventListener('pointerdown', followPointer);
+      field.addEventListener('pointerleave', resetPose);
+      field.addEventListener('pointercancel', resetPose);
+      field.addEventListener('pointerup', event => {
+        if (event.pointerType !== 'mouse') resetPose();
+      });
+      preview.addEventListener('keydown', event => {
+        if (reducedMotion.matches || !Object.hasOwn(keyboardPoses, event.key)) return;
+        event.preventDefault();
+        setPose(...keyboardPoses[event.key]);
+      });
+      preview.addEventListener('focusout', resetPose);
+      window.addEventListener('blur', resetPose);
+      reducedMotion.addEventListener('change', resetPose);
+
+      for (const button of paletteButtons) {
+        button.addEventListener('click', () => {
+          preview.dataset.palette = button.dataset.palette;
+          for (const option of paletteButtons) {
+            const selected = option === button;
+            option.setAttribute('aria-pressed', String(selected));
+            option.classList.toggle('btn-primary', selected);
+          }
+        });
+      }
+    })();
+  </script>
+</section>
+  </main>
+</body>
+</html>

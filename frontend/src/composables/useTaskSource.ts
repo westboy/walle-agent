@@ -24,7 +24,7 @@ export function useTaskSource() {
     if (request !== navigationSequence) return false
 
     const source = conversations.conversations.find((entry) => entry.id === conversationId)
-    if (!source) throw new Error('来源会话已删除或无法打开')
+    if (!source) throw new Error('来源对话已删除或无法打开')
 
     await router.push({ name: 'chat' })
     if (request !== navigationSequence || router.currentRoute.value.name !== 'chat') return false

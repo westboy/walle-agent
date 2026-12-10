@@ -140,7 +140,7 @@ func ConfigureConversationObservability(chat *ChatService, repo *storage.UsageRe
 // GetConversationObservability 读取当前会话的一致快照，不发起模型请求。
 func (s *ChatService) GetConversationObservability(conversationID, runID, modelRef string) (*ConversationObservabilityDTO, error) {
 	if s.usageRepo == nil {
-		return nil, errors.New("当前实例没有会话指标数据")
+		return nil, errors.New("当前实例没有对话指标数据")
 	}
 	op, err := beginServiceOperation(s.lifecycle, context.Background())
 	if err != nil {

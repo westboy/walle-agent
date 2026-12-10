@@ -104,7 +104,7 @@ func (s *ProjectService) CreateProjectConversation(projectID, modelRef, presetID
 	if presetID == "" {
 		presetID = "standard"
 	}
-	conversation := &storage.Conversation{Title: "新会话", ModelID: modelRef, PresetID: presetID}
+	conversation := &storage.Conversation{Title: "新对话", ModelID: modelRef, PresetID: presetID}
 	if err := s.manager.CreateProjectConversation(op.Context, projectID, conversation); err != nil {
 		return nil, err
 	}

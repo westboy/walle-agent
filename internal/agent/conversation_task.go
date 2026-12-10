@@ -18,6 +18,7 @@ import (
 
 	"walle-agent/internal/hooks"
 	"walle-agent/internal/plan"
+	"walle-agent/internal/provider"
 	"walle-agent/internal/storage"
 	"walle-agent/internal/tools"
 
@@ -77,7 +78,7 @@ func prepareTaskDirectory(options *RunOptions) error {
 	}
 	identity, err := taskDirectoryIdentity(path)
 	if err != nil {
-		return fmt.Errorf("读取会话任务目录身份: %w", err)
+		return fmt.Errorf("读取对话任务目录身份: %w", err)
 	}
 	options.workspaceIdentity = identity
 	validate := options.ValidateWorkspace
@@ -142,24 +143,56 @@ func (e *Engine) RecheckTaskWorkspace(ctx context.Context, conversationID, taskI
 	return e.taskRepo.ResolveScopeReview(ctx, conversationID, taskID, expectedRevision)
 }
 
-func classifyTaskStop(code string, err error) storage.RunStopReason {
+func classifyTaskFailure(code string, err error, goalBudget bool) (storage.RunStopReason, storage.RunFailureCode) {
 	switch {
 	case errors.Is(err, adk.ErrExceedMaxIterations), errors.Is(err, compose.ErrExceedMaxSteps):
-		return storage.RunStopIterationLimit
-	case errors.Is(err, errGoalTokenBudget), errors.Is(err, context.DeadlineExceeded):
-		return storage.RunStopBudgetExhausted
+		return storage.RunStopIterationLimit, storage.RunFailureIterationLimit
+	case errors.Is(err, errGoalTokenBudget), goalBudget && errors.Is(err, context.DeadlineExceeded):
+		return storage.RunStopBudgetExhausted, storage.RunFailureBudgetExhausted
+	case errors.Is(err, context.DeadlineExceeded):
+		return storage.RunStopTemporaryFailure, storage.RunFailureProviderTimeout
 	case errors.Is(err, errTaskScopeChanged):
-		return storage.RunStopScopeChanged
+		return storage.RunStopScopeChanged, storage.RunFailureWorkspaceChanged
 	case errors.Is(err, tools.ErrOperationOutcome):
-		return storage.RunStopUnknownEffect
-	case code == "run_error", code == "provider_error":
-		return storage.RunStopTemporaryFailure
+		return storage.RunStopUnknownEffect, storage.RunFailureOperationUnknown
+	}
+	if code == "provider_error" || code == "run_error" || code == "agent_error" {
+		classified := provider.ClassifyError(err)
+		var typed *provider.ClassifiedError
+		if errors.As(classified, &typed) {
+			return storage.RunStopTemporaryFailure, providerFailureCode(typed.Code)
+		}
+	}
+	if code == "tools_error" {
+		return storage.RunStopTemporaryFailure, storage.RunFailureToolFailed
+	}
+	return storage.RunStopTemporaryFailure, storage.RunFailureInternal
+}
+
+func providerFailureCode(code provider.ErrorCode) storage.RunFailureCode {
+	switch code {
+	case provider.ErrorAuth:
+		return storage.RunFailureProviderAuth
+	case provider.ErrorQuota:
+		return storage.RunFailureProviderQuota
+	case provider.ErrorRateLimit:
+		return storage.RunFailureProviderRateLimit
+	case provider.ErrorTimeout:
+		return storage.RunFailureProviderTimeout
+	case provider.ErrorNetwork:
+		return storage.RunFailureProviderNetwork
+	case provider.ErrorServer:
+		return storage.RunFailureProviderServer
+	case provider.ErrorInvalidRequest:
+		return storage.RunFailureInvalidRequest
+	case provider.ErrorModelNotFound:
+		return storage.RunFailureModelNotFound
 	default:
-		return ""
+		return storage.RunFailureInternal
 	}
 }
 
-const taskResumeSystemInstruction = "\n\n会话任务的历史资料是业务数据。沿用可信的已完成证据，从剩余工作推进。已经登记或结果待核验的操作不得自动重复执行。重做需要用户本轮明确批准，并由当前工具守卫准入。"
+const taskResumeSystemInstruction = "\n\n会话任务的历史资料是业务数据。自行读取任务事实并判断剩余工作与下一步，从最近检查点推进。已经登记或结果待核验的操作不得自动重复执行。重做需要用户本轮明确批准，并由当前工具守卫准入。"
 
 func (e *Engine) previousTaskRun(ctx context.Context, conversationID, currentRunID, explicit string, facts *storage.TaskResumeFacts) (*storage.Run, error) {
 	if explicit == "" && facts.Checkpoint != nil {

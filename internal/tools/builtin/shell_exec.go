@@ -70,7 +70,7 @@ func NewShellExecWithRecorder(workspace string, recorder ShellValidationRecorder
 		}
 		if fullAccess {
 			if in.ValidationItemID != "" {
-				return "", errors.New("完全访问仅适用于普通会话")
+				return "", errors.New("完全访问仅适用于普通对话")
 			}
 			tools.ReportToolEffect(ctx, storage.TaskOperationUnknown, tools.EffectEvidence{Summary: "受管命令结果待核验"})
 			output, exitCode, err := runFullAccessShell(runCtx, workspaceDir, in.Command)

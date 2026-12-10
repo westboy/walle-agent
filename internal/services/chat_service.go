@@ -55,17 +55,19 @@ type (
 
 // ChatService 会话与对话 API（T5）。
 type ChatService struct {
-	engine     *agent.Engine
-	convRepo   *storage.ConversationRepo
-	msgRepo    *storage.MessageRepo
-	resolver   *workspace.Resolver
-	planRepo   *storage.PlanRepo
-	lifecycle  *lifecycle.Manager
-	fullAccess *fullAccessState
-	taskRepo   *storage.ConversationTaskRepo
-	taskBus    *eventbus.Bus
-	usageRepo  *storage.UsageRepo
-	models     observabilityModelCatalog
+	engine            *agent.Engine
+	convRepo          *storage.ConversationRepo
+	msgRepo           *storage.MessageRepo
+	resolver          *workspace.Resolver
+	planRepo          *storage.PlanRepo
+	lifecycle         *lifecycle.Manager
+	fullAccess        *fullAccessState
+	taskRepo          *storage.ConversationTaskRepo
+	runRepo           *storage.RunRepo
+	taskBus           *eventbus.Bus
+	usageRepo         *storage.UsageRepo
+	models            observabilityModelCatalog
+	autoContinueTasks bool
 }
 
 // NewChatService 创建 ChatService。
@@ -74,12 +76,12 @@ func NewChatService(engine *agent.Engine, convRepo *storage.ConversationRepo, ms
 	if len(resolvers) > 0 {
 		resolver = resolvers[0]
 	}
-	return &ChatService{engine: engine, convRepo: convRepo, msgRepo: msgRepo, resolver: resolver}
+	return &ChatService{engine: engine, convRepo: convRepo, msgRepo: msgRepo, resolver: resolver, autoContinueTasks: true}
 }
 
 // NewChatServiceWithPlanGuard 创建带未结束计划保护的聊天服务。
 func NewChatServiceWithPlanGuard(engine *agent.Engine, convRepo *storage.ConversationRepo, msgRepo *storage.MessageRepo, resolver *workspace.Resolver, planRepo *storage.PlanRepo, managers ...*lifecycle.Manager) *ChatService {
-	service := &ChatService{engine: engine, convRepo: convRepo, msgRepo: msgRepo, resolver: resolver, planRepo: planRepo}
+	service := &ChatService{engine: engine, convRepo: convRepo, msgRepo: msgRepo, resolver: resolver, planRepo: planRepo, autoContinueTasks: true}
 	if len(managers) > 0 {
 		service.lifecycle = managers[0]
 	}
@@ -94,7 +96,7 @@ type ActivePlanError struct {
 }
 
 func (e *ActivePlanError) Error() string {
-	return fmt.Sprintf("当前会话有未结束的计划（版本 %d，状态 %s），请补充计划、取消计划或从新会话发起", e.Version, e.Status)
+	return fmt.Sprintf("当前对话有未结束的计划（版本 %d，状态 %s），请补充计划、取消计划或从新对话发起", e.Version, e.Status)
 }
 
 func toConversationDTO(c *storage.Conversation, resolver *workspace.Resolver) ConversationDTO {
@@ -141,7 +143,7 @@ func (s *ChatService) CreateConversation(modelRef, presetID string) (*Conversati
 		presetID = "standard"
 	}
 	c := &storage.Conversation{
-		Title:         "新会话",
+		Title:         "新对话",
 		ModelID:       modelRef,
 		PresetID:      presetID,
 		WorkspaceMode: storage.WorkspaceUnbound,
@@ -161,7 +163,7 @@ func (s *ChatService) RenameConversation(id, title string) error {
 // SetConversationPreset 保存会话默认执行预设，单次审批选择仍只作用于 Run。
 func (s *ChatService) SetConversationPreset(conversationID, presetID string) error {
 	if strings.TrimSpace(presetID) == "" {
-		return errors.New("请选择会话的执行预设")
+		return errors.New("请选择对话的执行预设")
 	}
 	op, err := beginServiceOperation(s.lifecycle, context.Background())
 	if err != nil {
@@ -239,11 +241,12 @@ func (s *ChatService) sendMessage(conversationID, content, modelRef, presetID, r
 		return nil, err
 	}
 	userMsg, assistantMsg, _, err := s.engine.RunWithOptions(context.Background(), conversationID, content, modelRef, presetID, agent.RunOptions{
-		ReasoningEffort: reasoningEffort, ApprovalMode: approvalMode,
+		ReasoningEffort: reasoningEffort, ApprovalMode: approvalMode, TaskAutoContinue: s.autoContinueTasks,
 	})
 	if err != nil {
 		return nil, err
 	}
+	s.publishTaskForRun(conversationID, assistantMsg.RunID)
 	return &SendResult{
 		UserMessageID:      userMsg.ID,
 		AssistantMessageID: assistantMsg.ID,

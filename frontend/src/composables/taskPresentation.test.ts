@@ -1,0 +1,93 @@
+import { describe, expect, it } from 'vitest'
+import type { ConversationTaskDTO } from '@/api'
+import {
+  taskCanContinue,
+  taskDescription,
+  taskHeaderLabel,
+  taskPrimaryLabel,
+  taskStopReasonLabel,
+} from './taskPresentation'
+
+function makeTask(overrides: Partial<ConversationTaskDTO> = {}): ConversationTaskDTO {
+  return {
+    id: 'task-1',
+    conversationId: 'conversation-1',
+    title: '测试任务',
+    objective: '完成测试',
+    completionCriteria: '全部完成',
+    source: 'chat',
+    status: 'ready',
+    stopReason: 'temporary_failure',
+    revision: 1,
+    activeRunId: '',
+    lastRunId: 'run-1',
+    planId: '',
+    goalId: '',
+    checkpointSummary: '',
+    progress: { total: 3, completed: 3, inProgress: 0, pending: 0, needsReview: 0 },
+    recovery: {
+      kind: 'finish_result',
+      reasonCode: 'provider_timeout',
+      primaryAction: 'continue',
+      secondaryActions: [],
+      allowedActions: ['continue', 'view_run', 'end'],
+    },
+    workItems: [],
+    operations: [],
+    ...overrides,
+  } as ConversationTaskDTO
+}
+
+describe('task presentation', () => {
+  it('maps completed work to a paused task with one continue action', () => {
+    const task = makeTask()
+    expect(taskHeaderLabel(task)).toBe('已暂停 · 3/3')
+    expect(taskPrimaryLabel(task)).toBe('继续')
+    expect(taskDescription(task)).toBe('')
+    expect(taskCanContinue(task)).toBe(true)
+  })
+
+  it('maps remaining work to a paused task', () => {
+    const task = makeTask({
+      progress: { total: 3, completed: 1, inProgress: 1, pending: 1, needsReview: 0 },
+      recovery: {
+        kind: 'continue_work', reasonCode: 'iteration_limit', primaryAction: 'continue',
+        secondaryActions: [], allowedActions: ['continue', 'view_run', 'end'],
+      },
+    })
+    expect(taskHeaderLabel(task)).toBe('已暂停 · 1/3')
+    expect(taskPrimaryLabel(task)).toBe('继续')
+  })
+
+  it('shows a single blocking action only for irreversible review', () => {
+    const task = makeTask({
+      status: 'needs_review',
+      recovery: {
+        kind: 'review_operations', reasonCode: 'unknown_effect', primaryAction: 'review',
+        secondaryActions: [], allowedActions: ['review', 'view_run', 'end'],
+      },
+    })
+    expect(taskHeaderLabel(task)).toBe('需处理 · 3/3')
+    expect(taskPrimaryLabel(task)).toBe('处理阻塞')
+    expect(taskDescription(task)).toContain('无法确认')
+    expect(taskCanContinue(task)).toBe(false)
+  })
+
+  it('maps configuration failures to a direct settings action', () => {
+    const task = makeTask({
+      recovery: {
+        kind: 'fix_configuration', reasonCode: 'provider_auth', primaryAction: 'open_settings',
+        secondaryActions: [], allowedActions: ['open_settings', 'view_run', 'end'],
+      },
+    })
+    expect(taskPrimaryLabel(task)).toBe('检查模型配置')
+    expect(taskCanContinue(task)).toBe(false)
+  })
+
+  it('maps backend stop reasons to readable copy', () => {
+    expect(taskStopReasonLabel('temporary_failure')).toContain('临时故障')
+    expect(taskStopReasonLabel('user_cancelled')).toContain('用户停止')
+    expect(taskStopReasonLabel('budget_exhausted')).toContain('预算')
+    expect(taskStopReasonLabel('scope_changed')).toContain('工作区')
+  })
+})

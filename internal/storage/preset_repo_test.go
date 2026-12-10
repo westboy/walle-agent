@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-func TestPresetSeedAndList(t *testing.T) {
+func TestPresetLegacyRepoList(t *testing.T) {
 	t.Setenv("WALLE_DATA_DIR", t.TempDir())
 	db, err := Open()
 	if err != nil {
@@ -14,16 +14,14 @@ func TestPresetSeedAndList(t *testing.T) {
 	defer db.Close()
 	repo := NewPresetRepo(db)
 
-	seeds := []Preset{
-		{ID: "standard", Name: "标准", SystemPrompt: "sp", ToolsJSON: MarshalTools([]string{"*"}), PermissionMode: "balanced", MaxIterations: 25},
-		{ID: "plan", Name: "计划", ToolsJSON: MarshalTools([]string{"file_read"}), PermissionMode: "strict", MaxIterations: 10},
+	presets := []Preset{
+		{ID: "legacy-a", Name: "旧版 A", SystemPrompt: "sp", ToolsJSON: MarshalTools([]string{"*"}), PermissionMode: "balanced", MaxIterations: 25},
+		{ID: "legacy-b", Name: "旧版 B", ToolsJSON: MarshalTools([]string{"file_read"}), PermissionMode: "strict", MaxIterations: 10},
 	}
-	if err := repo.SeedBuiltins(context.Background(), seeds); err != nil {
-		t.Fatal(err)
-	}
-	// 重复种子幂等
-	if err := repo.SeedBuiltins(context.Background(), seeds); err != nil {
-		t.Fatal(err)
+	for i := range presets {
+		if err := repo.Upsert(context.Background(), &presets[i]); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	list, err := repo.List(context.Background())
@@ -31,17 +29,12 @@ func TestPresetSeedAndList(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(list) != 2 {
-		t.Fatalf("expected 2 presets, got %d", len(list))
+		t.Fatalf("expected 2 legacy presets, got %d", len(list))
 	}
-	// 内置优先排序
-	if list[0].ID != "standard" && list[0].ID != "plan" {
-		t.Fatalf("unexpected first: %s", list[0].ID)
-	}
-	if tools := UnmarshalTools(list[1].ToolsJSON); len(tools) != 1 {
+	if tools := UnmarshalTools(list[0].ToolsJSON); len(tools) == 0 {
 		t.Fatalf("unexpected tools: %v", tools)
 	}
 
-	// 会话新列：preset_id 默认 standard
 	convRepo := NewConversationRepo(db)
 	conv := &Conversation{Title: "t"}
 	if err := convRepo.Create(context.Background(), conv); err != nil {

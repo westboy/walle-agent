@@ -15,6 +15,8 @@
         v-else-if="activeTab?.kind === 'run'"
         :conversation-id="conversationId"
         :run-id="activeTab.runId"
+        @task-action="(action, task) => emit('task-action', action, task)"
+        @continue-legacy="(id, runId) => emit('continue-legacy', id, runId)"
       />
       <WorkspaceDiffPanel v-else-if="activeTab?.kind === 'diff'" />
       <ConversationContextPanel v-else-if="activeTab?.kind === 'context' && conversationId" :conversation-id="conversationId" :visible="visible" />
@@ -39,8 +41,14 @@ import Icon from './Icon.vue'
 import { useWorkspaceStore } from '@/stores/workspace'
 import { useFileStore } from '@/stores/file'
 import { useConversationStore } from '@/stores/conversation'
+import type { ConversationTaskDTO } from '@/api'
+import type { TaskAction } from '@/composables/taskPresentation'
 
 defineProps<{ visible: boolean }>()
+const emit = defineEmits<{
+  (e: 'task-action', action: TaskAction, task: ConversationTaskDTO): void
+  (e: 'continue-legacy', conversationId: string, runId: string): void
+}>()
 
 const workspaceStore = useWorkspaceStore()
 const fileStore = useFileStore()
@@ -53,9 +61,9 @@ watch(activeTab, async (tab) => {
 }, { immediate: true })
 
 function onOpenFile(path: string): void { workspaceStore.openFile(path) }
-function onOpenArtifact(id: string): void {
+function onOpenArtifact(id: string, title?: string, type?: string): void {
   const tab = activeTab.value
-  if (id && tab?.kind === 'artifact') workspaceStore.openArtifact(id, tab.version)
+  if (id && tab?.kind === 'artifact') workspaceStore.openArtifact(id, tab.version, title, type)
 }
 </script>
 

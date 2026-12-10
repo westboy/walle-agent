@@ -99,11 +99,11 @@
       </div>
       <EmptyState v-else icon="calendar" title="区间内暂无按日用量" description="调整日期范围，或发起新的模型调用后再查看。" />
 
-      <!-- 会话 TopN（分区标签已由弹窗分类导航承担，内容平铺） -->
+      <!-- 对话 TopN（分区标签已由弹窗分类导航承担，内容平铺） -->
       <div v-if="summary && usageStore.conversations.length" class="list-rows">
         <div v-for="c in usageStore.conversations" :key="c.conversationId || c.title" class="list-row">
           <div class="list-row-main">
-            <p class="list-row-title" :title="c.conversationId">{{ c.title || '未关联会话' }}</p>
+            <p class="list-row-title" :title="c.conversationId">{{ c.title || '未关联对话' }}</p>
             <p class="list-row-sub">输入 {{ metricNumber(c.knownInputTokens) }} · 输出 {{ metricNumber(c.knownOutputTokens) }}</p>
           </div>
           <div class="row-metrics">
@@ -112,7 +112,7 @@
           </div>
         </div>
       </div>
-      <EmptyState v-else icon="chat" title="区间内暂无会话用量" description="调整日期范围，或发起新的模型调用后再查看。" />
+      <EmptyState v-else icon="chat" title="区间内暂无对话用量" description="调整日期范围，或发起新的模型调用后再查看。" />
     </div>
   </section>
 </template>

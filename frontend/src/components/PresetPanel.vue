@@ -1,157 +1,153 @@
-/* PresetPanel：展示 Agent 预设并应用到当前会话，支持导入和导出。 */
+/* PresetPanel：展示程序内置运行模式，用户只为当前对话选择。 */
 <template>
   <div class="preset-panel">
-    <p v-if="!convStore.activeId" class="hint">打开会话后可应用预设。</p>
-    <component
-      :is="group.legacy ? 'details' : 'section'"
-      v-for="group in groups"
-      :key="group.title"
-      v-bind="group.legacy ? { open: legacyIDs.has(activePresetId) } : {}"
-      class="preset-group"
-    >
-      <component :is="group.legacy ? 'summary' : 'h3'" class="preset-group-title">{{ group.title }}</component>
-      <div class="list-rows">
-        <div v-for="p in group.presets" :key="p.id" class="list-row preset-row">
-          <div class="list-row-main">
-            <div class="list-row-title preset-head">
-              <span class="preset-name" :title="p.name">{{ p.name }}</span>
-              <n-tag size="small" :bordered="false" :title="approvalModeDescription(p.permissionMode)">
-                {{ approvalModeLabel(p.permissionMode) }}
-              </n-tag>
-              <n-tag v-if="p.id === activePresetId" size="small" :bordered="false" type="info">当前会话</n-tag>
-            </div>
-            <!-- 工具集是标识符串，悬停可看全文。 -->
-            <span class="list-row-sub preset-tools" :title="p.tools.join(' ')">{{ p.tools.join(' ') }}</span>
-          </div>
-          <div class="list-row-actions">
-            <n-button
-              v-if="!group.legacy && convStore.activeId && p.id !== activePresetId"
-              size="tiny"
-              secondary
-              :loading="applyingPresetId === p.id"
-              :disabled="applyingPresetId !== ''"
-              :aria-label="'将“' + p.name + '”应用到当前会话'"
-              @click="applyPreset(p)"
-            >应用到当前会话</n-button>
-            <n-button size="tiny" quaternary @click="exportPreset(p)">导出</n-button>
+    <p v-if="!convStore.activeId" class="hint">打开对话后可选择运行模式。</p>
+    <p v-if="legacyActive" class="legacy-notice">
+      当前对话使用旧版预设「{{ legacyActive.name }}」，建议切换到内置运行模式。
+    </p>
+    <div v-if="loadError" class="load-error" role="alert">
+      <span>{{ loadError }}</span>
+      <n-button size="tiny" quaternary @click="load">重试</n-button>
+    </div>
+    <p v-else-if="loading" class="loading">正在加载运行模式…</p>
+    <div v-else-if="selectablePresets.length" class="preset-grid">
+      <article
+        v-for="preset in selectablePresets"
+        :key="preset.id"
+        class="preset-card"
+        :class="{ active: preset.id === activePresetId }"
+      >
+        <div class="preset-card-head">
+          <span class="preset-icon"><Icon :name="preset.icon || 'layers'" /></span>
+          <div class="preset-title">
+            <strong>{{ preset.name }}</strong>
+            <span v-if="preset.id === activePresetId" class="current-badge">当前对话</span>
           </div>
         </div>
-      </div>
-    </component>
-    <div class="preset-import">
-      <n-button size="tiny" @click="showImport = true">导入预设</n-button>
+        <p class="preset-description">{{ preset.description }}</p>
+        <div class="preset-capabilities">
+          <span v-for="capability in preset.capabilities" :key="capability">{{ capability }}</span>
+        </div>
+        <div class="preset-card-actions">
+          <n-button
+            size="tiny"
+            :type="preset.id === activePresetId ? 'tertiary' : 'primary'"
+            secondary
+            :loading="applyingPresetId === preset.id"
+            :disabled="!convStore.activeId || preset.id === activePresetId || applyingPresetId !== ''"
+            :aria-label="'将“' + preset.name + '”应用到当前对话'"
+            @click="applyPreset(preset)"
+          >{{ preset.id === activePresetId ? '使用中' : '使用此模式' }}</n-button>
+        </div>
+      </article>
     </div>
+    <p v-else class="empty">暂无可用运行模式。</p>
   </div>
-
-  <n-modal v-model:show="showImport" preset="card" style="width: 560px" title="导入预设">
-    <p class="hint">粘贴预设 JSON（导出所得）。导入会创建副本，不覆盖已有预设：</p>
-    <n-input v-model:value="importText" type="textarea" :autosize="{ minRows: 6, maxRows: 14 }" placeholder='{"name":"...","tools":[...],"permissionMode":"balanced"}' />
-    <template #footer>
-      <div class="modal-footer">
-        <n-button size="small" @click="showImport = false">取消</n-button>
-        <n-button size="small" type="primary" :loading="importing" @click="doImport">导入</n-button>
-      </div>
-    </template>
-  </n-modal>
 </template>
 
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { useMessage } from 'naive-ui'
 import { ConfigService, type PresetDTO } from '@/api'
-import { approvalModeDescription, approvalModeLabel } from '@/composables/approvalLabels'
 import { useConversationStore } from '@/stores/conversation'
+import Icon from './Icon.vue'
 
 const message = useMessage()
 const convStore = useConversationStore()
 const presets = ref<PresetDTO[]>([])
-const showImport = ref(false)
-const importing = ref(false)
-const importText = ref('')
+const loading = ref(true)
+const loadError = ref('')
 const applyingPresetId = ref('')
-const workflowIDs = new Set(['creator', 'minimal', 'ptc'])
-const legacyIDs = new Set(['plan', 'auto'])
+
 const activePresetId = computed(() => {
   const conversation = convStore.conversations.find((entry) => entry.id === convStore.activeId)
   return conversation ? conversation.presetId || 'standard' : ''
 })
-const groups = computed(() => [
-  { title: '内置', presets: presets.value.filter((p) => p.builtin && !workflowIDs.has(p.id) && !legacyIDs.has(p.id)) },
-  { title: '工作流', presets: presets.value.filter((p) => p.builtin && workflowIDs.has(p.id)) },
-  { title: '自定义', presets: presets.value.filter((p) => !p.builtin) },
-  { title: '旧版预设', presets: presets.value.filter((p) => p.builtin && legacyIDs.has(p.id)), legacy: true },
-].filter((group) => group.presets.length))
+const selectablePresets = computed(() => presets.value
+  .filter((preset) => preset.selectable)
+  .sort((a, b) => a.order - b.order))
+const legacyActive = computed(() => presets.value.find((preset) =>
+  preset.id === activePresetId.value && !preset.selectable))
 
 async function load() {
-  presets.value = await ConfigService.ListPresets()
+  loading.value = true
+  loadError.value = ''
+  try {
+    presets.value = await ConfigService.ListPresets()
+  } catch (error) {
+    loadError.value = `读取运行模式失败：${error instanceof Error ? error.message : String(error)}`
+  } finally {
+    loading.value = false
+  }
 }
 
-async function applyPreset(p: PresetDTO) {
-  if (applyingPresetId.value || !convStore.activeId || legacyIDs.has(p.id) || p.id === activePresetId.value) return
-  applyingPresetId.value = p.id
+async function applyPreset(preset: PresetDTO) {
+  if (applyingPresetId.value || !convStore.activeId || !preset.selectable || preset.id === activePresetId.value) return
+  applyingPresetId.value = preset.id
   try {
-    await convStore.setConversationPreset(p.id)
-    message.success(`已应用「${p.name}」`)
+    await convStore.setConversationPreset(preset.id)
+    message.success(`已应用「${preset.name}」`)
   } catch (error) {
-    message.error(`应用预设失败：${error instanceof Error ? error.message : String(error)}`)
+    message.error(`应用运行模式失败：${error instanceof Error ? error.message : String(error)}`)
   } finally {
     applyingPresetId.value = ''
   }
 }
 
-async function exportPreset(p: PresetDTO) {
-  const json = await ConfigService.ExportPreset(p.id)
-  const blob = new Blob([json], { type: 'application/json' })
-  const url = URL.createObjectURL(blob)
-  const a = document.createElement('a')
-  a.href = url
-  a.download = `walle-preset-${p.name}.json`
-  a.click()
-  URL.revokeObjectURL(url)
-  message.info(`已导出「${p.name}」`)
-}
-
-async function doImport() {
-  if (!importText.value.trim()) return
-  importing.value = true
-  try {
-    const p = await ConfigService.ImportPreset(importText.value.trim())
-    if (!p) throw new Error('未收到预设')
-    message.info(`已导入「${p.name}」`)
-    showImport.value = false
-    importText.value = ''
-    await load()
-  } catch (e: any) {
-    message.error(`导入失败：${e?.message ?? e}`)
-  } finally {
-    importing.value = false
-  }
-}
-
-onMounted(async () => {
-  try {
-    await load()
-  } catch (error) {
-    message.error(`读取预设失败：${error instanceof Error ? error.message : String(error)}`)
-  }
-})
+onMounted(load)
 </script>
 
 <style scoped>
-.preset-panel { display: grid; gap: var(--w-space-4); }
-.preset-group { min-width: 0; }
-.preset-group-title {
-  margin-bottom: var(--w-space-2);
+.preset-panel { display: grid; gap: var(--w-space-3); }
+.hint, .loading, .empty { margin: 0; color: var(--w-color-text-3); font-size: var(--w-font-size-sm); }
+.legacy-notice, .load-error {
+  margin: 0;
+  padding: var(--w-space-2) var(--w-space-3);
+  border: 1px solid var(--w-color-border);
+  border-radius: var(--w-radius-sm);
+  background: var(--w-color-surface-2);
   color: var(--w-color-text-2);
   font-size: var(--w-font-size-sm);
-  font-weight: 600;
 }
-summary.preset-group-title { cursor: pointer; }
-.preset-row { flex-wrap: wrap; }
-.preset-row .list-row-actions { margin-left: auto; }
-.preset-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--w-space-1); }
-.preset-head .n-tag { flex-shrink: 0; }
-.preset-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.preset-tools { font-family: var(--w-font-mono); display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.modal-footer { display: flex; justify-content: flex-end; gap: var(--w-space-2); }
+.load-error { display: flex; align-items: center; justify-content: space-between; gap: var(--w-space-2); }
+.preset-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--w-space-3); }
+.preset-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--w-space-2);
+  min-width: 0;
+  padding: var(--w-space-4);
+  border: 1px solid var(--w-color-border);
+  border-radius: var(--w-radius-md);
+  background: var(--w-color-surface);
+}
+.preset-card.active { border-color: var(--w-color-primary); }
+.preset-card-head { display: flex; align-items: center; gap: var(--w-space-2); }
+.preset-icon {
+  display: grid;
+  place-items: center;
+  width: var(--w-space-8);
+  height: var(--w-space-8);
+  border-radius: var(--w-radius-sm);
+  background: var(--w-color-primary-soft);
+  color: var(--w-color-primary);
+  font-size: var(--w-font-size-lg);
+}
+.preset-title { display: flex; flex-wrap: wrap; align-items: center; gap: var(--w-space-2); min-width: 0; }
+.preset-title strong { font-size: var(--w-font-size-lg); font-weight: 600; }
+.current-badge { color: var(--w-color-primary); font-size: var(--w-font-size-sm); }
+.preset-description { margin: 0; color: var(--w-color-text-2); line-height: 1.6; }
+.preset-capabilities { display: flex; flex-wrap: wrap; gap: var(--w-space-1); }
+.preset-capabilities span {
+  padding: 0 var(--w-space-2);
+  border-radius: var(--w-radius-sm);
+  background: var(--w-color-surface-2);
+  color: var(--w-color-text-2);
+  font-size: var(--w-font-size-sm);
+  line-height: 1.8;
+}
+.preset-card-actions { display: flex; justify-content: flex-end; margin-top: auto; }
+@media (max-width: 720px) {
+  .preset-grid { grid-template-columns: 1fr; }
+}
 </style>

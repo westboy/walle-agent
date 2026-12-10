@@ -46,8 +46,13 @@ func prepareTaskTestRun(t *testing.T, f *taskRepositoryFixture, input PrepareRun
 
 func finishTaskTestRun(t *testing.T, f *taskRepositoryFixture, run *PreparedRunRecord, status string, reason RunStopReason, completed bool) {
 	t.Helper()
+	if completed {
+		if _, err := f.items.RecordCompletion(context.Background(), f.conv.ID, run.Run.ID, TaskCompletionInput{Summary: "测试任务已完成"}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err := f.runs.Finish(context.Background(), FinishRunInput{RunID: run.Run.ID, ConversationID: f.conv.ID,
-		AssistantMessageID: run.AssistantMessage.ID, MessageStatus: status, StopReason: reason, TaskCompletion: completed}); err != nil {
+		AssistantMessageID: run.AssistantMessage.ID, MessageStatus: status, StopReason: reason}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -205,6 +210,55 @@ func TestConversationTaskRequiresReviewAndExplicitRetryAfterInterruptedOperation
 	historical, err := f.items.ListByConversationRun(ctx, f.conv.ID, first.Run.ID)
 	if err != nil || len(historical) != 1 || !historical[0].NeedsReview {
 		t.Fatalf("prior run lost its historical unknown state: %+v, %v", historical, err)
+	}
+}
+
+func TestReadOnlyUnknownOperationDoesNotBlockContinuation(t *testing.T) {
+	ctx := context.Background()
+	f := newTaskRepositoryFixture(t)
+	first := prepareTaskTestRun(t, f, f.input("读取网页"))
+	item := &WorkItem{ConversationID: f.conv.ID, RunID: first.Run.ID, Subject: "读取职位详情", Status: WorkItemInProgress}
+	if err := f.items.CreateForExecution(ctx, item); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.items.BeginOperation(ctx, TaskOperationInput{
+		ConversationID: f.conv.ID, RunID: first.Run.ID, OperationKey: "read-only-web-fetch",
+		ToolName: "web_fetch", ToolIdentity: "builtin:web_fetch", Scope: "https://example.com",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	finishTaskTestRun(t, f, first, StatusError, RunStopIterationLimit, false)
+	view, err := f.tasks.GetView(ctx, f.conv.ID, item.TaskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if view.Task.State != ConversationTaskReady || view.Items[0].NeedsReview {
+		t.Fatalf("read-only unknown result blocked the task: %+v", view)
+	}
+	resume := f.input("继续")
+	resume.TaskContinuation = &TaskContinuationInput{TaskID: item.TaskID, ExpectedRevision: view.Task.Revision, RequestID: "continue-after-read-only"}
+	second := prepareTaskTestRun(t, f, resume)
+	if second.Run.ID == first.Run.ID {
+		t.Fatal("read-only unknown result prevented a new continuation Run")
+	}
+}
+
+func TestConversationTaskGetByRunFindsActiveAndLatest(t *testing.T) {
+	ctx := context.Background()
+	f := newTaskRepositoryFixture(t)
+	first := prepareTaskTestRun(t, f, f.input("执行任务"))
+	item := &WorkItem{ConversationID: f.conv.ID, RunID: first.Run.ID, Subject: "任务工作项", Status: WorkItemInProgress}
+	if err := f.items.CreateForExecution(ctx, item); err != nil {
+		t.Fatal(err)
+	}
+	task, err := f.tasks.GetByRun(ctx, f.conv.ID, first.Run.ID)
+	if err != nil || task.ID != item.TaskID || task.ActiveRunID != first.Run.ID {
+		t.Fatalf("active task lookup = %+v, %v", task, err)
+	}
+	finishTaskTestRun(t, f, first, StatusError, RunStopIterationLimit, false)
+	task, err = f.tasks.GetByRun(ctx, f.conv.ID, first.Run.ID)
+	if err != nil || task.ID != item.TaskID || task.LatestRunID != first.Run.ID {
+		t.Fatalf("latest task lookup = %+v, %v", task, err)
 	}
 }
 

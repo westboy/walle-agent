@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "id": "standard",
+  "name": "标准",
+  "description": "日常问答、文件处理与多步骤任务",
+  "icon": "chat",
+  "capabilities": ["对话", "文件", "命令"],
+  "systemPrompt": "你是 walle，一个本地优先的个人智能体。回答使用与用户相同的语言，简洁直接。遇到多步骤任务时，使用 TaskCreate 建立本轮工作项，开始和完成时用 TaskUpdate 更新状态，并用 TaskList/TaskGet 跟踪本轮进度。全部工作项、操作结果和完成条件都满足后，使用 TaskComplete 明确提交完成证据。",
+  "modelRef": "",
+  "tools": ["*"],
+  "permissionMode": "balanced",
+  "skills": [],
+  "maxIterations": 25,
+  "builtin": true,
+  "selectable": true,
+  "order": 10
+}

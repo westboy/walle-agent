@@ -268,7 +268,7 @@ function statusLabel(status: string): string {
     case 'denied': return '审批已拒绝'
     case 'not_executed': return '未执行'
     case 'stopped': return '已停止'
-    case 'needs_review': return '待核验'
+    case 'needs_review': return '待确认'
     case 'unknown': return '结果未知'
     default: return '状态未知'
   }
@@ -301,7 +301,7 @@ function reasonLabel(reason: string): string {
 }
 .batch-trigger, .call-trigger { display: flex; flex-wrap: wrap; align-items: center; gap: var(--w-space-1) var(--w-space-2); width: 100%; max-width: 100%; min-height: 28px; padding: 0; }
 .batch-trigger { min-height: 32px; }
-.batch-trigger:hover, .call-trigger:hover, .batch-link:hover { background: var(--w-color-surface-2); color: var(--w-color-text); }
+.batch-link:hover { color: var(--w-color-primary); }
 .batch-trigger:focus-visible, .call-trigger:focus-visible, .batch-link:focus-visible { outline: 1px solid var(--w-color-primary); outline-offset: -1px; }
 .batch-trigger strong { font-size: var(--w-font-size); }
 .batch-disclosure { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; flex-shrink: 0; }
@@ -317,7 +317,7 @@ function reasonLabel(reason: string): string {
 .progress-tools.is-headless .batch-approvals { margin-inline-start: 0; }
 .batch-calls { list-style: none; padding: 0; margin: 0; }
 .call-trigger { width: 100%; min-height: 32px; padding: var(--w-space-1) 0; }
-.call-name { min-width: 0; overflow-wrap: anywhere; font-size: var(--w-font-size); }
+.call-name { min-width: 0; overflow-wrap: anywhere; font-size: var(--w-font-size); font-weight: 500; }
 .call-target { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--w-color-text-3); }
 .call-reason { min-width: 0; overflow-wrap: anywhere; color: var(--w-color-text-3); }
 .call-duration { font-variant-numeric: tabular-nums; white-space: nowrap; }

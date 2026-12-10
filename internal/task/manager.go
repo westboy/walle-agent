@@ -165,7 +165,7 @@ func (m *Manager) runTaskWithOperation(op *lifecycle.Operation, id, modelRef str
 	finishCtx := op.FinishContext
 	if err != nil {
 		if task != nil {
-			summary := "任务无法启动，请检查目标会话和模型配置"
+			summary := "任务无法启动，请检查目标对话和模型配置"
 			m.complete(finishCtx, task, storage.TaskError, summary)
 		} else if !errors.Is(err, storage.ErrNotFound) && !errors.Is(err, context.Canceled) {
 			log.Printf("[task] claim task %s: %v", id, err)
@@ -195,7 +195,7 @@ func (m *Manager) runTaskWithOperation(op *lifecycle.Operation, id, modelRef str
 			summary = "任务执行已取消"
 		case storage.StatusError:
 			status = storage.TaskError
-			summary = "任务执行失败，请查看会话中的错误信息"
+			summary = "任务执行失败，请查看对话中的错误信息"
 		default:
 			if output := m.assistantText(finishCtx, assistant.ID); output != "" {
 				summary = output

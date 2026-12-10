@@ -48,6 +48,7 @@ import (
 	workspacepkg "walle-agent/internal/workspace"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
+	wailsEvents "github.com/wailsapp/wails/v3/pkg/events"
 )
 
 //go:embed appicon.png
@@ -149,6 +150,10 @@ func New(opts Options) (*App, error) {
 		shutdownDone: make(chan struct{}),
 	}
 
+	if _, err := agent.LoadBuiltinPresets(); err != nil {
+		return nil, fmt.Errorf("load embedded presets: %w", err)
+	}
+
 	// 1. 存储
 	db, err := storage.Open()
 	if err != nil {
@@ -208,12 +213,8 @@ func New(opts Options) (*App, error) {
 	}
 	log.Printf("[walle] plugins loaded: %d", len(pluginReg.List()))
 
-	// 10. 预设种子落库
+	// 10. 旧版预设仓库：仅用于已有会话兼容，不再种子化内置预设。
 	presetRepo := storage.NewPresetRepo(db)
-	if err := presetRepo.SeedBuiltins(context.Background(), builtinSeedPresets()); err != nil {
-		a.Close()
-		return nil, fmt.Errorf("seed presets: %w", err)
-	}
 
 	// 11. 工具注册表：内置六件套 + 记忆/技能
 	runResultRepo := storage.NewRunResultRepo(db)
@@ -313,11 +314,17 @@ func New(opts Options) (*App, error) {
 		a.Close()
 		return nil, fmt.Errorf("create TaskUpdate tool: %w", err)
 	}
+	taskCompleteTool, err := builtin.NewTaskComplete(workItemMgr)
+	if err != nil {
+		a.Close()
+		return nil, fmt.Errorf("create TaskComplete tool: %w", err)
+	}
 	for _, entry := range []tools.Entry{
 		{Name: "TaskCreate", Risk: tools.RiskLow, Tool: taskCreateTool, Effect: tools.EffectNone},
 		{Name: "TaskList", Risk: tools.RiskLow, Tool: taskListTool, Effect: tools.EffectNone},
 		{Name: "TaskGet", Risk: tools.RiskLow, Tool: taskGetTool, Effect: tools.EffectNone},
 		{Name: "TaskUpdate", Risk: tools.RiskLow, Tool: taskUpdateTool, Effect: tools.EffectNone},
+		{Name: "TaskComplete", Risk: tools.RiskLow, Tool: taskCompleteTool, Effect: tools.EffectNone},
 	} {
 		if err := toolReg.Register(entry); err != nil {
 			a.Close()
@@ -440,7 +447,7 @@ func New(opts Options) (*App, error) {
 		a.Close()
 		return nil, fmt.Errorf("create save_artifact tool: %w", err)
 	}
-	toolReg.Register(tools.Entry{Name: "save_artifact", Risk: tools.RiskMedium, Tool: saveArtifactTool})
+	toolReg.Register(tools.Entry{Name: "save_artifact", Risk: tools.RiskMedium, Tool: saveArtifactTool, Effect: tools.EffectNone})
 	artifactService := services.NewArtifactService(artifactMgr, msgRepo)
 	runResultService := services.NewRunResultService(runRepo, runResultRepo, storage.NewArtifactRepo(db), msgRepo, storage.NewTrajectoryRepo(db), planRepo, workItemRepo, conversationTaskRepo)
 
@@ -460,7 +467,7 @@ func New(opts Options) (*App, error) {
 	// 21. 核心服务
 	mcpService := services.NewMCPService(a.mcpManager, mcpRepo, a.lifecycle)
 	chatService := services.NewChatServiceWithPlanGuard(engine, convRepo, msgRepo, workspaceResolver, planRepo, a.lifecycle)
-	services.ConfigureConversationTasks(chatService, conversationTaskRepo, bus)
+	services.ConfigureConversationTasks(chatService, conversationTaskRepo, bus, runRepo)
 	services.ConfigureConversationObservability(chatService, usageRepo, registry)
 	projectService := services.NewProjectService(workspaceManager, workspaceResolver, a.lifecycle)
 	services.ConfigureFullAccessStorage(chatService, projectService, projectRepo, runRepo, bus)
@@ -658,10 +665,17 @@ func (a *App) RunWithContext(ctx context.Context) (err error) {
 	if runtime.GOOS == "darwin" {
 		options.Mac.TitleBar = application.MacTitleBarHidden
 		options.Mac.InvisibleTitleBarHeight = 32
+	} else if runtime.GOOS == "windows" {
+		configureWindowsWindowOptions(&options)
 	} else {
 		options.Frameless = true
 	}
 	window := app.Window.NewWithOptions(options)
+	if runtime.GOOS == "windows" {
+		window.OnWindowEvent(wailsEvents.Common.WindowRuntimeReady, func(*application.WindowEvent) {
+			window.Show()
+		})
+	}
 	if builtin.FullAccessShellAvailable() {
 		services.EnableDesktopFullAccess(a.chatService, desktopFullAccessConfirmation(window))
 	}
@@ -745,7 +759,7 @@ func (a *App) RunOnceWithWorkspace(ctx context.Context, prompt, modelRef, preset
 		conv.PresetID = "auto"
 	}
 	if err := a.convRepo.Create(ctx, conv); err != nil {
-		return "", fmt.Errorf("创建会话: %w", err)
+		return "", fmt.Errorf("创建对话: %w", err)
 	}
 
 	// 订阅 delta 事件（Run 之前订阅，避免漏首批增量）
@@ -893,7 +907,7 @@ func deriveConvTitle(prompt string) string {
 		return string(runes[:30]) + "…"
 	}
 	if first == "" {
-		return "headless 会话"
+		return "headless 对话"
 	}
 	return first
 }
@@ -911,20 +925,6 @@ func resolveWorkspace(explicit string) string {
 		return "."
 	}
 	return home
-}
-
-// builtinSeedPresets 将运行时定义转换为内置预设种子。
-func builtinSeedPresets() []storage.Preset {
-	definitions := agent.BuiltinPresets()
-	presets := make([]storage.Preset, 0, len(definitions))
-	for _, preset := range definitions {
-		presets = append(presets, storage.Preset{
-			ID: preset.ID, Name: preset.Name, SystemPrompt: preset.SystemPrompt,
-			ToolsJSON: storage.MarshalTools(preset.Tools), PermissionMode: string(preset.PermissionMode),
-			MaxIterations: preset.MaxIterations,
-		})
-	}
-	return presets
 }
 
 // registerBuiltinTools 注册内置工具（file/dir/grep/web/shell/skill/memory）。
@@ -974,7 +974,7 @@ func registerBuiltinTools(reg *tools.Registry, workspace string, skillsReg *skil
 		{Name: "file_read", Risk: tools.RiskLow, Tool: fileRead, Effect: tools.EffectNone},
 		{Name: "dir_list", Risk: tools.RiskLow, Tool: dirList, Effect: tools.EffectNone},
 		{Name: "grep", Risk: tools.RiskLow, Tool: grep, Effect: tools.EffectNone},
-		{Name: "web_fetch", Risk: tools.RiskMedium, Tool: webFetch, Effect: tools.EffectReported},
+		{Name: "web_fetch", Risk: tools.RiskMedium, Tool: webFetch, Effect: tools.EffectNone},
 		{Name: "file_write", Risk: tools.RiskHigh, Tool: fileWrite, Effect: tools.EffectReported},
 		{Name: "shell_exec", Risk: tools.RiskHigh, Tool: shellExec, Effect: tools.EffectReported},
 	}
@@ -985,7 +985,7 @@ func registerBuiltinTools(reg *tools.Registry, workspace string, skillsReg *skil
 	}
 	entries = []tools.Entry{
 		{Name: "load_skill", Risk: tools.RiskLow, Tool: loadSkill, Effect: tools.EffectNone},
-		{Name: "save_memory", Risk: tools.RiskMedium, Tool: saveMemory},
+		{Name: "save_memory", Risk: tools.RiskMedium, Tool: saveMemory, Effect: tools.EffectNone},
 		{Name: "recall_memory", Risk: tools.RiskLow, Tool: recallMemory, Effect: tools.EffectNone},
 	}
 	for _, e := range entries {

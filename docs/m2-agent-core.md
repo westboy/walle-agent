@@ -33,7 +33,7 @@
 
 **D3 Hooks 在工具执行前后运行，可拦截。** `PreToolUse` 非零退出码 → 工具不执行，结果以"被 Hook 拦截"回填给模型。
 
-**D4 模式即预设的落地。** 内置预设落到 `presets` 表（M2 迁移 0002）：标准/计划/创造/极简。M1 的会话直接引用内置标准预设。
+**D4 模式即预设的落地。** 内置运行模式由 `internal/agent/presets/*.json` 声明并嵌入程序；会话只保存稳定预设 ID。M2 迁移 0002 的 `presets` 表仅保留为旧版自定义预设兼容层，不再种子化内置模式。
 
 **D5 Skills 索引注入、全文按需加载。** 系统提示只含技能名+描述；模型调 `load_skill` 取全文。`AGENTS.md` 与记忆索引同理。
 
@@ -53,7 +53,7 @@
 | **T6** | 审批流 | AgentService.ResolveApproval、前端审批弹层 | T5 | E2E：高风险工具触发 interrupt→前端允许→继续执行；拒绝→模型收到拦截结果 |
 | **T7** | Hooks | `hooks/` 包 + HookService + 配置加载 | T5 | E2E：PreToolUse 非零退出拦截 shell 命令 |
 | **T8** | Skills | `skills/` 包 + `load_skill` 工具 + SkillService + 前端管理页 + 斜杠命令 | T5 | 自写 SKILL.md 被模型自动调用；`/skill` 手动触发 |
-| **T9** | 预设与 AGENTS.md | 迁移 0002（presets 表/workspace_path）、内置预设种子、系统提示组装 | T5 | 计划模式预设只有只读工具；AGENTS.md 内容出现在系统提示 |
+| **T9** | 预设与 AGENTS.md | 迁移 0002（presets 兼容表/workspace_path）、内嵌运行模式清单、系统提示组装 | T5 | 计划模式预设只有只读工具；AGENTS.md 内容出现在系统提示 |
 | **T10** | 记忆模块 | `memory/` 包 + `save_memory`/`recall_memory` 工具 + MemoryService + 设置页 | T9 | "记住我喜欢简洁回答"在后续会话生效；可删除 |
 | **T11** | 前端过程可视化 | 工具卡片、审批弹层、思考区块、Skills/记忆管理页 | T6/T8/T10 | 过程可视、审批可操作 |
 | **T12** | E2E 验收 | 验收清单 | 全部 | 第 4 章清单通过 |
@@ -148,7 +148,7 @@ for {
 
 当前助手消息保存 `text`、`thinking` 和 `error` 片段。工具事件供实时卡片使用，已记录的诊断轨迹可按 Run 查阅。
 
-[对话执行过程展示](conversation-progress-design.md) 在一次 Run 的助手消息中按顺序保存可见正文与脱敏工具批次。运行中使用兼容新增事件更新同批调用，重新打开会话时按已提交顺序读取，关闭诊断轨迹时也能恢复。缺少可靠结果的调用显示「结果未知」，有关联核验记录的调用显示「待核验」。缺少批次位置的旧消息保留原正文，已有的工具记录可单独查看。
+[对话执行过程展示](conversation-progress-design.md) 在一次 Run 的助手消息中按顺序保存可见正文与脱敏工具批次。运行中使用兼容新增事件更新同批调用，重新打开会话时按已提交顺序读取，关闭诊断轨迹时也能恢复。缺少可靠结果的调用显示「结果未知」，不可逆且需要人工确认的调用显示「需确认」。缺少批次位置的旧消息保留原正文，已有的工具记录可单独查看。
 
 ### 3.4 Hooks（T7）
 
@@ -181,7 +181,7 @@ ALTER TABLE conversations ADD COLUMN workspace_path TEXT;
 ALTER TABLE conversations ADD COLUMN preset_id TEXT;
 ```
 
-内置预设种子：standard（全工具+balanced）、plan（只读工具+strict）、creator（M4）、minimal（shell+file+strict）。
+内置运行模式清单：standard（全工具+balanced）、plan（只读工具+strict，旧版兼容）、creator（M4）、ptc（程序化编排）、minimal（shell+file+strict）、auto（旧版兼容）。清单经 `go:embed` 随程序发布，启动时校验 schemaVersion、稳定 ID、权限档、工具与迭代上限；数据库不再保存内置定义。
 
 系统提示组装顺序：预设 system_prompt → AGENTS.md（workspace）→ Skills 索引 → 记忆索引 → 工作目录信息。
 
@@ -209,7 +209,7 @@ ALTER TABLE conversations ADD COLUMN preset_id TEXT;
 
 计划确认记录用户在实施前批准的方案版本。[Goal](m3-autonomy.md) 的验收用于核对执行结果。Phase 2 的工作项按各自来源 Run 留存。
 
-[M7 会话任务后续设计](m7-work-items.md) 在同一会话内保存可续作的工作进度。普通消息先启动普通 Run，首次创建工作项、获准发起需记录结果的副作用或发生可续作中断时才建立任务。计划续作可关联原会话任务和新 Run，仍须生成并确认新的计划版本。旧版、原 Run 和既有结果保留，应用恢复时不会自动重放操作。
+[M7 会话任务后续设计](m7-work-items.md) 在同一会话内保存可续作的工作进度。普通消息先启动普通 Run，首次创建工作项、获准发起需记录结果的副作用或发生可续作中断时才建立任务。普通任务在 Run 正常结束且仍有剩余工作时，由 Harness 在任务级轮次、token 和时长预算内自动创建新 Run；用户停止、审批、配置错误、未知副作用和授权失效不自动续作。计划续作可关联原会话任务和新 Run，仍须生成并确认新的计划版本。旧版、原 Run 和既有结果保留，应用恢复时不会自动重放操作。
 
 ### 3.7 记忆（T10）
 

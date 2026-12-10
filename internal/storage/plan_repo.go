@@ -334,7 +334,7 @@ func (r *PlanRepo) finishPendingImplementation(ctx context.Context, planID strin
 	if n != 1 {
 		return false, nil
 	}
-	if err := finishTaskAttempt(ctx, tx, run, runStatus, stop, nil, false, now, false); err != nil {
+	if err := finishTaskAttempt(ctx, tx, run, runStatus, stop, nil, now, false); err != nil {
 		return false, err
 	}
 	if err := tx.Commit(); err != nil {

@@ -37,7 +37,7 @@ const usage = `walle - 本地优先的个人智能体
 run 选项：
   --prompt string   提示词（必填）
   --model string    模型引用 providerID::modelID（缺省取第一个可用模型）
-  --preset string   运行预设 ID（默认 auto。需要人工批准的操作会被拒绝）
+  --preset string   运行模式 ID（默认 auto。需要人工批准的操作会被拒绝）
   --workspace string 本次执行的工作目录（缺省仅使用文本能力）
 `
 
@@ -112,7 +112,7 @@ func cmdRunWithContext(ctx context.Context, args []string) error {
 	flags.Usage = func() { fmt.Print(usage) }
 	prompt := flags.String("prompt", "", "提示词（必填）")
 	model := flags.String("model", "", "模型引用 providerID::modelID（缺省取第一个可用模型）")
-	preset := flags.String("preset", "auto", "运行预设 ID")
+	preset := flags.String("preset", "auto", "运行模式 ID")
 	workspace := flags.String("workspace", "", "本次执行的工作目录")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {

@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "id": "minimal",
+  "name": "极简",
+  "description": "只提供基础文件与命令能力",
+  "icon": "terminal",
+  "capabilities": ["文件", "命令"],
+  "systemPrompt": "你是 walle 的极简模式。",
+  "modelRef": "",
+  "tools": ["file_read", "file_write", "shell_exec"],
+  "permissionMode": "strict",
+  "skills": [],
+  "maxIterations": 10,
+  "builtin": true,
+  "selectable": true,
+  "order": 40
+}

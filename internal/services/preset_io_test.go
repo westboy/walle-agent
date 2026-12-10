@@ -2,13 +2,11 @@ package services
 
 import (
 	"context"
-	"strings"
 	"testing"
 
 	"walle-agent/internal/storage"
 )
 
-// setupConfigSvc 搭建 ConfigService 测试环境。
 func setupConfigSvc(t *testing.T) (*ConfigService, *storage.PresetRepo) {
 	t.Helper()
 	t.Setenv("WALLE_DATA_DIR", t.TempDir())
@@ -19,105 +17,88 @@ func setupConfigSvc(t *testing.T) (*ConfigService, *storage.PresetRepo) {
 	t.Cleanup(func() { db.Close() })
 	presetRepo := storage.NewPresetRepo(db)
 	svc := NewConfigService(storage.NewProviderRepo(db), storage.NewSettingsRepo(db), presetRepo, nil)
-
-	// 种子内置预设
-	seeds := []storage.Preset{
-		{ID: "standard", Name: "标准", ToolsJSON: storage.MarshalTools([]string{"*"}), PermissionMode: "balanced", MaxIterations: 25, Builtin: true},
-		{ID: "plan", Name: "计划", ToolsJSON: storage.MarshalTools([]string{"file_read"}), PermissionMode: "strict", MaxIterations: 10, Builtin: true},
-	}
-	for i := range seeds {
-		if err := presetRepo.Upsert(context.Background(), &seeds[i]); err != nil {
-			t.Fatal(err)
-		}
-	}
 	return svc, presetRepo
 }
 
-// TestPresetExportImport 覆盖 T7 验收：导出 → 导入得副本（新 ID 不覆盖）。
-func TestPresetExportImport(t *testing.T) {
-	svc, repo := setupConfigSvc(t)
-
-	// 先建一个自定义预设
-	custom := &storage.Preset{
-		ID: "custom-1", Name: "我的预设", SystemPrompt: "你是测试预设",
-		ToolsJSON:      storage.MarshalTools([]string{"file_read", "grep"}),
-		PermissionMode: "strict", MaxIterations: 8,
-	}
-	if err := repo.Upsert(context.Background(), custom); err != nil {
-		t.Fatal(err)
-	}
-
-	// 导出
-	exported, err := svc.ExportPreset("custom-1")
+func TestListPresetsUsesEmbeddedCatalog(t *testing.T) {
+	svc, _ := setupConfigSvc(t)
+	presets, err := svc.ListPresets()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(exported, "我的预设") || !strings.Contains(exported, "file_read") {
-		t.Fatalf("export incomplete: %s", exported)
+	if len(presets) != 6 {
+		t.Fatalf("preset count = %d, want 6", len(presets))
+	}
+	if presets[0].ID != "standard" || presets[0].Name != "标准" || !presets[0].Selectable {
+		t.Fatalf("first preset = %+v", presets[0])
+	}
+	if presets[0].Description == "" || len(presets[0].Capabilities) == 0 {
+		t.Fatalf("selectable preset metadata missing: %+v", presets[0])
 	}
 
-	// 导入：新 ID，不覆盖原预设
-	imported, err := svc.ImportPreset(exported)
-	if err != nil {
-		t.Fatalf("import: %v", err)
+	selectable := 0
+	for _, preset := range presets {
+		if preset.Selectable {
+			selectable++
+		}
+		if preset.ID == "plan" && preset.Selectable {
+			t.Fatal("legacy plan preset must not be selectable")
+		}
 	}
-	if imported.ID == "custom-1" {
-		t.Fatal("import must generate new ID")
-	}
-	if imported.Builtin {
-		t.Fatal("imported preset must not be builtin")
-	}
-	if imported.Name != "我的预设 (导入)" {
-		t.Fatalf("name conflict handling failed: %s", imported.Name)
-	}
-	// 原预设仍在
-	orig, err := repo.Get(context.Background(), "custom-1")
-	if err != nil || orig.Name != "我的预设" {
-		t.Fatalf("original preset changed: %v", err)
-	}
-	// 导入的字段完整
-	if len(imported.Tools) != 2 || imported.MaxIterations != 8 {
-		t.Fatalf("imported fields lost: %+v", imported)
-	}
-
-	// 再次导入：名称冲突递进
-	imported2, err := svc.ImportPreset(exported)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if imported2.Name == imported.Name {
-		t.Fatalf("second import should get distinct name, got %s", imported2.Name)
-	}
-
-	// ListPresets：内置优先 + 全部可见
-	list, err := svc.ListPresets()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(list) != 4 { // standard + plan + custom + imported
-		t.Fatalf("expected 4 presets, got %d", len(list))
-	}
-	if !list[0].Builtin {
-		t.Fatal("builtin presets should come first")
+	if selectable != 4 {
+		t.Fatalf("selectable preset count = %d, want 4", selectable)
 	}
 }
 
-// TestImportPresetValidation 导入非法输入报错。
-func TestImportPresetValidation(t *testing.T) {
-	svc, _ := setupConfigSvc(t)
+func TestListPresetsIncludesLegacyCustomAsReadOnly(t *testing.T) {
+	svc, repo := setupConfigSvc(t)
+	legacy := &storage.Preset{
+		ID: "legacy-custom", Name: "旧自定义", SystemPrompt: "旧提示词",
+		ToolsJSON: storage.MarshalTools([]string{"file_read"}), PermissionMode: "strict", MaxIterations: 8,
+	}
+	if err := repo.Upsert(context.Background(), legacy); err != nil {
+		t.Fatal(err)
+	}
 
-	if _, err := svc.ImportPreset("not json"); err == nil {
-		t.Fatal("expected parse error")
-	}
-	if _, err := svc.ImportPreset(`{"systemPrompt":"x"}`); err == nil {
-		t.Fatal("expected missing name error")
-	}
-	// 缺省值补齐
-	p, err := svc.ImportPreset(`{"name":"最小导入"}`)
+	presets, err := svc.ListPresets()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(p.Tools) != 1 || p.Tools[0] != "*" || p.PermissionMode != "balanced" || p.MaxIterations != 25 {
-		t.Fatalf("defaults not applied: %+v", p)
+	for _, preset := range presets {
+		if preset.ID == legacy.ID {
+			if preset.Selectable || preset.Builtin || preset.Description == "" {
+				t.Fatalf("legacy preset must be read-only: %+v", preset)
+			}
+			return
+		}
+	}
+	t.Fatal("legacy preset not listed")
+}
+
+func TestListPresetsIgnoresStoredBuiltinShadow(t *testing.T) {
+	svc, repo := setupConfigSvc(t)
+	shadow := &storage.Preset{
+		ID: "standard", Name: "被数据库覆盖的标准", SystemPrompt: "shadow",
+		ToolsJSON: storage.MarshalTools([]string{"*"}), PermissionMode: "auto", MaxIterations: 999, Builtin: true,
+	}
+	if err := repo.Upsert(context.Background(), shadow); err != nil {
+		t.Fatal(err)
+	}
+
+	presets, err := svc.ListPresets()
+	if err != nil {
+		t.Fatal(err)
+	}
+	count := 0
+	for _, preset := range presets {
+		if preset.ID == "standard" {
+			count++
+			if preset.Name != "标准" || preset.PermissionMode != "balanced" {
+				t.Fatalf("stored builtin shadowed embedded preset: %+v", preset)
+			}
+		}
+	}
+	if count != 1 {
+		t.Fatalf("standard preset count = %d, want 1", count)
 	}
 }

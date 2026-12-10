@@ -16,20 +16,22 @@
 import type { RunWorkItemDTO } from '@/api'
 import Icon from './Icon.vue'
 
-type WorkItem = RunWorkItemDTO & { needsReview?: boolean }
+type WorkItem = RunWorkItemDTO
 withDefaults(defineProps<{ items: WorkItem[]; emptyLabel?: string }>(), { emptyLabel: '暂无工作项' })
 
 function statusLabel(item: WorkItem): string {
-  if (item.needsReview) return '待核验'
   if (item.status === 'completed') return '已完成'
   if (item.status === 'in_progress') return '进行中'
+  if (item.status === 'failed') return '失败'
+  if (item.status === 'skipped') return '已跳过'
   return '待处理'
 }
 
 function statusIcon(item: WorkItem): string {
-  if (item.needsReview) return 'alert'
   if (item.status === 'completed') return 'check'
   if (item.status === 'in_progress') return 'activity'
+  if (item.status === 'failed') return 'alert'
+  if (item.status === 'skipped') return 'chevron-right'
   return 'clock'
 }
 
@@ -58,4 +60,5 @@ function description(item: WorkItem): string {
 .work-items-empty { margin: 0; padding: var(--w-space-3); }
 .work-item[data-status='in_progress'] :is(.work-item-icon, .work-item-status) { color: var(--w-color-primary); }
 .work-item[data-status='completed'] .work-item-icon { color: var(--w-color-success); }
+.work-item[data-status='failed'] :is(.work-item-icon, .work-item-status) { color: var(--w-color-danger); }
 </style>

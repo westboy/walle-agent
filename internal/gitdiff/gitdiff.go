@@ -151,7 +151,7 @@ func ReadDiff(ctx context.Context, workspace, category, filePath string, offset,
 		}
 	}
 	if selected == nil {
-		result.Message = "该文件在当前会话根内没有此类差异"
+		result.Message = "该文件在当前对话根内没有此类差异"
 		return result, nil
 	}
 	result.OldPath = selected.OldPath

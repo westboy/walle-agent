@@ -176,7 +176,7 @@ func (s *Scheduler) createPlan(ctx context.Context, plan *storage.Task) error {
 		return fmt.Errorf("任务提示词不能为空")
 	}
 	if _, err := s.convRepo.Get(ctx, plan.ConversationID); err != nil {
-		return fmt.Errorf("读取任务目标会话: %w", err)
+		return fmt.Errorf("读取任务目标对话: %w", err)
 	}
 	return s.taskRepo.Create(ctx, plan)
 }

@@ -17,7 +17,7 @@
       @toggle-workspace="toggleWorkspace"
     >
       <template #todos>
-        <ConversationTasksButton :conversation-id="activeId" @continue-task="onContinueTask" @view-run="onViewRun" />
+        <ConversationTasksButton :conversation-id="activeId" @task-action="onTaskAction" />
       </template>
       <template v-if="activeFullAccess" #full-access>
         <div class="full-access-status">
@@ -74,7 +74,7 @@
           :workspace-bound="workspaceBound"
           :show-workspace-action="isEmpty && !workspaceOpen"
           @send="onSend"
-          @view-task-source="onContinueTask"
+          @task-action="onTaskAction"
           @view-task-run="onViewRun"
           @update-approval="convStore.setApprovalMode"
           @update-model="rememberComposerModel"
@@ -92,7 +92,12 @@
 
       <!-- 会话态：消息流铺满整个 chat-body，输入卡浮动覆盖在底部 -->
       <template v-else>
-        <MessageList :messages="currentMessages" :sending="sending" :conversation-id="activeId">
+        <MessageList
+          :messages="currentMessages"
+          :sending="sending"
+          :conversation-id="activeId"
+          @task-action="onTaskAction"
+        >
           <!-- 多模型对比结果随消息流滚动，不挤占滚动区高度（M5 D6） -->
           <template #footer>
             <PlanCard
@@ -152,7 +157,7 @@
             :active-plan="activePlan"
             :workspace-bound="workspaceBound"
             @send="onSend"
-            @view-task-source="onContinueTask"
+            @task-action="onTaskAction"
             @view-task-run="onViewRun"
             @update-approval="convStore.setApprovalMode"
             @update-model="rememberComposerModel"
@@ -172,7 +177,13 @@
       <p v-if="displayError" class="error-banner">{{ displayError }}</p>
       </main>
       </div>
-      <WorkspacePanel v-show="showWorkspace" :visible="showWorkspace" class="workspace-pane" />
+      <WorkspacePanel
+        v-show="showWorkspace"
+        :visible="showWorkspace"
+        class="workspace-pane"
+        @task-action="onTaskAction"
+        @continue-legacy="onLegacyContinue"
+      />
     </div>
     <div
       v-if="showWorkspace && !narrow"
@@ -212,9 +223,10 @@ import ChatHeader from '@/components/ChatHeader.vue'
 import ConversationTasksButton from '@/components/ConversationTasksButton.vue'
 import WalleLogo from '@/components/WalleLogo.vue'
 import { renderMarkdown } from '@/composables/useMarkdown'
+import { dialogueDisplayTitle } from '@/composables/dialogueLabels'
 import { useSettingsDialog } from '@/composables/useSettingsDialog'
 import { useConversationStore, type CompareSlotState } from '@/stores/conversation'
-import { conversationTaskActive, conversationTaskContinuable, useConversationTasksStore } from '@/stores/conversationTasks'
+import { useConversationTasksStore } from '@/stores/conversationTasks'
 import type { ConversationTaskDTO } from '@/api'
 import { useConfigStore } from '@/stores/config'
 import { fullAccessStatus, useFullAccessStore } from '@/stores/fullAccess'
@@ -225,6 +237,8 @@ import { MIN_WORKSPACE_WIDTH, useWorkspaceStore } from '@/stores/workspace'
 import { useFileStore } from '@/stores/file'
 import { useFilePreview } from '@/composables/useFilePreview'
 import { useMessageJump } from '@/composables/useMessageJump'
+import { useTaskActions } from '@/composables/useTaskActions'
+import type { TaskAction } from '@/composables/taskPresentation'
 import { contextPercent, isMeasured } from '@/composables/observabilityFormat'
 import { useConversationObservabilityStore } from '@/stores/conversationObservability'
 
@@ -267,7 +281,7 @@ const activeFullAccess = computed(() => {
   const runs = fullAccessStore.runs.filter((run) => run.conversationId === activeId.value)
   return runs.find((run) => run.state !== 'ended') ?? runs[0]
 })
-const activeTitle = computed(() => activeConversation.value?.title || '新会话')
+const activeTitle = computed(() => dialogueDisplayTitle(activeConversation.value?.title))
 const currentMessages = computed(() =>
   activeId.value ? convStore.messages[activeId.value] ?? [] : [],
 )
@@ -283,7 +297,7 @@ const directoryPath = computed(() =>
 const directoryName = computed(() => directoryPath.value.split(/[\\/]/).filter(Boolean).pop() || directoryPath.value)
 const activeProjectName = computed(() => {
   const projectId = activeConversation.value?.projectId
-  if (!projectId) return '独立会话'
+  if (!projectId) return '对话'
   return projectStore.projects.find((entry) => entry.id === projectId)?.name || directoryName.value || '项目'
 })
 const directoryLabel = computed(() => {
@@ -392,8 +406,8 @@ const footerMetrics = computed(() => {
   return {
     metrics,
     observedRun: run,
-    conversation: !!activeId.value && !!(run || liveRunId.value || metrics || context?.requestId ||
-      isMeasured(sessionTokens) || isMeasured(cachePercent)),
+    conversation: !!activeId.value && (currentMessages.value.length > 0 || !!run || !!liveRunId.value || !!metrics ||
+      !!context?.requestId || isMeasured(sessionTokens) || isMeasured(cachePercent)),
     sessionTokens,
     cachePercent,
     contextUsedPercent: contextPercent(visibleContext),
@@ -423,10 +437,10 @@ watch(activeId, (id, previousId) => {
 }, { immediate: true })
 
 watch(() => taskStore.resumeTarget, (target) => {
-  if (!target || target.conversationId !== activeId.value || (target.kind === 'task' && target.implicit)) return
+  if (!target || target.conversationId !== activeId.value) return
   if (activePlan.value) {
     taskStore.clearResume(target.conversationId)
-    message.warning('当前会话正在处理计划，请从计划卡继续。')
+    message.warning('当前对话正在处理计划，请从计划卡继续。')
     return
   }
   if (narrow.value && workspaceOpen.value) workspaceStore.setMobilePane('chat')
@@ -543,37 +557,38 @@ async function onSend(content: string, modelRef: string, presetId: string, reaso
   await convStore.send(content, modelRef, presetId, reasoningEffort, approvalMode)
 }
 
-async function onContinueTask(task: ConversationTaskDTO): Promise<void> {
+async function locateTaskSource(task: ConversationTaskDTO): Promise<void> {
   if (task.conversationId !== activeId.value) return
-  if (conversationTaskActive(task)) {
-    onViewRun(task.activeRunId)
-    return
+  if (narrow.value && workspaceOpen.value) workspaceStore.setMobilePane('chat')
+  await nextTick()
+  if (task.conversationId !== activeId.value) return
+  const source = task.planId
+    ? chatViewEl.value?.querySelector<HTMLElement>('[data-plan-id="' + CSS.escape(task.planId) + '"]')
+    : task.goalId
+      ? chatViewEl.value?.querySelector<HTMLElement>('[data-goal-id="' + CSS.escape(task.goalId) + '"]')
+      : undefined
+  if (source) {
+    source.scrollIntoView({ block: 'nearest' })
+    source.focus({ preventScroll: true })
+  } else if (task.lastRunId) {
+    onViewRun(task.lastRunId)
   }
-  if (!taskStore.currentRevision(task) || !conversationTaskContinuable(task)) {
-    message.warning('任务状态已更新，请刷新清单后重新选择。')
-    void taskStore.refresh(task.conversationId)
-    return
+}
+
+async function onTaskAction(action: TaskAction, task: ConversationTaskDTO): Promise<void> {
+  try {
+    await taskActions.execute(action, task)
+  } catch (cause: unknown) {
+    message.error(cause instanceof Error ? cause.message : String(cause))
   }
-  if (task.planId || task.goalId) {
-    if (narrow.value && workspaceOpen.value) workspaceStore.setMobilePane('chat')
-    await nextTick()
-    if (task.conversationId !== activeId.value) return
-    const source = task.planId
-      ? chatViewEl.value?.querySelector<HTMLElement>('[data-plan-id="' + CSS.escape(task.planId) + '"]')
-      : chatViewEl.value?.querySelector<HTMLElement>('[data-goal-id="' + CSS.escape(task.goalId) + '"]')
-    if (source) {
-      source.scrollIntoView({ block: 'nearest' })
-      source.focus({ preventScroll: true })
-    } else if (task.lastRunId) {
-      onViewRun(task.lastRunId)
-    }
-    return
+}
+
+async function onLegacyContinue(conversationId: string, runId: string): Promise<void> {
+  try {
+    await taskActions.continueLegacy(conversationId, runId)
+  } catch (cause: unknown) {
+    message.error(cause instanceof Error ? cause.message : String(cause))
   }
-  if (activePlan.value) {
-    message.warning('当前会话正在处理计划，请从计划卡继续。')
-    return
-  }
-  taskStore.requestResume(task)
 }
 
 async function onCompareSend(content: string, modelRefs: string[], presetId: string) {
@@ -686,6 +701,16 @@ async function focusComposer() {
   composer?.focus?.()
 }
 
+const taskActions = useTaskActions({
+  conversationId: () => activeId.value,
+  modelRef: () => selectedModelRef.value,
+  presetId: () => activePresetId.value,
+  approvalMode: () => convStore.activeApprovalMode,
+  focusComposer,
+  locateSource: locateTaskSource,
+  openSettings,
+})
+
 function onChatReferenceClick(event: MouseEvent): void {
   const target = event.target
   if (!(target instanceof Element)) return
@@ -705,7 +730,7 @@ function onChatReferenceClick(event: MouseEvent): void {
 async function onAdopt(slot: CompareSlotState) {
   adopting.value = true
   try {
-    if (await convStore.adoptCompare(slot)) message.success('已接力为主会话回答')
+    if (await convStore.adoptCompare(slot)) message.success('已接力为主对话回答')
   } finally {
     adopting.value = false
   }

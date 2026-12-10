@@ -1,0 +1,114 @@
+import type { ConversationTaskDTO } from '@/api'
+
+export type TaskAction =
+  | 'continue'
+  | 'supplement'
+  | 'review'
+  | 'recheck'
+  | 'view_run'
+  | 'view_plan'
+  | 'view_goal'
+  | 'open_settings'
+  | 'end'
+
+export function taskStatusLabel(status: string): string {
+  switch (status) {
+    case 'pending':
+    case 'running':
+    case 'waiting_approval': return '运行中'
+    case 'awaiting_plan':
+    case 'needs_review':
+    case 'awaiting_acceptance': return '需处理'
+    case 'ready': return '已暂停'
+    case 'completed': return '已完成'
+    case 'ended': return '已结束'
+    default: return '状态未知'
+  }
+}
+
+export function taskDisplayStatus(task: ConversationTaskDTO): string {
+  switch (task.recovery.kind) {
+    case 'active': return '运行中'
+    case 'continue_work':
+    case 'finish_result':
+    case 'retry_later': return '已暂停'
+    case 'review_operations':
+    case 'recheck_workspace':
+    case 'fix_configuration':
+    case 'await_plan':
+    case 'await_acceptance':
+    case 'view_goal': return '需处理'
+    default: return taskStatusLabel(task.status)
+  }
+}
+
+export function taskHeaderLabel(task: ConversationTaskDTO): string {
+  const status = taskDisplayStatus(task)
+  const total = task.progress?.total ?? task.workItems?.length ?? 0
+  return total > 0 ? `${status} · ${task.progress?.completed ?? 0}/${total}` : status
+}
+
+export function taskPrimaryLabel(task: ConversationTaskDTO): string {
+  switch (task.recovery.primaryAction) {
+    case 'continue': return '继续'
+    case 'review': return '处理阻塞'
+    case 'recheck': return '重新核对'
+    case 'open_settings': return '检查模型配置'
+    case 'view_run': return '查看执行'
+    case 'view_plan': return '查看计划'
+    case 'view_goal': return '查看目标'
+    default: return '查看任务'
+  }
+}
+
+export function taskDescription(task: ConversationTaskDTO): string {
+  switch (task.recovery.kind) {
+    case 'review_operations':
+      return '有操作结果无法确认，需要先处理。'
+    case 'recheck_workspace':
+      return '工作区状态有变化，请先重新核对。'
+    case 'fix_configuration':
+      return taskFailureDescription(task.recovery.reasonCode)
+    default:
+      return ''
+  }
+}
+
+export function taskCanContinue(task: ConversationTaskDTO): boolean {
+  return task.recovery.primaryAction === 'continue' && task.recovery.allowedActions.includes('continue')
+}
+
+export function taskStopReasonLabel(reason: string): string {
+  switch (reason) {
+    case 'iteration_limit': return '上次执行达到迭代上限'
+    case 'temporary_failure': return '上次执行遇到临时故障'
+    case 'user_cancelled':
+    case 'cancelled':
+    case 'user_stopped': return '用户停止了上次执行'
+    case 'interrupted': return '上次执行中断'
+    case 'scope_changed':
+    case 'workspace_changed': return '工作区状态有变化，请核对已有结果'
+    case 'unknown_effect':
+    case 'operation_unknown': return '有操作结果无法确认'
+    case 'budget_exhausted': return '上次执行预算已用尽'
+    case 'authorization_expired': return '本轮完全访问已到期'
+    case 'authorization_revoked': return '本轮完全访问已撤回'
+    default: return reason
+  }
+}
+
+export function taskFailureDescription(code: string): string {
+  switch (code) {
+    case 'provider_auth': return 'API Key 无效或未配置，请检查模型 Provider。'
+    case 'provider_quota': return '账户余额或额度不足，请检查 Provider 账户。'
+    case 'provider_invalid_request': return '模型请求参数无效，请检查模型配置。'
+    case 'model_not_found': return '模型不存在，请检查模型配置。'
+    case 'provider_rate_limit': return '请求被限流，请稍后重试。'
+    case 'provider_timeout': return '模型请求超时，请重试。'
+    case 'provider_network': return '模型服务连接失败，请检查网络后重试。'
+    case 'provider_server': return '模型服务暂时不可用，请稍后重试。'
+    case 'tool_failed': return '工具执行失败，请查看失败步骤后决定是否继续。'
+    case 'internal': return '执行遇到内部错误，请查看详情后重试。'
+    default: return ''
+  }
+}

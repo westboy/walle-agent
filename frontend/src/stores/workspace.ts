@@ -4,7 +4,7 @@ import { useConversationStore } from './conversation'
 
 export type WorkspaceTab =
   | { id: string; kind: 'file'; path: string }
-  | { id: string; kind: 'artifact'; artifactId: string; version?: number }
+  | { id: string; kind: 'artifact'; artifactId: string; version?: number; title?: string; type?: string }
   | { id: string; kind: 'run'; runId: string }
   | { id: string; kind: 'diff'; path?: string; category?: string }
   | { id: string; kind: 'context' }
@@ -29,7 +29,7 @@ export interface WorkspaceViewState {
   tabs: WorkspaceTab[]
   activeTabId: string | null
   composerDraft: string
-  messageScrollTop: number
+  messageScrollTop: number | null
 }
 
 type WithoutId<T> = T extends unknown ? Omit<T, 'id'> : never
@@ -69,7 +69,7 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     if (!states.value[key]) {
       states.value[key] = {
         rootKey: activeRootKey.value, width: DEFAULT_WIDTH, open: false, mobilePane: 'chat',
-        tabs: [], activeTabId: null, composerDraft: '', messageScrollTop: 0,
+        tabs: [], activeTabId: null, composerDraft: '', messageScrollTop: null,
       }
     }
     return states.value[key]
@@ -126,6 +126,10 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     const id = 'id' in tab ? tab.id : tabId(tab)
     const existing = tabs.value.find((entry) => entry.id === id)
     if (existing) {
+      if (existing.kind === 'artifact' && tab.kind === 'artifact') {
+        existing.title = tab.title ?? existing.title
+        existing.type = tab.type ?? existing.type
+      }
       state.value.activeTabId = existing.id
       return existing
     }
@@ -136,24 +140,24 @@ export const useWorkspaceStore = defineStore('workspace', () => {
   }
 
   function openFile(path: string): void {
-    setOpen(true)
     addTab({ kind: 'file', path: normalizePath(path) })
+    setOpen(true)
   }
 
-  function openArtifact(artifactId: string, version?: number): void {
+  function openArtifact(artifactId: string, version?: number, title?: string, type?: string): void {
+    addTab({ kind: 'artifact', artifactId, version, title, type })
     setOpen(true)
-    addTab({ kind: 'artifact', artifactId, version })
   }
 
   function openRun(runId: string): void {
     if (!runId) return
-    setOpen(true)
     addTab({ kind: 'run', runId })
+    setOpen(true)
   }
 
   function openDiff(path = '', category = 'all'): void {
-    setOpen(true)
     addTab({ kind: 'diff', path: normalizePath(path), category })
+    setOpen(true)
   }
 
   function openContext(section: ContextSection = 'context'): void {

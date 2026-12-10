@@ -94,9 +94,10 @@ type (
 		FinishReason string `json:"finishReason,omitempty"`
 	}
 	ErrorPayload struct {
-		Code      string `json:"code"`
-		Message   string `json:"message"`
-		Retryable bool   `json:"retryable"`
+		Code        string `json:"code"`
+		Message     string `json:"message"`
+		Retryable   bool   `json:"retryable"`
+		FailureCode string `json:"failureCode,omitempty"`
 	}
 	PlanChangedPayload struct {
 		ConversationID string `json:"conversationId"`
@@ -108,8 +109,10 @@ type (
 	}
 	// ConversationTaskChangedPayload 标识已经提交的会话任务修订。
 	ConversationTaskChangedPayload struct {
-		TaskID   string `json:"taskId"`
-		Revision int64  `json:"revision"`
+		TaskID          string `json:"taskId"`
+		Revision        int64  `json:"revision"`
+		ActiveRunID     string `json:"activeRunId,omitempty"`
+		ActiveMessageID string `json:"activeMessageId,omitempty"`
 	}
 	FullAccessChangedPayload struct {
 		ConversationID string `json:"conversationId"`

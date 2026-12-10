@@ -100,9 +100,10 @@ func newFullAccessFixture(t *testing.T, server http.HandlerFunc) *fullAccessFixt
 		WorkTasks: workitem.NewManager(workItems, bus),
 	})
 	chat := NewChatServiceWithPlanGuard(engine, convRepo, msgRepo, resolver, planRepo, life)
+	chat.autoContinueTasks = false
 	projects := NewProjectService(manager, resolver, life)
 	ConfigureFullAccessStorage(chat, projects, projectRepo, runRepo, bus)
-	ConfigureConversationTasks(chat, taskRepo, bus)
+	ConfigureConversationTasks(chat, taskRepo, bus, runRepo)
 	t.Cleanup(func() {
 		_ = StopDesktopFullAccess(chat)
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

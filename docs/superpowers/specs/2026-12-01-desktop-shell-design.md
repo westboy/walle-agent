@@ -38,11 +38,11 @@
 
 | 平台 | Wails 窗口配置 | 顶部 Chrome | 窗口按钮 |
 |---|---|---|---|
-| Windows | `Frameless: true` | 32px 自定义拖拽区，可放应用菜单 | 右侧 3×46px 自定义 Windows 风格按钮 |
+| Windows | `Frameless: true` + `WebView2CompositionHosting` | 40px 自绘 Chrome，Wails 按 DOM 与 DPI 同步区域 | 自绘按钮 + 原生命中测试与 Snap Layouts |
 | macOS | `Frameless: false` + `Mac.TitleBar: MacTitleBarHidden` + `Mac.InvisibleTitleBarHeight: 32` | 32px 拖拽区，左侧预留约 78px | 左侧原生红黄绿交通灯，不渲染自定义按钮 |
 | Linux | `Frameless: true` | 32px 自定义拖拽区 | 右侧自定义按钮回退 |
 
-macOS 必须使用 `MacTitleBarHidden`，不能使用 `Frameless: true`，否则 Wails 会隐藏原生交通灯按钮。前端通过 `System.IsMac()` 判断平台，仅渲染拖拽区；Windows/Linux 才渲染右侧按钮。
+macOS 必须使用 `MacTitleBarHidden`，不能使用 `Frameless: true`，否则 Wails 会隐藏原生交通灯按钮。Windows 通过 Wails Composition Hosting 将 `--wails-non-client-region` 映射到系统命中区域，菜单、Logo 和窗口按钮均由 Web 绘制，不需要额外窗口运行库或独立标题栏服务。
 
 ## 5. 应用外壳
 
@@ -68,7 +68,7 @@ macOS 必须使用 `MacTitleBarHidden`，不能使用 `Frameless: true`，否则
 - 左侧固定显示 walle logo 与应用名，点击返回对话页；右侧放窗口按钮。
 - macOS 左侧为原生交通灯安全区，logo 与应用名从安全区右侧开始；应用菜单由系统菜单栏承担。
 - 整个 Chrome 除按钮和菜单外为拖拽区域。
-- Chrome 高度固定 32px，使用 `--w-chrome-height`。
+- Windows/Linux 自绘 Chrome 高度固定 40px，使用 `--w-chrome-height`；macOS 保持 32px。
 
 ### 5.2 侧栏
 
@@ -94,7 +94,7 @@ macOS 必须使用 `MacTitleBarHidden`，不能使用 `Frameless: true`，否则
 
 ## 6. 组件与文件边界
 
-- `WindowChrome.vue`：平台感知的顶部 Chrome，负责拖拽区和 Windows/Linux 按钮。
+- `WindowChrome.vue`：平台感知的顶部 Chrome，负责自绘按钮、拖拽区及 `--wails-non-client-region` 标记。
 - `MainLayout.vue`：`WindowChrome + Sidebar + Content` 的外壳布局。
 - `ConversationSidebar.vue`：品牌、新会话、导航、工作区/会话列表、底部设置。
 - `PageHeader.vue`：统一 56px 页面页头。
@@ -105,11 +105,12 @@ macOS 必须使用 `MacTitleBarHidden`，不能使用 `Frameless: true`，否则
 
 新增或调整：
 
-- `--w-chrome-height: 32px`
+- `--w-chrome-height: 40px`（Windows/Linux）
 - `--w-page-header-height: 56px`
 - `--w-sidebar-width: 280px`
-- `--w-window-controls-width: 138px`
+- `--w-window-controls-width: 138px`（仅自绘回退）
 - `--w-mac-controls-width: 78px`
+- Windows 使用 Wails 运行时采集的 DOM 区域和 DPI 换算，不新增原生互操作层。
 
 移除当前与融合标题栏相关的 `--w-titlebar-height`，避免 Chrome 与应用页头共用同一高度。
 
@@ -123,7 +124,7 @@ macOS 必须使用 `MacTitleBarHidden`，不能使用 `Frameless: true`，否则
 
 ## 9. 验证策略
 
-- Windows：检查顶部 Chrome 32px、侧栏从 Chrome 下方开始、页头 56px、按钮可用、拖拽与 Snap 正常。
+- Windows：检查 40px 自绘 Chrome、侧栏从 Chrome 下方开始、页头 56px、按钮与菜单输入、拖拽、Snap Layouts、DPI 与明暗主题。
 - macOS：检查交通灯保留、左侧 78px 安全区、无自定义右侧按钮、拖拽和全屏行为正常。
 - 前端：`npm run build` 通过。
 - Go：`go build ./...`、`go vet ./...`、`go test ./internal/...` 通过。

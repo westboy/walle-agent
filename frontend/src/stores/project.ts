@@ -76,7 +76,7 @@ export const useProjectStore = defineStore('project', () => {
   async function chooseAndBind(conversationID: string): Promise<ConversationDTO | null> {
     const path = await Dialogs.OpenFile({
       Title: '选择工作目录',
-      Message: '选择当前会话使用的本地目录',
+      Message: '选择当前对话使用的本地目录',
       CanChooseDirectories: true,
       CanChooseFiles: false,
       AllowsMultipleSelection: false,

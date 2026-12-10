@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"sync"
 	"testing"
@@ -67,6 +68,65 @@ func (m *subagentScriptModel) Stream(ctx context.Context, in []*schema.Message, 
 
 func (m *subagentScriptModel) WithTools(tls []*schema.ToolInfo) (model.ToolCallingChatModel, error) {
 	return m, nil
+}
+
+type failingSubagentModel struct{}
+
+func (m *failingSubagentModel) WithTools([]*schema.ToolInfo) (model.ToolCallingChatModel, error) {
+	return m, nil
+}
+
+func (m *failingSubagentModel) Generate(context.Context, []*schema.Message, ...model.Option) (*schema.Message, error) {
+	return nil, errors.New("child model failed")
+}
+
+func (m *failingSubagentModel) Stream(context.Context, []*schema.Message, ...model.Option) (*schema.StreamReader[*schema.Message], error) {
+	return nil, errors.New("child model failed")
+}
+
+func TestTaskToolPropagatesChildRunFailure(t *testing.T) {
+	t.Setenv("WALLE_DATA_DIR", t.TempDir())
+	db, err := storage.Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	bus := eventbus.New(256)
+	convRepo := storage.NewConversationRepo(db)
+	msgRepo := storage.NewMessageRepo(db)
+	toolReg := tools.NewRegistry()
+	echo, err := newEchoToolForTest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"file_read", "file_write", "shell_exec"} {
+		if err := toolReg.Register(tools.Entry{Name: name, Tool: echo}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	engine := NewEngine(EngineDeps{
+		Bus: bus, ConvRepo: convRepo, MsgRepo: msgRepo, ToolReg: toolReg,
+		Approval: tools.NewApprovalManager(bus),
+		ModelFactory: func(string, string) (model.ToolCallingChatModel, error) {
+			return &failingSubagentModel{}, nil
+		},
+	})
+	spawner := NewSubagentSpawner(engine, convRepo, msgRepo, bus)
+	taskTool, err := spawner.TaskTool()
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent := &storage.Conversation{Title: "parent", ModelID: MakeModelRef("p", "m")}
+	if err := convRepo.Create(context.Background(), parent); err != nil {
+		t.Fatal(err)
+	}
+	ctx := tools.WithRunContext(context.Background(), &tools.RunContext{
+		ConversationID: parent.ID, RunID: "parent-run", MessageID: "parent-message",
+		Workspace: t.TempDir(), WorkspaceBound: true, PermissionMode: tools.PermAuto,
+	})
+	if _, err := taskTool.InvokableRun(ctx, `{"brief":"fail child"}`); err == nil || !strings.Contains(err.Error(), "child model failed") {
+		t.Fatalf("child failure was not propagated: %v", err)
+	}
 }
 
 // TestSubagentTaskFlow 覆盖 T4 验收：主 Agent 派生子任务 → 子会话独立执行 → 摘要回填。
@@ -213,7 +273,7 @@ func TestSubagentPresetExcludesTask(t *testing.T) {
 	if len(out) != 2 || containsString(out, "task") {
 		t.Fatalf("expected 2 tools without task, got %v", out)
 	}
-	for _, name := range []string{"TaskCreate", "TaskList", "TaskGet", "TaskUpdate"} {
+	for _, name := range []string{"TaskCreate", "TaskList", "TaskGet", "TaskUpdate", "TaskComplete"} {
 		out = removeTool(out, name)
 	}
 	if len(out) != 2 {

@@ -17,7 +17,7 @@
           v-model="query"
           class="palette-input"
           type="text"
-          placeholder="搜索会话、工作区文件或执行命令…"
+          placeholder="搜索对话、工作区文件或执行命令…"
           @keydown.down.prevent="move(1)"
           @keydown.up.prevent="move(-1)"
           @keydown.enter.prevent="runActive"

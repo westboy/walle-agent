@@ -11,34 +11,73 @@ import (
 	"walle-agent/internal/events"
 	"walle-agent/internal/storage"
 	"walle-agent/internal/tools"
+	"walle-agent/internal/workitem"
 )
+
+// TaskProgressDTO 是任务清单的可计数进度。
+type TaskProgressDTO struct {
+	Total       int `json:"total"`
+	Completed   int `json:"completed"`
+	InProgress  int `json:"inProgress"`
+	Pending     int `json:"pending"`
+	NeedsReview int `json:"needsReview"`
+}
+
+// TaskAttemptDTO 是任务最近一次实际执行的持久摘要。
+type TaskAttemptDTO struct {
+	RunID         string `json:"runId"`
+	Status        string `json:"status"`
+	StopReason    string `json:"stopReason"`
+	FailureCode   string `json:"failureCode"`
+	FailurePhase  string `json:"failurePhase"`
+	FailureReason string `json:"failureReason"`
+	FinishedAt    string `json:"finishedAt,omitempty"`
+}
+
+// TaskRecoveryDTO 是领域层计算的恢复情境与允许动作。
+type TaskRecoveryDTO struct {
+	Kind             string   `json:"kind"`
+	ReasonCode       string   `json:"reasonCode"`
+	PrimaryAction    string   `json:"primaryAction"`
+	SecondaryActions []string `json:"secondaryActions"`
+	AllowedActions   []string `json:"allowedActions"`
+}
 
 // ConversationTaskDTO 是当前会话任务及其清单的持久视图。
 type ConversationTaskDTO struct {
-	ID             string             `json:"id"`
-	ConversationID string             `json:"conversationId"`
-	Title          string             `json:"title"`
-	Source         string             `json:"source"`
-	Status         string             `json:"status"`
-	StopReason     string             `json:"stopReason"`
-	Revision       int64              `json:"revision"`
-	ActiveRunID    string             `json:"activeRunId"`
-	LastRunID      string             `json:"lastRunId"`
-	PlanID         string             `json:"planId"`
-	GoalID         string             `json:"goalId"`
-	WorkItems      []RunWorkItemDTO   `json:"workItems"`
-	Operations     []TaskOperationDTO `json:"operations"`
+	ID                 string             `json:"id"`
+	ConversationID     string             `json:"conversationId"`
+	Title              string             `json:"title"`
+	Objective          string             `json:"objective"`
+	CompletionCriteria string             `json:"completionCriteria"`
+	Source             string             `json:"source"`
+	Status             string             `json:"status"`
+	StopReason         string             `json:"stopReason"`
+	Revision           int64              `json:"revision"`
+	ActiveRunID        string             `json:"activeRunId"`
+	LastRunID          string             `json:"lastRunId"`
+	PlanID             string             `json:"planId"`
+	GoalID             string             `json:"goalId"`
+	CheckpointSummary  string             `json:"checkpointSummary"`
+	Progress           TaskProgressDTO    `json:"progress"`
+	LastAttempt        *TaskAttemptDTO    `json:"lastAttempt,omitempty"`
+	Recovery           TaskRecoveryDTO    `json:"recovery"`
+	WorkItems          []RunWorkItemDTO   `json:"workItems"`
+	Operations         []TaskOperationDTO `json:"operations"`
 }
 
 // TaskOperationDTO 展示用于判断续作资格的实际操作记录。
 type TaskOperationDTO struct {
-	ID       string `json:"id"`
-	RunID    string `json:"runId"`
-	Tool     string `json:"tool"`
-	Status   string `json:"status"`
-	Scope    string `json:"scope"`
-	Evidence string `json:"evidence"`
-	RetryOf  string `json:"retryOf"`
+	ID              string `json:"id"`
+	RunID           string `json:"runId"`
+	Tool            string `json:"tool"`
+	Status          string `json:"status"`
+	Scope           string `json:"scope"`
+	Evidence        string `json:"evidence"`
+	RetryOf         string `json:"retryOf"`
+	AcceptedFailure bool   `json:"acceptedFailure"`
+	Superseded      bool   `json:"superseded"`
+	ReviewRequired  bool   `json:"reviewRequired"`
 }
 
 // TaskContinueRequest 描述用户明确选定的任务和本轮执行配置。
@@ -76,14 +115,17 @@ type TaskContinueResult struct {
 }
 
 var (
-	errTaskUnavailable = errors.New("当前实例未启用会话任务")
+	errTaskUnavailable = errors.New("当前实例未启用对话任务")
 	errTaskSelection   = errors.New("请选择要继续的任务")
-	errTaskReview      = errors.New("请提供操作的核验依据或确认重做的具体操作")
+	errTaskReview      = errors.New("处理结论无效或补充说明过长")
 )
 
 // ConfigureConversationTasks 装配会话任务的查询与操作入口。
-func ConfigureConversationTasks(chat *ChatService, repo *storage.ConversationTaskRepo, bus *eventbus.Bus) {
+func ConfigureConversationTasks(chat *ChatService, repo *storage.ConversationTaskRepo, bus *eventbus.Bus, runRepos ...*storage.RunRepo) {
 	chat.taskRepo, chat.taskBus = repo, bus
+	if len(runRepos) > 0 {
+		chat.runRepo = runRepos[0]
+	}
 }
 
 // ListConversationTasks 返回当前会话的任务、清单和操作记录。
@@ -152,12 +194,23 @@ func (s *ChatService) continueTask(input TaskContinueRequest, legacyRunID string
 		}
 	}
 	user, assistant, done, err := s.engine.RunWithOptions(context.Background(), input.ConversationID, input.Content, input.ModelRef, input.PresetID, agent.RunOptions{
-		ReasoningEffort: input.ReasoningEffort, ApprovalMode: tools.PermissionMode(input.ApprovalMode), TaskContinuation: continuation,
+		ReasoningEffort: input.ReasoningEffort, ApprovalMode: tools.PermissionMode(input.ApprovalMode), TaskContinuation: continuation, TaskAutoContinue: s.autoContinueTasks,
 	})
 	if err != nil {
 		return nil, err
 	}
+	s.publishTaskForRun(input.ConversationID, assistant.RunID)
 	return &TaskContinueResult{UserMessageID: user.ID, AssistantMessageID: assistant.ID, RunID: assistant.RunID, Existing: done == nil}, nil
+}
+
+func (s *ChatService) publishTaskForRun(conversationID, runID string) {
+	if s.taskRepo == nil || runID == "" {
+		return
+	}
+	task, err := s.taskRepo.GetByRun(context.Background(), conversationID, runID)
+	if err == nil {
+		s.publishTask(task)
+	}
 }
 
 func taskContinuation(taskID, legacyRunID, requestID string, revision int64) (*agent.RunTaskContinuation, error) {
@@ -167,13 +220,13 @@ func taskContinuation(taskID, legacyRunID, requestID string, revision int64) (*a
 	return &agent.RunTaskContinuation{TaskID: taskID, LegacyRunID: legacyRunID, RequestID: requestID, ExpectedRevision: revision}, nil
 }
 
-// ResolveTaskOperation 保存用户提交的核验结论，续作执行仍须单独发起。
+// ResolveTaskOperation 保存用户提交的确认结论，续作执行仍须单独发起。
 func (s *ChatService) ResolveTaskOperation(conversationID, taskID, operationID string, expectedRevision int64, resolution, evidence string) (*ConversationTaskDTO, error) {
 	if s.taskRepo == nil {
 		return nil, errTaskUnavailable
 	}
 	evidence = strings.TrimSpace(evidence)
-	if evidence == "" || len([]rune(evidence)) > 500 {
+	if len([]rune(evidence)) > 500 {
 		return nil, errTaskReview
 	}
 	op, err := beginServiceOperation(s.lifecycle, context.Background())
@@ -235,7 +288,8 @@ func (s *ChatService) taskDTO(ctx context.Context, task *storage.ConversationTas
 	}
 	task, items, operations := view.Task, view.Items, view.Operations
 	dto := &ConversationTaskDTO{
-		ID: task.ID, ConversationID: task.ConversationID, Title: task.Title, Source: task.Source,
+		ID: task.ID, ConversationID: task.ConversationID, Title: task.Title,
+		Objective: task.Objective, CompletionCriteria: task.CompletionCriteria, Source: task.Source,
 		Status: string(task.State), StopReason: string(task.StopReason), Revision: task.Revision,
 		ActiveRunID: task.ActiveRunID, LastRunID: task.LatestRunID,
 		WorkItems: make([]RunWorkItemDTO, 0, len(items)), Operations: make([]TaskOperationDTO, 0, len(operations)),
@@ -246,6 +300,36 @@ func (s *ChatService) taskDTO(ctx context.Context, task *storage.ConversationTas
 	case storage.ConversationTaskSourceGoal:
 		dto.GoalID = task.SourceID
 	}
+	var lastRun *storage.Run
+	if s.runRepo != nil && task.LatestRunID != "" {
+		lastRun, err = s.runRepo.Get(ctx, task.LatestRunID)
+		if err != nil && !errors.Is(err, storage.ErrNotFound) {
+			return nil, err
+		}
+		if errors.Is(err, storage.ErrNotFound) {
+			lastRun = nil
+		}
+	}
+	if lastRun != nil {
+		finishedAt := ""
+		if lastRun.FinishedAt != nil {
+			finishedAt = lastRun.FinishedAt.Format(time.RFC3339Nano)
+		}
+		dto.LastAttempt = &TaskAttemptDTO{
+			RunID: lastRun.ID, Status: lastRun.Status, StopReason: string(lastRun.StopReason),
+			FailureCode: lastRun.FailureCode, FailurePhase: lastRun.FailurePhase,
+			FailureReason: lastRun.FailureReason, FinishedAt: finishedAt,
+		}
+	}
+	if task.CheckpointID != "" {
+		checkpoint, err := s.taskRepo.GetCheckpoint(ctx, task.ConversationID, task.ID, task.CheckpointID)
+		if err != nil && !errors.Is(err, storage.ErrNotFound) {
+			return nil, err
+		}
+		if err == nil {
+			dto.CheckpointSummary = checkpoint.Summary
+		}
+	}
 	for _, item := range items {
 		dto.WorkItems = append(dto.WorkItems, toRunWorkItemDTO(item))
 	}
@@ -253,17 +337,51 @@ func (s *ChatService) taskDTO(ctx context.Context, task *storage.ConversationTas
 		dto.Operations = append(dto.Operations, TaskOperationDTO{
 			ID: operation.ID, RunID: operation.RunID, Tool: operation.ToolName, Status: string(operation.Status),
 			Scope: operation.Scope, Evidence: operation.Evidence, RetryOf: operation.RetryOf,
+			AcceptedFailure: operation.AcceptedFailure, Superseded: operation.Superseded,
+			ReviewRequired: storage.TaskOperationRequiresReview(operation),
 		})
+	}
+	projection := workitem.ProjectRecovery(task, items, operations, lastRun)
+	dto.Progress = TaskProgressDTO{
+		Total: projection.Progress.Total, Completed: projection.Progress.Completed,
+		InProgress: projection.Progress.InProgress, Pending: projection.Progress.Pending,
+		NeedsReview: projection.Progress.NeedsReview,
+	}
+	dto.Recovery = TaskRecoveryDTO{
+		Kind: string(projection.Kind), ReasonCode: projection.ReasonCode,
+		PrimaryAction:    string(projection.PrimaryAction),
+		SecondaryActions: taskActionStrings(projection.SecondaryActions),
+		AllowedActions:   taskActionStrings(projection.AllowedActions),
 	}
 	return dto, nil
 }
 
-func (s *ChatService) publishTask(task *storage.ConversationTask) {
-	if s.taskBus != nil {
-		s.taskBus.Publish("chat:event", events.StreamEvent{
-			Type: events.EventConversationTaskChanged, ConversationID: task.ConversationID, RunID: task.LatestRunID,
-			Timestamp: time.Now().UnixMilli(), OmitDiagnostics: true,
-			Payload: events.ConversationTaskChangedPayload{TaskID: task.ID, Revision: task.Revision},
-		})
+func taskActionStrings(actions []workitem.TaskAction) []string {
+	if len(actions) == 0 {
+		return []string{}
 	}
+	out := make([]string, 0, len(actions))
+	for _, action := range actions {
+		out = append(out, string(action))
+	}
+	return out
+}
+
+func (s *ChatService) publishTask(task *storage.ConversationTask) {
+	if s.taskBus == nil || task == nil {
+		return
+	}
+	activeRunID, activeMessageID := task.ActiveRunID, ""
+	if activeRunID != "" && s.runRepo != nil {
+		if run, err := s.runRepo.Get(context.Background(), activeRunID); err == nil {
+			activeMessageID = run.AssistantMessageID
+		}
+	}
+	s.taskBus.Publish("chat:event", events.StreamEvent{
+		Type: events.EventConversationTaskChanged, ConversationID: task.ConversationID, RunID: task.LatestRunID,
+		Timestamp: time.Now().UnixMilli(), OmitDiagnostics: true,
+		Payload: events.ConversationTaskChangedPayload{
+			TaskID: task.ID, Revision: task.Revision, ActiveRunID: activeRunID, ActiveMessageID: activeMessageID,
+		},
+	})
 }

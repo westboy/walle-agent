@@ -61,7 +61,7 @@ export const useFileStore = defineStore('file', () => {
   }, { immediate: true })
 
   function requireConversationId(): string {
-    if (!conversationId.value) throw new Error('请先选择会话')
+    if (!conversationId.value) throw new Error('请先选择对话')
     return conversationId.value
   }
 
@@ -86,7 +86,7 @@ export const useFileStore = defineStore('file', () => {
   async function loadDirectory(path = '', force = false): Promise<FileEntryDTO[] | null> {
     const id = conversationId.value
     if (!id) {
-      directoryError.value = '请先选择会话'
+      directoryError.value = '请先选择对话'
       return null
     }
     const generation = conversationGeneration

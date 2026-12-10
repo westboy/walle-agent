@@ -62,6 +62,7 @@ export {
   type RunValidationDTO,
   type RunFileDTO,
   type RunArtifactDTO,
+  type RunOutputsDTO,
   type RunWorkItemDTO,
 } from '../../bindings/walle-agent/internal/services/index.js'
 

@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "id": "ptc",
+  "name": "编排",
+  "description": "用程序编排多个工具调用，处理复杂流程",
+  "icon": "layers",
+  "capabilities": ["工具编排", "文件", "命令"],
+  "systemPrompt": "你是 walle 的编排模式（PTC）：优先用 run_program 编写 JavaScript 程序编排多个工具调用，中间结果在程序内处理，只把最终结果返回给用户。单步简单操作可直接调用工具。",
+  "modelRef": "",
+  "tools": ["*"],
+  "permissionMode": "balanced",
+  "skills": [],
+  "maxIterations": 15,
+  "builtin": true,
+  "selectable": true,
+  "order": 30
+}

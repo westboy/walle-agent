@@ -42,11 +42,20 @@ export function GetRunEvents(conversationID: string, runID: string): $Cancellabl
 }
 
 /**
+ * GetRunOutputs 查询消息卡片所需的实际文件与固定产物版本。
+ */
+export function GetRunOutputs(conversationID: string, runID: string): $CancellablePromise<$models.RunOutputsDTO | null> {
+    return $Call.ByID(2872619961, conversationID, runID).then(($result: any) => {
+        return $$createType7($result);
+    });
+}
+
+/**
  * GetRunWorkItems 按来源 Run 查询有序工作项，支持在不加载轨迹的情况下显示进度。
  */
 export function GetRunWorkItems(conversationID: string, runID: string): $CancellablePromise<$models.RunWorkItemDTO[]> {
     return $Call.ByID(1702872872, conversationID, runID).then(($result: any) => {
-        return $$createType7($result);
+        return $$createType9($result);
     });
 }
 
@@ -57,5 +66,7 @@ const $$createType2 = $models.RunDetailDTO.createFrom;
 const $$createType3 = $Create.Nullable($$createType2);
 const $$createType4 = $models.RunEventDTO.createFrom;
 const $$createType5 = $Create.Array($$createType4);
-const $$createType6 = $models.RunWorkItemDTO.createFrom;
-const $$createType7 = $Create.Array($$createType6);
+const $$createType6 = $models.RunOutputsDTO.createFrom;
+const $$createType7 = $Create.Nullable($$createType6);
+const $$createType8 = $models.RunWorkItemDTO.createFrom;
+const $$createType9 = $Create.Array($$createType8);

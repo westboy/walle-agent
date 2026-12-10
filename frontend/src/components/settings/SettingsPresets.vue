@@ -1,9 +1,9 @@
-/* SettingsPresets：Agent 预设设置节。 */
+/* SettingsPresets：运行模式设置节。 */
 <template>
   <section class="settings-section">
     <header class="settings-section-head">
-      <h2 class="settings-section-title">Agent 预设</h2>
-      <p class="settings-section-desc">为当前会话选择 Agent，或导入、导出预设。</p>
+      <h2 class="settings-section-title">运行模式</h2>
+      <p class="settings-section-desc">为当前对话选择 Walle 的工作方式。</p>
     </header>
     <div class="settings-section-body">
       <PresetPanel />

@@ -244,16 +244,7 @@ func (r *Registry) TestConnection(ctx context.Context, providerID string) error 
 
 // classifyError 把上游错误转成用户友好的提示（401 等）。
 func classifyError(err error) error {
-	msg := err.Error()
-	switch {
-	case strings.Contains(msg, "401") || strings.Contains(msg, "Unauthorized"):
-		return fmt.Errorf("API Key 无效（401 Unauthorized）")
-	case strings.Contains(msg, "402") || strings.Contains(msg, "Insufficient Balance"):
-		return fmt.Errorf("账户余额不足")
-	case strings.Contains(msg, "429"):
-		return fmt.Errorf("请求被限流（429），请稍后重试")
-	}
-	return err
+	return ClassifyError(err)
 }
 
 // Invalidate 配置变更时失效缓存。

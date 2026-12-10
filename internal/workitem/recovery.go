@@ -1,0 +1,160 @@
+package workitem
+
+import (
+	"strings"
+
+	"walle-agent/internal/storage"
+)
+
+// RecoveryKind is the runtime recovery situation derived from durable task facts.
+type RecoveryKind string
+
+const (
+	RecoveryNone             RecoveryKind = "none"
+	RecoveryActive           RecoveryKind = "active"
+	RecoveryContinueWork     RecoveryKind = "continue_work"
+	RecoveryFinishResult     RecoveryKind = "finish_result"
+	RecoveryReviewOperations RecoveryKind = "review_operations"
+	RecoveryRecheckWorkspace RecoveryKind = "recheck_workspace"
+	RecoveryFixConfiguration RecoveryKind = "fix_configuration"
+	RecoveryRetryLater       RecoveryKind = "retry_later"
+	RecoveryAwaitPlan        RecoveryKind = "await_plan"
+	RecoveryAwaitAcceptance  RecoveryKind = "await_acceptance"
+	RecoveryViewGoal         RecoveryKind = "view_goal"
+)
+
+// TaskAction is a machine-readable action offered by the recovery projection.
+type TaskAction string
+
+const (
+	TaskActionContinue     TaskAction = "continue"
+	TaskActionSupplement   TaskAction = "supplement"
+	TaskActionReview       TaskAction = "review"
+	TaskActionRecheck      TaskAction = "recheck"
+	TaskActionViewRun      TaskAction = "view_run"
+	TaskActionViewPlan     TaskAction = "view_plan"
+	TaskActionViewGoal     TaskAction = "view_goal"
+	TaskActionOpenSettings TaskAction = "open_settings"
+	TaskActionEnd          TaskAction = "end"
+)
+
+// RecoveryProgress is the countable part of a task checklist.
+type RecoveryProgress struct {
+	Total       int
+	Completed   int
+	InProgress  int
+	Pending     int
+	NeedsReview int
+}
+
+// RecoveryProjection is computed by the domain layer and consumed by services and UI.
+type RecoveryProjection struct {
+	Kind             RecoveryKind
+	ReasonCode       string
+	PrimaryAction    TaskAction
+	SecondaryActions []TaskAction
+	AllowedActions   []TaskAction
+	Progress         RecoveryProgress
+}
+
+// ProjectRecovery derives the only recovery actions admitted by current durable facts.
+func ProjectRecovery(task *storage.ConversationTask, items []storage.WorkItem, operations []storage.TaskOperation, lastRun *storage.Run) RecoveryProjection {
+	progress := RecoveryProgress{Total: len(items)}
+	for _, item := range items {
+		if item.NeedsReview {
+			progress.NeedsReview++
+		}
+		switch item.Status {
+		case storage.WorkItemCompleted:
+			if !item.NeedsReview {
+				progress.Completed++
+			}
+		case storage.WorkItemInProgress:
+			progress.InProgress++
+		default:
+			progress.Pending++
+		}
+	}
+	projection := RecoveryProjection{Progress: progress}
+	if task == nil {
+		projection.Kind = RecoveryNone
+		return projection
+	}
+	if lastRun != nil && strings.TrimSpace(lastRun.FailureCode) != "" {
+		projection.ReasonCode = lastRun.FailureCode
+	} else {
+		projection.ReasonCode = string(task.StopReason)
+	}
+	if task.ActiveRunID != "" || task.State == storage.ConversationTaskPending || task.State == storage.ConversationTaskRunning || task.State == storage.ConversationTaskWaitingApproval {
+		projection.Kind = RecoveryActive
+		projection.PrimaryAction = TaskActionViewRun
+		projection.AllowedActions = []TaskAction{TaskActionViewRun}
+		return projection
+	}
+	if task.State == storage.ConversationTaskCompleted || task.State == storage.ConversationTaskEnded {
+		projection.Kind = RecoveryNone
+		projection.AllowedActions = []TaskAction{TaskActionViewRun}
+		return projection
+	}
+	if task.Source == storage.ConversationTaskSourcePlan {
+		projection.Kind = RecoveryAwaitPlan
+		projection.PrimaryAction = TaskActionViewPlan
+		projection.AllowedActions = []TaskAction{TaskActionViewPlan, TaskActionViewRun}
+		return projection
+	}
+	if task.Source == storage.ConversationTaskSourceGoal {
+		if task.State == storage.ConversationTaskAwaitingAcceptance {
+			projection.Kind = RecoveryAwaitAcceptance
+		} else {
+			projection.Kind = RecoveryViewGoal
+		}
+		projection.PrimaryAction = TaskActionViewGoal
+		projection.AllowedActions = []TaskAction{TaskActionViewGoal, TaskActionViewRun}
+		return projection
+	}
+	if task.State == storage.ConversationTaskNeedsReview {
+		if task.StopReason == storage.RunStopScopeChanged {
+			projection.Kind = RecoveryRecheckWorkspace
+			projection.PrimaryAction = TaskActionRecheck
+			projection.AllowedActions = []TaskAction{TaskActionRecheck, TaskActionViewRun, TaskActionEnd}
+			return projection
+		}
+		if hasReviewRequiredUnknown(operations) {
+			projection.Kind = RecoveryReviewOperations
+			projection.PrimaryAction = TaskActionReview
+			projection.AllowedActions = []TaskAction{TaskActionReview, TaskActionViewRun, TaskActionEnd}
+			return projection
+		}
+	}
+	switch storage.RunFailureCode(projection.ReasonCode) {
+	case storage.RunFailureProviderAuth, storage.RunFailureProviderQuota, storage.RunFailureInvalidRequest, storage.RunFailureModelNotFound:
+		projection.Kind = RecoveryFixConfiguration
+		projection.PrimaryAction = TaskActionOpenSettings
+		projection.AllowedActions = []TaskAction{TaskActionOpenSettings, TaskActionViewRun, TaskActionEnd}
+		return projection
+	}
+	if progress.Completed == progress.Total && progress.Total > 0 {
+		projection.Kind = RecoveryFinishResult
+	} else {
+		switch storage.RunFailureCode(projection.ReasonCode) {
+		case storage.RunFailureProviderRateLimit, storage.RunFailureProviderTimeout, storage.RunFailureProviderNetwork, storage.RunFailureProviderServer:
+			projection.Kind = RecoveryRetryLater
+		default:
+			projection.Kind = RecoveryContinueWork
+		}
+	}
+	projection.PrimaryAction = TaskActionContinue
+	projection.SecondaryActions = []TaskAction{TaskActionSupplement}
+	projection.AllowedActions = []TaskAction{TaskActionContinue, TaskActionSupplement, TaskActionViewRun, TaskActionEnd}
+	return projection
+}
+
+func hasReviewRequiredUnknown(operations []storage.TaskOperation) bool {
+	for _, operation := range operations {
+		if (operation.Status == storage.TaskOperationUnknown || operation.Status == storage.TaskOperationPending) &&
+			storage.TaskOperationRequiresReview(operation) {
+			return true
+		}
+	}
+	return false
+}

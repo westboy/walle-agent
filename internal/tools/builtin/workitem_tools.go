@@ -33,6 +33,11 @@ type taskGetInput struct {
 	TaskID string `json:"taskId" jsonschema_description:"要查询的工作项 ID"`
 }
 
+type taskCompleteInput struct {
+	Summary  string `json:"summary" jsonschema_description:"明确说明任务已经完成及最终交付结果"`
+	Evidence string `json:"evidence,omitempty" jsonschema_description:"可核验的完成依据，例如验证结果、文件或产物引用"`
+}
+
 type taskToolView struct {
 	ID          string `json:"id"`
 	Subject     string `json:"subject"`
@@ -137,6 +142,27 @@ func NewTaskUpdate(mgr *workitem.Manager) (tool.InvokableTool, error) {
 				return taskToolFailure(ctx, fmt.Sprintf("工作项更新失败：%v", err))
 			}
 			return taskToolJSON(map[string]any{"task": toTaskToolView(item)}), nil
+		})
+}
+
+// NewTaskComplete creates the explicit task completion tool.
+func NewTaskComplete(mgr *workitem.Manager) (tool.InvokableTool, error) {
+	return utils.InferTool("TaskComplete",
+		"当当前会话任务的全部工作项、操作结果和完成条件都已满足时，明确提交任务完成证据。未完成、待核验或仅完成部分步骤时不要调用。",
+		func(ctx context.Context, in taskCompleteInput) (string, error) {
+			conversationID, runID, ok := workItemContext(ctx)
+			if !ok {
+				return taskToolFailure(ctx, "任务完成失败：工具缺少 Run 上下文")
+			}
+			completion, err := mgr.Complete(ctx, conversationID, runID, storage.TaskCompletionInput{
+				Summary: in.Summary, Evidence: in.Evidence,
+			})
+			if err != nil {
+				return taskToolFailure(ctx, fmt.Sprintf("任务完成失败：%v", err))
+			}
+			return taskToolJSON(map[string]any{"completion": map[string]string{
+				"id": completion.ID, "summary": completion.Summary, "evidence": completion.Evidence,
+			}}), nil
 		})
 }
 

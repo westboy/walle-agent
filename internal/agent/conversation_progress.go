@@ -193,13 +193,12 @@ func (p *conversationProgress) completeThinkingLocked(modelID, full string) erro
 		}
 		turn = p.thinkingTurn(modelID)
 	}
-	if full != "" {
-		if !strings.HasPrefix(full, turn.displayed.String()) {
-			return p.recordErrorLocked(errors.New("inconsistent assistant thinking output"))
-		}
+	if full != "" && strings.HasPrefix(full, turn.displayed.String()) {
 		turn.displayed.Reset()
 		turn.displayed.WriteString(full)
 	}
+	// Providers may normalize or omit reasoning in the final aggregated message.
+	// Keep the streamed text the user already saw instead of failing the whole run.
 	return p.flushThinkingLocked(turn, true)
 }
 
@@ -373,7 +372,7 @@ func progressToolLabel(name string, allowed bool) string {
 	}
 	switch name {
 	case "file_read", "dir_list", "grep", "file_write", "shell_exec", "web_fetch",
-		"TaskCreate", "TaskList", "TaskGet", "TaskUpdate", "task", "task_batch", "run_program",
+		"TaskCreate", "TaskList", "TaskGet", "TaskUpdate", "TaskComplete", "task", "task_batch", "run_program",
 		"load_skill", "recall_memory", "save_memory", "knowledge_search", "save_artifact",
 		"create_tool", "test_tool", "register_tool", "worktree_review", "worktree_merge", "worktree_discard":
 		return name

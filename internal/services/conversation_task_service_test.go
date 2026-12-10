@@ -64,6 +64,28 @@ func TestContinueConversationTaskUsesOneRunAndPreservesHistory(t *testing.T) {
 	}
 }
 
+func TestConversationTaskDTOExposesRecoveryProjection(t *testing.T) {
+	fixture := newFullAccessFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		sendMockFullAccessReply(w, r)
+	})
+	conversation := createUnboundTaskConversation(t, fixture)
+	seedInterruptedTask(t, fixture, conversation.ID, false)
+	tasks, err := fixture.chat.ListConversationTasks(conversation.ID)
+	if err != nil || len(tasks) != 1 {
+		t.Fatalf("tasks = %+v, %v", tasks, err)
+	}
+	task := tasks[0]
+	if task.Recovery.Kind != "continue_work" || task.Recovery.PrimaryAction != "continue" {
+		t.Fatalf("recovery = %+v", task.Recovery)
+	}
+	if task.Progress.Total != 1 || task.Progress.Pending != 1 || task.LastAttempt == nil || task.LastAttempt.FailureCode != "iteration_limit" {
+		t.Fatalf("task projection = %+v", task)
+	}
+	if task.Objective == "" || task.CompletionCriteria == "" || task.CheckpointSummary == "" {
+		t.Fatalf("task context missing: %+v", task)
+	}
+}
+
 func TestConversationTaskBlocksNextRunUntilUnknownOperationIsReviewed(t *testing.T) {
 	var calls atomic.Int32
 	fixture := newFullAccessFixture(t, func(w http.ResponseWriter, r *http.Request) {
@@ -88,7 +110,7 @@ func TestConversationTaskBlocksNextRunUntilUnknownOperationIsReviewed(t *testing
 		t.Fatal("unknown effect dispatched a new provider call")
 	}
 	operation := task.Operations[0]
-	if operation.RunID != original.Run.ID || operation.Status != string(storage.TaskOperationUnknown) {
+	if operation.RunID != original.Run.ID || operation.Status != string(storage.TaskOperationUnknown) || !operation.ReviewRequired {
 		t.Fatalf("operation = %+v", operation)
 	}
 	reviewed, err := fixture.chat.ResolveTaskOperation(conversation.ID, task.ID, operation.ID, task.Revision,
@@ -104,6 +126,63 @@ func TestConversationTaskBlocksNextRunUntilUnknownOperationIsReviewed(t *testing
 	waitTaskRunEnd(t, fixture, result.RunID)
 	if calls.Load() != 1 {
 		t.Fatalf("provider calls after review = %d, want 1", calls.Load())
+	}
+}
+
+func TestContinueLegacyTaskAdoptsHistoricalRun(t *testing.T) {
+	fixture := newFullAccessFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		sendMockFullAccessReply(w, r)
+	})
+	conversation := createUnboundTaskConversation(t, fixture)
+	ctx := context.Background()
+	original, err := fixture.runs.Prepare(ctx, storage.PrepareRunInput{
+		ConversationID: conversation.ID, ModelRef: fixture.input.ModelRef, PresetID: "standard",
+		Content: "历史执行请求", WorkspaceMode: storage.WorkspaceUnbound,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := fixture.runs.Finish(ctx, storage.FinishRunInput{
+		RunID: original.Run.ID, ConversationID: conversation.ID, AssistantMessageID: original.AssistantMessage.ID,
+		MessageStatus: storage.StatusDone,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	result, err := fixture.chat.ContinueLegacyTask(LegacyTaskContinueRequest{
+		ConversationID: conversation.ID, RunID: original.Run.ID, RequestID: "legacy-service-continue",
+		Content: "继续", ModelRef: fixture.input.ModelRef, PresetID: "standard",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitTaskRunEnd(t, fixture, result.RunID)
+	tasks, err := fixture.chat.ListConversationTasks(conversation.ID)
+	if err != nil || len(tasks) != 1 || tasks[0].Source != "legacy" || tasks[0].LastRunID != result.RunID {
+		t.Fatalf("legacy adoption = %+v, %v", tasks, err)
+	}
+	detail, err := fixture.result.GetRunDetail(conversation.ID, result.RunID)
+	if err != nil || detail.ContinuationOfRunID != original.Run.ID {
+		t.Fatalf("legacy continuation detail = %+v, %v", detail, err)
+	}
+}
+
+func TestEndTaskPreservesHistoryAndMakesTerminal(t *testing.T) {
+	fixture := newFullAccessFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		sendMockFullAccessReply(w, r)
+	})
+	conversation := createUnboundTaskConversation(t, fixture)
+	seedInterruptedTask(t, fixture, conversation.ID, false)
+	tasks, err := fixture.chat.ListConversationTasks(conversation.ID)
+	if err != nil || len(tasks) != 1 {
+		t.Fatalf("tasks = %+v, %v", tasks, err)
+	}
+	ended, err := fixture.chat.EndTask(conversation.ID, tasks[0].ID, tasks[0].Revision)
+	if err != nil || ended.Status != "ended" {
+		t.Fatalf("ended task = %+v, %v", ended, err)
+	}
+	again, err := fixture.chat.ListConversationTasks(conversation.ID)
+	if err != nil || len(again) != 1 || again[0].Status != "ended" || again[0].LastRunID != tasks[0].LastRunID {
+		t.Fatalf("terminal task history = %+v, %v", again, err)
 	}
 }
 
@@ -134,7 +213,7 @@ func seedInterruptedTask(t *testing.T, fixture *fullAccessFixture, conversationI
 	if recordUnknown {
 		if _, err := fixture.workItems.BeginOperation(ctx, storage.TaskOperationInput{
 			ConversationID: conversationID, RunID: record.Run.ID, OperationKey: "effect-test-key",
-			ToolName: "web_fetch", ToolIdentity: "builtin:web_fetch", Scope: "隔离服务请求",
+			ToolName: "shell_exec", ToolIdentity: "builtin:shell_exec", Scope: "隔离服务请求",
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -142,6 +221,7 @@ func seedInterruptedTask(t *testing.T, fixture *fullAccessFixture, conversationI
 	if err := fixture.runs.Finish(ctx, storage.FinishRunInput{
 		RunID: record.Run.ID, ConversationID: conversationID, AssistantMessageID: record.AssistantMessage.ID,
 		MessageStatus: storage.StatusError, StopReason: storage.RunStopIterationLimit,
+		FailureCode: string(storage.RunFailureIterationLimit),
 	}); err != nil {
 		t.Fatal(err)
 	}

@@ -54,70 +54,43 @@ func ParseModelRef(ref string) (providerID, modelID string, err error) {
 	return parts[0], parts[1], nil
 }
 
-// Preset 是运行模式预设（T9 落库前的内存形态）。
+// Preset 是随程序发布的运行模式定义。
 type Preset struct {
-	ID             string
-	Name           string
-	SystemPrompt   string
-	Tools          []string // 白名单；["*"] 全部
-	PermissionMode tools.PermissionMode
-	MaxIterations  int
-	Builtin        bool
+	SchemaVersion  int                  `json:"schemaVersion"`
+	ID             string               `json:"id"`
+	Name           string               `json:"name"`
+	Description    string               `json:"description"`
+	Icon           string               `json:"icon"`
+	Capabilities   []string             `json:"capabilities"`
+	SystemPrompt   string               `json:"systemPrompt"`
+	ModelRef       string               `json:"modelRef"`
+	Tools          []string             `json:"tools"` // 白名单；["*"] 全部
+	PermissionMode tools.PermissionMode `json:"permissionMode"`
+	Skills         []string             `json:"skills"`
+	MaxIterations  int                  `json:"maxIterations"`
+	Builtin        bool                 `json:"builtin"`
+	Selectable     bool                 `json:"selectable"`
+	Order          int                  `json:"order"`
 }
 
-// BuiltinPresets 内置预设（T9 迁移到 presets 表）。
-// BuiltinPresets 返回内置预设定义（启动时种子落库）。
+// BuiltinPresets 返回随程序嵌入的内置预设定义。
 func BuiltinPresets() []Preset {
-	return []Preset{
-		{
-			ID: "standard", Name: "标准", Builtin: true,
-			SystemPrompt:   "你是 walle，一个本地优先的个人智能体。回答使用与用户相同的语言，简洁直接。遇到多步骤任务时，使用 TaskCreate 建立本轮工作项，开始和完成时用 TaskUpdate 更新状态，并用 TaskList/TaskGet 跟踪本轮进度。",
-			Tools:          []string{"*"},
-			PermissionMode: tools.PermBalanced,
-			MaxIterations:  25,
-		},
-		{
-			ID: "plan", Name: "计划", Builtin: true,
-			SystemPrompt:   "你是 walle 的计划模式。只读地分析问题并输出实施计划，不做任何修改。" + plan.StructuredOutputInstruction,
-			Tools:          []string{"file_read", "dir_list", "grep"},
-			PermissionMode: tools.PermStrict,
-			MaxIterations:  10,
-		},
-		{
-			ID: "minimal", Name: "极简", Builtin: true,
-			SystemPrompt:   "你是 walle 的极简模式。",
-			Tools:          []string{"file_read", "file_write", "shell_exec"},
-			PermissionMode: tools.PermStrict,
-			MaxIterations:  10,
-		},
-		{
-			ID: "creator", Name: "创造", Builtin: true,
-			SystemPrompt:   "你是 walle 的创造模式：按用户需求创建可复用的工具插件。遵循 load_skill(\"plugin-dev\") 加载的插件开发规范；create_tool 生成 → test_tool 验证 → register_tool 固化，三步缺一不可。",
-			Tools:          []string{"file_read", "dir_list", "grep", "web_fetch", "create_tool", "test_tool", "register_tool"},
-			PermissionMode: tools.PermBalanced,
-			MaxIterations:  20,
-		},
-		{
-			ID: "ptc", Name: "编排", Builtin: true,
-			SystemPrompt:   "你是 walle 的编排模式（PTC）：优先用 run_program 编写 JavaScript 程序编排多个工具调用，中间结果在程序内处理，只把最终结果返回给用户。单步简单操作可直接调用工具。",
-			Tools:          []string{"*"},
-			PermissionMode: tools.PermBalanced,
-			MaxIterations:  15,
-		},
-		{
-			ID: "auto", Name: "自动", Builtin: true,
-			SystemPrompt:   "你是 walle 的自动模式：中低风险工具可直接执行，高风险工具须经审批。所有工具仍受工作区限制和 Hooks 约束。",
-			Tools:          []string{"*"},
-			PermissionMode: tools.PermAuto,
-			MaxIterations:  25,
-		},
+	presets, err := LoadBuiltinPresets()
+	if err != nil {
+		panic(fmt.Sprintf("load builtin presets: %v", err))
 	}
+	return presets
 }
 
 // DefaultPreset 返回标准预设。
 func DefaultPreset() *Preset {
-	p := BuiltinPresets()[0]
-	return &p
+	presets := BuiltinPresets()
+	for i := range presets {
+		if presets[i].ID == "standard" {
+			return &presets[i]
+		}
+	}
+	return &presets[0]
 }
 
 // Engine 是 walle 的 Agent 运行时（M2：基于 Eino ADK）。
@@ -243,6 +216,9 @@ func (e *Engine) ResolvePreset(ctx context.Context, explicitID, conversationID s
 	if id == "" {
 		id = "standard"
 	}
+	if preset := e.presets[id]; preset != nil {
+		return preset, nil
+	}
 	if e.presetRepo != nil {
 		stored, err := e.presetRepo.Get(ctx, id)
 		if err == nil {
@@ -257,22 +233,25 @@ func (e *Engine) ResolvePreset(ctx context.Context, explicitID, conversationID s
 			return nil, fmt.Errorf("读取预设 %q: %w", id, err)
 		}
 	}
-	if preset := e.presets[id]; preset != nil {
-		return preset, nil
-	}
 	return nil, fmt.Errorf("预设 %q 不存在，请重新选择运行模式", id)
 }
 
-// presetFromStorage 把存储形态预设转换为引擎形态。
+// presetFromStorage 把旧版存储预设转换为引擎形态，仅用于已有会话兼容。
 func presetFromStorage(sp *storage.Preset) *Preset {
 	return &Preset{
 		ID:             sp.ID,
 		Name:           sp.Name,
+		Description:    "旧版预设，仅用于已有会话兼容",
+		Capabilities:   []string{"旧版"},
 		SystemPrompt:   sp.SystemPrompt,
+		ModelRef:       sp.ModelID,
 		Tools:          storage.UnmarshalTools(sp.ToolsJSON),
 		PermissionMode: tools.PermissionMode(sp.PermissionMode),
+		Skills:         storage.UnmarshalTools(sp.SkillsJSON),
 		MaxIterations:  sp.MaxIterations,
-		Builtin:        sp.Builtin,
+		Builtin:        false,
+		Selectable:     false,
+		Order:          1000,
 	}
 }
 
@@ -307,6 +286,7 @@ type RunResult struct {
 	Text         string
 	Err          error
 	StopReason   storage.RunStopReason
+	FailureCode  storage.RunFailureCode
 }
 
 // RunOptions 是单次发送的运行期覆盖项；空值使用模型或会话默认值。
@@ -333,6 +313,9 @@ type RunOptions struct {
 	ValidateWorkspace  func(context.Context) error
 	fullAccess         *fullAccessExecution
 	TaskContinuation   *RunTaskContinuation
+	TaskAutoContinue   bool
+	taskTokenBudget    *goalTokenBudget
+	taskDeadline       time.Time
 	GoalID             string
 	ScheduleTaskID     string
 	workspaceIdentity  string
@@ -382,7 +365,7 @@ func (e *Engine) RunBackground(ctx context.Context, conversationID, content, mod
 // RunBackgroundWithOptions 保存本次后台触发的真实来源，后台不能取得普通会话续作资格。
 func (e *Engine) RunBackgroundWithOptions(ctx context.Context, conversationID, content, modelRef, presetID string, options RunOptions) (*storage.Message, *storage.Message, <-chan RunResult, error) {
 	if options.TaskContinuation != nil {
-		return nil, nil, nil, fmt.Errorf("后台任务不能领取普通会话任务")
+		return nil, nil, nil, fmt.Errorf("后台任务不能领取普通对话任务")
 	}
 	options.Source = storage.RunSourceTask
 	return e.run(ctx, conversationID, content, modelRef, presetID, nil, options, true)
@@ -413,7 +396,7 @@ func (e *Engine) run(ctx context.Context, conversationID, content, modelRef, pre
 	}()
 	if options.TaskContinuation != nil {
 		if background || options.PlanMode || (options.Source != "" && options.Source != storage.RunSourceChat) || e.workTasks == nil || e.runRepo == nil {
-			return nil, nil, nil, fmt.Errorf("当前执行入口不能领取会话任务")
+			return nil, nil, nil, fmt.Errorf("当前执行入口不能领取对话任务")
 		}
 		releasePreparation, err := e.lockTaskPreparation(ctx, conversationID, options.TaskContinuation)
 		if err != nil {
@@ -821,21 +804,52 @@ func (e *Engine) applyPlanMode(preset *Preset, options RunOptions) (*Preset, err
 
 func (e *Engine) startPrepared(ctx context.Context, op *lifecycle.Operation, prepared *PreparedRun, release func(), started *bool) (*storage.Message, *storage.Message, <-chan RunResult, error) {
 	done := make(chan RunResult, 1)
-	runCtx, cancel := context.WithCancel(ctx)
-	e.cancels.Store(prepared.RunID, cancel)
+	loopCtx, loopCancel := context.WithCancel(ctx)
 	*started = true
 	go func() {
-		defer cancel()
+		defer loopCancel()
 		defer op.Done()
-		result := e.runADK(runCtx, op.FinishContext, prepared.RunID, prepared.Conversation, prepared.AssistantMessage,
-			prepared.ProviderID, prepared.ModelID, prepared.Preset, prepared.Options)
-		if access := prepared.Options.fullAccess; access != nil {
-			access.grant.Revoke()
+		current := prepared
+		var result RunResult
+		for {
+			runCtx, runCancel := context.WithCancel(loopCtx)
+			var deadlineCancel context.CancelFunc
+			if !current.Options.taskDeadline.IsZero() {
+				runCtx, deadlineCancel = context.WithDeadline(runCtx, current.Options.taskDeadline)
+			}
+			e.cancels.Store(current.RunID, loopCancel)
+			result = e.runADK(runCtx, op.FinishContext, current.RunID, current.Conversation, current.AssistantMessage,
+				current.ProviderID, current.ModelID, current.Preset, current.Options)
+			runCancel()
+			if deadlineCancel != nil {
+				deadlineCancel()
+			}
+			if access := current.Options.fullAccess; access != nil {
+				access.grant.Revoke()
+			}
+			if e.approval != nil {
+				e.approval.ClearRunAllow(current.Conversation.ID, current.RunID)
+			}
+			if !current.Options.TaskAutoContinue || current.Options.fullAccess != nil {
+				e.cancels.Delete(current.RunID)
+				break
+			}
+			if loopCtx.Err() != nil {
+				e.publishTaskSnapshot(current.Conversation.ID, current.RunID)
+				e.cancels.Delete(current.RunID)
+				break
+			}
+			next, err := e.prepareTaskAutoContinuation(loopCtx, current)
+			if err != nil {
+				log.Printf("[walle] task auto-continuation stopped run=%s: %v", current.RunID, err)
+				e.publishTaskSnapshot(current.Conversation.ID, current.RunID)
+			}
+			e.cancels.Delete(current.RunID)
+			if next == nil {
+				break
+			}
+			current = next
 		}
-		if e.approval != nil {
-			e.approval.ClearRunAllow(prepared.Conversation.ID, prepared.RunID)
-		}
-		e.cancels.Delete(prepared.RunID)
 		release()
 		done <- result
 		close(done)
@@ -962,7 +976,7 @@ func (e *Engine) runADK(
 			input := storage.FinishRunInput{
 				RunID: runID, ConversationID: conv.ID, AssistantMessageID: assistantMsg.ID,
 				MessageStatus: status, FailurePhase: failurePhase, FailureReason: failureReason,
-				StopReason: result.StopReason,
+				FailureCode: string(result.FailureCode), StopReason: result.StopReason,
 			}
 			if usageObserver != nil {
 				input.UsageMetrics = runUsageMetrics(metrics.started, metrics.payload.FirstReplyMs)
@@ -977,7 +991,6 @@ func (e *Engine) runADK(
 						input.Checkpoint = checkpoint
 					}
 				}
-				input.TaskCompletion = status == storage.StatusDone && options.GoalID == "" && options.PlanID == "" && strings.TrimSpace(fullText.String()) != ""
 			}
 			if progress != nil {
 				input.ProgressTail = progress.terminalTail()
@@ -1003,21 +1016,23 @@ func (e *Engine) runADK(
 		return nil
 	}
 	persistenceFailure := func(err error) RunResult {
-		emit(events.EventError, events.ErrorPayload{Code: "persistence_error", Message: err.Error(), Retryable: true})
+		result.FailureCode = storage.RunFailureInternal
+		emit(events.EventError, events.ErrorPayload{Code: "persistence_error", Message: err.Error(), Retryable: true, FailureCode: string(result.FailureCode)})
 		result.Status, result.Err = storage.StatusError, err
 		return result
 	}
 	cancelRun := func() RunResult {
 		result.StopReason = storage.RunStopUserCancelled
+		result.FailureCode = storage.RunFailureUserCancelled
 		switch {
 		case e.lifecycle != nil && e.lifecycle.State() != lifecycle.StateRunning:
-			result.StopReason = storage.RunStopInterrupted
+			result.StopReason, result.FailureCode = storage.RunStopInterrupted, storage.RunFailureInterrupted
 		case errors.Is(context.Cause(ctx), ErrFullAccessExpired):
-			result.StopReason = storage.RunStopAuthorizationExpired
+			result.StopReason, result.FailureCode = storage.RunStopAuthorizationExpired, storage.RunFailureAuthExpired
 		case errors.Is(context.Cause(ctx), ErrFullAccessRevoked):
-			result.StopReason = storage.RunStopAuthorizationRevoked
-		case options.tokenBudget != nil && errors.Is(ctx.Err(), context.DeadlineExceeded):
-			result.StopReason = storage.RunStopBudgetExhausted
+			result.StopReason, result.FailureCode = storage.RunStopAuthorizationRevoked, storage.RunFailureAuthRevoked
+		case (options.tokenBudget != nil || !options.taskDeadline.IsZero()) && errors.Is(ctx.Err(), context.DeadlineExceeded):
+			result.StopReason, result.FailureCode = storage.RunStopBudgetExhausted, storage.RunFailureBudgetExhausted
 		}
 		if err := finish(storage.StatusCancelled, "", ""); err != nil {
 			return persistenceFailure(err)
@@ -1027,16 +1042,27 @@ func (e *Engine) runADK(
 		return result
 	}
 	fail := func(code string, err error) RunResult {
-		stopReason := classifyTaskStop(code, err)
+		stopReason, failureCode := classifyTaskFailure(code, err, taskBudgetDeadlineActive(options, ctx))
 		if ctx.Err() != nil && stopReason != storage.RunStopUnknownEffect {
 			return cancelRun()
 		}
-		result.StopReason = stopReason
-		log.Printf("[walle] run failed code=%s stop_reason=%s", code, stopReason)
+		result.StopReason, result.FailureCode = stopReason, failureCode
+		log.Printf("[walle] run failed code=%s stop_reason=%s failure_code=%s", code, stopReason, failureCode)
 		notice := err.Error()
+		retryable := stopReason == storage.RunStopTemporaryFailure
+		if code == "provider_error" || code == "run_error" || code == "agent_error" {
+			if classified := provider.ClassifyError(err); classified != err {
+				var typed *provider.ClassifiedError
+				if errors.As(classified, &typed) {
+					notice = typed.Message
+					retryable = typed.Retryable
+				}
+			}
+		}
 		if stopReason == storage.RunStopIterationLimit {
 			code = "iteration_limit"
 			notice = iterationLimitMessage
+			retryable = true
 		}
 		if errors.Is(err, tools.ErrConversationProgress) {
 			code = "conversation_progress"
@@ -1050,7 +1076,7 @@ func (e *Engine) runADK(
 		if finishErr := finish(storage.StatusError, code, notice); finishErr != nil {
 			return persistenceFailure(finishErr)
 		}
-		emit(events.EventError, events.ErrorPayload{Code: code, Message: notice, Retryable: stopReason == storage.RunStopTemporaryFailure})
+		emit(events.EventError, events.ErrorPayload{Code: code, Message: notice, Retryable: retryable, FailureCode: string(result.FailureCode)})
 		result.Status, result.Err = storage.StatusError, err
 		return result
 	}
@@ -1129,8 +1155,10 @@ func (e *Engine) runADK(
 	if err != nil {
 		return fail("provider_error", err)
 	}
-	if options.tokenBudget != nil {
-		cm = &goalBudgetModel{ToolCallingChatModel: cm, budget: options.tokenBudget, contextWindow: e.modelContextWindow(providerID, modelID)}
+	if budget := options.tokenBudget; budget != nil {
+		cm = &goalBudgetModel{ToolCallingChatModel: cm, budget: budget, contextWindow: e.modelContextWindow(providerID, modelID)}
+	} else if options.taskTokenBudget != nil {
+		cm = &goalBudgetModel{ToolCallingChatModel: cm, budget: options.taskTokenBudget, contextWindow: e.modelContextWindow(providerID, modelID)}
 	}
 
 	// 3. 工具集（守卫包装 + 白名单过滤 + Hooks 链）
@@ -1162,7 +1190,7 @@ func (e *Engine) runADK(
 	toolCeilings := make(map[string]tools.ToolCeiling, len(guarded))
 	for _, base := range guarded {
 		guard := base.(*tools.GuardedTool)
-		if options.tokenBudget != nil && (guard.Name == "task" || guard.Name == "task_batch") {
+		if options.Source == storage.RunSourceGoal && options.tokenBudget != nil && (guard.Name == "task" || guard.Name == "task_batch") {
 			continue
 		}
 		allowedTools[guard.Name] = guard
@@ -1358,7 +1386,7 @@ func (e *Engine) runADK(
 				if errors.Is(ev.Err, tools.ErrConversationProgress) {
 					notice = tools.ErrConversationProgress.Error()
 				}
-				if classifyTaskStop("run_error", ev.Err) == storage.RunStopIterationLimit {
+				if stopReason, _ := classifyTaskFailure("run_error", ev.Err, taskBudgetDeadlineActive(options, ctx)); stopReason == storage.RunStopIterationLimit {
 					notice = iterationLimitMessage
 				}
 				if err := e.msgRepo.AppendPart(bgCtx, &storage.MessagePart{MessageID: assistantMsg.ID, Type: storage.PartError, Content: notice}); err != nil {

@@ -30,7 +30,7 @@
       <span v-else-if="message.status === 'cancelled' && !ordered && !hasTimeline" class="status cancelled">已取消</span>
     </div>
 
-    <div v-if="unmatchedApprovals.length || (ordered && messageTask?.status === 'needs_review')" class="message-conditions">
+    <div v-if="unmatchedApprovals.length" class="message-conditions">
       <n-button
         v-for="approval in unmatchedApprovals"
         :key="approval.toolCallId"
@@ -38,9 +38,6 @@
         secondary
         @click="showApproval(approval.toolCallId)"
       >查看审批 · {{ approval.toolName }}</n-button>
-      <n-button v-if="ordered && messageTask?.status === 'needs_review'" size="tiny" secondary @click="openMessageTask">
-        查看待核验事项
-      </n-button>
     </div>
     <MessageProgress
       v-if="ordered && (ordered.parts.length || hasVisibleThinking || subagentList.length) && conversationId"
@@ -79,10 +76,39 @@
     <div v-if="message.status === 'error'" class="error-box" role="alert">
       <div class="error-heading">
         <span class="error-icon"><Icon name="alert" /></span>
-        <strong>处理失败</strong>
+        <strong>执行失败</strong>
       </div>
-      <p class="error-message">{{ errorText }}</p>
+      <p class="error-message">{{ errorSummary }}</p>
+      <details v-if="errorText" class="error-details">
+        <summary>技术详情</summary>
+        <pre>{{ errorText }}</pre>
+      </details>
+      <div v-if="messageTask" class="error-recovery">
+        <p v-if="taskDescription(messageTask)" class="error-recovery-copy">{{ taskDescription(messageTask) }}</p>
+        <div class="error-recovery-actions">
+          <n-button
+            v-if="messageTask.recovery.primaryAction"
+            size="tiny"
+            type="primary"
+            :disabled="!taskStore.currentRevision(messageTask)"
+            @click="emitTaskAction(messageTask.recovery.primaryAction)"
+          >{{ taskPrimaryLabel(messageTask) }}</n-button>
+          <n-button
+            v-if="messageTask.recovery.primaryAction !== 'view_run' && messageTask.recovery.allowedActions.includes('view_run')"
+            size="tiny"
+            quaternary
+            @click="emitTaskAction('view_run')"
+          >查看执行详情</n-button>
+        </div>
+      </div>
     </div>
+
+    <MessageOutputs
+      v-if="outputItems.length || outputEntry?.error"
+      :items="outputItems"
+      :error="outputEntry?.error"
+      @retry="retryOutputs"
+    />
 
     <div v-if="hasBody" class="message-actions">
       <span class="message-time">{{ formattedTime }}</span>
@@ -92,14 +118,6 @@
       <n-button v-if="message.runId" quaternary size="tiny" title="查看执行详情" @click="openRun(message.runId)">
         <template #icon><Icon name="activity" /></template>
       </n-button>
-      <n-button
-        v-if="messageTask"
-        quaternary
-        size="tiny"
-        :disabled="!taskStore.currentRevision(messageTask)"
-        :aria-label="(messageTask.status === 'ready' ? '继续任务 ' : '查看任务 ') + messageTask.title"
-        @click="openMessageTask"
-      >{{ messageTask.status === 'ready' ? '继续任务' : '查看任务' }}</n-button>
       <n-button quaternary size="tiny" title="分支（尚未实现）" disabled>
         <template #icon><Icon name="git" /></template>
       </n-button>
@@ -130,26 +148,38 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useMessage } from 'naive-ui'
 import { executionDuration, isMeasured } from '@/composables/observabilityFormat'
 import { countUniqueProgressCalls } from '@/composables/progressTools'
+import { messageOutputItems } from '@/composables/messageOutputs'
 import { renderMarkdown } from '@/composables/useMarkdown'
 import { runningActivityLabel } from '@/composables/toolPresentation'
+import {
+  taskDescription,
+  taskPrimaryLabel,
+  type TaskAction,
+} from '@/composables/taskPresentation'
 import { useConversationObservabilityStore } from '@/stores/conversationObservability'
 import ExecutionTimeline from './ExecutionTimeline.vue'
 import Icon from './Icon.vue'
 import LoadingRing from './LoadingRing.vue'
+import MessageOutputs from './MessageOutputs.vue'
 import MessageProgress from './MessageProgress.vue'
 import MessageStatusLine from './MessageStatusLine.vue'
 import { useConversationStore } from '@/stores/conversation'
 import { useConversationTasksStore } from '@/stores/conversationTasks'
 import { useFullAccessStore } from '@/stores/fullAccess'
+import { useMessageOutputsStore } from '@/stores/messageOutputs'
 import { useMessageProgressStore } from '@/stores/messageProgress'
 import { useWorkspaceStore } from '@/stores/workspace'
-import type { MessageDTO } from '@/api'
+import type { ConversationTaskDTO, MessageDTO } from '@/api'
 
 const props = defineProps<{ message: MessageDTO; conversationId: string | null }>()
+const emit = defineEmits<{
+  (e: 'task-action', action: TaskAction, task: ConversationTaskDTO): void
+}>()
 const store = useConversationStore()
 const observability = useConversationObservabilityStore()
 const taskStore = useConversationTasksStore()
 const progressStore = useMessageProgressStore()
+const outputsStore = useMessageOutputsStore()
 const workspaceStore = useWorkspaceStore()
 const fullAccessStore = useFullAccessStore()
 const messageApi = useMessage()
@@ -160,6 +190,11 @@ const ordered = computed(() => {
   return progressStore.view({ conversationId, messageId: message.id, runId: message.runId })
 })
 const orderedToolCount = computed(() => countUniqueProgressCalls(ordered.value?.parts ?? []))
+const outputKey = computed(() => props.conversationId && props.message.runId
+  ? `${props.conversationId}:${props.message.id}`
+  : '')
+const outputEntry = computed(() => outputKey.value ? outputsStore.entries[outputKey.value] : undefined)
+const outputItems = computed(() => messageOutputItems(outputEntry.value?.files ?? [], outputEntry.value?.artifacts ?? []))
 type ExecutionState = 'running' | 'done' | 'error' | 'cancelled'
 
 const executionVisible = ref(false)
@@ -182,6 +217,16 @@ watch(() => props.message.status === 'streaming', (running) => {
   if (running) elapsedTimer = window.setInterval(() => { nowMs.value = Date.now() }, 1_000)
 }, { immediate: true })
 onBeforeUnmount(stopElapsedTimer)
+
+watch(
+  [() => props.conversationId, () => props.message.runId, () => props.message.status],
+  ([conversationId, runId, status]) => {
+    if (conversationId && runId && status !== 'streaming') {
+      outputsStore.load(conversationId, runId, props.message.id)
+    }
+  },
+  { immediate: true },
+)
 
 const elapsedMs = computed(() => {
   if (!props.message.runId) return undefined
@@ -230,9 +275,9 @@ const toolList = computed(() => store.toolCalls[props.message.id] ?? [])
 const subagentList = computed(() => store.subagents[props.message.id] ?? [])
 const hasOrderedExecutionSummary = computed(() => !!ordered.value &&
   (orderedToolCount.value > 0 || hasVisibleThinking.value || subagentList.value.length > 0))
-const showOrderedStatusLine = computed(() => !!ordered.value && (
+const showOrderedStatusLine = computed(() => !!ordered.value && props.message.status !== 'error' && (
   (props.message.status !== 'streaming' && hasOrderedExecutionSummary.value) ||
-  props.message.status === 'error' || props.message.status === 'cancelled' ||
+  props.message.status === 'cancelled' ||
   (props.message.status === 'streaming' && !hasOrderedExecutionSummary.value)
 ))
 const thinkingOnly = computed(() => hasVisibleThinking.value && orderedToolCount.value === 0 && subagentList.value.length === 0)
@@ -268,6 +313,12 @@ const errorText = computed(() => {
   if (errParts.length) return errParts[errParts.length - 1].content
   return streamState.value?.error ?? '生成失败'
 })
+const errorSummary = computed(() => {
+  const text = errorText.value
+  if (/NodeRunError|stream/i.test(text)) return '执行连接中断，本轮未能完成。'
+  if (/timeout|超时/i.test(text)) return '执行超时，本轮未能完成。'
+  return '本轮执行失败。'
+})
 
 // 轨迹回查可以让只有工具操作的历史回复重新显示。
 const hasBody = computed(
@@ -278,6 +329,8 @@ const hasBody = computed(
     subagentList.value.length > 0 ||
     executionVisible.value ||
     !!ordered.value?.parts.length ||
+    outputItems.value.length > 0 ||
+    !!outputEntry.value?.error ||
     !!messageTask.value ||
     props.message.status === 'error' ||
     props.message.status === 'cancelled',
@@ -314,15 +367,20 @@ function openRun(runId: string): void {
   if (runId) workspaceStore.openRun(runId)
 }
 
+function retryOutputs(): void {
+  if (props.conversationId && props.message.runId) {
+    outputsStore.load(props.conversationId, props.message.runId, props.message.id, true)
+  }
+}
+
 function showApproval(toolCallId: string): void {
   if (props.conversationId) store.showRunApproval(props.conversationId, props.message.runId, toolCallId)
 }
 
-function openMessageTask(): void {
+function emitTaskAction(action: TaskAction): void {
   const task = messageTask.value
   if (!task || !taskStore.currentRevision(task)) return
-  if (task.status === 'ready') taskStore.requestResume(task)
-  else taskStore.openOverview(task)
+  emit('task-action', action, task)
 }
 
 // 复制整条回答的纯文本（代码块复制由 useMarkdown 的全局委托处理）
@@ -449,10 +507,40 @@ async function copyText() {
 }
 .error-message {
   margin: var(--w-space-1) 0 0 var(--w-space-6);
-  color: var(--w-color-text-2);
+  color: var(--w-color-text);
   font-size: var(--w-font-size-sm);
   line-height: 1.6;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+.error-details {
+  margin: var(--w-space-2) 0 0 var(--w-space-6);
+  color: var(--w-color-text-2);
+  font-size: var(--w-font-size-sm);
+}
+.error-details summary { cursor: pointer; }
+.error-details pre {
+  max-height: 160px;
+  overflow: auto;
+  margin: var(--w-space-2) 0 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: var(--w-font-mono);
+}
+.error-recovery {
+  margin-top: var(--w-space-3);
+  padding-top: var(--w-space-2);
+  border-top: 1px solid var(--w-color-danger-border);
+}
+.error-recovery-copy {
+  margin: 0 0 var(--w-space-2);
+  color: var(--w-color-text-2);
+  font-size: var(--w-font-size-sm);
+  line-height: 1.6;
+}
+.error-recovery-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--w-space-1);
 }
 </style>

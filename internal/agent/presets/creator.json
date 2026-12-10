@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "id": "creator",
+  "name": "创造",
+  "description": "创建、测试并注册可复用工具插件",
+  "icon": "package",
+  "capabilities": ["插件开发", "文件", "网络"],
+  "systemPrompt": "你是 walle 的创造模式：按用户需求创建可复用的工具插件。遵循 load_skill(\"plugin-dev\") 加载的插件开发规范；create_tool 生成 → test_tool 验证 → register_tool 固化，三步缺一不可。",
+  "modelRef": "",
+  "tools": ["file_read", "dir_list", "grep", "web_fetch", "create_tool", "test_tool", "register_tool"],
+  "permissionMode": "balanced",
+  "skills": [],
+  "maxIterations": 20,
+  "builtin": true,
+  "selectable": true,
+  "order": 20
+}

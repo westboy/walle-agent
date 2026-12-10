@@ -126,7 +126,7 @@ func (s *CompareService) StartComparison(ctx context.Context, conversationID, pr
 
 	conv, err := s.convRepo.Get(ctx, conversationID)
 	if err != nil {
-		return nil, fmt.Errorf("找不到主会话: %w", err)
+		return nil, fmt.Errorf("找不到主对话: %w", err)
 	}
 	preset, err := s.engine.ResolvePreset(ctx, presetID, conv.PresetID)
 	if err != nil {
@@ -265,19 +265,19 @@ func (s *CompareService) AdoptComparison(conversationID, shadowConversationID st
 		return nil, fmt.Errorf("shadow conversation not found: %w", err)
 	}
 	if !shadow.Archived || shadow.CompareGroupID == "" {
-		return nil, fmt.Errorf("会话 %s 不是对比影子会话", shadowConversationID)
+		return nil, fmt.Errorf("对话 %s 不是对比影子对话", shadowConversationID)
 	}
 	prompt, err := s.msgRepo.Get(ctx, shadow.CompareGroupID)
 	if errors.Is(err, storage.ErrNotFound) || (err == nil && (prompt.ConversationID != conversationID || prompt.Role != storage.RoleUser)) {
-		return nil, fmt.Errorf("选中的对比回答不属于该会话")
+		return nil, fmt.Errorf("选中的对比回答不属于该对话")
 	}
 	if err != nil {
-		return nil, fmt.Errorf("核对对比会话归属: %w", err)
+		return nil, fmt.Errorf("核对对比对话归属: %w", err)
 	}
 
 	answer, runID := s.lastAssistantAnswer(ctx, shadowConversationID)
 	if answer == "" {
-		return nil, fmt.Errorf("选中的对比会话没有可用回答")
+		return nil, fmt.Errorf("选中的对比对话没有可用回答")
 	}
 
 	msg := &storage.Message{ConversationID: conversationID, ParentID: &prompt.ID, Role: storage.RoleAssistant, Status: storage.StatusDone, RunID: runID}

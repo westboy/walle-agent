@@ -24,6 +24,9 @@ import (
 type taskAttemptModel struct {
 	turn         int
 	continuation bool
+	itemID       string
+	updated      bool
+	completed    bool
 }
 
 func (m *taskAttemptModel) WithTools([]*schema.ToolInfo) (model.ToolCallingChatModel, error) {
@@ -32,10 +35,6 @@ func (m *taskAttemptModel) WithTools([]*schema.ToolInfo) (model.ToolCallingChatM
 
 func (m *taskAttemptModel) Generate(_ context.Context, input []*schema.Message, _ ...model.Option) (*schema.Message, error) {
 	m.turn++
-	if m.turn != 1 {
-		return schema.AssistantMessage("请核对已完成的文件，剩余工作继续保留。", nil), nil
-	}
-	write := schema.ToolCall{ID: "write", Type: "function", Function: schema.FunctionCall{Name: "file_write", Arguments: `{"path":"receipt.txt","content":"known result"}`}}
 	if m.continuation {
 		var history strings.Builder
 		for _, message := range input {
@@ -47,8 +46,22 @@ func (m *taskAttemptModel) Generate(_ context.Context, input []*schema.Message, 
 		if text := history.String(); !strings.Contains(text, "当前会话任务") || !strings.Contains(text, "待核对后续结果") || !strings.Contains(text, "文件写入完成") {
 			return nil, fmt.Errorf("missing durable continuation facts")
 		}
-		return schema.AssistantMessage("", []schema.ToolCall{write}), nil
+		if !m.updated {
+			m.updated = true
+			update := schema.ToolCall{ID: "update", Type: "function", Function: schema.FunctionCall{Name: "TaskUpdate", Arguments: fmt.Sprintf(`{"taskId":%q,"status":"completed"}`, m.itemID)}}
+			return schema.AssistantMessage("", []schema.ToolCall{update}), nil
+		}
+		if !m.completed {
+			m.completed = true
+			complete := schema.ToolCall{ID: "complete", Type: "function", Function: schema.FunctionCall{Name: "TaskComplete", Arguments: `{"summary":"文件写入已完成并核验","evidence":"receipt.txt 内容一致"}`}}
+			return schema.AssistantMessage("", []schema.ToolCall{complete}), nil
+		}
+		return schema.AssistantMessage("请核对已完成的文件，剩余工作继续保留。", nil), nil
 	}
+	if m.turn != 1 {
+		return schema.AssistantMessage("请核对已完成的文件，剩余工作继续保留。", nil), nil
+	}
+	write := schema.ToolCall{ID: "write", Type: "function", Function: schema.FunctionCall{Name: "file_write", Arguments: `{"path":"receipt.txt","content":"known result"}`}}
 	item := schema.ToolCall{ID: "item", Type: "function", Function: schema.FunctionCall{Name: "TaskCreate", Arguments: `{"subject":"待核对后续结果"}`}}
 	return schema.AssistantMessage("", []schema.ToolCall{item, write}), nil
 }
@@ -75,6 +88,14 @@ func TestTaskContinuationUsesDurableFactsAndDoesNotReplayFileWrite(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
+	complete, err := builtin.NewTaskComplete(manager)
+	if err != nil {
+		t.Fatal(err)
+	}
+	update, err := builtin.NewTaskUpdate(manager)
+	if err != nil {
+		t.Fatal(err)
+	}
 	var writes int
 	write, err := builtin.NewFileWriteWithRecorder(workspace, func(context.Context, string, string, string) error {
 		writes++
@@ -87,19 +108,26 @@ func TestTaskContinuationUsesDurableFactsAndDoesNotReplayFileWrite(t *testing.T)
 	if err := registry.Register(tools.Entry{Name: "TaskCreate", Risk: tools.RiskLow, Effect: tools.EffectNone, Tool: create}); err != nil {
 		t.Fatal(err)
 	}
+	if err := registry.Register(tools.Entry{Name: "TaskComplete", Risk: tools.RiskLow, Effect: tools.EffectNone, Tool: complete}); err != nil {
+		t.Fatal(err)
+	}
+	if err := registry.Register(tools.Entry{Name: "TaskUpdate", Risk: tools.RiskLow, Effect: tools.EffectNone, Tool: update}); err != nil {
+		t.Fatal(err)
+	}
 	if err := registry.Register(tools.Entry{Name: "file_write", Risk: tools.RiskHigh, Effect: tools.EffectReported, Tool: write}); err != nil {
 		t.Fatal(err)
 	}
 	runRepo := storage.NewRunRepo(db)
 	taskRepo := storage.NewConversationTaskRepo(db)
 	var models int
+	var continuationItemID string
 	engine := NewEngine(EngineDeps{
 		Bus: bus, ConvRepo: conversations, MsgRepo: storage.NewMessageRepo(db), RunRepo: runRepo, WorkTasks: manager,
 		Workspace: workspace, ToolReg: registry, Approval: tools.NewApprovalManager(bus), TaskRepo: taskRepo,
 		Resolver: workspacepkg.NewResolver(conversations, workspace),
 		ModelFactory: func(string, string) (model.ToolCallingChatModel, error) {
 			models++
-			return &taskAttemptModel{continuation: models > 1}, nil
+			return &taskAttemptModel{continuation: models > 1, itemID: continuationItemID}, nil
 		},
 	})
 	changes, unsubscribe := bus.Subscribe("chat:event")
@@ -132,7 +160,7 @@ func TestTaskContinuationUsesDurableFactsAndDoesNotReplayFileWrite(t *testing.T)
 			}
 		}
 	}
-	preset := &Preset{ID: "task-tests", Tools: []string{"TaskCreate", "file_write"}, PermissionMode: tools.PermBalanced, MaxIterations: 1}
+	preset := &Preset{ID: "task-tests", Tools: []string{"TaskCreate", "TaskUpdate", "TaskComplete", "file_write"}, PermissionMode: tools.PermBalanced, MaxIterations: 1}
 	modelRef := MakeModelRef("p", "m")
 	_, original, done, err := engine.RunWithPresetAndOptions(ctx, conversation.ID, "创建结果并逐项核验", modelRef, preset, RunOptions{})
 	if err != nil {
@@ -156,6 +184,7 @@ func TestTaskContinuationUsesDurableFactsAndDoesNotReplayFileWrite(t *testing.T)
 	if err != nil || len(view.Items) != 1 || len(view.Operations) != 1 || writes != 1 {
 		t.Fatalf("view after soft limit = %+v, %v; writes = %d", view, err, writes)
 	}
+	continuationItemID = view.Items[0].ID
 	path := filepath.Join(workspace, "receipt.txt")
 	if err := os.WriteFile(path, []byte("external change"), 0o644); err != nil {
 		t.Fatal(err)
@@ -198,5 +227,8 @@ func TestTaskContinuationUsesDurableFactsAndDoesNotReplayFileWrite(t *testing.T)
 	after, err := taskRepo.GetView(ctx, conversation.ID, view.Task.ID)
 	if err != nil || len(after.Items) != 1 || after.Items[0].ID != view.Items[0].ID || len(after.Operations) != 1 || writes != 1 || models != 2 {
 		t.Fatalf("resumed task changed original evidence: %+v, %v; writes = %d; models = %d", after, err, writes, models)
+	}
+	if after.Task.State != storage.ConversationTaskCompleted {
+		t.Fatalf("explicit TaskComplete did not complete the task: %+v", after.Task)
 	}
 }

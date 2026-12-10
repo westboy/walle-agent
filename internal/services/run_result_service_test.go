@@ -64,8 +64,16 @@ func TestRunResultServiceEnforcesConversationAndSourceOwnership(t *testing.T) {
 	if err != nil || len(detail.Validations) != 1 || len(detail.Files) != 1 || len(detail.Artifacts) != 1 || detail.Artifacts[0].Version != 1 {
 		t.Fatalf("run detail = %+v, %v", detail, err)
 	}
+	outputs, err := service.GetRunOutputs(conversation.ID, prepared.Run.ID)
+	if err != nil || len(outputs.Files) != 1 || outputs.Files[0].RelativePath != "main.go" ||
+		len(outputs.Artifacts) != 1 || outputs.Artifacts[0].ArtifactID != artifactRecord.ID || outputs.Artifacts[0].Version != 1 {
+		t.Fatalf("run outputs = %+v, %v", outputs, err)
+	}
 	if _, err := service.GetRunDetail(other.ID, prepared.Run.ID); !errors.Is(err, storage.ErrNotFound) {
 		t.Fatalf("cross-conversation run read error = %v", err)
+	}
+	if _, err := service.GetRunOutputs(other.ID, prepared.Run.ID); !errors.Is(err, storage.ErrNotFound) {
+		t.Fatalf("cross-conversation run outputs error = %v", err)
 	}
 	artifactService := NewArtifactService(artifact.NewManager(artifactRepo, eventbus.New(64)), msgRepo)
 	if _, err := artifactService.GetDetail(other.ID, artifactRecord.ID); !errors.Is(err, storage.ErrNotFound) {
@@ -99,6 +107,10 @@ func TestRunResultServiceEnforcesConversationAndSourceOwnership(t *testing.T) {
 	detail, err = service.GetRunDetail(conversation.ID, prepared.Run.ID)
 	if err != nil || detail.Artifacts[0].Version != 1 {
 		t.Fatalf("run must keep the original artifact version: %+v, %v", detail, err)
+	}
+	outputs, err = service.GetRunOutputs(conversation.ID, prepared.Run.ID)
+	if err != nil || outputs.Artifacts[0].Version != 1 {
+		t.Fatalf("message outputs must keep the original artifact version: %+v, %v", outputs, err)
 	}
 
 	const legacyID = "legacy-run-without-execution-row"

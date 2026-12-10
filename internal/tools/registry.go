@@ -425,6 +425,7 @@ var workspaceSafeTools = []string{
 	"TaskList",
 	"TaskGet",
 	"TaskUpdate",
+	"TaskComplete",
 	"task",
 	"task_batch",
 }

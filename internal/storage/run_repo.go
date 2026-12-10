@@ -20,6 +20,31 @@ const (
 	RunInterrupted = "interrupted"
 )
 
+// RunFailureCode is a stable machine-readable attempt failure category.
+type RunFailureCode string
+
+const (
+	RunFailureNone              RunFailureCode = ""
+	RunFailureIterationLimit    RunFailureCode = "iteration_limit"
+	RunFailureBudgetExhausted   RunFailureCode = "budget_exhausted"
+	RunFailureUserCancelled     RunFailureCode = "user_cancelled"
+	RunFailureInterrupted       RunFailureCode = "interrupted"
+	RunFailureWorkspaceChanged  RunFailureCode = "workspace_changed"
+	RunFailureOperationUnknown  RunFailureCode = "operation_unknown"
+	RunFailureAuthExpired       RunFailureCode = "authorization_expired"
+	RunFailureAuthRevoked       RunFailureCode = "authorization_revoked"
+	RunFailureProviderAuth      RunFailureCode = "provider_auth"
+	RunFailureProviderQuota     RunFailureCode = "provider_quota"
+	RunFailureProviderRateLimit RunFailureCode = "provider_rate_limit"
+	RunFailureProviderTimeout   RunFailureCode = "provider_timeout"
+	RunFailureProviderNetwork   RunFailureCode = "provider_network"
+	RunFailureProviderServer    RunFailureCode = "provider_server"
+	RunFailureInvalidRequest    RunFailureCode = "provider_invalid_request"
+	RunFailureModelNotFound     RunFailureCode = "model_not_found"
+	RunFailureToolFailed        RunFailureCode = "tool_failed"
+	RunFailureInternal          RunFailureCode = "internal"
+)
+
 // Run 来源常量。
 const (
 	RunSourceChat               = "chat"
@@ -43,6 +68,7 @@ type Run struct {
 	ParentRunID            string
 	FailurePhase           string
 	FailureReason          string
+	FailureCode            string
 	ModelRef               string
 	EndpointID             string
 	PresetID               string
@@ -112,9 +138,9 @@ type FinishRunInput struct {
 	MessageStatus             string
 	FailurePhase              string
 	FailureReason             string
+	FailureCode               string
 	StopReason                RunStopReason
 	Checkpoint                *TaskCheckpointInput
-	TaskCompletion            bool
 	TaskCheckpointUnavailable bool
 	ProgressTail              *ProgressTextInput
 	ProgressCommit            *ProgressCommit // Set only after the terminal transaction succeeds.
@@ -130,7 +156,7 @@ func NewRunRepo(db *DB) *RunRepo { return &RunRepo{db: db.SQL} }
 
 const runColumns = `id, conversation_id, COALESCE(project_id, ''), source, status,
 	COALESCE(plan_id, ''), COALESCE(plan_version, 0), COALESCE(parent_run_id, ''),
-	COALESCE(failure_phase, ''), COALESCE(failure_reason, ''), COALESCE(model_ref, ''),
+	COALESCE(failure_phase, ''), COALESCE(failure_reason, ''), COALESCE(failure_code, ''), COALESCE(model_ref, ''),
 	COALESCE(endpoint_id, ''), COALESCE(preset_id, ''), COALESCE(workspace_path, ''),
 	COALESCE(workspace_mode, ''), COALESCE(config_json, '{}'), created_at, claimed_at, finished_at, updated_at,
 	COALESCE(conversation_task_id,''), COALESCE(continuation_of_run_id,''), COALESCE(checkpoint_id,''), task_revision,
@@ -494,7 +520,7 @@ func (r *RunRepo) MarkInterrupted(ctx context.Context, runID, conversationID, re
 		return false, err
 	}
 	if run.Status == RunRunning {
-		if err := finishTaskAttempt(ctx, tx, run, RunInterrupted, RunStopInterrupted, nil, false, now, false); err != nil {
+		if err := finishTaskAttempt(ctx, tx, run, RunInterrupted, RunStopInterrupted, nil, now, false); err != nil {
 			return false, err
 		}
 	} else if run.ConversationTaskID != "" {
@@ -529,9 +555,9 @@ func (r *RunRepo) Finish(ctx context.Context, input FinishRunInput) error {
 	if err != nil {
 		return err
 	}
-	res, err := tx.ExecContext(ctx, `UPDATE runs SET status = ?, failure_phase = ?, failure_reason = ?, stop_reason = ?,
+	res, err := tx.ExecContext(ctx, `UPDATE runs SET status = ?, failure_phase = ?, failure_reason = ?, failure_code = ?, stop_reason = ?,
 		finished_at = ?, updated_at = ? WHERE id = ? AND conversation_id = ? AND status IN (?, ?)`,
-		runStatus, input.FailurePhase, input.FailureReason, input.StopReason, now, now, input.RunID, input.ConversationID, RunPending, RunRunning)
+		runStatus, input.FailurePhase, input.FailureReason, input.FailureCode, input.StopReason, now, now, input.RunID, input.ConversationID, RunPending, RunRunning)
 	if err != nil {
 		return fmt.Errorf("finish run: %w", err)
 	}
@@ -580,7 +606,7 @@ func (r *RunRepo) Finish(ctx context.Context, input FinishRunInput) error {
 	if err != nil {
 		return err
 	}
-	if err := finishTaskAttempt(ctx, tx, run, runStatus, input.StopReason, input.Checkpoint, input.TaskCompletion, now, input.TaskCheckpointUnavailable); err != nil {
+	if err := finishTaskAttempt(ctx, tx, run, runStatus, input.StopReason, input.Checkpoint, now, input.TaskCheckpointUnavailable); err != nil {
 		return err
 	}
 	var metricsRevision int64
@@ -650,7 +676,7 @@ func (r *RunRepo) RecoverInterrupted(ctx context.Context) (int64, error) {
 			MessageID: run.AssistantMessageID}, nil, ProgressReasonInterrupted); err != nil {
 			return 0, err
 		}
-		if err := finishTaskAttempt(ctx, tx, run, RunInterrupted, RunStopInterrupted, nil, false, now, false); err != nil {
+		if err := finishTaskAttempt(ctx, tx, run, RunInterrupted, RunStopInterrupted, nil, now, false); err != nil {
 			return 0, err
 		}
 	}
@@ -682,7 +708,7 @@ func scanRun(row interface{ Scan(...any) error }) (*Run, error) {
 	var run Run
 	var claimedAt, finishedAt sql.NullTime
 	if err := row.Scan(&run.ID, &run.ConversationID, &run.ProjectID, &run.Source, &run.Status,
-		&run.PlanID, &run.PlanVersion, &run.ParentRunID, &run.FailurePhase, &run.FailureReason,
+		&run.PlanID, &run.PlanVersion, &run.ParentRunID, &run.FailurePhase, &run.FailureReason, &run.FailureCode,
 		&run.ModelRef, &run.EndpointID, &run.PresetID, &run.WorkspacePath, &run.WorkspaceMode,
 		&run.ConfigJSON, &run.CreatedAt, &claimedAt, &finishedAt, &run.UpdatedAt, &run.ConversationTaskID, &run.ContinuationOfRunID,
 		&run.CheckpointID, &run.TaskRevision, &run.StopReason, &run.WorkspaceIdentity, &run.GoalID, &run.ScheduleTaskID,

@@ -44,7 +44,7 @@ func insertFullAccess(ctx context.Context, tx *sql.Tx, run *Run, userID, assista
 		return err
 	}
 	if !eligible {
-		return errors.New("会话、项目或计划状态已变化，请重新确认完全访问")
+		return errors.New("对话、项目或计划状态已变化，请重新确认完全访问")
 	}
 	_, err := tx.ExecContext(ctx, `INSERT INTO run_full_access
 		(run_id, id, preparation_digest, snapshot_json, user_message_id, assistant_message_id, confirmed_at, expires_at, state)

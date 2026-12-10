@@ -38,17 +38,17 @@ func NewWebFetch() (tool.InvokableTool, error) {
 		req.Header.Set("User-Agent", "Mozilla/5.0 (compatible; walle/0.1)")
 		req.Header.Set("Accept", "text/html,application/xhtml+xml,text/plain")
 
-		tools.ReportToolEffect(ctx, storage.TaskOperationUnknown, tools.EffectEvidence{Summary: "HTTP 请求已提交，结果待核验"})
 		resp, err := client.Do(req)
 		if err != nil {
+			tools.ReportToolEffect(ctx, storage.TaskOperationFailed, tools.EffectEvidence{Summary: "HTTP 请求失败，未取得响应"})
 			return "", fmt.Errorf("fetch: %w", err)
 		}
 		defer resp.Body.Close()
 		status := storage.TaskOperationSucceeded
 		summary := "已收到 HTTP 响应"
 		if resp.StatusCode >= 400 {
-			status = storage.TaskOperationUnknown
-			summary = "HTTP 请求返回错误状态，外部效果待核验"
+			status = storage.TaskOperationFailed
+			summary = "HTTP 请求返回错误状态"
 		}
 		tools.ReportToolEffect(ctx, status, tools.EffectEvidence{Summary: summary, HTTPStatus: resp.StatusCode})
 		if resp.StatusCode >= 400 {

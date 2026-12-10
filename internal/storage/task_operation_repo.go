@@ -21,7 +21,28 @@ const (
 	TaskOperationVerifiedApplied    TaskOperationStatus = "verified_applied"
 	TaskOperationVerifiedNotApplied TaskOperationStatus = "verified_not_applied"
 	TaskOperationRetryAuthorized    TaskOperationStatus = "retry_authorized"
+	TaskOperationAcceptedFailure    TaskOperationStatus = "accepted_failure"
+	TaskOperationSuperseded         TaskOperationStatus = "superseded"
 )
+
+var taskOperationReviewOptionalTools = map[string]struct{}{
+	"web_fetch": {}, "file_read": {}, "dir_list": {}, "grep": {},
+	"save_artifact": {}, "save_memory": {}, "load_skill": {}, "recall_memory": {},
+	"knowledge_search": {}, "TaskCreate": {}, "TaskList": {}, "TaskGet": {},
+	"TaskUpdate": {}, "TaskComplete": {}, "run_program": {},
+}
+
+const taskOperationReviewFilter = `tool_name NOT IN ('web_fetch','file_read','dir_list','grep','save_artifact','save_memory','load_skill','recall_memory','knowledge_search','TaskCreate','TaskList','TaskGet','TaskUpdate','TaskComplete','run_program')`
+
+// TaskOperationRequiresReview reports whether an unknown result can affect state the runtime cannot safely replay.
+func TaskOperationRequiresReview(operation TaskOperation) bool {
+	return taskOperationNameRequiresReview(operation.ToolName)
+}
+
+func taskOperationNameRequiresReview(name string) bool {
+	_, optional := taskOperationReviewOptionalTools[name]
+	return !optional
+}
 
 // ErrTaskOperationDuplicate prevents an equivalent operation from executing twice.
 var ErrTaskOperationDuplicate = errors.New("等价操作已有记录，请核对其结果或取得明确重做授权")
@@ -30,6 +51,7 @@ var ErrTaskOperationDuplicate = errors.New("等价操作已有记录，请核对
 type TaskOperation struct {
 	ID, ConversationID, TaskID, RunID, OperationKey, ToolName string
 	ToolIdentity, ToolVersion, Scope, WorkItemID, RetryOf     string
+	AcceptedFailure, Superseded                               bool
 	Evidence                                                  string
 	Status                                                    TaskOperationStatus
 	CreatedAt, UpdatedAt                                      time.Time
@@ -54,14 +76,15 @@ type ResolveTaskOperationInput struct {
 }
 
 const taskOperationColumns = `o.id,t.conversation_id,o.task_id,o.run_id,o.operation_key,o.tool_name,o.tool_identity,
-	o.tool_version,o.scope,COALESCE(o.work_item_id,''),COALESCE(o.retry_of,''),o.evidence,o.status,o.created_at,o.updated_at`
+	o.tool_version,o.scope,COALESCE(o.work_item_id,''),COALESCE(o.retry_of,''),o.accepted_failure,o.superseded,o.evidence,o.status,o.created_at,o.updated_at`
 
 const taskOperationJoin = ` FROM conversation_task_operations o JOIN conversation_tasks t ON o.task_id = t.id`
 
 func scanTaskOperation(row interface{ Scan(...any) error }) (*TaskOperation, error) {
 	var item TaskOperation
 	err := row.Scan(&item.ID, &item.ConversationID, &item.TaskID, &item.RunID, &item.OperationKey, &item.ToolName, &item.ToolIdentity,
-		&item.ToolVersion, &item.Scope, &item.WorkItemID, &item.RetryOf, &item.Evidence, &item.Status, &item.CreatedAt, &item.UpdatedAt)
+		&item.ToolVersion, &item.Scope, &item.WorkItemID, &item.RetryOf, &item.AcceptedFailure, &item.Superseded,
+		&item.Evidence, &item.Status, &item.CreatedAt, &item.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -120,7 +143,7 @@ func (r *WorkItemRepo) BeginOperation(ctx context.Context, input TaskOperationIn
 	}
 	var blocked bool
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM conversation_task_operations
-		WHERE task_id = ? AND status = 'unknown')`, task.ID).Scan(&blocked); err != nil {
+		WHERE task_id = ? AND status = 'unknown' AND `+taskOperationReviewFilter+`)`, task.ID).Scan(&blocked); err != nil {
 		return nil, err
 	}
 	if blocked {
@@ -169,8 +192,10 @@ func (r *WorkItemRepo) BeginOperation(ctx context.Context, input TaskOperationIn
 	if err := bumpTaskRevision(ctx, tx, task, now); err != nil {
 		return nil, err
 	}
-	if err := writeItemReviewRevision(ctx, tx, task, item, run.ID, true, now); err != nil {
-		return nil, err
+	if taskOperationNameRequiresReview(input.ToolName) {
+		if err := writeItemReviewRevision(ctx, tx, task, item, run.ID, true, now); err != nil {
+			return nil, err
+		}
 	}
 	return operation, tx.Commit()
 }
@@ -246,7 +271,7 @@ func updateTaskOperation(ctx context.Context, tx *sql.Tx, task *ConversationTask
 			return err
 		}
 		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM conversation_task_operations o
-			WHERE o.task_id = ? AND o.work_item_id = ? AND (o.status IN ('pending','unknown') OR
+			WHERE o.task_id = ? AND o.work_item_id = ? AND ((o.status IN ('pending','unknown') AND `+taskOperationReviewFilter+`) OR
 			(o.status = 'retry_authorized' AND NOT EXISTS (SELECT 1 FROM conversation_task_operations next WHERE next.retry_of = o.id))))`,
 			task.ID, item.ID).Scan(&remains); err != nil {
 			return err
@@ -262,12 +287,21 @@ func updateTaskOperation(ctx context.Context, tx *sql.Tx, task *ConversationTask
 	return writeItemReviewRevision(ctx, tx, task, item, operation.RunID, remains, now)
 }
 
-// ResolveOperation reconciles unknown effects or records the user's decision to retry once.
+// ResolveOperation reconciles unknown effects, retries once, or settles a known failure.
 func (r *ConversationTaskRepo) ResolveOperation(ctx context.Context, input ResolveTaskOperationInput) (*ConversationTask, error) {
 	status := TaskOperationStatus(input.Decision)
 	evidence := strings.TrimSpace(input.Evidence)
-	if evidence == "" || !validTaskEvidence(evidence, 2000) || status != TaskOperationVerifiedApplied && status != TaskOperationVerifiedNotApplied && status != TaskOperationRetryAuthorized {
+	if len([]rune(evidence)) > 2000 {
 		return nil, ErrTaskConflict
+	}
+	switch status {
+	case TaskOperationVerifiedApplied, TaskOperationVerifiedNotApplied, TaskOperationRetryAuthorized,
+		TaskOperationAcceptedFailure, TaskOperationSuperseded:
+	default:
+		return nil, ErrTaskConflict
+	}
+	if evidence == "" {
+		evidence = defaultOperationResolutionEvidence(status)
 	}
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -286,14 +320,39 @@ func (r *ConversationTaskRepo) ResolveOperation(ctx context.Context, input Resol
 	if err != nil {
 		return nil, err
 	}
-	if operation.Status != TaskOperationUnknown && !(operation.Status == TaskOperationVerifiedNotApplied && status == TaskOperationRetryAuthorized) {
-		return nil, ErrTaskConflict
-	}
 	now := time.Now().UTC()
-	if err := updateTaskOperation(ctx, tx, task, operation, status, evidence, now); err != nil {
-		return nil, err
+	switch status {
+	case TaskOperationAcceptedFailure, TaskOperationSuperseded:
+		if operation.Status != TaskOperationFailed || operation.AcceptedFailure || operation.Superseded {
+			return nil, ErrTaskConflict
+		}
+		column := "accepted_failure"
+		if status == TaskOperationSuperseded {
+			column = "superseded"
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE conversation_task_operations SET `+column+` = 1, evidence = ?, updated_at = ? WHERE id = ?`,
+			evidence, now, operation.ID); err != nil {
+			return nil, err
+		}
+		if err := bumpTaskRevision(ctx, tx, task, now); err != nil {
+			return nil, err
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO conversation_task_operation_resolutions
+			(operation_id,task_revision,decision,evidence,created_at) VALUES (?,?,?,?,?)`,
+			operation.ID, task.Revision, string(status), evidence, now); err != nil {
+			return nil, err
+		}
+	default:
+		if operation.Status != TaskOperationUnknown &&
+			!(operation.Status == TaskOperationVerifiedNotApplied && status == TaskOperationRetryAuthorized) &&
+			!(operation.Status == TaskOperationFailed && status == TaskOperationRetryAuthorized) {
+			return nil, ErrTaskConflict
+		}
+		if err := updateTaskOperation(ctx, tx, task, operation, status, evidence, now); err != nil {
+			return nil, err
+		}
 	}
-	unknown, err := taskHasUnknownEffects(ctx, tx, task.ID)
+	unknown, err := taskHasReviewRequiredEffects(ctx, tx, task.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -304,7 +363,7 @@ func (r *ConversationTaskRepo) ResolveOperation(ctx context.Context, input Resol
 	}
 	if status != TaskOperationRetryAuthorized {
 		if _, err := writeTaskCheckpoint(ctx, tx, task, operation.RunID, TaskCheckpointInput{
-			Step: "operation_verified", Summary: "用户已提交操作核验证据", OperationIDs: []string{operation.ID},
+			Step: "operation_verified", Summary: "用户已提交操作核验或结算证据", OperationIDs: []string{operation.ID},
 		}, now); err != nil {
 			return nil, err
 		}
@@ -312,9 +371,33 @@ func (r *ConversationTaskRepo) ResolveOperation(ctx context.Context, input Resol
 	return commitTask(ctx, tx, task.ID)
 }
 
-func taskHasUnknownEffects(ctx context.Context, q taskQueryer, taskID string) (bool, error) {
+func defaultOperationResolutionEvidence(status TaskOperationStatus) string {
+	switch status {
+	case TaskOperationVerifiedApplied:
+		return "用户确认操作已生效"
+	case TaskOperationVerifiedNotApplied:
+		return "用户确认操作未生效"
+	case TaskOperationRetryAuthorized:
+		return "用户确认允许重试"
+	case TaskOperationAcceptedFailure:
+		return "用户接受失败并继续"
+	case TaskOperationSuperseded:
+		return "用户确认已被后续步骤替代"
+	default:
+		return "用户已确认操作结果"
+	}
+}
+
+func taskHasReviewRequiredEffects(ctx context.Context, q taskQueryer, taskID string) (bool, error) {
 	var unknown bool
 	err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM conversation_task_operations
-		WHERE task_id = ? AND status IN ('pending','unknown'))`, taskID).Scan(&unknown)
+		WHERE task_id = ? AND status IN ('pending','unknown') AND `+taskOperationReviewFilter+`)`, taskID).Scan(&unknown)
 	return unknown, err
+}
+
+func taskReviewBlocksResume(ctx context.Context, q taskQueryer, task *ConversationTask) (bool, error) {
+	if task.StopReason == RunStopScopeChanged {
+		return true, nil
+	}
+	return taskHasReviewRequiredEffects(ctx, q, task.ID)
 }

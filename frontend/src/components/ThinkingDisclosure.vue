@@ -50,7 +50,6 @@ const displayText = computed(() => truncated.value ? props.text.slice(-limit) : 
   text-align: left;
   cursor: pointer;
 }
-.thinking-trigger:hover { background: var(--w-color-surface-2); color: var(--w-color-text); }
 .thinking-trigger:focus-visible { outline: 1px solid var(--w-color-primary); outline-offset: 2px; }
 .thinking-icon { flex-shrink: 0; font-size: 16px; }
 .thinking-title { font-size: var(--w-font-size); font-weight: 500; }

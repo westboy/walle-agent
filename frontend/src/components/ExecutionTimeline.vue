@@ -364,10 +364,6 @@ function collapseOnEscape(event: KeyboardEvent): void {
   color: var(--w-color-text-2);
 }
 
-.execution-summary:hover, .step-toggle:hover, .detail-link:hover {
-  background: var(--w-color-surface-2);
-  color: var(--w-color-text);
-}
 
 .execution-summary:focus-visible, .step-toggle:focus-visible, .detail-link:focus-visible {
   outline: 1px solid var(--w-color-primary);

@@ -21,6 +21,7 @@ const hooks = registerHooks({
 })
 const { useConversationStore } = await import('./conversation.ts')
 const { useProjectStore } = await import('./project.ts')
+const { groupConversationsForNavigation } = await import('./conversationNavigation.ts')
 hooks.deregister()
 delete globalThis[Symbol.for('walle.navigation.tests')]
 
@@ -39,6 +40,23 @@ function setup(rows, projects) {
 function visibleIds(conversations) {
   return conversations.visibleConversations.map(({ id }) => id)
 }
+
+test('groups project dialogues separately from standalone dialogues', () => {
+  const rows = [
+    row('project-a', 'project-1'),
+    row('standalone-bound', '', { workspaceMode: 'bound' }),
+    row('project-b', 'project-2'),
+    row('standalone', ''),
+  ]
+  const projects = [{ id: 'project-1' }, { id: 'project-2' }, { id: 'empty-project' }]
+  const grouped = groupConversationsForNavigation(rows, projects)
+  assert.deepEqual(grouped.projects.map(({ project, items }) => [project.id, items.map(({ id }) => id)]), [
+    ['project-1', ['project-a']],
+    ['project-2', ['project-b']],
+    ['empty-project', []],
+  ])
+  assert.deepEqual(grouped.dialogues.map(({ id }) => id), ['standalone-bound', 'standalone'])
+})
 
 test('startup waits for open projects and selects the first shared visible row', async () => {
   const rows = [

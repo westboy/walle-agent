@@ -1,5 +1,5 @@
 <template>
-  <section ref="panel" class="context-panel" aria-label="会话上下文" @scroll.passive="rememberScroll">
+  <section ref="panel" class="context-panel" aria-label="对话上下文" @scroll.passive="rememberScroll">
     <header class="context-heading">
       <div>
         <h2>上下文</h2>
@@ -8,7 +8,7 @@
       <n-button size="tiny" quaternary :loading="loading" @click="refresh">刷新</n-button>
     </header>
     <p v-if="error" class="context-notice" role="alert">{{ error }}</p>
-    <p v-else-if="loading && !data" class="context-notice" role="status">正在读取会话指标…</p>
+    <p v-else-if="loading && !data" class="context-notice" role="status">正在读取对话指标…</p>
 
     <section ref="contextSection" class="context-section" aria-label="当前上下文窗口">
       <h3 tabindex="-1">当前上下文窗口</h3>
@@ -46,8 +46,8 @@
       <p v-else class="context-note">暂无实际模型请求的上下文记录。</p>
     </section>
 
-    <section ref="sessionSection" class="context-section" aria-label="会话累计用量">
-      <h3 tabindex="-1">会话累计用量</h3>
+    <section ref="sessionSection" class="context-section" aria-label="对话累计用量">
+      <h3 tabindex="-1">对话累计用量</h3>
       <template v-if="session">
         <dl class="context-fields">
           <div><dt>Token 合计</dt><dd>{{ metricNumber(session.totalTokens) }}</dd></div>
@@ -166,7 +166,7 @@ const session = computed(() => data.value?.session)
 const recent = computed(() => data.value?.recent)
 const loading = computed(() => observability.conversationId === props.conversationId && observability.loading)
 const error = computed(() => observability.conversationId === props.conversationId ? observability.error : '')
-const conversationTitle = computed(() => conversations.conversations.find((row) => row.id === props.conversationId)?.title || '会话')
+const conversationTitle = computed(() => conversations.conversations.find((row) => row.id === props.conversationId)?.title || '对话')
 const differentModel = computed(() => !!context.value?.modelRef && !!observability.selectedModelRef &&
   context.value.modelRef !== observability.selectedModelRef,
 )

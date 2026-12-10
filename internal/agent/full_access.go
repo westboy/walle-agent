@@ -17,7 +17,7 @@ import (
 	"walle-agent/internal/tools"
 )
 
-var errFullAccessChanged = errors.New("完全访问的会话或工具范围已变化，请重新确认")
+var errFullAccessChanged = errors.New("完全访问的对话或工具范围已变化，请重新确认")
 
 var (
 	// ErrFullAccessExpired 表示本轮授权的已签发期限到达。
@@ -67,11 +67,11 @@ func (e *Engine) InspectFullAccess(ctx context.Context, conversationID, modelRef
 		return nil, err
 	}
 	if conv.Archived || conv.CompareGroupID != "" {
-		return nil, errors.New("完全访问只支持当前普通聊天会话")
+		return nil, errors.New("完全访问只支持当前普通聊天对话")
 	}
 	resolved, err := e.resolver.Resolve(ctx, conversationID)
 	if err != nil || resolved.Mode != storage.WorkspaceBound || resolved.Path == "" {
-		return nil, errors.New("完全访问需要先为当前会话绑定有效目录")
+		return nil, errors.New("完全访问需要先为当前对话绑定有效目录")
 	}
 	root, err := os.Stat(resolved.Path)
 	if err != nil || !root.IsDir() {

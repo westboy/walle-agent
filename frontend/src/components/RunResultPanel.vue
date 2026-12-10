@@ -3,7 +3,6 @@
     <header class="run-header">
       <div>
         <strong>执行详情</strong>
-        <span class="run-id">{{ runId }}</span>
       </div>
       <n-tag size="small" :bordered="false" :type="statusType">{{ statusLabel }}</n-tag>
     </header>
@@ -16,21 +15,18 @@
         <span>来源：{{ detail.source }}</span>
         <span v-if="detail.planId">计划：{{ detail.planId }} · v{{ detail.planVersion }}</span>
         <span v-if="detail.finishedAt">结束：{{ detail.finishedAt }}</span>
+        <button v-if="detail.continuationOfRunId" type="button" class="run-link" @click="workspaceStore.openRun(detail.continuationOfRunId)">上次执行</button>
+        <button v-if="laterRunId" type="button" class="run-link" @click="workspaceStore.openRun(laterRunId)">最近执行</button>
       </div>
 
-      <section class="run-section">
+      <section v-if="workItems.length || workItemsError" class="run-section">
         <h3>本次工作项</h3>
         <p v-if="detail.taskId" class="run-task-source">来源任务 {{ linkedTask?.title || detail.taskId }}</p>
         <p v-if="workItemsError" class="run-error" role="alert">
           {{ workItemsError }}
           <n-button quaternary size="tiny" @click="load(true)">重试</n-button>
         </p>
-        <WorkItemsList v-else :items="workItems" empty-label="该 Run 没有记录工作项。" />
-        <div v-if="detail.continuationOfRunId || laterRunId || detail.legacyContinuable" class="run-task-actions">
-          <n-button v-if="detail.continuationOfRunId" quaternary size="tiny" @click="workspaceStore.openRun(detail.continuationOfRunId)">查看上次执行</n-button>
-          <n-button v-if="laterRunId" quaternary size="tiny" @click="workspaceStore.openRun(laterRunId)">查看最近执行</n-button>
-          <n-button v-if="detail.legacyContinuable && conversationId" secondary size="tiny" @click="requestLegacyResume">从此轮继续</n-button>
-        </div>
+        <WorkItemsList v-else :items="workItems" />
       </section>
 
       <section v-if="detail.fullAccess" class="run-section">
@@ -47,10 +43,9 @@
         </dl>
       </section>
 
-      <section class="run-section">
+      <section v-if="detail.validations.length" class="run-section">
         <h3>执行验证</h3>
-        <p v-if="!detail.validations.length" class="run-empty">该 Run 没有关联的验证项。</p>
-        <ul v-else class="validation-list">
+        <ul class="validation-list">
           <li v-for="item in detail.validations" :key="item.id">
             <div class="validation-head">
               <strong>{{ item.itemId }}</strong>
@@ -63,10 +58,9 @@
         </ul>
       </section>
 
-      <section class="run-section">
+      <section v-if="detail.files.length" class="run-section">
         <h3>相关文件</h3>
-        <p v-if="!detail.files.length" class="run-empty">该 Run 没有登记相关文件。</p>
-        <ul v-else class="file-list">
+        <ul class="file-list">
           <li v-for="file in detail.files" :key="`${file.workspacePath}:${file.relativePath}:${file.source}`">
             <div v-if="file.outsideWorkspace" class="outside-file">
               <Icon name="file-text" />
@@ -82,12 +76,11 @@
         </ul>
       </section>
 
-      <section class="run-section">
+      <section v-if="detail.artifacts.length" class="run-section">
         <h3>产物版本</h3>
-        <p v-if="!detail.artifacts.length" class="run-empty">该 Run 没有关联的产物版本。</p>
-        <ul v-else class="artifact-list">
+        <ul class="artifact-list">
           <li v-for="artifact in detail.artifacts" :key="`${artifact.artifactId}:${artifact.version}`">
-            <button type="button" @click="openArtifact(artifact.artifactId, artifact.version)">
+            <button type="button" @click="openArtifact(artifact.artifactId, artifact.version, artifact.title, artifact.type)">
               <Icon name="layers" />
               <span>{{ artifact.title }}</span>
               <small>v{{ artifact.version }}</small>
@@ -112,6 +105,10 @@
 import { computed, ref, watch } from 'vue'
 import { RunResultService, type RunDetailDTO, type RunWorkItemDTO } from '@/api'
 import { fullAccessStopReason } from '@/composables/approvalLabels'
+import {
+  taskFailureDescription,
+  taskStopReasonLabel,
+} from '@/composables/taskPresentation'
 import { useConversationTasksStore } from '@/stores/conversationTasks'
 import { useFullAccessStore } from '@/stores/fullAccess'
 import { useWorkspaceStore } from '@/stores/workspace'
@@ -130,7 +127,11 @@ const loading = ref(false)
 const error = ref('')
 const showTrajectory = ref(false)
 let requestId = 0
-const stopReason = computed(() => fullAccessStopReason(detail.value?.stopReason))
+const stopReason = computed(() =>
+  fullAccessStopReason(detail.value?.stopReason) ||
+  taskFailureDescription(detail.value?.failureCode ?? '') ||
+  taskStopReasonLabel(detail.value?.stopReason ?? ''),
+)
 const linkedTask = computed(() =>
   taskStore.lists[props.conversationId ?? '']?.find((task) => task.id === detail.value?.taskId),
 )
@@ -212,14 +213,10 @@ async function load(keepDetails = false): Promise<void> {
   }
 }
 
-function requestLegacyResume(): void {
-  if (props.conversationId && detail.value?.runId === props.runId && detail.value.legacyContinuable) {
-    taskStore.requestLegacyResume(props.conversationId, props.runId, '执行 ' + props.runId.slice(0, 6))
-  }
-}
-
 function openFile(path: string): void { workspaceStore.openFile(path) }
-function openArtifact(artifactId: string, version: number): void { workspaceStore.openArtifact(artifactId, version) }
+function openArtifact(artifactId: string, version: number, title: string, type: string): void {
+  workspaceStore.openArtifact(artifactId, version, title, type)
+}
 function accessStateLabel(state: string): string {
   switch (state) {
     case 'active': return '授权有效'
@@ -233,7 +230,7 @@ function accessOutcomeLabel(outcome: string): string {
   switch (outcome) {
     case 'pending': return '等待运行结束'
     case 'checked': return '运行结果已记录'
-    case 'needs_review': return '结果待核验'
+    case 'needs_review': return '待确认'
     default: return outcome
   }
 }
@@ -278,10 +275,11 @@ function validationLabel(status: string): string {
 .run-error, .run-failure { margin: var(--w-space-2) 0; padding: var(--w-space-2); border-radius: var(--w-radius-sm); background: var(--w-color-surface-2); color: var(--w-color-danger); font-size: var(--w-font-size-sm); }
 .run-state, .run-empty { color: var(--w-color-text-3); font-size: var(--w-font-size-sm); }
 .run-meta { display: flex; flex-wrap: wrap; gap: var(--w-space-1) var(--w-space-3); margin-top: var(--w-space-2); color: var(--w-color-text-3); font-size: var(--w-font-size-sm); }
+.run-link { padding: 0; border: 0; background: transparent; color: var(--w-color-primary); font: inherit; cursor: pointer; }
+.run-link:hover { text-decoration: underline; }
 .run-section { margin-top: var(--w-space-4); }
 .run-section h3 { margin: 0 0 var(--w-space-2); font-size: var(--w-font-size); font-weight: 600; }
 .run-task-source { color: var(--w-color-text-2); font-size: var(--w-font-size-sm); overflow-wrap: anywhere; }
-.run-task-actions { display: flex; flex-wrap: wrap; gap: var(--w-space-1); }
 .access-evidence { display: grid; gap: var(--w-space-1); font-size: var(--w-font-size-sm); }
 .access-evidence > div { display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: var(--w-space-2); }
 .access-evidence dt { color: var(--w-color-text-3); }

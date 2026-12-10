@@ -10,9 +10,10 @@ import {
 } from '@/api'
 import { useConfigStore } from './config'
 import { useConversationObservabilityStore } from './conversationObservability'
-import { useConversationTasksStore, type TaskResumeTarget } from './conversationTasks'
+import { useConversationTasksStore, conversationTaskActive, type TaskResumeTarget } from './conversationTasks'
 import { conversationTime, mergeListChanges, orderedVisibleConversations } from './conversationNavigation'
 import { useFullAccessStore } from './fullAccess'
+import { useMessageOutputsStore } from './messageOutputs'
 import { useMessageProgressStore } from './messageProgress'
 import { useProjectStore } from './project'
 import type { RunMetricsSnapshot } from './runMetrics'
@@ -107,6 +108,7 @@ interface RunMetricsEntry {
 
 export const useConversationStore = defineStore('conversation', () => {
   const projectStore = useProjectStore()
+  const taskStore = useConversationTasksStore()
   const conversations = ref<ConversationDTO[]>([])
   const activeId = ref<string | null>(null)
   const approvalChoices = ref<Record<string, string>>({})
@@ -132,14 +134,19 @@ export const useConversationStore = defineStore('conversation', () => {
   const foreground = ref<Record<string, ForegroundSend>>({})
   const runMetrics = shallowReactive(new Map<string, RunMetricsEntry>())
   const workItemsChanged = shallowRef<StreamEvent | null>(null)
-  const foregroundRunId = computed(() => activeId.value ? foreground.value[activeId.value]?.runId || null : null)
+  const activeTask = computed(() => {
+    const id = activeId.value
+    if (!id) return undefined
+    return (taskStore.lists[id] ?? []).find(conversationTaskActive)
+  })
+  const foregroundRunId = computed(() => activeId.value ? foreground.value[activeId.value]?.runId || activeTask.value?.activeRunId || null : null)
 
   const comparisons = ref<Record<string, CompareState>>({})
   const selectedCompare = computed(() => activeId.value ? comparisons.value[activeId.value] : undefined)
   const compareSlots = computed(() => selectedCompare.value?.slots ?? [])
   const comparing = computed(() => selectedCompare.value?.running ?? false)
   const fullAccessConfirming = computed(() => !!(activeId.value && foreground.value[activeId.value]?.awaitingAuthorization))
-  const busy = computed(() => comparing.value || !!(activeId.value && foreground.value[activeId.value]))
+  const busy = computed(() => comparing.value || !!(activeId.value && foreground.value[activeId.value]) || !!activeTask.value)
   const sending = computed(() => busy.value && !fullAccessConfirming.value)
   const stopping = computed(() =>
     selectedCompare.value?.running
@@ -209,7 +216,26 @@ export const useConversationStore = defineStore('conversation', () => {
       return
     }
     if (ev.type === 'conversation_task_changed') {
-      useConversationTasksStore().applyChanged(ev)
+      const payload = ev.payload as { activeRunId?: string; activeMessageId?: string } | undefined
+      taskStore.applyChanged(ev)
+      const conversationId = ev.conversationId
+      const runId = payload?.activeRunId
+      const messageId = payload?.activeMessageId
+      if (conversationId && runId && messageId && conversationId === activeId.value) {
+        let request = foreground.value[conversationId]
+        if (!request || request.runId !== runId) {
+          request = { runId: '', messageId: '', awaitingAuthorization: false, stopping: false, earlyEvents: [] }
+          foreground.value[conversationId] = request
+        }
+        const adopted = request.runId !== runId || request.messageId !== messageId
+        request.runId = runId
+        request.messageId = messageId
+        request.awaitingAuthorization = false
+        if (!streaming.value[messageId]) {
+          streaming.value[messageId] = { buffer: '', status: 'streaming', lastSeq: 0 }
+        }
+        if (adopted) reconcileRun(conversationId, request)
+      }
       return
     }
     if (ev.type === 'full_access_changed') {
@@ -553,7 +579,7 @@ export const useConversationStore = defineStore('conversation', () => {
 
   async function setConversationPreset(presetId: string): Promise<void> {
     const id = activeId.value
-    if (!id) throw new Error('请先打开一个会话')
+    if (!id) throw new Error('请先打开一个对话')
     await ChatService.SetConversationPreset(id, presetId)
     const conversation = conversations.value.find((entry) => entry.id === id)
     if (conversation) upsertConversation({ ...conversation, presetId })
@@ -599,6 +625,7 @@ export const useConversationStore = defineStore('conversation', () => {
   async function deleteConversation(id: string) {
     await ChatService.DeleteConversation(id)
     useConversationObservabilityStore().forget(id)
+    useMessageOutputsStore().forgetConversation(id)
     useMessageProgressStore().forgetConversation(id)
     delete approvalChoices.value[id]
     for (const [runId, entry] of runMetrics) {
@@ -749,13 +776,13 @@ export const useConversationStore = defineStore('conversation', () => {
   async function cancelActiveRun() {
     const conversationId = activeId.value
     const request = conversationId ? foreground.value[conversationId] : undefined
-    if (!conversationId || !request || request.awaitingAuthorization || request.stopping) return
-    request.stopping = true
-    if (!request.runId) return
+    const runId = request?.runId || activeTask.value?.activeRunId
+    if (!conversationId || !runId || request?.awaitingAuthorization || request?.stopping) return
+    if (request) request.stopping = true
     try {
-      await ChatService.CancelRun(request.runId)
+      await ChatService.CancelRun(runId)
     } catch (cause: unknown) {
-      request.stopping = false
+      if (request) request.stopping = false
       reportError(conversationId, cause)
     }
   }

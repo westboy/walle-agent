@@ -54,7 +54,7 @@ func NewManager(repo *storage.WorkItemRepo, bus *eventbus.Bus) *Manager {
 // Create 在 Run 内创建工作项；conversationID 仅作为父级归属保存。
 func (m *Manager) Create(ctx context.Context, conversationID, runID string, in CreateInput) (*storage.WorkItem, error) {
 	if strings.TrimSpace(conversationID) == "" {
-		return nil, errors.New("会话 ID 不能为空")
+		return nil, errors.New("对话 ID 不能为空")
 	}
 	if strings.TrimSpace(runID) == "" {
 		return nil, errors.New("Run ID 不能为空")
@@ -209,6 +209,17 @@ func (m *Manager) publishOperationChange(ctx context.Context, conversationID, ru
 // ResumeFacts returns the persisted bounded context for the exact admitted Run.
 func (m *Manager) ResumeFacts(ctx context.Context, conversationID, runID string) (*storage.TaskResumeFacts, error) {
 	return m.repo.ResumeFacts(ctx, conversationID, runID)
+}
+
+// Complete records an explicit completion candidate after the domain rules accept it.
+func (m *Manager) Complete(ctx context.Context, conversationID, runID string, input storage.TaskCompletionInput) (*storage.TaskCompletion, error) {
+	completion, err := m.repo.RecordCompletion(ctx, conversationID, runID, input)
+	if err == nil {
+		if task, taskErr := m.repo.TaskForActiveExecution(ctx, conversationID, runID); taskErr == nil {
+			m.publishTaskChange(conversationID, runID, task.ID, task.Revision)
+		}
+	}
+	return completion, err
 }
 
 // SetApprovalWaiting changes the persisted phase of an existing task and emits its revision.

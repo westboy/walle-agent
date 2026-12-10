@@ -3,10 +3,9 @@ package services
 import (
 	"context"
 	"encoding/json"
-	"fmt"
-	"strings"
 	"time"
 
+	"walle-agent/internal/agent"
 	"walle-agent/internal/provider"
 	"walle-agent/internal/secret"
 	"walle-agent/internal/storage"
@@ -178,23 +177,22 @@ func (s *ConfigService) SetSetting(key, value string) error {
 	return s.settings.Set(context.Background(), key, value)
 }
 
-// PresetDTO 返回给前端的预设信息。
+// PresetDTO 返回给前端的运行模式摘要，不暴露工具标识、提示词或执行限制。
 type PresetDTO struct {
 	ID             string   `json:"id"`
 	Name           string   `json:"name"`
+	Description    string   `json:"description"`
 	Icon           string   `json:"icon"`
-	SystemPrompt   string   `json:"systemPrompt"`
-	ModelRef       string   `json:"modelRef"`
-	Tools          []string `json:"tools"`
+	Capabilities   []string `json:"capabilities"`
 	PermissionMode string   `json:"permissionMode"`
-	Skills         []string `json:"skills"`
-	MaxIterations  int      `json:"maxIterations"`
 	Builtin        bool     `json:"builtin"`
+	Selectable     bool     `json:"selectable"`
+	Order          int      `json:"order"`
 }
 
-// ListPresets 返回全部预设（内置优先）。
+// ListPresets 返回内嵌运行模式；旧版自定义预设仅作为不可选中的兼容项返回。
 func (s *ConfigService) ListPresets() ([]PresetDTO, error) {
-	presets, err := s.presetRepo.List(context.Background())
+	presets, err := agent.LoadBuiltinPresets()
 	if err != nil {
 		return nil, err
 	}
@@ -202,97 +200,41 @@ func (s *ConfigService) ListPresets() ([]PresetDTO, error) {
 	for i := range presets {
 		out = append(out, toPresetDTO(&presets[i]))
 	}
+	if s.presetRepo == nil {
+		return out, nil
+	}
+
+	legacy, err := s.presetRepo.List(context.Background())
+	if err != nil {
+		return nil, err
+	}
+	for i := range legacy {
+		if _, embedded := agent.FindBuiltinPreset(legacy[i].ID); embedded {
+			continue
+		}
+		out = append(out, PresetDTO{
+			ID:             legacy[i].ID,
+			Name:           legacy[i].Name,
+			Description:    "旧版预设，仅用于已有会话兼容",
+			Capabilities:   []string{"旧版"},
+			PermissionMode: legacy[i].PermissionMode,
+			Selectable:     false,
+			Order:          1000,
+		})
+	}
 	return out, nil
 }
 
-// ExportPreset 导出预设为 JSON 字符串（分享用）。
-func (s *ConfigService) ExportPreset(id string) (string, error) {
-	p, err := s.presetRepo.Get(context.Background(), id)
-	if err != nil {
-		return "", err
-	}
-	dto := toPresetDTO(p)
-	b, err := json.MarshalIndent(dto, "", "  ")
-	if err != nil {
-		return "", err
-	}
-	return string(b), nil
-}
-
-// ImportPreset 导入预设 JSON：生成新 ID（不覆盖已有），名称冲突加后缀。
-func (s *ConfigService) ImportPreset(presetJSON string) (*PresetDTO, error) {
-	var dto PresetDTO
-	if err := json.Unmarshal([]byte(presetJSON), &dto); err != nil {
-		return nil, fmt.Errorf("JSON 解析失败: %w", err)
-	}
-	if dto.Name == "" {
-		return nil, fmt.Errorf("预设缺少 name")
-	}
-	if dto.Tools == nil {
-		dto.Tools = []string{"*"}
-	}
-	if dto.PermissionMode == "" {
-		dto.PermissionMode = "balanced"
-	}
-	switch dto.PermissionMode {
-	case "strict", "balanced", "auto":
-	default:
-		return nil, fmt.Errorf("预设的审批模式无效")
-	}
-	if dto.MaxIterations <= 0 {
-		dto.MaxIterations = 25
-	}
-
-	// 名称冲突处理
-	existing, err := s.presetRepo.List(context.Background())
-	if err != nil {
-		return nil, err
-	}
-	nameTaken := func(name string) bool {
-		for _, p := range existing {
-			if p.Name == name {
-				return true
-			}
-		}
-		return false
-	}
-	if nameTaken(dto.Name) {
-		dto.Name = dto.Name + " (导入)"
-		for i := 2; nameTaken(dto.Name); i++ {
-			dto.Name = fmt.Sprintf("%s (导入 %d)", strings.TrimSuffix(dto.Name, " (导入)"), i)
-		}
-	}
-
-	p := &storage.Preset{
-		Name:           dto.Name,
-		Icon:           dto.Icon,
-		SystemPrompt:   dto.SystemPrompt,
-		ModelID:        dto.ModelRef,
-		ToolsJSON:      storage.MarshalTools(dto.Tools),
-		PermissionMode: dto.PermissionMode,
-		SkillsJSON:     storage.MarshalTools(dto.Skills),
-		MaxIterations:  dto.MaxIterations,
-		Builtin:        false, // 导入的一律非内置
-	}
-	if err := s.presetRepo.Upsert(context.Background(), p); err != nil {
-		return nil, err
-	}
-	result := toPresetDTO(p)
-	return &result, nil
-}
-
-// toPresetDTO 转换存储形态为 DTO。
-func toPresetDTO(p *storage.Preset) PresetDTO {
+func toPresetDTO(preset *agent.Preset) PresetDTO {
 	return PresetDTO{
-		ID:             p.ID,
-		Name:           p.Name,
-		Icon:           p.Icon,
-		SystemPrompt:   p.SystemPrompt,
-		ModelRef:       p.ModelID,
-		Tools:          storage.UnmarshalTools(p.ToolsJSON),
-		PermissionMode: p.PermissionMode,
-		Skills:         storage.UnmarshalTools(p.SkillsJSON),
-		MaxIterations:  p.MaxIterations,
-		Builtin:        p.Builtin,
+		ID:             preset.ID,
+		Name:           preset.Name,
+		Description:    preset.Description,
+		Icon:           preset.Icon,
+		Capabilities:   append([]string(nil), preset.Capabilities...),
+		PermissionMode: string(preset.PermissionMode),
+		Builtin:        preset.Builtin,
+		Selectable:     preset.Selectable,
+		Order:          preset.Order,
 	}
 }

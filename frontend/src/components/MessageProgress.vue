@@ -1,10 +1,11 @@
 <template>
   <div class="message-progress">
-    <template v-for="block in layout" :key="block.id">
+    <template v-for="block in visibleLayout" :key="block.id">
       <ProgressText v-if="block.kind === 'text'" :text="block.text" />
       <MessageExecutionBlock
         v-else
         :title="blockTitle(block)"
+        :rail="stepCount(block) > 1"
         :expanded="isBlockExpanded(block)"
         @update:expanded="setBlockExpanded(block.id, $event)"
       >
@@ -44,6 +45,7 @@
 import { computed, ref } from 'vue'
 import type { ProgressPartDTO } from '@/api'
 import { countUniqueProgressCalls } from '@/composables/progressTools'
+import { useConfigStore } from '@/stores/config'
 import type { SubagentState, ToolCallState } from '@/stores/conversation'
 import MessageExecutionBlock from './MessageExecutionBlock.vue'
 import ProgressText from './ProgressText.vue'
@@ -67,10 +69,16 @@ const props = defineProps<{
   allowLiveDetails?: boolean
 }>()
 const emit = defineEmits<{ (e: 'view-run', runId: string): void }>()
+const configStore = useConfigStore()
 const expandedOverrides = ref<Record<string, boolean>>({})
 
 function isBlockExpanded(block: ExecutionLayoutBlock): boolean {
-  return expandedOverrides.value[block.id] ?? props.status === 'streaming'
+  const override = expandedOverrides.value[block.id]
+  if (override !== undefined) return override
+  if (props.status !== 'streaming') return false
+  if (configStore.executionCollapseMode === 'expanded') return true
+  if (configStore.executionCollapseMode === 'active') return block.id === activeExecutionBlockId.value
+  return false
 }
 
 function setBlockExpanded(blockId: string, value: boolean): void {
@@ -177,9 +185,16 @@ const layout = computed<LayoutBlock[]>((previous) => {
   }
 
   if (hasOrderedThinking && props.liveThinkingText) {
-    ensureExecutionBlock('execution:live-thinking', true).events.push({
-      id: 'thinking:live', kind: 'thinking', text: props.liveThinkingText, running: true,
-    })
+    const tail = blocks.at(-1)
+    const lastEvent = tail?.kind === 'execution' ? tail.events.at(-1) : undefined
+    if (tail?.kind === 'execution' && lastEvent?.kind === 'thinking') {
+      lastEvent.text += props.liveThinkingText
+      lastEvent.running = true
+    } else {
+      ensureExecutionBlock('execution:live-thinking', true).events.push({
+        id: 'thinking:live', kind: 'thinking', text: props.liveThinkingText, running: true,
+      })
+    }
   }
 
   const old = new Map(previous?.map((block) => [block.id, block]) ?? [])
@@ -215,6 +230,16 @@ const activeExecutionBlockId = computed(() => {
   const last = layout.value.at(-1)
   return last?.kind === 'execution' ? last.id : undefined
 })
+const visibleLayout = computed(() => {
+  if (props.status !== 'streaming' || configStore.executionCollapseMode !== 'collapsed') return layout.value
+  const activeId = activeExecutionBlockId.value
+  return layout.value.filter((block) => block.kind === 'text' || block.id === activeId || expandedOverrides.value[block.id] === true)
+})
+
+function stepCount(block: ExecutionLayoutBlock): number {
+  return block.events.reduce((total, event) =>
+    total + (event.kind === 'tools' ? countUniqueProgressCalls([event.part]) : 1), 0)
+}
 
 function blockTitle(block: ExecutionLayoutBlock): string {
   if (props.status === 'streaming' && block.id === activeExecutionBlockId.value) {

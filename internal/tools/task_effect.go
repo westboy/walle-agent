@@ -31,7 +31,7 @@ var ErrOperationEvidence = errors.New("无法保存操作证据，已停止本�
 var ErrOperationOutcome = errors.New("操作结果待核验，已停止本轮")
 
 // ErrOperationScope means the workspace or current permission boundary no longer admits this attempt.
-var ErrOperationScope = errors.New("会话任务的执行范围已失效，请重新核对后继续")
+var ErrOperationScope = errors.New("对话任务的执行范围已失效，请重新核对后继续")
 
 type OperationJournal interface {
 	BeginOperation(context.Context, storage.TaskOperationInput) (*storage.TaskOperation, error)

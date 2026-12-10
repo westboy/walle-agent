@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "id": "auto",
+  "name": "自动",
+  "description": "旧版自动模式，仅用于已有会话兼容",
+  "icon": "zap",
+  "capabilities": ["文件", "命令", "网络"],
+  "systemPrompt": "你是 walle 的自动模式：中低风险工具可直接执行，高风险工具须经审批。所有工具仍受工作区限制和 Hooks 约束。",
+  "modelRef": "",
+  "tools": ["*"],
+  "permissionMode": "auto",
+  "skills": [],
+  "maxIterations": 25,
+  "builtin": true,
+  "selectable": false,
+  "order": 100
+}

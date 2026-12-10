@@ -229,7 +229,7 @@ func TestUsageByConversationTopN(t *testing.T) {
 	if rows[0].ConversationID != "conv-a" || rows[0].Title != "会话 conv-a" || rows[0].InputTokens != 1_000_000 {
 		t.Fatalf("conv-a row: %+v", rows[0])
 	}
-	if rows[1].ConversationID != "" || rows[1].Title != "未关联会话" || rows[1].InputTokens != 500_000 {
+	if rows[1].ConversationID != "" || rows[1].Title != "未关联对话" || rows[1].InputTokens != 500_000 {
 		t.Fatalf("orphan row: %+v", rows[1])
 	}
 	if rows[2].ConversationID != "conv-b" || rows[2].InputTokens != 10 {

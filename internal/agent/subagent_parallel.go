@@ -114,6 +114,10 @@ func (s *SubagentSpawner) runBatch(ctx context.Context, in batchInput) (string, 
 			fmt.Fprintf(&sb, "[%d] %s: 失败：%v\n", i+1, head, errs[i])
 			continue
 		}
+		if results[i].err != nil {
+			fmt.Fprintf(&sb, "[%d] %s: 失败：%v\n", i+1, head, results[i].err)
+			continue
+		}
 		fmt.Fprintf(&sb, "[%d] %s: %s\n", i+1, head, results[i].summary)
 	}
 	return truncateForSummary(sb.String()), nil

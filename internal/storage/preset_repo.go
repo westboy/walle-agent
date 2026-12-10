@@ -100,23 +100,6 @@ func (r *PresetRepo) Get(ctx context.Context, id string) (*Preset, error) {
 	return &p, nil
 }
 
-// SeedBuiltins 把内置预设写入数据库（已存在则更新定义，保留用户自定义）。
-// SeedBuiltins 写入内置预设种子；用户已改为自定义（Builtin=false）的同 ID 预设不被覆盖。
-func (r *PresetRepo) SeedBuiltins(ctx context.Context, presets []Preset) error {
-	for i := range presets {
-		p := presets[i]
-		p.Builtin = true
-		existing, err := r.Get(ctx, p.ID)
-		if err == nil && !existing.Builtin {
-			continue // 用户已改为自定义，不覆盖
-		}
-		if err := r.Upsert(ctx, &p); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 // MarshalTools 辅助：工具列表 → JSON。
 func MarshalTools(tools []string) string {
 	if len(tools) == 0 {

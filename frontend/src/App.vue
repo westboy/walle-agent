@@ -33,8 +33,10 @@ import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { useNaiveTheme } from './theme/naive'
 import { useTheme } from './composables/useTheme'
+import { toggleSidebar } from './composables/useSidebarVisibility'
 import { useSettingsDialog, type SettingsCategory } from './composables/useSettingsDialog'
 import { useCommandPalette, type PaletteAction } from './composables/useCommandPalette'
+import { dialogueDisplayTitle } from './composables/dialogueLabels'
 import { useConversationStore } from './stores/conversation'
 import { useConfigStore } from './stores/config'
 import { useFullAccessStore } from './stores/fullAccess'
@@ -95,17 +97,17 @@ const settingsEntries: { key: SettingsCategory; label: string; icon: string }[] 
   { key: 'knowledge', label: '知识库', icon: 'book' },
   { key: 'im', label: 'IM 远程', icon: 'radio' },
   { key: 'usage', label: '用量与成本', icon: 'chart' },
-  { key: 'memory', label: '跨会话记忆', icon: 'brain' },
-  { key: 'presets', label: 'Agent 预设', icon: 'layers' },
+  { key: 'memory', label: '跨对话记忆', icon: 'brain' },
+  { key: 'presets', label: '运行模式', icon: 'layers' },
   { key: 'trajectory', label: '数据与轨迹', icon: 'activity' },
 ]
 
 const paletteActions = computed<PaletteAction[]>(() => {
   const convActions: PaletteAction[] = convStore.conversations.map((c) => ({
     id: `conv:${c.id}`,
-    label: c.title || '新会话',
-    hint: '会话',
-    group: '会话',
+    label: dialogueDisplayTitle(c.title),
+    hint: '对话',
+    group: '对话',
     icon: 'chat',
     run: () => {
       void router.push('/')
@@ -115,7 +117,7 @@ const paletteActions = computed<PaletteAction[]>(() => {
   const commandActions: PaletteAction[] = [
     {
       id: 'cmd:new-conv',
-      label: '新建会话',
+      label: '新建对话',
       hint: 'Ctrl+N',
       group: '命令',
       icon: 'plus',
@@ -153,12 +155,15 @@ const paletteActions = computed<PaletteAction[]>(() => {
   return [...convActions, ...commandActions]
 })
 
-// 全局快捷键：Ctrl/Cmd+K 唤起命令面板（Wails webview 已禁用浏览器加速键，
-// 该监听由页面自行处理；输入框内的 Ctrl+K 同样生效，不冲突）
+// 全局快捷键：Ctrl/Cmd+K 唤起命令面板，Ctrl/Cmd+B 切换侧栏。
+// 该监听由页面自行处理；输入框内同样生效，避免被编辑器或浏览器加速键截获。
 function onKeydown(e: KeyboardEvent) {
   if ((e.ctrlKey || e.metaKey) && (e.key === 'k' || e.key === 'K')) {
     e.preventDefault()
     palette.toggle()
+  } else if ((e.ctrlKey || e.metaKey) && (e.key === 'b' || e.key === 'B')) {
+    e.preventDefault()
+    toggleSidebar()
   }
 }
 onMounted(() => {

@@ -3,7 +3,6 @@ package builtin
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -16,9 +15,11 @@ import (
 type taskEffectReceiptJournal struct {
 	input  storage.TaskOperationInput
 	result storage.FinishTaskOperationInput
+	began  bool
 }
 
 func (j *taskEffectReceiptJournal) BeginOperation(_ context.Context, input storage.TaskOperationInput) (*storage.TaskOperation, error) {
+	j.began = true
 	j.input = input
 	return &storage.TaskOperation{ID: "operation"}, nil
 }
@@ -77,7 +78,7 @@ func TestShellExecKnownExitReceipts(t *testing.T) {
 	}
 }
 
-func TestTaskEffectUnknownReceiptStopsAttempt(t *testing.T) {
+func TestWebFetchReadOnlyFailureDoesNotCreateOperation(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusServiceUnavailable)
 	}))
@@ -92,19 +93,25 @@ func TestTaskEffectUnknownReceiptStopsAttempt(t *testing.T) {
 	}
 	journal := &taskEffectReceiptJournal{}
 	ctx := tools.WithRunContext(context.Background(), &tools.RunContext{
-		RunID: "run", ConversationID: "conversation", Workspace: t.TempDir(), WorkspaceBound: true,
+		PermissionMode: tools.PermAuto, RunID: "run", ConversationID: "conversation", Workspace: t.TempDir(), WorkspaceBound: true,
 		OperationJournal: journal,
 	})
-	entry := tools.Entry{Name: "web_fetch", Identity: "web_fetch", Risk: tools.RiskLow, Effect: tools.EffectReported, Tool: invokable}
-	if _, err := tools.ExecuteGuarded(ctx, entry, string(serverArgs), nil); !errors.Is(err, tools.ErrOperationOutcome) {
-		t.Fatalf("uncertain side effect did not stop the attempt: %v", err)
+	registry := tools.NewRegistry()
+	if err := registry.Register(tools.Entry{Name: "web_fetch", Identity: "web_fetch", Risk: tools.RiskLow, Effect: tools.EffectNone, Tool: invokable}); err != nil {
+		t.Fatal(err)
 	}
-	var observed tools.EffectEvidence
-	if err := json.Unmarshal([]byte(journal.result.Evidence), &observed); err != nil || observed.HTTPStatus != http.StatusServiceUnavailable || journal.result.Status != storage.TaskOperationUnknown {
-		t.Fatalf("result = %+v, receipt = %+v, decode = %v", journal.result, observed, err)
+	guarded, err := registry.WrapWhitelist([]string{"web_fetch"}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
 	}
-	safeReceipt, err := json.Marshal(observed)
-	if err != nil || string(safeReceipt) != journal.result.Evidence || journal.input.OperationKey == "" {
-		t.Fatalf("expected an allowlisted receipt and an operation digest, got %q, %v", safeReceipt, err)
+	out, err := guarded[0].(*tools.GuardedTool).InvokableRun(ctx, string(serverArgs))
+	if err != nil {
+		t.Fatalf("read-only HTTP failure must remain a tool result: %v", err)
+	}
+	if journal.began {
+		t.Fatalf("read-only web fetch must not create a reviewable operation: %+v", journal.input)
+	}
+	if !strings.Contains(out, "503") || strings.Contains(out, "secret") {
+		t.Fatalf("unexpected safe tool result: %q", out)
 	}
 }

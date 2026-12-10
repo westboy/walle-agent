@@ -17,7 +17,7 @@
 
   --w-sidebar-width: 280px;
   --w-chat-max-width: 820px;
-  --w-chrome-height: 32px;
+  --w-chrome-height: 40px;
   --w-page-header-height: 40px;
   --w-window-controls-width: 138px;
   --w-mac-controls-width: 78px;
@@ -49,6 +49,7 @@
   --w-color-success: #2EA44F;
   --w-color-warning: #D48806;
   --w-color-danger: #D4380D;
+  --w-color-window-close: #E81123;
   --w-color-danger-soft: #FFF6F3;
   --w-color-danger-border: #F1B7A8;
   --w-color-info: #1677FF;

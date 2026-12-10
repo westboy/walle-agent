@@ -1,0 +1,72 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256" role="img" aria-labelledby="title description">
+  <title id="title">walle-agent</title>
+  <desc id="description">紫色机器人歪头、转动视线，然后眨眼。</desc>
+  <style>
+    @keyframes head-tilt {
+      0%, 15%, 79%, 100% { transform: rotate(-7deg); }
+      33%, 55% { transform: rotate(6deg); }
+      70% { transform: rotate(-9deg); }
+    }
+
+    @keyframes blink {
+      0%, 41%, 47%, 100% { transform: scaleY(1); }
+      44% { transform: scaleY(0.12); }
+    }
+
+    @keyframes glance {
+      0%, 20%, 72%, 100% { transform: translateX(0); }
+      33%, 54% { transform: translateX(-5px); }
+    }
+
+    @keyframes cursor-pulse {
+      0%, 24%, 52%, 100% { opacity: 1; }
+      36% { opacity: 0.28; }
+    }
+
+    @media (prefers-reduced-motion: no-preference) {
+      #head {
+        transform-box: view-box;
+        transform-origin: 128px 119px;
+        animation: head-tilt 4.8s ease-in-out infinite;
+      }
+
+      #eyes {
+        transform-box: fill-box;
+        transform-origin: center;
+        animation: blink 4.8s ease-in-out infinite;
+      }
+
+      #pupils { animation: glance 4.8s ease-in-out infinite; }
+      #cursor { animation: cursor-pulse 4.8s ease-in-out infinite; }
+    }
+  </style>
+
+  <rect x="8" y="8" width="240" height="240" rx="56" fill="#F0EDFE" stroke="#DCD4FC" stroke-width="2"/>
+
+  <g id="tracks">
+    <rect x="48" y="157" width="65" height="40" rx="20" fill="#7463A8"/>
+    <rect x="143" y="157" width="65" height="40" rx="20" fill="#7463A8"/>
+    <path d="M65 173h10m-10 11h10m106-11h10m-10 11h10" fill="none" stroke="#D9D0FF" stroke-width="5" stroke-linecap="round"/>
+  </g>
+
+  <g id="body">
+    <path d="M118 111h20v30h-20z" fill="#534385"/>
+    <path d="M96 129h64l16 13v40a10 10 0 0 1-10 10H90a10 10 0 0 1-10-10v-40z" fill="#6E56F7"/>
+    <path d="M80 181h96v1a10 10 0 0 1-10 10H90a10 10 0 0 1-10-10z" fill="#5B43E3"/>
+    <path d="m107 150 11 10-11 10" fill="none" stroke="#F0EDFE" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+    <path id="cursor" d="M134 170h15" fill="none" stroke="#F0EDFE" stroke-width="6" stroke-linecap="round"/>
+  </g>
+
+  <g id="head" transform="rotate(-7 128 119)">
+    <path d="M74 57h108a22 22 0 0 1 22 22v16a22 22 0 0 1-22 22h-26l-12 5h-32l-12-5H74a22 22 0 0 1-22-22V79a22 22 0 0 1 22-22z" fill="#876FE9"/>
+    <rect x="63" y="68" width="130" height="39" rx="15" fill="#3B2E73"/>
+    <g id="eyes">
+      <circle cx="98" cy="87.5" r="12" fill="#F0EDFE"/>
+      <circle cx="158" cy="87.5" r="12" fill="#F0EDFE"/>
+      <g id="pupils" fill="#3B2E73">
+        <circle cx="100.5" cy="88" r="5.5"/>
+        <circle cx="160.5" cy="88" r="5.5"/>
+      </g>
+    </g>
+  </g>
+</svg>

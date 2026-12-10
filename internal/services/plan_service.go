@@ -375,7 +375,7 @@ func (s *PlanService) runImplementation(op *lifecycle.Operation, runCtx context.
 		return
 	}
 	if s.engine.IsBusy(conversation.ID) {
-		s.finishPendingImplementation(op, planID, version, runID, conversationID, "会话正在生成其他回复，实施未启动")
+		s.finishPendingImplementation(op, planID, version, runID, conversationID, "对话正在生成其他回复，实施未启动")
 		return
 	}
 	content := "请按已确认的计划实施：\n\n" + planVersion.Body

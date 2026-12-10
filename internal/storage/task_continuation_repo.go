@@ -14,7 +14,7 @@ import (
 )
 
 // ErrTaskNeedsReview indicates that a task is preserved but no new Run may start.
-var ErrTaskNeedsReview = errors.New("此任务存在结果待核验的操作，请先核验")
+var ErrTaskNeedsReview = errors.New("此任务有操作结果无法确认，请先确认后再继续")
 
 func (input TaskContinuationInput) valid() bool {
 	return (input.TaskID != "") != (input.LegacyRunID != "") && strings.TrimSpace(input.RequestID) != "" && len(input.RequestID) <= 128 &&
@@ -112,9 +112,16 @@ func prepareTaskContinuation(ctx context.Context, tx *sql.Tx, run *Run, input *T
 		return nil, err
 	}
 	if task.State == ConversationTaskNeedsReview {
-		return task, ErrTaskNeedsReview
+		blocked, err := taskReviewBlocksResume(ctx, tx, task)
+		if err != nil {
+			return nil, err
+		}
+		if blocked {
+			return task, ErrTaskNeedsReview
+		}
 	}
-	if task.Source != ConversationTaskSourceChat && task.Source != ConversationTaskSourceLegacy || task.State != ConversationTaskReady ||
+	if task.Source != ConversationTaskSourceChat && task.Source != ConversationTaskSourceLegacy ||
+		task.State != ConversationTaskReady && task.State != ConversationTaskNeedsReview ||
 		input.TaskID != "" && task.Revision != input.ExpectedRevision {
 		return nil, ErrTaskConflict
 	}

@@ -15,7 +15,7 @@ func taskDirectoryIdentity(path string) (string, error) {
 	}
 	stat, ok := info.Sys().(*syscall.Stat_t)
 	if !ok || !info.IsDir() {
-		return "", fmt.Errorf("无法核验会话任务目录身份")
+		return "", fmt.Errorf("无法核验对话任务目录身份")
 	}
 	return fmt.Sprintf("unix:%x:%x", stat.Dev, stat.Ino), nil
 }

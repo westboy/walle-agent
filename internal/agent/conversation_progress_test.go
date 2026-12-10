@@ -438,6 +438,30 @@ func assertDurableProgress(t *testing.T, fixture progressTestFixture, owner stor
 	}
 }
 
+func TestConversationProgressThinkingMismatchKeepsStreamedText(t *testing.T) {
+	fixture := newProgressTestFixture(t, &progressScriptModel{})
+	ctx, stop := context.WithCancelCause(context.Background())
+	defer stop(nil)
+	prepared, err := fixture.engine.runRepo.Prepare(ctx, storage.PrepareRunInput{
+		ConversationID: fixture.conversation.ID, Content: "思考容错", ProgressVersion: storage.ProgressVersionOrdered,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner := storage.ProgressOwner{ConversationID: fixture.conversation.ID, RunID: prepared.Run.ID, MessageID: prepared.AssistantMessage.ID}
+	progress := newConversationProgress(fixture.messages, owner, ctx, func(events.ConversationProgressChangedPayload) {}, stop)
+	if err := progress.thinking("model-output", "streamed reasoning"); err != nil {
+		t.Fatal(err)
+	}
+	if err := progress.completeThinkingLocked("model-output", "normalized final reasoning"); err != nil {
+		t.Fatalf("thinking mismatch must not fail the run: %v", err)
+	}
+	snapshot, err := fixture.messages.GetMessageProgress(ctx, owner.ConversationID, owner.RunID, owner.MessageID)
+	if err != nil || len(snapshot.Parts) != 1 || snapshot.Parts[0].Thinking != "streamed reasoning" {
+		t.Fatalf("streamed thinking was not preserved: %+v, %v", snapshot, err)
+	}
+}
+
 func TestConversationProgressFlushesWhileProviderStreamIsBlocked(t *testing.T) {
 	release := make(chan struct{})
 	fixture := newProgressTestFixture(t, &progressScriptModel{finish: release})

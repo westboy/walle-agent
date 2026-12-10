@@ -82,7 +82,7 @@ func (c *Creator) Tools() (create, test, register tool.InvokableTool, err error)
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	register, err = utils.InferTool("register_tool", "固化一个 staging 插件到用户插件目录（需要用户审批）。固化后所有会话可用。", c.register)
+	register, err = utils.InferTool("register_tool", "固化一个 staging 插件到用户插件目录（需要用户审批）。固化后所有对话可用。", c.register)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -155,7 +155,7 @@ func (c *Creator) create(ctx context.Context, in createToolInput) (string, error
 	}
 
 	c.emitPluginChanged(name, "staged")
-	return fmt.Sprintf("插件 %q 已创建（staging，仅本会话可用）。请用 test_tool 验证行为。", name), nil
+	return fmt.Sprintf("插件 %q 已创建（staging，仅本对话可用）。请用 test_tool 验证行为。", name), nil
 }
 
 // test 试运行 staging 插件。
@@ -223,7 +223,7 @@ func (c *Creator) register(ctx context.Context, in registerToolInput) (string, e
 	if c.OnSolidify != nil {
 		c.OnSolidify(name)
 	}
-	return fmt.Sprintf("插件 %q 已固化到用户插件目录，所有会话可用。", name), nil
+	return fmt.Sprintf("插件 %q 已固化到用户插件目录，所有对话可用。", name), nil
 }
 
 // emitPluginChanged 发插件变更事件（前端刷新）。

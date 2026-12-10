@@ -157,9 +157,15 @@ finished:
 
 // TestPresetWhitelist 验证预设白名单决定工具集（计划模式不含写工具）。
 func TestPresetWhitelist(t *testing.T) {
-	plan := BuiltinPresets()[1]
+	var plan Preset
+	for _, preset := range BuiltinPresets() {
+		if preset.ID == "plan" {
+			plan = preset
+			break
+		}
+	}
 	if plan.ID != "plan" {
-		t.Fatal("expected plan preset second")
+		t.Fatal("expected plan preset")
 	}
 	for _, name := range plan.Tools {
 		if name == "file_write" || name == "shell_exec" {

@@ -13,7 +13,12 @@
           :data-message-id="m.id"
         >
           <UserMessage v-if="m.role === 'user'" :message="m" />
-          <AssistantMessage v-else-if="m.role === 'assistant'" :message="m" :conversation-id="conversationId" />
+          <AssistantMessage
+            v-else-if="m.role === 'assistant'"
+            :message="m"
+            :conversation-id="conversationId"
+            @task-action="(action, task) => emit('task-action', action, task)"
+          />
         </div>
         <p v-if="messages.length === 0 && !sending" class="empty-hint">
           发送第一条消息开始对话
@@ -30,23 +35,39 @@ import { onBeforeUnmount, onMounted, ref, watch, nextTick } from 'vue'
 import UserMessage from './UserMessage.vue'
 import AssistantMessage from './AssistantMessage.vue'
 import ConversationMinimap from './ConversationMinimap.vue'
-import type { MessageDTO } from '@/api'
+import type { ConversationTaskDTO, MessageDTO } from '@/api'
+import type { TaskAction } from '@/composables/taskPresentation'
 import { useWorkspaceStore } from '@/stores/workspace'
+import { messageAtBottom, restoreMessageScrollTop, shouldFollowMessageTail } from '@/composables/messageScroll'
 
 const props = defineProps<{ messages: MessageDTO[]; sending: boolean; conversationId: string | null }>()
+const emit = defineEmits<{
+  (e: 'task-action', action: TaskAction, task: ConversationTaskDTO): void
+}>()
 const workspaceStore = useWorkspaceStore()
 const scrollEl = ref<HTMLElement>()
 const innerEl = ref<HTMLElement>()
 const showBottomFade = ref(false)
 let resizeObserver: ResizeObserver | undefined
+let resizeFrame = 0
+let scrollFrame = 0
 let restoredConversation: string | null = null
 let followingBottom = false
 let readingAnchor: { paragraph: HTMLElement; block: HTMLElement; offset: number; blockOffset: number } | undefined
 
 function onScroll(): void {
-  rememberPosition()
+  const el = scrollEl.value
+  if (!el) return
+  followingBottom = messageAtBottom(el.scrollTop, el.clientHeight, el.scrollHeight)
   updateBottomFade()
-  if (scrollEl.value) workspaceStore.setMessageScrollTop(scrollEl.value.scrollTop)
+  if (workspaceStore.activeConversationId === props.conversationId) {
+    workspaceStore.setMessageScrollTop(el.scrollTop)
+  }
+  if (scrollFrame) return
+  scrollFrame = requestAnimationFrame(() => {
+    scrollFrame = 0
+    rememberPosition()
+  })
 }
 
 function updateBottomFade() {
@@ -60,7 +81,7 @@ function updateBottomFade() {
 }
 
 function isAtBottom(el: HTMLElement): boolean {
-  return el.scrollTop + el.clientHeight >= el.scrollHeight - 8
+  return messageAtBottom(el.scrollTop, el.clientHeight, el.scrollHeight)
 }
 
 function rememberPosition(): void {
@@ -83,9 +104,18 @@ function rememberPosition(): void {
   }
 }
 
+function scheduleKeepPositionOnResize(): void {
+  if (resizeFrame) return
+  resizeFrame = requestAnimationFrame(() => {
+    resizeFrame = 0
+    keepPositionOnResize()
+  })
+}
+
 function keepPositionOnResize(): void {
   const el = scrollEl.value
-  if (el && el.clientHeight && restoredConversation === props.conversationId) {
+  if (el && el.clientHeight && restoredConversation === props.conversationId &&
+      workspaceStore.activeConversationId === props.conversationId) {
     if (followingBottom) {
       el.scrollTop = el.scrollHeight
     } else if (readingAnchor?.block.isConnected && innerEl.value?.contains(readingAnchor.block)) {
@@ -99,27 +129,42 @@ function keepPositionOnResize(): void {
   updateBottomFade()
 }
 
-// 新消息进入视野；已有消息落库时，只在用户原来就在底部时继续跟随。
+function restoreConversationPosition(): void {
+  const el = scrollEl.value
+  if (!el) return
+  el.scrollTop = restoreMessageScrollTop(workspaceStore.state.messageScrollTop, el.scrollHeight, el.clientHeight)
+  restoredConversation = props.conversationId
+  followingBottom = isAtBottom(el)
+  readingAnchor = undefined
+  updateBottomFade()
+}
+
+// 只观察 O(1) 的结构信号；正文高度变化由 ResizeObserver 处理，避免长列表逐增量遍历。
 watch(
   [
-    () => props.messages.map((m) => m.id + m.parts.length).join(),
-    () => workspaceStore.stateKey,
+    () => props.conversationId,
+    () => props.messages.length,
     () => props.messages.at(-1)?.id,
+    () => props.messages.at(-1)?.parts.length,
+    () => workspaceStore.stateKey,
   ],
-  async ([, , lastId], [, , previousLastId], onCleanup) => {
-    if (props.messages.length === 0) return
+  async ([conversationId, , lastId], [previousConversationId, , previousLastId], onCleanup) => {
+    if (props.messages.length === 0) {
+      restoredConversation = conversationId
+      return
+    }
     const el = scrollEl.value
     if (!el) return
-    const follow = lastId !== previousLastId || isAtBottom(el)
+    const conversationChanged = conversationId !== previousConversationId || restoredConversation !== conversationId
     let current = true
     onCleanup(() => { current = false })
     await nextTick()
     if (!current || scrollEl.value !== el) return
-    if (restoredConversation !== props.conversationId) {
-      el.scrollTop = workspaceStore.state.messageScrollTop
-      restoredConversation = props.conversationId
-    } else if (follow) {
+    if (conversationChanged) {
+      restoreConversationPosition()
+    } else if (shouldFollowMessageTail(false, lastId !== previousLastId, isAtBottom(el))) {
       el.scrollTop = el.scrollHeight
+      followingBottom = true
     }
     rememberPosition()
     updateBottomFade()
@@ -128,13 +173,12 @@ watch(
 
 onMounted(async () => {
   await nextTick()
-  if (props.messages.length > 0 && restoredConversation !== props.conversationId) {
-    if (scrollEl.value) scrollEl.value.scrollTop = workspaceStore.state.messageScrollTop
-    restoredConversation = props.conversationId
-    updateBottomFade()
+  if (restoredConversation !== props.conversationId) {
+    if (props.messages.length > 0) restoreConversationPosition()
+    else restoredConversation = props.conversationId
   }
   rememberPosition()
-  resizeObserver = new ResizeObserver(keepPositionOnResize)
+  resizeObserver = new ResizeObserver(scheduleKeepPositionOnResize)
   if (scrollEl.value) resizeObserver.observe(scrollEl.value)
   if (innerEl.value) resizeObserver.observe(innerEl.value)
   updateBottomFade()
@@ -142,6 +186,8 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   resizeObserver?.disconnect()
+  if (resizeFrame) cancelAnimationFrame(resizeFrame)
+  if (scrollFrame) cancelAnimationFrame(scrollFrame)
 })
 </script>
 
@@ -156,6 +202,8 @@ onBeforeUnmount(() => {
 .message-list {
   flex: 1;
   overflow-y: auto;
+  overflow-anchor: none;
+  overscroll-behavior: contain;
   scrollbar-width: thin;
   scrollbar-color: transparent transparent;
   transition: scrollbar-color 0.2s ease;
@@ -164,6 +212,11 @@ onBeforeUnmount(() => {
 .message-list:focus-within { scrollbar-color: var(--w-color-border) transparent; }
 .message-list::-webkit-scrollbar { width: 6px; }
 .message-list::-webkit-scrollbar-track { background: transparent; }
+.message-list::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
+}
 .message-list::-webkit-scrollbar-thumb {
   background: transparent;
   border-radius: 999px;

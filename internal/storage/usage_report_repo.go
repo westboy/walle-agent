@@ -27,7 +27,7 @@ const usageTokenOrder = `SUM(COALESCE(l.input_tokens,0)+COALESCE(l.output_tokens
 var (
 	modelUsageGroup = usageGroupSpec{first: `l.provider_id`, second: `l.model`, order: usageTokenOrder}
 	dayUsageGroup   = usageGroupSpec{first: `substr(l.created_at,1,10)`, second: `''`, order: `1,2`}
-	ownerUsageGroup = usageGroupSpec{first: `COALESCE(c.id,'')`, second: `COALESCE(c.title,'未关联会话')`,
+	ownerUsageGroup = usageGroupSpec{first: `COALESCE(c.id,'')`, second: `COALESCE(c.title,'未关联对话')`,
 		join: ` LEFT JOIN conversations c ON c.id = l.owner_conversation_id`, order: usageTokenOrder}
 )
 

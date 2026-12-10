@@ -96,7 +96,7 @@ const (
 
 type noApprovalPromptsKey struct{}
 
-var errInteractiveApprovalUnavailable = errors.New("当前为非交互运行，无法请求批准，请在桌面会话执行该操作")
+var errInteractiveApprovalUnavailable = errors.New("当前为非交互运行，无法请求批准，请在桌面对话执行该操作")
 
 // WithoutApprovalPrompts 标记无法交互审批的执行。需要新授权的操作直接拒绝。
 func WithoutApprovalPrompts(ctx context.Context) context.Context {

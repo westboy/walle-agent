@@ -18,12 +18,36 @@
           <n-radio-button value="dark">暗色</n-radio-button>
         </n-radio-group>
       </div>
+      <div class="list-row">
+        <div class="list-row-main">
+          <div class="list-row-title">执行块折叠</div>
+          <div class="list-row-sub">运行中默认展示方式，完成后仍默认折叠</div>
+        </div>
+        <n-radio-group :value="configStore.executionCollapseMode" size="small" @update:value="setCollapseMode">
+          <n-radio-button value="collapsed">默认折叠</n-radio-button>
+          <n-radio-button value="active">跟随活动</n-radio-button>
+          <n-radio-button value="expanded">全部展开</n-radio-button>
+        </n-radio-group>
+      </div>
     </div>
   </section>
 </template>
 
 <script setup lang="ts">
+import { onMounted } from 'vue'
 import { useTheme } from '@/composables/useTheme'
+import { useConfigStore, type ExecutionCollapseMode } from '@/stores/config'
 
 const { mode: themeMode } = useTheme()
+const configStore = useConfigStore()
+
+function setCollapseMode(value: string): void {
+  if (value === 'collapsed' || value === 'active' || value === 'expanded') {
+    void configStore.setExecutionCollapseMode(value as ExecutionCollapseMode)
+  }
+}
+
+onMounted(() => {
+  if (!configStore.loaded) void configStore.load()
+})
 </script>

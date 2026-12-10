@@ -44,7 +44,7 @@ walle 不是聊天客户端，也不是单纯的编程工具。它的目标是�
 | 扩展 | Skills 技能、Hooks 事件钩子、脚本插件（热插拔）、创造模式（Agent 自生成插件）、PTC 程序化编排、MCP Host |
 | 知识 | 跨会话记忆、项目记忆（AGENTS.md）、本地知识库（RAG + 引用溯源） |
 | 可观测 | 运行轨迹（回放/分叉）、token 与成本统计、用量报表 |
-| 产物 | Artifacts 产物面板（文档/代码/HTML 侧栏编辑预览）、预设导入导出 |
+| 产物 | Artifacts 产物面板（文档/代码/HTML 侧栏编辑预览） |
 | 工作区 | 现有目录浏览、文件搜索和分段文本预览由 `FileService` 提供。Phase 2 计划由项目组织会话，在右侧审阅当前项目的文件、Git 变更和产物。 |
 | 远程 | IM 远程控制：飞书长连接 inbound 指令 + 群机器人 Webhook outbound 回推（`internal/remote`） |
 | 双形态 | Wails GUI 与 CLI 共用 `internal/app` 装配。`serve` 打开 GUI，`run` 执行单次无窗口任务，`update` 为预留入口。 |
@@ -101,7 +101,7 @@ walle 不是聊天客户端，也不是单纯的编程工具。它的目标是�
 
 **D5 · 三层扩展而非插件内核。** 不引入动态插件运行时（Go 缺乏成熟的进程内热插拔机制，且个人应用维护成本过高）。编译期扩展用 Go 接口注册表；运行期扩展用脚本插件；外部生态用 MCP。
 
-**D6 · 预设定义单次 Run 的执行策略。** 预设组合系统提示词、工具白名单、可选默认模型、权限档位、技能和迭代上限。只读 `plan` 预设提供生成计划的工具策略。计划版本的确认与启动由计划流程处理。
+**D6 · 运行模式定义单次 Run 的执行策略。** 运行模式是程序内置资产，由 `internal/agent/presets/*.json` 声明并经 `go:embed` 随应用发布；数据库只保存会话或任务选择的稳定 ID。模式组合系统提示词、工具白名单、可选默认模型、权限档位、技能和迭代上限。用户只选择模式，不编辑其内部配置。只读 `plan` 模式提供生成计划的工具策略。计划版本的确认与启动由计划流程处理。
 
 **D7 · 项目提供独立的目录入口（Phase 2）。** 项目有稳定 ID 与有效目录，项目内创建的会话绑定该目录。全局新建的普通对话初始未绑定目录，可按需选定。项目关闭与重开管理导航状态，文件权限取决于会话实际的目录绑定。 [项目与分组](workspace-design.md#31-项目与分组)
 
@@ -109,7 +109,7 @@ walle 不是聊天客户端，也不是单纯的编程工具。它的目标是�
 
 **D9 · 同一会话内的会话任务跨 Run 保存进度（M7）。** 普通消息先启动普通 Run，首次创建工作项、获准发起需记录结果的副作用或发生可续作中断时才建立会话任务。来自同一个 `PlanID` 或 `GoalID` 的工作沿用已关联的任务。每次实际执行或续作各有 Run ID，旧 Run 的记录和证据继续按原来源查看。 [会话任务设计](m7-work-items.md)
 
-**D10 · 有序执行流是过程展示的唯一事实来源。** 思考、正文、工具调用和子任务都必须保留可恢复的相对位置。思考不得聚合到首个执行块，子任务不得嵌套在思考中；运行中首个执行块标题直接显示当前活动与目标，终态显示执行摘要，不保留右侧元信息。诊断轨迹只用于审计和补充详情，不能替代业务执行顺序。
+**D10 · 有序执行流是过程展示的唯一事实来源。** 思考、正文、工具调用和子任务都必须保留可恢复的相对位置。思考不得聚合到首个执行块，子任务不得嵌套在思考中；运行中首个执行块标题直接显示当前活动与目标，终态显示执行摘要，不保留右侧元信息。运行中默认只显示当前活动块，折叠策略可配置为默认折叠、跟随活动或全部展开，用户手动覆盖优先。诊断轨迹只用于审计和补充详情，不能替代业务执行顺序。
 
 ---
 
@@ -124,7 +124,7 @@ walle 不是聊天客户端，也不是单纯的编程工具。它的目标是�
 | **Plan（Phase 2）** | 会话内同一件计划工作的持久标识及不可变版本 | 同一 `PlanID` 串联版本和续作，每个确认版本最多绑定一个实施 Run |
 | **Message / MessagePart** | 消息及持久化片段（文本、思考、错误） | Message 通过 `parent_id` 支持分支。有序助手回复关联正文、思考、工具批次与子任务步骤，并保留它们的相对位置。 |
 | **Run** | 一次 Agent 执行尝试，保存唯一来源 | 可关联计划版本、Goal 轮次或自动化触发。后续也可与同一会话任务关联。消息、证据和用量仍归属实际执行的 Run。 |
-| **Preset** | 运行模式与智能体预设 | 被 Conversation / Task 引用 |
+| **Preset** | 程序内置运行模式 | 定义随应用发布；Conversation / Task 只保存稳定 ID |
 | **Goal** | 目标驱动执行：目标 + 完成标准 + 预算 | 1─n Run（每轮迭代一个 Run） |
 | **Task** | 后台执行或自动化触发配置 | 每次触发关联一个 Run。任务列表查看最近一次，完成通知定位本次。 |
 | **会话任务（M7 后续设计）** | 在原会话内持久保存同一件工作的进度和续作归属 | 可关联多次 Run。同一明确来源的续作沿用原任务。Run 的终态、快照和证据按原记录保留。 |
@@ -140,7 +140,7 @@ walle 不是聊天客户端，也不是单纯的编程工具。它的目标是�
 conversations(id, title, preset_id, model_id, system_prompt, workspace_path, compare_group_id, created_at, updated_at, pinned, archived)
 messages(id, conversation_id, role, status, parent_id, run_id, created_at)
 message_parts(id, message_id, seq, type, content, created_at, progress_part_id)
-presets(id, name, icon, system_prompt, model_id, tools_json, permission_mode, skills_json, max_iterations, builtin, created_at)
+presets(id, name, icon, system_prompt, model_id, tools_json, permission_mode, skills_json, max_iterations, builtin, created_at) -- 旧版自定义预设兼容表；内置模式不再落库
 providers(id, type, base_url, models_json, enabled)
 goals(id, conversation_id, objective, criterion, budget_json, status, progress_json, created_at, updated_at)
 tasks(id, type, status, run_id, preset_id, prompt, schedule_cron, idle_only, result_summary, created_at, finished_at)
@@ -186,7 +186,7 @@ walle-agent/
 │   ├── services/               # Wails Services（生成 TS 绑定）
 │   │   ├── chat_service.go     # 会话/消息/发送/取消/审批恢复/对比 fan-out
 │   │   ├── compare_service.go  # 多模型对比与接力（M5 D6）
-│   │   ├── config_service.go   # Provider/预设/设置
+│   │   ├── config_service.go   # Provider/运行模式/设置
 │   │   ├── goal_service.go
 │   │   ├── task_service.go
 │   │   ├── plugin_service.go
@@ -318,7 +318,7 @@ type Goal struct {
 - **上下文隔离**：子智能体只接收任务简报，不继承主会话历史；结果以摘要回收
 - **独立预算**：每个子智能体有独立的轮次/token 上限
 - **并行与隔离**：默认并行上限 3；代码修改类任务可选 Git Worktree 隔离（`.worktrees/<task-id>` 独立 checkout），完成后主 Agent 审查 diff 再合并
-- **事件关联**：子智能体 Run 通过父 `run_id` 关联，在父消息执行流中与工具调用同级展示，不嵌套在思考中
+- **事件关联**：子智能体 Run 通过父 `run_id` 关联，在父消息执行流中与工具调用同级展示，不嵌套在思考中。单个 `task` 子 Run 失败时父工具调用同步失败；`task_batch` 按单项聚合失败，不因一个子任务失败而否定其余结果。
 
 ### 4.6 扩展体系
 
@@ -560,7 +560,7 @@ type StreamEvent struct {
 | 项目接口（Phase 2 草案） | 添加或重开项目、重命名、关闭、列表及从项目创建会话 |
 | 计划接口（Phase 2 草案） | 生成、读取与细化版本，显式确认实施或取消待确认计划 |
 | CompareService | 多模型对比 fan-out、AdoptComparison（接力为主会话） |
-| ConfigService | Provider/预设 CRUD、连通性测试、预设导入导出、设置 |
+| ConfigService | Provider CRUD、连通性测试、内嵌运行模式列表、设置 |
 | GoalService | Goal CRUD、暂停/继续/终止、进度查询 |
 | TaskService | 后台/定时/闲时任务 CRUD、立即触发 |
 | PluginService | 插件列表/启停/源码/固化确认/删除 |
@@ -621,7 +621,7 @@ type StreamEvent struct {
 | **M1 对话基座** | Wails v3 脚手架、Service 绑定与事件总线、Provider 配置、流式对话、会话持久化、`StreamEvent` 契约冻结 | 填 Key 后与任意 OpenAI 兼容端点多轮对话，重启保留历史 |
 | **M2 Agent 内核** | Eino ADK 接入、内置工具、审批与权限模式、过程可视化、Skills/Hooks、AGENTS.md、计划模式、记忆模块 | "读取目录并总结代码结构"端到端完成；危险命令被 Hook 拦截；跨会话记忆生效 |
 | **M3 自主执行** | Goal Engine、子智能体、后台任务、cron/闲时调度、轨迹落盘与回放 | Goal 自主迭代直至达成；定时任务到点执行并通知；任意 Run 可回放 |
-| **M4 扩展生态** | 脚本插件加载/执行、创造模式元工具与固化流程、PTC 运行时、MCP Host 与发现目录、预设导入导出 | 手写插件热加载可用；一句话让 Agent 自生成工具并固化；接入 2-3 个社区 MCP Server |
+| **M4 扩展生态** | 脚本插件加载/执行、创造模式元工具与固化流程、PTC 运行时、MCP Host 与发现目录、内嵌运行模式 | 手写插件热加载可用；一句话让 Agent 自生成工具并固化；接入 2-3 个社区 MCP Server |
 | **M5 知识与体验** | RAG 知识库（BLOB + Go 内余弦 + 引用溯源）、多模型对比/接力、Artifacts 产物面板、用量报表 | 导入 PDF/MD 可问答并展示引用；三模型同屏比稿 |
 | **M6 高级与发布** | Worktree 并行子智能体、IM 远程控制（飞书/微信 Bot）、故障转移、上下文压缩、CLI/Headless、自动更新、三平台打包 | 双子智能体独立 worktree 并行；手机下发任务；三平台产物 |
 
@@ -677,7 +677,7 @@ M6 落地状态（2026-11-30）：Worktree 并行子智能体、飞书 IM 远程
 | 长程任务上下文连续性、闲时任务、IM 远程控制、工作区能力管理 | 智谱 ZCode |
 | 创造模式、PTC 编排、轨迹回放、模式即预设、Worktree 并行、存算分离、事件驱动 | DeepSeek Harness |
 | 跨会话记忆、Artifacts 面板、MCP 发现目录、Projects 工作区 | Claude Desktop |
-| 多模型对比/接力、预设导入导出、嵌入模型可配 | Cherry Studio |
+| 多模型对比/接力、嵌入模型可配 | Cherry Studio |
 | 异步任务心智模型、状态可迁移、自动 Code Review（落地为 Skill） | OpenAI Codex |
 
 明确不采纳的方向：Codex 云端执行（违背本地优先）、Cordis 式动态插件内核（Go 生态与维护成本不匹配）、Code Review 独立模块（用 Skill + 预设覆盖）。
@@ -694,7 +694,7 @@ M6 落地状态（2026-11-30）：Worktree 并行子智能体、飞书 IM 远程
 
 - [Kimi Code Skills](https://moonshotai.org.cn/kimi-code/en/customization/skills) / [Kimi Code Hooks](https://www.kimi.com/code/docs/kimi-code-cli/customization/hooks.html) / [斜杠命令](https://moonshotai.github.io/kimi-code/zh/reference/slash-commands.html)
 - [ZCode 官方文档](https://zcode.z.ai/cn/docs/welcome) / [更新日志](https://zcode.net.cn/en/changelog) / [Goal 与子智能体功能拆解](https://laodad.com/tools/7936.html)
-- [Harness 四模式与插件架构实测](https://juejin.cn/post/7673438154771972130) / [自制插件实测](http://www.jxxy.net/ai/articles/deepseek-harness-four-modes-test/) / [创造模式教程](https://developer.cloud.tencent.com/article/2775299?policyId=1004) / [创造模式详解](https://offloop.org/zh-CN/learn/deepseek-harness-creator-mode) / [插件固化机制讨论](https://github.com/deepseek-ai/deepseek-harness/discussions/1720) / [技术全解析](https://intl.cloud.baidu.com/zh/article/8938998)
+- [DeepSeek Harness 官方仓库](https://github.com/deepseek-ai/deepseek-harness) / [Agent Preset 定义](https://github.com/deepseek-ai/deepseek-harness/blob/main/packages/preset/agent-preset/README.md) / [Preset Registry](https://github.com/deepseek-ai/deepseek-harness/blob/main/packages/preset/agent-preset-registry/README.md) / [Harness 四模式与插件架构实测](https://juejin.cn/post/7673438154771972130) / [自制插件实测](http://www.jxxy.net/ai/articles/deepseek-harness-four-modes-test/) / [创造模式教程](https://developer.cloud.tencent.com/article/2775299?policyId=1004) / [创造模式详解](https://offloop.org/zh-CN/learn/deepseek-harness-creator-mode) / [插件固化机制讨论](https://github.com/deepseek-ai/deepseek-harness/discussions/1720) / [技术全解析](https://intl.cloud.baidu.com/zh/article/8938998)
 - [Claude 功能总览](https://suprmind.ai/hub/claude/features/) / [Claude Desktop Skills & MCP](https://www.verdent.ai/guides/claude-desktop-skills)
-- [Cherry Studio 功能](https://cherrystudiocn.app/features/) / [工具与知识库文档](https://cherryai.com.cn/docs/zh-cn/advanced-basic/agent-workspace/tools-knowledge-skills-mcp/) / [预设导入导出](https://temp53ai.uweb.net.cn/news/neirongchuangzuo/2025051993570.html)
+- [Cherry Studio 功能](https://cherrystudiocn.app/features/) / [工具与知识库文档](https://cherryai.com.cn/docs/zh-cn/advanced-basic/agent-workspace/tools-knowledge-skills-mcp/)
 - [Codex DevDay 2026 更新](https://apifox.com/apiskills/codex-devday-2026-updates/) / [云端 vs 本地架构对比](https://jangwook.net/zh/blog/zh/openai-codex-api-release-vs-claude-code-comparison-may-2026/) / [客户端工作流](https://cloud.tencent.com/developer/article/2689134)

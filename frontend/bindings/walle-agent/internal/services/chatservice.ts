@@ -183,7 +183,7 @@ export function ResolveApproval(toolCallID: string, allow: boolean, remember: bo
 }
 
 /**
- * ResolveTaskOperation 保存用户提交的核验结论，续作执行仍须单独发起。
+ * ResolveTaskOperation 保存用户提交的确认结论，续作执行仍须单独发起。
  */
 export function ResolveTaskOperation(conversationID: string, taskID: string, operationID: string, expectedRevision: number, resolution: string, evidence: string): $CancellablePromise<$models.ConversationTaskDTO | null> {
     return $Call.ByID(3411527890, conversationID, taskID, operationID, expectedRevision, resolution, evidence).then(($result: any) => {

@@ -8,7 +8,8 @@
       @click="expanded = !expanded"
     >
       <Icon name="git" class="subagent-icon" />
-      <span class="subagent-title">{{ subagent.brief || '子任务' }}</span>
+      <span class="subagent-title">执行子任务</span>
+      <span v-if="subagent.brief" class="subagent-target" :title="subagent.brief">{{ subagent.brief }}</span>
       <span class="subagent-state" :class="subagent.status">{{ statusLabel }}</span>
       <Icon :name="expanded ? 'chevron-down' : 'chevron-right'" class="subagent-chevron" />
     </button>
@@ -49,11 +50,11 @@ const statusLabel = computed(() => props.subagent.status === 'done' ? '已完成
   text-align: left;
   cursor: pointer;
 }
-.subagent-trigger:hover { background: var(--w-color-surface-2); color: var(--w-color-text); }
 .subagent-trigger:focus-visible { outline: 1px solid var(--w-color-primary); outline-offset: 2px; }
 .subagent-icon { flex-shrink: 0; font-size: 16px; }
-.subagent-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--w-font-size); font-weight: 500; }
-.subagent-state { flex-shrink: 0; font-size: var(--w-font-size-sm); }
+.subagent-title { flex-shrink: 0; font-size: var(--w-font-size); font-weight: 500; }
+.subagent-target { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--w-color-text-3); font-size: var(--w-font-size-sm); font-weight: 400; }
+.subagent-state { flex-shrink: 0; margin-inline-start: auto; font-size: var(--w-font-size-sm); }
 .subagent-state.running { color: var(--w-color-info); }
 .subagent-state.done { color: var(--w-color-success); }
 .subagent-chevron { margin-left: auto; flex-shrink: 0; font-size: 14px; }

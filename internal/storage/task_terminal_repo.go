@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strings"
 	"time"
 )
 
@@ -18,7 +19,7 @@ func eligibleForTaskAtStop(reason RunStopReason) bool {
 }
 
 func finishTaskAttempt(ctx context.Context, tx *sql.Tx, run *Run, status string, stop RunStopReason,
-	checkpointInput *TaskCheckpointInput, completion bool, now time.Time, checkpointUnavailable bool,
+	checkpointInput *TaskCheckpointInput, now time.Time, checkpointUnavailable bool,
 ) error {
 	if run.ConversationTaskID == "" {
 		if !eligibleForTaskAtStop(stop) || run.Status != RunRunning || run.UserMessageID == "" {
@@ -40,7 +41,7 @@ func finishTaskAttempt(ctx context.Context, tx *sql.Tx, run *Run, status string,
 		WHERE task_id = ? AND run_id = ? AND status = 'pending'`, now, task.ID, run.ID); err != nil {
 		return err
 	}
-	unknown, err := taskHasUnknownEffects(ctx, tx, task.ID)
+	unknown, err := taskHasReviewRequiredEffects(ctx, tx, task.ID)
 	if err != nil {
 		return err
 	}
@@ -48,20 +49,26 @@ func finishTaskAttempt(ctx context.Context, tx *sql.Tx, run *Run, status string,
 	if checkpointUnavailable && !unknown {
 		stop = RunStopScopeChanged
 	}
-	if unknown || stop == RunStopUnknownEffect || stop == RunStopScopeChanged {
+	if unknown || stop == RunStopScopeChanged {
 		state = ConversationTaskNeedsReview
 		if unknown && stop != RunStopScopeChanged {
 			stop = RunStopUnknownEffect
 		}
 	} else if run.Source == RunSourcePlanGeneration && status == RunDone {
 		state = ConversationTaskAwaitingPlan
-	} else if completion && status == RunDone && (task.Source == ConversationTaskSourceChat || task.Source == ConversationTaskSourceLegacy) {
-		ready, err := taskHasCompletionEvidence(ctx, tx, task)
-		if err != nil {
+	} else if status == RunDone && (task.Source == ConversationTaskSourceChat || task.Source == ConversationTaskSourceLegacy) {
+		completion, err := getTaskCompletion(ctx, tx, task.ID, run.ID)
+		if err != nil && !errors.Is(err, ErrNotFound) {
 			return err
 		}
-		if ready {
-			state = ConversationTaskCompleted
+		if err == nil && strings.TrimSpace(completion.Summary) != "" {
+			ready, err := taskHasCompletionEvidence(ctx, tx, task)
+			if err != nil {
+				return err
+			}
+			if ready {
+				state = ConversationTaskCompleted
+			}
 		}
 	}
 	if err := bumpTaskRevision(ctx, tx, task, now); err != nil {
@@ -74,7 +81,7 @@ func finishTaskAttempt(ctx context.Context, tx *sql.Tx, run *Run, status string,
 		}
 		checkpointInput = &TaskCheckpointInput{Step: "attempt_finished", Summary: "保留已提交的工作项修订和可核验操作结果", OperationIDs: ids}
 	}
-	if unknown || stop == RunStopScopeChanged || stop == RunStopUnknownEffect {
+	if unknown || stop == RunStopScopeChanged {
 		previous := *checkpointInput
 		previous.BaselineDigest = ""
 		checkpointInput = &previous
@@ -104,12 +111,13 @@ func taskHasCompletionEvidence(ctx context.Context, q taskQueryer, task *Convers
 			return false, nil
 		}
 	}
-	var evidence, unresolved bool
-	err = q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM conversation_task_operations WHERE task_id = ?
-		AND status IN ('succeeded','verified_applied')), EXISTS(SELECT 1 FROM conversation_task_operations o
-		WHERE o.task_id = ? AND o.status IN ('failed','retry_authorized','verified_not_applied') AND NOT EXISTS
-			(SELECT 1 FROM conversation_task_operations next WHERE next.retry_of = o.id))`, task.ID, task.ID).Scan(&evidence, &unresolved)
-	return err == nil && !unresolved && (len(items) > 0 || evidence), err
+	var unresolved bool
+	err = q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM conversation_task_operations o
+		WHERE o.task_id = ? AND (
+			o.status IN ('retry_authorized','verified_not_applied') OR
+			(o.status = 'failed' AND o.accepted_failure = 0 AND o.superseded = 0)
+		) AND NOT EXISTS (SELECT 1 FROM conversation_task_operations next WHERE next.retry_of = o.id))`, task.ID).Scan(&unresolved)
+	return err == nil && !unresolved, err
 }
 
 func committedOperationIDs(ctx context.Context, q taskQueryer, taskID string) ([]string, error) {
@@ -163,7 +171,7 @@ func (r *ConversationTaskRepo) RecoverInterrupted(ctx context.Context) (int64, e
 		if stop == "" {
 			stop = RunStopInterrupted
 		}
-		if err := finishTaskAttempt(ctx, tx, run, run.Status, stop, nil, false, now, false); err != nil {
+		if err := finishTaskAttempt(ctx, tx, run, run.Status, stop, nil, now, false); err != nil {
 			return 0, err
 		}
 	}

@@ -1,7 +1,7 @@
 <template>
   <header class="chat-header" :class="{ 'has-workspace': workspaceVisible, 'is-narrow': narrow }">
     <div class="chat-context">
-      <div class="chat-breadcrumb" aria-label="会话所属项目">
+      <div class="chat-breadcrumb" aria-label="对话所属项目">
         <span class="project-name" :title="projectName">{{ projectName }}</span>
         <span class="breadcrumb-divider" aria-hidden="true">›</span>
         <h1 class="conversation-title" :title="conversationTitle">{{ conversationTitle }}</h1>

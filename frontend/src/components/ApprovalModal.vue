@@ -1,5 +1,5 @@
 /* ApprovalModal：高风险工具审批弹层。风险标签 + 参数 JSON +
- * 拒绝 / 允许一次 / 本会话总是允许。 */
+ * 拒绝 / 允许一次 / 本对话总是允许。 */
 <template>
   <n-modal
     :show="!!current && current.toolCallId !== store.deferredApprovalId"
@@ -20,8 +20,8 @@
     <div class="approval-body">
       <section class="approval-source" aria-label="审批来源">
         <div class="source-heading">
-          <span>来源会话</span>
-          <n-button v-if="current?.conversationId" size="tiny" quaternary @click="locateSource">定位会话</n-button>
+          <span>来源对话</span>
+          <n-button v-if="current?.conversationId" size="tiny" quaternary @click="locateSource">定位对话</n-button>
         </div>
         <strong class="source-title">{{ sourceTitle }}</strong>
         <dl class="source-meta">
@@ -39,7 +39,7 @@
         <n-button size="small" quaternary :disabled="deciding" @click="defer">稍后处理</n-button>
         <n-button size="small" quaternary type="error" :disabled="deciding" @click="decide(false, false)">拒绝</n-button>
         <n-button size="small" :disabled="deciding" @click="decide(true, false)">允许一次</n-button>
-        <n-button size="small" type="primary" :disabled="deciding" @click="decide(true, true)">本会话总是允许</n-button>
+        <n-button size="small" type="primary" :disabled="deciding" @click="decide(true, true)">本对话总是允许</n-button>
       </div>
     </template>
   </n-modal>

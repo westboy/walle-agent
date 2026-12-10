@@ -7,32 +7,32 @@
       :icon="item.key === 'first-reply' ? 'clock' : item.key === 'speed' ? 'zap' : undefined"
       @update:open="(open) => updateDetail(item.key, open)"
     />
-    <n-tooltip v-if="conversation && isMeasured(sessionTokens)" v-model:show="sessionHelpOpen" trigger="hover" placement="top">
+    <n-tooltip v-if="conversation" v-model:show="sessionHelpOpen" trigger="hover" placement="top">
       <template #trigger>
         <button type="button" class="run-metrics metric-entry"
-          :aria-label="'查看会话累计用量，' + metricNumber(sessionTokens) + ' Token'"
+          :aria-label="isMeasured(sessionTokens) ? '查看对话累计用量，' + metricNumber(sessionTokens) + ' Token' : '查看对话累计用量，暂无数据'"
           @focus="sessionHelpOpen = true" @blur="sessionHelpOpen = false" @keydown.esc.stop="sessionHelpOpen = false"
           @click="openContext('session')">
-          <span class="run-metric"><Icon name="database" /><span class="metric-value">{{ compactTokens(sessionTokens) }}</span></span>
+          <span class="run-metric"><Icon name="database" /><span class="metric-value">{{ isMeasured(sessionTokens) ? compactTokens(sessionTokens) : '—' }}</span></span>
         </button>
       </template>
-      会话累计 {{ metricNumber(sessionTokens) }} Token
+      {{ isMeasured(sessionTokens) ? '对话累计 ' + metricNumber(sessionTokens) + ' Token' : '对话累计暂无数据' }}
     </n-tooltip>
-    <n-tooltip v-if="conversation && isMeasured(cachePercent)" v-model:show="cacheHelpOpen" trigger="hover" placement="top">
+    <n-tooltip v-if="conversation" v-model:show="cacheHelpOpen" trigger="hover" placement="top">
       <template #trigger>
         <button type="button" class="run-metrics metric-entry"
-          :aria-label="'查看会话缓存命中率，' + metricNumber(cachePercent) + '%'"
+          :aria-label="isMeasured(cachePercent) ? '查看对话缓存命中率，' + metricNumber(cachePercent) + '%' : '查看对话缓存命中率，暂无数据'"
           @focus="cacheHelpOpen = true" @blur="cacheHelpOpen = false" @keydown.esc.stop="cacheHelpOpen = false"
           @click="openContext('session')">
-          <span class="run-metric"><Icon name="layers" /><span class="metric-value">{{ metricNumber(cachePercent) }}%</span></span>
+          <span class="run-metric"><Icon name="layers" /><span class="metric-value">{{ isMeasured(cachePercent) ? metricNumber(cachePercent) + '%' : '—' }}</span></span>
         </button>
       </template>
-      会话缓存命中率 {{ metricNumber(cachePercent) }}%
+      {{ isMeasured(cachePercent) ? '对话缓存命中率 ' + metricNumber(cachePercent) + '%' : '对话缓存命中率暂无数据' }}
     </n-tooltip>
     <n-tooltip v-if="conversation" v-model:show="contextHelpOpen" trigger="hover" placement="top">
       <template #trigger>
         <button type="button" class="run-metrics metric-entry context-entry"
-          :aria-label="'查看会话上下文，' + contextHint"
+          :aria-label="'查看对话上下文，' + contextHint"
           @focus="contextHelpOpen = true"
           @blur="contextHelpOpen = false"
           @keydown.esc.stop="contextHelpOpen = false"
@@ -115,9 +115,19 @@ const items = computed<MetricItem[]>(() => {
       key: 'first-reply', label: 'TTFT', value: duration(firstReply, false),
       definition: '首响时间，从该 Run 启动到首段可见助手正文，包含此前的推理和工具执行。',
     })
+  } else if (props.conversation) {
+    result.push({
+      key: 'first-reply', label: 'TTFT', value: '—',
+      definition: '尚无首响数据。开始执行后，这里显示从 Run 启动到首段可见助手正文的时间。',
+    })
   }
   const observedSpeed = run?.outputTokensPerSecond
-  const speed = observedSpeed ?? metrics?.outputTokensPerSecond
+  const sampledSpeed = observedSpeed ?? metrics?.outputTokensPerSecond
+  const endToEndSpeed = run?.endToEndTokensPerSecond ??
+    (isMeasured(metrics?.outputTokens) && metrics.outputTokens > 0 && isMeasured(elapsedMilliseconds.value) && elapsedMilliseconds.value > 0
+      ? metrics.outputTokens * 1000 / elapsedMilliseconds.value
+      : undefined)
+  const speed = sampledSpeed ?? endToEndSpeed
   if (isMeasured(speed)) {
     const breakdown: string[] = []
     if (run) {
@@ -126,13 +136,21 @@ const items = computed<MetricItem[]>(() => {
       if (isMeasured(run.sampleDurationMs)) breakdown.push(`计入时长 ${duration(run.sampleDurationMs)}`)
       if (isMeasured(run.endToEndTokensPerSecond)) breakdown.push(`端到端平均 ${metricNumber(run.endToEndTokensPerSecond)} tok/s`)
     }
+    if (!isMeasured(sampledSpeed) && isMeasured(metrics?.outputTokens)) breakdown.push(`本轮输出 ${metricNumber(metrics.outputTokens)} Token`)
     if (isMeasured(elapsedMilliseconds.value)) breakdown.push(`本轮总耗时 ${duration(elapsedMilliseconds.value)}`)
     result.push({
       key: 'speed', label: 'TPS', shortLabel: '', value: `${metricNumber(speed)} tok/s`,
-      definition: isMeasured(observedSpeed)
-        ? `有效样本的输出 Token 除以对应时长之和。${speedSource(run?.speedSource)}`
-        : '最近一次可测的纯文本流，以正文分片接收间隔估算。',
+      definition: !isMeasured(sampledSpeed)
+        ? '本轮输出 Token 除以总耗时；包含推理、工具执行和审批，不是纯解码速度。'
+        : isMeasured(observedSpeed)
+          ? `有效样本的输出 Token 除以对应时长之和。${speedSource(run?.speedSource)}`
+          : '最近一次可测的纯文本流，以正文分片接收间隔估算。',
       breakdown,
+    })
+  } else if (props.conversation) {
+    result.push({
+      key: 'speed', label: 'TPS', shortLabel: '', value: '—',
+      definition: '尚无输出速度数据。开始执行后，这里显示真实测速样本；没有样本时回退为端到端平均。',
     })
   }
   if (isMeasured(metrics?.totalTokens)) {

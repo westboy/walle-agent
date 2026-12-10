@@ -3,35 +3,19 @@ import { reactive, ref } from 'vue'
 import { ChatService, type ConversationTaskDTO, type StreamEvent } from '@/api'
 
 export type TaskResumeTarget =
-  | { kind: 'task'; conversationId: string; taskId: string; title: string; revision: number; implicit?: boolean }
+  | { kind: 'task'; conversationId: string; taskId: string; title: string; revision: number }
   | { kind: 'legacy'; conversationId: string; runId: string; title: string }
 
-export type OperationResolution = 'verified_applied' | 'verified_not_applied' | 'retry_authorized'
+export type OperationResolution =
+  | 'verified_applied'
+  | 'verified_not_applied'
+  | 'retry_authorized'
+  | 'accepted_failure'
+  | 'superseded'
 
 const activeStates = new Set(['pending', 'running', 'waiting_approval'])
 export function conversationTaskActive(task: ConversationTaskDTO): boolean {
   return !!task.activeRunId && activeStates.has(task.status)
-}
-
-export function conversationTaskContinuable(task: ConversationTaskDTO): boolean {
-  return task.status === 'ready' ||
-    (!!task.planId && task.status === 'awaiting_plan') ||
-    (!!task.goalId && task.status === 'awaiting_acceptance')
-}
-
-export function conversationTaskStatus(status: string): string {
-  switch (status) {
-    case 'pending': return '待启动'
-    case 'running': return '执行中'
-    case 'waiting_approval': return '等待审批'
-    case 'awaiting_plan': return '待确认计划'
-    case 'ready': return '待继续'
-    case 'needs_review': return '待核验'
-    case 'awaiting_acceptance': return '待验收'
-    case 'completed': return '已完成'
-    case 'ended': return '已结束'
-    default: return '状态未知'
-  }
 }
 
 export const useConversationTasksStore = defineStore('conversationTasks', () => {
@@ -42,6 +26,7 @@ export const useConversationTasksStore = defineStore('conversationTasks', () => 
   const resumeTarget = ref<TaskResumeTarget | null>(null)
   const lastChanged = ref<StreamEvent | null>(null)
   const overviewRequest = ref<{ conversationId: string; taskId: string } | null>(null)
+  const starting = ref<Record<string, boolean>>({})
   const requests = new Map<string, number>()
   const submissions = new Map<string, { intent: string; requestId: string }>()
   const updates = reactive(new Map<string, Map<string, number>>())
@@ -102,21 +87,25 @@ export const useConversationTasksStore = defineStore('conversationTasks', () => 
     if (Object.hasOwn(lists.value, conversationId) || loading.value[conversationId]) void refresh(conversationId)
   }
 
-  function requestResume(task: ConversationTaskDTO, implicit = false): void {
+  function requestResume(task: ConversationTaskDTO): void {
     select(task.conversationId, task.id)
     resumeTarget.value = {
       kind: 'task', conversationId: task.conversationId, taskId: task.id,
-      title: task.title, revision: task.revision, implicit,
+      title: task.title, revision: task.revision,
     }
-  }
-
-  function requestLegacyResume(conversationId: string, runId: string, title: string): void {
-    resumeTarget.value = { kind: 'legacy', conversationId, runId, title }
   }
 
   function openOverview(task: ConversationTaskDTO): void {
     select(task.conversationId, task.id)
     overviewRequest.value = { conversationId: task.conversationId, taskId: task.id }
+  }
+
+  function markStarting(task: ConversationTaskDTO): void {
+    starting.value[task.id] = true
+  }
+
+  function clearStarting(task: ConversationTaskDTO): void {
+    delete starting.value[task.id]
   }
 
   function clearResume(conversationId: string): void {
@@ -174,8 +163,8 @@ export const useConversationTasksStore = defineStore('conversationTasks', () => 
   }
 
   return {
-    lists, selectedByConversation, loading, errors, resumeTarget, lastChanged, overviewRequest,
-    select, refresh, applyChanged, currentRevision, requestResume, requestLegacyResume, clearResume,
+    lists, selectedByConversation, loading, errors, resumeTarget, lastChanged, overviewRequest, starting,
+    select, refresh, applyChanged, currentRevision, requestResume, clearResume, markStarting, clearStarting,
     requestId, finishRequest, openOverview, resolveOperation, end, recheckWorkspace,
   }
 })

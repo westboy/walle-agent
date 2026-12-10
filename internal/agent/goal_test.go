@@ -290,9 +290,13 @@ func TestGoalDeadlineCoversVerification(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			var execution goalExecution
+			if err := json.Unmarshal([]byte(final.ExecutionJSON), &execution); err != nil {
+				t.Fatal(err)
+			}
 			if !strings.Contains(final.ProgressJSON, "时长预算耗尽") ||
-				!strings.Contains(final.ExecutionJSON, "p::chosen") ||
-				!strings.Contains(final.ExecutionJSON, `"ID":"auto"`) {
+				execution.ModelRef != "p::chosen" ||
+				execution.Preset == nil || execution.Preset.ID != "auto" {
 				t.Fatalf("goal deadline or execution snapshot missing: %+v", final)
 			}
 			return

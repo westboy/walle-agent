@@ -163,7 +163,7 @@ func (s *ChatService) PrepareFullAccess(input FullAccessInput) (*FullAccessPrevi
 		return nil, err
 	}
 	if s.engine.IsBusy(input.ConversationID) {
-		return nil, errors.New("当前会话已有运行中的任务")
+		return nil, errors.New("当前对话已有运行中的任务")
 	}
 	var continuation *agent.RunTaskContinuation
 	var taskTitle string

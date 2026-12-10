@@ -27,13 +27,6 @@ export function DeleteProvider(id: string): $CancellablePromise<void> {
 }
 
 /**
- * ExportPreset 导出预设为 JSON 字符串（分享用）。
- */
-export function ExportPreset(id: string): $CancellablePromise<string> {
-    return $Call.ByID(38121641, id);
-}
-
-/**
  * GetSetting / SetSetting 读写全局设置。
  * GetSetting 读全局设置；键不存在返回空串。
  */
@@ -42,20 +35,11 @@ export function GetSetting(key: string): $CancellablePromise<string> {
 }
 
 /**
- * ImportPreset 导入预设 JSON：生成新 ID（不覆盖已有），名称冲突加后缀。
- */
-export function ImportPreset(presetJSON: string): $CancellablePromise<$models.PresetDTO | null> {
-    return $Call.ByID(1745425866, presetJSON).then(($result: any) => {
-        return $$createType1($result);
-    });
-}
-
-/**
- * ListPresets 返回全部预设（内置优先）。
+ * ListPresets 返回内嵌运行模式；旧版自定义预设仅作为不可选中的兼容项返回。
  */
 export function ListPresets(): $CancellablePromise<$models.PresetDTO[]> {
     return $Call.ByID(2541361440).then(($result: any) => {
-        return $$createType2($result);
+        return $$createType1($result);
     });
 }
 
@@ -65,7 +49,7 @@ export function ListPresets(): $CancellablePromise<$models.PresetDTO[]> {
  */
 export function ListProviderTemplates(): $CancellablePromise<provider$0.ProviderTemplate[]> {
     return $Call.ByID(4193049956).then(($result: any) => {
-        return $$createType4($result);
+        return $$createType3($result);
     });
 }
 
@@ -75,7 +59,7 @@ export function ListProviderTemplates(): $CancellablePromise<provider$0.Provider
  */
 export function ListProviders(): $CancellablePromise<$models.ProviderDTO[]> {
     return $Call.ByID(518300862).then(($result: any) => {
-        return $$createType6($result);
+        return $$createType5($result);
     });
 }
 
@@ -85,7 +69,7 @@ export function ListProviders(): $CancellablePromise<$models.ProviderDTO[]> {
  */
 export function SaveProvider($in: $models.ProviderInput): $CancellablePromise<$models.ProviderDTO | null> {
     return $Call.ByID(2137287048, $in).then(($result: any) => {
-        return $$createType7($result);
+        return $$createType6($result);
     });
 }
 
@@ -102,18 +86,17 @@ export function SetSetting(key: string, value: string): $CancellablePromise<void
  */
 export function TestProvider(id: string): $CancellablePromise<$models.TestResult | null> {
     return $Call.ByID(3108101853, id).then(($result: any) => {
-        return $$createType9($result);
+        return $$createType8($result);
     });
 }
 
 // Private type creation functions
 const $$createType0 = $models.PresetDTO.createFrom;
-const $$createType1 = $Create.Nullable($$createType0);
-const $$createType2 = $Create.Array($$createType0);
-const $$createType3 = provider$0.ProviderTemplate.createFrom;
-const $$createType4 = $Create.Array($$createType3);
-const $$createType5 = $models.ProviderDTO.createFrom;
-const $$createType6 = $Create.Array($$createType5);
-const $$createType7 = $Create.Nullable($$createType5);
-const $$createType8 = $models.TestResult.createFrom;
-const $$createType9 = $Create.Nullable($$createType8);
+const $$createType1 = $Create.Array($$createType0);
+const $$createType2 = provider$0.ProviderTemplate.createFrom;
+const $$createType3 = $Create.Array($$createType2);
+const $$createType4 = $models.ProviderDTO.createFrom;
+const $$createType5 = $Create.Array($$createType4);
+const $$createType6 = $Create.Nullable($$createType4);
+const $$createType7 = $models.TestResult.createFrom;
+const $$createType8 = $Create.Nullable($$createType7);

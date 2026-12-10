@@ -53,6 +53,7 @@ type spawnOptions struct {
 type spawnResult struct {
 	summary    string
 	worktreeID string
+	err        error
 }
 
 type subagentEvent struct {
@@ -75,6 +76,9 @@ func (s *SubagentSpawner) TaskTool() (tool.InvokableTool, error) {
 		if err != nil {
 			return "", err
 		}
+		if res.err != nil {
+			return "", res.err
+		}
 		return res.summary, nil
 	})
 }
@@ -84,6 +88,9 @@ func (s *SubagentSpawner) spawn(ctx context.Context, in taskInput) (string, erro
 	res, err := s.spawnOne(ctx, in, spawnOptions{})
 	if err != nil {
 		return "", err
+	}
+	if res.err != nil {
+		return "", res.err
 	}
 	return res.summary, nil
 }
@@ -102,7 +109,7 @@ func (s *SubagentSpawner) spawnOne(ctx context.Context, in taskInput, opts spawn
 	// 1. 父会话信息（子会话沿用其模型）
 	parentConv, err := s.convRepo.Get(ctx, rc.ConversationID)
 	if err != nil {
-		return spawnResult{}, fmt.Errorf("父会话不存在: %w", err)
+		return spawnResult{}, fmt.Errorf("父对话不存在: %w", err)
 	}
 
 	// 2. Git Worktree 隔离（M6 T5）：仅 git 工作区支持显式隔离请求。
@@ -114,7 +121,7 @@ func (s *SubagentSpawner) spawnOne(ctx context.Context, in taskInput, opts spawn
 			return spawnResult{}, fmt.Errorf("当前工作区未启用 Git worktree，未启动隔离子任务")
 		}
 		if !s.worktrees.SupportsWorkspace(rc.Workspace) {
-			return spawnResult{}, fmt.Errorf("当前 Worktree 管理器不支持会话工作区 %q，未启动隔离子任务", rc.Workspace)
+			return spawnResult{}, fmt.Errorf("当前 Worktree 管理器不支持对话工作区 %q，未启动隔离子任务", rc.Workspace)
 		}
 		taskID := fmt.Sprintf("subtask-%d", time.Now().UnixNano())
 		created, err := s.worktrees.create(ctx, taskID, true)
@@ -168,7 +175,7 @@ func (s *SubagentSpawner) spawnOne(ctx context.Context, in taskInput, opts spawn
 	safePreset.Tools = removeTool(safePreset.Tools, "task")
 	safePreset.Tools = removeTool(safePreset.Tools, "task_batch")
 	// 工作项按 Run 隔离；子智能体使用独立 Run，不能把工作项写进父 Run 的清单。
-	for _, name := range []string{"TaskCreate", "TaskList", "TaskGet", "TaskUpdate"} {
+	for _, name := range []string{"TaskCreate", "TaskList", "TaskGet", "TaskUpdate", "TaskComplete"} {
 		safePreset.Tools = removeTool(safePreset.Tools, name)
 	}
 	if rc.ToolCeilings != nil {
@@ -233,7 +240,7 @@ func (s *SubagentSpawner) spawnOne(ctx context.Context, in taskInput, opts spawn
 	endPayload.Summary = summary
 	s.emit(rc, events.EventSubagentEnd, endPayload)
 
-	return spawnResult{summary: summary, worktreeID: worktreeIDOf(wt)}, nil
+	return spawnResult{summary: summary, worktreeID: worktreeIDOf(wt), err: result.Err}, nil
 }
 
 // worktreeIDOf 取 worktree 登记 ID（无隔离时为空串）。

@@ -14,7 +14,7 @@
 - 创造模式：Agent 经自然语言自生成插件（create → 试运行 → 审批 → 固化），staging 三态生命周期
 - PTC 运行时：`run_program` 工具（goja JS 引擎），模型写程序编排多步工具调用，中间结果不占上下文
 - MCP Host：stdio + SSE/Streamable HTTP，配置兼容 Claude Desktop `mcpServers` 格式，内置发现目录
-- 预设导入导出：单 JSON 文件，支持分享
+- 内嵌运行模式：程序开发者预定义，用户只选择
 
 ### 1.2 明确不做
 
@@ -34,7 +34,7 @@
 
 **D5 MCP 走 eino-ext 官方组件。** `github.com/cloudwego/eino-ext/components/tool/mcp`，stdio 用本地 npx/uvx 启动，HTTP 用 SSE/Streamable。工具命名空间 `mcp__{server}__{tool}`。Server 配置兼容 Claude Desktop 格式（用户可直接抄社区配置）。
 
-**D6 预设导出为单 JSON。** 含 system_prompt/tools/permission_mode/skills/max_iterations；导入时生成新 ID（避免覆盖内置）。
+**D6 运行模式是程序资产。** 定义位于 `internal/agent/presets/*.json`，包含稳定 ID、名称、用途、能力摘要、系统提示词、工具白名单、权限档、技能与迭代上限；经 `go:embed` 随应用发布。用户端只展示名称、用途和能力摘要，不提供 JSON 或内部配置编辑。
 
 ---
 
@@ -48,8 +48,8 @@
 | **T4** | 创造模式 | `creator` 预设 + `create_tool`/`test_tool`/`register_tool` 元工具 + staging 生命周期 + 固化审批 | T2 | E2E：模型生成插件→staging 试运行→审批→固化→后续会话可用 |
 | **T5** | PTC 运行时 | `internal/ptc/`（goja 沙箱 + callTool 桥）、`run_program` 工具 | M2 | E2E：模型写 JS 编排 3 次 file_read，最终只返回汇总；审批链生效 |
 | **T6** | MCP Host | `internal/mcp/`（client manager + eino-ext 适配）、`MCPService`（配置/状态/发现目录） | M2 | E2E：mock MCP server（stdio echo）接入，工具出现且可调用 |
-| **T7** | 预设导入导出 | ConfigService 扩展 + 前端导入导出按钮 | M2 | 导出的 JSON 可导入（新 ID） |
-| **T8** | 前端 | 插件管理页（含 staging 固化确认）、创造模式入口、MCP 管理页（发现目录）、预设导入导出 | T2–T7 | 页面可用，staging 弹层可操作 |
+| **T7** | 内嵌运行模式 | `internal/agent/presets/*.json` + 加载校验 + ConfigService 列表 | M2 | 内置模式随打包加载；数据库影子不覆盖内嵌定义 |
+| **T8** | 前端 | 插件管理页（含 staging 固化确认）、创造模式入口、MCP 管理页（发现目录）、运行模式选择 | T2–T7 | 页面可用，staging 弹层可操作 |
 | **T9** | E2E 验收 | 验收清单 | 全部 | 第 4 章清单通过 |
 
 工作量粗估（1 人）：T2(2d) T3(0.5d) T4(2d) T5(1.5d) T6(2d) T7(0.5d) T8(2d) T9(1d) ≈ **11.5 人日**。
@@ -126,10 +126,12 @@ func (r *Runtime) Run(ctx, program string, callTool bridge) (string, error)
 - 工具注册：Server 连接成功后，其工具以 `mcp__{server}__{tool}` 注册进 tools.Registry（动态增删）；Server 崩溃 → 工具降级移除 + 状态灯变红
 - stdio 子进程管理：超时启动、退出清理（复用 hooks 的进程树杀死）
 
-### 3.5 预设导入导出（T7）
+### 3.5 内嵌运行模式（T7）
 
-- 导出：`ExportPreset(id) → JSON string`（前端触发下载）
-- 导入：`ImportPreset(json) → 新 ID 预设`；校验必填字段；名称冲突自动加后缀
+- 定义：`internal/agent/presets/*.json`，每个文件包含 `schemaVersion`、稳定 `id`、`name`、`description`、`order`、能力摘要与执行配置。
+- 加载：`go:embed` 编译进程序，启动时统一解析、校验、去重并排序；非法定义阻止启动。
+- 运行时：内嵌定义优先；旧 `presets` 表只回退解析已有会话引用的自定义 ID，且不再出现在新选择器。
+- 前端：只读展示名称、用途和能力标签，提供“使用此模式”；不暴露 JSON、工具标识、权限档或迭代上限编辑。
 
 ---
 
@@ -170,10 +172,11 @@ func (r *Runtime) Run(ctx, program string, callTool bridge) (string, error)
 - [x] 发现目录（`TestMCPTemplates`）
 - [ ] 真实社区 MCP Server 连接（需用户机 npx/uvx，人工验证项）
 
-**预设**
+**运行模式**
 
-- [x] 导出 → 导入副本不覆盖（`TestPresetExportImport`）
-- [x] 名称冲突递进 / 缺省值 / 非法输入（`TestImportPresetValidation`）
+- [x] 内嵌清单加载、schema 校验、去重与排序（`TestEmbeddedPresetCatalog`）
+- [x] 内嵌定义优先于数据库影子（`TestResolvePresetPrefersEmbeddedAndSupportsLegacy`）
+- [x] 旧自定义预设只读兼容（`TestListPresetsIncludesLegacyCustomAsReadOnly`）
 
 ---
 
@@ -187,4 +190,4 @@ func (r *Runtime) Run(ctx, program string, callTool bridge) (string, error)
 | MCP 子进程泄漏 | 启动超时 + 健康检查 + 退出清理 + 崩溃自动重启 |
 | staging 目录堆积 | 重启清理 + 单会话上限（如 10 个） |
 | 运行时依赖缺失（python3/node） | 启动时探测可用 runtime，不可用则在插件列表标注 |
-| 预设导入覆盖内置 | 导入必生成新 ID |
+| 旧数据库预设覆盖内置 | 内嵌定义优先；旧表仅只读兼容 |

@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256" role="img" aria-labelledby="title">
+  <title id="title">walle-agent</title>
+  <rect x="8" y="8" width="240" height="240" rx="56" fill="#201B31"/>
+
+  <g id="tracks">
+    <rect x="48" y="157" width="65" height="40" rx="20" fill="#61538D"/>
+    <rect x="143" y="157" width="65" height="40" rx="20" fill="#61538D"/>
+    <path d="M65 173h10m-10 11h10m106-11h10m-10 11h10" fill="none" stroke="#B4A6F6" stroke-width="5" stroke-linecap="round"/>
+  </g>
+
+  <g id="body">
+    <path d="M118 111h20v30h-20z" fill="#534385"/>
+    <path d="M96 129h64l16 13v40a10 10 0 0 1-10 10H90a10 10 0 0 1-10-10v-40z" fill="#6E56F7"/>
+    <path d="M80 181h96v1a10 10 0 0 1-10 10H90a10 10 0 0 1-10-10z" fill="#5B43E3"/>
+    <path d="m107 150 11 10-11 10" fill="none" stroke="#F0EDFE" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+    <path id="cursor" d="M134 170h15" fill="none" stroke="#F0EDFE" stroke-width="6" stroke-linecap="round"/>
+  </g>
+
+  <g id="head" transform="rotate(-7 128 119)">
+    <path d="M74 57h108a22 22 0 0 1 22 22v16a22 22 0 0 1-22 22h-26l-12 5h-32l-12-5H74a22 22 0 0 1-22-22V79a22 22 0 0 1 22-22z" fill="#9D8DF1"/>
+    <rect x="63" y="68" width="130" height="39" rx="15" fill="#2C2852"/>
+    <g id="eyes">
+      <circle cx="98" cy="87.5" r="12" fill="#F0EDFE"/>
+      <circle cx="158" cy="87.5" r="12" fill="#F0EDFE"/>
+      <g id="pupils" fill="#2C2852">
+        <circle cx="100.5" cy="88" r="5.5"/>
+        <circle cx="160.5" cy="88" r="5.5"/>
+      </g>
+    </g>
+  </g>
+</svg>

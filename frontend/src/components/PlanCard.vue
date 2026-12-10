@@ -166,7 +166,7 @@ const statusMessage = computed(() => {
     case 'done':
       return '计划已实施完成。'
     case 'cancelled':
-      return '计划已取消，原会话已恢复普通发送。'
+      return '计划已取消，原对话已恢复普通发送。'
     default:
       return ''
   }

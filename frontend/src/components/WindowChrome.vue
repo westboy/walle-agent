@@ -4,6 +4,17 @@
       <WalleLogo />
       <span class="chrome-name">walle</span>
     </router-link>
+    <button
+      type="button"
+      class="sidebar-toggle"
+      :title="sidebarToggleLabel"
+      :aria-label="sidebarToggleLabel"
+      :aria-expanded="sidebarVisible"
+      aria-controls="conversation-sidebar"
+      @click="toggleSidebar"
+    >
+      <Icon :name="sidebarVisible ? 'sidebar-collapse' : 'sidebar-expand'" />
+    </button>
     <nav class="chrome-menus" aria-label="应用菜单">
       <n-dropdown
         v-for="menu in menus"
@@ -32,14 +43,14 @@
     </nav>
     <div class="chrome-drag" aria-hidden="true"></div>
     <div v-if="!isMac" class="window-controls" role="toolbar" aria-label="窗口控制">
-      <button type="button" class="window-button" title="最小化" aria-label="最小化" @click="minimise">
-        <Icon name="minimize" />
+      <button type="button" class="window-button window-minimize" title="最小化" aria-label="最小化" @click="minimise">
+        <WindowControlIcon name="minimize" />
       </button>
-      <button type="button" class="window-button" :title="maximised ? '还原' : '最大化'" :aria-label="maximised ? '还原' : '最大化'" @click="toggleMaximise">
-        <Icon :name="maximised ? 'restore' : 'maximize'" />
+      <button type="button" class="window-button window-maximize" :title="maximised ? '还原' : '最大化'" :aria-label="maximised ? '还原' : '最大化'" @click="toggleMaximise">
+        <WindowControlIcon :name="maximised ? 'restore' : 'maximize'" />
       </button>
       <button type="button" class="window-button window-close" title="关闭" aria-label="关闭" @click="close">
-        <Icon name="close" />
+        <WindowControlIcon name="close" />
       </button>
     </div>
   </div>
@@ -49,6 +60,7 @@
 import { computed, h, onMounted, onUnmounted, ref, shallowRef } from 'vue'
 import { useMessage } from 'naive-ui'
 import { Browser, Dialogs, Events, System, Window } from '../api'
+import { sidebarVisible, toggleSidebar } from '../composables/useSidebarVisibility'
 import {
   aboutHelpText,
   helpMenuItems,
@@ -65,6 +77,7 @@ import {
   type EditableTarget,
 } from '../composables/useEditMenu'
 import Icon from './Icon.vue'
+import WindowControlIcon from './WindowControlIcon.vue'
 import WalleLogo from './WalleLogo.vue'
 
 type MenuId = 'file' | 'edit' | 'view' | 'help'
@@ -88,15 +101,15 @@ const menus = computed(() => {
       id: 'file' as const,
       label: '文件',
       items: [
-        { key: 'new-conversation', label: '新建会话', disabled: !props.canCreateConversation },
+        { key: 'new-conversation', label: '新建对话', disabled: !props.canCreateConversation },
         { key: 'add-project', label: '添加项目' },
       ],
     },
-    {
-      id: 'edit' as const,
-      label: '编辑',
-      items: editMenuItems(isMac, lastEditableTarget.value),
-    },
+  {
+    id: 'edit' as const,
+    label: '编辑',
+    items: editMenuItems(isMac, lastEditableTarget.value),
+  },
     {
       id: 'view' as const,
       label: '视图',
@@ -190,6 +203,8 @@ function rememberEditableTarget(event: FocusEvent): void {
 function syncEditableSelection(): void {
   if (findEditableTarget(document.activeElement)) selectionVersion.value += 1
 }
+
+const sidebarToggleLabel = computed(() => sidebarVisible.value ? '收起侧边栏 Ctrl+B' : '展开侧边栏 Ctrl+B')
 const maximised = ref(false)
 const unsubscribers: (() => void)[] = []
 
@@ -225,6 +240,7 @@ onUnmounted(() => {
   border-bottom: 1px solid var(--w-color-border);
   user-select: none;
 }
+.window-chrome.is-mac { height: 32px; }
 .chrome-brand {
   height: 100%;
   flex-shrink: 0;
@@ -235,8 +251,27 @@ onUnmounted(() => {
   color: inherit;
   text-decoration: none;
   cursor: pointer;
+  --wails-draggable: no-drag;
 }
 .chrome-name { font-size: 14px; font-weight: 600; }
+.sidebar-toggle {
+  width: 28px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  align-self: center;
+  flex-shrink: 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--w-radius-sm);
+  background: transparent;
+  color: var(--w-color-text-2);
+  cursor: pointer;
+  --wails-draggable: no-drag;
+}
+.sidebar-toggle .w-icon { width: 16px; height: 16px; }
+.sidebar-toggle:hover { background: var(--w-color-surface-2); color: var(--w-color-text); }
+.sidebar-toggle:focus-visible { outline: 1px solid var(--w-color-primary); }
 .chrome-menus {
   display: flex;
   align-items: center;
@@ -264,6 +299,7 @@ onUnmounted(() => {
   flex: 1;
   height: 100%;
   --wails-draggable: drag;
+  --wails-non-client-region: caption;
 }
 .is-mac .chrome-brand { margin-left: var(--w-mac-controls-width); }
 .window-controls { display: flex; height: 100%; }
@@ -279,9 +315,11 @@ onUnmounted(() => {
   font-size: 14px;
   cursor: default;
 }
+.window-minimize { --wails-non-client-region: minimize; }
+.window-maximize { --wails-non-client-region: maximize; }
+.window-close { --wails-non-client-region: close; }
 .window-button:hover { background: var(--w-color-surface-2); }
 .window-button:active { background: var(--w-color-border); }
 .window-button:focus-visible { outline: 2px solid var(--w-color-text); outline-offset: -3px; }
-.window-button .w-icon { stroke-width: 1.6; }
-.window-close:hover, .window-close:active { background: var(--w-color-danger); color: #fff; }
+.window-close:hover, .window-close:active { background: var(--w-color-window-close); color: #fff; }
 </style>

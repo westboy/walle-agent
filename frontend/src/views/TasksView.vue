@@ -70,10 +70,10 @@
 
     <n-modal v-model:show="showCreate" preset="card" style="width: 560px" title="新建任务">
       <n-form label-placement="top" class="create-form">
-        <n-form-item label="目标会话">
-          <n-select v-model:value="form.conversationId" :options="conversationOptions" placeholder="选择会话" />
+        <n-form-item label="目标对话">
+          <n-select v-model:value="form.conversationId" :options="conversationOptions" placeholder="选择对话" />
         </n-form-item>
-        <n-form-item label="执行预设">
+        <n-form-item label="运行模式">
           <n-select v-model:value="form.presetId" :options="presetOptions" placeholder="选择运行模式" />
         </n-form-item>
         <n-form-item label="类型">
@@ -114,7 +114,6 @@ import { useConversationStore } from '@/stores/conversation'
 import { useTaskStore } from '@/stores/task'
 import { useTaskSource } from '@/composables/useTaskSource'
 import { ConfigService, type PresetDTO, type TaskDTO } from '@/api'
-import { approvalModeLabel } from '@/composables/approvalLabels'
 import Icon from '@/components/Icon.vue'
 import PageHeader from '@/components/PageHeader.vue'
 import EmptyState from '@/components/EmptyState.vue'
@@ -135,11 +134,11 @@ const creating = ref(false)
 const form = ref<{ type: string; prompt: string; cron: string; runAt: number | null; conversationId: string | null; presetId: string }>({
   type: 'cron', prompt: '', cron: '0 9 * * *', runAt: null, conversationId: null, presetId: 'standard',
 })
-const conversationOptions = computed(() => convStore.conversations.map((conv) => ({ label: conv.title || '未命名会话', value: conv.id })))
-const presetOptions = computed(() => presets.value.map((preset) => {
-  const access = preset.id === 'plan' ? '只读' : approvalModeLabel(preset.permissionMode)
-  return { label: `${preset.name} · ${access}`, value: preset.id }
-}))
+const conversationOptions = computed(() => convStore.conversations.map((conv) => ({ label: conv.title || '未命名对话', value: conv.id })))
+const presetOptions = computed(() => presets.value
+  .filter((preset) => preset.selectable)
+  .sort((a, b) => a.order - b.order)
+  .map((preset) => ({ label: preset.name, value: preset.id })))
 const canCreate = computed(() => !!form.value.conversationId && !!form.value.prompt.trim()
   && presetOptions.value.some((preset) => preset.value === form.value.presetId)
   && (form.value.type !== 'cron' || !!form.value.cron.trim())
