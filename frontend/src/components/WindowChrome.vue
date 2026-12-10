@@ -10,9 +10,10 @@
         :key="menu.id"
         placement="bottom-start"
         trigger="click"
-        size="small"
+        size="medium"
         :show="openMenu === menu.id"
         :options="menu.items"
+        :render-label="renderMenuLabel"
         @update:show="(show) => updateMenu(menu.id, show)"
         @select="selectMenu"
       >
@@ -21,6 +22,7 @@
           class="chrome-menu-button"
           aria-haspopup="menu"
           :aria-expanded="openMenu === menu.id"
+          @pointerdown="captureEditableTarget"
           @keydown.down.stop.prevent="openMenu = menu.id"
           @keydown.tab="updateMenu(menu.id, false)"
         >
@@ -44,13 +46,28 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, h, onMounted, onUnmounted, ref, shallowRef } from 'vue'
 import { useMessage } from 'naive-ui'
-import { Events, System, Window } from '../api'
+import { Browser, Dialogs, Events, System, Window } from '../api'
+import {
+  aboutHelpText,
+  helpMenuItems,
+  helpRepositoryUrl,
+  shortcutHelpText,
+  type HelpMenuItem,
+} from '../composables/useHelpMenu'
+import {
+  editMenuItems,
+  executeEditCommand,
+  findEditableTarget,
+  isEditCommand,
+  resolveEditableTarget,
+  type EditableTarget,
+} from '../composables/useEditMenu'
 import Icon from './Icon.vue'
 import WalleLogo from './WalleLogo.vue'
 
-type MenuId = 'file' | 'view'
+type MenuId = 'file' | 'edit' | 'view' | 'help'
 type MenuAction = 'new-conversation' | 'add-project' | 'search' | 'chat' | 'tasks' | 'settings' | 'pending-approvals' | 'full-access-runs'
 const props = defineProps<{
   canCreateConversation: boolean
@@ -60,45 +77,119 @@ const props = defineProps<{
 }>()
 
 const message = useMessage()
+const isMac = System.IsMac()
 const openMenu = ref<MenuId | null>(null)
-const menus = computed(() => [
-  {
-    id: 'file' as const,
-    label: '文件',
-    items: [
-      { key: 'new-conversation', label: '新建会话', disabled: !props.canCreateConversation },
-      { key: 'add-project', label: '添加项目' },
-    ],
-  },
-  {
-    id: 'view' as const,
-    label: '视图',
-    items: [
-      { key: 'search', label: '搜索' },
-      { key: 'chat', label: '对话' },
-      { key: 'tasks', label: '自动化' },
-      { key: 'settings', label: '设置' },
-      ...(props.pendingApprovalCount ? [{ key: 'pending-approvals', label: '待审批（' + props.pendingApprovalCount + '）' }] : []),
-      ...(props.hasFullAccessRuns ? [{ key: 'full-access-runs', label: '完全访问权限' }] : []),
-    ],
-  },
-])
+const lastEditableTarget = shallowRef<EditableTarget | null>(null)
+const selectionVersion = ref(0)
+const menus = computed(() => {
+  void selectionVersion.value
+  return [
+    {
+      id: 'file' as const,
+      label: '文件',
+      items: [
+        { key: 'new-conversation', label: '新建会话', disabled: !props.canCreateConversation },
+        { key: 'add-project', label: '添加项目' },
+      ],
+    },
+    {
+      id: 'edit' as const,
+      label: '编辑',
+      items: editMenuItems(isMac, lastEditableTarget.value),
+    },
+    {
+      id: 'view' as const,
+      label: '视图',
+      items: [
+        { key: 'search', label: '搜索' },
+        { key: 'chat', label: '对话' },
+        { key: 'tasks', label: '自动化' },
+        { key: 'settings', label: '设置' },
+        ...(props.pendingApprovalCount ? [{ key: 'pending-approvals', label: '待审批（' + props.pendingApprovalCount + '）' }] : []),
+        ...(props.hasFullAccessRuns ? [{ key: 'full-access-runs', label: '完全访问权限' }] : []),
+      ],
+    },
+    {
+      id: 'help' as const,
+      label: '帮助',
+      items: helpMenuItems(),
+    },
+  ]
+})
+
+function renderMenuLabel(option: { label?: string; shortcut?: string }) {
+  return h('span', {
+    class: 'chrome-menu-label',
+    style: {
+      display: 'flex',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: '24px',
+      width: '100%',
+    },
+  }, [
+    h('span', option.label ?? ''),
+    option.shortcut ? h('span', {
+      class: 'chrome-menu-shortcut',
+      style: { color: 'var(--w-color-text-3)', whiteSpace: 'nowrap' },
+    }, option.shortcut) : null,
+  ])
+}
 
 function updateMenu(id: MenuId, show: boolean): void {
-  if (show) openMenu.value = id
-  else if (openMenu.value === id) openMenu.value = null
+  if (show) {
+    if (id === 'edit' && (!lastEditableTarget.value || !document.contains(lastEditableTarget.value as unknown as Node))) {
+      captureEditableTarget()
+    }
+    openMenu.value = id
+  } else if (openMenu.value === id) {
+    openMenu.value = null
+  }
+}
+
+async function runHelpAction(key: HelpMenuItem['key']): Promise<void> {
+  if (key === 'help-docs') {
+    await Browser.OpenURL(helpRepositoryUrl)
+    return
+  }
+  await Dialogs.Info({
+    Title: key === 'help-shortcuts' ? '键盘快捷键' : '关于 walle',
+    Message: key === 'help-shortcuts' ? shortcutHelpText(isMac) : aboutHelpText(),
+    Buttons: [{ Label: '知道了' }],
+  })
 }
 
 async function selectMenu(key: string | number): Promise<void> {
   openMenu.value = null
   try {
-    await props.menuActions[key as MenuAction]?.()
+    if (key === 'help-docs' || key === 'help-shortcuts' || key === 'help-about') {
+      await runHelpAction(key)
+    } else if (isEditCommand(key)) {
+      await executeEditCommand(key, lastEditableTarget.value)
+    } else {
+      await props.menuActions[key as MenuAction]?.()
+    }
   } catch (cause: unknown) {
     message.error(cause instanceof Error ? cause.message : String(cause))
   }
 }
 
-const isMac = System.IsMac()
+function captureEditableTarget(): void {
+  const composer = document.querySelector('.composer-input textarea')
+  const target = resolveEditableTarget(document.activeElement, composer)
+  if (target) lastEditableTarget.value = target
+}
+
+function rememberEditableTarget(event: FocusEvent): void {
+  if (openMenu.value) return
+  const element = event.target as Element | null
+  if (element?.closest?.('.window-chrome')) return
+  lastEditableTarget.value = findEditableTarget(element)
+}
+
+function syncEditableSelection(): void {
+  if (findEditableTarget(document.activeElement)) selectionVersion.value += 1
+}
 const maximised = ref(false)
 const unsubscribers: (() => void)[] = []
 
@@ -107,6 +198,8 @@ async function toggleMaximise() { await Window.ToggleMaximise() }
 async function close() { await Window.Close() }
 
 onMounted(async () => {
+  document.addEventListener('focusin', rememberEditableTarget)
+  document.addEventListener('selectionchange', syncEditableSelection)
   if (isMac) return
   unsubscribers.push(
     Events.On('common:WindowMaximise', () => { maximised.value = true }),
@@ -115,7 +208,11 @@ onMounted(async () => {
   maximised.value = await Window.IsMaximised()
 })
 
-onUnmounted(() => unsubscribers.forEach((unsubscribe) => unsubscribe()))
+onUnmounted(() => {
+  document.removeEventListener('focusin', rememberEditableTarget)
+  document.removeEventListener('selectionchange', syncEditableSelection)
+  unsubscribers.forEach((unsubscribe) => unsubscribe())
+})
 </script>
 
 <style scoped>
@@ -154,7 +251,7 @@ onUnmounted(() => unsubscribers.forEach((unsubscribe) => unsubscribe()))
   background: transparent;
   color: var(--w-color-text-2);
   font: inherit;
-  font-size: var(--w-font-size-sm);
+  font-size: var(--w-font-size);
   line-height: 1.2;
   cursor: pointer;
 }
