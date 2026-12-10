@@ -58,6 +58,26 @@ func (r *MCPServerRepo) Create(ctx context.Context, s *MCPServer) error {
 	return nil
 }
 
+// Update 用单条 UPDATE 保存配置，避免删除重建在中途丢失原记录。
+func (r *MCPServerRepo) Update(ctx context.Context, s *MCPServer) error {
+	if s.Transport == "" {
+		s.Transport = "stdio"
+	}
+	if s.Status == "" {
+		s.Status = "disconnected"
+	}
+	res, err := r.db.ExecContext(ctx, `UPDATE mcp_servers SET name = ?, transport = ?, command = ?, args = ?, env = ?, url = ?, headers = ?,
+		enabled = ?, status = ?, last_error = ?, tool_count = ? WHERE id = ?`,
+		s.Name, s.Transport, s.Command, s.Args, s.Env, s.URL, s.Headers, s.Enabled, s.Status, s.LastError, s.ToolCount, s.ID)
+	if err != nil {
+		return fmt.Errorf("update mcp server: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 // List 返回全部 Server（按创建时间）。
 func (r *MCPServerRepo) List(ctx context.Context) ([]MCPServer, error) {
 	rows, err := r.db.QueryContext(ctx, mcpServerColumns+` FROM mcp_servers ORDER BY created_at ASC`)

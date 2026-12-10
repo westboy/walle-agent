@@ -194,7 +194,8 @@ async function doImport() {
     importText.value = ''
     await load()
   } catch (e: any) {
-    message.error(`导入失败：${e?.message ?? e}`)
+    await load()
+    message.error(`导入结果：${e?.message ?? e}`)
   } finally {
     importing.value = false
   }

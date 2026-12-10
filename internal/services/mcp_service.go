@@ -3,6 +3,7 @@ package services
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 
 	"walle-agent/internal/lifecycle"
@@ -122,35 +123,37 @@ func (s *MCPService) SaveServer(in MCPServerInput) (*MCPServerDTO, error) {
 		if err != nil {
 			return nil, err
 		}
-		_ = existing
-		// 更新：借 Delete+Create 保持简单（配置量小）
 		if err := s.manager.Disconnect(ctx, sv.ID); err != nil {
 			return nil, err
 		}
-		if err := s.repo.Delete(ctx, sv.ID); err != nil {
-			return nil, err
-		}
-		if err := s.repo.Create(ctx, sv); err != nil {
+		if err := s.repo.Update(ctx, sv); err != nil {
+			if reconnectErr := s.manager.Connect(ctx, existing); reconnectErr != nil {
+				return nil, errors.Join(err, reconnectErr)
+			}
 			return nil, err
 		}
 	}
 
 	// 启用则立即连接
+	var connectErr error
 	if sv.Enabled {
 		if err := s.manager.Connect(ctx, sv); err != nil {
-			s.repo.UpdateStatus(ctx, sv.ID, "error", err.Error(), 0)
+			if statusErr := s.repo.UpdateStatus(ctx, sv.ID, "error", err.Error(), 0); statusErr != nil {
+				return nil, errors.Join(err, statusErr)
+			}
+			connectErr = err
 		}
 	}
 	list, err := s.ListServers()
 	if err != nil {
-		return nil, err
+		return nil, errors.Join(connectErr, err)
 	}
 	for i := range list {
 		if list[i].ID == sv.ID {
-			return &list[i], nil
+			return &list[i], connectErr
 		}
 	}
-	return nil, fmt.Errorf("保存后未找到 Server")
+	return nil, errors.Join(connectErr, fmt.Errorf("保存后未找到 Server"))
 }
 
 // DeleteServer 删除并断开。
@@ -217,6 +220,7 @@ func (s *MCPService) ImportClaudeConfig(configJSON string) (int, error) {
 	}
 
 	imported := 0
+	var importErr error
 	for name, sc := range cfg.MCPServers {
 		transport := "stdio"
 		if sc.URL != "" {
@@ -227,10 +231,16 @@ func (s *MCPService) ImportClaudeConfig(configJSON string) (int, error) {
 			Command: sc.Command, Args: sc.Args, Env: sc.Env,
 			URL: sc.URL, Headers: sc.Headers, Enabled: true,
 		}
-		if _, err := s.SaveServer(in); err != nil {
-			continue // 单个失败不阻断批量导入
+		saved, err := s.SaveServer(in)
+		if err != nil {
+			importErr = errors.Join(importErr, fmt.Errorf("%s: %w", name, err))
 		}
-		imported++
+		if saved != nil {
+			imported++
+		}
+	}
+	if importErr != nil {
+		return imported, fmt.Errorf("导入 %d/%d 个 Server 成功，其余失败: %w", imported, len(cfg.MCPServers), importErr)
 	}
 	return imported, nil
 }

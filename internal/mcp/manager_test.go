@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"walle-agent/internal/storage"
 	"walle-agent/internal/tools"
 
 	"github.com/cloudwego/eino/components/tool"
@@ -77,5 +78,37 @@ func TestRegistryRemove(t *testing.T) {
 	// 白名单解析同步失效
 	if _, err := reg.Resolve([]string{"mcp__srv__x"}); err == nil {
 		t.Fatal("resolve should fail for removed tool")
+	}
+}
+
+func TestRegisterToolsConflictPreservesExistingAndConditionalRemove(t *testing.T) {
+	registry := tools.NewRegistry()
+	original := &fakeInvokable{name: "original"}
+	if err := registry.Register(tools.Entry{Name: "mcp__same__x", Identity: "original", Tool: original, Risk: tools.RiskMedium}); err != nil {
+		t.Fatal(err)
+	}
+	manager := NewManager(nil, registry)
+	server := &storage.MCPServer{Name: "same"}
+	if _, err := manager.registerTools(context.Background(), server, []tool.BaseTool{&fakeInvokable{name: "x"}}); err == nil {
+		t.Fatal("same namespace must fail instead of replacing the existing tool")
+	}
+	current, _ := registry.Get("mcp__same__x")
+	if current.Tool != original {
+		t.Fatal("failed registration replaced the existing tool")
+	}
+
+	registry.Remove("mcp__same__x")
+	entries, err := manager.registerTools(context.Background(), server, []tool.BaseTool{&fakeInvokable{name: "x"}})
+	if err != nil {
+		t.Fatalf("register after conflict cleanup: %v", err)
+	}
+	other := &fakeInvokable{name: "other"}
+	if err := registry.Register(tools.Entry{Name: "mcp__same__x", Identity: "other", Tool: other, Risk: tools.RiskMedium}); err != nil {
+		t.Fatal(err)
+	}
+	manager.unregisterTools(&ServerConn{Tools: entries})
+	current, _ = registry.Get("mcp__same__x")
+	if current.Tool != other {
+		t.Fatal("old connection removed a newer tool registration")
 	}
 }

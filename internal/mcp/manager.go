@@ -6,6 +6,7 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"sync"
@@ -28,7 +29,8 @@ const ToolPrefix = "mcp__"
 
 // ToolRegistrar 工具注册门面（避免 mcp 包依赖具体装配）。
 type ToolRegistrar interface {
-	Register(e tools.Entry) error
+	RegisterUniqueBatch(entries []tools.Entry) error
+	RemoveEntry(snapshot tools.Entry)
 	Names() []string
 }
 
@@ -36,7 +38,7 @@ type ToolRegistrar interface {
 type ServerConn struct {
 	Config *storage.MCPServer
 	Client client.MCPClient
-	Tools  []tool.BaseTool
+	Tools  []tools.Entry
 }
 
 // Manager MCP Host 管理器。
@@ -108,26 +110,26 @@ func (m *Manager) Connect(ctx context.Context, s *storage.MCPServer) error {
 		return fmt.Errorf("get tools: %w", err)
 	}
 
-	conn := &ServerConn{Config: s, Client: cli}
-	for _, tl := range einoTools {
-		info, err := tl.Info(ctx)
-		if err != nil {
-			continue
-		}
-		prefixed := ToolPrefix + s.Name + "__" + info.Name
-		wrapped := &namespacedTool{InvokableTool: tl.(tool.InvokableTool), name: prefixed, origName: info.Name}
-		risk := tools.RiskMedium // MCP 工具默认中风险：首次审批
-		if err := m.toolReg.Register(tools.Entry{Name: prefixed, Risk: risk, Tool: wrapped}); err != nil {
-			log.Printf("[mcp] register %s failed: %v", prefixed, err)
-			continue
-		}
-		conn.Tools = append(conn.Tools, wrapped)
+	m.mu.RLock()
+	old := m.conns[s.ID]
+	m.mu.RUnlock()
+	if old != nil {
+		m.unregisterTools(old)
 	}
+	registered, err := m.registerTools(ctx, s, einoTools)
+	if err != nil {
+		if old != nil {
+			if restoreErr := m.toolReg.RegisterUniqueBatch(old.Tools); restoreErr != nil {
+				err = errors.Join(err, restoreErr)
+			}
+		}
+		cli.Close()
+		return err
+	}
+	conn := &ServerConn{Config: s, Client: cli, Tools: registered}
 
 	m.mu.Lock()
-	// 重连先清理旧工具
-	if old, ok := m.conns[s.ID]; ok {
-		m.unregisterTools(old)
+	if old != nil {
 		old.Client.Close()
 	}
 	m.conns[s.ID] = conn
@@ -136,6 +138,27 @@ func (m *Manager) Connect(ctx context.Context, s *storage.MCPServer) error {
 	m.repo.UpdateStatus(ctx, s.ID, "connected", "", len(conn.Tools))
 	log.Printf("[mcp] server %s connected: %d tools", s.Name, len(conn.Tools))
 	return nil
+}
+
+func (m *Manager) registerTools(ctx context.Context, server *storage.MCPServer, einoTools []tool.BaseTool) ([]tools.Entry, error) {
+	entries := make([]tools.Entry, 0, len(einoTools))
+	for _, tl := range einoTools {
+		info, err := tl.Info(ctx)
+		if err != nil {
+			return nil, err
+		}
+		invokable, ok := tl.(tool.InvokableTool)
+		if !ok {
+			return nil, fmt.Errorf("MCP 工具 %q 不支持直接调用", info.Name)
+		}
+		prefixed := ToolPrefix + server.Name + "__" + info.Name
+		wrapped := &namespacedTool{InvokableTool: invokable, name: prefixed, origName: info.Name}
+		entries = append(entries, tools.Entry{Name: prefixed, Identity: prefixed, Risk: tools.RiskMedium, Tool: wrapped})
+	}
+	if err := m.toolReg.RegisterUniqueBatch(entries); err != nil {
+		return nil, err
+	}
+	return entries, nil
 }
 
 // Disconnect 断开并注销工具。
@@ -154,15 +177,10 @@ func (m *Manager) Disconnect(ctx context.Context, serverID string) error {
 	return nil
 }
 
-// unregisterTools 从工具门面移除 Server 的工具（Registry.Remove）。
+// unregisterTools 只移除与当前注册快照完全匹配的工具，避免误删后续同名注册。
 func (m *Manager) unregisterTools(conn *ServerConn) {
-	if r, ok := m.toolReg.(interface{ Remove(name string) }); ok {
-		for _, tl := range conn.Tools {
-			info, _ := tl.Info(context.Background())
-			if info != nil {
-				r.Remove(info.Name)
-			}
-		}
+	for _, entry := range conn.Tools {
+		m.toolReg.RemoveEntry(entry)
 	}
 }
 
