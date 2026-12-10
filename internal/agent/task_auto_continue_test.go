@@ -64,7 +64,7 @@ func newAutoTaskHarness(t *testing.T, factory func() func(string, string) (model
 	if err := conversations.Create(context.Background(), conversation); err != nil {
 		t.Fatal(err)
 	}
-	manager := workitem.NewManager(storage.NewWorkItemRepo(db), bus)
+	manager := workitem.NewManager(storage.NewWorkItemRepo(db, testTaskPolicy()), bus)
 	registry := tools.NewRegistry()
 	create, _ := builtin.NewTaskCreate(manager)
 	list, _ := builtin.NewTaskList(manager)
@@ -94,7 +94,7 @@ func newAutoTaskHarness(t *testing.T, factory func() func(string, string) (model
 		t.Fatal(err)
 	}
 	h := &autoTaskHarness{
-		conversation: conversation, taskRepo: storage.NewConversationTaskRepo(db), runRepo: storage.NewRunRepo(db), bus: bus,
+		conversation: conversation, taskRepo: storage.NewConversationTaskRepo(db, testTaskPolicy()), runRepo: storage.NewRunRepo(db, testTaskPolicy()), bus: bus,
 		preset: &Preset{ID: "auto-task", Tools: []string{"TaskCreate", "TaskList", "TaskUpdate", "TaskComplete"}, PermissionMode: tools.PermAuto, MaxIterations: 3},
 	}
 	h.engine = NewEngine(EngineDeps{

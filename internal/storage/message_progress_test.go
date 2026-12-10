@@ -35,7 +35,7 @@ func prepareProgressFixture(t *testing.T, db *DB, fullAccess bool) *messageProgr
 	if err := NewConversationRepo(db).Create(ctx, conversation); err != nil {
 		t.Fatal(err)
 	}
-	runs := NewRunRepo(db)
+	runs := NewRunRepo(db, testTaskPolicy())
 	input := PrepareRunInput{ConversationID: conversation.ID, Content: "说明工具进度", ProgressVersion: ProgressVersionOrdered,
 		WorkspaceMode: conversation.WorkspaceMode, WorkspacePath: conversation.WorkspacePath}
 	if fullAccess {
@@ -251,7 +251,7 @@ func TestMessageProgressRecoversAsOneFinalSnapshotWithoutDiagnostics(t *testing.
 		t.Fatal(err)
 	}
 	defer reopened.Close()
-	f.db, f.runs, f.messages = reopened, NewRunRepo(reopened), NewMessageRepo(reopened)
+	f.db, f.runs, f.messages = reopened, NewRunRepo(reopened, testTaskPolicy()), NewMessageRepo(reopened)
 	if n, err := f.messages.MarkStreamingInterrupted(ctx); n != 0 || err != nil {
 		t.Fatalf("ordered message closed before its Run: %d, %v", n, err)
 	}
@@ -342,7 +342,7 @@ func TestMessageProgressSuccessRequiresMatchingOperationReceipt(t *testing.T) {
 	ctx := context.Background()
 	f := newMessageProgressFixture(t)
 	other := prepareProgressFixture(t, f.db, false)
-	work := NewWorkItemRepo(f.db)
+	work := NewWorkItemRepo(f.db, testTaskPolicy())
 	begin := func(owner ProgressOwner) *TaskOperation {
 		operation, err := work.BeginOperation(ctx, TaskOperationInput{ConversationID: owner.ConversationID, RunID: owner.RunID,
 			OperationKey: "fixture-write", ToolName: "file_write", ToolIdentity: "builtin:file_write"})
@@ -407,7 +407,7 @@ func TestMessageProgressSuccessRequiresMatchingOperationReceipt(t *testing.T) {
 func TestMessageProgressCreatedOnPlanClaimAndCascadeScoped(t *testing.T) {
 	ctx := context.Background()
 	f := newMessageProgressFixture(t)
-	plans := NewPlanRepo(f.db)
+	plans := NewPlanRepo(f.db, testTaskPolicy())
 	plan := &Plan{ConversationID: f.owner.ConversationID, Status: PlanDraft}
 	if err := plans.Create(ctx, plan); err != nil {
 		t.Fatal(err)

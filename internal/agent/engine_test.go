@@ -12,6 +12,7 @@ import (
 	"walle-agent/internal/events"
 	"walle-agent/internal/storage"
 	"walle-agent/internal/tools"
+	"walle-agent/internal/workitem"
 
 	"github.com/cloudwego/eino/components/model"
 	"github.com/cloudwego/eino/schema"
@@ -34,6 +35,10 @@ func (f *fakeChatModel) BindTools(tools []*schema.ToolInfo) error { return nil }
 
 func (f *fakeChatModel) WithTools(tools []*schema.ToolInfo) (model.ToolCallingChatModel, error) {
 	return f, nil
+}
+
+func testTaskPolicy() storage.TaskPolicy {
+	return storage.TaskPolicy{Terminal: workitem.DecideTaskTerminal, Operation: workitem.DecideTaskOperation}
 }
 
 func newTestEnv(t *testing.T) (*eventbus.Bus, *storage.DB) {
@@ -204,7 +209,7 @@ func TestLegacyTextPersistenceFailureDoesNotReportDone(t *testing.T) {
 	bus, db := newTestEnv(t)
 	conversations := storage.NewConversationRepo(db)
 	messages := storage.NewMessageRepo(db)
-	runs := storage.NewRunRepo(db)
+	runs := storage.NewRunRepo(db, testTaskPolicy())
 	controlled := &controlledTextModel{started: make(chan struct{}), release: make(chan struct{})}
 	engine := NewEngine(EngineDeps{
 		Bus: bus, ConvRepo: conversations, MsgRepo: messages, RunRepo: runs, ToolReg: tools.NewRegistry(),

@@ -8,21 +8,79 @@ import (
 	"time"
 )
 
-func eligibleForTaskAtStop(reason RunStopReason) bool {
-	switch reason {
-	case RunStopIterationLimit, RunStopTemporaryFailure, RunStopUserCancelled, RunStopInterrupted, RunStopScopeChanged,
-		RunStopUnknownEffect, RunStopAuthorizationExpired, RunStopAuthorizationRevoked:
-		return true
-	default:
-		return false
-	}
+// TaskTerminalFacts 是一次执行收尾时已由仓储核实的事务内事实。
+type TaskTerminalFacts struct {
+	TaskLinked              bool
+	CanAdopt                bool
+	RunStatus               string
+	RunSource               string
+	TaskSource              string
+	StopReason              RunStopReason
+	UnknownEffect           bool
+	CheckpointUnavailable   bool
+	CompletionRecorded      bool
+	CompletionEvidenceReady bool
 }
 
-func finishTaskAttempt(ctx context.Context, tx *sql.Tx, run *Run, status string, stop RunStopReason,
+// TaskTerminalDecision 只描述领域终态，不包含 SQL 或提交行为。
+type TaskTerminalDecision struct {
+	State         ConversationTaskState
+	StopReason    RunStopReason
+	ClearBaseline bool
+}
+
+// TaskTerminalPolicy 在事务内提供纯任务终态决策。
+type TaskTerminalPolicy func(TaskTerminalFacts) TaskTerminalDecision
+
+// TaskOperationTransition 描述工具回执或用户核验请求的当前事实。
+type TaskOperationTransition struct {
+	From, To                    TaskOperationStatus
+	UserResolution              bool
+	SameEvidence                bool
+	AcceptedFailure, Superseded bool
+	UnknownEffect               bool
+	TaskStopReason              RunStopReason
+}
+
+// TaskOperationDecision 描述操作转换、幂等性、失败结算及任务恢复决定。
+type TaskOperationDecision struct {
+	Allowed, Idempotent      bool
+	AcceptFailure, Supersede bool
+	ResumeTask               bool
+}
+
+// TaskOperationPolicy 在事务内提供纯操作结果转换决策。
+type TaskOperationPolicy func(TaskOperationTransition) TaskOperationDecision
+
+// TaskPolicy 聚合任务收尾与操作结果政策，避免存储层反向依赖领域包。
+type TaskPolicy struct {
+	Terminal  TaskTerminalPolicy
+	Operation TaskOperationPolicy
+}
+
+// ErrTaskPolicyRequired 表示真正需要任务决策时缺少应用装配的政策。
+var ErrTaskPolicyRequired = errors.New("任务状态政策未配置")
+
+func selectTaskPolicy(policies []TaskPolicy) TaskPolicy {
+	if len(policies) == 0 {
+		return TaskPolicy{}
+	}
+	return policies[0]
+}
+
+func finishTaskAttempt(policy TaskTerminalPolicy, ctx context.Context, tx *sql.Tx, run *Run, status string, stop RunStopReason,
 	checkpointInput *TaskCheckpointInput, now time.Time, checkpointUnavailable bool,
 ) error {
+	canAdopt := run.Status == RunRunning && run.UserMessageID != ""
+	if run.ConversationTaskID == "" && !canAdopt {
+		return nil
+	}
+	if policy == nil {
+		return ErrTaskPolicyRequired
+	}
 	if run.ConversationTaskID == "" {
-		if !eligibleForTaskAtStop(stop) || run.Status != RunRunning || run.UserMessageID == "" {
+		decision := policy(TaskTerminalFacts{CanAdopt: true, RunStatus: status, RunSource: run.Source, StopReason: stop})
+		if decision.State == "" {
 			return nil
 		}
 		if _, err := ensureActiveTask(ctx, tx, run); err != nil {
@@ -45,31 +103,27 @@ func finishTaskAttempt(ctx context.Context, tx *sql.Tx, run *Run, status string,
 	if err != nil {
 		return err
 	}
-	state := ConversationTaskReady
-	if checkpointUnavailable && !unknown {
-		stop = RunStopScopeChanged
+	facts := TaskTerminalFacts{
+		TaskLinked: true, RunStatus: status, RunSource: run.Source, TaskSource: task.Source,
+		StopReason: stop, UnknownEffect: unknown, CheckpointUnavailable: checkpointUnavailable,
 	}
-	if unknown || stop == RunStopScopeChanged {
-		state = ConversationTaskNeedsReview
-		if unknown && stop != RunStopScopeChanged {
-			stop = RunStopUnknownEffect
-		}
-	} else if run.Source == RunSourcePlanGeneration && status == RunDone {
-		state = ConversationTaskAwaitingPlan
-	} else if status == RunDone && (task.Source == ConversationTaskSourceChat || task.Source == ConversationTaskSourceLegacy) {
+	if !unknown && stop != RunStopScopeChanged && !checkpointUnavailable && status == RunDone &&
+		(task.Source == ConversationTaskSourceChat || task.Source == ConversationTaskSourceLegacy) {
 		completion, err := getTaskCompletion(ctx, tx, task.ID, run.ID)
 		if err != nil && !errors.Is(err, ErrNotFound) {
 			return err
 		}
 		if err == nil && strings.TrimSpace(completion.Summary) != "" {
-			ready, err := taskHasCompletionEvidence(ctx, tx, task)
+			facts.CompletionRecorded = true
+			facts.CompletionEvidenceReady, err = taskHasCompletionEvidence(ctx, tx, task)
 			if err != nil {
 				return err
 			}
-			if ready {
-				state = ConversationTaskCompleted
-			}
 		}
+	}
+	decision := policy(facts)
+	if decision.State == "" {
+		return ErrTaskConflict
 	}
 	if err := bumpTaskRevision(ctx, tx, task, now); err != nil {
 		return err
@@ -81,7 +135,7 @@ func finishTaskAttempt(ctx context.Context, tx *sql.Tx, run *Run, status string,
 		}
 		checkpointInput = &TaskCheckpointInput{Step: "attempt_finished", Summary: "保留已提交的工作项修订和可核验操作结果", OperationIDs: ids}
 	}
-	if unknown || stop == RunStopScopeChanged {
+	if decision.ClearBaseline {
 		previous := *checkpointInput
 		previous.BaselineDigest = ""
 		checkpointInput = &previous
@@ -90,7 +144,7 @@ func finishTaskAttempt(ctx context.Context, tx *sql.Tx, run *Run, status string,
 		return err
 	}
 	result, err := tx.ExecContext(ctx, `UPDATE conversation_tasks SET state = ?, stop_reason = ?, active_run_id = NULL
-		WHERE id = ? AND active_run_id = ? AND revision = ?`, state, stop, task.ID, run.ID, task.Revision)
+		WHERE id = ? AND active_run_id = ? AND revision = ?`, decision.State, decision.StopReason, task.ID, run.ID, task.Revision)
 	if err != nil {
 		return err
 	}
@@ -171,7 +225,7 @@ func (r *ConversationTaskRepo) RecoverInterrupted(ctx context.Context) (int64, e
 		if stop == "" {
 			stop = RunStopInterrupted
 		}
-		if err := finishTaskAttempt(ctx, tx, run, run.Status, stop, nil, now, false); err != nil {
+		if err := finishTaskAttempt(r.taskPolicy.Terminal, ctx, tx, run, run.Status, stop, nil, now, false); err != nil {
 			return 0, err
 		}
 	}

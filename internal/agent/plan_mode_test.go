@@ -60,7 +60,7 @@ func TestEnginePlanModeUsesFixedReadOnlyWhitelist(t *testing.T) {
 	bus, db := newTestEnv(t)
 	conversations := storage.NewConversationRepo(db)
 	messages := storage.NewMessageRepo(db)
-	runs := storage.NewRunRepo(db)
+	runs := storage.NewRunRepo(db, testTaskPolicy())
 	workspaceDir := t.TempDir()
 	conversation := &storage.Conversation{
 		Title: "计划", ModelID: MakeModelRef("p", "m"), PresetID: "standard",
@@ -116,7 +116,7 @@ func TestEnginePlanModeRejectsUnboundWorkspaceBeforePreparation(t *testing.T) {
 	bus, db := newTestEnv(t)
 	conversations := storage.NewConversationRepo(db)
 	messages := storage.NewMessageRepo(db)
-	runs := storage.NewRunRepo(db)
+	runs := storage.NewRunRepo(db, testTaskPolicy())
 	conversation := &storage.Conversation{Title: "未绑定", ModelID: MakeModelRef("p", "m"), WorkspaceMode: storage.WorkspaceUnbound}
 	if err := conversations.Create(context.Background(), conversation); err != nil {
 		t.Fatal(err)
@@ -150,7 +150,7 @@ func TestEnginePlanModeBlocksExecutableHooksBeforeModelAndHook(t *testing.T) {
 			bus, db := newTestEnv(t)
 			conversations := storage.NewConversationRepo(db)
 			messages := storage.NewMessageRepo(db)
-			runs := storage.NewRunRepo(db)
+			runs := storage.NewRunRepo(db, testTaskPolicy())
 			workspaceDir := t.TempDir()
 			hookDir := t.TempDir()
 			marker := filepath.Join(t.TempDir(), "hook-ran")
@@ -227,7 +227,7 @@ func TestRunPreparedCannotBypassPlanMode(t *testing.T) {
 	bus, db := newTestEnv(t)
 	conversations := storage.NewConversationRepo(db)
 	messages := storage.NewMessageRepo(db)
-	runs := storage.NewRunRepo(db)
+	runs := storage.NewRunRepo(db, testTaskPolicy())
 	workspaceDir := t.TempDir()
 	conversation := &storage.Conversation{Title: "预准备计划", ModelID: MakeModelRef("p", "m"), WorkspaceMode: storage.WorkspaceBound, WorkspacePath: workspaceDir}
 	if err := conversations.Create(context.Background(), conversation); err != nil {

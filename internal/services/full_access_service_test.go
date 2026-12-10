@@ -69,7 +69,7 @@ func newFullAccessFixture(t *testing.T, server http.HandlerFunc) *fullAccessFixt
 		t.Fatal(err)
 	}
 	convRepo, msgRepo := storage.NewConversationRepo(db), storage.NewMessageRepo(db)
-	projectRepo, planRepo, runRepo := storage.NewProjectRepo(db), storage.NewPlanRepo(db), storage.NewRunRepo(db)
+	projectRepo, planRepo, runRepo := storage.NewProjectRepo(db), storage.NewPlanRepo(db, testTaskPolicy()), storage.NewRunRepo(db, testTaskPolicy())
 	manager := workspace.NewManager(projectRepo, convRepo)
 	root := filepath.Join(t.TempDir(), "project")
 	if err := os.Mkdir(root, 0o755); err != nil {
@@ -93,7 +93,7 @@ func newFullAccessFixture(t *testing.T, server http.HandlerFunc) *fullAccessFixt
 	}
 	bus, life := eventbus.New(128), lifecycle.New()
 	resolver := workspace.NewResolver(convRepo, root)
-	workItems, taskRepo := storage.NewWorkItemRepo(db), storage.NewConversationTaskRepo(db)
+	workItems, taskRepo := storage.NewWorkItemRepo(db, testTaskPolicy()), storage.NewConversationTaskRepo(db, testTaskPolicy())
 	engine := agent.NewEngine(agent.EngineDeps{
 		Bus: bus, Registry: registry, ConvRepo: convRepo, MsgRepo: msgRepo, RunRepo: runRepo,
 		ToolReg: toolsRegistry, Approval: tools.NewApprovalManager(bus), Resolver: resolver, Lifecycle: life,

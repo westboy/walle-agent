@@ -84,7 +84,7 @@ func TestRunUsageObservesActualFailoverAttemptsWithOneLogicalRequest(t *testing.
 	usageRepo := storage.NewUsageRepo(db)
 	engine := NewEngine(EngineDeps{
 		Bus: bus, Registry: registry, ConvRepo: conversations, MsgRepo: storage.NewMessageRepo(db),
-		RunRepo: storage.NewRunRepo(db), UsageRepo: usageRepo, ToolReg: tools.NewRegistry(), Settings: settings,
+		RunRepo: storage.NewRunRepo(db, testTaskPolicy()), UsageRepo: usageRepo, ToolReg: tools.NewRegistry(), Settings: settings,
 	})
 	eventCh, unsubscribe := bus.Subscribe("chat:event")
 	defer unsubscribe()
@@ -162,7 +162,7 @@ func TestFallbackCompressionMetersAuthorizedSummaryAndKeepsToolPairs(t *testing.
 	if err := settings.Set(ctx, settingContextKeepTurns, "1"); err != nil {
 		t.Fatal(err)
 	}
-	runs := storage.NewRunRepo(db)
+	runs := storage.NewRunRepo(db, testTaskPolicy())
 	usage := storage.NewUsageRepo(db)
 	prepared, err := runs.Prepare(ctx, storage.PrepareRunInput{ConversationID: conversation.ID, Content: "继续"})
 	if err != nil {
@@ -233,7 +233,7 @@ func TestGoalJudgeUsageKeepsCompletedWorkRunOwnership(t *testing.T) {
 	usage := storage.NewUsageRepo(db)
 	engine := NewEngine(EngineDeps{
 		Bus: bus, Registry: registry, ConvRepo: conversations, MsgRepo: storage.NewMessageRepo(db),
-		RunRepo: storage.NewRunRepo(db), UsageRepo: usage, ToolReg: tools.NewRegistry(),
+		RunRepo: storage.NewRunRepo(db, testTaskPolicy()), UsageRepo: usage, ToolReg: tools.NewRegistry(),
 	})
 	goals := storage.NewGoalRepo(db)
 	goalEngine := NewGoalEngine(engine, goals, nil)

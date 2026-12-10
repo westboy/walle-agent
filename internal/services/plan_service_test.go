@@ -18,12 +18,17 @@ import (
 	"walle-agent/internal/plan"
 	"walle-agent/internal/storage"
 	"walle-agent/internal/tools"
+	"walle-agent/internal/workitem"
 	"walle-agent/internal/workspace"
 
 	"github.com/cloudwego/eino/components/model"
 	"github.com/cloudwego/eino/components/tool/utils"
 	"github.com/cloudwego/eino/schema"
 )
+
+func testTaskPolicy() storage.TaskPolicy {
+	return storage.TaskPolicy{Terminal: workitem.DecideTaskTerminal, Operation: workitem.DecideTaskOperation}
+}
 
 const validPlanJSON = `{
 	"goal":"交付测试功能",
@@ -145,8 +150,8 @@ func newPlanServiceFixture(t *testing.T, fakeModel *planServiceModel) *planServi
 	bus := eventbus.New(512)
 	convRepo := storage.NewConversationRepo(db)
 	msgRepo := storage.NewMessageRepo(db)
-	planRepo := storage.NewPlanRepo(db)
-	runRepo := storage.NewRunRepo(db)
+	planRepo := storage.NewPlanRepo(db, testTaskPolicy())
+	runRepo := storage.NewRunRepo(db, testTaskPolicy())
 	providerRepo := storage.NewProviderRepo(db)
 	workspaceDir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(workspaceDir, "a.txt"), []byte("alpha"), 0o644); err != nil {

@@ -83,7 +83,7 @@ func TestTaskContinuationUsesDurableFactsAndDoesNotReplayFileWrite(t *testing.T)
 	if err := conversations.Create(ctx, conversation); err != nil {
 		t.Fatal(err)
 	}
-	manager := workitem.NewManager(storage.NewWorkItemRepo(db), bus)
+	manager := workitem.NewManager(storage.NewWorkItemRepo(db, testTaskPolicy()), bus)
 	create, err := builtin.NewTaskCreate(manager)
 	if err != nil {
 		t.Fatal(err)
@@ -117,8 +117,8 @@ func TestTaskContinuationUsesDurableFactsAndDoesNotReplayFileWrite(t *testing.T)
 	if err := registry.Register(tools.Entry{Name: "file_write", Risk: tools.RiskHigh, Effect: tools.EffectReported, Tool: write}); err != nil {
 		t.Fatal(err)
 	}
-	runRepo := storage.NewRunRepo(db)
-	taskRepo := storage.NewConversationTaskRepo(db)
+	runRepo := storage.NewRunRepo(db, testTaskPolicy())
+	taskRepo := storage.NewConversationTaskRepo(db, testTaskPolicy())
 	var models int
 	var continuationItemID string
 	engine := NewEngine(EngineDeps{

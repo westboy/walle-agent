@@ -128,7 +128,7 @@ func TestRunOnceReturnsCancellation(t *testing.T) {
 	bus := eventbus.New(32)
 	conversations := storage.NewConversationRepo(db)
 	messages := storage.NewMessageRepo(db)
-	runs := storage.NewRunRepo(db)
+	runs := storage.NewRunRepo(db, testTaskPolicy())
 	streamModel := &cancelRunModel{started: make(chan struct{})}
 	engine := agent.NewEngine(agent.EngineDeps{
 		Bus: bus, ConvRepo: conversations, MsgRepo: messages, RunRepo: runs, ToolReg: tools.NewRegistry(),

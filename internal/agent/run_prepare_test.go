@@ -18,7 +18,7 @@ func TestEnginePreparesRunAndMessagesAtomically(t *testing.T) {
 	bus, db := newTestEnv(t)
 	conversations := storage.NewConversationRepo(db)
 	messages := storage.NewMessageRepo(db)
-	runs := storage.NewRunRepo(db)
+	runs := storage.NewRunRepo(db, testTaskPolicy())
 	conversation := &storage.Conversation{Title: "事务会话", ModelID: MakeModelRef("p", "m")}
 	if err := conversations.Create(context.Background(), conversation); err != nil {
 		t.Fatal(err)
@@ -67,7 +67,7 @@ func TestEnginePreparationFailureStartsNoModel(t *testing.T) {
 	bus, db := newTestEnv(t)
 	conversations := storage.NewConversationRepo(db)
 	messages := storage.NewMessageRepo(db)
-	runs := storage.NewRunRepo(db)
+	runs := storage.NewRunRepo(db, testTaskPolicy())
 	conversation := &storage.Conversation{Title: "失败会话", ModelID: MakeModelRef("p", "m")}
 	if err := conversations.Create(context.Background(), conversation); err != nil {
 		t.Fatal(err)
@@ -103,7 +103,7 @@ func TestRunPreparedUsesExistingRunWithoutCreatingMessages(t *testing.T) {
 	bus, db := newTestEnv(t)
 	conversations := storage.NewConversationRepo(db)
 	messages := storage.NewMessageRepo(db)
-	runs := storage.NewRunRepo(db)
+	runs := storage.NewRunRepo(db, testTaskPolicy())
 	conversation := &storage.Conversation{Title: "预准备会话", ModelID: MakeModelRef("p", "m")}
 	if err := conversations.Create(context.Background(), conversation); err != nil {
 		t.Fatal(err)

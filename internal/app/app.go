@@ -118,12 +118,13 @@ func recoverInterrupted(ctx context.Context, db *storage.DB) error {
 	} else if n > 0 {
 		log.Printf("[walle] paused %d interrupted goals", n)
 	}
-	if n, err := storage.NewRunRepo(db).RecoverInterrupted(ctx); err != nil {
+	taskPolicy := storage.TaskPolicy{Terminal: workitem.DecideTaskTerminal, Operation: workitem.DecideTaskOperation}
+	if n, err := storage.NewRunRepo(db, taskPolicy).RecoverInterrupted(ctx); err != nil {
 		return fmt.Errorf("recover interrupted runs: %w", err)
 	} else if n > 0 {
 		log.Printf("[walle] interrupted %d unfinished runs", n)
 	}
-	planRepo := storage.NewPlanRepo(db)
+	planRepo := storage.NewPlanRepo(db, taskPolicy)
 	if n, err := planRepo.RecoverInterrupted(ctx); err != nil {
 		return fmt.Errorf("recover interrupted plans: %w", err)
 	} else if n > 0 {
@@ -134,7 +135,7 @@ func recoverInterrupted(ctx context.Context, db *storage.DB) error {
 	} else if n > 0 {
 		log.Printf("[walle] synchronized %d confirmed plans from recovered runs", n)
 	}
-	if n, err := storage.NewConversationTaskRepo(db).RecoverInterrupted(ctx); err != nil {
+	if n, err := storage.NewConversationTaskRepo(db, taskPolicy).RecoverInterrupted(ctx); err != nil {
 		return fmt.Errorf("recover interrupted conversation tasks: %w", err)
 	} else if n > 0 {
 		log.Printf("[walle] reconciled %d interrupted conversation tasks", n)
@@ -230,13 +231,14 @@ func New(opts Options) (*App, error) {
 	approval := tools.NewApprovalManager(bus)
 	convRepo := storage.NewConversationRepo(db)
 	msgRepo := storage.NewMessageRepo(db)
-	planRepo := storage.NewPlanRepo(db)
+	taskPolicy := storage.TaskPolicy{Terminal: workitem.DecideTaskTerminal, Operation: workitem.DecideTaskOperation}
+	planRepo := storage.NewPlanRepo(db, taskPolicy)
 	runRepo := storage.NewRunRepo(db)
 	projectRepo := storage.NewProjectRepo(db)
 	workspaceManager := workspacepkg.NewManager(projectRepo, convRepo)
 	workspaceResolver := workspacepkg.NewResolver(convRepo, workspace)
-	conversationTaskRepo := storage.NewConversationTaskRepo(db)
-	workItemRepo := storage.NewWorkItemRepo(db)
+	conversationTaskRepo := storage.NewConversationTaskRepo(db, taskPolicy)
+	workItemRepo := storage.NewWorkItemRepo(db, taskPolicy)
 	workItemMgr := workitem.NewManager(workItemRepo, bus)
 	a.convRepo = convRepo
 	a.msgRepo = msgRepo

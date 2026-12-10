@@ -36,9 +36,9 @@ func TestEnginePersistsProviderFailureCodeAndRecoveryProjection(t *testing.T) {
 			if err := conversations.Create(ctx, conversation); err != nil {
 				t.Fatal(err)
 			}
-			runRepo := storage.NewRunRepo(db)
-			taskRepo := storage.NewConversationTaskRepo(db)
-			manager := workitem.NewManager(storage.NewWorkItemRepo(db), bus)
+			runRepo := storage.NewRunRepo(db, testTaskPolicy())
+			taskRepo := storage.NewConversationTaskRepo(db, testTaskPolicy())
+			manager := workitem.NewManager(storage.NewWorkItemRepo(db, testTaskPolicy()), bus)
 			engine := NewEngine(EngineDeps{
 				Bus: bus, ConvRepo: conversations, MsgRepo: storage.NewMessageRepo(db), RunRepo: runRepo,
 				WorkTasks: manager, TaskRepo: taskRepo, ToolReg: tools.NewRegistry(), Approval: tools.NewApprovalManager(bus),

@@ -220,7 +220,10 @@ func writeItemReviewRevision(ctx context.Context, tx *sql.Tx, task *Conversation
 
 // FinishOperation records the actual result. A duplicate identical receipt has no new side effect.
 func (r *WorkItemRepo) FinishOperation(ctx context.Context, input FinishTaskOperationInput) error {
-	if !validTaskEvidence(input.Evidence, 2000) || input.Status != TaskOperationSucceeded && input.Status != TaskOperationFailed && input.Status != TaskOperationUnknown {
+	if r.taskPolicy.Operation == nil {
+		return ErrTaskPolicyRequired
+	}
+	if !validTaskEvidence(input.Evidence, 2000) {
 		return ErrTaskConflict
 	}
 	tx, err := r.db.BeginTx(ctx, nil)
@@ -233,10 +236,13 @@ func (r *WorkItemRepo) FinishOperation(ctx context.Context, input FinishTaskOper
 	if err != nil {
 		return err
 	}
-	if operation.Status == input.Status && operation.Evidence == input.Evidence {
+	decision := r.taskPolicy.Operation(TaskOperationTransition{
+		From: operation.Status, To: input.Status, SameEvidence: operation.Evidence == input.Evidence,
+	})
+	if decision.Idempotent {
 		return tx.Commit()
 	}
-	if operation.Status != TaskOperationPending {
+	if !decision.Allowed {
 		return ErrTaskConflict
 	}
 	task, err := activeTaskForRun(ctx, tx, input.RunID)
@@ -294,11 +300,8 @@ func (r *ConversationTaskRepo) ResolveOperation(ctx context.Context, input Resol
 	if len([]rune(evidence)) > 2000 {
 		return nil, ErrTaskConflict
 	}
-	switch status {
-	case TaskOperationVerifiedApplied, TaskOperationVerifiedNotApplied, TaskOperationRetryAuthorized,
-		TaskOperationAcceptedFailure, TaskOperationSuperseded:
-	default:
-		return nil, ErrTaskConflict
+	if r.taskPolicy.Operation == nil {
+		return nil, ErrTaskPolicyRequired
 	}
 	if evidence == "" {
 		evidence = defaultOperationResolutionEvidence(status)
@@ -320,14 +323,17 @@ func (r *ConversationTaskRepo) ResolveOperation(ctx context.Context, input Resol
 	if err != nil {
 		return nil, err
 	}
+	decision := r.taskPolicy.Operation(TaskOperationTransition{
+		From: operation.Status, To: status, UserResolution: true,
+		AcceptedFailure: operation.AcceptedFailure, Superseded: operation.Superseded,
+	})
+	if !decision.Allowed {
+		return nil, ErrTaskConflict
+	}
 	now := time.Now().UTC()
-	switch status {
-	case TaskOperationAcceptedFailure, TaskOperationSuperseded:
-		if operation.Status != TaskOperationFailed || operation.AcceptedFailure || operation.Superseded {
-			return nil, ErrTaskConflict
-		}
+	if decision.AcceptFailure || decision.Supersede {
 		column := "accepted_failure"
-		if status == TaskOperationSuperseded {
+		if decision.Supersede {
 			column = "superseded"
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE conversation_task_operations SET `+column+` = 1, evidence = ?, updated_at = ? WHERE id = ?`,
@@ -342,12 +348,7 @@ func (r *ConversationTaskRepo) ResolveOperation(ctx context.Context, input Resol
 			operation.ID, task.Revision, string(status), evidence, now); err != nil {
 			return nil, err
 		}
-	default:
-		if operation.Status != TaskOperationUnknown &&
-			!(operation.Status == TaskOperationVerifiedNotApplied && status == TaskOperationRetryAuthorized) &&
-			!(operation.Status == TaskOperationFailed && status == TaskOperationRetryAuthorized) {
-			return nil, ErrTaskConflict
-		}
+	} else {
 		if err := updateTaskOperation(ctx, tx, task, operation, status, evidence, now); err != nil {
 			return nil, err
 		}
@@ -356,7 +357,14 @@ func (r *ConversationTaskRepo) ResolveOperation(ctx context.Context, input Resol
 	if err != nil {
 		return nil, err
 	}
-	if !unknown && task.StopReason != RunStopScopeChanged {
+	decision = r.taskPolicy.Operation(TaskOperationTransition{
+		From: operation.Status, To: status, UserResolution: true, AcceptedFailure: operation.AcceptedFailure,
+		Superseded: operation.Superseded, UnknownEffect: unknown, TaskStopReason: task.StopReason,
+	})
+	if !decision.Allowed {
+		return nil, ErrTaskConflict
+	}
+	if decision.ResumeTask {
 		if _, err := tx.ExecContext(ctx, `UPDATE conversation_tasks SET state = ?, stop_reason = '' WHERE id = ?`, ConversationTaskReady, task.ID); err != nil {
 			return nil, err
 		}

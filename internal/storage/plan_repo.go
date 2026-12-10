@@ -50,10 +50,15 @@ type PlanVersion struct {
 }
 
 // PlanRepo 提供计划链与版本数据访问。
-type PlanRepo struct{ db *sql.DB }
+type PlanRepo struct {
+	db         *sql.DB
+	taskPolicy TaskPolicy
+}
 
-// NewPlanRepo 创建计划仓储。
-func NewPlanRepo(db *DB) *PlanRepo { return &PlanRepo{db: db.SQL} }
+// NewPlanRepo 创建计划仓储；计划实施中的任务政策由应用装配显式注入。
+func NewPlanRepo(db *DB, policies ...TaskPolicy) *PlanRepo {
+	return &PlanRepo{db: db.SQL, taskPolicy: selectTaskPolicy(policies)}
+}
 
 const planColumns = `id, conversation_id, COALESCE(project_id, ''), current_version, status, COALESCE(generation_run_id, ''), revision, created_at, updated_at`
 
@@ -334,7 +339,7 @@ func (r *PlanRepo) finishPendingImplementation(ctx context.Context, planID strin
 	if n != 1 {
 		return false, nil
 	}
-	if err := finishTaskAttempt(ctx, tx, run, runStatus, stop, nil, now, false); err != nil {
+	if err := finishTaskAttempt(r.taskPolicy.Terminal, ctx, tx, run, runStatus, stop, nil, now, false); err != nil {
 		return false, err
 	}
 	if err := tx.Commit(); err != nil {

@@ -181,9 +181,7 @@ func (s *PlanService) refinePlan(planID string, expectedVersion int, content, mo
 	if chain.CurrentVersion != expectedVersion {
 		return nil, ErrPlanConflict
 	}
-	switch chain.Status {
-	case storage.PlanAwaiting, storage.PlanNeedsUpdate, storage.PlanInterrupted:
-	default:
+	if !plan.CanRefine(chain.Status) {
 		return nil, ErrPlanConflict
 	}
 	conversation, effective, err := s.planWorkspace(op.Context, chain.ConversationID)
@@ -256,10 +254,7 @@ func (s *PlanService) watchGeneration(op *lifecycle.Operation, planID string, ex
 		return
 	}
 	if result.Err != nil || result.Status != storage.StatusDone {
-		status := storage.PlanNeedsUpdate
-		if op.Context.Err() != nil || result.Status == storage.StatusCancelled {
-			status = storage.PlanInterrupted
-		}
+		status := plan.GenerationFailureStatus(result.Status, op.Context.Err() != nil)
 		s.transition(finishCtx, planID, fromStatus, status, expectedVersion, runID)
 		return
 	}
@@ -467,14 +462,7 @@ func (s *PlanService) runImplementation(op *lifecycle.Operation, runCtx context.
 		}
 		// 停机可能发生在 Run 已提交终态之后，此时应保留已落库的结果。
 	}
-	switch result.Status {
-	case storage.StatusDone:
-		s.transition(finishCtx, planID, storage.PlanConfirmed, storage.PlanDone, version, runID)
-	case storage.StatusCancelled:
-		s.transition(finishCtx, planID, storage.PlanConfirmed, storage.PlanCancelled, version, runID)
-	default:
-		s.transition(finishCtx, planID, storage.PlanConfirmed, storage.PlanNeedsUpdate, version, runID)
-	}
+	s.transition(finishCtx, planID, storage.PlanConfirmed, plan.ImplementationStatus(result.Status), version, runID)
 }
 
 func (s *PlanService) finishPendingImplementation(op *lifecycle.Operation, planID string, version int, runID, conversationID, reason string) {

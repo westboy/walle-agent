@@ -10,7 +10,7 @@ import (
 func TestFullAccessReceiptConsumesConfirmationInPrepareTransaction(t *testing.T) {
 	ctx := context.Background()
 	db := newTestDB(t)
-	runs := NewRunRepo(db)
+	runs := NewRunRepo(db, testTaskPolicy())
 	conversation := &Conversation{Title: "会话", WorkspaceMode: WorkspaceBound, WorkspacePath: t.TempDir()}
 	if err := NewConversationRepo(db).Create(ctx, conversation); err != nil {
 		t.Fatal(err)
@@ -58,7 +58,7 @@ func TestFullAccessReceiptConsumesConfirmationInPrepareTransaction(t *testing.T)
 func TestFullAccessRecoveryKeepsRevocationAndEndsOrphanedAuthority(t *testing.T) {
 	ctx := context.Background()
 	db := newTestDB(t)
-	runs := NewRunRepo(db)
+	runs := NewRunRepo(db, testTaskPolicy())
 	conversation := &Conversation{Title: "会话", WorkspaceMode: WorkspaceBound, WorkspacePath: t.TempDir()}
 	if err := NewConversationRepo(db).Create(ctx, conversation); err != nil {
 		t.Fatal(err)

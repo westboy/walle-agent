@@ -37,7 +37,10 @@ const (
 )
 
 // WorkItemRepo 工作项数据访问。
-type WorkItemRepo struct{ db *sql.DB }
+type WorkItemRepo struct {
+	db         *sql.DB
+	taskPolicy TaskPolicy
+}
 
 // WorkItemChanges 中的 nil 字段保留数据库中的当前值。
 type WorkItemChanges struct {
@@ -48,7 +51,9 @@ type WorkItemChanges struct {
 }
 
 // NewWorkItemRepo 创建工作项 repo。
-func NewWorkItemRepo(db *DB) *WorkItemRepo { return &WorkItemRepo{db: db.SQL} }
+func NewWorkItemRepo(db *DB, policies ...TaskPolicy) *WorkItemRepo {
+	return &WorkItemRepo{db: db.SQL, taskPolicy: selectTaskPolicy(policies)}
+}
 
 // Create 插入工作项；ID 与时间自动填充。
 func (r *WorkItemRepo) Create(ctx context.Context, item *WorkItem) error {

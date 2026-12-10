@@ -114,6 +114,29 @@ func TestConfigSnapshotKeepsLegacyApprovalOnlyForSamePreset(t *testing.T) {
 	}
 }
 
+func TestPlanAdmissionAndTerminalDecisions(t *testing.T) {
+	for _, status := range []string{"draft", "refining", "awaiting", "confirmed", "needs_update", "interrupted", "done", "cancelled", "unknown"} {
+		want := status == "awaiting" || status == "needs_update" || status == "interrupted"
+		if got := CanRefine(status); got != want {
+			t.Errorf("CanRefine(%q) = %v, want %v", status, got, want)
+		}
+	}
+	for _, tt := range []struct {
+		runStatus string
+		stopping  bool
+		want      string
+	}{{"failed", false, "needs_update"}, {"done", false, "needs_update"}, {"cancelled", false, "interrupted"}, {"failed", true, "interrupted"}} {
+		if got := GenerationFailureStatus(tt.runStatus, tt.stopping); got != tt.want {
+			t.Errorf("GenerationFailureStatus(%q, %v) = %q, want %q", tt.runStatus, tt.stopping, got, tt.want)
+		}
+	}
+	for _, tt := range []struct{ runStatus, want string }{{"done", "done"}, {"cancelled", "cancelled"}, {"failed", "needs_update"}, {"interrupted", "needs_update"}, {"running", "needs_update"}} {
+		if got := ImplementationStatus(tt.runStatus); got != tt.want {
+			t.Errorf("ImplementationStatus(%q) = %q, want %q", tt.runStatus, got, tt.want)
+		}
+	}
+}
+
 func TestTransitionAllowedFollowsPlanStateMachine(t *testing.T) {
 	allowed := [][2]string{{"draft", "awaiting"}, {"refining", "needs_update"}, {"awaiting", "confirmed"}, {"confirmed", "done"}, {"interrupted", "refining"}}
 	for _, pair := range allowed {
