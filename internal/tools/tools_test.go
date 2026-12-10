@@ -309,3 +309,67 @@ func TestOpenWorkspacePathBoundRoot(t *testing.T) {
 		t.Fatalf("ReadFile = %q, %v", data, err)
 	}
 }
+
+func TestPluginEntryBatchesAreAtomic(t *testing.T) {
+	registry := NewRegistry()
+	echo := newEchoTool(t)
+	builtin := Entry{Name: "file_read", Identity: "builtin:file_read", Tool: echo, Risk: RiskLow}
+	if err := registry.Register(builtin); err != nil {
+		t.Fatal(err)
+	}
+	original := Entry{Name: "alpha", Identity: "plugin:alpha", Version: "1", Tool: echo, Risk: RiskHigh}
+	if err := registry.RegisterUnique(original); err != nil {
+		t.Fatal(err)
+	}
+	originalSnapshot, _ := registry.Get("alpha")
+
+	err := registry.ReplacePluginEntries([]Entry{
+		{Name: "alpha", Identity: "plugin:alpha", Version: "2", Tool: echo, Risk: RiskHigh},
+		{Name: "file_read", Identity: "plugin:file_read", Tool: echo, Risk: RiskHigh},
+	})
+	if err == nil {
+		t.Fatal("conflicting replacement must fail")
+	}
+	current, _ := registry.Get("alpha")
+	if current.Revision != originalSnapshot.Revision || current.Version != "1" {
+		t.Fatalf("failed replacement changed existing plugin: %+v", current)
+	}
+
+	unchanged := originalSnapshot
+	changed := originalSnapshot
+	changed.Version = "2"
+	beta := Entry{Name: "beta", Identity: "plugin:beta", Version: "1", Tool: echo, Risk: RiskHigh}
+	if err := registry.ReplacePluginEntries([]Entry{unchanged, changed, beta}); err == nil {
+		t.Fatal("duplicate names in one batch must fail")
+	}
+	if err := registry.ReplacePluginEntries([]Entry{unchanged, changed, beta}); err == nil {
+		t.Fatal("duplicate names must not be partially applied")
+	}
+
+	if err := registry.ReplacePluginEntries([]Entry{unchanged, beta}); err != nil {
+		t.Fatalf("valid replacement: %v", err)
+	}
+	current, _ = registry.Get("alpha")
+	if current.Revision != originalSnapshot.Revision {
+		t.Fatalf("unchanged plugin revision changed: %d -> %d", originalSnapshot.Revision, current.Revision)
+	}
+	registry.RemoveEntry(changed)
+	if _, ok := registry.Get("alpha"); !ok {
+		t.Fatal("mismatched snapshot removed the current plugin")
+	}
+	registry.RemoveEntry(originalSnapshot)
+	if _, ok := registry.Get("alpha"); ok {
+		t.Fatal("matching snapshot did not remove plugin")
+	}
+
+	if err := registry.RegisterUniqueBatch([]Entry{originalSnapshot, beta}); err == nil {
+		t.Fatal("unique batch must reject an existing name without partial registration")
+	}
+	if _, ok := registry.Get("alpha"); ok {
+		t.Fatal("failed unique batch partially registered alpha")
+	}
+	gamma := Entry{Name: "gamma", Identity: "plugin:gamma", Version: "1", Tool: echo, Risk: RiskHigh}
+	if err := registry.RegisterUniqueBatch([]Entry{originalSnapshot, gamma}); err != nil {
+		t.Fatalf("valid unique batch: %v", err)
+	}
+}

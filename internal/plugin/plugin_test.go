@@ -197,3 +197,69 @@ print(json.dumps({"output":"x"*70000}))`), 0o644); err != nil {
 		t.Fatalf("truncated JSON must fail explicitly, got out=%q err=%v", out, err)
 	}
 }
+
+func TestRegistryReloadIsAtomic(t *testing.T) {
+	userDir := t.TempDir()
+	projectDir := t.TempDir()
+	writePlugin(t, userDir, "echo_plugin", samplePlugin)
+	projectManifest := strings.Replace(samplePlugin, "echo_plugin", "project_plugin", 1)
+	writePlugin(t, projectDir, "project_plugin", projectManifest)
+	registry, err := New(userDir, projectDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	brokenDir := filepath.Join(userDir, "broken")
+	if err := os.MkdirAll(brokenDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(brokenDir, "plugin.json"), []byte(`{"name":`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := registry.Reload(userDir, projectDir); err == nil {
+		t.Fatal("invalid manifest must fail the reload")
+	}
+	if _, ok := registry.Get("echo_plugin"); !ok {
+		t.Fatal("failed reload discarded the user plugin")
+	}
+	if _, ok := registry.Get("project_plugin"); !ok {
+		t.Fatal("failed reload discarded the project plugin")
+	}
+	if err := os.RemoveAll(brokenDir); err != nil {
+		t.Fatal(err)
+	}
+	newManifest := strings.Replace(samplePlugin, "echo_plugin", "new_plugin", 1)
+	writePlugin(t, userDir, "new_plugin", newManifest)
+	if err := registry.Reload(userDir, projectDir); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := registry.Get("new_plugin"); !ok {
+		t.Fatal("successful reload did not publish the new plugin")
+	}
+
+	done := make(chan struct{})
+	sawEmpty := make(chan bool, 1)
+	go func() {
+		for {
+			select {
+			case <-done:
+				return
+			default:
+				if len(registry.List()) == 0 {
+					sawEmpty <- true
+					return
+				}
+			}
+		}
+	}()
+	for i := 0; i < 20; i++ {
+		if err := registry.Reload(userDir, projectDir); err != nil {
+			t.Fatal(err)
+		}
+	}
+	close(done)
+	select {
+	case <-sawEmpty:
+		t.Fatal("concurrent reader observed an empty registry")
+	default:
+	}
+}

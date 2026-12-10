@@ -2,6 +2,7 @@ package services
 
 import (
 	"context"
+	"errors"
 	"os"
 
 	"walle-agent/internal/plugin"
@@ -31,7 +32,7 @@ type PluginService struct {
 	userDir    string
 	projectDir string
 	// OnReload 重载后回调（main 用于把新插件注册进工具门面）。
-	OnReload func()
+	OnReload func() error
 }
 
 // NewPluginService 创建 PluginService。
@@ -72,7 +73,7 @@ func (s *PluginService) SetPluginEnabled(name string, enabled bool) error {
 		return err
 	}
 	if s.OnReload != nil {
-		s.OnReload()
+		return s.OnReload()
 	}
 	return nil
 }
@@ -91,7 +92,7 @@ func (s *PluginService) ApplyPersistedState() error {
 		}
 	}
 	if changed && s.OnReload != nil {
-		s.OnReload()
+		return s.OnReload()
 	}
 	return nil
 }
@@ -109,13 +110,20 @@ func toPluginDTO(p *plugin.Plugin) PluginDTO {
 	}
 }
 
-// ReloadPlugins 重新扫描插件目录（用户放置新插件后手动触发，无需重启）。
+// ReloadPlugins 重新扫描插件目录；执行工具同步失败时恢复先前快照。
 func (s *PluginService) ReloadPlugins() error {
+	previous := s.reg.Snapshot()
 	if err := s.reg.Reload(s.userDir, s.projectDir); err != nil {
 		return err
 	}
 	if s.OnReload != nil {
-		s.OnReload()
+		if err := s.OnReload(); err != nil {
+			s.reg.Restore(previous)
+			if rollbackErr := s.OnReload(); rollbackErr != nil {
+				return errors.Join(err, rollbackErr)
+			}
+			return err
+		}
 	}
 	return nil
 }

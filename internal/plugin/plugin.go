@@ -89,25 +89,47 @@ func New(userDir, projectDir string) (*Registry, error) {
 	return r, nil
 }
 
-// Reload 重新扫描全部作用域。
+// Reload 在候选注册表完成全部扫描后一次替换，失败保留旧快照。
 func (r *Registry) Reload(userDir, projectDir string) error {
-	r.mu.Lock()
-	r.byName = make(map[string]*Plugin)
-	r.mu.Unlock()
-	if err := r.loadEmbedded(); err != nil {
+	r.mu.RLock()
+	candidate := &Registry{byName: make(map[string]*Plugin), disabled: r.disabled}
+	r.mu.RUnlock()
+	if err := candidate.loadEmbedded(); err != nil {
 		return err
 	}
 	if userDir != "" {
-		if err := r.loadDir(userDir, ScopeUser); err != nil {
+		if err := candidate.loadDir(userDir, ScopeUser); err != nil {
 			return err
 		}
 	}
 	if projectDir != "" {
-		if err := r.loadDir(projectDir, ScopeProject); err != nil {
+		if err := candidate.loadDir(projectDir, ScopeProject); err != nil {
 			return err
 		}
 	}
+	r.mu.Lock()
+	r.byName = candidate.byName
+	r.mu.Unlock()
 	return nil
+}
+
+// Snapshot 返回当前插件清单的独立副本，供跨组件同步失败时恢复。
+func (r *Registry) Snapshot() map[string]*Plugin {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	out := make(map[string]*Plugin, len(r.byName))
+	for name, plugin := range r.byName {
+		cp := *plugin
+		out[name] = &cp
+	}
+	return out
+}
+
+// Restore 以一次赋值恢复先前快照，避免回滚过程暴露部分清单。
+func (r *Registry) Restore(snapshot map[string]*Plugin) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.byName = snapshot
 }
 
 func (r *Registry) loadEmbedded() error {

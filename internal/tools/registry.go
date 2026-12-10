@@ -76,6 +76,86 @@ func (r *Registry) RegisterUnique(e Entry) error {
 	return r.register(e, false)
 }
 
+// RegisterUniqueBatch 在全部扩展工具通过校验后一次注册，冲突时不暴露部分结果。
+func (r *Registry) RegisterUniqueBatch(entries []Entry) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	next := cloneRegistryEntries(r.entries)
+	nextRevision := r.nextRevision
+	for _, entry := range entries {
+		normalized, err := normalizeRegistryEntry(entry)
+		if err != nil {
+			return err
+		}
+		normalized.fullAccessBuiltin = false
+		if _, exists := next[normalized.Name]; exists {
+			return fmt.Errorf("工具 %q 已注册", normalized.Name)
+		}
+		nextRevision++
+		normalized.Revision = nextRevision
+		next[normalized.Name] = normalized
+	}
+	r.nextRevision = nextRevision
+	r.entries = next
+	return nil
+}
+
+// ReplacePluginEntries 原子替换正式插件工具，未变化项保留 Revision 以避免使现有守卫失效。
+func (r *Registry) ReplacePluginEntries(entries []Entry) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	next := cloneRegistryEntries(r.entries)
+	for name, entry := range r.entries {
+		if strings.HasPrefix(entry.Identity, "plugin:") {
+			delete(next, name)
+		}
+	}
+	nextRevision := r.nextRevision
+	for _, entry := range entries {
+		normalized, err := normalizeRegistryEntry(entry)
+		if err != nil {
+			return err
+		}
+		if !strings.HasPrefix(normalized.Identity, "plugin:") {
+			return fmt.Errorf("工具 %q 不是插件注册项", normalized.Name)
+		}
+		if _, exists := next[normalized.Name]; exists {
+			return fmt.Errorf("工具 %q 与现有注册项冲突", normalized.Name)
+		}
+		normalized.fullAccessBuiltin = false
+		if current, ok := r.entries[normalized.Name]; ok && current.Identity == normalized.Identity &&
+			current.Version == normalized.Version && current.Risk == normalized.Risk && current.Disabled == normalized.Disabled {
+			normalized.Revision = current.Revision
+		} else {
+			nextRevision++
+			normalized.Revision = nextRevision
+		}
+		next[normalized.Name] = normalized
+	}
+	r.nextRevision = nextRevision
+	r.entries = next
+	return nil
+}
+
+// RemoveEntry 仅在当前注册项与快照完全匹配时删除，避免断开连接误删后来注册的工具。
+func (r *Registry) RemoveEntry(snapshot Entry) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	current, ok := r.entries[snapshot.Name]
+	if ok && current.Identity == snapshot.Identity && current.Version == snapshot.Version &&
+		current.Risk == snapshot.Risk && current.Revision == snapshot.Revision {
+		delete(r.entries, snapshot.Name)
+	}
+}
+
+func cloneRegistryEntries(entries map[string]Entry) map[string]Entry {
+	out := make(map[string]Entry, len(entries))
+	for name, entry := range entries {
+		out[name] = entry
+	}
+	return out
+}
+
 // RegisterFullAccessBuiltin 供应用装配已知内置实现。扩展注册无法保留此标记。
 func (r *Registry) RegisterFullAccessBuiltin(e Entry) error {
 	if !IsFullAccessBuiltinName(e.Name) {
@@ -85,9 +165,9 @@ func (r *Registry) RegisterFullAccessBuiltin(e Entry) error {
 	return r.register(e, false)
 }
 
-func (r *Registry) register(e Entry, replace bool) error {
+func normalizeRegistryEntry(e Entry) (Entry, error) {
 	if e.Name == "" || e.Tool == nil {
-		return fmt.Errorf("tool name and implementation are required")
+		return Entry{}, fmt.Errorf("tool name and implementation are required")
 	}
 	if e.Risk == "" {
 		e.Risk = RiskLow
@@ -95,10 +175,18 @@ func (r *Registry) register(e Entry, replace bool) error {
 	switch e.Risk {
 	case RiskLow, RiskMedium, RiskHigh:
 	default:
-		return fmt.Errorf("tool %q has invalid risk level %q", e.Name, e.Risk)
+		return Entry{}, fmt.Errorf("tool %q has invalid risk level %q", e.Name, e.Risk)
 	}
 	if e.Identity == "" {
 		e.Identity = e.Name
+	}
+	return e, nil
+}
+
+func (r *Registry) register(e Entry, replace bool) error {
+	e, err := normalizeRegistryEntry(e)
+	if err != nil {
+		return err
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()

@@ -360,46 +360,30 @@ func New(opts Options) (*App, error) {
 
 	// 15. 插件工具（manifest 风险级进入统一门面）。启停、重载与固化都走同一同步入口，
 	// 停用或移除会删除旧工具，同名换版会替换注册项并使旧守卫失效。
-	pluginToolNames := make(map[string]bool)
-	syncPluginTools := func() {
-		enabled := make(map[string]bool)
+	syncPluginTools := func() error {
+		entries := make([]tools.Entry, 0)
 		for _, p := range pluginReg.EnabledPlugins() {
 			tl, err := plugin.NewInvokableTool(p)
 			if err != nil {
-				log.Printf("[walle] plugin %s tool build failed: %v", p.Name, err)
-				continue
+				return fmt.Errorf("build plugin %s: %w", p.Name, err)
 			}
-			entry := tools.Entry{Name: p.Name, Identity: "plugin:" + p.Name, Version: p.Version, Risk: tools.RiskLevel(p.RiskLevel), Tool: tl}
-			if existing, ok := toolReg.Get(p.Name); ok {
-				if existing.Identity != entry.Identity {
-					log.Printf("[walle] plugin %s conflicts with built-in tool", p.Name)
-					continue
-				}
-				if err := toolReg.Register(entry); err != nil {
-					log.Printf("[walle] plugin %s replace failed: %v", p.Name, err)
-					continue
-				}
-			} else if err := toolReg.RegisterUnique(entry); err != nil {
-				log.Printf("[walle] plugin %s register failed: %v", p.Name, err)
-				continue
-			}
-			enabled[p.Name] = true
-			pluginToolNames[p.Name] = true
+			entries = append(entries, tools.Entry{Name: p.Name, Identity: "plugin:" + p.Name, Version: p.Version, Risk: tools.RiskLevel(p.RiskLevel), Tool: tl})
 		}
-		for name := range pluginToolNames {
-			if !enabled[name] {
-				toolReg.Remove(name)
-				delete(pluginToolNames, name)
-			}
+		if err := toolReg.ReplacePluginEntries(entries); err != nil {
+			return fmt.Errorf("replace plugin tools: %w", err)
 		}
 		log.Printf("[walle] plugins reloaded: %v", toolReg.Names())
+		return nil
 	}
-	syncPluginTools()
+	if err := syncPluginTools(); err != nil {
+		a.Close()
+		return nil, err
+	}
 
 	// 16. 创造模式元工具 + staging 生命周期
 	userPluginsDir := filepath.Join(a.dataDir, "plugins")
-	pluginCreator := plugin.NewCreator(userPluginsDir, pluginReg, toolReg, approval, bus)
-	pluginCreator.OnSolidify = func(string) { syncPluginTools() }
+	pluginCreator := plugin.NewCreator(userPluginsDir, filepath.Join(workspace, ".agent", "plugins"), pluginReg, toolReg, approval, bus)
+	pluginCreator.OnSolidify = func(string) error { return syncPluginTools() }
 	if err := pluginCreator.CleanStaging(); err != nil {
 		log.Printf("[walle] clean staging: %v", err)
 	}
