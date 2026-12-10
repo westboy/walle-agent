@@ -233,7 +233,7 @@ func New(opts Options) (*App, error) {
 	msgRepo := storage.NewMessageRepo(db)
 	taskPolicy := storage.TaskPolicy{Terminal: workitem.DecideTaskTerminal, Operation: workitem.DecideTaskOperation}
 	planRepo := storage.NewPlanRepo(db, taskPolicy)
-	runRepo := storage.NewRunRepo(db)
+	runRepo := storage.NewRunRepo(db, taskPolicy)
 	projectRepo := storage.NewProjectRepo(db)
 	workspaceManager := workspacepkg.NewManager(projectRepo, convRepo)
 	workspaceResolver := workspacepkg.NewResolver(convRepo, workspace)
