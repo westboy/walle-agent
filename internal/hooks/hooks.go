@@ -160,9 +160,9 @@ func runCommand(ctx context.Context, command string, stdin []byte) (string, erro
 	}
 	var cmd *exec.Cmd
 	if runtime.GOOS == "windows" {
-		cmd = exec.Command("cmd", "/c", command)
+		cmd = tools.NewManagedCommand(ctx, "cmd", "/c", command)
 	} else {
-		cmd = exec.Command("sh", "-c", command)
+		cmd = tools.NewManagedCommand(ctx, "sh", "-c", command)
 	}
 	cmd.Stdin = strings.NewReader(string(stdin))
 
@@ -171,38 +171,15 @@ func runCommand(ctx context.Context, command string, stdin []byte) (string, erro
 	cmd.Stdout = buf
 	cmd.Stderr = buf
 
-	if err := cmd.Start(); err != nil {
-		return "", err
+	err := cmd.Run()
+	out := buf.String()
+	if buf.Truncated() {
+		out += fmt.Sprintf("\n（输出超过 %d 字节已截断）", maxHookOutput)
 	}
-
-	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
-
-	select {
-	case err := <-done:
-		out := buf.String()
-		if buf.Truncated() {
-			out += fmt.Sprintf("\n（输出超过 %d 字节已截断）", maxHookOutput)
-		}
-		return out, err
-	case <-ctx.Done():
-		killProcessTree(cmd.Process.Pid)
-		<-done // 等待进程退出（杀进程树后应很快）
-		return "", fmt.Errorf("hook timed out")
+	if ctx.Err() != nil {
+		return out, fmt.Errorf("hook timed out: %w", ctx.Err())
 	}
-}
-
-// killProcessTree 杀死进程树：Windows 用 taskkill /T /F，其他平台杀主进程
-// （sh -c 通常 exec 替换为子进程，杀主进程即可）。
-// killProcessTree 杀死进程树：Windows 用 taskkill /T /F，其他平台杀主进程。
-func killProcessTree(pid int) {
-	if runtime.GOOS == "windows" {
-		exec.Command("taskkill", "/T", "/F", "/PID", fmt.Sprint(pid)).Run()
-		return
-	}
-	if p, err := os.FindProcess(pid); err == nil {
-		p.Kill()
-	}
+	return out, err
 }
 
 // formatOut 把 Hook 输出格式化为错误附注。
