@@ -165,24 +165,45 @@ func (r *GoalEvidenceRepo) ListCriteria(ctx context.Context, goalID string, revi
 	return out, rows.Err()
 }
 
+// UpdateCriterionStatus 更新指定标准修订中单项的状态。
+func (r *GoalEvidenceRepo) UpdateCriterionStatus(ctx context.Context, goalID string, revision int64, itemID, status string) error {
+	if goalID == "" || revision <= 0 || itemID == "" || !validCriterionStatus(status) {
+		return fmt.Errorf("invalid goal criterion status update")
+	}
+	res, err := r.db.ExecContext(ctx, `UPDATE goal_criterion_items SET status = ?, updated_at = CURRENT_TIMESTAMP
+		WHERE goal_id = ? AND criterion_revision = ? AND item_id = ?`, status, goalID, revision, itemID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 // AppendEvidence 幂等追加一条业务证据。
 func (r *GoalEvidenceRepo) AppendEvidence(ctx context.Context, evidence GoalEvidence) error {
 	if evidence.ID == "" {
 		evidence.ID = uuid.NewString()
 	}
-	if evidence.GoalID == "" || evidence.CriterionID == "" || evidence.CriterionRevision <= 0 || evidence.RefID == "" || !validEvidenceKind(evidence.Kind) {
+	if evidence.GoalID == "" || evidence.CriterionRevision <= 0 || evidence.RefID == "" || !validEvidenceKind(evidence.Kind) {
 		return fmt.Errorf("invalid goal evidence")
+	}
+	if evidence.Kind == "user_confirmation" && evidence.CriterionID == "" {
+		return fmt.Errorf("user confirmation requires a criterion id")
 	}
 	if evidence.CreatedAt.IsZero() {
 		evidence.CreatedAt = time.Now().UTC()
 	}
-	var exists int
-	if err := r.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM goal_criterion_items
-		WHERE goal_id = ? AND criterion_revision = ? AND item_id = ?`, evidence.GoalID, evidence.CriterionRevision, evidence.CriterionID).Scan(&exists); err != nil {
-		return err
-	}
-	if exists == 0 {
-		return ErrNotFound
+	if evidence.CriterionID != "" {
+		var exists int
+		if err := r.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM goal_criterion_items
+			WHERE goal_id = ? AND criterion_revision = ? AND item_id = ?`, evidence.GoalID, evidence.CriterionRevision, evidence.CriterionID).Scan(&exists); err != nil {
+			return err
+		}
+		if exists == 0 {
+			return ErrNotFound
+		}
 	}
 	_, err := r.db.ExecContext(ctx, `INSERT INTO goal_evidence
 		(id, goal_id, criterion_id, criterion_revision, kind, ref_id, run_id, revision, summary, created_at)
@@ -219,6 +240,42 @@ func (r *GoalEvidenceRepo) ListEvidence(ctx context.Context, goalID string, crit
 		out = append(out, evidence)
 	}
 	return out, rows.Err()
+}
+
+// ConfirmCriterion 在事务中记录用户确认证据并把未知标准项标为满足。
+func (r *GoalEvidenceRepo) ConfirmCriterion(ctx context.Context, goalID string, criterionRevision int64, itemID string, goalRevision int64) error {
+	if goalID == "" || criterionRevision <= 0 || itemID == "" {
+		return fmt.Errorf("invalid goal criterion confirmation")
+	}
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var status string
+	if err := tx.QueryRowContext(ctx, `SELECT status FROM goal_criterion_items
+		WHERE goal_id = ? AND criterion_revision = ? AND item_id = ?`, goalID, criterionRevision, itemID).Scan(&status); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		return err
+	}
+	if status != "unknown" {
+		return ErrGoalConflict
+	}
+	now := time.Now().UTC()
+	if _, err := tx.ExecContext(ctx, `INSERT INTO goal_evidence
+		(id, goal_id, criterion_id, criterion_revision, kind, ref_id, run_id, revision, summary, created_at)
+		VALUES (?, ?, ?, ?, 'user_confirmation', ?, '', ?, ?, ?)
+		ON CONFLICT(goal_id, criterion_id, criterion_revision, kind, ref_id, run_id) DO NOTHING`,
+		uuid.NewString(), goalID, itemID, criterionRevision, itemID, goalRevision, "用户已确认此项达成", now); err != nil {
+		return fmt.Errorf("append user confirmation evidence: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE goal_criterion_items SET status = 'satisfied', updated_at = ?
+		WHERE goal_id = ? AND criterion_revision = ? AND item_id = ? AND status = 'unknown'`, now, goalID, criterionRevision, itemID); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // SaveJudgment 保存或更新同一 Run 的 Judge 结果。

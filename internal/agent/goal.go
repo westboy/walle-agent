@@ -69,6 +69,7 @@ type GoalEngine struct {
 	goalRepo  *storage.GoalRepo
 	judge     JudgeFunc
 	criteria  CriterionPlanner
+	collector EvidenceCollector
 	lifecycle *lifecycle.Manager
 
 	mu      sync.Mutex
@@ -93,6 +94,11 @@ func NewGoalEngine(engine *Engine, goalRepo *storage.GoalRepo, judge JudgeFunc, 
 // SetCriterionPlanner 注入自然语言目标标准规划器；为空时使用内置只读规划。
 func (g *GoalEngine) SetCriterionPlanner(planner CriterionPlanner) {
 	g.criteria = planner
+}
+
+// SetEvidenceCollector 注入目标业务证据采集器；为空时保留旧 Judge 兼容路径。
+func (g *GoalEngine) SetEvidenceCollector(collector EvidenceCollector) {
+	g.collector = collector
 }
 
 // Start 创建目标并启动循环（异步）。
@@ -350,6 +356,14 @@ func (g *GoalEngine) Confirm(ctx context.Context, goalID string) error {
 	return g.transition(ctx, goal, storage.GoalAwaitingReview, storage.GoalCompleted, "用户已确认达成", g.loadProgress(goal))
 }
 
+// ConfirmCriterion 只确认当前待验收目标中的一个未知标准项。
+func (g *GoalEngine) ConfirmCriterion(ctx context.Context, goal *storage.Goal, itemID string) error {
+	if goal.Status != storage.GoalAwaitingReview {
+		return fmt.Errorf("目标状态为 %s，无法确认标准项", goal.Status)
+	}
+	return g.goalRepo.EvidenceRepo().ConfirmCriterion(ctx, goal.ID, goal.CriterionRevision, itemID, goal.Revision)
+}
+
 // Cancel 终止目标当前工作，并阻止后续迭代。
 func (g *GoalEngine) Cancel(ctx context.Context, goalID string) error {
 	g.mu.Lock()
@@ -453,7 +467,12 @@ func (g *GoalEngine) loop(ctx, finishCtx context.Context, goal *storage.Goal, ex
 
 		judgeCtx, observation := g.engine.beginUsageObservation(ctx, finishCtx, assistant.RunID, execution.ModelRef, "")
 		judgeCtx = provider.WithUsagePurpose(judgeCtx, "goal_judge", execution.ModelRef)
-		achieved, _, err := g.judgeRound(judgeCtx, execution.ModelRef, goal, result.Text, tokens)
+		var achieved bool
+		if goal.SchemaVersion == 2 && g.collector != nil {
+			achieved, _, err = g.judgeEvidence(judgeCtx, execution.ModelRef, goal, result.Text, assistant.RunID, tokens)
+		} else {
+			achieved, _, err = g.judgeRound(judgeCtx, execution.ModelRef, goal, result.Text, tokens)
+		}
 		collectUsage()
 		if saveErr := g.saveProgress(goal.ID, progress); saveErr != nil {
 			g.finish(goal, storage.GoalFailed, "保存验收用量失败", progress)
@@ -574,6 +593,37 @@ func (g *GoalEngine) saveProgress(goalID string, progress map[string]any) error 
 		return err
 	}
 	return g.goalRepo.UpdateProgress(ctx, goalID, string(b))
+}
+
+func (g *GoalEngine) judgeEvidence(ctx context.Context, modelRef string, goal *storage.Goal, lastOutput, runID string, tokens *goalTokenBudget) (bool, string, error) {
+	repo := g.goalRepo.EvidenceRepo()
+	criteria, err := repo.ListCriteria(ctx, goal.ID, goal.CriterionRevision)
+	if err != nil {
+		return false, "", err
+	}
+	snapshot, err := g.collector.Collect(ctx, goal.ID, goal.CriterionRevision, runID)
+	if err != nil {
+		return false, "", err
+	}
+	judge := &EvidenceJudge{collector: g.collector, model: &engineCriterionJudgeModel{engine: g.engine, modelRef: modelRef, tokens: tokens}}
+	result, err := judge.Judge(ctx, JudgeInput{Objective: goal.Objective, Criteria: criteria, Evidence: snapshot, LastOutput: lastOutput})
+	if err != nil {
+		return false, "", err
+	}
+	if result.Reason == "" {
+		result.Reason = "逐项验收完成"
+	}
+	if err := repo.SaveJudgment(ctx, storage.GoalJudgment{
+		GoalID: goal.ID, CriterionRevision: goal.CriterionRevision, RunID: runID, Decision: result.Decision, Reason: result.Reason,
+	}); err != nil {
+		return false, "", err
+	}
+	for _, item := range result.Items {
+		if err := repo.UpdateCriterionStatus(ctx, goal.ID, goal.CriterionRevision, item.ID, item.Status); err != nil {
+			return false, "", err
+		}
+	}
+	return result.Decision == "awaiting_review", result.Reason, nil
 }
 
 func (g *GoalEngine) judgeRound(ctx context.Context, modelRef string, goal *storage.Goal, lastOutput string, tokens *goalTokenBudget) (bool, string, error) {

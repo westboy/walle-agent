@@ -163,6 +163,23 @@ func (s *GoalService) Confirm(conversationID, goalID string, expectedRevision in
 	return s.goalEngine.Confirm(op.Context, goalID)
 }
 
+// ConfirmCriterion 在修订匹配时确认一个未知标准项并持久化用户证据。
+func (s *GoalService) ConfirmCriterion(conversationID, goalID, itemID string, expectedRevision int64) error {
+	op, err := beginServiceOperation(s.lifecycle, context.Background())
+	if err != nil {
+		return err
+	}
+	defer op.Done()
+	goal, err := s.authorizeGoal(op.Context, conversationID, goalID)
+	if err != nil {
+		return err
+	}
+	if goal.Revision != expectedRevision {
+		return ErrGoalConflict
+	}
+	return s.goalEngine.ConfirmCriterion(op.Context, goal, itemID)
+}
+
 // List 返回会话的全部目标（新到旧）。
 func (s *GoalService) List(conversationID string) ([]GoalDTO, error) {
 	op, err := beginServiceOperation(s.lifecycle, context.Background())

@@ -29,6 +29,13 @@ export function Confirm(conversationID: string, goalID: string, expectedRevision
 }
 
 /**
+ * ConfirmCriterion 在修订匹配时确认一个未知标准项并持久化用户证据。
+ */
+export function ConfirmCriterion(conversationID: string, goalID: string, itemID: string, expectedRevision: number): $CancellablePromise<void> {
+    return $Call.ByID(1425945006, conversationID, goalID, itemID, expectedRevision);
+}
+
+/**
  * List 返回会话的全部目标（新到旧）。
  */
 export function List(conversationID: string): $CancellablePromise<$models.GoalDTO[]> {

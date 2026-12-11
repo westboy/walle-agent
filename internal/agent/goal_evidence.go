@@ -1,0 +1,311 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"hash/fnv"
+	"strings"
+
+	"walle-agent/internal/storage"
+
+	"github.com/cloudwego/eino/schema"
+)
+
+// EvidenceSnapshot 是某一标准修订可引用的事实证据集合。
+type EvidenceSnapshot struct {
+	Evidence []storage.GoalEvidence
+	Revision int64
+}
+
+// JudgeInput 是逐项验收模型的完整输入。
+type JudgeInput struct {
+	Objective  string
+	Criteria   []storage.GoalCriterionItem
+	Evidence   EvidenceSnapshot
+	LastOutput string
+}
+
+// JudgedCriterion 是模型对单个标准项的验收建议。
+type JudgedCriterion struct {
+	ID           string   `json:"id"`
+	Status       string   `json:"status"`
+	EvidenceRefs []string `json:"evidenceRefs"`
+	Reason       string   `json:"reason"`
+}
+
+// JudgeResult 是逐项验收建议及总体决策。
+type JudgeResult struct {
+	Decision string            `json:"decision"`
+	Items    []JudgedCriterion `json:"items"`
+	Reason   string            `json:"reason"`
+}
+
+// GoalJudge 对目标标准进行证据化验收。
+type GoalJudge interface {
+	Judge(ctx context.Context, input JudgeInput) (JudgeResult, error)
+}
+
+// EvidenceCollector 从业务记录收集证据，不读取诊断轨迹。
+type EvidenceCollector interface {
+	Collect(ctx context.Context, goalID string, criterionRevision int64, runID string) (EvidenceSnapshot, error)
+}
+
+type criterionJudgeModel interface {
+	Judge(ctx context.Context, input JudgeInput) (JudgeResult, error)
+}
+
+// EvidenceJudge 校验模型引用，只允许当前快照中的真实证据满足标准。
+type EvidenceJudge struct {
+	collector EvidenceCollector
+	model     criterionJudgeModel
+}
+
+// Judge 执行逐项验收并拒绝自述完成。
+func (j *EvidenceJudge) Judge(ctx context.Context, input JudgeInput) (JudgeResult, error) {
+	result, err := j.model.Judge(ctx, input)
+	if err != nil {
+		return JudgeResult{}, err
+	}
+	if result.Decision != "continue" && result.Decision != "awaiting_review" {
+		return JudgeResult{}, fmt.Errorf("无效目标验收决策 %q", result.Decision)
+	}
+	criteria := make(map[string]storage.GoalCriterionItem, len(input.Criteria))
+	for _, criterion := range input.Criteria {
+		criteria[criterion.ID] = criterion
+	}
+	if len(criteria) == 0 {
+		return JudgeResult{}, fmt.Errorf("目标验收至少需要一项完成标准")
+	}
+	var criterionRevision int64
+	if len(input.Criteria) > 0 {
+		criterionRevision = input.Criteria[0].CriterionRevision
+	}
+	evidence := make(map[string]storage.GoalEvidence, len(input.Evidence.Evidence))
+	for _, item := range input.Evidence.Evidence {
+		evidence[item.ID] = item
+	}
+	judged := make(map[string]JudgedCriterion, len(result.Items))
+	for _, item := range result.Items {
+		if _, ok := criteria[item.ID]; !ok {
+			return JudgeResult{}, fmt.Errorf("验收结果包含未知标准 %q", item.ID)
+		}
+		if item.Status != "pending" && item.Status != "satisfied" && item.Status != "unknown" {
+			return JudgeResult{}, fmt.Errorf("验收结果包含无效状态 %q", item.Status)
+		}
+		validRefs := make([]string, 0, len(item.EvidenceRefs))
+		for _, ref := range item.EvidenceRefs {
+			known, ok := evidence[ref]
+			if !ok || criterionRevision != 0 && known.CriterionRevision != 0 && known.CriterionRevision != criterionRevision {
+				continue
+			}
+			if known.CriterionID != "" && known.CriterionID != item.ID {
+				continue
+			}
+			validRefs = append(validRefs, ref)
+		}
+		item.EvidenceRefs = validRefs
+		if item.Status == "satisfied" && len(validRefs) == 0 {
+			item.Status = "unknown"
+		}
+		judged[item.ID] = item
+	}
+	items := make([]JudgedCriterion, 0, len(input.Criteria))
+	allRequiredSatisfied := true
+	for _, criterion := range input.Criteria {
+		item, ok := judged[criterion.ID]
+		if !ok {
+			item = JudgedCriterion{ID: criterion.ID, Status: "unknown", Reason: "模型未返回该项验收结果"}
+		}
+		if criterion.Required && item.Status != "satisfied" {
+			allRequiredSatisfied = false
+		}
+		items = append(items, item)
+	}
+	result.Items = items
+	if !allRequiredSatisfied {
+		result.Decision = "continue"
+	}
+	result.Reason = strings.TrimSpace(result.Reason)
+	return result, nil
+}
+
+func evidenceRefsExist(refs []string, snapshot EvidenceSnapshot) bool {
+	known := make(map[string]struct{}, len(snapshot.Evidence))
+	for _, evidence := range snapshot.Evidence {
+		known[evidence.ID] = struct{}{}
+	}
+	for _, ref := range refs {
+		if _, ok := known[ref]; !ok {
+			return false
+		}
+	}
+	return true
+}
+
+type criterionJudgeModelFunc func(context.Context, JudgeInput) (JudgeResult, error)
+
+func (f criterionJudgeModelFunc) Judge(ctx context.Context, input JudgeInput) (JudgeResult, error) {
+	return f(ctx, input)
+}
+
+type engineCriterionJudgeModel struct {
+	engine   *Engine
+	modelRef string
+	tokens   *goalTokenBudget
+}
+
+func (m *engineCriterionJudgeModel) Judge(ctx context.Context, input JudgeInput) (JudgeResult, error) {
+	providerID, modelID, err := ParseModelRef(m.modelRef)
+	if err != nil {
+		return JudgeResult{}, err
+	}
+	chatModel, err := m.engine.chatModel(ctx, providerID, modelID)
+	if err != nil {
+		return JudgeResult{}, err
+	}
+	payload, err := json.Marshal(struct {
+		Objective  string                      `json:"objective"`
+		Criteria   []storage.GoalCriterionItem `json:"criteria"`
+		Evidence   []storage.GoalEvidence      `json:"evidence"`
+		LastOutput string                      `json:"lastOutput"`
+	}{input.Objective, input.Criteria, input.Evidence.Evidence, truncateStr(input.LastOutput, 6000)})
+	if err != nil {
+		return JudgeResult{}, err
+	}
+	prompt := `你是目标验收 Judge。只能引用输入 evidence 中真实存在的 id；模型自述、诊断轨迹和未验证文本都不能作为证据。
+逐项返回 pending、satisfied 或 unknown。只有存在可验证证据的标准才能 satisfied。所有必需标准满足时才返回 awaiting_review，否则返回 continue。
+只输出 JSON：{"decision":"continue|awaiting_review","items":[{"id":"criterion-1","status":"pending|satisfied|unknown","evidenceRefs":["evidence-id"],"reason":"理由"}],"reason":"总体理由"}
+输入：
+` + string(payload)
+	budgetModel := goalBudgetModel{ToolCallingChatModel: chatModel, budget: m.tokens, contextWindow: m.engine.modelContextWindow(providerID, modelID)}
+	response, err := budgetModel.Generate(ctx, []*schema.Message{schema.UserMessage(prompt)})
+	if err != nil {
+		return JudgeResult{}, err
+	}
+	if response == nil {
+		return JudgeResult{}, fmt.Errorf("目标验收模型未返回结果")
+	}
+	var result JudgeResult
+	if err := json.Unmarshal([]byte(strings.TrimSpace(response.Content)), &result); err != nil {
+		return JudgeResult{}, fmt.Errorf("解析目标验收结果失败: %w", err)
+	}
+	return result, nil
+}
+
+type storageEvidenceCollector struct {
+	db       *storage.DB
+	goals    *storage.GoalRepo
+	runs     *storage.RunRepo
+	results  *storage.RunResultRepo
+	items    *storage.WorkItemRepo
+	evidence *storage.GoalEvidenceRepo
+}
+
+// NewStorageEvidenceCollector 创建基于真实业务记录的证据采集器。
+func NewStorageEvidenceCollector(db *storage.DB) *storageEvidenceCollector {
+	goals := storage.NewGoalRepo(db)
+	return &storageEvidenceCollector{
+		db: db, goals: goals, runs: storage.NewRunRepo(db), results: storage.NewRunResultRepo(db),
+		items: storage.NewWorkItemRepo(db), evidence: goals.EvidenceRepo(),
+	}
+}
+
+// Collect 收集指定 Goal Run 的验证、文件、产物和工作项证据。
+func (c *storageEvidenceCollector) Collect(ctx context.Context, goalID string, criterionRevision int64, runID string) (EvidenceSnapshot, error) {
+	if goalID == "" || criterionRevision <= 0 || runID == "" {
+		return EvidenceSnapshot{}, fmt.Errorf("goal ID, criterion revision and run ID are required")
+	}
+	goal, err := c.goals.Get(ctx, goalID)
+	if err != nil {
+		return EvidenceSnapshot{}, err
+	}
+	if goal.CriterionRevision != criterionRevision {
+		return EvidenceSnapshot{}, storage.ErrGoalConflict
+	}
+	run, err := c.runs.Get(ctx, runID)
+	if err != nil {
+		return EvidenceSnapshot{}, err
+	}
+	if run.GoalID != goalID || run.ConversationID != goal.ConversationID || run.Source != storage.RunSourceGoal {
+		return EvidenceSnapshot{}, storage.ErrNotFound
+	}
+	criteria, err := c.evidence.ListCriteria(ctx, goalID, criterionRevision)
+	if err != nil {
+		return EvidenceSnapshot{}, err
+	}
+	criterionIDs := make(map[string]struct{}, len(criteria))
+	for _, criterion := range criteria {
+		criterionIDs[criterion.ID] = struct{}{}
+	}
+	appendEvidence := func(evidence storage.GoalEvidence) error {
+		evidence.GoalID = goalID
+		evidence.CriterionRevision = criterionRevision
+		evidence.RunID = runID
+		return c.evidence.AppendEvidence(ctx, evidence)
+	}
+	validations, err := c.results.ListValidations(ctx, runID)
+	if err != nil {
+		return EvidenceSnapshot{}, err
+	}
+	for _, validation := range validations {
+		criterionID := ""
+		if _, ok := criterionIDs[validation.ItemID]; ok {
+			criterionID = validation.ItemID
+		}
+		var revision int64
+		if validation.FinishedAt != nil {
+			revision = validation.FinishedAt.UnixMilli()
+		}
+		summary := validation.Status
+		if validation.Summary != "" {
+			summary += ": " + validation.Summary
+		}
+		if err := appendEvidence(storage.GoalEvidence{
+			CriterionID: criterionID, Kind: "run_verification", RefID: validation.ID + ":" + validation.Status,
+			Revision: revision, Summary: summary,
+		}); err != nil {
+			return EvidenceSnapshot{}, err
+		}
+	}
+	files, err := c.results.ListFiles(ctx, runID)
+	if err != nil {
+		return EvidenceSnapshot{}, err
+	}
+	for _, file := range files {
+		if err := appendEvidence(storage.GoalEvidence{Kind: "file", RefID: file.ID, Summary: file.RelativePath}); err != nil {
+			return EvidenceSnapshot{}, err
+		}
+	}
+	artifacts, err := c.results.ListArtifacts(ctx, runID)
+	if err != nil {
+		return EvidenceSnapshot{}, err
+	}
+	for _, artifact := range artifacts {
+		if err := appendEvidence(storage.GoalEvidence{Kind: "artifact", RefID: artifact.ID, Revision: int64(artifact.Version), Summary: artifact.ArtifactID}); err != nil {
+			return EvidenceSnapshot{}, err
+		}
+	}
+	workItems, err := c.items.ListByConversationRun(ctx, goal.ConversationID, runID)
+	if err != nil {
+		return EvidenceSnapshot{}, err
+	}
+	for _, item := range workItems {
+		if err := appendEvidence(storage.GoalEvidence{Kind: "work_item", RefID: item.ID + ":" + string(item.Status), Summary: item.Subject}); err != nil {
+			return EvidenceSnapshot{}, err
+		}
+	}
+	all, err := c.evidence.ListEvidence(ctx, goalID, criterionRevision)
+	if err != nil {
+		return EvidenceSnapshot{}, err
+	}
+	return EvidenceSnapshot{Evidence: all, Revision: evidenceSnapshotRevision(all)}, nil
+}
+
+func evidenceSnapshotRevision(evidence []storage.GoalEvidence) int64 {
+	hash := fnv.New64a()
+	for _, item := range evidence {
+		fmt.Fprintf(hash, "%s\x00%d\x00%s\n", item.ID, item.Revision, item.Summary)
+	}
+	return int64(hash.Sum64())
+}

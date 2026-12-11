@@ -459,8 +459,10 @@ func New(opts Options) (*App, error) {
 	services.ConfigureFullAccessStorage(chatService, projectService, projectRepo, runRepo, bus)
 	a.chatService = chatService
 	planService := services.NewPlanService(engine, planRepo, runRepo, convRepo, workspaceResolver, toolReg, providerRepoMain, bus, a.lifecycle)
-	goalEngine := agent.NewGoalEngine(engine, storage.NewGoalRepo(db), nil, a.lifecycle)
-	goalService := services.NewGoalService(goalEngine, storage.NewGoalRepo(db), a.lifecycle)
+	goalRepo := storage.NewGoalRepo(db)
+	goalEngine := agent.NewGoalEngine(engine, goalRepo, nil, a.lifecycle)
+	goalEngine.SetEvidenceCollector(agent.NewStorageEvidenceCollector(db))
+	goalService := services.NewGoalService(goalEngine, goalRepo, a.lifecycle)
 
 	// 22. 后台任务管理器（OS 系统通知经 notify.Show；M5 起替换原 log 占位）
 	//     + 调度器（仅构造；Start 延后到 Run）。
