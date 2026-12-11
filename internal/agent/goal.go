@@ -386,7 +386,7 @@ func (g *GoalEngine) Pause(ctx context.Context, goalID string) error {
 	if err != nil {
 		return err
 	}
-	if err := g.transitionGoal(ctx, goal, storage.GoalPaused, "目标已暂停", g.loadProgress(goal), "user_paused"); err != nil {
+	if err := g.transitionGoal(ctx, goal, storage.GoalPaused, "目标已暂停", g.loadProgress(goal), "user_stop"); err != nil {
 		return fmt.Errorf("当前目标不能暂停: %w", err)
 	}
 	if cancel := g.running[goalID]; cancel != nil {

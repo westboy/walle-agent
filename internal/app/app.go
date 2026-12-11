@@ -462,7 +462,7 @@ func New(opts Options) (*App, error) {
 	goalRepo := storage.NewGoalRepo(db)
 	goalEngine := agent.NewGoalEngine(engine, goalRepo, nil, a.lifecycle)
 	goalEngine.SetEvidenceCollector(agent.NewStorageEvidenceCollector(db))
-	goalService := services.NewGoalServiceWithAdmission(engine, goalEngine, goalRepo, convRepo, workspaceResolver, toolReg, providerRepoMain, a.lifecycle)
+	goalService := services.NewGoalServiceWithAdmission(engine, goalEngine, goalRepo, projectRepo, convRepo, workspaceResolver, toolReg, providerRepoMain, a.lifecycle)
 
 	// 22. 后台任务管理器（OS 系统通知经 notify.Show；M5 起替换原 log 占位）
 	//     + 调度器（仅构造；Start 延后到 Run）。

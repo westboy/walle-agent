@@ -1,11 +1,13 @@
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
+import type { GoalEvidenceDTO } from '@/api'
 import { useConversationStore } from './conversation'
 
 export type WorkspaceTab =
   | { id: string; kind: 'file'; path: string }
   | { id: string; kind: 'artifact'; artifactId: string; version?: number; title?: string; type?: string }
   | { id: string; kind: 'run'; runId: string }
+  | { id: string; kind: 'evidence'; evidence: GoalEvidenceDTO }
   | { id: string; kind: 'diff'; path?: string; category?: string }
   | { id: string; kind: 'context' }
 
@@ -47,6 +49,7 @@ function tabId(tab: WorkspaceTabInput): string {
     case 'file': return `file:${normalizePath(tab.path)}`
     case 'artifact': return `artifact:${tab.artifactId}:${tab.version ?? 'current'}`
     case 'run': return `run:${tab.runId}`
+    case 'evidence': return `evidence:${tab.evidence.id}`
     case 'diff': return `diff:${tab.category ?? 'all'}:${normalizePath(tab.path ?? '')}`
     case 'context': return 'context'
   }
@@ -155,6 +158,11 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     setOpen(true)
   }
 
+  function openEvidence(evidence: GoalEvidenceDTO): void {
+    addTab({ kind: 'evidence', evidence })
+    setOpen(true)
+  }
+
   function openDiff(path = '', category = 'all'): void {
     addTab({ kind: 'diff', path: normalizePath(path), category })
     setOpen(true)
@@ -194,7 +202,7 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     states, activeConversationId, activeRootKey, activeConversation, stateKey, state, contextView,
     open, width, tabs, activeTab, mobilePane,
     syncConversation, setOpen, toggle, setWidth, setMobilePane, addTab,
-    openFile, openArtifact, openRun, openDiff, openContext, setActiveTab, closeTab,
+    openFile, openArtifact, openRun, openEvidence, openDiff, openContext, setActiveTab, closeTab,
     setComposerDraft, clearComposerDraft, setMessageScrollTop,
   }
 })

@@ -67,6 +67,7 @@ function tabIcon(tab: WorkspaceTab): string {
     case 'file': return documentPresentation(tab.path).icon
     case 'artifact': return documentPresentation(tab.title ?? '', tab.type).icon
     case 'run': return 'activity'
+    case 'evidence': return 'target'
     case 'diff': return 'git'
     case 'context': return 'layers'
   }
@@ -77,6 +78,7 @@ function tabLabel(tab: WorkspaceTab): string {
     case 'file': return tab.path.split('/').filter(Boolean).pop() ?? '文件'
     case 'artifact': return tab.title || (tab.version == null ? '产物' : `产物 v${tab.version}`)
     case 'run': return `执行 ${tab.runId.slice(0, 6)}`
+    case 'evidence': return '目标证据'
     case 'diff': return tab.path ? `变更 · ${tab.path.split('/').pop()}` : '当前工作区变更'
     case 'context': return '上下文'
   }
@@ -86,6 +88,7 @@ function tabTitle(tab: WorkspaceTab): string {
   if ((tab.kind === 'file' || tab.kind === 'diff') && tab.path) return tab.path
   if (tab.kind === 'artifact' && tab.title) return tab.version == null ? tab.title : `${tab.title} · v${tab.version}`
   if (tab.kind === 'run') return tab.runId
+  if (tab.kind === 'evidence') return tab.evidence.summary || '目标证据'
   return tabLabel(tab)
 }
 

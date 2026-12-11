@@ -38,8 +38,8 @@
 
     <div class="chat-main" :class="{ 'is-narrow': narrow }">
       <div v-show="showChat" class="chat-column">
-      <GoalPanel :conversation-id="activeId" @view-run="onViewRun" />
       <main ref="chatBodyEl" class="chat-body" :class="{ 'is-empty': isEmpty, 'has-messages': !isEmpty }" @click="onChatReferenceClick">
+      <GoalDecisionCard v-if="hasActiveGoal" @open-evidence="onOpenGoalEvidence" />
       <!-- 空态：问候 + 输入卡整体居中 -->
       <template v-if="isEmpty">
         <div class="hero">
@@ -57,11 +57,12 @@
           @cancel-run="onCancelImplementation"
           @view-run="onViewRun"
         />
+        <GoalStatusChip v-if="hasActiveGoal" :goal="goalStore.activeGoal()" />
         <Composer
           v-if="hasProvider"
           ref="centerComposerEl"
           class="is-center"
-          :sending="sending"
+          :sending="sending || hasRunningGoal"
           :stopping="stopping"
           :can-send="!!activeId"
           :conversation-id="activeId"
@@ -144,9 +145,10 @@
         </MessageList>
 
         <div v-if="hasProvider" ref="composerDockEl" class="composer-dock">
+          <GoalStatusChip v-if="hasActiveGoal" :goal="goalStore.activeGoal()" />
           <Composer
             ref="dockedComposerEl"
-            :sending="sending"
+            :sending="sending || hasRunningGoal"
             :stopping="stopping"
             :can-send="!!activeId"
             :conversation-id="activeId"
@@ -164,6 +166,7 @@
             @update-model="rememberComposerModel"
             @compare="onCompareSend"
             @plan="onPlan"
+            @goal="onGoal"
             @refine="onRefine"
             @choose-workspace="onChooseWorkspace"
             @cancel="onCancel"
@@ -217,7 +220,8 @@ import { useMessage } from 'naive-ui'
 import MessageList from '@/components/MessageList.vue'
 import Composer from '@/components/Composer.vue'
 import RunMetricsBar from '@/components/RunMetricsBar.vue'
-import GoalPanel from '@/components/GoalPanel.vue'
+import GoalStatusChip from '@/components/GoalStatusChip.vue'
+import GoalDecisionCard from '@/components/GoalDecisionCard.vue'
 import PlanCard from '@/components/PlanCard.vue'
 import WorkspacePanel from '@/components/WorkspacePanel.vue'
 import ChatHeader from '@/components/ChatHeader.vue'
@@ -228,7 +232,7 @@ import { dialogueDisplayTitle } from '@/composables/dialogueLabels'
 import { useSettingsDialog } from '@/composables/useSettingsDialog'
 import { useConversationStore, type CompareSlotState } from '@/stores/conversation'
 import { useConversationTasksStore } from '@/stores/conversationTasks'
-import type { ConversationTaskDTO } from '@/api'
+import type { ConversationTaskDTO, GoalEvidenceDTO } from '@/api'
 import { useConfigStore } from '@/stores/config'
 import { fullAccessStatus, useFullAccessStore } from '@/stores/fullAccess'
 import { useGoalStore } from '@/stores/goal'
@@ -432,6 +436,9 @@ const activePresetId = computed(
 watch(activeId, (id, previousId) => {
   if (previousId && previousId !== id) taskStore.clearResume(previousId)
   if (id) void taskStore.refresh(id)
+  void goalStore.selectConversation(id).catch((cause: unknown) => {
+    if (id === activeId.value) message.error(cause instanceof Error ? cause.message : '加载目标失败')
+  })
   void planStore.selectConversation(id).catch((cause: unknown) => {
     if (id === activeId.value) planStore.error = cause instanceof Error ? cause.message : String(cause)
   })
@@ -678,6 +685,16 @@ function onViewRun(runId: string): void {
   workspaceStore.openRun(runId)
 }
 
+function onOpenGoalEvidence(evidence: GoalEvidenceDTO): void {
+  if (evidence.kind === 'file') {
+    workspaceStore.openFile(evidence.refId)
+  } else if (evidence.kind === 'artifact') {
+    workspaceStore.openArtifact(evidence.refId, evidence.revision)
+  } else {
+    workspaceStore.openEvidence(evidence)
+  }
+}
+
 async function onCancelImplementation(runId: string) {
   if (planActing.value) return
   planActing.value = true
@@ -764,6 +781,10 @@ async function onAdopt(slot: CompareSlotState) {
 async function onCancel() {
   if (convStore.comparing) {
     await convStore.cancelCompare()
+    return
+  }
+  if (hasRunningGoal.value && goalStore.activeGoal()) {
+    await goalStore.pause(goalStore.activeGoal()!.id)
     return
   }
   await convStore.cancelActiveRun()

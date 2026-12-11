@@ -18,6 +18,7 @@
         @task-action="(action, task) => emit('task-action', action, task)"
         @continue-legacy="(id, runId) => emit('continue-legacy', id, runId)"
       />
+      <GoalEvidencePanel v-else-if="activeTab?.kind === 'evidence'" :evidence="activeTab.evidence" />
       <WorkspaceDiffPanel v-else-if="activeTab?.kind === 'diff'" />
       <ConversationContextPanel v-else-if="activeTab?.kind === 'context' && conversationId" :conversation-id="conversationId" :visible="visible" />
       <div v-else class="workspace-state">
@@ -35,6 +36,7 @@ import { computed } from 'vue'
 import FileTreePanel from './FileTreePanel.vue'
 import ArtifactsPanel from './ArtifactsPanel.vue'
 import RunResultPanel from './RunResultPanel.vue'
+import GoalEvidencePanel from './GoalEvidencePanel.vue'
 import WorkspaceDiffPanel from './WorkspaceDiffPanel.vue'
 import ConversationContextPanel from './ConversationContextPanel.vue'
 import Icon from './Icon.vue'

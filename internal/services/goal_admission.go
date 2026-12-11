@@ -24,6 +24,7 @@ func (e *GoalAdmissionError) Error() string { return e.Detail }
 type goalAdmissionDeps struct {
 	engine       *agent.Engine
 	convRepo     *storage.ConversationRepo
+	projectRepo  *storage.ProjectRepo
 	resolver     *workspace.Resolver
 	toolReg      *tools.Registry
 	providerRepo *storage.ProviderRepo
@@ -39,9 +40,9 @@ type goalToolSnapshot struct {
 }
 
 // NewGoalServiceWithAdmission 创建带工作区、模型和工具恢复准入的 GoalService。
-func NewGoalServiceWithAdmission(runtime *agent.Engine, goalEngine *agent.GoalEngine, goalRepo *storage.GoalRepo, convRepo *storage.ConversationRepo, resolver *workspace.Resolver, toolReg *tools.Registry, providerRepo *storage.ProviderRepo, managers ...*lifecycle.Manager) *GoalService {
+func NewGoalServiceWithAdmission(runtime *agent.Engine, goalEngine *agent.GoalEngine, goalRepo *storage.GoalRepo, projectRepo *storage.ProjectRepo, convRepo *storage.ConversationRepo, resolver *workspace.Resolver, toolReg *tools.Registry, providerRepo *storage.ProviderRepo, managers ...*lifecycle.Manager) *GoalService {
 	service := NewGoalService(goalEngine, goalRepo, managers...)
-	service.admission = &goalAdmissionDeps{engine: runtime, convRepo: convRepo, resolver: resolver, toolReg: toolReg, providerRepo: providerRepo}
+	service.admission = &goalAdmissionDeps{engine: runtime, convRepo: convRepo, projectRepo: projectRepo, resolver: resolver, toolReg: toolReg, providerRepo: providerRepo}
 	return service
 }
 
@@ -130,6 +131,18 @@ func (s *GoalService) resumeAdmission(ctx context.Context, goal *storage.Goal) (
 	effective, err := s.admission.resolver.Resolve(ctx, goal.ConversationID)
 	if err != nil {
 		return agent.GoalExecutionSnapshot{}, &GoalAdmissionError{Reason: "workspace_changed", Detail: err.Error()}
+	}
+	if effective.ProjectID != "" {
+		if s.admission.projectRepo == nil {
+			return agent.GoalExecutionSnapshot{}, &GoalAdmissionError{Reason: "workspace_changed", Detail: "项目状态不可用，无法恢复目标"}
+		}
+		project, err := s.admission.projectRepo.Get(ctx, effective.ProjectID)
+		if err != nil {
+			return agent.GoalExecutionSnapshot{}, &GoalAdmissionError{Reason: "workspace_changed", Detail: err.Error()}
+		}
+		if project.Closed {
+			return agent.GoalExecutionSnapshot{}, &GoalAdmissionError{Reason: "workspace_changed", Detail: "项目已关闭，无法恢复目标"}
+		}
 	}
 	snapshot, err := s.currentExecutionSnapshot(ctx, goal.ConversationID, effective)
 	if err != nil {
