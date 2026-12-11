@@ -13,17 +13,29 @@ import (
 
 // Goal 目标驱动执行的一次任务（M3）。
 type Goal struct {
-	ID             string
-	ConversationID string
-	Objective      string
-	Criterion      string
-	BudgetJSON     string
-	ExecutionJSON  string
-	Status         string
-	ProgressJSON   string
-	CreatedAt      time.Time
-	UpdatedAt      time.Time
+	ID                string
+	ConversationID    string
+	Objective         string
+	Criterion         string
+	BudgetJSON        string
+	ExecutionJSON     string
+	Status            string
+	ProgressJSON      string
+	SchemaVersion     int
+	CriterionRevision int64
+	ExecutionRevision int64
+	StopReason        string
+	Revision          int64
+	RequestID         string
+	ActiveDurationMs  int64
+	ActiveStartedAt   *time.Time
+	ActiveHeartbeatAt *time.Time
+	CreatedAt         time.Time
+	UpdatedAt         time.Time
 }
+
+// ErrGoalConflict 表示目标修订或状态已被其他请求更新。
+var ErrGoalConflict = errors.New("goal revision conflict")
 
 // Goal 状态常量。
 const (
@@ -42,8 +54,24 @@ type GoalRepo struct{ db *sql.DB }
 // NewGoalRepo 创建目标 repo。
 func NewGoalRepo(db *DB) *GoalRepo { return &GoalRepo{db: db.SQL} }
 
-// Create 插入目标；ID/时间/状态自动填充。
+const goalColumns = `id, conversation_id, objective, criterion, budget_json, execution_json, status, progress_json,
+	schema_version, criterion_revision, execution_revision, stop_reason, revision, request_id,
+	active_duration_ms, active_started_at, active_heartbeat_at, created_at, updated_at`
+
+// Create 插入 v1 目标；ID/时间/状态自动填充，v2 字段保持兼容默认值。
 func (r *GoalRepo) Create(ctx context.Context, g *Goal) error {
+	return r.create(ctx, g, 1)
+}
+
+// CreateV2 插入 v2 目标；requestID 用于同一会话内的创建幂等。
+func (r *GoalRepo) CreateV2(ctx context.Context, g *Goal) error {
+	if g.RequestID == "" {
+		return fmt.Errorf("create v2 goal: request id is required")
+	}
+	return r.create(ctx, g, 2)
+}
+
+func (r *GoalRepo) create(ctx context.Context, g *Goal, schemaVersion int) error {
 	if g.ID == "" {
 		g.ID = uuid.NewString()
 	}
@@ -64,10 +92,29 @@ func (r *GoalRepo) Create(ctx context.Context, g *Goal) error {
 	if g.ExecutionJSON == "" {
 		g.ExecutionJSON = "{}"
 	}
+	g.SchemaVersion = schemaVersion
+	if g.CriterionRevision == 0 {
+		g.CriterionRevision = 1
+	}
+	if g.ExecutionRevision == 0 {
+		g.ExecutionRevision = 1
+	}
+	if schemaVersion == 1 {
+		g.StopReason = ""
+		g.Revision = 0
+		g.RequestID = ""
+		g.ActiveDurationMs = 0
+		g.ActiveStartedAt = nil
+		g.ActiveHeartbeatAt = nil
+	}
 	_, err := r.db.ExecContext(ctx, `INSERT INTO goals
-		(id, conversation_id, objective, criterion, budget_json, execution_json, status, progress_json, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		g.ID, g.ConversationID, g.Objective, g.Criterion, g.BudgetJSON, g.ExecutionJSON, g.Status, g.ProgressJSON, g.CreatedAt, g.UpdatedAt)
+		(id, conversation_id, objective, criterion, budget_json, execution_json, status, progress_json,
+		 schema_version, criterion_revision, execution_revision, stop_reason, revision, request_id,
+		 active_duration_ms, active_started_at, active_heartbeat_at, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		g.ID, g.ConversationID, g.Objective, g.Criterion, g.BudgetJSON, g.ExecutionJSON, g.Status, g.ProgressJSON,
+		g.SchemaVersion, g.CriterionRevision, g.ExecutionRevision, g.StopReason, g.Revision, g.RequestID,
+		g.ActiveDurationMs, g.ActiveStartedAt, g.ActiveHeartbeatAt, g.CreatedAt, g.UpdatedAt)
 	if err != nil {
 		return fmt.Errorf("insert goal: %w", err)
 	}
@@ -76,15 +123,22 @@ func (r *GoalRepo) Create(ctx context.Context, g *Goal) error {
 
 // Get 按 ID 查目标；不存在返回 ErrNotFound。
 func (r *GoalRepo) Get(ctx context.Context, id string) (*Goal, error) {
-	row := r.db.QueryRowContext(ctx, `SELECT id, conversation_id, objective, criterion, budget_json, execution_json, status, progress_json, created_at, updated_at
-		FROM goals WHERE id = ?`, id)
+	row := r.db.QueryRowContext(ctx, `SELECT `+goalColumns+` FROM goals WHERE id = ?`, id)
+	return scanGoal(row)
+}
+
+// GetOwned 按会话与目标 ID 查询目标，跨会话访问统一返回 ErrNotFound。
+func (r *GoalRepo) GetOwned(ctx context.Context, conversationID, goalID string) (*Goal, error) {
+	if conversationID == "" || goalID == "" {
+		return nil, ErrNotFound
+	}
+	row := r.db.QueryRowContext(ctx, `SELECT `+goalColumns+` FROM goals WHERE id = ? AND conversation_id = ?`, goalID, conversationID)
 	return scanGoal(row)
 }
 
 // ListByConversation 返回会话的全部目标（新到旧）。
 func (r *GoalRepo) ListByConversation(ctx context.Context, conversationID string) ([]Goal, error) {
-	rows, err := r.db.QueryContext(ctx, `SELECT id, conversation_id, objective, criterion, budget_json, execution_json, status, progress_json, created_at, updated_at
-		FROM goals WHERE conversation_id = ? ORDER BY created_at DESC`, conversationID)
+	rows, err := r.db.QueryContext(ctx, `SELECT `+goalColumns+` FROM goals WHERE conversation_id = ? ORDER BY created_at DESC`, conversationID)
 	if err != nil {
 		return nil, err
 	}
@@ -102,8 +156,7 @@ func (r *GoalRepo) ListByConversation(ctx context.Context, conversationID string
 
 // ListActive 返回全部进行中的目标（启动恢复用）。
 func (r *GoalRepo) ListActive(ctx context.Context) ([]Goal, error) {
-	rows, err := r.db.QueryContext(ctx, `SELECT id, conversation_id, objective, criterion, budget_json, execution_json, status, progress_json, created_at, updated_at
-		FROM goals WHERE status = ?`, GoalActive)
+	rows, err := r.db.QueryContext(ctx, `SELECT `+goalColumns+` FROM goals WHERE status = ?`, GoalActive)
 	if err != nil {
 		return nil, err
 	}
@@ -229,7 +282,8 @@ func (r *GoalRepo) UpdateProgress(ctx context.Context, id, progressJSON string) 
 func scanGoal(row interface{ Scan(...any) error }) (*Goal, error) {
 	var g Goal
 	if err := row.Scan(&g.ID, &g.ConversationID, &g.Objective, &g.Criterion, &g.BudgetJSON, &g.ExecutionJSON,
-		&g.Status, &g.ProgressJSON, &g.CreatedAt, &g.UpdatedAt); err != nil {
+		&g.Status, &g.ProgressJSON, &g.SchemaVersion, &g.CriterionRevision, &g.ExecutionRevision, &g.StopReason,
+		&g.Revision, &g.RequestID, &g.ActiveDurationMs, &g.ActiveStartedAt, &g.ActiveHeartbeatAt, &g.CreatedAt, &g.UpdatedAt); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
 		}
