@@ -338,6 +338,19 @@ func (r *GoalRepo) TransitionV2(ctx context.Context, id, from, to string, expect
 	return nil
 }
 
+// HeartbeatV2 更新活动时长与心跳，不推进状态修订。
+func (r *GoalRepo) HeartbeatV2(ctx context.Context, id string, activeDurationMs int64, heartbeatAt time.Time) error {
+	res, err := r.db.ExecContext(ctx, `UPDATE goals SET active_duration_ms = ?, active_heartbeat_at = ?, updated_at = CURRENT_TIMESTAMP
+		WHERE id = ? AND schema_version = 2 AND status = ?`, activeDurationMs, heartbeatAt, id, GoalActive)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 // UpdateCriteriaV2 在一个事务中更新目标文本并发布新的标准修订。
 func (r *GoalRepo) UpdateCriteriaV2(ctx context.Context, id string, expectedRevision, criterionRevision int64, objective, criterion, status, stopReason, progressJSON string, set GoalCriterionSet) error {
 	if set.GoalID != id || set.Revision != criterionRevision {

@@ -10,15 +10,22 @@ import (
 
 	"github.com/cloudwego/eino/components/model"
 	"github.com/cloudwego/eino/schema"
+	"github.com/google/uuid"
 )
 
 var errGoalTokenBudget = errors.New("剩余 token 预算不足，已停止发起模型调用")
 
-type goalTokenBudget struct {
-	mu     sync.Mutex
-	limit  int
+type goalAttemptUsage struct {
 	input  int
 	output int
+}
+
+type goalTokenBudget struct {
+	mu       sync.Mutex
+	limit    int
+	input    int
+	output   int
+	attempts map[string]goalAttemptUsage
 }
 
 func (b *goalTokenBudget) totals() (input, output int) {
@@ -27,19 +34,26 @@ func (b *goalTokenBudget) totals() (input, output int) {
 	return b.input, b.output
 }
 
-func (b *goalTokenBudget) record(usage *schema.TokenUsage, input, output int) {
+func (b *goalTokenBudget) record(attemptID string, usage *schema.TokenUsage, estimatedInput, estimatedOutput int) {
+	input, output := estimatedInput, estimatedOutput
 	if usage != nil {
-		if usage.PromptTokens > 0 {
-			input = usage.PromptTokens
-		}
-		if usage.CompletionTokens > 0 {
-			output = usage.CompletionTokens
-		}
+		input = usage.PromptTokens
+		output = usage.CompletionTokens
 	}
 	b.mu.Lock()
-	b.input += input
-	b.output += output
-	b.mu.Unlock()
+	defer b.mu.Unlock()
+	if b.attempts == nil {
+		b.attempts = make(map[string]goalAttemptUsage)
+	}
+	previous, exists := b.attempts[attemptID]
+	if !exists {
+		b.input += input
+		b.output += output
+	} else {
+		b.input += input - previous.input
+		b.output += output - previous.output
+	}
+	b.attempts[attemptID] = goalAttemptUsage{input: input, output: output}
 }
 
 // goalBudgetModel 在每次请求前留出估算输入的空间，并把剩余额度发给模型作为输出上限。
@@ -104,7 +118,7 @@ func (m *goalBudgetModel) Generate(ctx context.Context, messages []*schema.Messa
 		return nil, err
 	}
 	reply, err := m.ToolCallingChatModel.Generate(ctx, messages, options...)
-	m.budget.record(goalMessageUsage(reply), estimatedInput, goalOutputEstimate(reply))
+	m.budget.record(uuid.NewString(), goalMessageUsage(reply), estimatedInput, goalOutputEstimate(reply))
 	return reply, err
 }
 
@@ -113,9 +127,10 @@ func (m *goalBudgetModel) Stream(ctx context.Context, messages []*schema.Message
 	if err != nil {
 		return nil, err
 	}
+	attemptID := uuid.NewString()
 	stream, err := m.ToolCallingChatModel.Stream(ctx, messages, options...)
 	if err != nil {
-		m.budget.record(nil, estimatedInput, 0)
+		m.budget.record(attemptID, nil, estimatedInput, 0)
 		return nil, err
 	}
 	reader, writer := schema.Pipe[*schema.Message](1)
@@ -124,7 +139,7 @@ func (m *goalBudgetModel) Stream(ctx context.Context, messages []*schema.Message
 		defer writer.Close()
 		var usage *schema.TokenUsage
 		output := 0
-		defer func() { m.budget.record(usage, estimatedInput, output) }()
+		defer func() { m.budget.record(attemptID, usage, estimatedInput, output) }()
 		for {
 			chunk, err := stream.Recv()
 			if errors.Is(err, io.EOF) {

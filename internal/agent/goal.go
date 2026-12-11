@@ -46,7 +46,7 @@ type goalExecution struct {
 
 // DefaultGoalBudget 返回默认预算。
 func DefaultGoalBudget() GoalBudget {
-	return GoalBudget{MaxTurns: 10, MaxTokens: 200000, MaxDurationMs: 30 * 60 * 1000}
+	return GoalBudget{MaxTurns: 10, MaxTokens: 200000, MaxDurationMs: 30 * 60 * 1000, MaxActiveDurationMs: 30 * 60 * 1000}
 }
 
 // errGoalInPlanMode 目标模式与只读计划预设互斥。
@@ -73,6 +73,7 @@ type GoalEngine struct {
 	judge     JudgeFunc
 	criteria  CriterionPlanner
 	collector EvidenceCollector
+	clock     GoalClock
 	lifecycle *lifecycle.Manager
 
 	mu      sync.Mutex
@@ -89,6 +90,7 @@ func NewGoalEngine(engine *Engine, goalRepo *storage.GoalRepo, judge JudgeFunc, 
 		engine:    engine,
 		goalRepo:  goalRepo,
 		judge:     judge,
+		clock:     systemGoalClock{},
 		lifecycle: manager,
 		running:   make(map[string]context.CancelFunc),
 	}
@@ -102,6 +104,13 @@ func (g *GoalEngine) SetCriterionPlanner(planner CriterionPlanner) {
 // SetEvidenceCollector 注入目标业务证据采集器；为空时保留旧 Judge 兼容路径。
 func (g *GoalEngine) SetEvidenceCollector(collector EvidenceCollector) {
 	g.collector = collector
+}
+
+// SetGoalClock 注入目标活动时间来源。
+func (g *GoalEngine) SetGoalClock(clock GoalClock) {
+	if clock != nil {
+		g.clock = clock
+	}
 }
 
 // Start 创建目标并启动循环（异步）。
@@ -188,6 +197,11 @@ func (g *GoalEngine) StartWithOptions(ctx context.Context, conversationID, objec
 		goal.StopReason = "objective_required"
 	default:
 		return nil, fmt.Errorf("unknown criterion decision %q", planned.Decision)
+	}
+	if goal.Status == storage.GoalActive {
+		now := g.clock.Now()
+		goal.ActiveStartedAt = &now
+		goal.ActiveHeartbeatAt = &now
 	}
 	set := storage.GoalCriterionSet{
 		Revision: 1, Source: planned.Source, ConfirmedByUser: planned.Source == "user", Items: planned.Items,
@@ -278,9 +292,26 @@ func (g *GoalEngine) startLoop(goal *storage.Goal, execution goalExecution) {
 	} else {
 		op = &lifecycle.Operation{Context: context.Background(), FinishContext: context.Background()}
 	}
-	ctx, cancel := context.WithDeadline(op.Context, goal.CreatedAt.Add(time.Duration(budget.MaxDurationMs)*time.Millisecond))
+	var ctx context.Context
+	var cancel context.CancelFunc
+	if goal.SchemaVersion == 2 {
+		activeBudget := budget.MaxActiveDurationMs
+		if activeBudget <= 0 {
+			activeBudget = DefaultGoalBudget().MaxActiveDurationMs
+		}
+		remaining := activeBudget - elapsedActive(goal, g.clock.Now()).Milliseconds()
+		if remaining <= 0 {
+			g.finish(goal, storage.GoalFailed, "活动时长预算耗尽", g.loadProgress(goal))
+			return
+		}
+		ctx, cancel = context.WithDeadline(op.Context, g.clock.Now().Add(time.Duration(remaining)*time.Millisecond))
+	} else {
+		ctx, cancel = context.WithDeadline(op.Context, goal.CreatedAt.Add(time.Duration(budget.MaxDurationMs)*time.Millisecond))
+	}
 	g.running[goal.ID] = cancel
 	go func() {
+		stopHeartbeat := g.startHeartbeat(goal)
+		defer close(stopHeartbeat)
 		defer func() {
 			cancel()
 			if ctx.Err() != nil {
@@ -295,6 +326,31 @@ func (g *GoalEngine) startLoop(goal *storage.Goal, execution goalExecution) {
 		}()
 		g.loop(ctx, op.FinishContext, goal, execution, budget)
 	}()
+}
+
+func (g *GoalEngine) startHeartbeat(goal *storage.Goal) chan struct{} {
+	stop := make(chan struct{})
+	if goal.SchemaVersion != 2 {
+		return stop
+	}
+	ticker := time.NewTicker(5 * time.Second)
+	go func() {
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-ticker.C:
+				current, err := g.goalRepo.Get(context.Background(), goal.ID)
+				if err != nil || current.Status != storage.GoalActive {
+					return
+				}
+				now := g.clock.Now()
+				_ = g.goalRepo.HeartbeatV2(context.Background(), goal.ID, elapsedActive(current, now).Milliseconds(), now)
+			}
+		}
+	}()
+	return stop
 }
 
 // Pause 暂停目标并取消正在执行的模型、审批或校验操作。
@@ -613,8 +669,9 @@ func (g *GoalEngine) loop(ctx, finishCtx context.Context, goal *storage.Goal, ex
 		judgeCtx, observation := g.engine.beginUsageObservation(ctx, finishCtx, assistant.RunID, execution.ModelRef, "")
 		judgeCtx = provider.WithUsagePurpose(judgeCtx, "goal_judge", execution.ModelRef)
 		var achieved bool
+		var evidenceRevision int64
 		if goal.SchemaVersion == 2 && g.collector != nil {
-			achieved, _, err = g.judgeEvidence(judgeCtx, execution.ModelRef, goal, result.Text, assistant.RunID, tokens)
+			achieved, _, evidenceRevision, err = g.judgeEvidence(judgeCtx, execution.ModelRef, goal, result.Text, assistant.RunID, tokens)
 		} else {
 			achieved, _, err = g.judgeRound(judgeCtx, execution.ModelRef, goal, result.Text, tokens)
 		}
@@ -643,13 +700,19 @@ func (g *GoalEngine) loop(ctx, finishCtx context.Context, goal *storage.Goal, ex
 			return
 		}
 
-		fingerprint := fingerprint(result.Text)
-		if fingerprint != "" && fingerprint == lastFingerprint {
-			progress["noProgress"] = progressInt(progress, "noProgress") + 1
+		if goal.SchemaVersion == 2 && g.collector != nil {
+			if err == nil {
+				noteEvidenceProgress(progress, EvidenceSnapshot{Revision: evidenceRevision})
+			}
 		} else {
-			progress["noProgress"] = 0
+			fingerprint := fingerprint(result.Text)
+			if fingerprint != "" && fingerprint == lastFingerprint {
+				progress["noProgress"] = progressInt(progress, "noProgress") + 1
+			} else {
+				progress["noProgress"] = 0
+			}
+			lastFingerprint = fingerprint
 		}
-		lastFingerprint = fingerprint
 		if progressInt(progress, "noProgress") >= 3 {
 			g.finish(goal, storage.GoalBlocked, "连续多轮无实质进展，已暂停等待介入", progress)
 			return
@@ -686,6 +749,19 @@ func (g *GoalEngine) transitionGoal(ctx context.Context, goal *storage.Goal, to,
 		return err
 	}
 	if goal.SchemaVersion == 2 {
+		now := g.clock.Now()
+		if to == storage.GoalActive {
+			if goal.ActiveStartedAt == nil {
+				goal.ActiveStartedAt = &now
+				goal.ActiveHeartbeatAt = &now
+			}
+		} else {
+			if goal.ActiveStartedAt != nil {
+				goal.ActiveDurationMs = elapsedActive(goal, now).Milliseconds()
+				goal.ActiveStartedAt = nil
+			}
+			goal.ActiveHeartbeatAt = &now
+		}
 		err = g.goalRepo.TransitionV2(ctx, goal.ID, goal.Status, to, goal.Revision, stopReason, string(payload),
 			goal.ActiveDurationMs, goal.ActiveStartedAt, goal.ActiveHeartbeatAt)
 	} else {
@@ -720,6 +796,10 @@ func goalStopReason(status string) string {
 }
 
 func (g *GoalEngine) emitProgress(goal *storage.Goal, progress map[string]any, status, detail string) {
+	activeDurationMs := goal.ActiveDurationMs
+	if goal.SchemaVersion == 2 {
+		activeDurationMs = elapsedActive(goal, g.clock.Now()).Milliseconds()
+	}
 	g.engine.bus.Publish("chat:event", events.StreamEvent{
 		ConversationID: goal.ConversationID,
 		MessageID:      "",
@@ -735,7 +815,7 @@ func (g *GoalEngine) emitProgress(goal *storage.Goal, progress map[string]any, s
 			OutputTokens:     progressInt(progress, "outputTokens"),
 			Revision:         goal.Revision,
 			StopReason:       goal.StopReason,
-			ActiveDurationMs: goal.ActiveDurationMs,
+			ActiveDurationMs: activeDurationMs,
 		},
 		Timestamp: time.Now().UnixMilli(),
 	})
@@ -773,20 +853,20 @@ func (g *GoalEngine) saveProgress(goalID string, progress map[string]any) error 
 	return g.goalRepo.UpdateProgress(ctx, goalID, string(b))
 }
 
-func (g *GoalEngine) judgeEvidence(ctx context.Context, modelRef string, goal *storage.Goal, lastOutput, runID string, tokens *goalTokenBudget) (bool, string, error) {
+func (g *GoalEngine) judgeEvidence(ctx context.Context, modelRef string, goal *storage.Goal, lastOutput, runID string, tokens *goalTokenBudget) (bool, string, int64, error) {
 	repo := g.goalRepo.EvidenceRepo()
 	criteria, err := repo.ListCriteria(ctx, goal.ID, goal.CriterionRevision)
 	if err != nil {
-		return false, "", err
+		return false, "", 0, err
 	}
 	snapshot, err := g.collector.Collect(ctx, goal.ID, goal.CriterionRevision, runID)
 	if err != nil {
-		return false, "", err
+		return false, "", 0, err
 	}
 	judge := &EvidenceJudge{collector: g.collector, model: &engineCriterionJudgeModel{engine: g.engine, modelRef: modelRef, tokens: tokens}}
 	result, err := judge.Judge(ctx, JudgeInput{Objective: goal.Objective, Criteria: criteria, Evidence: snapshot, LastOutput: lastOutput})
 	if err != nil {
-		return false, "", err
+		return false, "", 0, err
 	}
 	if result.Reason == "" {
 		result.Reason = "逐项验收完成"
@@ -794,14 +874,14 @@ func (g *GoalEngine) judgeEvidence(ctx context.Context, modelRef string, goal *s
 	if err := repo.SaveJudgment(ctx, storage.GoalJudgment{
 		GoalID: goal.ID, CriterionRevision: goal.CriterionRevision, RunID: runID, Decision: result.Decision, Reason: result.Reason,
 	}); err != nil {
-		return false, "", err
+		return false, "", 0, err
 	}
 	for _, item := range result.Items {
 		if err := repo.UpdateCriterionStatus(ctx, goal.ID, goal.CriterionRevision, item.ID, item.Status); err != nil {
-			return false, "", err
+			return false, "", 0, err
 		}
 	}
-	return result.Decision == "awaiting_review", result.Reason, nil
+	return result.Decision == "awaiting_review", result.Reason, snapshot.Revision, nil
 }
 
 func (g *GoalEngine) judgeRound(ctx context.Context, modelRef string, goal *storage.Goal, lastOutput string, tokens *goalTokenBudget) (bool, string, error) {
