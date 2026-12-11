@@ -8,14 +8,10 @@
       </div>
 
       <div class="chat-controls">
-        <n-tag v-if="statusLabel" size="small" :bordered="false" :type="statusType">
-          {{ statusLabel }}
-        </n-tag>
         <span class="directory" :title="directoryTooltip">
           <Icon name="folder" aria-hidden="true" />
           <span class="directory-name">{{ directoryLabel }}</span>
         </span>
-        <slot name="todos" />
         <button
           v-if="!workspaceVisible"
           ref="workspaceToggleEl"
@@ -35,7 +31,6 @@
     <WorkspaceTabs
       v-if="workspaceVisible"
       class="workspace-controls"
-      :latest-run-id="latestRunId"
       @close="emit('toggle-workspace')"
     />
     <div v-if="$slots['full-access']" class="full-access-context">
@@ -54,9 +49,6 @@ defineProps<{
   conversationTitle: string
   directoryLabel: string
   directoryTooltip: string
-  statusLabel?: string
-  statusType?: 'info' | 'warning' | 'error'
-  latestRunId: string | null
   workspaceOpen: boolean
   workspaceVisible: boolean
   narrow: boolean

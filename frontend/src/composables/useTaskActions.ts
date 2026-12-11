@@ -3,7 +3,6 @@ import type { SettingsCategory } from './useSettingsDialog'
 import type { ConversationTaskDTO } from '@/api'
 import { useConversationStore } from '@/stores/conversation'
 import { useConversationTasksStore, type TaskResumeTarget } from '@/stores/conversationTasks'
-import { useWorkspaceStore } from '@/stores/workspace'
 import { taskCanContinue, type TaskAction } from './taskPresentation'
 
 interface TaskActionsOptions {
@@ -19,7 +18,6 @@ interface TaskActionsOptions {
 export function useTaskActions(options: TaskActionsOptions) {
   const conversationStore = useConversationStore()
   const taskStore = useConversationTasksStore()
-  const workspaceStore = useWorkspaceStore()
   const submitting = ref('')
   const error = ref('')
 
@@ -108,7 +106,7 @@ export function useTaskActions(options: TaskActionsOptions) {
         await options.focusComposer()
         return
       case 'view_run':
-        if (task.activeRunId || task.lastRunId) workspaceStore.openRun(task.activeRunId || task.lastRunId)
+        await options.locateSource(task)
         return
       case 'view_plan':
       case 'view_goal':

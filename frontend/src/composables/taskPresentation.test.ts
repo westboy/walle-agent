@@ -1,9 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import type { ConversationTaskDTO } from '@/api'
 import {
+  currentConversationTask,
   taskCanContinue,
+  taskDecisionActions,
   taskDescription,
   taskHeaderLabel,
+  taskNeedsDecision,
   taskPrimaryLabel,
   taskStopReasonLabel,
 } from './taskPresentation'
@@ -89,5 +92,38 @@ describe('task presentation', () => {
     expect(taskStopReasonLabel('user_cancelled')).toContain('用户停止')
     expect(taskStopReasonLabel('budget_exhausted')).toContain('预算')
     expect(taskStopReasonLabel('scope_changed')).toContain('工作区')
+  })
+
+  it('selects the current task from selection, activity, continuation, then recency', () => {
+    const selected = makeTask({ id: 'selected', status: 'completed' })
+    const active = makeTask({ id: 'active', status: 'running', activeRunId: 'run-active' })
+    const continuable = makeTask({ id: 'continue', status: 'ready' })
+    const latest = makeTask({
+      id: 'latest',
+      status: 'completed',
+      recovery: { kind: 'active', reasonCode: '', primaryAction: 'view_run', secondaryActions: [], allowedActions: ['view_run'] },
+    })
+    expect(currentConversationTask([latest, continuable, active, selected], 'selected')?.id).toBe('selected')
+    expect(currentConversationTask([latest, continuable, active], 'missing')?.id).toBe('active')
+    expect(currentConversationTask([latest, continuable], 'missing')?.id).toBe('continue')
+    expect(currentConversationTask([latest], 'missing')?.id).toBe('latest')
+  })
+
+  it('exposes only conversational decisions and never Run or end actions', () => {
+    const task = makeTask({
+      status: 'needs_review',
+      operations: [{
+        id: 'operation-1', runId: 'run-1', tool: 'shell', status: 'unknown', scope: 'workspace',
+        evidence: 'exit status unknown', retryOf: '', acceptedFailure: false, superseded: false, reviewRequired: true,
+      }],
+      recovery: {
+        kind: 'review_operations', reasonCode: 'unknown_effect', primaryAction: 'review',
+        secondaryActions: [], allowedActions: ['review', 'view_run', 'end'],
+      },
+    })
+    expect(taskNeedsDecision(task)).toBe(true)
+    expect(taskDecisionActions(task)).toEqual(['review'])
+    expect(taskNeedsDecision(makeTask({ goalId: 'goal-1' }))).toBe(false)
+    expect(taskNeedsDecision(makeTask({ activeRunId: 'run-1', status: 'running' }))).toBe(false)
   })
 })

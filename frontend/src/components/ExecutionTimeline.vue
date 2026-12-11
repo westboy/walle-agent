@@ -47,11 +47,6 @@
             <pre v-else-if="step.tool" class="step-code">{{ toolDetail(step.tool) }}</pre>
             <pre v-else-if="step.detail" class="step-code">{{ step.detail }}</pre>
             <p v-else class="step-empty">暂无详细记录</p>
-            <div v-if="step.childRunId" class="step-actions">
-              <button type="button" class="detail-link" @click="emit('view-run', step.childRunId)">
-                查看子任务详情
-              </button>
-            </div>
           </div>
         </li>
       </ol>
@@ -82,7 +77,6 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{
   (e: 'visibility-change', visible: boolean): void
-  (e: 'view-run', runId: string): void
 }>()
 
 type StepState = ToolCallState['status'] | 'unknown'
@@ -94,7 +88,6 @@ type Step = {
   detail?: string
   tool?: ToolCallState
   path?: string
-  childRunId?: string
 }
 
 const detailsId = useId()
@@ -254,7 +247,6 @@ const childSteps = computed<Step[]>(() => subagents.value.map((child) => ({
   title: child.brief || '子任务',
   icon: 'git',
   status: stepState(child.status),
-  childRunId: child.childRunId,
   detail: child.summary,
 })))
 const steps = computed<Step[]>(() => [
@@ -343,7 +335,7 @@ function collapseOnEscape(event: KeyboardEvent): void {
   font-size: var(--w-font-size-sm);
 }
 
-.execution-summary, .step-toggle, .detail-link {
+.execution-summary, .step-toggle {
   border: 0;
   background: transparent;
   border-radius: var(--w-radius-sm);
@@ -365,7 +357,7 @@ function collapseOnEscape(event: KeyboardEvent): void {
 }
 
 
-.execution-summary:focus-visible, .step-toggle:focus-visible, .detail-link:focus-visible {
+.execution-summary:focus-visible, .step-toggle:focus-visible {
   outline: 1px solid var(--w-color-primary);
   outline-offset: -1px;
 }
@@ -447,7 +439,5 @@ function collapseOnEscape(event: KeyboardEvent): void {
 .thinking-code { overscroll-behavior: contain; }
 .thinking-code:focus-visible { outline: 1px solid var(--w-color-primary); outline-offset: -1px; }
 .step-empty { margin: 0; padding: var(--w-space-1) 0; color: var(--w-color-text-2); }
-.step-actions { display: flex; flex-wrap: wrap; gap: var(--w-space-1); padding: var(--w-space-1) 0; }
-.detail-link { padding: var(--w-space-1) 0; color: var(--w-color-primary); }
 
 </style>

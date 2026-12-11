@@ -77,7 +77,6 @@
         {{ refineLabel }}
       </n-button>
       <n-button v-if="canConfirm" size="tiny" type="primary" :disabled="busy" @click="confirm">确认并实施</n-button>
-      <n-button v-if="implementationRun" size="tiny" :disabled="busy" @click="$emit('view-run', implementationRun.id)">查看执行详情</n-button>
       <n-button v-if="implementationRun && canCancelImplementation" size="tiny" type="error" quaternary :disabled="busy" @click="cancel">取消实施</n-button>
       <n-button v-else-if="canCancel" size="tiny" quaternary :disabled="busy" @click="cancel">取消计划</n-button>
     </footer>
@@ -96,7 +95,6 @@ const emit = defineEmits<{
   (e: 'confirm', planId: string, version: number): void
   (e: 'cancel', planId: string, version: number): void
   (e: 'cancel-run', runId: string): void
-  (e: 'view-run', runId: string): void
 }>()
 
 const selectedVersion = ref(props.plan.currentVersion)
@@ -181,7 +179,7 @@ const canCancel = computed(() => viewingCurrent.value && !['done', 'cancelled'].
 const canCancelImplementation = computed(() =>
   viewingCurrent.value && props.plan.status === 'confirmed' && ['pending', 'running'].includes(implementationRun.value?.status ?? ''),
 )
-const showActions = computed(() => canConfirm.value || canRefine.value || canCancel.value || implementationRun.value !== null)
+const showActions = computed(() => canConfirm.value || canRefine.value || canCancel.value || canCancelImplementation.value)
 const refineLabel = computed(() => {
   if (props.plan.status === 'needs_update') return '更新计划'
   if (props.plan.status === 'interrupted') return '重新规划并继续'

@@ -78,6 +78,31 @@ export function taskCanContinue(task: ConversationTaskDTO): boolean {
   return task.recovery.primaryAction === 'continue' && task.recovery.allowedActions.includes('continue')
 }
 
+export function currentConversationTask(tasks: ConversationTaskDTO[], selectedId?: string): ConversationTaskDTO | undefined {
+  const activeStates = new Set(['pending', 'running', 'waiting_approval'])
+  return tasks.find((task) => task.id === selectedId) ??
+    tasks.find((task) => !!task.activeRunId && activeStates.has(task.status)) ??
+    tasks.find(taskCanContinue) ??
+    tasks[0]
+}
+
+export function taskNeedsDecision(task: ConversationTaskDTO): boolean {
+  if (task.planId || task.goalId || task.activeRunId || ['completed', 'ended'].includes(task.status)) return false
+  if (!['continue_work', 'finish_result', 'retry_later', 'review_operations', 'recheck_workspace', 'fix_configuration', 'await_acceptance'].includes(task.recovery.kind)) return false
+  if (task.recovery.kind === 'review_operations') {
+    return (task.operations ?? []).some((operation) =>
+      operation.reviewRequired && ['unknown', 'pending'].includes(operation.status),
+    )
+  }
+  return task.recovery.allowedActions.some((action) => ['continue', 'review', 'recheck', 'open_settings'].includes(action))
+}
+
+export function taskDecisionActions(task: ConversationTaskDTO): TaskAction[] {
+  return task.recovery.allowedActions.filter((action): action is TaskAction =>
+    ['continue', 'review', 'recheck', 'open_settings'].includes(action),
+  )
+}
+
 export function taskStopReasonLabel(reason: string): string {
   switch (reason) {
     case 'iteration_limit': return '上次执行达到迭代上限'

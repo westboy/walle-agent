@@ -1,13 +1,13 @@
 import { useRouter } from 'vue-router'
 import { useConversationStore } from '@/stores/conversation'
-import { useWorkspaceStore } from '@/stores/workspace'
+import { useMessageJump } from '@/composables/useMessageJump'
 
 let navigationSequence = 0
 
 export function useTaskSource() {
   const router = useRouter()
   const conversations = useConversationStore()
-  const workspace = useWorkspaceStore()
+  const { request: requestMessageJump } = useMessageJump()
 
   async function openTaskSource(conversationId?: string, runId?: string, taskId?: string): Promise<boolean> {
     const request = ++navigationSequence
@@ -36,9 +36,10 @@ export function useTaskSource() {
     ) return false
 
     if (runId) {
-      // 等待消息加载后再次按来源会话同步，避免把结果标签打开在先前的工作区。
-      workspace.syncConversation(conversationId, source.effectiveWorkspace || source.workspacePath || 'unbound')
-      workspace.openRun(runId)
+      const sourceMessage = conversations.messages[conversationId]?.find((item) =>
+        item.role === 'assistant' && item.runId === runId,
+      )
+      if (sourceMessage) requestMessageJump(sourceMessage.id)
     }
     return true
   }

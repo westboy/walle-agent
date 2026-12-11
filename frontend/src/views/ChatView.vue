@@ -8,17 +8,11 @@
       :conversation-title="activeTitle"
       :directory-label="directoryLabel"
       :directory-tooltip="directoryTooltip"
-      :status-label="headerStatus?.label"
-      :status-type="headerStatus?.type"
-      :latest-run-id="liveRunId || latestAssistantRunId"
       :workspace-open="workspaceOpen"
       :workspace-visible="showWorkspace"
       :narrow="narrow"
       @toggle-workspace="toggleWorkspace"
     >
-      <template #todos>
-        <ConversationTasksButton :conversation-id="activeId" @task-action="onTaskAction" />
-      </template>
       <template v-if="activeFullAccess" #full-access>
         <div class="full-access-status">
           <span role="status">{{ fullAccessStatus(activeFullAccess) }}</span>
@@ -39,7 +33,7 @@
     <div class="chat-main" :class="{ 'is-narrow': narrow }">
       <div v-show="showChat" class="chat-column">
       <main ref="chatBodyEl" class="chat-body" :class="{ 'is-empty': isEmpty, 'has-messages': !isEmpty }" @click="onChatReferenceClick">
-      <GoalDecisionCard v-if="hasActiveGoal" @open-evidence="onOpenGoalEvidence" />
+      <GoalDecisionCard v-if="hasActiveGoal && isEmpty" @open-evidence="onOpenGoalEvidence" />
       <!-- 空态：问候 + 输入卡整体居中 -->
       <template v-if="isEmpty">
         <div class="hero">
@@ -55,9 +49,9 @@
           @confirm="onConfirmPlan"
           @cancel="onCancelPlan"
           @cancel-run="onCancelImplementation"
-          @view-run="onViewRun"
         />
         <GoalStatusChip v-if="hasActiveGoal" :goal="goalStore.activeGoal()" />
+        <TaskStatusChip v-else :conversation-id="activeId" />
         <Composer
           v-if="hasProvider"
           ref="centerComposerEl"
@@ -76,7 +70,6 @@
           :show-workspace-action="isEmpty && !workspaceOpen"
           @send="onSend"
           @task-action="onTaskAction"
-          @view-task-run="onViewRun"
           @update-approval="convStore.setApprovalMode"
           @update-model="rememberComposerModel"
           @compare="onCompareSend"
@@ -102,6 +95,8 @@
         >
           <!-- 多模型对比结果随消息流滚动，不挤占滚动区高度（M5 D6） -->
           <template #footer>
+            <GoalDecisionCard v-if="hasActiveGoal" @open-evidence="onOpenGoalEvidence" />
+            <TaskDecisionCard :conversation-id="activeId" @task-action="onTaskAction" />
             <PlanCard
               v-if="currentPlan"
               :plan="currentPlan"
@@ -110,7 +105,6 @@
               @confirm="onConfirmPlan"
               @cancel="onCancelPlan"
               @cancel-run="onCancelImplementation"
-              @view-run="onViewRun"
             />
             <section v-if="compareSlots.length" ref="comparePanelEl" class="compare-panel">
               <header class="compare-header">
@@ -146,6 +140,7 @@
 
         <div v-if="hasProvider" ref="composerDockEl" class="composer-dock">
           <GoalStatusChip v-if="hasActiveGoal" :goal="goalStore.activeGoal()" />
+          <TaskStatusChip v-else :conversation-id="activeId" />
           <Composer
             ref="dockedComposerEl"
             :sending="sending || hasRunningGoal"
@@ -161,7 +156,6 @@
             :workspace-bound="workspaceBound"
             @send="onSend"
             @task-action="onTaskAction"
-            @view-task-run="onViewRun"
             @update-approval="convStore.setApprovalMode"
             @update-model="rememberComposerModel"
             @compare="onCompareSend"
@@ -225,7 +219,8 @@ import GoalDecisionCard from '@/components/GoalDecisionCard.vue'
 import PlanCard from '@/components/PlanCard.vue'
 import WorkspacePanel from '@/components/WorkspacePanel.vue'
 import ChatHeader from '@/components/ChatHeader.vue'
-import ConversationTasksButton from '@/components/ConversationTasksButton.vue'
+import TaskDecisionCard from '@/components/TaskDecisionCard.vue'
+import TaskStatusChip from '@/components/TaskStatusChip.vue'
 import WalleLogo from '@/components/WalleLogo.vue'
 import { renderMarkdown } from '@/composables/useMarkdown'
 import { dialogueDisplayTitle } from '@/composables/dialogueLabels'
@@ -260,7 +255,7 @@ const workspaceStore = useWorkspaceStore()
 const { open: openSettings } = useSettingsDialog()
 
 const { requestedPath: requestedFilePath, consume: consumeFilePreview } = useFilePreview()
-const { requestedMessageId, consume: consumeMessageJump } = useMessageJump()
+const { requestedMessageId, request: requestMessageJump, consume: consumeMessageJump } = useMessageJump()
 const message = useMessage()
 const adopting = ref(false)
 const planActing = ref(false)
@@ -348,21 +343,6 @@ const liveRunId = computed(() =>
 const latestAssistantRunId = computed(() =>
   currentMessages.value.findLast((item) => item.role === 'assistant' && item.runId)?.runId || null,
 )
-const headerStatus = computed(() => {
-  if (stopping.value) return { label: '正在停止', type: 'info' } as const
-  if (convStore.fullAccessConfirming) return { label: '等待授权', type: 'warning' } as const
-  if (activeImplementation.value?.status === 'pending') return { label: '待启动', type: 'info' } as const
-  if (activeImplementation.value?.status === 'running') return { label: '实施中', type: 'info' } as const
-  if (comparing.value) return { label: '对比中', type: 'info' } as const
-  if (activePlan.value?.status === 'draft') return { label: '计划生成中', type: 'info' } as const
-  if (activePlan.value?.status === 'refining') return { label: '计划细化中', type: 'info' } as const
-  if (hasRunningGoal.value) return { label: '目标执行中', type: 'info' } as const
-  if (sending.value || liveRunId.value) return { label: '生成中', type: 'info' } as const
-  if (activePlan.value?.status === 'awaiting') return { label: '待确认', type: 'warning' } as const
-  if (activePlan.value?.status === 'needs_update') return { label: '计划需更新', type: 'warning' } as const
-  if (activeConversation.value?.workspaceError) return { label: '目录不可用', type: 'error' } as const
-  return undefined
-})
 const hasActiveExecution = computed(() =>
   sending.value || planActing.value || hasRunningGoal.value || ['draft', 'refining', 'confirmed'].includes(activePlan.value?.status ?? ''),
 )
@@ -578,7 +558,8 @@ async function locateTaskSource(task: ConversationTaskDTO): Promise<void> {
     source.scrollIntoView({ block: 'nearest' })
     source.focus({ preventScroll: true })
   } else if (task.lastRunId) {
-    onViewRun(task.lastRunId)
+    const sourceMessage = currentMessages.value.find((item) => item.role === 'assistant' && item.runId === task.lastRunId)
+    if (sourceMessage) requestMessageJump(sourceMessage.id)
   }
 }
 
@@ -839,6 +820,7 @@ onMounted(async () => {
 }
 .composer-dock :deep(.composer) { padding-bottom: 0; }
 .composer-dock :deep(.composer-card) { pointer-events: auto; }
+.composer-dock :deep(.goal-status-chip), .composer-dock :deep(.task-status-chip) { pointer-events: auto; }
 .chat-body.has-messages .no-provider-card {
   position: absolute; left: 50%; bottom: var(--w-space-4);
   transform: translateX(-50%); z-index: 4;

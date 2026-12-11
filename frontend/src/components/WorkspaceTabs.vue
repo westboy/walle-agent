@@ -43,7 +43,6 @@ import { useWorkspaceStore, type WorkspaceTab } from '@/stores/workspace'
 import { documentPresentation } from '@/composables/messageOutputs'
 import Icon from './Icon.vue'
 
-const props = defineProps<{ latestRunId: string | null }>()
 const emit = defineEmits<{ (e: 'close'): void }>()
 const workspaceStore = useWorkspaceStore()
 const tabs = computed(() => workspaceStore.tabs)
@@ -57,7 +56,6 @@ const addOptions = computed(() => {
     { label: '当前工作区变更', key: 'diff' },
     { label: '产物', key: 'artifact' },
   ]
-  if (props.latestRunId) options.push({ label: '执行详情', key: 'run' })
   options.push({ label: '上下文', key: 'context' })
   return options
 })
@@ -96,7 +94,6 @@ function addTab(key: string): void {
   if (key === 'file') workspaceStore.openFile('')
   else if (key === 'diff') workspaceStore.openDiff()
   else if (key === 'artifact') workspaceStore.openArtifact('')
-  else if (key === 'run' && props.latestRunId) workspaceStore.openRun(props.latestRunId)
   else if (key === 'context') workspaceStore.openContext()
 }
 

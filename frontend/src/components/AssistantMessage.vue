@@ -14,7 +14,6 @@
       :message-status="message.status"
       :elapsed-ms="elapsedMs"
       @visibility-change="executionVisible = $event"
-      @view-run="openRun"
     />
     <MessageStatusLine
       v-if="showOrderedStatusLine"
@@ -54,7 +53,6 @@
       :running-title="runningTitle"
       :tool-calls="toolList"
       :allow-live-details="allowLiveToolDetails"
-      @view-run="openRun"
     />
     <div v-else-if="!ordered && hasText" class="content markdown-body" v-html="rendered"></div>
     <div v-else-if="showStreamSkeleton" class="content-skeleton" aria-label="正在生成回答">
@@ -83,24 +81,6 @@
         <summary>技术详情</summary>
         <pre>{{ errorText }}</pre>
       </details>
-      <div v-if="messageTask" class="error-recovery">
-        <p v-if="taskDescription(messageTask)" class="error-recovery-copy">{{ taskDescription(messageTask) }}</p>
-        <div class="error-recovery-actions">
-          <n-button
-            v-if="messageTask.recovery.primaryAction"
-            size="tiny"
-            type="primary"
-            :disabled="!taskStore.currentRevision(messageTask)"
-            @click="emitPrimaryTaskAction"
-          >{{ taskPrimaryLabel(messageTask) }}</n-button>
-          <n-button
-            v-if="messageTask.recovery.primaryAction !== 'view_run' && messageTask.recovery.allowedActions.includes('view_run')"
-            size="tiny"
-            quaternary
-            @click="emitTaskAction('view_run')"
-          >查看执行详情</n-button>
-        </div>
-      </div>
     </div>
 
     <MessageOutputs
@@ -114,9 +94,6 @@
       <span class="message-time">{{ formattedTime }}</span>
       <n-button quaternary size="tiny" title="复制" :disabled="!hasText" @click="copyText">
         <template #icon><Icon name="copy" /></template>
-      </n-button>
-      <n-button v-if="message.runId" quaternary size="tiny" title="查看执行详情" @click="openRun(message.runId)">
-        <template #icon><Icon name="activity" /></template>
       </n-button>
       <n-button quaternary size="tiny" title="分支（尚未实现）" disabled>
         <template #icon><Icon name="git" /></template>
@@ -151,11 +128,6 @@ import { countUniqueProgressCalls } from '@/composables/progressTools'
 import { messageOutputItems } from '@/composables/messageOutputs'
 import { renderMarkdown } from '@/composables/useMarkdown'
 import { runningActivityLabel } from '@/composables/toolPresentation'
-import {
-  taskDescription,
-  taskPrimaryLabel,
-  type TaskAction,
-} from '@/composables/taskPresentation'
 import { useConversationObservabilityStore } from '@/stores/conversationObservability'
 import ExecutionTimeline from './ExecutionTimeline.vue'
 import Icon from './Icon.vue'
@@ -168,19 +140,14 @@ import { useConversationTasksStore } from '@/stores/conversationTasks'
 import { useFullAccessStore } from '@/stores/fullAccess'
 import { useMessageOutputsStore } from '@/stores/messageOutputs'
 import { useMessageProgressStore } from '@/stores/messageProgress'
-import { useWorkspaceStore } from '@/stores/workspace'
-import type { ConversationTaskDTO, MessageDTO } from '@/api'
+import type { MessageDTO } from '@/api'
 
 const props = defineProps<{ message: MessageDTO; conversationId: string | null }>()
-const emit = defineEmits<{
-  (e: 'task-action', action: TaskAction, task: ConversationTaskDTO): void
-}>()
 const store = useConversationStore()
 const observability = useConversationObservabilityStore()
 const taskStore = useConversationTasksStore()
 const progressStore = useMessageProgressStore()
 const outputsStore = useMessageOutputsStore()
-const workspaceStore = useWorkspaceStore()
 const fullAccessStore = useFullAccessStore()
 const messageApi = useMessage()
 const streamState = computed(() => store.streaming[props.message.id])
@@ -364,10 +331,6 @@ function toggleFeedback(value: 'up' | 'down') {
   messageApi.success(feedback.value ? '已记录反馈' : '已取消反馈')
 }
 
-function openRun(runId: string): void {
-  if (runId) workspaceStore.openRun(runId)
-}
-
 function retryOutputs(): void {
   if (props.conversationId && props.message.runId) {
     outputsStore.load(props.conversationId, props.message.runId, props.message.id, true)
@@ -376,21 +339,6 @@ function retryOutputs(): void {
 
 function showApproval(toolCallId: string): void {
   if (props.conversationId) store.showRunApproval(props.conversationId, props.message.runId, toolCallId)
-}
-
-function emitTaskAction(action: TaskAction): void {
-  const task = messageTask.value
-  if (!task || !taskStore.currentRevision(task)) return
-  emit('task-action', action, task)
-}
-
-const taskActionValues = new Set<TaskAction>([
-  'continue', 'supplement', 'review', 'recheck', 'view_run', 'view_plan', 'view_goal', 'open_settings', 'end',
-])
-
-function emitPrimaryTaskAction(): void {
-  const action = messageTask.value?.recovery.primaryAction as TaskAction | undefined
-  if (action && taskActionValues.has(action)) emitTaskAction(action)
 }
 
 // 复制整条回答的纯文本（代码块复制由 useMarkdown 的全局委托处理）
@@ -536,21 +484,5 @@ async function copyText() {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   font-family: var(--w-font-mono);
-}
-.error-recovery {
-  margin-top: var(--w-space-3);
-  padding-top: var(--w-space-2);
-  border-top: 1px solid var(--w-color-danger-border);
-}
-.error-recovery-copy {
-  margin: 0 0 var(--w-space-2);
-  color: var(--w-color-text-2);
-  font-size: var(--w-font-size-sm);
-  line-height: 1.6;
-}
-.error-recovery-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--w-space-1);
 }
 </style>

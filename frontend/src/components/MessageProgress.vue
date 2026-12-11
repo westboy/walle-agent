@@ -32,7 +32,6 @@
             <SubagentDisclosure
               v-else
               :subagent="event.subagent"
-              @view-run="emit('view-run', $event)"
             />
           </template>
         </template>
@@ -68,7 +67,6 @@ const props = defineProps<{
   toolCalls?: ToolCallState[]
   allowLiveDetails?: boolean
 }>()
-const emit = defineEmits<{ (e: 'view-run', runId: string): void }>()
 const configStore = useConfigStore()
 const expandedOverrides = ref<Record<string, boolean>>({})
 

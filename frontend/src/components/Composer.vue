@@ -230,7 +230,6 @@ const emit = defineEmits<{
   (e: 'refine', target: { planId: string; version: number }, content: string, modelRef: string, presetId: string, approvalMode: string): void
   (e: 'update-approval', approvalMode: string): void
   (e: 'update-model', conversationId: string | null, modelRef: string): void
-  (e: 'view-task-run', runId: string): void
   (e: 'task-action', action: TaskAction, task: ConversationTaskDTO): void
   (e: 'choose-workspace', source?: 'full-access'): void
   (e: 'cancel'): void
@@ -306,20 +305,20 @@ const taskTargetSubmittable = computed(() => {
 })
 const taskTargetPrimaryAction = computed<TaskAction | ''>(() => {
   const target = taskTarget.value
-  if (!target || taskTargetSubmittable.value) return ''
-  if (taskTargetStale.value || !targetTask.value) return 'view_run'
-  return (targetTask.value.recovery.primaryAction || 'view_run') as TaskAction
+  if (!target || taskTargetSubmittable.value || taskTargetStale.value || !targetTask.value) return ''
+  const action = targetTask.value.recovery.primaryAction
+  return action === 'view_run' ? 'review' : action as TaskAction
 })
 const taskTargetPrimaryLabel = computed(() => {
-  if (taskTargetStale.value || !targetTask.value) return '刷新任务'
+  if (taskTargetStale.value) return '刷新任务'
+  if (!targetTask.value) return '查看任务'
   switch (taskTargetPrimaryAction.value) {
-    case 'view_run': return '查看当前执行'
     case 'view_plan': return '查看计划'
     case 'view_goal': return '查看目标'
     case 'open_settings': return '检查模型配置'
     case 'review': return '查看任务'
     case 'recheck': return '重新核对工作区'
-    default: return targetTask.value ? taskPrimaryLabel(targetTask.value) : '查看任务'
+    default: return taskPrimaryLabel(targetTask.value)
   }
 })
 const taskSubmitLabel = computed(() => taskTarget.value?.kind === 'legacy' ? '从此轮继续' : '继续执行')
@@ -615,7 +614,10 @@ async function sendTask(target: TaskResumeTarget, content: string): Promise<void
     const result = await conversationStore.continueTask(target, input)
     if (!result) return
     consumeTaskDraft(target, input.requestId, draftKey, draft)
-    if (result.existing && conversationStore.activeId === target.conversationId) emit('view-task-run', result.runId)
+    if (result.existing && target.kind === 'task' && conversationStore.activeId === target.conversationId) {
+      const existingTask = taskStore.lists[target.conversationId]?.find((task) => task.id === target.taskId)
+      if (existingTask) taskStore.openOverview(existingTask)
+    }
   } catch (cause: unknown) {
     if (mounted && taskTarget.value === target) taskError.value = cause instanceof Error ? cause.message : String(cause)
     void refreshTaskAfterFailure(target)
