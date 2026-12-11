@@ -2,7 +2,8 @@
 
 > 所属里程碑：M3（对应《walle 架构设计文档》v4.0 第 8 章）
 > 目标：**Goal 自主迭代直至达成；定时任务到点执行并通知；任意 Run 可回放**
-> 文档版本：v1.0（2026-11-26）
+> 文档版本：v1.1（2026-12-11）
+> 修订说明：v1.1 明确 Goal 的目标态设计，覆盖自然语言创建、证据化验收、归属校验、恢复准入和活动时间预算。目标态与现有实现不一致之处均为待实施内容，验收状态以第 4 章为准。
 
 ---
 
@@ -26,9 +27,9 @@
 
 **D1 轨迹是事件总线的订阅者，不是埋点。** `eventbus` 上新增一个订阅者，把全部 `StreamEvent` append-only 写入 `run_events`。Agent 代码零改动即获得全链路追踪——这是"事件驱动"架构的直接红利。敏感会话可关闭落盘（settings 键 `trajectory.enabled`，默认开）。
 
-**D2 Goal 循环复用 M2 的 Run。** 各轮使用创建时保存的模型和预设。验收模型按目标、完成标准和本轮输出提出建议，用户核验实际结果后确认达成。
+**D2 Goal 循环复用 M2 的 Run。** 各轮使用创建时保存的模型和预设，并记录完成标准与执行配置修订。验收模型只能根据目标、完成标准和已提交证据提出建议，不能仅凭 Agent 自述判定事实完成；用户核验实际结果后确认达成。
 
-**D3 Goal 状态机。** 运行中可暂停、受阻、进入待验收、失败或终止。待验收可确认达成或继续执行。暂停和终止取消正在运行的模型、工具审批或验收请求。
+**D3 Goal 状态机与恢复准入。** 运行中可暂停、受阻、进入待验收、失败或终止。待验收可确认达成或继续执行。暂停和终止取消正在运行的模型、工具审批或验收请求。所有操作校验目标与会话归属；恢复前复核工作区、模型端点、预设、工具权限和未决副作用，旧审批及未知结果不得自动获得新一轮执行权。
 
 **D4 子智能体 = 独立会话 + 独立 Run + 结果回收。** 主 Agent 通过 `task` 工具（medium 风险，首次审批）派生子任务：创建隐藏会话（标题=任务简报），以极简预设跑一轮，取最后 assistant 消息作为摘要回填。串行执行、单层级（子任务的工具集移除 `task`，禁止递归派生）。
 
@@ -36,7 +37,7 @@
 
 **D6 调度器三类触发。** `robfig/cron/v3` 处理周期计划，`tasks` 保存调度配置及最近一轮执行结果。重启重新注册已启用的周期计划，从下一次触发时间继续。仅错过不超过一小时的一次性任务会补跑。闲时检测目前支持 Windows。
 
-**D7 用量和时限。** Goal 执行与验收共用创建时确定的截止时间和 token 预算。每次请求按剩余额度估算输入，向模型传入输出上限，按供应商返回的用量或本地估算扣减。暂停期间经过的时间仍计入截止时间。受预算的目标使用同一供应商和模型，暂停或续跑会沿用已消耗的额度。
+**D7 用量和活动时间。** Goal 执行与验收共用轮次、token 和活动时间预算。活动时间只在 Goal 实际执行或验收时累计，暂停、受阻、待验收和应用关闭均不计时。每次请求按剩余额度估算输入并传入输出上限；供应商实际上报优先，本地估算必须标记来源并采用保守扣减，不得用较低估算覆盖实际上报。受预算的目标使用同一供应商和模型，暂停或续跑沿用已消耗的额度。
 
 ---
 
@@ -46,11 +47,11 @@
 |---|---|---|---|---|
 | **T1** | M3 设计文档 | 本文档 | — | 评审通过 |
 | **T2** | 轨迹落盘 | 迁移 0004（goals/tasks/run_events/usage_records 四表）、`storage/trajectory_repo.go`、`storage/usage_repo.go`、eventbus 轨迹订阅者、开关 | M2 | 单测：事件落盘、按 RunID 查询有序、保留期清理；关闭开关不落盘 |
-| **T3** | Goal Engine | `agent/goal.go`（循环/校验/预算/状态机）、`GoalService`、前端 Goal 面板 | T2 | E2E：多轮迭代后 judge 建议验收，用户确认后进入 `completed`。预算耗尽进入 `failed`，无进展进入 `blocked` |
+| **T3** | Goal Engine | `agent/goal.go`（循环/证据化验收/活动时间预算/状态机）、`GoalService`、目标归属与恢复准入 | T2 | E2E：完成标准带来源和修订，达到验收条件后 judge 建议验收，用户确认进入 `completed`；预算、归属、恢复和未知副作用按状态机处理 |
 | **T4** | 子智能体 | `task` 工具 + 独立会话派生 + 摘要回收 + 嵌套卡片事件 | M2 | E2E：主 Agent 派生子任务→子会话独立执行→摘要回填→主 Agent 基于摘要继续 |
 | **T5** | 后台任务 | `engine.Run` background 参数、TaskManager、任务中心 API、系统通知 | M2 | E2E：后台 Run 不阻塞同会话新消息；完成发通知、落 result_summary |
 | **T6** | 调度器 | `task/scheduler.go`（cron/idle/once）、TaskService 调度 API、启动补跑 | T5 | E2E：cron 到点触发；idle_only 任务仅在空闲时跑；一次性任务到时触发一次 |
-| **T7** | 前端 | Goal 面板（进度/预算/暂停继续）、任务中心页、轨迹视图（时间轴回放） | T3–T6 | Goal 进度实时可见；任务中心可管理；任意 Run 可回放 |
+| **T7** | 前端 | Composer 目标标签、Goal 面板（标准/证据/进度/预算/暂停继续）、任务中心页、轨迹视图（时间轴回放） | T3–T6 | 目标无需启动表单即可创建；逐项标准与证据可核对；进度实时可见；任务中心可管理；任意 Run 可回放 |
 | **T8** | E2E 验收 | 验收清单 | 全部 | 第 4 章清单通过 |
 
 工作量粗估（1 人）：T2(1d) T3(2d) T4(1.5d) T5(1d) T6(1.5d) T7(2d) T8(1d) ≈ **10 人日**。
@@ -120,48 +121,110 @@ CREATE TABLE tasks (
 
 ### 3.3 Goal Engine（T3）
 
+> 本节为 v1.1 目标态。现有 `criterion`、`budget_json`、`execution_json` 和 `progress_json` 记录保留读取兼容；新增结构、状态和修订字段通过追加迁移建立，不修改已冻结迁移或复用旧字段表达不同语义。
+
+#### 3.3.1 领域记录
+
 ```go
 type Goal struct {
     ID, ConversationID string
-    Objective       string
-    Criterion       string
-    Budget          GoalBudget   // maxTurns / maxTokens / maxDuration
-    Status          string       // active/paused/blocked/awaiting_review/completed/failed/cancelled
+    Objective          string
+    CriterionRevision  int64
+    ExecutionRevision  int64
+    Budget             GoalBudget
+    Status             string // active/paused/blocked/awaiting_review/completed/failed/cancelled
+    StopReason         string // paused/blocked/failed 时的机器可读停因
+    Revision           int64  // 持久状态单调修订，供事件去重和迟到响应判定
 }
+
+type GoalCriterionSet struct {
+    GoalID      string
+    Revision    int64
+    Source      string // user / agent / mixed
+    ConfirmedByUser bool
+    Items       []GoalCriterionItem
+}
+
+type GoalCriterionItem struct {
+    ID          string
+    Text        string
+    Required    bool
+    Status      string // pending / satisfied / unknown
+    EvidenceRefs []string
+}
+
+type GoalEvidence struct {
+    ID, GoalID  string
+    CriterionID string
+    Kind        string // run_verification / file / artifact / work_item / user_confirmation
+    RefID       string
+    RunID       string
+    Revision    int64
+    Summary     string
+}
+
 type GoalBudget struct {
-    MaxTurns    int `json:"maxTurns"`    // 默认 10
-    MaxTokens   int `json:"maxTokens"`   // 默认 200000
-    MaxDurationMs int64 `json:"maxDurationMs"` // 默认 30 分钟
+    MaxTurns            int   `json:"maxTurns"`            // 默认 10
+    MaxTokens           int   `json:"maxTokens"`           // 默认 200000
+    MaxActiveDurationMs int64 `json:"maxActiveDurationMs"` // 默认 30 分钟活动时间
 }
 ```
 
-循环逻辑（`agent/goal.go`）：
+完成标准不是启动前必须单独手填的表单字段，而是带来源、修订和证据的验收契约。旧 `maxDurationMs` 表示绝对截止时间，不得直接改名为活动时间；迁移兼容需要显式保留旧语义或由用户确认转换。
 
+#### 3.3.2 创建与修订
+
+1. 用户在 Composer 选择「目标」标签后直接输入目标并发送，不弹出启动表单。模型、预设和审批档位沿用当前输入区选择，预算采用默认值并放入目标详情的「高级设置」。
+2. 目标已经包含明确、可验证的完成条件时，以其建立 `source=user` 的完成标准并直接启动。发送目标即代表用户确认该目标文本，不要求再次确认同一内容。
+3. 目标清晰但完成条件可以安全推导时，Agent 建立 `source=agent` 的候选标准并在 Goal 面板展示。清晰且低风险的目标可直接开始；涉及高风险、不可逆操作或验收边界不确定时，先进行只读澄清，用户确认候选标准后才能产生副作用。
+4. 目标本身模糊、无法确定完成条件或缺少必要输入时，不创建活动 Goal。Agent 先追问；不得以“合理推断”为由自行扩大目标范围。
+5. 用户编辑完成标准时先暂停 Goal，保存后产生新的 `CriterionRevision`。历史 Run 和证据继续标记原修订；旧证据只有在新标准下重新核对后才能引用。预算或执行配置的显式修改同样持久化，不得在后台静默改变。
+6. 创建请求携带幂等标识。同一会话最多一个未结束 Goal（`active / paused / blocked / awaiting_review`），同一 Goal 同时最多一个活动执行或验收请求；重复创建返回原 Goal，不得启动重复循环。
+
+#### 3.3.3 证据化验收
+
+每轮执行和验收使用同一个 `CriterionRevision`。引擎读取该轮已提交的验证结果、文件与产物版本、工作项及其来源 Run，形成结构化证据；最近一轮正文只作为说明，不作为事实完成的充分证据。
+
+验收建议使用目标所选模型，输入为目标、完成标准逐项内容、已提交证据和本轮输出摘要，并输出逐项判断及理由。判断和理由随 Goal 修订持久化，在验收面板展示。
+
+- 所有可自动验证的必需项都有可核对证据，且其余项目已明确标记为需要人工确认时，Judge 才能建议进入 `awaiting_review`。仍可继续取得证据的项目保持 `pending`，不能提前结束执行。
+- 文件、测试和产物证据必须能定位实际来源 Run 与修订。诊断事件、模型自述和无法核实的历史记录不能冒充证据。
+- 无法自动验证的项目在验收面板保持 `unknown`，由用户明确确认后记录 `user_confirmation` 证据；Judge 不得将其判为满足或代为确认。
+- `awaiting_review` 展示逐项标准、证据链接、Judge 理由和预算消耗。用户核验后选择「确认达成」或「继续执行」；选择继续时保留未满足项和差距说明。
+- 当前执行和验收均按所选 `ModelRef` 使用相应模型支持的输出上限字段，包括要求 `max_completion_tokens` 的推理模型。
+
+#### 3.3.4 循环与状态机
+
+```text
+1. 校验创建或恢复准入，读取已提交的 Goal、完成标准和执行配置修订
+2. 检查轮次、token 和剩余活动时间；预算耗尽 → failed
+3. engine.Run（同会话追加一轮，输入 = 目标 + 标准修订 + 已验证进度 + 上轮差距）
+4. 提交本轮用量、证据和检查点，再以同一修订执行 Judge
+5. 达到验收条件且 Judge 建议验收 → awaiting_review；否则根据差距进入下一轮
+6. 连续 3 轮没有可提交进展 → blocked；Hook 点 GoalCompleted / GoalBlocked
 ```
-1. 用户确认目标、完成标准、模型、预设和三项预算
-2. loop：
-   a. 预算检查（轮次/token/时长任一超限 → failed）
-   b. engine.Run（同会话追加一轮，输入 = 目标 + 当前状态 + 上轮差距）
-   c. 本轮 usage 累计；推送 goal_progress{turn, status}
-   d. judge 建议验收 → awaiting_review。用户确认后才进入 completed
-   e. 连续 3 轮输出指纹高度相似 → blocked + 通知
-   f. Hook 点 GoalCompleted / GoalBlocked
-3. 暂停/继续/终止/确认达成经 GoalService 操作状态机
-```
 
-验收建议使用目标所选模型，输入为目标、完成标准和该 Run 的输出。
+| 当前状态 | 允许动作与下一状态 | 约束 |
+| --- | --- | --- |
+| `active` | 用户暂停 → `paused`；临时故障 → `paused`；准入或无进展问题 → `blocked`；达到验收条件 → `awaiting_review`；预算耗尽或不可恢复错误 → `failed`；用户终止 → `cancelled` | 只有持锁进程可以推进；状态与进度在同一事务提交 |
+| `paused` | 用户继续并通过准入复核 → `active`；用户终止 → `cancelled` | 不消耗活动时间，不自动重放中断操作 |
+| `blocked` | 用户处理阻断原因并继续 → `active`；用户终止 → `cancelled` | 目录、权限或结果未知问题未解决前不得继续 |
+| `awaiting_review` | 用户确认 → `completed`；继续执行 → `active`；用户终止 → `cancelled` | 确认必须针对当前标准与证据修订 |
+| `failed` | 终态；用户以新 Goal 重新发起 | 保留预算、停因和历史证据，不直接恢复旧循环 |
+| `completed / cancelled` | 终态 | 历史只读，后续工作使用新 Goal |
 
-```
-目标：{objective}
-完成标准：{criterion}
-最近一轮 Agent 输出：{lastOutput}
-根据已知信息判断是否建议交给用户验收。输出一行，以 YES 或 NO 开头并附一句理由。
-```
+`StopReason` 至少区分 `user_stop`、`process_interrupted`、`temporary_failure`、`budget_turns`、`budget_tokens`、`budget_active_duration`、`no_progress`、`workspace_changed`、`permission_changed`、`unknown_effect` 和 `judge_unavailable`。前端根据机器可读停因展示恢复动作，不解析自由文本；`detail` 只用于补充人类可读说明。
 
-- 当前执行和验收均通过 `max_tokens` 传递输出上限。待按所选 `ModelRef` 使用相应模型支持的字段，包括要求 `max_completion_tokens` 的推理模型。
-- 当前遗留的 `active` Goal 重启后仍显示在运行中。待取得数据目录唯一执行权后，再将遗留目标转为 `paused`，保留累计用量和原截止时间，由用户决定是否续作。 [数据目录执行归属](architecture-design.md#421-数据目录执行归属)
+#### 3.3.5 归属、恢复与权限
 
-无进展检测：对最近输出取 200 字归一化指纹（去空白/标点），连续相同判无进展。
+- `Start` 使用 `conversationID + requestId`；`Pause / Resume / Cancel / Confirm` 使用 `conversationID + goalID`。Service 先验证 Goal 确实属于该会话，再调用领域状态机。跨会话操作返回明确的归属错误，不得读取目标详情或修改状态。
+- 启动恢复只由数据目录持锁进程执行。遗留 `active` Goal 转为 `paused / process_interrupted`，保存累计用量和剩余活动时间；恢复过程不得发起模型或工具调用。[数据目录执行归属](architecture-design.md#421-数据目录执行归属)
+- 用户继续前复核会话归属、有效工作区、模型实际端点、预设身份与版本、工具权限和未决副作用。固定模型与预设不等于可以忽略端点或权限失效；校验失败进入 `blocked` 并说明需要用户处理的内容，不静默切换配置。
+- Goal 不取得或继承单轮完全访问。每次 Run 按自身有效审批策略执行，旧审批请求、旧授权和待确认操作不赋予续作权限。
+- 对结果未知的副作用先进入 `blocked / unknown_effect`，按会话任务的核验契约处理。未经用户明确决定和当前准入，不得重放。
+- `goal_progress` 增加 `goalId + revision`，携带状态、停因、轮次和用量。事件只用于通知刷新，前端以持久查询为准并忽略旧修订；事件丢失或乱序不得改变 Goal 状态。
+
+无进展检测以已提交证据为准：检查点、文件或产物版本、验证结果、工作项状态任一前进，都视为有进展。重复正文只能作为弱信号；连续 3 轮没有任何可提交进展才进入 `blocked / no_progress`。
 
 ### 3.4 子智能体（T4）
 
@@ -191,7 +254,8 @@ type GoalBudget struct {
 
 ### 3.7 前端（T7）
 
-- **Goal 面板**（ChatView 顶部）：目标、完成标准、轮次/预算进度条、状态徽章、暂停/继续/终止
+- **Composer 目标入口**：以可退出的「目标」标签表示下一条消息的发起方式。用户直接输入目标并发送，不展示启动前的完成标准与预算表单；只有目标模糊或高风险时才进入只读澄清。
+- **Goal 面板**（ChatView 顶部）：目标、完成标准修订及来源、逐项证据、Judge 理由、轮次/token/剩余活动时间、状态与机器可读停因、暂停/继续/终止。高级设置用于查看或显式修改预算，不作为启动阻塞步骤。
 - **任务中心页**：后台/定时/闲时/一次性任务列表（类型/状态/下次触发/结果摘要），可取消
 - **轨迹视图**（ChatView 底部抽屉）：按 RunID 时间轴回放，事件类型图标 + 摘要 + 展开 payload
 - 子智能体：助手消息内嵌套任务卡片（`subagent_start/end`）
@@ -200,16 +264,23 @@ type GoalBudget struct {
 
 ## 4. E2E 验收清单（T8）
 
-> 状态：✅ 已完成（2026-11-26）。带测试引用的已由自动化 E2E 覆盖。
+> 状态：部分完成。2026-11-26 的已勾选项记录旧版实现覆盖；v1.1 新增目标态行为在实现和对应验收完成前不得标记完成。
 
 **Goal**
 
-- [x] 目标循环多轮迭代后进入待验收，用户确认才达成（`TestGoalLoopCompletes`）
-- [x] 预算耗尽（maxTurns=1）→ failed 且原因持久化（`TestGoalBudgetExhausted`）
-- [x] 连续无进展 → blocked（`TestGoalNoProgressBlocked`）
-- [x] 面板实时显示轮次/token/时长消耗（GoalPanel + goal_progress 事件）
+- [x] 旧版目标循环多轮迭代后进入待验收，用户确认才达成（`TestGoalLoopCompletes`）
+- [x] 旧版轮次预算耗尽（maxTurns=1）→ failed 且原因持久化（`TestGoalBudgetExhausted`）
+- [x] 旧版连续相同输出 → blocked（`TestGoalNoProgressBlocked`；v1.1 仍需补充真实进展场景）
+- [x] 旧版面板实时显示轮次/token/时长消耗（GoalPanel + goal_progress 事件）
+- [ ] 明确目标通过 Composer 标签直接创建，无启动表单；推导标准记录来源与修订，模糊或高风险目标先只读澄清。
+- [ ] 只有模型自述完成而没有证据时，Judge 不得将对应标准判为满足；待验收面板展示未知项、逐项证据和 Judge 理由，用户确认后才完成。
+- [ ] 跨会话传入 Goal ID 不能读取或修改目标；重复创建和重复事件不会产生重复循环或覆盖新修订。
+- [ ] 临时故障进入可恢复暂停，预算耗尽进入失败，结果未知进入阻断且不会自动重放；前端按 `StopReason` 展示动作。
+- [ ] 暂停、受阻、待验收和应用关闭不消耗活动时间，继续后沿用已消耗轮次、token 与剩余活动时间。
+- [ ] 工作区失效、项目关闭、模型端点变化、预设或工具权限变化会阻止恢复；处理后可显式继续，旧审批和旧授权不继承。
+- [ ] 连续文本相同但文件、验证、产物或工作项持续前进时不误判无进展；连续 3 轮没有可提交进展才阻断。
 - [ ] 用 mock 端点验证普通模型和推理模型的输出上限。每种模型同时验证执行和验收请求的参数与共享预算。
-- [ ] 数据目录已被占用时，第二实例不启动恢复。取得唯一执行权后，重启将遗留 `active` Goal 转成可人工继续的状态。验证启动无模型调用，人工继续沿用累计用量和原截止时间。
+- [ ] 数据目录已被占用时，第二实例不启动恢复。取得唯一执行权后，重启将遗留 `active` Goal 转成可人工继续的状态，启动恢复无模型调用。
 
 **子智能体**
 
@@ -240,8 +311,10 @@ type GoalBudget struct {
 
 | 风险 | 对策 |
 |---|---|
-| Goal 循环空转烧钱 | 三重预算（轮次/token/时长）+ 无进展 blocked + 前端实时成本 |
-| judge 误判（过早 YES） | judge prompt 要求引用完成标准逐条核对；误判时用户可"继续迭代" |
+| Goal 循环空转烧钱 | 轮次/token/活动时间预算 + 基于已提交证据的无进展检测 + 前端实时成本 |
+| judge 误判（过早 YES） | 逐项完成标准必须关联可核对证据；保存 Judge 理由并由用户验收，模型自述不能作为充分证据 |
+| 恢复时配置或权限已经变化 | 继续前复核工作区、模型端点、预设和工具权限；失败进入 blocked，不静默切换或继承旧授权 |
+| 重复文本掩盖真实进展 | 以检查点、文件/产物版本、验证结果和工作项变化判断进展，正文指纹只作弱信号 |
 | 子智能体阻塞父 Run 过久 | 子任务有独立轮次上限；父 Run 取消时子任务级联取消 |
 | 调度器在应用未运行期间错过触发 | 重启恢复周期注册。错过不超过一小时的一次性任务补跑一次。 |
 | 轨迹数据膨胀 | 保留期可配（默认 90 天）+ PurgeOlderThan 定期清理 |
