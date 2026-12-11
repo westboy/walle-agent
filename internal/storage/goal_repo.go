@@ -318,6 +318,92 @@ func (r *GoalRepo) Transition(ctx context.Context, id, from, to, progressJSON st
 	return nil
 }
 
+// TransitionV2 在修订匹配时原子更新 v2 状态、停因、进度和活动计时字段。
+func (r *GoalRepo) TransitionV2(ctx context.Context, id, from, to string, expectedRevision int64, stopReason, progressJSON string, activeDurationMs int64, activeStartedAt, activeHeartbeatAt *time.Time) error {
+	res, err := r.db.ExecContext(ctx, `UPDATE goals SET status = ?, stop_reason = ?,
+		progress_json = COALESCE(NULLIF(?, ''), progress_json), active_duration_ms = ?,
+		active_started_at = ?, active_heartbeat_at = ?, revision = revision + 1, updated_at = CURRENT_TIMESTAMP
+		WHERE id = ? AND status = ? AND revision = ?`, to, stopReason, progressJSON, activeDurationMs,
+		activeStartedAt, activeHeartbeatAt, id, from, expectedRevision)
+	if err != nil {
+		return fmt.Errorf("transition goal: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("transition goal result: %w", err)
+	}
+	if n == 0 {
+		return ErrGoalConflict
+	}
+	return nil
+}
+
+// UpdateCriteriaV2 在一个事务中更新目标文本并发布新的标准修订。
+func (r *GoalRepo) UpdateCriteriaV2(ctx context.Context, id string, expectedRevision, criterionRevision int64, objective, criterion, status, stopReason, progressJSON string, set GoalCriterionSet) error {
+	if set.GoalID != id || set.Revision != criterionRevision {
+		return fmt.Errorf("goal criterion set does not match goal revision")
+	}
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, `UPDATE goals SET objective = ?, criterion = ?, criterion_revision = ?,
+		status = ?, stop_reason = ?, progress_json = COALESCE(NULLIF(?, ''), progress_json),
+		revision = revision + 1, updated_at = CURRENT_TIMESTAMP
+		WHERE id = ? AND revision = ?`, objective, criterion, criterionRevision, status, stopReason, progressJSON, id, expectedRevision)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return ErrGoalConflict
+	}
+	if err := (&GoalEvidenceRepo{db: r.db}).saveCriterionSetTx(ctx, tx, set); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// ConfirmCriteriaV2 确认当前标准修订并保持目标暂停。
+func (r *GoalRepo) ConfirmCriteriaV2(ctx context.Context, id string, expectedRevision, criterionRevision int64) error {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, `UPDATE goals SET status = ?, stop_reason = '', revision = revision + 1, updated_at = CURRENT_TIMESTAMP
+		WHERE id = ? AND revision = ?`, GoalPaused, id, expectedRevision)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return ErrGoalConflict
+	}
+	set, err := tx.ExecContext(ctx, `UPDATE goal_criterion_sets SET confirmed_by_user = 1
+		WHERE goal_id = ? AND revision = ?`, id, criterionRevision)
+	if err != nil {
+		return err
+	}
+	if n, _ := set.RowsAffected(); n != 1 {
+		return ErrGoalConflict
+	}
+	return tx.Commit()
+}
+
+// UpdateBudgetV2 暂停目标并发布新的执行预算修订。
+func (r *GoalRepo) UpdateBudgetV2(ctx context.Context, id string, expectedRevision, executionRevision int64, budgetJSON, stopReason string) error {
+	res, err := r.db.ExecContext(ctx, `UPDATE goals SET budget_json = ?, execution_revision = ?, status = ?,
+		stop_reason = ?, revision = revision + 1, updated_at = CURRENT_TIMESTAMP
+		WHERE id = ? AND revision = ?`, budgetJSON, executionRevision, GoalPaused, stopReason, id, expectedRevision)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return ErrGoalConflict
+	}
+	return nil
+}
+
 // UpdateProgress 更新进度 JSON（轮次/token/指纹等）。
 func (r *GoalRepo) UpdateProgress(ctx context.Context, id, progressJSON string) error {
 	res, err := r.db.ExecContext(ctx, `UPDATE goals SET progress_json = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`, progressJSON, id)

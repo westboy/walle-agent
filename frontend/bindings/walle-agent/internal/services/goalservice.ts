@@ -29,6 +29,13 @@ export function Confirm(conversationID: string, goalID: string, expectedRevision
 }
 
 /**
+ * ConfirmCriteria 确认当前候选标准并保持暂停。
+ */
+export function ConfirmCriteria(conversationID: string, goalID: string, expectedRevision: number): $CancellablePromise<void> {
+    return $Call.ByID(1025653878, conversationID, goalID, expectedRevision);
+}
+
+/**
  * ConfirmCriterion 在修订匹配时确认一个未知标准项并持久化用户证据。
  */
 export function ConfirmCriterion(conversationID: string, goalID: string, itemID: string, expectedRevision: number): $CancellablePromise<void> {
@@ -65,6 +72,27 @@ export function Start($in: $models.StartGoalInput): $CancellablePromise<$models.
     return $Call.ByID(49821491, $in).then(($result: any) => {
         return $$createType2($result);
     });
+}
+
+/**
+ * UpdateBudget 发布新的执行预算修订并暂停目标。
+ */
+export function UpdateBudget(conversationID: string, goalID: string, expectedRevision: number, input: $models.GoalBudgetInput): $CancellablePromise<void> {
+    return $Call.ByID(2643974241, conversationID, goalID, expectedRevision, input);
+}
+
+/**
+ * UpdateCriteria 发布新的用户标准修订并暂停目标。
+ */
+export function UpdateCriteria(conversationID: string, goalID: string, expectedRevision: number, items: $models.GoalCriterionDTO[]): $CancellablePromise<void> {
+    return $Call.ByID(2555932589, conversationID, goalID, expectedRevision, items);
+}
+
+/**
+ * UpdateObjective 保存澄清后的目标并产生新的待确认标准修订。
+ */
+export function UpdateObjective(conversationID: string, goalID: string, expectedRevision: number, objective: string): $CancellablePromise<void> {
+    return $Call.ByID(4082566291, conversationID, goalID, expectedRevision, objective);
 }
 
 // Private type creation functions

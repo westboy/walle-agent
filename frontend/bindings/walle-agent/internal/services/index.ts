@@ -67,6 +67,7 @@ export {
     GitChangeDTO,
     GitChangesDTO,
     GitDiffDTO,
+    GoalBudgetInput,
     GoalCriterionDTO,
     GoalDTO,
     GoalEvidenceDTO,

@@ -1172,6 +1172,39 @@ export class GitDiffDTO {
 }
 
 /**
+ * GoalBudgetInput 是目标执行预算的可编辑投影。
+ */
+export class GoalBudgetInput {
+    "maxTurns": number;
+    "maxTokens": number;
+    "maxDurationMin": number;
+    "maxActiveDurationMin"?: number;
+
+    /** Creates a new GoalBudgetInput instance. */
+    constructor($$source: Partial<GoalBudgetInput> = {}) {
+        if (!("maxTurns" in $$source)) {
+            this["maxTurns"] = 0;
+        }
+        if (!("maxTokens" in $$source)) {
+            this["maxTokens"] = 0;
+        }
+        if (!("maxDurationMin" in $$source)) {
+            this["maxDurationMin"] = 0;
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new GoalBudgetInput instance from a string or object.
+     */
+    static createFrom($$source: any = {}): GoalBudgetInput {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new GoalBudgetInput($$parsedSource as Partial<GoalBudgetInput>);
+    }
+}
+
+/**
  * GoalCriterionDTO 返回单个标准项及其证据。
  */
 export class GoalCriterionDTO {

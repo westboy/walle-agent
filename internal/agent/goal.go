@@ -54,12 +54,15 @@ var errGoalInPlanMode = errors.New("计划模式为只读，不能启动目标�
 
 // GoalProgress 是 goal_progress 事件的负载。
 type GoalProgress struct {
-	GoalID       string `json:"goalId"`
-	Turn         int    `json:"turn"`
-	Status       string `json:"status"`
-	Detail       string `json:"detail"`
-	InputTokens  int    `json:"inputTokens"`
-	OutputTokens int    `json:"outputTokens"`
+	GoalID           string `json:"goalId"`
+	Turn             int    `json:"turn"`
+	Status           string `json:"status"`
+	Detail           string `json:"detail"`
+	InputTokens      int    `json:"inputTokens"`
+	OutputTokens     int    `json:"outputTokens"`
+	Revision         int64  `json:"revision"`
+	StopReason       string `json:"stopReason"`
+	ActiveDurationMs int64  `json:"activeDurationMs"`
 }
 
 // GoalEngine 目标驱动执行引擎（M3）。
@@ -298,7 +301,11 @@ func (g *GoalEngine) startLoop(goal *storage.Goal, execution goalExecution) {
 func (g *GoalEngine) Pause(ctx context.Context, goalID string) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if err := g.goalRepo.Transition(ctx, goalID, storage.GoalActive, storage.GoalPaused, ""); err != nil {
+	goal, err := g.goalRepo.Get(ctx, goalID)
+	if err != nil {
+		return err
+	}
+	if err := g.transitionGoal(ctx, goal, storage.GoalPaused, "目标已暂停", g.loadProgress(goal), "user_paused"); err != nil {
 		return fmt.Errorf("当前目标不能暂停: %w", err)
 	}
 	if cancel := g.running[goalID]; cancel != nil {
@@ -335,14 +342,9 @@ func (g *GoalEngine) Resume(ctx context.Context, goalID string) error {
 	progress := g.loadProgress(goal)
 	progress["noProgress"] = 0
 	delete(progress, "detail")
-	data, err := json.Marshal(progress)
-	if err != nil {
+	if err := g.transitionGoal(ctx, goal, storage.GoalActive, "目标已继续", progress, ""); err != nil {
 		return err
 	}
-	if err := g.goalRepo.Transition(ctx, goalID, goal.Status, storage.GoalActive, string(data)); err != nil {
-		return err
-	}
-	goal.ProgressJSON = string(data)
 	g.startLoop(goal, execution)
 	return nil
 }
@@ -353,7 +355,7 @@ func (g *GoalEngine) Confirm(ctx context.Context, goalID string) error {
 	if err != nil {
 		return err
 	}
-	return g.transition(ctx, goal, storage.GoalAwaitingReview, storage.GoalCompleted, "用户已确认达成", g.loadProgress(goal))
+	return g.transitionGoal(ctx, goal, storage.GoalCompleted, "用户已确认达成", g.loadProgress(goal), "")
 }
 
 // ConfirmCriterion 只确认当前待验收目标中的一个未知标准项。
@@ -362,6 +364,149 @@ func (g *GoalEngine) ConfirmCriterion(ctx context.Context, goal *storage.Goal, i
 		return fmt.Errorf("目标状态为 %s，无法确认标准项", goal.Status)
 	}
 	return g.goalRepo.EvidenceRepo().ConfirmCriterion(ctx, goal.ID, goal.CriterionRevision, itemID, goal.Revision)
+}
+
+// ConfirmCriteria 确认当前候选标准并保持暂停，等待用户显式继续。
+func (g *GoalEngine) ConfirmCriteria(ctx context.Context, goal *storage.Goal, expectedRevision int64) error {
+	if goal.SchemaVersion != 2 || goal.Revision != expectedRevision {
+		return storage.ErrGoalConflict
+	}
+	if goal.Status != storage.GoalBlocked && goal.Status != storage.GoalPaused {
+		return storage.ErrGoalConflict
+	}
+	if err := g.goalRepo.ConfirmCriteriaV2(ctx, goal.ID, goal.Revision, goal.CriterionRevision); err != nil {
+		return err
+	}
+	goal.Status = storage.GoalPaused
+	goal.StopReason = ""
+	goal.Revision++
+	return nil
+}
+
+// UpdateCriteria 发布新的用户标准修订并暂停目标。
+func (g *GoalEngine) UpdateCriteria(ctx context.Context, goal *storage.Goal, expectedRevision int64, items []storage.GoalCriterionItem) error {
+	if goal.SchemaVersion != 2 || goal.Revision != expectedRevision {
+		return storage.ErrGoalConflict
+	}
+	items, err := normalizeStorageCriteria(items)
+	if err != nil {
+		return err
+	}
+	for i := range items {
+		items[i].Status = "pending"
+	}
+	revision := goal.CriterionRevision + 1
+	criterion := joinCriterionText(items)
+	progress := g.loadProgress(goal)
+	progress["detail"] = "完成标准已更新，等待继续"
+	payload, err := json.Marshal(progress)
+	if err != nil {
+		return err
+	}
+	set := storage.GoalCriterionSet{GoalID: goal.ID, Revision: revision, Source: "user", ConfirmedByUser: true, Items: items}
+	if err := g.goalRepo.UpdateCriteriaV2(ctx, goal.ID, goal.Revision, revision, goal.Objective, criterion, storage.GoalPaused, "criteria_updated", string(payload), set); err != nil {
+		return err
+	}
+	goal.Criterion = criterion
+	goal.CriterionRevision = revision
+	goal.Status = storage.GoalPaused
+	goal.StopReason = "criteria_updated"
+	goal.ProgressJSON = string(payload)
+	goal.Revision++
+	return nil
+}
+
+// UpdateObjective 保存澄清后的目标，并复制当前标准到新的待确认修订。
+func (g *GoalEngine) UpdateObjective(ctx context.Context, goal *storage.Goal, expectedRevision int64, objective string) error {
+	if goal.SchemaVersion != 2 || goal.Revision != expectedRevision || strings.TrimSpace(objective) == "" {
+		return storage.ErrGoalConflict
+	}
+	current, err := g.goalRepo.EvidenceRepo().GetCriterionSet(ctx, goal.ID, goal.CriterionRevision)
+	if err != nil {
+		return err
+	}
+	revision := goal.CriterionRevision + 1
+	items := append([]storage.GoalCriterionItem(nil), current.Items...)
+	for i := range items {
+		items[i].Status = "pending"
+	}
+	criterion := joinCriterionText(items)
+	progress := g.loadProgress(goal)
+	progress["detail"] = "目标已澄清，等待确认完成标准"
+	payload, err := json.Marshal(progress)
+	if err != nil {
+		return err
+	}
+	set := storage.GoalCriterionSet{GoalID: goal.ID, Revision: revision, Source: "mixed", ConfirmedByUser: false, Items: items}
+	if err := g.goalRepo.UpdateCriteriaV2(ctx, goal.ID, goal.Revision, revision, strings.TrimSpace(objective), criterion, storage.GoalPaused, "objective_updated", string(payload), set); err != nil {
+		return err
+	}
+	goal.Objective = strings.TrimSpace(objective)
+	goal.Criterion = criterion
+	goal.CriterionRevision = revision
+	goal.Status = storage.GoalPaused
+	goal.StopReason = "objective_updated"
+	goal.ProgressJSON = string(payload)
+	goal.Revision++
+	return nil
+}
+
+// UpdateBudget 发布新的执行预算修订并暂停目标。
+func (g *GoalEngine) UpdateBudget(ctx context.Context, goal *storage.Goal, expectedRevision int64, budget GoalBudget) error {
+	if goal.SchemaVersion != 2 || goal.Revision != expectedRevision {
+		return storage.ErrGoalConflict
+	}
+	budget = normalizeGoalBudget(budget)
+	if budget.MaxTurns <= 0 || budget.MaxTokens <= 0 || budget.MaxDurationMs <= 0 {
+		return storage.ErrGoalConflict
+	}
+	payload, err := json.Marshal(budget)
+	if err != nil {
+		return err
+	}
+	if err := g.goalRepo.UpdateBudgetV2(ctx, goal.ID, goal.Revision, goal.ExecutionRevision+1, string(payload), "budget_updated"); err != nil {
+		return err
+	}
+	goal.BudgetJSON = string(payload)
+	goal.ExecutionRevision++
+	goal.Status = storage.GoalPaused
+	goal.StopReason = "budget_updated"
+	goal.Revision++
+	return nil
+}
+
+func normalizeStorageCriteria(items []storage.GoalCriterionItem) ([]storage.GoalCriterionItem, error) {
+	if len(items) == 0 || len(items) > 20 {
+		return nil, fmt.Errorf("目标完成标准数量无效")
+	}
+	seen := make(map[string]struct{}, len(items))
+	for i := range items {
+		item := &items[i]
+		item.ID = strings.TrimSpace(item.ID)
+		item.Text = strings.TrimSpace(item.Text)
+		if item.ID == "" || item.Text == "" || len(item.Text) > 1000 {
+			return nil, fmt.Errorf("目标完成标准无效")
+		}
+		if _, ok := seen[item.ID]; ok {
+			return nil, fmt.Errorf("重复目标标准 ID %q", item.ID)
+		}
+		seen[item.ID] = struct{}{}
+		if item.Status == "" {
+			item.Status = "pending"
+		}
+		if item.Status != "pending" && item.Status != "satisfied" && item.Status != "unknown" {
+			return nil, fmt.Errorf("目标标准状态无效")
+		}
+	}
+	return items, nil
+}
+
+func joinCriterionText(items []storage.GoalCriterionItem) string {
+	texts := make([]string, 0, len(items))
+	for _, item := range items {
+		texts = append(texts, item.Text)
+	}
+	return strings.Join(texts, "\n")
 }
 
 // Cancel 终止目标当前工作，并阻止后续迭代。
@@ -377,7 +522,7 @@ func (g *GoalEngine) Cancel(ctx context.Context, goalID string) error {
 	default:
 		return fmt.Errorf("目标状态为 %s，无法终止", goal.Status)
 	}
-	if err := g.transition(ctx, goal, goal.Status, storage.GoalCancelled, "已被用户终止", g.loadProgress(goal)); err != nil {
+	if err := g.transitionGoal(ctx, goal, storage.GoalCancelled, "已被用户终止", g.loadProgress(goal), "user_cancelled"); err != nil {
 		return err
 	}
 	if cancel := g.running[goalID]; cancel != nil {
@@ -525,23 +670,53 @@ func (g *GoalEngine) buildTurnInput(goal *storage.Goal, progress map[string]any)
 }
 
 func (g *GoalEngine) finish(goal *storage.Goal, status, detail string, progress map[string]any) {
-	err := g.transition(context.Background(), goal, storage.GoalActive, status, detail, progress)
+	err := g.transitionGoal(context.Background(), goal, status, detail, progress, goalStopReason(status))
 	if err != nil && !errors.Is(err, storage.ErrNotFound) {
 		log.Printf("[goal] %s state update failed", goal.ID)
 	}
 }
 
-func (g *GoalEngine) transition(ctx context.Context, goal *storage.Goal, from, to, detail string, progress map[string]any) error {
+func (g *GoalEngine) transitionGoal(ctx context.Context, goal *storage.Goal, to, detail string, progress map[string]any, stopReason string) error {
+	if goal.SchemaVersion == 2 && !GoalTransitionAllowed(goal.Status, to) {
+		return storage.ErrGoalConflict
+	}
 	progress["detail"] = detail
 	payload, err := json.Marshal(progress)
 	if err != nil {
 		return err
 	}
-	if err := g.goalRepo.Transition(ctx, goal.ID, from, to, string(payload)); err != nil {
+	if goal.SchemaVersion == 2 {
+		err = g.goalRepo.TransitionV2(ctx, goal.ID, goal.Status, to, goal.Revision, stopReason, string(payload),
+			goal.ActiveDurationMs, goal.ActiveStartedAt, goal.ActiveHeartbeatAt)
+	} else {
+		err = g.goalRepo.Transition(ctx, goal.ID, goal.Status, to, string(payload))
+	}
+	if err != nil {
 		return err
 	}
+	goal.Status = to
+	goal.StopReason = stopReason
+	goal.Revision++
+	goal.ProgressJSON = string(payload)
 	g.emitProgress(goal, progress, to, detail)
 	return nil
+}
+
+func goalStopReason(status string) string {
+	switch status {
+	case storage.GoalFailed:
+		return "execution_failed"
+	case storage.GoalBlocked:
+		return "no_progress"
+	case storage.GoalPaused:
+		return "execution_stopped"
+	case storage.GoalCancelled:
+		return "user_cancelled"
+	case storage.GoalAwaitingReview:
+		return "evidence_review_required"
+	default:
+		return ""
+	}
 }
 
 func (g *GoalEngine) emitProgress(goal *storage.Goal, progress map[string]any, status, detail string) {
@@ -552,12 +727,15 @@ func (g *GoalEngine) emitProgress(goal *storage.Goal, progress map[string]any, s
 		Type:           events.EventGoalProgress,
 		Seq:            0,
 		Payload: GoalProgress{
-			GoalID:       goal.ID,
-			Turn:         progressInt(progress, "turn"),
-			Status:       status,
-			Detail:       detail,
-			InputTokens:  progressInt(progress, "inputTokens"),
-			OutputTokens: progressInt(progress, "outputTokens"),
+			GoalID:           goal.ID,
+			Turn:             progressInt(progress, "turn"),
+			Status:           status,
+			Detail:           detail,
+			InputTokens:      progressInt(progress, "inputTokens"),
+			OutputTokens:     progressInt(progress, "outputTokens"),
+			Revision:         goal.Revision,
+			StopReason:       goal.StopReason,
+			ActiveDurationMs: goal.ActiveDurationMs,
 		},
 		Timestamp: time.Now().UnixMilli(),
 	})

@@ -80,6 +80,14 @@ type StartGoalInput struct {
 // ErrGoalConflict 表示目标修订已被其他请求更新。
 var ErrGoalConflict = storage.ErrGoalConflict
 
+// GoalBudgetInput 是目标执行预算的可编辑投影。
+type GoalBudgetInput struct {
+	MaxTurns             int `json:"maxTurns"`
+	MaxTokens            int `json:"maxTokens"`
+	MaxDurationMin       int `json:"maxDurationMin"`
+	MaxActiveDurationMin int `json:"maxActiveDurationMin,omitempty"`
+}
+
 // GoalService 目标驱动执行 API。
 type GoalService struct {
 	goalEngine *agent.GoalEngine
@@ -178,6 +186,86 @@ func (s *GoalService) ConfirmCriterion(conversationID, goalID, itemID string, ex
 		return ErrGoalConflict
 	}
 	return s.goalEngine.ConfirmCriterion(op.Context, goal, itemID)
+}
+
+// ConfirmCriteria 确认当前候选标准并保持暂停。
+func (s *GoalService) ConfirmCriteria(conversationID, goalID string, expectedRevision int64) error {
+	op, err := beginServiceOperation(s.lifecycle, context.Background())
+	if err != nil {
+		return err
+	}
+	defer op.Done()
+	goal, err := s.authorizeGoal(op.Context, conversationID, goalID)
+	if err != nil {
+		return err
+	}
+	if goal.Revision != expectedRevision {
+		return ErrGoalConflict
+	}
+	return s.goalEngine.ConfirmCriteria(op.Context, goal, expectedRevision)
+}
+
+// UpdateObjective 保存澄清后的目标并产生新的待确认标准修订。
+func (s *GoalService) UpdateObjective(conversationID, goalID string, expectedRevision int64, objective string) error {
+	op, err := beginServiceOperation(s.lifecycle, context.Background())
+	if err != nil {
+		return err
+	}
+	defer op.Done()
+	goal, err := s.authorizeGoal(op.Context, conversationID, goalID)
+	if err != nil {
+		return err
+	}
+	if goal.Revision != expectedRevision {
+		return ErrGoalConflict
+	}
+	return s.goalEngine.UpdateObjective(op.Context, goal, expectedRevision, objective)
+}
+
+// UpdateCriteria 发布新的用户标准修订并暂停目标。
+func (s *GoalService) UpdateCriteria(conversationID, goalID string, expectedRevision int64, items []GoalCriterionDTO) error {
+	op, err := beginServiceOperation(s.lifecycle, context.Background())
+	if err != nil {
+		return err
+	}
+	defer op.Done()
+	goal, err := s.authorizeGoal(op.Context, conversationID, goalID)
+	if err != nil {
+		return err
+	}
+	if goal.Revision != expectedRevision {
+		return ErrGoalConflict
+	}
+	criteria := make([]storage.GoalCriterionItem, 0, len(items))
+	for _, item := range items {
+		criteria = append(criteria, storage.GoalCriterionItem{ID: item.ID, Text: item.Text, Required: item.Required, Status: item.Status})
+	}
+	return s.goalEngine.UpdateCriteria(op.Context, goal, expectedRevision, criteria)
+}
+
+// UpdateBudget 发布新的执行预算修订并暂停目标。
+func (s *GoalService) UpdateBudget(conversationID, goalID string, expectedRevision int64, input GoalBudgetInput) error {
+	op, err := beginServiceOperation(s.lifecycle, context.Background())
+	if err != nil {
+		return err
+	}
+	defer op.Done()
+	goal, err := s.authorizeGoal(op.Context, conversationID, goalID)
+	if err != nil {
+		return err
+	}
+	if goal.Revision != expectedRevision {
+		return ErrGoalConflict
+	}
+	if input.MaxTurns <= 0 || input.MaxTokens <= 0 || input.MaxDurationMin <= 0 || input.MaxActiveDurationMin < 0 {
+		return ErrGoalConflict
+	}
+	budget := agent.GoalBudget{
+		MaxTurns: input.MaxTurns, MaxTokens: input.MaxTokens,
+		MaxDurationMs:       int64(input.MaxDurationMin) * 60 * 1000,
+		MaxActiveDurationMs: int64(input.MaxActiveDurationMin) * 60 * 1000,
+	}
+	return s.goalEngine.UpdateBudget(op.Context, goal, expectedRevision, budget)
 }
 
 // List 返回会话的全部目标（新到旧）。

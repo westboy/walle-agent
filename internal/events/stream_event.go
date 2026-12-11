@@ -17,7 +17,7 @@ const (
 	EventInterrupt       EventType = "interrupt"           // {toolCallId, name, input, riskLevel}
 	EventSubagentStart   EventType = "subagent_start"      // {childRunId, brief}
 	EventSubagentEnd     EventType = "subagent_end"        // {childRunId, summary}
-	EventGoalProgress    EventType = "goal_progress"       // {goalId, turn, status, detail}
+	EventGoalProgress    EventType = "goal_progress"       // {goalId, turn, status, detail, revision, stopReason, activeDurationMs}
 	EventPluginChanged   EventType = "plugin_changed"      // {pluginId, action}
 	EventTaskNotify      EventType = "task_notify"         // M3+：{taskId, type, status, summary}
 	EventArtifactCreated EventType = "artifact_created"    // M5+：{artifactId, type, title}
