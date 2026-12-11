@@ -93,8 +93,8 @@
 
               <p v-else-if="row.kind === 'loading-projects'" class="empty-hint">正在加载项目…</p>
               <p v-else-if="row.kind === 'empty-projects'" class="empty-hint">暂无项目</p>
-              <p v-else-if="row.kind === 'empty-project'" class="project-empty">暂无对话</p>
-              <p v-else-if="row.kind === 'empty-dialogues'" class="project-empty">暂无对话</p>
+              <p v-else-if="row.kind === 'empty-project'" class="empty-hint">暂无对话</p>
+              <p v-else-if="row.kind === 'empty-dialogues'" class="empty-hint">暂无对话</p>
 
               <div v-else-if="row.kind === 'conversation'" class="conv-item" :class="{ active: row.conversation.id === activeId, 'in-project': row.inProject }">
                 <button
@@ -732,14 +732,6 @@ onBeforeUnmount(() => {
 .project-chevron.collapsed { transform: rotate(-90deg); }
 .project-folder { color: var(--w-color-primary); font-size: var(--w-icon-size); flex-shrink: 0; }
 .project-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.project-empty {
-  margin: var(--w-space-1) var(--w-space-2);
-  margin-inline-start: calc(var(--sidebar-inline-inset) + var(--w-space-4));
-  padding: var(--w-space-1) var(--w-space-2);
-  color: var(--w-color-text-3);
-  font-size: var(--w-font-size-sm);
-}
-
 .conv-item {
   display: flex;
   align-items: center;
@@ -762,6 +754,10 @@ onBeforeUnmount(() => {
   font: inherit;
   text-align: left;
   cursor: pointer;
+}
+
+.conv-item:not(.in-project) {
+  margin-inline-start: var(--w-space-2);
 }
 
 .conv-item.in-project .conv-select {
