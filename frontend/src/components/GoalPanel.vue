@@ -84,6 +84,7 @@ const canCreate = computed(() =>
 watch(openRequest, (request) => {
   if (!request || request.conversationId !== props.conversationId) return
   selection.value = request
+  form.value = { ...defaultForm, objective: request.objective }
   showCreate.value = true
 })
 

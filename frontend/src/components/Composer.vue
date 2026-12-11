@@ -70,6 +70,17 @@
               :items="approvalItems"
               @select="onApprovalSelect"
             />
+            <div
+              v-if="actionModeChip"
+              class="composer-action-chip"
+              :title="goalAction ? '输入目标描述，Enter 设置完成标准' : '下一条消息先出计划，确认后实施'"
+            >
+              <Icon :name="actionModeChip.icon" />
+              <span>{{ actionModeChip.label }}</span>
+              <button type="button" class="action-mode-clear" :aria-label="`退出${actionModeChip.label}模式`" @click="clearActionMode">
+                <Icon name="close" />
+              </button>
+            </div>
           </div>
 
           <button
@@ -170,7 +181,6 @@
         <span v-if="compareMode" class="composer-hint">对比 <b class="compare-count">{{ compareModels.length }}</b>/4 · 仅比较回答</span>
         <span v-else-if="planLocked" class="composer-hint"><Icon name="clock" class="hint-icon" />计划处理中，普通发送已暂停</span>
         <span v-else-if="refineTarget" class="composer-hint"><Icon name="edit" class="hint-icon" />补充计划 · 实施请从计划卡确认</span>
-        <span v-else-if="planAction" class="composer-hint"><Icon name="file-text" class="hint-icon" />下一条消息先出计划，确认后实施</span>
         <span v-else-if="taskError || taskTargetStale" class="composer-hint full-access-error" role="alert">
           {{ taskError || '任务状态已更新，刷新后再继续。' }}
         </span>
@@ -191,6 +201,7 @@ import { useConversationTasksStore, type TaskResumeTarget } from '@/stores/conve
 import { useFullAccessStore } from '@/stores/fullAccess'
 import { useWorkspaceStore } from '@/stores/workspace'
 import { approvalModeDescription, approvalModeLabel } from '@/composables/approvalLabels'
+import { useComposerActionMode } from '@/composables/useComposerActionMode'
 import { useGoalCreate } from '@/composables/useGoalCreate'
 import { useSettingsDialog } from '@/composables/useSettingsDialog'
 import { useTaskContinuation } from '@/composables/useTaskContinuation'
@@ -234,7 +245,7 @@ const { requestOpen: requestGoalCreate } = useGoalCreate()
 const { open: openSettings } = useSettingsDialog()
 const text = ref(workspaceStore.state.composerDraft)
 const inputRef = ref<any>(null)
-const planAction = ref(false)
+const { chip: actionModeChip, planAction, goalAction, select: selectActionMode, clear: clearActionMode } = useComposerActionMode()
 const fullAccessSelected = ref(false)
 const fullAccessPreparing = ref(false)
 const fullAccessWaiting = computed(() => fullAccessPreparing.value || conversationStore.fullAccessConfirming)
@@ -286,7 +297,7 @@ const planLocked = computed(() => {
   const plan = props.activePlan
   return !!plan && ['draft', 'refining', 'confirmed'].includes(plan.status)
 })
-const ordinary = computed(() => !props.activePlan && !compareMode.value && !planAction.value)
+const ordinary = computed(() => !props.activePlan && !compareMode.value && !planAction.value && !goalAction.value)
 const continuation = useTaskContinuation(() => props.conversationId, () => ordinary.value)
 const { target: taskTarget, targetTask, stale: taskTargetStale } = continuation
 const taskTargetSubmittable = computed(() => {
@@ -315,7 +326,7 @@ const taskTargetPrimaryLabel = computed(() => {
 const taskSubmitLabel = computed(() => taskTarget.value?.kind === 'legacy' ? '从此轮继续' : '继续执行')
 const fullAccessEligible = computed(() =>
   fullAccessStore.available && !!props.conversationId && !props.activePlan &&
-  !compareMode.value && !planAction.value && presetId.value !== 'plan',
+  !compareMode.value && !planAction.value && !goalAction.value && presetId.value !== 'plan',
 )
 const inputDisabled = computed(() => !props.canSend || planLocked.value)
 const placeholder = computed(() => {
@@ -325,12 +336,13 @@ const placeholder = computed(() => {
     return version > 0 ? `补充计划 v${version}，Enter 提交` : '补充计划，Enter 提交'
   }
   if (planAction.value) return '描述要交付的结果，Enter 生成只读计划'
+  if (goalAction.value) return '描述要达成的目标，Enter 设置完成标准'
   return '输入消息，以 / 开头使用命令或技能'
 })
 watch([() => props.conversationId, () => workspaceStore.stateKey], () => {
   text.value = workspaceStore.state.composerDraft
   compareMode.value = false
-  planAction.value = false
+  clearActionMode()
 })
 watch([() => props.conversationId, () => workspaceStore.stateKey, fullAccessEligible], clearFullAccessChoice, { flush: 'sync' })
 watch(text, (value) => workspaceStore.setComposerDraft(value))
@@ -338,7 +350,13 @@ watch(() => workspaceStore.state.composerDraft, (draft) => {
   if (draft !== text.value) text.value = draft
 })
 watch(() => props.activePlan?.status, (status) => {
-  if (!status || ['done', 'cancelled'].includes(status)) planAction.value = false
+  if (planAction.value && (!status || ['done', 'cancelled'].includes(status))) clearActionMode()
+})
+watch(() => props.goalPresent, (present, previous) => {
+  if (!present || previous || !goalAction.value) return
+  clearActionMode()
+  text.value = ''
+  workspaceStore.setComposerDraft('')
 })
 
 const modelOptions = computed(() =>
@@ -438,11 +456,11 @@ function pickSlashSkill(name: string) {
   slashOpen.value = false
 }
 
-// 「+」快捷菜单：只放「发起动作」类入口（目标 / 对比）。
+// 「+」快捷菜单：只放「发起动作」类入口（计划 / 目标 / 对比）。
 // 轨迹、产物属查看面板，不放此处——移入 ChatView 页头图标按钮
 const goalDisabledReason = computed(() => {
   if (compareMode.value) return '退出对比模式后可设定目标'
-  if (planAction.value || refineTarget.value || props.activePlan) return '请先完成或取消当前计划'
+  if (refineTarget.value || props.activePlan) return '请先完成或取消当前计划'
   if (presetId.value === 'plan') return '当前运行模式为只读分析，无法启动目标'
   if (props.goalPresent) return '请先完成或终止当前目标'
   if (!modelRef.value) return '请先选择模型'
@@ -469,9 +487,10 @@ const plusItems = computed<ComposerMenuItem[]>(() => [
     icon: 'target',
     label: '目标',
     desc: goalDisabledReason.value || '设定完成标准并持续推进',
+    active: goalAction.value,
     disabled: !!goalDisabledReason.value,
   },
-  { key: 'compare', icon: 'columns', label: '对比模式', desc: '多模型并行回答同一问题，工具不可用', active: compareMode.value, disabled: planAction.value || !!refineTarget.value || !!props.activePlan },
+  { key: 'compare', icon: 'columns', label: '对比模式', desc: '多模型并行回答同一问题，工具不可用', active: compareMode.value, disabled: planAction.value || goalAction.value || !!refineTarget.value || !!props.activePlan },
   ...(props.showWorkspaceAction ? [{
     key: 'workspace',
     icon: 'columns',
@@ -513,22 +532,16 @@ function onPlusSelect(key: string) {
       return
     }
     continuation.clearTarget()
-    planAction.value = true
+    selectActionMode('plan')
     compareMode.value = false
     nextTick(() => inputRef.value?.focus())
   } else if (key === 'goal') {
     if (!props.conversationId || goalDisabledReason.value) return
     continuation.clearTarget()
     clearFullAccessChoice()
-    requestGoalCreate({
-      conversationId: props.conversationId,
-      presetId: presetId.value,
-      presetLabel: agentName.value,
-      approvalMode: approvalMode.value,
-      effectiveApprovalMode: effectiveApprovalMode.value,
-      modelRef: modelRef.value,
-      modelLabel: selectedModel.value?.label ?? modelRef.value,
-    })
+    selectActionMode('goal')
+    compareMode.value = false
+    nextTick(() => inputRef.value?.focus())
   } else if (key === 'compare') {
     if (!compareMode.value) continuation.clearTarget()
     compareMode.value = !compareMode.value
@@ -688,6 +701,21 @@ function onSend() {
     void sendTask(target, content)
     return
   }
+  if (goalAction.value) {
+    if (!props.conversationId || goalDisabledReason.value) return
+    requestGoalCreate({
+      conversationId: props.conversationId,
+      presetId: presetId.value,
+      presetLabel: agentName.value,
+      approvalMode: approvalMode.value,
+      effectiveApprovalMode: effectiveApprovalMode.value,
+      modelRef: modelRef.value,
+      modelLabel: selectedModel.value?.label ?? modelRef.value,
+      objective: content,
+    })
+    slashOpen.value = false
+    return
+  }
   // 首次发送会立即切换到常规输入区，先清除共享草稿以免重挂载时读回已发送的内容。
   text.value = ''
   workspaceStore.setComposerDraft('')
@@ -701,7 +729,7 @@ function onSend() {
   } else {
     emit('send', content, modelRef.value, presetId.value, effectiveReasoningEffort.value, approvalMode.value)
   }
-  planAction.value = false
+  clearActionMode()
   slashOpen.value = false
 }
 
@@ -762,6 +790,34 @@ watch(presetId, async (_, _previous, onCleanup) => {
 .composer-card :deep(.n-input .n-input-wrapper) { padding: 0; }
 .composer-card :deep(.n-input textarea) { caret-color: var(--w-color-primary); }
 .composer-input { font-size: var(--w-font-size-lg); }
+.composer-action-chip {
+  display: flex;
+  align-items: center;
+  gap: var(--w-space-1);
+  width: max-content;
+  max-width: 100%;
+  flex-shrink: 0;
+  padding: var(--w-space-1) var(--w-space-1) var(--w-space-1) var(--w-space-2);
+  border-radius: var(--w-radius-md);
+  background: var(--w-color-surface-2);
+  color: var(--w-color-text-2);
+  font-size: var(--w-font-size-sm);
+  font-weight: var(--w-font-weight-medium);
+}
+.action-mode-clear {
+  display: grid;
+  place-items: center;
+  min-inline-size: 24px;
+  min-block-size: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--w-color-text-3);
+  cursor: pointer;
+}
+.action-mode-clear:hover { background: var(--w-color-border); color: var(--w-color-text); }
+.action-mode-clear:focus-visible { outline: 1px solid var(--w-color-primary); }
 .composer-task {
   display: flex;
   flex-wrap: wrap;
@@ -791,7 +847,7 @@ watch(presetId, async (_, _previous, onCleanup) => {
 .composer-options,
 .composer-mode-controls { display: flex; align-items: center; min-width: 0; gap: var(--w-space-1); }
 .composer-options { flex-wrap: wrap; }
-.composer-mode-controls { max-width: 100%; }
+.composer-mode-controls { max-width: 100%; flex-wrap: wrap; }
 .composer-mode-controls .composer-mode-control { min-width: 0; flex-shrink: 1; }
 .composer-mode-control :deep(.approval-chip) { min-width: 0; max-width: 100%; font-weight: var(--w-font-weight-medium); color: var(--w-color-text-2); }
 .composer-mode-control :deep(.full-access-chip), .full-access-error { color: var(--w-color-danger); }

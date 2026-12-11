@@ -1,8 +1,9 @@
-/* useGoalCreate：把打开目标弹窗时的执行配置一并传递。 */
+/* useGoalCreate：把打开目标弹窗时的目标描述与执行配置一并传递。 */
 import { shallowRef } from 'vue'
 
 export interface GoalSelection {
   conversationId: string
+  objective: string
   presetId: string
   presetLabel: string
   modelRef: string
