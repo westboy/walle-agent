@@ -11,6 +11,8 @@ import (
 	"walle-agent/internal/eventbus"
 	"walle-agent/internal/events"
 	"walle-agent/internal/storage"
+	"walle-agent/internal/tools"
+	"walle-agent/internal/workitem"
 
 	"github.com/cloudwego/eino/components/model"
 	"github.com/cloudwego/eino/schema"
@@ -33,6 +35,10 @@ func (f *fakeChatModel) BindTools(tools []*schema.ToolInfo) error { return nil }
 
 func (f *fakeChatModel) WithTools(tools []*schema.ToolInfo) (model.ToolCallingChatModel, error) {
 	return f, nil
+}
+
+func testTaskPolicy() storage.TaskPolicy {
+	return storage.TaskPolicy{Terminal: workitem.DecideTaskTerminal, Operation: workitem.DecideTaskOperation}
 }
 
 func newTestEnv(t *testing.T) (*eventbus.Bus, *storage.DB) {
@@ -173,5 +179,89 @@ func TestStreamEventShape(t *testing.T) {
 	}
 	if ev.Type != "delta" {
 		t.Fatalf("unexpected type: %s", ev.Type)
+	}
+}
+
+type controlledTextModel struct {
+	started chan struct{}
+	release chan struct{}
+}
+
+func (m *controlledTextModel) Generate(context.Context, []*schema.Message, ...model.Option) (*schema.Message, error) {
+	return &schema.Message{Role: schema.Assistant, Content: "persist me"}, nil
+}
+
+func (m *controlledTextModel) Stream(ctx context.Context, _ []*schema.Message, _ ...model.Option) (*schema.StreamReader[*schema.Message], error) {
+	close(m.started)
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-m.release:
+	}
+	return schema.StreamReaderFromArray([]*schema.Message{{Role: schema.Assistant, Content: "persist me"}}), nil
+}
+
+func (m *controlledTextModel) WithTools([]*schema.ToolInfo) (model.ToolCallingChatModel, error) {
+	return m, nil
+}
+
+func TestLegacyTextPersistenceFailureDoesNotReportDone(t *testing.T) {
+	bus, db := newTestEnv(t)
+	conversations := storage.NewConversationRepo(db)
+	messages := storage.NewMessageRepo(db)
+	runs := storage.NewRunRepo(db, testTaskPolicy())
+	controlled := &controlledTextModel{started: make(chan struct{}), release: make(chan struct{})}
+	engine := NewEngine(EngineDeps{
+		Bus: bus, ConvRepo: conversations, MsgRepo: messages, RunRepo: runs, ToolReg: tools.NewRegistry(),
+		ModelFactory: func(string, string) (model.ToolCallingChatModel, error) { return controlled, nil },
+	})
+	conversation := &storage.Conversation{Title: "persistence", ModelID: MakeModelRef("p", "m")}
+	if err := conversations.Create(context.Background(), conversation); err != nil {
+		t.Fatal(err)
+	}
+	eventCh, unsubscribe := bus.Subscribe("chat:event")
+	defer unsubscribe()
+	_, assistant, done, err := engine.Run(context.Background(), conversation.ID, "hello", MakeModelRef("p", "m"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-controlled.started
+	if _, err := db.SQL.ExecContext(context.Background(), `CREATE TRIGGER fail_assistant_text BEFORE INSERT ON message_parts
+		WHEN NEW.message_id = '`+assistant.ID+`' AND NEW.type = 'text'
+		BEGIN SELECT RAISE(ABORT, 'injected text persistence failure'); END;`); err != nil {
+		t.Fatal(err)
+	}
+	close(controlled.release)
+	result := <-done
+	if result.Status != storage.StatusError || result.Err == nil {
+		t.Fatalf("text persistence failure result = %+v", result)
+	}
+	run, err := runs.Get(context.Background(), assistant.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.Status != storage.RunFailed {
+		t.Fatalf("run status = %q, want failed", run.Status)
+	}
+	foundError := false
+	deadline := time.After(time.Second)
+	for !foundError {
+		select {
+		case value := <-eventCh:
+			event := value.(events.StreamEvent)
+			if event.Type == events.EventError {
+				payload := event.Payload.(events.ErrorPayload)
+				foundError = payload.Code == "persistence_error"
+			}
+		case <-deadline:
+			t.Fatal("persistence error event not received")
+		}
+	}
+	parts, err := messages.ListParts(context.Background(), assistant.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(parts) != 0 {
+		t.Fatalf("failed text write produced duplicate or partial parts: %+v", parts)
 	}
 }

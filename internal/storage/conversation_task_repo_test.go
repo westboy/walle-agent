@@ -27,7 +27,87 @@ func newTaskRepositoryFixture(t *testing.T) *taskRepositoryFixture {
 	if err := NewConversationRepo(db).Create(context.Background(), conv); err != nil {
 		t.Fatal(err)
 	}
-	return &taskRepositoryFixture{db: db, conv: conv, runs: NewRunRepo(db), items: NewWorkItemRepo(db), tasks: NewConversationTaskRepo(db)}
+	return &taskRepositoryFixture{db: db, conv: conv, runs: NewRunRepo(db, testTaskPolicy()), items: NewWorkItemRepo(db, testTaskPolicy()), tasks: NewConversationTaskRepo(db, testTaskPolicy())}
+}
+
+func testTaskPolicy() TaskPolicy {
+	return TaskPolicy{Terminal: func(facts TaskTerminalFacts) TaskTerminalDecision {
+		if !facts.TaskLinked && !facts.CanAdopt {
+			return TaskTerminalDecision{}
+		}
+		if !facts.TaskLinked {
+			switch facts.StopReason {
+			case RunStopIterationLimit, RunStopTemporaryFailure, RunStopUserCancelled, RunStopInterrupted,
+				RunStopScopeChanged, RunStopUnknownEffect, RunStopAuthorizationExpired, RunStopAuthorizationRevoked:
+			default:
+				return TaskTerminalDecision{}
+			}
+		}
+		decision := TaskTerminalDecision{State: ConversationTaskReady, StopReason: facts.StopReason}
+		if facts.CheckpointUnavailable && !facts.UnknownEffect {
+			decision.StopReason = RunStopScopeChanged
+		}
+		if facts.UnknownEffect || decision.StopReason == RunStopScopeChanged {
+			decision.State = ConversationTaskNeedsReview
+			decision.ClearBaseline = true
+			if facts.UnknownEffect && decision.StopReason != RunStopScopeChanged {
+				decision.StopReason = RunStopUnknownEffect
+			}
+		} else if facts.RunSource == RunSourcePlanGeneration && facts.RunStatus == RunDone {
+			decision.State = ConversationTaskAwaitingPlan
+		} else if facts.RunStatus == RunDone && facts.CompletionRecorded && facts.CompletionEvidenceReady {
+			decision.State = ConversationTaskCompleted
+		}
+		return decision
+	}, Operation: func(transition TaskOperationTransition) TaskOperationDecision {
+		if !transition.UserResolution {
+			if transition.From == transition.To && transition.SameEvidence {
+				return TaskOperationDecision{Allowed: true, Idempotent: true}
+			}
+			allowed := transition.From == TaskOperationPending &&
+				(transition.To == TaskOperationSucceeded || transition.To == TaskOperationFailed || transition.To == TaskOperationUnknown)
+			return TaskOperationDecision{Allowed: allowed}
+		}
+		decision := TaskOperationDecision{}
+		switch transition.To {
+		case TaskOperationVerifiedApplied, TaskOperationVerifiedNotApplied:
+			decision.Allowed = transition.From == TaskOperationUnknown
+		case TaskOperationRetryAuthorized:
+			decision.Allowed = transition.From == TaskOperationUnknown || transition.From == TaskOperationVerifiedNotApplied || transition.From == TaskOperationFailed
+		case TaskOperationAcceptedFailure, TaskOperationSuperseded:
+			decision.Allowed = transition.From == TaskOperationFailed && !transition.AcceptedFailure && !transition.Superseded
+			decision.AcceptFailure = transition.To == TaskOperationAcceptedFailure && decision.Allowed
+			decision.Supersede = transition.To == TaskOperationSuperseded && decision.Allowed
+		}
+		decision.ResumeTask = decision.Allowed && !transition.UnknownEffect && transition.TaskStopReason != RunStopScopeChanged
+		return decision
+	}}
+}
+
+func TestTaskFinishRequiresInjectedPolicy(t *testing.T) {
+	f := newTaskRepositoryFixture(t)
+	runs := NewRunRepo(f.db)
+	prepared, err := runs.Prepare(context.Background(), f.input("缺少领域策略"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	item := &WorkItem{ConversationID: f.conv.ID, RunID: prepared.Run.ID, Subject: "保留活动任务", Status: WorkItemInProgress}
+	if err := f.items.CreateForExecution(context.Background(), item); err != nil {
+		t.Fatal(err)
+	}
+	err = runs.Finish(context.Background(), FinishRunInput{RunID: prepared.Run.ID, ConversationID: f.conv.ID,
+		AssistantMessageID: prepared.AssistantMessage.ID, MessageStatus: StatusCancelled, StopReason: RunStopUserCancelled})
+	if !errors.Is(err, ErrTaskPolicyRequired) {
+		t.Fatalf("missing policy error = %v", err)
+	}
+	run, err := runs.Get(context.Background(), prepared.Run.ID)
+	if err != nil || run.Status != RunRunning {
+		t.Fatalf("missing policy must roll back the run: %+v, %v", run, err)
+	}
+	task, err := f.tasks.Get(context.Background(), f.conv.ID, item.TaskID)
+	if err != nil || task.ActiveRunID != prepared.Run.ID {
+		t.Fatalf("missing policy must preserve the active task: %+v, %v", task, err)
+	}
 }
 
 func (f *taskRepositoryFixture) input(content string) PrepareRunInput {
@@ -435,7 +515,7 @@ func TestConversationTaskMigrationKeepsPreRunTableChecklist(t *testing.T) {
 	if err := messages.Create(ctx, oldAssistant); err != nil {
 		t.Fatal(err)
 	}
-	if err := NewWorkItemRepo(old).Create(ctx, &WorkItem{ID: "historical-item", ConversationID: conv.ID, RunID: oldAssistant.RunID,
+	if err := NewWorkItemRepo(old, testTaskPolicy()).Create(ctx, &WorkItem{ID: "historical-item", ConversationID: conv.ID, RunID: oldAssistant.RunID,
 		Subject: "历史工作项", Status: WorkItemPending}); err != nil {
 		t.Fatal(err)
 	}
@@ -448,7 +528,7 @@ func TestConversationTaskMigrationKeepsPreRunTableChecklist(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	f := &taskRepositoryFixture{db: db, conv: conv, runs: NewRunRepo(db), items: NewWorkItemRepo(db), tasks: NewConversationTaskRepo(db)}
+	f := &taskRepositoryFixture{db: db, conv: conv, runs: NewRunRepo(db, testTaskPolicy()), items: NewWorkItemRepo(db, testTaskPolicy()), tasks: NewConversationTaskRepo(db, testTaskPolicy())}
 	if tasks, err := f.tasks.List(ctx, conv.ID); err != nil || len(tasks) != 0 {
 		t.Fatalf("migration guessed an active task: %+v, %v", tasks, err)
 	}
@@ -471,7 +551,7 @@ func TestConversationTaskMigrationKeepsPreRunTableChecklist(t *testing.T) {
 func TestConversationTaskPlanConfirmationReservesItsNamedScope(t *testing.T) {
 	ctx := context.Background()
 	f := newTaskRepositoryFixture(t)
-	plans := NewPlanRepo(f.db)
+	plans := NewPlanRepo(f.db, testTaskPolicy())
 	chain := &Plan{ConversationID: f.conv.ID, Status: PlanDraft}
 	if err := plans.Create(ctx, chain); err != nil {
 		t.Fatal(err)

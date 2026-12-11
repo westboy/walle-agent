@@ -11,6 +11,10 @@ import (
 	"walle-agent/internal/workitem"
 )
 
+func testTaskPolicy() storage.TaskPolicy {
+	return storage.TaskPolicy{Terminal: workitem.DecideTaskTerminal, Operation: workitem.DecideTaskOperation}
+}
+
 func TestWorkItemToolsLifecycle(t *testing.T) {
 	t.Setenv("WALLE_DATA_DIR", t.TempDir())
 	db, err := storage.Open()
@@ -23,7 +27,7 @@ func TestWorkItemToolsLifecycle(t *testing.T) {
 	if err := convRepo.Create(context.Background(), conv); err != nil {
 		t.Fatal(err)
 	}
-	mgr := workitem.NewManager(storage.NewWorkItemRepo(db), nil)
+	mgr := workitem.NewManager(storage.NewWorkItemRepo(db, testTaskPolicy()), nil)
 	createTool, err := NewTaskCreate(mgr)
 	if err != nil {
 		t.Fatal(err)
@@ -96,7 +100,7 @@ func TestWorkItemToolsIsolateRuns(t *testing.T) {
 	if err := convRepo.Create(context.Background(), conv); err != nil {
 		t.Fatal(err)
 	}
-	mgr := workitem.NewManager(storage.NewWorkItemRepo(db), nil)
+	mgr := workitem.NewManager(storage.NewWorkItemRepo(db, testTaskPolicy()), nil)
 	createTool, _ := NewTaskCreate(mgr)
 	listTool, _ := NewTaskList(mgr)
 	getTool, _ := NewTaskGet(mgr)
@@ -138,7 +142,7 @@ func TestWorkItemToolsRequireRunContext(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	mgr := workitem.NewManager(storage.NewWorkItemRepo(db), nil)
+	mgr := workitem.NewManager(storage.NewWorkItemRepo(db, testTaskPolicy()), nil)
 	createTool, err := NewTaskCreate(mgr)
 	if err != nil {
 		t.Fatal(err)

@@ -181,9 +181,7 @@ func (s *PlanService) refinePlan(planID string, expectedVersion int, content, mo
 	if chain.CurrentVersion != expectedVersion {
 		return nil, ErrPlanConflict
 	}
-	switch chain.Status {
-	case storage.PlanAwaiting, storage.PlanNeedsUpdate, storage.PlanInterrupted:
-	default:
+	if !plan.CanRefine(chain.Status) {
 		return nil, ErrPlanConflict
 	}
 	conversation, effective, err := s.planWorkspace(op.Context, chain.ConversationID)
@@ -220,7 +218,9 @@ func (s *PlanService) refinePlan(planID string, expectedVersion int, content, mo
 func (s *PlanService) startGeneration(op *lifecycle.Operation, chain *storage.Plan, expectedVersion int, fromStatus, content, modelRef string, config *plan.ConfigSnapshot, effective workspace.EffectiveWorkspace) (bool, error) {
 	tracking, err := plan.NewGenerationBaseline(op.Context, effective.Path)
 	if err != nil {
-		_ = s.transition(op.FinishContext, chain.ID, fromStatus, storage.PlanNeedsUpdate, expectedVersion, "")
+		if transitionErr := s.transition(op.FinishContext, chain.ID, fromStatus, storage.PlanNeedsUpdate, expectedVersion, ""); transitionErr != nil {
+			return false, errors.Join(fmt.Errorf("无法建立规划基线: %w", err), transitionErr)
+		}
 		return false, fmt.Errorf("无法建立规划基线: %w", err)
 	}
 	ctx := tools.WithWorkspaceObserver(op.Context, tracking)
@@ -229,12 +229,16 @@ func (s *PlanService) startGeneration(op *lifecycle.Operation, chain *storage.Pl
 		Source: storage.RunSourcePlanGeneration, EndpointID: config.EndpointID, PinModel: true,
 	})
 	if err != nil {
-		_ = s.transition(op.Context, chain.ID, fromStatus, storage.PlanNeedsUpdate, expectedVersion, "")
+		if transitionErr := s.transition(op.Context, chain.ID, fromStatus, storage.PlanNeedsUpdate, expectedVersion, ""); transitionErr != nil {
+			return false, errors.Join(err, transitionErr)
+		}
 		return false, err
 	}
 	if err := s.planRepo.SetGenerationRun(op.Context, chain.ID, expectedVersion, fromStatus, assistant.RunID); err != nil {
 		s.engine.Cancel(assistant.RunID)
-		_ = s.transition(op.Context, chain.ID, fromStatus, storage.PlanNeedsUpdate, expectedVersion, "")
+		if transitionErr := s.transition(op.Context, chain.ID, fromStatus, storage.PlanNeedsUpdate, expectedVersion, ""); transitionErr != nil {
+			return false, errors.Join(err, transitionErr)
+		}
 		return false, err
 	}
 	go s.watchGeneration(op, chain.ID, expectedVersion, fromStatus, assistant.RunID, done, config, effective, tracking)
@@ -250,21 +254,18 @@ func (s *PlanService) watchGeneration(op *lifecycle.Operation, planID string, ex
 		return
 	}
 	if result.Err != nil || result.Status != storage.StatusDone {
-		status := storage.PlanNeedsUpdate
-		if op.Context.Err() != nil || result.Status == storage.StatusCancelled {
-			status = storage.PlanInterrupted
-		}
-		_ = s.transition(finishCtx, planID, fromStatus, status, expectedVersion, runID)
+		status := plan.GenerationFailureStatus(result.Status, op.Context.Err() != nil)
+		s.transition(finishCtx, planID, fromStatus, status, expectedVersion, runID)
 		return
 	}
 	structured, err := plan.Decode([]byte(result.Text))
 	if err != nil {
-		_ = s.transition(finishCtx, planID, fromStatus, storage.PlanNeedsUpdate, expectedVersion, runID)
+		s.transition(finishCtx, planID, fromStatus, storage.PlanNeedsUpdate, expectedVersion, runID)
 		return
 	}
 	baseline, err := tracking.Capture(finishCtx, structured)
 	if err != nil {
-		_ = s.transition(finishCtx, planID, fromStatus, storage.PlanNeedsUpdate, expectedVersion, runID)
+		s.transition(finishCtx, planID, fromStatus, storage.PlanNeedsUpdate, expectedVersion, runID)
 		return
 	}
 	structuredJSON, _ := json.Marshal(structured)
@@ -279,7 +280,7 @@ func (s *PlanService) watchGeneration(op *lifecycle.Operation, planID string, ex
 		PlanID: planID, ExpectedVersion: expectedVersion, FromStatus: fromStatus, ToStatus: storage.PlanAwaiting,
 		GenerationRunID: runID, Version: version,
 	}); err != nil {
-		_ = s.transition(finishCtx, planID, fromStatus, storage.PlanNeedsUpdate, expectedVersion, runID)
+		s.transition(finishCtx, planID, fromStatus, storage.PlanNeedsUpdate, expectedVersion, runID)
 		return
 	}
 	s.emitPlanChanged(finishCtx, planID)
@@ -315,7 +316,9 @@ func (s *PlanService) ConfirmPlan(planID string, expectedVersion int) (*PlanDTO,
 	}
 	verified, err := s.verifyPlanVersion(op.Context, chain, version)
 	if err != nil {
-		_ = s.transition(op.Context, planID, storage.PlanAwaiting, storage.PlanNeedsUpdate, expectedVersion, chain.GenerationRunID)
+		if transitionErr := s.transition(op.Context, planID, storage.PlanAwaiting, storage.PlanNeedsUpdate, expectedVersion, chain.GenerationRunID); transitionErr != nil {
+			return nil, errors.Join(err, transitionErr)
+		}
 		return nil, err
 	}
 	runID := uuid.NewString()
@@ -454,19 +457,12 @@ func (s *PlanService) runImplementation(op *lifecycle.Operation, runCtx context.
 			return
 		}
 		if interrupted {
-			_ = s.transition(finishCtx, planID, storage.PlanConfirmed, storage.PlanInterrupted, version, runID)
+			s.transition(finishCtx, planID, storage.PlanConfirmed, storage.PlanInterrupted, version, runID)
 			return
 		}
 		// 停机可能发生在 Run 已提交终态之后，此时应保留已落库的结果。
 	}
-	switch result.Status {
-	case storage.StatusDone:
-		_ = s.transition(finishCtx, planID, storage.PlanConfirmed, storage.PlanDone, version, runID)
-	case storage.StatusCancelled:
-		_ = s.transition(finishCtx, planID, storage.PlanConfirmed, storage.PlanCancelled, version, runID)
-	default:
-		_ = s.transition(finishCtx, planID, storage.PlanConfirmed, storage.PlanNeedsUpdate, version, runID)
-	}
+	s.transition(finishCtx, planID, storage.PlanConfirmed, plan.ImplementationStatus(result.Status), version, runID)
 }
 
 func (s *PlanService) finishPendingImplementation(op *lifecycle.Operation, planID string, version int, runID, conversationID, reason string) {
@@ -557,17 +553,26 @@ func (s *PlanService) finishCancelled(ctx context.Context, prepared *storage.Pre
 
 func (s *PlanService) failBeforeStart(ctx context.Context, op *lifecycle.Operation, runCtx context.Context, prepared *storage.PreparedRunRecord, planID string, version int, phase, reason string) {
 	if op.Context.Err() != nil {
-		_, _ = s.runRepo.MarkInterrupted(ctx, prepared.Run.ID, prepared.Run.ConversationID, "application stopped before implementation start")
-		_ = s.transition(ctx, planID, storage.PlanConfirmed, storage.PlanInterrupted, version, prepared.Run.ID)
+		if _, err := s.runRepo.MarkInterrupted(ctx, prepared.Run.ID, prepared.Run.ConversationID, "application stopped before implementation start"); err != nil {
+			s.reportPlanPersistenceError(ctx, planID, prepared.Run.ID, err)
+			return
+		}
+		s.transition(ctx, planID, storage.PlanConfirmed, storage.PlanInterrupted, version, prepared.Run.ID)
 		return
 	}
 	if runCtx.Err() != nil {
-		_ = s.finishCancelled(ctx, prepared)
-		_ = s.transition(ctx, planID, storage.PlanConfirmed, storage.PlanCancelled, version, prepared.Run.ID)
+		if err := s.finishCancelled(ctx, prepared); err != nil {
+			s.reportPlanPersistenceError(ctx, planID, prepared.Run.ID, err)
+			return
+		}
+		s.transition(ctx, planID, storage.PlanConfirmed, storage.PlanCancelled, version, prepared.Run.ID)
 		return
 	}
-	_ = s.finishUnstarted(ctx, prepared, phase, reason)
-	_ = s.transition(ctx, planID, storage.PlanConfirmed, storage.PlanNeedsUpdate, version, prepared.Run.ID)
+	if err := s.finishUnstarted(ctx, prepared, phase, reason); err != nil {
+		s.reportPlanPersistenceError(ctx, planID, prepared.Run.ID, err)
+		return
+	}
+	s.transition(ctx, planID, storage.PlanConfirmed, storage.PlanNeedsUpdate, version, prepared.Run.ID)
 }
 
 // CancelPlan 取消计划链；实施中取消沿用 Engine 的 Run 取消入口。
@@ -795,10 +800,41 @@ func (s *PlanService) transition(ctx context.Context, planID, from, to string, v
 		return ErrPlanConflict
 	}
 	if err := s.planRepo.Transition(ctx, planID, from, to, version, runID); err != nil {
+		if !errors.Is(err, storage.ErrNotFound) && !errors.Is(err, ErrPlanConflict) {
+			s.reportPlanPersistenceError(ctx, planID, runID, err)
+		}
 		return err
 	}
 	s.emitPlanChanged(ctx, planID)
 	return nil
+}
+
+func (s *PlanService) reportPlanPersistenceError(ctx context.Context, planID, runID string, cause error) {
+	if cause == nil {
+		return
+	}
+	log.Printf("[plan] could not finalize plan %s: %v", planID, cause)
+	conversationID := ""
+	if chain, err := s.planRepo.Get(ctx, planID); err == nil {
+		conversationID = chain.ConversationID
+		if chain.Status == storage.PlanConfirmed {
+			if _, err := s.planRepo.RecoverConfirmedFromRuns(ctx); err != nil {
+				log.Printf("[plan] could not reconcile confirmed plan %s: %v", planID, err)
+			} else {
+				s.emitPlanChanged(ctx, planID)
+			}
+		}
+	}
+	if s.bus != nil {
+		s.bus.Publish("chat:event", events.StreamEvent{
+			ConversationID: conversationID, RunID: runID, Type: events.EventError,
+			Payload: events.ErrorPayload{
+				Code: "plan_finalize_failed", Message: fmt.Sprintf("计划状态保存失败：%v", cause),
+				Retryable: true, FailureCode: string(storage.RunFailureInternal),
+			},
+			Timestamp: time.Now().UnixMilli(),
+		})
+	}
 }
 
 func (s *PlanService) emitPlanChanged(ctx context.Context, planID string) {

@@ -145,6 +145,7 @@ async function add() {
   saving.value = true
   try {
     await MCPService.SaveServer({
+      id: '', env: {}, headers: {},
       name: form.value.name.trim(),
       transport: form.value.transport,
       command: form.value.command,
@@ -162,6 +163,7 @@ async function add() {
 
 async function addFromTemplate(t: MCPTemplate) {
   await MCPService.SaveServer({
+    id: '', env: {}, headers: {},
     name: t.name, transport: t.transport,
     command: t.command, args: t.args, url: t.url, enabled: true,
   })
@@ -194,7 +196,8 @@ async function doImport() {
     importText.value = ''
     await load()
   } catch (e: any) {
-    message.error(`导入失败：${e?.message ?? e}`)
+    await load()
+    message.error(`导入结果：${e?.message ?? e}`)
   } finally {
     importing.value = false
   }

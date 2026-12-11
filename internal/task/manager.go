@@ -93,12 +93,11 @@ func (m *Manager) RunBackground(ctx context.Context, conversationID, prompt, mod
 	return task, nil
 }
 
-// assistantText 只提取本次 Run 的消息，避免并行对话的输出进入任务摘要。
-func (m *Manager) assistantText(ctx context.Context, messageID string) string {
+// assistantText 只提取本次 Run 的消息，读取失败不会被当成无文本输出。
+func (m *Manager) assistantText(ctx context.Context, messageID string) (string, error) {
 	parts, err := m.msgRepo.ListParts(ctx, messageID)
 	if err != nil {
-		log.Printf("[task] load output for message %s: %v", messageID, err)
-		return ""
+		return "", fmt.Errorf("读取任务结果: %w", err)
 	}
 	var text strings.Builder
 	for _, part := range parts {
@@ -106,7 +105,7 @@ func (m *Manager) assistantText(ctx context.Context, messageID string) string {
 			text.WriteString(part.Content)
 		}
 	}
-	return text.String()
+	return text.String(), nil
 }
 
 func (m *Manager) startRun(ctx context.Context, id, modelRef string, trigger *scheduleTrigger) (*storage.Task, *storage.Message, <-chan agent.RunResult, error) {
@@ -197,7 +196,11 @@ func (m *Manager) runTaskWithOperation(op *lifecycle.Operation, id, modelRef str
 			status = storage.TaskError
 			summary = "任务执行失败，请查看对话中的错误信息"
 		default:
-			if output := m.assistantText(finishCtx, assistant.ID); output != "" {
+			output, err := m.assistantText(finishCtx, assistant.ID)
+			if err != nil {
+				status = storage.TaskError
+				summary = err.Error()
+			} else if output != "" {
 				summary = output
 			}
 		}

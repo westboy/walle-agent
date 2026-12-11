@@ -11,6 +11,7 @@ import (
 	"walle-agent/internal/secret"
 	"walle-agent/internal/storage"
 
+	"github.com/cloudwego/eino/components/model"
 	"github.com/cloudwego/eino/schema"
 )
 
@@ -131,5 +132,31 @@ func generateReasoningRequest(t *testing.T, registry *Registry, requests <-chan 
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for mocked request")
 		return nil
+	}
+}
+
+func TestInvalidateOnlyTargetProvider(t *testing.T) {
+	registry := &Registry{
+		cache: map[string]model.ToolCallingChatModel{
+			"p1|m|": nil,
+			"p2|m|": nil,
+		},
+		models: map[string]*storage.Provider{
+			"p1": {ID: "p1"},
+			"p2": {ID: "p2"},
+		},
+	}
+	registry.Invalidate("p1")
+	if _, ok := registry.models["p1"]; ok {
+		t.Fatal("target provider was not invalidated")
+	}
+	if _, ok := registry.models["p2"]; !ok {
+		t.Fatal("unrelated provider was invalidated")
+	}
+	if _, ok := registry.cache["p1|m|"]; ok {
+		t.Fatal("target model cache was not invalidated")
+	}
+	if _, ok := registry.cache["p2|m|"]; !ok {
+		t.Fatal("unrelated model cache was invalidated")
 	}
 }

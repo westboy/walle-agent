@@ -256,7 +256,12 @@ func (s *CompareService) runSlot(ctx context.Context, slot CompareSlot, prompt s
 // AdoptComparison 接力：把影子会话中选中的回答落入主会话（assistant 消息 + 原文），
 // 并把主会话绑定模型切换为选中模型（设计文档 M5 D6）；影子会话保留为归档记录供审计。
 func (s *CompareService) AdoptComparison(conversationID, shadowConversationID string) (*AdoptResult, error) {
-	ctx := context.Background()
+	op, err := beginServiceOperation(s.lifecycle, context.Background())
+	if err != nil {
+		return nil, err
+	}
+	defer op.Done()
+	ctx := op.Context
 	if _, err := s.convRepo.Get(ctx, conversationID); err != nil {
 		return nil, fmt.Errorf("conversation not found: %w", err)
 	}
@@ -275,7 +280,10 @@ func (s *CompareService) AdoptComparison(conversationID, shadowConversationID st
 		return nil, fmt.Errorf("核对对比对话归属: %w", err)
 	}
 
-	answer, runID := s.lastAssistantAnswer(ctx, shadowConversationID)
+	answer, runID, err := s.lastAssistantAnswer(ctx, shadowConversationID)
+	if err != nil {
+		return nil, fmt.Errorf("读取对比回答: %w", err)
+	}
 	if answer == "" {
 		return nil, fmt.Errorf("选中的对比对话没有可用回答")
 	}
@@ -290,11 +298,11 @@ func (s *CompareService) AdoptComparison(conversationID, shadowConversationID st
 	return &AdoptResult{AssistantMessageID: msg.ID, ModelRef: shadow.ModelID}, nil
 }
 
-// lastAssistantAnswer 取会话最后一条已完成助手消息的文本与 RunID。
-func (s *CompareService) lastAssistantAnswer(ctx context.Context, conversationID string) (string, string) {
+// lastAssistantAnswer 取会话最后一条已完成助手消息的文本与 RunID，读取失败显式返回。
+func (s *CompareService) lastAssistantAnswer(ctx context.Context, conversationID string) (string, string, error) {
 	history, err := s.msgRepo.ListByConversation(ctx, conversationID)
 	if err != nil {
-		return "", ""
+		return "", "", fmt.Errorf("读取对比历史: %w", err)
 	}
 	for i := len(history) - 1; i >= 0; i-- {
 		msg := history[i]
@@ -308,8 +316,8 @@ func (s *CompareService) lastAssistantAnswer(ctx context.Context, conversationID
 			}
 		}
 		if sb.Len() > 0 {
-			return sb.String(), msg.Message.RunID
+			return sb.String(), msg.Message.RunID, nil
 		}
 	}
-	return "", ""
+	return "", "", nil
 }

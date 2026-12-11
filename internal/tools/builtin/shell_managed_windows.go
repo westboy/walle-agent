@@ -73,7 +73,7 @@ func newShellCommand(ctx context.Context, command string) (*exec.Cmd, error) {
 	if err != nil {
 		return nil, err
 	}
-	cmd := exec.CommandContext(ctx, program)
+	cmd := tools.NewManagedCommand(ctx, program)
 	cmd.SysProcAttr = &syscall.SysProcAttr{CmdLine: windowsShellCommandLine(program, command)}
 	return cmd, nil
 }

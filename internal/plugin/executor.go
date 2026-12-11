@@ -15,6 +15,8 @@ import (
 	"github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/components/tool/utils"
 	"github.com/cloudwego/eino/schema"
+
+	"walle-agent/internal/tools"
 )
 
 // maxPluginOutput 插件输出上限。
@@ -67,35 +69,27 @@ func execute(ctx context.Context, p *Plugin, args map[string]any) (string, error
 	cmd := buildCommand(runCtx, p.Runtime, entryPath)
 	cmd.Stdin = bytes.NewReader(input)
 
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
+	stdout := tools.NewBoundedBuffer(maxPluginOutput)
+	stderr := tools.NewBoundedBuffer(maxPluginOutput)
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
 
-	if err := cmd.Start(); err != nil {
+	err = cmd.Run()
+	if err != nil && cmd.Process == nil {
 		return "", fmt.Errorf("插件启动失败（runtime=%s）: %w", p.Runtime, err)
 	}
-	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
-
-	select {
-	case err := <-done:
-		if err != nil {
-			errText := strings.TrimSpace(stderr.String())
-			if errText == "" {
-				errText = err.Error()
-			}
-			return "", fmt.Errorf("插件执行失败: %s", truncate(errText, 500))
+	if runCtx.Err() != nil {
+		return "", fmt.Errorf("插件执行超时（%dms）: %w", p.TimeoutMs, runCtx.Err())
+	}
+	if err != nil {
+		errText := strings.TrimSpace(stderr.String())
+		if errText == "" {
+			errText = err.Error()
 		}
-	case <-runCtx.Done():
-		killProcessTree(cmd.Process.Pid)
-		<-done
-		return "", fmt.Errorf("插件执行超时（%dms）", p.TimeoutMs)
+		return "", fmt.Errorf("插件执行失败: %s", truncate(errText, 500))
 	}
 
 	out := stdout.String()
-	if len(out) > maxPluginOutput {
-		out = out[:maxPluginOutput] + fmt.Sprintf("\n（输出超过 %d 字节已截断）", maxPluginOutput)
-	}
 
 	// 协议：stdout 为 JSON，含 output 或 error 字段
 	var result struct {
@@ -103,8 +97,11 @@ func execute(ctx context.Context, p *Plugin, args map[string]any) (string, error
 		Error  string `json:"error"`
 	}
 	if err := json.Unmarshal([]byte(out), &result); err != nil {
+		if stdout.Truncated() {
+			return "", fmt.Errorf("插件输出超过 %d 字节，无法解析完整结果: %w", maxPluginOutput, err)
+		}
 		// 非 JSON 输出：原样返回（宽松兼容）
-		return truncate(strings.TrimSpace(out), maxPluginOutput), nil
+		return strings.TrimSpace(out), nil
 	}
 	if result.Error != "" {
 		return "", fmt.Errorf("插件返回错误: %s", result.Error)
@@ -117,19 +114,19 @@ func buildCommand(ctx context.Context, runtimeName, entryPath string) *exec.Cmd 
 	runtimeName = resolveRuntime(runtimeName)
 	switch runtimeName {
 	case "python3", "python":
-		return exec.CommandContext(ctx, runtimeName, entryPath)
+		return tools.NewManagedCommand(ctx, runtimeName, entryPath)
 	case "node":
-		return exec.CommandContext(ctx, "node", entryPath)
+		return tools.NewManagedCommand(ctx, "node", entryPath)
 	case "powershell":
-		return exec.CommandContext(ctx, "powershell", "-File", entryPath)
+		return tools.NewManagedCommand(ctx, "powershell", "-File", entryPath)
 	case "sh":
 		if runtime.GOOS == "windows" {
 			// Windows 无 sh：退化为 cmd（仅适合简单脚本）
-			return exec.CommandContext(ctx, "cmd", "/c", entryPath)
+			return tools.NewManagedCommand(ctx, "cmd", "/c", entryPath)
 		}
-		return exec.CommandContext(ctx, "sh", entryPath)
+		return tools.NewManagedCommand(ctx, "sh", entryPath)
 	default:
-		return exec.CommandContext(ctx, runtimeName, entryPath)
+		return tools.NewManagedCommand(ctx, runtimeName, entryPath)
 	}
 }
 
@@ -150,20 +147,6 @@ func resolveRuntime(name string) string {
 		}
 	}
 	return name
-}
-
-// killProcessTree 杀死进程树（Windows taskkill /T /F；其他平台杀主进程）。
-func killProcessTree(pid int) {
-	if pid <= 0 {
-		return
-	}
-	if runtime.GOOS == "windows" {
-		exec.Command("taskkill", "/T", "/F", "/PID", fmt.Sprint(pid)).Run()
-		return
-	}
-	if p, err := os.FindProcess(pid); err == nil {
-		p.Kill()
-	}
 }
 
 func truncate(s string, n int) string {

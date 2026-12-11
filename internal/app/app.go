@@ -118,12 +118,13 @@ func recoverInterrupted(ctx context.Context, db *storage.DB) error {
 	} else if n > 0 {
 		log.Printf("[walle] paused %d interrupted goals", n)
 	}
-	if n, err := storage.NewRunRepo(db).RecoverInterrupted(ctx); err != nil {
+	taskPolicy := storage.TaskPolicy{Terminal: workitem.DecideTaskTerminal, Operation: workitem.DecideTaskOperation}
+	if n, err := storage.NewRunRepo(db, taskPolicy).RecoverInterrupted(ctx); err != nil {
 		return fmt.Errorf("recover interrupted runs: %w", err)
 	} else if n > 0 {
 		log.Printf("[walle] interrupted %d unfinished runs", n)
 	}
-	planRepo := storage.NewPlanRepo(db)
+	planRepo := storage.NewPlanRepo(db, taskPolicy)
 	if n, err := planRepo.RecoverInterrupted(ctx); err != nil {
 		return fmt.Errorf("recover interrupted plans: %w", err)
 	} else if n > 0 {
@@ -134,7 +135,7 @@ func recoverInterrupted(ctx context.Context, db *storage.DB) error {
 	} else if n > 0 {
 		log.Printf("[walle] synchronized %d confirmed plans from recovered runs", n)
 	}
-	if n, err := storage.NewConversationTaskRepo(db).RecoverInterrupted(ctx); err != nil {
+	if n, err := storage.NewConversationTaskRepo(db, taskPolicy).RecoverInterrupted(ctx); err != nil {
 		return fmt.Errorf("recover interrupted conversation tasks: %w", err)
 	} else if n > 0 {
 		log.Printf("[walle] reconciled %d interrupted conversation tasks", n)
@@ -230,13 +231,14 @@ func New(opts Options) (*App, error) {
 	approval := tools.NewApprovalManager(bus)
 	convRepo := storage.NewConversationRepo(db)
 	msgRepo := storage.NewMessageRepo(db)
-	planRepo := storage.NewPlanRepo(db)
-	runRepo := storage.NewRunRepo(db)
+	taskPolicy := storage.TaskPolicy{Terminal: workitem.DecideTaskTerminal, Operation: workitem.DecideTaskOperation}
+	planRepo := storage.NewPlanRepo(db, taskPolicy)
+	runRepo := storage.NewRunRepo(db, taskPolicy)
 	projectRepo := storage.NewProjectRepo(db)
 	workspaceManager := workspacepkg.NewManager(projectRepo, convRepo)
 	workspaceResolver := workspacepkg.NewResolver(convRepo, workspace)
-	conversationTaskRepo := storage.NewConversationTaskRepo(db)
-	workItemRepo := storage.NewWorkItemRepo(db)
+	conversationTaskRepo := storage.NewConversationTaskRepo(db, taskPolicy)
+	workItemRepo := storage.NewWorkItemRepo(db, taskPolicy)
 	workItemMgr := workitem.NewManager(workItemRepo, bus)
 	a.convRepo = convRepo
 	a.msgRepo = msgRepo
@@ -360,46 +362,30 @@ func New(opts Options) (*App, error) {
 
 	// 15. 插件工具（manifest 风险级进入统一门面）。启停、重载与固化都走同一同步入口，
 	// 停用或移除会删除旧工具，同名换版会替换注册项并使旧守卫失效。
-	pluginToolNames := make(map[string]bool)
-	syncPluginTools := func() {
-		enabled := make(map[string]bool)
+	syncPluginTools := func() error {
+		entries := make([]tools.Entry, 0)
 		for _, p := range pluginReg.EnabledPlugins() {
 			tl, err := plugin.NewInvokableTool(p)
 			if err != nil {
-				log.Printf("[walle] plugin %s tool build failed: %v", p.Name, err)
-				continue
+				return fmt.Errorf("build plugin %s: %w", p.Name, err)
 			}
-			entry := tools.Entry{Name: p.Name, Identity: "plugin:" + p.Name, Version: p.Version, Risk: tools.RiskLevel(p.RiskLevel), Tool: tl}
-			if existing, ok := toolReg.Get(p.Name); ok {
-				if existing.Identity != entry.Identity {
-					log.Printf("[walle] plugin %s conflicts with built-in tool", p.Name)
-					continue
-				}
-				if err := toolReg.Register(entry); err != nil {
-					log.Printf("[walle] plugin %s replace failed: %v", p.Name, err)
-					continue
-				}
-			} else if err := toolReg.RegisterUnique(entry); err != nil {
-				log.Printf("[walle] plugin %s register failed: %v", p.Name, err)
-				continue
-			}
-			enabled[p.Name] = true
-			pluginToolNames[p.Name] = true
+			entries = append(entries, tools.Entry{Name: p.Name, Identity: "plugin:" + p.Name, Version: p.Version, Risk: tools.RiskLevel(p.RiskLevel), Tool: tl})
 		}
-		for name := range pluginToolNames {
-			if !enabled[name] {
-				toolReg.Remove(name)
-				delete(pluginToolNames, name)
-			}
+		if err := toolReg.ReplacePluginEntries(entries); err != nil {
+			return fmt.Errorf("replace plugin tools: %w", err)
 		}
 		log.Printf("[walle] plugins reloaded: %v", toolReg.Names())
+		return nil
 	}
-	syncPluginTools()
+	if err := syncPluginTools(); err != nil {
+		a.Close()
+		return nil, err
+	}
 
 	// 16. 创造模式元工具 + staging 生命周期
 	userPluginsDir := filepath.Join(a.dataDir, "plugins")
-	pluginCreator := plugin.NewCreator(userPluginsDir, pluginReg, toolReg, approval, bus)
-	pluginCreator.OnSolidify = func(string) { syncPluginTools() }
+	pluginCreator := plugin.NewCreator(userPluginsDir, filepath.Join(workspace, ".agent", "plugins"), pluginReg, toolReg, approval, bus)
+	pluginCreator.OnSolidify = func(string) error { return syncPluginTools() }
 	if err := pluginCreator.CleanStaging(); err != nil {
 		log.Printf("[walle] clean staging: %v", err)
 	}
@@ -427,7 +413,7 @@ func New(opts Options) (*App, error) {
 	// 19. RAG 知识库
 	providerRepoMain := storage.NewProviderRepo(db)
 	ragStore := rag.NewStore(
-		storage.NewDocumentRepo(db), storage.NewChunkRepo(db), settings, bus,
+		storage.NewDocumentRepo(db), storage.NewChunkRepo(db), storage.NewRAGRepo(db), bus,
 		func(ctx context.Context, modelRef string) (provider.Embedder, error) {
 			return provider.NewEmbedderFromRef(ctx, providerRepoMain, modelRef)
 		},
@@ -448,8 +434,8 @@ func New(opts Options) (*App, error) {
 		return nil, fmt.Errorf("create save_artifact tool: %w", err)
 	}
 	toolReg.Register(tools.Entry{Name: "save_artifact", Risk: tools.RiskMedium, Tool: saveArtifactTool, Effect: tools.EffectNone})
-	artifactService := services.NewArtifactService(artifactMgr, msgRepo)
-	runResultService := services.NewRunResultService(runRepo, runResultRepo, storage.NewArtifactRepo(db), msgRepo, storage.NewTrajectoryRepo(db), planRepo, workItemRepo, conversationTaskRepo)
+	artifactService := services.NewArtifactServiceWithLifecycle(artifactMgr, msgRepo, a.lifecycle)
+	runResultService := services.NewRunResultServiceWithLifecycle(runRepo, runResultRepo, storage.NewArtifactRepo(db), msgRepo, storage.NewTrajectoryRepo(db), planRepo, workItemRepo, conversationTaskRepo, a.lifecycle)
 
 	// 20.6 多模型对比（M5）：影子会话 fan-out + 接力
 	compareService := services.NewCompareService(engine, convRepo, msgRepo, a.lifecycle)
@@ -460,7 +446,7 @@ func New(opts Options) (*App, error) {
 		a.Close()
 		return nil, fmt.Errorf("seed model prices: %w", err)
 	}
-	usageService := services.NewUsageService(usageRepo, priceRepo)
+	usageService := services.NewUsageService(usageRepo, priceRepo, a.lifecycle)
 
 	log.Printf("[walle] tools registered: %v (workspace: %s)", toolReg.Names(), workspace)
 
@@ -501,14 +487,14 @@ func New(opts Options) (*App, error) {
 	imService := services.NewIMService(a.imManager, storage.NewIMChannelRepo(db), storage.NewIMBindingRepo(db), a.lifecycle)
 
 	// 24. 其余服务 + 轨迹记录器（仅构造；Start 延后到 Run）
-	configService := services.NewConfigService(providerRepoMain, settings, presetRepo, registry)
-	skillService := services.NewSkillService(skillsReg, storage.NewSettingsRepo(db))
+	configService := services.NewConfigService(providerRepoMain, settings, presetRepo, registry, a.lifecycle)
+	skillService := services.NewSkillService(skillsReg, storage.NewSettingsRepo(db), a.lifecycle)
 	if err := skillService.ApplyPersistedState(); err != nil {
 		log.Printf("[walle] apply skill states: %v", err)
 	}
-	memoryService := services.NewMemoryService(memoryMgr)
-	fileService := services.NewFileService(workspace, workspaceResolver)
-	pluginService := services.NewPluginService(pluginReg, storage.NewSettingsRepo(db), userPluginsDir, filepath.Join(workspace, ".agent", "plugins"))
+	memoryService := services.NewMemoryService(memoryMgr, a.lifecycle)
+	fileService := services.NewFileServiceWithLifecycle(workspace, workspaceResolver, a.lifecycle)
+	pluginService := services.NewPluginService(pluginReg, storage.NewSettingsRepo(db), userPluginsDir, filepath.Join(workspace, ".agent", "plugins"), a.lifecycle)
 	pluginService.OnReload = syncPluginTools
 	if err := pluginService.ApplyPersistedState(); err != nil {
 		log.Printf("[walle] apply plugin states: %v", err)
@@ -516,7 +502,7 @@ func New(opts Options) (*App, error) {
 
 	trajEnabled, _ := settings.Get(context.Background(), "trajectory.enabled")
 	a.recorder = trajectory.NewRecorder(storage.NewTrajectoryRepo(db), trajEnabled != "0")
-	trajectoryService := services.NewTrajectoryService(storage.NewTrajectoryRepo(db), a.recorder)
+	trajectoryService := services.NewTrajectoryService(storage.NewTrajectoryRepo(db), a.recorder, a.lifecycle)
 
 	a.services = []application.Service{
 		application.NewService(chatService),
@@ -789,10 +775,13 @@ func (a *App) RunOnceWithWorkspace(ctx context.Context, prompt, modelRef, preset
 	result := <-done
 	unsub() // 关闭事件通道，令转发 goroutine 收尾
 	wg.Wait()
-	if result.Status == storage.StatusError {
-		return "", result.Err
+	if result.Status != storage.StatusDone {
+		if result.Err != nil {
+			return "", result.Err
+		}
+		return "", fmt.Errorf("执行未成功完成：%s", result.Status)
 	}
-	return a.lastAssistantText(ctx, conv.ID), nil
+	return a.lastAssistantText(ctx, conv.ID)
 }
 
 // Close 使用默认截止时间执行统一停机。
@@ -876,11 +865,11 @@ func assetHandler(assets fs.FS) http.Handler {
 	return application.AssetFileServerFS(assets)
 }
 
-// lastAssistantText 返回会话最后一条含文本的 assistant 消息全文。
-func (a *App) lastAssistantText(ctx context.Context, conversationID string) string {
+// lastAssistantText 返回会话最后一条含文本的 assistant 消息全文，读取失败与空结果分开处理。
+func (a *App) lastAssistantText(ctx context.Context, conversationID string) (string, error) {
 	history, err := a.msgRepo.ListByConversation(ctx, conversationID)
 	if err != nil {
-		return ""
+		return "", fmt.Errorf("读取会话结果: %w", err)
 	}
 	for i := len(history) - 1; i >= 0; i-- {
 		if history[i].Message.Role != storage.RoleAssistant {
@@ -893,10 +882,10 @@ func (a *App) lastAssistantText(ctx context.Context, conversationID string) stri
 			}
 		}
 		if sb.Len() > 0 {
-			return sb.String()
+			return sb.String(), nil
 		}
 	}
-	return ""
+	return "", nil
 }
 
 // deriveConvTitle 由 prompt 派生临时会话标题（前 30 字）。

@@ -109,15 +109,18 @@ func NewShellExecWithRecorder(workspace string, recorder ShellValidationRecorder
 		}
 
 		tools.ReportToolEffect(ctx, storage.TaskOperationUnknown, tools.EffectEvidence{Summary: "命令已尝试启动，结果待核验"})
-		out, err := cmd.CombinedOutput()
+		output := tools.NewBoundedBuffer(maxShellOutput)
+		cmd.Stdout = output
+		cmd.Stderr = output
+		err = cmd.Run()
 		if cmd.Process == nil {
 			tools.ReportToolEffect(ctx, storage.TaskOperationFailed, tools.EffectEvidence{Summary: "命令未启动"})
 		} else if runCtx.Err() == nil && cmd.ProcessState != nil && cmd.ProcessState.ExitCode() >= 0 {
 			reportShellExit(ctx, cmd.ProcessState.ExitCode())
 		}
-		result := string(out)
-		if len(result) > maxShellOutput {
-			result = result[:maxShellOutput] + fmt.Sprintf("\n（输出超过 %d 字节已截断）", maxShellOutput)
+		result := output.String()
+		if output.Truncated() {
+			result += fmt.Sprintf("\n（输出超过 %d 字节已截断）", maxShellOutput)
 		}
 		if validation != nil {
 			status, exitCode, summary := shellValidationOutcome(runCtx, cmd, err)

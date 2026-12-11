@@ -149,10 +149,15 @@ type FinishRunInput struct {
 }
 
 // RunRepo 提供 Run 准备、认领、终态和恢复数据访问。
-type RunRepo struct{ db *sql.DB }
+type RunRepo struct {
+	db         *sql.DB
+	taskPolicy TaskPolicy
+}
 
-// NewRunRepo 创建 Run 仓储。
-func NewRunRepo(db *DB) *RunRepo { return &RunRepo{db: db.SQL} }
+// NewRunRepo 创建 Run 仓储；任务终态政策由应用装配显式注入。
+func NewRunRepo(db *DB, policies ...TaskPolicy) *RunRepo {
+	return &RunRepo{db: db.SQL, taskPolicy: selectTaskPolicy(policies)}
+}
 
 const runColumns = `id, conversation_id, COALESCE(project_id, ''), source, status,
 	COALESCE(plan_id, ''), COALESCE(plan_version, 0), COALESCE(parent_run_id, ''),
@@ -520,7 +525,7 @@ func (r *RunRepo) MarkInterrupted(ctx context.Context, runID, conversationID, re
 		return false, err
 	}
 	if run.Status == RunRunning {
-		if err := finishTaskAttempt(ctx, tx, run, RunInterrupted, RunStopInterrupted, nil, now, false); err != nil {
+		if err := finishTaskAttempt(r.taskPolicy.Terminal, ctx, tx, run, RunInterrupted, RunStopInterrupted, nil, now, false); err != nil {
 			return false, err
 		}
 	} else if run.ConversationTaskID != "" {
@@ -606,7 +611,7 @@ func (r *RunRepo) Finish(ctx context.Context, input FinishRunInput) error {
 	if err != nil {
 		return err
 	}
-	if err := finishTaskAttempt(ctx, tx, run, runStatus, input.StopReason, input.Checkpoint, now, input.TaskCheckpointUnavailable); err != nil {
+	if err := finishTaskAttempt(r.taskPolicy.Terminal, ctx, tx, run, runStatus, input.StopReason, input.Checkpoint, now, input.TaskCheckpointUnavailable); err != nil {
 		return err
 	}
 	var metricsRevision int64
@@ -676,7 +681,7 @@ func (r *RunRepo) RecoverInterrupted(ctx context.Context) (int64, error) {
 			MessageID: run.AssistantMessageID}, nil, ProgressReasonInterrupted); err != nil {
 			return 0, err
 		}
-		if err := finishTaskAttempt(ctx, tx, run, RunInterrupted, RunStopInterrupted, nil, now, false); err != nil {
+		if err := finishTaskAttempt(r.taskPolicy.Terminal, ctx, tx, run, RunInterrupted, RunStopInterrupted, nil, now, false); err != nil {
 			return 0, err
 		}
 	}

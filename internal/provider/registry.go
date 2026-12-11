@@ -257,5 +257,5 @@ func (r *Registry) Invalidate(providerID string) {
 			delete(r.cache, key)
 		}
 	}
-	r.models = make(map[string]*storage.Provider)
+	delete(r.models, providerID)
 }

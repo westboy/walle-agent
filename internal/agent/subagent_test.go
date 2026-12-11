@@ -267,24 +267,47 @@ finished:
 	}
 }
 
-// TestSubagentPresetExcludesTask 验证子预设剔除 task（防递归）。
-func TestSubagentPresetExcludesTask(t *testing.T) {
-	out := removeTool([]string{"file_read", "task", "grep"}, "task")
-	if len(out) != 2 || containsString(out, "task") {
-		t.Fatalf("expected 2 tools without task, got %v", out)
+func TestFilterSubagentTools(t *testing.T) {
+	registry := tools.NewRegistry()
+	echo, err := newEchoToolForTest()
+	if err != nil {
+		t.Fatal(err)
 	}
-	for _, name := range []string{"TaskCreate", "TaskList", "TaskGet", "TaskUpdate", "TaskComplete"} {
-		out = removeTool(out, name)
+	for _, name := range []string{
+		"file_read", "task", "task_batch", "TaskCreate", "TaskList", "TaskGet", "TaskUpdate", "TaskComplete", "mcp__srv__read",
+	} {
+		if err := registry.Register(tools.Entry{Name: name, Tool: echo}); err != nil {
+			t.Fatalf("register %s: %v", name, err)
+		}
 	}
-	if len(out) != 2 {
-		t.Fatalf("task tools should stay removable from subagent preset, got %v", out)
+	tests := []struct {
+		name      string
+		requested []string
+		want      string
+	}{
+		{name: "recursive suffix wildcard", requested: []string{"task*"}, want: ""},
+		{name: "work item suffix wildcard", requested: []string{"Task*"}, want: ""},
+		{name: "all tools expanded before filtering", requested: []string{"*"}, want: "file_read,mcp__srv__read"},
+		{name: "unrelated wildcard retained", requested: []string{"mcp__*"}, want: "mcp__srv__read"},
+		{name: "exact names filtered", requested: []string{"file_read", "task", "TaskCreate"}, want: "file_read"},
 	}
-	// "*" 不会被 removeTool 展开——由 spawner 在调用前展开（见 subagent.go）
-	if !containsString(removeTool([]string{"*"}, "task"), "*") {
-		t.Fatal("wildcard passthrough expected; expansion happens in spawner")
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := filterSubagentTools(registry, tt.requested)
+			if err != nil {
+				t.Fatalf("filter tools: %v", err)
+			}
+			if strings.Join(got, ",") != tt.want {
+				t.Fatalf("filtered tools = %v, want %q", got, tt.want)
+			}
+		})
 	}
-	if !containsString([]string{"a", "b"}, "b") || containsString([]string{"a"}, "b") {
-		t.Fatal("containsString broken")
+}
+
+func TestFilterSubagentToolsRejectsUnknown(t *testing.T) {
+	registry := tools.NewRegistry()
+	if _, err := filterSubagentTools(registry, []string{"missing"}); err == nil {
+		t.Fatal("unknown tool must fail closed")
 	}
 }
 
@@ -295,4 +318,19 @@ func newEchoToolForTest() (tool.InvokableTool, error) {
 	}) (string, error) {
 		return in.Text, nil
 	})
+}
+
+func TestSubagentLastAssistantTextReturnsReadError(t *testing.T) {
+	t.Setenv("WALLE_DATA_DIR", t.TempDir())
+	db, err := storage.Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	spawner := &SubagentSpawner{msgRepo: storage.NewMessageRepo(db)}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := spawner.lastAssistantText(context.Background(), "child"); err == nil {
+		t.Fatal("child history read failure must be returned")
+	}
 }

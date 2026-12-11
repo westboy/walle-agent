@@ -2,7 +2,7 @@
   <div class="layout" :class="{ 'sidebar-collapsed': !sidebarVisible }">
     <div
       class="sidebar-slot"
-      :inert="sidebarVisible ? undefined : ''"
+      :inert="!sidebarVisible"
       :aria-hidden="!sidebarVisible"
     >
       <ConversationSidebar />

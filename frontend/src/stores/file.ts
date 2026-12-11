@@ -33,6 +33,14 @@ function countLines(content: string): number {
 export const useFileStore = defineStore('file', () => {
   const conversationStore = useConversationStore()
   const conversationId = computed(() => conversationStore.activeId)
+  const activeConversation = computed(() =>
+    conversationStore.conversations.find((entry) => entry.id === conversationId.value),
+  )
+  const scopeKey = computed(() => [
+    conversationId.value ?? 'none',
+    activeConversation.value?.effectiveWorkspace || activeConversation.value?.workspacePath || 'unbound',
+    activeConversation.value?.workspaceMode ?? 'unbound', activeConversation.value?.workspaceError ?? '',
+  ].join('|'))
   const directories = ref<Record<string, FileEntryDTO[]>>(Object.create(null) as Record<string, FileEntryDTO[]>)
   const expandedPaths = ref<Set<string>>(new Set())
   const currentFile = ref<FileContentDTO | null>(null)
@@ -47,7 +55,7 @@ export const useFileStore = defineStore('file', () => {
   let conversationGeneration = 0
   const directoryRequests = new Map<string, number>()
 
-  watch(conversationId, () => {
+  watch(scopeKey, () => {
     conversationGeneration += 1
     fileRequestId += 1
     directoryRequests.clear()
@@ -205,6 +213,7 @@ export const useFileStore = defineStore('file', () => {
   }
 
   return {
+    scopeKey,
     directories,
     expandedPaths,
     currentFile,

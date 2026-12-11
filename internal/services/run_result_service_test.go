@@ -28,7 +28,7 @@ func TestRunResultServiceEnforcesConversationAndSourceOwnership(t *testing.T) {
 	ctx := context.Background()
 	convRepo := storage.NewConversationRepo(db)
 	msgRepo := storage.NewMessageRepo(db)
-	runRepo := storage.NewRunRepo(db)
+	runRepo := storage.NewRunRepo(db, testTaskPolicy())
 	resultRepo := storage.NewRunResultRepo(db)
 	artifactRepo := storage.NewArtifactRepo(db)
 	trajRepo := storage.NewTrajectoryRepo(db)
@@ -59,7 +59,7 @@ func TestRunResultServiceEnforcesConversationAndSourceOwnership(t *testing.T) {
 	if err := artifactRepo.Create(ctx, artifactRecord, "第一版"); err != nil {
 		t.Fatal(err)
 	}
-	service := NewRunResultService(runRepo, resultRepo, artifactRepo, msgRepo, trajRepo, storage.NewPlanRepo(db), storage.NewWorkItemRepo(db))
+	service := NewRunResultService(runRepo, resultRepo, artifactRepo, msgRepo, trajRepo, storage.NewPlanRepo(db, testTaskPolicy()), storage.NewWorkItemRepo(db, testTaskPolicy()))
 	detail, err := service.GetRunDetail(conversation.ID, prepared.Run.ID)
 	if err != nil || len(detail.Validations) != 1 || len(detail.Files) != 1 || len(detail.Artifacts) != 1 || detail.Artifacts[0].Version != 1 {
 		t.Fatalf("run detail = %+v, %v", detail, err)
@@ -150,8 +150,8 @@ func TestRunResultServiceReadsActualShellEvidenceWithoutTrajectory(t *testing.T)
 		}
 	})
 	ctx := context.Background()
-	planRepo := storage.NewPlanRepo(db)
-	runRepo := storage.NewRunRepo(db)
+	planRepo := storage.NewPlanRepo(db, testTaskPolicy())
+	runRepo := storage.NewRunRepo(db, testTaskPolicy())
 	resultRepo := storage.NewRunResultRepo(db)
 	conversation := &storage.Conversation{Title: "计划验证"}
 	if err := storage.NewConversationRepo(db).Create(ctx, conversation); err != nil {
@@ -194,7 +194,7 @@ func TestRunResultServiceReadsActualShellEvidenceWithoutTrajectory(t *testing.T)
 		t.Fatal(err)
 	}
 	trajRepo := storage.NewTrajectoryRepo(db)
-	service := NewRunResultService(runRepo, resultRepo, storage.NewArtifactRepo(db), storage.NewMessageRepo(db), trajRepo, planRepo, storage.NewWorkItemRepo(db))
+	service := NewRunResultService(runRepo, resultRepo, storage.NewArtifactRepo(db), storage.NewMessageRepo(db), trajRepo, planRepo, storage.NewWorkItemRepo(db, testTaskPolicy()))
 	bus := eventbus.New(8)
 	approval := tools.NewApprovalManager(bus)
 	approvalEvents, unsubscribe := bus.Subscribe("chat:event")

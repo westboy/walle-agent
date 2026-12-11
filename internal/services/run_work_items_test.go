@@ -124,8 +124,8 @@ func setupRunWorkItemService(t *testing.T) (*RunResultService, *storage.Conversa
 		}
 	})
 	return NewRunResultService(
-		storage.NewRunRepo(db), storage.NewRunResultRepo(db), storage.NewArtifactRepo(db),
-		storage.NewMessageRepo(db), storage.NewTrajectoryRepo(db), storage.NewPlanRepo(db), storage.NewWorkItemRepo(db),
+		storage.NewRunRepo(db, testTaskPolicy()), storage.NewRunResultRepo(db), storage.NewArtifactRepo(db),
+		storage.NewMessageRepo(db), storage.NewTrajectoryRepo(db), storage.NewPlanRepo(db, testTaskPolicy()), storage.NewWorkItemRepo(db, testTaskPolicy()),
 	), storage.NewConversationRepo(db)
 }
 

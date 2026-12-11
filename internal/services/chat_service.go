@@ -99,7 +99,7 @@ func (e *ActivePlanError) Error() string {
 	return fmt.Sprintf("当前对话有未结束的计划（版本 %d，状态 %s），请补充计划、取消计划或从新对话发起", e.Version, e.Status)
 }
 
-func toConversationDTO(c *storage.Conversation, resolver *workspace.Resolver) ConversationDTO {
+func toConversationDTO(ctx context.Context, c *storage.Conversation, resolver *workspace.Resolver) ConversationDTO {
 	dto := ConversationDTO{
 		ID:            c.ID,
 		Title:         c.Title,
@@ -114,7 +114,7 @@ func toConversationDTO(c *storage.Conversation, resolver *workspace.Resolver) Co
 		UpdatedAt:     c.UpdatedAt,
 	}
 	if resolver != nil {
-		effective, err := resolver.Resolve(context.Background(), c.ID)
+		effective, err := resolver.Resolve(ctx, c.ID)
 		if err != nil {
 			dto.WorkspaceError = err.Error()
 		} else {
@@ -126,19 +126,29 @@ func toConversationDTO(c *storage.Conversation, resolver *workspace.Resolver) Co
 
 // ListConversations 返回会话列表（置顶优先、时间倒序）。
 func (s *ChatService) ListConversations() ([]ConversationDTO, error) {
-	convs, err := s.convRepo.List(context.Background())
+	op, err := beginServiceOperation(s.lifecycle, context.Background())
+	if err != nil {
+		return nil, err
+	}
+	defer op.Done()
+	convs, err := s.convRepo.List(op.Context)
 	if err != nil {
 		return nil, err
 	}
 	out := make([]ConversationDTO, 0, len(convs))
 	for i := range convs {
-		out = append(out, toConversationDTO(&convs[i], s.resolver))
+		out = append(out, toConversationDTO(op.Context, &convs[i], s.resolver))
 	}
 	return out, nil
 }
 
 // CreateConversation 创建会话。presetID 为空时使用标准预设。
 func (s *ChatService) CreateConversation(modelRef, presetID string) (*ConversationDTO, error) {
+	op, err := beginServiceOperation(s.lifecycle, context.Background())
+	if err != nil {
+		return nil, err
+	}
+	defer op.Done()
 	if presetID == "" {
 		presetID = "standard"
 	}
@@ -148,16 +158,21 @@ func (s *ChatService) CreateConversation(modelRef, presetID string) (*Conversati
 		PresetID:      presetID,
 		WorkspaceMode: storage.WorkspaceUnbound,
 	}
-	if err := s.convRepo.Create(context.Background(), c); err != nil {
+	if err := s.convRepo.Create(op.Context, c); err != nil {
 		return nil, err
 	}
-	dto := toConversationDTO(c, s.resolver)
+	dto := toConversationDTO(op.Context, c, s.resolver)
 	return &dto, nil
 }
 
 // RenameConversation 重命名会话。
 func (s *ChatService) RenameConversation(id, title string) error {
-	return s.convRepo.Rename(context.Background(), id, title)
+	op, err := beginServiceOperation(s.lifecycle, context.Background())
+	if err != nil {
+		return err
+	}
+	defer op.Done()
+	return s.convRepo.Rename(op.Context, id, title)
 }
 
 // SetConversationPreset 保存会话默认执行预设，单次审批选择仍只作用于 Run。
@@ -179,17 +194,29 @@ func (s *ChatService) SetConversationPreset(conversationID, presetID string) err
 
 // SetConversationPinned 置顶/取消置顶。
 func (s *ChatService) SetConversationPinned(id string, pinned bool) error {
-	return s.convRepo.SetPinned(context.Background(), id, pinned)
+	op, err := beginServiceOperation(s.lifecycle, context.Background())
+	if err != nil {
+		return err
+	}
+	defer op.Done()
+	return s.convRepo.SetPinned(op.Context, id, pinned)
 }
 
 // DeleteConversation 删除会话（级联消息）。
 func (s *ChatService) DeleteConversation(id string) error {
+	op, err := beginServiceOperation(s.lifecycle, context.Background())
+	if err != nil {
+		return err
+	}
+	defer op.Done()
 	if access := s.fullAccess; access != nil {
 		access.mu.Lock()
 		defer access.mu.Unlock()
-		access.stopMatching(nil, func(run FullAccessRunDTO) bool { return run.ConversationID == id }, "cancelled")
+		if err := access.stopMatching(nil, func(run FullAccessRunDTO) bool { return run.ConversationID == id }, "cancelled"); err != nil {
+			return err
+		}
 	}
-	if err := s.convRepo.Delete(context.Background(), id); err != nil {
+	if err := s.convRepo.Delete(op.Context, id); err != nil {
 		return err
 	}
 	s.engine.Approval().ClearSessionAllow(id)
@@ -198,7 +225,12 @@ func (s *ChatService) DeleteConversation(id string) error {
 
 // ListMessages 返回会话的全部消息（含片段）。
 func (s *ChatService) ListMessages(conversationID string) ([]MessageDTO, error) {
-	all, err := s.msgRepo.ListByConversationWithProgress(context.Background(), conversationID)
+	op, err := beginServiceOperation(s.lifecycle, context.Background())
+	if err != nil {
+		return nil, err
+	}
+	defer op.Done()
+	all, err := s.msgRepo.ListByConversationWithProgress(op.Context, conversationID)
 	if err != nil {
 		return nil, err
 	}
@@ -234,13 +266,19 @@ func (s *ChatService) SendMessageWithApproval(conversationID, content, modelRef,
 }
 
 func (s *ChatService) sendMessage(conversationID, content, modelRef, presetID, reasoningEffort string, approvalMode tools.PermissionMode) (*SendResult, error) {
+	op, err := beginServiceOperation(s.lifecycle, context.Background())
+	if err != nil {
+		return nil, err
+	}
+	defer op.Done()
 	if content == "" {
 		return nil, errEmptyContent
 	}
-	if err := s.requireNoActivePlan(context.Background(), conversationID); err != nil {
+	if err := s.requireNoActivePlan(op.Context, conversationID); err != nil {
 		return nil, err
 	}
-	userMsg, assistantMsg, _, err := s.engine.RunWithOptions(context.Background(), conversationID, content, modelRef, presetID, agent.RunOptions{
+	// 准入 Operation 仅覆盖本次调用；Run 由 Engine 的生命周期独立取消。
+	userMsg, assistantMsg, _, err := s.engine.RunWithOptions(context.WithoutCancel(op.Context), conversationID, content, modelRef, presetID, agent.RunOptions{
 		ReasoningEffort: reasoningEffort, ApprovalMode: approvalMode, TaskAutoContinue: s.autoContinueTasks,
 	})
 	if err != nil {
@@ -256,6 +294,11 @@ func (s *ChatService) sendMessage(conversationID, content, modelRef, presetID, r
 
 // CancelRun 取消一次生成。
 func (s *ChatService) CancelRun(runID string) error {
+	op, err := beginServiceOperation(s.lifecycle, context.Background())
+	if err != nil {
+		return err
+	}
+	defer op.Done()
 	if access := s.fullAccess; access != nil {
 		if err := access.stop(runID, "revoked", "cancelled"); err != nil {
 			return err
@@ -281,6 +324,11 @@ func (s *ChatService) requireNoActivePlan(ctx context.Context, conversationID st
 
 // ResolveApproval 前端提交工具审批决策（T6 审批流入口）。
 func (s *ChatService) ResolveApproval(toolCallID string, allow, remember bool) error {
+	op, err := beginServiceOperation(s.lifecycle, context.Background())
+	if err != nil {
+		return err
+	}
+	defer op.Done()
 	return s.engine.Approval().Resolve(toolCallID, tools.ApprovalDecision{Allow: allow, Remember: remember})
 }
 

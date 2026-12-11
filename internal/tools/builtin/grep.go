@@ -2,6 +2,7 @@ package builtin
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"path/filepath"
@@ -20,9 +21,11 @@ type grepInput struct {
 	Glob    string `json:"glob" jsonschema_description:"文件名过滤（如 *.go），可选"`
 }
 
-const maxGrepResults = 100
+const (
+	maxGrepResults  = 100
+	maxGrepFailures = 8
+)
 
-// NewGrep 创建 grep 工具。
 // NewGrep 创建 grep 工具（低风险）：正则搜索文件内容，返回 文件:行号:内容。
 func NewGrep(workspace string) (tool.InvokableTool, error) {
 	return utils.InferTool("grep", "用正则搜索文件内容，返回 文件:行号:内容。用于定位代码、配置、文本。", func(ctx context.Context, in grepInput) (string, error) {
@@ -37,69 +40,112 @@ func NewGrep(workspace string) (tool.InvokableTool, error) {
 
 		defer target.Close()
 		workspaceFS := tools.ObserveWorkspaceFS(ctx, target.Root.FS())
-		searchRoot := filepath.ToSlash(target.Relative)
-		var files []string
-		info, statErr := target.Root.Stat(target.Relative)
-		if statErr == nil && !info.IsDir() {
-			files = []string{searchRoot}
-		} else {
-			if err := fs.WalkDir(workspaceFS, searchRoot, func(p string, entry fs.DirEntry, err error) error {
-				if err := ctx.Err(); err != nil {
-					return err
-				}
-				if err != nil {
-					return nil
-				}
-				if entry.IsDir() {
-					if ignoredDirs[entry.Name()] {
-						return fs.SkipDir
-					}
-					return nil
-				}
-				if in.Glob != "" {
-					ok, _ := filepath.Match(in.Glob, entry.Name())
-					if !ok {
-						return nil
-					}
-				}
-				fi, err := entry.Info()
-				if err != nil || fi.Size() > 1<<20 { // 跳过 1MB 以上文件
-					return nil
-				}
-				files = append(files, p)
-				return nil
-			}); err != nil {
-				return "", err
-			}
-		}
-
-		var matches []string
-		for _, f := range files {
-			if err := ctx.Err(); err != nil {
-				return "", err
-			}
-			var data []byte
-			var err error
+		readFile := func(path string) ([]byte, error) {
 			if target.IsFullAccess() {
-				data, err = target.ReadFile(ctx, f)
-			} else {
-				data, err = fs.ReadFile(workspaceFS, f)
+				return target.ReadFile(ctx, path)
 			}
-			if err != nil || isBinary(data) {
-				continue
+			return fs.ReadFile(workspaceFS, path)
+		}
+		return grepInFS(ctx, workspaceFS, filepath.ToSlash(target.Relative), re, in.Glob, readFile, target.DisplayPath)
+	})
+}
+
+func grepInFS(ctx context.Context, workspaceFS fs.FS, searchRoot string, re *regexp.Regexp, glob string,
+	readFile func(string) ([]byte, error), displayPath func(string) string,
+) (string, error) {
+	if glob != "" {
+		if _, err := filepath.Match(glob, ""); err != nil {
+			return "", fmt.Errorf("invalid glob: %w", err)
+		}
+	}
+	failures := make([]error, 0, maxGrepFailures)
+	failureCount := 0
+	addFailure := func(path string, err error) {
+		failureCount++
+		if len(failures) < maxGrepFailures {
+			failures = append(failures, fmt.Errorf("%s: %w", path, err))
+		}
+	}
+	failureError := func() error {
+		if failureCount > len(failures) {
+			failures = append(failures, fmt.Errorf("另有 %d 处搜索失败", failureCount-len(failures)))
+		}
+		return fmt.Errorf("搜索未完成（%d 处失败）: %w", failureCount, errors.Join(failures...))
+	}
+
+	var files []string
+	info, statErr := fs.Stat(workspaceFS, searchRoot)
+	if statErr == nil && !info.IsDir() {
+		files = []string{searchRoot}
+	} else {
+		if err := fs.WalkDir(workspaceFS, searchRoot, func(path string, entry fs.DirEntry, walkErr error) error {
+			if err := ctx.Err(); err != nil {
+				return err
 			}
-			for i, line := range strings.Split(string(data), "\n") {
-				if re.MatchString(line) {
-					matches = append(matches, fmt.Sprintf("%s:%d:%s", target.DisplayPath(f), i+1, strings.TrimSpace(line)))
-					if len(matches) >= maxGrepResults {
-						return truncate(strings.Join(matches, "\n") + fmt.Sprintf("\n（超过 %d 条已截断，请缩小 pattern）", maxGrepResults)), nil
+			if walkErr != nil {
+				addFailure(path, walkErr)
+				return nil
+			}
+			if entry.IsDir() {
+				if ignoredDirs[entry.Name()] {
+					return fs.SkipDir
+				}
+				return nil
+			}
+			if glob != "" {
+				matched, _ := filepath.Match(glob, entry.Name())
+				if !matched {
+					return nil
+				}
+			}
+			info, err := entry.Info()
+			if err != nil {
+				addFailure(path, err)
+				return nil
+			}
+			if info.Size() > 1<<20 {
+				return nil
+			}
+			files = append(files, path)
+			return nil
+		}); err != nil {
+			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+				return "", err
+			}
+			addFailure(searchRoot, err)
+		}
+	}
+
+	var matches []string
+	for _, file := range files {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		data, err := readFile(file)
+		if err != nil {
+			addFailure(file, err)
+			continue
+		}
+		if isBinary(data) {
+			continue
+		}
+		for i, line := range strings.Split(string(data), "\n") {
+			if re.MatchString(line) {
+				matches = append(matches, fmt.Sprintf("%s:%d:%s", displayPath(file), i+1, strings.TrimSpace(line)))
+				if len(matches) >= maxGrepResults {
+					if failureCount > 0 {
+						return "", failureError()
 					}
+					return truncate(strings.Join(matches, "\n") + fmt.Sprintf("\n（超过 %d 条已截断，请缩小 pattern）", maxGrepResults)), nil
 				}
 			}
 		}
-		if len(matches) == 0 {
-			return "（无匹配）", nil
-		}
-		return truncate(strings.Join(matches, "\n")), nil
-	})
+	}
+	if failureCount > 0 {
+		return "", failureError()
+	}
+	if len(matches) == 0 {
+		return "（无匹配）", nil
+	}
+	return truncate(strings.Join(matches, "\n")), nil
 }

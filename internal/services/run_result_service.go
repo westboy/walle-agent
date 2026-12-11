@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"walle-agent/internal/lifecycle"
 	"walle-agent/internal/plan"
 	"walle-agent/internal/storage"
 )
@@ -113,23 +114,34 @@ type RunResultService struct {
 	planRepo     *storage.PlanRepo
 	workItemRepo *storage.WorkItemRepo
 	taskRepo     *storage.ConversationTaskRepo
+	lifecycle    *lifecycle.Manager
 }
 
 // NewRunResultService 创建 Run 结果服务。
 func NewRunResultService(runRepo *storage.RunRepo, resultRepo *storage.RunResultRepo, artifactRepo *storage.ArtifactRepo, messageRepo *storage.MessageRepo, trajRepo *storage.TrajectoryRepo, planRepo *storage.PlanRepo, workItemRepo *storage.WorkItemRepo, taskRepos ...*storage.ConversationTaskRepo) *RunResultService {
-	service := &RunResultService{
-		runRepo: runRepo, resultRepo: resultRepo, artifactRepo: artifactRepo, messageRepo: messageRepo,
-		trajRepo: trajRepo, planRepo: planRepo, workItemRepo: workItemRepo,
-	}
+	var taskRepo *storage.ConversationTaskRepo
 	if len(taskRepos) > 0 {
-		service.taskRepo = taskRepos[0]
+		taskRepo = taskRepos[0]
 	}
-	return service
+	return NewRunResultServiceWithLifecycle(runRepo, resultRepo, artifactRepo, messageRepo, trajRepo, planRepo, workItemRepo, taskRepo, nil)
+}
+
+// NewRunResultServiceWithLifecycle 创建带停机门控的 Run 结果服务。
+func NewRunResultServiceWithLifecycle(runRepo *storage.RunRepo, resultRepo *storage.RunResultRepo, artifactRepo *storage.ArtifactRepo, messageRepo *storage.MessageRepo, trajRepo *storage.TrajectoryRepo, planRepo *storage.PlanRepo, workItemRepo *storage.WorkItemRepo, taskRepo *storage.ConversationTaskRepo, manager *lifecycle.Manager) *RunResultService {
+	return &RunResultService{
+		runRepo: runRepo, resultRepo: resultRepo, artifactRepo: artifactRepo, messageRepo: messageRepo,
+		trajRepo: trajRepo, planRepo: planRepo, workItemRepo: workItemRepo, taskRepo: taskRepo, lifecycle: manager,
+	}
 }
 
 // GetRunWorkItems 按来源 Run 查询有序工作项，支持在不加载轨迹的情况下显示进度。
 func (s *RunResultService) GetRunWorkItems(conversationID, runID string) ([]RunWorkItemDTO, error) {
-	ctx := context.Background()
+	op, err := beginServiceOperation(s.lifecycle, context.Background())
+	if err != nil {
+		return nil, err
+	}
+	defer op.Done()
+	ctx := op.Context
 	run, err := s.authorizeRun(ctx, conversationID, runID)
 	if err != nil {
 		return nil, err
@@ -155,7 +167,12 @@ func toRunWorkItemDTO(item storage.WorkItem) RunWorkItemDTO {
 
 // GetRunOutputs 查询消息卡片所需的实际文件与固定产物版本。
 func (s *RunResultService) GetRunOutputs(conversationID, runID string) (*RunOutputsDTO, error) {
-	ctx := context.Background()
+	op, err := beginServiceOperation(s.lifecycle, context.Background())
+	if err != nil {
+		return nil, err
+	}
+	defer op.Done()
+	ctx := op.Context
 	run, err := s.authorizeRun(ctx, conversationID, runID)
 	if err != nil {
 		return nil, err
@@ -165,7 +182,12 @@ func (s *RunResultService) GetRunOutputs(conversationID, runID string) (*RunOutp
 
 // GetRunDetail 查询来源 Run 的状态、验证、相关文件和固定产物版本。
 func (s *RunResultService) GetRunDetail(conversationID, runID string) (*RunDetailDTO, error) {
-	ctx := context.Background()
+	op, err := beginServiceOperation(s.lifecycle, context.Background())
+	if err != nil {
+		return nil, err
+	}
+	defer op.Done()
+	ctx := op.Context
 	run, err := s.authorizeRun(ctx, conversationID, runID)
 	if err != nil {
 		return nil, err
@@ -187,13 +209,13 @@ func (s *RunResultService) GetRunDetail(conversationID, runID string) (*RunDetai
 		Validations: make([]RunValidationDTO, 0, len(validations)), Files: outputs.Files, Artifacts: outputs.Artifacts,
 	}
 	if s.taskRepo != nil && run.ConversationID == conversationID && run.ConversationTaskID == "" {
-		continuable, err := s.taskRepo.CanAdoptLegacyRun(context.Background(), conversationID, runID)
+		continuable, err := s.taskRepo.CanAdoptLegacyRun(ctx, conversationID, runID)
 		if err != nil {
 			return nil, err
 		}
 		dto.LegacyContinuable = continuable
 	}
-	receipt, err := s.runRepo.GetFullAccess(context.Background(), run.ConversationID, run.ID)
+	receipt, err := s.runRepo.GetFullAccess(ctx, run.ConversationID, run.ID)
 	if err == nil {
 		var evidence fullAccessEvidence
 		if err := json.Unmarshal([]byte(receipt.SnapshotJSON), &evidence); err != nil {
@@ -216,7 +238,7 @@ func (s *RunResultService) GetRunDetail(conversationID, runID string) (*RunDetai
 		})
 	}
 	if run.Source == storage.RunSourcePlanImplementation && run.PlanID != "" && run.PlanVersion > 0 {
-		notRun, err := s.unexecutedValidations(context.Background(), run, validations)
+		notRun, err := s.unexecutedValidations(ctx, run, validations)
 		if err != nil {
 			return nil, err
 		}
@@ -291,10 +313,15 @@ func (s *RunResultService) unexecutedValidations(ctx context.Context, run *stora
 
 // GetRunEvents 查询来源 Run 的诊断轨迹；业务结果查询不依赖本方法。
 func (s *RunResultService) GetRunEvents(conversationID, runID string) ([]RunEventDTO, error) {
-	if _, err := s.authorizeRun(context.Background(), conversationID, runID); err != nil {
+	op, err := beginServiceOperation(s.lifecycle, context.Background())
+	if err != nil {
 		return nil, err
 	}
-	list, err := s.trajRepo.ListByRun(context.Background(), runID)
+	defer op.Done()
+	if _, err := s.authorizeRun(op.Context, conversationID, runID); err != nil {
+		return nil, err
+	}
+	list, err := s.trajRepo.ListByRun(op.Context, runID)
 	if err != nil {
 		return nil, err
 	}

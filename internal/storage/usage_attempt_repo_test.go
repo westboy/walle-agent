@@ -25,7 +25,7 @@ func usageFixtureConversation(t *testing.T, db *DB, conversation Conversation) C
 func usageFixtureRun(t *testing.T, db *DB, input PrepareRunInput) *Run {
 	t.Helper()
 	input.Content = "计量测试提示"
-	prepared, err := NewRunRepo(db).Prepare(t.Context(), input)
+	prepared, err := NewRunRepo(db, testTaskPolicy()).Prepare(t.Context(), input)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -153,7 +153,7 @@ func TestUsageObservabilityGroupsOneOwnerAndKeepsComparableRunSamples(t *testing
 		t.Fatal(err)
 	}
 	var finalRevision int64
-	if err := NewRunRepo(db).Finish(ctx, FinishRunInput{RunID: workRun.ID, ConversationID: conversation.ID, AssistantMessageID: workRun.AssistantMessageID,
+	if err := NewRunRepo(db, testTaskPolicy()).Finish(ctx, FinishRunInput{RunID: workRun.ID, ConversationID: conversation.ID, AssistantMessageID: workRun.AssistantMessageID,
 		MessageStatus: StatusDone, UsageMetrics: &RunUsageMetricsInput{StartedAt: start, ElapsedMS: usagePtr(int64(25_000))}, UsageMetricsRevision: &finalRevision}); err != nil {
 		t.Fatal(err)
 	}
@@ -189,7 +189,7 @@ func TestUsageAttemptRecoversPreparedAndMaybeSentWithoutInventingUsage(t *testin
 	db := newTestDB(t)
 	ctx := t.Context()
 	conversation := usageFixtureConversation(t, db, Conversation{Title: "恢复请求"})
-	r := NewRunRepo(db)
+	r := NewRunRepo(db, testTaskPolicy())
 	run := usageFixtureRun(t, db, PrepareRunInput{ConversationID: conversation.ID})
 	usage := NewUsageRepo(db)
 	start := time.Now().UTC()

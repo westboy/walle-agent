@@ -190,6 +190,36 @@ func (p *StructuredPlan) Body() string {
 	return strings.TrimSpace(b.String())
 }
 
+// CanRefine 判断当前持久状态是否允许创建新的细化版本。
+func CanRefine(status string) bool {
+	switch status {
+	case "awaiting", "needs_update", "interrupted":
+		return true
+	default:
+		return false
+	}
+}
+
+// GenerationFailureStatus 区分生成失败、用户取消与应用停机。
+func GenerationFailureStatus(resultStatus string, stopping bool) string {
+	if stopping || resultStatus == "cancelled" {
+		return "interrupted"
+	}
+	return "needs_update"
+}
+
+// ImplementationStatus 将实施 Run 的终态映射为计划链状态。
+func ImplementationStatus(runStatus string) string {
+	switch runStatus {
+	case "done":
+		return "done"
+	case "cancelled":
+		return "cancelled"
+	default:
+		return "needs_update"
+	}
+}
+
 // ReadOnlyWhitelist 将请求能力收窄到固定只读集合，支持 "*" 与后缀通配。
 func ReadOnlyWhitelist(requested []string) []string {
 	if len(requested) == 0 {

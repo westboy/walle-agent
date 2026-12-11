@@ -108,7 +108,7 @@ func (s *ProjectService) CreateProjectConversation(projectID, modelRef, presetID
 	if err := s.manager.CreateProjectConversation(op.Context, projectID, conversation); err != nil {
 		return nil, err
 	}
-	dto := toConversationDTO(conversation, s.resolver)
+	dto := toConversationDTO(op.Context, conversation, s.resolver)
 	return &dto, nil
 }
 
@@ -123,7 +123,7 @@ func (s *ProjectService) BindConversationWorkspace(conversationID, path string) 
 	if err != nil {
 		return nil, err
 	}
-	dto := toConversationDTO(conversation, s.resolver)
+	dto := toConversationDTO(op.Context, conversation, s.resolver)
 	return &dto, nil
 }
 

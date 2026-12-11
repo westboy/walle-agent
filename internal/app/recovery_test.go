@@ -7,7 +7,12 @@ import (
 	"testing"
 
 	"walle-agent/internal/storage"
+	"walle-agent/internal/workitem"
 )
+
+func testTaskPolicy() storage.TaskPolicy {
+	return storage.TaskPolicy{Terminal: workitem.DecideTaskTerminal, Operation: workitem.DecideTaskOperation}
+}
 
 func TestNewRecoversInterruptedMessagesTasksAndGoals(t *testing.T) {
 	dataDir := t.TempDir()
@@ -22,8 +27,8 @@ func TestNewRecoversInterruptedMessagesTasksAndGoals(t *testing.T) {
 	convRepo := storage.NewConversationRepo(db)
 	taskRepo := storage.NewTaskRepo(db)
 	goalRepo := storage.NewGoalRepo(db)
-	runRepo := storage.NewRunRepo(db)
-	planRepo := storage.NewPlanRepo(db)
+	runRepo := storage.NewRunRepo(db, testTaskPolicy())
+	planRepo := storage.NewPlanRepo(db, testTaskPolicy())
 
 	conv := &storage.Conversation{Title: "恢复测试", ModelID: "p::m"}
 	if err := convRepo.Create(context.Background(), conv); err != nil {
@@ -104,11 +109,11 @@ func TestNewRecoversInterruptedMessagesTasksAndGoals(t *testing.T) {
 	if !gotGoal.CreatedAt.Equal(goal.CreatedAt) {
 		t.Fatalf("goal created time changed: got %v want %v", gotGoal.CreatedAt, goal.CreatedAt)
 	}
-	gotRun, err := storage.NewRunRepo(a.db).Get(context.Background(), prepared.Run.ID)
+	gotRun, err := storage.NewRunRepo(a.db, testTaskPolicy()).Get(context.Background(), prepared.Run.ID)
 	if err != nil || gotRun.Status != storage.RunInterrupted || gotRun.FailurePhase != "recovery" {
 		t.Fatalf("run = %+v, %v; want interrupted recovery record", gotRun, err)
 	}
-	gotPlan, err := storage.NewPlanRepo(a.db).Get(context.Background(), plan.ID)
+	gotPlan, err := storage.NewPlanRepo(a.db, testTaskPolicy()).Get(context.Background(), plan.ID)
 	if err != nil || gotPlan.Status != storage.PlanInterrupted {
 		t.Fatalf("plan = %+v, %v; want interrupted", gotPlan, err)
 	}
@@ -124,7 +129,7 @@ func TestNewRecoversConfirmedPlanAndPreservesAwaitingVersion(t *testing.T) {
 		t.Fatal(err)
 	}
 	convRepo := storage.NewConversationRepo(db)
-	planRepo := storage.NewPlanRepo(db)
+	planRepo := storage.NewPlanRepo(db, testTaskPolicy())
 	confirmedConv := &storage.Conversation{Title: "已确认", ModelID: "p::m", WorkspaceMode: storage.WorkspaceBound, WorkspacePath: workspace}
 	awaitingConv := &storage.Conversation{Title: "待确认", ModelID: "p::m", WorkspaceMode: storage.WorkspaceBound, WorkspacePath: workspace}
 	for _, conversation := range []*storage.Conversation{confirmedConv, awaitingConv} {
@@ -161,19 +166,19 @@ func TestNewRecoversConfirmedPlanAndPreservesAwaitingVersion(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer a.Close()
-	gotConfirmed, err := storage.NewPlanRepo(a.db).Get(context.Background(), confirmedPlan.ID)
+	gotConfirmed, err := storage.NewPlanRepo(a.db, testTaskPolicy()).Get(context.Background(), confirmedPlan.ID)
 	if err != nil || gotConfirmed.Status != storage.PlanInterrupted || gotConfirmed.CurrentVersion != 1 {
 		t.Fatalf("confirmed plan recovery = %+v, %v", gotConfirmed, err)
 	}
-	gotRun, err := storage.NewRunRepo(a.db).Get(context.Background(), "confirmed-pending-run")
+	gotRun, err := storage.NewRunRepo(a.db, testTaskPolicy()).Get(context.Background(), "confirmed-pending-run")
 	if err != nil || gotRun.Status != storage.RunInterrupted || gotRun.FailurePhase != "recovery" {
 		t.Fatalf("pending implementation recovery = %+v, %v", gotRun, err)
 	}
-	gotAwaiting, err := storage.NewPlanRepo(a.db).Get(context.Background(), awaitingPlan.ID)
+	gotAwaiting, err := storage.NewPlanRepo(a.db, testTaskPolicy()).Get(context.Background(), awaitingPlan.ID)
 	if err != nil || gotAwaiting.Status != storage.PlanAwaiting || gotAwaiting.CurrentVersion != 1 {
 		t.Fatalf("awaiting plan must be preserved: %+v, %v", gotAwaiting, err)
 	}
-	if _, err := storage.NewPlanRepo(a.db).GetVersion(context.Background(), awaitingPlan.ID, 1); err != nil {
+	if _, err := storage.NewPlanRepo(a.db, testTaskPolicy()).GetVersion(context.Background(), awaitingPlan.ID, 1); err != nil {
 		t.Fatalf("awaiting version missing: %v", err)
 	}
 }

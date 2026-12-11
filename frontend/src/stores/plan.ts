@@ -10,6 +10,11 @@ export const usePlanStore = defineStore('plan', () => {
   const loading = ref(false)
   const error = ref('')
   let loadSequence = 0
+  const revisionFloors = new Map<string, number>()
+
+  function floorKey(conversationId: string, planId: string): string {
+    return `${conversationId}:${planId}`
+  }
 
   const latestPlan = computed(() => {
     const id = activeConversationId.value
@@ -23,8 +28,12 @@ export const usePlanStore = defineStore('plan', () => {
   })
 
   function upsert(plan: PlanDTO): void {
+    const key = floorKey(plan.conversationId, plan.id)
+    const floor = Math.max(revisionFloors.get(key) ?? 0, plan.revision)
+    revisionFloors.set(key, floor)
     const list = plans.value[plan.conversationId] ?? []
     const index = list.findIndex((entry) => entry.id === plan.id)
+    if (index >= 0 && (list[index].revision > plan.revision || plan.revision < floor)) return
     if (index < 0) list.unshift(plan)
     else list[index] = plan
     list.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || b.revision - a.revision)
@@ -38,7 +47,7 @@ export const usePlanStore = defineStore('plan', () => {
     try {
       const rows = await PlanService.ListPlans(conversationId)
       if (request === loadSequence && conversationId === activeConversationId.value) {
-        plans.value[conversationId] = rows
+        for (const row of rows) upsert(row)
       }
     } catch (cause: unknown) {
       if (request === loadSequence && conversationId === activeConversationId.value) {
@@ -90,16 +99,10 @@ export const usePlanStore = defineStore('plan', () => {
 
   function applyChanged(event: { conversationId?: string; payload?: any }): void {
     const payload = event.payload
-    if (!payload?.planId || !payload?.conversationId) return
-    const list = plans.value[payload.conversationId]
-    const current = list?.find((entry) => entry.id === payload.planId)
-    if (current && payload.revision < current.revision) return
-    if (current) {
-      current.status = payload.status
-      current.currentVersion = payload.version
-      current.revision = payload.revision
-      current.updatedAt = new Date().toISOString()
-    }
+    if (!payload?.planId || !payload?.conversationId || !Number.isSafeInteger(payload.revision)) return
+    const key = floorKey(payload.conversationId, payload.planId)
+    if (payload.revision <= (revisionFloors.get(key) ?? 0)) return
+    revisionFloors.set(key, payload.revision)
     if (payload.conversationId === activeConversationId.value) {
       void refresh(payload.conversationId).catch(() => undefined)
     }

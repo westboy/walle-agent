@@ -166,17 +166,11 @@ func (s *SubagentSpawner) spawnOne(ctx context.Context, in taskInput, opts spawn
 		return spawnResult{}, err
 	}
 
-	// 5. 子预设：剔除 task / task_batch，禁止递归派生。
-	// "*" 通配先展开为显式列表再剔除，否则防递归无效。
+	// 5. 子预设先展开所有通配形式，再按精确名称阻断递归和跨 Run 工作项。
 	safePreset := *childPreset
-	if containsString(safePreset.Tools, "*") {
-		safePreset.Tools = s.engine.toolReg.EnabledNames()
-	}
-	safePreset.Tools = removeTool(safePreset.Tools, "task")
-	safePreset.Tools = removeTool(safePreset.Tools, "task_batch")
-	// 工作项按 Run 隔离；子智能体使用独立 Run，不能把工作项写进父 Run 的清单。
-	for _, name := range []string{"TaskCreate", "TaskList", "TaskGet", "TaskUpdate", "TaskComplete"} {
-		safePreset.Tools = removeTool(safePreset.Tools, name)
+	safePreset.Tools, err = filterSubagentTools(s.engine.toolReg, safePreset.Tools)
+	if err != nil {
+		return spawnResult{}, fmt.Errorf("子任务工具白名单无效: %w", err)
 	}
 	if rc.ToolCeilings != nil {
 		safePreset.Tools, err = s.engine.toolReg.WhitelistForCeilings(safePreset.Tools, rc.ToolCeilings)
@@ -216,7 +210,10 @@ func (s *SubagentSpawner) spawnOne(ctx context.Context, in taskInput, opts spawn
 	result := <-done
 
 	// 6. 摘要回收
-	summary := s.lastAssistantText(ctx, childConv.ID)
+	summary, err := s.lastAssistantText(ctx, childConv.ID)
+	if err != nil {
+		return spawnResult{}, fmt.Errorf("读取子任务结果: %w", err)
+	}
 	if summary == "" {
 		if result.Err != nil {
 			summary = fmt.Sprintf("子任务失败: %v", result.Err)
@@ -264,10 +261,10 @@ func (s *SubagentSpawner) emit(rc *tools.RunContext, t events.EventType, payload
 	})
 }
 
-func (s *SubagentSpawner) lastAssistantText(ctx context.Context, conversationID string) string {
+func (s *SubagentSpawner) lastAssistantText(ctx context.Context, conversationID string) (string, error) {
 	history, err := s.msgRepo.ListByConversation(ctx, conversationID)
 	if err != nil {
-		return ""
+		return "", fmt.Errorf("读取子任务历史: %w", err)
 	}
 	for i := len(history) - 1; i >= 0; i-- {
 		m := history[i]
@@ -281,32 +278,27 @@ func (s *SubagentSpawner) lastAssistantText(ctx context.Context, conversationID 
 			}
 		}
 		if sb.Len() > 0 {
-			return sb.String()
+			return sb.String(), nil
 		}
 	}
-	return ""
+	return "", nil
 }
 
-// removeTool 从白名单移除指定工具（防递归）。
-func removeTool(whitelist []string, name string) []string {
-	out := make([]string, 0, len(whitelist))
-	for _, t := range whitelist {
-		if t == name {
+// filterSubagentTools 先按注册表语义展开白名单，再排除递归派生和跨 Run 工作项工具。
+func filterSubagentTools(reg *tools.Registry, requested []string) ([]string, error) {
+	entries, err := reg.SnapshotWhitelist(requested)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		switch entry.Name {
+		case "task", "task_batch", "TaskCreate", "TaskList", "TaskGet", "TaskUpdate", "TaskComplete":
 			continue
 		}
-		out = append(out, t)
+		out = append(out, entry.Name)
 	}
-	return out
-}
-
-// containsString 判断切片是否包含指定字符串。
-func containsString(list []string, s string) bool {
-	for _, v := range list {
-		if v == s {
-			return true
-		}
-	}
-	return false
+	return out, nil
 }
 
 func truncateForSummary(s string) string {

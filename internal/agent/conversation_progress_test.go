@@ -140,7 +140,7 @@ func newProgressTestFixture(t *testing.T, script model.ToolCallingChatModel) pro
 	return progressTestFixture{
 		db: db, bus: bus, messages: messages, trajectory: storage.NewTrajectoryRepo(db), conversation: conversation, workspace: workspace, invocations: invocations,
 		engine: NewEngine(EngineDeps{
-			Bus: bus, ConvRepo: conversations, MsgRepo: messages, RunRepo: storage.NewRunRepo(db),
+			Bus: bus, ConvRepo: conversations, MsgRepo: messages, RunRepo: storage.NewRunRepo(db, testTaskPolicy()),
 			Workspace: workspace, ToolReg: registry, Approval: tools.NewApprovalManager(bus), EnableConversationProgress: true,
 			ModelFactory: func(string, string) (model.ToolCallingChatModel, error) { return script, nil },
 		}),

@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log"
 	"os"
 	"strings"
@@ -118,7 +117,6 @@ type Engine struct {
 	resolver             *workspacepkg.Resolver
 	lifecycle            *lifecycle.Manager
 	conversationProgress bool
-	flushPeriod          time.Duration
 	flushBytes           int
 
 	mu     sync.Mutex
@@ -192,7 +190,6 @@ func NewEngine(d EngineDeps) *Engine {
 		resolver:             d.Resolver,
 		lifecycle:            d.Lifecycle,
 		conversationProgress: d.EnableConversationProgress,
-		flushPeriod:          500 * time.Millisecond,
 		flushBytes:           2048,
 		active:               make(map[string]string),
 	}
@@ -926,8 +923,6 @@ func (e *Engine) runADK(
 	seq := &seqCounter{}
 	bgCtx := finishCtx
 	ctx, usageObserver := e.observeRunUsage(ctx, bgCtx, runID, options, providerID, modelID)
-	var fullText strings.Builder
-	defer func() { result.Text = fullText.String() }()
 	recordUsage := func(usage *schema.TokenUsage) {
 		result.InputTokens += usage.PromptTokens
 		result.OutputTokens += usage.CompletionTokens
@@ -1102,6 +1097,29 @@ func (e *Engine) runADK(
 		}
 		return nil
 	}
+	curProviderID, curModelID := providerID, modelID
+	stream := newRunStream(runStreamConfig{
+		ctx: ctx, options: options, progress: progress, flushBytes: e.flushBytes, fullAccess: options.fullAccess != nil,
+		emit: emit, emitDelta: emitDelta,
+		appendPart: func(part *storage.MessagePart) error {
+			part.MessageID = assistantMsg.ID
+			return e.msgRepo.AppendPart(bgCtx, part)
+		},
+		recordUsage: func(usage *schema.TokenUsage, providerID, modelID string, timing textStreamTiming, role schema.RoleType, streamErr error) {
+			if role == schema.Assistant && streamErr == nil && ctx.Err() == nil {
+				if rate := timing.tokensPerSecond(usage); rate > 0 {
+					metrics.payload.OutputTokensPerSecond = rate
+				}
+			}
+			recordUsage(usage)
+			emit(events.EventUsage, events.UsagePayload{InputTokens: usage.PromptTokens, OutputTokens: usage.CompletionTokens, ProviderID: providerID, Model: modelID})
+		},
+		currentModel:       func() (string, string) { return curProviderID, curModelID },
+		fail:               fail,
+		cancelRun:          cancelRun,
+		persistenceFailure: persistenceFailure,
+	})
+	defer func() { result.Text = stream.text() }()
 	if ctx.Err() != nil {
 		return cancelRun()
 	}
@@ -1162,52 +1180,13 @@ func (e *Engine) runADK(
 	}
 
 	// 3. 工具集（守卫包装 + 白名单过滤 + Hooks 链）
-	var preHook tools.PreToolHook = func(ctx context.Context, name string, input json.RawMessage) error {
-		return e.executeTaskPreHook(ctx, hooks.EventPreToolUse, hooks.HookContext{
-			Event: hooks.EventPreToolUse, Tool: name, Input: input,
-			Workspace: options.Workspace, ConversationID: conv.ID, RunID: runID,
-		})
-	}
-	var postHook tools.PostToolHook = func(ctx context.Context, name string, input json.RawMessage, output string, execErr error) error {
-		hook := hooks.HookContext{
-			Event: hooks.EventPostToolUse, Tool: name, Input: input, Output: output,
-			Workspace: options.Workspace, ConversationID: conv.ID, RunID: runID,
-		}
-		return e.executeTaskHook(ctx, hooks.EventPostToolUse, hook, func(callCtx context.Context) error {
-			reportTaskHookResult(callCtx, e.hooks.RunPostResult(callCtx, hook))
-			return nil
-		})
-	}
-	if options.fullAccess != nil {
-		preHook, postHook = nil, nil
-	}
-	guarded, err := e.toolReg.WrapWhitelist(preset.Tools, preHook, postHook)
+	runTools, err := e.buildRunTools(conv.ID, assistantMsg.ID, runID, preset, options)
 	if err != nil {
 		return fail("tools_error", err)
-	}
-	allowedTools := make(map[string]*tools.GuardedTool, len(guarded))
-	selectedTools := guarded[:0]
-	toolCeilings := make(map[string]tools.ToolCeiling, len(guarded))
-	for _, base := range guarded {
-		guard := base.(*tools.GuardedTool)
-		if options.Source == storage.RunSourceGoal && options.tokenBudget != nil && (guard.Name == "task" || guard.Name == "task_batch") {
-			continue
-		}
-		allowedTools[guard.Name] = guard
-		selectedTools = append(selectedTools, guard)
-		toolCeilings[guard.Name] = tools.ToolCeiling{Identity: guard.Identity, Version: guard.Version, Revision: guard.Revision, Risk: guard.Risk}
-	}
-	invokeTool := func(ctx context.Context, name, args string) (string, error) {
-		guard := allowedTools[name]
-		if guard == nil {
-			return "", fmt.Errorf("当前运行模式未启用工具 %q", name)
-		}
-		return guard.InvokableRun(tools.WithoutToolCallProgress(ctx), args)
 	}
 
 	// 4. 多模型故障转移（M6 T6/D4）：settings failover.chain 配置化转移链，
 	// 经 ADK 原生 ModelFailoverConfig 装配；未配置时返回 nil，行为与现状一致。
-	curProviderID, curModelID := providerID, modelID
 	failoverSettings := e.loadFailoverSettings(ctx)
 	if options.PinModel {
 		failoverSettings.Enabled = false
@@ -1231,8 +1210,8 @@ func (e *Engine) runADK(
 	}
 	var handlers []adk.ChatModelAgentMiddleware
 	if progress != nil {
-		progress.allowed = make(map[string]bool, len(allowedTools))
-		for name := range allowedTools {
+		progress.allowed = make(map[string]bool, len(runTools.allowedTools))
+		for name := range runTools.allowedTools {
 			progress.allowed[name] = true
 		}
 		handlers = append(handlers, progress)
@@ -1247,7 +1226,7 @@ func (e *Engine) runADK(
 		Model:       cm,
 		ToolsConfig: adk.ToolsConfig{
 			ToolsNodeConfig: compose.ToolsNodeConfig{
-				Tools:               selectedTools,
+				Tools:               runTools.selectedTools,
 				ExecuteSequentially: true, // 审批场景下串行更可控
 			},
 		},
@@ -1260,295 +1239,15 @@ func (e *Engine) runADK(
 	}
 	runner := adk.NewRunner(bgCtx, adk.RunnerConfig{Agent: agent, EnableStreaming: true})
 
-	// 只把确认过的验证项交给对应实施 Run。子 Run 不继承父 Run 的证据身份。
-	var verification *tools.RunVerification
-	if options.Source == storage.RunSourcePlanImplementation && !options.PlanMode && options.PlanID != "" && options.PlanVersion > 0 && len(options.ValidationCommands) > 0 {
-		verification = &tools.RunVerification{
-			PlanID: options.PlanID, Version: options.PlanVersion, Commands: options.ValidationCommands, FinishContext: bgCtx,
-		}
-	}
 	// RunContext 注入：守卫工具据此审批
-	toolContext := &tools.RunContext{
-		ConversationID:       conv.ID,
-		ProjectID:            options.ProjectID,
-		RunID:                runID,
-		MessageID:            assistantMsg.ID,
-		Workspace:            options.Workspace,
-		WorkspaceMode:        options.WorkspaceMode,
-		WorkspaceBound:       options.WorkspaceBound,
-		ToolCeilings:         toolCeilings,
-		ValidateWorkspace:    options.ValidateWorkspace,
-		InvokeTool:           invokeTool,
-		PermissionMode:       preset.PermissionMode,
-		Approval:             e.approval,
-		Verification:         verification,
-		RequireFreshApproval: options.TaskContinuation != nil || options.Source == storage.RunSourcePlanImplementation || options.Source == storage.RunSourceGoal,
-	}
-	if e.workTasks != nil && managesConversationTask(options) {
-		toolContext.OperationJournal = e.workTasks
-		toolContext.OperationFinishContext = bgCtx
-		toolContext.AuthorizedOperationRetries = taskOperationRetries(taskFacts)
-		toolContext.ApprovalWaiting = tools.NewApprovalWaitState(bgCtx, func(waitCtx context.Context, waiting bool) error {
-			return e.workTasks.SetApprovalWaiting(waitCtx, conv.ID, runID, waiting)
-		})
-	}
-	if options.fullAccess != nil {
-		toolContext.FullAccess = options.fullAccess.grant
-		toolContext.MarkFullAccessUnverified = func(callCtx context.Context) error {
-			return e.runRepo.MarkFullAccessUnverified(callCtx, runID)
-		}
-	}
-	if progress != nil {
-		toolContext.Progress = progress
-	}
-	runCtx := tools.WithRunContext(modelCtx, toolContext)
+	e.configureRunContext(bgCtx, runTools, conv.ID, runID, options, taskFacts, progress)
+	runCtx := tools.WithRunContext(modelCtx, runTools.context)
 
 	// 6. 迭代事件并翻译
-	var buf strings.Builder
-	tracker := newToolCallTracker()
-	// 运行结束时有工具未返回结果（取消/异常/事件缺失）→ 补发 error 结果，避免前端永久运行中
-	flushUnfinishedTools := func() {
-		for _, call := range tracker.unfinished(time.Now()) {
-			emit(events.EventToolResult, toolResultPayloadWithDuration(call.ID, call.Name, "", "error", "运行结束，但工具未返回结果", call.DurationMs))
-			tracker.finishedCall(call.ID)
-		}
+	streamResult := stream.consume(runner.Run(runCtx, msgs))
+	if streamResult.Status != storage.StatusDone {
+		return streamResult
 	}
-	// 流式工具调用分片累积：OpenAI 兼容流按 chunk 下发参数片段，片段不是合法 JSON，
-	// 直接 emit 会令整个事件序列化失败被 Wails 丢弃（前端工具卡片永不渲染）；
-	// 按 toolCallId 累积（无 id 的后续分片按 index 归位），流结束时补发参数完整的调用。
-	type toolCallFrag struct {
-		id    string
-		name  string
-		args  strings.Builder
-		start time.Time
-	}
-	toolFrags := make(map[string]*toolCallFrag)
-	var toolFragOrder []string
-	fragKeyByIndex := map[int]string{} // chunk.ToolCalls[].Index → 分片归属 key
-	lastFragKey := ""
-	flushToolFrags := func() {
-		for _, key := range toolFragOrder {
-			frag := toolFrags[key]
-			if frag.id == "" {
-				continue // 无 id 的调用无法与 tool_result 关联，跳过
-			}
-			emit(events.EventToolCall, toolCallPayload(frag.id, frag.name, frag.args.String(), "running"))
-			tracker.started(frag.id, frag.name, frag.start)
-		}
-		toolFrags = make(map[string]*toolCallFrag)
-		toolFragOrder = nil
-		fragKeyByIndex = map[int]string{}
-		lastFragKey = ""
-	}
-	var thinkBuf strings.Builder
-	cancelled := false
-
-	ticker := time.NewTicker(e.flushPeriod)
-	defer ticker.Stop()
-	flush := func() {
-		if buf.Len() > 0 {
-			content := buf.String()
-			buf.Reset()
-			fullText.WriteString(content)
-			if progress == nil {
-				e.msgRepo.AppendPart(bgCtx, &storage.MessagePart{MessageID: assistantMsg.ID, Type: storage.PartText, Content: content})
-			}
-		}
-		if thinkBuf.Len() > 0 {
-			content := thinkBuf.String()
-			thinkBuf.Reset()
-			e.msgRepo.AppendPart(bgCtx, &storage.MessagePart{MessageID: assistantMsg.ID, Type: storage.PartThinking, Content: content})
-		}
-	}
-
-	iter := runner.Run(runCtx, msgs)
-	for {
-		ev, ok := iter.Next()
-		if progress != nil {
-			if err := progress.failure(); err != nil {
-				flush()
-				flushUnfinishedTools()
-				return fail("conversation_progress", err)
-			}
-		}
-		if !ok {
-			break
-		}
-
-		if ev.Err != nil {
-			flush()
-			if ctx.Err() != nil || errors.Is(ev.Err, context.Canceled) {
-				cancelled = true
-				break
-			}
-			if options.fullAccess == nil {
-				notice := ev.Err.Error()
-				if errors.Is(ev.Err, tools.ErrConversationProgress) {
-					notice = tools.ErrConversationProgress.Error()
-				}
-				if stopReason, _ := classifyTaskFailure("run_error", ev.Err, taskBudgetDeadlineActive(options, ctx)); stopReason == storage.RunStopIterationLimit {
-					notice = iterationLimitMessage
-				}
-				if err := e.msgRepo.AppendPart(bgCtx, &storage.MessagePart{MessageID: assistantMsg.ID, Type: storage.PartError, Content: notice}); err != nil {
-					return persistenceFailure(err)
-				}
-			}
-			flushUnfinishedTools()
-			return fail("run_error", ev.Err)
-		}
-
-		if ev.Output == nil || ev.Output.MessageOutput == nil {
-			continue
-		}
-		mo := ev.Output.MessageOutput
-
-		if mo.IsStreaming {
-			// 流式：逐 chunk 消费
-			if mo.MessageStream != nil {
-				var usage *schema.TokenUsage
-				var streamErr error
-				var timing textStreamTiming
-				var modelOutputID string
-				for {
-					chunk, recvErr := mo.MessageStream.Recv()
-					if recvErr != nil {
-						if !errors.Is(recvErr, io.EOF) {
-							streamErr = recvErr
-						}
-						break
-					}
-					if chunk == nil {
-						continue
-					}
-					if modelOutputID == "" {
-						modelOutputID = adk.GetMessageID(chunk)
-					}
-					timing.observe(chunk, time.Now())
-					if chunk.ReasoningContent != "" {
-						thinkBuf.WriteString(chunk.ReasoningContent)
-						if progress != nil {
-							if err := progress.thinking(modelOutputID, chunk.ReasoningContent); err != nil {
-								streamErr = err
-								break
-							}
-						}
-						emit(events.EventThinking, map[string]any{"text": chunk.ReasoningContent})
-					}
-					if chunk.Content != "" {
-						if progress == nil || mo.Role == schema.Assistant {
-							buf.WriteString(chunk.Content)
-						}
-						if err := emitDelta(modelOutputID, mo.Role, chunk.Content); err != nil {
-							streamErr = err
-							break
-						}
-						if buf.Len() >= e.flushBytes {
-							flush()
-						}
-					}
-					for _, tc := range chunk.ToolCalls {
-						idx := 0
-						if tc.Index != nil {
-							idx = *tc.Index
-						}
-						// 归位：有 id 用 id；无 id 的后续分片按 index 找同一调用（并行调用交错时靠 index）
-						key := tc.ID
-						if key == "" {
-							if k, ok := fragKeyByIndex[idx]; ok {
-								key = k
-							} else {
-								key = lastFragKey
-							}
-						} else {
-							fragKeyByIndex[idx] = key
-						}
-						frag, ok := toolFrags[key]
-						if !ok {
-							frag = &toolCallFrag{id: tc.ID, name: tc.Function.Name, start: time.Now()}
-							toolFrags[key] = frag
-							toolFragOrder = append(toolFragOrder, key)
-						}
-						if frag.name == "" {
-							frag.name = tc.Function.Name
-						}
-						frag.args.WriteString(tc.Function.Arguments)
-						lastFragKey = key
-					}
-					if rm := chunk.ResponseMeta; rm != nil && rm.Usage != nil {
-						usage = rm.Usage
-					}
-				}
-				mo.MessageStream.Close()
-				if usage != nil {
-					if mo.Role == schema.Assistant && streamErr == nil && ctx.Err() == nil {
-						if rate := timing.tokensPerSecond(usage); rate > 0 {
-							metrics.payload.OutputTokensPerSecond = rate
-						}
-					}
-					entry := events.UsagePayload{InputTokens: usage.PromptTokens, OutputTokens: usage.CompletionTokens, ProviderID: curProviderID, Model: curModelID}
-					recordUsage(usage)
-					emit(events.EventUsage, entry)
-				}
-				// 模型流结束：补发累积完整的工具调用（此时参数才是合法 JSON）
-				flushToolFrags()
-				if streamErr != nil {
-					flush()
-					flushUnfinishedTools()
-					if progress != nil {
-						if err := progress.failure(); err != nil {
-							return fail("conversation_progress", err)
-						}
-					}
-					if errors.Is(streamErr, tools.ErrConversationProgress) {
-						return fail("conversation_progress", streamErr)
-					}
-					return fail("run_error", streamErr)
-				}
-			}
-			continue
-		}
-
-		// 非流式：整条消息
-		msg := mo.Message
-		if msg == nil {
-			continue
-		}
-		switch mo.Role {
-		case schema.Assistant:
-			for _, tc := range msg.ToolCalls {
-				emit(events.EventToolCall, toolCallPayload(tc.ID, tc.Function.Name, tc.Function.Arguments, "running"))
-				tracker.started(tc.ID, tc.Function.Name, time.Now())
-			}
-			if msg.Content != "" {
-				buf.WriteString(msg.Content)
-				if err := emitDelta(adk.GetMessageID(msg), mo.Role, msg.Content); err != nil {
-					flush()
-					flushUnfinishedTools()
-					return fail("conversation_progress", err)
-				}
-			}
-			if rm := msg.ResponseMeta; rm != nil && rm.Usage != nil {
-				usage := events.UsagePayload{InputTokens: rm.Usage.PromptTokens, OutputTokens: rm.Usage.CompletionTokens, ProviderID: curProviderID, Model: curModelID}
-				recordUsage(rm.Usage)
-				emit(events.EventUsage, usage)
-			}
-		case schema.Tool:
-			status := "done"
-			var durationMs int64
-			if start, ok := tracker.start[msg.ToolCallID]; ok {
-				durationMs = time.Since(start).Milliseconds()
-			}
-			tracker.finishedCall(msg.ToolCallID)
-			emit(events.EventToolResult, toolResultPayloadWithDuration(msg.ToolCallID, mo.ToolName, msg.Content, status, "", durationMs))
-		}
-	}
-
-	flush()
-	if cancelled || ctx.Err() != nil {
-		flushUnfinishedTools()
-		return cancelRun()
-	}
-	flushUnfinishedTools()
 	if usageObserver != nil && usageObserver.failed.Load() {
 		return fail("usage_persistence", provider.ErrUsagePersistence)
 	}

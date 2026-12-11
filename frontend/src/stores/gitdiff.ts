@@ -10,6 +10,7 @@ export const useGitDiffStore = defineStore('gitdiff', () => {
     conversationStore.conversations.find((entry) => entry.id === conversationId.value),
   )
   const rootKey = computed(() => activeConversation.value?.effectiveWorkspace || activeConversation.value?.workspacePath || 'unbound')
+  const workspaceError = computed(() => activeConversation.value?.workspaceError ?? '')
   const snapshot = ref<GitChangesDTO | null>(null)
   const selected = ref<GitChangeDTO | null>(null)
   const diff = ref<GitDiffDTO | null>(null)
@@ -19,7 +20,7 @@ export const useGitDiffStore = defineStore('gitdiff', () => {
   let generation = 0
   let diffRequest = 0
 
-  watch([conversationId, rootKey], () => {
+  watch([conversationId, rootKey, workspaceError], () => {
     generation += 1
     diffRequest += 1
     snapshot.value = null
@@ -28,17 +29,20 @@ export const useGitDiffStore = defineStore('gitdiff', () => {
     error.value = ''
     loading.value = false
     diffLoading.value = false
+    if (conversationId.value && !workspaceError.value) void load()
   }, { immediate: true })
 
   async function load(): Promise<void> {
     const id = conversationId.value
-    if (!id) return
+    if (!id || workspaceError.value) return
     const requestGeneration = generation
+    const root = rootKey.value
+    const scopeError = workspaceError.value
     loading.value = true
     error.value = ''
     try {
       const result = await FileService.GitChanges(id)
-      if (requestGeneration !== generation || id !== conversationId.value) return
+      if (requestGeneration !== generation || id !== conversationId.value || root !== rootKey.value || scopeError !== workspaceError.value) return
       snapshot.value = result
     } catch (cause: unknown) {
       if (requestGeneration === generation && id === conversationId.value) {

@@ -63,14 +63,12 @@
 </template>
 
 <script setup lang="ts">
-import { computed, watch } from 'vue'
+import { computed } from 'vue'
 import type { GitChangeDTO } from '@/api'
 import { useGitDiffStore } from '@/stores/gitdiff'
-import { useConversationStore } from '@/stores/conversation'
 import Icon from './Icon.vue'
 
 const store = useGitDiffStore()
-const conversationStore = useConversationStore()
 const groupedChanges = computed(() => {
   const changes = store.snapshot?.changes ?? []
   return [
@@ -81,7 +79,6 @@ const groupedChanges = computed(() => {
 })
 const diffLines = computed(() => store.diff?.content ? store.diff.content.split('\n') : [])
 
-watch(conversationStore.activeId, () => { void store.load() }, { immediate: true })
 
 function isSelected(change: GitChangeDTO): boolean {
   const selected = store.selected

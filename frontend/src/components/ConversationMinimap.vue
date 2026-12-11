@@ -81,7 +81,6 @@ type MutableTurn = {
 const props = defineProps<{ messages: MessageDTO[]; conversationId: string | null }>()
 const { request: requestMessageJump } = useMessageJump()
 const instanceId = useId()
-const railEl = ref<HTMLElement>()
 const openTurnId = ref<string | null>(null)
 const focusedTurnId = ref<string | null>(null)
 const buttonRefs = new Map<string, HTMLButtonElement>()

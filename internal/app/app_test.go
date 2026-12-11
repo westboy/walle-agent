@@ -1,9 +1,24 @@
 package app
 
 import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
+	"github.com/cloudwego/eino/components/model"
+	"github.com/cloudwego/eino/schema"
 	"github.com/wailsapp/wails/v3/pkg/application"
+	"github.com/zalando/go-keyring"
+
+	"walle-agent/internal/agent"
+	"walle-agent/internal/eventbus"
+	"walle-agent/internal/lifecycle"
+	"walle-agent/internal/secret"
+	"walle-agent/internal/storage"
+	"walle-agent/internal/tools"
 )
 
 // TestNewAssemblesDependencies 覆盖装配契约（契约 §7.2 可测拆分）：
@@ -90,4 +105,108 @@ func containsString(list []string, want string) bool {
 		}
 	}
 	return false
+}
+
+type cancelRunModel struct{ started chan struct{} }
+
+func (m *cancelRunModel) Generate(ctx context.Context, _ []*schema.Message, _ ...model.Option) (*schema.Message, error) {
+	return nil, ctx.Err()
+}
+
+func (m *cancelRunModel) Stream(ctx context.Context, _ []*schema.Message, _ ...model.Option) (*schema.StreamReader[*schema.Message], error) {
+	close(m.started)
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func (m *cancelRunModel) WithTools([]*schema.ToolInfo) (model.ToolCallingChatModel, error) {
+	return m, nil
+}
+
+func TestRunOnceReturnsCancellation(t *testing.T) {
+	t.Setenv("WALLE_DATA_DIR", t.TempDir())
+	db, err := storage.Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	bus := eventbus.New(32)
+	conversations := storage.NewConversationRepo(db)
+	messages := storage.NewMessageRepo(db)
+	runs := storage.NewRunRepo(db, testTaskPolicy())
+	streamModel := &cancelRunModel{started: make(chan struct{})}
+	engine := agent.NewEngine(agent.EngineDeps{
+		Bus: bus, ConvRepo: conversations, MsgRepo: messages, RunRepo: runs, ToolReg: tools.NewRegistry(),
+		ModelFactory: func(string, string) (model.ToolCallingChatModel, error) { return streamModel, nil },
+	})
+	app := &App{bus: bus, engine: engine, convRepo: conversations, msgRepo: messages, lifecycle: lifecycle.New()}
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		<-streamModel.started
+		cancel()
+	}()
+	_, err = app.RunOnceWithWorkspace(ctx, "cancel this run", agent.MakeModelRef("p", "m"), "standard", "", nil)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled RunOnce error = %v, want context.Canceled", err)
+	}
+}
+
+func TestAssembledRunOncePersistsCancellation(t *testing.T) {
+	keyring.MockInit()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"started\"}}]}\n\n")
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	}))
+	defer server.Close()
+	t.Setenv("WALLE_DATA_DIR", t.TempDir())
+	provider := &storage.Provider{ID: "cancel-mock", Name: "Cancel mock", BaseURL: server.URL + "/v1", ModelsJSON: `[{"id":"m"}]`, Enabled: true}
+	db, err := storage.Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := storage.NewProviderRepo(db).Create(t.Context(), provider); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := secret.SetProviderKey(provider.ID, "test-only-key"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = secret.DeleteProviderKey(provider.ID) })
+	app, err := New(Options{Workspace: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	_, err = app.RunOnce(ctx, "cancel after the first chunk", "cancel-mock::m", "standard", func(string) { cancel() })
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("assembled RunOnce cancellation = %v", err)
+	}
+	conversations, err := app.convRepo.List(t.Context())
+	if err != nil || len(conversations) != 1 {
+		t.Fatalf("conversations = %+v, %v", conversations, err)
+	}
+	runs, err := app.runRepo.ListByConversation(t.Context(), conversations[0].ID)
+	if err != nil || len(runs) != 1 || runs[0].Status != storage.RunCancelled || runs[0].StopReason != storage.RunStopUserCancelled {
+		t.Fatalf("cancelled run = %+v, %v", runs, err)
+	}
+}
+
+func TestLastAssistantTextReturnsReadError(t *testing.T) {
+	t.Setenv("WALLE_DATA_DIR", t.TempDir())
+	db, err := storage.Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := &App{msgRepo: storage.NewMessageRepo(db)}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := app.lastAssistantText(context.Background(), "conversation"); err == nil {
+		t.Fatal("history read failure must be returned")
+	}
 }

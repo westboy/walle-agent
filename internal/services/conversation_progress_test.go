@@ -20,7 +20,7 @@ func TestConversationProgressShowsOnlyAuthorizedBatchDiagnostics(t *testing.T) {
 	ctx := context.Background()
 	conversations := storage.NewConversationRepo(db)
 	messages := storage.NewMessageRepo(db)
-	runs := storage.NewRunRepo(db)
+	runs := storage.NewRunRepo(db, testTaskPolicy())
 	traces := storage.NewTrajectoryRepo(db)
 	conversation, other := &storage.Conversation{Title: "批次"}, &storage.Conversation{Title: "另一会话"}
 	for _, item := range []*storage.Conversation{conversation, other} {

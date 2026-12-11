@@ -18,7 +18,7 @@ import (
 )
 
 // SettingKeyEmbeddingModel 嵌入模型设置键；值格式 "providerID::modelID"（设计 §3.2）。
-const SettingKeyEmbeddingModel = "rag.embeddingModelRef"
+const SettingKeyEmbeddingModel = storage.SettingKeyEmbeddingModel
 
 // DefaultTopK 检索默认返回条数。
 const DefaultTopK = 5
@@ -57,7 +57,7 @@ type EmbedderFactory func(ctx context.Context, modelRef string) (provider.Embedd
 type Store struct {
 	docRepo   *storage.DocumentRepo
 	chunkRepo *storage.ChunkRepo
-	settings  *storage.SettingsRepo
+	ragRepo   *storage.RAGRepo
 	bus       *eventbus.Bus
 	factory   EmbedderFactory
 
@@ -81,28 +81,25 @@ type indexEntry struct {
 func NewStore(
 	docRepo *storage.DocumentRepo,
 	chunkRepo *storage.ChunkRepo,
-	settings *storage.SettingsRepo,
+	ragRepo *storage.RAGRepo,
 	bus *eventbus.Bus,
 	factory EmbedderFactory,
 ) *Store {
-	return &Store{docRepo: docRepo, chunkRepo: chunkRepo, settings: settings, bus: bus, factory: factory}
+	return &Store{docRepo: docRepo, chunkRepo: chunkRepo, ragRepo: ragRepo, bus: bus, factory: factory}
 }
 
 // CurrentEmbeddingModel 返回当前设置的嵌入模型引用；空串表示未配置。
 func (s *Store) CurrentEmbeddingModel(ctx context.Context) (string, error) {
-	ref, err := s.settings.Get(ctx, SettingKeyEmbeddingModel)
+	ref, err := s.ragRepo.CurrentEmbeddingModel(ctx)
 	if err != nil {
 		return "", fmt.Errorf("读取嵌入模型设置: %w", err)
 	}
 	return ref, nil
 }
 
-// SetEmbeddingModel 切换嵌入模型：写设置 → 旧模型文档标 stale → 失效索引。
+// SetEmbeddingModel 原子切换嵌入模型并使旧模型文档退出检索，成功后失效内存索引。
 func (s *Store) SetEmbeddingModel(ctx context.Context, modelRef string) error {
-	if err := s.settings.Set(ctx, SettingKeyEmbeddingModel, modelRef); err != nil {
-		return fmt.Errorf("保存嵌入模型设置: %w", err)
-	}
-	if err := s.docRepo.MarkStaleExcept(ctx, modelRef); err != nil {
+	if err := s.ragRepo.SwitchEmbeddingModel(ctx, modelRef); err != nil {
 		return err
 	}
 	s.invalidateIndex()
@@ -219,19 +216,11 @@ func (s *Store) ReembedDocument(ctx context.Context, id string) (*storage.Docume
 		s.markError(ctx, id, err)
 		return nil, err
 	}
-	if err := s.chunkRepo.DeleteByDocument(ctx, id); err != nil {
+	if err := s.ragRepo.ReplaceEmbedding(ctx, storage.ReplaceEmbeddingInput{
+		DocumentID: id, ModelRef: ref, Contents: contents, Blobs: blobs,
+	}); err != nil {
 		s.markError(ctx, id, err)
-		return nil, err
-	}
-	if err := s.chunkRepo.InsertBatch(ctx, id, contents, blobs); err != nil {
-		s.markError(ctx, id, err)
-		return nil, fmt.Errorf("写入分块: %w", err)
-	}
-	if err := s.docRepo.SetEmbeddingModel(ctx, id, ref); err != nil {
-		return nil, err
-	}
-	if err := s.docRepo.UpdateStatus(ctx, id, storage.DocumentStatusReady, len(contents), ""); err != nil {
-		return nil, fmt.Errorf("更新文档状态: %w", err)
+		return nil, fmt.Errorf("替换分块: %w", err)
 	}
 	s.invalidateIndex()
 	s.emitStatus(DocStatusPayload{DocumentID: id, Status: storage.DocumentStatusReady, ChunkCount: len(contents)})

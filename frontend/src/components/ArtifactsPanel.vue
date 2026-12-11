@@ -86,10 +86,10 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed } from 'vue'
 import { useMessage } from 'naive-ui'
-import { ArtifactService } from '@/api'
 import { renderMarkdown } from '@/composables/useMarkdown'
+import { useArtifactBrowser, type ArtifactBrowserItem } from '@/composables/useArtifactBrowser'
 
 const props = defineProps<{ modelValue: boolean; conversationId: string | null; embedded?: boolean; artifactId?: string | null; version?: number }>()
 const emit = defineEmits<{
@@ -98,69 +98,21 @@ const emit = defineEmits<{
 }>()
 
 const message = useMessage()
-
 const visible = computed({ get: () => props.modelValue, set: (v) => emit('update:modelValue', v) })
-
-/** 产物列表项 / 详情（经 @/api 推导类型，避免组件直连绑定目录）。 */
-type ArtifactItem = Awaited<ReturnType<typeof ArtifactService.ListByConversation>>[number]
-type ArtifactDetail = NonNullable<Awaited<ReturnType<typeof ArtifactService.GetDetail>>>
-
-const list = ref<ArtifactItem[]>([])
-const loading = ref(false)
-const saving = ref(false)
-const currentId = ref<string | null>(null)
-const detail = ref<ArtifactDetail | null>(null)
-const viewingVersion = ref(0)
-const mode = ref<'preview' | 'edit'>('preview')
-const editContent = ref('')
-
-const versionOptions = computed(() =>
-  (detail.value?.versions ?? []).map((v) => ({ label: `v${v.version}（${v.createdAt}）`, value: v.version })),
-)
-
-const viewingContent = computed(() => {
-  const versions = detail.value?.versions ?? []
-  const hit = versions.find((v) => v.version === viewingVersion.value)
-  return hit?.content ?? ''
+const {
+  list, loading, saving, currentId, detail, viewingVersion, mode, editContent,
+  versionOptions, viewingContent, reload, select, save: saveArtifact, remove: removeArtifact,
+} = useArtifactBrowser({
+  conversationId: () => props.conversationId,
+  artifactId: () => props.artifactId,
+  version: () => props.version,
+  visible: () => visible.value,
+  onOpenArtifact: (id, title, type) => emit('open-artifact', id, title, type),
 })
 
 const renderedPreview = computed(() =>
   detail.value?.artifact.type === 'markdown' ? renderMarkdown(viewingContent.value) : '',
 )
-
-watch(() => props.conversationId, () => {
-  currentId.value = null
-  detail.value = null
-  if (visible.value && props.conversationId) void reload()
-})
-
-watch([visible, () => props.artifactId, () => props.version], async ([isVisible, artifactId]) => {
-  if (!isVisible || !props.conversationId) return
-  if (!list.value.length) await reload()
-  if (artifactId) await select(artifactId, props.version)
-}, { immediate: true })
-
-async function reload() {
-  if (!props.conversationId) return
-  loading.value = true
-  try {
-    list.value = await ArtifactService.ListByConversation(props.conversationId)
-  } finally {
-    loading.value = false
-  }
-}
-
-async function select(id: string, requestedVersion?: number) {
-  if (currentId.value === id && requestedVersion === undefined) return
-  currentId.value = id
-  mode.value = 'preview'
-  if (!props.conversationId) return
-  const d = await ArtifactService.GetDetail(props.conversationId, id)
-  detail.value = d
-  viewingVersion.value = requestedVersion ?? d?.artifact.currentVersion ?? 0
-  editContent.value = (d?.versions ?? []).find((v) => v.version === viewingVersion.value)?.content ?? ''
-  emit('open-artifact', id, d?.artifact.title, d?.artifact.type)
-}
 
 function onVersionChange(version: number) {
   viewingVersion.value = version
@@ -168,34 +120,18 @@ function onVersionChange(version: number) {
 }
 
 async function save() {
-  if (!detail.value) return
-  saving.value = true
   try {
-    if (!props.conversationId) return
-    const updated = await ArtifactService.UpdateContent(props.conversationId, detail.value.artifact.id, editContent.value)
-    await reload()
-    if (updated) {
-      detail.value = await ArtifactService.GetDetail(props.conversationId, updated.id)
-      viewingVersion.value = updated.currentVersion
-    }
-    message.success(`已保存为 v${updated?.currentVersion ?? ''}`)
+    const updated = await saveArtifact()
+    if (updated) message.success(`已保存为 v${updated.currentVersion}`)
   } catch (e: any) {
     message.error(`保存失败：${e?.message ?? e}`)
-  } finally {
-    saving.value = false
   }
 }
 
-async function remove(a: ArtifactItem) {
-  if (!window.confirm(`删除产物「${a.title}」？其全部版本将一并删除。`)) return
+async function remove(item: ArtifactBrowserItem) {
+  if (!window.confirm(`删除产物「${item.title}」？其全部版本将一并删除。`)) return
   try {
-    if (!props.conversationId) return
-    await ArtifactService.Delete(props.conversationId, a.id)
-    if (currentId.value === a.id) {
-      currentId.value = null
-      detail.value = null
-    }
-    await reload()
+    await removeArtifact(item)
   } catch (e: any) {
     message.error(`删除失败：${e?.message ?? e}`)
   }

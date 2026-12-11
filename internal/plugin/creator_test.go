@@ -3,6 +3,7 @@ package plugin
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -29,7 +30,7 @@ func setupCreator(t *testing.T) (*Creator, *Registry, *tools.Registry, *tools.Ap
 	toolReg := tools.NewRegistry()
 	bus := eventbus.New(256)
 	approval := tools.NewApprovalManager(bus)
-	creator := NewCreator(pluginsDir, reg, toolReg, approval, bus)
+	creator := NewCreator(pluginsDir, "", reg, toolReg, approval, bus)
 	return creator, reg, toolReg, approval, bus, pluginsDir
 }
 
@@ -62,7 +63,7 @@ func TestCreatorFullCycle(t *testing.T) {
 	toolReg.Register(tools.Entry{Name: "test_tool", Risk: tools.RiskHigh, Tool: test})
 	toolReg.Register(tools.Entry{Name: "register_tool", Risk: tools.RiskHigh, Tool: register})
 
-	ctx := context.Background()
+	ctx := tools.WithRunContext(context.Background(), &tools.RunContext{ConversationID: "c1", RunID: "r1", MessageID: "m1", PermissionMode: tools.PermBalanced})
 
 	// 1. create
 	out, err := create.InvokableRun(ctx, `{"name":"echo_created","description":"回显测试插件","parameters":{"type":"object","properties":{"text":{"type":"string"}}},"entry":"run.py","runtime":"python3","script":`+jsonStr(echoScript)+`}`)
@@ -76,9 +77,9 @@ func TestCreatorFullCycle(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(pluginsDir, ".staging", "echo_created", "plugin.json")); err != nil {
 		t.Fatalf("staging manifest missing: %v", err)
 	}
-	// 工具已注册（本会话可见）
-	if _, ok := toolReg.Get("echo_created"); !ok {
-		t.Fatal("staging tool should be registered")
+	// staging 只能由 test_tool 按会话所有权调用，不能进入全局工具表。
+	if _, ok := toolReg.Get("echo_created"); ok {
+		t.Fatal("staging tool must not be globally registered")
 	}
 
 	// 2. test（staging 插件真实执行）
@@ -174,6 +175,7 @@ func TestCreatorDenyKeepsStagingWithAutoApproval(t *testing.T) {
 	os.WriteFile(filepath.Join(staging, "plugin.json"), []byte(
 		`{"name":"deny_plugin","description":"x","entry":"run.py","runtime":"python3"}`), 0o644)
 	os.WriteFile(filepath.Join(staging, "run.py"), []byte("print('{}')"), 0o644)
+	creator.staging["deny_plugin"] = "c1"
 
 	rc := &tools.RunContext{ConversationID: "c1", RunID: "r1", MessageID: "m1", PermissionMode: tools.PermAuto, Approval: approval}
 	ctx := tools.WithRunContext(context.Background(), rc)
@@ -266,4 +268,162 @@ func jsonStr(s string) string {
 
 func execCommandProbe(name string) error {
 	return exec.Command(name, "--version").Run()
+}
+
+func TestCreatorStagingIsConversationScoped(t *testing.T) {
+	pythonOK := false
+	for _, name := range []string{"python3", "python"} {
+		if err := runProbe(name); err == nil {
+			pythonOK = true
+			break
+		}
+	}
+	if !pythonOK {
+		t.Skip("python not available")
+	}
+	creator, _, toolReg, _, _, _ := setupCreator(t)
+	create, test, register, err := creator.Tools()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ownerCtx := tools.WithRunContext(context.Background(), &tools.RunContext{ConversationID: "owner", RunID: "owner-run", PermissionMode: tools.PermAuto})
+	otherCtx := tools.WithRunContext(context.Background(), &tools.RunContext{ConversationID: "other", RunID: "other-run", PermissionMode: tools.PermAuto})
+	_, err = create.InvokableRun(ownerCtx, `{"name":"echo_created","description":"回显测试插件","parameters":{"type":"object","properties":{"text":{"type":"string"}}},"entry":"run.py","runtime":"python3","script":`+jsonStr(echoScript)+`}`)
+	if err != nil {
+		t.Fatalf("create staging plugin: %v", err)
+	}
+
+	t.Run("not registered globally", func(t *testing.T) {
+		if _, ok := toolReg.Get("echo_created"); ok {
+			t.Fatal("staging plugin leaked into the global tool registry")
+		}
+	})
+	t.Run("other conversation cannot test", func(t *testing.T) {
+		if _, err := test.InvokableRun(otherCtx, `{"name":"echo_created","sampleInput":{"text":"hello"}}`); err == nil {
+			t.Fatal("other conversation must not execute staging plugin")
+		}
+	})
+	t.Run("other conversation cannot register", func(t *testing.T) {
+		ctx := tools.WithoutApprovalPrompts(otherCtx)
+		if _, err := register.InvokableRun(ctx, `{"name":"echo_created"}`); err == nil {
+			t.Fatal("other conversation must not solidify staging plugin")
+		}
+	})
+	t.Run("owner can test", func(t *testing.T) {
+		out, err := test.InvokableRun(ownerCtx, `{"name":"echo_created","sampleInput":{"text":"hello"}}`)
+		if err != nil || !strings.Contains(out, "echo:hello") {
+			t.Fatalf("owner staging test = %q, %v", out, err)
+		}
+	})
+}
+
+func TestCreatorSolidifyKeepsProjectPlugins(t *testing.T) {
+	pluginsDir := filepath.Join(t.TempDir(), "plugins")
+	projectDir := t.TempDir()
+	projectManifest := strings.Replace(samplePlugin, "echo_plugin", "project_plugin", 1)
+	writePlugin(t, projectDir, "project_plugin", projectManifest)
+	registry, err := New(pluginsDir, projectDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	toolReg := tools.NewRegistry()
+	bus := eventbus.New(256)
+	approval := tools.NewApprovalManager(bus)
+	creator := NewCreator(pluginsDir, projectDir, registry, toolReg, approval, bus)
+	writePlugin(t, filepath.Join(pluginsDir, stagingSubdir), "echo_created", strings.Replace(samplePlugin, "echo_plugin", "echo_created", 1))
+	stagingEntry := filepath.Join(pluginsDir, stagingSubdir, "echo_created", "run.py")
+	if err := os.WriteFile(stagingEntry, []byte(echoScript), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	creator.staging["echo_created"] = "c1"
+	_, _, register, err := creator.Tools()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := tools.WithRunContext(context.Background(), &tools.RunContext{ConversationID: "c1", RunID: "r1", PermissionMode: tools.PermAuto, Approval: approval})
+	eventsCh, unsubscribe := bus.Subscribe("chat:event")
+	defer unsubscribe()
+	type registerResult struct {
+		out string
+		err error
+	}
+	resultCh := make(chan registerResult, 1)
+	go func() {
+		out, err := register.InvokableRun(ctx, `{"name":"echo_created"}`)
+		resultCh <- registerResult{out: out, err: err}
+	}()
+	deadline := time.After(5 * time.Second)
+	for {
+		select {
+		case value := <-eventsCh:
+			event := value.(events.StreamEvent)
+			if event.Type != events.EventInterrupt {
+				continue
+			}
+			request := event.Payload.(tools.ApprovalRequest)
+			if err := approval.Resolve(request.ToolCallID, tools.ApprovalDecision{Allow: true}); err != nil {
+				t.Fatal(err)
+			}
+			goto approved
+		case <-deadline:
+			t.Fatal("solidify did not request approval")
+		}
+	}
+
+approved:
+	result := <-resultCh
+	if result.err != nil {
+		t.Fatalf("solidify: %v", result.err)
+	}
+	if _, ok := registry.Get("project_plugin"); !ok {
+		t.Fatal("solidifying a user plugin discarded the project plugin")
+	}
+	if _, ok := registry.Get("echo_created"); !ok {
+		t.Fatal("solidified plugin is not registered")
+	}
+
+	writePlugin(t, filepath.Join(pluginsDir, stagingSubdir), "second_plugin", strings.Replace(samplePlugin, "echo_plugin", "second_plugin", 1))
+	if err := os.WriteFile(filepath.Join(pluginsDir, stagingSubdir, "second_plugin", "run.py"), []byte(echoScript), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	creator.staging["second_plugin"] = "c1"
+	creator.OnSolidify = func(string) error { return errors.New("injected sync failure") }
+	go func() {
+		out, err := register.InvokableRun(ctx, `{"name":"second_plugin"}`)
+		resultCh <- registerResult{out: out, err: err}
+	}()
+	for {
+		select {
+		case value := <-eventsCh:
+			event := value.(events.StreamEvent)
+			if event.Type != events.EventInterrupt {
+				continue
+			}
+			request := event.Payload.(tools.ApprovalRequest)
+			if err := approval.Resolve(request.ToolCallID, tools.ApprovalDecision{Allow: true}); err != nil {
+				t.Fatal(err)
+			}
+			goto rollbackChecked
+		case <-deadline:
+			t.Fatal("second solidify did not request approval")
+		}
+	}
+
+rollbackChecked:
+	result = <-resultCh
+	if result.err == nil {
+		t.Fatal("injected sync failure must be returned")
+	}
+	if _, ok := registry.Get("project_plugin"); !ok {
+		t.Fatal("rollback discarded the project plugin")
+	}
+	if _, ok := registry.Get("second_plugin"); ok {
+		t.Fatal("failed solidify left the new plugin registered")
+	}
+	if _, err := os.Stat(filepath.Join(pluginsDir, "second_plugin")); !os.IsNotExist(err) {
+		t.Fatalf("failed solidify left the formal directory: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(pluginsDir, stagingSubdir, "second_plugin")); err != nil {
+		t.Fatalf("failed solidify did not restore staging: %v", err)
+	}
 }

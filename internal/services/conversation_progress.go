@@ -56,7 +56,12 @@ type ProgressToolDetailDTO struct {
 
 // GetProgressToolDetails 只查看调用标识可证明且属于所选批次的现有诊断。
 func (s *RunResultService) GetProgressToolDetails(conversationID, runID, messageID, batchID string) ([]ProgressToolDetailDTO, error) {
-	ctx := context.Background()
+	op, err := beginServiceOperation(s.lifecycle, context.Background())
+	if err != nil {
+		return nil, err
+	}
+	defer op.Done()
+	ctx := op.Context
 	run, err := s.authorizeRun(ctx, conversationID, runID)
 	if err != nil {
 		return nil, err

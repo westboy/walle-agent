@@ -3,10 +3,12 @@ package plugin
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"walle-agent/internal/eventbus"
@@ -32,25 +34,31 @@ type ToolRegistrar interface {
 // Creator 创造模式：Agent 自生成插件（create → test → register 三态）。
 type Creator struct {
 	pluginsDir string // 用户插件目录（固化目标）
+	projectDir string // 当前项目插件目录，固化重载不得遗漏
 	stagingDir string // <pluginsDir>/.staging
 	reg        *Registry
 	toolReg    ToolRegistrar
 	approval   *tools.ApprovalManager
 	bus        *eventbus.Bus
 
+	mu      sync.Mutex
+	staging map[string]string
+
 	// OnSolidify 固化成功回调（main.go 用于热加载 + 通知前端）。
-	OnSolidify func(name string)
+	OnSolidify func(name string) error
 }
 
 // NewCreator 创建创造器。
-func NewCreator(pluginsDir string, reg *Registry, toolReg ToolRegistrar, approval *tools.ApprovalManager, bus *eventbus.Bus) *Creator {
+func NewCreator(pluginsDir, projectDir string, reg *Registry, toolReg ToolRegistrar, approval *tools.ApprovalManager, bus *eventbus.Bus) *Creator {
 	return &Creator{
 		pluginsDir: pluginsDir,
+		projectDir: projectDir,
 		stagingDir: filepath.Join(pluginsDir, stagingSubdir),
 		reg:        reg,
 		toolReg:    toolReg,
 		approval:   approval,
 		bus:        bus,
+		staging:    make(map[string]string),
 	}
 }
 
@@ -95,6 +103,10 @@ func (c *Creator) create(ctx context.Context, in createToolInput) (string, error
 	if name == "" || !validPluginName(name) {
 		return "", fmt.Errorf("插件名必须是字母/数字/下划线且非空")
 	}
+	owner, err := c.conversationID(ctx)
+	if err != nil {
+		return "", err
+	}
 	if !validPluginEntry(in.Entry) || strings.TrimSpace(in.Script) == "" {
 		return "", fmt.Errorf("entry 与 script 不能为空，且 entry 必须是插件目录内的文件名")
 	}
@@ -115,7 +127,15 @@ func (c *Creator) create(ctx context.Context, in createToolInput) (string, error
 	}
 
 	// 会话内 staging 数量上限
-	if entries, err := os.ReadDir(c.stagingDir); err == nil && len(entries) >= maxStagingPlugins {
+	c.mu.Lock()
+	count := 0
+	for _, conversationID := range c.staging {
+		if conversationID == owner {
+			count++
+		}
+	}
+	c.mu.Unlock()
+	if count >= maxStagingPlugins {
 		return "", fmt.Errorf("staging 插件数量已达上限（%d）", maxStagingPlugins)
 	}
 
@@ -141,18 +161,17 @@ func (c *Creator) create(ctx context.Context, in createToolInput) (string, error
 		return "", err
 	}
 
-	// 注册进工具门面（本会话生效；重启后 .staging 不加载，自然失效）
+	// staging 只保留在会话所有权的临时目录，不进入全局工具门面。
 	pl, err := parseManifest(data, ScopeUser, dir)
 	if err != nil {
 		return "", fmt.Errorf("manifest 校验失败: %w", err)
 	}
-	tl, err := NewInvokableTool(pl)
-	if err != nil {
+	if _, err := NewInvokableTool(pl); err != nil {
 		return "", err
 	}
-	if err := c.toolReg.RegisterUnique(tools.Entry{Name: name, Identity: "plugin:" + name, Version: pl.Version, Risk: tools.RiskHigh, Tool: tl}); err != nil {
-		return "", err
-	}
+	c.mu.Lock()
+	c.staging[name] = owner
+	c.mu.Unlock()
 
 	c.emitPluginChanged(name, "staged")
 	return fmt.Sprintf("插件 %q 已创建（staging，仅本对话可用）。请用 test_tool 验证行为。", name), nil
@@ -160,6 +179,9 @@ func (c *Creator) create(ctx context.Context, in createToolInput) (string, error
 
 // test 试运行 staging 插件。
 func (c *Creator) test(ctx context.Context, in testToolInput) (string, error) {
+	if err := c.checkStagingOwner(ctx, in.Name); err != nil {
+		return "", err
+	}
 	dir := filepath.Join(c.stagingDir, in.Name)
 	data, err := os.ReadFile(filepath.Join(dir, "plugin.json"))
 	if err != nil {
@@ -184,6 +206,9 @@ func (c *Creator) test(ctx context.Context, in testToolInput) (string, error) {
 // register 固化 staging 插件（需用户审批）。
 func (c *Creator) register(ctx context.Context, in registerToolInput) (string, error) {
 	name := strings.TrimSpace(in.Name)
+	if err := c.checkStagingOwner(ctx, name); err != nil {
+		return "", err
+	}
 	stagingPath := filepath.Join(c.stagingDir, name)
 	if _, err := os.Stat(filepath.Join(stagingPath, "plugin.json")); err != nil {
 		return "", fmt.Errorf("staging 插件 %q 不存在", name)
@@ -211,17 +236,39 @@ func (c *Creator) register(ctx context.Context, in registerToolInput) (string, e
 	if _, err := os.Stat(target); err == nil {
 		return "", fmt.Errorf("目标插件 %q 已存在", name)
 	}
-	os.MkdirAll(c.pluginsDir, 0o755)
+	previous := c.reg.Snapshot()
+	owner := rc.ConversationID
+	rollback := func(cause error) error {
+		c.reg.Restore(previous)
+		renameErr := os.Rename(target, stagingPath)
+		c.mu.Lock()
+		c.staging[name] = owner
+		c.mu.Unlock()
+		if c.OnSolidify != nil {
+			if syncErr := c.OnSolidify(name); syncErr != nil {
+				return errors.Join(cause, renameErr, syncErr)
+			}
+		}
+		return errors.Join(cause, renameErr)
+	}
+	if err := os.MkdirAll(c.pluginsDir, 0o755); err != nil {
+		return "", err
+	}
 	if err := os.Rename(stagingPath, target); err != nil {
 		return "", fmt.Errorf("移动失败: %w", err)
 	}
-	if err := c.reg.Reload(c.pluginsDir, ""); err != nil {
-		return "", fmt.Errorf("重载注册表失败: %w", err)
+	if err := c.reg.Reload(c.pluginsDir, c.projectDir); err != nil {
+		return "", rollback(fmt.Errorf("重载注册表失败: %w", err))
 	}
+	c.mu.Lock()
+	delete(c.staging, name)
+	c.mu.Unlock()
 
 	c.emitPluginChanged(name, "solidified")
 	if c.OnSolidify != nil {
-		c.OnSolidify(name)
+		if err := c.OnSolidify(name); err != nil {
+			return "", rollback(fmt.Errorf("同步固化插件失败: %w", err))
+		}
 	}
 	return fmt.Sprintf("插件 %q 已固化到用户插件目录，所有对话可用。", name), nil
 }
@@ -234,6 +281,27 @@ func (c *Creator) emitPluginChanged(name, action string) {
 		Payload:   map[string]any{"pluginId": name, "action": action},
 		Timestamp: time.Now().UnixMilli(),
 	})
+}
+
+func (c *Creator) conversationID(ctx context.Context) (string, error) {
+	rc, ok := tools.RunContextFrom(ctx)
+	if !ok || strings.TrimSpace(rc.ConversationID) == "" {
+		return "", fmt.Errorf("staging 操作缺少会话身份")
+	}
+	return rc.ConversationID, nil
+}
+
+func (c *Creator) checkStagingOwner(ctx context.Context, name string) error {
+	owner, err := c.conversationID(ctx)
+	if err != nil {
+		return err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.staging[name] != owner {
+		return fmt.Errorf("staging 插件 %q 不存在或当前会话无权访问", name)
+	}
+	return nil
 }
 
 // validPluginName 插件名校验：字母/数字/下划线，≤64 字符。
@@ -251,5 +319,8 @@ func validPluginName(name string) bool {
 
 // CleanStaging 清理 staging 目录（启动时调用：重启后 staging 失效）。
 func (c *Creator) CleanStaging() error {
+	c.mu.Lock()
+	c.staging = make(map[string]string)
+	c.mu.Unlock()
 	return os.RemoveAll(c.stagingDir)
 }

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"walle-agent/internal/gitdiff"
+	"walle-agent/internal/lifecycle"
 	"walle-agent/internal/storage"
 	"walle-agent/internal/tools"
 	workspacepkg "walle-agent/internal/workspace"
@@ -84,6 +85,7 @@ type GitDiffDTO struct {
 type FileService struct {
 	workspace string
 	resolver  *workspacepkg.Resolver
+	lifecycle *lifecycle.Manager
 }
 
 // NewFileService 创建文件浏览服务。传入 Resolver 时按会话解析根；未传入时仅用于兼容旧测试与固定根调用方。
@@ -92,12 +94,22 @@ func NewFileService(workspace string, resolvers ...*workspacepkg.Resolver) *File
 	if len(resolvers) > 0 {
 		resolver = resolvers[0]
 	}
-	return &FileService{workspace: workspace, resolver: resolver}
+	return NewFileServiceWithLifecycle(workspace, resolver, nil)
+}
+
+// NewFileServiceWithLifecycle 创建带停机门控的文件浏览服务。
+func NewFileServiceWithLifecycle(workspace string, resolver *workspacepkg.Resolver, manager *lifecycle.Manager) *FileService {
+	return &FileService{workspace: workspace, resolver: resolver, lifecycle: manager}
 }
 
 // ListDirectory 列出目录内容，空路径表示工作区根目录。
 func (s *FileService) ListDirectory(conversationID, path string) ([]FileEntryDTO, error) {
-	root, relPath, _, err := s.openPath(conversationID, path)
+	op, err := beginServiceOperation(s.lifecycle, context.Background())
+	if err != nil {
+		return nil, err
+	}
+	defer op.Done()
+	root, relPath, _, err := s.openPath(op.Context, conversationID, path)
 	if err != nil {
 		return nil, err
 	}
@@ -142,7 +154,12 @@ func (s *FileService) ListDirectory(conversationID, path string) ([]FileEntryDTO
 
 // SearchFiles 在工作区内按文件名和相对路径搜索文件，跳过依赖、构建和版本控制目录。
 func (s *FileService) SearchFiles(conversationID, query string) ([]FileEntryDTO, error) {
-	root, _, _, err := s.openPath(conversationID, ".")
+	op, err := beginServiceOperation(s.lifecycle, context.Background())
+	if err != nil {
+		return nil, err
+	}
+	defer op.Done()
+	root, _, _, err := s.openPath(op.Context, conversationID, ".")
 	if err != nil {
 		return nil, err
 	}
@@ -238,7 +255,12 @@ func fileSearchScore(path, query string) int {
 
 // ReadFile 按行读取文本文件，offset 从 1 开始且单次最多返回二千行。
 func (s *FileService) ReadFile(conversationID, path string, offset, limit int) (FileContentDTO, error) {
-	root, relPath, _, err := s.openPath(conversationID, path)
+	op, err := beginServiceOperation(s.lifecycle, context.Background())
+	if err != nil {
+		return FileContentDTO{}, err
+	}
+	defer op.Done()
+	root, relPath, _, err := s.openPath(op.Context, conversationID, path)
 	if err != nil {
 		return FileContentDTO{}, err
 	}
@@ -322,11 +344,16 @@ func (s *FileService) ReadFile(conversationID, path string, offset, limit int) (
 
 // GitChanges 返回会话有效根范围内的当前 Git 变更。
 func (s *FileService) GitChanges(conversationID string) (GitChangesDTO, error) {
-	workspace, err := s.resolveWorkspace(conversationID)
+	op, err := beginServiceOperation(s.lifecycle, context.Background())
 	if err != nil {
 		return GitChangesDTO{}, err
 	}
-	snapshot, err := gitdiff.Changes(context.Background(), workspace)
+	defer op.Done()
+	workspace, err := s.resolveWorkspace(op.Context, conversationID)
+	if err != nil {
+		return GitChangesDTO{}, err
+	}
+	snapshot, err := gitdiff.Changes(op.Context, workspace)
 	if err != nil {
 		return GitChangesDTO{}, err
 	}
@@ -342,11 +369,16 @@ func (s *FileService) GitChanges(conversationID string) (GitChangesDTO, error) {
 
 // ReadDiff 按变更类别和根内相对路径读取当前 Git 差异。
 func (s *FileService) ReadDiff(conversationID, category, path string, offset, limit int) (GitDiffDTO, error) {
-	workspace, err := s.resolveWorkspace(conversationID)
+	op, err := beginServiceOperation(s.lifecycle, context.Background())
 	if err != nil {
 		return GitDiffDTO{}, err
 	}
-	diff, err := gitdiff.ReadDiff(context.Background(), workspace, category, path, offset, limit)
+	defer op.Done()
+	workspace, err := s.resolveWorkspace(op.Context, conversationID)
+	if err != nil {
+		return GitDiffDTO{}, err
+	}
+	diff, err := gitdiff.ReadDiff(op.Context, workspace, category, path, offset, limit)
 	if err != nil {
 		return GitDiffDTO{}, err
 	}
@@ -357,12 +389,12 @@ func (s *FileService) ReadDiff(conversationID, category, path string, offset, li
 	}, nil
 }
 
-func (s *FileService) resolveWorkspace(conversationID string) (string, error) {
+func (s *FileService) resolveWorkspace(ctx context.Context, conversationID string) (string, error) {
 	if strings.TrimSpace(conversationID) == "" {
 		return "", fmt.Errorf("conversation ID is required")
 	}
 	if s.resolver != nil {
-		effective, err := s.resolver.Resolve(context.Background(), conversationID)
+		effective, err := s.resolver.Resolve(ctx, conversationID)
 		if err != nil {
 			return "", err
 		}
@@ -381,8 +413,8 @@ func (s *FileService) resolveWorkspace(conversationID string) (string, error) {
 	return canonical, nil
 }
 
-func (s *FileService) openPath(conversationID, path string) (*os.Root, string, string, error) {
-	workspace, err := s.resolveWorkspace(conversationID)
+func (s *FileService) openPath(ctx context.Context, conversationID, path string) (*os.Root, string, string, error) {
+	workspace, err := s.resolveWorkspace(ctx, conversationID)
 	if err != nil {
 		return nil, "", "", err
 	}
@@ -390,7 +422,7 @@ func (s *FileService) openPath(conversationID, path string) (*os.Root, string, s
 	if input == "" {
 		input = "."
 	}
-	root, relPath, err := tools.OpenWorkspacePath(context.Background(), workspace, input)
+	root, relPath, err := tools.OpenWorkspacePath(ctx, workspace, input)
 	if err != nil {
 		return nil, "", "", fmt.Errorf("解析工作区路径 %q: %w", path, err)
 	}

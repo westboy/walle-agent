@@ -24,8 +24,8 @@ func TestChatServiceRejectsOrdinarySendWhilePlanActive(t *testing.T) {
 	bus := eventbus.New(64)
 	convRepo := storage.NewConversationRepo(db)
 	msgRepo := storage.NewMessageRepo(db)
-	planRepo := storage.NewPlanRepo(db)
-	runRepo := storage.NewRunRepo(db)
+	planRepo := storage.NewPlanRepo(db, testTaskPolicy())
+	runRepo := storage.NewRunRepo(db, testTaskPolicy())
 	conversation := &storage.Conversation{Title: "计划保护", ModelID: agent.MakeModelRef("p", "m"), PresetID: "standard", WorkspaceMode: storage.WorkspaceUnbound}
 	if err := convRepo.Create(context.Background(), conversation); err != nil {
 		t.Fatal(err)

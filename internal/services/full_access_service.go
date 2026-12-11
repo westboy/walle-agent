@@ -403,6 +403,11 @@ func (s *fullAccessState) openProject(ctx context.Context, id string) (*storage.
 
 // RevokeFullAccess removes this Run's authority before asking it to stop.
 func (s *ChatService) RevokeFullAccess(runID string) error {
+	op, err := beginServiceOperation(s.lifecycle, context.Background())
+	if err != nil {
+		return err
+	}
+	defer op.Done()
 	if s.fullAccess == nil {
 		return errFullAccessUnavailable
 	}

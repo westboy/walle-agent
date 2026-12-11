@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -151,5 +152,22 @@ func TestRunPreTimeout(t *testing.T) {
 	}
 	if elapsed > 4*time.Second {
 		t.Fatalf("timeout not enforced, took %v", elapsed)
+	}
+}
+
+func TestRunCommandLargeOutputIsBoundedAndMarked(t *testing.T) {
+	command := "i=0; while [ $i -lt 2000 ]; do echo 12345678901234567890; i=$((i+1)); done"
+	if os.PathSeparator == '\\' {
+		command = "for /l %i in (1,1,2000) do @echo 12345678901234567890"
+	}
+	out, err := runCommand(context.Background(), command, nil)
+	if err != nil {
+		t.Fatalf("large-output command: %v", err)
+	}
+	if !strings.Contains(out, "已截断") {
+		t.Fatalf("missing truncation marker in %q", out)
+	}
+	if len(out) > 16*1024+128 {
+		t.Fatalf("returned output is not bounded: %d bytes", len(out))
 	}
 }

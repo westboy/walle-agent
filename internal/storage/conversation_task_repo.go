@@ -81,10 +81,15 @@ type TaskContinuationInput struct {
 }
 
 // ConversationTaskRepo queries and transitions durable tasks.
-type ConversationTaskRepo struct{ db *sql.DB }
+type ConversationTaskRepo struct {
+	db         *sql.DB
+	taskPolicy TaskPolicy
+}
 
-// NewConversationTaskRepo creates a task repository with no execution authority.
-func NewConversationTaskRepo(db *DB) *ConversationTaskRepo { return &ConversationTaskRepo{db: db.SQL} }
+// NewConversationTaskRepo 创建不持有执行权限、依赖显式领域政策的任务仓储。
+func NewConversationTaskRepo(db *DB, policies ...TaskPolicy) *ConversationTaskRepo {
+	return &ConversationTaskRepo{db: db.SQL, taskPolicy: selectTaskPolicy(policies)}
+}
 
 const conversationTaskColumns = `t.id, t.conversation_id, COALESCE(t.project_id,''), t.workspace_path,
 	t.workspace_mode, t.workspace_identity, t.original_message_id, t.original_run_id,

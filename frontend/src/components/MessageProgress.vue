@@ -165,8 +165,11 @@ const layout = computed<LayoutBlock[]>((previous) => {
         const index = block.events.findIndex((event) => event.kind === 'tools' && event.part.id === subagent.progressBatchId)
         if (index < 0) continue
         let insertAt = index + 1
-        while (insertAt < block.events.length && block.events[insertAt].kind === 'subagent' &&
-               block.events[insertAt].subagent.progressBatchId === subagent.progressBatchId) insertAt++
+        while (insertAt < block.events.length && block.events[insertAt].kind === 'subagent') {
+          const event = block.events[insertAt]
+          if (event.kind !== 'subagent' || event.subagent.progressBatchId !== subagent.progressBatchId) break
+          insertAt++
+        }
         block.events.splice(insertAt, 0, { id: `subagent:${subagent.childRunId}`, kind: 'subagent', subagent })
         placed = true
         break

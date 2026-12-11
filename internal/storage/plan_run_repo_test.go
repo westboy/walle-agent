@@ -9,7 +9,7 @@ func TestPlanRepoKeepsVersionsImmutableAndOneActiveChain(t *testing.T) {
 	ctx := context.Background()
 	db := newTestDB(t)
 	conversations := NewConversationRepo(db)
-	plans := NewPlanRepo(db)
+	plans := NewPlanRepo(db, testTaskPolicy())
 	conversation := &Conversation{Title: "计划会话"}
 	if err := conversations.Create(ctx, conversation); err != nil {
 		t.Fatal(err)
@@ -39,7 +39,7 @@ func TestPlanRepoPublishVersionIsAtomicAndConditional(t *testing.T) {
 	ctx := context.Background()
 	db := newTestDB(t)
 	conversations := NewConversationRepo(db)
-	plans := NewPlanRepo(db)
+	plans := NewPlanRepo(db, testTaskPolicy())
 	conversation := &Conversation{Title: "发布计划"}
 	if err := conversations.Create(ctx, conversation); err != nil {
 		t.Fatal(err)
@@ -88,8 +88,8 @@ func TestPlanRepoConfirmClaimCancelAndRecover(t *testing.T) {
 	db := newTestDB(t)
 	conversations := NewConversationRepo(db)
 	messages := NewMessageRepo(db)
-	plans := NewPlanRepo(db)
-	runs := NewRunRepo(db)
+	plans := NewPlanRepo(db, testTaskPolicy())
+	runs := NewRunRepo(db, testTaskPolicy())
 	conversation := &Conversation{Title: "确认实施"}
 	if err := conversations.Create(ctx, conversation); err != nil {
 		t.Fatal(err)
@@ -193,8 +193,8 @@ func TestPlanRepoRecordsClaimFailureWithNoInitialMessages(t *testing.T) {
 	db := newTestDB(t)
 	conversations := NewConversationRepo(db)
 	messages := NewMessageRepo(db)
-	plans := NewPlanRepo(db)
-	runs := NewRunRepo(db)
+	plans := NewPlanRepo(db, testTaskPolicy())
+	runs := NewRunRepo(db, testTaskPolicy())
 	conversation := &Conversation{Title: "认领失败"}
 	if err := conversations.Create(ctx, conversation); err != nil {
 		t.Fatal(err)
@@ -242,8 +242,8 @@ func TestPlanRepoRecoverConfirmedPendingRunAsInterrupted(t *testing.T) {
 	ctx := context.Background()
 	db := newTestDB(t)
 	conversations := NewConversationRepo(db)
-	plans := NewPlanRepo(db)
-	runs := NewRunRepo(db)
+	plans := NewPlanRepo(db, testTaskPolicy())
+	runs := NewRunRepo(db, testTaskPolicy())
 	conversation := &Conversation{Title: "恢复实施"}
 	if err := conversations.Create(ctx, conversation); err != nil {
 		t.Fatal(err)
@@ -287,7 +287,7 @@ func TestRunRepoPrepareFinishClaimAndRecovery(t *testing.T) {
 	db := newTestDB(t)
 	conversations := NewConversationRepo(db)
 	messages := NewMessageRepo(db)
-	runs := NewRunRepo(db)
+	runs := NewRunRepo(db, testTaskPolicy())
 	conversation := &Conversation{Title: "Run 会话"}
 	if err := conversations.Create(ctx, conversation); err != nil {
 		t.Fatal(err)
@@ -355,7 +355,7 @@ func TestRunRepoFinishIsIdempotentAndRollsBackWriteFailures(t *testing.T) {
 	db := newTestDB(t)
 	conversations := NewConversationRepo(db)
 	messages := NewMessageRepo(db)
-	runs := NewRunRepo(db)
+	runs := NewRunRepo(db, testTaskPolicy())
 	conversation := &Conversation{Title: "终态会话"}
 	if err := conversations.Create(ctx, conversation); err != nil {
 		t.Fatal(err)
@@ -406,7 +406,7 @@ func TestRunRepoPrepareRollsBackAllInitialWrites(t *testing.T) {
 	db := newTestDB(t)
 	conversations := NewConversationRepo(db)
 	messages := NewMessageRepo(db)
-	runs := NewRunRepo(db)
+	runs := NewRunRepo(db, testTaskPolicy())
 	conversation := &Conversation{Title: "回滚会话"}
 	if err := conversations.Create(ctx, conversation); err != nil {
 		t.Fatal(err)
@@ -431,7 +431,7 @@ func TestRunResultRepoPersistsEvidence(t *testing.T) {
 	ctx := context.Background()
 	db := newTestDB(t)
 	conversations := NewConversationRepo(db)
-	runs := NewRunRepo(db)
+	runs := NewRunRepo(db, testTaskPolicy())
 	results := NewRunResultRepo(db)
 	artifacts := NewArtifactRepo(db)
 	conversation := &Conversation{Title: "证据会话"}

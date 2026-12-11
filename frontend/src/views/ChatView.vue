@@ -234,8 +234,8 @@ import { useGoalStore } from '@/stores/goal'
 import { usePlanStore } from '@/stores/plan'
 import { useProjectStore } from '@/stores/project'
 import { MIN_WORKSPACE_WIDTH, useWorkspaceStore } from '@/stores/workspace'
-import { useFileStore } from '@/stores/file'
 import { useFilePreview } from '@/composables/useFilePreview'
+import { openWorkspaceFile } from '@/composables/useWorkspaceFile'
 import { useMessageJump } from '@/composables/useMessageJump'
 import { useTaskActions } from '@/composables/useTaskActions'
 import type { TaskAction } from '@/composables/taskPresentation'
@@ -254,7 +254,6 @@ const projectStore = useProjectStore()
 const workspaceStore = useWorkspaceStore()
 const { open: openSettings } = useSettingsDialog()
 
-const fileStore = useFileStore()
 const { requestedPath: requestedFilePath, consume: consumeFilePreview } = useFilePreview()
 const { requestedMessageId, consume: consumeMessageJump } = useMessageJump()
 const message = useMessage()
@@ -469,8 +468,7 @@ watch(requestedMessageId, async (messageId) => {
 
 watch(requestedFilePath, async (path) => {
   if (!path) return
-  workspaceStore.openFile(path)
-  await fileStore.revealFile(path)
+  await openWorkspaceFile(path)
   consumeFilePreview()
 }, { immediate: true })
 
@@ -720,8 +718,7 @@ function onChatReferenceClick(event: MouseEvent): void {
   const path = raw.replace(/\\/g, '/').replace(/^\.\//, '')
   if (!path || path.startsWith('/') || path.split('/').includes('..')) return
   if (!path.includes('/') && !/\.[A-Za-z0-9]{1,8}$/.test(path)) return
-  workspaceStore.openFile(path)
-  void fileStore.revealFile(path).catch((cause: unknown) => {
+  void openWorkspaceFile(path).catch((cause: unknown) => {
     message.error(cause instanceof Error ? cause.message : '打开文件失败')
   })
 }
