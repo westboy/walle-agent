@@ -71,7 +71,7 @@
                   @click="projectStore.toggle(row.project.id)"
                 >
                   <Icon name="chevron-down" class="project-chevron" :class="{ collapsed: !projectStore.expanded.has(row.project.id) }" aria-hidden="true" />
-                  <Icon name="folder" class="project-folder" aria-hidden="true" />
+                  <Icon :name="projectStore.expanded.has(row.project.id) ? 'folder-open' : 'folder'" class="project-folder" aria-hidden="true" />
                   <span class="project-name">{{ row.project.name }}</span>
                 </button>
                 <button
@@ -632,7 +632,6 @@ onBeforeUnmount(() => {
   text-align: left;
   cursor: pointer;
 }
-.section-toggle:hover { background: var(--w-color-surface-2); color: var(--w-color-text); }
 .section-chevron { flex-shrink: 0; font-size: var(--w-font-size-xs); transition: transform 0.15s ease; }
 .section-chevron.collapsed { transform: rotate(-90deg); }
 
