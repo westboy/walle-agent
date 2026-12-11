@@ -71,11 +71,45 @@ func (r *GoalRepo) CreateV2(ctx context.Context, g *Goal) error {
 	return r.create(ctx, g, 2)
 }
 
+// CreateV2WithCriteria 在一个事务中创建 v2 目标及首个标准修订。
+func (r *GoalRepo) CreateV2WithCriteria(ctx context.Context, g *Goal, set GoalCriterionSet) error {
+	if g.RequestID == "" {
+		return fmt.Errorf("create v2 goal: request id is required")
+	}
+	now := time.Now().UTC()
+	prepareGoal(g, 2, now)
+	if set.GoalID == "" {
+		set.GoalID = g.ID
+	}
+	if set.GoalID != g.ID || set.Revision != g.CriterionRevision {
+		return fmt.Errorf("goal criterion set does not match goal revision")
+	}
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := insertGoal(ctx, tx, g); err != nil {
+		return err
+	}
+	if err := (&GoalEvidenceRepo{db: r.db}).saveCriterionSetTx(ctx, tx, set); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// EvidenceRepo 返回同一数据库上的目标证据仓储。
+func (r *GoalRepo) EvidenceRepo() *GoalEvidenceRepo { return &GoalEvidenceRepo{db: r.db} }
+
 func (r *GoalRepo) create(ctx context.Context, g *Goal, schemaVersion int) error {
+	prepareGoal(g, schemaVersion, time.Now().UTC())
+	return insertGoal(ctx, r.db, g)
+}
+
+func prepareGoal(g *Goal, schemaVersion int, now time.Time) {
 	if g.ID == "" {
 		g.ID = uuid.NewString()
 	}
-	now := time.Now().UTC()
 	if g.CreatedAt.IsZero() {
 		g.CreatedAt = now
 	}
@@ -107,7 +141,14 @@ func (r *GoalRepo) create(ctx context.Context, g *Goal, schemaVersion int) error
 		g.ActiveStartedAt = nil
 		g.ActiveHeartbeatAt = nil
 	}
-	_, err := r.db.ExecContext(ctx, `INSERT INTO goals
+}
+
+type goalExecer interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}
+
+func insertGoal(ctx context.Context, exec goalExecer, g *Goal) error {
+	_, err := exec.ExecContext(ctx, `INSERT INTO goals
 		(id, conversation_id, objective, criterion, budget_json, execution_json, status, progress_json,
 		 schema_version, criterion_revision, execution_revision, stop_reason, revision, request_id,
 		 active_duration_ms, active_started_at, active_heartbeat_at, created_at, updated_at)

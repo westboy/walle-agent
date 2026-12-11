@@ -28,6 +28,12 @@ func newGoalServiceFixture(t *testing.T, judges ...agent.JudgeFunc) *goalService
 		judge = judges[0]
 	}
 	engine := agent.NewGoalEngine(base.engine, repo, judge)
+	engine.SetCriterionPlanner(agent.CriterionPlannerFunc(func(context.Context, string) (agent.CriterionPlan, error) {
+		return agent.CriterionPlan{
+			Decision: agent.CriterionDecisionStart, Source: "agent", Reason: "test criteria",
+			Items: []storage.GoalCriterionItem{{ID: "criterion-1", Text: "测试通过", Required: true, Status: "pending"}},
+		}, nil
+	}))
 	fixture := &goalServiceFixture{planServiceFixture: base, t: t, service: NewGoalService(engine, repo), goalRepo: repo, blockModel: blockModel}
 	t.Cleanup(func() {
 		goals, _ := repo.ListByConversation(context.Background(), base.conversation.ID)

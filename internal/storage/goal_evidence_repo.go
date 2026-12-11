@@ -73,6 +73,19 @@ func (r *GoalEvidenceRepo) SaveCriterionSet(ctx context.Context, set GoalCriteri
 		return err
 	}
 	defer tx.Rollback()
+	if err := r.saveCriterionSetTx(ctx, tx, set); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (r *GoalEvidenceRepo) saveCriterionSetTx(ctx context.Context, tx *sql.Tx, set GoalCriterionSet) error {
+	if set.GoalID == "" || set.Revision <= 0 || !validCriterionSource(set.Source) {
+		return fmt.Errorf("invalid goal criterion set")
+	}
+	if set.CreatedAt.IsZero() {
+		set.CreatedAt = time.Now().UTC()
+	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO goal_criterion_sets
 		(goal_id, revision, source, confirmed_by_user, created_at) VALUES (?, ?, ?, ?, ?)
 		ON CONFLICT(goal_id, revision) DO UPDATE SET source = excluded.source, confirmed_by_user = excluded.confirmed_by_user`,
@@ -103,7 +116,7 @@ func (r *GoalEvidenceRepo) SaveCriterionSet(ctx context.Context, set GoalCriteri
 			return fmt.Errorf("save goal criterion item: %w", err)
 		}
 	}
-	return tx.Commit()
+	return nil
 }
 
 // GetCriterionSet 查询标准修订头记录及其条目。

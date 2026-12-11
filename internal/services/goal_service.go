@@ -109,7 +109,7 @@ func (s *GoalService) Start(in StartGoalInput) (*GoalDTO, error) {
 		return nil, errors.New("对话 ID 和请求 ID 不能为空")
 	}
 	if existing, err := s.goalRepo.GetByRequest(op.Context, conversationID, requestID); err == nil {
-		return toGoalDTO(existing), nil
+		return s.loadGoalDTO(op.Context, existing)
 	} else if !errors.Is(err, storage.ErrNotFound) {
 		return nil, err
 	}
@@ -139,11 +139,11 @@ func (s *GoalService) Start(in StartGoalInput) (*GoalDTO, error) {
 		agent.GoalOptions{PresetID: in.PresetID, ModelRef: in.ModelRef, ApprovalMode: tools.PermissionMode(in.ApprovalMode), RequestID: requestID})
 	if err != nil {
 		if existing, lookupErr := s.goalRepo.GetByRequest(op.Context, conversationID, requestID); lookupErr == nil {
-			return toGoalDTO(existing), nil
+			return s.loadGoalDTO(op.Context, existing)
 		}
 		return nil, err
 	}
-	return toGoalDTO(goal), nil
+	return s.loadGoalDTO(op.Context, goal)
 }
 
 // Confirm 在用户核验结果后将待验收目标标为达成。
@@ -176,7 +176,11 @@ func (s *GoalService) List(conversationID string) ([]GoalDTO, error) {
 	}
 	out := make([]GoalDTO, 0, len(goals))
 	for i := range goals {
-		out = append(out, *toGoalDTO(&goals[i]))
+		dto, err := s.loadGoalDTO(op.Context, &goals[i])
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *dto)
 	}
 	return out, nil
 }
@@ -226,6 +230,41 @@ func (s *GoalService) authorizeGoal(ctx context.Context, conversationID, goalID 
 		return nil, storage.ErrNotFound
 	}
 	return s.goalRepo.GetOwned(ctx, conversationID, goalID)
+}
+
+func (s *GoalService) loadGoalDTO(ctx context.Context, goal *storage.Goal) (*GoalDTO, error) {
+	dto := toGoalDTO(goal)
+	if goal.SchemaVersion < 2 {
+		return dto, nil
+	}
+	repo := s.goalRepo.EvidenceRepo()
+	set, err := repo.GetCriterionSet(ctx, goal.ID, goal.CriterionRevision)
+	if errors.Is(err, storage.ErrNotFound) {
+		return dto, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	evidence, err := repo.ListEvidence(ctx, goal.ID, goal.CriterionRevision)
+	if err != nil {
+		return nil, err
+	}
+	byCriterion := make(map[string][]GoalEvidenceDTO)
+	for _, item := range evidence {
+		byCriterion[item.CriterionID] = append(byCriterion[item.CriterionID], GoalEvidenceDTO{
+			ID: item.ID, Kind: item.Kind, RefID: item.RefID, RunID: item.RunID, Revision: item.Revision, Summary: item.Summary,
+		})
+	}
+	dto.CriterionSource = set.Source
+	dto.CriterionConfirmedByUser = set.ConfirmedByUser
+	dto.Criteria = make([]GoalCriterionDTO, 0, len(set.Items))
+	for _, item := range set.Items {
+		refs := append([]GoalEvidenceDTO{}, byCriterion[item.ID]...)
+		dto.Criteria = append(dto.Criteria, GoalCriterionDTO{
+			ID: item.ID, Text: item.Text, Required: item.Required, Status: item.Status, Evidence: refs,
+		})
+	}
+	return dto, nil
 }
 
 // toGoalDTO 转换并解析进度 JSON。

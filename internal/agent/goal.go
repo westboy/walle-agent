@@ -68,6 +68,7 @@ type GoalEngine struct {
 	engine    *Engine
 	goalRepo  *storage.GoalRepo
 	judge     JudgeFunc
+	criteria  CriterionPlanner
 	lifecycle *lifecycle.Manager
 
 	mu      sync.Mutex
@@ -87,6 +88,11 @@ func NewGoalEngine(engine *Engine, goalRepo *storage.GoalRepo, judge JudgeFunc, 
 		lifecycle: manager,
 		running:   make(map[string]context.CancelFunc),
 	}
+}
+
+// SetCriterionPlanner 注入自然语言目标标准规划器；为空时使用内置只读规划。
+func (g *GoalEngine) SetCriterionPlanner(planner CriterionPlanner) {
+	g.criteria = planner
 }
 
 // Start 创建目标并启动循环（异步）。
@@ -112,38 +118,117 @@ func (g *GoalEngine) StartWithOptions(ctx context.Context, conversationID, objec
 		return nil, err
 	}
 
-	goal := &storage.Goal{
-		ConversationID: conversationID,
-		Objective:      objective,
-		Criterion:      criterion,
-		BudgetJSON:     string(budgetJSON),
-		ExecutionJSON:  string(executionJSON),
-		Status:         storage.GoalActive,
-		RequestID:      options.RequestID,
+	if options.RequestID == "" {
+		goal := &storage.Goal{
+			ConversationID: conversationID,
+			Objective:      objective,
+			Criterion:      criterion,
+			BudgetJSON:     string(budgetJSON),
+			ExecutionJSON:  string(executionJSON),
+			Status:         storage.GoalActive,
+		}
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		if err := g.ensureNoUnfinishedGoal(ctx, conversationID); err != nil {
+			return nil, err
+		}
+		if err := g.goalRepo.Create(ctx, goal); err != nil {
+			return nil, err
+		}
+		g.startLoop(goal, execution)
+		return goal, nil
 	}
 
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	currentGoals, err := g.goalRepo.ListByConversation(ctx, conversationID)
+	if err := g.ensureNoUnfinishedGoal(ctx, conversationID); err != nil {
+		return nil, err
+	}
+	planned, err := g.deriveCriteria(ctx, conversationID, objective, criterion, execution)
 	if err != nil {
 		return nil, err
+	}
+	criterionTexts := make([]string, 0, len(planned.Items))
+	for _, item := range planned.Items {
+		criterionTexts = append(criterionTexts, item.Text)
+	}
+	progress := make(map[string]any)
+	if planned.Reason != "" {
+		progress["detail"] = planned.Reason
+	}
+	progressJSON, err := json.Marshal(progress)
+	if err != nil {
+		return nil, err
+	}
+	goal := &storage.Goal{
+		ConversationID:    conversationID,
+		Objective:         objective,
+		Criterion:         strings.Join(criterionTexts, "\n"),
+		BudgetJSON:        string(budgetJSON),
+		ExecutionJSON:     string(executionJSON),
+		Status:            storage.GoalActive,
+		ProgressJSON:      string(progressJSON),
+		CriterionRevision: 1,
+		RequestID:         options.RequestID,
+	}
+	switch planned.Decision {
+	case CriterionDecisionStart:
+	case CriterionDecisionConfirm:
+		goal.Status = storage.GoalBlocked
+		goal.StopReason = "confirmation_required"
+	case CriterionDecisionClarify:
+		goal.Status = storage.GoalBlocked
+		goal.StopReason = "objective_required"
+	default:
+		return nil, fmt.Errorf("unknown criterion decision %q", planned.Decision)
+	}
+	set := storage.GoalCriterionSet{
+		Revision: 1, Source: planned.Source, ConfirmedByUser: planned.Source == "user", Items: planned.Items,
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if err := g.ensureNoUnfinishedGoal(ctx, conversationID); err != nil {
+		return nil, err
+	}
+	if err := g.goalRepo.CreateV2WithCriteria(ctx, goal, set); err != nil {
+		return nil, err
+	}
+	if goal.Status == storage.GoalActive {
+		g.startLoop(goal, execution)
+	}
+	return goal, nil
+}
+
+func (g *GoalEngine) deriveCriteria(ctx context.Context, conversationID, objective, criterion string, execution goalExecution) (CriterionPlan, error) {
+	if strings.TrimSpace(criterion) != "" {
+		return normalizeCriterionPlan(CriterionPlan{
+			Decision: CriterionDecisionStart, Source: "user", Reason: "用户提供完成标准",
+			Items: []storage.GoalCriterionItem{{ID: "criterion-1", Text: strings.TrimSpace(criterion), Required: true, Status: "pending"}},
+		})
+	}
+	planner := g.criteria
+	if planner == nil {
+		planner = CriterionPlannerFunc(func(ctx context.Context, objective string) (CriterionPlan, error) {
+			return g.planCriteria(ctx, conversationID, objective, execution)
+		})
+	}
+	planned, err := planner.Plan(ctx, strings.TrimSpace(objective))
+	if err != nil {
+		return CriterionPlan{}, err
+	}
+	return normalizeCriterionPlan(planned)
+}
+
+func (g *GoalEngine) ensureNoUnfinishedGoal(ctx context.Context, conversationID string) error {
+	currentGoals, err := g.goalRepo.ListByConversation(ctx, conversationID)
+	if err != nil {
+		return err
 	}
 	for _, current := range currentGoals {
 		switch current.Status {
 		case storage.GoalActive, storage.GoalPaused, storage.GoalBlocked, storage.GoalAwaitingReview:
-			return nil, errors.New("该对话已有未结束的目标，请先完成或终止它")
+			return errors.New("该对话已有未结束的目标，请先完成或终止它")
 		}
 	}
-	if options.RequestID != "" {
-		err = g.goalRepo.CreateV2(ctx, goal)
-	} else {
-		err = g.goalRepo.Create(ctx, goal)
-	}
-	if err != nil {
-		return nil, err
-	}
-	g.startLoop(goal, execution)
-	return goal, nil
+	return nil
 }
 
 func (g *GoalEngine) resolveExecution(ctx context.Context, conversationID string, options GoalOptions) (goalExecution, error) {
