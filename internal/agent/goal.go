@@ -25,9 +25,10 @@ type JudgeFunc func(ctx context.Context, objective, criterion, lastOutput string
 
 // GoalBudget 目标执行的三重预算（任一超限即停止，防止空转烧钱）。
 type GoalBudget struct {
-	MaxTurns      int   `json:"maxTurns"`      // 最大轮次，默认 10
-	MaxTokens     int   `json:"maxTokens"`     // 最大 token，默认 200000
-	MaxDurationMs int64 `json:"maxDurationMs"` // 最大时长 ms，默认 30 分钟
+	MaxTurns            int   `json:"maxTurns"`                      // 最大轮次，默认 10
+	MaxTokens           int   `json:"maxTokens"`                     // 最大 token，默认 200000
+	MaxDurationMs       int64 `json:"maxDurationMs"`                 // v1 最大时长 ms，默认 30 分钟
+	MaxActiveDurationMs int64 `json:"maxActiveDurationMs,omitempty"` // v2 活动时长 ms
 }
 
 // GoalOptions 固定目标各轮使用的模型、预设和审批档位，避免执行范围变化。
@@ -35,6 +36,7 @@ type GoalOptions struct {
 	ModelRef     string
 	PresetID     string
 	ApprovalMode tools.PermissionMode
+	RequestID    string
 }
 
 type goalExecution struct {
@@ -117,6 +119,7 @@ func (g *GoalEngine) StartWithOptions(ctx context.Context, conversationID, objec
 		BudgetJSON:     string(budgetJSON),
 		ExecutionJSON:  string(executionJSON),
 		Status:         storage.GoalActive,
+		RequestID:      options.RequestID,
 	}
 
 	g.mu.Lock()
@@ -131,7 +134,12 @@ func (g *GoalEngine) StartWithOptions(ctx context.Context, conversationID, objec
 			return nil, errors.New("该对话已有未结束的目标，请先完成或终止它")
 		}
 	}
-	if err := g.goalRepo.Create(ctx, goal); err != nil {
+	if options.RequestID != "" {
+		err = g.goalRepo.CreateV2(ctx, goal)
+	} else {
+		err = g.goalRepo.Create(ctx, goal)
+	}
+	if err != nil {
 		return nil, err
 	}
 	g.startLoop(goal, execution)

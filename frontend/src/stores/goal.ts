@@ -27,28 +27,35 @@ export const useGoalStore = defineStore('goal', () => {
     if (conversationId) await load(conversationId)
   }
 
-  async function start(input: StartGoalInput) {
-    await GoalService.Start(input)
+  async function start(input: Omit<StartGoalInput, 'requestId'> & { requestId?: string }) {
+    const requestId = input.requestId ?? globalThis.crypto.randomUUID()
+    await GoalService.Start({ ...input, requestId })
     await load(input.conversationId)
   }
 
   async function pause(goalId: string) {
-    await GoalService.Pause(goalId)
+    if (!activeConversationId.value) throw new Error('请先选择对话')
+    await GoalService.Pause(activeConversationId.value, goalId)
     await refreshActive()
   }
 
   async function resume(goalId: string) {
-    await GoalService.Resume(goalId)
+    if (!activeConversationId.value) throw new Error('请先选择对话')
+    await GoalService.Resume(activeConversationId.value, goalId)
     await refreshActive()
   }
 
   async function cancel(goalId: string) {
-    await GoalService.Cancel(goalId)
+    if (!activeConversationId.value) throw new Error('请先选择对话')
+    await GoalService.Cancel(activeConversationId.value, goalId)
     await refreshActive()
   }
 
   async function confirm(goalId: string) {
-    await GoalService.Confirm(goalId)
+    if (!activeConversationId.value) throw new Error('请先选择对话')
+    const goal = goals.value.find((entry) => entry.id === goalId)
+    if (!goal) throw new Error('目标不存在')
+    await GoalService.Confirm(activeConversationId.value, goalId, goal.revision)
     await refreshActive()
   }
 

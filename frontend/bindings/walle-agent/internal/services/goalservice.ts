@@ -17,15 +17,15 @@ import * as $models from "./models.js";
 /**
  * Cancel 取消目标。
  */
-export function Cancel(goalID: string): $CancellablePromise<void> {
-    return $Call.ByID(4276205343, goalID);
+export function Cancel(conversationID: string, goalID: string): $CancellablePromise<void> {
+    return $Call.ByID(4276205343, conversationID, goalID);
 }
 
 /**
  * Confirm 在用户核验结果后将待验收目标标为达成。
  */
-export function Confirm(goalID: string): $CancellablePromise<void> {
-    return $Call.ByID(3558931123, goalID);
+export function Confirm(conversationID: string, goalID: string, expectedRevision: number): $CancellablePromise<void> {
+    return $Call.ByID(3558931123, conversationID, goalID, expectedRevision);
 }
 
 /**
@@ -40,19 +40,19 @@ export function List(conversationID: string): $CancellablePromise<$models.GoalDT
 /**
  * Pause 暂停目标。
  */
-export function Pause(goalID: string): $CancellablePromise<void> {
-    return $Call.ByID(3456490257, goalID);
+export function Pause(conversationID: string, goalID: string): $CancellablePromise<void> {
+    return $Call.ByID(3456490257, conversationID, goalID);
 }
 
 /**
  * Resume 恢复目标。
  */
-export function Resume(goalID: string): $CancellablePromise<void> {
-    return $Call.ByID(1259232982, goalID);
+export function Resume(conversationID: string, goalID: string): $CancellablePromise<void> {
+    return $Call.ByID(1259232982, conversationID, goalID);
 }
 
 /**
- * Start 创建并启动目标（异步循环）。
+ * Start 创建并启动目标（异步循环）；同一会话的 requestID 重复提交返回同一目标。
  */
 export function Start($in: $models.StartGoalInput): $CancellablePromise<$models.GoalDTO | null> {
     return $Call.ByID(49821491, $in).then(($result: any) => {

@@ -15,36 +15,70 @@ import (
 
 // GoalDTO 返回给前端的目标信息。
 type GoalDTO struct {
-	ID             string    `json:"id"`
-	ConversationID string    `json:"conversationId"`
-	Objective      string    `json:"objective"`
-	Criterion      string    `json:"criterion"`
-	PresetID       string    `json:"presetId"`
-	ModelRef       string    `json:"modelRef"`
-	MaxTurns       int       `json:"maxTurns"`
-	MaxTokens      int       `json:"maxTokens"`
-	MaxDurationMin int       `json:"maxDurationMin"`
-	Status         string    `json:"status"`
-	Turn           int       `json:"turn"`
-	InputTokens    int       `json:"inputTokens"`
-	OutputTokens   int       `json:"outputTokens"`
-	Detail         string    `json:"detail"`
-	CreatedAt      time.Time `json:"createdAt"`
-	UpdatedAt      time.Time `json:"updatedAt"`
+	ID                       string             `json:"id"`
+	ConversationID           string             `json:"conversationId"`
+	Objective                string             `json:"objective"`
+	Criterion                string             `json:"criterion"`
+	Criteria                 []GoalCriterionDTO `json:"criteria"`
+	CriterionRevision        int64              `json:"criterionRevision"`
+	CriterionSource          string             `json:"criterionSource"`
+	CriterionConfirmedByUser bool               `json:"criterionConfirmedByUser"`
+	ExecutionRevision        int64              `json:"executionRevision"`
+	SchemaVersion            int                `json:"schemaVersion"`
+	StopReason               string             `json:"stopReason"`
+	Revision                 int64              `json:"revision"`
+	ActiveDurationMs         int64              `json:"activeDurationMs"`
+	MaxActiveDurationMin     int                `json:"maxActiveDurationMin,omitempty"`
+	PresetID                 string             `json:"presetId"`
+	ModelRef                 string             `json:"modelRef"`
+	MaxTurns                 int                `json:"maxTurns"`
+	MaxTokens                int                `json:"maxTokens"`
+	MaxDurationMin           int                `json:"maxDurationMin"`
+	Status                   string             `json:"status"`
+	Turn                     int                `json:"turn"`
+	InputTokens              int                `json:"inputTokens"`
+	OutputTokens             int                `json:"outputTokens"`
+	Detail                   string             `json:"detail"`
+	CreatedAt                time.Time          `json:"createdAt"`
+	UpdatedAt                time.Time          `json:"updatedAt"`
+}
+
+// GoalCriterionDTO 返回单个标准项及其证据。
+type GoalCriterionDTO struct {
+	ID       string            `json:"id"`
+	Text     string            `json:"text"`
+	Required bool              `json:"required"`
+	Status   string            `json:"status"`
+	Evidence []GoalEvidenceDTO `json:"evidence"`
+}
+
+// GoalEvidenceDTO 返回可追溯的业务证据引用。
+type GoalEvidenceDTO struct {
+	ID       string `json:"id"`
+	Kind     string `json:"kind"`
+	RefID    string `json:"refId"`
+	RunID    string `json:"runId"`
+	Revision int64  `json:"revision"`
+	Summary  string `json:"summary"`
 }
 
 // StartGoalInput 创建目标的入参。
 type StartGoalInput struct {
-	ConversationID string `json:"conversationId"`
-	Objective      string `json:"objective"`
-	Criterion      string `json:"criterion"`
-	PresetID       string `json:"presetId"`
-	ModelRef       string `json:"modelRef"`
-	ApprovalMode   string `json:"approvalMode,omitempty"`
-	MaxTurns       int    `json:"maxTurns"`
-	MaxTokens      int    `json:"maxTokens"`
-	MaxDurationMin int    `json:"maxDurationMin"`
+	ConversationID       string `json:"conversationId"`
+	RequestID            string `json:"requestId"`
+	Objective            string `json:"objective"`
+	Criterion            string `json:"criterion"`
+	PresetID             string `json:"presetId"`
+	ModelRef             string `json:"modelRef"`
+	ApprovalMode         string `json:"approvalMode,omitempty"`
+	MaxTurns             int    `json:"maxTurns"`
+	MaxTokens            int    `json:"maxTokens"`
+	MaxDurationMin       int    `json:"maxDurationMin"`
+	MaxActiveDurationMin int    `json:"maxActiveDurationMin,omitempty"`
 }
+
+// ErrGoalConflict 表示目标修订已被其他请求更新。
+var ErrGoalConflict = storage.ErrGoalConflict
 
 // GoalService 目标驱动执行 API。
 type GoalService struct {
@@ -62,17 +96,24 @@ func NewGoalService(goalEngine *agent.GoalEngine, goalRepo *storage.GoalRepo, ma
 	return &GoalService{goalEngine: goalEngine, goalRepo: goalRepo, lifecycle: manager}
 }
 
-// Start 创建并启动目标（异步循环）。
+// Start 创建并启动目标（异步循环）；同一会话的 requestID 重复提交返回同一目标。
 func (s *GoalService) Start(in StartGoalInput) (*GoalDTO, error) {
 	op, err := beginServiceOperation(s.lifecycle, context.Background())
 	if err != nil {
 		return nil, err
 	}
 	defer op.Done()
-	criterion := strings.TrimSpace(in.Criterion)
-	if criterion == "" {
-		return nil, errors.New("请填写用于验收的完成标准")
+	conversationID := strings.TrimSpace(in.ConversationID)
+	requestID := strings.TrimSpace(in.RequestID)
+	if conversationID == "" || requestID == "" {
+		return nil, errors.New("对话 ID 和请求 ID 不能为空")
 	}
+	if existing, err := s.goalRepo.GetByRequest(op.Context, conversationID, requestID); err == nil {
+		return toGoalDTO(existing), nil
+	} else if !errors.Is(err, storage.ErrNotFound) {
+		return nil, err
+	}
+	criterion := strings.TrimSpace(in.Criterion)
 	budget := agent.DefaultGoalBudget()
 	if in.MaxTurns > 0 {
 		budget.MaxTurns = in.MaxTurns
@@ -86,21 +127,39 @@ func (s *GoalService) Start(in StartGoalInput) (*GoalDTO, error) {
 	if in.MaxDurationMin > 0 {
 		budget.MaxDurationMs = int64(in.MaxDurationMin) * 60 * 1000
 	}
-	goal, err := s.goalEngine.StartWithOptions(op.Context, in.ConversationID, in.Objective, criterion, budget,
-		agent.GoalOptions{PresetID: in.PresetID, ModelRef: in.ModelRef, ApprovalMode: tools.PermissionMode(in.ApprovalMode)})
+	if in.MaxActiveDurationMin < 0 || in.MaxActiveDurationMin > int(time.Duration(1<<63-1)/time.Minute) {
+		return nil, errors.New("目标活动时长超过支持范围")
+	}
+	activeMinutes := in.MaxActiveDurationMin
+	if activeMinutes == 0 {
+		activeMinutes = 30
+	}
+	budget.MaxActiveDurationMs = int64(activeMinutes) * 60 * 1000
+	goal, err := s.goalEngine.StartWithOptions(op.Context, conversationID, in.Objective, criterion, budget,
+		agent.GoalOptions{PresetID: in.PresetID, ModelRef: in.ModelRef, ApprovalMode: tools.PermissionMode(in.ApprovalMode), RequestID: requestID})
 	if err != nil {
+		if existing, lookupErr := s.goalRepo.GetByRequest(op.Context, conversationID, requestID); lookupErr == nil {
+			return toGoalDTO(existing), nil
+		}
 		return nil, err
 	}
 	return toGoalDTO(goal), nil
 }
 
 // Confirm 在用户核验结果后将待验收目标标为达成。
-func (s *GoalService) Confirm(goalID string) error {
+func (s *GoalService) Confirm(conversationID, goalID string, expectedRevision int64) error {
 	op, err := beginServiceOperation(s.lifecycle, context.Background())
 	if err != nil {
 		return err
 	}
 	defer op.Done()
+	goal, err := s.authorizeGoal(op.Context, conversationID, goalID)
+	if err != nil {
+		return err
+	}
+	if goal.Revision != expectedRevision {
+		return ErrGoalConflict
+	}
 	return s.goalEngine.Confirm(op.Context, goalID)
 }
 
@@ -123,49 +182,83 @@ func (s *GoalService) List(conversationID string) ([]GoalDTO, error) {
 }
 
 // Pause 暂停目标。
-func (s *GoalService) Pause(goalID string) error {
+func (s *GoalService) Pause(conversationID, goalID string) error {
 	op, err := beginServiceOperation(s.lifecycle, context.Background())
 	if err != nil {
 		return err
 	}
 	defer op.Done()
+	if _, err := s.authorizeGoal(op.Context, conversationID, goalID); err != nil {
+		return err
+	}
 	return s.goalEngine.Pause(op.Context, goalID)
 }
 
 // Resume 恢复目标。
-func (s *GoalService) Resume(goalID string) error {
+func (s *GoalService) Resume(conversationID, goalID string) error {
 	op, err := beginServiceOperation(s.lifecycle, context.Background())
 	if err != nil {
 		return err
 	}
 	defer op.Done()
+	if _, err := s.authorizeGoal(op.Context, conversationID, goalID); err != nil {
+		return err
+	}
 	return s.goalEngine.Resume(op.Context, goalID)
 }
 
 // Cancel 取消目标。
-func (s *GoalService) Cancel(goalID string) error {
+func (s *GoalService) Cancel(conversationID, goalID string) error {
 	op, err := beginServiceOperation(s.lifecycle, context.Background())
 	if err != nil {
 		return err
 	}
 	defer op.Done()
+	if _, err := s.authorizeGoal(op.Context, conversationID, goalID); err != nil {
+		return err
+	}
 	return s.goalEngine.Cancel(op.Context, goalID)
+}
+
+// authorizeGoal 在所有目标操作入口校验会话与目标归属。
+func (s *GoalService) authorizeGoal(ctx context.Context, conversationID, goalID string) (*storage.Goal, error) {
+	if conversationID == "" || goalID == "" {
+		return nil, storage.ErrNotFound
+	}
+	return s.goalRepo.GetOwned(ctx, conversationID, goalID)
 }
 
 // toGoalDTO 转换并解析进度 JSON。
 func toGoalDTO(g *storage.Goal) *GoalDTO {
 	budget := agent.DecodeGoalBudget(g.BudgetJSON)
 	dto := &GoalDTO{
-		ID:             g.ID,
-		ConversationID: g.ConversationID,
-		Objective:      g.Objective,
-		Criterion:      g.Criterion,
-		MaxTurns:       budget.MaxTurns,
-		MaxTokens:      budget.MaxTokens,
-		MaxDurationMin: int(budget.MaxDurationMs / 60000),
-		Status:         g.Status,
-		CreatedAt:      g.CreatedAt,
-		UpdatedAt:      g.UpdatedAt,
+		ID:                       g.ID,
+		ConversationID:           g.ConversationID,
+		Objective:                g.Objective,
+		Criterion:                g.Criterion,
+		Criteria:                 make([]GoalCriterionDTO, 0),
+		CriterionRevision:        g.CriterionRevision,
+		CriterionSource:          "agent",
+		CriterionConfirmedByUser: false,
+		ExecutionRevision:        g.ExecutionRevision,
+		SchemaVersion:            g.SchemaVersion,
+		StopReason:               g.StopReason,
+		Revision:                 g.Revision,
+		ActiveDurationMs:         g.ActiveDurationMs,
+		MaxActiveDurationMin:     int(budget.MaxActiveDurationMs / 60000),
+		MaxTurns:                 budget.MaxTurns,
+		MaxTokens:                budget.MaxTokens,
+		MaxDurationMin:           int(budget.MaxDurationMs / 60000),
+		Status:                   g.Status,
+		CreatedAt:                g.CreatedAt,
+		UpdatedAt:                g.UpdatedAt,
+	}
+	if strings.TrimSpace(g.Criterion) != "" {
+		dto.CriterionSource = "user"
+		dto.CriterionConfirmedByUser = true
+		dto.Criteria = append(dto.Criteria, GoalCriterionDTO{
+			ID: "legacy-criterion", Text: g.Criterion, Required: true, Status: "pending", Evidence: make([]GoalEvidenceDTO, 0),
+		})
 	}
 	var execution struct {
 		ModelRef string              `json:"modelRef"`

@@ -46,6 +46,8 @@ export {
   type SkillDTO,
   type MemoryDTO,
   type GoalDTO,
+  type GoalCriterionDTO,
+  type GoalEvidenceDTO,
   type StartGoalInput,
   type TaskDTO,
   type RunEventDTO,

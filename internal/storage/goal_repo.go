@@ -136,6 +136,16 @@ func (r *GoalRepo) GetOwned(ctx context.Context, conversationID, goalID string) 
 	return scanGoal(row)
 }
 
+// GetByRequest 查询同一会话内 requestID 对应的 v2 目标；不存在返回 ErrNotFound。
+func (r *GoalRepo) GetByRequest(ctx context.Context, conversationID, requestID string) (*Goal, error) {
+	if conversationID == "" || requestID == "" {
+		return nil, ErrNotFound
+	}
+	row := r.db.QueryRowContext(ctx, `SELECT `+goalColumns+` FROM goals
+		WHERE conversation_id = ? AND request_id = ? AND schema_version = 2`, conversationID, requestID)
+	return scanGoal(row)
+}
+
 // ListByConversation 返回会话的全部目标（新到旧）。
 func (r *GoalRepo) ListByConversation(ctx context.Context, conversationID string) ([]Goal, error) {
 	rows, err := r.db.QueryContext(ctx, `SELECT `+goalColumns+` FROM goals WHERE conversation_id = ? ORDER BY created_at DESC`, conversationID)
