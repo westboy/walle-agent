@@ -80,6 +80,7 @@
           @update-model="rememberComposerModel"
           @compare="onCompareSend"
           @plan="onPlan"
+          @goal="onGoal"
           @refine="onRefine"
           @choose-workspace="onChooseWorkspace"
           @cancel="onCancel"
@@ -259,6 +260,7 @@ const { requestedMessageId, consume: consumeMessageJump } = useMessageJump()
 const message = useMessage()
 const adopting = ref(false)
 const planActing = ref(false)
+const goalActing = ref(false)
 const comparePanelEl = ref<HTMLElement>()
 const chatViewEl = ref<HTMLElement>()
 const chatBodyEl = ref<HTMLElement>()
@@ -604,6 +606,32 @@ async function onPlan(content: string, modelRef: string, presetId: string, appro
     message.error(cause instanceof Error ? cause.message : '生成计划失败')
   } finally {
     planActing.value = false
+  }
+}
+
+async function onGoal(content: string, modelRef: string, presetId: string, approvalMode: string, requestId: string) {
+  const conversationId = activeId.value
+  if (!conversationId || goalActing.value) return
+  goalActing.value = true
+  try {
+    await goalStore.start({
+      conversationId,
+      requestId,
+      objective: content,
+      modelRef,
+      presetId,
+      approvalMode,
+      criterion: '',
+      maxTurns: 10,
+      maxTokens: 200_000,
+      maxDurationMin: 0,
+      maxActiveDurationMin: 30,
+    })
+    await convStore.reloadMessages(conversationId)
+  } catch (cause: unknown) {
+    message.error(cause instanceof Error ? cause.message : '创建目标失败')
+  } finally {
+    goalActing.value = false
   }
 }
 

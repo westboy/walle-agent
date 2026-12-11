@@ -73,7 +73,7 @@
             <div
               v-if="actionModeChip"
               class="composer-action-chip"
-              :title="goalAction ? '输入目标描述，Enter 设置完成标准' : '下一条消息先出计划，确认后实施'"
+              :title="goalAction ? '输入目标描述，Enter 直接创建并执行' : '下一条消息先出计划，确认后实施'"
             >
               <Icon :name="actionModeChip.icon" />
               <span>{{ actionModeChip.label }}</span>
@@ -202,7 +202,6 @@ import { useFullAccessStore } from '@/stores/fullAccess'
 import { useWorkspaceStore } from '@/stores/workspace'
 import { approvalModeDescription, approvalModeLabel } from '@/composables/approvalLabels'
 import { useComposerActionMode } from '@/composables/useComposerActionMode'
-import { useGoalCreate } from '@/composables/useGoalCreate'
 import { useSettingsDialog } from '@/composables/useSettingsDialog'
 import { useTaskContinuation } from '@/composables/useTaskContinuation'
 import { taskCanContinue, taskPrimaryLabel, type TaskAction } from '@/composables/taskPresentation'
@@ -227,6 +226,7 @@ const emit = defineEmits<{
   (e: 'send', content: string, modelRef: string, presetId: string, reasoningEffort: string, approvalMode: string): void
   (e: 'compare', content: string, modelRefs: string[], presetId: string): void
   (e: 'plan', content: string, modelRef: string, presetId: string, approvalMode: string): void
+  (e: 'goal', content: string, modelRef: string, presetId: string, approvalMode: string, requestId: string): void
   (e: 'refine', target: { planId: string; version: number }, content: string, modelRef: string, presetId: string, approvalMode: string): void
   (e: 'update-approval', approvalMode: string): void
   (e: 'update-model', conversationId: string | null, modelRef: string): void
@@ -241,11 +241,10 @@ const conversationStore = useConversationStore()
 const taskStore = useConversationTasksStore()
 const fullAccessStore = useFullAccessStore()
 const workspaceStore = useWorkspaceStore()
-const { requestOpen: requestGoalCreate } = useGoalCreate()
 const { open: openSettings } = useSettingsDialog()
 const text = ref(workspaceStore.state.composerDraft)
 const inputRef = ref<any>(null)
-const { chip: actionModeChip, planAction, goalAction, select: selectActionMode, clear: clearActionMode } = useComposerActionMode()
+const { chip: actionModeChip, planAction, goalAction, requestId: actionRequestId, select: selectActionMode, clear: clearActionMode } = useComposerActionMode()
 const fullAccessSelected = ref(false)
 const fullAccessPreparing = ref(false)
 const fullAccessWaiting = computed(() => fullAccessPreparing.value || conversationStore.fullAccessConfirming)
@@ -336,7 +335,7 @@ const placeholder = computed(() => {
     return version > 0 ? `补充计划 v${version}，Enter 提交` : '补充计划，Enter 提交'
   }
   if (planAction.value) return '描述要交付的结果，Enter 生成只读计划'
-  if (goalAction.value) return '描述要达成的目标，Enter 设置完成标准'
+  if (goalAction.value) return '描述要达成的目标，Enter 直接创建并执行'
   return '输入消息，以 / 开头使用命令或技能'
 })
 watch([() => props.conversationId, () => workspaceStore.stateKey], () => {
@@ -486,7 +485,7 @@ const plusItems = computed<ComposerMenuItem[]>(() => [
     key: 'goal',
     icon: 'target',
     label: '目标',
-    desc: goalDisabledReason.value || '设定完成标准并持续推进',
+    desc: goalDisabledReason.value || '输入目标描述，直接创建并持续推进',
     active: goalAction.value,
     disabled: !!goalDisabledReason.value,
   },
@@ -702,17 +701,11 @@ function onSend() {
     return
   }
   if (goalAction.value) {
-    if (!props.conversationId || goalDisabledReason.value) return
-    requestGoalCreate({
-      conversationId: props.conversationId,
-      presetId: presetId.value,
-      presetLabel: agentName.value,
-      approvalMode: approvalMode.value,
-      effectiveApprovalMode: effectiveApprovalMode.value,
-      modelRef: modelRef.value,
-      modelLabel: selectedModel.value?.label ?? modelRef.value,
-      objective: content,
-    })
+    if (!props.conversationId || goalDisabledReason.value || !actionRequestId.value) return
+    text.value = ''
+    workspaceStore.setComposerDraft('')
+    emit('goal', content, modelRef.value, presetId.value, approvalMode.value, actionRequestId.value)
+    clearActionMode()
     slashOpen.value = false
     return
   }

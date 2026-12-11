@@ -35,4 +35,15 @@ describe('composer action mode', () => {
     expect(mode?.planAction.value).toBe(false)
     expect(mode?.goalAction.value).toBe(false)
   })
+
+  it('keeps one request id for the selected goal and clears it on exit', () => {
+    const mode = createMode()
+    mode?.select('goal')
+    const first = mode?.requestId.value
+    expect(first).toMatch(/^[0-9a-f-]{36}$/)
+    mode?.select('goal')
+    expect(mode?.requestId.value).toBe(first)
+    mode?.clear()
+    expect(mode?.requestId.value).toBeNull()
+  })
 })
