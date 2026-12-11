@@ -3,7 +3,7 @@
 > - 分析日期：2026-12-10（Asia/Shanghai）
 > - 代码基线：`7c706f929aaeafacf2f7c8dffce5ec6f25b33b6e`（`main`）
 > - 修复验收日期：2026-12-11（Asia/Shanghai）
-> - 状态：CS-01～CS-19 的代码修复已实施；自动化与构建证据见第 7 节，Windows 原生交互及非 Windows 进程树验收仍未完成
+> - 状态：CS-01～CS-19 的代码修复及 Windows 原生场景验收已完成；非 Windows 进程树运行时与全仓基线格式限制见第 7.4 节
 > - 范围：当前工作树中的 Go 后端、Vue 前端及相关测试，重点抽查运行引擎、计划、工具、插件和工作区链路
 
 ## 1. 分析结论与判定方式
@@ -223,7 +223,7 @@ Go 首次执行曾被本机临时目录配置中的无效路径阻断，使用�
 
 ## 7. 二次复核、修复提交与验收证据（2026-12-11）
 
-前六节保留基线 `7c706f929aaeafacf2f7c8dffce5ec6f25b33b6e` 的分析原貌。二次复核扩展到 Run 恢复、会话任务、Provider、MCP、进程生命周期、产物和 Service 停机路径，新增 CS-10～CS-19。修复分支为 `fix/code-smells-2026-12-10`，共 17 个原子提交。
+前六节保留基线 `7c706f929aaeafacf2f7c8dffce5ec6f25b33b6e` 的分析原貌。二次复核扩展到 Run 恢复、会话任务、Provider、MCP、进程生命周期、产物和 Service 停机路径，新增 CS-10～CS-19。修复分支为 `fix/code-smells-2026-12-10`，共 18 个代码修复或重构提交，另有验收文档提交。
 
 本节“代码已修复”表示实现和相应自动化回归已经落地，不表示所有目标平台、所有原生界面场景均已验收。未完成的验收保留在第 7.4 节，不以构建通过代替真实行为验证。
 
@@ -264,29 +264,35 @@ Go 首次执行曾被本机临时目录配置中的无效路径阻断，使用�
 | CS-16 | `ffff909` | `useArtifactBrowser.test.ts` 覆盖延迟详情、会话切换、选择代次和保存/删除归属 |
 | CS-17 | `b4136bc` | 取消、读取失败、PDF 部分页失败及 `cmd/walle` 回归；另完成第 7.3 节真实进程取消 |
 | CS-18 | `7e63e3d` | Windows 原生进程树取消测试通过；`scripts/build.sh` 全目标构建通过；非 Windows 运行时仍未验收 |
-| CS-19 | `6d565f2` | `TestServicesRejectWhenStopping` 覆盖 21 类资源方法；Service/App/Lifecycle 回归及停机等待测试通过 |
+| CS-19 | `6d565f2`、`e6dc69e` | `TestServicesRejectWhenStopping` 覆盖 21 类资源方法；`TestSendMessageKeepsRunAliveAfterAdmissionReturns` 修复准入 Operation 释放后误取消 Run 的回归，Service/App/Lifecycle 回归通过 |
 
 ### 7.3 已执行的验收
 
 | 检查 | 结果与证据 |
 |---|---|
-| `go build ./...`、`go vet ./...`、`go test ./internal/...` | 通过；最后一次代码修复为 `f00dd8f`，包含真实装配的取消回归 |
+| `go build ./...`、`go vet ./...`、`go test ./internal/...` | 通过；最后一次代码修复为 `e6dc69e`，包含真实装配与发送生命周期的取消回归 |
 | 故障场景专项回归 | 正文写入失败、Plan 终态失败、RAG 插入/模型切换失败、插件无效重载、Provider/Keychain 失败、Hook/插件/Shell 超限输出、PDF 部分页失败均通过定向测试 |
 | `go test ./cmd/walle -count=1` | 通过 |
 | `npm test` | 13 个 Vitest 文件共 52 项通过；13 项 Node 测试通过 |
 | `npm run build` | `vue-tsc --noEmit` 与 Vite 生产构建通过；保留约 1.48 MB chunk 警告，未将其视为失败或静默忽略 |
 | `scripts/build.sh` | Windows amd64、Darwin amd64/arm64、Linux amd64 的 GUI/CLI 共 8 个产物构建通过 |
 | 真实 `walle run` 取消 | 使用隔离数据目录和本地模拟 Provider，启动实际 `bin/walle-cli-windows-amd64.exe run`，收到流式正文后发送 Ctrl+Break；退出码 1、无“完成”文案，错误为 `context canceled`，持久状态为 `cancelled / user_cancelled` |
-| Windows 原生启动 | 修复后的 EXE 使用隔离数据目录成功启动，项目、会话和模拟模型可见；只读观察不等同于交互验收 |
+| Windows 原生计划 | 计划生成期间 A→B→A 切换后，A 正确恢复 v1 待确认状态，B 未显示该计划；随后实施 Run 显示完成 |
+| Windows 原生 Git | A、B 均打开“当前工作区变更”后往返切换，标签保留且自动展示 `alpha.txt`、`nested/beta.txt`，不再停留空白 |
+| Windows 原生文件 | 单次打开 `alpha.txt` 只出现一个文件标签并显示 `CS19_ALPHA_CONTENT`；调用次数由 `useWorkspaceFile.test.ts` 锁定 |
+| Windows 原生产物 | 快速切换产物 A、B 后分别显示 `CS19_ARTIFACT_A`、`CS19_ARTIFACT_B`，没有旧内容覆盖当前选择 |
+| Windows 原生失效目录 | 页头显示“目录不可用”，工作区展示原失效路径的系统错误，未显示其他目录文件或回退到默认根 |
+| Windows 原生停止 | 收到 `CS19_CANCEL_BEGIN` 和后续流式片段后点击“停止生成”，显示“已停止”；继续等待后正文不再增加 |
 | 修改文件格式 | 本次修改的 Go 文件 `gofmt -l` 无输出，`git diff --check` 通过 |
 | 全仓 `gofmt -l main.go cmd internal` | 仍列出大量未修改的 CRLF 基线文件；本轮没有为追求零输出而全仓转换换行，因此不能宣称该项达到全仓零输出 |
 
 真实 CLI 验收的首次失败揭示了 `app.New` 的 `RunRepo` 漏注入任务策略，原有单元测试绕过了完整装配。已新增 `TestAssembledRunOncePersistsCancellation`，先复现失败、修复后通过，并以真实进程再次验收。控制台信号测试本身也验证了 [Windows 对共享控制台进程组的要求](https://learn.microsoft.com/en-us/windows/console/generateconsolectrlevent)，未把信号未送达误判为产品取消成功。
 
+原生停止验收初期还发现 CS-19 门控改造的回归：`ChatService.sendMessage` 的短准入 Operation 在返回时释放，连带取消 Engine 的父上下文，普通聊天在收到正文前即停止。诊断日志确认没有前端 `CancelRun` 调用；`TestSendMessageKeepsRunAliveAfterAdmissionReturns` 先复现 `Status: cancelled`，再以 `context.WithoutCancel` 保留准入上下文值并让 Engine 独立管理 Run 生命周期，修复提交为 `e6dc69e`。临时诊断日志未进入提交，最终原生输出中停止场景通过。
+
 ### 7.4 尚未完成的验收与限制
 
-- **Windows 原生交互阻塞**：验收时系统处于锁屏界面，点击因无法激活目标窗口而停止。Plan 交错、Git 会话切换、文件单次读取、产物快速切换、目录失效和停止操作均未完成，不能标记为通过。需要解锁桌面后使用隔离实例继续。
-- **文件读取次数**：前端测试已证明一次打开意图只调用一次定位入口；尚未在原生窗口中测量实际 IPC/磁盘读取次数。
+- **文件读取次数**：前端测试已证明一次打开意图只调用一次定位入口，原生窗口也验证了单次打开只产生一个文件标签和正确预览；未额外测量实际 IPC/磁盘读取次数。
 - **非 Windows 进程树运行时**：仅完成跨平台编译；当前环境没有可用的 Linux/macOS 运行时，未验证 Unix 进程组后代退出，不宣称全平台运行时验收。
 - **基线格式债务**：全仓 Go 格式零输出门槛仍受未修改 CRLF 文件影响；本轮只保证修改文件格式，不进行无关的大规模换行迁移。
 - 本轮未修改冻结事件字段、数据库迁移或授权边界，未合并回 `main`。后续关闭上述限制时应追加实际场景、目标平台及可重复证据。
