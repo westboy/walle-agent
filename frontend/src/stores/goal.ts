@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
-import { GoalService, type GoalDTO, type StartGoalInput } from '@/api'
+import { GoalService, type GoalBudgetInput, type GoalCriterionDTO, type GoalDTO, type StartGoalInput } from '@/api'
 
 /* Goal Store：当前会话的目标列表与运行态。
  * goal_progress 事件由 conversation store 转发到 applyProgress。 */
@@ -10,7 +10,16 @@ export const useGoalStore = defineStore('goal', () => {
   let listRequest = 0
 
   // goalId → 最新进度（事件驱动实时更新）
-  const progress = ref<Record<string, { turn: number; status: string; detail: string; inputTokens: number; outputTokens: number }>>({})
+  const progress = ref<Record<string, {
+    turn: number
+    status: string
+    detail: string
+    inputTokens: number
+    outputTokens: number
+    revision: number
+    stopReason: string
+    activeDurationMs: number
+  }>>({})
 
   async function load(conversationId: string) {
     if (conversationId !== activeConversationId.value) return
@@ -55,37 +64,109 @@ export const useGoalStore = defineStore('goal', () => {
     if (!activeConversationId.value) throw new Error('请先选择对话')
     const goal = goals.value.find((entry) => entry.id === goalId)
     if (!goal) throw new Error('目标不存在')
-    await GoalService.Confirm(activeConversationId.value, goalId, goal.revision)
-    await refreshActive()
+    try {
+      await GoalService.Confirm(activeConversationId.value, goalId, goal.revision)
+    } finally {
+      await refreshActive()
+    }
+  }
+
+  async function confirmCriteria(goalId: string) {
+    if (!activeConversationId.value) throw new Error('请先选择对话')
+    const goal = goals.value.find((entry) => entry.id === goalId)
+    if (!goal) throw new Error('目标不存在')
+    try {
+      await GoalService.ConfirmCriteria(activeConversationId.value, goalId, goal.revision)
+    } finally {
+      await refreshActive()
+    }
+  }
+
+  async function confirmCriterion(goalId: string, itemId: string) {
+    if (!activeConversationId.value) throw new Error('请先选择对话')
+    const goal = goals.value.find((entry) => entry.id === goalId)
+    if (!goal) throw new Error('目标不存在')
+    try {
+      await GoalService.ConfirmCriterion(activeConversationId.value, goalId, itemId, goal.revision)
+    } finally {
+      await refreshActive()
+    }
+  }
+
+  async function updateObjective(goalId: string, objective: string) {
+    if (!activeConversationId.value) throw new Error('请先选择对话')
+    const goal = goals.value.find((entry) => entry.id === goalId)
+    if (!goal) throw new Error('目标不存在')
+    try {
+      await GoalService.UpdateObjective(activeConversationId.value, goalId, goal.revision, objective)
+    } finally {
+      await refreshActive()
+    }
+  }
+
+  async function updateCriteria(goalId: string, items: GoalCriterionDTO[]) {
+    if (!activeConversationId.value) throw new Error('请先选择对话')
+    const goal = goals.value.find((entry) => entry.id === goalId)
+    if (!goal) throw new Error('目标不存在')
+    try {
+      await GoalService.UpdateCriteria(activeConversationId.value, goalId, goal.revision, items)
+    } finally {
+      await refreshActive()
+    }
+  }
+
+  async function updateBudget(goalId: string, budget: GoalBudgetInput) {
+    if (!activeConversationId.value) throw new Error('请先选择对话')
+    const goal = goals.value.find((entry) => entry.id === goalId)
+    if (!goal) throw new Error('目标不存在')
+    try {
+      await GoalService.UpdateBudget(activeConversationId.value, goalId, goal.revision, budget)
+    } finally {
+      await refreshActive()
+    }
   }
 
   async function refreshActive() {
     if (activeConversationId.value) await load(activeConversationId.value)
   }
 
-  // goal_progress 事件入口
+  // goal_progress 事件只用于触发回查，不直接改写目标事实。
   function applyProgress(ev: { conversationId: string; payload: any }) {
     const p = ev.payload
-    if (!p?.goalId) return
+    if (!p?.goalId || ev.conversationId !== activeConversationId.value) return
+    const goal = goals.value.find((entry) => entry.id === p.goalId)
+    if (goal && typeof p.revision === 'number' && p.revision < goal.revision) return
     progress.value[p.goalId] = {
       turn: p.turn ?? 0,
       status: p.status ?? '',
       detail: p.detail ?? '',
       inputTokens: p.inputTokens ?? 0,
       outputTokens: p.outputTokens ?? 0,
+      revision: p.revision ?? goal?.revision ?? 0,
+      stopReason: p.stopReason ?? '',
+      activeDurationMs: p.activeDurationMs ?? 0,
     }
-    const goal = goals.value.find((entry) => entry.id === p.goalId)
-    if (['awaiting_review', 'completed', 'failed', 'paused', 'blocked', 'cancelled'].includes(p.status)) {
-      if (goal) {
-        goal.status = p.status
-      } else if (ev.conversationId === activeConversationId.value) {
-        void refreshActive().catch(() => undefined)
-      }
-    }
+    void refreshActive().catch(() => undefined)
   }
 
   const activeGoal = () =>
     goals.value.find((g) => ['active', 'paused', 'blocked', 'awaiting_review'].includes(g.status))
 
-  return { goals, progress, selectConversation, start, pause, resume, cancel, confirm, applyProgress, activeGoal }
+  return {
+    goals,
+    progress,
+    selectConversation,
+    start,
+    pause,
+    resume,
+    cancel,
+    confirm,
+    confirmCriteria,
+    confirmCriterion,
+    updateObjective,
+    updateCriteria,
+    updateBudget,
+    applyProgress,
+    activeGoal,
+  }
 })

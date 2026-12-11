@@ -29,6 +29,8 @@ type GoalDTO struct {
 	Revision                 int64              `json:"revision"`
 	ActiveDurationMs         int64              `json:"activeDurationMs"`
 	MaxActiveDurationMin     int                `json:"maxActiveDurationMin,omitempty"`
+	JudgeDecision            string             `json:"judgeDecision"`
+	JudgeReason              string             `json:"judgeReason"`
 	PresetID                 string             `json:"presetId"`
 	ModelRef                 string             `json:"modelRef"`
 	MaxTurns                 int                `json:"maxTurns"`
@@ -374,6 +376,14 @@ func (s *GoalService) loadGoalDTO(ctx context.Context, goal *storage.Goal) (*Goa
 	evidence, err := repo.ListEvidence(ctx, goal.ID, goal.CriterionRevision)
 	if err != nil {
 		return nil, err
+	}
+	judgment, err := repo.LatestJudgment(ctx, goal.ID, goal.CriterionRevision)
+	if err != nil {
+		return nil, err
+	}
+	if judgment != nil {
+		dto.JudgeDecision = judgment.Decision
+		dto.JudgeReason = judgment.Reason
 	}
 	byCriterion := make(map[string][]GoalEvidenceDTO)
 	for _, item := range evidence {

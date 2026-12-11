@@ -1266,6 +1266,8 @@ export class GoalDTO {
     "revision": number;
     "activeDurationMs": number;
     "maxActiveDurationMin"?: number;
+    "judgeDecision": string;
+    "judgeReason": string;
     "presetId": string;
     "modelRef": string;
     "maxTurns": number;
@@ -1319,6 +1321,12 @@ export class GoalDTO {
         }
         if (!("activeDurationMs" in $$source)) {
             this["activeDurationMs"] = 0;
+        }
+        if (!("judgeDecision" in $$source)) {
+            this["judgeDecision"] = "";
+        }
+        if (!("judgeReason" in $$source)) {
+            this["judgeReason"] = "";
         }
         if (!("presetId" in $$source)) {
             this["presetId"] = "";

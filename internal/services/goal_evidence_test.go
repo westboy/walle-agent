@@ -45,6 +45,23 @@ func TestConfirmCriterionPersistsUserEvidenceAndChecksRevision(t *testing.T) {
 	}
 }
 
+func TestGoalDTOIncludesLatestJudgeReason(t *testing.T) {
+	fixture := newGoalServiceFixture(t)
+	goal := fixture.createGoal(fixture.conversation.ID, "request-judge-reason")
+	if err := fixture.goalRepo.EvidenceRepo().SaveJudgment(context.Background(), storage.GoalJudgment{
+		GoalID: goal.ID, CriterionRevision: goal.CriterionRevision, RunID: "run-1", Decision: "continue", Reason: "等待真实证据",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	goals, err := fixture.service.List(fixture.conversation.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(goals) != 1 || goals[0].JudgeReason != "等待真实证据" || goals[0].JudgeDecision != "continue" {
+		t.Fatalf("goal judge projection = %+v", goals)
+	}
+}
+
 func TestConfirmCriterionRejectsPendingOrWrongState(t *testing.T) {
 	fixture := newGoalServiceFixture(t)
 	goal := fixture.createGoal(fixture.conversation.ID, "request-confirm-pending")

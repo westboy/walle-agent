@@ -38,7 +38,7 @@
 
     <div class="chat-main" :class="{ 'is-narrow': narrow }">
       <div v-show="showChat" class="chat-column">
-      <GoalPanel :conversation-id="activeId" />
+      <GoalPanel :conversation-id="activeId" @view-run="onViewRun" />
       <main ref="chatBodyEl" class="chat-body" :class="{ 'is-empty': isEmpty, 'has-messages': !isEmpty }" @click="onChatReferenceClick">
       <!-- 空态：问候 + 输入卡整体居中 -->
       <template v-if="isEmpty">

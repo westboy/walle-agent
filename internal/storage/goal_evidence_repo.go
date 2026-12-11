@@ -278,6 +278,25 @@ func (r *GoalEvidenceRepo) ConfirmCriterion(ctx context.Context, goalID string, 
 	return tx.Commit()
 }
 
+// LatestJudgment 返回指定标准修订最近一次 Judge 结果。
+func (r *GoalEvidenceRepo) LatestJudgment(ctx context.Context, goalID string, criterionRevision int64) (*GoalJudgment, error) {
+	if goalID == "" || criterionRevision <= 0 {
+		return nil, nil
+	}
+	var judgment GoalJudgment
+	err := r.db.QueryRowContext(ctx, `SELECT goal_id, criterion_revision, run_id, decision, reason, created_at
+		FROM goal_judgments WHERE goal_id = ? AND criterion_revision = ?
+		ORDER BY created_at DESC, run_id DESC LIMIT 1`, goalID, criterionRevision).
+		Scan(&judgment.GoalID, &judgment.CriterionRevision, &judgment.RunID, &judgment.Decision, &judgment.Reason, &judgment.CreatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &judgment, nil
+}
+
 // SaveJudgment 保存或更新同一 Run 的 Judge 结果。
 func (r *GoalEvidenceRepo) SaveJudgment(ctx context.Context, judgment GoalJudgment) error {
 	if judgment.GoalID == "" || judgment.CriterionRevision <= 0 || judgment.RunID == "" || judgment.Reason == "" {
