@@ -34,7 +34,7 @@ func newGoalServiceFixture(t *testing.T, judges ...agent.JudgeFunc) *goalService
 			Items: []storage.GoalCriterionItem{{ID: "criterion-1", Text: "测试通过", Required: true, Status: "pending"}},
 		}, nil
 	}))
-	fixture := &goalServiceFixture{planServiceFixture: base, t: t, service: NewGoalService(engine, repo), goalRepo: repo, blockModel: blockModel}
+	fixture := &goalServiceFixture{planServiceFixture: base, t: t, service: NewGoalServiceWithAdmission(base.engine, engine, repo, storage.NewConversationRepo(base.db), base.resolver, base.toolReg, base.providerRepo), goalRepo: repo, blockModel: blockModel}
 	t.Cleanup(func() {
 		goals, _ := repo.ListByConversation(context.Background(), base.conversation.ID)
 		for _, goal := range goals {

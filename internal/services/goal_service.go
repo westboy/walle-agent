@@ -93,6 +93,7 @@ type GoalService struct {
 	goalEngine *agent.GoalEngine
 	goalRepo   *storage.GoalRepo
 	lifecycle  *lifecycle.Manager
+	admission  *goalAdmissionDeps
 }
 
 // NewGoalService 创建 GoalService。
@@ -143,8 +144,16 @@ func (s *GoalService) Start(in StartGoalInput) (*GoalDTO, error) {
 		activeMinutes = 30
 	}
 	budget.MaxActiveDurationMs = int64(activeMinutes) * 60 * 1000
-	goal, err := s.goalEngine.StartWithOptions(op.Context, conversationID, in.Objective, criterion, budget,
-		agent.GoalOptions{PresetID: in.PresetID, ModelRef: in.ModelRef, ApprovalMode: tools.PermissionMode(in.ApprovalMode), RequestID: requestID})
+	options := agent.GoalOptions{PresetID: in.PresetID, ModelRef: in.ModelRef, ApprovalMode: tools.PermissionMode(in.ApprovalMode), RequestID: requestID}
+	var snapshot *agent.GoalExecutionSnapshot
+	if s.admission != nil {
+		snapshot, err = s.snapshotForStart(op.Context, conversationID, options)
+		if err != nil {
+			return nil, err
+		}
+		options.ExecutionSnapshot = snapshot
+	}
+	goal, err := s.goalEngine.StartWithOptions(op.Context, conversationID, in.Objective, criterion, budget, options)
 	if err != nil {
 		if existing, lookupErr := s.goalRepo.GetByRequest(op.Context, conversationID, requestID); lookupErr == nil {
 			return s.loadGoalDTO(op.Context, existing)
@@ -310,8 +319,20 @@ func (s *GoalService) Resume(conversationID, goalID string) error {
 		return err
 	}
 	defer op.Done()
-	if _, err := s.authorizeGoal(op.Context, conversationID, goalID); err != nil {
+	goal, err := s.authorizeGoal(op.Context, conversationID, goalID)
+	if err != nil {
 		return err
+	}
+	if goal.SchemaVersion == 2 && s.admission != nil {
+		if _, err := s.resumeAdmission(op.Context, goal); err != nil {
+			reason := "permission_changed"
+			var admissionErr *GoalAdmissionError
+			if errors.As(err, &admissionErr) {
+				reason = admissionErr.Reason
+			}
+			_ = s.goalEngine.BlockGoal(op.Context, goal, reason, err.Error())
+			return err
+		}
 	}
 	return s.goalEngine.Resume(op.Context, goalID)
 }

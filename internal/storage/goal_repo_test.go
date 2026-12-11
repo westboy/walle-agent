@@ -81,6 +81,57 @@ func TestGoalGetOwnedScopesConversation(t *testing.T) {
 	}
 }
 
+func TestGoalV2RecoverInterruptedUsesHeartbeat(t *testing.T) {
+	ctx := context.Background()
+	db := newTestDB(t)
+	conversation := &Conversation{Title: "recover-v2"}
+	if err := NewConversationRepo(db).Create(ctx, conversation); err != nil {
+		t.Fatal(err)
+	}
+	started := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	heartbeat := started.Add(5 * time.Minute)
+	goal := &Goal{
+		ConversationID: conversation.ID, Objective: "恢复 v2", Status: GoalActive, RequestID: "request-recover",
+		ActiveStartedAt: &started, ActiveHeartbeatAt: &heartbeat, ActiveDurationMs: int64(time.Minute / time.Millisecond),
+	}
+	if err := NewGoalRepo(db).CreateV2WithCriteria(ctx, goal, GoalCriterionSet{Revision: 1, Source: "agent", Items: []GoalCriterionItem{{ID: "criterion-1", Text: "done"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewGoalRepo(db).RecoverInterrupted(ctx); err != nil {
+		t.Fatal(err)
+	}
+	got, err := NewGoalRepo(db).Get(ctx, goal.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != GoalPaused || got.StopReason != "process_interrupted" || got.ActiveStartedAt != nil || got.ActiveDurationMs != int64((6*time.Minute)/time.Millisecond) || got.Revision != 1 {
+		t.Fatalf("recovered v2 goal = %+v", got)
+	}
+}
+
+func TestGoalV1RecoverInterruptedKeepsLegacySemantics(t *testing.T) {
+	ctx := context.Background()
+	db := newTestDB(t)
+	conversation := &Conversation{Title: "recover-v1"}
+	if err := NewConversationRepo(db).Create(ctx, conversation); err != nil {
+		t.Fatal(err)
+	}
+	goal := &Goal{ConversationID: conversation.ID, Objective: "恢复 v1", Status: GoalActive}
+	if err := NewGoalRepo(db).Create(ctx, goal); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewGoalRepo(db).RecoverInterrupted(ctx); err != nil {
+		t.Fatal(err)
+	}
+	got, err := NewGoalRepo(db).Get(ctx, goal.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != GoalPaused || got.StopReason != "" || got.ActiveDurationMs != 0 || got.Revision != 0 {
+		t.Fatalf("recovered v1 goal = %+v", got)
+	}
+}
+
 func TestGoalV2MigrationBackfillsLegacyGoal(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()

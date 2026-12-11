@@ -33,15 +33,22 @@ type GoalBudget struct {
 
 // GoalOptions 固定目标各轮使用的模型、预设和审批档位，避免执行范围变化。
 type GoalOptions struct {
-	ModelRef     string
-	PresetID     string
-	ApprovalMode tools.PermissionMode
-	RequestID    string
+	ModelRef          string
+	PresetID          string
+	ApprovalMode      tools.PermissionMode
+	RequestID         string
+	ExecutionSnapshot *GoalExecutionSnapshot
 }
 
 type goalExecution struct {
-	ModelRef string  `json:"modelRef"`
-	Preset   *Preset `json:"preset"`
+	ModelRef       string          `json:"modelRef"`
+	Preset         *Preset         `json:"preset"`
+	EndpointID     string          `json:"endpointId"`
+	PresetID       string          `json:"presetId"`
+	PermissionMode string          `json:"permissionMode"`
+	WorkspacePath  string          `json:"workspacePath"`
+	WorkspaceMode  string          `json:"workspaceMode"`
+	ToolsJSON      json.RawMessage `json:"toolsJson"`
 }
 
 // DefaultGoalBudget 返回默认预算。
@@ -111,6 +118,14 @@ func (g *GoalEngine) SetGoalClock(clock GoalClock) {
 	if clock != nil {
 		g.clock = clock
 	}
+}
+
+// HasActiveRun 返回目标循环是否仍在运行。
+func (g *GoalEngine) HasActiveRun(goalID string) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	_, ok := g.running[goalID]
+	return ok
 }
 
 // Start 创建目标并启动循环（异步）。
@@ -276,7 +291,17 @@ func (g *GoalEngine) resolveExecution(ctx context.Context, conversationID string
 	if _, _, err := ParseModelRef(options.ModelRef); err != nil {
 		return goalExecution{}, err
 	}
-	return goalExecution{ModelRef: options.ModelRef, Preset: preset}, nil
+	snapshot := GoalExecutionSnapshot{ModelRef: options.ModelRef, PresetID: preset.ID, PermissionMode: string(preset.PermissionMode)}
+	if options.ExecutionSnapshot != nil {
+		snapshot = *options.ExecutionSnapshot
+		snapshot.ModelRef = options.ModelRef
+		snapshot.PresetID = preset.ID
+		snapshot.PermissionMode = string(preset.PermissionMode)
+	}
+	return goalExecution{
+		ModelRef: options.ModelRef, Preset: preset, EndpointID: snapshot.EndpointID, PresetID: snapshot.PresetID,
+		PermissionMode: snapshot.PermissionMode, WorkspacePath: snapshot.WorkspacePath, WorkspaceMode: snapshot.WorkspaceMode, ToolsJSON: snapshot.ToolsJSON,
+	}, nil
 }
 
 func (g *GoalEngine) startLoop(goal *storage.Goal, execution goalExecution) {
@@ -420,6 +445,11 @@ func (g *GoalEngine) ConfirmCriterion(ctx context.Context, goal *storage.Goal, i
 		return fmt.Errorf("目标状态为 %s，无法确认标准项", goal.Status)
 	}
 	return g.goalRepo.EvidenceRepo().ConfirmCriterion(ctx, goal.ID, goal.CriterionRevision, itemID, goal.Revision)
+}
+
+// BlockGoal 以可判定停因阻断目标，供恢复准入失败使用。
+func (g *GoalEngine) BlockGoal(ctx context.Context, goal *storage.Goal, reason, detail string) error {
+	return g.transitionGoal(ctx, goal, storage.GoalBlocked, detail, g.loadProgress(goal), reason)
 }
 
 // ConfirmCriteria 确认当前候选标准并保持暂停，等待用户显式继续。

@@ -223,8 +223,7 @@ func (r *GoalRepo) ListActive(ctx context.Context) ([]Goal, error) {
 	return out, rows.Err()
 }
 
-// RecoverInterrupted 将失去执行者的活动目标转为 paused，并保留累计进度。
-// 原截止时间由创建时间和预算决定，不因恢复而延长。
+// RecoverInterrupted 将失去执行者的活动目标转为 paused；v2 只累计到心跳。
 func (r *GoalRepo) RecoverInterrupted(ctx context.Context) (int64, error) {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -232,18 +231,23 @@ func (r *GoalRepo) RecoverInterrupted(ctx context.Context) (int64, error) {
 	}
 	defer tx.Rollback()
 
-	rows, err := tx.QueryContext(ctx, `SELECT id, progress_json FROM goals WHERE status = ?`, GoalActive)
+	rows, err := tx.QueryContext(ctx, `SELECT id, progress_json, schema_version, active_duration_ms, active_started_at, active_heartbeat_at
+		FROM goals WHERE status = ?`, GoalActive)
 	if err != nil {
 		return 0, err
 	}
 	type interruptedGoal struct {
-		id       string
-		progress string
+		id                string
+		progress          string
+		schemaVersion     int
+		activeDurationMs  int64
+		activeStartedAt   sql.NullTime
+		activeHeartbeatAt sql.NullTime
 	}
 	var goals []interruptedGoal
 	for rows.Next() {
 		var goal interruptedGoal
-		if err := rows.Scan(&goal.id, &goal.progress); err != nil {
+		if err := rows.Scan(&goal.id, &goal.progress, &goal.schemaVersion, &goal.activeDurationMs, &goal.activeStartedAt, &goal.activeHeartbeatAt); err != nil {
 			rows.Close()
 			return 0, err
 		}
@@ -271,8 +275,28 @@ func (r *GoalRepo) RecoverInterrupted(ctx context.Context) (int64, error) {
 		if err != nil {
 			return 0, fmt.Errorf("encode goal %s progress: %w", goal.id, err)
 		}
+		if goal.schemaVersion == 2 {
+			activeDurationMs := goal.activeDurationMs
+			if goal.activeStartedAt.Valid && goal.activeHeartbeatAt.Valid {
+				if delta := goal.activeHeartbeatAt.Time.Sub(goal.activeStartedAt.Time); delta > 0 {
+					activeDurationMs += delta.Milliseconds()
+				}
+			}
+			res, err := tx.ExecContext(ctx, `UPDATE goals SET status = ?, stop_reason = ?, progress_json = ?,
+				active_duration_ms = ?, active_started_at = NULL, active_heartbeat_at = ?, revision = revision + 1, updated_at = CURRENT_TIMESTAMP
+				WHERE id = ? AND status = ? AND schema_version = 2`, GoalPaused, "process_interrupted", string(payload), activeDurationMs, goal.activeHeartbeatAt, goal.id, GoalActive)
+			if err != nil {
+				return 0, err
+			}
+			n, err := res.RowsAffected()
+			if err != nil {
+				return 0, err
+			}
+			recovered += n
+			continue
+		}
 		res, err := tx.ExecContext(ctx, `UPDATE goals SET status = ?, progress_json = ?, updated_at = CURRENT_TIMESTAMP
-			WHERE id = ? AND status = ?`, GoalPaused, string(payload), goal.id, GoalActive)
+			WHERE id = ? AND status = ? AND schema_version = 1`, GoalPaused, string(payload), goal.id, GoalActive)
 		if err != nil {
 			return 0, err
 		}

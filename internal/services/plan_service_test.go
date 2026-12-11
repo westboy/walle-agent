@@ -136,6 +136,9 @@ type planServiceFixture struct {
 	model        *planServiceModel
 	workspace    string
 	conversation *storage.Conversation
+	resolver     *workspace.Resolver
+	toolReg      *tools.Registry
+	providerRepo *storage.ProviderRepo
 }
 
 func newPlanServiceFixture(t *testing.T, fakeModel *planServiceModel) *planServiceFixture {
@@ -190,7 +193,7 @@ func newPlanServiceFixture(t *testing.T, fakeModel *planServiceModel) *planServi
 		ModelFactory: func(string, string) (model.ToolCallingChatModel, error) { return fakeModel, nil },
 	})
 	service := NewPlanService(engine, planRepo, runRepo, convRepo, workspace.NewResolver(convRepo, t.TempDir()), toolReg, providerRepo, bus)
-	return &planServiceFixture{service: service, engine: engine, db: db, planRepo: planRepo, runRepo: runRepo, msgRepo: msgRepo, bus: bus, model: fakeModel, workspace: workspaceDir, conversation: conversation}
+	return &planServiceFixture{service: service, engine: engine, db: db, planRepo: planRepo, runRepo: runRepo, msgRepo: msgRepo, bus: bus, model: fakeModel, workspace: workspaceDir, conversation: conversation, resolver: workspace.NewResolver(convRepo, t.TempDir()), toolReg: toolReg, providerRepo: providerRepo}
 }
 
 func TestPlanServiceGenerateConfirmAndRepeat(t *testing.T) {
