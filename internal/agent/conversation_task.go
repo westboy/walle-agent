@@ -105,7 +105,7 @@ func TaskWorkspaceIdentity(path string) (string, error) {
 	return taskDirectoryIdentity(path)
 }
 
-// RecheckTaskWorkspace restores eligibility only if the saved directory and its evidence still match.
+// RecheckTaskWorkspace verifies the saved directory and evidence, then adopts the current workspace baseline.
 // It neither reserves a new Run nor dispatches model, tool, or hook execution.
 func (e *Engine) RecheckTaskWorkspace(ctx context.Context, conversationID, taskID string, expectedRevision int64) (*storage.ConversationTask, error) {
 	if e.taskRepo == nil || e.resolver == nil {
@@ -137,10 +137,18 @@ func (e *Engine) RecheckTaskWorkspace(ctx context.Context, conversationID, taskI
 	if err := verifyTaskEvidence(ctx, current.Path, &storage.TaskResumeFacts{Operations: view.Operations}); err != nil {
 		return nil, err
 	}
-	if err := verifyTaskBaseline(ctx, current.Path, checkpoint, view.Operations); err != nil {
-		return nil, err
+	var checkpointInput *storage.TaskCheckpointInput
+	if current.Path != "" {
+		baselineDigest, err := taskBaselineDigest(ctx, current.Path, checkpoint.OperationIDs, view.Operations)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %v", errTaskScopeChanged, err)
+		}
+		checkpointInput = &storage.TaskCheckpointInput{
+			Step: "scope_rechecked", Summary: "已按当前工作区重新核对并更新基线",
+			OperationIDs: checkpoint.OperationIDs, BaselineDigest: baselineDigest,
+		}
 	}
-	return e.taskRepo.ResolveScopeReview(ctx, conversationID, taskID, expectedRevision)
+	return e.taskRepo.ResolveScopeReview(ctx, conversationID, taskID, expectedRevision, checkpointInput)
 }
 
 func classifyTaskFailure(code string, err error, goalBudget bool) (storage.RunStopReason, storage.RunFailureCode) {

@@ -41,7 +41,8 @@
         :key="action"
         size="tiny"
         :type="action === 'continue' ? 'primary' : undefined"
-        :disabled="!!acting"
+        :disabled="!!acting || !!submitting"
+        :loading="submitting === task.id && action === 'recheck'"
         @click="runAction(task, action)"
       >{{ actionLabel(action) }}</n-button>
     </div>
@@ -62,7 +63,7 @@ import {
 } from '@/composables/taskPresentation'
 import { toolDisplayName } from '@/composables/toolPresentation'
 
-const props = defineProps<{ conversationId: string | null }>()
+const props = defineProps<{ conversationId: string | null; submitting?: string }>()
 const emit = defineEmits<{ (e: 'task-action', action: TaskAction, task: ConversationTaskDTO): void }>()
 const store = useConversationTasksStore()
 const message = useMessage()
@@ -101,7 +102,7 @@ function ensureCurrent(task: ConversationTaskDTO): boolean {
 }
 
 function runAction(task: ConversationTaskDTO, action: TaskAction): void {
-  if (acting.value || !ensureCurrent(task)) return
+  if (acting.value || props.submitting || !ensureCurrent(task)) return
   emit('task-action', action, task)
 }
 

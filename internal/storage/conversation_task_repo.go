@@ -302,8 +302,8 @@ func createConversationTask(ctx context.Context, tx *sql.Tx, run *Run, source, s
 	return queryTask(ctx, tx, `t.id = ?`, id)
 }
 
-// ResolveScopeReview publishes a successfully verified scope without rebinding the task.
-func (r *ConversationTaskRepo) ResolveScopeReview(ctx context.Context, conversationID, taskID string, expectedRevision int64) (*ConversationTask, error) {
+// ResolveScopeReview publishes a successfully verified scope and optionally advances its baseline.
+func (r *ConversationTaskRepo) ResolveScopeReview(ctx context.Context, conversationID, taskID string, expectedRevision int64, checkpointInput *TaskCheckpointInput) (*ConversationTask, error) {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
@@ -324,6 +324,11 @@ func (r *ConversationTaskRepo) ResolveScopeReview(ctx context.Context, conversat
 		return nil, ErrTaskNeedsReview
 	}
 	now := time.Now().UTC()
+	if checkpointInput != nil {
+		if _, err := writeTaskCheckpoint(ctx, tx, task, task.LatestRunID, *checkpointInput, now); err != nil {
+			return nil, err
+		}
+	}
 	if _, err := tx.ExecContext(ctx, `UPDATE conversation_tasks SET state = ?, stop_reason = '', revision = revision + 1, updated_at = ? WHERE id = ?`,
 		ConversationTaskReady, now, taskID); err != nil {
 		return nil, err
