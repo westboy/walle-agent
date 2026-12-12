@@ -35,7 +35,8 @@ func TestServicesRejectWhenStopping(t *testing.T) {
 		{name: "skill enable", call: func() error { return (&SkillService{lifecycle: manager}).SetEnabled("s", true) }},
 		{name: "plugin enable", call: func() error { return (&PluginService{lifecycle: manager}).SetPluginEnabled("p", true) }},
 		{name: "file list", call: func() error { _, err := (&FileService{lifecycle: manager}).ListDirectory("c", "."); return err }},
-		{name: "file open workspace", call: func() error { return (&FileService{lifecycle: manager}).OpenWorkspaceTarget("c", "zed") }},
+		{name: "file external apps", call: func() error { _, err := (&FileService{lifecycle: manager}).GetWorkspaceExternalApps("c"); return err }},
+		{name: "file open workspace", call: func() error { return (&FileService{lifecycle: manager}).OpenWorkspaceTarget("c", "editor") }},
 		{name: "file git changes", call: func() error { _, err := (&FileService{lifecycle: manager}).GitChanges("c"); return err }},
 		{name: "usage prices", call: func() error { _, err := (&UsageService{lifecycle: manager}).ListPrices(); return err }},
 		{name: "usage summary", call: func() error {

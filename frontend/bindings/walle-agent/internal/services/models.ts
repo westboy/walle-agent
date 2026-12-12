@@ -4258,6 +4258,34 @@ export class UsageSummaryDTO {
     }
 }
 
+/**
+ * WorkspaceExternalAppsDTO 描述系统当前注册的默认文本编辑器与终端。
+ */
+export class WorkspaceExternalAppsDTO {
+    "editor": string;
+    "terminal": string;
+
+    /** Creates a new WorkspaceExternalAppsDTO instance. */
+    constructor($$source: Partial<WorkspaceExternalAppsDTO> = {}) {
+        if (!("editor" in $$source)) {
+            this["editor"] = "";
+        }
+        if (!("terminal" in $$source)) {
+            this["terminal"] = "";
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new WorkspaceExternalAppsDTO instance from a string or object.
+     */
+    static createFrom($$source: any = {}): WorkspaceExternalAppsDTO {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new WorkspaceExternalAppsDTO($$parsedSource as Partial<WorkspaceExternalAppsDTO>);
+    }
+}
+
 // Private type creation functions
 const $$createType0 = ArtifactDTO.createFrom;
 const $$createType1 = ArtifactVersionDTO.createFrom;

@@ -61,6 +61,7 @@ export {
   type GitChangeDTO,
   type GitChangesDTO,
   type GitDiffDTO,
+  type WorkspaceExternalAppsDTO,
   type RunDetailDTO,
   type RunValidationDTO,
   type RunFileDTO,

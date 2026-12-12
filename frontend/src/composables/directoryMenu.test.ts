@@ -11,33 +11,43 @@ vi.mock('@/api', () => ({
 }))
 
 describe('directory menu', () => {
-  it('shows the Windows external tools in the reference order', () => {
-    const options = directoryMenuOptions('windows', true)
+  it('shows registered editor and terminal labels in the reference order', () => {
+    const options = directoryMenuOptions('windows', true, {
+      editor: 'Visual Studio Code',
+      terminal: 'Windows Terminal',
+    })
     expect(options.map((option) => option.key)).toEqual([
-      'zed', 'explorer', 'terminal', 'git_bash', 'divider', 'copy_path',
+      'editor', 'explorer', 'terminal', 'git_bash', 'divider', 'copy_path',
     ])
+    expect(options.find((option) => option.key === 'editor')?.label).toBe('Visual Studio Code')
     expect(options.find((option) => option.key === 'explorer')?.label).toBe('File Explorer')
+    expect(options.find((option) => option.key === 'terminal')?.label).toBe('Windows Terminal')
     expect(options.find((option) => option.key === 'git_bash')?.label).toBe('Git Bash')
   })
 
+  it('hides editor and terminal entries when the system has no registered app', () => {
+    const options = directoryMenuOptions('windows', true, { editor: '', terminal: '' })
+    expect(options.map((option) => option.key)).toEqual(['explorer', 'git_bash', 'divider', 'copy_path'])
+  })
+
   it('uses native labels and omits Git Bash outside Windows', () => {
-    expect(directoryMenuOptions('mac', true).map((option) => option.key)).not.toContain('git_bash')
-    expect(directoryMenuOptions('mac', true).find((option) => option.key === 'explorer')?.label).toBe('Finder')
-    expect(directoryMenuOptions('linux', true).map((option) => option.key)).not.toContain('git_bash')
-    expect(directoryMenuOptions('linux', true).find((option) => option.key === 'terminal')?.label).toBe('终端')
+    expect(directoryMenuOptions('mac', true, { editor: 'TextEdit', terminal: 'Terminal' }).map((option) => option.key)).not.toContain('git_bash')
+    expect(directoryMenuOptions('mac', true, { editor: 'TextEdit', terminal: 'Terminal' }).find((option) => option.key === 'explorer')?.label).toBe('Finder')
+    expect(directoryMenuOptions('linux', true, { editor: 'Text Editor', terminal: 'xterm' }).map((option) => option.key)).not.toContain('git_bash')
+    expect(directoryMenuOptions('linux', true, { editor: 'Text Editor', terminal: 'xterm' }).find((option) => option.key === 'terminal')?.label).toBe('xterm')
   })
 
   it('disables every action when the conversation has no workspace', () => {
-    const options = directoryMenuOptions('windows', false)
+    const options = directoryMenuOptions('windows', false, { editor: 'Visual Studio Code', terminal: 'Windows Terminal' })
     expect(options.filter((option) => option.type !== 'divider').every((option) => option.disabled)).toBe(true)
   })
 
   it('opens external tools through the workspace-scoped service', async () => {
-    await executeDirectoryMenuAction('zed', 'conversation-1', 'F:/workspace', {
+    await executeDirectoryMenuAction('editor', 'conversation-1', 'F:/workspace', {
       openTarget: FileService.OpenWorkspaceTarget,
       writeClipboard: vi.fn(),
     })
-    expect(FileService.OpenWorkspaceTarget).toHaveBeenCalledWith('conversation-1', 'zed')
+    expect(FileService.OpenWorkspaceTarget).toHaveBeenCalledWith('conversation-1', 'editor')
   })
 
   it('copies the exact workspace path without opening an external tool', async () => {

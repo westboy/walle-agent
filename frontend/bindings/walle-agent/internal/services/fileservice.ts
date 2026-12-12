@@ -15,11 +15,20 @@ import { Call as $Call, CancellablePromise as $CancellablePromise, Create as $Cr
 import * as $models from "./models.js";
 
 /**
+ * GetWorkspaceExternalApps 返回当前系统注册的默认文本编辑器和终端名称。
+ */
+export function GetWorkspaceExternalApps(conversationID: string): $CancellablePromise<$models.WorkspaceExternalAppsDTO | null> {
+    return $Call.ByID(1028736522, conversationID).then(($result: any) => {
+        return $$createType1($result);
+    });
+}
+
+/**
  * GitChanges 返回会话有效根范围内的当前 Git 变更。
  */
 export function GitChanges(conversationID: string): $CancellablePromise<$models.GitChangesDTO> {
     return $Call.ByID(1905953281, conversationID).then(($result: any) => {
-        return $$createType0($result);
+        return $$createType2($result);
     });
 }
 
@@ -28,7 +37,7 @@ export function GitChanges(conversationID: string): $CancellablePromise<$models.
  */
 export function ListDirectory(conversationID: string, path: string): $CancellablePromise<$models.FileEntryDTO[]> {
     return $Call.ByID(3725020683, conversationID, path).then(($result: any) => {
-        return $$createType2($result);
+        return $$createType4($result);
     });
 }
 
@@ -44,7 +53,7 @@ export function OpenWorkspaceTarget(conversationID: string, target: string): $Ca
  */
 export function ReadDiff(conversationID: string, category: string, path: string, offset: number, limit: number): $CancellablePromise<$models.GitDiffDTO> {
     return $Call.ByID(4207760211, conversationID, category, path, offset, limit).then(($result: any) => {
-        return $$createType3($result);
+        return $$createType5($result);
     });
 }
 
@@ -53,7 +62,7 @@ export function ReadDiff(conversationID: string, category: string, path: string,
  */
 export function ReadFile(conversationID: string, path: string, offset: number, limit: number): $CancellablePromise<$models.FileContentDTO> {
     return $Call.ByID(1479682530, conversationID, path, offset, limit).then(($result: any) => {
-        return $$createType4($result);
+        return $$createType6($result);
     });
 }
 
@@ -62,13 +71,15 @@ export function ReadFile(conversationID: string, path: string, offset: number, l
  */
 export function SearchFiles(conversationID: string, query: string): $CancellablePromise<$models.FileEntryDTO[]> {
     return $Call.ByID(1523223547, conversationID, query).then(($result: any) => {
-        return $$createType2($result);
+        return $$createType4($result);
     });
 }
 
 // Private type creation functions
-const $$createType0 = $models.GitChangesDTO.createFrom;
-const $$createType1 = $models.FileEntryDTO.createFrom;
-const $$createType2 = $Create.Array($$createType1);
-const $$createType3 = $models.GitDiffDTO.createFrom;
-const $$createType4 = $models.FileContentDTO.createFrom;
+const $$createType0 = $models.WorkspaceExternalAppsDTO.createFrom;
+const $$createType1 = $Create.Nullable($$createType0);
+const $$createType2 = $models.GitChangesDTO.createFrom;
+const $$createType3 = $models.FileEntryDTO.createFrom;
+const $$createType4 = $Create.Array($$createType3);
+const $$createType5 = $models.GitDiffDTO.createFrom;
+const $$createType6 = $models.FileContentDTO.createFrom;

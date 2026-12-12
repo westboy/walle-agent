@@ -1,8 +1,13 @@
 import { FileService } from '@/api'
 
 export type DirectoryPlatform = 'windows' | 'mac' | 'linux' | 'other'
-export type DirectoryExternalTarget = 'zed' | 'explorer' | 'terminal' | 'git_bash'
+export type DirectoryExternalTarget = 'editor' | 'explorer' | 'terminal' | 'git_bash'
 export type DirectoryMenuAction = DirectoryExternalTarget | 'copy_path'
+
+export interface DirectoryExternalApps {
+  editor?: string
+  terminal?: string
+}
 
 export interface DirectoryMenuOption {
   key: DirectoryMenuAction | 'divider'
@@ -17,15 +22,19 @@ interface DirectoryActionDependencies {
   writeClipboard: (text: string) => Promise<void>
 }
 
-export function directoryMenuOptions(platform: DirectoryPlatform, hasWorkspace: boolean): DirectoryMenuOption[] {
+export function directoryMenuOptions(
+  platform: DirectoryPlatform,
+  hasWorkspace: boolean,
+  apps?: DirectoryExternalApps | null,
+): DirectoryMenuOption[] {
   const disabled = !hasWorkspace
   const explorerLabel = platform === 'windows' ? 'File Explorer' : platform === 'mac' ? 'Finder' : '文件管理器'
-  const terminalLabel = platform === 'windows' ? 'Terminal' : '终端'
-  const options: DirectoryMenuOption[] = [
-    { key: 'zed', label: 'Zed', icon: 'file-code', disabled },
-    { key: 'explorer', label: explorerLabel, icon: 'folder', disabled },
-    { key: 'terminal', label: terminalLabel, icon: 'terminal', disabled },
-  ]
+  const editorLabel = apps ? apps.editor?.trim() : '默认编辑器'
+  const terminalLabel = apps ? apps.terminal?.trim() : '默认终端'
+  const options: DirectoryMenuOption[] = []
+  if (editorLabel) options.push({ key: 'editor', label: editorLabel, icon: 'file-code', disabled })
+  options.push({ key: 'explorer', label: explorerLabel, icon: 'folder', disabled })
+  if (terminalLabel) options.push({ key: 'terminal', label: terminalLabel, icon: 'terminal', disabled })
   if (platform === 'windows') options.push({ key: 'git_bash', label: 'Git Bash', icon: 'git', disabled })
   options.push(
     { key: 'divider', type: 'divider' },
@@ -35,7 +44,7 @@ export function directoryMenuOptions(platform: DirectoryPlatform, hasWorkspace: 
 }
 
 export function isDirectoryMenuAction(value: string | number): value is DirectoryMenuAction {
-  return ['zed', 'explorer', 'terminal', 'git_bash', 'copy_path'].includes(String(value))
+  return ['editor', 'explorer', 'terminal', 'git_bash', 'copy_path'].includes(String(value))
 }
 
 export async function executeDirectoryMenuAction(

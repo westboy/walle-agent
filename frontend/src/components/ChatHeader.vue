@@ -70,7 +70,7 @@
 <script setup lang="ts">
 import { computed, h, ref, watch } from 'vue'
 import { useMessage } from 'naive-ui'
-import { System } from '@/api'
+import { FileService, System, type WorkspaceExternalAppsDTO } from '@/api'
 import {
   copyDirectoryPath,
   directoryMenuOptions,
@@ -102,10 +102,28 @@ const emit = defineEmits<{ (e: 'toggle-workspace'): void }>()
 const message = useMessage()
 const workspaceToggleEl = ref<HTMLButtonElement>()
 const directoryMenuOpen = ref(false)
+const externalApps = ref<WorkspaceExternalAppsDTO | null>(null)
+let externalAppsRequest = 0
 const platform: DirectoryPlatform = System.IsWindows() ? 'windows' : System.IsMac() ? 'mac' : System.IsLinux() ? 'linux' : 'other'
-const directoryOptions = computed(() => directoryMenuOptions(platform, !!props.directoryPath))
+const directoryOptions = computed(() => directoryMenuOptions(platform, !!props.directoryPath, externalApps.value))
 
-watch(() => props.conversationId, () => { directoryMenuOpen.value = false })
+watch(() => props.conversationId, () => {
+  directoryMenuOpen.value = false
+  externalApps.value = null
+  externalAppsRequest += 1
+})
+watch(directoryMenuOpen, async (open) => {
+  if (!open || !props.conversationId || !props.directoryPath) return
+  const request = ++externalAppsRequest
+  try {
+    const apps = await FileService.GetWorkspaceExternalApps(props.conversationId)
+    if (request === externalAppsRequest) externalApps.value = apps ?? { editor: '', terminal: '' }
+  } catch (cause: unknown) {
+    if (request !== externalAppsRequest) return
+    externalApps.value = { editor: '', terminal: '' }
+    message.error(cause instanceof Error ? cause.message : '读取系统默认应用失败')
+  }
+})
 
 function renderDirectoryIcon(option: DirectoryMenuOption) {
   return h(Icon, { name: option.icon ?? 'dots' })
