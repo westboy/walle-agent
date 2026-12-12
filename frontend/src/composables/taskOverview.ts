@@ -1,5 +1,7 @@
-import type { ConversationTaskDTO, MessageDTO, RunDetailDTO } from '@/api'
+import type { ConversationTaskDTO, MessageDTO, RunDetailDTO, RunWorkItemDTO } from '@/api'
 import type { SubagentState } from '@/stores/conversation'
+import type { RunMetricsSnapshot } from '@/stores/runMetrics'
+import { executionDuration, isMeasured } from './observabilityFormat'
 
 export type TaskOverviewResult =
   | {
@@ -22,11 +24,31 @@ export function taskOverviewRunId(task?: ConversationTaskDTO): string {
   return task?.activeRunId || task?.lastRunId || ''
 }
 
+export function taskOverviewElapsedLabel(metrics: RunMetricsSnapshot | null | undefined, nowMs: number): string {
+  if (!metrics) return ''
+  const elapsedMs = metrics.running && isMeasured(metrics.startedAtMs)
+    ? Math.max(metrics.elapsedMs ?? 0, nowMs - metrics.startedAtMs)
+    : metrics.elapsedMs
+  const duration = executionDuration(elapsedMs)
+  return duration ? `${metrics.running ? '已用时' : '用时'} ${duration}` : ''
+}
+
 export function taskOverviewCurrentActivity(task?: ConversationTaskDTO): string {
   if (!task || task.recovery.kind !== 'active') return ''
   const item = task.workItems?.find((entry) => entry.status === 'in_progress')
   if (!item) return ''
   return item.activeForm.trim() || item.subject.trim()
+}
+
+export function taskOverviewComposerLabel(task?: ConversationTaskDTO): string {
+  if (!task?.activeRunId || !['pending', 'running', 'waiting_approval'].includes(task.status)) return ''
+  return taskOverviewCurrentActivity(task) || '正在执行任务'
+}
+
+export function workItemDescription(item: RunWorkItemDTO, compact = false, showActiveForm = true): string {
+  if (compact) return ''
+  if (showActiveForm && item.status === 'in_progress' && item.activeForm && item.activeForm !== item.subject) return item.activeForm
+  return item.description === item.subject ? '' : item.description
 }
 
 export function taskOverviewResults(detail?: RunDetailDTO | null): TaskOverviewResult[] {

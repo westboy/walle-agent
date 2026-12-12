@@ -11,7 +11,7 @@
         <span
           v-if="conversationId"
           class="chat-status"
-          :class="`is-${statusType || 'default'}`"
+          :class="[`is-${statusType || 'default'}`, { 'is-active': statusActive }]"
           role="status"
           :title="statusLabel || '就绪'"
         >
@@ -93,6 +93,7 @@ const props = defineProps<{
   conversationId: string | null
   statusLabel?: string
   statusType?: 'info' | 'warning' | 'error' | 'success' | 'default'
+  statusActive?: boolean
   workspaceOpen: boolean
   workspaceVisible: boolean
   narrow: boolean
@@ -248,6 +249,15 @@ defineExpose({ focusWorkspaceToggle })
 .chat-status.is-warning .chat-status-dot { background: var(--w-color-warning); }
 .chat-status.is-error .chat-status-dot { background: var(--w-color-danger); }
 .chat-status.is-success .chat-status-dot { background: var(--w-color-success); }
+
+@media (prefers-reduced-motion: no-preference) {
+  .chat-status.is-active .chat-status-dot { animation: chat-status-pulse 1.2s ease-in-out infinite; }
+}
+
+@keyframes chat-status-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+}
 
 .directory > .w-icon:first-child { font-size: var(--w-font-size-lg); }
 .directory .directory-chevron { font-size: var(--w-font-size-xs); }

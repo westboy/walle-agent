@@ -12,6 +12,7 @@
       :conversation-id="activeId"
       :status-label="headerStatus.label"
       :status-type="headerStatus.type"
+      :status-active="headerStatus.active"
       :workspace-open="workspaceOpen"
       :workspace-visible="showWorkspace"
       :narrow="narrow"
@@ -104,7 +105,7 @@
           <!-- 多模型对比结果随消息流滚动，不挤占滚动区高度（M5 D6） -->
           <template #footer>
             <GoalDecisionCard v-if="hasActiveGoal" @open-evidence="onOpenGoalEvidence" />
-            <TaskDecisionCard :conversation-id="activeId" @task-action="onTaskAction" />
+            <TaskDecisionCard :conversation-id="activeId" :submitting="taskSubmitting" @task-action="onTaskAction" />
             <PlanCard
               v-if="currentPlan"
               :plan="currentPlan"
@@ -250,7 +251,8 @@ import { useFilePreview } from '@/composables/useFilePreview'
 import { openWorkspaceFile } from '@/composables/useWorkspaceFile'
 import { useMessageJump } from '@/composables/useMessageJump'
 import { useTaskActions } from '@/composables/useTaskActions'
-import { currentConversationTask, taskHeaderLabel, taskNeedsDecision, type TaskAction } from '@/composables/taskPresentation'
+import { currentConversationTask, taskHeaderStatus, type TaskAction, type TaskHeaderStatus } from '@/composables/taskPresentation'
+import { taskOverviewComposerLabel } from '@/composables/taskOverview'
 import { contextPercent, isMeasured } from '@/composables/observabilityFormat'
 import { useConversationObservabilityStore } from '@/stores/conversationObservability'
 
@@ -341,8 +343,9 @@ const hasRunningGoal = computed(() => goalStore.activeGoal()?.status === 'active
 const hasTaskStatus = computed(() => {
   const id = activeId.value
   if (!id) return false
-  return !!(taskStore.loading[id] || taskStore.errors[id] ||
-    (taskStore.lists[id] ?? []).some((task) => !task.planId && !task.goalId))
+  return (taskStore.lists[id] ?? []).some((task) =>
+    !task.planId && !task.goalId && !!taskOverviewComposerLabel(task),
+  )
 })
 const activeImplementation = computed(() => {
   const plan = activePlan.value
@@ -365,25 +368,25 @@ const headerTask = computed(() => currentConversationTask(
   (taskStore.lists[activeId.value ?? ''] ?? []).filter((task) => !task.planId && !task.goalId),
   taskStore.selectedByConversation[activeId.value ?? ''],
 ))
-const headerStatus = computed<{ label: string; type: 'info' | 'warning' | 'error' | 'success' | 'default' }>(() => {
-  if (stopping.value) return { label: '正在停止', type: 'info' }
-  if (convStore.fullAccessConfirming) return { label: '等待授权', type: 'warning' }
-  if (activeImplementation.value?.status === 'pending') return { label: '待启动', type: 'info' }
-  if (activeImplementation.value?.status === 'running') return { label: '实施中', type: 'info' }
-  if (comparing.value) return { label: '对比中', type: 'info' }
-  if (activePlan.value?.status === 'draft' || activePlan.value?.status === 'refining') return { label: '计划处理中', type: 'info' }
-  if (hasRunningGoal.value) return { label: '运行中', type: 'info' }
-  if (sending.value || liveRunId.value) return { label: '运行中', type: 'info' }
+const headerStatus = computed<TaskHeaderStatus>(() => {
+  if (stopping.value) return { label: '正在停止', type: 'info', active: true }
+  if (convStore.fullAccessConfirming) return { label: '等待授权', type: 'warning', active: false }
+  if (activeImplementation.value?.status === 'pending') return { label: '待启动', type: 'info', active: false }
+  if (activeImplementation.value?.status === 'running') return { label: '实施中', type: 'info', active: true }
+  if (comparing.value) return { label: '对比中', type: 'info', active: true }
+  if (activePlan.value?.status === 'draft' || activePlan.value?.status === 'refining') return { label: '计划处理中', type: 'info', active: true }
+  if (hasRunningGoal.value) return { label: '运行中', type: 'info', active: true }
+  if (sending.value || liveRunId.value) return { label: '运行中', type: 'info', active: true }
   const task = headerTask.value
-  if (task) return { label: taskHeaderLabel(task), type: taskNeedsDecision(task) ? 'warning' : 'info' }
+  if (task) return taskHeaderStatus(task)
   const goal = goalStore.activeGoal()
-  if (goal?.status === 'awaiting_review') return { label: '待验收', type: 'warning' }
-  if (goal?.status === 'blocked') return { label: '受阻', type: 'warning' }
-  if (goal?.status === 'paused') return { label: '已暂停', type: 'default' }
-  if (activePlan.value?.status === 'awaiting') return { label: '待确认', type: 'warning' }
-  if (activePlan.value?.status === 'needs_update') return { label: '计划需更新', type: 'warning' }
-  if (activeConversation.value?.workspaceError) return { label: '目录不可用', type: 'error' }
-  return { label: '就绪', type: 'default' }
+  if (goal?.status === 'awaiting_review') return { label: '待验收', type: 'warning', active: false }
+  if (goal?.status === 'blocked') return { label: '受阻', type: 'warning', active: false }
+  if (goal?.status === 'paused') return { label: '已暂停', type: 'default', active: false }
+  if (activePlan.value?.status === 'awaiting') return { label: '待确认', type: 'warning', active: false }
+  if (activePlan.value?.status === 'needs_update') return { label: '计划需更新', type: 'warning', active: false }
+  if (activeConversation.value?.workspaceError) return { label: '目录不可用', type: 'error', active: false }
+  return { label: '就绪', type: 'default', active: false }
 })
 const hasActiveExecution = computed(() =>
   sending.value || planActing.value || hasRunningGoal.value || ['draft', 'refining', 'confirmed'].includes(activePlan.value?.status ?? ''),
@@ -776,6 +779,7 @@ const taskActions = useTaskActions({
   locateSource: locateTaskSource,
   openSettings,
 })
+const taskSubmitting = computed(() => taskActions.submitting.value)
 
 function onChatReferenceClick(event: MouseEvent): void {
   const target = event.target

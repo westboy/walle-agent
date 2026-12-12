@@ -5,7 +5,10 @@
         <strong>任务</strong>
         <span class="overview-count">{{ count }}</span>
       </div>
-      <span v-if="currentTask" class="overview-status">{{ displayStatus }}</span>
+      <div v-if="currentTask" class="overview-meta">
+        <span class="overview-status">{{ displayStatus }}</span>
+        <span v-if="elapsedLabel" class="overview-elapsed" aria-live="off">{{ elapsedLabel }}</span>
+      </div>
     </header>
 
     <p v-if="error" class="overview-error" role="alert">
@@ -13,15 +16,14 @@
       <n-button quaternary size="tiny" @click="reload">重试</n-button>
     </p>
     <template v-else-if="currentTask">
-      <p v-if="tasks.length > 1" class="task-current-title" :title="currentTask.title">{{ currentTask.title }}</p>
-      <p v-if="currentActivity" class="task-current-activity" role="status">
+      <p v-if="currentActivity" class="task-current-activity" role="status" :title="currentActivity">
         <Icon name="activity" aria-hidden="true" />
         <span>{{ currentActivity }}</span>
       </p>
       <div v-if="currentTask.workItems?.length" class="task-list">
         <WorkItemsList :items="currentTask.workItems" compact :show-active-form="!currentActivity" />
       </div>
-      <p v-else class="task-empty">{{ currentTask.title }} 尚未拆分工作项</p>
+      <p v-else class="task-empty">尚未拆分工作项</p>
 
       <TaskOverviewResults
         :conversation-id="props.conversationId ?? ''"
@@ -48,11 +50,12 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useConversationTasksStore } from '@/stores/conversationTasks'
 import { useConversationStore } from '@/stores/conversation'
 import { currentConversationTask, taskDisplayStatus } from '@/composables/taskPresentation'
-import { taskOverviewCount, taskOverviewCurrentActivity, taskOverviewRunId, taskOverviewSubagents } from '@/composables/taskOverview'
+import { taskOverviewCount, taskOverviewCurrentActivity, taskOverviewElapsedLabel, taskOverviewRunId, taskOverviewSubagents } from '@/composables/taskOverview'
+import { isMeasured } from '@/composables/observabilityFormat'
 import Icon from './Icon.vue'
 import TaskOverviewResults from './TaskOverviewResults.vue'
 import WorkItemsList from './WorkItemsList.vue'
@@ -74,11 +77,26 @@ const currentTask = computed(() => currentConversationTask(
 const count = computed(() => taskOverviewCount(currentTask.value))
 const currentActivity = computed(() => taskOverviewCurrentActivity(currentTask.value))
 const displayStatus = computed(() => currentTask.value ? taskDisplayStatus(currentTask.value) : '')
+const runId = computed(() => taskOverviewRunId(currentTask.value))
+const metrics = computed(() => conversationStore.getRunMetrics(props.conversationId, runId.value))
+const nowMs = ref(Date.now())
+const elapsedLabel = computed(() => taskOverviewElapsedLabel(metrics.value, nowMs.value))
 const subagents = computed(() => taskOverviewSubagents(
   conversationStore.messages[props.conversationId ?? ''] ?? [],
   conversationStore.subagents,
-  taskOverviewRunId(currentTask.value),
+  runId.value,
 ))
+
+watch(
+  [() => props.active, runId, () => metrics.value?.running, () => metrics.value?.startedAtMs],
+  ([active, , running, startedAt], _, onCleanup) => {
+    nowMs.value = Date.now()
+    if (!active || !running || !isMeasured(startedAt)) return
+    const timer = window.setInterval(() => { nowMs.value = Date.now() }, 1_000)
+    onCleanup(() => window.clearInterval(timer))
+  },
+  { immediate: true },
+)
 
 function reload(): void {
   if (props.conversationId) void store.refresh(props.conversationId)
@@ -105,11 +123,13 @@ function reload(): void {
 }
 .overview-title { display: flex; align-items: baseline; gap: var(--w-space-2); }
 .overview-title strong { font-size: var(--w-font-size); font-weight: 600; }
+.overview-meta { display: grid; justify-items: end; gap: var(--w-space-2); line-height: 1.3; }
 .overview-count, .overview-status { color: var(--w-color-text-2); font-size: var(--w-font-size-sm); font-variant-numeric: tabular-nums; }
-.task-current-title { margin: 0; padding: var(--w-space-2) var(--w-space-3) 0; overflow: hidden; color: var(--w-color-text-2); font-size: var(--w-font-size-sm); text-overflow: ellipsis; white-space: nowrap; }
-.task-current-activity { display: flex; align-items: center; gap: var(--w-space-2); margin: 0; padding: var(--w-space-2) var(--w-space-3) 0; color: var(--w-color-info); font-size: var(--w-font-size-sm); }
-.task-current-activity .w-icon { flex-shrink: 0; }
-.task-list { max-height: min(360px, 50vh); overflow: auto; padding: var(--w-space-1) 0; }
+.overview-elapsed { color: var(--w-color-text-3); font-size: var(--w-font-size-xs); font-variant-numeric: tabular-nums; }
+.task-current-activity { display: flex; align-items: center; gap: var(--w-space-2); margin: var(--w-space-2) var(--w-space-3) 0; padding: var(--w-space-2); border: 1px solid var(--w-color-border); border-radius: var(--w-radius-sm); background: var(--w-color-surface-2); color: var(--w-color-text); font-size: var(--w-font-size-sm); line-height: 1.4; }
+.task-current-activity .w-icon { flex-shrink: 0; color: var(--w-color-info); }
+.task-current-activity span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.task-list { max-height: min(360px, 50vh); overflow: auto; padding: var(--w-space-2) 0 var(--w-space-1); }
 .task-empty { margin: 0; padding: var(--w-space-4) var(--w-space-3); color: var(--w-color-text-2); font-size: var(--w-font-size-sm); }
 .overview-error { display: flex; align-items: center; justify-content: space-between; gap: var(--w-space-2); margin: 0; padding: var(--w-space-3); color: var(--w-color-danger); font-size: var(--w-font-size-sm); }
 .subagent-section { padding: var(--w-space-2) var(--w-space-3); border-top: 1px solid var(--w-color-border); }

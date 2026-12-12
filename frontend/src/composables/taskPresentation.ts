@@ -42,10 +42,18 @@ export function taskDisplayStatus(task: ConversationTaskDTO): string {
   }
 }
 
-export function taskHeaderLabel(task: ConversationTaskDTO): string {
-  const status = taskDisplayStatus(task)
-  const total = task.progress?.total ?? task.workItems?.length ?? 0
-  return total > 0 ? `${status} · ${task.progress?.completed ?? 0}/${total}` : status
+export type TaskHeaderStatus = {
+  label: string
+  type: 'info' | 'warning' | 'error' | 'success' | 'default'
+  active: boolean
+}
+
+export function taskHeaderStatus(task: ConversationTaskDTO): TaskHeaderStatus {
+  const label = taskDisplayStatus(task)
+  if (task.recovery.kind === 'active') return { label, type: 'info', active: true }
+  if (label === '需处理') return { label, type: 'warning', active: false }
+  if (task.status === 'completed') return { label, type: 'success', active: false }
+  return { label, type: 'default', active: false }
 }
 
 export function taskPrimaryLabel(task: ConversationTaskDTO): string {
@@ -66,7 +74,7 @@ export function taskDescription(task: ConversationTaskDTO): string {
     case 'review_operations':
       return '有操作结果无法确认，需要先处理。'
     case 'recheck_workspace':
-      return '工作区状态有变化，请先重新核对。'
+      return '工作区状态有变化，重新核对后会按当前工作区继续。'
     case 'fix_configuration':
       return taskFailureDescription(task.recovery.reasonCode)
     default:

@@ -5,7 +5,7 @@ import {
   taskCanContinue,
   taskDecisionActions,
   taskDescription,
-  taskHeaderLabel,
+  taskHeaderStatus,
   taskNeedsDecision,
   taskPrimaryLabel,
   taskStopReasonLabel,
@@ -44,7 +44,7 @@ function makeTask(overrides: Partial<ConversationTaskDTO> = {}): ConversationTas
 describe('task presentation', () => {
   it('maps completed work to a paused task with one continue action', () => {
     const task = makeTask()
-    expect(taskHeaderLabel(task)).toBe('已暂停 · 3/3')
+    expect(taskHeaderStatus(task)).toEqual({ label: '已暂停', type: 'default', active: false })
     expect(taskPrimaryLabel(task)).toBe('继续')
     expect(taskDescription(task)).toBe('')
     expect(taskCanContinue(task)).toBe(true)
@@ -58,7 +58,7 @@ describe('task presentation', () => {
         secondaryActions: [], allowedActions: ['continue', 'view_run', 'end'],
       },
     })
-    expect(taskHeaderLabel(task)).toBe('已暂停 · 1/3')
+    expect(taskHeaderStatus(task)).toEqual({ label: '已暂停', type: 'default', active: false })
     expect(taskPrimaryLabel(task)).toBe('继续')
   })
 
@@ -70,7 +70,7 @@ describe('task presentation', () => {
         secondaryActions: [], allowedActions: ['review', 'view_run', 'end'],
       },
     })
-    expect(taskHeaderLabel(task)).toBe('需处理 · 3/3')
+    expect(taskHeaderStatus(task)).toEqual({ label: '需处理', type: 'warning', active: false })
     expect(taskPrimaryLabel(task)).toBe('处理阻塞')
     expect(taskDescription(task)).toContain('无法确认')
     expect(taskCanContinue(task)).toBe(false)
@@ -85,6 +85,33 @@ describe('task presentation', () => {
     })
     expect(taskPrimaryLabel(task)).toBe('检查模型配置')
     expect(taskCanContinue(task)).toBe(false)
+  })
+
+  it('explains that workspace recheck adopts the current workspace', () => {
+    const task = makeTask({
+      status: 'needs_review',
+      recovery: {
+        kind: 'recheck_workspace', reasonCode: 'workspace_changed', primaryAction: 'recheck',
+        secondaryActions: [], allowedActions: ['recheck', 'view_run', 'end'],
+      },
+    })
+    expect(taskDescription(task)).toBe('工作区状态有变化，重新核对后会按当前工作区继续。')
+  })
+
+  it('maps header tasks to status color and activity without progress counts', () => {
+    expect(taskHeaderStatus(makeTask({
+      status: 'running',
+      activeRunId: 'run-1',
+      recovery: { kind: 'active', reasonCode: '', primaryAction: 'view_run', secondaryActions: [], allowedActions: ['view_run'] },
+    }))).toEqual({ label: '运行中', type: 'info', active: true })
+    expect(taskHeaderStatus(makeTask({
+      status: 'completed',
+      recovery: { kind: 'none', reasonCode: '', primaryAction: 'view_run', secondaryActions: [], allowedActions: ['view_run'] },
+    }))).toEqual({ label: '已完成', type: 'success', active: false })
+    expect(taskHeaderStatus(makeTask({
+      status: 'ended',
+      recovery: { kind: 'none', reasonCode: '', primaryAction: 'view_run', secondaryActions: [], allowedActions: ['view_run'] },
+    }))).toEqual({ label: '已结束', type: 'default', active: false })
   })
 
   it('maps backend stop reasons to readable copy', () => {

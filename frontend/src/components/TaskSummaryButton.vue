@@ -17,7 +17,7 @@
         :aria-expanded="show"
         @keydown.esc.stop="close"
       >
-        <Icon name="list" />
+        <Icon name="clipboard-list" />
       </button>
     </template>
     <div class="task-summary-content" @keydown.esc.stop="close">

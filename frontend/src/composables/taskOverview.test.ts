@@ -3,10 +3,13 @@ import type { ConversationTaskDTO, MessageDTO, RunDetailDTO } from '@/api'
 import type { SubagentState } from '@/stores/conversation'
 import {
   taskOverviewCount,
+  taskOverviewComposerLabel,
   taskOverviewCurrentActivity,
+  taskOverviewElapsedLabel,
   taskOverviewResults,
   taskOverviewRunId,
   taskOverviewSubagents,
+  workItemDescription,
 } from './taskOverview'
 
 function makeTask(overrides: Partial<ConversationTaskDTO> = {}): ConversationTaskDTO {
@@ -113,6 +116,13 @@ describe('task overview projection', () => {
     }))).toBe('')
   })
 
+  it('keeps compact work items to one line while preserving expanded details', () => {
+    const item = workItem({ description: '详细说明', activeForm: '正在核对页头控件' })
+    expect(workItemDescription(item, true)).toBe('')
+    expect(workItemDescription(item, false)).toBe('正在核对页头控件')
+    expect(workItemDescription(workItem({ status: 'completed', description: '完成说明' }), false)).toBe('完成说明')
+  })
+
   it('normalizes actual validations, files, and artifacts without inventing empty results', () => {
     const detail = {
       validations: [
@@ -151,5 +161,36 @@ describe('task overview projection', () => {
       },
     ])
     expect(taskOverviewResults(null)).toEqual([])
+  })
+
+  it('shows live elapsed time while running and preserves terminal duration', () => {
+    expect(taskOverviewElapsedLabel({
+      source: 'chat', startedAtMs: 1_000, running: true, elapsedMs: 1_500,
+    }, 4_000)).toBe('已用时 3s')
+    expect(taskOverviewElapsedLabel({
+      source: 'chat', startedAtMs: 1_000, running: true, elapsedMs: 5_000,
+    }, 4_000)).toBe('已用时 5s')
+    expect(taskOverviewElapsedLabel({
+      source: 'chat', startedAtMs: 1_000, running: false, elapsedMs: 65_000,
+    }, 4_000)).toBe('用时 1m 5s')
+    expect(taskOverviewElapsedLabel(null, 4_000)).toBe('')
+  })
+
+  it('keeps only the latest activity for an active task and hides terminal tasks', () => {
+    const active = makeTask({
+      status: 'running',
+      activeRunId: 'run-1',
+      recovery: { kind: 'active', reasonCode: '', primaryAction: 'view_run', secondaryActions: [], allowedActions: ['view_run'] },
+      workItems: [workItem({ activeForm: '正在生成项目分析文档' })],
+    })
+    expect(taskOverviewComposerLabel(active)).toBe('正在生成项目分析文档')
+    expect(taskOverviewComposerLabel(makeTask({
+      status: 'running',
+      activeRunId: 'run-1',
+      recovery: { kind: 'active', reasonCode: '', primaryAction: 'view_run', secondaryActions: [], allowedActions: ['view_run'] },
+      workItems: [],
+    }))).toBe('正在执行任务')
+    expect(taskOverviewComposerLabel(makeTask({ status: 'completed', activeRunId: '' }))).toBe('')
+    expect(taskOverviewComposerLabel(makeTask({ status: 'ended', activeRunId: '' }))).toBe('')
   })
 })
