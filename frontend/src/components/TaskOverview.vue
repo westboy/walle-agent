@@ -1,96 +1,108 @@
 <template>
   <section class="task-overview" aria-label="任务概览" :aria-busy="loading">
     <header class="overview-heading">
-      <strong>任务概览</strong>
-      <span>{{ displayStatus }}</span>
+      <div class="overview-title">
+        <strong>任务</strong>
+        <span class="overview-count">{{ count }}</span>
+      </div>
+      <span v-if="currentTask" class="overview-status">{{ displayStatus }}</span>
     </header>
-    <p v-if="error" role="alert">
+
+    <p v-if="error" class="overview-error" role="alert">
       {{ error }}
       <n-button quaternary size="tiny" @click="reload">重试</n-button>
     </p>
-    <p v-else-if="!currentTask" role="status">{{ loading ? '正在读取任务…' : '暂无任务' }}</p>
-    <template v-if="currentTask">
-      <n-select
-        v-if="tasks.length > 1"
-        size="small"
-        :value="currentTask.id"
-        :options="options"
-        aria-label="选择对话任务"
-        @update:value="selectTask"
-      />
-      <h3 class="task-title">{{ currentTask.title }}</h3>
-      <p v-if="currentTask.objective" class="task-copy">{{ currentTask.objective }}</p>
-      <p v-if="currentTask.completionCriteria" class="task-copy">完成条件：{{ currentTask.completionCriteria }}</p>
-      <p v-if="currentTask.checkpointSummary" class="task-copy task-checkpoint">{{ currentTask.checkpointSummary }}</p>
-      <p v-if="currentTask.lastAttempt?.failureReason" class="task-failure">{{ currentTask.lastAttempt.failureReason }}</p>
+    <template v-else-if="currentTask">
+      <p v-if="tasks.length > 1" class="task-current-title" :title="currentTask.title">{{ currentTask.title }}</p>
+      <div v-if="currentTask.workItems?.length" class="task-list">
+        <WorkItemsList :items="currentTask.workItems" compact />
+      </div>
+      <p v-else class="task-empty">{{ currentTask.title }} 尚未拆分工作项</p>
 
-      <section class="overview-section" aria-label="工作项">
-        <h4>工作项 / 子任务</h4>
-        <WorkItemsList :items="currentTask.workItems ?? []" />
-      </section>
-
-      <section v-if="currentTask.operations?.length" class="overview-section" aria-label="操作结果">
-        <h4>操作结果</h4>
-        <ul class="operation-list">
-          <li v-for="operation in currentTask.operations" :key="operation.id">
-            <strong>{{ toolDisplayName(operation.tool) }}</strong>
-            <span>{{ operationStatusLabel(operation.status) }}</span>
-            <p v-if="operation.scope">{{ operation.scope }}</p>
-            <p v-if="operation.evidence">{{ operation.evidence }}</p>
+      <section class="subagent-section" aria-label="子智能体">
+        <h4>
+          <span>子智能体</span>
+          <span>{{ subagents.length || '暂无' }}</span>
+        </h4>
+        <ul v-if="subagents.length" class="subagent-list">
+          <li v-for="subagent in subagents" :key="subagent.childRunId">
+            <Icon name="git" />
+            <span class="subagent-brief" :title="subagent.brief">{{ subagent.brief || '子任务' }}</span>
+            <span class="subagent-state" :class="subagent.status">{{ subagent.status === 'done' ? '已完成' : '运行中' }}</span>
           </li>
         </ul>
       </section>
     </template>
+    <p v-else class="task-empty" role="status">{{ loading ? '正在读取任务…' : '暂无任务' }}</p>
   </section>
 </template>
 
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useConversationTasksStore } from '@/stores/conversationTasks'
-import { currentConversationTask, taskHeaderLabel } from '@/composables/taskPresentation'
-import { toolDisplayName } from '@/composables/toolPresentation'
+import { useConversationStore } from '@/stores/conversation'
+import { currentConversationTask, taskDisplayStatus } from '@/composables/taskPresentation'
+import { taskOverviewCount, taskOverviewRunId, taskOverviewSubagents } from '@/composables/taskOverview'
+import Icon from './Icon.vue'
 import WorkItemsList from './WorkItemsList.vue'
 
-const props = defineProps<{ conversationId: string | null }>()
+const props = defineProps<{ conversationId: string | null; includeLinked?: boolean }>()
 const store = useConversationTasksStore()
-const tasks = computed(() => (store.lists[props.conversationId ?? ''] ?? []).filter((task) => !task.planId && !task.goalId))
+const conversationStore = useConversationStore()
+const tasks = computed(() => (store.lists[props.conversationId ?? ''] ?? []).filter((task) =>
+  props.includeLinked || (!task.planId && !task.goalId),
+))
 const loading = computed(() => store.loading[props.conversationId ?? ''])
 const error = computed(() => store.errors[props.conversationId ?? ''])
-const options = computed(() => tasks.value.map((task) => ({ label: task.title, value: task.id })))
 const currentTask = computed(() => currentConversationTask(
   tasks.value,
   store.selectedByConversation[props.conversationId ?? ''],
 ))
-const displayStatus = computed(() => currentTask.value ? taskHeaderLabel(currentTask.value) : '')
+const count = computed(() => taskOverviewCount(currentTask.value))
+const displayStatus = computed(() => currentTask.value ? taskDisplayStatus(currentTask.value) : '')
+const subagents = computed(() => taskOverviewSubagents(
+  conversationStore.messages[props.conversationId ?? ''] ?? [],
+  conversationStore.subagents,
+  taskOverviewRunId(currentTask.value),
+))
 
 function reload(): void {
   if (props.conversationId) void store.refresh(props.conversationId)
 }
-
-function selectTask(taskId: string): void {
-  if (props.conversationId) store.select(props.conversationId, taskId)
-}
-
-function operationStatusLabel(status: string): string {
-  if (status === 'applied') return '已生效'
-  if (status === 'failed') return '失败'
-  if (status === 'unknown') return '待核验'
-  if (status === 'pending') return '待处理'
-  return status
-}
 </script>
 
 <style scoped>
-.task-overview { display: grid; gap: var(--w-space-2); width: min(360px, calc(100vw - var(--w-space-8))); padding: var(--w-space-3); }
-.overview-heading, .task-title { display: flex; align-items: center; justify-content: space-between; gap: var(--w-space-2); }
-.overview-heading { color: var(--w-color-text-2); font-size: var(--w-font-size-sm); }
-.task-title { margin: 0; font-size: var(--w-font-size); overflow-wrap: anywhere; }
-.task-copy, .task-failure { margin: 0; color: var(--w-color-text-2); font-size: var(--w-font-size-sm); overflow-wrap: anywhere; }
-.task-checkpoint { color: var(--w-color-text); }
-.task-failure { color: var(--w-color-danger); }
-.overview-section { display: grid; gap: var(--w-space-1); padding-top: var(--w-space-2); border-top: 1px solid var(--w-color-border); }
-.overview-section h4 { margin: 0; color: var(--w-color-text-2); font-size: var(--w-font-size-sm); font-weight: 500; }
-.operation-list { display: grid; gap: var(--w-space-2); margin: 0; padding: 0; list-style: none; }
-.operation-list li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--w-space-1); font-size: var(--w-font-size-sm); }
-.operation-list p { grid-column: 1 / -1; margin: 0; color: var(--w-color-text-2); overflow-wrap: anywhere; }
+.task-overview {
+  width: min(320px, calc(100vw - var(--w-space-8)));
+  overflow: hidden;
+  border: 1px solid var(--w-color-border);
+  border-radius: var(--w-radius-md);
+  background: var(--w-color-surface);
+  color: var(--w-color-text);
+}
+.overview-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--w-space-2);
+  min-height: var(--w-page-header-height);
+  padding: 0 var(--w-space-3);
+  border-bottom: 1px solid var(--w-color-border);
+}
+.overview-title { display: flex; align-items: baseline; gap: var(--w-space-2); }
+.overview-title strong { font-size: var(--w-font-size); font-weight: 600; }
+.overview-count, .overview-status { color: var(--w-color-text-2); font-size: var(--w-font-size-sm); font-variant-numeric: tabular-nums; }
+.task-current-title { margin: 0; padding: var(--w-space-2) var(--w-space-3) 0; overflow: hidden; color: var(--w-color-text-2); font-size: var(--w-font-size-sm); text-overflow: ellipsis; white-space: nowrap; }
+.task-list { max-height: min(360px, 50vh); overflow: auto; padding: var(--w-space-1) 0; }
+.task-empty { margin: 0; padding: var(--w-space-4) var(--w-space-3); color: var(--w-color-text-2); font-size: var(--w-font-size-sm); }
+.overview-error { display: flex; align-items: center; justify-content: space-between; gap: var(--w-space-2); margin: 0; padding: var(--w-space-3); color: var(--w-color-danger); font-size: var(--w-font-size-sm); }
+.subagent-section { padding: var(--w-space-2) var(--w-space-3); border-top: 1px solid var(--w-color-border); }
+.subagent-section h4 { display: flex; align-items: center; justify-content: space-between; gap: var(--w-space-2); margin: 0 0 var(--w-space-1); color: var(--w-color-text-2); font-size: var(--w-font-size-sm); font-weight: 500; }
+.subagent-list { display: grid; gap: var(--w-space-1); max-height: 132px; margin: 0; padding: 0; overflow: auto; list-style: none; }
+.subagent-list li { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: var(--w-space-2); min-width: 0; color: var(--w-color-text-2); font-size: var(--w-font-size-sm); }
+.subagent-list li > .w-icon { color: var(--w-color-agent); }
+.subagent-brief { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.subagent-state { flex-shrink: 0; color: var(--w-color-text-3); font-size: var(--w-font-size-xs); }
+.subagent-state.running { color: var(--w-color-info); }
+.subagent-state.done { color: var(--w-color-success); }
 </style>

@@ -1,6 +1,9 @@
 /* Composer：会话输入、发起动作与本轮审批选择。Agent 配置由当前会话提供。 */
 <template>
   <div class="composer" :class="{ 'is-disabled': !canSend }">
+    <div v-if="showStatus && $slots.status" class="composer-status">
+      <slot name="status" />
+    </div>
     <div class="composer-card">
       <!-- 输入区：斜杠技能浮层以输入框为锚点顶部展开 -->
       <n-popover :show="slashOpen && filteredSlashSkills.length > 0" trigger="manual" placement="top-start" :show-arrow="false" style="padding: 0">
@@ -218,6 +221,7 @@ const props = defineProps<{
   approvalMode?: string
   goalRunning?: boolean
   goalPresent?: boolean
+  showStatus?: boolean
   activePlan?: PlanDTO | null
   workspaceBound?: boolean
   showWorkspaceAction?: boolean
@@ -754,6 +758,12 @@ watch(presetId, async (_, _previous, onCleanup) => {
 }
 /* 空态悬浮：去掉停靠感，卡片直接浮在背景上（投影替代分隔线） */
 .composer.is-center { padding: 0; }
+.composer-status {
+  width: 100%;
+  max-width: var(--w-chat-max-width);
+  margin: 0 auto var(--w-space-2);
+  pointer-events: auto;
+}
 .composer-card {
   max-width: var(--w-chat-max-width);
   margin: 0 auto;

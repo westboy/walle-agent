@@ -8,22 +8,50 @@
       </div>
 
       <div class="chat-controls">
-        <span class="directory" :title="directoryTooltip">
-          <Icon name="folder" aria-hidden="true" />
-          <span class="directory-name">{{ directoryLabel }}</span>
+        <span
+          v-if="conversationId"
+          class="chat-status"
+          :class="`is-${statusType || 'default'}`"
+          role="status"
+          :title="statusLabel || '就绪'"
+        >
+          <span class="chat-status-dot" aria-hidden="true"></span>
+          <span class="chat-status-label">{{ statusLabel || '就绪' }}</span>
         </span>
+        <n-dropdown
+          trigger="click"
+          placement="bottom-end"
+          :show="directoryMenuOpen"
+          :options="directoryOptions"
+          :render-icon="renderDirectoryIcon"
+          @update:show="directoryMenuOpen = $event"
+          @select="selectDirectoryAction"
+        >
+          <button
+            type="button"
+            class="directory"
+            :disabled="!directoryPath"
+            :title="directoryPath ? directoryTooltip : '未绑定工作目录'"
+            :aria-label="directoryPath ? `${directoryLabel}，打开目录菜单` : '未绑定工作目录'"
+            aria-haspopup="menu"
+            :aria-expanded="directoryMenuOpen"
+          >
+            <Icon name="folder" aria-hidden="true" />
+            <Icon name="chevron-down" class="directory-chevron" aria-hidden="true" />
+          </button>
+        </n-dropdown>
+        <TaskSummaryButton v-if="conversationId" :conversation-id="conversationId" />
         <button
-          v-if="!workspaceVisible"
           ref="workspaceToggleEl"
           type="button"
           class="workspace-toggle"
+          :title="workspaceOpen ? '收起工作区' : '打开工作区'"
+          :aria-label="workspaceOpen ? '收起工作区' : '打开工作区'"
           :aria-expanded="workspaceOpen"
           aria-controls="chat-workspace-panel"
-          :title="workspaceOpen ? '折叠工作区' : '打开工作区'"
           @click="emit('toggle-workspace')"
         >
           <Icon name="columns" aria-hidden="true" />
-          <span>工作区</span>
         </button>
       </div>
     </div>
@@ -40,21 +68,61 @@
 </template>
 
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, h, ref, watch } from 'vue'
+import { useMessage } from 'naive-ui'
+import { System } from '@/api'
+import {
+  copyDirectoryPath,
+  directoryMenuOptions,
+  executeDirectoryMenuAction,
+  isDirectoryMenuAction,
+  openDirectoryTarget,
+  type DirectoryMenuOption,
+  type DirectoryPlatform,
+} from '@/composables/directoryMenu'
 import Icon from './Icon.vue'
+import TaskSummaryButton from './TaskSummaryButton.vue'
 import WorkspaceTabs from './WorkspaceTabs.vue'
 
-defineProps<{
+const props = defineProps<{
   projectName: string
   conversationTitle: string
   directoryLabel: string
   directoryTooltip: string
+  directoryPath: string
+  conversationId: string | null
+  statusLabel?: string
+  statusType?: 'info' | 'warning' | 'error' | 'success' | 'default'
   workspaceOpen: boolean
   workspaceVisible: boolean
   narrow: boolean
 }>()
 const emit = defineEmits<{ (e: 'toggle-workspace'): void }>()
+const message = useMessage()
 const workspaceToggleEl = ref<HTMLButtonElement>()
+const directoryMenuOpen = ref(false)
+const platform: DirectoryPlatform = System.IsWindows() ? 'windows' : System.IsMac() ? 'mac' : System.IsLinux() ? 'linux' : 'other'
+const directoryOptions = computed(() => directoryMenuOptions(platform, !!props.directoryPath))
+
+watch(() => props.conversationId, () => { directoryMenuOpen.value = false })
+
+function renderDirectoryIcon(option: DirectoryMenuOption) {
+  return h(Icon, { name: option.icon ?? 'dots' })
+}
+
+async function selectDirectoryAction(key: string | number): Promise<void> {
+  if (!isDirectoryMenuAction(key)) return
+  directoryMenuOpen.value = false
+  try {
+    await executeDirectoryMenuAction(key, props.conversationId ?? '', props.directoryPath, {
+      openTarget: openDirectoryTarget,
+      writeClipboard: copyDirectoryPath,
+    })
+    if (key === 'copy_path') message.success('路径已复制')
+  } catch (cause: unknown) {
+    message.error(cause instanceof Error ? cause.message : String(cause))
+  }
+}
 
 function focusWorkspaceToggle(): void {
   workspaceToggleEl.value?.focus()
@@ -81,7 +149,7 @@ defineExpose({ focusWorkspaceToggle })
   grid-template-columns: minmax(0, 44%) minmax(0, 1fr);
 }
 
-.chat-context, .chat-breadcrumb, .chat-controls, .directory, .workspace-toggle {
+.chat-context, .chat-breadcrumb, .chat-controls, .directory, .chat-status {
   display: flex;
   align-items: center;
 }
@@ -99,7 +167,7 @@ defineExpose({ focusWorkspaceToggle })
   font-size: var(--w-font-size);
 }
 
-.project-name, .conversation-title, .directory-name {
+.project-name, .conversation-title {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -129,37 +197,63 @@ defineExpose({ focusWorkspaceToggle })
   white-space: nowrap;
 }
 
-.directory {
-  gap: var(--w-space-1);
-  color: var(--w-color-text-2);
-  font-size: var(--w-font-size-sm);
-}
-
-.directory-name { max-width: 12ch; }
-.directory .w-icon, .workspace-toggle .w-icon { font-size: var(--w-font-size-lg); }
-.is-narrow .directory-name { display: none; }
-.is-narrow .chat-context { gap: var(--w-space-2); padding: 0 var(--w-space-3); }
-.is-narrow .chat-breadcrumb { gap: var(--w-space-1); }
-
-.workspace-toggle {
+.directory, .chat-status {
   gap: var(--w-space-1);
   min-height: 26px;
-  padding: 0 var(--w-space-2);
+  padding: 0 var(--w-space-1);
   border: 0;
   border-radius: var(--w-radius-sm);
   background: transparent;
   color: var(--w-color-text-2);
   font: inherit;
   font-size: var(--w-font-size-sm);
+  white-space: nowrap;
+}
+.chat-status { padding-inline: var(--w-space-2); }
+.directory { padding-inline: var(--w-space-2); cursor: pointer; }
+.directory:hover:not(:disabled), .directory[aria-expanded='true'] {
+  background: var(--w-color-surface-2);
+  color: var(--w-color-text);
+}
+.directory:focus-visible { outline: 1px solid var(--w-color-primary); }
+.directory:disabled { cursor: default; opacity: 0.55; }
+.directory-chevron { color: var(--w-color-text-3); font-size: var(--w-font-size-xs); }
+.workspace-toggle {
+  width: 28px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: var(--w-radius-sm);
+  background: transparent;
+  color: var(--w-color-text-2);
+  font: inherit;
   cursor: pointer;
 }
-
-.workspace-toggle:hover, .workspace-toggle[aria-expanded="true"] {
-  background: var(--w-color-primary-soft);
-  color: var(--w-color-primary);
+.workspace-toggle:hover, .workspace-toggle[aria-expanded='true'] {
+  background: var(--w-color-surface-2);
+  color: var(--w-color-text);
 }
-
 .workspace-toggle:focus-visible { outline: 1px solid var(--w-color-primary); }
+.workspace-toggle .w-icon { width: 16px; height: 16px; }
+.chat-status-dot {
+  width: 6px;
+  height: 6px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: var(--w-color-text-3);
+}
+.chat-status.is-info .chat-status-dot { background: var(--w-color-info); }
+.chat-status.is-warning .chat-status-dot { background: var(--w-color-warning); }
+.chat-status.is-error .chat-status-dot { background: var(--w-color-danger); }
+.chat-status.is-success .chat-status-dot { background: var(--w-color-success); }
+
+.directory > .w-icon:first-child { font-size: var(--w-font-size-lg); }
+.directory .directory-chevron { font-size: var(--w-font-size-xs); }
+.is-narrow .chat-context { gap: var(--w-space-2); padding: 0 var(--w-space-3); }
+.is-narrow .chat-breadcrumb { gap: var(--w-space-1); }
+
 .workspace-controls { border-left: 1px solid var(--w-color-border); }
 .full-access-context {
   grid-column: 1 / -1;

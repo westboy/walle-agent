@@ -33,6 +33,13 @@ export function ListDirectory(conversationID: string, path: string): $Cancellabl
 }
 
 /**
+ * OpenWorkspaceTarget 使用系统默认程序或终端打开当前会话的有效工作区。
+ */
+export function OpenWorkspaceTarget(conversationID: string, target: string): $CancellablePromise<void> {
+    return $Call.ByID(115557400, conversationID, target);
+}
+
+/**
  * ReadDiff 按变更类别和根内相对路径读取当前 Git 差异。
  */
 export function ReadDiff(conversationID: string, category: string, path: string, offset: number, limit: number): $CancellablePromise<$models.GitDiffDTO> {

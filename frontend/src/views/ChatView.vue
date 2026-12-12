@@ -8,6 +8,10 @@
       :conversation-title="activeTitle"
       :directory-label="directoryLabel"
       :directory-tooltip="directoryTooltip"
+      :directory-path="directoryPath"
+      :conversation-id="activeId"
+      :status-label="headerStatus.label"
+      :status-type="headerStatus.type"
       :workspace-open="workspaceOpen"
       :workspace-visible="showWorkspace"
       :narrow="narrow"
@@ -50,8 +54,6 @@
           @cancel="onCancelPlan"
           @cancel-run="onCancelImplementation"
         />
-        <GoalStatusChip v-if="hasActiveGoal" :goal="goalStore.activeGoal()" />
-        <TaskStatusChip v-else :conversation-id="activeId" />
         <Composer
           v-if="hasProvider"
           ref="centerComposerEl"
@@ -65,6 +67,7 @@
           :approval-mode="convStore.activeApprovalMode"
           :goal-running="hasRunningGoal"
           :goal-present="hasActiveGoal"
+          :show-status="hasActiveGoal || hasTaskStatus"
           :active-plan="activePlan"
           :workspace-bound="workspaceBound"
           :show-workspace-action="isEmpty && !workspaceOpen"
@@ -78,7 +81,12 @@
           @refine="onRefine"
           @choose-workspace="onChooseWorkspace"
           @cancel="onCancel"
-        />
+        >
+          <template #status>
+            <GoalStatusChip v-if="hasActiveGoal" :goal="goalStore.activeGoal()" />
+            <TaskStatusChip v-else :conversation-id="activeId" />
+          </template>
+        </Composer>
         <div v-else class="no-provider-card">
           还没有配置模型 Provider —— <a class="no-provider-link" @click="openSettings('provider')">去设置</a>
         </div>
@@ -139,8 +147,6 @@
         </MessageList>
 
         <div v-if="hasProvider" ref="composerDockEl" class="composer-dock">
-          <GoalStatusChip v-if="hasActiveGoal" :goal="goalStore.activeGoal()" />
-          <TaskStatusChip v-else :conversation-id="activeId" />
           <Composer
             ref="dockedComposerEl"
             :sending="sending || hasRunningGoal"
@@ -152,6 +158,7 @@
             :approval-mode="convStore.activeApprovalMode"
             :goal-running="hasRunningGoal"
             :goal-present="hasActiveGoal"
+            :show-status="hasActiveGoal || hasTaskStatus"
             :active-plan="activePlan"
             :workspace-bound="workspaceBound"
             @send="onSend"
@@ -164,7 +171,12 @@
             @refine="onRefine"
             @choose-workspace="onChooseWorkspace"
             @cancel="onCancel"
-          />
+          >
+            <template #status>
+              <GoalStatusChip v-if="hasActiveGoal" :goal="goalStore.activeGoal()" />
+              <TaskStatusChip v-else :conversation-id="activeId" />
+            </template>
+          </Composer>
           <RunMetricsBar v-bind="footerMetrics" @open-context="workspaceStore.openContext" />
         </div>
         <div v-else class="no-provider-card">
@@ -238,7 +250,7 @@ import { useFilePreview } from '@/composables/useFilePreview'
 import { openWorkspaceFile } from '@/composables/useWorkspaceFile'
 import { useMessageJump } from '@/composables/useMessageJump'
 import { useTaskActions } from '@/composables/useTaskActions'
-import type { TaskAction } from '@/composables/taskPresentation'
+import { currentConversationTask, taskHeaderLabel, taskNeedsDecision, type TaskAction } from '@/composables/taskPresentation'
 import { contextPercent, isMeasured } from '@/composables/observabilityFormat'
 import { useConversationObservabilityStore } from '@/stores/conversationObservability'
 
@@ -326,6 +338,12 @@ const comparing = computed(() => convStore.comparing)
 const hasProvider = computed(() => configStore.hasProvider())
 const hasActiveGoal = computed(() => !!goalStore.activeGoal())
 const hasRunningGoal = computed(() => goalStore.activeGoal()?.status === 'active')
+const hasTaskStatus = computed(() => {
+  const id = activeId.value
+  if (!id) return false
+  return !!(taskStore.loading[id] || taskStore.errors[id] ||
+    (taskStore.lists[id] ?? []).some((task) => !task.planId && !task.goalId))
+})
 const activeImplementation = computed(() => {
   const plan = activePlan.value
   return plan?.runs.findLast((run) =>
@@ -343,6 +361,30 @@ const liveRunId = computed(() =>
 const latestAssistantRunId = computed(() =>
   currentMessages.value.findLast((item) => item.role === 'assistant' && item.runId)?.runId || null,
 )
+const headerTask = computed(() => currentConversationTask(
+  (taskStore.lists[activeId.value ?? ''] ?? []).filter((task) => !task.planId && !task.goalId),
+  taskStore.selectedByConversation[activeId.value ?? ''],
+))
+const headerStatus = computed<{ label: string; type: 'info' | 'warning' | 'error' | 'success' | 'default' }>(() => {
+  if (stopping.value) return { label: '正在停止', type: 'info' }
+  if (convStore.fullAccessConfirming) return { label: '等待授权', type: 'warning' }
+  if (activeImplementation.value?.status === 'pending') return { label: '待启动', type: 'info' }
+  if (activeImplementation.value?.status === 'running') return { label: '实施中', type: 'info' }
+  if (comparing.value) return { label: '对比中', type: 'info' }
+  if (activePlan.value?.status === 'draft' || activePlan.value?.status === 'refining') return { label: '计划处理中', type: 'info' }
+  if (hasRunningGoal.value) return { label: '运行中', type: 'info' }
+  if (sending.value || liveRunId.value) return { label: '运行中', type: 'info' }
+  const task = headerTask.value
+  if (task) return { label: taskHeaderLabel(task), type: taskNeedsDecision(task) ? 'warning' : 'info' }
+  const goal = goalStore.activeGoal()
+  if (goal?.status === 'awaiting_review') return { label: '待验收', type: 'warning' }
+  if (goal?.status === 'blocked') return { label: '受阻', type: 'warning' }
+  if (goal?.status === 'paused') return { label: '已暂停', type: 'default' }
+  if (activePlan.value?.status === 'awaiting') return { label: '待确认', type: 'warning' }
+  if (activePlan.value?.status === 'needs_update') return { label: '计划需更新', type: 'warning' }
+  if (activeConversation.value?.workspaceError) return { label: '目录不可用', type: 'error' }
+  return { label: '就绪', type: 'default' }
+})
 const hasActiveExecution = computed(() =>
   sending.value || planActing.value || hasRunningGoal.value || ['draft', 'refining', 'confirmed'].includes(activePlan.value?.status ?? ''),
 )

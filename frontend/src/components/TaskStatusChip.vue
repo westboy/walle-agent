@@ -1,6 +1,6 @@
 <template>
   <n-popover
-    v-if="conversationId && (currentTask || loading || error)"
+    v-if="conversationId && currentTask"
     v-model:show="show"
     trigger="click"
     placement="top-start"
@@ -17,7 +17,7 @@
         @keydown.esc.stop="close"
       >
         <Icon name="list" />
-        <span class="task-status-title">{{ currentTask?.title || '任务' }}</span>
+        <span class="task-status-title">{{ currentTask.title }}</span>
         <span class="task-status-label">{{ headerLabel }}</span>
       </button>
     </template>
@@ -39,8 +39,6 @@ const show = ref(false)
 const tasks = computed(() =>
   (store.lists[props.conversationId ?? ''] ?? []).filter((task) => !task.planId && !task.goalId),
 )
-const loading = computed(() => store.loading[props.conversationId ?? ''])
-const error = computed(() => store.errors[props.conversationId ?? ''])
 const currentTask = computed(() => currentConversationTask(
   tasks.value,
   store.selectedByConversation[props.conversationId ?? ''],
@@ -52,11 +50,6 @@ const triggerLabel = computed(() => currentTask.value
 
 watch(() => props.conversationId, () => { show.value = false })
 watch(show, (open) => { if (open && props.conversationId) void store.refresh(props.conversationId) })
-watch(() => store.overviewRequest, (request) => {
-  if (!request || request.conversationId !== props.conversationId) return
-  store.select(request.conversationId, request.taskId)
-  show.value = true
-})
 
 function close(): void {
   show.value = false

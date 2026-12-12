@@ -110,8 +110,12 @@ export const useWorkspaceStore = defineStore('workspace', () => {
 
   function setOpen(value: boolean): void {
     state.value.open = value
-    if (value && tabs.value.length === 0) addTab({ kind: 'file', path: '' })
-    if (value) state.value.mobilePane = 'workspace'
+    if (value) {
+      if (tabs.value.length === 0) addTab({ kind: 'file', path: '' })
+      state.value.mobilePane = 'workspace'
+    } else {
+      state.value.mobilePane = 'chat'
+    }
   }
 
   function toggle(): void { setOpen(!open.value) }
