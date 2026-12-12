@@ -24,6 +24,7 @@ const (
 	EventArtifactUpdated EventType = "artifact_updated"    // M5+：{artifactId, version}
 	EventRagDocStatus    EventType = "rag_document_status" // M5+：{documentId, name, status, error?}
 	EventModelFailover   EventType = "model_failover"      // M6+：{from, to, reason}
+	EventModelRetry      EventType = "model_retry"         // {id, attempt, error, code}
 	EventPlanChanged     EventType = "plan_changed"        // Phase 2：{conversationId, runId, planId, version, status, revision}
 
 	EventWorkItemsChanged                 EventType = "work_items_changed"                 // 工作项已落库，按事件的会话和 Run 重新查询。
@@ -98,6 +99,12 @@ type (
 		Message     string `json:"message"`
 		Retryable   bool   `json:"retryable"`
 		FailureCode string `json:"failureCode,omitempty"`
+	}
+	ModelRetryPayload struct {
+		ID      string `json:"id"`
+		Attempt int    `json:"attempt"`
+		Error   string `json:"error"`
+		Code    string `json:"code"`
 	}
 	PlanChangedPayload struct {
 		ConversationID string `json:"conversationId"`

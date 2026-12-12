@@ -19,11 +19,12 @@ const (
 	StatusCancelled = "cancelled"
 )
 
-// 消息片段类型。一条消息由多个有序片段组成（text / thinking / error）。
+// 消息片段类型。一条消息由多个有序片段组成（text / thinking / error / retry）。
 const (
 	PartText     = "text"     // 正文文本（流式增量落库的主体）
 	PartThinking = "thinking" // 推理模型的思维链内容
 	PartError    = "error"    // 错误信息（消息定稿为 error 时）
+	PartRetry    = "retry"    // 模型请求重试前的错误与重试序号
 )
 
 // 会话工作区模式。

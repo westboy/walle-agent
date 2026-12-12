@@ -1220,10 +1220,11 @@ func (e *Engine) runADK(
 		handlers = append(handlers, &usageLogicalMiddleware{})
 	}
 	agent, err := adk.NewChatModelAgent(bgCtx, &adk.ChatModelAgentConfig{
-		Name:        "walle",
-		Description: "walle 个人智能体",
-		Instruction: instruction,
-		Model:       cm,
+		Name:             "walle",
+		Description:      "walle 个人智能体",
+		Instruction:      instruction,
+		Model:            cm,
+		ModelRetryConfig: e.modelRetryConfig(bgCtx, assistantMsg.ID, publish),
 		ToolsConfig: adk.ToolsConfig{
 			ToolsNodeConfig: compose.ToolsNodeConfig{
 				Tools:               runTools.selectedTools,

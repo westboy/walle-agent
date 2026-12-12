@@ -112,20 +112,29 @@ func TestRunUsageObservesActualFailoverAttemptsWithOneLogicalRequest(t *testing.
 		}
 	}
 	attempts, err := usageRepo.ListConversationRequests(ctx, conversation.ID, 20, 0)
-	if err != nil || len(attempts) != 2 {
+	if err != nil || len(attempts) != 4 {
 		t.Fatalf("actual requests = %+v, %v", attempts, err)
 	}
-	byModel := make(map[string]storage.UsageAttempt)
+	byModel := make(map[string][]storage.UsageAttempt)
 	for _, attempt := range attempts {
-		byModel[attempt.Model] = attempt
+		byModel[attempt.Model] = append(byModel[attempt.Model], attempt)
 	}
-	first, second := byModel["primary"], byModel["backup"]
+	primaryAttempts, backupAttempts := byModel["primary"], byModel["backup"]
+	if len(primaryAttempts) != 3 || len(backupAttempts) != 1 {
+		t.Fatalf("attempts by model = primary:%d backup:%d", len(primaryAttempts), len(backupAttempts))
+	}
+	first, second := primaryAttempts[0], backupAttempts[0]
 	if first.ID == second.ID || first.LogicalRequestID != second.LogicalRequestID || first.EndpointID == second.EndpointID ||
 		first.State != storage.UsageAttemptFailed || second.State != storage.UsageAttemptCompleted || second.RunID != assistant.RunID ||
 		first.Context.Window == nil || *first.Context.Window != 32768 || second.Context.Window == nil || *second.Context.Window != 4096 ||
 		second.Tokens.Input == nil || *second.Tokens.Input != 80 || second.Tokens.CacheRead == nil || *second.Tokens.CacheRead != 0 ||
 		second.Tokens.CacheWrite != nil || second.Speed == nil || second.Speed.Source != "stream" {
 		t.Fatalf("bad failover accounting: first=%+v second=%+v", first, second)
+	}
+	for _, attempt := range primaryAttempts[1:] {
+		if attempt.ID == first.ID || attempt.LogicalRequestID != first.LogicalRequestID || attempt.State != storage.UsageAttemptFailed {
+			t.Fatalf("retry lost physical request identity or logical ownership: %+v", attempt)
+		}
 	}
 	snapshot, err := usageRepo.GetConversationObservability(ctx, conversation.ID, assistant.RunID)
 	if err != nil || snapshot.Run == nil || snapshot.Run.TTFTMS == nil || snapshot.Run.ElapsedMS == nil ||

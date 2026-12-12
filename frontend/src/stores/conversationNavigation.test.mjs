@@ -13,7 +13,7 @@ const hooks = registerHooks({
     if (specifier === '@/api') {
       return { url: `data:text/javascript,${encodeURIComponent(mockApi)}`, shortCircuit: true }
     }
-    if (specifier.startsWith('./') && !extname(specifier) && context.parentURL?.includes('/src/stores/')) {
+    if ((specifier.startsWith('./') || specifier.startsWith('../')) && !extname(specifier) && context.parentURL?.includes('/src/')) {
       return next(`${specifier}.ts`, context)
     }
     return next(specifier, context)

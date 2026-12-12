@@ -1,6 +1,7 @@
 /* AssistantMessage：正文独占会话列，执行过程按需展开。 */
 <template>
   <div v-show="message.status === 'streaming' || hasBody" class="msg assistant" :class="{ error: message.status === 'error' }" :data-run-id="message.runId">
+    <ModelRetryNotice v-if="retryEntries.length" :entries="retryEntries" />
     <ExecutionTimeline
       v-if="hasTimeline"
       :thinking-text="hasVisibleThinking ? thinkingText : ''"
@@ -126,6 +127,7 @@ import { useMessage } from 'naive-ui'
 import { executionDuration, isMeasured } from '@/composables/observabilityFormat'
 import { countUniqueProgressCalls } from '@/composables/progressTools'
 import { messageOutputItems } from '@/composables/messageOutputs'
+import { mergeModelRetryEntries, modelRetryEntriesFromParts } from '@/composables/modelRetry'
 import { renderMarkdown } from '@/composables/useMarkdown'
 import { runningActivityLabel } from '@/composables/toolPresentation'
 import { useConversationObservabilityStore } from '@/stores/conversationObservability'
@@ -135,6 +137,7 @@ import LoadingRing from './LoadingRing.vue'
 import MessageOutputs from './MessageOutputs.vue'
 import MessageProgress from './MessageProgress.vue'
 import MessageStatusLine from './MessageStatusLine.vue'
+import ModelRetryNotice from './ModelRetryNotice.vue'
 import { useConversationStore } from '@/stores/conversation'
 import { useConversationTasksStore } from '@/stores/conversationTasks'
 import { useFullAccessStore } from '@/stores/fullAccess'
@@ -162,6 +165,10 @@ const outputKey = computed(() => props.conversationId && props.message.runId
   : '')
 const outputEntry = computed(() => outputKey.value ? outputsStore.entries[outputKey.value] : undefined)
 const outputItems = computed(() => messageOutputItems(outputEntry.value?.files ?? [], outputEntry.value?.artifacts ?? []))
+const retryEntries = computed(() => mergeModelRetryEntries(
+  store.modelRetries[props.message.id] ?? [],
+  modelRetryEntriesFromParts(props.message.parts),
+))
 type ExecutionState = 'running' | 'done' | 'error' | 'cancelled'
 
 const executionVisible = ref(false)
@@ -296,6 +303,7 @@ const hasBody = computed(
     subagentList.value.length > 0 ||
     executionVisible.value ||
     !!ordered.value?.parts.length ||
+    retryEntries.value.length > 0 ||
     outputItems.value.length > 0 ||
     !!outputEntry.value?.error ||
     !!messageTask.value ||

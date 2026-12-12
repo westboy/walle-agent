@@ -283,9 +283,9 @@ func TestFailoverE2ESwitchAndUsage(t *testing.T) {
 finished:
 	<-done
 
-	// 主模型失败一次即被切换，本轮由备用模型完成
-	if primary.calls() != 1 {
-		t.Fatalf("primary calls = %d, want 1", primary.calls())
+	// 主模型先按请求重试策略尝试两次，仍失败后切换到备用模型完成本轮。
+	if primary.calls() != 3 {
+		t.Fatalf("primary calls = %d, want 3", primary.calls())
 	}
 	if backup.calls() < 1 {
 		t.Fatalf("backup should have completed the turn, calls = %d", backup.calls())

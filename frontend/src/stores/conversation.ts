@@ -12,6 +12,7 @@ import { useConfigStore } from './config'
 import { useConversationObservabilityStore } from './conversationObservability'
 import { useConversationTasksStore, conversationTaskActive, type TaskResumeTarget } from './conversationTasks'
 import { conversationTime, mergeListChanges, orderedVisibleConversations } from './conversationNavigation'
+import { mergeModelRetryEntries, modelRetryEntriesFromParts, parseModelRetryPayload, type ModelRetryEntry } from '../composables/modelRetry'
 import { useFullAccessStore } from './fullAccess'
 import { useMessageOutputsStore } from './messageOutputs'
 import { useMessageProgressStore } from './messageProgress'
@@ -119,6 +120,7 @@ export const useConversationStore = defineStore('conversation', () => {
   const recentActivity = new Map<string, string>()
   let pendingList: { changes: Map<string, ConversationDTO | null>; promise: Promise<void> } | null = null
   const messages = ref<Record<string, MessageDTO[]>>({})
+  const modelRetries = ref<Record<string, ModelRetryEntry[]>>({})
   const streaming = ref<Record<string, StreamingState>>({})
   const toolCalls = ref<Record<string, ToolCallState[]>>({})
   const thinking = ref<Record<string, ThinkingState>>({})
@@ -205,6 +207,13 @@ export const useConversationStore = defineStore('conversation', () => {
 
   // ---- 事件入口：StreamEvent 协议 ----
   function onStreamEvent(ev: StreamEvent) {
+    if (ev.type === 'model_retry') {
+      const entry = parseModelRetryPayload(ev.payload)
+      if (entry && ev.messageId) {
+        modelRetries.value[ev.messageId] = mergeModelRetryEntries(modelRetries.value[ev.messageId] ?? [], [entry])
+      }
+      return
+    }
     if (ev.type === 'conversation_observability_changed') {
       useConversationObservabilityStore().applyChanged(ev)
       return
@@ -603,6 +612,12 @@ export const useConversationStore = defineStore('conversation', () => {
         }
       }
       messages.value[id] = data
+      for (const message of data) {
+        const restored = modelRetryEntriesFromParts(message.parts)
+        if (restored.length || modelRetries.value[message.id]?.length) {
+          modelRetries.value[message.id] = mergeModelRetryEntries(modelRetries.value[message.id] ?? [], restored)
+        }
+      }
     }
   }
 
@@ -627,6 +642,7 @@ export const useConversationStore = defineStore('conversation', () => {
     useConversationObservabilityStore().forget(id)
     useMessageOutputsStore().forgetConversation(id)
     useMessageProgressStore().forgetConversation(id)
+    for (const message of messages.value[id] ?? []) delete modelRetries.value[message.id]
     delete approvalChoices.value[id]
     for (const [runId, entry] of runMetrics) {
       if (entry.conversationId === id) runMetrics.delete(runId)
@@ -942,7 +958,7 @@ export const useConversationStore = defineStore('conversation', () => {
   }
 
   return {
-    conversations, visibleConversations, activeId, messages, streaming, thinking, toolCalls, subagents, sending, stopping, error, pendingApprovals, notifications,
+    conversations, visibleConversations, activeId, messages, modelRetries, streaming, thinking, toolCalls, subagents, sending, stopping, error, pendingApprovals, notifications,
     foregroundRunId, fullAccessConfirming, workItemsChanged,
     getRunMetrics,
     compareSlots, comparing,
