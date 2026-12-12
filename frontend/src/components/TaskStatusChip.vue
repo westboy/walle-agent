@@ -21,7 +21,7 @@
         <span class="task-status-label">{{ headerLabel }}</span>
       </button>
     </template>
-    <TaskOverview :conversation-id="conversationId" />
+    <TaskOverview :conversation-id="conversationId" :active="show" />
   </n-popover>
 </template>
 

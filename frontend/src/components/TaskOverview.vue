@@ -14,10 +14,20 @@
     </p>
     <template v-else-if="currentTask">
       <p v-if="tasks.length > 1" class="task-current-title" :title="currentTask.title">{{ currentTask.title }}</p>
+      <p v-if="currentActivity" class="task-current-activity" role="status">
+        <Icon name="activity" aria-hidden="true" />
+        <span>{{ currentActivity }}</span>
+      </p>
       <div v-if="currentTask.workItems?.length" class="task-list">
-        <WorkItemsList :items="currentTask.workItems" compact />
+        <WorkItemsList :items="currentTask.workItems" compact :show-active-form="!currentActivity" />
       </div>
       <p v-else class="task-empty">{{ currentTask.title }} 尚未拆分工作项</p>
+
+      <TaskOverviewResults
+        :conversation-id="props.conversationId ?? ''"
+        :run-id="taskOverviewRunId(currentTask)"
+        :active="active"
+      />
 
       <section class="subagent-section" aria-label="子智能体">
         <h4>
@@ -42,11 +52,14 @@ import { computed } from 'vue'
 import { useConversationTasksStore } from '@/stores/conversationTasks'
 import { useConversationStore } from '@/stores/conversation'
 import { currentConversationTask, taskDisplayStatus } from '@/composables/taskPresentation'
-import { taskOverviewCount, taskOverviewRunId, taskOverviewSubagents } from '@/composables/taskOverview'
+import { taskOverviewCount, taskOverviewCurrentActivity, taskOverviewRunId, taskOverviewSubagents } from '@/composables/taskOverview'
 import Icon from './Icon.vue'
+import TaskOverviewResults from './TaskOverviewResults.vue'
 import WorkItemsList from './WorkItemsList.vue'
 
-const props = defineProps<{ conversationId: string | null; includeLinked?: boolean }>()
+const props = withDefaults(defineProps<{ conversationId: string | null; includeLinked?: boolean; active?: boolean }>(), {
+  active: true,
+})
 const store = useConversationTasksStore()
 const conversationStore = useConversationStore()
 const tasks = computed(() => (store.lists[props.conversationId ?? ''] ?? []).filter((task) =>
@@ -59,6 +72,7 @@ const currentTask = computed(() => currentConversationTask(
   store.selectedByConversation[props.conversationId ?? ''],
 ))
 const count = computed(() => taskOverviewCount(currentTask.value))
+const currentActivity = computed(() => taskOverviewCurrentActivity(currentTask.value))
 const displayStatus = computed(() => currentTask.value ? taskDisplayStatus(currentTask.value) : '')
 const subagents = computed(() => taskOverviewSubagents(
   conversationStore.messages[props.conversationId ?? ''] ?? [],
@@ -93,6 +107,8 @@ function reload(): void {
 .overview-title strong { font-size: var(--w-font-size); font-weight: 600; }
 .overview-count, .overview-status { color: var(--w-color-text-2); font-size: var(--w-font-size-sm); font-variant-numeric: tabular-nums; }
 .task-current-title { margin: 0; padding: var(--w-space-2) var(--w-space-3) 0; overflow: hidden; color: var(--w-color-text-2); font-size: var(--w-font-size-sm); text-overflow: ellipsis; white-space: nowrap; }
+.task-current-activity { display: flex; align-items: center; gap: var(--w-space-2); margin: 0; padding: var(--w-space-2) var(--w-space-3) 0; color: var(--w-color-info); font-size: var(--w-font-size-sm); }
+.task-current-activity .w-icon { flex-shrink: 0; }
 .task-list { max-height: min(360px, 50vh); overflow: auto; padding: var(--w-space-1) 0; }
 .task-empty { margin: 0; padding: var(--w-space-4) var(--w-space-3); color: var(--w-color-text-2); font-size: var(--w-font-size-sm); }
 .overview-error { display: flex; align-items: center; justify-content: space-between; gap: var(--w-space-2); margin: 0; padding: var(--w-space-3); color: var(--w-color-danger); font-size: var(--w-font-size-sm); }

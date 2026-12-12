@@ -21,7 +21,7 @@
       </button>
     </template>
     <div class="task-summary-content" @keydown.esc.stop="close">
-      <TaskOverview :conversation-id="conversationId" include-linked />
+      <TaskOverview :conversation-id="conversationId" include-linked :active="show" />
     </div>
   </n-popover>
 </template>

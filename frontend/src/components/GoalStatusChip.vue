@@ -21,7 +21,7 @@
         <span class="goal-status-count">{{ goal.turn }} / {{ goal.maxTurns }}</span>
       </button>
     </template>
-    <TaskOverview :conversation-id="goal.conversationId" include-linked />
+    <TaskOverview :conversation-id="goal.conversationId" include-linked :active="show" />
   </n-popover>
 </template>
 

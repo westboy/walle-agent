@@ -1,5 +1,18 @@
-import type { ConversationTaskDTO, MessageDTO } from '@/api'
+import type { ConversationTaskDTO, MessageDTO, RunDetailDTO } from '@/api'
 import type { SubagentState } from '@/stores/conversation'
+
+export type TaskOverviewResult =
+  | {
+      kind: 'validation'
+      id: string
+      title: string
+      status: string
+      statusLabel: string
+      tone: 'success' | 'danger' | 'warning' | 'default'
+      summary: string
+    }
+  | { kind: 'file'; id: string; title: string; path: string; outsideWorkspace: boolean }
+  | { kind: 'artifact'; id: string; title: string; artifactId: string; version: number; type: string }
 
 export function taskOverviewCount(task?: ConversationTaskDTO): number {
   return task?.progress?.total ?? task?.workItems?.length ?? 0
@@ -7,6 +20,61 @@ export function taskOverviewCount(task?: ConversationTaskDTO): number {
 
 export function taskOverviewRunId(task?: ConversationTaskDTO): string {
   return task?.activeRunId || task?.lastRunId || ''
+}
+
+export function taskOverviewCurrentActivity(task?: ConversationTaskDTO): string {
+  if (!task || task.recovery.kind !== 'active') return ''
+  const item = task.workItems?.find((entry) => entry.status === 'in_progress')
+  if (!item) return ''
+  return item.activeForm.trim() || item.subject.trim()
+}
+
+export function taskOverviewResults(detail?: RunDetailDTO | null): TaskOverviewResult[] {
+  if (!detail) return []
+  const results: TaskOverviewResult[] = []
+  for (const validation of detail.validations ?? []) {
+    const status = validationStatusPresentation(validation.status)
+    results.push({
+      kind: 'validation',
+      id: `validation:${validation.id}`,
+      title: validation.action || validation.itemId,
+      status: validation.status,
+      statusLabel: status.label,
+      tone: status.tone,
+      summary: validation.summary ?? '',
+    })
+  }
+  for (const file of detail.files ?? []) {
+    results.push({
+      kind: 'file',
+      id: `file:${file.workspacePath}:${file.relativePath}:${file.source}`,
+      title: file.relativePath,
+      path: file.relativePath,
+      outsideWorkspace: file.outsideWorkspace,
+    })
+  }
+  for (const artifact of detail.artifacts ?? []) {
+    results.push({
+      kind: 'artifact',
+      id: `artifact:${artifact.artifactId}:${artifact.version}`,
+      title: artifact.title || artifact.type,
+      artifactId: artifact.artifactId,
+      version: artifact.version,
+      type: artifact.type,
+    })
+  }
+  return results
+}
+
+function validationStatusPresentation(status: string): {
+  label: string
+  tone: 'success' | 'danger' | 'warning' | 'default'
+} {
+  if (status === 'passed') return { label: '已通过', tone: 'success' }
+  if (status === 'failed') return { label: '失败', tone: 'danger' }
+  if (status === 'unknown') return { label: '待核验', tone: 'warning' }
+  if (status === 'cancelled') return { label: '已取消', tone: 'default' }
+  return { label: '未执行', tone: 'default' }
 }
 
 export function taskOverviewSubagents(

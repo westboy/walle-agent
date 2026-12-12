@@ -1,7 +1,13 @@
 import { describe, expect, it } from 'vitest'
-import type { ConversationTaskDTO, MessageDTO } from '@/api'
+import type { ConversationTaskDTO, MessageDTO, RunDetailDTO } from '@/api'
 import type { SubagentState } from '@/stores/conversation'
-import { taskOverviewCount, taskOverviewRunId, taskOverviewSubagents } from './taskOverview'
+import {
+  taskOverviewCount,
+  taskOverviewCurrentActivity,
+  taskOverviewResults,
+  taskOverviewRunId,
+  taskOverviewSubagents,
+} from './taskOverview'
 
 function makeTask(overrides: Partial<ConversationTaskDTO> = {}): ConversationTaskDTO {
   return {
@@ -41,6 +47,20 @@ function subagent(childRunId: string, brief: string): SubagentState {
   return { childRunId, childConversationId: `child-${childRunId}`, brief, status: 'done' }
 }
 
+function workItem(overrides: Partial<ConversationTaskDTO['workItems'][number]> = {}): ConversationTaskDTO['workItems'][number] {
+  return {
+    id: 'work-1',
+    subject: '核对页头控件',
+    description: '',
+    activeForm: '正在核对页头控件',
+    status: 'in_progress',
+    needsReview: false,
+    createdAt: '',
+    updatedAt: '',
+    ...overrides,
+  }
+}
+
 describe('task overview projection', () => {
   it('uses the durable task count and falls back to the checklist length', () => {
     expect(taskOverviewCount(makeTask())).toBe(2)
@@ -71,5 +91,65 @@ describe('task overview projection', () => {
     expect(taskOverviewSubagents(messages, subagents, 'run-active').map((item) => item.childRunId))
       .toEqual(['child-1', 'child-2'])
     expect(taskOverviewSubagents(messages, subagents, '')).toEqual([])
+  })
+
+  it('uses the committed active form for the current activity only while running', () => {
+    const task = makeTask({
+      workItems: [
+        workItem({ id: 'done', status: 'completed', activeForm: '已完成步骤' }),
+        workItem({ id: 'active', subject: '核对页头控件', activeForm: '正在核对页头控件与目录菜单' }),
+      ],
+    })
+    expect(taskOverviewCurrentActivity(task)).toBe('正在核对页头控件与目录菜单')
+    expect(taskOverviewCurrentActivity(makeTask({
+      workItems: [workItem({ subject: '仅显示主题', activeForm: '' })],
+    }))).toBe('仅显示主题')
+    expect(taskOverviewCurrentActivity(makeTask({
+      recovery: {
+        kind: 'continue_work', reasonCode: 'iteration_limit', primaryAction: 'continue',
+        secondaryActions: [], allowedActions: ['continue'],
+      },
+      workItems: [workItem({ activeForm: '暂停时的步骤' })],
+    }))).toBe('')
+  })
+
+  it('normalizes actual validations, files, and artifacts without inventing empty results', () => {
+    const detail = {
+      validations: [
+        { id: 'validation-1', itemId: 'build', action: 'npm run build', status: 'passed', summary: '构建通过' },
+        { id: 'validation-2', itemId: 'test', action: 'npm test', status: 'failed', summary: '测试失败' },
+      ],
+      files: [
+        { workspacePath: 'F:/workspace', relativePath: 'src/main.ts', outsideWorkspace: false, source: 'file_write', createdAt: '' },
+        { workspacePath: 'F:/workspace', relativePath: 'F:/outside.txt', outsideWorkspace: true, source: 'file_write', createdAt: '' },
+      ],
+      artifacts: [
+        { artifactId: 'artifact-1', version: 2, title: '验收报告', type: 'markdown', conversationId: 'conversation-1', createdAt: '' },
+      ],
+    } as RunDetailDTO
+
+    expect(taskOverviewResults(detail)).toEqual([
+      {
+        kind: 'validation', id: 'validation:validation-1', title: 'npm run build', status: 'passed',
+        statusLabel: '已通过', tone: 'success', summary: '构建通过',
+      },
+      {
+        kind: 'validation', id: 'validation:validation-2', title: 'npm test', status: 'failed',
+        statusLabel: '失败', tone: 'danger', summary: '测试失败',
+      },
+      {
+        kind: 'file', id: 'file:F:/workspace:src/main.ts:file_write', title: 'src/main.ts',
+        path: 'src/main.ts', outsideWorkspace: false,
+      },
+      {
+        kind: 'file', id: 'file:F:/workspace:F:/outside.txt:file_write', title: 'F:/outside.txt',
+        path: 'F:/outside.txt', outsideWorkspace: true,
+      },
+      {
+        kind: 'artifact', id: 'artifact:artifact-1:2', title: '验收报告',
+        artifactId: 'artifact-1', version: 2, type: 'markdown',
+      },
+    ])
+    expect(taskOverviewResults(null)).toEqual([])
   })
 })

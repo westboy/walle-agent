@@ -17,9 +17,10 @@ import type { RunWorkItemDTO } from '@/api'
 import Icon from './Icon.vue'
 
 type WorkItem = RunWorkItemDTO
-withDefaults(defineProps<{ items: WorkItem[]; emptyLabel?: string; compact?: boolean }>(), {
+const props = withDefaults(defineProps<{ items: WorkItem[]; emptyLabel?: string; compact?: boolean; showActiveForm?: boolean }>(), {
   emptyLabel: '暂无工作项',
   compact: false,
+  showActiveForm: true,
 })
 
 function statusLabel(item: WorkItem): string {
@@ -39,7 +40,7 @@ function statusIcon(item: WorkItem): string {
 }
 
 function description(item: WorkItem): string {
-  if (item.status === 'in_progress' && item.activeForm && item.activeForm !== item.subject) return item.activeForm
+  if (props.showActiveForm && item.status === 'in_progress' && item.activeForm && item.activeForm !== item.subject) return item.activeForm
   return item.description === item.subject ? '' : item.description
 }
 </script>
