@@ -26,6 +26,14 @@
         <slot name="footer" />
       </div>
     </div>
+    <n-tooltip v-if="showBottomFade" placement="top" :show-arrow="false">
+      <template #trigger>
+        <button type="button" class="scroll-latest" aria-label="回到最新" title="回到最新" @click="scrollToLatest">
+          <Icon name="chevron-down" aria-hidden="true" />
+        </button>
+      </template>
+      回到最新
+    </n-tooltip>
     <div v-if="showBottomFade" class="bottom-fade" aria-hidden="true"></div>
   </div>
 </template>
@@ -35,6 +43,7 @@ import { onBeforeUnmount, onMounted, ref, watch, nextTick } from 'vue'
 import UserMessage from './UserMessage.vue'
 import AssistantMessage from './AssistantMessage.vue'
 import ConversationMinimap from './ConversationMinimap.vue'
+import Icon from './Icon.vue'
 import type { ConversationTaskDTO, MessageDTO } from '@/api'
 import type { TaskAction } from '@/composables/taskPresentation'
 import { useWorkspaceStore } from '@/stores/workspace'
@@ -82,6 +91,14 @@ function updateBottomFade() {
 
 function isAtBottom(el: HTMLElement): boolean {
   return messageAtBottom(el.scrollTop, el.clientHeight, el.scrollHeight)
+}
+
+function scrollToLatest(): void {
+  const el = scrollEl.value
+  if (!el) return
+  const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  followingBottom = true
+  el.scrollTo({ top: el.scrollHeight, behavior: reducedMotion ? 'auto' : 'smooth' })
 }
 
 function rememberPosition(): void {
@@ -233,6 +250,37 @@ onBeforeUnmount(() => {
 .message-row { position: relative; }
 .message-list-wrap:has(.conversation-minimap) .inner {
   padding-left: calc(var(--w-space-6) + 16px);
+}
+.scroll-latest {
+  position: absolute;
+  right: var(--w-space-6);
+  bottom: calc(var(--composer-height, 0px) + var(--w-space-4));
+  z-index: 4;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 1px solid var(--w-color-border);
+  border-radius: 999px;
+  background: var(--w-color-surface-2);
+  color: var(--w-color-text-2);
+  box-shadow: var(--w-shadow-pop);
+  cursor: pointer;
+  transition: color 150ms ease, background-color 150ms ease, border-color 150ms ease;
+}
+.scroll-latest:hover {
+  background: var(--w-color-surface);
+  border-color: var(--w-color-primary);
+  color: var(--w-color-primary);
+}
+.scroll-latest:focus-visible {
+  outline: 2px solid var(--w-color-primary);
+  outline-offset: 2px;
+}
+.scroll-latest .w-icon { width: var(--w-icon-size); height: var(--w-icon-size); }
+@media (prefers-reduced-motion: reduce) {
+  .scroll-latest { transition: none; }
 }
 .bottom-fade {
   position: absolute;
