@@ -12,7 +12,7 @@
         <div class="list-row">
           <div class="list-row-main">
             <div class="list-row-title">上下文压缩</div>
-            <div class="list-row-sub">超长对话自动摘要早期轮次，仅保留最近若干轮原文</div>
+            <div class="list-row-sub">长任务先精简较早的工具结果，必要时摘要历史对话</div>
           </div>
           <n-switch v-model:value="compressEnabled" />
         </div>
@@ -33,7 +33,7 @@
         <div v-if="compressEnabled" class="list-row">
           <div class="list-row-main">
             <div class="list-row-title">摘要模型</div>
-            <div class="list-row-sub">生成摘要所用的模型，缺省第一个可用模型</div>
+            <div class="list-row-sub">默认使用当前模型。目标与计划始终使用已选定的模型</div>
           </div>
           <n-select v-model:value="summarizeModel" :options="modelOptions" size="small" clearable placeholder="默认（第一个可用）" style="width: 220px" />
         </div>

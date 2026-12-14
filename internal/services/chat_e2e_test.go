@@ -338,3 +338,23 @@ func TestE2EReasoningEffortOverride(t *testing.T) {
 		}
 	}
 }
+
+func TestContextErrorSurvivesMessageReload(t *testing.T) {
+	chat, _, _, db := setupE2E(t, "")
+	conv := &storage.Conversation{Title: "长输入"}
+	if err := storage.NewConversationRepo(db).Create(t.Context(), conv); err != nil {
+		t.Fatal(err)
+	}
+	runs := storage.NewRunRepo(db, testTaskPolicy())
+	run, err := runs.Prepare(t.Context(), storage.PrepareRunInput{ConversationID: conv.ID, Content: "继续"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := runs.Finish(t.Context(), storage.FinishRunInput{RunID: run.Run.ID, ConversationID: conv.ID, AssistantMessageID: run.AssistantMessage.ID, MessageStatus: storage.StatusError, FailureCode: "context_window_exceeded"}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := chat.ListMessages(conv.ID)
+	if err != nil || len(got) != 2 || got[1].FailureCode != "context_window_exceeded" || got[0].FailureCode != "" {
+		t.Fatal(got, err)
+	}
+}

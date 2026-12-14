@@ -6,6 +6,7 @@ import {
   taskDecisionActions,
   taskDescription,
   taskHeaderStatus,
+  taskFailureDescription,
   taskNeedsDecision,
   taskPrimaryLabel,
   taskStopReasonLabel,
@@ -153,4 +154,12 @@ describe('task presentation', () => {
     expect(taskNeedsDecision(makeTask({ goalId: 'goal-1' }))).toBe(false)
     expect(taskNeedsDecision(makeTask({ activeRunId: 'run-1', status: 'running' }))).toBe(false)
   })
+})
+
+it('上下文、累计预算和网络错误使用不同的恢复提示', () => {
+  expect(taskFailureDescription('context_window_exceeded')).toContain('上下文')
+  expect(taskFailureDescription('context_compression_failed')).toContain('整理')
+  expect(taskFailureDescription('budget_exhausted')).toContain('预算')
+  expect(taskFailureDescription('provider_network')).toContain('网络')
+  expect(taskFailureDescription('internal')).not.toContain('连接中断')
 })

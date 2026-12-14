@@ -129,6 +129,7 @@ import { countUniqueProgressCalls } from '@/composables/progressTools'
 import { messageOutputItems } from '@/composables/messageOutputs'
 import { mergeModelRetryEntries, modelRetryEntriesFromParts } from '@/composables/modelRetry'
 import { renderMarkdown } from '@/composables/useMarkdown'
+import { taskFailureDescription } from '@/composables/taskPresentation'
 import { runningActivityLabel } from '@/composables/toolPresentation'
 import { useConversationObservabilityStore } from '@/stores/conversationObservability'
 import ExecutionTimeline from './ExecutionTimeline.vue'
@@ -287,12 +288,7 @@ const errorText = computed(() => {
   if (errParts.length) return errParts[errParts.length - 1].content
   return streamState.value?.error ?? '生成失败'
 })
-const errorSummary = computed(() => {
-  const text = errorText.value
-  if (/NodeRunError|stream/i.test(text)) return '执行连接中断，本轮未能完成。'
-  if (/timeout|超时/i.test(text)) return '执行超时，本轮未能完成。'
-  return '本轮执行失败。'
-})
+const errorSummary = computed(() => taskFailureDescription(props.message.failureCode ?? '') || '本轮执行失败。')
 
 // 轨迹回查可以让只有工具操作的历史回复重新显示。
 const hasBody = computed(

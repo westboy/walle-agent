@@ -132,6 +132,9 @@ export function taskStopReasonLabel(reason: string): string {
 
 export function taskFailureDescription(code: string): string {
   switch (code) {
+    case 'context_window_exceeded': return '模型上下文空间不足，请缩小读取范围或精简输入后继续。'
+    case 'context_compression_failed': return '上下文整理失败，已保留进度。请检查模型配置后继续。'
+    case 'budget_exhausted': return '本次执行预算已用尽。'
     case 'provider_auth': return 'API Key 无效或未配置，请检查模型 Provider。'
     case 'provider_quota': return '账户余额或额度不足，请检查 Provider 账户。'
     case 'provider_invalid_request': return '模型请求参数无效，请检查模型配置。'

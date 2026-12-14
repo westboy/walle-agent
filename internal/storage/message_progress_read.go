@@ -48,8 +48,9 @@ func (r *MessageRepo) ListByConversationWithProgress(ctx context.Context, conver
 
 func listProgressConversationMessages(ctx context.Context, tx *sql.Tx, conversationID string) ([]MessageWithParts, map[string]*MessageProgress, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT m.id,m.conversation_id,m.role,m.status,m.parent_id,COALESCE(m.run_id,''),m.created_at,
-		COALESCE(p.version,0),COALESCE(p.revision,0),COALESCE(p.finalized,0)
-		FROM messages m LEFT JOIN message_progress p ON p.message_id = m.id AND p.conversation_id = m.conversation_id AND p.run_id = m.run_id
+		COALESCE(p.version,0),COALESCE(p.revision,0),COALESCE(p.finalized,0),COALESCE(r.failure_code,'')
+		FROM messages m LEFT JOIN runs r ON m.role='assistant' AND r.id=m.run_id AND r.conversation_id=m.conversation_id
+		LEFT JOIN message_progress p ON p.message_id = m.id AND p.conversation_id = m.conversation_id AND p.run_id = m.run_id
 		WHERE m.conversation_id = ? ORDER BY m.created_at,m.rowid`, conversationID)
 	if err != nil {
 		return nil, nil, err
@@ -59,12 +60,13 @@ func listProgressConversationMessages(ctx context.Context, tx *sql.Tx, conversat
 	ordered := map[string]*MessageProgress{}
 	for rows.Next() {
 		var message Message
+		var failureCode string
 		progress := &MessageProgress{Parts: []ProgressPart{}}
 		if err := rows.Scan(&message.ID, &message.ConversationID, &message.Role, &message.Status, &message.ParentID, &message.RunID,
-			&message.CreatedAt, &progress.Version, &progress.Revision, &progress.Finalized); err != nil {
+			&message.CreatedAt, &progress.Version, &progress.Revision, &progress.Finalized, &failureCode); err != nil {
 			return nil, nil, err
 		}
-		item := MessageWithParts{Message: message}
+		item := MessageWithParts{Message: message, FailureCode: failureCode}
 		if message.Role == RoleAssistant {
 			progress.ConversationID, progress.RunID, progress.MessageID = message.ConversationID, message.RunID, message.ID
 			item.Progress = progress

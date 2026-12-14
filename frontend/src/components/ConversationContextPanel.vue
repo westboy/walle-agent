@@ -294,8 +294,8 @@ function compressionLabel(status: string): string {
 }
 
 function runSourceLabel(source: string, purpose: string): string {
-  if (purpose === 'context_summary' || purpose === 'summary' || purpose === 'compression') return '上下文摘要'
-  if (purpose === 'goal_acceptance' || purpose === 'acceptance' || purpose === 'goal_review') return '目标验收'
+  if (purpose === 'history_summary' || purpose === 'context_summary' || purpose === 'summary' || purpose === 'compression') return '上下文摘要'
+  if (purpose === 'goal_judge' || purpose === 'goal_acceptance' || purpose === 'acceptance' || purpose === 'goal_review') return '目标验收'
   switch (source) {
     case 'chat': return '普通对话'
     case 'plan_generation': return '计划生成'

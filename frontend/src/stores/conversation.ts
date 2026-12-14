@@ -389,7 +389,7 @@ export const useConversationStore = defineStore('conversation', () => {
       }
       case 'error': {
         const p = ev.payload as any
-        finishMessage(ev.conversationId, ev.messageId, 'error', p?.message)
+        finishMessage(ev.conversationId, ev.messageId, 'error', p?.message, p?.failureCode)
         break
       }
       default:
@@ -472,7 +472,7 @@ export const useConversationStore = defineStore('conversation', () => {
     }
   }
 
-  function finishMessage(conversationId: string, messageId: string, status: StreamingState['status'], errMsg?: string) {
+  function finishMessage(conversationId: string, messageId: string, status: StreamingState['status'], errMsg?: string, failureCode?: string) {
     flushThinking(messageId)
     const st = streaming.value[messageId]
     if (st) {
@@ -482,6 +482,7 @@ export const useConversationStore = defineStore('conversation', () => {
       const target = list.find((m) => m.id === messageId)
       if (target) {
         target.status = status
+        if (failureCode) target.failureCode = failureCode
         if (st.buffer && !target.parts.some((part) => part.type === 'text')) {
           target.parts.push({ seq: target.parts.length + 1, type: 'text', content: st.buffer })
         }
