@@ -102,15 +102,15 @@
             <span class="agent-name">{{ agentName }}</span>
           </button>
 
-          <n-select
+          <ModelPicker
             v-if="!compareMode"
-            v-model:value="modelRef"
-            :options="modelOptions"
-            size="small"
-            class="model-select"
-            :title="selectedModel?.label || '选择模型'"
-            placeholder="选择模型"
+            :models="configStore.availableModels()"
+            :selected="selectedModel"
+            :effort="effectiveReasoningEffort"
+            :allow-effort="ordinary"
             :disabled="sending || planLocked"
+            @select="modelRef = $event"
+            @effort="reasoningEffort = $event"
           />
           <n-select
             v-else
@@ -124,33 +124,6 @@
             :disabled="sending || planLocked"
             max-tag-count="responsive"
           />
-          <n-popover
-            v-if="!compareMode && reasoningEffortOptions.length"
-            trigger="click"
-            placement="top-end"
-            :show-arrow="false"
-          >
-            <template #trigger>
-              <n-button quaternary size="tiny" class="effort-chip" :title="`思考强度：${effectiveReasoningEffortLabel}`" :disabled="sending">
-                <Icon name="brain" class="effort-icon" />
-                <span class="effort-label">思考：{{ effectiveReasoningEffortLabel }}</span>
-              </n-button>
-            </template>
-            <div class="effort-menu">
-              <div class="effort-title">思考强度</div>
-              <div class="effort-options">
-                <n-button
-                  v-for="option in reasoningEffortOptions"
-                  :key="option.value"
-                  :type="effectiveReasoningEffort === option.value ? 'primary' : 'tertiary'"
-                  size="tiny"
-                  @click="reasoningEffort = option.value"
-                >
-                  {{ option.label }}
-                </n-button>
-              </div>
-            </div>
-          </n-popover>
         </div>
 
         <n-button
@@ -212,6 +185,7 @@ import { planNeedsAnswers } from '@/composables/planReview'
 import { useTaskContinuation } from '@/composables/useTaskContinuation'
 import { taskCanContinue, taskPrimaryLabel, type TaskAction } from '@/composables/taskPresentation'
 import Icon from './Icon.vue'
+import ModelPicker from './ModelPicker.vue'
 import ComposerMenu, { type ComposerMenuItem } from './ComposerMenu.vue'
 
 const props = defineProps<{
@@ -370,20 +344,8 @@ watch(() => props.goalPresent, (present, previous) => {
   workspaceStore.setComposerDraft('')
 })
 
-const modelOptions = computed(() =>
-  configStore.availableModels().map((m) => ({ label: m.label, value: m.ref })),
-)
-
 const selectedModel = computed(() =>
   configStore.availableModels().find((m) => m.ref === modelRef.value),
-)
-
-const reasoningEffortLabels: Record<string, string> = { low: '低', medium: '中', high: '高' }
-const reasoningEffortOptions = computed(() =>
-  (selectedModel.value?.reasoningEfforts ?? []).map((value: string) => ({
-    label: reasoningEffortLabels[value] ?? value,
-    value,
-  })),
 )
 
 const effectiveReasoningEffort = computed(() => {
@@ -392,10 +354,6 @@ const effectiveReasoningEffort = computed(() => {
   return selectedModel.value?.reasoningEffort ?? ''
 })
 
-const effectiveReasoningEffortLabel = computed(() =>
-  reasoningEffortLabels[effectiveReasoningEffort.value] ?? (effectiveReasoningEffort.value || '默认'),
-)
-
 watch([text, modelRef, presetId, effectiveReasoningEffort, taskTarget], () => {
   fullAccessIntent += 1
   fullAccessError.value = ''
@@ -403,7 +361,7 @@ watch([text, modelRef, presetId, effectiveReasoningEffort, taskTarget], () => {
 }, { flush: 'sync' })
 onBeforeUnmount(() => { mounted = false })
 
-watch(modelRef, () => {
+watch([modelRef, () => props.conversationId], () => {
   reasoningEffort.value = ''
 })
 watch([() => props.conversationId, modelRef], ([conversationId, selected]) => {
@@ -420,13 +378,13 @@ const compareOptions = computed(() =>
 )
 
 // 对比模式就绪判定：至少选中 1 个模型
-const sendReady = computed(() => (compareMode.value ? compareModels.value.length > 0 : !!modelRef.value))
+const sendReady = computed(() => (compareMode.value ? compareModels.value.length > 0 : !!selectedModel.value))
 
 // 跟随主会话绑定模型：切换会话或接力（AdoptComparison 改主会话 model_id）后同步选择
 watch(
-  [() => props.conversationId, () => props.activeModelRef],
-  ([, model]) => {
-    modelRef.value = model || configStore.defaultModelRef
+  [() => props.conversationId, () => props.activeModelRef, () => configStore.defaultModelRef],
+  ([id, model, fallback], [oldId, oldModel]) => {
+    if (id !== oldId || model !== oldModel || !modelRef.value) modelRef.value = model || fallback
   },
 )
 
@@ -885,7 +843,6 @@ watch(presetId, async (_, _previous, onCleanup) => {
 .composer-mode-control :deep(.approval-chip) { min-width: 0; max-width: 100%; font-weight: var(--w-font-weight-medium); color: var(--w-color-text-2); }
 .composer-mode-control :deep(.full-access-chip), .full-access-error { color: var(--w-color-danger); }
 .composer-mode-control :deep(.trigger-label),
-.effort-label,
 .agent-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .composer-mode-control :deep(.trigger-label) { max-width: 120px; }
 .composer-agent {
@@ -906,12 +863,6 @@ watch(presetId, async (_, _previous, onCleanup) => {
   margin-inline-start: auto;
 }
 .model-select :deep(.n-base-selection) { background-color: transparent !important; }
-.effort-chip { max-width: 100%; color: var(--w-color-text-2); font-weight: var(--w-font-weight-medium); }
-.effort-chip :deep(.n-button__content) { min-width: 0; }
-.effort-icon { color: var(--w-color-thinking); font-size: var(--w-icon-size); }
-.effort-menu { min-width: 220px; padding: var(--w-space-1); }
-.effort-title { padding: var(--w-space-1) var(--w-space-2); color: var(--w-color-text-3); font-size: var(--w-font-size-sm); }
-.effort-options { display: flex; gap: var(--w-space-1); padding: var(--w-space-1); }
 .compare-select { max-width: min(100%, 260px); }
 .compare-count { color: var(--w-color-primary); font-family: var(--w-font-mono); font-weight: var(--w-font-weight-semibold); }
 .composer-hint {

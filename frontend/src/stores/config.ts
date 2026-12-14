@@ -1,7 +1,8 @@
 /* 配置 Store：Provider 列表 / 端点模板 / 默认模型引用。 */
 import { defineStore } from 'pinia'
-import { ref } from 'vue'
-import { ConfigService } from '@/api'
+import { computed, ref, shallowRef } from 'vue'
+import { ConfigService, type ModelCatalog, type ProviderDTO, type ProviderInput, type ProviderTemplate } from '@/api'
+import { accountModels } from '../composables/modelCatalog'
 
 export type ExecutionCollapseMode = 'collapsed' | 'active' | 'expanded'
 
@@ -10,26 +11,21 @@ function normalizeExecutionCollapseMode(value: string): ExecutionCollapseMode {
 }
 
 export const useConfigStore = defineStore('config', () => {
-  const providers = ref<any[]>([])
-  const templates = ref<any[]>([])
+  const providers = ref<ProviderDTO[]>([])
+  const templates = ref<ProviderTemplate[]>([])
+  const catalog = shallowRef<ModelCatalog | null>(null)
   const defaultModelRef = ref('')
   const executionCollapseMode = ref<ExecutionCollapseMode>('collapsed')
   const loaded = ref(false)
 
-  // 所有可用模型：[{ref: "providerId::modelId", label}]
-  const availableModels = () =>
-    providers.value
-      .filter((p) => p.enabled)
-      .flatMap((p) =>
-        (p.models ?? []).map((m: any) => ({
-          ref: `${p.id}::${m.id}`,
-          label: `${p.name} · ${m.name}`,
-          providerName: p.name,
-          modelName: m.name,
-          reasoningEfforts: m.reasoningEfforts ?? [],
-          reasoningEffort: m.reasoningEffort ?? '',
-        })),
-      )
+  const models = computed(() => accountModels(providers.value))
+  const availableModels = () => models.value
+
+  // 仅目录面板调用。先用本地快照，首次打开或手动刷新才联网。
+  async function loadCatalog(refresh = false) {
+    if (!catalog.value && !refresh) catalog.value = await ConfigService.GetModelCatalog(false)
+    if (refresh || !catalog.value?.providers.length) catalog.value = await ConfigService.GetModelCatalog(true)
+  }
 
   async function load() {
     const [providerList, templateList, collapseMode] = await Promise.all([
@@ -40,9 +36,8 @@ export const useConfigStore = defineStore('config', () => {
     providers.value = providerList
     templates.value = templateList
     executionCollapseMode.value = normalizeExecutionCollapseMode(collapseMode)
-    if (!defaultModelRef.value) {
-      const first = availableModels()[0]
-      if (first) defaultModelRef.value = first.ref
+    if (!models.value.some(model => model.ref === defaultModelRef.value)) {
+      defaultModelRef.value = models.value[0]?.ref ?? ''
     }
     loaded.value = true
   }
@@ -52,7 +47,7 @@ export const useConfigStore = defineStore('config', () => {
     await ConfigService.SetSetting('ui.executionCollapseMode', mode)
   }
 
-  async function save(p: any) {
+  async function save(p: ProviderInput) {
     await ConfigService.SaveProvider(p)
     await load()
   }
@@ -68,5 +63,5 @@ export const useConfigStore = defineStore('config', () => {
 
   const hasProvider = () => providers.value.length > 0
 
-  return { providers, templates, defaultModelRef, executionCollapseMode, loaded, availableModels, load, setExecutionCollapseMode, save, remove, test, hasProvider }
+  return { providers, templates, catalog, loadCatalog, defaultModelRef, executionCollapseMode, loaded, availableModels, load, setExecutionCollapseMode, save, remove, test, hasProvider }
 })
