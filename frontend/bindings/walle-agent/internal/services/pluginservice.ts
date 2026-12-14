@@ -40,7 +40,7 @@ export function ListPlugins(): $CancellablePromise<$models.PluginDTO[]> {
 }
 
 /**
- * ReloadPlugins 重新扫描插件目录（用户放置新插件后手动触发，无需重启）。
+ * ReloadPlugins 重新扫描插件目录；执行工具同步失败时恢复先前快照。
  */
 export function ReloadPlugins(): $CancellablePromise<void> {
     return $Call.ByID(1610713844);

@@ -19,8 +19,7 @@ import * as provider$0 from "../provider/models.js";
 import * as $models from "./models.js";
 
 /**
- * DeleteProvider 删除 Provider 及其 Keychain 条目。
- * DeleteProvider 删除 Provider 并同步清除 Keychain 条目。
+ * DeleteProvider 删除 Provider 并同步清除 Keychain；失败时恢复记录或使旧缓存失效。
  */
 export function DeleteProvider(id: string): $CancellablePromise<void> {
     return $Call.ByID(745982, id);
