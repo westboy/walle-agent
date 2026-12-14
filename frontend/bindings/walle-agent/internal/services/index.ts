@@ -47,6 +47,7 @@ export {
     ArtifactDTO,
     ArtifactDetailDTO,
     ArtifactVersionDTO,
+    AttachmentMessageInput,
     ChunkDTO,
     CompareSlot,
     CompareStartDTO,

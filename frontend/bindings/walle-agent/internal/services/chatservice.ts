@@ -12,6 +12,10 @@ import { Call as $Call, CancellablePromise as $CancellablePromise, Create as $Cr
 
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
+import * as storage$0 from "../storage/models.js";
+
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
 import * as $models from "./models.js";
 
 /**
@@ -65,6 +69,13 @@ export function DeleteConversation(id: string): $CancellablePromise<void> {
 }
 
 /**
+ * DiscardAttachment 清除尚未提交的附件。
+ */
+export function DiscardAttachment(conversationID: string, id: string): $CancellablePromise<void> {
+    return $Call.ByID(2938477263, conversationID, id);
+}
+
+/**
  * EndTask 结束整件会话任务，同时保留已有执行记录。
  */
 export function EndTask(conversationID: string, taskID: string, expectedRevision: number): $CancellablePromise<$models.ConversationTaskDTO | null> {
@@ -78,6 +89,13 @@ export function EndTask(conversationID: string, taskID: string, expectedRevision
  */
 export function FullAccessAvailable(): $CancellablePromise<boolean> {
     return $Call.ByID(2993993434);
+}
+
+/**
+ * GetAttachmentData 按会话读取预览数据，列表加载不携带原件。
+ */
+export function GetAttachmentData(conversationID: string, id: string): $CancellablePromise<string> {
+    return $Call.ByID(3424323745, conversationID, id);
 }
 
 /**
@@ -226,6 +244,15 @@ export function SendMessageWithApproval(conversationID: string, content: string,
 }
 
 /**
+ * SendWithAttachments 按草稿顺序提交附件和正文，复用普通对话的模型与审批设置。
+ */
+export function SendWithAttachments($in: $models.AttachmentMessageInput): $CancellablePromise<$models.SendResult | null> {
+    return $Call.ByID(1570613396, $in).then(($result: any) => {
+        return $$createType1($result);
+    });
+}
+
+/**
  * SetConversationPinned 置顶/取消置顶。
  */
 export function SetConversationPinned(id: string, pinned: boolean): $CancellablePromise<void> {
@@ -237,6 +264,15 @@ export function SetConversationPinned(id: string, pinned: boolean): $Cancellable
  */
 export function SetConversationPreset(conversationID: string, presetID: string): $CancellablePromise<void> {
     return $Call.ByID(2973594616, conversationID, presetID);
+}
+
+/**
+ * StageAttachment 只暂存用户选中的字节，绝不按传入的名称访问主机。
+ */
+export function StageAttachment(conversationID: string, name: string, encoded: string): $CancellablePromise<storage$0.AttachmentInfo> {
+    return $Call.ByID(950920163, conversationID, name, encoded).then(($result: any) => {
+        return $$createType22($result);
+    });
 }
 
 // Private type creation functions
@@ -262,3 +298,4 @@ const $$createType18 = $models.MessageDTO.createFrom;
 const $$createType19 = $Create.Array($$createType18);
 const $$createType20 = $models.FullAccessPreviewDTO.createFrom;
 const $$createType21 = $Create.Nullable($$createType20);
+const $$createType22 = storage$0.AttachmentInfo.createFrom;

@@ -107,6 +107,9 @@ func (e *Engine) observeRunUsage(ctx, finish context.Context, runID string, opti
 		if options.fullAccess == nil && strings.Contains(options.EndpointID, "|") {
 			route = options.EndpointID
 		}
+		if options.attachment != nil {
+			route = options.attachment.endpoint
+		}
 	}
 	return e.beginUsageObservation(ctx, finish, runID, ref, route)
 }

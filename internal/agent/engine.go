@@ -312,6 +312,8 @@ type RunOptions struct {
 	TaskContinuation   *RunTaskContinuation
 	TaskAutoContinue   bool
 	AllowTitleSummary  bool // 仅桌面普通发送可按用户设置概括首轮对话。
+	AttachmentIDs      []string
+	attachment         *attachmentTurn
 	taskTokenBudget    *goalTokenBudget
 	taskDeadline       time.Time
 	GoalID             string
@@ -421,6 +423,16 @@ func (e *Engine) run(ctx context.Context, conversationID, content, modelRef, pre
 		}
 	}
 	runID := newRunID()
+	if len(options.AttachmentIDs) > 0 {
+		if background || options.PlanMode || options.fullAccess != nil || options.TaskContinuation != nil || (options.Source != "" && options.Source != storage.RunSourceChat) {
+			return nil, nil, nil, errors.New("附件仅支持普通对话")
+		}
+		options.attachment, err = e.prepareAttachmentTurn(ctx, conversationID, providerID, modelID, content, options.AttachmentIDs)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		options.PinModel = true
+	}
 	release := func() {}
 	if !background {
 		e.mu.Lock()
@@ -647,7 +659,8 @@ func (e *Engine) prepareRun(ctx context.Context, runID string, conv *storage.Con
 		return nil, fmt.Errorf("encode run config: %w", err)
 	}
 	recordInput := storage.PrepareRunInput{
-		RunID: runID, ConversationID: conv.ID, ProjectID: options.ProjectID, Source: source,
+		AttachmentIDs: options.AttachmentIDs,
+		RunID:         runID, ConversationID: conv.ID, ProjectID: options.ProjectID, Source: source,
 		Status: storage.RunRunning, Content: content, PlanID: options.PlanID, PlanVersion: options.PlanVersion,
 		ParentRunID: options.ParentRunID, ModelRef: modelRef, EndpointID: options.EndpointID,
 		PresetID: preset.ID, WorkspacePath: options.Workspace, WorkspaceMode: options.WorkspaceMode,
@@ -667,6 +680,9 @@ func (e *Engine) prepareRun(ctx context.Context, runID string, conv *storage.Con
 		return nil, err
 	}
 	prepared.UserMessage, prepared.AssistantMessage = record.UserMessage, record.AssistantMessage
+	if prepared.Options.attachment != nil {
+		prepared.Options.attachment.messageID = record.UserMessage.ID
+	}
 	prepared.Options.previousTaskRunID = record.Run.ContinuationOfRunID
 	prepared.Options.progressVersion = record.ProgressVersion
 	prepared.replayed = record.Replayed
@@ -1159,7 +1175,7 @@ func (e *Engine) runADK(
 	}
 
 	// 1. 历史 + 系统提示（M6 T8：超窗时中间历史经小模型摘要压缩）
-	msgs, err := e.buildMessages(ctx, conv, assistantMsg.ID)
+	msgs, err := e.messagesForTurn(ctx, conv, assistantMsg.ID, options.attachment)
 	if err != nil {
 		return fail("history_error", err)
 	}
@@ -1276,6 +1292,10 @@ func (e *Engine) runADK(
 // buildMessages 组装模型输入：system + 历史（排除本次 assistant 占位与 error 消息）。
 // 容量处理在 ADK 调用模型前进行，此时还能看到工具定义和执行结果。
 func (e *Engine) buildMessages(ctx context.Context, conv *storage.Conversation, excludeMessageID string) ([]*schema.Message, error) {
+	return e.messagesForTurn(ctx, conv, excludeMessageID, nil)
+}
+
+func (e *Engine) messagesForTurn(ctx context.Context, conv *storage.Conversation, excludeMessageID string, attachment *attachmentTurn) ([]*schema.Message, error) {
 	history, err := e.msgRepo.ListByConversation(ctx, conv.ID)
 	if err != nil {
 		return nil, err
@@ -1290,11 +1310,18 @@ func (e *Engine) buildMessages(ctx context.Context, conv *storage.Conversation, 
 		if m.ID == excludeMessageID || m.Status == storage.StatusError {
 			continue
 		}
+		if attachment != nil && m.ID == attachment.messageID {
+			msgs = append(msgs, attachment.input)
+			continue
+		}
 		var text strings.Builder
 		for _, p := range mwp.Parts {
 			if p.Type == storage.PartText {
 				text.WriteString(p.Content)
 			}
+		}
+		if mwp.HasAttachments {
+			text.WriteString("\n【历史附件未随本轮发送。如需原件，请用户再次引用。】")
 		}
 		if text.Len() == 0 {
 			continue

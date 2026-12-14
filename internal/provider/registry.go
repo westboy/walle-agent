@@ -77,6 +77,29 @@ func (r *Registry) Models(providerID string) ([]ModelMeta, error) {
 	return models, nil
 }
 
+// AttachmentTarget 按当前账号核对模型，返回仅用于本轮比对的端点身份。
+func (r *Registry) AttachmentTarget(providerID, modelID string, images bool) (string, error) {
+	r.mu.RLock()
+	p := r.models[providerID]
+	r.mu.RUnlock()
+	if p == nil || !p.Enabled {
+		return "", fmt.Errorf("当前供应商已停用或移除，请重新选择模型")
+	}
+	meta, err := modelMetadata(p, modelID)
+	if err != nil {
+		return "", err
+	}
+	if images {
+		switch meta.ImageSupport() {
+		case "unsupported":
+			return "", fmt.Errorf("当前模型不支持图片输入，请切换模型")
+		case "unknown":
+			return "", fmt.Errorf("当前模型的图片能力未知，请检查模型设置")
+		}
+	}
+	return p.ID + "|" + p.BaseURL, nil
+}
+
 // ChatModel 返回（并缓存）指定 Provider+模型的 ToolCallingChatModel 实例，使用模型默认推理强度。
 func (r *Registry) ChatModel(ctx context.Context, providerID, modelID string) (model.ToolCallingChatModel, error) {
 	return r.ChatModelWithEffort(ctx, providerID, modelID, "")

@@ -145,6 +145,7 @@ func (m directoryModel) chat() bool {
 
 func (m directoryModel) metadata(id string) ModelMeta {
 	meta := ModelMeta{ID: id, Name: m.Name, ContextWindow: m.Limit.Context, InputTokenLimit: m.Limit.Input, OutputTokenLimit: m.Limit.Output, Capabilities: []string{}}
+	meta.InputModalities = m.Modalities.Input
 	if meta.Name == "" {
 		meta.Name = id
 	}

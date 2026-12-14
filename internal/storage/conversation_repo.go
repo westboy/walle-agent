@@ -87,9 +87,14 @@ const conversationSelect = `SELECT id, title, model_id, system_prompt, COALESCE(
 			)
 			UNION ALL
 			SELECT * FROM (
-				SELECT p.content, m.created_at FROM messages m
+				SELECT COALESCE(NULLIF(p.content,''), (
+					SELECT CASE WHEN COUNT(*) = 0 THEN NULL
+						WHEN MIN(width) > 0 THEN '图片 · ' || COUNT(*) || ' 张'
+						WHEN COUNT(*) = 1 THEN MIN(name) ELSE '附件 · ' || COUNT(*) || ' 个' END
+					FROM chat_attachments WHERE message_id=m.id
+				)), m.created_at FROM messages m
 				JOIN message_parts p ON p.message_id = m.id
-				WHERE m.conversation_id = c.id AND m.role = 'user' AND p.type = 'text' AND p.content <> ''
+				WHERE m.conversation_id = c.id AND m.role = 'user' AND p.type = 'text'
 				ORDER BY m.created_at, m.rowid, p.seq LIMIT 1
 			)
 		) ORDER BY created_at LIMIT 1

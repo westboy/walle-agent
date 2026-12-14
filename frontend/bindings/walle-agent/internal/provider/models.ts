@@ -121,6 +121,8 @@ export class ModelMeta {
      * tools / vision / reasoning
      */
     "capabilities": string[];
+    "inputModalities"?: string[];
+    "imageOverride"?: string;
     "reasoningEfforts"?: string[];
     "reasoningEffort"?: string;
 
@@ -148,12 +150,16 @@ export class ModelMeta {
     static createFrom($$source: any = {}): ModelMeta {
         const $$createField5_0 = $$createType5;
         const $$createField6_0 = $$createType5;
+        const $$createField8_0 = $$createType5;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("capabilities" in $$parsedSource) {
             $$parsedSource["capabilities"] = $$createField5_0($$parsedSource["capabilities"]);
         }
+        if ("inputModalities" in $$parsedSource) {
+            $$parsedSource["inputModalities"] = $$createField6_0($$parsedSource["inputModalities"]);
+        }
         if ("reasoningEfforts" in $$parsedSource) {
-            $$parsedSource["reasoningEfforts"] = $$createField6_0($$parsedSource["reasoningEfforts"]);
+            $$parsedSource["reasoningEfforts"] = $$createField8_0($$parsedSource["reasoningEfforts"]);
         }
         return new ModelMeta($$parsedSource as Partial<ModelMeta>);
     }

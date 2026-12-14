@@ -110,8 +110,9 @@ func insertMessagePart(ctx context.Context, db statementExecutor, p *MessagePart
 // ListByConversation 返回会话的全部消息（按创建时间），含有序片段。
 // ListByConversation 返回会话全部消息（按创建时间）及各自有序片段。
 func (r *MessageRepo) ListByConversation(ctx context.Context, conversationID string) ([]MessageWithParts, error) {
-	rows, err := r.db.QueryContext(ctx, `SELECT id, conversation_id, role, status, parent_id, run_id, created_at
-		FROM messages WHERE conversation_id = ? ORDER BY created_at ASC`, conversationID)
+	rows, err := r.db.QueryContext(ctx, `SELECT id, conversation_id, role, status, parent_id, run_id, created_at,
+		EXISTS (SELECT 1 FROM chat_attachments a WHERE a.message_id = m.id)
+		FROM messages m WHERE conversation_id = ? ORDER BY created_at, rowid`, conversationID)
 	if err != nil {
 		return nil, err
 	}
@@ -120,10 +121,11 @@ func (r *MessageRepo) ListByConversation(ctx context.Context, conversationID str
 	var out []MessageWithParts
 	for rows.Next() {
 		var m Message
-		if err := rows.Scan(&m.ID, &m.ConversationID, &m.Role, &m.Status, &m.ParentID, &m.RunID, &m.CreatedAt); err != nil {
+		var hasAttachments bool
+		if err := rows.Scan(&m.ID, &m.ConversationID, &m.Role, &m.Status, &m.ParentID, &m.RunID, &m.CreatedAt, &hasAttachments); err != nil {
 			return nil, err
 		}
-		out = append(out, MessageWithParts{Message: m})
+		out = append(out, MessageWithParts{Message: m, HasAttachments: hasAttachments})
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -163,6 +165,8 @@ func (r *MessageRepo) ListParts(ctx context.Context, messageID string) ([]Messag
 
 // MessageWithParts 是消息 + 片段的聚合视图。
 type MessageWithParts struct {
+	HasAttachments            bool
+	Attachments               []AttachmentInfo
 	PlanGenerationID          string
 	PlanImplementationVersion int
 	FailureCode               string

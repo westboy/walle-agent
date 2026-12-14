@@ -4,6 +4,7 @@
 /* 统一 API 出口：Wails v3 生成的绑定 + 事件订阅。
  * 绑定生成命令：wails3 generate bindings -ts -d frontend/bindings ./...
  * 生成文件勿手改；本文件是组件访问 API 的唯一入口。 */
+export type { AttachmentInfo } from '../../bindings/walle-agent/internal/storage/index.js'
 export type { CatalogModel, CatalogProvider, ModelCatalog, ModelMeta, ProviderTemplate } from '../../bindings/walle-agent/internal/provider/index.js'
 export {
   type ProviderDTO,

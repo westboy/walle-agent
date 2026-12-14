@@ -97,6 +97,7 @@ type Run struct {
 
 // PrepareRunInput 是共同准备事务的输入。
 type PrepareRunInput struct {
+	AttachmentIDs      []string
 	RunID              string
 	ConversationID     string
 	ProjectID          string
@@ -275,6 +276,9 @@ func (r *RunRepo) Prepare(ctx context.Context, input PrepareRunInput) (*Prepared
 		return nil, err
 	}
 	if err := insertMessagePart(ctx, tx, &MessagePart{MessageID: userMessage.ID, Seq: 1, Type: PartText, Content: input.Content, CreatedAt: now}); err != nil {
+		return nil, err
+	}
+	if err := claimAttachments(ctx, tx, userMessage, input.AttachmentIDs); err != nil {
 		return nil, err
 	}
 	if err := insertMessage(ctx, tx, assistantMessage); err != nil {

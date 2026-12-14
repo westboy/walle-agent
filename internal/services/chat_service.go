@@ -38,16 +38,17 @@ type (
 		Content string `json:"content"`
 	}
 	MessageDTO struct {
-		PlanGenerationID          string              `json:"planGenerationId,omitempty"`
-		PlanImplementationVersion int                 `json:"planImplementationVersion,omitempty"`
-		FailureCode               string              `json:"failureCode,omitempty"`
-		ID                        string              `json:"id"`
-		Role                      string              `json:"role"`
-		Status                    string              `json:"status"`
-		RunID                     string              `json:"runId"`
-		CreatedAt                 time.Time           `json:"createdAt"`
-		Parts                     []PartDTO           `json:"parts"`
-		Progress                  *MessageProgressDTO `json:"progress,omitempty"`
+		Attachments               []storage.AttachmentInfo `json:"attachments,omitempty"`
+		PlanGenerationID          string                   `json:"planGenerationId,omitempty"`
+		PlanImplementationVersion int                      `json:"planImplementationVersion,omitempty"`
+		FailureCode               string                   `json:"failureCode,omitempty"`
+		ID                        string                   `json:"id"`
+		Role                      string                   `json:"role"`
+		Status                    string                   `json:"status"`
+		RunID                     string                   `json:"runId"`
+		CreatedAt                 time.Time                `json:"createdAt"`
+		Parts                     []PartDTO                `json:"parts"`
+		Progress                  *MessageProgressDTO      `json:"progress,omitempty"`
 	}
 	SendResult struct {
 		UserMessageID      string `json:"userMessageId"`
@@ -258,6 +259,7 @@ func (s *ChatService) ListMessages(conversationID string) ([]MessageDTO, error) 
 			parts = append(parts, PartDTO{Seq: p.Seq, Type: p.Type, Content: p.Content})
 		}
 		out = append(out, MessageDTO{
+			Attachments:               mwp.Attachments,
 			PlanGenerationID:          mwp.PlanGenerationID,
 			PlanImplementationVersion: mwp.PlanImplementationVersion,
 			FailureCode:               mwp.FailureCode,
@@ -277,21 +279,21 @@ func (s *ChatService) ListMessages(conversationID string) ([]MessageDTO, error) 
 // 同步返回消息 ID，后续流式事件通过 chat:event 推送。
 // 未指定审批档位时沿用所选预设的默认审批规则。
 func (s *ChatService) SendMessage(conversationID, content, modelRef, presetID, reasoningEffort string) (*SendResult, error) {
-	return s.sendMessage(conversationID, content, modelRef, presetID, reasoningEffort, "")
+	return s.sendMessage(conversationID, content, modelRef, presetID, reasoningEffort, "", nil)
 }
 
 // SendMessageWithApproval 为本轮对话选择审批档位，不修改会话或预设的默认值。
 func (s *ChatService) SendMessageWithApproval(conversationID, content, modelRef, presetID, reasoningEffort, approvalMode string) (*SendResult, error) {
-	return s.sendMessage(conversationID, content, modelRef, presetID, reasoningEffort, tools.PermissionMode(approvalMode))
+	return s.sendMessage(conversationID, content, modelRef, presetID, reasoningEffort, tools.PermissionMode(approvalMode), nil)
 }
 
-func (s *ChatService) sendMessage(conversationID, content, modelRef, presetID, reasoningEffort string, approvalMode tools.PermissionMode) (*SendResult, error) {
+func (s *ChatService) sendMessage(conversationID, content, modelRef, presetID, reasoningEffort string, approvalMode tools.PermissionMode, attachmentIDs []string) (*SendResult, error) {
 	op, err := beginServiceOperation(s.lifecycle, context.Background())
 	if err != nil {
 		return nil, err
 	}
 	defer op.Done()
-	if content == "" {
+	if strings.TrimSpace(content) == "" && len(attachmentIDs) == 0 {
 		return nil, errEmptyContent
 	}
 	if err := s.requireNoActivePlan(op.Context, conversationID); err != nil {
@@ -300,6 +302,7 @@ func (s *ChatService) sendMessage(conversationID, content, modelRef, presetID, r
 	// 准入 Operation 仅覆盖本次调用；Run 由 Engine 的生命周期独立取消。
 	userMsg, assistantMsg, _, err := s.engine.RunWithOptions(context.WithoutCancel(op.Context), conversationID, content, modelRef, presetID, agent.RunOptions{
 		ReasoningEffort: reasoningEffort, ApprovalMode: approvalMode, TaskAutoContinue: s.autoContinueTasks, AllowTitleSummary: true,
+		AttachmentIDs: attachmentIDs,
 	})
 	if err != nil {
 		return nil, err

@@ -76,6 +76,11 @@ func Open() (*DB, error) {
 		_ = lock.Release()
 		return nil, fmt.Errorf("migrate: %w", err)
 	}
+	// 草稿归属本次桌面进程。持有数据目录独占锁后，上一进程的未提交副本已不再使用。
+	if _, err := sqlDB.Exec(`DELETE FROM chat_attachments WHERE message_id IS NULL`); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("清理附件草稿: %w", err)
+	}
 	log.Printf("[storage] database ready at %s", filepath.Join(dir, "walle.db"))
 	return db, nil
 }

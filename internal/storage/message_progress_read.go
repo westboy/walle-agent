@@ -103,6 +103,9 @@ func loadConversationMessageParts(ctx context.Context, tx *sql.Tx, conversationI
 	for i := range items {
 		positions[items[i].Message.ID] = i
 	}
+	if err := loadAttachmentInfo(ctx, tx, conversationID, items, positions); err != nil {
+		return err
+	}
 	rows, err := tx.QueryContext(ctx, `SELECT p.id,p.message_id,p.seq,p.type,p.content,p.created_at
 		FROM message_parts p JOIN messages m ON p.message_id = m.id WHERE m.conversation_id = ?
 		ORDER BY p.message_id,p.seq,p.rowid`, conversationID)

@@ -17,14 +17,15 @@ import (
 type (
 	// ProviderDTO 返回给前端；apiKey 永不出现，只有 hasKey 标记。
 	ProviderDTO struct {
-		ID      string               `json:"id"`
-		Type    string               `json:"type"`
-		Name    string               `json:"name"`
-		BaseURL string               `json:"baseUrl"`
-		Models  []provider.ModelMeta `json:"models"`
-		Enabled bool                 `json:"enabled"`
-		HasKey  bool                 `json:"hasKey"`
-		IsLocal bool                 `json:"isLocal"`
+		ImageSupport map[string]string    `json:"imageSupport,omitempty"`
+		ID           string               `json:"id"`
+		Type         string               `json:"type"`
+		Name         string               `json:"name"`
+		BaseURL      string               `json:"baseUrl"`
+		Models       []provider.ModelMeta `json:"models"`
+		Enabled      bool                 `json:"enabled"`
+		HasKey       bool                 `json:"hasKey"`
+		IsLocal      bool                 `json:"isLocal"`
 	}
 
 	// ProviderInput 保存 Provider 的入参；ApiKey 为空表示不修改。
@@ -86,8 +87,13 @@ func toProviderDTO(p *storage.Provider) (*ProviderDTO, error) {
 	if err != nil {
 		return nil, err
 	}
+	support := make(map[string]string, len(models))
+	for _, m := range models {
+		support[m.ID] = m.ImageSupport()
+	}
 	return &ProviderDTO{
-		ID: p.ID, Type: p.Type, Name: p.Name, BaseURL: p.BaseURL,
+		ImageSupport: support,
+		ID:           p.ID, Type: p.Type, Name: p.Name, BaseURL: p.BaseURL,
 		Models: models, Enabled: p.Enabled,
 		HasKey:  hasKey != "",
 		IsLocal: p.BaseURL == "http://localhost:11434/v1",

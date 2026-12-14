@@ -110,6 +110,12 @@ func estimateTokens(msgs []*schema.Message) int {
 	for _, m := range msgs {
 		if m != nil {
 			total += 4 + provider.EstimateTextTokens(m.Content) + toolCallTokens(m.ToolCalls)
+			for _, part := range m.UserInputMultiContent {
+				total += provider.EstimateTextTokens(part.Text)
+				if part.Image != nil && part.Image.Base64Data != nil {
+					total += provider.EstimateImageTokens(*part.Image.Base64Data)
+				}
+			}
 		}
 	}
 	return total

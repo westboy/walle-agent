@@ -85,9 +85,10 @@ func inspectModelRequest(req *http.Request, meta ModelMeta) (usagePreparation, e
 		return result, errRequestShapeUnknown
 	}
 	result.model, result.stream = wire.Model, wire.Stream
-	estimate := int64(EstimateTextTokens(string(wire.Messages)) + EstimateTextTokens(string(wire.Tools)) + EstimateTextTokens(string(wire.Functions)) + EstimateTextTokens(string(wire.ResponseFormat)))
+	input, source := estimateWireMessages(wire.Messages)
+	estimate := int64(input + EstimateTextTokens(string(wire.Tools)) + EstimateTextTokens(string(wire.Functions)) + EstimateTextTokens(string(wire.ResponseFormat)))
 	result.context.EstimatedInput = &estimate
-	result.context.EstimateSource = "serialized_weighted_chars"
+	result.context.EstimateSource = source
 	result.context.ReservedOutput = nonnegative(wire.MaxCompletionTokens)
 	if result.context.ReservedOutput == nil {
 		result.context.ReservedOutput = nonnegative(wire.MaxTokens)

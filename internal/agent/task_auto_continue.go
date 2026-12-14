@@ -73,6 +73,10 @@ func (e *Engine) prepareTaskAutoContinuation(ctx context.Context, current *Prepa
 		maxDurationMs = storage.DefaultTaskMaxDurationMs
 	}
 	nextOptions := current.Options
+	// 续作是新一轮，不继承用户仅为上一轮选中的附件或临时端点信息。
+	nextOptions.AttachmentIDs = nil
+	nextOptions.attachment = nil
+	nextOptions.AllowTitleSummary = false
 	nextOptions.TaskContinuation = &RunTaskContinuation{
 		TaskID: task.ID, RequestID: fmt.Sprintf("auto:%s:%s", task.ID, current.RunID), ExpectedRevision: task.Revision,
 	}

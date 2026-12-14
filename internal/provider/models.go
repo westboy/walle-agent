@@ -2,6 +2,7 @@ package provider
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -13,8 +14,30 @@ type ModelMeta struct {
 	InputTokenLimit  int      `json:"inputTokenLimit,omitempty"`
 	OutputTokenLimit int      `json:"outputTokenLimit,omitempty"`
 	Capabilities     []string `json:"capabilities"` // tools / vision / reasoning
+	InputModalities  []string `json:"inputModalities,omitempty"`
+	ImageOverride    string   `json:"imageOverride,omitempty"`
 	ReasoningEfforts []string `json:"reasoningEfforts,omitempty"`
 	ReasoningEffort  string   `json:"reasoningEffort,omitempty"`
+}
+
+// ImageSupport 本地选择优先于目录；缺少目录的旧账号只采信已有的视觉能力。
+func (m ModelMeta) ImageSupport() string {
+	switch m.ImageOverride {
+	case "allow":
+		return "supported"
+	case "deny":
+		return "unsupported"
+	}
+	if len(m.InputModalities) > 0 {
+		if slices.Contains(m.InputModalities, "image") {
+			return "supported"
+		}
+		return "unsupported"
+	}
+	if slices.Contains(m.Capabilities, "vision") {
+		return "supported"
+	}
+	return "unknown"
 }
 
 // NormalizeModels 校验并规范化模型元数据。推理强度由模型自行声明，默认值必须落在支持列表内。
@@ -22,6 +45,9 @@ func NormalizeModels(models []ModelMeta) ([]ModelMeta, error) {
 	out := make([]ModelMeta, len(models))
 	copy(out, models)
 	for i := range out {
+		if v := out[i].ImageOverride; v != "" && v != "allow" && v != "deny" {
+			return nil, fmt.Errorf("模型 %q 的图片输入设置无效", out[i].ID)
+		}
 		efforts := make([]string, 0, len(out[i].ReasoningEfforts))
 		for _, raw := range out[i].ReasoningEfforts {
 			effort := strings.TrimSpace(raw)
