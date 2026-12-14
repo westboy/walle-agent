@@ -16,13 +16,19 @@
           <AssistantMessage
             v-else-if="m.role === 'assistant'"
             :message="m"
+            :plan-version="cards.versions.get(m.id)"
             :conversation-id="conversationId"
             @task-action="(action, task) => emit('task-action', action, task)"
-          />
+          >
+            <template v-if="cards.inline.has(m.id)" #plan>
+              <slot name="plan" :plan="cards.inline.get(m.id)!" />
+            </template>
+          </AssistantMessage>
         </div>
         <p v-if="messages.length === 0 && !sending" class="empty-hint">
           发送第一条消息开始对话
         </p>
+        <slot v-for="plan in cards.pending" :key="plan.id" name="plan" :plan="plan" />
         <slot name="footer" />
       </div>
     </div>
@@ -39,17 +45,36 @@
 </template>
 
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref, watch, nextTick } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch, nextTick } from 'vue'
 import UserMessage from './UserMessage.vue'
 import AssistantMessage from './AssistantMessage.vue'
 import ConversationMinimap from './ConversationMinimap.vue'
 import Icon from './Icon.vue'
-import type { ConversationTaskDTO, MessageDTO } from '@/api'
+import type { ConversationTaskDTO, MessageDTO, PlanDTO, PlanVersionDTO } from '@/api'
 import type { TaskAction } from '@/composables/taskPresentation'
 import { useWorkspaceStore } from '@/stores/workspace'
 import { messageAtBottom, restoreMessageScrollTop, shouldFollowMessageTail } from '@/composables/messageScroll'
 
-const props = defineProps<{ messages: MessageDTO[]; sending: boolean; conversationId: string | null }>()
+const props = defineProps<{ messages: MessageDTO[]; plans: PlanDTO[]; sending: boolean; conversationId: string | null }>()
+const cards = computed(() => {
+  const inline = new Map<string, PlanDTO>()
+  const versions = new Map<string, PlanVersionDTO>()
+  const pending: PlanDTO[] = []
+  const generations = new Map(props.messages.filter(m => m.planGenerationId).map(m => [m.runId, m]))
+  for (const plan of props.plans) {
+    // 实施结束后 generationRunId 可能指向实施 Run，已发布版本仍保留真实的生成来源。
+    let anchor = generations.get(plan.generationRunId)
+    for (const version of plan.versions) {
+      const message = generations.get(version.planningRunId)
+      if (!message) continue
+      if (version.version === plan.currentVersion) anchor ??= message
+      versions.set(message.id, version)
+    }
+    if (anchor) inline.set(anchor.id, plan)
+    else pending.push(plan)
+  }
+  return { inline, versions, pending }
+})
 const emit = defineEmits<{
   (e: 'task-action', action: TaskAction, task: ConversationTaskDTO): void
 }>()

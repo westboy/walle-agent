@@ -49,6 +49,13 @@
         <p v-else>计划内容未变化，请核对当前版本的实施配置。</p>
       </details>
 
+      <details v-if="structured.dependencies?.length" class="plan-section">
+        <summary>参考文件 · {{ structured.dependencies.length }} 项</summary>
+        <ul class="path-list">
+          <li v-for="path in structured.dependencies" :key="path"><code>{{ path }}</code></li>
+        </ul>
+      </details>
+
       <section v-if="structured.writePaths?.length" class="plan-section">
         <h3>拟改范围</h3>
         <ul class="path-list">

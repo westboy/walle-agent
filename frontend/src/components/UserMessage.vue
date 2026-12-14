@@ -1,19 +1,15 @@
 /* UserMessage：用户消息（右对齐主色气泡，pre-wrap 保留换行）。 */
 <template>
   <div class="msg user">
-    <div class="bubble">{{ text }}</div>
+    <div class="bubble">{{ messageDisplayText(message) }}</div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
 import type { MessageDTO } from '@/api'
+import { messageDisplayText } from '@/composables/dialogueLabels'
 
-const props = defineProps<{ message: MessageDTO }>()
-
-const text = computed(() =>
-  props.message.parts.filter((p) => p.type === 'text').map((p) => p.content).join(''),
-)
+defineProps<{ message: MessageDTO }>()
 </script>
 
 <style scoped>

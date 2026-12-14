@@ -38,14 +38,16 @@ type (
 		Content string `json:"content"`
 	}
 	MessageDTO struct {
-		FailureCode string              `json:"failureCode,omitempty"`
-		ID          string              `json:"id"`
-		Role        string              `json:"role"`
-		Status      string              `json:"status"`
-		RunID       string              `json:"runId"`
-		CreatedAt   time.Time           `json:"createdAt"`
-		Parts       []PartDTO           `json:"parts"`
-		Progress    *MessageProgressDTO `json:"progress,omitempty"`
+		PlanGenerationID          string              `json:"planGenerationId,omitempty"`
+		PlanImplementationVersion int                 `json:"planImplementationVersion,omitempty"`
+		FailureCode               string              `json:"failureCode,omitempty"`
+		ID                        string              `json:"id"`
+		Role                      string              `json:"role"`
+		Status                    string              `json:"status"`
+		RunID                     string              `json:"runId"`
+		CreatedAt                 time.Time           `json:"createdAt"`
+		Parts                     []PartDTO           `json:"parts"`
+		Progress                  *MessageProgressDTO `json:"progress,omitempty"`
 	}
 	SendResult struct {
 		UserMessageID      string `json:"userMessageId"`
@@ -242,14 +244,16 @@ func (s *ChatService) ListMessages(conversationID string) ([]MessageDTO, error) 
 			parts = append(parts, PartDTO{Seq: p.Seq, Type: p.Type, Content: p.Content})
 		}
 		out = append(out, MessageDTO{
-			FailureCode: mwp.FailureCode,
-			ID:          mwp.Message.ID,
-			Role:        mwp.Message.Role,
-			Status:      mwp.Message.Status,
-			RunID:       mwp.Message.RunID,
-			CreatedAt:   mwp.Message.CreatedAt,
-			Parts:       parts,
-			Progress:    toMessageProgressDTO(mwp.Progress),
+			PlanGenerationID:          mwp.PlanGenerationID,
+			PlanImplementationVersion: mwp.PlanImplementationVersion,
+			FailureCode:               mwp.FailureCode,
+			ID:                        mwp.Message.ID,
+			Role:                      mwp.Message.Role,
+			Status:                    mwp.Message.Status,
+			RunID:                     mwp.Message.RunID,
+			CreatedAt:                 mwp.Message.CreatedAt,
+			Parts:                     parts,
+			Progress:                  toMessageProgressDTO(mwp.Progress),
 		})
 	}
 	return out, nil

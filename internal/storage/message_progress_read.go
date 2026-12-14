@@ -48,7 +48,8 @@ func (r *MessageRepo) ListByConversationWithProgress(ctx context.Context, conver
 
 func listProgressConversationMessages(ctx context.Context, tx *sql.Tx, conversationID string) ([]MessageWithParts, map[string]*MessageProgress, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT m.id,m.conversation_id,m.role,m.status,m.parent_id,COALESCE(m.run_id,''),m.created_at,
-		COALESCE(p.version,0),COALESCE(p.revision,0),COALESCE(p.finalized,0),COALESCE(r.failure_code,'')
+		COALESCE(p.version,0),COALESCE(p.revision,0),COALESCE(p.finalized,0),COALESCE(r.failure_code,''),
+		COALESCE(r.source,''),COALESCE(r.plan_id,''),COALESCE(r.plan_version,0),COALESCE(r.user_message_id,'')
 		FROM messages m LEFT JOIN runs r ON m.role='assistant' AND r.id=m.run_id AND r.conversation_id=m.conversation_id
 		LEFT JOIN message_progress p ON p.message_id = m.id AND p.conversation_id = m.conversation_id AND p.run_id = m.run_id
 		WHERE m.conversation_id = ? ORDER BY m.created_at,m.rowid`, conversationID)
@@ -58,15 +59,25 @@ func listProgressConversationMessages(ctx context.Context, tx *sql.Tx, conversat
 	defer rows.Close()
 	items := []MessageWithParts{}
 	ordered := map[string]*MessageProgress{}
+	// 用户消息本身没有 run_id。认领时保存的 user_message_id 才能定位实施指令。
+	confirmations := map[string]int{}
 	for rows.Next() {
 		var message Message
-		var failureCode string
+		var failureCode, source, planID, userMessageID string
+		var planVersion int
 		progress := &MessageProgress{Parts: []ProgressPart{}}
 		if err := rows.Scan(&message.ID, &message.ConversationID, &message.Role, &message.Status, &message.ParentID, &message.RunID,
-			&message.CreatedAt, &progress.Version, &progress.Revision, &progress.Finalized, &failureCode); err != nil {
+			&message.CreatedAt, &progress.Version, &progress.Revision, &progress.Finalized, &failureCode,
+			&source, &planID, &planVersion, &userMessageID); err != nil {
 			return nil, nil, err
 		}
 		item := MessageWithParts{Message: message, FailureCode: failureCode}
+		switch source {
+		case RunSourcePlanGeneration:
+			item.PlanGenerationID = planID
+		case RunSourcePlanImplementation:
+			confirmations[userMessageID] = planVersion
+		}
 		if message.Role == RoleAssistant {
 			progress.ConversationID, progress.RunID, progress.MessageID = message.ConversationID, message.RunID, message.ID
 			item.Progress = progress
@@ -75,6 +86,11 @@ func listProgressConversationMessages(ctx context.Context, tx *sql.Tx, conversat
 			}
 		}
 		items = append(items, item)
+	}
+	for i := range items {
+		if items[i].Message.Role == RoleUser {
+			items[i].PlanImplementationVersion = confirmations[items[i].Message.ID]
+		}
 	}
 	return items, ordered, rows.Err()
 }

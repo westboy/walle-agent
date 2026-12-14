@@ -163,10 +163,12 @@ func (r *MessageRepo) ListParts(ctx context.Context, messageID string) ([]Messag
 
 // MessageWithParts 是消息 + 片段的聚合视图。
 type MessageWithParts struct {
-	FailureCode string
-	Message     Message
-	Parts       []MessagePart
-	Progress    *MessageProgress
+	PlanGenerationID          string
+	PlanImplementationVersion int
+	FailureCode               string
+	Message                   Message
+	Parts                     []MessagePart
+	Progress                  *MessageProgress
 }
 
 // HasRunReference 判断会话是否保存了某个 Run 的明确消息来源关联。

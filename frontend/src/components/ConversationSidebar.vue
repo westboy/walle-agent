@@ -182,7 +182,7 @@ import { useSettingsDialog } from '@/composables/useSettingsDialog'
 import { useCommandPalette } from '@/composables/useCommandPalette'
 import { useMessageJump } from '@/composables/useMessageJump'
 import { useSidebarSections } from '@/composables/useSidebarSections'
-import { dialogueDisplayTitle } from '@/composables/dialogueLabels'
+import { dialogueDisplayTitle, messageDisplayText } from '@/composables/dialogueLabels'
 import { groupConversationsForNavigation } from '@/stores/conversationNavigation'
 import { ChatService, type ConversationDTO, type MessageDTO, type ProjectDTO } from '@/api'
 import Icon from './Icon.vue'
@@ -479,10 +479,7 @@ watch(conversations, (rows) => {
 })
 
 function messagePreviewText(message: MessageDTO): string {
-  const text = message.parts
-    .filter((part) => part.type === 'text')
-    .map((part) => part.content)
-    .join(' ')
+  const text = messageDisplayText(message, ' ')
     .replace(/\s+/g, ' ')
     .trim()
   return text.length > 120 ? `${text.slice(0, 120)}…` : text

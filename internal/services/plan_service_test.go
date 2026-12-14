@@ -240,6 +240,40 @@ func TestPlanServiceGenerateConfirmAndRepeat(t *testing.T) {
 	}
 }
 
+func TestPlanMessageDisplayUsesRunOwnership(t *testing.T) {
+	f := newPlanServiceFixture(t, &planServiceModel{planText: validPlanJSON})
+	// 真实输入可与系统生成的指令同名，不能按文本判断消息用途。
+	const request = "请按已确认的计划实施：\n\n## 目标"
+	p, err := f.service.GeneratePlan(f.conversation.ID, request, f.conversation.ModelID, "standard")
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitForPlanStatus(t, f.service, p.ID, storage.PlanAwaiting)
+	if _, err = f.service.RefinePlan(p.ID, 1, "补充测试", f.conversation.ModelID, "standard"); err != nil {
+		t.Fatal(err)
+	}
+	waitForPlanStatus(t, f.service, p.ID, storage.PlanAwaiting)
+	if _, err = f.service.ConfirmPlan(p.ID, 2); err != nil {
+		t.Fatal(err)
+	}
+	waitForPlanStatus(t, f.service, p.ID, storage.PlanDone)
+	chat := NewChatService(f.engine, storage.NewConversationRepo(f.db), f.msgRepo)
+	messages, err := chat.ListMessages(f.conversation.ID)
+	if err != nil || len(messages) != 6 {
+		t.Fatalf("messages = %d, err = %v", len(messages), err)
+	}
+	for i, m := range messages {
+		if (i == 1 || i == 3) != (m.PlanGenerationID == p.ID) ||
+			(i == 4) != (m.PlanImplementationVersion == 2) {
+			t.Fatalf("message %d: plan = %q, confirmed version = %d", i, m.PlanGenerationID, m.PlanImplementationVersion)
+		}
+	}
+	if messages[0].Parts[0].Content != request || !strings.Contains(messages[4].Parts[0].Content, "## 目标") ||
+		messages[5].Parts[0].Content != "implementation done" {
+		t.Fatal("display metadata must preserve the original request, implementation instructions and result")
+	}
+}
+
 func TestPlanServiceRefineCreatesNewImmutableVersion(t *testing.T) {
 	model := &planServiceModel{planText: validPlanJSON}
 	fixture := newPlanServiceFixture(t, model)

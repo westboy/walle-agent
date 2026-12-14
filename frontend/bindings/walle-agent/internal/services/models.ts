@@ -1894,6 +1894,8 @@ export class MemoryDTO {
  * DTO：前后端数据结构。
  */
 export class MessageDTO {
+    "planGenerationId"?: string;
+    "planImplementationVersion"?: number;
     "failureCode"?: string;
     "id": string;
     "role": string;
@@ -1931,14 +1933,14 @@ export class MessageDTO {
      * Creates a new MessageDTO instance from a string or object.
      */
     static createFrom($$source: any = {}): MessageDTO {
-        const $$createField6_0 = $$createType36;
-        const $$createField7_0 = $$createType38;
+        const $$createField8_0 = $$createType36;
+        const $$createField9_0 = $$createType38;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("parts" in $$parsedSource) {
-            $$parsedSource["parts"] = $$createField6_0($$parsedSource["parts"]);
+            $$parsedSource["parts"] = $$createField8_0($$parsedSource["parts"]);
         }
         if ("progress" in $$parsedSource) {
-            $$parsedSource["progress"] = $$createField7_0($$parsedSource["progress"]);
+            $$parsedSource["progress"] = $$createField9_0($$parsedSource["progress"]);
         }
         return new MessageDTO($$parsedSource as Partial<MessageDTO>);
     }

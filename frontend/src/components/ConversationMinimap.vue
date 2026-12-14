@@ -62,6 +62,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
 import { useMessageJump } from '@/composables/useMessageJump'
+import { messageDisplayText } from '@/composables/dialogueLabels'
 import type { MessageDTO } from '@/api'
 
 type ConversationTurn = {
@@ -102,12 +103,7 @@ function truncatePreview(value: string, limit: number): string {
 }
 
 function messageText(message: MessageDTO): string {
-  return normalisePreviewText(
-    (message.parts ?? [])
-      .filter((part) => part.type === 'text')
-      .map((part) => part.content)
-      .join(' '),
-  )
+  return normalisePreviewText(messageDisplayText(message, ' '))
 }
 
 function buildTurns(messages: MessageDTO[]): ConversationTurn[] {

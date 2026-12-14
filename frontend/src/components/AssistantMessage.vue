@@ -1,6 +1,6 @@
 /* AssistantMessage：正文独占会话列，执行过程按需展开。 */
 <template>
-  <div v-show="message.status === 'streaming' || hasBody" class="msg assistant" :class="{ error: message.status === 'error' }" :data-run-id="message.runId">
+  <div v-show="message.status === 'streaming' || hasBody || $slots.plan" class="msg assistant" :class="{ error: message.status === 'error' }" :data-run-id="message.runId">
     <ModelRetryNotice v-if="retryEntries.length" :entries="retryEntries" />
     <ExecutionTimeline
       v-if="hasTimeline"
@@ -39,8 +39,11 @@
         @click="showApproval(approval.toolCallId)"
       >查看审批 · {{ approval.toolName }}</n-button>
     </div>
+    <slot v-if="message.planGenerationId" name="plan">
+      <p v-if="planVersion">已生成计划 v{{ planVersion.version }}</p>
+    </slot>
     <MessageProgress
-      v-if="ordered && (ordered.parts.length || hasVisibleThinking || subagentList.length) && conversationId"
+      v-else-if="ordered && (ordered.parts.length || hasVisibleThinking || subagentList.length) && conversationId"
       :parts="ordered.parts"
       :conversation-id="conversationId"
       :run-id="message.runId"
@@ -93,7 +96,7 @@
 
     <div v-if="hasBody" class="message-actions">
       <span class="message-time">{{ formattedTime }}</span>
-      <n-button quaternary size="tiny" title="复制" :disabled="!hasText" @click="copyText">
+      <n-button quaternary size="tiny" :title="planVersion ? `复制本轮计划 v${planVersion.version}` : '复制'" :disabled="!hasText" @click="copyText">
         <template #icon><Icon name="copy" /></template>
       </n-button>
       <n-button quaternary size="tiny" title="分支（尚未实现）" disabled>
@@ -144,9 +147,9 @@ import { useConversationTasksStore } from '@/stores/conversationTasks'
 import { useFullAccessStore } from '@/stores/fullAccess'
 import { useMessageOutputsStore } from '@/stores/messageOutputs'
 import { useMessageProgressStore } from '@/stores/messageProgress'
-import type { MessageDTO } from '@/api'
+import type { MessageDTO, PlanVersionDTO } from '@/api'
 
-const props = defineProps<{ message: MessageDTO; conversationId: string | null }>()
+const props = defineProps<{ message: MessageDTO; conversationId: string | null; planVersion?: PlanVersionDTO }>()
 const store = useConversationStore()
 const observability = useConversationObservabilityStore()
 const taskStore = useConversationTasksStore()
@@ -218,6 +221,8 @@ const executionElapsedLabel = computed(() => {
 
 // 流式时用 store buffer（rAF flush 后的内容），完成后用落库 parts
 const rawText = computed(() => {
+  // 计划输出由 PlanCard 按持久化版本展示，流式 JSON 和历史原文均不进入正文。
+  if (props.message.planGenerationId) return props.planVersion?.body ?? ''
   if (ordered.value?.parts.length) {
     return ordered.value.parts.filter((part) => part.kind === 'text').map((part) => part.text).join('')
   }

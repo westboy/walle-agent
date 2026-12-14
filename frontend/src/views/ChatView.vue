@@ -98,23 +98,26 @@
       <template v-else>
         <MessageList
           :messages="currentMessages"
+          :plans="activeId ? planStore.plans[activeId] ?? [] : []"
           :sending="sending"
           :conversation-id="activeId"
           @task-action="onTaskAction"
         >
-          <!-- 多模型对比结果随消息流滚动，不挤占滚动区高度（M5 D6） -->
-          <template #footer>
-            <GoalDecisionCard v-if="hasActiveGoal" @open-evidence="onOpenGoalEvidence" />
-            <TaskDecisionCard :conversation-id="activeId" :submitting="taskSubmitting" @task-action="onTaskAction" />
+          <template #plan="{ plan }">
             <PlanCard
-              v-if="currentPlan"
-              :plan="currentPlan"
+              :key="plan.id"
+              :plan="plan"
               :busy="planActing"
               @refine="focusComposer"
               @confirm="onConfirmPlan"
               @cancel="onCancelPlan"
               @cancel-run="onCancelImplementation"
             />
+          </template>
+          <!-- 多模型对比结果随消息流滚动，不挤占滚动区高度（M5 D6） -->
+          <template #footer>
+            <GoalDecisionCard v-if="hasActiveGoal" @open-evidence="onOpenGoalEvidence" />
+            <TaskDecisionCard :conversation-id="activeId" :submitting="taskSubmitting" @task-action="onTaskAction" />
             <section v-if="compareSlots.length" ref="comparePanelEl" class="compare-panel">
               <header class="compare-header">
                 <span class="compare-title">对比结果</span>
