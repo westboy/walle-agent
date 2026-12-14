@@ -202,14 +202,13 @@ CREATE TABLE im_bindings (
 
 ### 3.7 上下文压缩（T8）
 
-以下保留 M6 的方案条目。
+[运行时](../internal/agent/context_compress.go)使用 Eino ADK 的模型前置中间件。每次工具返回后，下一次模型调用都会重新考虑系统指令、历史、当前输入、工具定义和结果。默认触发阈值为模型窗口的 80%，未知窗口采用 32,000 的 80% 作为内部阈值。可以通过 `context.maxTokens` 覆盖，已知窗口和独立输入上限仍然有效。
 
-- `engine.buildMessages` 增加估算与压缩：以 rune 数粗估 token（阈值 `context.maxTokens`，缺省按模型 contextWindow 的 80%，未知模型 32000）；超阈值时保留 system + 最近 `context.keepTurns`（缺省 4）轮，中间历史经 `context.summarizeModel`（缺省第一个可用模型）生成压缩摘要作为一条 user 消息注入，摘要 prompt 固定（"用不超过 500 字概括以下对话历史的关键决策与状态"）。
-- 工具输出：`shell_exec`/`grep` 结果超 `context.toolOutputLimit`（缺省 8000 字符）截断并附"输出已截断，请缩小范围或用 offset/limit 分段"（与 `file_read` 既有 offset/limit 惯例一致）。
-- 压缩事件：发 `usage` 之外不新增事件；压缩发生时消息内不展示（内部机制），轨迹中落一条 `context_compressed` 类型事件（trajectory 落盘用，非 StreamEvent 契约，不走前端）。
-- 开关：`context.compressEnabled`，缺省开；关闭时维持现状（超窗由模型自身报错）。
+1. `reduction` 按工具调用 ID 精简较早的结果，保留最近一批，不另存原始工具输出到宿主文件系统。
+2. 如果仍超过阈值，`summarization` 对早期文本生成摘要。默认保留最近四轮。近期消息也过长时，优先保留当前指令与续作事实。系统消息和当前工具批次不交给摘要模型。超大的摘要输入仅选取首尾，保留原始消息记录。
+3. 如果最近工具结果本身仍然过大，只对模型输入副本保留首尾节选。调用 ID、原始操作回执和执行状态不变。整理不创建新 Run，也不会重新调用已执行的工具。
 
-普通 Run 在会话历史准备时依设置尝试摘要。预设指令和工作区资料在组装时加入，工具返回结果随 Run 进入后续调用。固定模型路径由计划实施和完全访问各自管理端点授权。每次实际请求分别记录最终输入估算、供应商上报用量和压缩状态，重启后可从业务记录恢复。 [对话观测设计](conversation-observability-design.md)
+普通对话默认使用当前模型，可显式配置 `context.summarizeModel`。固定模型和预算受控的执行沿用当前模型实例及其端点，摘要消耗同一预算。主执行同一 Run 至多尝试一次历史摘要。摘要失败但原请求仍可容纳时继续，否则保留进度并报告压缩失败。关闭 `context.compressEnabled`、单轮完全访问或多模型对比时不自动整理。用量与异常分类见[会话上下文处理](conversation-observability-design.md#长任务上下文处理)。
 
 ### 3.8 自动更新（T9）
 
