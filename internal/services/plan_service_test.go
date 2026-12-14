@@ -40,6 +40,7 @@ const validPlanJSON = `{
 }`
 
 type planServiceModel struct {
+	respond               func(context.Context, []*schema.Message) (*schema.Message, error)
 	mu                    sync.Mutex
 	calls                 int
 	planText              string
@@ -56,6 +57,9 @@ func (m *planServiceModel) Generate(ctx context.Context, in []*schema.Message, _
 	m.mu.Lock()
 	m.calls++
 	m.mu.Unlock()
+	if m.respond != nil {
+		return m.respond(ctx, in)
+	}
 	isPlan := false
 	for _, message := range in {
 		if message.Role == schema.System && strings.Contains(message.Content, "结构化计划输出") {

@@ -793,7 +793,7 @@ func (e *Engine) applyPlanMode(preset *Preset, options RunOptions) (*Preset, err
 	effective := *preset
 	effective.Tools = plan.ReadOnlyWhitelist(preset.Tools)
 	effective.PermissionMode = tools.PermStrict
-	if !strings.Contains(effective.SystemPrompt, plan.StructuredOutputInstruction) {
+	if effective.ID != "goal-criteria" && !strings.Contains(effective.SystemPrompt, plan.StructuredOutputInstruction) {
 		effective.SystemPrompt += plan.StructuredOutputInstruction
 	}
 	return &effective, nil

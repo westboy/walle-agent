@@ -27,12 +27,7 @@ type JudgeInput struct {
 }
 
 // JudgedCriterion 是模型对单个标准项的验收建议。
-type JudgedCriterion struct {
-	ID           string   `json:"id"`
-	Status       string   `json:"status"`
-	EvidenceRefs []string `json:"evidenceRefs"`
-	Reason       string   `json:"reason"`
-}
+type JudgedCriterion = storage.GoalJudgedItem
 
 // JudgeResult 是逐项验收建议及总体决策。
 type JudgeResult struct {
@@ -93,52 +88,86 @@ func (j *EvidenceJudge) Judge(ctx context.Context, input JudgeInput) (JudgeResul
 		if item.Status != "pending" && item.Status != "satisfied" && item.Status != "unknown" {
 			return JudgeResult{}, fmt.Errorf("验收结果包含无效状态 %q", item.Status)
 		}
-		validRefs := make([]string, 0, len(item.EvidenceRefs))
-		for _, ref := range item.EvidenceRefs {
-			known, ok := evidence[ref]
-			if !ok || criterionRevision != 0 && known.CriterionRevision != 0 && known.CriterionRevision != criterionRevision {
-				continue
-			}
-			if known.CriterionID != "" && known.CriterionID != item.ID {
-				continue
-			}
-			validRefs = append(validRefs, ref)
+		if _, duplicate := judged[item.ID]; duplicate {
+			return JudgeResult{}, fmt.Errorf("重复验收项 %q", item.ID)
 		}
-		item.EvidenceRefs = validRefs
-		if item.Status == "satisfied" && len(validRefs) == 0 {
-			item.Status = "unknown"
-		}
+		item = verifyCriterion(item, criteria[item.ID], criterionRevision, evidence)
 		judged[item.ID] = item
 	}
 	items := make([]JudgedCriterion, 0, len(input.Criteria))
-	allRequiredSatisfied := true
+	allRequiredReady := true
 	for _, criterion := range input.Criteria {
 		item, ok := judged[criterion.ID]
 		if !ok {
 			item = JudgedCriterion{ID: criterion.ID, Status: "unknown", Reason: "模型未返回该项验收结果"}
 		}
-		if criterion.Required && item.Status != "satisfied" {
-			allRequiredSatisfied = false
+		if criterion.Required && !readyForReview(criterion, item, ok) {
+			allRequiredReady = false
 		}
 		items = append(items, item)
 	}
 	result.Items = items
-	if !allRequiredSatisfied {
+	if !allRequiredReady {
 		result.Decision = "continue"
 	}
 	result.Reason = strings.TrimSpace(result.Reason)
 	return result, nil
 }
 
-func evidenceRefsExist(refs []string, snapshot EvidenceSnapshot) bool {
-	known := make(map[string]struct{}, len(snapshot.Evidence))
-	for _, evidence := range snapshot.Evidence {
-		known[evidence.ID] = struct{}{}
+// 只有明确指定人工验收的标准可在缺少自动证据时提交用户核验。
+func readyForReview(c storage.GoalCriterionItem, item JudgedCriterion, reported bool) bool {
+	return reported && (item.Status == "satisfied" || c.Verification == "manual" && item.Status == "unknown")
+}
+
+func verifyCriterion(item JudgedCriterion, c storage.GoalCriterionItem, revision int64, evidence map[string]storage.GoalEvidence) JudgedCriterion {
+	valid := criterionReferences(item, c, revision, evidence)
+	item.EvidenceRefs = valid
+	item.Reason = truncateStr(strings.TrimSpace(item.Reason), 1000)
+	if c.Verification == "manual" && item.Status != "pending" {
+		item.Status = "unknown"
+	} else if item.Status == "satisfied" && len(valid) == 0 {
+		item.Status = "unknown"
+		item.Reason = "缺少可核实的完成证据"
 	}
-	for _, ref := range refs {
-		if _, ok := known[ref]; !ok {
-			return false
+	return item
+}
+
+func criterionReferences(item JudgedCriterion, c storage.GoalCriterionItem, revision int64, evidence map[string]storage.GoalEvidence) []string {
+	valid := make([]string, 0, len(item.EvidenceRefs))
+	for _, id := range item.EvidenceRefs {
+		proof, ok := evidence[id]
+		if ok && matchesEvidence(proof, c, revision) && (item.Status != "satisfied" || supportsCompletion(proof)) {
+			valid = append(valid, id)
 		}
+	}
+	return valid
+}
+
+// 失败记录可用于解释差距，但不能作为通过证据。旧证据可能只有引用 ID。
+func supportsCompletion(proof storage.GoalEvidence) bool {
+	_, state, hasState := strings.Cut(proof.RefID, ":")
+	if !hasState {
+		return true
+	}
+	switch proof.Kind {
+	case "run_verification":
+		return state == storage.ValidationPassed
+	case "work_item":
+		return state == storage.WorkItemCompleted
+	default:
+		return true
+	}
+}
+
+func matchesEvidence(proof storage.GoalEvidence, c storage.GoalCriterionItem, revision int64) bool {
+	if revision != 0 && proof.CriterionRevision != 0 && proof.CriterionRevision != revision {
+		return false
+	}
+	if proof.CriterionID != "" && proof.CriterionID != c.ID {
+		return false
+	}
+	if c.Verification == "artifact" {
+		return proof.Kind == "artifact" || proof.Kind == "file"
 	}
 	return true
 }
@@ -174,7 +203,7 @@ func (m *engineCriterionJudgeModel) Judge(ctx context.Context, input JudgeInput)
 		return JudgeResult{}, err
 	}
 	prompt := `你是目标验收 Judge。只能引用输入 evidence 中真实存在的 id；模型自述、诊断轨迹和未验证文本都不能作为证据。
-逐项返回 pending、satisfied 或 unknown。只有存在可验证证据的标准才能 satisfied。所有必需标准满足时才返回 awaiting_review，否则返回 continue。
+逐项返回 pending、satisfied 或 unknown。只有存在可验证证据的标准才能 satisfied。所有自动可核验的必需标准满足，且剩余必需项仅待人工判断时返回 awaiting_review。Verification 为 manual 的项目在工作交付后返回 unknown，注明需要用户判断的内容，绝不代为确认。尚有工作未做返回 pending 并继续。每项给出下一步所需的具体理由。
 只输出 JSON：{"decision":"continue|awaiting_review","items":[{"id":"criterion-1","status":"pending|satisfied|unknown","evidenceRefs":["evidence-id"],"reason":"理由"}],"reason":"总体理由"}
 输入：
 ` + string(payload)

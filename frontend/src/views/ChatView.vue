@@ -714,9 +714,9 @@ function onViewRun(runId: string): void {
 
 function onOpenGoalEvidence(evidence: GoalEvidenceDTO): void {
   if (evidence.kind === 'file') {
-    workspaceStore.openFile(evidence.refId)
+    workspaceStore.openFile(evidence.summary)
   } else if (evidence.kind === 'artifact') {
-    workspaceStore.openArtifact(evidence.refId, evidence.revision)
+    workspaceStore.openArtifact(evidence.summary, evidence.revision)
   } else {
     workspaceStore.openEvidence(evidence)
   }

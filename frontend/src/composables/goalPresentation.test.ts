@@ -2,11 +2,15 @@ import { describe, expect, it } from 'vitest'
 import { formatActiveDuration, goalPrimaryAction, goalStatusLabel } from './goalPresentation'
 
 describe('goal presentation', () => {
-  it('offers confirmation only for unknown items awaiting review', () => {
-    expect(goalPrimaryAction({ status: 'awaiting_review', criteria: [{ status: 'unknown' }] })).toBe('confirm')
-    expect(goalPrimaryAction({ status: 'active', criteria: [{ status: 'unknown' }] })).toBe('pause')
-    expect(goalPrimaryAction({ status: 'failed', criteria: [] })).toBe('replace')
-    expect(goalPrimaryAction({ status: 'awaiting_review', criteria: [{ status: 'satisfied' }] }, true)).toBe('none')
+  it('使用服务端允许的动作，验收通过后优先确认达成', () => {
+    expect(goalPrimaryAction({status:'awaiting_review', allowedActions:['confirm','resume']})).toBe('confirm')
+    expect(goalPrimaryAction({status:'awaiting_review', allowedActions:['review','resume']})).toBe('review')
+    expect(goalPrimaryAction({status:'blocked', allowedActions:['clarify']})).toBe('clarify')
+    expect(goalPrimaryAction({status:'blocked', allowedActions:['confirm_criteria']})).toBe('confirm_criteria')
+    expect(goalPrimaryAction({status:'active', allowedActions:['pause']})).toBe('pause')
+    expect(goalPrimaryAction({status:'paused', allowedActions:['resume']})).toBe('resume')
+    expect(goalPrimaryAction({status:'awaiting_review', allowedActions:['confirm']},true)).toBe('none')
+    expect(goalPrimaryAction({status:'blocked', allowedActions:[]})).toBe('none')
   })
 
   it('formats active duration without adding wall clock time', () => {

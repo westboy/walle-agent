@@ -8,14 +8,14 @@
         <span v-if="prog.detail" class="goal-detail" :title="prog.detail">{{ prog.detail }}</span>
       </div>
       <div class="goal-actions">
-        <n-button v-if="primaryAction === 'resume'" size="tiny" :disabled="acting" @click="perform(goalStore.resume)">继续执行</n-button>
-        <n-button v-else-if="primaryAction === 'confirm'" size="tiny" type="primary" :disabled="acting" @click="perform(goalStore.confirm)">确认达成</n-button>
+        <n-button v-if="primaryAction === 'confirm'" size="tiny" type="primary" :disabled="busy" @click="perform(goalStore.confirm)">确认达成</n-button>
+        <n-button v-if="goal.allowedActions.includes('resume')" size="tiny" :disabled="busy" @click="perform(goalStore.resume)">{{ goal.status === 'awaiting_review' ? '继续改进' : '继续执行' }}</n-button>
         <template v-if="!ending">
-          <n-button size="tiny" quaternary type="error" :disabled="acting" @click="ending = true">终止</n-button>
+          <n-button size="tiny" quaternary type="error" :disabled="busy" @click="ending = true">终止</n-button>
         </template>
         <template v-else>
           <span class="goal-end-confirm">确认终止整个目标？</span>
-          <n-button size="tiny" quaternary :disabled="acting" @click="ending = false">取消</n-button>
+          <n-button size="tiny" quaternary :disabled="busy" @click="ending = false">取消</n-button>
           <n-button size="tiny" type="error" :loading="acting" @click="endGoal">确认终止</n-button>
         </template>
       </div>
@@ -26,12 +26,15 @@
         <strong>完成标准</strong>
         <span>来源：{{ criterionSourceLabel(goal.criterionSource) }} · 修订 {{ goal.criterionRevision }} · 目标修订 {{ goal.revision }}</span>
       </header>
-      <p v-if="goal.judgeReason" class="goal-judge-reason">Judge：{{ goal.judgeReason }}</p>
+      <p v-if="primaryAction === 'review'" class="goal-judge-reason">请逐项核验，必需项通过后可确认达成。</p>
+      <p v-if="goal.judgeReason" class="goal-judge-reason">验收意见 · {{ goal.judgeReason }}</p>
       <div v-for="criterion in goal.criteria" :key="criterion.id" class="goal-criterion">
         <div class="goal-criterion-main">
           <strong>{{ criterion.text }}</strong>
+          <span class="goal-criterion-status">{{ verificationLabel(criterion.verification) }}{{ criterion.required ? '' : ' · 可选' }}</span>
           <span class="goal-criterion-status" :class="criterion.status">{{ criterionStatusLabel(criterion.status) }}</span>
         </div>
+        <p v-if="criterion.reason" class="goal-judge-reason">{{ criterion.reason }}</p>
         <div v-if="criterion.evidence.length" class="goal-evidence">
           <button
             v-for="evidence in criterion.evidence"
@@ -46,63 +49,71 @@
         <n-button
           v-if="goal.status === 'awaiting_review' && criterion.status === 'unknown'"
           size="tiny"
-          :disabled="acting"
+          :disabled="busy"
           @click="confirmCriterion(criterion.id)"
         >人工确认此项</n-button>
       </div>
       <n-button
-        v-if="!goal.criterionConfirmedByUser && ['blocked', 'paused'].includes(goal.status)"
+        v-if="primaryAction === 'confirm_criteria'"
+        type="primary"
         size="tiny"
         secondary
-        :disabled="acting"
+        :disabled="busy"
         @click="confirmCriteria"
       >确认当前标准</n-button>
     </section>
 
-    <section class="goal-advanced" aria-label="目标高级设置">
-      <details>
-        <summary>高级设置</summary>
+    <section v-if="goal.schemaVersion === 2 && goal.allowedActions.length" class="goal-advanced" aria-label="目标高级设置">
+      <details :open="needsInput" :key="goal.id + ':' + goal.revision">
+        <summary>{{ primaryAction === 'clarify' ? '补充目标' : primaryAction === 'edit_criteria' ? '补充完成标准' : '高级设置' }}</summary>
         <div class="goal-meta">
-          <span>执行修订 {{ goal.executionRevision }}</span>
           <span>活动时长 {{ formatActiveDuration(prog.activeDurationMs || goal.activeDurationMs) }}</span>
           <span v-if="goal.maxActiveDurationMin">活动预算 {{ goal.maxActiveDurationMin }} 分钟</span>
-          <span v-if="prog.stopReason || goal.stopReason">停因：{{ prog.stopReason || goal.stopReason }}</span>
         </div>
         <label class="goal-field">
-          <span>目标</span>
+          <span>{{ primaryAction === 'clarify' ? '补充必要信息并保存目标，再核对完成标准。' : '目标' }}</span>
           <n-input v-model:value="objectiveDraft" type="textarea" :autosize="{ minRows: 2, maxRows: 4 }" />
         </label>
         <div class="goal-field-actions">
-          <n-button size="tiny" :loading="saving" :disabled="acting || !objectiveDraft.trim()" @click="saveObjective">保存目标</n-button>
+          <n-button size="tiny" :loading="saving" :disabled="busy || !objectiveDraft.trim() || objectiveDraft.trim() === goal.objective.trim()" @click="saveObjective">保存目标</n-button>
         </div>
-        <label class="goal-field">
-          <span>完成标准（每行一项）</span>
-          <n-input v-model:value="criteriaDraft" type="textarea" :autosize="{ minRows: 3, maxRows: 8 }" />
-        </label>
-        <div class="goal-field-actions">
-          <n-button size="tiny" :loading="saving" :disabled="acting || !criteriaDraft.trim()" @click="saveCriteria">发布新标准修订</n-button>
-        </div>
-        <div class="goal-budget-grid">
-          <label class="goal-field">
-            <span>最大轮次</span>
-            <n-input-number v-model:value="budgetDraft.maxTurns" :min="1" :max="50" />
-          </label>
-          <label class="goal-field">
-            <span>最大 Token</span>
-            <n-input-number v-model:value="budgetDraft.maxTokens" :min="1" />
-          </label>
-          <label class="goal-field">
-            <span>最长时长（分钟）</span>
-            <n-input-number v-model:value="budgetDraft.maxDurationMin" :min="1" />
-          </label>
-          <label class="goal-field">
-            <span>活动时长（分钟）</span>
-            <n-input-number v-model:value="budgetDraft.maxActiveDurationMin" :min="1" />
-          </label>
-        </div>
-        <div class="goal-field-actions">
-          <n-button size="tiny" :loading="saving" :disabled="acting" @click="saveBudget">保存预算</n-button>
-        </div>
+        <template v-if="primaryAction !== 'clarify'">
+          <strong>完成标准</strong>
+          <div v-for="(row, i) in criteriaDraft" :key="row.id" class="criterion-editor">
+            <n-input v-model:value="row.text" :aria-label="'标准 ' + (i + 1)" type="textarea" :autosize="{ minRows: 1, maxRows: 5 }" />
+            <n-select v-model:value="row.verification" :options="verificationOptions" :aria-label="'验收方式 ' + (i + 1)" size="small" />
+            <n-checkbox v-model:checked="row.required">必需</n-checkbox>
+            <n-button size="tiny" :disabled="criteriaDraft.length <= 1" @click="criteriaDraft.splice(i, 1)">移除</n-button>
+          </div>
+          <div class="goal-field-actions">
+            <n-button size="tiny" :disabled="criteriaDraft.length >= 20" @click="addCriterion">添加标准</n-button>
+            <n-button size="tiny" :loading="saving" :disabled="busy || !validCriteria" @click="saveCriteria">保存并确认标准</n-button>
+          </div>
+        </template>
+        <template v-if="goal.allowedActions.includes('resume') || goal.status === 'active'">
+          <div class="goal-meta">
+            <span>预算快捷选择</span>
+            <n-button v-for="preset in budgets" :key="preset.label" size="tiny" @click="Object.assign(budgetDraft, preset.values)">{{ preset.label }}</n-button>
+          </div>
+          <div class="goal-budget-grid">
+            <label class="goal-field">
+              <span>最大轮次</span>
+              <n-input-number v-model:value="budgetDraft.maxTurns" :min="1" :max="50" />
+            </label>
+            <label class="goal-field">
+              <span>最大 Token</span>
+              <n-input-number v-model:value="budgetDraft.maxTokens" :min="1" />
+            </label>
+            <label class="goal-field">
+              <span>活动时长（分钟）</span>
+              <n-input-number v-model:value="budgetDraft.maxActiveDurationMin" :min="1" />
+            </label>
+          </div>
+          <div class="goal-field-actions">
+            <n-button size="tiny" :loading="saving" :disabled="busy || !validBudget" @click="saveBudget">保存预算</n-button>
+          </div>
+        </template>
+        <p v-if="goal.status === 'active'" class="goal-judge-reason">保存修改将暂停当前执行。</p>
       </details>
     </section>
   </section>
@@ -122,20 +133,41 @@ const acting = ref(false)
 const saving = ref(false)
 const ending = ref(false)
 const objectiveDraft = ref('')
-const criteriaDraft = ref('')
-const budgetDraft = ref<GoalBudgetInput>({ maxTurns: 10, maxTokens: 200_000, maxDurationMin: 30, maxActiveDurationMin: 30 })
-
-const goal = computed(() => goalStore.activeGoal() ?? goalStore.goals[0])
-const prog = computed(() => goalStore.progress[goal.value?.id ?? ''] ?? {
-  turn: goal.value?.turn ?? 0,
-  detail: goal.value?.detail ?? '',
-  inputTokens: goal.value?.inputTokens ?? 0,
-  outputTokens: goal.value?.outputTokens ?? 0,
-  revision: goal.value?.revision ?? 0,
-  stopReason: goal.value?.stopReason ?? '',
-  activeDurationMs: goal.value?.activeDurationMs ?? 0,
+type Draft = Pick<GoalCriterionDTO, 'id' | 'text' | 'verification' | 'required'>
+const criteriaDraft = ref<Draft[]>([])
+const verificationOptions = [
+  { label: '自动验证', value: 'auto' }, { label: '交付物验证', value: 'artifact' },
+  { label: '语义评估', value: 'semantic' }, { label: '人工验收', value: 'manual' },
+]
+const verificationLabel = (value: string) => verificationOptions.find(item => item.value === value)?.label ?? '自动验证'
+function addCriterion() {
+  criteriaDraft.value.push({ id: crypto.randomUUID(), text: '', required: true, verification: 'auto' })
+}
+const validCriteria = computed(() => criteriaDraft.value.some(row => row.required) && criteriaDraft.value.every(row => row.text.trim()))
+const budgets = [
+  { label: '精简', values: { maxTurns: 3, maxTokens: 50_000, maxActiveDurationMin: 10 } },
+  { label: '标准', values: { maxTurns: 10, maxTokens: 200_000, maxActiveDurationMin: 30 } },
+]
+const budgetDraft = ref<GoalBudgetInput>({ ...budgets[1].values, maxDurationMin: 0 })
+const validBudget = computed(() => [budgetDraft.value.maxTurns, budgetDraft.value.maxTokens, budgetDraft.value.maxActiveDurationMin]
+  .every(value => Number.isSafeInteger(value) && (value ?? 0) > 0))
+const busy = computed(() => acting.value || saving.value)
+const goal = computed(() => goalStore.activeGoal())
+const primaryAction = computed(() => goal.value ? goalPrimaryAction(goal.value) : 'none')
+const needsInput = computed(() => ['clarify', 'edit_criteria'].includes(primaryAction.value))
+const prog = computed(() => {
+  const entry = goalStore.progress[goal.value?.id ?? '']
+  if (entry && entry.revision >= (goal.value?.revision ?? 0)) return entry
+  return {
+    turn: goal.value?.turn ?? 0,
+    detail: goal.value?.detail ?? '',
+    inputTokens: goal.value?.inputTokens ?? 0,
+    outputTokens: goal.value?.outputTokens ?? 0,
+    revision: goal.value?.revision ?? 0,
+    stopReason: goal.value?.stopReason ?? '',
+    activeDurationMs: goal.value?.activeDurationMs ?? 0,
+  }
 })
-const primaryAction = computed(() => goalPrimaryAction(goal.value ?? { status: '' }, acting.value || saving.value))
 const statusType = computed(() => {
   switch (goal.value?.status) {
     case 'active': return 'info'
@@ -151,7 +183,9 @@ const statusType = computed(() => {
 watch([() => goal.value?.id, () => goal.value?.revision], () => {
   if (!goal.value) return
   objectiveDraft.value = goal.value.objective
-  criteriaDraft.value = goal.value.criteria.map((criterion) => criterion.text).join('\n')
+  ending.value = false
+  criteriaDraft.value = goal.value.criteria.map(({ id, text, verification, required }) => ({ id, text, verification, required }))
+  if (!criteriaDraft.value.length) addCriterion()
   budgetDraft.value = {
     maxTurns: goal.value.maxTurns,
     maxTokens: goal.value.maxTokens,
@@ -173,7 +207,7 @@ function criterionStatusLabel(status: string): string {
 }
 
 async function perform(action: (id: string) => Promise<void>) {
-  if (acting.value || !goal.value) return
+  if (busy.value || !goal.value) return
   acting.value = true
   try {
     await action(goal.value.id)
@@ -213,12 +247,8 @@ async function saveObjective() {
 
 async function saveCriteria() {
   if (!goal.value) return
-  const items: GoalCriterionDTO[] = criteriaDraft.value.split('\n').map((text) => text.trim()).filter(Boolean).map((text, index) => ({
-    id: `criterion-${index + 1}`,
-    text,
-    required: true,
-    status: 'pending',
-    evidence: [],
+  const items: GoalCriterionDTO[] = criteriaDraft.value.map(row => ({
+    ...row, text: row.text.trim(), status: 'pending', reason: '', evidence: [],
   }))
   saving.value = true
   try {
@@ -280,7 +310,13 @@ async function saveBudget() {
 .goal-meta { display: flex; flex-wrap: wrap; gap: var(--w-space-3); margin: var(--w-space-2) 0; color: var(--w-color-text-3); font-size: var(--w-font-size-xs); }
 .goal-field { display: grid; gap: var(--w-space-1); margin-top: var(--w-space-2); color: var(--w-color-text-2); font-size: var(--w-font-size-sm); }
 .goal-field-actions { display: flex; justify-content: flex-end; margin-top: var(--w-space-1); }
-.goal-budget-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--w-space-2); }
+.goal-budget-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(125px, 1fr)); gap: var(--w-space-2); }
+.goal-decision-head, .goal-actions, .goal-main, .goal-criterion-main, .goal-review-head, .goal-field-actions { flex-wrap: wrap; }
+.goal-criterion, .goal-judge-reason { overflow-wrap: anywhere; min-width: 0; }
+.goal-advanced summary { padding: var(--w-space-2) 0; }
+.criterion-editor { display: flex; align-items: center; gap: var(--w-space-2); flex-wrap: wrap; margin: var(--w-space-2) 0; }
+.criterion-editor :deep(.n-input) { flex: 1 1 200px; }
+.criterion-editor :deep(.n-select) { width: 128px; }
 @media (max-width: 900px) {
   .goal-decision-head { align-items: flex-start; flex-direction: column; }
   .goal-objective { max-width: 100%; }

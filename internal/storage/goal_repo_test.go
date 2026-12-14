@@ -178,14 +178,8 @@ func TestGoalV2MigrationBackfillsLegacyGoal(t *testing.T) {
 		"legacy-goal", conversation.ID, "旧目标", "旧标准", "{}", "{}", GoalPaused, "{}", now, now); err != nil {
 		t.Fatal(err)
 	}
-	script, err := migrationsFS.ReadFile("migrations/0025_goal_evidence.sql")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := legacy.Exec(string(script)); err != nil {
-		t.Fatalf("apply goal v2 migration: %v", err)
-	}
-	if _, err := legacy.Exec(`INSERT INTO schema_migrations (version, applied_at) VALUES (25, CURRENT_TIMESTAMP)`); err != nil {
+	// 从旧库走真实升级链，确保 0025 回填的标准继续兼容后续验收方式。
+	if err := old.migrate(); err != nil {
 		t.Fatal(err)
 	}
 	got, err := NewGoalRepo(old).Get(ctx, "legacy-goal")
@@ -199,7 +193,7 @@ func TestGoalV2MigrationBackfillsLegacyGoal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(items) != 1 || items[0].ID != "legacy-criterion" || items[0].Text != "旧标准" {
+	if len(items) != 1 || items[0].ID != "legacy-criterion" || items[0].Text != "旧标准" || items[0].Verification != "auto" {
 		t.Fatalf("legacy criteria backfill = %+v", items)
 	}
 }

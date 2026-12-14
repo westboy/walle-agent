@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 
 // GoalDTO 返回给前端的目标信息。
 type GoalDTO struct {
+	AllowedActions           []string           `json:"allowedActions"`
 	ID                       string             `json:"id"`
 	ConversationID           string             `json:"conversationId"`
 	Objective                string             `json:"objective"`
@@ -47,11 +49,13 @@ type GoalDTO struct {
 
 // GoalCriterionDTO 返回单个标准项及其证据。
 type GoalCriterionDTO struct {
-	ID       string            `json:"id"`
-	Text     string            `json:"text"`
-	Required bool              `json:"required"`
-	Status   string            `json:"status"`
-	Evidence []GoalEvidenceDTO `json:"evidence"`
+	Verification string            `json:"verification"`
+	Reason       string            `json:"reason"`
+	ID           string            `json:"id"`
+	Text         string            `json:"text"`
+	Required     bool              `json:"required"`
+	Status       string            `json:"status"`
+	Evidence     []GoalEvidenceDTO `json:"evidence"`
 }
 
 // GoalEvidenceDTO 返回可追溯的业务证据引用。
@@ -179,7 +183,7 @@ func (s *GoalService) Confirm(conversationID, goalID string, expectedRevision in
 	if goal.Revision != expectedRevision {
 		return ErrGoalConflict
 	}
-	return s.goalEngine.Confirm(op.Context, goalID)
+	return s.goalEngine.Confirm(op.Context, goalID, expectedRevision)
 }
 
 // ConfirmCriterion 在修订匹配时确认一个未知标准项并持久化用户证据。
@@ -249,7 +253,7 @@ func (s *GoalService) UpdateCriteria(conversationID, goalID string, expectedRevi
 	}
 	criteria := make([]storage.GoalCriterionItem, 0, len(items))
 	for _, item := range items {
-		criteria = append(criteria, storage.GoalCriterionItem{ID: item.ID, Text: item.Text, Required: item.Required, Status: item.Status})
+		criteria = append(criteria, storage.GoalCriterionItem{ID: item.ID, Text: item.Text, Required: item.Required, Status: item.Status, Verification: item.Verification})
 	}
 	return s.goalEngine.UpdateCriteria(op.Context, goal, expectedRevision, criteria)
 }
@@ -268,14 +272,13 @@ func (s *GoalService) UpdateBudget(conversationID, goalID string, expectedRevisi
 	if goal.Revision != expectedRevision {
 		return ErrGoalConflict
 	}
-	if input.MaxTurns <= 0 || input.MaxTokens <= 0 || input.MaxDurationMin <= 0 || input.MaxActiveDurationMin < 0 {
+	if input.MaxTurns <= 0 || input.MaxTokens <= 0 || input.MaxActiveDurationMin <= 0 || input.MaxActiveDurationMin > int(time.Duration(1<<63-1)/time.Minute) {
 		return ErrGoalConflict
 	}
-	budget := agent.GoalBudget{
-		MaxTurns: input.MaxTurns, MaxTokens: input.MaxTokens,
-		MaxDurationMs:       int64(input.MaxDurationMin) * 60 * 1000,
-		MaxActiveDurationMs: int64(input.MaxActiveDurationMin) * 60 * 1000,
-	}
+	budget := agent.DecodeGoalBudget(goal.BudgetJSON)
+	budget.MaxTurns = input.MaxTurns
+	budget.MaxTokens = input.MaxTokens
+	budget.MaxActiveDurationMs = int64(input.MaxActiveDurationMin) * 60000
 	return s.goalEngine.UpdateBudget(op.Context, goal, expectedRevision, budget)
 }
 
@@ -325,6 +328,9 @@ func (s *GoalService) Resume(conversationID, goalID string) error {
 	if err != nil {
 		return err
 	}
+	if err := agent.CheckGoalResume(goal); err != nil {
+		return err
+	}
 	if goal.SchemaVersion == 2 && s.admission != nil {
 		if _, err := s.resumeAdmission(op.Context, goal); err != nil {
 			reason := "permission_changed"
@@ -336,7 +342,7 @@ func (s *GoalService) Resume(conversationID, goalID string) error {
 			return err
 		}
 	}
-	return s.goalEngine.Resume(op.Context, goalID)
+	return s.goalEngine.Resume(op.Context, goalID, goal.Revision)
 }
 
 // Cancel 取消目标。
@@ -385,28 +391,48 @@ func (s *GoalService) loadGoalDTO(ctx context.Context, goal *storage.Goal) (*Goa
 		dto.JudgeDecision = judgment.Decision
 		dto.JudgeReason = judgment.Reason
 	}
-	byCriterion := make(map[string][]GoalEvidenceDTO)
-	for _, item := range evidence {
-		byCriterion[item.CriterionID] = append(byCriterion[item.CriterionID], GoalEvidenceDTO{
-			ID: item.ID, Kind: item.Kind, RefID: item.RefID, RunID: item.RunID, Revision: item.Revision, Summary: item.Summary,
-		})
-	}
+	dto.AllowedActions = agent.GoalActions(goal, set.Items)
 	dto.CriterionSource = set.Source
 	dto.CriterionConfirmedByUser = set.ConfirmedByUser
-	dto.Criteria = make([]GoalCriterionDTO, 0, len(set.Items))
-	for _, item := range set.Items {
-		refs := append([]GoalEvidenceDTO{}, byCriterion[item.ID]...)
-		dto.Criteria = append(dto.Criteria, GoalCriterionDTO{
-			ID: item.ID, Text: item.Text, Required: item.Required, Status: item.Status, Evidence: refs,
-		})
-	}
+	dto.Criteria = projectGoalCriteria(set.Items, evidence, judgment)
 	return dto, nil
 }
 
 // toGoalDTO 转换并解析进度 JSON。
+func projectGoalCriteria(items []storage.GoalCriterionItem, evidence []storage.GoalEvidence, judgment *storage.GoalJudgment) []GoalCriterionDTO {
+	byID := make(map[string]storage.GoalJudgedItem)
+	if judgment != nil {
+		for _, j := range judgment.Items {
+			byID[j.ID] = j
+		}
+	}
+	out := make([]GoalCriterionDTO, 0, len(items))
+	for _, item := range items {
+		j := byID[item.ID]
+		out = append(out, GoalCriterionDTO{ID: item.ID, Text: item.Text, Required: item.Required, Status: item.Status, Verification: item.Verification, Reason: j.Reason, Evidence: criterionEvidence(item.ID, j.EvidenceRefs, evidence)})
+	}
+	return out
+}
+
+func criterionEvidence(id string, refs []string, all []storage.GoalEvidence) []GoalEvidenceDTO {
+	out := make([]GoalEvidenceDTO, 0)
+	for _, proof := range all {
+		linked := proof.CriterionID == id
+		if !linked && !(proof.CriterionID == "" && slices.Contains(refs, proof.ID)) {
+			continue
+		}
+		if len(refs) > 0 && proof.Kind != "user_confirmation" && !slices.Contains(refs, proof.ID) {
+			continue
+		}
+		out = append(out, GoalEvidenceDTO{ID: proof.ID, Kind: proof.Kind, RefID: proof.RefID, RunID: proof.RunID, Revision: proof.Revision, Summary: proof.Summary})
+	}
+	return out
+}
+
 func toGoalDTO(g *storage.Goal) *GoalDTO {
 	budget := agent.DecodeGoalBudget(g.BudgetJSON)
 	dto := &GoalDTO{
+		AllowedActions:           agent.GoalActions(g, nil),
 		ID:                       g.ID,
 		ConversationID:           g.ConversationID,
 		Objective:                g.Objective,

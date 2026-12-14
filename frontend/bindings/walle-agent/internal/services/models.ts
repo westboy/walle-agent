@@ -1208,6 +1208,8 @@ export class GoalBudgetInput {
  * GoalCriterionDTO 返回单个标准项及其证据。
  */
 export class GoalCriterionDTO {
+    "verification": string;
+    "reason": string;
     "id": string;
     "text": string;
     "required": boolean;
@@ -1216,6 +1218,12 @@ export class GoalCriterionDTO {
 
     /** Creates a new GoalCriterionDTO instance. */
     constructor($$source: Partial<GoalCriterionDTO> = {}) {
+        if (!("verification" in $$source)) {
+            this["verification"] = "";
+        }
+        if (!("reason" in $$source)) {
+            this["reason"] = "";
+        }
         if (!("id" in $$source)) {
             this["id"] = "";
         }
@@ -1239,10 +1247,10 @@ export class GoalCriterionDTO {
      * Creates a new GoalCriterionDTO instance from a string or object.
      */
     static createFrom($$source: any = {}): GoalCriterionDTO {
-        const $$createField4_0 = $$createType31;
+        const $$createField6_0 = $$createType31;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("evidence" in $$parsedSource) {
-            $$parsedSource["evidence"] = $$createField4_0($$parsedSource["evidence"]);
+            $$parsedSource["evidence"] = $$createField6_0($$parsedSource["evidence"]);
         }
         return new GoalCriterionDTO($$parsedSource as Partial<GoalCriterionDTO>);
     }
@@ -1252,6 +1260,7 @@ export class GoalCriterionDTO {
  * GoalDTO 返回给前端的目标信息。
  */
 export class GoalDTO {
+    "allowedActions": string[];
     "id": string;
     "conversationId": string;
     "objective": string;
@@ -1283,6 +1292,9 @@ export class GoalDTO {
 
     /** Creates a new GoalDTO instance. */
     constructor($$source: Partial<GoalDTO> = {}) {
+        if (!("allowedActions" in $$source)) {
+            this["allowedActions"] = [];
+        }
         if (!("id" in $$source)) {
             this["id"] = "";
         }
@@ -1372,10 +1384,14 @@ export class GoalDTO {
      * Creates a new GoalDTO instance from a string or object.
      */
     static createFrom($$source: any = {}): GoalDTO {
-        const $$createField4_0 = $$createType33;
+        const $$createField0_0 = $$createType27;
+        const $$createField5_0 = $$createType33;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        if ("allowedActions" in $$parsedSource) {
+            $$parsedSource["allowedActions"] = $$createField0_0($$parsedSource["allowedActions"]);
+        }
         if ("criteria" in $$parsedSource) {
-            $$parsedSource["criteria"] = $$createField4_0($$parsedSource["criteria"]);
+            $$parsedSource["criteria"] = $$createField5_0($$parsedSource["criteria"]);
         }
         return new GoalDTO($$parsedSource as Partial<GoalDTO>);
     }

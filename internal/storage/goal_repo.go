@@ -376,7 +376,7 @@ func (r *GoalRepo) HeartbeatV2(ctx context.Context, id string, activeDurationMs 
 }
 
 // UpdateCriteriaV2 在一个事务中更新目标文本并发布新的标准修订。
-func (r *GoalRepo) UpdateCriteriaV2(ctx context.Context, id string, expectedRevision, criterionRevision int64, objective, criterion, status, stopReason, progressJSON string, set GoalCriterionSet) error {
+func (r *GoalRepo) UpdateCriteriaV2(ctx context.Context, id string, expectedRevision, criterionRevision int64, objective, criterion, status, stopReason, progressJSON string, activeMs int64, set GoalCriterionSet) error {
 	if set.GoalID != id || set.Revision != criterionRevision {
 		return fmt.Errorf("goal criterion set does not match goal revision")
 	}
@@ -387,8 +387,9 @@ func (r *GoalRepo) UpdateCriteriaV2(ctx context.Context, id string, expectedRevi
 	defer tx.Rollback()
 	res, err := tx.ExecContext(ctx, `UPDATE goals SET objective = ?, criterion = ?, criterion_revision = ?,
 		status = ?, stop_reason = ?, progress_json = COALESCE(NULLIF(?, ''), progress_json),
+		active_duration_ms = ?, active_started_at = NULL, active_heartbeat_at = NULL,
 		revision = revision + 1, updated_at = CURRENT_TIMESTAMP
-		WHERE id = ? AND revision = ?`, objective, criterion, criterionRevision, status, stopReason, progressJSON, id, expectedRevision)
+		WHERE id = ? AND revision = ?`, objective, criterion, criterionRevision, status, stopReason, progressJSON, activeMs, id, expectedRevision)
 	if err != nil {
 		return err
 	}
@@ -428,10 +429,11 @@ func (r *GoalRepo) ConfirmCriteriaV2(ctx context.Context, id string, expectedRev
 }
 
 // UpdateBudgetV2 暂停目标并发布新的执行预算修订。
-func (r *GoalRepo) UpdateBudgetV2(ctx context.Context, id string, expectedRevision, executionRevision int64, budgetJSON, stopReason string) error {
+func (r *GoalRepo) UpdateBudgetV2(ctx context.Context, id string, expectedRevision, executionRevision int64, budgetJSON, stopReason string, activeMs int64) error {
 	res, err := r.db.ExecContext(ctx, `UPDATE goals SET budget_json = ?, execution_revision = ?, status = ?,
-		stop_reason = ?, revision = revision + 1, updated_at = CURRENT_TIMESTAMP
-		WHERE id = ? AND revision = ?`, budgetJSON, executionRevision, GoalPaused, stopReason, id, expectedRevision)
+		stop_reason = ?, active_duration_ms = ?, active_started_at = NULL, active_heartbeat_at = NULL,
+		revision = revision + 1, updated_at = CURRENT_TIMESTAMP
+		WHERE id = ? AND revision = ?`, budgetJSON, executionRevision, GoalPaused, stopReason, activeMs, id, expectedRevision)
 	if err != nil {
 		return err
 	}

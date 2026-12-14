@@ -1,0 +1,62 @@
+import { createSSRApp, defineComponent, h, type Component } from 'vue'
+import { renderToString } from 'vue/server-renderer'
+import { describe, expect, it, vi } from 'vitest'
+import GoalDecisionCard from './GoalDecisionCard.vue'
+import PlanCard from './PlanCard.vue'
+
+const state = vi.hoisted(() => ({ actions: ['confirm', 'resume'], status: 'awaiting_review' }))
+vi.mock('naive-ui', () => ({ useMessage: () => ({}) }))
+vi.mock('@/api', () => ({ RunResultService: { GetRunDetail: vi.fn() } }))
+vi.mock('@/stores/goal', () => ({
+  useGoalStore: () => ({
+    progress: {},
+    activeGoal: () => ({
+      id: 'g', schemaVersion: 2, revision: 1, status: state.status, allowedActions: state.actions,
+      criterionRevision: 1, objective: '报告', maxTurns: 10, maxTokens: 1000, maxActiveDurationMin: 30,
+      criteria: [{id:'a', verification:'manual', required:true, text:'排版满意', status: state.actions[0] === 'review' ? 'unknown' : 'satisfied', reason:'请核对印刷效果', evidence:[]}],
+    }),
+  }),
+}))
+
+async function render(component: Component, props = {}) {
+  const app = createSSRApp(component, props)
+  const wrapper = defineComponent({ setup(_, {slots}) { return () => h('span', slots.default?.()) } })
+  for (const name of ['NTag','NButton','NSelect','NInput','NInputNumber','NCheckbox','Icon']) app.component(name,wrapper)
+  return renderToString(app)
+}
+
+describe('目标与计划决策卡片', () => {
+  it('已满足时确认与继续均可用，展示逐项依据并仅编辑活动时长', async () => {
+    const html = await render(GoalDecisionCard)
+    expect(html).toContain('确认达成')
+    expect(html).toContain('继续改进')
+    expect(html).toContain('请核对印刷效果')
+    expect(html).not.toContain('最长时长')
+    expect(html).toContain('活动时长（分钟）')
+  })
+  it('人工核验和澄清期间不提供整体确认', async () => {
+    state.actions = ['review', 'resume']
+    const html = await render(GoalDecisionCard)
+    expect(html).toContain('人工确认此项')
+    expect(html).not.toContain('>确认达成<')
+    state.status = 'blocked'
+    state.actions = ['clarify']
+    const blocked = await render(GoalDecisionCard)
+    expect(blocked).toContain('补充目标')
+    expect(blocked).not.toContain('确认当前标准')
+    expect(blocked).not.toContain('继续执行')
+  })
+  it('必答问题阻断确认，可选建议允许确认', async () => {
+    const card = (questions:string[]) => render(PlanCard, {plan: {id:'p',status:'awaiting',currentVersion:2,runs:[], versions:[
+      {version:1, structured:{writePaths:['a']}},
+      {version:2, structured:{questions,writePaths:['b'], suggestions:['默认保存到本地']}},
+    ]}})
+    const blocked = await card(['采用什么格式？'])
+    expect(blocked).toContain('采用什么格式？')
+    expect(blocked).toContain('与 v1 对比')
+    expect(blocked).not.toContain('确认并实施')
+    const ready = await card([])
+    expect(ready).toContain('默认保存到本地')
+    expect(ready).toContain('确认并实施')
+  })
+})

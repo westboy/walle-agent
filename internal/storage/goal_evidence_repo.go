@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -27,6 +28,7 @@ type GoalCriterionItem struct {
 	ID                string
 	Text              string
 	Required          bool
+	Verification      string
 	Status            string
 }
 
@@ -44,8 +46,17 @@ type GoalEvidence struct {
 	CreatedAt         time.Time
 }
 
+// GoalJudgedItem 记录当轮逐项理由与经领域层核对的证据引用。
+type GoalJudgedItem struct {
+	ID           string   `json:"id"`
+	Status       string   `json:"status"`
+	EvidenceRefs []string `json:"evidenceRefs"`
+	Reason       string   `json:"reason"`
+}
+
 // GoalJudgment 保存一次 Judge 的逐项决策与理由。
 type GoalJudgment struct {
+	Items             []GoalJudgedItem
 	GoalID            string
 	CriterionRevision int64
 	RunID             string
@@ -107,12 +118,15 @@ func (r *GoalEvidenceRepo) saveCriterionSetTx(ctx context.Context, tx *sql.Tx, s
 		if !validCriterionStatus(item.Status) {
 			return fmt.Errorf("invalid goal criterion status %q", item.Status)
 		}
+		if item.Verification == "" {
+			item.Verification = "auto"
+		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO goal_criterion_items
-			(goal_id, criterion_revision, item_id, text, required, status, created_at, updated_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+			(goal_id, criterion_revision, item_id, text, required, status, verification, created_at, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT(goal_id, criterion_revision, item_id) DO UPDATE SET
-			text = excluded.text, required = excluded.required, status = excluded.status, updated_at = excluded.updated_at`,
-			set.GoalID, set.Revision, item.ID, item.Text, item.Required, item.Status, set.CreatedAt, set.CreatedAt); err != nil {
+			text = excluded.text, required = excluded.required, status = excluded.status, verification = excluded.verification, updated_at = excluded.updated_at`,
+			set.GoalID, set.Revision, item.ID, item.Text, item.Required, item.Status, item.Verification, set.CreatedAt, set.CreatedAt); err != nil {
 			return fmt.Errorf("save goal criterion item: %w", err)
 		}
 	}
@@ -146,7 +160,7 @@ func (r *GoalEvidenceRepo) ListCriteria(ctx context.Context, goalID string, revi
 	if goalID == "" || revision <= 0 {
 		return nil, nil
 	}
-	rows, err := r.db.QueryContext(ctx, `SELECT goal_id, criterion_revision, item_id, text, required, status
+	rows, err := r.db.QueryContext(ctx, `SELECT goal_id, criterion_revision, item_id, text, required, status, verification
 		FROM goal_criterion_items WHERE goal_id = ? AND criterion_revision = ? ORDER BY item_id`, goalID, revision)
 	if err != nil {
 		return nil, err
@@ -156,7 +170,7 @@ func (r *GoalEvidenceRepo) ListCriteria(ctx context.Context, goalID string, revi
 	for rows.Next() {
 		var item GoalCriterionItem
 		var required int
-		if err := rows.Scan(&item.GoalID, &item.CriterionRevision, &item.ID, &item.Text, &required, &item.Status); err != nil {
+		if err := rows.Scan(&item.GoalID, &item.CriterionRevision, &item.ID, &item.Text, &required, &item.Status, &item.Verification); err != nil {
 			return nil, err
 		}
 		item.Required = required == 1
@@ -252,6 +266,18 @@ func (r *GoalEvidenceRepo) ConfirmCriterion(ctx context.Context, goalID string, 
 		return err
 	}
 	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, `UPDATE goals SET revision=revision+1, updated_at=CURRENT_TIMESTAMP
+		WHERE id = ? AND revision = ? AND criterion_revision = ? AND status = ?`, goalID, goalRevision, criterionRevision, GoalAwaitingReview)
+	if err != nil {
+		return fmt.Errorf("更新人工确认修订: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("读取确认修订结果: %w", err)
+	}
+	if n != 1 {
+		return ErrGoalConflict
+	}
 	var status string
 	if err := tx.QueryRowContext(ctx, `SELECT status FROM goal_criterion_items
 		WHERE goal_id = ? AND criterion_revision = ? AND item_id = ?`, goalID, criterionRevision, itemID).Scan(&status); err != nil {
@@ -284,37 +310,78 @@ func (r *GoalEvidenceRepo) LatestJudgment(ctx context.Context, goalID string, cr
 		return nil, nil
 	}
 	var judgment GoalJudgment
-	err := r.db.QueryRowContext(ctx, `SELECT goal_id, criterion_revision, run_id, decision, reason, created_at
+	var items string
+	err := r.db.QueryRowContext(ctx, `SELECT goal_id, criterion_revision, run_id, decision, reason, created_at, items_json
 		FROM goal_judgments WHERE goal_id = ? AND criterion_revision = ?
 		ORDER BY created_at DESC, run_id DESC LIMIT 1`, goalID, criterionRevision).
-		Scan(&judgment.GoalID, &judgment.CriterionRevision, &judgment.RunID, &judgment.Decision, &judgment.Reason, &judgment.CreatedAt)
+		Scan(&judgment.GoalID, &judgment.CriterionRevision, &judgment.RunID, &judgment.Decision, &judgment.Reason, &judgment.CreatedAt, &items)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
+	if err := json.Unmarshal([]byte(items), &judgment.Items); err != nil {
+		return nil, fmt.Errorf("解析逐项验收记录: %w", err)
+	}
 	return &judgment, nil
 }
 
-// SaveJudgment 保存或更新同一 Run 的 Judge 结果。
-func (r *GoalEvidenceRepo) SaveJudgment(ctx context.Context, judgment GoalJudgment) error {
+func validateJudgment(judgment GoalJudgment) error {
 	if judgment.GoalID == "" || judgment.CriterionRevision <= 0 || judgment.RunID == "" || judgment.Reason == "" {
 		return fmt.Errorf("invalid goal judgment")
 	}
 	if judgment.Decision != "continue" && judgment.Decision != "awaiting_review" {
 		return fmt.Errorf("invalid goal judgment decision %q", judgment.Decision)
 	}
+	return nil
+}
+
+// SaveJudgment 将同一 Run 的逐项结论和整体判断一并提交。
+func (r *GoalEvidenceRepo) SaveJudgment(ctx context.Context, judgment GoalJudgment) error {
+	if err := validateJudgment(judgment); err != nil {
+		return err
+	}
 	if judgment.CreatedAt.IsZero() {
 		judgment.CreatedAt = time.Now().UTC()
 	}
-	_, err := r.db.ExecContext(ctx, `INSERT INTO goal_judgments
-		(goal_id, criterion_revision, run_id, decision, reason, created_at) VALUES (?, ?, ?, ?, ?, ?)
+	items, err := json.Marshal(judgment.Items)
+	if err != nil {
+		return fmt.Errorf("生成逐项验收记录: %w", err)
+	}
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := writeJudgmentItems(ctx, tx, judgment); err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO goal_judgments
+		(goal_id, criterion_revision, run_id, decision, reason, created_at, items_json) VALUES (?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(goal_id, criterion_revision, run_id) DO UPDATE SET
-		decision = excluded.decision, reason = excluded.reason, created_at = excluded.created_at`,
-		judgment.GoalID, judgment.CriterionRevision, judgment.RunID, judgment.Decision, judgment.Reason, judgment.CreatedAt)
+		decision = excluded.decision, reason = excluded.reason, created_at = excluded.created_at, items_json = excluded.items_json`,
+		judgment.GoalID, judgment.CriterionRevision, judgment.RunID, judgment.Decision, judgment.Reason, judgment.CreatedAt, string(items))
 	if err != nil {
 		return fmt.Errorf("save goal judgment: %w", err)
+	}
+	return tx.Commit()
+}
+
+func writeJudgmentItems(ctx context.Context, tx *sql.Tx, j GoalJudgment) error {
+	for _, item := range j.Items {
+		res, err := tx.ExecContext(ctx, `UPDATE goal_criterion_items SET status = ?, updated_at = ?
+			WHERE goal_id = ? AND criterion_revision = ? AND item_id = ?`, item.Status, j.CreatedAt, j.GoalID, j.CriterionRevision, item.ID)
+		if err != nil {
+			return fmt.Errorf("更新验收标准: %w", err)
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if n != 1 {
+			return ErrNotFound
+		}
 	}
 	return nil
 }

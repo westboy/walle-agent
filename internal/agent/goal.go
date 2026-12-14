@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -327,6 +328,7 @@ func (g *GoalEngine) startLoop(goal *storage.Goal, execution goalExecution) {
 		remaining := activeBudget - elapsedActive(goal, g.clock.Now()).Milliseconds()
 		if remaining <= 0 {
 			g.finish(goal, storage.GoalFailed, "活动时长预算耗尽", g.loadProgress(goal))
+			op.Done()
 			return
 		}
 		ctx, cancel = context.WithDeadline(op.Context, g.clock.Now().Add(time.Duration(remaining)*time.Millisecond))
@@ -395,19 +397,30 @@ func (g *GoalEngine) Pause(ctx context.Context, goalID string) error {
 	return nil
 }
 
+func (g *GoalEngine) goalAtRevision(ctx context.Context, id string, revision []int64) (*storage.Goal, error) {
+	goal, err := g.goalRepo.Get(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if len(revision) > 0 && goal.Revision != revision[0] {
+		return nil, storage.ErrGoalConflict
+	}
+	return goal, nil
+}
+
 // Resume 恢复已暂停、受阻或需继续推进的待验收目标。
-func (g *GoalEngine) Resume(ctx context.Context, goalID string) error {
+func (g *GoalEngine) Resume(ctx context.Context, goalID string, expectedRevision ...int64) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.running[goalID] != nil {
 		return errors.New("上一轮仍在收尾，请稍后继续")
 	}
-	goal, err := g.goalRepo.Get(ctx, goalID)
+	goal, err := g.goalAtRevision(ctx, goalID, expectedRevision)
 	if err != nil {
 		return err
 	}
-	if goal.Status != storage.GoalPaused && goal.Status != storage.GoalBlocked && goal.Status != storage.GoalAwaitingReview {
-		return fmt.Errorf("goal %s 状态为 %s，无法恢复", goalID, goal.Status)
+	if err := CheckGoalResume(goal); err != nil {
+		return err
 	}
 	var execution goalExecution
 	if err := json.Unmarshal([]byte(goal.ExecutionJSON), &execution); err != nil {
@@ -431,10 +444,17 @@ func (g *GoalEngine) Resume(ctx context.Context, goalID string) error {
 }
 
 // Confirm 由用户确认实际结果，再将待验收目标标为达成。
-func (g *GoalEngine) Confirm(ctx context.Context, goalID string) error {
-	goal, err := g.goalRepo.Get(ctx, goalID)
+func (g *GoalEngine) Confirm(ctx context.Context, goalID string, expectedRevision ...int64) error {
+	goal, err := g.goalAtRevision(ctx, goalID, expectedRevision)
 	if err != nil {
 		return err
+	}
+	items, err := g.goalRepo.EvidenceRepo().ListCriteria(ctx, goal.ID, goal.CriterionRevision)
+	if err != nil {
+		return err
+	}
+	if !slices.Contains(GoalActions(goal, items), "confirm") {
+		return storage.ErrGoalConflict
 	}
 	return g.transitionGoal(ctx, goal, storage.GoalCompleted, "用户已确认达成", g.loadProgress(goal), "")
 }
@@ -457,7 +477,14 @@ func (g *GoalEngine) ConfirmCriteria(ctx context.Context, goal *storage.Goal, ex
 	if goal.SchemaVersion != 2 || goal.Revision != expectedRevision {
 		return storage.ErrGoalConflict
 	}
-	if goal.Status != storage.GoalBlocked && goal.Status != storage.GoalPaused {
+	if !allowsCriteriaConfirmation(goal) {
+		return storage.ErrGoalConflict
+	}
+	items, err := g.goalRepo.EvidenceRepo().ListCriteria(ctx, goal.ID, goal.CriterionRevision)
+	if err != nil {
+		return err
+	}
+	if !hasRequiredCriterion(items) {
 		return storage.ErrGoalConflict
 	}
 	if err := g.goalRepo.ConfirmCriteriaV2(ctx, goal.ID, goal.Revision, goal.CriterionRevision); err != nil {
@@ -469,122 +496,105 @@ func (g *GoalEngine) ConfirmCriteria(ctx context.Context, goal *storage.Goal, ex
 	return nil
 }
 
+// 保存修改与取消旧执行共用恢复锁，避免取消刚由新修订启动的 Run。
+func (g *GoalEngine) pauseForEdit(goal *storage.Goal, commit func(int64) error) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	elapsed := elapsedActive(goal, g.clock.Now()).Milliseconds()
+	if err := commit(elapsed); err != nil {
+		return err
+	}
+	if cancel := g.running[goal.ID]; cancel != nil {
+		cancel()
+	}
+	goal.ActiveDurationMs = elapsed
+	goal.ActiveStartedAt = nil
+	goal.ActiveHeartbeatAt = nil
+	goal.Status = storage.GoalPaused
+	goal.Revision++
+	return nil
+}
+
+func (g *GoalEngine) publishCriteria(ctx context.Context, goal *storage.Goal, items []storage.GoalCriterionItem, objective, reason, detail string) error {
+	for i := range items {
+		items[i].Status = "pending"
+	}
+	criterion := joinCriterionText(items)
+	progress := g.loadProgress(goal)
+	progress["detail"] = detail
+	payload, err := json.Marshal(progress)
+	if err != nil {
+		return err
+	}
+	set := storage.GoalCriterionSet{GoalID: goal.ID, Revision: goal.CriterionRevision + 1, Source: "user", ConfirmedByUser: true, Items: items}
+	if reason == "objective_updated" {
+		set.Source = "mixed"
+		set.ConfirmedByUser = false
+	}
+	err = g.pauseForEdit(goal, func(ms int64) error {
+		return g.goalRepo.UpdateCriteriaV2(ctx, goal.ID, goal.Revision, set.Revision, objective, criterion, storage.GoalPaused, reason, string(payload), ms, set)
+	})
+	if err != nil {
+		return err
+	}
+	goal.Objective, goal.Criterion, goal.CriterionRevision = objective, criterion, set.Revision
+	goal.StopReason, goal.ProgressJSON = reason, string(payload)
+	return nil
+}
+
 // UpdateCriteria 发布新的用户标准修订并暂停目标。
 func (g *GoalEngine) UpdateCriteria(ctx context.Context, goal *storage.Goal, expectedRevision int64, items []storage.GoalCriterionItem) error {
-	if goal.SchemaVersion != 2 || goal.Revision != expectedRevision {
+	if !editableGoal(goal, expectedRevision) || goal.StopReason == "objective_required" {
 		return storage.ErrGoalConflict
 	}
 	items, err := normalizeStorageCriteria(items)
 	if err != nil {
 		return err
 	}
-	for i := range items {
-		items[i].Status = "pending"
-	}
-	revision := goal.CriterionRevision + 1
-	criterion := joinCriterionText(items)
-	progress := g.loadProgress(goal)
-	progress["detail"] = "完成标准已更新，等待继续"
-	payload, err := json.Marshal(progress)
-	if err != nil {
-		return err
-	}
-	set := storage.GoalCriterionSet{GoalID: goal.ID, Revision: revision, Source: "user", ConfirmedByUser: true, Items: items}
-	if err := g.goalRepo.UpdateCriteriaV2(ctx, goal.ID, goal.Revision, revision, goal.Objective, criterion, storage.GoalPaused, "criteria_updated", string(payload), set); err != nil {
-		return err
-	}
-	goal.Criterion = criterion
-	goal.CriterionRevision = revision
-	goal.Status = storage.GoalPaused
-	goal.StopReason = "criteria_updated"
-	goal.ProgressJSON = string(payload)
-	goal.Revision++
-	return nil
+	return g.publishCriteria(ctx, goal, items, goal.Objective, "criteria_updated", "完成标准已更新，等待继续")
 }
 
 // UpdateObjective 保存澄清后的目标，并复制当前标准到新的待确认修订。
 func (g *GoalEngine) UpdateObjective(ctx context.Context, goal *storage.Goal, expectedRevision int64, objective string) error {
-	if goal.SchemaVersion != 2 || goal.Revision != expectedRevision || strings.TrimSpace(objective) == "" {
+	if !editableGoal(goal, expectedRevision) || strings.TrimSpace(objective) == "" || strings.TrimSpace(objective) == strings.TrimSpace(goal.Objective) {
 		return storage.ErrGoalConflict
 	}
 	current, err := g.goalRepo.EvidenceRepo().GetCriterionSet(ctx, goal.ID, goal.CriterionRevision)
 	if err != nil {
 		return err
 	}
-	revision := goal.CriterionRevision + 1
-	items := append([]storage.GoalCriterionItem(nil), current.Items...)
-	for i := range items {
-		items[i].Status = "pending"
-	}
-	criterion := joinCriterionText(items)
-	progress := g.loadProgress(goal)
-	progress["detail"] = "目标已澄清，等待确认完成标准"
-	payload, err := json.Marshal(progress)
-	if err != nil {
-		return err
-	}
-	set := storage.GoalCriterionSet{GoalID: goal.ID, Revision: revision, Source: "mixed", ConfirmedByUser: false, Items: items}
-	if err := g.goalRepo.UpdateCriteriaV2(ctx, goal.ID, goal.Revision, revision, strings.TrimSpace(objective), criterion, storage.GoalPaused, "objective_updated", string(payload), set); err != nil {
-		return err
-	}
-	goal.Objective = strings.TrimSpace(objective)
-	goal.Criterion = criterion
-	goal.CriterionRevision = revision
-	goal.Status = storage.GoalPaused
-	goal.StopReason = "objective_updated"
-	goal.ProgressJSON = string(payload)
-	goal.Revision++
-	return nil
+	return g.publishCriteria(ctx, goal, current.Items, strings.TrimSpace(objective), "objective_updated", "目标已澄清，等待确认完成标准")
 }
 
 // UpdateBudget 发布新的执行预算修订并暂停目标。
 func (g *GoalEngine) UpdateBudget(ctx context.Context, goal *storage.Goal, expectedRevision int64, budget GoalBudget) error {
-	if goal.SchemaVersion != 2 || goal.Revision != expectedRevision {
+	if !editableGoal(goal, expectedRevision) || goal.Status != storage.GoalActive && CheckGoalResume(goal) != nil {
 		return storage.ErrGoalConflict
 	}
 	budget = normalizeGoalBudget(budget)
-	if budget.MaxTurns <= 0 || budget.MaxTokens <= 0 || budget.MaxDurationMs <= 0 {
+	if budget.MaxTurns <= 0 || budget.MaxTokens <= 0 || budget.MaxActiveDurationMs <= 0 {
 		return storage.ErrGoalConflict
 	}
 	payload, err := json.Marshal(budget)
 	if err != nil {
 		return err
 	}
-	if err := g.goalRepo.UpdateBudgetV2(ctx, goal.ID, goal.Revision, goal.ExecutionRevision+1, string(payload), "budget_updated"); err != nil {
+	if err := g.pauseForEdit(goal, func(ms int64) error {
+		return g.goalRepo.UpdateBudgetV2(ctx, goal.ID, goal.Revision, goal.ExecutionRevision+1, string(payload), "budget_updated", ms)
+	}); err != nil {
 		return err
 	}
 	goal.BudgetJSON = string(payload)
 	goal.ExecutionRevision++
-	goal.Status = storage.GoalPaused
 	goal.StopReason = "budget_updated"
-	goal.Revision++
 	return nil
 }
 
 func normalizeStorageCriteria(items []storage.GoalCriterionItem) ([]storage.GoalCriterionItem, error) {
-	if len(items) == 0 || len(items) > 20 {
-		return nil, fmt.Errorf("目标完成标准数量无效")
+	if !hasRequiredCriterion(items) {
+		return nil, fmt.Errorf("请至少保留一项必需标准")
 	}
-	seen := make(map[string]struct{}, len(items))
-	for i := range items {
-		item := &items[i]
-		item.ID = strings.TrimSpace(item.ID)
-		item.Text = strings.TrimSpace(item.Text)
-		if item.ID == "" || item.Text == "" || len(item.Text) > 1000 {
-			return nil, fmt.Errorf("目标完成标准无效")
-		}
-		if _, ok := seen[item.ID]; ok {
-			return nil, fmt.Errorf("重复目标标准 ID %q", item.ID)
-		}
-		seen[item.ID] = struct{}{}
-		if item.Status == "" {
-			item.Status = "pending"
-		}
-		if item.Status != "pending" && item.Status != "satisfied" && item.Status != "unknown" {
-			return nil, fmt.Errorf("目标标准状态无效")
-		}
-	}
-	return items, nil
+	return normalizeItems(items, false)
 }
 
 func joinCriterionText(items []storage.GoalCriterionItem) string {
@@ -652,7 +662,13 @@ func (g *GoalEngine) loop(ctx, finishCtx context.Context, goal *storage.Goal, ex
 			g.finish(goal, storage.GoalFailed, "token 预算耗尽", progress)
 			return
 		}
-		input := g.buildTurnInput(goal, progress)
+		input, err := g.buildTurnInput(ctx, goal, progress)
+		if err != nil {
+			if !checkCancellation() {
+				g.finish(goal, storage.GoalPaused, err.Error(), progress)
+			}
+			return
+		}
 		_, assistant, done, err := g.engine.RunWithPresetAndOptions(ctx, goal.ConversationID, input, execution.ModelRef, execution.Preset,
 			RunOptions{PinModel: true, Source: storage.RunSourceGoal, GoalID: goal.ID, tokenBudget: tokens})
 		if err != nil {
@@ -751,15 +767,50 @@ func (g *GoalEngine) loop(ctx, finishCtx context.Context, goal *storage.Goal, ex
 }
 
 // buildTurnInput 构造本轮输入：首轮给目标；后续给目标 + 状态 + 上轮差距。
-func (g *GoalEngine) buildTurnInput(goal *storage.Goal, progress map[string]any) string {
-	if progressInt(progress, "turn") == 0 {
-		if goal.Criterion != "" {
-			return fmt.Sprintf("【目标】%s\n【完成标准】%s\n\n请开始执行。", goal.Objective, goal.Criterion)
-		}
-		return fmt.Sprintf("【目标】%s\n\n请开始执行。", goal.Objective)
+func (g *GoalEngine) buildTurnInput(ctx context.Context, goal *storage.Goal, progress map[string]any) (string, error) {
+	turn := progressInt(progress, "turn")
+	base := fmt.Sprintf("【目标】%s\n【完成标准】%s", goal.Objective, criterionOr(goal.Criterion))
+	if turn == 0 {
+		return base + "\n\n请开始执行。", nil
 	}
-	return fmt.Sprintf("【目标】%s\n【完成标准】%s\n【当前进度】已完成 %d 轮，尚未达成目标。\n\n请基于已有工作继续推进：说明差距，给出下一步行动并执行。",
-		goal.Objective, criterionOr(goal.Criterion), progressInt(progress, "turn"))
+	base += fmt.Sprintf("\n【当前进度】已完成 %d 轮。", turn)
+	if goal.SchemaVersion == 2 {
+		feedback, err := g.reviewFeedback(ctx, goal)
+		if err != nil {
+			return "", err
+		}
+		base += feedback
+	}
+	return base + "\n结合已提交结果，优先推进未完成项，不重复已确认操作。", nil
+}
+
+func (g *GoalEngine) reviewFeedback(ctx context.Context, goal *storage.Goal) (string, error) {
+	repo := g.goalRepo.EvidenceRepo()
+	j, err := repo.LatestJudgment(ctx, goal.ID, goal.CriterionRevision)
+	if err != nil {
+		return "", fmt.Errorf("读取上轮验收记录: %w", err)
+	}
+	if j == nil {
+		return "", nil
+	}
+	criteria, err := repo.ListCriteria(ctx, goal.ID, goal.CriterionRevision)
+	if err != nil {
+		return "", err
+	}
+	byID := make(map[string]storage.GoalCriterionItem, len(criteria))
+	for _, c := range criteria {
+		byID[c.ID] = c
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "\n【上一轮验收反馈，仅作进度参考】%s", truncateStr(j.Reason, 800))
+	for _, item := range j.Items {
+		c, ok := byID[item.ID]
+		if !ok {
+			continue
+		}
+		fmt.Fprintf(&b, "\n- %s [%s] %s（证据引用 %s）", c.Text, c.Status, item.Reason, strings.Join(item.EvidenceRefs, ","))
+	}
+	return b.String(), nil
 }
 
 func (g *GoalEngine) finish(goal *storage.Goal, status, detail string, progress map[string]any) {
@@ -902,14 +953,9 @@ func (g *GoalEngine) judgeEvidence(ctx context.Context, modelRef string, goal *s
 		result.Reason = "逐项验收完成"
 	}
 	if err := repo.SaveJudgment(ctx, storage.GoalJudgment{
-		GoalID: goal.ID, CriterionRevision: goal.CriterionRevision, RunID: runID, Decision: result.Decision, Reason: result.Reason,
+		GoalID: goal.ID, CriterionRevision: goal.CriterionRevision, RunID: runID, Decision: result.Decision, Reason: result.Reason, Items: result.Items,
 	}); err != nil {
 		return false, "", 0, err
-	}
-	for _, item := range result.Items {
-		if err := repo.UpdateCriterionStatus(ctx, goal.ID, goal.CriterionRevision, item.ID, item.Status); err != nil {
-			return false, "", 0, err
-		}
 	}
 	return result.Decision == "awaiting_review", result.Reason, snapshot.Revision, nil
 }

@@ -1,20 +1,11 @@
 import type { GoalDTO } from '@/api'
 
-export type GoalPrimaryAction = 'pause' | 'resume' | 'confirm' | 'replace' | 'none'
-type GoalCriterionStatus = Pick<GoalDTO['criteria'][number], 'status'>
+const actions = ['pause', 'resume', 'confirm', 'clarify', 'edit_criteria', 'confirm_criteria', 'review'] as const
+export type GoalPrimaryAction = typeof actions[number] | 'none'
 
-export function goalPrimaryAction(
-  goal: Pick<GoalDTO, 'status'> & { criteria?: GoalCriterionStatus[] },
-  acting = false,
-): GoalPrimaryAction {
+export function goalPrimaryAction(goal: Pick<GoalDTO, 'status' | 'allowedActions'>, acting = false): GoalPrimaryAction {
   if (acting) return 'none'
-  if (goal.status === 'active') return 'pause'
-  if (goal.status === 'awaiting_review') {
-    return goal.criteria?.some((criterion) => criterion.status === 'unknown') ? 'confirm' : 'resume'
-  }
-  if (goal.status === 'failed') return 'replace'
-  if (goal.status === 'completed' || goal.status === 'cancelled') return 'none'
-  return 'resume'
+  return actions.find(action => action === goal.allowedActions?.[0]) ?? 'none'
 }
 
 export function goalStatusLabel(status: string): string {
