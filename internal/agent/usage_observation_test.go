@@ -33,6 +33,82 @@ func addUsageTestProvider(t *testing.T, repo *storage.ProviderRepo, server *http
 	}
 }
 
+func TestGoalContextSummaryMeteredOnPinnedModel(t *testing.T) {
+	bus, db := newTestEnv(t)
+	ctx := t.Context()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Stream   bool   `json:"stream"`
+			Model    string `json:"model"`
+			Messages []struct {
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Model != "model" {
+			t.Errorf("请求模型异常: %+v %v", req.Model, err)
+			return
+		}
+		var contents strings.Builder
+		for _, m := range req.Messages {
+			contents.WriteString(m.Content)
+		}
+		text := contents.String()
+		if !req.Stream {
+			if strings.Contains(text, "CURRENT") || strings.Contains(text, "SYSTEM") || !strings.Contains(text, "OLD") {
+				t.Error("摘要未隔离历史")
+			}
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"history-result"},"finish_reason":"stop"}],"usage":{"prompt_tokens":111,"completion_tokens":10}}`)
+			return
+		}
+		for _, marker := range []string{"CURRENT", "SYSTEM", "history-result"} {
+			if !strings.Contains(text, marker) {
+				t.Errorf("主模型未收到 %s", marker)
+			}
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: "+`{"choices":[{"index":0,"delta":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}`+"\n\ndata: "+`{"choices":[],"usage":{"prompt_tokens":120,"completion_tokens":2}}`+"\n\ndata: [DONE]\n\n")
+	}))
+	t.Cleanup(server.Close)
+	repo := storage.NewProviderRepo(db)
+	addUsageTestProvider(t, repo, server, "context-fixture", "model", 4096)
+	registry, err := provider.NewRegistry(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	convs := storage.NewConversationRepo(db)
+	messages := storage.NewMessageRepo(db)
+	conv := &storage.Conversation{Title: "压缩计量", ModelID: "context-fixture::model"}
+	if err := convs.Create(ctx, conv); err != nil {
+		t.Fatal(err)
+	}
+	for range 8 {
+		addTextMessage(t, messages, conv.ID, storage.RoleUser, "OLD"+strings.Repeat("早", 300))
+		addTextMessage(t, messages, conv.ID, storage.RoleAssistant, strings.Repeat("答", 300))
+	}
+	settings := storage.NewSettingsRepo(db)
+	if err := settings.Set(ctx, settingContextSummarizeModel, "disallowed::other"); err != nil {
+		t.Fatal(err)
+	}
+	usage := storage.NewUsageRepo(db)
+	engine := NewEngine(EngineDeps{Bus: bus, Registry: registry, RunRepo: storage.NewRunRepo(db, testTaskPolicy()), UsageRepo: usage, Settings: settings, ConvRepo: convs, MsgRepo: messages, ToolReg: tools.NewRegistry()})
+	budget := &goalTokenBudget{limit: 20000}
+	_, msg, done, err := engine.RunWithPresetAndOptions(ctx, conv.ID, "CURRENT", conv.ModelID, &Preset{ID: "work", SystemPrompt: "SYSTEM", MaxIterations: 3}, RunOptions{Source: storage.RunSourceGoal, PinModel: true, EndpointID: "context-fixture|" + server.URL + "/v1", tokenBudget: budget})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result := <-done; result.Status != storage.StatusDone {
+		t.Fatal(result.Err)
+	}
+	rows, err := usage.ListConversationRequests(ctx, conv.ID, 20, 0)
+	if err != nil || len(rows) != 2 || rows[0].Purpose != "work" || rows[1].Purpose != "history_summary" || rows[0].RunID != msg.RunID || rows[1].RunID != msg.RunID || rows[0].Context.Compression != "applied" {
+		t.Fatalf("错误的用量记录: %+v %v", rows, err)
+	}
+	if in, out := budget.totals(); in != 231 || out != 12 {
+		t.Fatalf("目标累计用量=%d / %d", in, out)
+	}
+}
+
 func TestRunUsageObservesActualFailoverAttemptsWithOneLogicalRequest(t *testing.T) {
 	bus, db := newTestEnv(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
@@ -184,7 +260,7 @@ func TestFallbackCompressionMetersAuthorizedSummaryAndKeepsToolPairs(t *testing.
 	request := schema.AssistantMessage("执行读取", []schema.ToolCall{{ID: "keep-call", Type: "function", Function: schema.FunctionCall{Name: "file_read", Arguments: `{}`}}})
 	result := &schema.Message{Role: schema.Tool, ToolCallID: "keep-call", Content: "active-tool-result"}
 	input := []*schema.Message{
-		firstSystem, secondSystem, schema.UserMessage(strings.Repeat("history-marker ", 100)), schema.AssistantMessage("早期回复", nil),
+		firstSystem, secondSystem, schema.UserMessage(strings.Repeat("history-marker ", 140)), schema.AssistantMessage("早期回复", nil),
 		schema.UserMessage("近期问题"), schema.AssistantMessage("近期回复", nil), request, result,
 	}
 	output := engine.prepareFailoverHistory(scope, "metered-compaction", "backup", input)

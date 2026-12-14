@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"hash/fnv"
+	"slices"
 	"strings"
 
+	"walle-agent/internal/provider"
 	"walle-agent/internal/storage"
 
 	"github.com/cloudwego/eino/schema"
@@ -193,21 +195,12 @@ func (m *engineCriterionJudgeModel) Judge(ctx context.Context, input JudgeInput)
 	if err != nil {
 		return JudgeResult{}, err
 	}
-	payload, err := json.Marshal(struct {
-		Objective  string                      `json:"objective"`
-		Criteria   []storage.GoalCriterionItem `json:"criteria"`
-		Evidence   []storage.GoalEvidence      `json:"evidence"`
-		LastOutput string                      `json:"lastOutput"`
-	}{input.Objective, input.Criteria, input.Evidence.Evidence, truncateStr(input.LastOutput, 6000)})
+	limits := m.engine.modelLimits(providerID, modelID)
+	prompt, err := judgePrompt(input, limits.threshold(0))
 	if err != nil {
 		return JudgeResult{}, err
 	}
-	prompt := `你是目标验收 Judge。只能引用输入 evidence 中真实存在的 id；模型自述、诊断轨迹和未验证文本都不能作为证据。
-逐项返回 pending、satisfied 或 unknown。只有存在可验证证据的标准才能 satisfied。所有自动可核验的必需标准满足，且剩余必需项仅待人工判断时返回 awaiting_review。Verification 为 manual 的项目在工作交付后返回 unknown，注明需要用户判断的内容，绝不代为确认。尚有工作未做返回 pending 并继续。每项给出下一步所需的具体理由。
-只输出 JSON：{"decision":"continue|awaiting_review","items":[{"id":"criterion-1","status":"pending|satisfied|unknown","evidenceRefs":["evidence-id"],"reason":"理由"}],"reason":"总体理由"}
-输入：
-` + string(payload)
-	budgetModel := goalBudgetModel{ToolCallingChatModel: chatModel, budget: m.tokens, contextWindow: m.engine.modelContextWindow(providerID, modelID)}
+	budgetModel := goalBudgetModel{ToolCallingChatModel: chatModel, budget: m.tokens, limits: limits}
 	response, err := budgetModel.Generate(ctx, []*schema.Message{schema.UserMessage(prompt)})
 	if err != nil {
 		return JudgeResult{}, err
@@ -220,6 +213,45 @@ func (m *engineCriterionJudgeModel) Judge(ctx context.Context, input JudgeInput)
 		return JudgeResult{}, fmt.Errorf("解析目标验收结果失败: %w", err)
 	}
 	return result, nil
+}
+
+// 验收请求保留完整目标和标准，证据按新到旧整条纳入，避免截断 JSON 引用。
+func judgePrompt(input JudgeInput, limit int) (string, error) {
+	const instruction = `你是目标验收 Judge。只能引用输入 evidence 中真实存在的 id；模型自述、诊断轨迹和未验证文本都不能作为证据。
+逐项返回 pending、satisfied 或 unknown。只有存在可验证证据的标准才能 satisfied。所有自动可核验的必需标准满足，且剩余必需项仅待人工判断时返回 awaiting_review。Verification 为 manual 的项目在工作交付后返回 unknown，注明需要用户判断的内容，绝不代为确认。尚有工作未做返回 pending 并继续。每项给出下一步所需的具体理由。
+只输出 JSON：{"decision":"continue|awaiting_review","items":[{"id":"criterion-1","status":"pending|satisfied|unknown","evidenceRefs":["evidence-id"],"reason":"理由"}],"reason":"总体理由"}
+输入：
+`
+	request := struct {
+		Objective  string                      `json:"objective"`
+		Criteria   []storage.GoalCriterionItem `json:"criteria"`
+		Evidence   []json.RawMessage           `json:"evidence"`
+		LastOutput string                      `json:"lastOutput"`
+	}{input.Objective, input.Criteria, []json.RawMessage{}, truncateStr(input.LastOutput, min(6000, limit/4))}
+	base, err := json.Marshal(request)
+	if err != nil {
+		return "", err
+	}
+	remaining := limit - provider.EstimateTextTokens(instruction+string(base))
+	evidence := slices.Clone(input.Evidence.Evidence)
+	slices.SortStableFunc(evidence, func(a, b storage.GoalEvidence) int { return b.CreatedAt.Compare(a.CreatedAt) })
+	for _, item := range evidence {
+		data, err := json.Marshal(item)
+		if err != nil {
+			return "", fmt.Errorf("编码验收证据: %w", err)
+		}
+		size := provider.EstimateTextTokens(string(data)) + 1
+		if size > remaining {
+			continue
+		}
+		request.Evidence = append(request.Evidence, data)
+		remaining -= size
+	}
+	payload, err := json.Marshal(request)
+	if err != nil {
+		return "", fmt.Errorf("编码验收输入: %w", err)
+	}
+	return instruction + string(payload), nil
 }
 
 type storageEvidenceCollector struct {

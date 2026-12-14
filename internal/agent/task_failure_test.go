@@ -25,6 +25,7 @@ func TestClassifyTaskFailureUsesProviderCategories(t *testing.T) {
 		message string
 		code    storage.RunFailureCode
 	}{
+		{message: "HTTP 400 context_length_exceeded", code: "context_window_exceeded"},
 		{message: "HTTP 401 Unauthorized", code: storage.RunFailureProviderAuth},
 		{message: "HTTP 402 Insufficient Balance", code: storage.RunFailureProviderQuota},
 		{message: "HTTP 429 Too Many Requests", code: storage.RunFailureProviderRateLimit},

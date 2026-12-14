@@ -75,7 +75,7 @@ func TestEngineBuildMessages(t *testing.T) {
 	e := NewEngine(EngineDeps{ConvRepo: convRepo, MsgRepo: msgRepo})
 
 	// system 提示应作为首条
-	msgs, err := e.buildMessages(context.Background(), conv, "exclude", "p1", "m1")
+	msgs, err := e.buildMessages(context.Background(), conv, "exclude")
 	if err != nil {
 		t.Fatalf("buildMessages: %v", err)
 	}
@@ -96,7 +96,7 @@ func TestEngineBuildMessages(t *testing.T) {
 	if err := msgRepo.Create(context.Background(), em); err != nil {
 		t.Fatal(err)
 	}
-	msgs, err = e.buildMessages(context.Background(), conv, "exclude", "p1", "m1")
+	msgs, err = e.buildMessages(context.Background(), conv, "exclude")
 	if err != nil {
 		t.Fatal(err)
 	}

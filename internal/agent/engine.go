@@ -1046,13 +1046,17 @@ func (e *Engine) runADK(
 		notice := err.Error()
 		retryable := stopReason == storage.RunStopTemporaryFailure
 		if code == "provider_error" || code == "run_error" || code == "agent_error" {
-			if classified := provider.ClassifyError(err); classified != err {
-				var typed *provider.ClassifiedError
-				if errors.As(classified, &typed) {
-					notice = typed.Message
-					retryable = typed.Retryable
+			var typed *provider.ClassifiedError
+			if errors.As(provider.ClassifyError(err), &typed) {
+				notice, retryable = typed.Message, typed.Retryable
+				if typed.Code == provider.ErrorContextWindow || typed.Code == provider.ErrorContextSummary {
+					code = string(typed.Code)
+					err = typed
 				}
 			}
+		}
+		if stopReason == storage.RunStopBudgetExhausted {
+			code, notice, retryable = string(failureCode), errGoalTokenBudget.Error(), false
 		}
 		if stopReason == storage.RunStopIterationLimit {
 			code = "iteration_limit"
@@ -1151,7 +1155,7 @@ func (e *Engine) runADK(
 	}
 
 	// 1. 历史 + 系统提示（M6 T8：超窗时中间历史经小模型摘要压缩）
-	msgs, err := e.buildRunMessages(ctx, conv, assistantMsg.ID, providerID, modelID, options.PinModel)
+	msgs, err := e.buildMessages(ctx, conv, assistantMsg.ID)
 	if err != nil {
 		return fail("history_error", err)
 	}
@@ -1173,10 +1177,9 @@ func (e *Engine) runADK(
 	if err != nil {
 		return fail("provider_error", err)
 	}
-	if budget := options.tokenBudget; budget != nil {
-		cm = &goalBudgetModel{ToolCallingChatModel: cm, budget: budget, contextWindow: e.modelContextWindow(providerID, modelID)}
-	} else if options.taskTokenBudget != nil {
-		cm = &goalBudgetModel{ToolCallingChatModel: cm, budget: options.taskTokenBudget, contextWindow: e.modelContextWindow(providerID, modelID)}
+	limits := e.modelLimits(providerID, modelID)
+	if budget := options.requestBudget(); budget != nil {
+		cm = &goalBudgetModel{ToolCallingChatModel: cm, budget: budget, limits: limits}
 	}
 
 	// 3. 工具集（守卫包装 + 白名单过滤 + Hooks 链）
@@ -1208,7 +1211,10 @@ func (e *Engine) runADK(
 	if taskFacts != nil {
 		instruction += taskResumeSystemInstruction
 	}
-	var handlers []adk.ChatModelAgentMiddleware
+	handlers, err := e.contextHandlers(ctx, MakeModelRef(providerID, modelID), cm, limits, options)
+	if err != nil {
+		return fail("agent_error", err)
+	}
 	if progress != nil {
 		progress.allowed = make(map[string]bool, len(runTools.allowedTools))
 		for name := range runTools.allowedTools {
@@ -1261,12 +1267,8 @@ func (e *Engine) runADK(
 }
 
 // buildMessages 组装模型输入：system + 历史（排除本次 assistant 占位与 error 消息）。
-// M6 T8/D8：估算超窗时中间历史经小模型摘要压缩，保留 system + 最近 N 轮。
-func (e *Engine) buildMessages(ctx context.Context, conv *storage.Conversation, excludeMessageID, providerID, modelID string) ([]*schema.Message, error) {
-	return e.buildRunMessages(ctx, conv, excludeMessageID, providerID, modelID, false)
-}
-
-func (e *Engine) buildRunMessages(ctx context.Context, conv *storage.Conversation, excludeMessageID, providerID, modelID string, pinModel bool) ([]*schema.Message, error) {
+// 容量处理在 ADK 调用模型前进行，此时还能看到工具定义和执行结果。
+func (e *Engine) buildMessages(ctx context.Context, conv *storage.Conversation, excludeMessageID string) ([]*schema.Message, error) {
 	history, err := e.msgRepo.ListByConversation(ctx, conv.ID)
 	if err != nil {
 		return nil, err
@@ -1298,16 +1300,7 @@ func (e *Engine) buildRunMessages(ctx context.Context, conv *storage.Conversatio
 		}
 	}
 
-	if pinModel {
-		setUsageCompression(ctx, "pinned")
-		return msgs, nil
-	}
-	cfg := e.loadCompressSettings(ctx)
-	if cfg.SummarizeModel == "" && usageObservationFrom(ctx) != nil {
-		cfg.SummarizeModel = MakeModelRef(providerID, modelID)
-	}
-	maxTokens := e.resolveMaxTokens(ctx, cfg, providerID, modelID)
-	return e.compressHistory(ctx, msgs, cfg, maxTokens), nil
+	return msgs, nil
 }
 
 func toolCallPayload(id, name, args, status string) map[string]any {

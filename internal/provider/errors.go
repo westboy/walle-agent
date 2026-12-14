@@ -11,6 +11,8 @@ import (
 type ErrorCode string
 
 const (
+	ErrorContextWindow  ErrorCode = "context_window_exceeded"
+	ErrorContextSummary ErrorCode = "context_compression_failed"
 	ErrorAuth           ErrorCode = "provider_auth"
 	ErrorQuota          ErrorCode = "provider_quota"
 	ErrorRateLimit      ErrorCode = "provider_rate_limit"
@@ -46,6 +48,8 @@ func ClassifyError(err error) error {
 	text := "模型服务暂时无法完成请求"
 	retryable := false
 	switch {
+	case strings.Contains(message, "context_length_exceeded"), strings.Contains(message, "maximum context length"):
+		code, text = ErrorContextWindow, "模型上下文空间不足，请缩小读取范围或精简输入后继续。"
 	case strings.Contains(message, "401") || strings.Contains(message, "unauthorized") || strings.Contains(message, "api key"):
 		code, text = ErrorAuth, "API Key 无效或未配置，请检查模型 Provider"
 	case strings.Contains(message, "402") || strings.Contains(message, "insufficient balance") || strings.Contains(message, "quota"):

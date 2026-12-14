@@ -37,6 +37,19 @@ func allowedUsageRoute(req *http.Request, base string) bool {
 		configured.Scheme == req.URL.Scheme && strings.EqualFold(configured.Host, req.URL.Host)
 }
 
+// EstimateTextTokens 在缺少供应商用量时给预算和上下文快照提供相同的保守估算。
+// ASCII 按两个字符约一个 token，其他字符按一个估算，不把估算当成计费回执。
+func EstimateTextTokens(text string) int {
+	units := 0
+	for _, r := range text {
+		units++
+		if r >= utf8.RuneSelf {
+			units++
+		}
+	}
+	return (units + 1) / 2
+}
+
 func inspectModelRequest(req *http.Request, meta ModelMeta) (usagePreparation, error) {
 	result := usagePreparation{}
 	if meta.ContextWindow > 0 {
@@ -72,9 +85,9 @@ func inspectModelRequest(req *http.Request, meta ModelMeta) (usagePreparation, e
 		return result, errRequestShapeUnknown
 	}
 	result.model, result.stream = wire.Model, wire.Stream
-	estimate := int64(utf8.RuneCount(wire.Messages) + utf8.RuneCount(wire.Tools) + utf8.RuneCount(wire.Functions) + utf8.RuneCount(wire.ResponseFormat))
+	estimate := int64(EstimateTextTokens(string(wire.Messages)) + EstimateTextTokens(string(wire.Tools)) + EstimateTextTokens(string(wire.Functions)) + EstimateTextTokens(string(wire.ResponseFormat)))
 	result.context.EstimatedInput = &estimate
-	result.context.EstimateSource = "serialized_runes"
+	result.context.EstimateSource = "serialized_weighted_chars"
 	result.context.ReservedOutput = nonnegative(wire.MaxCompletionTokens)
 	if result.context.ReservedOutput == nil {
 		result.context.ReservedOutput = nonnegative(wire.MaxTokens)

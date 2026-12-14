@@ -79,40 +79,25 @@ func (e *Engine) prepareFailoverHistory(ctx context.Context, providerID, modelID
 	if observed == nil {
 		return nil
 	}
-	window := e.modelContextWindow(providerID, modelID)
-	if window <= 0 {
-		return nil
-	}
+	limits := e.modelLimits(providerID, modelID)
 	cfg := e.loadCompressSettings(ctx)
-	threshold := min(window*8/10, e.resolveMaxTokens(ctx, cfg, providerID, modelID))
-	if !cfg.Enabled || estimateTokens(messages) <= threshold {
-		return nil
-	}
-	end := len(messages)
-	for i, message := range messages {
-		if message == nil || message.Role == schema.Tool || len(message.ToolCalls) > 0 || len(message.MultiContent) > 0 {
-			end = i
-			break
-		}
-	}
-	budget := threshold - estimateTokens(messages[end:])
-	if budget <= 0 || end == 0 {
-		outcome := "unavailable"
-		observed.nextCompression.Store(&outcome)
+	threshold := limits.threshold(cfg.MaxTokens)
+	if !cfg.Enabled || (limits.window <= 0 && limits.input <= 0) || estimateTokens(messages) <= threshold {
 		return nil
 	}
 	if cfg.SummarizeModel == "" {
 		cfg.SummarizeModel = MakeModelRef(providerID, modelID)
 	}
+	p := historyPolicy{engine: e, cfg: cfg, threshold: threshold, limits: limits}
 	var outcome string
-	prepared := e.compressHistory(context.WithValue(ctx, compressionObserverKey{}, func(value string) { outcome = value }), messages[:end], cfg, budget)
-	if outcome != "" && outcome != "not_needed" {
+	prepared, err := p.compact(context.WithValue(ctx, compressionObserverKey{}, func(value string) { outcome = value }), messages, 0)
+	if outcome != "" {
 		observed.nextCompression.Store(&outcome)
 	}
-	if outcome != "applied" {
+	if err != nil || outcome != "applied" {
 		return nil
 	}
-	return append(prepared, messages[end:]...)
+	return prepared
 }
 
 func (e *Engine) observeRunUsage(ctx, finish context.Context, runID string, options RunOptions, providerID, modelID string) (context.Context, *runUsageObservation) {
@@ -131,15 +116,15 @@ func runUsageMetrics(start time.Time, firstReply *int64) *storage.RunUsageMetric
 	return &storage.RunUsageMetricsInput{StartedAt: start, TTFTMS: firstReply, ElapsedMS: &elapsed}
 }
 
-func (e *Engine) modelContextWindow(providerID, modelID string) int {
+func (e *Engine) modelLimits(providerID, modelID string) modelLimits {
 	if e.registry != nil {
 		if models, err := e.registry.Models(providerID); err == nil {
 			for _, model := range models {
 				if model.ID == modelID {
-					return model.ContextWindow
+					return modelLimits{window: model.ContextWindow, input: model.InputTokenLimit}
 				}
 			}
 		}
 	}
-	return 0
+	return modelLimits{}
 }

@@ -155,7 +155,12 @@ func classifyTaskFailure(code string, err error, goalBudget bool) (storage.RunSt
 	switch {
 	case errors.Is(err, adk.ErrExceedMaxIterations), errors.Is(err, compose.ErrExceedMaxSteps):
 		return storage.RunStopIterationLimit, storage.RunFailureIterationLimit
-	case errors.Is(err, errGoalTokenBudget), goalBudget && errors.Is(err, context.DeadlineExceeded):
+	case errors.Is(err, errGoalTokenBudget):
+		return storage.RunStopBudgetExhausted, storage.RunFailureBudgetExhausted
+	case errors.Is(err, errContextSummary):
+		// 摘要有独立超时，不能把辅助请求的超时归为整个任务预算耗尽。
+		return storage.RunStopTemporaryFailure, storage.RunFailureContextSummary
+	case goalBudget && errors.Is(err, context.DeadlineExceeded):
 		return storage.RunStopBudgetExhausted, storage.RunFailureBudgetExhausted
 	case errors.Is(err, context.DeadlineExceeded):
 		return storage.RunStopTemporaryFailure, storage.RunFailureProviderTimeout
@@ -179,6 +184,10 @@ func classifyTaskFailure(code string, err error, goalBudget bool) (storage.RunSt
 
 func providerFailureCode(code provider.ErrorCode) storage.RunFailureCode {
 	switch code {
+	case provider.ErrorContextWindow:
+		return storage.RunFailureContextWindow
+	case provider.ErrorContextSummary:
+		return storage.RunFailureContextSummary
 	case provider.ErrorAuth:
 		return storage.RunFailureProviderAuth
 	case provider.ErrorQuota:

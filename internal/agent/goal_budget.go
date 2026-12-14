@@ -2,11 +2,11 @@ package agent
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"sync"
-	"unicode/utf8"
+
+	"walle-agent/internal/provider"
 
 	"github.com/cloudwego/eino/components/model"
 	"github.com/cloudwego/eino/schema"
@@ -60,9 +60,9 @@ func (b *goalTokenBudget) record(attemptID string, usage *schema.TokenUsage, est
 // Provider 有实际用量时以其为准，缺少用量时仍记入本地估算值。
 type goalBudgetModel struct {
 	model.ToolCallingChatModel
-	budget          *goalTokenBudget
-	toolSchemaRunes int
-	contextWindow   int
+	budget     *goalTokenBudget
+	toolTokens int
+	limits     modelLimits
 }
 
 func (m *goalBudgetModel) WithTools(info []*schema.ToolInfo) (model.ToolCallingChatModel, error) {
@@ -70,46 +70,42 @@ func (m *goalBudgetModel) WithTools(info []*schema.ToolInfo) (model.ToolCallingC
 	if err != nil {
 		return nil, err
 	}
-	encoded, err := json.Marshal(info)
+	copy := *m
+	copy.ToolCallingChatModel = bound
+	copy.toolTokens, err = toolTokens(info)
 	if err != nil {
 		return nil, err
 	}
-	return &goalBudgetModel{
-		ToolCallingChatModel: bound,
-		budget:               m.budget,
-		toolSchemaRunes:      utf8.RuneCount(encoded),
-		contextWindow:        m.contextWindow,
-	}, nil
+	return &copy, nil
 }
 
+// 窗口是本次请求的容量，累计预算涵盖执行、压缩与验收。两者分别决定允许的输出。
 func (m *goalBudgetModel) requestOptions(messages []*schema.Message, options []model.Option) (int, []model.Option, error) {
 	common := model.GetCommonOptions(nil, options...)
-	toolSchemaRunes := m.toolSchemaRunes
+	tools := m.toolTokens
 	if len(common.Tools) > 0 {
-		encoded, err := json.Marshal(common.Tools)
+		var err error
+		tools, err = toolTokens(common.Tools)
 		if err != nil {
 			return 0, nil, err
 		}
-		toolSchemaRunes = utf8.RuneCount(encoded)
 	}
-	estimatedInput := estimateTokens(messages) + toolSchemaRunes + 4*len(messages)
+	estimated := estimateTokens(messages) + tools
+	if !m.limits.fits(estimated) {
+		return 0, nil, errContextWindow
+	}
 	input, output := m.budget.totals()
-	maxOutput := m.budget.limit - input - output - estimatedInput
+	maxOutput := m.budget.limit - input - output - estimated
 	if maxOutput <= 0 {
 		return 0, nil, errGoalTokenBudget
 	}
-	if m.contextWindow > 0 {
-		maxOutput = min(maxOutput, m.contextWindow-estimatedInput)
-		if maxOutput <= 0 {
-			return 0, nil, errors.New("目标当前输入按估算已占满模型上下文窗口")
-		}
+	if m.limits.window > 0 {
+		maxOutput = min(maxOutput, m.limits.window-estimated)
 	}
 	if bound := common.MaxTokens; bound != nil && *bound > 0 {
 		maxOutput = min(maxOutput, *bound)
 	}
-	requestOptions := append([]model.Option{}, options...)
-	requestOptions = append(requestOptions, model.WithMaxTokens(maxOutput))
-	return estimatedInput, requestOptions, nil
+	return estimated, append(options[:len(options):len(options)], model.WithMaxTokens(maxOutput)), nil
 }
 
 func (m *goalBudgetModel) Generate(ctx context.Context, messages []*schema.Message, options ...model.Option) (*schema.Message, error) {
@@ -168,5 +164,5 @@ func goalOutputEstimate(message *schema.Message) int {
 	if message == nil {
 		return 0
 	}
-	return estimateTokens([]*schema.Message{message}) + utf8.RuneCountInString(message.ReasoningContent)
+	return provider.EstimateTextTokens(message.Content) + provider.EstimateTextTokens(message.ReasoningContent) + toolCallTokens(message.ToolCalls)
 }

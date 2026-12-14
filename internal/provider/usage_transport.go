@@ -133,8 +133,9 @@ func (t usageTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 			(usage.modelRef != "" && usage.modelRef != t.providerID+"::"+t.modelID) {
 			return ErrUsageRoute
 		}
-		if purpose == "work" && ((config.ExpectedModelRef != "" && config.ExpectedModelRef != t.providerID+"::"+t.modelID) ||
-			(config.ExpectedEndpoint != "" && config.ExpectedEndpoint != t.providerID+"|"+t.baseURL)) {
+		// 固定模型的摘要和验收沿用原授权，不因辅助调用的 purpose 而放宽。
+		if (config.ExpectedModelRef != "" && config.ExpectedModelRef != t.providerID+"::"+t.modelID) ||
+			(config.ExpectedEndpoint != "" && config.ExpectedEndpoint != t.providerID+"|"+t.baseURL) {
 			return ErrUsageRoute
 		}
 		if t.validate != nil {

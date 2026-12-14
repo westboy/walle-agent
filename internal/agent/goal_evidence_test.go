@@ -2,8 +2,13 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
 	"testing"
+	"time"
 
+	"walle-agent/internal/provider"
 	"walle-agent/internal/storage"
 )
 
@@ -116,5 +121,23 @@ func TestJudgeAcceptsOnlyReferencesFromCurrentSnapshot(t *testing.T) {
 	}
 	if result.Items[0].Status != "satisfied" || result.Items[1].Status != "unknown" || result.Decision != "continue" {
 		t.Fatalf("cross-criterion evidence accepted: %+v", result)
+	}
+}
+
+func TestJudgeContextKeepsCriteriaAndLatestEvidence(t *testing.T) {
+	input := JudgeInput{Objective: "保留目标", Criteria: []storage.GoalCriterionItem{{ID: "a", Text: "保留验收标准", Required: true}}, LastOutput: strings.Repeat("大", 6000)}
+	for i := range 50 {
+		input.Evidence.Evidence = append(input.Evidence.Evidence, storage.GoalEvidence{ID: fmt.Sprintf("proof-%d", i), Kind: "file", Summary: strings.Repeat("文档", 80), CreatedAt: time.Unix(int64(i), 0)})
+	}
+	prompt, err := judgePrompt(input, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, raw, ok := strings.Cut(prompt, "输入：\n")
+	if !ok || !json.Valid([]byte(raw)) || !strings.Contains(raw, "保留验收标准") || !strings.Contains(raw, "保留目标") || !strings.Contains(raw, "proof-49") || provider.EstimateTextTokens(prompt) > 2048 {
+		t.Fatalf("不完整的验收请求，长度 %d", len(prompt))
+	}
+	if len(input.Evidence.Evidence) != 50 || input.Evidence.Evidence[0].ID != "proof-0" {
+		t.Fatal("原始快照被修改")
 	}
 }

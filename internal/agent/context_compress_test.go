@@ -9,6 +9,7 @@ import (
 
 	"walle-agent/internal/storage"
 
+	"github.com/cloudwego/eino/adk"
 	"github.com/cloudwego/eino/components/model"
 	"github.com/cloudwego/eino/schema"
 )
@@ -102,6 +103,31 @@ func longHistoryConv(t *testing.T, convRepo *storage.ConversationRepo, msgRepo *
 	return conv
 }
 
+func prepareHistory(t *testing.T, e *Engine, conv *storage.Conversation) []*schema.Message {
+	t.Helper()
+	ctx := t.Context()
+	messages, err := e.buildMessages(ctx, conv, "exclude")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cm, err := e.chatModel(ctx, "p", "m")
+	if err != nil {
+		t.Fatal(err)
+	}
+	handlers, err := e.contextHandlers(ctx, conv.ModelID, cm, modelLimits{}, RunOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := &adk.ChatModelAgentState{Messages: messages}
+	for _, h := range handlers {
+		ctx, state, err = h.BeforeModelRewriteState(ctx, state, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	return state.Messages
+}
+
 // TestBuildMessagesCompression 覆盖 M6 T8：超窗 → 中间历史摘要压缩，system + 最近 N 轮保留。
 func TestBuildMessagesCompression(t *testing.T) {
 	sum := &compressScriptModel{}
@@ -112,10 +138,7 @@ func TestBuildMessagesCompression(t *testing.T) {
 	}, sum)
 	conv := longHistoryConv(t, convRepo, msgRepo)
 
-	msgs, err := e.buildMessages(context.Background(), conv, "exclude", "p", "m")
-	if err != nil {
-		t.Fatal(err)
-	}
+	msgs := prepareHistory(t, e, conv)
 	// 1 system + 1 摘要 user + 4 最近消息（keepTurns=2）
 	if len(msgs) != 6 {
 		t.Fatalf("expected 6 messages after compression, got %d", len(msgs))
@@ -149,10 +172,7 @@ func TestBuildMessagesCompressionDisabledAndBelowThreshold(t *testing.T) {
 		settingContextSummarizeModel:  "p::sum",
 	}, off)
 	conv := longHistoryConv(t, convRepo, msgRepo)
-	msgs, err := e.buildMessages(context.Background(), conv, "exclude", "p", "m")
-	if err != nil {
-		t.Fatal(err)
-	}
+	msgs := prepareHistory(t, e, conv)
 	if len(msgs) != 13 { // 1 system + 12 历史
 		t.Fatalf("disabled compression should keep all messages, got %d", len(msgs))
 	}
@@ -171,10 +191,7 @@ func TestBuildMessagesCompressionDisabledAndBelowThreshold(t *testing.T) {
 		t.Fatal(err)
 	}
 	addTextMessage(t, msgRepo2, conv2.ID, storage.RoleUser, "短消息")
-	msgs2, err := e2.buildMessages(context.Background(), conv2, "exclude", "p", "m")
-	if err != nil {
-		t.Fatal(err)
-	}
+	msgs2 := prepareHistory(t, e2, conv2)
 	if len(msgs2) != 1 || on.hits() != 0 {
 		t.Fatalf("below threshold should pass through: len=%d hits=%d", len(msgs2), on.hits())
 	}
@@ -204,10 +221,7 @@ func TestBuildMessagesCompressionFallback(t *testing.T) {
 	}, errCompressModel{})
 	conv := longHistoryConv(t, convRepo, msgRepo)
 
-	msgs, err := e.buildMessages(context.Background(), conv, "exclude", "p", "m")
-	if err != nil {
-		t.Fatal(err)
-	}
+	msgs := prepareHistory(t, e, conv)
 	if len(msgs) != 13 {
 		t.Fatalf("summarize failure should keep all messages, got %d", len(msgs))
 	}
@@ -220,22 +234,22 @@ func TestCompressSettingsDefaults(t *testing.T) {
 	if !cfg.Enabled || cfg.KeepTurns != defaultKeepTurns || cfg.MaxTokens != 0 {
 		t.Fatalf("unexpected defaults: %+v", cfg)
 	}
-	if got := e.resolveMaxTokens(context.Background(), cfg, "p", "unknown-model"); got != defaultContextWindow*8/10 {
+	if got := (modelLimits{}).threshold(cfg.MaxTokens); got != defaultContextWindow*8/10 {
 		t.Fatalf("default threshold = %d, want %d", got, defaultContextWindow*8/10)
 	}
-	if got := e.resolveMaxTokens(context.Background(), CompressSettings{MaxTokens: 123}, "p", "m"); got != 123 {
+	if got := (modelLimits{}).threshold(123); got != 123 {
 		t.Fatalf("explicit threshold should win, got %d", got)
 	}
 }
 
-// TestEstimateTokens 覆盖 rune 粗估（含工具调用参数）。
+// TestEstimateTokens 覆盖中英文、工具参数和消息开销。
 func TestEstimateTokens(t *testing.T) {
 	msgs := []*schema.Message{
-		schema.UserMessage("你好"),           // 2 runes
-		schema.AssistantMessage("ok", nil), // 2 runes
-		{Role: schema.Assistant, ToolCalls: []schema.ToolCall{{ID: "1", Function: schema.FunctionCall{Name: "t", Arguments: "{}"}}}}, // name 1 + args 2
+		schema.UserMessage("你好"),           // 2 tokens
+		schema.AssistantMessage("ok", nil), // 1 token
+		{Role: schema.Assistant, ToolCalls: []schema.ToolCall{{ID: "1", Function: schema.FunctionCall{Name: "t", Arguments: "{}"}}}}, // name 1 + args 1
 	}
-	if got := estimateTokens(msgs); got != 7 {
-		t.Fatalf("estimateTokens = %d, want 7", got)
+	if got := estimateTokens(msgs); got != 17 {
+		t.Fatalf("estimateTokens = %d, want 17", got)
 	}
 }

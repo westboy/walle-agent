@@ -26,6 +26,8 @@ type RunFailureCode string
 const (
 	RunFailureNone              RunFailureCode = ""
 	RunFailureIterationLimit    RunFailureCode = "iteration_limit"
+	RunFailureContextWindow     RunFailureCode = "context_window_exceeded"
+	RunFailureContextSummary    RunFailureCode = "context_compression_failed"
 	RunFailureBudgetExhausted   RunFailureCode = "budget_exhausted"
 	RunFailureUserCancelled     RunFailureCode = "user_cancelled"
 	RunFailureInterrupted       RunFailureCode = "interrupted"

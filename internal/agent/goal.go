@@ -695,7 +695,7 @@ func (l *goalLoop) execute(ctx context.Context) (string, string, bool) {
 		return "", "", false
 	}
 	_, assistant, done, err := l.engine.RunWithPresetAndOptions(ctx, l.goal.ConversationID, input, l.execution.ModelRef, l.execution.Preset,
-		RunOptions{PinModel: true, Source: storage.RunSourceGoal, GoalID: l.goal.ID, tokenBudget: l.tokens})
+		RunOptions{PinModel: true, Source: storage.RunSourceGoal, GoalID: l.goal.ID, EndpointID: l.execution.EndpointID, tokenBudget: l.tokens})
 	if err != nil {
 		if !l.stopped(ctx) {
 			l.finish(l.goal, storage.GoalFailed, err.Error(), l.progress)
@@ -712,7 +712,22 @@ func (l *goalLoop) execute(ctx context.Context) (string, string, bool) {
 	return assistant.RunID, result.Text, true
 }
 
+// 容量错误属于请求本身。暂停等待用户处理，不能因此启动另一个工作轮。
+func (l *goalLoop) pauseForContext(err error) bool {
+	var issue *provider.ClassifiedError
+	if !errors.As(provider.ClassifyError(err), &issue) || (issue.Code != provider.ErrorContextWindow && issue.Code != provider.ErrorContextSummary) {
+		return false
+	}
+	if err := l.transitionGoal(context.Background(), l.goal, storage.GoalPaused, issue.Message, l.progress, string(issue.Code)); err != nil && !errors.Is(err, storage.ErrGoalConflict) {
+		log.Printf("[goal] %s context pause failed", l.goal.ID)
+	}
+	return true
+}
+
 func (l *goalLoop) canReview(result RunResult) bool {
+	if l.pauseForContext(result.Err) {
+		return false
+	}
 	status, detail := goalStopAfterExecution(result, l.engine.workTasks != nil)
 	if status == "" {
 		return true
@@ -746,7 +761,7 @@ func goalStopAfterExecution(result RunResult, managed bool) (string, string) {
 
 func (l *goalLoop) review(ctx, finishCtx context.Context, runID, text string) bool {
 	ref := l.execution.ModelRef
-	judgeCtx, obs := l.engine.beginUsageObservation(ctx, finishCtx, runID, ref, "")
+	judgeCtx, obs := l.engine.beginUsageObservation(ctx, finishCtx, runID, ref, l.execution.EndpointID)
 	judgeCtx = provider.WithUsagePurpose(judgeCtx, "goal_judge", ref)
 	var achieved bool
 	var revision int64
@@ -773,6 +788,7 @@ func (l *goalLoop) reviewPending(achieved bool, err error, obs *runUsageObservat
 		l.finish(l.goal, storage.GoalFailed, err.Error(), l.progress)
 	case errors.Is(err, provider.ErrUsagePersistence) || obs != nil && obs.failed.Load():
 		l.finish(l.goal, storage.GoalPaused, provider.ErrUsagePersistence.Error(), l.progress)
+	case l.pauseForContext(err):
 	case achieved:
 		l.finish(l.goal, storage.GoalAwaitingReview, "模型已建议验收，请核验实际结果后确认。", l.progress)
 	default:
@@ -1016,7 +1032,7 @@ func (g *GoalEngine) judgeRound(ctx context.Context, modelRef string, goal *stor
 
 根据已知信息判断是否建议交给用户验收。输出一行，以 YES 或 NO 开头并附上一句理由。`,
 		goal.Objective, criterionOr(goal.Criterion), truncateStr(lastOutput, 4000))
-	budgetModel := goalBudgetModel{ToolCallingChatModel: cm, budget: tokens, contextWindow: g.engine.modelContextWindow(providerID, modelID)}
+	budgetModel := goalBudgetModel{ToolCallingChatModel: cm, budget: tokens, limits: g.engine.modelLimits(providerID, modelID)}
 	resp, err := budgetModel.Generate(ctx, []*schema.Message{schema.UserMessage(prompt)})
 	if err != nil || resp == nil {
 		return false, "", err
