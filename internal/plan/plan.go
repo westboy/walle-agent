@@ -4,6 +4,7 @@ package plan
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"path"
@@ -14,6 +15,9 @@ import (
 // ReadOnlyTools 是计划生成、细化和重新规划允许的固定只读能力。
 var ReadOnlyTools = []string{"file_read", "dir_list", "grep"}
 
+// ErrUnansweredQuestions 表示必须先细化当前版本，不能预留实施 Run。
+var ErrUnansweredQuestions = errors.New("计划仍有待回答的问题，请先补充信息并生成新版本")
+
 // StructuredPlan 是模型必须返回的固定计划结构。
 type StructuredPlan struct {
 	Goal         string           `json:"goal"`
@@ -23,6 +27,7 @@ type StructuredPlan struct {
 	Steps        []Step           `json:"steps"`
 	Validations  []ValidationItem `json:"validations"`
 	Questions    []string         `json:"questions,omitempty"`
+	Suggestions  []string         `json:"suggestions,omitempty"`
 }
 
 // Step 是一个有序实施步骤。
@@ -123,8 +128,25 @@ func (p *StructuredPlan) Validate() error {
 		}
 		seenIDs[item.ID] = struct{}{}
 	}
-	for i := range p.Questions {
-		p.Questions[i] = strings.TrimSpace(p.Questions[i])
+	p.Questions = nonEmptyLines(p.Questions)
+	p.Suggestions = nonEmptyLines(p.Suggestions)
+	return nil
+}
+
+func nonEmptyLines(lines []string) []string {
+	out := lines[:0]
+	for _, line := range lines {
+		if text := strings.TrimSpace(line); text != "" {
+			out = append(out, text)
+		}
+	}
+	return out
+}
+
+// CheckImplementation 阻止仍需用户作出决定的版本进入实施。
+func (p *StructuredPlan) CheckImplementation() error {
+	if len(p.Questions) > 0 {
+		return ErrUnansweredQuestions
 	}
 	return nil
 }
@@ -185,6 +207,12 @@ func (p *StructuredPlan) Body() string {
 		b.WriteString("\n## 待补充\n\n")
 		for _, question := range p.Questions {
 			fmt.Fprintf(&b, "- %s\n", question)
+		}
+	}
+	if len(p.Suggestions) > 0 {
+		b.WriteString("\n## 可选建议\n\n")
+		for _, item := range p.Suggestions {
+			fmt.Fprintf(&b, "- %s\n", item)
 		}
 	}
 	return strings.TrimSpace(b.String())

@@ -88,7 +88,7 @@ export function taskOverviewResults(detail?: RunDetailDTO | null): TaskOverviewR
   return results
 }
 
-function validationStatusPresentation(status: string): {
+export function validationStatusPresentation(status: string): {
   label: string
   tone: 'success' | 'danger' | 'warning' | 'default'
 } {

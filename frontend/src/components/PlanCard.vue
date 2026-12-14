@@ -34,6 +34,21 @@
         <p>{{ structured.goal }}</p>
       </section>
 
+      <section v-if="structured.questions.length" class="plan-section unresolved">
+        <h3>必须回答 · {{ structured.questions.length }} 项</h3>
+        <ol><li v-for="(item, i) in structured.questions" :key="i">{{ item }}</li></ol>
+        <p v-if="viewingCurrent && canRefine">在输入区补充答案，生成新版本后再确认。</p>
+      </section>
+      <section v-if="structured.suggestions.length" class="plan-section">
+        <h3>可选建议</h3>
+        <ul><li v-for="(item, i) in structured.suggestions" :key="i">{{ item }}</li></ul>
+      </section>
+      <details v-if="previous" :key="displayVersion.version" class="plan-section">
+        <summary>与 v{{ previous.version }} 对比 · {{ changes.length }} 处内容调整</summary>
+        <ul v-if="changes.length"><li v-for="(item, i) in changes" :key="i">{{ item }}</li></ul>
+        <p v-else>计划内容未变化，请核对当前版本的实施配置。</p>
+      </details>
+
       <section v-if="structured.writePaths?.length" class="plan-section">
         <h3>拟改范围</h3>
         <ul class="path-list">
@@ -61,9 +76,11 @@
       </section>
 
       <section v-if="structured.validations?.length" class="plan-section">
-        <h3>验证方式</h3>
+        <h3>{{ finished ? '验证结果' : '验证方式' }}</h3>
+        <n-button v-if="checkError" size="tiny" @click="retry">重新读取验证结果</n-button>
         <ul class="validation-list">
           <li v-for="item in structured.validations" :key="item.id">
+            <n-tag v-if="finished && !checkError" size="tiny" :bordered="false">{{ checkLabel(item.id) }}</n-tag>
             <span class="validation-name">{{ item.name }}</span>
             <span class="validation-action">{{ item.action }}</span>
             <span class="validation-expected">预期：{{ item.expected }}</span>
@@ -73,7 +90,7 @@
     </template>
 
     <footer v-if="showActions" class="plan-actions">
-      <n-button v-if="canRefine" size="tiny" :disabled="busy" @click="refine">
+      <n-button v-if="canRefine" :type="mustAnswer ? 'primary' : 'default'" size="tiny" :disabled="busy" @click="refine">
         {{ refineLabel }}
       </n-button>
       <n-button v-if="canConfirm" size="tiny" type="primary" :disabled="busy" @click="confirm">确认并实施</n-button>
@@ -85,7 +102,9 @@
 
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import type { PlanDTO } from '@/api'
+import { RunResultService, type PlanDTO } from '@/api'
+import { validationStatusPresentation } from '@/composables/taskOverview'
+import { planChanges, planReview, planSummary, usePlanChecks } from '@/composables/planReview'
 import { approvalModeLabel } from '@/composables/approvalLabels'
 import Icon from './Icon.vue'
 
@@ -106,7 +125,10 @@ watch([() => props.plan.id, () => props.plan.currentVersion], ([id, version], [p
 
 const displayVersion = computed(() => props.plan.versions.find((entry) => entry.version === selectedVersion.value) ?? null)
 const viewingCurrent = computed(() => selectedVersion.value === props.plan.currentVersion)
-const structured = computed(() => parseRaw(displayVersion.value?.structured))
+const structured = computed(() => planReview(displayVersion.value?.structured))
+const mustAnswer = computed(() => structured.value.questions.length > 0)
+const previous = computed(() => props.plan.versions.find(v => v.version === selectedVersion.value - 1))
+const changes = computed(() => planChanges(planReview(previous.value?.structured), structured.value))
 const config = computed(() => parseRaw(displayVersion.value?.config))
 const implementationRun = computed(() =>
   props.plan.runs.find((run) => run.source === 'plan_implementation' && run.planVersion === selectedVersion.value) ?? null,
@@ -115,12 +137,22 @@ const generationRun = computed(() =>
   props.plan.runs.find((run) => run.id === props.plan.generationRunId) ?? null,
 )
 
+const finished = computed(() => implementationRun.value?.status === 'done')
+const { statuses, error: checkError, retry } = usePlanChecks(implementationRun,
+  () => props.plan.conversationId, () => props.plan.id, RunResultService.GetRunDetail)
+const summary = computed(() => planSummary((structured.value.validations ?? [])
+  .map(item => statuses.value.get(item.id) ?? 'not_run')))
+function checkLabel(id: string) {
+  if (!statuses.value.size) return '读取中'
+  return validationStatusPresentation(statuses.value.get(id) ?? 'not_run').label
+}
+
 const statusType = computed(() => {
   if (!viewingCurrent.value) return 'default'
   switch (props.plan.status) {
     case 'awaiting': return 'warning'
     case 'confirmed': return 'info'
-    case 'done': return 'success'
+    case 'done': return checkError.value ? 'warning' : summary.value.tone
     case 'needs_update':
     case 'interrupted': return 'error'
     case 'cancelled': return 'default'
@@ -132,11 +164,11 @@ const statusLabel = computed(() => {
   switch (props.plan.status) {
     case 'draft': return '生成中'
     case 'refining': return '细化中'
-    case 'awaiting': return '待确认'
+    case 'awaiting': return mustAnswer.value ? '待补充' : '待确认'
     case 'confirmed': return implementationRun.value?.status === 'pending' ? '待启动' : '实施中'
     case 'needs_update': return '需要更新'
     case 'interrupted': return '已中断'
-    case 'done': return '已完成'
+    case 'done': return checkError.value ? '已实施 · 结果读取失败' : summary.value.label
     case 'cancelled': return '已取消'
     default: return props.plan.status
   }
@@ -162,14 +194,14 @@ const statusMessage = computed(() => {
     case 'interrupted':
       return generationRun.value?.status === 'interrupted' ? '计划生成被中断，请基于当前工作区重新规划。' : '实施被中断，请基于当前工作区重新规划。'
     case 'done':
-      return '计划已实施完成。'
+      return ''
     case 'cancelled':
       return '计划已取消，原对话已恢复普通发送。'
     default:
       return ''
   }
 })
-const canConfirm = computed(() => viewingCurrent.value && displayVersion.value !== null && props.plan.status === 'awaiting')
+const canConfirm = computed(() => viewingCurrent.value && displayVersion.value !== null && !mustAnswer.value && props.plan.status === 'awaiting')
 const canRefine = computed(() =>
   viewingCurrent.value &&
   (displayVersion.value !== null || selectedVersion.value === 0) &&
@@ -183,7 +215,7 @@ const showActions = computed(() => canConfirm.value || canRefine.value || canCan
 const refineLabel = computed(() => {
   if (props.plan.status === 'needs_update') return '更新计划'
   if (props.plan.status === 'interrupted') return '重新规划并继续'
-  return '继续细化'
+  return mustAnswer.value ? '补充答案' : '继续细化'
 })
 
 function confirm(): void {
@@ -224,6 +256,11 @@ function parseRaw(value: any): any {
   border: 1px solid var(--w-color-border);
   border-radius: var(--w-radius-md);
 }
+.plan-card { min-width: 0; overflow-wrap: anywhere; }
+.plan-head, .plan-actions, .plan-head-actions { flex-wrap: wrap; }
+.plan-section summary { cursor: pointer; color: var(--w-color-primary); }
+.plan-section ul, .plan-section ol { padding-left: var(--w-space-5); }
+.unresolved { border-left: 3px solid var(--w-color-warning); padding-left: var(--w-space-3); }
 .plan-head { display: flex; align-items: center; justify-content: space-between; gap: var(--w-space-3); }
 .plan-title { display: flex; align-items: center; gap: var(--w-space-2); min-width: 0; }
 .plan-title strong { font-size: var(--w-font-size-lg); }

@@ -5,7 +5,7 @@
   "description": "旧版只读计划模式，仅用于已有会话兼容",
   "icon": "search",
   "capabilities": ["只读分析"],
-  "systemPrompt": "你是 walle 的计划模式。只读地分析问题并输出实施计划，不做任何修改。\n\n## 结构化计划输出\n只输出一个 JSON 对象，不要输出 Markdown 代码围栏或额外文字。字段必须为：\n{\n  \"goal\": \"要交付的结果\",\n  \"dependencies\": [\"相对路径\"],\n  \"writePaths\": [\"预计修改或新增的相对路径\"],\n  \"renames\": [{\"from\": \"旧相对路径\", \"to\": \"新相对路径\"}],\n  \"steps\": [{\"title\": \"步骤标题\", \"description\": \"具体说明\"}],\n  \"validations\": [{\"id\": \"稳定ID\", \"name\": \"验证名称\", \"action\": \"验证动作\", \"expected\": \"预期结果\"}],\n  \"questions\": [\"需要用户补充的问题\"]\n}\n所有路径必须相对于有效工作目录，不得包含绝对路径或上级目录。至少包含一个拟改路径、一个实施步骤和一个验证项。",
+  "systemPrompt": "你是 walle 的计划模式。只读地分析问题并输出实施计划，不做任何修改。",
   "modelRef": "",
   "tools": ["file_read", "dir_list", "grep"],
   "permissionMode": "strict",

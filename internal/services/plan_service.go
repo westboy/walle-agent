@@ -315,6 +315,9 @@ func (s *PlanService) ConfirmPlan(planID string, expectedVersion int) (*PlanDTO,
 		return nil, err
 	}
 	verified, err := s.verifyPlanVersion(op.Context, chain, version)
+	if errors.Is(err, plan.ErrUnansweredQuestions) {
+		return nil, err
+	}
 	if err != nil {
 		if transitionErr := s.transition(op.Context, planID, storage.PlanAwaiting, storage.PlanNeedsUpdate, expectedVersion, chain.GenerationRunID); transitionErr != nil {
 			return nil, errors.Join(err, transitionErr)
@@ -505,6 +508,9 @@ func (s *PlanService) verifyPlanVersion(ctx context.Context, chain *storage.Plan
 	}
 	structured, err := plan.Decode([]byte(version.StructuredJSON))
 	if err != nil {
+		return nil, err
+	}
+	if err := structured.CheckImplementation(); err != nil {
 		return nil, err
 	}
 	var baseline plan.Baseline
