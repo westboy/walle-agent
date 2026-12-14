@@ -861,7 +861,10 @@ func assetHandler(assets fs.FS) http.Handler {
 	if assets == nil {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-			io.WriteString(w, "<html><body><h1>walle</h1><p>前端资产未构建：缺少 frontend/dist。</p></body></html>")
+			_, err := io.WriteString(w, "<html><body><h1>walle</h1><p>前端资产未构建：缺少 frontend/dist。</p></body></html>")
+			if err != nil {
+				return
+			}
 		})
 	}
 	return application.AssetFileServerFS(assets)
