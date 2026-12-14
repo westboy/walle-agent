@@ -275,6 +275,26 @@ function subscribe(conversations) {
   })
 }
 
+test('a title notification updates the original inactive row without overriding a manual rename', async () => {
+  const { conversations } = setup([{ ...row('a'), title: '看图' }, { ...row('b'), title: '另一个' }], [])
+  await conversations.loadConversations()
+  await conversations.selectConversation('b')
+  const emit = subscribe(conversations)
+  api.ChatService.GetConversationTitle = async () => '销售图表分析'
+  emit('a', 'r', 1, 'conversation_title_changed', {})
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(conversations.conversations.find(c => c.id === 'a').title, '销售图表分析')
+  assert.equal(conversations.activeId, 'b')
+  const pending = Promise.withResolvers()
+  api.ChatService.GetConversationTitle = () => pending.promise
+  api.ChatService.RenameConversation = async () => undefined
+  emit('a', 'r', 2, 'conversation_title_changed', {})
+  await conversations.renameConversation('a', '手动保留')
+  pending.resolve('销售图表分析')
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(conversations.conversations.find(c => c.id === 'a').title, '手动保留')
+})
+
 test('run metrics received before send acknowledgement stay scoped across conversation and message reloads', async () => {
   const { conversations } = setup([row('chat-a'), row('chat-b')], [])
   await conversations.loadConversations()

@@ -299,7 +299,7 @@ func (s *ChatService) sendMessage(conversationID, content, modelRef, presetID, r
 	}
 	// 准入 Operation 仅覆盖本次调用；Run 由 Engine 的生命周期独立取消。
 	userMsg, assistantMsg, _, err := s.engine.RunWithOptions(context.WithoutCancel(op.Context), conversationID, content, modelRef, presetID, agent.RunOptions{
-		ReasoningEffort: reasoningEffort, ApprovalMode: approvalMode, TaskAutoContinue: s.autoContinueTasks,
+		ReasoningEffort: reasoningEffort, ApprovalMode: approvalMode, TaskAutoContinue: s.autoContinueTasks, AllowTitleSummary: true,
 	})
 	if err != nil {
 		return nil, err

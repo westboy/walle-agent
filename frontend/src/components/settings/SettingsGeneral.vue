@@ -4,7 +4,7 @@
   <section class="settings-section">
     <header class="settings-section-head">
       <h2 class="settings-section-title">通用</h2>
-      <p class="settings-section-desc">外观与主题，即时生效</p>
+      <p class="settings-section-desc">外观与对话偏好</p>
     </header>
     <div class="settings-section-body">
       <div class="list-row">
@@ -29,17 +29,39 @@
           <n-radio-button value="expanded">全部展开</n-radio-button>
         </n-radio-group>
       </div>
+      <div class="list-row">
+        <div class="list-row-main">
+          <div class="list-row-title" id="ai-title-label">AI 生成对话标题</div>
+          <div class="list-row-sub" id="ai-title-info">新对话首次回复后，用本轮模型概括提问和回答。会额外消耗少量 Token，手动标题保持不变。</div>
+        </div>
+        <n-switch :value="configStore.aiTitle" :loading="savingTitle" aria-labelledby="ai-title-label"
+          aria-describedby="ai-title-info" @update:value="setTitleMode" />
+      </div>
     </div>
   </section>
 </template>
 
 <script setup lang="ts">
-import { onMounted } from 'vue'
+import { onMounted, ref } from 'vue'
+import { useMessage } from 'naive-ui'
 import { useTheme } from '@/composables/useTheme'
 import { useConfigStore, type ExecutionCollapseMode } from '@/stores/config'
 
 const { mode: themeMode } = useTheme()
 const configStore = useConfigStore()
+const savingTitle = ref(false)
+const message = useMessage()
+
+async function setTitleMode(enabled: boolean) {
+  savingTitle.value = true
+  try {
+    await configStore.setAITitle(enabled)
+  } catch {
+    message.error('未能保存对话标题设置，请重试')
+  } finally {
+    savingTitle.value = false
+  }
+}
 
 function setCollapseMode(value: string): void {
   if (value === 'collapsed' || value === 'active' || value === 'expanded') {

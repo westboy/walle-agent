@@ -311,6 +311,7 @@ type RunOptions struct {
 	fullAccess         *fullAccessExecution
 	TaskContinuation   *RunTaskContinuation
 	TaskAutoContinue   bool
+	AllowTitleSummary  bool // 仅桌面普通发送可按用户设置概括首轮对话。
 	taskTokenBudget    *goalTokenBudget
 	taskDeadline       time.Time
 	GoalID             string
@@ -448,6 +449,9 @@ func (e *Engine) run(ctx context.Context, conversationID, content, modelRef, pre
 		return nil, nil, nil, fmt.Errorf("conversation not found: %w", err)
 	}
 	options.ProjectID = conv.ProjectID
+	if options.AllowTitleSummary {
+		options.AllowTitleSummary = e.titleSummaryEnabled(ctx)
+	}
 	workspaceExplicit := options.WorkspaceOverride || options.Workspace != ""
 	switch {
 	case options.WorkspaceOverride:
@@ -1263,6 +1267,9 @@ func (e *Engine) runADK(
 	}
 	emit(events.EventDone, events.DonePayload{Status: "done"})
 	result.Status = storage.StatusDone
+	if options.AllowTitleSummary && usageObserver != nil && curProviderID == providerID && curModelID == modelID {
+		e.startTitleSummary(conv.ID, runID, MakeModelRef(providerID, modelID), stream.text(), cm)
+	}
 	return result
 }
 

@@ -157,6 +157,7 @@ export const useConversationStore = defineStore('conversation', () => {
       : !!(activeId.value && foreground.value[activeId.value]?.stopping),
   )
   const messageRequests = new Map<string, number>()
+  const titleRequests = new Map<string, symbol>()
 
   // 模型展示名：取 config store 的「Provider · 模型」，缺失回退引用本身
   function modelLabel(ref: string): string {
@@ -208,6 +209,10 @@ export const useConversationStore = defineStore('conversation', () => {
 
   // ---- 事件入口：StreamEvent 协议 ----
   function onStreamEvent(ev: StreamEvent) {
+    if (ev.type === 'conversation_title_changed') {
+      void refreshConversationTitle(ev.conversationId, true).catch((cause: unknown) => reportError(ev.conversationId, cause))
+      return
+    }
     if (ev.type === 'model_retry') {
       const entry = parseModelRetryPayload(ev.payload)
       if (entry && ev.messageId) {
@@ -620,18 +625,23 @@ export const useConversationStore = defineStore('conversation', () => {
           modelRetries.value[message.id] = mergeModelRetryEntries(modelRetries.value[message.id] ?? [], restored)
         }
       }
-      await refreshDefaultTitle(id, request).catch((cause: unknown) => reportError(id, cause))
+      await refreshConversationTitle(id).catch((cause: unknown) => reportError(id, cause))
     }
   }
 
-  async function refreshDefaultTitle(id: string, request: number) {
+  async function refreshConversationTitle(id: string, summarySaved = false) {
     const row = conversations.value.find(c => c.id === id)
-    if (!row || dialogueDisplayTitle(row.title) !== '新对话') return
-    const title = await ChatService.GetConversationTitle(id)
-    // 只更新原会话，保留查询期间用户设置的名称和置顶状态。
-    const current = conversations.value.find(c => c.id === id)
-    if (!current || messageRequests.get(id) !== request || current.title !== row.title || title === current.title) return
-    upsertConversation({ ...current, title })
+    if (!row || (!summarySaved && dialogueDisplayTitle(row.title) !== '新对话')) return
+    const request = Symbol()
+    titleRequests.set(id, request)
+    try {
+      const title = await ChatService.GetConversationTitle(id)
+      const current = conversations.value.find(c => c.id === id)
+      if (!current || titleRequests.get(id) !== request || current.title !== row.title || title === current.title) return
+      upsertConversation({ ...current, title })
+    } finally {
+      if (titleRequests.get(id) === request) titleRequests.delete(id)
+    }
   }
 
   async function renameConversation(id: string, title: string) {

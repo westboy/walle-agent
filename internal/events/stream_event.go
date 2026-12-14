@@ -31,6 +31,7 @@ const (
 	EventRunMetrics                       EventType = "run_metrics"                        // 当前 Run 的实时计量快照。
 	EventFullAccessChanged                EventType = "full_access_changed"                // 一轮完全访问的业务状态变更。
 	EventConversationTaskChanged          EventType = "conversation_task_changed"          // 会话任务已落库，按归属和修订查询。
+	EventConversationTitleChanged         EventType = "conversation_title_changed"         // 标题已保存，按会话 ID 回读，不推送正文。
 	EventConversationProgressChanged      EventType = "conversation_progress_changed"      // 对话进度已落库，按消息和修订查询。
 	EventConversationObservabilityChanged EventType = "conversation_observability_changed" // 会话计量已落库，按修订重新查询。
 )

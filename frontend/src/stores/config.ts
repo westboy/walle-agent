@@ -16,6 +16,7 @@ export const useConfigStore = defineStore('config', () => {
   const catalog = shallowRef<ModelCatalog | null>(null)
   const defaultModelRef = ref('')
   const executionCollapseMode = ref<ExecutionCollapseMode>('collapsed')
+  const aiTitle = ref(false)
   const loaded = ref(false)
 
   const models = computed(() => accountModels(providers.value))
@@ -28,14 +29,16 @@ export const useConfigStore = defineStore('config', () => {
   }
 
   async function load() {
-    const [providerList, templateList, collapseMode] = await Promise.all([
+    const [providerList, templateList, collapseMode, titleMode] = await Promise.all([
       ConfigService.ListProviders(),
       ConfigService.ListProviderTemplates(),
       ConfigService.GetSetting('ui.executionCollapseMode'),
+      ConfigService.GetSetting('chat.aiTitle'),
     ])
     providers.value = providerList
     templates.value = templateList
     executionCollapseMode.value = normalizeExecutionCollapseMode(collapseMode)
+    aiTitle.value = titleMode === 'true'
     if (!models.value.some(model => model.ref === defaultModelRef.value)) {
       defaultModelRef.value = models.value[0]?.ref ?? ''
     }
@@ -45,6 +48,11 @@ export const useConfigStore = defineStore('config', () => {
   async function setExecutionCollapseMode(mode: ExecutionCollapseMode): Promise<void> {
     executionCollapseMode.value = mode
     await ConfigService.SetSetting('ui.executionCollapseMode', mode)
+  }
+
+  async function setAITitle(enabled: boolean) {
+    await ConfigService.SetSetting('chat.aiTitle', String(enabled))
+    aiTitle.value = enabled
   }
 
   async function save(p: ProviderInput) {
@@ -63,5 +71,6 @@ export const useConfigStore = defineStore('config', () => {
 
   const hasProvider = () => providers.value.length > 0
 
-  return { providers, templates, catalog, loadCatalog, defaultModelRef, executionCollapseMode, loaded, availableModels, load, setExecutionCollapseMode, save, remove, test, hasProvider }
+  return { providers, templates, catalog, loadCatalog, defaultModelRef, executionCollapseMode, aiTitle, loaded,
+    availableModels, load, setExecutionCollapseMode, setAITitle, save, remove, test, hasProvider }
 })

@@ -5,6 +5,48 @@ import (
 	"testing"
 )
 
+func TestTitleSummaryHandlesNonTextTurnAndConcurrentChanges(t *testing.T) {
+	db := newTestDB(t)
+	ctx := t.Context()
+	convs, settings := NewConversationRepo(db), NewSettingsRepo(db)
+	runs := NewRunRepo(db, testTaskPolicy())
+	c := &Conversation{Title: "新对话", ModelID: "p::m"}
+	if err := convs.Create(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	turn, err := runs.Prepare(ctx, PrepareRunInput{ConversationID: c.ID, Source: RunSourceChat, Content: ""})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := runs.Finish(ctx, FinishRunInput{ConversationID: c.ID, RunID: turn.Run.ID, AssistantMessageID: turn.AssistantMessage.ID, MessageStatus: StatusDone}); err != nil {
+		t.Fatal(err)
+	}
+	if err := settings.Set(ctx, "chat.aiTitle", "true"); err != nil {
+		t.Fatal(err)
+	}
+	if prompt, ok, err := convs.TitleSummaryInput(ctx, c.ID, turn.Run.ID); err != nil || !ok || prompt != "" {
+		t.Fatalf("non-text turn: %q %t %v", prompt, ok, err)
+	}
+	if err := settings.Set(ctx, "chat.aiTitle", "false"); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := convs.SaveSummaryTitle(ctx, c.ID, "迟到标题"); err != nil || ok {
+		t.Fatalf("disabled: %v %v", ok, err)
+	}
+	if err := settings.Set(ctx, "chat.aiTitle", "true"); err != nil {
+		t.Fatal(err)
+	}
+	if err := convs.Rename(ctx, c.ID, "手动保留"); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := convs.SaveSummaryTitle(ctx, c.ID, "迟到标题"); err != nil || ok {
+		t.Fatalf("manual: %v %v", ok, err)
+	}
+	if got, err := convs.Get(ctx, c.ID); err != nil || got.Title != "手动保留" {
+		t.Fatal(got, err)
+	}
+}
+
 func TestConversationTitlesUseFirstRequestAndRespectRenames(t *testing.T) {
 	db := newTestDB(t)
 	ctx := t.Context()

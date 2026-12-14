@@ -216,6 +216,10 @@ func (r *UsageRepo) BeginAttempt(ctx context.Context, input BeginUsageAttemptInp
 }
 
 func acceptsUsagePurpose(purpose, status, source, goalID string) bool {
+	// 首轮标题是普通对话完成后的会话摘要，不占用主回复的上下文与测速样本。
+	if purpose == UsagePurposeHistorySummary && source == RunSourceChat && status == RunDone {
+		return true
+	}
 	if purpose == UsagePurposeGoalJudge {
 		return source == RunSourceGoal && goalID != "" && (status == RunRunning || status == RunDone)
 	}

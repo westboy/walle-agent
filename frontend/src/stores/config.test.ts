@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { useConfigStore } from './config'
 
 const api = vi.hoisted(() => ({
-  GetModelCatalog: vi.fn(), ListProviders: vi.fn(), ListProviderTemplates: vi.fn(), GetSetting: vi.fn(),
+  GetModelCatalog: vi.fn(), ListProviders: vi.fn(), ListProviderTemplates: vi.fn(), GetSetting: vi.fn(), SetSetting: vi.fn(),
 }))
 vi.mock('@/api', () => ({ ConfigService: api }))
 
@@ -15,6 +15,20 @@ describe('供应商和目录隔离', () => {
     setActivePinia(createPinia())
     api.ListProviders.mockResolvedValue([])
     api.ListProviderTemplates.mockResolvedValue([])
+  })
+
+  it('AI 标题默认关闭，保存后可恢复，保存失败不改变状态', async () => {
+    const config = useConfigStore()
+    await config.load()
+    expect(config.aiTitle).toBe(false)
+    await config.setAITitle(true)
+    expect(api.SetSetting).toHaveBeenCalledWith('chat.aiTitle', 'true')
+    api.GetSetting.mockImplementation((key: string) => key === 'chat.aiTitle' ? 'true' : '')
+    await config.load()
+    expect(config.aiTitle).toBe(true)
+    api.SetSetting.mockRejectedValueOnce(new Error('write failed'))
+    await expect(config.setAITitle(false)).rejects.toThrow('write failed')
+    expect(config.aiTitle).toBe(true)
   })
 
   it('启动和切换账号不查目录，停用默认账号后从可用模型重新选择', async () => {

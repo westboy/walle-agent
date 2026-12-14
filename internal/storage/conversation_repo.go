@@ -73,11 +73,13 @@ func ConversationTitle(prompt string) string {
 	return first
 }
 
+const placeholderTitle = `c.title IN ('', '新会话', '新对话')`
+
 // 只为占位标题读取首条请求。目标先于自动生成的轮次指令入库，直接使用其原始目标。
 // 不回写历史，避免改变会话排序或与用户重命名竞争。
 const conversationSelect = `SELECT id, title, model_id, system_prompt, COALESCE(project_id, ''), workspace_path, workspace_mode,
 	preset_id, created_at, updated_at, pinned, archived, compare_group_id,
-	CASE WHEN title IN ('', '新会话', '新对话') THEN (
+	CASE WHEN ` + placeholderTitle + ` THEN (
 		SELECT substr(ltrim(prompt, char(9,10,13,32,12288)), 1, ?) FROM (
 			SELECT * FROM (
 				SELECT objective AS prompt, created_at FROM goals WHERE conversation_id = c.id
@@ -132,6 +134,40 @@ func (r *ConversationRepo) Get(ctx context.Context, id string) (*Conversation, e
 		return nil, ErrNotFound
 	}
 	return c, err
+}
+
+// SettingAITitle 控制新对话是否允许额外的首轮标题摘要请求。
+const SettingAITitle = "chat.aiTitle"
+
+const titleSummaryEnabled = placeholderTitle + ` AND c.archived = 0 AND EXISTS (
+	SELECT 1 FROM settings WHERE key = ? AND value = 'true')`
+
+// TitleSummaryInput 只为首个普通对话请求读取少量用户文字。没有文字时仍可概括公开回复。
+func (r *ConversationRepo) TitleSummaryInput(ctx context.Context, id, runID string) (string, bool, error) {
+	var text string
+	err := r.db.QueryRowContext(ctx, `SELECT COALESCE((
+		SELECT substr(content, 1, 512) FROM message_parts
+		WHERE message_id = r.user_message_id AND type = 'text' ORDER BY seq LIMIT 1
+	), '') FROM conversations c JOIN runs r ON r.conversation_id = c.id
+	WHERE c.id = ? AND r.id = ? AND r.source = ? AND r.status = ?
+	AND `+titleSummaryEnabled+` AND r.user_message_id = (
+		SELECT id FROM messages WHERE conversation_id = c.id AND role = 'user'
+		ORDER BY created_at, rowid LIMIT 1
+	)`, id, runID, RunSourceChat, RunDone, SettingAITitle).Scan(&text)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	return text, err == nil, err
+}
+
+// SaveSummaryTitle 写入前再次核对用户选择和占位标题，不把后台摘要算作对话活动。
+func (r *ConversationRepo) SaveSummaryTitle(ctx context.Context, id, title string) (bool, error) {
+	res, err := r.db.ExecContext(ctx, `UPDATE conversations AS c SET title = ? WHERE c.id = ? AND `+titleSummaryEnabled, title, id, SettingAITitle)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
 }
 
 // Rename 重命名会话并刷新 updated_at。
