@@ -183,7 +183,7 @@
 
         <span v-if="compareMode" class="composer-hint">对比 <b class="compare-count">{{ compareModels.length }}</b>/4 · 仅比较回答</span>
         <span v-else-if="planLocked" class="composer-hint"><Icon name="clock" class="hint-icon" />计划处理中，普通发送已暂停</span>
-        <span v-else-if="refineTarget" class="composer-hint"><Icon name="edit" class="hint-icon" />补充计划 · 实施请从计划卡确认</span>
+        <span v-else-if="refineTarget" class="composer-hint"><Icon name="edit" class="hint-icon" />{{ planNeedsAnswers(activePlan) ? '请回答计划中的问题，提交后重新审阅' : '补充计划 · 实施请从计划卡确认' }}</span>
         <span v-else-if="taskError || taskTargetStale" class="composer-hint full-access-error" role="alert">
           {{ taskError || '任务状态已更新，刷新后再继续。' }}
         </span>
@@ -206,6 +206,7 @@ import { useWorkspaceStore } from '@/stores/workspace'
 import { approvalModeDescription, approvalModeLabel } from '@/composables/approvalLabels'
 import { useComposerActionMode } from '@/composables/useComposerActionMode'
 import { useSettingsDialog } from '@/composables/useSettingsDialog'
+import { planNeedsAnswers } from '@/composables/planReview'
 import { useTaskContinuation } from '@/composables/useTaskContinuation'
 import { taskCanContinue, taskPrimaryLabel, type TaskAction } from '@/composables/taskPresentation'
 import Icon from './Icon.vue'
@@ -334,6 +335,7 @@ const inputDisabled = computed(() => !props.canSend || planLocked.value)
 const placeholder = computed(() => {
   if (planLocked.value) return '计划正在处理，请等待计划卡更新'
   if (refineTarget.value) {
+    if (planNeedsAnswers(props.activePlan)) return '补充问题答案，Enter 生成新版本'
     const version = refineTarget.value.version
     return version > 0 ? `补充计划 v${version}，Enter 提交` : '补充计划，Enter 提交'
   }

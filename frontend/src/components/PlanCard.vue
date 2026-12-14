@@ -104,7 +104,7 @@
 import { computed, ref, watch } from 'vue'
 import { RunResultService, type PlanDTO } from '@/api'
 import { validationStatusPresentation } from '@/composables/taskOverview'
-import { planChanges, planReview, planSummary, usePlanChecks } from '@/composables/planReview'
+import { planChanges, planNeedsAnswers, planReview, planSummary, usePlanChecks } from '@/composables/planReview'
 import { approvalModeLabel } from '@/composables/approvalLabels'
 import Icon from './Icon.vue'
 
@@ -126,7 +126,7 @@ watch([() => props.plan.id, () => props.plan.currentVersion], ([id, version], [p
 const displayVersion = computed(() => props.plan.versions.find((entry) => entry.version === selectedVersion.value) ?? null)
 const viewingCurrent = computed(() => selectedVersion.value === props.plan.currentVersion)
 const structured = computed(() => planReview(displayVersion.value?.structured))
-const mustAnswer = computed(() => structured.value.questions.length > 0)
+const mustAnswer = computed(() => planNeedsAnswers(props.plan))
 const previous = computed(() => props.plan.versions.find(v => v.version === selectedVersion.value - 1))
 const changes = computed(() => planChanges(planReview(previous.value?.structured), structured.value))
 const config = computed(() => parseRaw(displayVersion.value?.config))
@@ -259,7 +259,7 @@ function parseRaw(value: any): any {
 .plan-card { min-width: 0; overflow-wrap: anywhere; }
 .plan-head, .plan-actions, .plan-head-actions { flex-wrap: wrap; }
 .plan-section summary { cursor: pointer; color: var(--w-color-primary); }
-.plan-section ul, .plan-section ol { padding-left: var(--w-space-5); }
+.plan-section ul:not(.validation-list), .plan-section ol { padding-left: var(--w-space-6); }
 .unresolved { border-left: 3px solid var(--w-color-warning); padding-left: var(--w-space-3); }
 .plan-head { display: flex; align-items: center; justify-content: space-between; gap: var(--w-space-3); }
 .plan-title { display: flex; align-items: center; gap: var(--w-space-2); min-width: 0; }
@@ -278,7 +278,7 @@ function parseRaw(value: any): any {
 .plan-section { margin-top: var(--w-space-4); }
 .plan-section h3 { margin: 0 0 var(--w-space-1); font-size: var(--w-font-size); font-weight: 600; color: var(--w-color-text); }
 .plan-section p { margin: 0; color: var(--w-color-text-2); line-height: var(--w-line-height); }
-.path-list, .step-list, .validation-list { margin: 0; padding-left: var(--w-space-5); color: var(--w-color-text-2); }
+.path-list, .step-list, .validation-list { margin: 0; padding-left: var(--w-space-6); color: var(--w-color-text-2); }
 .path-list li, .step-list li, .validation-list li { margin: var(--w-space-1) 0; }
 .path-list code { font-family: var(--w-font-mono); font-size: var(--w-font-size-sm); }
 .step-list strong { color: var(--w-color-text); }

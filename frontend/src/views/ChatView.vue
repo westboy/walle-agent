@@ -244,6 +244,7 @@ import type { ConversationTaskDTO, GoalEvidenceDTO } from '@/api'
 import { useConfigStore } from '@/stores/config'
 import { fullAccessStatus, useFullAccessStore } from '@/stores/fullAccess'
 import { useGoalStore } from '@/stores/goal'
+import { planNeedsAnswers } from '@/composables/planReview'
 import { usePlanStore } from '@/stores/plan'
 import { useProjectStore } from '@/stores/project'
 import { MIN_WORKSPACE_WIDTH, useWorkspaceStore } from '@/stores/workspace'
@@ -383,7 +384,7 @@ const headerStatus = computed<TaskHeaderStatus>(() => {
   if (goal?.status === 'awaiting_review') return { label: '待验收', type: 'warning', active: false }
   if (goal?.status === 'blocked') return { label: '受阻', type: 'warning', active: false }
   if (goal?.status === 'paused') return { label: '已暂停', type: 'default', active: false }
-  if (activePlan.value?.status === 'awaiting') return { label: '待确认', type: 'warning', active: false }
+  if (activePlan.value?.status === 'awaiting') return { label: planNeedsAnswers(activePlan.value) ? '待补充' : '待确认', type: 'warning', active: false }
   if (activePlan.value?.status === 'needs_update') return { label: '计划需更新', type: 'warning', active: false }
   if (activeConversation.value?.workspaceError) return { label: '目录不可用', type: 'error', active: false }
   return { label: '就绪', type: 'default', active: false }

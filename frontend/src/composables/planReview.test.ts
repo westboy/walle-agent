@@ -1,12 +1,14 @@
 import { describe, expect, it } from 'vitest'
 import { computed, ref } from 'vue'
 import type { PlanRunDTO } from '@/api'
-import { usePlanChecks, planChanges, planReview, planSummary } from './planReview'
+import { planNeedsAnswers, usePlanChecks, planChanges, planReview, planSummary } from './planReview'
 
 describe('计划审阅', () => {
   it('将待补充与可选建议分开，忽略空白', () => {
     const review = planReview(JSON.stringify({ questions: [' ', ' 保留旧格式？ '], suggestions: ['默认 JSON'] }))
     expect(review.questions).toEqual(['保留旧格式？'])
+    expect(planNeedsAnswers({currentVersion:2, versions:[{version:1,structured:{questions:['旧问题']}}, {version:2,structured:{}}]})).toBe(false)
+    expect(planNeedsAnswers({currentVersion:1, versions:[{version:1,structured:review}]})).toBe(true)
     expect(review.suggestions).toEqual(['默认 JSON'])
     expect(planReview({ suggestions: ['默认 JSON'] }).questions).toEqual([])
   })

@@ -18,6 +18,11 @@ export function planReview(raw: unknown): Review {
   return { ...data, questions: lines(data?.questions), suggestions: lines(data?.suggestions) }
 }
 
+export function planNeedsAnswers(plan?: {currentVersion: number; versions: {version: number; structured: unknown}[]} | null) {
+  const current = plan?.versions.find(item => item.version === plan.currentVersion)
+  return planReview(current?.structured).questions.length > 0
+}
+
 function reviewEntries(plan: Review) {
   const entries = new Map<string, string>()
   if (plan.goal) entries.set('目标', plan.goal)
