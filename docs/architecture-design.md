@@ -293,23 +293,13 @@ Agent 事件沿用 `StreamEvent`。诊断轨迹按 Run 存入 `run_events`，落
 
 ### 4.4 Goal Engine
 
-```go
-type Goal struct {
-    ID, ConversationID  string
-    Objective           string  // 目标
-    CompletionCriterion string  // 可校验的完成标准
-    Budget              Budget  // maxTurns / maxTokens / maxDuration
-    Status              string  // active/paused/blocked/awaiting_review/completed/failed/cancelled
-}
-```
+1. [迁移 0026](../internal/storage/migrations/0026_goal_review.sql) 保存标准验收方式和逐项判断。后端返回允许动作，需澄清和需确认的目标必须先处理相应决策。详见[目标与计划验收](goal-plan-acceptance.md)。
+2. 从输入区发起目标。Goal v2 保存目标、可修订的验收标准、执行配置和预算。需要澄清的标准在对话中确认。
+3. 每轮执行关联独立 Run，收集文件、验证、产物和工作项等证据。验收决策卡展示标准、证据和判断理由，待验收目标由用户确认完成。
+4. 连续三轮无有效进展时阻断。恢复前复核目录、模型端点、预设、工具身份和结果未知的操作。
+5. 活动时间、轮次与 token 累计受预算约束。暂停、受阻、待验收和应用关闭期间不累计活动时间。旧目标保留兼容读取。
 
-执行机制：
-
-1. 用户给出目标与完成标准，创建时确认执行模型、预设和预算。续跑沿用该目标保存的执行配置。
-2. 每轮迭代创建一个 Run。验收模型根据该轮输出提出建议，目标进入待验收后由用户核验实际结果并确认达成。
-3. 未达成且预算未耗尽：注入"当前状态 + 差距"继续迭代
-4. 连续 3 轮无实质进展：置 `blocked`，通知用户介入
-5. 时间预算从创建起计算，执行、审批和验收共用截止时间。每次模型调用前按剩余额度预估输入并限制输出，使用供应商报告或本地估算累计用量。实际计费以供应商为准。
+状态转换和原生窗口验证范围见 [M3 验收记录](m3-autonomy.md#41-2026-12-11-goal-v2-验收记录)。
 
 ### 4.5 子智能体
 
