@@ -96,11 +96,12 @@
             <div
               v-if="actionModeChip"
               class="composer-action-chip"
-              :title="goalAction ? '输入目标描述，Enter 直接创建并执行' : '下一条消息先出计划，确认后实施'"
+              :title="actionModeChip.title"
             >
               <Icon :name="actionModeChip.icon" />
               <span>{{ actionModeChip.label }}</span>
-              <button type="button" class="action-mode-clear" :aria-label="`退出${actionModeChip.label}模式`" @click="clearActionMode">
+              <span v-if="compareMode" class="compare-count" aria-live="polite">{{ compareModels.length }}/{{ maxCompareModels }}</span>
+              <button type="button" class="action-mode-clear" :aria-label="compareMode ? '退出对比模式' : `退出${actionModeChip.label}模式`" @click="clearActionMode">
                 <Icon name="close" />
               </button>
             </div>
@@ -138,7 +139,7 @@
             filterable
             size="small"
             class="model-select compare-select"
-            placeholder="选择 1-4 个对比模型"
+            :placeholder="`选择 1-${maxCompareModels} 个对比模型`"
             :disabled="sending || planLocked"
             max-tag-count="responsive"
           />
@@ -176,8 +177,7 @@
           <template #icon><Icon name="square" /></template>
         </n-button>
 
-        <span v-if="compareMode" class="composer-hint">对比 <b class="compare-count">{{ compareModels.length }}</b>/4 · 仅比较回答</span>
-        <span v-else-if="taskError || taskTargetStale" class="composer-hint full-access-error" role="alert">
+        <span v-if="taskError || taskTargetStale" class="composer-hint full-access-error" role="alert">
           {{ taskError || '任务状态已更新，刷新后再继续。' }}
         </span>
         <span v-else-if="fullAccessError" class="composer-hint full-access-error" role="alert">{{ fullAccessError }}</span>
@@ -248,7 +248,10 @@ const fileInput = ref<HTMLInputElement>()
 const picker = ref<InstanceType<typeof ModelPicker>>()
 const files = computed(() => workspaceStore.state.attachments ?? [])
 const fileError = ref('')
-const { chip: actionModeChip, planAction, goalAction, requestId: actionRequestId, select: selectActionMode, clear: clearActionMode } = useComposerActionMode()
+const {
+  chip: actionModeChip, planAction, goalAction, compareMode, compareModels,
+  requestId: actionRequestId, select: selectActionMode, clear: clearActionMode,
+} = useComposerActionMode()
 const fullAccessSelected = ref(false)
 const fullAccessPreparing = ref(false)
 const fullAccessWaiting = computed(() => fullAccessPreparing.value || conversationStore.fullAccessConfirming)
@@ -288,9 +291,6 @@ const approvalTitle = computed(() => {
   return description ? `${approvalLabel.value}。${description}。` : approvalLabel.value
 })
 
-// 对比模式比较相同提示词下的文字回答，工具在后端禁用。
-const compareMode = ref(false)
-const compareModels = ref<string[]>([])
 const refineTarget = computed<{ planId: string; version: number } | null>(() => {
   const plan = props.activePlan
   if (!plan || !['awaiting', 'needs_update', 'interrupted'].includes(plan.status)) return null
@@ -305,7 +305,7 @@ const planHint = computed(() => {
   if (!refineTarget.value) return ''
   return planNeedsAnswers(props.activePlan) ? '请回答计划中的问题，提交后重新审阅' : '补充计划 · 实施请从计划卡确认'
 })
-const ordinary = computed(() => !props.activePlan && !compareMode.value && !planAction.value && !goalAction.value)
+const ordinary = computed(() => !props.activePlan && !actionModeChip.value)
 const continuation = useTaskContinuation(() => props.conversationId, () => ordinary.value)
 const { target: taskTarget, targetTask, stale: taskTargetStale } = continuation
 const taskTargetSubmittable = computed(() => {
@@ -334,7 +334,7 @@ const taskTargetPrimaryLabel = computed(() => {
 const taskSubmitLabel = computed(() => taskTarget.value?.kind === 'legacy' ? '从此轮继续' : '继续执行')
 const fullAccessEligible = computed(() =>
   fullAccessStore.available && !!props.conversationId && !props.activePlan &&
-  !compareMode.value && !planAction.value && !goalAction.value && presetId.value !== 'plan',
+  !actionModeChip.value && presetId.value !== 'plan',
 )
 const inputDisabled = computed(() => !props.canSend || planLocked.value)
 const placeholder = computed(() => {
@@ -344,15 +344,13 @@ const placeholder = computed(() => {
     const version = refineTarget.value.version
     return version > 0 ? `补充计划 v${version}，Enter 提交` : '补充计划，Enter 提交'
   }
-  if (planAction.value) return '描述要交付的结果，Enter 生成只读计划'
-  if (goalAction.value) return '描述要达成的目标，Enter 直接创建并执行'
+  if (actionModeChip.value) return actionModeChip.value.placeholder
   if (files.value.length) return '可直接发送附件，或补充你的问题…'
   return '输入消息，以 / 开头使用命令或技能'
 })
 watch([() => props.conversationId, () => workspaceStore.stateKey], () => {
   text.value = workspaceStore.state.composerDraft
   fileError.value = ''
-  compareMode.value = false
   clearActionMode()
 })
 watch([() => props.conversationId, () => workspaceStore.stateKey, fullAccessEligible], clearFullAccessChoice, { flush: 'sync' })
@@ -394,12 +392,13 @@ watch([() => props.conversationId, modelRef], ([conversationId, selected]) => {
   emit('update-model', conversationId, selected)
 }, { immediate: true, flush: 'post' })
 
-// 达到 4 路上限后禁用未选项，与后端 MaxCompareModels 对齐
+// 与后端 MaxCompareModels 对齐。
+const maxCompareModels = 4
 const compareOptions = computed(() =>
   configStore.availableModels().map((m) => ({
     label: m.label,
     value: m.ref,
-    disabled: compareModels.value.length >= 4 && !compareModels.value.includes(m.ref),
+    disabled: compareModels.value.length >= maxCompareModels && !compareModels.value.includes(m.ref),
   })),
 )
 
@@ -448,11 +447,6 @@ watch(
     if (id !== oldId || model !== oldModel || !modelRef.value) modelRef.value = model || fallback
   },
 )
-
-// 开关对比模式：开启时以当前单选模型预选，关闭时清空多选
-watch(compareMode, (on) => {
-  compareModels.value = on && modelRef.value ? [modelRef.value] : []
-})
 
 // 斜杠命令：输入 "/" 时展示技能列表
 const slashOpen = ref(false)
@@ -567,18 +561,20 @@ function onPlusSelect(key: string) {
     }
     continuation.clearTarget()
     selectActionMode('plan')
-    compareMode.value = false
     nextTick(() => inputRef.value?.focus())
   } else if (key === 'goal') {
     if (!props.conversationId || goalDisabledReason.value) return
     continuation.clearTarget()
     clearFullAccessChoice()
     selectActionMode('goal')
-    compareMode.value = false
     nextTick(() => inputRef.value?.focus())
   } else if (key === 'compare') {
-    if (!compareMode.value) continuation.clearTarget()
-    compareMode.value = !compareMode.value
+    if (compareMode.value) clearActionMode()
+    else {
+      continuation.clearTarget()
+      selectActionMode('compare', selectedModel.value?.ref)
+    }
+    nextTick(() => inputRef.value?.focus())
   } else if (key === 'workspace') {
     workspaceStore.toggle()
   }
@@ -756,6 +752,7 @@ function onSend() {
   workspaceStore.setComposerDraft('')
   if (planAction.value) {
     emit('plan', content, modelRef.value, presetId.value, approvalMode.value)
+    clearActionMode()
   } else if (refineTarget.value) {
     emit('refine', refineTarget.value, content, modelRef.value, presetId.value, approvalMode.value)
   } else if (compareMode.value) {
@@ -764,7 +761,6 @@ function onSend() {
   } else {
     emit('send', content, modelRef.value, presetId.value, effectiveReasoningEffort.value, approvalMode.value)
   }
-  clearActionMode()
   slashOpen.value = false
 }
 
@@ -865,8 +861,8 @@ watch(presetId, async (_, _previous, onCleanup) => {
   flex-shrink: 0;
   padding: var(--w-space-1) var(--w-space-1) var(--w-space-1) var(--w-space-2);
   border-radius: var(--w-radius-md);
-  background: var(--w-color-surface-2);
-  color: var(--w-color-text-2);
+  background: var(--w-color-primary-soft);
+  color: var(--w-color-primary);
   font-size: var(--w-font-size-sm);
   font-weight: var(--w-font-weight-medium);
 }
@@ -879,7 +875,7 @@ watch(presetId, async (_, _previous, onCleanup) => {
   border: 0;
   border-radius: 50%;
   background: transparent;
-  color: var(--w-color-text-3);
+  color: inherit;
   cursor: pointer;
 }
 .action-mode-clear:hover { background: var(--w-color-border); color: var(--w-color-text); }
@@ -939,7 +935,7 @@ watch(presetId, async (_, _previous, onCleanup) => {
 }
 .model-select :deep(.n-base-selection) { background-color: transparent !important; }
 .compare-select { max-width: min(100%, 260px); }
-.compare-count { color: var(--w-color-primary); font-family: var(--w-font-mono); font-weight: var(--w-font-weight-semibold); }
+.compare-count { font-variant-numeric: tabular-nums; font-weight: var(--w-font-weight-semibold); }
 .composer-hint {
   grid-column: 1 / -1;
   overflow-wrap: anywhere;

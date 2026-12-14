@@ -3,6 +3,7 @@ import { createSSRApp, h } from 'vue'
 import { renderToString } from 'vue/server-renderer'
 import { describe, expect, it, vi } from 'vitest'
 import Composer from './Composer.vue'
+import * as actionModes from '@/composables/useComposerActionMode'
 
 vi.mock('@/api', () => ({ ConfigService: { ListPresets: async () => [] } }))
 vi.mock('@/stores/conversation', () => ({ useConversationStore: () => ({}) }))
@@ -20,11 +21,33 @@ async function renderComposer(status?: string, showStatus = false) {
   })
   app.use(createPinia())
   app.component('NPopover', (_, { slots }) => slots.trigger?.())
-  app.component('NInput', () => h('textarea'))
+  app.component('NInput', (_, { attrs }) => h('textarea', { placeholder: attrs.placeholder }))
   app.component('NButton', () => h('button'))
   app.component('NSelect', () => h('select'))
   return renderToString(app)
 }
+
+describe('对比模式标签', () => {
+  it.each([0, 1, 2, 4])('选择 %i 个模型时，计数只在可关闭的模式标签内显示', async count => {
+    const mode = actionModes.useComposerActionMode()
+    mode.select('compare')
+    mode.compareModels.value = Array.from({ length: count }, (_, i) => 'p::' + i)
+    const mock = vi.spyOn(actionModes, 'useComposerActionMode').mockReturnValueOnce(mode)
+    try {
+      const html = await renderComposer()
+      const chip = html.split('class="composer-action-chip"')[1]?.split('</div>')[0]
+      expect(chip).toContain('对比模式')
+      expect(chip).toContain(count + '/4')
+      expect(chip).toContain('同时比较多个模型的回答，不调用工具')
+      expect(chip).toContain('aria-label="退出对比模式"')
+      expect(html).toContain('输入消息，将同时发送给所选模型…')
+      expect(html).not.toContain('仅比较回答')
+      expect(html).not.toContain('class="composer-hint"')
+    } finally {
+      mock.mockRestore()
+    }
+  })
+})
 
 describe('计划输入提示', () => {
   it.each(['draft', 'refining', 'confirmed'])('在 %s 时只在输入卡上方显示一次暂停提示', async status => {
