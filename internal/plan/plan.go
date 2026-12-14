@@ -79,6 +79,21 @@ func (p *StructuredPlan) Validate() error {
 	if p.Goal == "" {
 		return fmt.Errorf("plan goal is required")
 	}
+	if err := p.normalizeScope(); err != nil {
+		return err
+	}
+	if err := p.normalizeSteps(); err != nil {
+		return err
+	}
+	if err := p.normalizeValidations(); err != nil {
+		return err
+	}
+	p.Questions = nonEmptyLines(p.Questions)
+	p.Suggestions = nonEmptyLines(p.Suggestions)
+	return nil
+}
+
+func (p *StructuredPlan) normalizeScope() error {
 	var err error
 	if p.Dependencies, err = normalizePaths(p.Dependencies, "dependency"); err != nil {
 		return err
@@ -100,6 +115,10 @@ func (p *StructuredPlan) Validate() error {
 			return fmt.Errorf("rename source and target must differ")
 		}
 	}
+	return nil
+}
+
+func (p *StructuredPlan) normalizeSteps() error {
 	if len(p.Steps) == 0 {
 		return fmt.Errorf("at least one implementation step is required")
 	}
@@ -110,6 +129,10 @@ func (p *StructuredPlan) Validate() error {
 			return fmt.Errorf("step %d title is required", i+1)
 		}
 	}
+	return nil
+}
+
+func (p *StructuredPlan) normalizeValidations() error {
 	if len(p.Validations) == 0 {
 		return fmt.Errorf("at least one validation item is required")
 	}
@@ -128,8 +151,6 @@ func (p *StructuredPlan) Validate() error {
 		}
 		seenIDs[item.ID] = struct{}{}
 	}
-	p.Questions = nonEmptyLines(p.Questions)
-	p.Suggestions = nonEmptyLines(p.Suggestions)
 	return nil
 }
 
@@ -203,19 +224,19 @@ func (p *StructuredPlan) Body() string {
 	for _, item := range p.Validations {
 		fmt.Fprintf(&b, "- **%s**（`%s`）：%s；预期：%s\n", item.Name, item.ID, item.Action, item.Expected)
 	}
-	if len(p.Questions) > 0 {
-		b.WriteString("\n## 待补充\n\n")
-		for _, question := range p.Questions {
-			fmt.Fprintf(&b, "- %s\n", question)
-		}
-	}
-	if len(p.Suggestions) > 0 {
-		b.WriteString("\n## 可选建议\n\n")
-		for _, item := range p.Suggestions {
-			fmt.Fprintf(&b, "- %s\n", item)
-		}
-	}
+	writePlanList(&b, "待补充", p.Questions)
+	writePlanList(&b, "可选建议", p.Suggestions)
 	return strings.TrimSpace(b.String())
+}
+
+func writePlanList(b *strings.Builder, title string, items []string) {
+	if len(items) == 0 {
+		return
+	}
+	fmt.Fprintf(b, "\n## %s\n\n", title)
+	for _, item := range items {
+		fmt.Fprintf(b, "- %s\n", item)
+	}
 }
 
 // CanRefine 判断当前持久状态是否允许创建新的细化版本。

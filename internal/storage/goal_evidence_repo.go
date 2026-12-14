@@ -103,15 +103,26 @@ func (r *GoalEvidenceRepo) saveCriterionSetTx(ctx context.Context, tx *sql.Tx, s
 		set.GoalID, set.Revision, set.Source, set.ConfirmedByUser, set.CreatedAt); err != nil {
 		return fmt.Errorf("save goal criterion set: %w", err)
 	}
+	return saveCriterionItems(ctx, tx, set)
+}
+
+func checkCriterionIdentity(item GoalCriterionItem, seen map[string]struct{}) error {
+	if item.ID == "" || item.Text == "" {
+		return fmt.Errorf("goal criterion id and text are required")
+	}
+	if _, ok := seen[item.ID]; ok {
+		return fmt.Errorf("duplicate goal criterion id %q", item.ID)
+	}
+	seen[item.ID] = struct{}{}
+	return nil
+}
+
+func saveCriterionItems(ctx context.Context, tx *sql.Tx, set GoalCriterionSet) error {
 	seen := make(map[string]struct{}, len(set.Items))
 	for _, item := range set.Items {
-		if item.ID == "" || item.Text == "" {
-			return fmt.Errorf("goal criterion id and text are required")
+		if err := checkCriterionIdentity(item, seen); err != nil {
+			return err
 		}
-		if _, ok := seen[item.ID]; ok {
-			return fmt.Errorf("duplicate goal criterion id %q", item.ID)
-		}
-		seen[item.ID] = struct{}{}
 		if item.Status == "" {
 			item.Status = "pending"
 		}
@@ -266,28 +277,11 @@ func (r *GoalEvidenceRepo) ConfirmCriterion(ctx context.Context, goalID string, 
 		return err
 	}
 	defer tx.Rollback()
-	res, err := tx.ExecContext(ctx, `UPDATE goals SET revision=revision+1, updated_at=CURRENT_TIMESTAMP
-		WHERE id = ? AND revision = ? AND criterion_revision = ? AND status = ?`, goalID, goalRevision, criterionRevision, GoalAwaitingReview)
-	if err != nil {
-		return fmt.Errorf("更新人工确认修订: %w", err)
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("读取确认修订结果: %w", err)
-	}
-	if n != 1 {
-		return ErrGoalConflict
-	}
-	var status string
-	if err := tx.QueryRowContext(ctx, `SELECT status FROM goal_criterion_items
-		WHERE goal_id = ? AND criterion_revision = ? AND item_id = ?`, goalID, criterionRevision, itemID).Scan(&status); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return ErrNotFound
-		}
+	if err := advanceReviewRevision(ctx, tx, goalID, criterionRevision, goalRevision); err != nil {
 		return err
 	}
-	if status != "unknown" {
-		return ErrGoalConflict
+	if err := requireUnknownCriterion(ctx, tx, goalID, criterionRevision, itemID); err != nil {
+		return err
 	}
 	now := time.Now().UTC()
 	if _, err := tx.ExecContext(ctx, `INSERT INTO goal_evidence
@@ -302,6 +296,37 @@ func (r *GoalEvidenceRepo) ConfirmCriterion(ctx context.Context, goalID string, 
 		return err
 	}
 	return tx.Commit()
+}
+
+func requireUnknownCriterion(ctx context.Context, tx *sql.Tx, goalID string, criterionRevision int64, itemID string) error {
+	var status string
+	if err := tx.QueryRowContext(ctx, `SELECT status FROM goal_criterion_items
+		WHERE goal_id = ? AND criterion_revision = ? AND item_id = ?`, goalID, criterionRevision, itemID).Scan(&status); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		return err
+	}
+	if status != "unknown" {
+		return ErrGoalConflict
+	}
+	return nil
+}
+
+func advanceReviewRevision(ctx context.Context, tx *sql.Tx, goalID string, criterionRevision, goalRevision int64) error {
+	res, err := tx.ExecContext(ctx, `UPDATE goals SET revision=revision+1, updated_at=CURRENT_TIMESTAMP
+  WHERE id = ? AND revision = ? AND criterion_revision = ? AND status = ?`, goalID, goalRevision, criterionRevision, GoalAwaitingReview)
+	if err != nil {
+		return fmt.Errorf("更新人工确认修订: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("读取确认修订结果: %w", err)
+	}
+	if n != 1 {
+		return ErrGoalConflict
+	}
+	return nil
 }
 
 // LatestJudgment 返回指定标准修订最近一次 Judge 结果。

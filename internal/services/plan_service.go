@@ -307,51 +307,68 @@ func (s *PlanService) ConfirmPlan(planID string, expectedVersion int) (*PlanDTO,
 	} else if !errors.Is(err, storage.ErrNotFound) {
 		return nil, err
 	}
-	if chain.CurrentVersion != expectedVersion || chain.Status != storage.PlanAwaiting {
-		return nil, ErrPlanConflict
-	}
-	version, err := s.planRepo.GetVersion(op.Context, planID, expectedVersion)
+	input, err := s.prepareConfirmation(op.Context, chain, expectedVersion)
 	if err != nil {
 		return nil, err
 	}
-	verified, err := s.verifyPlanVersion(op.Context, chain, version)
-	if errors.Is(err, plan.ErrUnansweredQuestions) {
-		return nil, err
-	}
+	reserved, err := s.reserveImplementation(op, input)
 	if err != nil {
-		if transitionErr := s.transition(op.Context, planID, storage.PlanAwaiting, storage.PlanNeedsUpdate, expectedVersion, chain.GenerationRunID); transitionErr != nil {
-			return nil, errors.Join(err, transitionErr)
-		}
 		return nil, err
 	}
-	runID := uuid.NewString()
-	config := verified.config
-	if err := s.planRepo.ConfirmVersion(op.Context, storage.ConfirmPlanInput{
-		PlanID: planID, ExpectedVersion: expectedVersion, ExpectedRevision: chain.Revision,
-		RunID: runID, ConversationID: chain.ConversationID, ProjectID: chain.ProjectID,
-		ModelRef: config.ModelRef, EndpointID: config.EndpointID, PresetID: config.PresetID,
-		WorkspacePath: version.WorkspacePath, WorkspaceMode: version.WorkspaceMode, ConfigJSON: version.ConfigJSON,
-	}); err != nil {
-		// 确认可能已提交，按版本回读身份，只交接本次预留且尚待启动的 Run。
-		existing, lookupErr := s.runRepo.GetPlanImplementation(op.FinishContext, planID, expectedVersion)
-		switch {
-		case lookupErr == nil:
-			if existing.ID != runID || existing.Status != storage.RunPending {
-				return s.GetPlan(planID)
-			}
-		case !errors.Is(lookupErr, storage.ErrNotFound):
-			return nil, fmt.Errorf("确认后无法查询实施记录: %w", errors.Join(err, lookupErr))
-		case errors.Is(err, storage.ErrNotFound):
-			return nil, ErrPlanConflict
-		default:
-			return nil, fmt.Errorf("无法确认计划: %w", err)
-		}
+	if !reserved {
+		return s.GetPlan(planID)
 	}
+	runID := input.RunID
 	runCtx, cancel := context.WithCancel(op.Context)
 	s.implementationCancels.Store(runID, cancel)
 	go s.runImplementation(op, runCtx, cancel, planID, expectedVersion, runID, chain.ConversationID)
 	started = true
 	return s.GetPlan(planID)
+}
+
+func (s *PlanService) prepareConfirmation(ctx context.Context, chain *storage.Plan, expectedVersion int) (storage.ConfirmPlanInput, error) {
+	var input storage.ConfirmPlanInput
+	if chain.CurrentVersion != expectedVersion || chain.Status != storage.PlanAwaiting {
+		return input, ErrPlanConflict
+	}
+	version, err := s.planRepo.GetVersion(ctx, chain.ID, expectedVersion)
+	if err != nil {
+		return input, err
+	}
+	verified, err := s.verifyPlanVersion(ctx, chain, version)
+	if errors.Is(err, plan.ErrUnansweredQuestions) {
+		return input, err
+	}
+	if err != nil {
+		transitionErr := s.transition(ctx, chain.ID, storage.PlanAwaiting, storage.PlanNeedsUpdate, expectedVersion, chain.GenerationRunID)
+		return input, errors.Join(err, transitionErr)
+	}
+	config := verified.config
+	return storage.ConfirmPlanInput{
+		PlanID: chain.ID, ExpectedVersion: expectedVersion, ExpectedRevision: chain.Revision,
+		RunID: uuid.NewString(), ConversationID: chain.ConversationID, ProjectID: chain.ProjectID,
+		ModelRef: config.ModelRef, EndpointID: config.EndpointID, PresetID: config.PresetID,
+		WorkspacePath: version.WorkspacePath, WorkspaceMode: version.WorkspaceMode, ConfigJSON: version.ConfigJSON,
+	}, nil
+}
+
+// 确认提交结果不确定时按版本回查，只有本次预留且尚待启动的 Run 才能交给工作者。
+func (s *PlanService) reserveImplementation(op *lifecycle.Operation, input storage.ConfirmPlanInput) (bool, error) {
+	err := s.planRepo.ConfirmVersion(op.Context, input)
+	if err == nil {
+		return true, nil
+	}
+	existing, lookupErr := s.runRepo.GetPlanImplementation(op.FinishContext, input.PlanID, input.ExpectedVersion)
+	switch {
+	case lookupErr == nil:
+		return existing.ID == input.RunID && existing.Status == storage.RunPending, nil
+	case !errors.Is(lookupErr, storage.ErrNotFound):
+		return false, fmt.Errorf("确认后无法查询实施记录: %w", errors.Join(err, lookupErr))
+	case errors.Is(err, storage.ErrNotFound):
+		return false, ErrPlanConflict
+	default:
+		return false, fmt.Errorf("无法确认计划: %w", err)
+	}
 }
 
 func (s *PlanService) runImplementation(op *lifecycle.Operation, runCtx context.Context, cancel context.CancelFunc, planID string, version int, runID, conversationID string) {
@@ -513,33 +530,48 @@ func (s *PlanService) verifyPlanVersion(ctx context.Context, chain *storage.Plan
 	if err := structured.CheckImplementation(); err != nil {
 		return nil, err
 	}
-	var baseline plan.Baseline
-	if err := json.Unmarshal([]byte(version.BaselineJSON), &baseline); err != nil {
+	if err := verifyPlanBaseline(ctx, effective.Path, version.BaselineJSON, structured); err != nil {
 		return nil, err
 	}
-	changes, err := plan.Verify(ctx, effective.Path, structured, &baseline)
+	config, err := s.verifiedConfig(ctx, conversation, effective, version.ConfigJSON)
 	if err != nil {
 		return nil, err
 	}
-	if len(changes) > 0 {
-		return nil, fmt.Errorf("plan baseline changed: %s", changes[0].Detail)
-	}
+	return &verifiedPlanVersion{conversation: conversation, effective: effective, structured: structured, config: *config}, nil
+}
+
+func (s *PlanService) verifiedConfig(ctx context.Context, conversation *storage.Conversation, effective workspace.EffectiveWorkspace, raw string) (*plan.ConfigSnapshot, error) {
 	var expected plan.ConfigSnapshot
-	if err := json.Unmarshal([]byte(version.ConfigJSON), &expected); err != nil {
+	if err := json.Unmarshal([]byte(raw), &expected); err != nil {
 		return nil, err
 	}
 	current, err := s.configSnapshot(ctx, conversation, effective, expected.ModelRef, expected.PresetID, tools.PermissionMode(expected.ApprovalMode))
 	if err != nil {
 		return nil, err
 	}
-	changes, err = plan.VerifyConfig(&expected, current)
+	changes, err := plan.VerifyConfig(&expected, current)
 	if err != nil {
 		return nil, err
 	}
 	if len(changes) > 0 {
 		return nil, fmt.Errorf("plan configuration changed: %s", changes[0].Detail)
 	}
-	return &verifiedPlanVersion{conversation: conversation, effective: effective, structured: structured, config: expected}, nil
+	return &expected, nil
+}
+
+func verifyPlanBaseline(ctx context.Context, root, raw string, structured *plan.StructuredPlan) error {
+	var baseline plan.Baseline
+	if err := json.Unmarshal([]byte(raw), &baseline); err != nil {
+		return err
+	}
+	changes, err := plan.Verify(ctx, root, structured, &baseline)
+	if err != nil {
+		return err
+	}
+	if len(changes) > 0 {
+		return fmt.Errorf("plan baseline changed: %s", changes[0].Detail)
+	}
+	return nil
 }
 
 func (s *PlanService) finishUnstarted(ctx context.Context, prepared *storage.PreparedRunRecord, phase, reason string) error {

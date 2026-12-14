@@ -68,13 +68,17 @@ func validCriterionPlanStatus(status string) bool {
 }
 
 func normalizeCriterionPlan(plan CriterionPlan) (CriterionPlan, error) {
-	if plan.Decision != CriterionDecisionStart && plan.Decision != CriterionDecisionConfirm && plan.Decision != CriterionDecisionClarify {
+	switch plan.Decision {
+	case CriterionDecisionStart, CriterionDecisionConfirm, CriterionDecisionClarify:
+	default:
 		return CriterionPlan{}, fmt.Errorf("未知目标标准决策 %q", plan.Decision)
 	}
 	if plan.Source == "" {
 		plan.Source = "agent"
 	}
-	if plan.Source != "user" && plan.Source != "agent" && plan.Source != "mixed" {
+	switch plan.Source {
+	case "user", "agent", "mixed":
+	default:
 		return CriterionPlan{}, fmt.Errorf("未知目标标准来源 %q", plan.Source)
 	}
 	items, err := normalizeItems(plan.Items, true)

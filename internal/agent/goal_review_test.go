@@ -34,6 +34,27 @@ func TestReviewManualAndAutomaticCriteria(t *testing.T) {
 	}
 }
 
+func TestGoalDecisionAfterExecution(t *testing.T) {
+	for _, tc := range []struct {
+		status string
+		reason storage.RunStopReason
+		want   string
+	}{
+		{storage.StatusDone, "", ""},
+		{storage.StatusCancelled, "", storage.GoalPaused},
+		{storage.StatusError, storage.RunStopTemporaryFailure, storage.GoalPaused},
+		{storage.StatusError, storage.RunStopIterationLimit, storage.GoalPaused},
+		{storage.StatusError, storage.RunStopUnknownEffect, storage.GoalBlocked},
+		{storage.StatusError, storage.RunStopScopeChanged, storage.GoalBlocked},
+		{storage.StatusError, "", storage.GoalFailed},
+	} {
+		status, _ := goalStopAfterExecution(RunResult{Status: tc.status, StopReason: tc.reason}, true)
+		if status != tc.want {
+			t.Errorf("result=%+v got %s", tc, status)
+		}
+	}
+}
+
 func TestCriterionInputChecks(t *testing.T) {
 	for _, invalid := range []string{
 		`{"source":"agent","decision":"start","items":[{"text":"x","required":false}]}`,

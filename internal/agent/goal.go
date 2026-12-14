@@ -408,6 +408,17 @@ func (g *GoalEngine) goalAtRevision(ctx context.Context, id string, revision []i
 	return goal, nil
 }
 
+func (g *GoalEngine) resumeExecution(ctx context.Context, goal *storage.Goal) (goalExecution, error) {
+	var execution goalExecution
+	if err := json.Unmarshal([]byte(goal.ExecutionJSON), &execution); err != nil {
+		return execution, err
+	}
+	if execution.Preset == nil {
+		return g.resolveExecution(ctx, goal.ConversationID, GoalOptions{})
+	}
+	return execution, nil
+}
+
 // Resume 恢复已暂停、受阻或需继续推进的待验收目标。
 func (g *GoalEngine) Resume(ctx context.Context, goalID string, expectedRevision ...int64) error {
 	g.mu.Lock()
@@ -422,15 +433,9 @@ func (g *GoalEngine) Resume(ctx context.Context, goalID string, expectedRevision
 	if err := CheckGoalResume(goal); err != nil {
 		return err
 	}
-	var execution goalExecution
-	if err := json.Unmarshal([]byte(goal.ExecutionJSON), &execution); err != nil {
+	execution, err := g.resumeExecution(ctx, goal)
+	if err != nil {
 		return err
-	}
-	if execution.Preset == nil {
-		execution, err = g.resolveExecution(ctx, goal.ConversationID, GoalOptions{})
-		if err != nil {
-			return err
-		}
 	}
 	// 重置无进展计数，给用户介入后的新一轮机会
 	progress := g.loadProgress(goal)
@@ -627,143 +632,172 @@ func (g *GoalEngine) Cancel(ctx context.Context, goalID string) error {
 	return nil
 }
 
-// loop 在统一截止时间和剩余用量内推进目标，建议达成后等待用户验收。
+// goalLoop 归一次启动或恢复后的循环独占。每次等待执行和验收结束后再推进下一轮。
+type goalLoop struct {
+	*GoalEngine
+	goal            *storage.Goal
+	execution       goalExecution
+	budget          GoalBudget
+	progress        map[string]any
+	tokens          *goalTokenBudget
+	lastFingerprint string
+}
+
 func (g *GoalEngine) loop(ctx, finishCtx context.Context, goal *storage.Goal, execution goalExecution, budget GoalBudget) {
 	progress := g.loadProgress(goal)
-	tokens := &goalTokenBudget{
-		limit:  budget.MaxTokens,
-		input:  progressInt(progress, "inputTokens"),
-		output: progressInt(progress, "outputTokens"),
-	}
-	lastFingerprint := ""
-	collectUsage := func() {
-		progress["inputTokens"], progress["outputTokens"] = tokens.totals()
-	}
-	checkCancellation := func() bool {
-		if ctx.Err() == nil {
-			return false
+	loop := goalLoop{GoalEngine: g, goal: goal, execution: execution, budget: budget, progress: progress,
+		tokens: &goalTokenBudget{limit: budget.MaxTokens, input: progressInt(progress, "inputTokens"), output: progressInt(progress, "outputTokens")}}
+	for loop.startNext(ctx) {
+		runID, text, ok := loop.execute(ctx)
+		if !ok || !loop.review(ctx, finishCtx, runID, text) {
+			return
 		}
-		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			g.finish(goal, storage.GoalFailed, "时长预算耗尽", progress)
+	}
+}
+
+func (l *goalLoop) stopped(ctx context.Context) bool {
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		l.finish(l.goal, storage.GoalFailed, "时长预算耗尽", l.progress)
+	}
+	return ctx.Err() != nil
+}
+
+func (l *goalLoop) startNext(ctx context.Context) bool {
+	if l.stopped(ctx) {
+		return false
+	}
+	if progressInt(l.progress, "turn") >= l.budget.MaxTurns {
+		l.finish(l.goal, storage.GoalFailed, "轮次预算耗尽", l.progress)
+		return false
+	}
+	if progressInt(l.progress, "inputTokens")+progressInt(l.progress, "outputTokens") >= l.budget.MaxTokens {
+		l.finish(l.goal, storage.GoalFailed, "token 预算耗尽", l.progress)
+		return false
+	}
+	return true
+}
+
+func (l *goalLoop) persistUsage(ctx context.Context, detail string) bool {
+	l.progress["inputTokens"], l.progress["outputTokens"] = l.tokens.totals()
+	if err := l.saveProgress(l.goal.ID, l.progress); err != nil {
+		l.finish(l.goal, storage.GoalFailed, detail, l.progress)
+		return false
+	}
+	return !l.stopped(ctx)
+}
+
+func (l *goalLoop) execute(ctx context.Context) (string, string, bool) {
+	input, err := l.buildTurnInput(ctx, l.goal, l.progress)
+	if err != nil {
+		if !l.stopped(ctx) {
+			l.finish(l.goal, storage.GoalPaused, err.Error(), l.progress)
 		}
+		return "", "", false
+	}
+	_, assistant, done, err := l.engine.RunWithPresetAndOptions(ctx, l.goal.ConversationID, input, l.execution.ModelRef, l.execution.Preset,
+		RunOptions{PinModel: true, Source: storage.RunSourceGoal, GoalID: l.goal.ID, tokenBudget: l.tokens})
+	if err != nil {
+		if !l.stopped(ctx) {
+			l.finish(l.goal, storage.GoalFailed, err.Error(), l.progress)
+		}
+		return "", "", false
+	}
+	result := <-done
+	turn := progressInt(l.progress, "turn") + 1
+	l.progress["turn"] = turn
+	if !l.persistUsage(ctx, "保存目标进度失败") || !l.canReview(result) {
+		return "", "", false
+	}
+	l.emitProgress(l.goal, l.progress, "running", fmt.Sprintf("第 %d 轮完成", turn))
+	return assistant.RunID, result.Text, true
+}
+
+func (l *goalLoop) canReview(result RunResult) bool {
+	status, detail := goalStopAfterExecution(result, l.engine.workTasks != nil)
+	if status == "" {
 		return true
 	}
+	l.finish(l.goal, status, detail, l.progress)
+	return false
+}
 
-	for {
-		if checkCancellation() {
-			return
-		}
-		turn := progressInt(progress, "turn")
-		if turn >= budget.MaxTurns {
-			g.finish(goal, storage.GoalFailed, "轮次预算耗尽", progress)
-			return
-		}
-		if progressInt(progress, "inputTokens")+progressInt(progress, "outputTokens") >= budget.MaxTokens {
-			g.finish(goal, storage.GoalFailed, "token 预算耗尽", progress)
-			return
-		}
-		input, err := g.buildTurnInput(ctx, goal, progress)
-		if err != nil {
-			if !checkCancellation() {
-				g.finish(goal, storage.GoalPaused, err.Error(), progress)
-			}
-			return
-		}
-		_, assistant, done, err := g.engine.RunWithPresetAndOptions(ctx, goal.ConversationID, input, execution.ModelRef, execution.Preset,
-			RunOptions{PinModel: true, Source: storage.RunSourceGoal, GoalID: goal.ID, tokenBudget: tokens})
-		if err != nil {
-			if !checkCancellation() {
-				g.finish(goal, storage.GoalFailed, err.Error(), progress)
-			}
-			return
-		}
-
-		result := <-done
-		progress["turn"] = turn + 1
-		collectUsage()
-		if err := g.saveProgress(goal.ID, progress); err != nil {
-			g.finish(goal, storage.GoalFailed, "保存目标进度失败", progress)
-			return
-		}
-		if checkCancellation() {
-			return
-		}
-
-		if result.Status == storage.StatusCancelled {
-			g.finish(goal, storage.GoalPaused, "本轮执行已停止", progress)
-			return
-		}
-		if result.Status == storage.StatusError {
-			detail := "模型执行失败"
-			if result.Err != nil {
-				detail = result.Err.Error()
-			}
-			status := storage.GoalFailed
-			if g.engine.workTasks != nil {
-				switch result.StopReason {
-				case storage.RunStopIterationLimit, storage.RunStopTemporaryFailure:
-					status = storage.GoalPaused
-				case storage.RunStopUnknownEffect, storage.RunStopScopeChanged:
-					status = storage.GoalBlocked
-				}
-			}
-			g.finish(goal, status, detail, progress)
-			return
-		}
-		g.emitProgress(goal, progress, "running", fmt.Sprintf("第 %d 轮完成", turn+1))
-
-		judgeCtx, observation := g.engine.beginUsageObservation(ctx, finishCtx, assistant.RunID, execution.ModelRef, "")
-		judgeCtx = provider.WithUsagePurpose(judgeCtx, "goal_judge", execution.ModelRef)
-		var achieved bool
-		var evidenceRevision int64
-		if goal.SchemaVersion == 2 && g.collector != nil {
-			achieved, _, evidenceRevision, err = g.judgeEvidence(judgeCtx, execution.ModelRef, goal, result.Text, assistant.RunID, tokens)
-		} else {
-			achieved, _, err = g.judgeRound(judgeCtx, execution.ModelRef, goal, result.Text, tokens)
-		}
-		collectUsage()
-		if saveErr := g.saveProgress(goal.ID, progress); saveErr != nil {
-			g.finish(goal, storage.GoalFailed, "保存验收用量失败", progress)
-			return
-		}
-		if checkCancellation() {
-			return
-		}
-		if errors.Is(err, errGoalTokenBudget) {
-			g.finish(goal, storage.GoalFailed, err.Error(), progress)
-			return
-		}
-		if errors.Is(err, provider.ErrUsagePersistence) || observation != nil && observation.failed.Load() {
-			g.finish(goal, storage.GoalPaused, provider.ErrUsagePersistence.Error(), progress)
-			return
-		}
-		if err != nil {
-			// 校验失败不终止目标，记录后继续下一轮
-			progress["detail"] = "模型未能提供验收建议"
-		}
-		if achieved {
-			g.finish(goal, storage.GoalAwaitingReview, "模型已建议验收，请核验实际结果后确认。", progress)
-			return
-		}
-
-		if goal.SchemaVersion == 2 && g.collector != nil {
-			if err == nil {
-				noteEvidenceProgress(progress, EvidenceSnapshot{Revision: evidenceRevision})
-			}
-		} else {
-			fingerprint := fingerprint(result.Text)
-			if fingerprint != "" && fingerprint == lastFingerprint {
-				progress["noProgress"] = progressInt(progress, "noProgress") + 1
-			} else {
-				progress["noProgress"] = 0
-			}
-			lastFingerprint = fingerprint
-		}
-		if progressInt(progress, "noProgress") >= 3 {
-			g.finish(goal, storage.GoalBlocked, "连续多轮无实质进展，已暂停等待介入", progress)
-			return
+func goalStopAfterExecution(result RunResult, managed bool) (string, string) {
+	if result.Status == storage.StatusCancelled {
+		return storage.GoalPaused, "本轮执行已停止"
+	}
+	if result.Status != storage.StatusError {
+		return "", ""
+	}
+	detail := "模型执行失败"
+	if result.Err != nil {
+		detail = result.Err.Error()
+	}
+	status := storage.GoalFailed
+	if managed {
+		switch result.StopReason {
+		case storage.RunStopIterationLimit, storage.RunStopTemporaryFailure:
+			status = storage.GoalPaused
+		case storage.RunStopUnknownEffect, storage.RunStopScopeChanged:
+			status = storage.GoalBlocked
 		}
 	}
+	return status, detail
+}
+
+func (l *goalLoop) review(ctx, finishCtx context.Context, runID, text string) bool {
+	ref := l.execution.ModelRef
+	judgeCtx, obs := l.engine.beginUsageObservation(ctx, finishCtx, runID, ref, "")
+	judgeCtx = provider.WithUsagePurpose(judgeCtx, "goal_judge", ref)
+	var achieved bool
+	var revision int64
+	var err error
+	if l.goal.SchemaVersion == 2 && l.collector != nil {
+		achieved, _, revision, err = l.judgeEvidence(judgeCtx, ref, l.goal, text, runID, l.tokens)
+	} else {
+		achieved, _, err = l.judgeRound(judgeCtx, ref, l.goal, text, l.tokens)
+	}
+	if !l.persistUsage(ctx, "保存验收用量失败") || !l.reviewPending(achieved, err, obs) {
+		return false
+	}
+	l.noteProgress(text, revision, err)
+	if progressInt(l.progress, "noProgress") >= 3 {
+		l.finish(l.goal, storage.GoalBlocked, "连续多轮无实质进展，已暂停等待介入", l.progress)
+		return false
+	}
+	return true
+}
+
+func (l *goalLoop) reviewPending(achieved bool, err error, obs *runUsageObservation) bool {
+	switch {
+	case errors.Is(err, errGoalTokenBudget):
+		l.finish(l.goal, storage.GoalFailed, err.Error(), l.progress)
+	case errors.Is(err, provider.ErrUsagePersistence) || obs != nil && obs.failed.Load():
+		l.finish(l.goal, storage.GoalPaused, provider.ErrUsagePersistence.Error(), l.progress)
+	case achieved:
+		l.finish(l.goal, storage.GoalAwaitingReview, "模型已建议验收，请核验实际结果后确认。", l.progress)
+	default:
+		return true
+	}
+	return false
+}
+
+func (l *goalLoop) noteProgress(text string, revision int64, err error) {
+	if err != nil {
+		l.progress["detail"] = "模型未能提供验收建议"
+	}
+	if l.goal.SchemaVersion == 2 && l.collector != nil {
+		if err == nil {
+			noteEvidenceProgress(l.progress, EvidenceSnapshot{Revision: revision})
+		}
+		return
+	}
+	current := fingerprint(text)
+	if current != "" && current == l.lastFingerprint {
+		l.progress["noProgress"] = progressInt(l.progress, "noProgress") + 1
+	} else {
+		l.progress["noProgress"] = 0
+	}
+	l.lastFingerprint = current
 }
 
 // buildTurnInput 构造本轮输入：首轮给目标；后续给目标 + 状态 + 上轮差距。
