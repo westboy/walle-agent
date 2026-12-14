@@ -1,8 +1,12 @@
 /* Composer：会话输入、发起动作与本轮审批选择。Agent 配置由当前会话提供。 */
 <template>
   <div class="composer" :class="{ 'is-disabled': !canSend }">
-    <div v-if="showStatus && $slots.status" class="composer-status">
-      <slot name="status" />
+    <div v-if="(showStatus && $slots.status) || planHint" class="composer-status">
+      <slot v-if="showStatus" name="status" />
+      <span v-if="planHint" class="plan-hint" role="status">
+        <Icon :name="planLocked ? 'clock' : 'edit'" />
+        <span>{{ planHint }}</span>
+      </span>
     </div>
     <div class="composer-card">
       <!-- 输入区：斜杠技能浮层以输入框为锚点顶部展开 -->
@@ -182,8 +186,6 @@
         </n-button>
 
         <span v-if="compareMode" class="composer-hint">对比 <b class="compare-count">{{ compareModels.length }}</b>/4 · 仅比较回答</span>
-        <span v-else-if="planLocked" class="composer-hint"><Icon name="clock" class="hint-icon" />计划处理中，普通发送已暂停</span>
-        <span v-else-if="refineTarget" class="composer-hint"><Icon name="edit" class="hint-icon" />{{ planNeedsAnswers(activePlan) ? '请回答计划中的问题，提交后重新审阅' : '补充计划 · 实施请从计划卡确认' }}</span>
         <span v-else-if="taskError || taskTargetStale" class="composer-hint full-access-error" role="alert">
           {{ taskError || '任务状态已更新，刷新后再继续。' }}
         </span>
@@ -299,6 +301,11 @@ const refineTarget = computed<{ planId: string; version: number } | null>(() => 
 const planLocked = computed(() => {
   const plan = props.activePlan
   return !!plan && ['draft', 'refining', 'confirmed'].includes(plan.status)
+})
+const planHint = computed(() => {
+  if (planLocked.value) return '计划处理中，普通发送已暂停'
+  if (!refineTarget.value) return ''
+  return planNeedsAnswers(props.activePlan) ? '请回答计划中的问题，提交后重新审阅' : '补充计划 · 实施请从计划卡确认'
 })
 const ordinary = computed(() => !props.activePlan && !compareMode.value && !planAction.value && !goalAction.value)
 const continuation = useTaskContinuation(() => props.conversationId, () => ordinary.value)
@@ -761,11 +768,30 @@ watch(presetId, async (_, _previous, onCleanup) => {
 /* 空态悬浮：去掉停靠感，卡片直接浮在背景上（投影替代分隔线） */
 .composer.is-center { padding: 0; }
 .composer-status {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--w-space-1) var(--w-space-2);
   width: 100%;
   max-width: var(--w-chat-max-width);
   margin: 0 auto var(--w-space-2);
   pointer-events: auto;
 }
+.plan-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--w-space-2);
+  margin-inline-start: auto;
+  max-width: 100%;
+  padding: var(--w-space-1) var(--w-space-2);
+  border: 1px solid var(--w-color-border);
+  border-radius: var(--w-radius-sm);
+  background: var(--w-color-surface-2);
+  color: var(--w-color-text-2);
+  font-size: var(--w-font-size-xs);
+  overflow-wrap: anywhere;
+}
+.plan-hint .w-icon { flex-shrink: 0; color: var(--w-color-warning); }
 .composer-card {
   max-width: var(--w-chat-max-width);
   margin: 0 auto;
