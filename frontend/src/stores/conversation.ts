@@ -12,6 +12,7 @@ import { useConfigStore } from './config'
 import { useConversationObservabilityStore } from './conversationObservability'
 import { useConversationTasksStore, conversationTaskActive, type TaskResumeTarget } from './conversationTasks'
 import { conversationTime, mergeListChanges, orderedVisibleConversations } from './conversationNavigation'
+import { dialogueDisplayTitle } from '../composables/dialogueLabels'
 import { mergeModelRetryEntries, modelRetryEntriesFromParts, parseModelRetryPayload, type ModelRetryEntry } from '../composables/modelRetry'
 import { useFullAccessStore } from './fullAccess'
 import { useMessageOutputsStore } from './messageOutputs'
@@ -619,7 +620,18 @@ export const useConversationStore = defineStore('conversation', () => {
           modelRetries.value[message.id] = mergeModelRetryEntries(modelRetries.value[message.id] ?? [], restored)
         }
       }
+      await refreshDefaultTitle(id, request).catch((cause: unknown) => reportError(id, cause))
     }
+  }
+
+  async function refreshDefaultTitle(id: string, request: number) {
+    const row = conversations.value.find(c => c.id === id)
+    if (!row || dialogueDisplayTitle(row.title) !== '新对话') return
+    const title = await ChatService.GetConversationTitle(id)
+    // 只更新原会话，保留查询期间用户设置的名称和置顶状态。
+    const current = conversations.value.find(c => c.id === id)
+    if (!current || messageRequests.get(id) !== request || current.title !== row.title || title === current.title) return
+    upsertConversation({ ...current, title })
   }
 
   async function renameConversation(id: string, title: string) {

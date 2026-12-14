@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -56,37 +57,81 @@ func nullIfEmpty(value string) any {
 	return value
 }
 
+const conversationTitleLimit = 30
+
+// ConversationTitle 取首个非空行，按 Unicode 字符截断，与命令行入口共用。
+func ConversationTitle(prompt string) string {
+	first, _, _ := strings.Cut(strings.TrimSpace(prompt), "\n")
+	first = strings.TrimSpace(first)
+	n := 0
+	for i := range first {
+		if n == conversationTitleLimit {
+			return first[:i] + "…"
+		}
+		n++
+	}
+	return first
+}
+
+// 只为占位标题读取首条请求。目标先于自动生成的轮次指令入库，直接使用其原始目标。
+// 不回写历史，避免改变会话排序或与用户重命名竞争。
+const conversationSelect = `SELECT id, title, model_id, system_prompt, COALESCE(project_id, ''), workspace_path, workspace_mode,
+	preset_id, created_at, updated_at, pinned, archived, compare_group_id,
+	CASE WHEN title IN ('', '新会话', '新对话') THEN (
+		SELECT substr(ltrim(prompt, char(9,10,13,32,12288)), 1, ?) FROM (
+			SELECT * FROM (
+				SELECT objective AS prompt, created_at FROM goals WHERE conversation_id = c.id
+				ORDER BY created_at, rowid LIMIT 1
+			)
+			UNION ALL
+			SELECT * FROM (
+				SELECT p.content, m.created_at FROM messages m
+				JOIN message_parts p ON p.message_id = m.id
+				WHERE m.conversation_id = c.id AND m.role = 'user' AND p.type = 'text' AND p.content <> ''
+				ORDER BY m.created_at, m.rowid, p.seq LIMIT 1
+			)
+		) ORDER BY created_at LIMIT 1
+	) END
+	FROM conversations c`
+
+func scanConversation(row interface{ Scan(...any) error }) (*Conversation, error) {
+	var c Conversation
+	var prompt sql.NullString
+	if err := row.Scan(&c.ID, &c.Title, &c.ModelID, &c.SystemPrompt, &c.ProjectID, &c.WorkspacePath,
+		&c.WorkspaceMode, &c.PresetID, &c.CreatedAt, &c.UpdatedAt, &c.Pinned, &c.Archived, &c.CompareGroupID, &prompt); err != nil {
+		return nil, err
+	}
+	if title := ConversationTitle(prompt.String); title != "" {
+		c.Title = title
+	}
+	return &c, nil
+}
+
 // List 返回未归档会话：置顶优先，其余按更新时间倒序。
 func (r *ConversationRepo) List(ctx context.Context) ([]Conversation, error) {
-	rows, err := r.db.QueryContext(ctx, `SELECT id, title, model_id, system_prompt, COALESCE(project_id, ''), workspace_path, workspace_mode, preset_id, created_at, updated_at, pinned, archived, compare_group_id
-		FROM conversations WHERE archived = 0 ORDER BY pinned DESC, updated_at DESC`)
+	rows, err := r.db.QueryContext(ctx, conversationSelect+` WHERE archived = 0 ORDER BY pinned DESC, updated_at DESC`, conversationTitleLimit+1)
 	if err != nil {
 		return nil, fmt.Errorf("query conversations: %w", err)
 	}
 	defer rows.Close()
 	var out []Conversation
 	for rows.Next() {
-		var c Conversation
-		if err := rows.Scan(&c.ID, &c.Title, &c.ModelID, &c.SystemPrompt, &c.ProjectID, &c.WorkspacePath, &c.WorkspaceMode, &c.PresetID, &c.CreatedAt, &c.UpdatedAt, &c.Pinned, &c.Archived, &c.CompareGroupID); err != nil {
+		c, err := scanConversation(rows)
+		if err != nil {
 			return nil, err
 		}
-		out = append(out, c)
+		out = append(out, *c)
 	}
 	return out, rows.Err()
 }
 
 // Get 按 ID 查会话；不存在返回 ErrNotFound。
 func (r *ConversationRepo) Get(ctx context.Context, id string) (*Conversation, error) {
-	row := r.db.QueryRowContext(ctx, `SELECT id, title, model_id, system_prompt, COALESCE(project_id, ''), workspace_path, workspace_mode, preset_id, created_at, updated_at, pinned, archived, compare_group_id
-		FROM conversations WHERE id = ?`, id)
-	var c Conversation
-	if err := row.Scan(&c.ID, &c.Title, &c.ModelID, &c.SystemPrompt, &c.ProjectID, &c.WorkspacePath, &c.WorkspaceMode, &c.PresetID, &c.CreatedAt, &c.UpdatedAt, &c.Pinned, &c.Archived, &c.CompareGroupID); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, ErrNotFound
-		}
-		return nil, err
+	c, err := scanConversation(r.db.QueryRowContext(ctx, conversationSelect+` WHERE id = ?`, conversationTitleLimit+1, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
 	}
-	return &c, nil
+	return c, err
 }
 
 // Rename 重命名会话并刷新 updated_at。

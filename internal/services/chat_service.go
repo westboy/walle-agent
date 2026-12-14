@@ -168,6 +168,20 @@ func (s *ChatService) CreateConversation(modelRef, presetID string) (*Conversati
 	return &dto, nil
 }
 
+// GetConversationTitle 首次提交后仅回读所属会话标题，避免重新解析整个列表的工作区。
+func (s *ChatService) GetConversationTitle(id string) (string, error) {
+	op, err := beginServiceOperation(s.lifecycle, context.Background())
+	if err != nil {
+		return "", err
+	}
+	defer op.Done()
+	c, err := s.convRepo.Get(op.Context, id)
+	if err != nil {
+		return "", err
+	}
+	return c.Title, nil
+}
+
 // RenameConversation 重命名会话。
 func (s *ChatService) RenameConversation(id, title string) error {
 	op, err := beginServiceOperation(s.lifecycle, context.Background())

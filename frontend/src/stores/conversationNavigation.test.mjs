@@ -33,6 +33,7 @@ function setup(rows, projects) {
   setActivePinia(createPinia())
   api.ChatService.ListConversations = async () => rows
   api.ChatService.ListMessages = async () => []
+  api.ChatService.GetConversationTitle = async () => '新对话'
   api.ProjectService.ListProjects = async () => projects
   return { conversations: useConversationStore(), projects: useProjectStore() }
 }
@@ -40,6 +41,39 @@ function setup(rows, projects) {
 function visibleIds(conversations) {
   return conversations.visibleConversations.map(({ id }) => id)
 }
+
+test('first persisted request updates the originating project title even on failure', async () => {
+  const rows = [{ ...row('project-chat', 'project'), title: '新对话' }, { ...row('other'), title: '保留' }]
+  const { conversations } = setup(rows, [{ id: 'project' }])
+  api.ChatService.GetConversationTitle = async () => '新对话'
+  await conversations.loadConversations()
+  await conversations.selectConversation('other')
+  api.ChatService.ListMessages = async () => [
+    { id: 'q', role: 'user', parts: [] }, { id: 'a', role: 'assistant', status: 'error', parts: [] },
+  ]
+  api.ChatService.GetConversationTitle = async id => {
+    assert.equal(id, 'project-chat')
+    return '梳理当前项目'
+  }
+  await conversations.reloadMessages('project-chat')
+  assert.equal(conversations.activeId, 'other')
+  assert.equal(conversations.visibleConversations.find(c => c.id === 'project-chat').title, '梳理当前项目')
+  assert.equal(conversations.conversations.find(c => c.id === 'other').title, '保留')
+})
+
+test('a pending title query cannot overwrite a manual rename', async () => {
+  const { conversations } = setup([{ ...row('c'), title: '新对话' }], [])
+  api.ChatService.GetConversationTitle = async () => '新对话'
+  await conversations.loadConversations()
+  const pending = Promise.withResolvers()
+  api.ChatService.GetConversationTitle = () => pending.promise
+  api.ChatService.RenameConversation = async () => undefined
+  const loading = conversations.reloadMessages('c')
+  await conversations.renameConversation('c', '手动命名')
+  pending.resolve('自动命名')
+  await loading
+  assert.equal(conversations.conversations[0].title, '手动命名')
+})
 
 test('bulk project toggle expands a partial selection before collapsing every open project', async () => {
   const { projects } = setup([], [{ id: 'project-a' }, { id: 'project-b' }])

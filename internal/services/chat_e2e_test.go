@@ -165,6 +165,9 @@ func TestE2EChatFlow(t *testing.T) {
 	if err != nil {
 		t.Fatalf("send: %v", err)
 	}
+	if title, err := chat.GetConversationTitle(conv.ID); err != nil || title != "打个招呼" {
+		t.Fatalf("title after send = %q, err = %v", title, err)
+	}
 	if result.AssistantMessageID == "" || result.RunID == "" {
 		t.Fatal("expected assistant message and run id")
 	}

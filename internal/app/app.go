@@ -892,15 +892,11 @@ func (a *App) lastAssistantText(ctx context.Context, conversationID string) (str
 
 // deriveConvTitle 由 prompt 派生临时会话标题（前 30 字）。
 func deriveConvTitle(prompt string) string {
-	first := strings.TrimSpace(strings.SplitN(strings.TrimSpace(prompt), "\n", 2)[0])
-	runes := []rune(first)
-	if len(runes) > 30 {
-		return string(runes[:30]) + "…"
-	}
-	if first == "" {
+	title := storage.ConversationTitle(prompt)
+	if title == "" {
 		return "headless 对话"
 	}
-	return first
+	return title
 }
 
 // resolveWorkspace 解析全局 workspace：显式参数 > WALLE_WORKSPACE 环境变量 > 用户主目录。

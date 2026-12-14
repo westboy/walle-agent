@@ -90,6 +90,13 @@ export function GetConversationObservability(conversationID: string, runID: stri
 }
 
 /**
+ * GetConversationTitle 首次提交后仅回读所属会话标题，避免重新解析整个列表的工作区。
+ */
+export function GetConversationTitle(id: string): $CancellablePromise<string> {
+    return $Call.ByID(2236378499, id);
+}
+
+/**
  * GetMessageProgress 回查给定助手消息的有序快照。
  */
 export function GetMessageProgress(conversationID: string, runID: string, messageID: string): $CancellablePromise<$models.MessageProgressDTO | null> {
