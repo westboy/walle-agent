@@ -24,6 +24,7 @@ export function draftModel(meta?: ModelMeta) {
     id: meta?.id ?? '', name: meta?.name ?? '',
     contextWindow: meta?.contextWindow || null, inputTokenLimit: meta?.inputTokenLimit || null,
     outputTokenLimit: meta?.outputTokenLimit || null, capabilities: [...(meta?.capabilities ?? ['tools'])],
+    inputModalities: meta?.inputModalities, imageOverride: meta?.imageOverride ?? '',
     reasoningEfforts: [...(meta?.reasoningEfforts ?? [])], reasoningEffort: meta?.reasoningEffort ?? '',
   }
 }
@@ -38,6 +39,7 @@ export function importModels(rows: ModelDraft[], selection: ModelMeta[]): ModelD
     const current = result[position]
     const next = draftModel(meta)
     if (current) {
+      next.imageOverride = current.imageOverride
       next.name = current.name || next.name
       next.contextWindow ??= current.contextWindow
       next.inputTokenLimit ??= current.inputTokenLimit
@@ -70,6 +72,7 @@ export function accountModels(providers: ProviderDTO[]) {
   return providers.filter(p => p.enabled).flatMap(p => (p.models ?? []).map(m => ({
     ref: p.id + '::' + m.id, label: p.name + ' · ' + (m.name || m.id), providerId: p.id, providerName: p.name,
     id: m.id, modelName: m.name || m.id, contextWindow: m.contextWindow,
+    imageSupport: p.imageSupport?.[m.id] ?? 'unknown',
     reasoningEfforts: m.reasoningEfforts ?? [], reasoningEffort: m.reasoningEffort ?? '',
   })))
 }

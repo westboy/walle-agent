@@ -71,8 +71,12 @@
               :options="row.reasoningEfforts.map(value => ({ value, label: effortLabel(value) }))"
               clearable size="small" placeholder="由供应商决定" @update:value="row.reasoningEffort = $event ?? ''" />
           </label>
-          <label class="wide">模型能力
-            <n-select v-model:value="row.capabilities" :options="capabilities" multiple size="small" placeholder="未声明" />
+          <label>图片输入
+            <n-select v-model:value="row.imageOverride" size="small" :options="imageOptions(row)" />
+          </label>
+          <label>其他能力
+            <n-select :value="row.capabilities.filter(c => c !== 'vision')" :options="capabilities" multiple size="small"
+              placeholder="未声明" @update:value="row.capabilities = row.capabilities.filter(c => c === 'vision').concat($event)" />
           </label>
         </div>
       </div>
@@ -102,7 +106,14 @@ const rows = ref((props.account?.models ?? []).map(draftModel))
 const configured = computed(() => new Set(rows.value.map(row => row.id.trim())))
 const fillEndpoint = computed(() => !props.account && !form.baseUrl.trim() && !form.apiKey)
 const templateOptions = computed(() => config.templates.map(t => ({ value: t.name, label: t.name })))
-const capabilities = [{ value: 'tools', label: '工具' }, { value: 'vision', label: '图像输入' }, { value: 'reasoning', label: '推理' }]
+const capabilities = [{ value: 'tools', label: '工具' }, { value: 'reasoning', label: '推理' }]
+
+function imageOptions(row: ModelDraft) {
+  const declared = row.inputModalities?.length
+    ? (row.inputModalities.includes('image') ? '目录支持' : '目录不支持')
+    : (row.capabilities.includes('vision') ? '原配置支持' : '未确认')
+  return [{ value: '', label: '自动 · ' + declared }, { value: 'allow', label: '允许图片' }, { value: 'deny', label: '禁止图片' }]
+}
 
 function applyTemplate(name: string) {
   const preset = config.templates.find(t => t.name === name)

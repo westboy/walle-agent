@@ -697,16 +697,18 @@ export const useConversationStore = defineStore('conversation', () => {
     return text
   }
 
-  async function send(content: string, modelRef: string, presetID = '', reasoningEffort = '', approvalMode = '') {
+  async function send(content: string, modelRef: string, presetID = '', reasoningEffort = '', approvalMode = '', attachmentIds: string[] = []) {
     const conversationId = activeId.value
-    if (!conversationId || !content.trim() || busy.value) return
+    if (!conversationId || (!content.trim() && !attachmentIds.length) || busy.value) return null
     try {
-      await startForeground(conversationId, async (request) => {
+      return await startForeground(conversationId, async (request) => {
         const text = await expandSlashCommand(content)
         if (request.stopping) return null
-        const result = approvalMode
-          ? await ChatService.SendMessageWithApproval(conversationId, text, modelRef, presetID, reasoningEffort, approvalMode)
-          : await ChatService.SendMessage(conversationId, text, modelRef, presetID, reasoningEffort)
+        const result = attachmentIds.length
+          ? await ChatService.SendWithAttachments({ conversationId, content: text, modelRef, presetId: presetID, reasoningEffort, approvalMode, attachmentIds })
+          : approvalMode
+            ? await ChatService.SendMessageWithApproval(conversationId, text, modelRef, presetID, reasoningEffort, approvalMode)
+            : await ChatService.SendMessage(conversationId, text, modelRef, presetID, reasoningEffort)
         if (!result) throw new Error('发送失败，未获取到运行信息')
         return result
       })
@@ -716,6 +718,7 @@ export const useConversationStore = defineStore('conversation', () => {
         await usePlanStore().refresh(conversationId).catch(() => undefined)
       }
       reportError(conversationId, cause)
+      return null
     }
   }
 

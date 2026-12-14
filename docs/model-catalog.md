@@ -19,7 +19,8 @@
 | 模型 ID 和名称 | 账号内按 ID 区分模型，按名称、模型 ID 或供应商搜索 |
 | `limit.context`、`limit.input` | 分别保存上下文窗口和独立输入上限，供上下文预算及用量展示使用 |
 | `limit.output` | 记录供应商声明的输出上限，供查看与编辑，不强制将其作为请求的生成长度 |
-| `tool_call`、图像输入、`reasoning` | 展示和保存模型能力。工具实际准入仍由预设、权限和审批决定 |
+| `modalities.input` | 为当前账号判断图片输入能力。优先采用用户显式覆盖，其次采用目录声明，再兼容原有 vision 标记。能力未知时保留图片草稿并提示确认。参考[对话图片与附件](chat-attachments-design.md) |
+| `tool_call`、`reasoning` | 展示和保存模型能力。工具实际准入仍由预设、权限和审批决定 |
 | `reasoning_options` | 仅导入 `type=effort` 的有序值。开关、预算和推理能力标志本身不能推导强度档位 |
 | `cost.input`、`cost.output` | 仅作美元每百万 Token 的基础价格参考。区分未知和零价，不覆盖计费规则或历史账单 |
 

@@ -10,5 +10,9 @@ export function dialogueDisplayTitle(title?: string): string {
 export function messageDisplayText(message: MessageDTO, separator = ''): string {
   if (message.planImplementationVersion) return `确认并实施计划 v${message.planImplementationVersion}`
   if (message.planGenerationId) return '实施计划'
-  return message.parts.filter(part => part.type === 'text').map(part => part.content).join(separator)
+  const text = message.parts.filter(part => part.type === 'text').map(part => part.content).join(separator)
+  const files = message.attachments
+  if (text || !files?.length) return text
+  if (files.every(f => f.width > 0)) return '图片 · ' + files.length + ' 张'
+  return files.length === 1 ? files[0].name : '附件 · ' + files.length + ' 个'
 }

@@ -12,7 +12,7 @@
           :class="m.role"
           :data-message-id="m.id"
         >
-          <UserMessage v-if="m.role === 'user'" :message="m" />
+          <UserMessage v-if="m.role === 'user'" :message="m" :conversation-id="conversationId" />
           <AssistantMessage
             v-else-if="m.role === 'assistant'"
             :message="m"

@@ -1,14 +1,30 @@
 /* Composer：会话输入、发起动作与本轮审批选择。Agent 配置由当前会话提供。 */
 <template>
-  <div class="composer" :class="{ 'is-disabled': !canSend }">
-    <div v-if="(showStatus && $slots.status) || planHint" class="composer-status">
+  <div class="composer" :class="{ 'is-disabled': !canSend }" @paste.capture="receiveFiles($event, addFiles)"
+    @dragover.prevent @drop="receiveFiles($event, addFiles)">
+    <div v-if="(showStatus && $slots.status) || planHint || fileHint" class="composer-status">
       <slot v-if="showStatus" name="status" />
       <span v-if="planHint" class="plan-hint" role="status">
         <Icon :name="planLocked ? 'clock' : 'edit'" />
         <span>{{ planHint }}</span>
       </span>
+      <span v-else-if="fileHint" class="plan-hint file-hint" role="status">
+        <Icon name="alert" /><span>{{ fileHint }}</span>
+        <button v-if="switchForImage" type="button" @click="picker?.show()">切换模型</button>
+        <button v-if="switchForImage" type="button" @click="openSettings('provider')">模型设置</button>
+        <button v-if="fileError" type="button" aria-label="关闭附件提示" @click="fileError = ''">×</button>
+      </span>
     </div>
     <div class="composer-card">
+      <input ref="fileInput" type="file" hidden multiple :accept="acceptAttachments" aria-label="添加图片或文件" @change="chooseFiles" />
+      <div v-if="conversationId && files.length" class="draft-files" aria-label="待发送附件">
+        <template v-for="item in files" :key="item.key">
+          <AttachmentCard v-if="item.info" :file="item.info" :conversation-id="conversationId" draft :disabled="sending" @remove="removeFile(item)" />
+          <button v-else type="button" class="pending-file" :title="item.error || item.name" @click="removeFile(item)">
+            <span>{{ item.name }}</span><small>{{ item.error || '处理中' }}</small><Icon name="close" />
+          </button>
+        </template>
+      </div>
       <!-- 输入区：斜杠技能浮层以输入框为锚点顶部展开 -->
       <n-popover :show="slashOpen && filteredSlashSkills.length > 0" trigger="manual" placement="top-start" :show-arrow="false" style="padding: 0">
         <template #trigger>
@@ -104,6 +120,8 @@
 
           <ModelPicker
             v-if="!compareMode"
+            ref="picker"
+            :require-image="hasImages"
             :models="configStore.availableModels()"
             :selected="selectedModel"
             :effort="effectiveReasoningEffort"
@@ -147,7 +165,7 @@
           type="primary"
           circle
           class="send-btn"
-          :disabled="!canSend || planLocked || !text.trim() || !sendReady || fullAccessWaiting || taskSubmitting"
+          :disabled="!canSend || planLocked || (!text.trim() && !files.length) || !sendReady || fullAccessWaiting || taskSubmitting"
           :loading="fullAccessWaiting || taskSubmitting"
           title="发送（Enter）"
           @click="onSend"
@@ -172,7 +190,8 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
-import { ConfigService, SkillService, type ConversationTaskDTO, type PlanDTO, type PresetDTO } from '@/api'
+import { ChatService, ConfigService, SkillService, type ConversationTaskDTO, type PlanDTO, type PresetDTO } from '@/api'
+import { acceptAttachments, attachmentIssue, fileBytes, receiveFiles, stageFile, type DraftAttachment } from '@/composables/attachments'
 import { useConfigStore } from '@/stores/config'
 import { useConversationStore } from '@/stores/conversation'
 import { useConversationTasksStore, type TaskResumeTarget } from '@/stores/conversationTasks'
@@ -186,6 +205,7 @@ import { useTaskContinuation } from '@/composables/useTaskContinuation'
 import { taskCanContinue, taskPrimaryLabel, type TaskAction } from '@/composables/taskPresentation'
 import Icon from './Icon.vue'
 import ModelPicker from './ModelPicker.vue'
+import AttachmentCard from './AttachmentCard.vue'
 import ComposerMenu, { type ComposerMenuItem } from './ComposerMenu.vue'
 
 const props = defineProps<{
@@ -204,7 +224,7 @@ const props = defineProps<{
   showWorkspaceAction?: boolean
 }>()
 const emit = defineEmits<{
-  (e: 'send', content: string, modelRef: string, presetId: string, reasoningEffort: string, approvalMode: string): void
+  (e: 'send', content: string, modelRef: string, presetId: string, reasoningEffort: string, approvalMode: string, attachmentIds?: string[]): void
   (e: 'compare', content: string, modelRefs: string[], presetId: string): void
   (e: 'plan', content: string, modelRef: string, presetId: string, approvalMode: string): void
   (e: 'goal', content: string, modelRef: string, presetId: string, approvalMode: string, requestId: string): void
@@ -224,6 +244,10 @@ const workspaceStore = useWorkspaceStore()
 const { open: openSettings } = useSettingsDialog()
 const text = ref(workspaceStore.state.composerDraft)
 const inputRef = ref<any>(null)
+const fileInput = ref<HTMLInputElement>()
+const picker = ref<InstanceType<typeof ModelPicker>>()
+const files = computed(() => workspaceStore.state.attachments ?? [])
+const fileError = ref('')
 const { chip: actionModeChip, planAction, goalAction, requestId: actionRequestId, select: selectActionMode, clear: clearActionMode } = useComposerActionMode()
 const fullAccessSelected = ref(false)
 const fullAccessPreparing = ref(false)
@@ -322,10 +346,12 @@ const placeholder = computed(() => {
   }
   if (planAction.value) return '描述要交付的结果，Enter 生成只读计划'
   if (goalAction.value) return '描述要达成的目标，Enter 直接创建并执行'
+  if (files.value.length) return '可直接发送附件，或补充你的问题…'
   return '输入消息，以 / 开头使用命令或技能'
 })
 watch([() => props.conversationId, () => workspaceStore.stateKey], () => {
   text.value = workspaceStore.state.composerDraft
+  fileError.value = ''
   compareMode.value = false
   clearActionMode()
 })
@@ -377,8 +403,43 @@ const compareOptions = computed(() =>
   })),
 )
 
-// 对比模式就绪判定：至少选中 1 个模型
-const sendReady = computed(() => (compareMode.value ? compareModels.value.length > 0 : !!selectedModel.value))
+// 按钮与回车共用同一发送条件，不允许特殊模式静默丢弃已添加的材料。
+const fileMode = computed(() => ordinary.value && !taskTarget.value && !fullAccessSelected.value)
+const hasImages = computed(() => files.value.some(item => !!item.info?.width))
+const fileIssue = computed(() => attachmentIssue(files.value, selectedModel.value?.imageSupport ?? 'unknown', fileMode.value))
+const fileHint = computed(() => fileError.value || fileIssue.value)
+const switchForImage = computed(() => fileMode.value && hasImages.value && selectedModel.value?.imageSupport !== 'supported')
+const sendReady = computed(() => !fileHint.value && (compareMode.value ? compareModels.value.length > 0 : !!selectedModel.value))
+
+function addFiles(list: File[]) {
+  const id = props.conversationId
+  if (!id || props.sending || inputDisabled.value) return
+  fileError.value = ''
+  const draft = files.value
+  for (const file of list) {
+    void stageFile(draft, id, file, () => fileBytes(file)).catch(err => {
+      if (draft === files.value) fileError.value = err.message
+    })
+  }
+}
+
+function chooseFiles(event: Event) {
+  const input = event.target as HTMLInputElement
+  if (input.files?.length) addFiles(Array.from(input.files))
+  input.value = ''
+}
+
+function removeFile(item: DraftAttachment) {
+  const id = props.conversationId
+  if (!id) return
+  files.value.splice(files.value.indexOf(item), 1)
+  fileError.value = ''
+  if (item.info) {
+    void ChatService.DiscardAttachment(id, item.info.id).catch(() => {
+      if (props.conversationId === id) fileError.value = '附件副本将在下次启动时清理'
+    })
+  }
+}
 
 // 跟随主会话绑定模型：切换会话或接力（AdoptComparison 改主会话 model_id）后同步选择
 watch(
@@ -425,7 +486,7 @@ function pickSlashSkill(name: string) {
   slashOpen.value = false
 }
 
-// 「+」快捷菜单：只放「发起动作」类入口（计划 / 目标 / 对比）。
+// 「+」快捷菜单：添加本轮材料、发起动作与打开工作区。
 // 轨迹、产物属查看面板，不放此处——移入 ChatView 页头图标按钮
 const goalDisabledReason = computed(() => {
   if (compareMode.value) return '退出对比模式后可设定目标'
@@ -437,6 +498,8 @@ const goalDisabledReason = computed(() => {
 })
 
 const plusItems = computed<ComposerMenuItem[]>(() => [
+  { key: 'attach', icon: 'file-image', label: '添加图片或文件', desc: 'PNG、JPEG、WebP、TXT、Markdown · 最多 4 个',
+    disabled: props.sending || inputDisabled.value || !fileMode.value || files.value.length >= 4 },
   {
     key: 'plan',
     icon: 'file-text',
@@ -494,7 +557,9 @@ const approvalItems = computed<ComposerMenuItem[]>(() => [
 ])
 
 function onPlusSelect(key: string) {
-  if (key === 'plan') {
+  if (key === 'attach') {
+    fileInput.value?.click()
+  } else if (key === 'plan') {
     if (props.activePlan || compareMode.value || presetId.value === 'plan') return
     if (!props.workspaceBound) {
       emit('choose-workspace')
@@ -664,7 +729,11 @@ function onSend() {
     return
   }
   const content = text.value.trim() || (target ? '继续' : '')
-  if (!content || !sendReady.value || planLocked.value || props.sending || fullAccessWaiting.value || taskSubmitting.value) return
+  if ((!content && !files.value.length) || !sendReady.value || planLocked.value || props.sending || fullAccessWaiting.value || taskSubmitting.value) return
+  if (files.value.length) {
+    emit('send', content, modelRef.value, presetId.value, effectiveReasoningEffort.value, approvalMode.value, files.value.map(item => item.info!.id))
+    return
+  }
   if (fullAccessSelected.value) {
     void sendWithFullAccess(content, target)
     return
@@ -750,6 +819,12 @@ watch(presetId, async (_, _previous, onCleanup) => {
   overflow-wrap: anywhere;
 }
 .plan-hint .w-icon { flex-shrink: 0; color: var(--w-color-warning); }
+.file-hint { flex-wrap: wrap; }
+.file-hint button { border: 0; background: transparent; padding: 0; font: inherit; cursor: pointer; color: var(--w-color-primary); }
+.draft-files { display: flex; flex-wrap: wrap; gap: var(--w-space-2); margin-bottom: var(--w-space-2); max-height: 152px; overflow: auto; }
+.pending-file { display: flex; gap: var(--w-space-2); align-items: center; background: var(--w-color-surface-2); border: 0; border-radius: var(--w-radius-sm); color: var(--w-color-text); padding: var(--w-space-2); max-width: 100%; cursor: pointer; }
+.pending-file span { max-width: 140px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pending-file small { color: var(--w-color-warning); }
 .composer-card {
   max-width: var(--w-chat-max-width);
   margin: 0 auto;

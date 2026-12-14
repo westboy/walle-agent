@@ -233,6 +233,27 @@ test('closing the active project survives late refresh and deleting its active r
   assert.ok(conversations.conversations.every(({ id }) => id !== 'active'))
 })
 
+test('image-only messages send ordered attachment IDs to the selected model and return the receipt', async () => {
+  const { conversations } = setup([row('media')], [])
+  await conversations.loadConversations()
+  const previousWindow = globalThis.window
+  globalThis.window = { setTimeout() {} }
+  const requests = []
+  api.ChatService.SendWithAttachments = async input => {
+    requests.push(input)
+    return { runId: 'media-run', assistantMessageId: 'reply' }
+  }
+  try {
+    const receipt = await conversations.send('', 'account::vision', 'standard', 'high', 'balanced', ['b','a'])
+    assert.equal(receipt.runId, 'media-run')
+    assert.deepEqual(requests, [{conversationId:'media', content:'', modelRef:'account::vision', presetId:'standard',
+      reasoningEffort:'high', approvalMode:'balanced', attachmentIds:['b','a']}])
+  } finally {
+    if (previousWindow === undefined) delete globalThis.window
+    else globalThis.window = previousWindow
+  }
+})
+
 test('send recency, pin and conversation upsert survive list responses', async () => {
   const rows = [row('recent', '', { day: 2 }), row('send')]
   const { conversations } = setup(rows, [])

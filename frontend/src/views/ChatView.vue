@@ -63,7 +63,7 @@
           :stopping="stopping"
           :can-send="!!activeId"
           :conversation-id="activeId"
-          :active-model-ref="activeModelRef"
+          :active-model-ref="selectedModelRef"
           :active-preset-id="activePresetId"
           :approval-mode="convStore.activeApprovalMode"
           :goal-running="hasRunningGoal"
@@ -158,7 +158,7 @@
             :stopping="stopping"
             :can-send="!!activeId"
             :conversation-id="activeId"
-            :active-model-ref="activeModelRef"
+            :active-model-ref="selectedModelRef"
             :active-preset-id="activePresetId"
             :approval-mode="convStore.activeApprovalMode"
             :goal-running="hasRunningGoal"
@@ -590,8 +590,14 @@ function statusLabel(s: CompareSlotState['status']) {
   return s === 'done' ? '已完成' : s === 'error' ? '失败' : s === 'streaming' ? '生成中' : '等待中'
 }
 
-async function onSend(content: string, modelRef: string, presetId: string, reasoningEffort: string, approvalMode: string) {
-  await convStore.send(content, modelRef, presetId, reasoningEffort, approvalMode)
+async function onSend(content: string, modelRef: string, presetId: string, reasoningEffort: string, approvalMode: string, attachmentIds: string[] = []) {
+  const draft = workspaceStore.state
+  const original = draft.composerDraft
+  const result = await convStore.send(content, modelRef, presetId, reasoningEffort, approvalMode, attachmentIds)
+  if (result && attachmentIds.length) {
+    draft.attachments = draft.attachments.filter(item => !item.info || !attachmentIds.includes(item.info.id))
+    if (draft.composerDraft === original) draft.composerDraft = ''
+  }
 }
 
 async function locateTaskSource(task: ConversationTaskDTO): Promise<void> {
@@ -802,9 +808,13 @@ function onChatReferenceClick(event: MouseEvent): void {
 
 // 接力：选中回答落入主会话，并切换主会话模型
 async function onAdopt(slot: CompareSlotState) {
+  const conversationId = activeId.value
   adopting.value = true
   try {
-    if (await convStore.adoptCompare(slot)) message.success('已接力为主对话回答')
+    if (await convStore.adoptCompare(slot)) {
+      if (conversationId) delete composerModels.value[conversationId]
+      message.success('已接力为主对话回答')
+    }
   } finally {
     adopting.value = false
   }

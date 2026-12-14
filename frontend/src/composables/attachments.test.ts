@@ -1,0 +1,62 @@
+import { describe, expect, it, vi } from 'vitest'
+import { ChatService, type AttachmentInfo } from '@/api'
+import { attachmentIssue, stageFile, receiveFiles, type DraftAttachment } from './attachments'
+import { accountModels, draftModel, importModels } from './modelCatalog'
+import { messageDisplayText } from './dialogueLabels'
+
+const stage = vi.hoisted(() => vi.fn())
+vi.mock('@/api', () => ({ ChatService: { StageAttachment: stage, DiscardAttachment: vi.fn() } }))
+const image: AttachmentInfo = { id: 'file', name: '图.png', width: 640, height: 480, mediaType: 'image/png', size: 128 }
+const draft: DraftAttachment = { key: 1, name: image.name, size: image.size, info: image }
+
+describe('对话附件', () => {
+  it('粘贴与拖入接收文件副本，普通文字粘贴由编辑器处理', () => {
+    const file = new File(['sample'], 'screen.png', { type: 'image/png' })
+    const add = vi.fn()
+    const preventDefault = vi.fn()
+    receiveFiles({ clipboardData: { files: [] }, preventDefault }, add)
+    expect(preventDefault).not.toHaveBeenCalled()
+    receiveFiles({ clipboardData: { files: [file] }, preventDefault }, add)
+    receiveFiles({ dataTransfer: { files: [file] }, preventDefault }, add)
+    expect(add.mock.calls).toEqual([[[file]], [[file]]])
+    expect(preventDefault).toHaveBeenCalledTimes(2)
+  })
+  it('数量和总大小超限时不读取文件', async () => {
+    const read = vi.fn()
+    await expect(stageFile([draft, draft, draft, draft], 'c', image, read)).rejects.toThrow('4 个')
+    const large = { ...draft, size: 8 * 1048576 }
+    await expect(stageFile([large, large], 'c', large, read)).rejects.toThrow('20 MiB')
+    expect(read).not.toHaveBeenCalled()
+  })
+  it('已就绪的纯图片可发，能力未知、不支持、未读完和特殊模式都保留草稿', () => {
+    expect(attachmentIssue([draft], 'supported', true)).toBe('')
+    expect(attachmentIssue([draft], 'unknown', true)).toContain('未确认')
+    expect(attachmentIssue([draft], 'unsupported', true)).toContain('不支持图片')
+    expect(attachmentIssue([draft], 'supported', false)).toContain('普通对话')
+    expect(attachmentIssue([{ ...draft, info: undefined }], 'supported', true)).toContain('处理')
+    expect(attachmentIssue([{...draft,info:{...image,width:0,mediaType:'text/plain'}}], 'unsupported', true)).toBe('')
+  })
+  it('读取期间移除时丢弃迟到的附件，保持原会话归属', async () => {
+    const pending = Promise.withResolvers<AttachmentInfo>()
+    stage.mockReturnValueOnce(pending.promise)
+    const list: DraftAttachment[] = []
+    const staging = stageFile(list,'original',image,async ()=>'encoded')
+    await Promise.resolve()
+    expect(list).toHaveLength(1)
+    list.splice(0, 1)
+    pending.resolve(image)
+    await staging
+    expect(list).toHaveLength(0)
+    expect(ChatService.DiscardAttachment).toHaveBeenCalledWith('original',image.id)
+  })
+  it('目录更新不抹掉手动选择，按账号使用服务端的能力判断', () => {
+    const m = {id:'a',name:'A',contextWindow:1000,capabilities:[],imageOverride:'deny'}
+    expect(importModels([draftModel(m)],[{...m,imageOverride:'',inputModalities:['text','image']}])[0].imageOverride).toBe('deny')
+    const account={id:'p',type:'openai-compatible',enabled:true,baseUrl:'',name:'P',models:[m],hasKey:true,isLocal:false}
+    const rows=accountModels([{...account,imageSupport:{a:'unsupported'}},{...account,id:'q',imageSupport:{a:'supported'}}])
+    expect(rows.map(m=>m.imageSupport)).toEqual(['unsupported','supported'])
+  })
+  it('只有附件时导航显示简要描述', () => {
+    expect(messageDisplayText({id:'u',role:'user',status:'done',createdAt:'',runId:'',parts:[],attachments:[image]})).toContain('图片')
+  })
+})

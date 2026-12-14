@@ -19,9 +19,14 @@
         <div v-for="group in groups" :key="group.id" class="group">
           <h4>{{ group.name }}</h4>
           <button v-for="model in group.models" :key="model.ref" type="button" class="choice"
-            :title="model.id" :aria-pressed="model.ref === selected?.ref" @click="choose(model.ref)">
+            :title="model.id" :disabled="requireImage && model.imageSupport !== 'supported'"
+            :aria-pressed="model.ref === selected?.ref" @click="choose(model.ref)">
             <span>{{ model.modelName }}</span>
-            <small v-if="model.contextWindow">{{ tokenLabel(model.contextWindow) }}</small>
+            <small v-if="requireImage && model.imageSupport !== 'supported'">{{ model.imageSupport === 'unsupported' ? '不支持图片' : '图片能力未知' }}</small>
+            <template v-else>
+              <Icon v-if="model.imageSupport === 'supported'" name="file-image" aria-label="支持图片" />
+              <small v-if="model.contextWindow">{{ tokenLabel(model.contextWindow) }}</small>
+            </template>
             <Icon v-if="model.ref === selected?.ref" name="check" />
           </button>
         </div>
@@ -52,14 +57,20 @@ import { computed, ref, watch } from 'vue'
 import { effortLabel, groupModels, tokenLabel, type AccountModel } from '@/composables/modelCatalog'
 import Icon from './Icon.vue'
 
-const props = defineProps<{ models: AccountModel[]; selected?: AccountModel; effort: string; allowEffort: boolean; disabled?: boolean }>()
+const props = defineProps<{ models: AccountModel[]; selected?: AccountModel; effort: string; allowEffort: boolean; disabled?: boolean; requireImage?: boolean }>()
 const emit = defineEmits<{ select: [value: string]; effort: [value: string] }>()
 const open = ref(false)
 const query = ref('')
 const trigger = ref<HTMLButtonElement>()
 const search = ref<HTMLInputElement>()
 const list = ref<HTMLElement>()
-const groups = computed(() => groupModels(props.models, query.value))
+const groups = computed(() => {
+  const models = props.requireImage
+    ? [...props.models].sort((a,b) => Number(b.imageSupport === 'supported') - Number(a.imageSupport === 'supported'))
+    : props.models
+  return groupModels(models, query.value)
+})
+defineExpose({ show: () => { if (!props.disabled) open.value = true } })
 const levels = computed(() => {
   if (!props.allowEffort || !props.selected?.reasoningEfforts.length) return []
   const { reasoningEfforts, reasoningEffort } = props.selected
@@ -82,11 +93,11 @@ function choose(value: string) {
 
 function selectFirst(event: KeyboardEvent) {
   const first = groups.value[0]?.models[0]
-  if (first && !event.isComposing) choose(first.ref)
+  if (first && !event.isComposing && (!props.requireImage || first.imageSupport === 'supported')) choose(first.ref)
 }
 
 function move(direction: number) {
-  const buttons = Array.from(list.value?.querySelectorAll('button') ?? [])
+  const buttons = Array.from(list.value?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)') ?? [])
   const index = buttons.findIndex(button => button === document.activeElement)
   const next = index < 0 && direction < 0 ? buttons.at(-1) : buttons[index + direction]
   const target = next ?? search.value
@@ -119,6 +130,7 @@ button:focus-visible, input[type=range]:focus-visible { outline: 2px solid var(-
 h4 { padding: var(--w-space-2); font-weight: var(--w-font-weight-medium); }
 .choice { width: 100%; text-align: left; padding: var(--w-space-2); }
 .choice span { flex: 1; }
+.choice:disabled { opacity: .6; cursor: not-allowed; }
 .choice[aria-pressed=true] { background: var(--w-color-primary-soft); color: var(--w-color-primary); }
 .empty { text-align: center; padding: var(--w-space-4); }
 .reasoning { padding: var(--w-space-3) var(--w-space-4); border-top: 1px solid var(--w-color-border); }
