@@ -6,6 +6,108 @@
 import { Create as $Create } from "@wailsio/runtime";
 
 /**
+ * CatalogModel 中的每百万 Token 参考价仅用于选型，未知价格与零价分开。
+ */
+export class CatalogModel {
+    "meta": ModelMeta;
+    "inputPrice"?: number | null;
+    "outputPrice"?: number | null;
+
+    /** Creates a new CatalogModel instance. */
+    constructor($$source: Partial<CatalogModel> = {}) {
+        if (!("meta" in $$source)) {
+            this["meta"] = (new ModelMeta());
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new CatalogModel instance from a string or object.
+     */
+    static createFrom($$source: any = {}): CatalogModel {
+        const $$createField0_0 = $$createType0;
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        if ("meta" in $$parsedSource) {
+            $$parsedSource["meta"] = $$createField0_0($$parsedSource["meta"]);
+        }
+        return new CatalogModel($$parsedSource as Partial<CatalogModel>);
+    }
+}
+
+/**
+ * CatalogProvider 使用目录标识区分同一厂商的不同地区和套餐。
+ */
+export class CatalogProvider {
+    "id": string;
+    "name": string;
+    "baseUrl": string;
+    "models": CatalogModel[];
+
+    /** Creates a new CatalogProvider instance. */
+    constructor($$source: Partial<CatalogProvider> = {}) {
+        if (!("id" in $$source)) {
+            this["id"] = "";
+        }
+        if (!("name" in $$source)) {
+            this["name"] = "";
+        }
+        if (!("baseUrl" in $$source)) {
+            this["baseUrl"] = "";
+        }
+        if (!("models" in $$source)) {
+            this["models"] = [];
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new CatalogProvider instance from a string or object.
+     */
+    static createFrom($$source: any = {}): CatalogProvider {
+        const $$createField3_0 = $$createType2;
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        if ("models" in $$parsedSource) {
+            $$parsedSource["models"] = $$createField3_0($$parsedSource["models"]);
+        }
+        return new CatalogProvider($$parsedSource as Partial<CatalogProvider>);
+    }
+}
+
+/**
+ * ModelCatalog 是一次显式同步得到的目录，和用户配置的账号相互独立。
+ */
+export class ModelCatalog {
+    "updatedAt": string;
+    "providers": CatalogProvider[];
+
+    /** Creates a new ModelCatalog instance. */
+    constructor($$source: Partial<ModelCatalog> = {}) {
+        if (!("updatedAt" in $$source)) {
+            this["updatedAt"] = "";
+        }
+        if (!("providers" in $$source)) {
+            this["providers"] = [];
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new ModelCatalog instance from a string or object.
+     */
+    static createFrom($$source: any = {}): ModelCatalog {
+        const $$createField1_0 = $$createType4;
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        if ("providers" in $$parsedSource) {
+            $$parsedSource["providers"] = $$createField1_0($$parsedSource["providers"]);
+        }
+        return new ModelCatalog($$parsedSource as Partial<ModelCatalog>);
+    }
+}
+
+/**
  * ModelMeta 描述一个模型的元信息（上下文长度/能力位/推理强度）。
  */
 export class ModelMeta {
@@ -13,6 +115,7 @@ export class ModelMeta {
     "name": string;
     "contextWindow": number;
     "inputTokenLimit"?: number;
+    "outputTokenLimit"?: number;
 
     /**
      * tools / vision / reasoning
@@ -43,14 +146,14 @@ export class ModelMeta {
      * Creates a new ModelMeta instance from a string or object.
      */
     static createFrom($$source: any = {}): ModelMeta {
-        const $$createField4_0 = $$createType0;
-        const $$createField5_0 = $$createType0;
+        const $$createField5_0 = $$createType5;
+        const $$createField6_0 = $$createType5;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("capabilities" in $$parsedSource) {
-            $$parsedSource["capabilities"] = $$createField4_0($$parsedSource["capabilities"]);
+            $$parsedSource["capabilities"] = $$createField5_0($$parsedSource["capabilities"]);
         }
         if ("reasoningEfforts" in $$parsedSource) {
-            $$parsedSource["reasoningEfforts"] = $$createField5_0($$parsedSource["reasoningEfforts"]);
+            $$parsedSource["reasoningEfforts"] = $$createField6_0($$parsedSource["reasoningEfforts"]);
         }
         return new ModelMeta($$parsedSource as Partial<ModelMeta>);
     }
@@ -95,7 +198,7 @@ export class ProviderTemplate {
      * Creates a new ProviderTemplate instance from a string or object.
      */
     static createFrom($$source: any = {}): ProviderTemplate {
-        const $$createField4_0 = $$createType2;
+        const $$createField4_0 = $$createType6;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("models" in $$parsedSource) {
             $$parsedSource["models"] = $$createField4_0($$parsedSource["models"]);
@@ -105,6 +208,10 @@ export class ProviderTemplate {
 }
 
 // Private type creation functions
-const $$createType0 = $Create.Array($Create.Any);
-const $$createType1 = ModelMeta.createFrom;
+const $$createType0 = ModelMeta.createFrom;
+const $$createType1 = CatalogModel.createFrom;
 const $$createType2 = $Create.Array($$createType1);
+const $$createType3 = CatalogProvider.createFrom;
+const $$createType4 = $Create.Array($$createType3);
+const $$createType5 = $Create.Array($Create.Any);
+const $$createType6 = $Create.Array($$createType0);

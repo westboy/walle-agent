@@ -57,6 +57,7 @@ type ConfigService struct {
 	settings          *storage.SettingsRepo
 	presetRepo        *storage.PresetRepo
 	registry          configProviderRegistry
+	fetchCatalog      func(context.Context) (*provider.ModelCatalog, error)
 	lifecycle         *lifecycle.Manager
 	setProviderKey    func(string, string) error
 	deleteProviderKey func(string) error
@@ -69,7 +70,8 @@ func NewConfigService(repo *storage.ProviderRepo, settings *storage.SettingsRepo
 		manager = managers[0]
 	}
 	return &ConfigService{
-		repo: repo, settings: settings, presetRepo: presetRepo, registry: registry, lifecycle: manager,
+		fetchCatalog: provider.FetchModelCatalog,
+		repo:         repo, settings: settings, presetRepo: presetRepo, registry: registry, lifecycle: manager,
 		setProviderKey: secret.SetProviderKey, deleteProviderKey: secret.DeleteProviderKey,
 	}
 }

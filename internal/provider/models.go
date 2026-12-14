@@ -11,6 +11,7 @@ type ModelMeta struct {
 	Name             string   `json:"name"`
 	ContextWindow    int      `json:"contextWindow"`
 	InputTokenLimit  int      `json:"inputTokenLimit,omitempty"`
+	OutputTokenLimit int      `json:"outputTokenLimit,omitempty"`
 	Capabilities     []string `json:"capabilities"` // tools / vision / reasoning
 	ReasoningEfforts []string `json:"reasoningEfforts,omitempty"`
 	ReasoningEffort  string   `json:"reasoningEffort,omitempty"`
@@ -82,6 +83,8 @@ type ProviderTemplate struct {
 	Description string      `json:"description"`
 }
 
+const openAIBaseURL = "https://api.openai.com/v1"
+
 // Templates 返回内置端点模板（M1：全部为 OpenAI 兼容协议）。
 func Templates() []ProviderTemplate {
 	return []ProviderTemplate{
@@ -108,7 +111,7 @@ func Templates() []ProviderTemplate {
 			},
 		},
 		{
-			Type: "openai-compatible", Name: "OpenAI", BaseURL: "https://api.openai.com/v1", NeedKey: true,
+			Type: "openai-compatible", Name: "OpenAI", BaseURL: openAIBaseURL, NeedKey: true,
 			Description: "OpenAI 官方 API",
 			Models: []ModelMeta{
 				{ID: "gpt-5", Name: "GPT-5", ContextWindow: 200000, Capabilities: []string{"tools", "vision", "reasoning"}, ReasoningEfforts: []string{"low", "medium", "high"}, ReasoningEffort: "medium"},
