@@ -150,8 +150,9 @@
           </template>
         </MessageList>
 
-        <div v-if="hasProvider" ref="composerDockEl" class="composer-dock">
+        <div ref="composerDockEl" class="composer-dock">
           <Composer
+            v-if="hasProvider"
             ref="dockedComposerEl"
             :sending="sending || hasRunningGoal"
             :stopping="stopping"
@@ -181,10 +182,10 @@
               <TaskStatusChip v-else :conversation-id="activeId" />
             </template>
           </Composer>
-          <RunMetricsBar v-bind="footerMetrics" @open-context="workspaceStore.openContext" />
-        </div>
-        <div v-else class="no-provider-card">
-          还没有配置模型 Provider —— <a class="no-provider-link" @click="openSettings('provider')">去设置</a>
+          <RunMetricsBar v-if="hasProvider" v-bind="footerMetrics" @open-context="workspaceStore.openContext" />
+          <div v-else class="no-provider-card">
+            还没有配置模型 Provider —— <a class="no-provider-link" @click="openSettings('provider')">去设置</a>
+          </div>
         </div>
       </template>
 
@@ -871,10 +872,6 @@ onMounted(async () => {
 .composer-dock :deep(.composer) { padding-bottom: 0; }
 .composer-dock :deep(.composer-card) { pointer-events: auto; }
 .composer-dock :deep(.goal-status-chip), .composer-dock :deep(.task-status-chip) { pointer-events: auto; }
-.chat-body.has-messages .no-provider-card {
-  position: absolute; left: 50%; bottom: var(--w-space-4);
-  transform: translateX(-50%); z-index: 4;
-}
 /* 空态：问候 + 输入卡整体垂直居中 */
 .chat-body.is-empty { justify-content: center; padding: var(--w-space-6); gap: var(--w-space-6); }
 .hero {
@@ -898,6 +895,7 @@ onMounted(async () => {
   color: var(--w-color-text-2); font-size: var(--w-font-size-sm);
 }
 .no-provider-link { color: var(--w-color-primary); cursor: pointer; text-decoration: underline; }
+.composer-dock .no-provider-card { margin-top: var(--w-space-3); pointer-events: auto; }
 .error-banner {
   position: absolute; top: var(--w-space-2); left: 50%;
   transform: translateX(-50%); z-index: 6;

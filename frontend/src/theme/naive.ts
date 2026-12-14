@@ -122,7 +122,7 @@ function buildOverrides(): GlobalThemeOverrides {
       optionColorHover: surface2,
     },
     Popover: {
-      color: c('--w-color-surface'),
+      // 普通浮层沿用 common.popoverColor，Tooltip 保留配套的背景与文字色。
       borderRadius: radiusSm,
       padding: '10px 12px',
     },

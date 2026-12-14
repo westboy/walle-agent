@@ -34,7 +34,7 @@
     </div>
     <n-tooltip v-if="showBottomFade" placement="top" :show-arrow="false">
       <template #trigger>
-        <button type="button" class="scroll-latest" aria-label="回到最新" title="回到最新" @click="scrollToLatest">
+        <button type="button" class="scroll-latest" aria-label="回到最新" @click="scrollToLatest">
           <Icon name="chevron-down" aria-hidden="true" />
         </button>
       </template>
@@ -278,8 +278,10 @@ onBeforeUnmount(() => {
 }
 .scroll-latest {
   position: absolute;
-  right: var(--w-space-6);
-  bottom: calc(var(--composer-height, 0px) + var(--w-space-4));
+  inset-inline: 0;
+  margin-inline: auto;
+  /* 输入区高度已包含状态行和顶部的 12px 留白。 */
+  bottom: var(--composer-height, var(--w-space-3));
   z-index: 4;
   display: grid;
   place-items: center;
@@ -292,8 +294,10 @@ onBeforeUnmount(() => {
   color: var(--w-color-text-2);
   box-shadow: var(--w-shadow-pop);
   cursor: pointer;
+  animation: latest-fade-in 150ms ease;
   transition: color 150ms ease, background-color 150ms ease, border-color 150ms ease;
 }
+@keyframes latest-fade-in { from { opacity: 0; } }
 .scroll-latest:hover {
   background: var(--w-color-surface);
   border-color: var(--w-color-primary);
@@ -305,7 +309,7 @@ onBeforeUnmount(() => {
 }
 .scroll-latest .w-icon { width: var(--w-icon-size); height: var(--w-icon-size); }
 @media (prefers-reduced-motion: reduce) {
-  .scroll-latest { transition: none; }
+  .scroll-latest { animation: none; transition: none; }
 }
 .bottom-fade {
   position: absolute;
