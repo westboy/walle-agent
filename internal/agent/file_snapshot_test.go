@@ -19,10 +19,11 @@ import (
 )
 
 func TestRunSnapshotFinalCheck(t *testing.T) {
-	for _, tc := range []struct{ name, command, state string }{
+	for i, tc := range []struct{ name, command, state string }{
 		{"shell changed same file", "echo later>README.v2.md", "conflict"},
 		{"shell verification only", "echo ok", "available"},
 	} {
+		println(i)
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
 			bus, db := newTestEnv(t)
