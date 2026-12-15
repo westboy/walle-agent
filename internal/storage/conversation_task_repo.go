@@ -434,10 +434,11 @@ func claimConversationTask(ctx context.Context, tx *sql.Tx, task *ConversationTa
 		if err != nil {
 			return err
 		}
-		if !firstBinding {
+		if firstBinding {
+			task.WorkspaceMode, task.WorkspacePath, task.WorkspaceIdentity = run.WorkspaceMode, run.WorkspacePath, run.WorkspaceIdentity
+		} else if task.WorkspaceMode == WorkspaceUnbound && task.WorkspacePath == "" && task.WorkspaceIdentity == "" {
 			return ErrTaskConflict
 		}
-		task.WorkspaceMode, task.WorkspacePath, task.WorkspaceIdentity = run.WorkspaceMode, run.WorkspacePath, run.WorkspaceIdentity
 	}
 	var busy bool
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM conversation_tasks WHERE conversation_id = ? AND active_run_id IS NOT NULL)`, run.ConversationID).Scan(&busy); err != nil {

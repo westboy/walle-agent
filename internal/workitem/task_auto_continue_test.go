@@ -33,7 +33,6 @@ func TestTaskAutoContinueDecision(t *testing.T) {
 		{name: "interrupted", status: storage.RunInterrupted, stop: storage.RunStopInterrupted, failure: storage.RunFailureInterrupted, usage: storage.TaskBudgetUsage{Runs: 1}},
 		{name: "unknown effect", status: storage.RunFailed, stop: storage.RunStopUnknownEffect, failure: storage.RunFailureOperationUnknown, usage: storage.TaskBudgetUsage{Runs: 1}},
 		{name: "scope changed", status: storage.RunFailed, stop: storage.RunStopScopeChanged, failure: storage.RunFailureWorkspaceChanged, usage: storage.TaskBudgetUsage{Runs: 1}},
-		{name: "content drift reconciled", status: storage.RunDone, usage: storage.TaskBudgetUsage{Runs: 1}, want: true},
 		{name: "run budget stop", status: storage.RunCancelled, stop: storage.RunStopBudgetExhausted, failure: storage.RunFailureBudgetExhausted, usage: storage.TaskBudgetUsage{Runs: 1}, exhausted: true},
 		{name: "turn budget", status: storage.RunDone, usage: storage.TaskBudgetUsage{Runs: 3}, exhausted: true},
 		{name: "duration budget", status: storage.RunDone, usage: storage.TaskBudgetUsage{Runs: 1, ActiveTime: time.Minute}, exhausted: true},

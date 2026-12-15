@@ -140,6 +140,118 @@ func TestTaskContinuationReconcilesExternalFileChangeBeforeModel(t *testing.T) {
 	}
 }
 
+func TestTaskContinuationWorkspaceIdentityChangeFailsRunBeforeModel(t *testing.T) {
+	ctx := context.Background()
+	bus, db := newTestEnv(t)
+	workspace := initGitRepo(t)
+	conversations := storage.NewConversationRepo(db)
+	conversation := &storage.Conversation{Title: "目录身份硬停止", ModelID: MakeModelRef("p", "m"), WorkspacePath: workspace, WorkspaceMode: storage.WorkspaceBound}
+	if err := conversations.Create(ctx, conversation); err != nil {
+		t.Fatal(err)
+	}
+	manager := workitem.NewManager(storage.NewWorkItemRepo(db, testTaskPolicy()), bus)
+	create, err := builtin.NewTaskCreate(manager)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write, err := builtin.NewFileWrite(workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry := tools.NewRegistry()
+	if err := registry.Register(tools.Entry{Name: "TaskCreate", Risk: tools.RiskLow, Effect: tools.EffectNone, Tool: create}); err != nil {
+		t.Fatal(err)
+	}
+	if err := registry.Register(tools.Entry{Name: "file_write", Risk: tools.RiskHigh, Effect: tools.EffectReported, Tool: write}); err != nil {
+		t.Fatal(err)
+	}
+	runRepo := storage.NewRunRepo(db, testTaskPolicy())
+	taskRepo := storage.NewConversationTaskRepo(db, testTaskPolicy())
+	var models atomic.Int32
+	engine := NewEngine(EngineDeps{
+		Bus: bus, ConvRepo: conversations, MsgRepo: storage.NewMessageRepo(db), RunRepo: runRepo,
+		WorkTasks: manager, TaskRepo: taskRepo, ToolReg: registry, Approval: tools.NewApprovalManager(bus),
+		Workspace: workspace, Resolver: workspacepkg.NewResolver(conversations, workspace),
+		ModelFactory: func(string, string) (model.ToolCallingChatModel, error) {
+			models.Add(1)
+			return &taskAttemptModel{continuation: models.Load() > 1}, nil
+		},
+	})
+	changes, unsubscribe := bus.Subscribe("chat:event")
+	defer unsubscribe()
+	wait := func(done <-chan RunResult) RunResult {
+		t.Helper()
+		deadline := time.After(15 * time.Second)
+		for {
+			select {
+			case result := <-done:
+				return result
+			case value := <-changes:
+				event := value.(events.StreamEvent)
+				if event.Type == events.EventInterrupt {
+					request := event.Payload.(tools.ApprovalRequest)
+					if err := engine.Approval().Resolve(request.ToolCallID, tools.ApprovalDecision{Allow: true}); err != nil {
+						t.Fatal(err)
+					}
+				}
+			case <-deadline:
+				t.Fatal("task run did not finish")
+				return RunResult{}
+			}
+		}
+	}
+	preset := &Preset{ID: "identity-stop", Tools: []string{"TaskCreate", "file_write"}, PermissionMode: tools.PermAuto, MaxIterations: 1}
+	modelRef := MakeModelRef("p", "m")
+	_, _, done, err := engine.RunWithPresetAndOptions(ctx, conversation.ID, "建立目录身份任务", modelRef, preset, RunOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result := wait(done); result.StopReason != storage.RunStopIterationLimit {
+		t.Fatalf("initial result = %+v", result)
+	}
+	tasks, err := taskRepo.List(ctx, conversation.ID)
+	if err != nil || len(tasks) != 1 {
+		t.Fatalf("tasks = %+v, %v", tasks, err)
+	}
+	original := tasks[0]
+	oldPath := workspace + "-replaced"
+	if err := os.Rename(workspace, oldPath); err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(oldPath)
+	if err := os.Mkdir(workspace, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	preset.MaxIterations = 3
+	_, continued, continuedDone, err := engine.RunWithPresetAndOptions(ctx, conversation.ID, "继续", modelRef, preset, RunOptions{
+		TaskContinuation: &RunTaskContinuation{TaskID: original.ID, RequestID: "identity-stop", ExpectedRevision: original.Revision},
+	})
+	if err != nil {
+		t.Fatalf("identity drift was rejected before a Run could finish: %v", err)
+	}
+	if continuedDone == nil || continued.RunID == "" {
+		t.Fatal("identity drift did not produce a terminal Run")
+	}
+	result := wait(continuedDone)
+	if result.Status != storage.StatusError || result.StopReason != storage.RunStopScopeChanged || result.FailureCode != storage.RunFailureWorkspaceChanged {
+		t.Fatalf("identity drift result = %+v", result)
+	}
+	if models.Load() != 1 {
+		t.Fatalf("identity drift dispatched %d model calls", models.Load())
+	}
+	run, err := runRepo.Get(ctx, continued.RunID)
+	if err != nil || run.Status != storage.RunFailed || run.StopReason != storage.RunStopScopeChanged || run.FailureCode != string(storage.RunFailureWorkspaceChanged) {
+		t.Fatalf("persisted identity drift Run = %+v, %v", run, err)
+	}
+	task, err := taskRepo.Get(ctx, conversation.ID, original.ID)
+	if err != nil || task.State != storage.ConversationTaskNeedsReview || task.StopReason != storage.RunStopScopeChanged || task.ActiveRunID != "" {
+		t.Fatalf("identity drift task = %+v, %v", task, err)
+	}
+	if task.WorkspaceMode != original.WorkspaceMode || task.WorkspacePath != original.WorkspacePath || task.WorkspaceIdentity != original.WorkspaceIdentity {
+		t.Fatalf("identity drift replaced the saved task scope: %+v", task)
+	}
+}
+
 func TestInspectTaskWorkspaceReconcilesFileDeletion(t *testing.T) {
 	ctx := context.Background()
 	workspace := t.TempDir()
