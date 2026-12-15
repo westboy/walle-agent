@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -19,6 +20,37 @@ type TaskCheckpointInput struct {
 	OperationIDs   []string
 	BaselineDigest string
 	BaselineJSON   string
+}
+
+// ErrTaskCheckpointValidation marks rejected checkpoint input while remaining compatible with ErrTaskConflict.
+var ErrTaskCheckpointValidation = fmt.Errorf("%w: 检查点输入无效", ErrTaskConflict)
+
+// ValidateTaskCheckpointInput checks checkpoint size and shape before a terminal transaction is started.
+func ValidateTaskCheckpointInput(input TaskCheckpointInput) error {
+	if input.BaselineDigest != "" {
+		if digest, err := hex.DecodeString(input.BaselineDigest); err != nil || len(digest) != 32 {
+			return fmt.Errorf("%w: baseline digest", ErrTaskCheckpointValidation)
+		}
+	}
+	if input.BaselineJSON != "" && (!json.Valid([]byte(input.BaselineJSON)) || len(input.BaselineJSON) > 1<<20) {
+		return fmt.Errorf("%w: baseline JSON", ErrTaskCheckpointValidation)
+	}
+	if strings.TrimSpace(input.Step) == "" || !validTaskEvidence(input.Step, 200) || !validTaskEvidence(input.Summary, 4000) {
+		return fmt.Errorf("%w: step or summary", ErrTaskCheckpointValidation)
+	}
+	receipts := make([]string, 0, len(input.OperationIDs))
+	seen := make(map[string]bool, len(input.OperationIDs))
+	for _, operationID := range input.OperationIDs {
+		if !seen[operationID] {
+			seen[operationID] = true
+			receipts = append(receipts, operationID)
+		}
+	}
+	data, err := json.Marshal(receipts)
+	if err != nil || len(data) > 1<<20 {
+		return fmt.Errorf("%w: operation IDs", ErrTaskCheckpointValidation)
+	}
+	return nil
 }
 
 // TaskCheckpoint is a versioned read boundary for a future attempt.
@@ -159,16 +191,8 @@ func writeTaskCheckpoint(ctx context.Context, tx *sql.Tx, task *ConversationTask
 			inheritedBaseline = true
 		}
 	}
-	if input.BaselineDigest != "" {
-		if digest, err := hex.DecodeString(input.BaselineDigest); err != nil || len(digest) != 32 {
-			return nil, ErrTaskConflict
-		}
-	}
-	if input.BaselineJSON != "" && (!json.Valid([]byte(input.BaselineJSON)) || len(input.BaselineJSON) > 1<<20) {
-		return nil, ErrTaskConflict
-	}
-	if strings.TrimSpace(input.Step) == "" || !validTaskEvidence(input.Step, 200) || !validTaskEvidence(input.Summary, 4000) {
-		return nil, ErrTaskConflict
+	if err := ValidateTaskCheckpointInput(input); err != nil {
+		return nil, err
 	}
 	receipts := make([]string, 0, len(input.OperationIDs))
 	seen := make(map[string]bool, len(input.OperationIDs))
@@ -191,10 +215,7 @@ func writeTaskCheckpoint(ctx context.Context, tx *sql.Tx, task *ConversationTask
 	}
 	data, err := json.Marshal(receipts)
 	if err != nil {
-		return nil, err
-	}
-	if len(data) > 1<<20 {
-		return nil, ErrTaskConflict
+		return nil, fmt.Errorf("%w: operation IDs", ErrTaskCheckpointValidation)
 	}
 	checkpoint := &TaskCheckpoint{ID: uuid.NewString(), TaskID: task.ID, RunID: runID, Step: input.Step, Summary: input.Summary,
 		OperationIDs: receipts, BaselineDigest: input.BaselineDigest, BaselineJSON: input.BaselineJSON, TaskRevision: task.Revision, CreatedAt: now}
