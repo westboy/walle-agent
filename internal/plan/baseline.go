@@ -19,6 +19,13 @@ import (
 	"walle-agent/internal/gitdiff"
 )
 
+var (
+	// ErrBaselineTemporary marks capture failures that can succeed after the workspace is repaired or retried.
+	ErrBaselineTemporary = errors.New("工作区基线暂时无法采集")
+	// ErrBaselineUnsafe marks symbolic links and special files that must not enter a task baseline.
+	ErrBaselineUnsafe = errors.New("工作区基线包含不安全或特殊文件")
+)
+
 // Baseline 是计划相关路径在生成时的只读快照。
 type Baseline struct {
 	Version       int             `json:"version"`
@@ -253,8 +260,11 @@ func captureWorktree(root *os.Root, relative string) (*FileState, error) {
 	if err != nil {
 		return nil, err
 	}
+	if info.IsDir() {
+		return &FileState{Exists: true, Type: "directory"}, nil
+	}
 	if !info.Mode().IsRegular() {
-		return nil, fmt.Errorf("unsupported file type %s; use a regular file path", info.Mode().Type())
+		return nil, fmt.Errorf("%w: unsupported file type %s; use a regular file path", ErrBaselineUnsafe, info.Mode().Type())
 	}
 	file, err := root.Open(relative)
 	if err != nil {
@@ -276,7 +286,7 @@ func captureIndex(ctx context.Context, gitRoot, gitPath string) (*FileState, err
 	}
 	records := strings.Split(strings.TrimSuffix(string(raw), "\x00"), "\x00")
 	if len(records) != 1 {
-		return nil, fmt.Errorf("unmerged or ambiguous index entry")
+		return nil, fmt.Errorf("%w: unmerged or ambiguous index entry", ErrBaselineTemporary)
 	}
 	meta := records[0]
 	if index := strings.IndexByte(meta, '\t'); index >= 0 {
@@ -284,16 +294,16 @@ func captureIndex(ctx context.Context, gitRoot, gitPath string) (*FileState, err
 	}
 	fields := strings.Fields(meta)
 	if len(fields) != 3 || fields[2] != "0" {
-		return nil, fmt.Errorf("unmerged or invalid index entry")
+		return nil, fmt.Errorf("%w: unmerged or invalid index entry", ErrBaselineTemporary)
 	}
 	switch fields[0] {
 	case "100644", "100755":
 	case "120000":
-		return nil, fmt.Errorf("symbolic links are not supported in plan baselines")
+		return nil, fmt.Errorf("%w: symbolic links are not supported in plan baselines", ErrBaselineUnsafe)
 	case "160000":
-		return nil, fmt.Errorf("submodules are not supported in plan baselines")
+		return nil, fmt.Errorf("%w: submodules are not supported in plan baselines", ErrBaselineUnsafe)
 	default:
-		return nil, fmt.Errorf("unsupported git index mode %s", fields[0])
+		return nil, fmt.Errorf("%w: unsupported git index mode %s", ErrBaselineTemporary, fields[0])
 	}
 	hash, size, err := hashGitBlob(ctx, gitRoot, fields[1])
 	if err != nil {
@@ -455,7 +465,7 @@ func lstatRelative(root *os.Root, relative string) (os.FileInfo, error) {
 			return nil, err
 		}
 		if info.Mode()&os.ModeSymlink != 0 {
-			return nil, fmt.Errorf("symbolic links are not supported in plan baselines")
+			return nil, fmt.Errorf("%w: symbolic links are not supported in plan baselines", ErrBaselineUnsafe)
 		}
 	}
 	return root.Lstat(path.Clean(relative))

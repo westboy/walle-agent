@@ -58,6 +58,14 @@ func TestClassifyTaskFailureUsesProviderCategories(t *testing.T) {
 	}
 }
 
+func TestClassifyTaskFailureTreatsWorkspaceInspectionTimeoutAsTemporary(t *testing.T) {
+	err := fmt.Errorf("%w: %w", errTaskWorkspaceInspection, context.DeadlineExceeded)
+	stop, code := classifyTaskFailure("task_context", err, false)
+	if stop != storage.RunStopTemporaryFailure || code != storage.RunFailureWorkspaceInspection || code == storage.RunFailureWorkspaceChanged {
+		t.Fatalf("workspace inspection timeout = %s/%s", stop, code)
+	}
+}
+
 func TestClassifyTaskFailurePreservesDomainStops(t *testing.T) {
 	stop, code := classifyTaskFailure("task_context", errTaskScopeChanged, false)
 	if stop != storage.RunStopScopeChanged || code != storage.RunFailureWorkspaceChanged {

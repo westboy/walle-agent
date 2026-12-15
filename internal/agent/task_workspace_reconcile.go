@@ -91,10 +91,7 @@ func (e *Engine) inspectTaskWorkspace(ctx context.Context, conversationID, works
 	}
 	baseline, digest, baselineJSON, err := captureTaskBaseline(ctx, workspace, facts.Checkpoint.OperationIDs, facts.Operations)
 	if err != nil {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return result, ctxErr
-		}
-		return result, fmt.Errorf("%w: %w", errTaskScopeChanged, err)
+		return result, taskBaselineCaptureError(ctx, err)
 	}
 	if facts.Checkpoint.BaselineDigest != "" && facts.Checkpoint.BaselineDigest != digest {
 		if facts.Checkpoint.BaselineJSON == "" {
@@ -128,6 +125,9 @@ func inspectTaskFile(ctx context.Context, root *os.Root, path, expected string) 
 		return storage.TaskWorkspaceChange{}, false, fmt.Errorf("%w: %w", errTaskScopeChanged, err)
 	}
 	if !before.Mode().IsRegular() {
+		if before.IsDir() {
+			return storage.TaskWorkspaceChange{Kind: "file_type_changed", Path: path}, false, nil
+		}
 		return storage.TaskWorkspaceChange{}, false, errTaskScopeChanged
 	}
 	file, err := root.Open(path)
@@ -158,6 +158,16 @@ func inspectTaskFile(ctx context.Context, root *os.Root, path, expected string) 
 		return storage.TaskWorkspaceChange{}, true, nil
 	}
 	return storage.TaskWorkspaceChange{Kind: "file_modified", Path: path, BeforeHash: expected, AfterHash: actual}, false, nil
+}
+
+func taskBaselineCaptureError(ctx context.Context, err error) error {
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return ctxErr
+	}
+	if errors.Is(err, os.ErrPermission) || errors.Is(err, plan.ErrBaselineUnsafe) {
+		return fmt.Errorf("%w: %w", errTaskScopeChanged, err)
+	}
+	return fmt.Errorf("%w: %w", errTaskWorkspaceInspection, err)
 }
 
 func taskBaselineChanges(changes []plan.Change) []storage.TaskWorkspaceChange {

@@ -479,6 +479,7 @@ func (e *Engine) run(ctx context.Context, conversationID, content, modelRef, pre
 		options.AllowTitleSummary = e.titleSummaryEnabled(ctx)
 	}
 	workspaceExplicit := options.WorkspaceOverride || options.Workspace != ""
+	var workspaceErr error
 	switch {
 	case options.WorkspaceOverride:
 		if options.Workspace == "" {
@@ -488,7 +489,8 @@ func (e *Engine) run(ctx context.Context, conversationID, content, modelRef, pre
 		}
 		canonical, _, err := workspacepkg.CanonicalizeDirectory(options.Workspace)
 		if err != nil {
-			return nil, nil, nil, err
+			workspaceErr = err
+			break
 		}
 		options.Workspace = canonical
 		options.WorkspaceBound = true
@@ -496,7 +498,8 @@ func (e *Engine) run(ctx context.Context, conversationID, content, modelRef, pre
 	case options.Workspace != "":
 		canonical, _, err := workspacepkg.CanonicalizeDirectory(options.Workspace)
 		if err != nil {
-			return nil, nil, nil, err
+			workspaceErr = err
+			break
 		}
 		options.Workspace = canonical
 		options.WorkspaceBound = true
@@ -504,7 +507,8 @@ func (e *Engine) run(ctx context.Context, conversationID, content, modelRef, pre
 	case e.resolver != nil:
 		effective, err := e.resolver.Resolve(ctx, conversationID)
 		if err != nil {
-			return nil, nil, nil, err
+			workspaceErr = err
+			break
 		}
 		options.Workspace = effective.Path
 		options.WorkspaceBound = effective.Mode != storage.WorkspaceUnbound
@@ -517,50 +521,75 @@ func (e *Engine) run(ctx context.Context, conversationID, content, modelRef, pre
 		if e.workspace != "" {
 			canonical, _, err := workspacepkg.CanonicalizeDirectory(e.workspace)
 			if err != nil {
-				return nil, nil, nil, err
+				workspaceErr = err
+				break
 			}
 			options.Workspace = canonical
 			options.WorkspaceMode = storage.WorkspaceLegacy
 		}
 	}
-	options.ValidateWorkspace = func(validateCtx context.Context) error {
-		if workspaceExplicit {
-			if !options.WorkspaceBound {
+	deferWorkspaceAdmission := func() bool {
+		if options.TaskContinuation == nil || options.fullAccess != nil || e.taskRepo == nil {
+			return false
+		}
+		task, err := e.savedTaskWorkspace(ctx, conversationID, options.TaskContinuation)
+		if err != nil {
+			return false
+		}
+		options.Workspace = task.WorkspacePath
+		options.WorkspaceBound = task.WorkspaceMode != storage.WorkspaceUnbound
+		options.WorkspaceMode = task.WorkspaceMode
+		options.ProjectID = task.ProjectID
+		options.workspaceIdentity = task.WorkspaceIdentity
+		options.ValidateWorkspace = nil
+		return true
+	}
+	if workspaceErr != nil {
+		if !deferWorkspaceAdmission() {
+			return nil, nil, nil, workspaceErr
+		}
+	} else {
+		options.ValidateWorkspace = func(validateCtx context.Context) error {
+			if workspaceExplicit {
+				if !options.WorkspaceBound {
+					return nil
+				}
+				canonical, _, err := workspacepkg.CanonicalizeDirectory(options.Workspace)
+				if err != nil {
+					return err
+				}
+				if canonical != options.Workspace {
+					return fmt.Errorf("workspace changed during run")
+				}
 				return nil
 			}
-			canonical, _, err := workspacepkg.CanonicalizeDirectory(options.Workspace)
-			if err != nil {
-				return err
+			if e.resolver != nil {
+				effective, err := e.resolver.Resolve(validateCtx, conversationID)
+				if err != nil {
+					return err
+				}
+				if effective.Mode != options.WorkspaceMode || effective.Path != options.Workspace {
+					return fmt.Errorf("conversation workspace changed during run")
+				}
+				return nil
 			}
-			if canonical != options.Workspace {
-				return fmt.Errorf("workspace changed during run")
+			if options.WorkspaceBound {
+				canonical, _, err := workspacepkg.CanonicalizeDirectory(options.Workspace)
+				if err != nil {
+					return err
+				}
+				if canonical != options.Workspace {
+					return fmt.Errorf("workspace changed during run")
+				}
 			}
 			return nil
 		}
-		if e.resolver != nil {
-			effective, err := e.resolver.Resolve(validateCtx, conversationID)
-			if err != nil {
-				return err
+		if e.workTasks != nil && (managesConversationTask(options) || options.PlanID != "") {
+			if err := prepareTaskDirectory(&options); err != nil {
+				if !deferWorkspaceAdmission() {
+					return nil, nil, nil, err
+				}
 			}
-			if effective.Mode != options.WorkspaceMode || effective.Path != options.Workspace {
-				return fmt.Errorf("conversation workspace changed during run")
-			}
-			return nil
-		}
-		if options.WorkspaceBound {
-			canonical, _, err := workspacepkg.CanonicalizeDirectory(options.Workspace)
-			if err != nil {
-				return err
-			}
-			if canonical != options.Workspace {
-				return fmt.Errorf("workspace changed during run")
-			}
-		}
-		return nil
-	}
-	if e.workTasks != nil && (managesConversationTask(options) || options.PlanID != "") {
-		if err := prepareTaskDirectory(&options); err != nil {
-			return nil, nil, nil, err
 		}
 	}
 	if preset == nil {
@@ -630,6 +659,13 @@ func (e *Engine) run(ctx context.Context, conversationID, content, modelRef, pre
 		return prepared.UserMessage, prepared.AssistantMessage, nil, nil
 	}
 	return e.startPrepared(ctx, op, prepared, release, &started)
+}
+
+func (e *Engine) savedTaskWorkspace(ctx context.Context, conversationID string, continuation *RunTaskContinuation) (*storage.ConversationTask, error) {
+	if continuation.TaskID != "" {
+		return e.taskRepo.Get(ctx, conversationID, continuation.TaskID)
+	}
+	return e.taskRepo.GetByLegacyRun(ctx, conversationID, continuation.LegacyRunID)
 }
 
 func (e *Engine) prepareRun(ctx context.Context, runID string, conv *storage.Conversation, content, modelRef, providerID, modelID string, preset *Preset, options RunOptions) (*PreparedRun, error) {
@@ -1030,7 +1066,7 @@ func (e *Engine) runADK(
 				input.UsageMetricsRevision = new(int64)
 			}
 			if e.workTasks != nil && managesConversationTask(options) {
-				if input.StopReason != storage.RunStopScopeChanged && input.StopReason != storage.RunStopUnknownEffect {
+				if input.StopReason != storage.RunStopScopeChanged && input.StopReason != storage.RunStopUnknownEffect && result.FailureCode != storage.RunFailureWorkspaceInspection {
 					checkpoint, err := e.buildTaskCheckpoint(bgCtx, options.Workspace, conv.ID, runID)
 					if err != nil {
 						input.TaskCheckpointUnavailable = true

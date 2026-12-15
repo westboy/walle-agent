@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -20,6 +22,7 @@ import (
 	workspacepkg "walle-agent/internal/workspace"
 
 	"github.com/cloudwego/eino/components/model"
+	"github.com/cloudwego/eino/schema"
 )
 
 func TestTaskContinuationReconcilesExternalFileChangeBeforeModel(t *testing.T) {
@@ -252,6 +255,116 @@ func TestTaskContinuationWorkspaceIdentityChangeFailsRunBeforeModel(t *testing.T
 	}
 }
 
+func TestTaskContinuationInvalidRootFailsRunBeforeModel(t *testing.T) {
+	for _, scenario := range []string{"deleted", "replaced_by_file", "inaccessible_parent"} {
+		t.Run(scenario, func(t *testing.T) {
+			ctx := context.Background()
+			bus, db := newTestEnv(t)
+			parent := t.TempDir()
+			workspace := filepath.Join(parent, "workspace")
+			if err := os.Mkdir(workspace, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			conversations := storage.NewConversationRepo(db)
+			conversation := &storage.Conversation{Title: "失效目录终态", ModelID: MakeModelRef("p", "m"), WorkspacePath: workspace, WorkspaceMode: storage.WorkspaceBound}
+			if err := conversations.Create(ctx, conversation); err != nil {
+				t.Fatal(err)
+			}
+			manager := workitem.NewManager(storage.NewWorkItemRepo(db, testTaskPolicy()), bus)
+			create, err := builtin.NewTaskCreate(manager)
+			if err != nil {
+				t.Fatal(err)
+			}
+			registry := tools.NewRegistry()
+			if err := registry.Register(tools.Entry{Name: "TaskCreate", Risk: tools.RiskLow, Effect: tools.EffectNone, Tool: create}); err != nil {
+				t.Fatal(err)
+			}
+			runRepo := storage.NewRunRepo(db, testTaskPolicy())
+			taskRepo := storage.NewConversationTaskRepo(db, testTaskPolicy())
+			var models atomic.Int32
+			engine := NewEngine(EngineDeps{
+				Bus: bus, ConvRepo: conversations, MsgRepo: storage.NewMessageRepo(db), RunRepo: runRepo,
+				WorkTasks: manager, TaskRepo: taskRepo, ToolReg: registry, Approval: tools.NewApprovalManager(bus),
+				Workspace: workspace, Resolver: workspacepkg.NewResolver(conversations, workspace),
+				ModelFactory: func(string, string) (model.ToolCallingChatModel, error) {
+					models.Add(1)
+					return &autoTaskModel{script: func(_ context.Context, turn int) (*schema.Message, error) {
+						if turn == 1 {
+							return autoTaskToolCall("create", "TaskCreate", `{"subject":"目录失效后保留任务"}`), nil
+						}
+						return schema.AssistantMessage("不应调用模型。", nil), nil
+					}}, nil
+				},
+			})
+			preset := &Preset{ID: "invalid-root", Tools: []string{"TaskCreate"}, PermissionMode: tools.PermAuto, MaxIterations: 1}
+			modelRef := MakeModelRef("p", "m")
+			_, original, done, err := engine.RunWithPresetAndOptions(ctx, conversation.ID, "建立任务", modelRef, preset, RunOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result := waitAutoTaskResult(t, done); result.StopReason != storage.RunStopIterationLimit {
+				t.Fatalf("initial result = %+v", result)
+			}
+			tasks, err := taskRepo.List(ctx, conversation.ID)
+			if err != nil || len(tasks) != 1 {
+				t.Fatalf("tasks = %+v, %v", tasks, err)
+			}
+			task := tasks[0]
+			switch scenario {
+			case "deleted":
+				if err := os.RemoveAll(workspace); err != nil {
+					t.Fatal(err)
+				}
+			case "replaced_by_file":
+				if err := os.RemoveAll(workspace); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(workspace, []byte("not a directory"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			case "inaccessible_parent":
+				if err := os.RemoveAll(workspace); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.RemoveAll(parent); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(parent, []byte("not a directory"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			preset.MaxIterations = 3
+			_, continued, continuedDone, err := engine.RunWithPresetAndOptions(ctx, conversation.ID, "继续", modelRef, preset, RunOptions{
+				TaskContinuation: &RunTaskContinuation{TaskID: task.ID, RequestID: "invalid-root-" + scenario, ExpectedRevision: task.Revision},
+			})
+			if err != nil {
+				t.Fatalf("invalid root did not produce a terminal Run: %v", err)
+			}
+			if continuedDone == nil || continued.RunID == "" || continued.RunID == original.RunID {
+				t.Fatalf("invalid root continuation = %+v", continued)
+			}
+			result := waitAutoTaskResult(t, continuedDone)
+			if result.Status != storage.StatusError || result.StopReason != storage.RunStopScopeChanged || result.FailureCode != storage.RunFailureWorkspaceChanged {
+				t.Fatalf("invalid root result = %+v", result)
+			}
+			if models.Load() != 1 {
+				t.Fatalf("invalid root dispatched %d model calls", models.Load())
+			}
+			run, err := runRepo.Get(ctx, continued.RunID)
+			if err != nil || run.Status != storage.RunFailed || run.StopReason != storage.RunStopScopeChanged || run.FailureCode != string(storage.RunFailureWorkspaceChanged) {
+				t.Fatalf("persisted invalid root Run = %+v, %v", run, err)
+			}
+			stored, err := taskRepo.Get(ctx, conversation.ID, task.ID)
+			if err != nil || stored.State != storage.ConversationTaskNeedsReview || stored.StopReason != storage.RunStopScopeChanged || stored.ActiveRunID != "" {
+				t.Fatalf("invalid root task = %+v, %v", stored, err)
+			}
+			if stored.WorkspacePath != task.WorkspacePath || stored.WorkspaceMode != task.WorkspaceMode || stored.WorkspaceIdentity != task.WorkspaceIdentity {
+				t.Fatalf("invalid root replaced saved scope: %+v", stored)
+			}
+		})
+	}
+}
+
 func TestInspectTaskWorkspaceReconcilesFileDeletion(t *testing.T) {
 	ctx := context.Background()
 	workspace := t.TempDir()
@@ -313,7 +426,7 @@ func TestInspectTaskWorkspaceRejectsDirectoryIdentityChange(t *testing.T) {
 	}
 }
 
-func TestInspectTaskWorkspaceRejectsEvidenceTypeChange(t *testing.T) {
+func TestInspectTaskWorkspaceReconcilesEvidenceDirectoryChange(t *testing.T) {
 	ctx := context.Background()
 	workspace := t.TempDir()
 	path := filepath.Join(workspace, "receipt.txt")
@@ -353,9 +466,61 @@ func TestInspectTaskWorkspaceRejectsEvidenceTypeChange(t *testing.T) {
 	if err := os.Mkdir(path, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	inspection, err := (&Engine{}).inspectTaskWorkspace(ctx, "", workspace, facts)
+	if err != nil {
+		t.Fatalf("directory replacement must be recoverable: %v", err)
+	}
+	if len(inspection.Changes) == 0 || inspection.Changes[0].Kind != "file_type_changed" || inspection.Changes[0].Path != "receipt.txt" || inspection.Changes[0].OperationID != operation.ID {
+		t.Fatalf("directory replacement changes = %+v", inspection.Changes)
+	}
+	if len(inspection.StaleOperationIDs) != 1 || inspection.StaleOperationIDs[0] != operation.ID {
+		t.Fatalf("directory replacement stale operations = %+v", inspection.StaleOperationIDs)
+	}
+}
+
+func TestInspectTaskWorkspaceRejectsEvidenceSymlink(t *testing.T) {
+	ctx := context.Background()
+	workspace := t.TempDir()
+	path := filepath.Join(workspace, "receipt.txt")
+	if err := os.WriteFile(path, []byte("known result"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest, err := taskFileDigest(file)
+	_ = file.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	evidence, err := json.Marshal(tools.EffectEvidence{Path: "receipt.txt", SHA256: digest})
+	if err != nil {
+		t.Fatal(err)
+	}
+	operation := storage.TaskOperation{ID: "operation", Status: storage.TaskOperationSucceeded, Evidence: string(evidence)}
+	_, baselineDigest, baselineJSON, err := captureTaskBaseline(ctx, workspace, []string{operation.ID}, []storage.TaskOperation{operation})
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity, err := TaskWorkspaceIdentity(workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	facts := &storage.TaskResumeFacts{
+		Task:       &storage.ConversationTask{WorkspaceIdentity: identity},
+		Checkpoint: &storage.TaskCheckpoint{OperationIDs: []string{operation.ID}, BaselineDigest: baselineDigest, BaselineJSON: baselineJSON},
+		Operations: []storage.TaskOperation{operation},
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("missing.txt", path); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
 	_, err = (&Engine{}).inspectTaskWorkspace(ctx, "", workspace, facts)
 	if !errors.Is(err, errTaskScopeChanged) {
-		t.Fatalf("evidence type change error = %v", err)
+		t.Fatalf("symlink replacement error = %v", err)
 	}
 }
 
@@ -473,6 +638,133 @@ func TestUniqueTaskWorkspaceChangesRespectsPlatformCaseSensitivity(t *testing.T)
 	if len(got) != want {
 		t.Fatalf("case-distinct changes = %d, want %d on %s", len(got), want, runtime.GOOS)
 	}
+}
+
+func TestTaskContinuationUnmergedIndexFailsTemporarilyBeforeModel(t *testing.T) {
+	ctx := context.Background()
+	bus, db := newTestEnv(t)
+	workspace := initGitRepo(t)
+	identity, err := TaskWorkspaceIdentity(workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conversations := storage.NewConversationRepo(db)
+	conversation := &storage.Conversation{Title: "暂存区冲突", ModelID: MakeModelRef("p", "m"), WorkspacePath: workspace, WorkspaceMode: storage.WorkspaceBound}
+	if err := conversations.Create(ctx, conversation); err != nil {
+		t.Fatal(err)
+	}
+	runRepo := storage.NewRunRepo(db, testTaskPolicy())
+	taskRepo := storage.NewConversationTaskRepo(db, testTaskPolicy())
+	workItems := storage.NewWorkItemRepo(db, testTaskPolicy())
+	prepared, err := runRepo.Prepare(ctx, storage.PrepareRunInput{
+		ConversationID: conversation.ID, Content: "建立暂存区检查任务", ModelRef: MakeModelRef("p", "m"), PresetID: "standard",
+		WorkspacePath: workspace, WorkspaceMode: storage.WorkspaceBound, WorkspaceIdentity: identity,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	item := &storage.WorkItem{ConversationID: conversation.ID, RunID: prepared.Run.ID, Subject: "保留文件回执", Status: storage.WorkItemInProgress}
+	if err := workItems.CreateForExecution(ctx, item); err != nil {
+		t.Fatal(err)
+	}
+	operation, err := workItems.BeginOperation(ctx, storage.TaskOperationInput{
+		ConversationID: conversation.ID, RunID: prepared.Run.ID, OperationKey: "file:README.md",
+		ToolName: "file_write", ToolIdentity: "builtin:file_write", Scope: workspace,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(workspace, "README.md")
+	file, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest, err := taskFileDigest(file)
+	_ = file.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	evidence, err := json.Marshal(tools.EffectEvidence{Path: "README.md", SHA256: digest})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := workItems.FinishOperation(ctx, storage.FinishTaskOperationInput{
+		ConversationID: conversation.ID, RunID: prepared.Run.ID, OperationID: operation.ID,
+		Status: storage.TaskOperationSucceeded, Evidence: string(evidence),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	view, err := taskRepo.GetView(ctx, conversation.ID, operation.TaskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, baselineDigest, baselineJSON, err := captureTaskBaseline(ctx, workspace, []string{operation.ID}, view.Operations)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := runRepo.Finish(ctx, storage.FinishRunInput{
+		RunID: prepared.Run.ID, ConversationID: conversation.ID, AssistantMessageID: prepared.AssistantMessage.ID,
+		MessageStatus: storage.StatusError, StopReason: storage.RunStopIterationLimit,
+		Checkpoint: &storage.TaskCheckpointInput{Step: "attempt_finished", Summary: "已保存文件回执", OperationIDs: []string{operation.ID}, BaselineDigest: baselineDigest, BaselineJSON: baselineJSON},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	task, err := taskRepo.Get(ctx, conversation.ID, operation.TaskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := gitTestOutput(t, workspace, "", "rev-parse", "HEAD:README.md")
+	ours := gitTestOutput(t, workspace, "ours", "hash-object", "-w", "--stdin")
+	theirs := gitTestOutput(t, workspace, "theirs", "hash-object", "-w", "--stdin")
+	gitTestOutput(t, workspace, fmt.Sprintf("100644 %s 1\tREADME.md\n100644 %s 2\tREADME.md\n100644 %s 3\tREADME.md\n", base, ours, theirs), "update-index", "--index-info")
+	if unmerged := gitTestOutput(t, workspace, "", "ls-files", "--unmerged", "README.md"); !strings.Contains(unmerged, "README.md") {
+		t.Fatalf("fixture did not create an unmerged index: %q", unmerged)
+	}
+	var models atomic.Int32
+	engine := NewEngine(EngineDeps{
+		Bus: bus, ConvRepo: conversations, MsgRepo: storage.NewMessageRepo(db), RunRepo: runRepo,
+		WorkTasks: workitem.NewManager(workItems, bus), TaskRepo: taskRepo, ToolReg: tools.NewRegistry(), Approval: tools.NewApprovalManager(bus),
+		Workspace: workspace, Resolver: workspacepkg.NewResolver(conversations, workspace),
+		ModelFactory: func(string, string) (model.ToolCallingChatModel, error) {
+			models.Add(1)
+			return &autoTaskModel{script: func(context.Context, int) (*schema.Message, error) {
+				return schema.AssistantMessage("不应调用模型。", nil), nil
+			}}, nil
+		},
+	})
+	preset := &Preset{ID: "unmerged-index", Tools: []string{}, PermissionMode: tools.PermAuto, MaxIterations: 1}
+	_, continued, done, err := engine.RunWithPresetAndOptions(ctx, conversation.ID, "继续", MakeModelRef("p", "m"), preset, RunOptions{
+		TaskContinuation: &RunTaskContinuation{TaskID: task.ID, RequestID: "unmerged-index", ExpectedRevision: task.Revision},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := waitAutoTaskResult(t, done)
+	if result.Status != storage.StatusError || result.StopReason != storage.RunStopTemporaryFailure || result.FailureCode != storage.RunFailureWorkspaceInspection {
+		t.Fatalf("unmerged index result = %+v", result)
+	}
+	if result.FailureCode == storage.RunFailureWorkspaceChanged || models.Load() != 0 {
+		t.Fatalf("unmerged index classification = %s, model calls = %d", result.FailureCode, models.Load())
+	}
+	run, err := runRepo.Get(ctx, continued.RunID)
+	if err != nil || run.Status != storage.RunFailed || run.StopReason != storage.RunStopTemporaryFailure || run.FailureCode != string(storage.RunFailureWorkspaceInspection) {
+		t.Fatalf("persisted unmerged index Run = %+v, %v", run, err)
+	}
+	stored, err := taskRepo.Get(ctx, conversation.ID, task.ID)
+	if err != nil || stored.State != storage.ConversationTaskReady || stored.StopReason != storage.RunStopTemporaryFailure {
+		t.Fatalf("unmerged index task = %+v, %v", stored, err)
+	}
+}
+
+func gitTestOutput(t *testing.T, dir, input string, args ...string) string {
+	t.Helper()
+	command := exec.Command("git", append([]string{"-C", dir}, args...)...)
+	command.Stdin = strings.NewReader(input)
+	output, err := command.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, output)
+	}
+	return strings.TrimSpace(string(output))
 }
 
 func TestInspectTaskFilePreservesFilesystemErrorChain(t *testing.T) {

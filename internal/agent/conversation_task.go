@@ -68,7 +68,10 @@ func managesConversationTask(options RunOptions) bool {
 		options.Source == storage.RunSourcePlanImplementation || options.Source == storage.RunSourceGoal)
 }
 
-var errTaskScopeChanged = tools.ErrOperationScope
+var (
+	errTaskScopeChanged        = tools.ErrOperationScope
+	errTaskWorkspaceInspection = errors.New("任务工作区检查暂时失败")
+)
 
 func prepareTaskDirectory(options *RunOptions) error {
 	path := options.Workspace
@@ -154,6 +157,8 @@ func classifyTaskFailure(code string, err error, goalBudget bool) (storage.RunSt
 		return storage.RunStopTemporaryFailure, storage.RunFailureContextSummary
 	case goalBudget && errors.Is(err, context.DeadlineExceeded):
 		return storage.RunStopBudgetExhausted, storage.RunFailureBudgetExhausted
+	case errors.Is(err, errTaskWorkspaceInspection):
+		return storage.RunStopTemporaryFailure, storage.RunFailureWorkspaceInspection
 	case errors.Is(err, context.DeadlineExceeded):
 		return storage.RunStopTemporaryFailure, storage.RunFailureProviderTimeout
 	case errors.Is(err, errTaskScopeChanged):
@@ -370,9 +375,7 @@ func (e *Engine) buildTaskCheckpoint(ctx context.Context, workspace, conversatio
 		case storage.TaskOperationRetryAuthorized:
 			continue
 		}
-		if len(checkpoint.OperationIDs) < 128 {
-			checkpoint.OperationIDs = append(checkpoint.OperationIDs, operation.ID)
-		}
+		checkpoint.OperationIDs = append(checkpoint.OperationIDs, operation.ID)
 	}
 	if workspace == "" {
 		return checkpoint, nil
@@ -426,6 +429,8 @@ func taskWorkspaceChangeLabel(kind string) string {
 		return "内容已变化"
 	case "file_deleted", "file":
 		return "文件状态已变化"
+	case "file_type_changed":
+		return "文件类型已变化"
 	case "index":
 		return "暂存区已变化"
 	case "untracked":
