@@ -119,36 +119,27 @@ func (e *Engine) RecheckTaskWorkspace(ctx context.Context, conversationID, taskI
 	if task.State != storage.ConversationTaskNeedsReview || task.StopReason != storage.RunStopScopeChanged || task.Revision != expectedRevision || task.ActiveRunID != "" {
 		return nil, storage.ErrTaskConflict
 	}
-	current, err := e.resolver.Resolve(ctx, conversationID)
-	if err != nil || task.ProjectID != current.ProjectID || task.WorkspaceMode != current.Mode || task.WorkspacePath != current.Path {
-		return nil, errTaskScopeChanged
+	facts := &storage.TaskResumeFacts{Task: task, Items: view.Items, Operations: view.Operations}
+	if task.CheckpointID != "" {
+		facts.Checkpoint, err = e.taskRepo.GetCheckpoint(ctx, conversationID, taskID, task.CheckpointID)
+		if err != nil {
+			return nil, err
+		}
 	}
-	identity, err := TaskWorkspaceIdentity(current.Path)
-	if err != nil || identity != task.WorkspaceIdentity {
-		return nil, errTaskScopeChanged
-	}
-	checkpoint, err := e.taskRepo.GetCheckpoint(ctx, conversationID, taskID, task.CheckpointID)
+	inspection, err := e.inspectTaskWorkspace(ctx, conversationID, task.WorkspacePath, facts)
 	if err != nil {
 		return nil, err
 	}
-	if current.Path != "" && (checkpoint == nil || checkpoint.BaselineDigest == "") {
-		return nil, fmt.Errorf("%w: 缺少可核验的历史目录和文件基线", errTaskScopeChanged)
+	if len(inspection.Changes) == 0 {
+		inspection.Changes = []storage.TaskWorkspaceChange{{Kind: "rechecked"}}
+		inspection.Checkpoint.Step = "workspace_rechecked"
+		inspection.Checkpoint.Summary = "工作区复核通过，已恢复当前任务"
 	}
-	if err := verifyTaskEvidence(ctx, current.Path, &storage.TaskResumeFacts{Operations: view.Operations}); err != nil {
-		return nil, err
-	}
-	var checkpointInput *storage.TaskCheckpointInput
-	if current.Path != "" {
-		baselineDigest, err := taskBaselineDigest(ctx, current.Path, checkpoint.OperationIDs, view.Operations)
-		if err != nil {
-			return nil, fmt.Errorf("%w: %v", errTaskScopeChanged, err)
-		}
-		checkpointInput = &storage.TaskCheckpointInput{
-			Step: "scope_rechecked", Summary: "已按当前工作区重新核对并更新基线",
-			OperationIDs: checkpoint.OperationIDs, BaselineDigest: baselineDigest,
-		}
-	}
-	return e.taskRepo.ResolveScopeReview(ctx, conversationID, taskID, expectedRevision, checkpointInput)
+	return e.taskRepo.ReconcileWorkspace(ctx, storage.ReconcileTaskWorkspaceInput{
+		ConversationID: conversationID, TaskID: taskID, SourceRunID: task.LatestRunID,
+		ExpectedRevision: expectedRevision, Changes: inspection.Changes,
+		StaleOperationIDs: inspection.StaleOperationIDs, Checkpoint: inspection.Checkpoint,
+	})
 }
 
 func classifyTaskFailure(code string, err error, goalBudget bool) (storage.RunStopReason, storage.RunFailureCode) {

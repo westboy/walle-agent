@@ -86,6 +86,21 @@ func TestConversationTaskDTOExposesRecoveryProjection(t *testing.T) {
 	}
 }
 
+func TestConversationTaskDTOExposesWorkspaceNotice(t *testing.T) {
+	fixture := newFullAccessFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		sendMockFullAccessReply(w, r)
+	})
+	conversation := createUnboundTaskConversation(t, fixture)
+	seedInterruptedTask(t, fixture, conversation.ID, false)
+	tasks, err := fixture.chat.ListConversationTasks(conversation.ID)
+	if err != nil || len(tasks) != 1 {
+		t.Fatalf("tasks = %+v, %v", tasks, err)
+	}
+	if tasks[0].WorkspaceNotice != nil {
+		t.Fatalf("unexpected notice = %+v", tasks[0].WorkspaceNotice)
+	}
+}
+
 func TestConversationTaskBlocksNextRunUntilUnknownOperationIsReviewed(t *testing.T) {
 	var calls atomic.Int32
 	fixture := newFullAccessFixture(t, func(w http.ResponseWriter, r *http.Request) {
