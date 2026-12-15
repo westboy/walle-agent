@@ -7,7 +7,7 @@
 - 依赖与版本治理：工程契约 §1
 - 复用优先（禁止重复实现）：工程契约 §2
 - 代码组织与命名：工程契约 §3（Go 命名 §3.2 / 前端命名 §3.3 / 注释 §3.4）
-- 错误处理：工程契约 §4（错误链 §4.1 / 用户可见错误 §4.2）
+- 错误处理：工程契约 §4（错误链 §4.1 / 用户可见错误 §4.2 / 应用日志与故障诊断 §4.3）
 - 存储：工程契约 §5（迁移 §5.1 / 参数化 §5.2 / 数据目录执行权 §5.3 / 项目与会话工作区 §5.4 / 计划与结果证据 §5.5 / 右侧审阅 §5.6 / 会话任务与续作 §5.7 / 对话进度与工具批次 §5.8 / 会话用量、上下文与输出速度 §5.9）
 - 事件契约（StreamEvent 冻结 §6.1 / 绑定生成 §6.2 / 计划变更通知 §6.3 / 会话任务变更通知 §6.4 / 对话进度通知与回查 §6.5 / 会话指标通知与回查 §6.6）：工程契约 §6
 - Wails 应用（服务注册与领域边界 §7.1 / 启动顺序 §7.2 / 停机顺序 §7.3 / 绑定生成 §6.2）：工程契约 §6、§7
@@ -19,10 +19,12 @@
 
 ## B. 关键词索引（用于检索）
 
+- [扩展与知识库包职责](package-structure.md#3-包职责与禁止) / plugin / ptc / mcp / rag / artifact / task / trajectory
 - 禁止重复实现 / eventbus / InferTool / provider.Registry
 - 包结构 / internal / services / agent / tools / storage / eventbus / events
 - 命名 / {Xxx}Service / {Xxx}Repo / {Xxx}DTO / {Xxx}Engine / {Xxx}Manager
 - 错误 / fmt.Errorf %w / errors.Is / 哨兵错误 / ErrorPayload
+- 应用日志 / Zap / run_id / observed_at / 调用栈 / 文件滚动 / 日志降级 / 脱敏（§4.3、§10）
 - 迁移 / migrations / schema_migrations / 只追加
 - SQL / 参数化 / 事务 / repo
 - StreamEvent / 冻结 / 只增不改 / 向后兼容

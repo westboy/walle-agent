@@ -4,10 +4,10 @@
 
 ## 1. 总体原则
 
-采用「根目录装配 + internal/ 分层」结构：
+GUI 与 CLI 入口共用 `internal/app` 装配，应用代码按职责分层。
 
-- 根目录只放装配入口：`main.go`（Wails 应用装配）、配置与文档。
-- 全部代码在 `internal/` 下按职责分包，依赖方向单向：`services` → 领域包 → 基础设施包。
+- 根目录只放 GUI 入口 `main.go`、配置与文档。`main.go` 嵌入桌面资源，`cmd/walle` 负责 CLI 参数与子命令分发。
+- 后端业务代码在 `internal/` 下按职责分包，依赖方向为 `services` → 领域包 → 基础设施包。
 - 新增能力必须落入现有包；确需新包时，在本文登记并说明职责。
 
 ## 2. 标准目录树
@@ -33,6 +33,12 @@ walle-agent/
     ├── services/                # Wails Services（编排层，不写业务逻辑）
     ├── agent/                   # Agent 运行时：Engine / Goal / 子智能体 / 预设
     ├── workitem/                # 会话任务、清单归属和续作状态规则
+    ├── task/                    # 后台执行、周期与一次性调度、闲时检测
+    ├── trajectory/              # 诊断轨迹订阅、脱敏记录和保留期清理
+    ├── plugin/                  # 脚本插件加载、执行、创建与固化
+    ├── ptc/                     # goja 程序化工具编排
+    ├── mcp/                     # MCP 客户端连接、工具注册与移除
+    ├── rag/                     # 文档解析、分块、嵌入编排和向量检索
     ├── artifact/                # 产物领域：长文档/代码/HTML 版本化存储与事件
     ├── app/                     # 应用装配：依赖创建、生命周期、GUI/Headless 入口
     ├── lifecycle/               # 应用 Operation 登记、取消与停机等待
@@ -40,7 +46,7 @@ walle-agent/
     ├── plan/                    # 计划链状态机、不可变版本、基线复核与实施配置快照
     ├── gitdiff/                 # 会话根限定的当前 Git 变更列表与逐文件只读 diff
     ├── notify/                  # OS 级系统通知（Windows go-toast；其余平台 no-op）
-    ├── provider/                # 模型 Provider 注册表与端点模板
+    ├── provider/                # 模型注册表、端点模板、嵌入客户端与请求计量
     ├── tools/                   # 工具框架：注册表 / 审批 / 守卫包装
     │   └── builtin/             # 内置工具（file/shell/grep/skill/memory…）
     ├── hooks/                   # Hooks 事件钩子执行器
@@ -66,11 +72,17 @@ walle-agent/
 | `plan` | 计划链状态机、不可变版本、结构化校验、基线复核与实施配置快照 | 直接 SQL、调用模型、写 Wails DTO |
 | `gitdiff` | 固定只读 Git 参数、根内变更列表、逐文件 diff 分页与内容版本 | 修改工作区、调用外部 diff/textconv、写 Wails DTO |
 | `notify` | OS 级系统通知：Windows go-toast 推送、其余平台 no-op | 知悉任务语义、弹交互对话框 |
+| `task` | 后台任务、cron、一次性和闲时调度，按触发记录执行来源 | import `services`、直接 SQL |
+| `trajectory` | 订阅事件，按配置记录与清理诊断轨迹 | 记录敏感信息、用诊断轨迹替代业务记录 |
+| `plugin` | 加载脚本插件，管理创建、测试、固化和子进程执行 | 绕过守卫、超时或输出限制 |
+| `ptc` | 通过 goja 编排当前 Run 可用的工具 | 绕过工具白名单、审批和 Hook |
+| `mcp` | 管理 MCP 连接与外部工具的登记、移除和关闭 | 绕过工具守卫、直接 SQL |
+| `rag` | 文档导入与重嵌入、向量索引、检索与文档状态通知 | 直接 SQL、绕过事件总线 |
 | `artifact` | 产物领域：长文档/代码/HTML 的版本化存储与 artifact_* 事件 | 执行产物内容、直接 SQL（经 storage.ArtifactRepo） |
 | `services` | Wails Service：参数校验、DTO 转换、调用领域包 | 直接 SQL、直接调模型、写领域规则 |
 | `agent` | Run 生命周期、ReAct 循环、预设、Goal/子智能体、续作上下文与执行检查点 | import `services`、直接 SQL |
 | `workitem` | 会话任务与工作项状态、归属校验和旧清单兼容；续作按工程契约 §5.7 实施 | 直接 SQL、绕过任务归属跨 Run 读写 |
-| `provider` | ChatModel 创建/缓存/连通性测试 | 知悉会话概念 |
+| `provider` | ChatModel 创建、缓存和连通性测试，嵌入客户端与请求计量 | 知悉会话概念 |
 | `tools` | 工具注册、白名单、审批、守卫链 | 调用模型、直接 SQL |
 | `tools/builtin` | 单个工具实现（InvokableTool） | 跨工具共享状态 |
 | `hooks` / `skills` / `memory` | 各自领域的加载与执行 | 相互依赖（经 agent 编排） |
