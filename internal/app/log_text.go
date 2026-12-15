@@ -69,6 +69,7 @@ var consoleLabels = map[string]string{
 	"run.failed": "执行失败", "run.persistence_failed": "执行记录保存失败",
 	"model.attempt": "模型请求", "model.retry": "模型重试", "model.failover": "切换模型",
 	"tool.finished": "工具调用结束", "eino.component_error": "组件异常",
+	"tool.unknown": "模型请求的工具本轮不可用，未执行",
 }
 
 func textFields(fields []zapcore.Field, compact bool) string {

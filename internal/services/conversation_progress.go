@@ -103,7 +103,8 @@ func (s *RunResultService) GetProgressToolDetails(conversationID, runID, message
 		if len(ids) == maxDetailedCalls {
 			break
 		}
-		if counts[call.UpstreamID] == 1 {
+		// 未知工具没有真实执行结果。旧轨迹可能还保存了模型编造的名称和原始参数。
+		if call.Name != "unknown_tool" && counts[call.UpstreamID] == 1 {
 			ids = append(ids, call.UpstreamID)
 			details[call.UpstreamID] = ProgressToolDetailDTO{CallID: call.ID}
 		}
@@ -179,6 +180,8 @@ func toMessageProgressDTO(progress *storage.MessageProgress) *MessageProgressDTO
 
 func progressToolLabel(name string) string {
 	switch name {
+	case "unknown_tool":
+		return "未知工具"
 	case "file_read":
 		return "读取文件"
 	case "dir_list":

@@ -23,3 +23,13 @@ export function uniqueProgressCalls(batches: ProgressPartDTO[]): ProgressCallRow
 export function countUniqueProgressCalls(batches: ProgressPartDTO[]): number {
   return uniqueProgressCalls(batches).length
 }
+
+// 布局保留所有请求，只有守卫确认已启动的调用计入执行次数。
+export function progressExecutionSummary(rows: ProgressCallRow[], includeSkipped = true): string {
+  const started = rows.filter(({ call }) => call.started).length
+  const skipped = includeSkipped ? rows.filter(({ call }) => call.status === 'not_executed').length : 0
+  const parts: string[] = []
+  if (started) parts.push(`执行工具 ${started} 次`)
+  if (skipped) parts.push(`${skipped} 项未执行`)
+  return parts.join(' · ') || '工具批次'
+}

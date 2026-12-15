@@ -1280,11 +1280,12 @@ func (e *Engine) runADK(
 	if err != nil {
 		return fail("agent_error", "agent.prepare", err)
 	}
+	stream.allowed = make(map[string]bool, len(runTools.allowedTools))
+	for name := range runTools.allowedTools {
+		stream.allowed[name] = true
+	}
 	if progress != nil {
-		progress.allowed = make(map[string]bool, len(runTools.allowedTools))
-		for name := range runTools.allowedTools {
-			progress.allowed[name] = true
-		}
+		progress.allowed = stream.allowed
 		handlers = append(handlers, progress)
 	}
 	if usageObserver != nil {
@@ -1299,6 +1300,7 @@ func (e *Engine) runADK(
 		ToolsConfig: adk.ToolsConfig{
 			ToolsNodeConfig: compose.ToolsNodeConfig{
 				Tools:               runTools.selectedTools,
+				UnknownToolsHandler: diagnostics.unknownToolHandler(progress),
 				ExecuteSequentially: true, // 审批场景下串行更可控
 			},
 		},

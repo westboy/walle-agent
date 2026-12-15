@@ -43,7 +43,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import type { ProgressPartDTO } from '@/api'
-import { countUniqueProgressCalls } from '@/composables/progressTools'
+import { countUniqueProgressCalls, progressExecutionSummary, uniqueProgressCalls } from '@/composables/progressTools'
 import { useConfigStore } from '@/stores/config'
 import type { SubagentState, ToolCallState } from '@/stores/conversation'
 import MessageExecutionBlock from './MessageExecutionBlock.vue'
@@ -248,7 +248,7 @@ function blockTitle(block: ExecutionLayoutBlock): string {
     return props.runningTitle ?? '正在执行'
   }
   const batches = block.events.flatMap((event) => event.kind === 'tools' ? [event.part] : [])
-  if (batches.length) return `执行工具 ${countUniqueProgressCalls(batches)} 次`
+  if (batches.length) return progressExecutionSummary(uniqueProgressCalls(batches))
   if (block.events.some((event) => event.kind === 'subagent')) return '子任务'
   return '执行过程'
 }

@@ -40,6 +40,7 @@ func TestConversationProgressShowsOnlyAuthorizedBatchDiagnostics(t *testing.T) {
 		TextTail: &storage.ProgressTextInput{PartID: "segment-one", Text: "正在核对。"},
 		Calls: []storage.ProgressCallInput{
 			{ID: "stable-one", UpstreamID: "provider-one", Name: "file_read"},
+			{ID: "unavailable", UpstreamID: "provider-unknown", Name: "unknown_tool", State: storage.ProgressCallNotExecuted, Reason: storage.ProgressReasonInvalidRequest},
 			{ID: "stable-ambiguous", UpstreamID: "provider-ambiguous", Name: "file_read"},
 		},
 	}); err != nil {
@@ -54,7 +55,7 @@ func TestConversationProgressShowsOnlyAuthorizedBatchDiagnostics(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	for index, upstream := range []string{"provider-one", "provider-two", "provider-ambiguous"} {
+	for index, upstream := range []string{"provider-one", "provider-two", "provider-ambiguous", "provider-unknown"} {
 		payload, err := json.Marshal(map[string]string{"toolCallId": upstream, "output": "仅诊断可见-" + upstream})
 		if err != nil {
 			t.Fatal(err)

@@ -1,6 +1,7 @@
 import type { ToolCallState } from '@/stores/conversation'
 
 const TOOL_NAMES: Record<string, string> = {
+  unknown_tool: '未知工具',
   file_read: '读取文件',
   file_write: '修改文件',
   dir_list: '查看目录',

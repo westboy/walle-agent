@@ -46,6 +46,7 @@ type requestedProgressCall struct {
 	name    string
 	batchID string
 	id      string
+	index   int
 	valid   bool
 	bound   bool
 }
@@ -69,6 +70,7 @@ type conversationProgress struct {
 	thinkingTimer *time.Timer
 	thinkingGen   uint64
 	calls         map[string]*requestedProgressCall
+	batchSize     int
 	err           error
 	closed        bool
 }
@@ -342,14 +344,18 @@ func (p *conversationProgress) completeAssistant(ctx context.Context, message *s
 	for _, tool := range message.ToolCalls {
 		counts[tool.ID]++
 	}
-	for _, tool := range message.ToolCalls {
+	for i, tool := range message.ToolCalls {
 		name := tool.Function.Name
-		valid := tool.ID != "" && counts[tool.ID] == 1 && p.allowed[name] && json.Valid([]byte(tool.Function.Arguments))
+		uniqueID := tool.ID != "" && counts[tool.ID] == 1
+		valid := uniqueID && p.allowed[name] && json.Valid([]byte(tool.Function.Arguments))
 		safeName := progressToolLabel(name, p.allowed[name])
 		call := &requestedProgressCall{name: name, batchID: batchID, id: uuid.NewString(), valid: valid}
+		if uniqueID {
+			call.index = i + 1
+		}
 		entry := storage.ProgressCallInput{ID: call.id, UpstreamID: tool.ID, Name: safeName}
 		if !valid {
-			entry.State, entry.Reason = storage.ProgressCallNotExecuted, "invalid_request"
+			entry.State, entry.Reason = storage.ProgressCallNotExecuted, storage.ProgressReasonInvalidRequest
 		}
 		calls[tool.ID] = call
 		input.Calls = append(input.Calls, entry)
@@ -362,8 +368,19 @@ func (p *conversationProgress) completeAssistant(ctx context.Context, message *s
 	turn.full = ""
 	p.final = nil
 	p.calls = calls
+	p.batchSize = len(message.ToolCalls)
 	p.announce(commit, "")
 	return nil
+}
+
+// 只读取已登记的批次位置，缺失或重复的上游 ID 不能用于推断序号。
+func (p *conversationProgress) callPosition(id string) (int, int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if call := p.calls[id]; call != nil {
+		return call.index, p.batchSize
+	}
+	return 0, 0
 }
 
 func progressToolLabel(name string, allowed bool) string {

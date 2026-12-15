@@ -10,7 +10,34 @@ import (
 	"walle-agent/internal/tools"
 
 	"github.com/cloudwego/eino/components/tool"
+	"github.com/cloudwego/eino/compose"
+	"go.uber.org/zap"
 )
+
+const unknownToolNotice = "该工具不在本轮可用列表中，未执行。请仅使用本轮提供的工具，不要重复已完成的操作。"
+
+// 由 Eino 将固定的未执行回执关联到原调用。这里不查全局注册表，也不尝试替代执行。
+func (r runLog) unknownToolHandler(progress *conversationProgress) func(context.Context, string, string) (string, error) {
+	return func(ctx context.Context, _, _ string) (string, error) {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		if entry := r.detail.Check(zap.WarnLevel, "tool.unknown"); entry != nil {
+			fields := []zap.Field{zap.String("reason", "unknown_tool"), zap.String("action", "return_to_model")}
+			if progress != nil {
+				index, size := progress.callPosition(compose.GetToolCallID(ctx))
+				if size > 0 {
+					fields = append(fields, zap.Int("batch_size", size))
+				}
+				if index > 0 {
+					fields = append(fields, zap.Int("tool_index", index))
+				}
+			}
+			entry.Write(fields...)
+		}
+		return unknownToolNotice, nil
+	}
+}
 
 type runTools struct {
 	selectedTools []tool.BaseTool

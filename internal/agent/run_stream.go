@@ -43,6 +43,7 @@ type toolCallFrag struct {
 
 type runStream struct {
 	config         runStreamConfig
+	allowed        map[string]bool
 	fullText       strings.Builder
 	buf            strings.Builder
 	thinkBuf       strings.Builder
@@ -51,6 +52,18 @@ type runStream struct {
 	toolFragOrder  []string
 	fragKeyByIndex map[int]string
 	lastFragKey    string
+}
+
+// Eino 的未知工具反馈只交给模型，不会产生普通工具结果事件。
+// 在兼容事件流中直接结束这次未执行的调用，不暴露原名、参数或等待虚假的结果。
+func (s *runStream) announceTool(id, name, args string, start time.Time) {
+	if !s.allowed[name] {
+		s.config.emit(events.EventToolCall, toolCallPayload(id, "unknown_tool", "", "error"))
+		s.config.emit(events.EventToolResult, toolResultPayloadWithDuration(id, "unknown_tool", "", "error", unknownToolNotice, 0))
+		return
+	}
+	s.config.emit(events.EventToolCall, toolCallPayload(id, name, args, "running"))
+	s.tracker.started(id, name, start)
 }
 
 func newRunStream(config runStreamConfig) *runStream {
@@ -101,8 +114,7 @@ func (s *runStream) flushToolFrags() {
 		if frag.id == "" {
 			continue
 		}
-		s.config.emit(events.EventToolCall, toolCallPayload(frag.id, frag.name, frag.args.String(), "running"))
-		s.tracker.started(frag.id, frag.name, frag.start)
+		s.announceTool(frag.id, frag.name, frag.args.String(), frag.start)
 	}
 	s.toolFrags = make(map[string]*toolCallFrag)
 	s.toolFragOrder = nil
@@ -271,8 +283,7 @@ func (s *runStream) consume(iter runEventIterator) RunResult {
 		switch mo.Role {
 		case schema.Assistant:
 			for _, tc := range msg.ToolCalls {
-				s.config.emit(events.EventToolCall, toolCallPayload(tc.ID, tc.Function.Name, tc.Function.Arguments, "running"))
-				s.tracker.started(tc.ID, tc.Function.Name, time.Now())
+				s.announceTool(tc.ID, tc.Function.Name, tc.Function.Arguments, time.Now())
 			}
 			if msg.Content != "" {
 				s.buf.WriteString(msg.Content)
@@ -285,13 +296,19 @@ func (s *runStream) consume(iter runEventIterator) RunResult {
 				s.config.recordUsage(rm.Usage, providerID, modelID, textStreamTiming{}, mo.Role, nil)
 			}
 		case schema.Tool:
-			status := "done"
+			name := mo.ToolName
+			if name == "" {
+				name = s.tracker.names[msg.ToolCallID]
+			}
+			if !s.allowed[name] {
+				continue
+			}
 			var durationMs int64
 			if start, ok := s.tracker.start[msg.ToolCallID]; ok {
 				durationMs = time.Since(start).Milliseconds()
 			}
 			s.tracker.finishedCall(msg.ToolCallID)
-			s.config.emit(events.EventToolResult, toolResultPayloadWithDuration(msg.ToolCallID, mo.ToolName, msg.Content, status, "", durationMs))
+			s.config.emit(events.EventToolResult, toolResultPayloadWithDuration(msg.ToolCallID, name, msg.Content, "done", "", durationMs))
 		}
 	}
 

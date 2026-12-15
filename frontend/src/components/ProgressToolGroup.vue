@@ -45,7 +45,8 @@
             <Icon :name="detailTarget === row.key ? 'chevron-down' : 'chevron-right'" class="batch-chevron" />
           </button>
           <div v-if="detailTarget === row.key" class="call-details" :aria-busy="detailLoading">
-            <p v-if="detailLoading && !shownDetail" role="status">正在读取详情…</p>
+            <p v-if="row.call.tool === 'unknown_tool'" class="call-details-empty">模型请求的工具不在本轮可用列表中，此项未执行。</p>
+            <p v-else-if="detailLoading && !shownDetail" role="status">正在读取详情…</p>
             <template v-else-if="shownDetail">
               <div v-if="shownDetail.input && showDetailInput(opened)"><strong>参数</strong><pre>{{ shownDetail.input }}</pre></div>
               <div v-if="shownDetail.output"><strong>结果</strong><pre>{{ shownDetail.output }}</pre></div>
@@ -69,7 +70,7 @@
 <script setup lang="ts">
 import { computed, ref, useId, watch } from 'vue'
 import { RunResultService, type ProgressCallDTO, type ProgressPartDTO, type ProgressToolDetailDTO } from '@/api'
-import { uniqueProgressCalls, type ProgressCallRow } from '@/composables/progressTools'
+import { progressExecutionSummary, uniqueProgressCalls, type ProgressCallRow } from '@/composables/progressTools'
 import { liveToolCallFor, shortToolTarget, toolDisplayName, toolIconName, toolInputIsSummaryOnly, toolInputTarget } from '@/composables/toolPresentation'
 import { useConversationStore, type ToolCallState } from '@/stores/conversation'
 import Icon from './Icon.vue'
@@ -124,7 +125,7 @@ const waitingApprovals = computed(() => conversation.pendingApprovals.filter((ap
   !!approval.progressBatchId && !!approval.progressCallId &&
   calls.value.some(({ batchId, call }) => batchId === approval.progressBatchId && call.id === approval.progressCallId),
 ))
-const summary = computed(() => calls.value.length ? '执行工具 ' + calls.value.length + ' 次' : '工具批次')
+const summary = computed(() => progressExecutionSummary(calls.value, false))
 const counts = computed(() => {
   const statuses = ['waiting_approval', 'queued', 'running', 'failed', 'denied', 'not_executed', 'stopped', 'needs_review', 'unknown']
   return statuses.map((status) => ({
@@ -170,7 +171,7 @@ watch([() => opened.value?.key, () => opened.value?.revision, retryCounter], asy
   detail.value = undefined
   detailError.value = false
   detailLoading.value = false
-  if (!row) return
+  if (!row || row.call.tool === 'unknown_tool') return
   const { conversationId, runId, messageId } = props
   const cached = detailsByBatch.get(row.batchId)
   if (cached?.revision === row.revision) {
