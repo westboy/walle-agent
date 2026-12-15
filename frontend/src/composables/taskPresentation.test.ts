@@ -125,6 +125,11 @@ describe('task presentation', () => {
     expect(taskFailureDescription('workspace_changed')).toContain('身份或权限')
   })
 
+  it('distinguishes temporary workspace inspection failures from scope changes', () => {
+    expect(taskFailureDescription('workspace_inspection_failed')).toContain('暂时')
+    expect(taskFailureDescription('workspace_inspection_failed')).not.toBe(taskFailureDescription('workspace_changed'))
+  })
+
   it('maps header tasks to status color and activity without progress counts', () => {
     expect(taskHeaderStatus(makeTask({
       status: 'running',
@@ -168,7 +173,7 @@ describe('task presentation', () => {
       status: 'needs_review',
       operations: [{
         id: 'operation-1', runId: 'run-1', tool: 'shell', status: 'unknown', scope: 'workspace',
-        evidence: 'exit status unknown', retryOf: '', acceptedFailure: false, superseded: false, reviewRequired: true,
+        evidence: 'exit status unknown', retryOf: '', acceptedFailure: false, superseded: false, evidenceStale: false, reviewRequired: true,
       }],
       recovery: {
         kind: 'review_operations', reasonCode: 'unknown_effect', primaryAction: 'review',

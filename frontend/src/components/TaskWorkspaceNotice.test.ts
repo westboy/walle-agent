@@ -27,16 +27,17 @@ describe('任务工作区同步通知', () => {
     expect(html).toContain('工作区已同步')
     expect(html).toContain('检测到工作区外部变化，已按当前现场重建恢复基线')
     expect(html).toMatch(/<code[^>]*>frontend\/src\/App\.vue<\/code>/)
+    expect(html).toContain('内容已变化')
   })
 
-  it('重复路径被其他项分隔时只展示首次记录并保留顺序', async () => {
+  it('仅去重完全相同的类型和路径并保留首次记录', async () => {
     const html = await renderNotice({
       summary: '检测到工作区外部变化，已按当前现场重建恢复基线',
       reconciledAt: '2026-12-15T09:54:14Z',
       changes: [
         { kind: 'file_modified', path: 'frontend/src/App.vue' },
         { kind: 'git' },
-        { kind: 'worktree', path: 'frontend/src/App.vue' },
+        { kind: 'file_modified', path: 'frontend/src/App.vue' },
         { kind: 'file_modified', path: 'frontend/src/Main.vue' },
       ],
     })
@@ -45,6 +46,22 @@ describe('任务工作区同步通知', () => {
     expect(html).toContain('Git 分支或 HEAD 已变化')
     expect(html.indexOf('frontend/src/App.vue')).toBeLessThan(html.indexOf('Git 分支或 HEAD 已变化'))
     expect(html.indexOf('Git 分支或 HEAD 已变化')).toBeLessThan(html.indexOf('frontend/src/Main.vue'))
+  })
+
+  it('同一路径的不同变化类型分别展示类型标签', async () => {
+    const html = await renderNotice({
+      summary: '检测到工作区外部变化，已按当前现场重建恢复基线',
+      reconciledAt: '2026-12-15T09:54:14Z',
+      changes: [
+        { kind: 'file_modified', path: 'frontend/src/App.vue' },
+        { kind: 'worktree', path: 'frontend/src/App.vue' },
+        { kind: 'file_type_changed', path: 'frontend/src/App.vue' },
+      ],
+    })
+    expect((html.match(/frontend\/src\/App\.vue/g) ?? []).length).toBe(3)
+    expect(html).toContain('内容已变化')
+    expect(html).toContain('工作树内容已变化')
+    expect(html).toContain('文件类型已变化')
   })
 
   it('无路径变化展示对应的工作区状态文案', async () => {

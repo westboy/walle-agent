@@ -25,6 +25,13 @@
     </div>
     <p v-if="description" class="decision-copy">{{ description }}</p>
     <TaskWorkspaceNotice :task="task" />
+    <ul v-if="staleOperations.length" class="stale-operations" aria-label="历史回执">
+      <li v-for="operation in staleOperations" :key="operation.id">
+        <span class="stale-label">历史回执已过期</span>
+        <strong>{{ toolDisplayName(operation.tool) }}</strong>
+        <code v-if="operation.scope">{{ operation.scope }}</code>
+      </li>
+    </ul>
 
     <template v-if="task.recovery.kind === 'review_operations'">
       <article
@@ -72,6 +79,7 @@ const description = computed(() => {
 const blockingOperations = computed(() => (props.task.operations ?? []).filter(operation =>
   operation.reviewRequired && ['unknown', 'pending'].includes(operation.status),
 ))
+const staleOperations = computed(() => (props.task.operations ?? []).filter(operation => operation.evidenceStale))
 
 function actionLabel(action: TaskAction): string {
   if (action === 'continue') return '继续执行'
@@ -138,5 +146,9 @@ function resolutionEvidence(resolution: OperationResolution): string {
 .decision-heading .decision-actions { margin-inline-start: auto; }
 .decision-copy, .operation-scope, .operation-evidence { margin: 0; color: var(--w-color-text-2); font-size: var(--w-font-size-sm); overflow-wrap: anywhere; }
 .operation-review { display: grid; gap: var(--w-space-1); padding: var(--w-space-2); border: 1px solid var(--w-color-border); border-radius: var(--w-radius-sm); }
+.stale-operations { display: grid; gap: var(--w-space-1); margin: 0; padding: var(--w-space-2); list-style: none; border: 1px solid var(--w-color-border); border-radius: var(--w-radius-sm); color: var(--w-color-text-2); font-size: var(--w-font-size-sm); }
+.stale-operations li { display: flex; flex-wrap: wrap; align-items: center; gap: var(--w-space-2); }
+.stale-label { color: var(--w-color-text-1); }
+.stale-operations code { overflow-wrap: anywhere; }
 .decision-actions { display: flex; flex-wrap: wrap; gap: var(--w-space-1); }
 </style>
