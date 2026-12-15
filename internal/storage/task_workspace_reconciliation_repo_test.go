@@ -455,6 +455,48 @@ func TestReconcileWorkspaceCommits129Changes(t *testing.T) {
 	}
 }
 
+func TestTaskTerminalCheckpointIncludesAllCommittedOperationIDs(t *testing.T) {
+	f := newTaskRepositoryFixture(t)
+	ctx := context.Background()
+	prepared := prepareTaskTestRun(t, f, f.input("批量提交检查点"))
+	run := prepared.Run
+	var taskID string
+	for i := 0; i < 129; i++ {
+		path := fmt.Sprintf("receipt-%03d.txt", i)
+		operation, err := f.items.BeginOperation(ctx, TaskOperationInput{
+			ConversationID: f.conv.ID, RunID: run.ID, OperationKey: "file:" + path,
+			ToolName: "file_write", ToolIdentity: "builtin:file_write", Scope: path,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := f.items.FinishOperation(ctx, FinishTaskOperationInput{
+			ConversationID: f.conv.ID, RunID: run.ID, OperationID: operation.ID,
+			Status: TaskOperationSucceeded, Evidence: `{"summary":"文件写入完成"}`,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		taskID = operation.TaskID
+	}
+	if err := f.runs.Finish(ctx, FinishRunInput{
+		RunID: run.ID, ConversationID: f.conv.ID, AssistantMessageID: prepared.AssistantMessage.ID,
+		MessageStatus: StatusError, StopReason: RunStopIterationLimit,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	task, err := f.tasks.Get(ctx, f.conv.ID, taskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkpoint, err := f.tasks.GetCheckpoint(ctx, f.conv.ID, taskID, task.CheckpointID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(checkpoint.OperationIDs) != 129 {
+		t.Fatalf("terminal checkpoint operation IDs = %d, want 129", len(checkpoint.OperationIDs))
+	}
+}
+
 func TestLatestWorkspaceReconciliationForRunSurvivesLaterCheckpoint(t *testing.T) {
 	f := newTaskRepositoryFixture(t)
 	ctx := context.Background()

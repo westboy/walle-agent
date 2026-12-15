@@ -222,7 +222,7 @@ func taskCompletionBlocker(ctx context.Context, q taskQueryer, task *Conversatio
 
 func committedOperationIDs(ctx context.Context, q taskQueryer, taskID string) ([]string, error) {
 	rows, err := q.QueryContext(ctx, `SELECT id FROM conversation_task_operations WHERE task_id = ?
-		AND status IN ('succeeded','failed','verified_applied','verified_not_applied') ORDER BY updated_at DESC,id ASC LIMIT 128`, taskID)
+		AND status IN ('succeeded','failed','verified_applied','verified_not_applied') ORDER BY updated_at DESC,id ASC`, taskID)
 	if err != nil {
 		return nil, err
 	}

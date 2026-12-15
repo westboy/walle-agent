@@ -167,7 +167,7 @@ func writeTaskCheckpoint(ctx context.Context, tx *sql.Tx, task *ConversationTask
 	if input.BaselineJSON != "" && (!json.Valid([]byte(input.BaselineJSON)) || len(input.BaselineJSON) > 1<<20) {
 		return nil, ErrTaskConflict
 	}
-	if strings.TrimSpace(input.Step) == "" || !validTaskEvidence(input.Step, 200) || !validTaskEvidence(input.Summary, 4000) || len(input.OperationIDs) > 128 {
+	if strings.TrimSpace(input.Step) == "" || !validTaskEvidence(input.Step, 200) || !validTaskEvidence(input.Summary, 4000) {
 		return nil, ErrTaskConflict
 	}
 	receipts := make([]string, 0, len(input.OperationIDs))
@@ -192,6 +192,9 @@ func writeTaskCheckpoint(ctx context.Context, tx *sql.Tx, task *ConversationTask
 	data, err := json.Marshal(receipts)
 	if err != nil {
 		return nil, err
+	}
+	if len(data) > 1<<20 {
+		return nil, ErrTaskConflict
 	}
 	checkpoint := &TaskCheckpoint{ID: uuid.NewString(), TaskID: task.ID, RunID: runID, Step: input.Step, Summary: input.Summary,
 		OperationIDs: receipts, BaselineDigest: input.BaselineDigest, BaselineJSON: input.BaselineJSON, TaskRevision: task.Revision, CreatedAt: now}
