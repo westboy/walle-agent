@@ -15,6 +15,7 @@ import (
 
 	"walle-agent/internal/eventbus"
 	"walle-agent/internal/events"
+	"walle-agent/internal/gitdiff"
 	"walle-agent/internal/hooks"
 	"walle-agent/internal/lifecycle"
 	"walle-agent/internal/memory"
@@ -995,6 +996,7 @@ func (e *Engine) runADK(
 	}
 	publish(events.EventRunMetrics, metrics.snapshot(metrics.started, true))
 	var progress *conversationProgress
+	var writes *gitdiff.WriteHistory
 	modelCtx := ctx
 	if options.progressVersion == storage.ProgressVersionOrdered {
 		var stop context.CancelCauseFunc
@@ -1014,6 +1016,15 @@ func (e *Engine) runADK(
 				RunID: runID, ConversationID: conv.ID, AssistantMessageID: assistantMsg.ID,
 				MessageStatus: status, FailurePhase: failurePhase, FailureReason: failureReason,
 				FailureCode: string(result.FailureCode), StopReason: result.StopReason,
+			}
+			if writes != nil {
+				if expected := writes.WrittenHashes(); len(expected) > 0 {
+					dir := options.Workspace
+					if options.ValidateWorkspace != nil && options.ValidateWorkspace(bgCtx) != nil {
+						dir = ""
+					}
+					input.FileConflicts = workspacepkg.SnapshotConflicts(dir, expected)
+				}
 			}
 			if usageObserver != nil {
 				input.UsageMetrics = runUsageMetrics(metrics.started, metrics.payload.FirstReplyMs)
@@ -1035,6 +1046,9 @@ func (e *Engine) runADK(
 			}
 			if err := e.runRepo.Finish(bgCtx, input); err != nil {
 				return err
+			}
+			if len(input.FileConflicts) > 0 {
+				diagnostics.detail.Info("snapshot.conflict", zap.Int("file_count", len(input.FileConflicts)))
 			}
 			if progress != nil {
 				progress.announce(input.ProgressCommit, "")
@@ -1276,6 +1290,9 @@ func (e *Engine) runADK(
 	if taskFacts != nil {
 		instruction += taskResumeSystemInstruction
 	}
+	if options.fullAccess == nil && runTools.allowedTools["file_write"] != nil && runTools.allowedTools["shell_exec"] != nil {
+		instruction += "\n\n工作区文件的创建与编辑统一使用 file_write。局部修改用 oldText 指定唯一原文、content 指定替换片段。Shell 用于构建、测试和只读检查，不要通过脚本、重定向或原地替换命令改写交付文件。"
+	}
 	handlers, err := e.contextHandlers(ctx, MakeModelRef(providerID, modelID), cm, limits, options)
 	if err != nil {
 		return fail("agent_error", "agent.prepare", err)
@@ -1317,6 +1334,7 @@ func (e *Engine) runADK(
 	e.configureRunContext(bgCtx, runTools, conv.ID, runID, options, taskFacts, progress)
 	runTools.context.Logger = diagnostics.detail.Named("tools")
 	runCtx := tools.WithRunContext(modelCtx, runTools.context)
+	writes = runTools.context.Writes
 
 	// 6. 迭代事件并翻译
 	streamResult := stream.consume(runner.Run(runCtx, msgs, diagnostics.callbacks()...))

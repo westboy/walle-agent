@@ -12,6 +12,7 @@ require (
 	github.com/larksuite/oapi-sdk-go/v3 v3.14.0
 	github.com/ledongthuc/pdf v0.0.0-20261209143936-5d80f2d4399e
 	github.com/mark3labs/mcp-go v1.9.0
+	github.com/pmezard/go-difflib v1.0.0
 	github.com/robfig/cron/v3 v3.0.1
 	github.com/wailsapp/wails/v3 v3.1.0
 	github.com/zalando/go-keyring v0.2.8

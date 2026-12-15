@@ -29,6 +29,11 @@ func TestChangesReadsStagedUnstagedAndUntracked(t *testing.T) {
 	assertChange(t, snapshot.Changes, CategoryStaged, "a.txt", "")
 	assertChange(t, snapshot.Changes, CategoryUnstaged, "a.txt", "")
 	assertChange(t, snapshot.Changes, CategoryUntracked, "untracked.txt", "")
+	for _, change := range snapshot.Changes {
+		if change.Added == nil || *change.Added != 1 || change.Removed == nil || *change.Removed != 0 {
+			t.Fatalf("missing per-category stats: %+v", change)
+		}
+	}
 
 	staged, err := ReadDiff(context.Background(), repo, CategoryStaged, "a.txt", 1, 500)
 	if err != nil || !strings.Contains(staged.Content, "+staged") || strings.Contains(staged.Content, "+unstaged") {
@@ -41,6 +46,14 @@ func TestChangesReadsStagedUnstagedAndUntracked(t *testing.T) {
 	untracked, err := ReadDiff(context.Background(), repo, CategoryUntracked, "untracked.txt", 1, 500)
 	if err != nil || !strings.Contains(untracked.Content, "+untracked") {
 		t.Fatalf("untracked diff = %+v, %v", untracked, err)
+	}
+}
+
+func TestNumstatHandlesRenameTabsAndBinary(t *testing.T) {
+	changes := []Change{{Category: CategoryStaged, Path: "new\tname.go"}, {Category: CategoryStaged, Path: "data.bin"}}
+	applyNumstat(changes, CategoryStaged, []byte("2\t4\t\x00before.go\x00new\tname.go\x00-\t-\tdata.bin\x00"))
+	if changes[0].Added == nil || *changes[0].Added != 2 || *changes[0].Removed != 4 || changes[1].Added != nil {
+		t.Fatal(changes)
 	}
 }
 

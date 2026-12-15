@@ -9,6 +9,8 @@ import (
 	"strings"
 	"time"
 
+	"walle-agent/internal/gitdiff"
+
 	"github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/compose"
 	"github.com/cloudwego/eino/schema"
@@ -17,6 +19,7 @@ import (
 
 // RunContext 携带一次 Run 的上下文，供守卫工具做审批判定。
 type RunContext struct {
+	Writes *gitdiff.WriteHistory
 	// Logger 已绑定本次执行身份，完全访问不记录工具细节。
 	Logger                     *zap.Logger
 	ConversationID             string
@@ -55,6 +58,9 @@ type runContextKey struct{}
 
 // WithRunContext 把 RunContext 注入 ctx。
 func WithRunContext(ctx context.Context, rc *RunContext) context.Context {
+	if rc != nil && rc.Writes == nil {
+		rc.Writes = &gitdiff.WriteHistory{}
+	}
 	return context.WithValue(ctx, runContextKey{}, rc)
 }
 

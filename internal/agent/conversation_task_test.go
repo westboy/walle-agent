@@ -97,10 +97,10 @@ func TestTaskContinuationUsesDurableFactsAndDoesNotReplayFileWrite(t *testing.T)
 		t.Fatal(err)
 	}
 	var writes int
-	write, err := builtin.NewFileWriteWithRecorder(workspace, func(context.Context, string, string, string) error {
+	write, err := builtin.NewFileWriteWithRecorder(workspace, func(context.Context, *storage.RunFile) error {
 		writes++
 		return nil
-	})
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

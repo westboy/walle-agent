@@ -2,12 +2,14 @@ package builtin
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"walle-agent/internal/storage"
 	"walle-agent/internal/tools"
 
 	"github.com/cloudwego/eino/components/tool"
@@ -61,10 +63,13 @@ func TestFileWriteTool(t *testing.T) {
 func TestFileWriteRecordsRunEvidence(t *testing.T) {
 	ws := setupWorkspace(t)
 	var gotRunID, gotWorkspace, gotPath string
-	tl, err := NewFileWriteWithRecorder(ws, func(_ context.Context, runID, workspace, path string) error {
-		gotRunID, gotWorkspace, gotPath = runID, workspace, path
+	tl, err := NewFileWriteWithRecorder(ws, func(_ context.Context, file *storage.RunFile) error {
+		gotRunID, gotWorkspace, gotPath = file.RunID, file.WorkspacePath, file.RelativePath
+		if file.DiffState != "added" || file.Added != 1 || !strings.Contains(file.Diff, "+proof") {
+			t.Fatalf("missing new file patch: %+v", file)
+		}
 		return nil
-	})
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,6 +79,78 @@ func TestFileWriteRecordsRunEvidence(t *testing.T) {
 	}
 	if gotRunID != "run-evidence" || gotWorkspace != ws || gotPath != "evidence.txt" {
 		t.Fatalf("evidence callback = %q %q %q", gotRunID, gotWorkspace, gotPath)
+	}
+}
+
+func TestFileWriteManagedEdit(t *testing.T) {
+	ws := setupWorkspace(t)
+	path := filepath.Join(ws, "README.v2.md")
+	if err := os.WriteFile(path, []byte("first\r\n草案\r\nfirst\r\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var latest *storage.RunFile
+	writer, err := NewFileWriteWithRecorder(ws, func(_ context.Context, file *storage.RunFile) error { latest = file; return nil }, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := tools.WithRunContext(t.Context(), &tools.RunContext{RunID: "test", Workspace: ws})
+	for _, args := range []string{
+		`{"path":"README.v2.md","oldText":"missing","content":"new"}`,
+		`{"path":"README.v2.md","oldText":"first","content":"new"}`,
+		`{"path":"README.v2.md","oldText":"","content":"new"}`,
+		`{"path":"README.v2.md","oldText":"草案","append":true,"content":"new"}`,
+	} {
+		if _, err := writer.InvokableRun(ctx, args); err == nil {
+			t.Fatal("invalid replacement accepted", args)
+		}
+	}
+	if latest != nil {
+		t.Fatal("invalid edit recorded")
+	}
+	if _, err := writer.InvokableRun(ctx, `{"path":"README.v2.md","oldText":"草案","content":"新版"}`); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != "first\r\n新版\r\nfirst\r\n" {
+		t.Fatalf("edit: %q %v", got, err)
+	}
+	if latest == nil || latest.Added != 1 || latest.Removed != 1 || !strings.Contains(latest.Diff, "-草案") {
+		t.Fatalf("patch: %+v", latest)
+	}
+	if err := os.WriteFile(path, []byte("manual"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := writer.InvokableRun(ctx, `{"path":"README.v2.md","content":"overwrite"}`); err == nil {
+		t.Fatal("late write accepted")
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != "manual" {
+		t.Fatalf("lost manual change: %q %v", got, err)
+	}
+}
+
+func TestSnapshotFailureStopsBeforeTruncate(t *testing.T) {
+	ws := setupWorkspace(t)
+	path := filepath.Join(ws, "original.txt")
+	if err := os.WriteFile(path, []byte("original"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	writer, err := NewFileWriteWithRecorder(ws, func(context.Context, *storage.RunFile) error {
+		t.Fatal("failed write recorded")
+		return nil
+	}, func(text string) (string, error) {
+		if text != "original" {
+			t.Fatalf("wrong original: %q", text)
+		}
+		return "", errors.New("backup unavailable")
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := tools.WithRunContext(t.Context(), &tools.RunContext{RunID: "test", Workspace: ws})
+	if _, err := writer.InvokableRun(ctx, `{"path":"original.txt","content":"after"}`); err == nil {
+		t.Fatal("expected backup failure")
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != "original" {
+		t.Fatalf("lost original: %q %v", got, err)
 	}
 }
 

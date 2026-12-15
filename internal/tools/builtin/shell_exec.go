@@ -43,7 +43,7 @@ func NewShellExec(workspace string) (tool.InvokableTool, error) {
 
 // NewShellExecWithRecorder 为匹配已确认验证项的命令保存执行证据。
 func NewShellExecWithRecorder(workspace string, recorder ShellValidationRecorder) (tool.InvokableTool, error) {
-	return utils.InferTool("shell_exec", "在 workspace 目录下执行 shell 命令，返回合并的 stdout/stderr。用于构建、测试、运行脚本等。", func(ctx context.Context, in shellExecInput) (string, error) {
+	return utils.InferTool("shell_exec", "在 workspace 执行构建、测试和检查命令，返回合并的 stdout/stderr。编辑文件请使用 file_write，不要用脚本或重定向改写文件。", func(ctx context.Context, in shellExecInput) (string, error) {
 		tools.ReportToolEffect(ctx, storage.TaskOperationFailed, tools.EffectEvidence{Summary: "命令未启动"})
 		if strings.TrimSpace(in.Command) == "" {
 			return "", fmt.Errorf("command is required")

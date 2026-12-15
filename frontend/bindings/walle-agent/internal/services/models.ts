@@ -952,6 +952,34 @@ export class FileEntryDTO {
 }
 
 /**
+ * FileUndoIssueDTO 表示撤销被安全检查阻止。可预期的业务冲突无需触发 Wails 绑定错误。
+ */
+export class FileUndoIssueDTO {
+    "code": string;
+    "message": string;
+
+    /** Creates a new FileUndoIssueDTO instance. */
+    constructor($$source: Partial<FileUndoIssueDTO> = {}) {
+        if (!("code" in $$source)) {
+            this["code"] = "";
+        }
+        if (!("message" in $$source)) {
+            this["message"] = "";
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new FileUndoIssueDTO instance from a string or object.
+     */
+    static createFrom($$source: any = {}): FileUndoIssueDTO {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new FileUndoIssueDTO($$parsedSource as Partial<FileUndoIssueDTO>);
+    }
+}
+
+/**
  * FullAccessInput is the exact ordinary chat request to be confirmed.
  */
 export class FullAccessInput {
@@ -1108,6 +1136,8 @@ export class GitChangeDTO {
     "path": string;
     "oldPath"?: string;
     "status": string;
+    "added"?: number | null;
+    "removed"?: number | null;
 
     /** Creates a new GitChangeDTO instance. */
     constructor($$source: Partial<GitChangeDTO> = {}) {
@@ -3188,6 +3218,10 @@ export class RunEventDTO {
  * RunFileDTO describes a file written by the Run and its scope relative to the workspace.
  */
 export class RunFileDTO {
+    "undoState"?: string;
+    "diffState"?: string;
+    "added"?: number;
+    "removed"?: number;
     "workspacePath": string;
     "relativePath": string;
     "outsideWorkspace": boolean;

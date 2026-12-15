@@ -59,6 +59,24 @@ export function GetRunWorkItems(conversationID: string, runID: string): $Cancell
     });
 }
 
+/**
+ * ReadRunDiff 只返回该会话有效根内、指定 Run 实际记录的文本差异。
+ */
+export function ReadRunDiff(conversationID: string, runID: string, path: string, offset: number, limit: number): $CancellablePromise<$models.GitDiffDTO> {
+    return $Call.ByID(677204622, conversationID, runID, path, offset, limit).then(($result: any) => {
+        return $$createType10($result);
+    });
+}
+
+/**
+ * UndoRunFiles 只撤销直接所属会话已结束的写入。成功返回空结果，业务冲突返回原因。
+ */
+export function UndoRunFiles(conversationID: string, runID: string, paths: string[]): $CancellablePromise<$models.FileUndoIssueDTO | null> {
+    return $Call.ByID(2518536382, conversationID, runID, paths).then(($result: any) => {
+        return $$createType12($result);
+    });
+}
+
 // Private type creation functions
 const $$createType0 = $models.ProgressToolDetailDTO.createFrom;
 const $$createType1 = $Create.Array($$createType0);
@@ -70,3 +88,6 @@ const $$createType6 = $models.RunOutputsDTO.createFrom;
 const $$createType7 = $Create.Nullable($$createType6);
 const $$createType8 = $models.RunWorkItemDTO.createFrom;
 const $$createType9 = $Create.Array($$createType8);
+const $$createType10 = $models.GitDiffDTO.createFrom;
+const $$createType11 = $models.FileUndoIssueDTO.createFrom;
+const $$createType12 = $Create.Nullable($$createType11);

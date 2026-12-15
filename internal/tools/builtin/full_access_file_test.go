@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"walle-agent/internal/eventbus"
+	"walle-agent/internal/storage"
 	"walle-agent/internal/tools"
 
 	"github.com/cloudwego/eino/components/tool"
@@ -29,11 +30,11 @@ func TestFullAccessAuthorizesExplicitExternalFileOperations(t *testing.T) {
 		t.Fatal(err)
 	}
 	var recorded []string
-	record := func(_ context.Context, runID, sourceWorkspace, path string) error {
-		if runID != "run" || sourceWorkspace != workspace {
-			t.Fatalf("evidence source = %s / %s", runID, sourceWorkspace)
+	record := func(_ context.Context, file *storage.RunFile) error {
+		if file.RunID != "run" || file.WorkspacePath != workspace || file.Diff != "" || file.DiffState != "excluded" {
+			t.Fatalf("unexpected full access evidence: %+v", file)
 		}
-		recorded = append(recorded, filepath.FromSlash(path))
+		recorded = append(recorded, filepath.FromSlash(file.RelativePath))
 		return nil
 	}
 	registry := tools.NewRegistry()
@@ -44,7 +45,7 @@ func TestFullAccessAuthorizesExplicitExternalFileOperations(t *testing.T) {
 		make func(string) (tool.InvokableTool, error)
 	}{
 		{"file_read", tools.RiskLow, NewFileRead},
-		{"file_write", tools.RiskHigh, func(ws string) (tool.InvokableTool, error) { return NewFileWriteWithRecorder(ws, record) }},
+		{"file_write", tools.RiskHigh, func(ws string) (tool.InvokableTool, error) { return NewFileWriteWithRecorder(ws, record, nil) }},
 		{"dir_list", tools.RiskLow, NewDirList},
 		{"grep", tools.RiskLow, NewGrep},
 	} {

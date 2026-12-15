@@ -61,6 +61,8 @@ type GitChangeDTO struct {
 	Path     string `json:"path"`
 	OldPath  string `json:"oldPath,omitempty"`
 	Status   string `json:"status"`
+	Added    *int   `json:"added,omitempty"`
+	Removed  *int   `json:"removed,omitempty"`
 }
 
 // GitChangesDTO 返回会话根内的当前 Git 变更列表。
@@ -370,7 +372,7 @@ func (s *FileService) GitChanges(conversationID string) (GitChangesDTO, error) {
 		Changes: make([]GitChangeDTO, 0, len(snapshot.Changes)), Message: snapshot.Message,
 	}
 	for _, change := range snapshot.Changes {
-		result.Changes = append(result.Changes, GitChangeDTO{Category: change.Category, Path: change.Path, OldPath: change.OldPath, Status: change.Status})
+		result.Changes = append(result.Changes, GitChangeDTO{Category: change.Category, Path: change.Path, OldPath: change.OldPath, Status: change.Status, Added: change.Added, Removed: change.Removed})
 	}
 	return result, nil
 }
@@ -390,11 +392,15 @@ func (s *FileService) ReadDiff(conversationID, category, path string, offset, li
 	if err != nil {
 		return GitDiffDTO{}, err
 	}
+	return diffDTO(diff), nil
+}
+
+func diffDTO(diff gitdiff.Diff) GitDiffDTO {
 	return GitDiffDTO{
 		Category: diff.Category, Path: diff.Path, OldPath: diff.OldPath, Content: diff.Content,
 		Offset: diff.Offset, Limit: diff.Limit, NextOffset: diff.NextOffset, Truncated: diff.Truncated,
 		Version: diff.Version, Binary: diff.Binary, Message: diff.Message,
-	}, nil
+	}
 }
 
 func (s *FileService) resolveWorkspace(ctx context.Context, conversationID string) (string, error) {

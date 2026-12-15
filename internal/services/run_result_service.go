@@ -5,12 +5,18 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"time"
 
+	"walle-agent/internal/agent"
+	"walle-agent/internal/gitdiff"
 	"walle-agent/internal/lifecycle"
 	"walle-agent/internal/plan"
 	"walle-agent/internal/storage"
+	"walle-agent/internal/workspace"
+
+	"go.uber.org/zap"
 )
 
 // RunDetailDTO 是某个来源 Run 的持久业务结果。
@@ -52,6 +58,10 @@ type RunValidationDTO struct {
 
 // RunFileDTO describes a file written by the Run and its scope relative to the workspace.
 type RunFileDTO struct {
+	UndoState        string `json:"undoState,omitempty"`
+	DiffState        string `json:"diffState,omitempty"`
+	Added            int    `json:"added,omitempty"`
+	Removed          int    `json:"removed,omitempty"`
 	WorkspacePath    string `json:"workspacePath"`
 	RelativePath     string `json:"relativePath"`
 	OutsideWorkspace bool   `json:"outsideWorkspace"`
@@ -106,6 +116,8 @@ type RunWorkItemDTO struct {
 
 // RunResultService 提供带会话归属校验的 Run 业务结果查询。
 type RunResultService struct {
+	logger       *zap.Logger
+	resolver     *workspace.Resolver
 	runRepo      *storage.RunRepo
 	resultRepo   *storage.RunResultRepo
 	artifactRepo *storage.ArtifactRepo
@@ -123,13 +135,15 @@ func NewRunResultService(runRepo *storage.RunRepo, resultRepo *storage.RunResult
 	if len(taskRepos) > 0 {
 		taskRepo = taskRepos[0]
 	}
-	return NewRunResultServiceWithLifecycle(runRepo, resultRepo, artifactRepo, messageRepo, trajRepo, planRepo, workItemRepo, taskRepo, nil)
+	return NewRunResultServiceWithLifecycle(runRepo, resultRepo, artifactRepo, messageRepo, trajRepo, planRepo, workItemRepo, taskRepo, nil, nil, zap.NewNop())
 }
 
 // NewRunResultServiceWithLifecycle 创建带停机门控的 Run 结果服务。
-func NewRunResultServiceWithLifecycle(runRepo *storage.RunRepo, resultRepo *storage.RunResultRepo, artifactRepo *storage.ArtifactRepo, messageRepo *storage.MessageRepo, trajRepo *storage.TrajectoryRepo, planRepo *storage.PlanRepo, workItemRepo *storage.WorkItemRepo, taskRepo *storage.ConversationTaskRepo, manager *lifecycle.Manager) *RunResultService {
+func NewRunResultServiceWithLifecycle(runRepo *storage.RunRepo, resultRepo *storage.RunResultRepo, artifactRepo *storage.ArtifactRepo, messageRepo *storage.MessageRepo, trajRepo *storage.TrajectoryRepo, planRepo *storage.PlanRepo, workItemRepo *storage.WorkItemRepo, taskRepo *storage.ConversationTaskRepo, manager *lifecycle.Manager, resolver *workspace.Resolver, logger *zap.Logger) *RunResultService {
 	return &RunResultService{
-		runRepo: runRepo, resultRepo: resultRepo, artifactRepo: artifactRepo, messageRepo: messageRepo,
+		logger:   logger,
+		resolver: resolver,
+		runRepo:  runRepo, resultRepo: resultRepo, artifactRepo: artifactRepo, messageRepo: messageRepo,
 		trajRepo: trajRepo, planRepo: planRepo, workItemRepo: workItemRepo, taskRepo: taskRepo, lifecycle: manager,
 	}
 }
@@ -178,6 +192,109 @@ func (s *RunResultService) GetRunOutputs(conversationID, runID string) (*RunOutp
 		return nil, err
 	}
 	return s.getRunOutputs(ctx, run, conversationID)
+}
+
+// ReadRunDiff 只返回该会话有效根内、指定 Run 实际记录的文本差异。
+func (s *RunResultService) ReadRunDiff(conversationID, runID, path string, offset, limit int) (GitDiffDTO, error) {
+	op, err := beginServiceOperation(s.lifecycle, context.Background())
+	if err != nil {
+		return GitDiffDTO{}, err
+	}
+	defer op.Done()
+	if !filepath.IsLocal(path) {
+		return GitDiffDTO{}, storage.ErrNotFound
+	}
+	run, err := s.resolveFileRun(op.Context, conversationID, runID)
+	if err != nil {
+		return GitDiffDTO{}, err
+	}
+	patch, err := s.resultRepo.FileDiff(op.Context, run.ID, run.WorkspacePath, path)
+	if err != nil {
+		return GitDiffDTO{}, err
+	}
+	return diffDTO(gitdiff.SnapshotPage(path, patch, offset, limit)), nil
+}
+
+func (s *RunResultService) resolveFileRun(ctx context.Context, conversationID, runID string) (*storage.Run, error) {
+	run, err := s.authorizeRun(ctx, conversationID, runID)
+	if err != nil {
+		return nil, err
+	}
+	return run, s.checkFileRoot(ctx, conversationID, run)
+}
+
+func (s *RunResultService) checkFileRoot(ctx context.Context, conversationID string, run *storage.Run) error {
+	if s.resolver == nil {
+		return storage.ErrNotFound
+	}
+	root, err := s.resolver.Resolve(ctx, conversationID)
+	if err != nil {
+		return err
+	}
+	if root.Path == "" {
+		return workspace.ErrWorkspaceUnbound
+	}
+	if root.Path != run.WorkspacePath {
+		return storage.ErrNotFound
+	}
+	if run.WorkspaceIdentity != "" {
+		id, err := agent.TaskWorkspaceIdentity(root.Path)
+		if err != nil || id != run.WorkspaceIdentity {
+			return errors.New("工作区已变化，无法读取该轮快照")
+		}
+	}
+	return nil
+}
+
+// FileUndoIssueDTO 表示撤销被安全检查阻止。可预期的业务冲突无需触发 Wails 绑定错误。
+type FileUndoIssueDTO struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+// UndoRunFiles 只撤销直接所属会话已结束的写入。成功返回空结果，业务冲突返回原因。
+func (s *RunResultService) UndoRunFiles(conversationID, runID string, paths []string) (*FileUndoIssueDTO, error) {
+	op, err := beginServiceOperation(s.lifecycle, context.Background())
+	if err != nil {
+		return nil, err
+	}
+	defer op.Done()
+	if len(paths) == 0 {
+		return nil, errors.New("请选择要撤销的文件")
+	}
+	run, err := s.resolveFileRun(op.Context, conversationID, runID)
+	if err != nil {
+		return nil, err
+	}
+	if !canUndoRun(run, conversationID) {
+		return nil, errors.New("本轮执行不允许撤销")
+	}
+	root, err := os.OpenRoot(run.WorkspacePath)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	err = s.resultRepo.UndoFiles(op.Context, run, paths, func(files []storage.FileUndo, commit func() error) error {
+		return workspace.UndoFiles(root, files, commit)
+	})
+	var conflict *workspace.UndoConflict
+	var code string
+	switch {
+	case errors.As(err, &conflict):
+		code = conflict.Code
+	case errors.Is(err, storage.ErrUndoBusy):
+		code = "busy"
+	case errors.Is(err, storage.ErrUndoUnavailable):
+		code = "unavailable"
+	default:
+		return nil, err
+	}
+	s.logger.Info("snapshot.undo_blocked", zap.String("run_id", run.ID), zap.String("reason", code), zap.Int("file_count", len(paths)))
+	return &FileUndoIssueDTO{Code: code, Message: err.Error()}, nil
+}
+
+func canUndoRun(run *storage.Run, conversationID string) bool {
+	return run.ConversationID == conversationID && run.WorkspaceIdentity != "" && run.FinishedAt != nil
 }
 
 // GetRunDetail 查询来源 Run 的状态、验证、相关文件和固定产物版本。
@@ -259,10 +376,33 @@ func (s *RunResultService) getRunOutputs(ctx context.Context, run *storage.Run, 
 	dto := &RunOutputsDTO{
 		Files: make([]RunFileDTO, 0, len(files)), Artifacts: make([]RunArtifactDTO, 0, len(artifacts)),
 	}
+	// 兼容旧版写入记录，也可识别 Run 结束后用户自己的修改。只读检查不改历史回执。
+	expected := make(map[string]string)
+	if canUndoRun(run, conversationID) {
+		for _, file := range files {
+			if file.UndoState == "available" && file.WorkspacePath == run.WorkspacePath {
+				expected[file.RelativePath] = file.AfterHash
+			}
+		}
+	}
+	dir := run.WorkspacePath
+	if len(expected) > 0 && s.checkFileRoot(ctx, conversationID, run) != nil {
+		dir = ""
+	}
+	blockers := workspace.SnapshotConflicts(dir, expected)
 	for _, file := range files {
+		if file.UndoState == "available" {
+			if _, ok := expected[file.RelativePath]; !ok {
+				file.UndoState = ""
+			} else if code := blockers[file.RelativePath]; code != "" {
+				file.UndoState = code
+			}
+		}
 		dto.Files = append(dto.Files, RunFileDTO{
+			UndoState: file.UndoState,
+			DiffState: file.DiffState, Added: file.Added, Removed: file.Removed,
 			WorkspacePath: file.WorkspacePath, RelativePath: file.RelativePath, Source: file.Source,
-			OutsideWorkspace: filepath.IsAbs(file.RelativePath), CreatedAt: file.CreatedAt.Format("2006-01-02 15:04:05"),
+			OutsideWorkspace: filepath.IsAbs(file.RelativePath), CreatedAt: file.CreatedAt.Local().Format("2006-01-02 15:04:05"),
 		})
 	}
 	for _, reference := range artifacts {
@@ -279,7 +419,7 @@ func (s *RunResultService) getRunOutputs(ctx context.Context, run *storage.Run, 
 		}
 		dto.Artifacts = append(dto.Artifacts, RunArtifactDTO{
 			ArtifactID: artifact.ID, Version: version.Version, Title: artifact.Title, Type: artifact.Type,
-			ConversationID: artifact.ConversationID, CreatedAt: version.CreatedAt.Format("2006-01-02 15:04:05"),
+			ConversationID: artifact.ConversationID, CreatedAt: version.CreatedAt.Local().Format("2006-01-02 15:04:05"),
 		})
 	}
 	return dto, nil

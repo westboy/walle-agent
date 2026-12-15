@@ -135,6 +135,7 @@ type PreparedRunRecord struct {
 
 // FinishRunInput 是终态事务输入；MessageStatus 使用消息状态，Run 状态由仓储映射。
 type FinishRunInput struct {
+	FileConflicts             map[string]string
 	RunID                     string
 	ConversationID            string
 	AssistantMessageID        string
@@ -585,6 +586,13 @@ func (r *RunRepo) Finish(ctx context.Context, input FinishRunInput) error {
 		}
 		if status != RunPending && status != RunRunning {
 			return tx.Commit()
+		}
+	}
+	for path, reason := range input.FileConflicts {
+		if _, err := tx.ExecContext(ctx, `UPDATE run_files SET undo_blocker=?
+			WHERE run_id=? AND workspace_path=? AND relative_path=? AND source='file_write' AND undo_state='available'`,
+			reason, run.ID, run.WorkspacePath, path); err != nil {
+			return fmt.Errorf("mark snapshot conflict: %w", err)
 		}
 	}
 	messageResult, err := tx.ExecContext(ctx, `UPDATE messages SET status = ? WHERE id = ? AND conversation_id = ? AND run_id = ?`, input.MessageStatus, input.AssistantMessageID, input.ConversationID, input.RunID)

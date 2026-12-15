@@ -43,6 +43,13 @@ type RunFile struct {
 	WorkspacePath string
 	RelativePath  string
 	Source        string
+	DiffState     string
+	Diff          string
+	BeforeHash    string
+	AfterHash     string
+	UndoState     string
+	Added         int
+	Removed       int
 	CreatedAt     time.Time
 }
 
@@ -56,10 +63,15 @@ type RunArtifact struct {
 }
 
 // RunResultRepo 提供 Run 结果证据的数据访问。
-type RunResultRepo struct{ db *sql.DB }
+type RunResultRepo struct {
+	db      *sql.DB
+	dataDir string
+}
 
 // NewRunResultRepo 创建结果证据仓储。
-func NewRunResultRepo(db *DB) *RunResultRepo { return &RunResultRepo{db: db.SQL} }
+func NewRunResultRepo(db *DB) *RunResultRepo {
+	return &RunResultRepo{db: db.SQL, dataDir: db.DataDir()}
+}
 
 const runValidationColumns = `id, run_id, COALESCE(plan_id, ''), COALESCE(plan_version, 0), item_id, action,
 	COALESCE(call_id, ''), started_at, finished_at, status, exit_code, COALESCE(summary, ''), created_at`
@@ -136,8 +148,17 @@ func (r *RunResultRepo) AddFile(ctx context.Context, file *RunFile) error {
 	if file.CreatedAt.IsZero() {
 		file.CreatedAt = time.Now().UTC()
 	}
-	_, err := r.db.ExecContext(ctx, `INSERT OR IGNORE INTO run_files (id, run_id, workspace_path, relative_path, source, created_at)
-		VALUES (?, ?, ?, ?, ?, ?)`, file.ID, file.RunID, file.WorkspacePath, file.RelativePath, file.Source, file.CreatedAt)
+	file.UndoState = ""
+	if file.Source == "file_write" && file.AfterHash != "" && (file.DiffState == "added" || file.DiffState == "modified" && file.BeforeHash != "") {
+		file.UndoState = "available"
+	}
+	_, err := r.db.ExecContext(ctx, `INSERT INTO run_files (id, run_id, workspace_path, relative_path, source, created_at, diff_state, diff_text, added, removed,before_hash,after_hash,undo_state)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(run_id,workspace_path,relative_path,source) DO UPDATE SET
+			diff_state=excluded.diff_state, diff_text=excluded.diff_text, added=excluded.added, removed=excluded.removed,
+			before_hash=excluded.before_hash,after_hash=excluded.after_hash,undo_state=excluded.undo_state
+		WHERE excluded.diff_state <> ''`, file.ID, file.RunID, file.WorkspacePath, file.RelativePath, file.Source, file.CreatedAt,
+		file.DiffState, file.Diff, file.Added, file.Removed, file.BeforeHash, file.AfterHash, file.UndoState)
 	if err != nil {
 		return fmt.Errorf("add run file: %w", err)
 	}
@@ -146,7 +167,7 @@ func (r *RunResultRepo) AddFile(ctx context.Context, file *RunFile) error {
 
 // ListFiles 返回 Run 的相关文件（时间升序）。
 func (r *RunResultRepo) ListFiles(ctx context.Context, runID string) ([]RunFile, error) {
-	rows, err := r.db.QueryContext(ctx, `SELECT id, run_id, workspace_path, relative_path, source, created_at
+	rows, err := r.db.QueryContext(ctx, `SELECT id, run_id, workspace_path, relative_path, source, created_at, diff_state, added, removed,undo_state,after_hash,undo_blocker
 		FROM run_files WHERE run_id = ? ORDER BY created_at ASC`, runID)
 	if err != nil {
 		return nil, err
@@ -155,12 +176,30 @@ func (r *RunResultRepo) ListFiles(ctx context.Context, runID string) ([]RunFile,
 	var out []RunFile
 	for rows.Next() {
 		var file RunFile
-		if err := rows.Scan(&file.ID, &file.RunID, &file.WorkspacePath, &file.RelativePath, &file.Source, &file.CreatedAt); err != nil {
+		var blocker string
+		if err := rows.Scan(&file.ID, &file.RunID, &file.WorkspacePath, &file.RelativePath, &file.Source, &file.CreatedAt, &file.DiffState, &file.Added, &file.Removed, &file.UndoState, &file.AfterHash, &blocker); err != nil {
 			return nil, err
+		}
+		if file.UndoState == "available" && time.Since(file.CreatedAt) > snapshotRetention {
+			file.UndoState = "expired"
+		} else if file.UndoState == "available" && blocker != "" {
+			file.UndoState = blocker
 		}
 		out = append(out, file)
 	}
 	return out, rows.Err()
+}
+
+// FileDiff 只在审阅时按原始 Run、目录和路径精确读取快照。
+func (r *RunResultRepo) FileDiff(ctx context.Context, runID, workspace, path string) (string, error) {
+	var patch string
+	err := r.db.QueryRowContext(ctx, `SELECT diff_text FROM run_files
+		WHERE run_id=? AND workspace_path=? AND relative_path=? AND source='file_write'
+		AND diff_state IN ('added','modified')`, runID, workspace, path).Scan(&patch)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	return patch, err
 }
 
 // AddArtifact 登记 Run 的固定产物版本；重复引用由唯一约束去重。

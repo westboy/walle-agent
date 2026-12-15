@@ -81,3 +81,12 @@ func TestTaskOperationKeyUsesNativeEffectIdentity(t *testing.T) {
 		t.Fatalf("unexpected stable operation identities: %q %q %q", one, two, other)
 	}
 }
+func TestManagedEditOperationKeyIncludesOriginalText(t *testing.T) {
+	entry := Entry{Name: "file_write", Identity: "builtin:file_write", Effect: EffectReported}
+	key := func(args string) string { return taskOperationKey("workspace", entry, args) }
+	a := key(`{"path":"a","oldText":"one","content":"new"}`)
+	if a == key(`{"path":"a","oldText":"two","content":"new"}`) || a == key(`{"path":"a","content":"new"}`) ||
+		a != key(`{"content":"new","oldText":"one","path":"a"}`) {
+		t.Fatal("incorrect edit replay identity")
+	}
+}

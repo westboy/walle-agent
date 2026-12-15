@@ -62,6 +62,7 @@ export {
     DocumentDetailDTO,
     FileContentDTO,
     FileEntryDTO,
+    FileUndoIssueDTO,
     FullAccessInput,
     FullAccessPreviewDTO,
     FullAccessRunDTO,

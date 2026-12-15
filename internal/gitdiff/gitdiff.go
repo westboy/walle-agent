@@ -14,6 +14,7 @@ import (
 	"path"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -40,6 +41,8 @@ type Change struct {
 	Path     string `json:"path"`
 	OldPath  string `json:"oldPath,omitempty"`
 	Status   string `json:"status"`
+	Added    *int   `json:"added,omitempty"`
+	Removed  *int   `json:"removed,omitempty"`
 }
 
 // Snapshot 是当前 Git 变更列表及内容版本。
@@ -68,6 +71,10 @@ type Diff struct {
 
 // Changes 返回会话根范围内的暂存、未暂存和未跟踪变更。
 func Changes(ctx context.Context, workspace string) (Snapshot, error) {
+	return changes(ctx, workspace, true)
+}
+
+func changes(ctx context.Context, workspace string, stats bool) (Snapshot, error) {
 	canonical, root, _, err := detectRepo(ctx, workspace)
 	if err != nil {
 		if errors.Is(err, ErrNotGit) {
@@ -75,11 +82,11 @@ func Changes(ctx context.Context, workspace string) (Snapshot, error) {
 		}
 		return Snapshot{}, err
 	}
-	staged, err := runGitLimited(ctx, canonical, "diff", "--cached", "--name-status", "-z", "--relative", "--", ".")
+	staged, err := runGitLimited(ctx, canonical, "diff", "--no-ext-diff", "--no-textconv", "--cached", "--name-status", "-z", "--relative", "--", ".")
 	if err != nil {
 		return Snapshot{}, err
 	}
-	unstaged, err := runGitLimited(ctx, canonical, "diff", "--name-status", "-z", "--relative", "--", ".")
+	unstaged, err := runGitLimited(ctx, canonical, "diff", "--no-ext-diff", "--no-textconv", "--name-status", "-z", "--relative", "--", ".")
 	if err != nil {
 		return Snapshot{}, err
 	}
@@ -109,7 +116,86 @@ func Changes(ctx context.Context, workspace string) (Snapshot, error) {
 		return changes[i].OldPath < changes[j].OldPath
 	})
 	version := hashParts([]byte(root), head, staged, unstaged, untracked)
+	if stats {
+		if len(untracked) > 0 {
+			countUntracked(canonical, changes)
+		}
+		for _, category := range []string{CategoryStaged, CategoryUnstaged} {
+			if (category == CategoryStaged && len(staged) == 0) || (category == CategoryUnstaged && len(unstaged) == 0) {
+				continue
+			}
+			args := []string{"diff", "--no-ext-diff", "--no-textconv", "--numstat", "-z", "--relative"}
+			if category == CategoryStaged {
+				args = append(args, "--cached")
+			}
+			// 汇总不可用时仍允许审阅各文件，不把缺失的行数伪装成零。
+			if raw, err := runGitLimited(ctx, canonical, append(args, "--", ".")...); err == nil {
+				applyNumstat(changes, category, raw)
+			}
+		}
+	}
 	return Snapshot{Available: true, Root: root, Version: version, Changes: changes}, nil
+}
+
+// Git 的 numstat 不包含未跟踪文件。只统计小批量、有限大小的根内普通文本，
+// 避免打开变更列表时扫描整个依赖目录。
+func countUntracked(workspace string, changes []Change) {
+	root, err := os.OpenRoot(workspace)
+	if err != nil {
+		return
+	}
+	defer root.Close()
+	remaining, files := int64(maxDiffBytes), 64
+	for i := range changes {
+		change := &changes[i]
+		if change.Category != CategoryUntracked {
+			continue
+		}
+		if files == 0 {
+			return
+		}
+		files--
+		info, err := root.Lstat(change.Path)
+		if err != nil || !info.Mode().IsRegular() || info.Size() > remaining {
+			continue
+		}
+		remaining -= info.Size()
+		text, missing, reason := readBefore(root, change.Path)
+		if missing || reason != "" {
+			continue
+		}
+		added := strings.Count(text, "\n")
+		if text != "" && !strings.HasSuffix(text, "\n") {
+			added++
+		}
+		change.Added, change.Removed = &added, new(int)
+	}
+}
+
+func applyNumstat(changes []Change, category string, raw []byte) {
+	byPath := map[string]*Change{}
+	for i := range changes {
+		if changes[i].Category == category {
+			byPath[changes[i].Path] = &changes[i]
+		}
+	}
+	records := splitNUL(raw)
+	for i := 0; i < len(records); i++ {
+		fields := strings.SplitN(records[i], "\t", 3)
+		if len(fields) != 3 {
+			break
+		}
+		name := fields[2]
+		if name == "" && i+2 < len(records) { // -z 的重命名记录单独存放旧、新路径。
+			i += 2
+			name = records[i]
+		}
+		add, errA := strconv.Atoi(fields[0])
+		del, errD := strconv.Atoi(fields[1])
+		if change := byPath[name]; change != nil && errA == nil && errD == nil {
+			change.Added, change.Removed = &add, &del
+		}
+	}
 }
 
 // ReadDiff 按变更类别和根内相对路径读取当前差异的一页。
@@ -138,7 +224,7 @@ func ReadDiff(ctx context.Context, workspace, category, filePath string, offset,
 		limit = maxLimit
 	}
 	result := Diff{Category: category, Path: filePath, Offset: offset, Limit: limit}
-	snapshot, err := Changes(ctx, canonical)
+	snapshot, err := changes(ctx, canonical, false)
 	if err != nil {
 		return Diff{}, err
 	}
@@ -159,7 +245,7 @@ func ReadDiff(ctx context.Context, workspace, category, filePath string, offset,
 	if category == CategoryUntracked {
 		raw, err = readUntracked(canonical, filePath)
 	} else {
-		args := []string{"diff", "--no-color", "--no-ext-diff", "--no-textconv", "--unified=3", "--relative"}
+		args := []string{"--literal-pathspecs", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--unified=3", "--relative"}
 		if category == CategoryStaged {
 			args = append(args, "--cached")
 		}
@@ -174,7 +260,7 @@ func ReadDiff(ctx context.Context, workspace, category, filePath string, offset,
 		return Diff{}, err
 	}
 	result.Version = hashParts([]byte(root), []byte(category), []byte(filePath), raw)
-	if bytes.Contains(raw, []byte("Binary files ")) || bytes.Contains(raw, []byte("GIT binary patch")) {
+	if bytes.HasPrefix(raw, []byte("Binary files ")) || bytes.Contains(raw, []byte("\nBinary files ")) || bytes.Contains(raw, []byte("\nGIT binary patch")) {
 		result.Binary = true
 		result.Message = "该文件是二进制文件，无法显示文本差异"
 		return result, nil
@@ -183,10 +269,28 @@ func ReadDiff(ctx context.Context, workspace, category, filePath string, offset,
 		result.Message = "该文件当前没有此类差异"
 		return result, nil
 	}
-	lines := strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
+	return result.page(string(raw)), nil
+}
+
+// SnapshotPage 复用 Git 差异的分页格式，读取已保存的补丁时不访问当前文件。
+func SnapshotPage(path, patch string, offset, limit int) Diff {
+	if limit <= 0 {
+		limit = defaultLimit
+	}
+	result := Diff{Path: path, Category: "snapshot", Version: hashParts([]byte(path), []byte(patch)), Offset: max(1, offset), Limit: min(limit, maxLimit)}
+	if patch == "" {
+		result.Message = "本轮创建了空文件"
+		return result
+	}
+	return result.page(patch)
+}
+
+func (result Diff) page(raw string) Diff {
+	offset, limit := result.Offset, result.Limit
+	lines := strings.Split(strings.TrimSuffix(raw, "\n"), "\n")
 	if offset > len(lines) {
 		result.NextOffset = len(lines) + 1
-		return result, nil
+		return result
 	}
 	end := offset - 1 + limit
 	if end > len(lines) {
@@ -195,7 +299,7 @@ func ReadDiff(ctx context.Context, workspace, category, filePath string, offset,
 	result.Content = strings.Join(lines[offset-1:end], "\n")
 	result.NextOffset = end + 1
 	result.Truncated = end < len(lines)
-	return result, nil
+	return result
 }
 
 func parseNameStatus(category string, raw []byte) []Change {
@@ -252,14 +356,12 @@ func readUntracked(workspace, filePath string) ([]byte, error) {
 	if bytes.IndexByte(data, 0) >= 0 {
 		return []byte("Binary files /dev/null and b/" + filePath + " differ\n"), nil
 	}
-	content := strings.TrimSuffix(string(data), "\n")
-	lines := strings.Split(content, "\n")
+	lines := patchLines(string(data))
 	var out strings.Builder
 	fmt.Fprintf(&out, "diff --git a/%s b/%s\nnew file mode 100644\n--- /dev/null\n+++ b/%s\n@@ -0,0 +1,%d @@\n", filePath, filePath, filePath, len(lines))
 	for _, line := range lines {
 		out.WriteString("+")
 		out.WriteString(line)
-		out.WriteString("\n")
 	}
 	return []byte(out.String()), nil
 }

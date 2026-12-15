@@ -226,6 +226,9 @@ func New(opts Options) (_ *App, initErr error) {
 
 	// 11. 工具注册表：内置六件套 + 记忆/技能
 	runResultRepo := storage.NewRunResultRepo(db)
+	if err := runResultRepo.PruneFileSnapshots(context.Background(), time.Now()); err != nil {
+		logger.Warn("snapshots.cleanup_failed", zap.String("error_type", fmt.Sprintf("%T", err)))
+	}
 	toolReg := tools.NewRegistry()
 	a.toolReg = toolReg
 	if err := registerBuiltinTools(toolReg, workspace, skillsReg, memoryMgr, runResultRepo); err != nil {
@@ -423,7 +426,7 @@ func New(opts Options) (_ *App, initErr error) {
 	}
 	toolReg.Register(tools.Entry{Name: "save_artifact", Risk: tools.RiskMedium, Tool: saveArtifactTool, Effect: tools.EffectNone})
 	artifactService := services.NewArtifactServiceWithLifecycle(artifactMgr, msgRepo, a.lifecycle)
-	runResultService := services.NewRunResultServiceWithLifecycle(runRepo, runResultRepo, storage.NewArtifactRepo(db), msgRepo, storage.NewTrajectoryRepo(db), planRepo, workItemRepo, conversationTaskRepo, a.lifecycle)
+	runResultService := services.NewRunResultServiceWithLifecycle(runRepo, runResultRepo, storage.NewArtifactRepo(db), msgRepo, storage.NewTrajectoryRepo(db), planRepo, workItemRepo, conversationTaskRepo, a.lifecycle, workspaceResolver, logger.Named("snapshots"))
 
 	// 20.6 多模型对比（M5）：影子会话 fan-out + 接力
 	compareService := services.NewCompareService(engine, convRepo, msgRepo, a.lifecycle)
@@ -940,11 +943,7 @@ func registerBuiltinTools(reg *tools.Registry, workspace string, skillsReg *skil
 	if err != nil {
 		return err
 	}
-	fileWrite, err := builtin.NewFileWriteWithRecorder(workspace, func(ctx context.Context, runID, workspacePath, relativePath string) error {
-		return runResultRepo.AddFile(ctx, &storage.RunFile{
-			RunID: runID, WorkspacePath: workspacePath, RelativePath: relativePath, Source: "file_write",
-		})
-	})
+	fileWrite, err := builtin.NewFileWriteWithRecorder(workspace, runResultRepo.AddFile, runResultRepo.SaveOriginal)
 	if err != nil {
 		return err
 	}

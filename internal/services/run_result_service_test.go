@@ -5,18 +5,119 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
+	"walle-agent/internal/agent"
 	"walle-agent/internal/artifact"
 	"walle-agent/internal/eventbus"
 	"walle-agent/internal/events"
 	"walle-agent/internal/storage"
 	"walle-agent/internal/tools"
 	"walle-agent/internal/tools/builtin"
+	"walle-agent/internal/workspace"
 
 	"github.com/cloudwego/eino/components/tool"
 )
+
+func TestReadRunDiffPersistsNetChangesAcrossRestart(t *testing.T) {
+	t.Setenv("WALLE_DATA_DIR", t.TempDir())
+	db, err := storage.Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	root, _, err := workspace.CanonicalizeDirectory(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity, err := agent.TaskWorkspaceIdentity(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conv := &storage.Conversation{Title: "写入", WorkspaceMode: storage.WorkspaceBound, WorkspacePath: root}
+	other := &storage.Conversation{Title: "其他", WorkspaceMode: storage.WorkspaceBound, WorkspacePath: root}
+	for _, c := range []*storage.Conversation{conv, other} {
+		if err := storage.NewConversationRepo(db).Create(ctx, c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	path := filepath.Join(root, "note.md")
+	if err := os.WriteFile(path, []byte("local before\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	runs := storage.NewRunRepo(db, testTaskPolicy())
+	results := storage.NewRunResultRepo(db)
+	writer, err := builtin.NewFileWriteWithRecorder(root, results.AddFile, results.SaveOriginal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	execute := func(args ...string) string {
+		record, err := runs.Prepare(ctx, storage.PrepareRunInput{ConversationID: conv.ID, Content: "修改", WorkspaceMode: storage.WorkspaceBound, WorkspacePath: root, WorkspaceIdentity: identity})
+		if err != nil {
+			t.Fatal(err)
+		}
+		runID := record.Run.ID
+		toolCtx := tools.WithRunContext(ctx, &tools.RunContext{RunID: runID, ConversationID: conv.ID, Workspace: root, WorkspaceBound: true})
+		for _, arg := range args {
+			if _, err := writer.InvokableRun(toolCtx, arg); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := runs.Finish(ctx, storage.FinishRunInput{RunID: runID, ConversationID: conv.ID, AssistantMessageID: record.AssistantMessage.ID, MessageStatus: storage.StatusDone}); err != nil {
+			t.Fatal(err)
+		}
+		return runID
+	}
+	first := execute(`{"path":"note.md","content":"temporary"}`, `{"path":"note.md","content":"one\n"}`, `{"path":"note.md","content":"two\n","append":true}`)
+	second := execute(`{"path":"note.md","content":"three\n"}`)
+	if err := os.WriteFile(path, []byte("later edit"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db, err = storage.Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	service := NewRunResultService(storage.NewRunRepo(db, testTaskPolicy()), storage.NewRunResultRepo(db), storage.NewArtifactRepo(db), storage.NewMessageRepo(db), nil, nil, nil)
+	service.resolver = workspace.NewResolver(storage.NewConversationRepo(db), root)
+	out, err := service.GetRunOutputs(conv.ID, first)
+	if err != nil || len(out.Files) != 1 || out.Files[0].Added != 2 || out.Files[0].Removed != 1 || out.Files[0].DiffState != "modified" {
+		t.Fatalf("summary: %+v %v", out, err)
+	}
+	a, err := service.ReadRunDiff(conv.ID, first, "note.md", 1, 2)
+	if err != nil || !a.Truncated || !strings.Contains(a.Content, "-local before") {
+		t.Fatalf("first page %+v %v", a, err)
+	}
+	b, err := service.ReadRunDiff(conv.ID, first, "note.md", a.NextOffset, 2)
+	if err != nil || b.Version != a.Version || b.Content != "+one\n+two" || b.Truncated {
+		t.Fatalf("second page %+v %v", b, err)
+	}
+	later, err := service.ReadRunDiff(conv.ID, second, "note.md", 1, 500)
+	if err != nil || later.Version == a.Version || !strings.Contains(later.Content, "+three") || strings.Contains(later.Content, "later edit") {
+		t.Fatalf("new run %+v %v", later, err)
+	}
+	for _, tc := range [][2]string{{other.ID, "note.md"}, {conv.ID, "../note.md"}, {conv.ID, "another.md"}} {
+		if _, err := service.ReadRunDiff(tc[0], first, tc[1], 1, 500); err == nil {
+			t.Fatal("unauthorized snapshot", tc)
+		}
+	}
+	if err := os.Rename(root, root+"-old"); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Rename(root+"-old", root)
+	if err := os.Mkdir(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Remove(root)
+	if _, err := service.ReadRunDiff(conv.ID, first, "note.md", 1, 500); err == nil {
+		t.Fatal("replaced workspace accepted")
+	}
+}
 
 func TestRunResultServiceEnforcesConversationAndSourceOwnership(t *testing.T) {
 	t.Setenv("WALLE_DATA_DIR", t.TempDir())

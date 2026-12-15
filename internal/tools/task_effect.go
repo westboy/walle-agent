@@ -180,6 +180,7 @@ func taskOperationKey(workspace string, entry Entry, args string) string {
 			var in struct {
 				Path, Content string
 				Append        bool
+				OldText       *string
 			}
 			if json.Unmarshal([]byte(args), &in) == nil && in.Path != "" {
 				path := in.Path
@@ -189,6 +190,9 @@ func taskOperationKey(workspace string, entry Entry, args string) string {
 				path = filepath.Clean(path)
 				if runtime.GOOS == "windows" {
 					path = strings.ToLower(path)
+				}
+				if in.OldText != nil {
+					return effectKey(workspace, entry.Identity, path, "replace", *in.OldText, in.Content)
 				}
 				return effectKey(workspace, entry.Identity, path, in.Content, fmt.Sprint(in.Append))
 			}
