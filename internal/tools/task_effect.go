@@ -33,6 +33,9 @@ var ErrOperationOutcome = errors.New("操作结果待核验，已停止本轮")
 // ErrOperationScope means the workspace or current permission boundary no longer admits this attempt.
 var ErrOperationScope = errors.New("对话任务的执行范围已失效，请重新核对后继续")
 
+// ErrToolRejected marks a known pre-execution rejection that the model can recover from.
+var ErrToolRejected = errors.New("工具调用已拒绝")
+
 type OperationJournal interface {
 	BeginOperation(context.Context, storage.TaskOperationInput) (*storage.TaskOperation, error)
 	FinishOperation(context.Context, storage.FinishTaskOperationInput) error

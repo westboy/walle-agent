@@ -46,19 +46,19 @@ func NewFileWriteWithRecorder(workspace string, recordFile func(context.Context,
 		tracked := recordFile != nil && rc != nil && rc.RunID != "" && !target.IsFullAccess()
 		var version gitdiff.FileVersion
 		if in.OldText != nil && (in.Append || *in.OldText == "" || target.IsFullAccess()) {
-			return "", fmt.Errorf("局部替换仅支持普通工作区文件，oldText 不能为空或与 append 同用")
+			return "", fmt.Errorf("%w: 局部替换仅支持普通工作区文件，oldText 不能为空或与 append 同用", tools.ErrToolRejected)
 		}
 		if tracked || in.OldText != nil {
 			version = gitdiff.ReadVersion(target.Root, target.Relative)
 		}
 		if in.OldText != nil {
 			if version.Missing || version.Unavailable != "" {
-				return "", fmt.Errorf("无法读取原文，局部替换已取消")
+				return "", fmt.Errorf("%w: 无法读取原文，局部替换已取消", tools.ErrToolRejected)
 			}
 			old := *in.OldText
 			pos := strings.Index(version.Text, old)
 			if pos < 0 || pos != strings.LastIndex(version.Text, old) {
-				return "", fmt.Errorf("原文未匹配或匹配多处，请读取文件后提供唯一的 oldText")
+				return "", fmt.Errorf("%w: 原文未匹配或匹配多处，请读取文件后提供唯一的 oldText", tools.ErrToolRejected)
 			}
 			in.Content = version.Text[:pos] + in.Content + version.Text[pos+len(old):]
 		}

@@ -303,7 +303,7 @@ func (g *GuardedTool) InvokableRun(ctx context.Context, argumentsInJSON string, 
 			return "", err
 		}
 	}
-	if err != nil && g.Effect == EffectNone && !fatalToolError(err) {
+	if err != nil && !fatalToolError(err) && (g.Effect == EffectNone || errors.Is(err, ErrToolRejected)) {
 		return fmt.Sprintf("[工具调用失败] %s: %v", g.Name, err), nil
 	}
 	return out, err

@@ -99,9 +99,10 @@ func TestFileWriteManagedEdit(t *testing.T) {
 		`{"path":"README.v2.md","oldText":"first","content":"new"}`,
 		`{"path":"README.v2.md","oldText":"","content":"new"}`,
 		`{"path":"README.v2.md","oldText":"草案","append":true,"content":"new"}`,
+		`{"path":"missing.txt","oldText":"missing","content":"new"}`,
 	} {
-		if _, err := writer.InvokableRun(ctx, args); err == nil {
-			t.Fatal("invalid replacement accepted", args)
+		if _, err := writer.InvokableRun(ctx, args); !errors.Is(err, tools.ErrToolRejected) {
+			t.Fatalf("invalid replacement error = %v, want ErrToolRejected: %s", err, args)
 		}
 	}
 	if latest != nil {
@@ -124,6 +125,32 @@ func TestFileWriteManagedEdit(t *testing.T) {
 	}
 	if got, err := os.ReadFile(path); err != nil || string(got) != "manual" {
 		t.Fatalf("lost manual change: %q %v", got, err)
+	}
+}
+
+func TestFileWriteRejectionReturnsToolResult(t *testing.T) {
+	ws := setupWorkspace(t)
+	writer, err := NewFileWrite(ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry := tools.NewRegistry()
+	if err := registry.Register(tools.Entry{Name: "file_write", Tool: writer, Effect: tools.EffectReported}); err != nil {
+		t.Fatal(err)
+	}
+	guarded, err := registry.WrapWhitelist([]string{"file_write"}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := tools.WithRunContext(context.Background(), &tools.RunContext{
+		PermissionMode: tools.PermAuto, WorkspaceMode: "bound", WorkspaceBound: true, Workspace: ws,
+	})
+	out, err := guarded[0].(*tools.GuardedTool).InvokableRun(ctx, `{"path":"README.md","oldText":"missing","content":"new"}`)
+	if err != nil {
+		t.Fatalf("recoverable file_write rejection escaped the tool boundary: %v", err)
+	}
+	if !strings.Contains(out, "[工具调用失败] file_write") || !strings.Contains(out, "原文未匹配或匹配多处") {
+		t.Fatalf("unexpected tool result: %q", out)
 	}
 }
 
