@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 
 	"walle-agent/internal/gitdiff"
@@ -254,7 +255,7 @@ func captureFile(ctx context.Context, root *os.Root, relative, gitRoot, gitPrefi
 
 func captureWorktree(root *os.Root, relative string) (*FileState, error) {
 	info, err := lstatRelative(root, relative)
-	if os.IsNotExist(err) {
+	if os.IsNotExist(err) || errors.Is(err, syscall.ENOTDIR) {
 		return &FileState{Type: "missing"}, nil
 	}
 	if err != nil {

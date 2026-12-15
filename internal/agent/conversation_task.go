@@ -380,11 +380,23 @@ func (e *Engine) buildTaskCheckpoint(ctx context.Context, workspace, conversatio
 	if workspace == "" {
 		return checkpoint, nil
 	}
-	_, checkpoint.BaselineDigest, checkpoint.BaselineJSON, err = captureTaskBaseline(ctx, workspace, checkpoint.OperationIDs, facts.Operations)
+	_, checkpoint.BaselineDigest, checkpoint.BaselineJSON, err = e.captureTaskBaseline(ctx, workspace, checkpoint.OperationIDs, facts.Operations)
 	return checkpoint, err
 }
 
+func (e *Engine) captureTaskBaseline(ctx context.Context, workspace string, operationIDs []string, operations []storage.TaskOperation) (*plan.Baseline, string, string, error) {
+	capture := plan.CapturePaths
+	if e != nil && e.baselineCapture != nil {
+		capture = e.baselineCapture
+	}
+	return captureTaskBaselineWith(ctx, workspace, operationIDs, operations, capture)
+}
+
 func captureTaskBaseline(ctx context.Context, workspace string, operationIDs []string, operations []storage.TaskOperation) (*plan.Baseline, string, string, error) {
+	return captureTaskBaselineWith(ctx, workspace, operationIDs, operations, plan.CapturePaths)
+}
+
+func captureTaskBaselineWith(ctx context.Context, workspace string, operationIDs []string, operations []storage.TaskOperation, capture func(context.Context, string, []string) (*plan.Baseline, error)) (*plan.Baseline, string, string, error) {
 	if workspace == "" {
 		return nil, "", "", errTaskScopeChanged
 	}
@@ -405,7 +417,7 @@ func captureTaskBaseline(ctx context.Context, workspace string, operationIDs []s
 	sort.Strings(paths)
 	readCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	baseline, err := plan.CapturePaths(readCtx, workspace, paths)
+	baseline, err := capture(readCtx, workspace, paths)
 	if err != nil {
 		return nil, "", "", err
 	}

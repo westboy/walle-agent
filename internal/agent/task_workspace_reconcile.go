@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
+	"syscall"
 
 	"walle-agent/internal/plan"
 	"walle-agent/internal/storage"
@@ -89,7 +91,7 @@ func (e *Engine) inspectTaskWorkspace(ctx context.Context, conversationID, works
 			result.StaleOperationIDs = append(result.StaleOperationIDs, operation.ID)
 		}
 	}
-	baseline, digest, baselineJSON, err := captureTaskBaseline(ctx, workspace, facts.Checkpoint.OperationIDs, facts.Operations)
+	baseline, digest, baselineJSON, err := e.captureTaskBaseline(ctx, workspace, facts.Checkpoint.OperationIDs, facts.Operations)
 	if err != nil {
 		return result, taskBaselineCaptureError(ctx, err)
 	}
@@ -99,7 +101,7 @@ func (e *Engine) inspectTaskWorkspace(ctx context.Context, conversationID, works
 		} else {
 			var previous plan.Baseline
 			if err := json.Unmarshal([]byte(facts.Checkpoint.BaselineJSON), &previous); err != nil {
-				return result, errTaskScopeChanged
+				return result, fmt.Errorf("%w: %w", errTaskWorkspaceInspection, err)
 			}
 			result.Changes = append(result.Changes, taskBaselineChanges(plan.DiffBaselines(&previous, baseline))...)
 		}
@@ -113,16 +115,31 @@ func (e *Engine) inspectTaskWorkspace(ctx context.Context, conversationID, works
 	return result, nil
 }
 
+type taskFileSystem interface {
+	Lstat(string) (os.FileInfo, error)
+	Open(string) (*os.File, error)
+}
+
 func inspectTaskFile(ctx context.Context, root *os.Root, path, expected string) (storage.TaskWorkspaceChange, bool, error) {
+	return inspectTaskFileWithFS(ctx, root, path, expected)
+}
+
+func inspectTaskFileWithFS(ctx context.Context, fs taskFileSystem, path, expected string) (storage.TaskWorkspaceChange, bool, error) {
 	if err := ctx.Err(); err != nil {
 		return storage.TaskWorkspaceChange{}, false, err
 	}
-	before, err := root.Lstat(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return storage.TaskWorkspaceChange{Kind: "file_deleted", Path: path}, false, nil
+	if strings.IndexByte(path, 0) >= 0 {
+		if _, err := fs.Lstat(path); err != nil {
+			return storage.TaskWorkspaceChange{}, false, fmt.Errorf("%w: %w", errTaskScopeChanged, err)
+		}
+		return storage.TaskWorkspaceChange{}, false, errTaskScopeChanged
 	}
+	if !filepath.IsLocal(filepath.FromSlash(path)) {
+		return storage.TaskWorkspaceChange{}, false, errTaskScopeChanged
+	}
+	before, err := fs.Lstat(path)
 	if err != nil {
-		return storage.TaskWorkspaceChange{}, false, fmt.Errorf("%w: %w", errTaskScopeChanged, err)
+		return taskFileLookupChange(path, err)
 	}
 	if !before.Mode().IsRegular() {
 		if before.IsDir() {
@@ -130,9 +147,9 @@ func inspectTaskFile(ctx context.Context, root *os.Root, path, expected string) 
 		}
 		return storage.TaskWorkspaceChange{}, false, errTaskScopeChanged
 	}
-	file, err := root.Open(path)
+	file, err := fs.Open(path)
 	if err != nil {
-		return storage.TaskWorkspaceChange{}, false, fmt.Errorf("%w: %w", errTaskScopeChanged, err)
+		return taskFileLookupChange(path, err)
 	}
 	defer file.Close()
 	stop := context.AfterFunc(ctx, func() { _ = file.Close() })
@@ -142,22 +159,56 @@ func inspectTaskFile(ctx context.Context, root *os.Root, path, expected string) 
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return storage.TaskWorkspaceChange{}, false, ctxErr
 		}
-		return storage.TaskWorkspaceChange{}, false, fmt.Errorf("%w: %w", errTaskScopeChanged, err)
+		return storage.TaskWorkspaceChange{}, false, taskFileIOError(err)
 	}
-	if !info.Mode().IsRegular() || !os.SameFile(before, info) {
+	if !info.Mode().IsRegular() {
+		if info.IsDir() {
+			return storage.TaskWorkspaceChange{Kind: "file_type_changed", Path: path}, false, nil
+		}
 		return storage.TaskWorkspaceChange{}, false, errTaskScopeChanged
 	}
+	current, err := fs.Lstat(path)
+	if err != nil {
+		return taskFileLookupChange(path, err)
+	}
+	if current.Mode()&os.ModeSymlink != 0 || !current.Mode().IsRegular() && !current.IsDir() {
+		return storage.TaskWorkspaceChange{}, false, errTaskScopeChanged
+	}
+	if current.IsDir() {
+		return storage.TaskWorkspaceChange{Kind: "file_type_changed", Path: path}, false, nil
+	}
+	replaced := !os.SameFile(before, info) || !os.SameFile(before, current)
 	actual, err := taskFileDigest(file)
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return storage.TaskWorkspaceChange{}, false, ctxErr
 		}
-		return storage.TaskWorkspaceChange{}, false, fmt.Errorf("%w: %w", errTaskScopeChanged, err)
+		return storage.TaskWorkspaceChange{}, false, taskFileIOError(err)
 	}
-	if actual == expected {
+	if actual == expected && !replaced {
 		return storage.TaskWorkspaceChange{}, true, nil
 	}
 	return storage.TaskWorkspaceChange{Kind: "file_modified", Path: path, BeforeHash: expected, AfterHash: actual}, false, nil
+}
+
+func taskFileLookupChange(path string, err error) (storage.TaskWorkspaceChange, bool, error) {
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return storage.TaskWorkspaceChange{Kind: "file_deleted", Path: path}, false, nil
+	case errors.Is(err, syscall.ENOTDIR):
+		return storage.TaskWorkspaceChange{Kind: "file_type_changed", Path: path}, false, nil
+	case errors.Is(err, os.ErrPermission):
+		return storage.TaskWorkspaceChange{}, false, fmt.Errorf("%w: %w", errTaskScopeChanged, err)
+	default:
+		return storage.TaskWorkspaceChange{}, false, fmt.Errorf("%w: %w", errTaskWorkspaceInspection, err)
+	}
+}
+
+func taskFileIOError(err error) error {
+	if errors.Is(err, os.ErrPermission) {
+		return fmt.Errorf("%w: %w", errTaskScopeChanged, err)
+	}
+	return fmt.Errorf("%w: %w", errTaskWorkspaceInspection, err)
 }
 
 func taskBaselineCaptureError(ctx context.Context, err error) error {

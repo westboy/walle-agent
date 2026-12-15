@@ -22,6 +22,7 @@ import (
 	workspacepkg "walle-agent/internal/workspace"
 
 	"github.com/cloudwego/eino/components/model"
+	"github.com/cloudwego/eino/components/tool/utils"
 	"github.com/cloudwego/eino/schema"
 )
 
@@ -365,6 +366,107 @@ func TestTaskContinuationInvalidRootFailsRunBeforeModel(t *testing.T) {
 	}
 }
 
+func TestDeferredWorkspaceAdmissionRetainsIdentityValidation(t *testing.T) {
+	ctx := context.Background()
+	bus, db := newTestEnv(t)
+	workspace := t.TempDir()
+	identity, err := TaskWorkspaceIdentity(workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conversations := storage.NewConversationRepo(db)
+	conversation := &storage.Conversation{Title: "延迟准入验证", ModelID: MakeModelRef("p", "m"), WorkspacePath: workspace, WorkspaceMode: storage.WorkspaceBound}
+	if err := conversations.Create(ctx, conversation); err != nil {
+		t.Fatal(err)
+	}
+	manager := workitem.NewManager(storage.NewWorkItemRepo(db, testTaskPolicy()), bus)
+	var probeCalls atomic.Int32
+	probe, err := utils.InferTool("probe", "identity guard probe", func(context.Context, struct{}) (string, error) {
+		probeCalls.Add(1)
+		return "executed", nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry := tools.NewRegistry()
+	if err := registry.Register(tools.Entry{Name: "probe", Tool: probe, Risk: tools.RiskLow, Effect: tools.EffectNone}); err != nil {
+		t.Fatal(err)
+	}
+	runRepo := storage.NewRunRepo(db, testTaskPolicy())
+	taskRepo := storage.NewConversationTaskRepo(db, testTaskPolicy())
+	workItems := storage.NewWorkItemRepo(db, testTaskPolicy())
+	prepared, err := runRepo.Prepare(ctx, storage.PrepareRunInput{
+		ConversationID: conversation.ID, Content: "建立延迟准入任务", ModelRef: MakeModelRef("p", "m"), PresetID: "standard",
+		WorkspacePath: workspace, WorkspaceMode: storage.WorkspaceBound, WorkspaceIdentity: identity,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := workItems.CreateForExecution(ctx, &storage.WorkItem{ConversationID: conversation.ID, RunID: prepared.Run.ID, Subject: "保留目录身份", Status: storage.WorkItemPending}); err != nil {
+		t.Fatal(err)
+	}
+	if err := runRepo.Finish(ctx, storage.FinishRunInput{
+		RunID: prepared.Run.ID, ConversationID: conversation.ID, AssistantMessageID: prepared.AssistantMessage.ID,
+		MessageStatus: storage.StatusError, StopReason: storage.RunStopIterationLimit,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	task, err := taskRepo.GetByRun(ctx, conversation.ID, prepared.Run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine := NewEngine(EngineDeps{
+		Bus: bus, ConvRepo: conversations, MsgRepo: storage.NewMessageRepo(db), RunRepo: runRepo,
+		WorkTasks: manager, TaskRepo: taskRepo, ToolReg: registry, Approval: tools.NewApprovalManager(bus),
+		Workspace: workspace, Resolver: workspacepkg.NewResolver(conversations, workspace),
+	})
+	savedPath := workspace + "-saved"
+	if err := os.Rename(workspace, savedPath); err != nil {
+		t.Fatal(err)
+	}
+	options := RunOptions{TaskContinuation: &RunTaskContinuation{TaskID: task.ID, RequestID: "deferred-validation", ExpectedRevision: task.Revision}}
+	if !engine.deferWorkspaceAdmission(ctx, conversation.ID, &options) {
+		t.Fatal("deferred admission did not load the saved task scope")
+	}
+	if options.ValidateWorkspace == nil || options.Workspace != task.WorkspacePath || options.workspaceIdentity != task.WorkspaceIdentity {
+		t.Fatalf("deferred admission lost saved scope validation: %+v", options)
+	}
+	if err := os.Rename(savedPath, workspace); err != nil {
+		t.Fatal(err)
+	}
+	if err := options.ValidateWorkspace(ctx); err != nil {
+		t.Fatalf("restored original root failed validation: %v", err)
+	}
+	preset := &Preset{ID: "deferred-validation", Tools: []string{"probe"}, PermissionMode: tools.PermAuto, MaxIterations: 1}
+	active, err := engine.prepareRun(ctx, "deferred-validation-run", conversation, "继续", MakeModelRef("p", "m"), "p", "m", preset, options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if active.Options.ValidateWorkspace == nil {
+		t.Fatal("PreparedRun.Options lost deferred workspace validation")
+	}
+	if err := os.Rename(workspace, savedPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(workspace, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := active.Options.ValidateWorkspace(ctx); !errors.Is(err, errTaskScopeChanged) {
+		t.Fatalf("replaced root validation error = %v", err)
+	}
+	runTools, err := engine.buildRunTools(conversation.ID, active.AssistantMessage.ID, active.RunID, preset, active.Options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = runTools.allowedTools["probe"].InvokableRun(tools.WithRunContext(ctx, runTools.context), `{}`)
+	if !errors.Is(err, errTaskScopeChanged) {
+		t.Fatalf("tool guard validation error = %v", err)
+	}
+	if probeCalls.Load() != 0 {
+		t.Fatalf("tool executed after workspace identity changed: %d calls", probeCalls.Load())
+	}
+}
+
 func TestInspectTaskWorkspaceReconcilesFileDeletion(t *testing.T) {
 	ctx := context.Background()
 	workspace := t.TempDir()
@@ -521,6 +623,60 @@ func TestInspectTaskWorkspaceRejectsEvidenceSymlink(t *testing.T) {
 	_, err = (&Engine{}).inspectTaskWorkspace(ctx, "", workspace, facts)
 	if !errors.Is(err, errTaskScopeChanged) {
 		t.Fatalf("symlink replacement error = %v", err)
+	}
+}
+
+func TestInspectTaskWorkspaceRejectsEscapingParentSymlink(t *testing.T) {
+	ctx := context.Background()
+	workspace := t.TempDir()
+	outside := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outside, "receipt.txt"), []byte("outside"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	parent := filepath.Join(workspace, "parent")
+	if err := os.Mkdir(parent, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(parent, "receipt.txt")
+	if err := os.WriteFile(path, []byte("known result"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest, err := taskFileDigest(file)
+	_ = file.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	evidence, err := json.Marshal(tools.EffectEvidence{Path: "parent/receipt.txt", SHA256: digest})
+	if err != nil {
+		t.Fatal(err)
+	}
+	operation := storage.TaskOperation{ID: "operation", Status: storage.TaskOperationSucceeded, Evidence: string(evidence)}
+	_, baselineDigest, baselineJSON, err := captureTaskBaseline(ctx, workspace, []string{operation.ID}, []storage.TaskOperation{operation})
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity, err := TaskWorkspaceIdentity(workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	facts := &storage.TaskResumeFacts{
+		Task:       &storage.ConversationTask{WorkspaceIdentity: identity},
+		Checkpoint: &storage.TaskCheckpoint{OperationIDs: []string{operation.ID}, BaselineDigest: baselineDigest, BaselineJSON: baselineJSON},
+		Operations: []storage.TaskOperation{operation},
+	}
+	if err := os.RemoveAll(parent); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, parent); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	_, err = (&Engine{}).inspectTaskWorkspace(ctx, "", workspace, facts)
+	if !errors.Is(err, errTaskScopeChanged) {
+		t.Fatalf("escaping parent symlink error = %v", err)
 	}
 }
 
@@ -765,6 +921,171 @@ func gitTestOutput(t *testing.T, dir, input string, args ...string) string {
 		t.Fatalf("git %v: %v\n%s", args, err, output)
 	}
 	return strings.TrimSpace(string(output))
+}
+
+type taskFileFSStub struct {
+	lstat func(string) (os.FileInfo, error)
+	open  func(string) (*os.File, error)
+}
+
+func (s taskFileFSStub) Lstat(path string) (os.FileInfo, error) { return s.lstat(path) }
+func (s taskFileFSStub) Open(path string) (*os.File, error)     { return s.open(path) }
+
+func TestInspectTaskFileAtomicReplacementIsRecoverable(t *testing.T) {
+	dir := t.TempDir()
+	oldPath := filepath.Join(dir, "old.txt")
+	newPath := filepath.Join(dir, "new.txt")
+	if err := os.WriteFile(oldPath, []byte("old"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(newPath, []byte("new"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	oldInfo, err := os.Stat(oldPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newInfo, err := os.Stat(newPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldFile, err := os.Open(oldPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expected, err := taskFileDigest(oldFile)
+	_ = oldFile.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	newFile, err := os.Open(newPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expectedNew, err := taskFileDigest(newFile)
+	_ = newFile.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	lstatCalls := 0
+	stub := taskFileFSStub{
+		lstat: func(string) (os.FileInfo, error) {
+			lstatCalls++
+			if lstatCalls == 1 {
+				return oldInfo, nil
+			}
+			return newInfo, nil
+		},
+		open: func(string) (*os.File, error) { return os.Open(newPath) },
+	}
+	change, matched, err := inspectTaskFileWithFS(context.Background(), stub, "receipt.txt", expected)
+	if err != nil || matched {
+		t.Fatalf("atomic replacement = %+v, matched=%v, err=%v", change, matched, err)
+	}
+	if change.Kind != "file_modified" || change.Path != "receipt.txt" || change.AfterHash != expectedNew {
+		t.Fatalf("atomic replacement change = %+v", change)
+	}
+}
+
+func TestInspectTaskFileTransientLstatFailureIsTemporary(t *testing.T) {
+	stub := taskFileFSStub{lstat: func(string) (os.FileInfo, error) { return nil, errors.New("transient lstat failure") }}
+	_, _, err := inspectTaskFileWithFS(context.Background(), stub, "receipt.txt", strings.Repeat("a", 64))
+	if !errors.Is(err, errTaskWorkspaceInspection) {
+		t.Fatalf("transient lstat error = %v", err)
+	}
+}
+
+func TestInspectTaskWorkspaceParentTypeChangeIsRecoverable(t *testing.T) {
+	ctx := context.Background()
+	workspace := t.TempDir()
+	parent := filepath.Join(workspace, "parent")
+	if err := os.Mkdir(parent, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(parent, "receipt.txt")
+	if err := os.WriteFile(path, []byte("known result"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest, err := taskFileDigest(file)
+	_ = file.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	evidence, err := json.Marshal(tools.EffectEvidence{Path: "parent/receipt.txt", SHA256: digest})
+	if err != nil {
+		t.Fatal(err)
+	}
+	operation := storage.TaskOperation{ID: "operation", Status: storage.TaskOperationSucceeded, Evidence: string(evidence)}
+	_, baselineDigest, baselineJSON, err := captureTaskBaseline(ctx, workspace, []string{operation.ID}, []storage.TaskOperation{operation})
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity, err := TaskWorkspaceIdentity(workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	facts := &storage.TaskResumeFacts{
+		Task:       &storage.ConversationTask{WorkspaceIdentity: identity},
+		Checkpoint: &storage.TaskCheckpoint{OperationIDs: []string{operation.ID}, BaselineDigest: baselineDigest, BaselineJSON: baselineJSON},
+		Operations: []storage.TaskOperation{operation},
+	}
+	if err := os.RemoveAll(parent); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(parent, []byte("parent is a file"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	inspection, err := (&Engine{}).inspectTaskWorkspace(ctx, "", workspace, facts)
+	if err != nil {
+		t.Fatalf("parent type change must be recoverable: %v", err)
+	}
+	if len(inspection.Changes) == 0 || (inspection.Changes[0].Kind != "file_type_changed" && inspection.Changes[0].Kind != "file_deleted") || inspection.Changes[0].Path != "parent/receipt.txt" {
+		t.Fatalf("parent type change = %+v", inspection.Changes)
+	}
+	if len(inspection.StaleOperationIDs) != 1 || inspection.StaleOperationIDs[0] != operation.ID {
+		t.Fatalf("parent type change stale operations = %+v", inspection.StaleOperationIDs)
+	}
+}
+
+func TestInspectTaskWorkspaceCorruptBaselineIsTemporary(t *testing.T) {
+	ctx := context.Background()
+	workspace := t.TempDir()
+	path := filepath.Join(workspace, "receipt.txt")
+	if err := os.WriteFile(path, []byte("known result"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest, err := taskFileDigest(file)
+	_ = file.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	evidence, err := json.Marshal(tools.EffectEvidence{Path: "receipt.txt", SHA256: digest})
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity, err := TaskWorkspaceIdentity(workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	facts := &storage.TaskResumeFacts{
+		Task: &storage.ConversationTask{WorkspaceIdentity: identity},
+		Checkpoint: &storage.TaskCheckpoint{
+			OperationIDs: []string{"operation"}, BaselineDigest: strings.Repeat("0", 64), BaselineJSON: "{not-json",
+		},
+		Operations: []storage.TaskOperation{{ID: "operation", Status: storage.TaskOperationSucceeded, Evidence: string(evidence)}},
+	}
+	_, err = (&Engine{}).inspectTaskWorkspace(ctx, "", workspace, facts)
+	if !errors.Is(err, errTaskWorkspaceInspection) {
+		t.Fatalf("corrupt baseline error = %v", err)
+	}
 }
 
 func TestInspectTaskFilePreservesFilesystemErrorChain(t *testing.T) {
