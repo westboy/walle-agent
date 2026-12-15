@@ -147,6 +147,12 @@ func invokeRecordedEffect(ctx context.Context, rc *RunContext, entry Entry, key 
 	} else {
 		out, callErr = invoke(context.WithValue(ctx, effectReceiptKey{}, &receipt))
 	}
+	acceptedFailure := errors.Is(callErr, ErrToolRejected)
+	if acceptedFailure && receipt.status == storage.TaskOperationUnknown {
+		receipt.status = storage.TaskOperationFailed
+		receipt.evidence = EffectEvidence{Summary: "工具调用在执行前被拒绝，未产生副作用"}
+	}
+	acceptedFailure = acceptedFailure && receipt.status == storage.TaskOperationFailed
 	evidence, err := json.Marshal(receipt.evidence)
 	if err != nil {
 		return "", true, fmt.Errorf("%w: 操作回执无效", ErrOperationEvidence)
@@ -157,7 +163,7 @@ func invokeRecordedEffect(ctx context.Context, rc *RunContext, entry Entry, key 
 	}
 	if err := rc.OperationJournal.FinishOperation(finishCtx, storage.FinishTaskOperationInput{
 		ConversationID: rc.ConversationID, RunID: rc.RunID, OperationID: operation.ID,
-		Status: receipt.status, Evidence: string(evidence),
+		Status: receipt.status, Evidence: string(evidence), AcceptedFailure: acceptedFailure,
 	}); err != nil {
 		progress.recordReceipt(storage.TaskOperationUnknown, operation.ID)
 		return "", true, fmt.Errorf("%w: 操作结果保存失败", ErrOperationOutcome)

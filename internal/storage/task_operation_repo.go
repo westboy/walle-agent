@@ -66,6 +66,7 @@ type TaskOperationInput struct {
 type FinishTaskOperationInput struct {
 	ConversationID, RunID, OperationID, Evidence string
 	Status                                       TaskOperationStatus
+	AcceptedFailure                              bool
 	Checkpoint                                   *TaskCheckpointInput
 }
 
@@ -223,7 +224,7 @@ func (r *WorkItemRepo) FinishOperation(ctx context.Context, input FinishTaskOper
 	if r.taskPolicy.Operation == nil {
 		return ErrTaskPolicyRequired
 	}
-	if !validTaskEvidence(input.Evidence, 2000) {
+	if !validTaskEvidence(input.Evidence, 2000) || input.AcceptedFailure && input.Status != TaskOperationFailed {
 		return ErrTaskConflict
 	}
 	tx, err := r.db.BeginTx(ctx, nil)
@@ -253,7 +254,7 @@ func (r *WorkItemRepo) FinishOperation(ctx context.Context, input FinishTaskOper
 		return ErrNotFound
 	}
 	now := time.Now().UTC()
-	if err := updateTaskOperation(ctx, tx, task, operation, input.Status, strings.TrimSpace(input.Evidence), now); err != nil {
+	if err := updateTaskOperation(ctx, tx, task, operation, input.Status, strings.TrimSpace(input.Evidence), input.AcceptedFailure, now); err != nil {
 		return err
 	}
 	if input.Checkpoint != nil {
@@ -264,8 +265,8 @@ func (r *WorkItemRepo) FinishOperation(ctx context.Context, input FinishTaskOper
 	return tx.Commit()
 }
 
-func updateTaskOperation(ctx context.Context, tx *sql.Tx, task *ConversationTask, operation *TaskOperation, status TaskOperationStatus, evidence string, now time.Time) error {
-	if _, err := tx.ExecContext(ctx, `UPDATE conversation_task_operations SET status = ?, evidence = ?, updated_at = ? WHERE id = ?`, status, evidence, now, operation.ID); err != nil {
+func updateTaskOperation(ctx context.Context, tx *sql.Tx, task *ConversationTask, operation *TaskOperation, status TaskOperationStatus, evidence string, acceptedFailure bool, now time.Time) error {
+	if _, err := tx.ExecContext(ctx, `UPDATE conversation_task_operations SET status = ?, evidence = ?, accepted_failure = ?, updated_at = ? WHERE id = ?`, status, evidence, acceptedFailure, now, operation.ID); err != nil {
 		return err
 	}
 	var item *WorkItem
@@ -349,7 +350,7 @@ func (r *ConversationTaskRepo) ResolveOperation(ctx context.Context, input Resol
 			return nil, err
 		}
 	} else {
-		if err := updateTaskOperation(ctx, tx, task, operation, status, evidence, now); err != nil {
+		if err := updateTaskOperation(ctx, tx, task, operation, status, evidence, false, now); err != nil {
 			return nil, err
 		}
 	}
