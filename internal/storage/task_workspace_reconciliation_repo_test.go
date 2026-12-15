@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestTaskWorkspaceReconciliationMigration(t *testing.T) {
@@ -491,6 +492,54 @@ func TestLatestWorkspaceReconciliationForRunDisappearsForNewerRun(t *testing.T) 
 	}
 	if _, err := f.tasks.GetLatestWorkspaceReconciliationForRun(ctx, f.conv.ID, task.ID, first.Run.ID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("older run reconciliation error = %v", err)
+	}
+}
+
+func TestLatestWorkspaceReconciliationForRunPrefersTaskRevisionOverTimestamp(t *testing.T) {
+	f := newTaskRepositoryFixture(t)
+	ctx := context.Background()
+	prepared := prepareTaskTestRun(t, f, f.input("同一执行多次恢复"))
+	operation := seedSucceededFileOperation(t, f, prepared.Run)
+	task, err := f.tasks.Get(ctx, f.conv.ID, operation.TaskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	firstTask, err := f.tasks.ReconcileWorkspace(ctx, ReconcileTaskWorkspaceInput{
+		ConversationID: f.conv.ID, TaskID: task.ID, SourceRunID: prepared.Run.ID,
+		ExpectedActiveRunID: prepared.Run.ID, ExpectedRevision: task.Revision,
+		Changes:           []TaskWorkspaceChange{{Kind: "file_modified", Path: "receipt.txt", OperationID: operation.ID}},
+		StaleOperationIDs: []string{operation.ID},
+		Checkpoint:        TaskCheckpointInput{Step: "workspace_reconciled", Summary: "第一次恢复", OperationIDs: []string{operation.ID}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := f.tasks.GetWorkspaceReconciliation(ctx, f.conv.ID, task.ID, firstTask.CheckpointID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondTask, err := f.tasks.ReconcileWorkspace(ctx, ReconcileTaskWorkspaceInput{
+		ConversationID: f.conv.ID, TaskID: task.ID, SourceRunID: prepared.Run.ID,
+		ExpectedActiveRunID: prepared.Run.ID, ExpectedRevision: firstTask.Revision,
+		Changes:    []TaskWorkspaceChange{{Kind: "rechecked"}},
+		Checkpoint: TaskCheckpointInput{Step: "workspace_reconciled", Summary: "第二次恢复", OperationIDs: []string{operation.ID}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := f.tasks.GetWorkspaceReconciliation(ctx, f.conv.ID, task.ID, secondTask.CheckpointID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second.TaskRevision <= first.TaskRevision {
+		t.Fatalf("reconciliation revisions = %d, %d", first.TaskRevision, second.TaskRevision)
+	}
+	if _, err := f.db.SQL.ExecContext(ctx, `UPDATE conversation_task_workspace_reconciliations SET created_at=? WHERE id=?`, first.CreatedAt.Add(-time.Hour), second.ID); err != nil {
+		t.Fatal(err)
+	}
+	latest, err := f.tasks.GetLatestWorkspaceReconciliationForRun(ctx, f.conv.ID, task.ID, prepared.Run.ID)
+	if err != nil || latest.ID != second.ID {
+		t.Fatalf("latest reconciliation = %+v, want %s, err = %v", latest, second.ID, err)
 	}
 }
 

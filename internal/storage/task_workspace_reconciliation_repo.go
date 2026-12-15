@@ -141,7 +141,7 @@ func getWorkspaceReconciliationIn(ctx context.Context, q taskQueryer, taskID, ch
 func getLatestWorkspaceReconciliationIn(ctx context.Context, q taskQueryer, taskID, runID string) (*TaskWorkspaceReconciliation, error) {
 	return scanTaskWorkspaceReconciliation(q.QueryRowContext(ctx, `SELECT id,task_id,source_run_id,previous_checkpoint_id,checkpoint_id,task_revision,changes_json,created_at
 		FROM conversation_task_workspace_reconciliations WHERE task_id=? AND source_run_id=?
-		ORDER BY created_at DESC,rowid DESC LIMIT 1`, taskID, runID))
+		ORDER BY task_revision DESC,rowid DESC LIMIT 1`, taskID, runID))
 }
 
 func scanTaskWorkspaceReconciliation(row interface{ Scan(...any) error }) (*TaskWorkspaceReconciliation, error) {
