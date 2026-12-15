@@ -81,6 +81,28 @@ func testTaskPolicy() TaskPolicy {
 		}
 		decision.ResumeTask = decision.Allowed && !transition.UnknownEffect && transition.TaskStopReason != RunStopScopeChanged
 		return decision
+	}, Reconciliation: func(facts TaskWorkspaceReconciliationFacts) TaskWorkspaceReconciliationDecision {
+		decision := TaskWorkspaceReconciliationDecision{}
+		if facts.Revision != facts.ExpectedRevision {
+			return decision
+		}
+		if facts.ExpectedActiveRunID != "" {
+			decision.Allowed = facts.ActiveRunID == facts.ExpectedActiveRunID
+			decision.State = facts.State
+			decision.StopReason = facts.StopReason
+			return decision
+		}
+		if facts.ActiveRunID != "" || facts.State != ConversationTaskNeedsReview || facts.StopReason != RunStopScopeChanged {
+			return decision
+		}
+		decision.Allowed = true
+		if facts.UnknownEffect {
+			decision.State = ConversationTaskNeedsReview
+			decision.StopReason = RunStopUnknownEffect
+		} else {
+			decision.State = ConversationTaskReady
+		}
+		return decision
 	}}
 }
 

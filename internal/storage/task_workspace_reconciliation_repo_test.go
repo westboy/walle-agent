@@ -233,3 +233,100 @@ func TestTaskCheckpointRejectsInvalidBaselineJSON(t *testing.T) {
 		})
 	}
 }
+
+func TestReconcileWorkspaceCommitsEvidenceAndCheckpointTogether(t *testing.T) {
+	f := newTaskRepositoryFixture(t)
+	ctx := context.Background()
+	run := prepareTaskTestRun(t, f, f.input("原始工作请求")).Run
+	operation := seedSucceededFileOperation(t, f, run)
+	task, err := f.tasks.Get(ctx, f.conv.ID, operation.TaskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkpoint := TaskCheckpointInput{Step: "workspace_reconciled", Summary: "已按当前现场重建恢复基线", OperationIDs: []string{operation.ID}}
+	updated, err := f.tasks.ReconcileWorkspace(ctx, ReconcileTaskWorkspaceInput{
+		ConversationID: f.conv.ID, TaskID: task.ID, SourceRunID: run.ID,
+		ExpectedActiveRunID: run.ID, ExpectedRevision: task.Revision,
+		Changes:           []TaskWorkspaceChange{{Kind: "file_modified", Path: "receipt.txt", OperationID: operation.ID}},
+		StaleOperationIDs: []string{operation.ID}, Checkpoint: checkpoint,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.State != ConversationTaskRunning || updated.Revision != task.Revision+1 {
+		t.Fatalf("task = %+v", updated)
+	}
+	stored, err := f.items.ResumeFacts(ctx, f.conv.ID, run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(stored.Operations) != 1 || !stored.Operations[0].EvidenceStale || stored.Checkpoint.ID != updated.CheckpointID {
+		t.Fatalf("facts = %+v", stored)
+	}
+	reconciliation, err := f.tasks.GetWorkspaceReconciliation(ctx, f.conv.ID, task.ID, updated.CheckpointID)
+	if err != nil || len(reconciliation.Changes) != 1 {
+		t.Fatalf("reconciliation = %+v, %v", reconciliation, err)
+	}
+}
+
+func seedSucceededFileOperation(t *testing.T, f *taskRepositoryFixture, run *Run) *TaskOperation {
+	t.Helper()
+	ctx := context.Background()
+	operation, err := f.items.BeginOperation(ctx, TaskOperationInput{
+		ConversationID: f.conv.ID, RunID: run.ID, OperationKey: "file:receipt",
+		ToolName: "file_write", ToolIdentity: "builtin:file_write", Scope: run.WorkspacePath,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	evidence := `{"summary":"文件写入完成","path":"receipt.txt","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}`
+	if err := f.items.FinishOperation(ctx, FinishTaskOperationInput{
+		ConversationID: f.conv.ID, RunID: run.ID, OperationID: operation.ID,
+		Status: TaskOperationSucceeded, Evidence: evidence,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	operations, err := f.tasks.ListOperations(ctx, f.conv.ID, operation.TaskID)
+	if err != nil || len(operations) != 1 {
+		t.Fatalf("operations = %+v, %v", operations, err)
+	}
+	return &operations[0]
+}
+
+func TestReconcileWorkspaceRejectsForeignSourceRun(t *testing.T) {
+	f := newTaskRepositoryFixture(t)
+	ctx := context.Background()
+	prepared := prepareTaskTestRun(t, f, f.input("原始工作请求"))
+	operation := seedSucceededFileOperation(t, f, prepared.Run)
+	finishTaskTestRun(t, f, prepared, StatusError, RunStopScopeChanged, false)
+	task, err := f.tasks.Get(ctx, f.conv.ID, operation.TaskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	foreign := &Conversation{Title: "其他会话", WorkspaceMode: WorkspaceBound, WorkspacePath: t.TempDir()}
+	if err := NewConversationRepo(f.db).Create(ctx, foreign); err != nil {
+		t.Fatal(err)
+	}
+	foreignInput := f.input("其他会话请求")
+	foreignInput.ConversationID = foreign.ID
+	foreignInput.WorkspacePath = foreign.WorkspacePath
+	foreignRun := prepareTaskTestRun(t, f, foreignInput).Run
+
+	_, err = f.tasks.ReconcileWorkspace(ctx, ReconcileTaskWorkspaceInput{
+		ConversationID: f.conv.ID, TaskID: task.ID, SourceRunID: foreignRun.ID,
+		ExpectedRevision: task.Revision,
+		Changes:          []TaskWorkspaceChange{{Kind: "rechecked"}},
+		Checkpoint:       TaskCheckpointInput{Step: "workspace_rechecked", Summary: "工作区复核通过"},
+	})
+	if !errors.Is(err, ErrNotFound) {
+		t.Fatalf("foreign source run error = %v", err)
+	}
+	stored, err := f.tasks.Get(ctx, f.conv.ID, task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.State != ConversationTaskNeedsReview || stored.StopReason != RunStopScopeChanged || stored.Revision != task.Revision {
+		t.Fatalf("foreign source run changed task = %+v", stored)
+	}
+}
