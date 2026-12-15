@@ -453,3 +453,80 @@ func TestReconcileWorkspaceCommits129Changes(t *testing.T) {
 		t.Fatalf("reconciliation changes = %d, err = %v", len(reconciliation.Changes), err)
 	}
 }
+
+func TestLatestWorkspaceReconciliationForRunSurvivesLaterCheckpoint(t *testing.T) {
+	f := newTaskRepositoryFixture(t)
+	ctx := context.Background()
+	run, task, record := seedFinishedReconciledTaskRun(t, f)
+	current, err := f.tasks.GetCheckpoint(ctx, f.conv.ID, task.ID, task.CheckpointID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if current.ID == record.CheckpointID || current.Summary != "续作执行完成检查点" {
+		t.Fatalf("later checkpoint = %+v, reconciliation = %+v", current, record)
+	}
+	latest, err := f.tasks.GetLatestWorkspaceReconciliationForRun(ctx, f.conv.ID, task.ID, task.LatestRunID)
+	if err != nil || latest.ID != record.ID || latest.SourceRunID != run.Run.ID {
+		t.Fatalf("latest reconciliation = %+v, err = %v", latest, err)
+	}
+	if _, err := f.tasks.GetLatestWorkspaceReconciliationForRun(ctx, "foreign-conversation", task.ID, task.LatestRunID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("foreign conversation error = %v", err)
+	}
+}
+
+func TestLatestWorkspaceReconciliationForRunDisappearsForNewerRun(t *testing.T) {
+	f := newTaskRepositoryFixture(t)
+	ctx := context.Background()
+	first, task, _ := seedFinishedReconciledTaskRun(t, f)
+	resume := f.input("后续独立执行")
+	resume.TaskContinuation = &TaskContinuationInput{TaskID: task.ID, ExpectedRevision: task.Revision, RequestID: "newer-without-reconciliation"}
+	newer := prepareTaskTestRun(t, f, resume)
+	finishTaskTestRun(t, f, newer, StatusError, RunStopIterationLimit, false)
+	task, err := f.tasks.Get(ctx, f.conv.ID, task.ID)
+	if err != nil || task.LatestRunID != newer.Run.ID {
+		t.Fatalf("task after newer run = %+v, err = %v", task, err)
+	}
+	if _, err := f.tasks.GetLatestWorkspaceReconciliationForRun(ctx, f.conv.ID, task.ID, task.LatestRunID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("newer run reconciliation error = %v", err)
+	}
+	if _, err := f.tasks.GetLatestWorkspaceReconciliationForRun(ctx, f.conv.ID, task.ID, first.Run.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("older run reconciliation error = %v", err)
+	}
+}
+
+func seedFinishedReconciledTaskRun(t *testing.T, f *taskRepositoryFixture) (*PreparedRunRecord, *ConversationTask, *TaskWorkspaceReconciliation) {
+	t.Helper()
+	ctx := context.Background()
+	prepared := prepareTaskTestRun(t, f, f.input("原始工作请求"))
+	operation := seedSucceededFileOperation(t, f, prepared.Run)
+	task, err := f.tasks.Get(ctx, f.conv.ID, operation.TaskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reconciled, err := f.tasks.ReconcileWorkspace(ctx, ReconcileTaskWorkspaceInput{
+		ConversationID: f.conv.ID, TaskID: task.ID, SourceRunID: prepared.Run.ID,
+		ExpectedActiveRunID: prepared.Run.ID, ExpectedRevision: task.Revision,
+		Changes:           []TaskWorkspaceChange{{Kind: "file_modified", Path: "receipt.txt", OperationID: operation.ID}},
+		StaleOperationIDs: []string{operation.ID},
+		Checkpoint:        TaskCheckpointInput{Step: "workspace_reconciled", Summary: "已按当前现场重建恢复基线", OperationIDs: []string{operation.ID}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	record, err := f.tasks.GetWorkspaceReconciliation(ctx, f.conv.ID, task.ID, reconciled.CheckpointID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.runs.Finish(ctx, FinishRunInput{
+		RunID: prepared.Run.ID, ConversationID: f.conv.ID, AssistantMessageID: prepared.AssistantMessage.ID,
+		MessageStatus: StatusError, StopReason: RunStopIterationLimit,
+		Checkpoint: &TaskCheckpointInput{Step: "attempt_finished", Summary: "续作执行完成检查点"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	task, err = f.tasks.Get(ctx, f.conv.ID, task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return prepared, task, record
+}

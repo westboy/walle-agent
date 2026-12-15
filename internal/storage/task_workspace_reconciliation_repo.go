@@ -134,11 +134,20 @@ func (r *ConversationTaskRepo) ReconcileWorkspace(ctx context.Context, input Rec
 }
 
 func getWorkspaceReconciliationIn(ctx context.Context, q taskQueryer, taskID, checkpointID string) (*TaskWorkspaceReconciliation, error) {
+	return scanTaskWorkspaceReconciliation(q.QueryRowContext(ctx, `SELECT id,task_id,source_run_id,previous_checkpoint_id,checkpoint_id,task_revision,changes_json,created_at
+		FROM conversation_task_workspace_reconciliations WHERE task_id=? AND checkpoint_id=?`, taskID, checkpointID))
+}
+
+func getLatestWorkspaceReconciliationIn(ctx context.Context, q taskQueryer, taskID, runID string) (*TaskWorkspaceReconciliation, error) {
+	return scanTaskWorkspaceReconciliation(q.QueryRowContext(ctx, `SELECT id,task_id,source_run_id,previous_checkpoint_id,checkpoint_id,task_revision,changes_json,created_at
+		FROM conversation_task_workspace_reconciliations WHERE task_id=? AND source_run_id=?
+		ORDER BY created_at DESC,rowid DESC LIMIT 1`, taskID, runID))
+}
+
+func scanTaskWorkspaceReconciliation(row interface{ Scan(...any) error }) (*TaskWorkspaceReconciliation, error) {
 	var item TaskWorkspaceReconciliation
 	var changesJSON string
-	err := q.QueryRowContext(ctx, `SELECT id,task_id,source_run_id,previous_checkpoint_id,checkpoint_id,task_revision,changes_json,created_at
-		FROM conversation_task_workspace_reconciliations WHERE task_id=? AND checkpoint_id=?`, taskID, checkpointID).
-		Scan(&item.ID, &item.TaskID, &item.SourceRunID, &item.PreviousCheckpointID, &item.CheckpointID, &item.TaskRevision, &changesJSON, &item.CreatedAt)
+	err := row.Scan(&item.ID, &item.TaskID, &item.SourceRunID, &item.PreviousCheckpointID, &item.CheckpointID, &item.TaskRevision, &changesJSON, &item.CreatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -157,4 +166,16 @@ func (r *ConversationTaskRepo) GetWorkspaceReconciliation(ctx context.Context, c
 		return nil, err
 	}
 	return getWorkspaceReconciliationIn(ctx, r.db, taskID, checkpointID)
+}
+
+// GetLatestWorkspaceReconciliationForRun 读取会话任务最新执行对应的最近一次工作区恢复记录。
+func (r *ConversationTaskRepo) GetLatestWorkspaceReconciliationForRun(ctx context.Context, conversationID, taskID, runID string) (*TaskWorkspaceReconciliation, error) {
+	task, err := r.Get(ctx, conversationID, taskID)
+	if err != nil {
+		return nil, err
+	}
+	if runID == "" || task.LatestRunID != runID {
+		return nil, ErrNotFound
+	}
+	return getLatestWorkspaceReconciliationIn(ctx, r.db, taskID, runID)
 }
