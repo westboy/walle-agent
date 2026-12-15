@@ -2,6 +2,9 @@ package agent
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -180,6 +183,17 @@ func TestTaskContinuationUsesDurableFactsAndDoesNotReplayFileWrite(t *testing.T)
 	if err != nil || len(tasks) != 1 || tasks[0].State != storage.ConversationTaskReady || tasks[0].LatestRunID != original.RunID ||
 		tasks[0].CheckpointID == "" || tasks[0].StopReason != storage.RunStopIterationLimit {
 		t.Fatalf("task after soft limit = %+v, %v", tasks, err)
+	}
+	checkpoint, err := taskRepo.GetCheckpoint(ctx, conversation.ID, tasks[0].ID, tasks[0].CheckpointID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !json.Valid([]byte(checkpoint.BaselineJSON)) {
+		t.Fatalf("checkpoint baseline is not valid JSON: %q", checkpoint.BaselineJSON)
+	}
+	digest := sha256.Sum256([]byte(checkpoint.BaselineJSON))
+	if checkpoint.BaselineDigest != hex.EncodeToString(digest[:]) {
+		t.Fatalf("checkpoint baseline digest = %s, want %s", checkpoint.BaselineDigest, hex.EncodeToString(digest[:]))
 	}
 	view, err := taskRepo.GetView(ctx, conversation.ID, tasks[0].ID)
 	if err != nil || len(view.Items) != 1 || len(view.Operations) != 1 || writes != 1 {
