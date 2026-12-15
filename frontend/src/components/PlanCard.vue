@@ -265,7 +265,7 @@ function parseRaw(value: any): any {
 }
 .plan-card { min-width: 0; overflow-wrap: anywhere; }
 .plan-head, .plan-actions, .plan-head-actions { flex-wrap: wrap; }
-.plan-section summary { cursor: pointer; color: var(--w-color-primary); }
+.plan-section summary { cursor: pointer; color: var(--w-color-link); }
 .plan-section ul:not(.validation-list), .plan-section ol { padding-left: var(--w-space-6); }
 .unresolved { border-left: 3px solid var(--w-color-warning); padding-left: var(--w-space-3); }
 .plan-head { display: flex; align-items: center; justify-content: space-between; gap: var(--w-space-3); }
@@ -276,9 +276,9 @@ function parseRaw(value: any): any {
 .plan-head-actions { display: flex; align-items: center; gap: var(--w-space-2); flex-shrink: 0; }
 .version-select { width: 72px; }
 .plan-status { margin: var(--w-space-3) 0 0; color: var(--w-color-text-2); font-size: var(--w-font-size-sm); }
-.plan-status.is-error { color: var(--w-color-danger); }
-.plan-status.is-warning { color: var(--w-color-warning); }
-.plan-status.is-success { color: var(--w-color-success); }
+.plan-status.is-error { color: var(--w-color-danger-text); }
+.plan-status.is-warning { color: var(--w-color-warning-text); }
+.plan-status.is-success { color: var(--w-color-success-text); }
 .plan-meta { display: flex; flex-wrap: wrap; gap: var(--w-space-1) var(--w-space-3); margin-top: var(--w-space-2); color: var(--w-color-text-3); font-size: var(--w-font-size-sm); }
 .plan-workspace { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--w-font-mono); }
 .plan-config { font-family: var(--w-font-mono); }

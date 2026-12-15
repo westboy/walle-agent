@@ -61,8 +61,13 @@ describe('message output presentation', () => {
     expect(items[1]).toMatchObject({ outsideWorkspace: true, path: '/outside/report.pdf' })
   })
 
-  it('formats persisted timestamps without changing unknown values', () => {
-    expect(outputTimeLabel('2026-12-09T07:25:30Z')).toBe('2026-12-09 07:25')
+  it('formats UTC instants in local time without changing unknown values', () => {
+    const instant = new Date('2026-12-09T07:25:30Z')
+    const pad = (value: number) => String(value).padStart(2, '0')
+    const expected = `${instant.getFullYear()}-${pad(instant.getMonth() + 1)}-${pad(instant.getDate())} ${pad(instant.getHours())}:${pad(instant.getMinutes())}`
+    expect(outputTimeLabel('2026-12-09T07:25:30Z')).toBe(expected)
+    expect(outputTimeLabel('2026-12-09 07:25')).toBe('2026-12-09 07:25')
     expect(outputTimeLabel('')).toBe('')
+    expect(outputTimeLabel('unknown')).toBe('unknown')
   })
 })

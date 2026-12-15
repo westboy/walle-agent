@@ -35,7 +35,7 @@
               <span v-if="!p.models?.length" class="provider-no-models">未配置模型</span>
             </div>
             <p v-if="!p.hasKey && !p.isLocal" class="provider-warn">
-              <Icon name="alert" />未配置 API Key
+              <Icon name="alert" />未配置 API 密钥
             </p>
           </div>
           <div class="list-row-actions">
@@ -57,7 +57,7 @@
         v-if="!providers.length"
         icon="plug"
         title="尚未添加供应商"
-        description="可从 models.dev 选择模型，或使用内置模板和自定义地址。密钥保存在系统钥匙串。"
+        description="可从 models.dev 选择模型，或使用内置模板和自定义地址。密钥保存在系统安全存储。"
       />
     </div>
   </section>
@@ -88,7 +88,7 @@ async function test(p: ProviderDTO) {
 }
 
 async function remove(p: ProviderDTO) {
-  if (!window.confirm(`删除供应商「${p.name}」？Keychain 中的 Key 也会被移除。`)) return
+  if (!window.confirm(`删除供应商「${p.name}」？系统安全存储中的密钥也会被移除。`)) return
   await configStore.remove(p.id)
 }
 
@@ -106,8 +106,8 @@ onMounted(() => configStore.load())
 .provider-base { font-family: var(--w-font-mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .provider-models { display: flex; flex-wrap: wrap; gap: var(--w-space-1); margin-top: var(--w-space-1); }
 .provider-no-models { color: var(--w-color-text-3); font-size: var(--w-font-size-sm); align-self: center; }
-.provider-warn { display: flex; align-items: center; gap: var(--w-space-1); color: var(--w-color-warning); font-size: var(--w-font-size-sm); margin-top: var(--w-space-1); }
+.provider-warn { display: flex; align-items: center; gap: var(--w-space-1); color: var(--w-color-warning-text); font-size: var(--w-font-size-sm); margin-top: var(--w-space-1); }
 .provider-warn .w-icon { font-size: 13px; }
-.test-result { font-size: var(--w-font-size-sm); color: var(--w-color-danger); max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.test-result.ok { color: var(--w-color-success); }
+.test-result { font-size: var(--w-font-size-sm); color: var(--w-color-danger-text); max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.test-result.ok { color: var(--w-color-success-text); }
 </style>

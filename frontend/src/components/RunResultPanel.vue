@@ -12,9 +12,11 @@
     <template v-else-if="detail">
       <p v-if="stopReason || detail.failureReason" class="run-failure">{{ stopReason || detail.failureReason }}</p>
       <div class="run-meta">
-        <span>来源：{{ detail.source }}</span>
+        <span>来源：{{ runSourceLabel(detail.source) }}</span>
+        <span v-if="modelLabel" :title="detail.modelRef">模型：{{ modelLabel }}</span>
+        <span v-if="detail.createdAt">开始：{{ outputTimeLabel(detail.createdAt) }}</span>
         <span v-if="detail.planId">计划：{{ detail.planId }} · v{{ detail.planVersion }}</span>
-        <span v-if="detail.finishedAt">结束：{{ detail.finishedAt }}</span>
+        <span v-if="detail.finishedAt">结束：{{ outputTimeLabel(detail.finishedAt) }}</span>
         <button v-if="detail.continuationOfRunId" type="button" class="run-link" @click="workspaceStore.openRun(detail.continuationOfRunId)">上次执行</button>
         <button v-if="laterRunId" type="button" class="run-link" @click="workspaceStore.openRun(laterRunId)">最近执行</button>
       </div>
@@ -105,6 +107,9 @@
 import { computed, ref, watch } from 'vue'
 import { RunResultService, type RunDetailDTO, type RunWorkItemDTO } from '@/api'
 import { fullAccessStopReason } from '@/composables/approvalLabels'
+import { outputTimeLabel } from '@/composables/messageOutputs'
+import { runModelLabel, runSourceLabel } from '@/composables/runPresentation'
+import { useConfigStore } from '@/stores/config'
 import {
   runPauseReason,
   taskFailureDescription,
@@ -121,6 +126,7 @@ const props = defineProps<{ conversationId: string | null; runId: string }>()
 const workspaceStore = useWorkspaceStore()
 const fullAccessStore = useFullAccessStore()
 const taskStore = useConversationTasksStore()
+const configStore = useConfigStore()
 const detail = ref<RunDetailDTO | null>(null)
 const workItems = ref<RunWorkItemDTO[]>([])
 const workItemsError = ref('')
@@ -140,6 +146,8 @@ const laterRunId = computed(() => {
   const id = linkedTask.value?.activeRunId || linkedTask.value?.lastRunId
   return id && id !== props.runId && id !== detail.value?.continuationOfRunId ? id : ''
 })
+
+const modelLabel = computed(() => runModelLabel(detail.value, configStore.providers))
 
 const statusLabel = computed(() => {
   if (runPauseReason(detail.value?.failureCode)) return '已停止'
@@ -251,8 +259,7 @@ function accessReasonLabel(reason: string): string {
   }
 }
 function accessTime(value: string): string {
-  const time = new Date(value)
-  return Number.isNaN(time.getTime()) ? value : time.toLocaleString()
+  return outputTimeLabel(value)
 }
 function validationType(status: string): string {
   if (status === 'passed') return 'success'
@@ -275,10 +282,10 @@ function validationLabel(status: string): string {
 .run-header { display: flex; align-items: center; justify-content: space-between; gap: var(--w-space-2); padding-bottom: var(--w-space-2); border-bottom: 1px solid var(--w-color-border); }
 .run-header > div { display: flex; flex-direction: column; min-width: 0; }
 .run-id { color: var(--w-color-text-3); font-family: var(--w-font-mono); font-size: var(--w-font-size-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.run-error, .run-failure { margin: var(--w-space-2) 0; padding: var(--w-space-2); border-radius: var(--w-radius-sm); background: var(--w-color-surface-2); color: var(--w-color-danger); font-size: var(--w-font-size-sm); }
+.run-error, .run-failure { margin: var(--w-space-2) 0; padding: var(--w-space-2); border-radius: var(--w-radius-sm); background: var(--w-color-surface-2); color: var(--w-color-danger-text); font-size: var(--w-font-size-sm); }
 .run-state, .run-empty { color: var(--w-color-text-3); font-size: var(--w-font-size-sm); }
 .run-meta { display: flex; flex-wrap: wrap; gap: var(--w-space-1) var(--w-space-3); margin-top: var(--w-space-2); color: var(--w-color-text-3); font-size: var(--w-font-size-sm); }
-.run-link { padding: 0; border: 0; background: transparent; color: var(--w-color-primary); font: inherit; cursor: pointer; }
+.run-link { padding: 0; border: 0; background: transparent; color: var(--w-color-link); font: inherit; cursor: pointer; }
 .run-link:hover { text-decoration: underline; }
 .run-section { margin-top: var(--w-space-4); }
 .run-section h3 { margin: 0 0 var(--w-space-2); font-size: var(--w-font-size); font-weight: 600; }
@@ -293,7 +300,7 @@ function validationLabel(status: string): string {
 .validation-action, .validation-summary, .validation-exit { margin: var(--w-space-1) 0 0; color: var(--w-color-text-2); font-size: var(--w-font-size-sm); }
 .file-list button, .artifact-list button, .outside-file { display: flex; align-items: center; gap: var(--w-space-2); width: 100%; padding: var(--w-space-2); border: 0; border-radius: var(--w-radius-sm); background: transparent; color: var(--w-color-text-2); font: inherit; text-align: left; }
 .file-list button, .artifact-list button { cursor: pointer; }
-.file-list button:hover, .artifact-list button:hover { background: var(--w-color-surface-2); color: var(--w-color-primary); }
+.file-list button:hover, .artifact-list button:hover { background: var(--w-color-surface-2); color: var(--w-color-link); }
 .file-list span, .artifact-list span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .file-list small, .artifact-list small { color: var(--w-color-text-3); font-size: var(--w-font-size-sm); }
 .outside-file span { overflow-wrap: anywhere; white-space: normal; }

@@ -36,16 +36,26 @@ describe('对比模式标签', () => {
     try {
       const html = await renderComposer()
       const chip = html.split('class="composer-action-chip"')[1]?.split('</div>')[0]
-      expect(chip).toContain('对比模式')
+      expect(chip).toContain('多模型对比')
       expect(chip).toContain(count + '/4')
       expect(chip).toContain('同时比较多个模型的回答，不调用工具')
-      expect(chip).toContain('aria-label="退出对比模式"')
-      expect(html).toContain('输入消息，将同时发送给所选模型…')
+      expect(chip).toContain('aria-label="退出多模型对比"')
+      expect(html).toContain('输入问题，对比所选模型的回答')
       expect(html).not.toContain('仅比较回答')
       expect(html).not.toContain('class="composer-hint"')
+      expect(html).toContain('title="添加与更多操作"')
     } finally {
       mock.mockRestore()
     }
+  })
+})
+
+describe('普通输入提示', () => {
+  it('使用任务导向文案，附件入口保留可访问名称', async () => {
+    const html = await renderComposer()
+    expect(html).toContain('描述你的任务，或输入 / 使用技能')
+    expect(html).toContain('aria-label="添加附件"')
+    expect(html).toContain('title="添加与更多操作"')
   })
 })
 

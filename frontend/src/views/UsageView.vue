@@ -1,11 +1,11 @@
-/* UsageView：用量与成本设置节，显示同一日期范围内的分组统计。 */
+/* UsageView：用量与费用设置节，显示同一日期范围内的分组统计。 */
 <template>
   <section class="settings-section">
     <header class="settings-section-head">
       <div class="usage-head-row">
         <div class="usage-head-text">
           <h2 class="settings-section-title">用量报表</h2>
-          <p class="settings-section-desc">按日期区间查看 Token 用量与成本估算（价格为写入时快照）</p>
+          <p class="settings-section-desc">按日期区间查看 Token 用量与费用估算（价格为写入时快照）</p>
         </div>
         <div class="range-picker">
           <n-date-picker v-model:value="fromTs" type="date" size="small" placeholder="开始日期" />

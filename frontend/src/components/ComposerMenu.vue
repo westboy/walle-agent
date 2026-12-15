@@ -126,7 +126,7 @@ function pick(item: ComposerMenuItem) {
   transition: color 0.15s ease, background 0.15s ease;
 }
 .cmenu-trigger:hover:not(:disabled) { color: var(--w-color-text); background: var(--w-color-surface-2); }
-.cmenu-trigger.active { color: var(--w-color-primary); background: var(--w-color-primary-soft); }
+.cmenu-trigger.active { color: var(--w-color-selected-text); background: var(--w-color-primary-soft); }
 .cmenu-trigger:disabled { opacity: 0.5; cursor: not-allowed; }
 .trigger-icon { font-size: var(--w-icon-size); }
 .trigger-label { font-weight: var(--w-font-weight-medium); }
@@ -152,12 +152,12 @@ function pick(item: ComposerMenuItem) {
   transition: background 0.12s ease, color 0.12s ease;
 }
 .cmenu-item:hover:not(:disabled) { background: var(--w-color-surface-2); color: var(--w-color-text); }
-.cmenu-item.active { color: var(--w-color-primary); }
+.cmenu-item.active { color: var(--w-color-selected-text); }
 .cmenu-item.disabled { opacity: 0.5; cursor: not-allowed; }
 .cmenu-icon { font-size: var(--w-icon-size); flex-shrink: 0; }
 .cmenu-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
 .cmenu-label { font-size: var(--w-font-size); font-weight: var(--w-font-weight-semibold); }
-.cmenu-item.active .cmenu-label { color: var(--w-color-primary); }
+.cmenu-item.active .cmenu-label { color: var(--w-color-selected-text); }
 .cmenu-desc {
   font-size: var(--w-font-size-sm); color: var(--w-color-text-3);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;

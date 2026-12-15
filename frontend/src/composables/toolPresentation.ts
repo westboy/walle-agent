@@ -8,10 +8,11 @@ const TOOL_NAMES: Record<string, string> = {
   grep: '搜索内容',
   shell_exec: '执行命令',
   web_fetch: '读取网页',
-  TaskCreate: '新建任务',
+  TaskCreate: '创建任务',
   TaskList: '查看任务',
   TaskGet: '查看任务',
   TaskUpdate: '更新任务',
+  TaskComplete: '完成任务',
   task: '执行子任务',
   task_batch: '执行子任务',
   run_program: '运行程序',
@@ -39,6 +40,7 @@ const TOOL_ICONS: Record<string, string> = {
   TaskList: 'list',
   TaskGet: 'list',
   TaskUpdate: 'edit',
+  TaskComplete: 'check',
   task: 'git',
   task_batch: 'git',
   run_program: 'cpu',
@@ -108,8 +110,21 @@ export function shortToolTarget(target: string): string {
   return normalized.split('/').filter(Boolean).at(-1) ?? normalized
 }
 
+export function formatDurationMs(value: number): string {
+  if (!Number.isFinite(value) || value < 0) return ''
+  if (value < 1_000) return `${Math.round(value)} 毫秒`
+  const totalSeconds = Math.floor(value / 1_000)
+  if (totalSeconds < 60) {
+    return value % 1_000 === 0 ? `${totalSeconds} 秒` : `${(value / 1_000).toFixed(1)} 秒`
+  }
+  const minutes = Math.floor(totalSeconds / 60)
+  const seconds = totalSeconds % 60
+  if (minutes < 60) return `${minutes} 分${seconds ? ` ${seconds} 秒` : ''}`
+  return `${Math.floor(minutes / 60)} 小时${minutes % 60 ? ` ${minutes % 60} 分` : ''}${seconds ? ` ${seconds} 秒` : ''}`
+}
+
 export function runningActivityLabel(tool?: string, input?: unknown): string {
-  if (!tool) return '正在执行'
+  if (!tool) return '正在处理'
   const target = shortToolTarget(toolInputTarget(input))
   const suffix = target ? ` · ${target}` : ''
   switch (tool) {
@@ -118,7 +133,7 @@ export function runningActivityLabel(tool?: string, input?: unknown): string {
     case 'dir_list': return `正在查看目录${suffix}`
     case 'grep': return `正在搜索内容${suffix}`
     case 'shell_exec': return `正在运行命令${suffix}`
-    default: return `正在执行 · ${toolDisplayName(tool)}${suffix}`
+    default: return `正在处理 · ${toolDisplayName(tool)}${suffix}`
   }
 }
 

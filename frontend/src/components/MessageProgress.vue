@@ -244,11 +244,11 @@ function stepCount(block: ExecutionLayoutBlock): number {
 
 function blockTitle(block: ExecutionLayoutBlock): string {
   if (props.status === 'streaming' && block.id === activeExecutionBlockId.value) {
-    if (!activeToolCall.value && block.events.at(-1)?.kind === 'thinking') return '正在思考'
-    return props.runningTitle ?? '正在执行'
+    if (!activeToolCall.value && block.events.at(-1)?.kind === 'thinking') return '正在思考…'
+    return props.runningTitle ?? '正在处理…'
   }
   const batches = block.events.flatMap((event) => event.kind === 'tools' ? [event.part] : [])
-  if (batches.length) return progressExecutionSummary(uniqueProgressCalls(batches))
+  if (batches.length) return progressExecutionSummary(uniqueProgressCalls(batches), true, true, props.needsReview)
   if (block.events.some((event) => event.kind === 'subagent')) return '子任务'
   return '执行过程'
 }

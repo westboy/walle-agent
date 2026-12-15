@@ -1,0 +1,44 @@
+package app
+
+import (
+	"strings"
+	"testing"
+
+	"walle-agent/internal/services"
+)
+
+func TestFullAccessConfirmationDetailsStateScopeAndRisk(t *testing.T) {
+	details := fullAccessConfirmationDetails(services.FullAccessPreviewDTO{
+		ConversationTitle: "整理项目",
+		Workspace:         `C:\work\project`,
+		ModelRef:          "provider::model",
+		Endpoint:          "https://example.test/v1",
+		PresetID:          "default",
+		Tools:             []string{"file_read", "shell_exec", "web_fetch"},
+	}, "请整理测试结果")
+	for _, expected := range []string{
+		"仅授权这条消息，最长 30 分钟",
+		"访问项目外文件、运行命令并联网",
+		"工具可能把文件内容发送到当前模型或命令连接的服务",
+		"项目  未分组",
+		"对话  整理项目",
+		`初始目录  C:\work\project`,
+		"模型  provider::model",
+		"端点  https://example.test/v1",
+		"工具  file_read、shell_exec、web_fetch",
+		"消息摘要  请整理测试结果",
+	} {
+		if !strings.Contains(details, expected) {
+			t.Fatalf("confirmation details missing %q:\n%s", expected, details)
+		}
+	}
+	if strings.Contains(details, "选择「确定」") {
+		t.Fatalf("confirmation must not name a fallback button: %s", details)
+	}
+}
+
+func TestConfirmationLineRemovesControlCharacters(t *testing.T) {
+	if got := confirmationLine("  title\nnext\tvalue  "); got != "title next value" {
+		t.Fatalf("confirmationLine = %q", got)
+	}
+}

@@ -87,7 +87,7 @@ describe('对话中的任务恢复入口', () => {
 
   it.each([
     ['iteration_limit', '本轮已达到执行上限。'],
-    ['no_progress', '连续多次调用相同工具，结果没有变化。'],
+    ['no_progress', '多次调用同一工具后结果没有变化，已暂停任务。'],
   ])('将 %s 显示为可继续的暂停，旧轮次不再保留操作', async (code, reason) => {
     const attempt = message('a', 'assistant', '', { status: 'error', failureCode: code })
     const task = paused('a', '补齐测试', { stopReason: code })
@@ -155,7 +155,7 @@ describe('对话中的任务恢复入口', () => {
     expect(second).toContain('data-task-id="task-b"')
     expect(second.indexOf('继续执行')).toBeGreaterThan(second.indexOf('执行失败'))
     expect(second.indexOf('继续执行')).toBeLessThan(second.indexOf('class="message-actions"'))
-    expect(html.match(/继续执行/g)).toHaveLength(2)
+    expect(html.match(/<button[^>]*>继续执行<\/button>/g)).toHaveLength(2)
     expect(html).not.toContain('之前的问题')
     expect(html).not.toContain('原始日志')
     expect(html).not.toContain('详细内容')
@@ -190,7 +190,7 @@ describe('对话中的任务恢复入口', () => {
       conversation.busy = false
     }
     const idle = await render(messages, [], tasks)
-    expect(idle.match(/继续执行/g)).toHaveLength(2)
+    expect(idle.match(/<button[^>]*>继续执行<\/button>/g)).toHaveLength(2)
     expect(idle).not.toMatch(disabledContinue)
   })
 
@@ -238,8 +238,22 @@ describe('对话中的任务恢复入口', () => {
     expect(html).toContain('未生效')
     expect(html).toContain('允许重试')
     expect(html).toContain('检查模型配置')
-    expect(html.match(/账户余额或额度不足/g)).toHaveLength(1)
+    expect(html.match(/模型账户余额或可用额度不足/g)).toHaveLength(1)
     expect(html).not.toContain('继续执行')
+  })
+})
+
+describe('goal turns', () => {
+  it('keeps the first objective and labels only persisted system turns', async () => {
+    const html = await render([
+      message('goal-user-1', 'user', '整理项目并验证', { goalId: 'g', goalTurn: 1 }),
+      message('goal-assistant-1', 'assistant', '第一轮结果'),
+      message('goal-user-2', 'user', '【目标】整理项目并验证\n【当前进度】已完成 1 轮。', { goalId: 'g', goalTurn: 2, goalSystemTurn: true }),
+      message('goal-assistant-2', 'assistant', '第二轮结果'),
+    ])
+    expect(html).toContain('整理项目并验证')
+    expect(html).toContain('目标进度 · 第 2 轮')
+    expect(html).not.toContain('【当前进度】')
   })
 })
 

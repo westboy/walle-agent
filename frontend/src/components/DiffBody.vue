@@ -41,11 +41,11 @@ onBeforeUnmount(reset)
 </script>
 
 <style scoped>
-.more, .hint button { background: transparent; border: 0; font: inherit; color: var(--w-color-primary); cursor: pointer; }
+.more, .hint button { background: transparent; border: 0; font: inherit; color: var(--w-color-link); cursor: pointer; }
 .hint { color: var(--w-color-text-2); font-size: var(--w-font-size-xs); }
 .hint { padding: 12px; margin: 0; overflow-wrap: anywhere; }
 .more { display: block; margin: 8px auto; }
-.code { overflow-x: auto; font: 12px/1.8 var(--w-font-mono); border-bottom: 1px solid var(--w-color-border); }
+.code { overflow-x: auto; font: 13px/21px var(--w-font-mono); border-bottom: 1px solid var(--w-color-border); }
 .code pre { margin: 0; padding: 8px; font: inherit; }
 .line { display: grid; grid-template-columns: 5ch 5ch 3ch auto; width: max-content; min-width: 100%; border-left: 3px solid transparent; }
 .source-line { white-space: pre; tab-size: 4; padding-right: 12px; }
@@ -53,7 +53,7 @@ onBeforeUnmount(reset)
 .sign { text-align: center; }
 .add { border-color: var(--w-color-success); background: color-mix(in srgb, var(--w-color-success) 12%, transparent); }
 .del { border-color: var(--w-color-danger); background: color-mix(in srgb, var(--w-color-danger) 11%, transparent); }
-.add .sign { color: var(--w-color-success); }
-.del .sign { color: var(--w-color-danger); }
+.add .sign { color: var(--w-color-success-text); }
+.del .sign { color: var(--w-color-danger-text); }
 .hunk, .note { display: block; padding: 2px 12px; background: var(--w-color-surface-2); color: var(--w-color-text-2); font-size: 11px; }
 </style>

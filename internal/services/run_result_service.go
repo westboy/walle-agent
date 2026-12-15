@@ -41,6 +41,8 @@ type RunDetailDTO struct {
 	ContinuationOfRunID string             `json:"continuationOfRunId"`
 	LegacyContinuable   bool               `json:"legacyContinuable"`
 	StopReason          string             `json:"stopReason"`
+	ModelRef            string             `json:"modelRef,omitempty"`
+	ModelID             string             `json:"modelId,omitempty"`
 }
 
 // RunValidationDTO 描述一次实际验证证据。
@@ -321,9 +323,13 @@ func (s *RunResultService) GetRunDetail(conversationID, runID string) (*RunDetai
 		RunID: run.ID, ConversationID: run.ConversationID, Source: run.Source, Status: run.Status,
 		TaskID: run.ConversationTaskID, ContinuationOfRunID: run.ContinuationOfRunID, StopReason: string(run.StopReason),
 		PlanID: run.PlanID, PlanVersion: run.PlanVersion, FailurePhase: run.FailurePhase,
-		FailureReason: run.FailureReason, FailureCode: run.FailureCode, CreatedAt: run.CreatedAt.Format("2006-01-02 15:04:05"),
+		FailureReason: run.FailureReason, FailureCode: run.FailureCode, CreatedAt: run.CreatedAt.UTC().Format(time.RFC3339Nano),
+		ModelRef:  run.ModelRef,
 		ClaimedAt: formatOptionalTime(run.ClaimedAt), FinishedAt: formatOptionalTime(run.FinishedAt),
 		Validations: make([]RunValidationDTO, 0, len(validations)), Files: outputs.Files, Artifacts: outputs.Artifacts,
+	}
+	if _, modelID, err := agent.ParseModelRef(run.ModelRef); err == nil {
+		dto.ModelID = modelID
 	}
 	if s.taskRepo != nil && run.ConversationID == conversationID && run.ConversationTaskID == "" {
 		continuable, err := s.taskRepo.CanAdoptLegacyRun(ctx, conversationID, runID)
@@ -402,7 +408,7 @@ func (s *RunResultService) getRunOutputs(ctx context.Context, run *storage.Run, 
 			UndoState: file.UndoState,
 			DiffState: file.DiffState, Added: file.Added, Removed: file.Removed,
 			WorkspacePath: file.WorkspacePath, RelativePath: file.RelativePath, Source: file.Source,
-			OutsideWorkspace: filepath.IsAbs(file.RelativePath), CreatedAt: file.CreatedAt.Local().Format("2006-01-02 15:04:05"),
+			OutsideWorkspace: filepath.IsAbs(file.RelativePath), CreatedAt: file.CreatedAt.UTC().Format(time.RFC3339Nano),
 		})
 	}
 	for _, reference := range artifacts {
@@ -419,7 +425,7 @@ func (s *RunResultService) getRunOutputs(ctx context.Context, run *storage.Run, 
 		}
 		dto.Artifacts = append(dto.Artifacts, RunArtifactDTO{
 			ArtifactID: artifact.ID, Version: version.Version, Title: artifact.Title, Type: artifact.Type,
-			ConversationID: artifact.ConversationID, CreatedAt: version.CreatedAt.Local().Format("2006-01-02 15:04:05"),
+			ConversationID: artifact.ConversationID, CreatedAt: version.CreatedAt.UTC().Format(time.RFC3339Nano),
 		})
 	}
 	return dto, nil
@@ -527,6 +533,6 @@ func formatOptionalTime(value *time.Time) *string {
 	if value == nil {
 		return nil
 	}
-	formatted := value.Format("2006-01-02 15:04:05")
+	formatted := value.UTC().Format(time.RFC3339Nano)
 	return &formatted
 }

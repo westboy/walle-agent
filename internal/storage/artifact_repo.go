@@ -213,6 +213,39 @@ func (r *ArtifactRepo) Version(ctx context.Context, artifactID string, version i
 	return &v, nil
 }
 
+// RunIDForVersion 返回产物固定版本在指定会话中的执行来源。
+// 新版本依据 run_artifacts；旧版 v1 可回退到产物头记录的 RunID，但仍需校验 Run 归属。
+func (r *ArtifactRepo) RunIDForVersion(ctx context.Context, conversationID, artifactID string, version int) (string, error) {
+	if conversationID == "" || artifactID == "" || version <= 0 {
+		return "", nil
+	}
+	var runID string
+	err := r.db.QueryRowContext(ctx, `SELECT ra.run_id FROM run_artifacts ra
+		JOIN runs r ON r.id = ra.run_id
+		WHERE ra.artifact_id = ? AND ra.version = ? AND r.conversation_id = ?
+		ORDER BY ra.created_at ASC, ra.id ASC LIMIT 1`, artifactID, version, conversationID).Scan(&runID)
+	if err == nil {
+		return runID, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return "", fmt.Errorf("query artifact version run: %w", err)
+	}
+	if version != 1 {
+		return "", nil
+	}
+	err = r.db.QueryRowContext(ctx, `SELECT r.id FROM artifacts a
+		JOIN runs r ON r.id = a.run_id
+		WHERE a.id = ? AND a.run_id <> '' AND r.conversation_id = ?
+		ORDER BY r.created_at ASC, r.rowid ASC LIMIT 1`, artifactID, conversationID).Scan(&runID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("query legacy artifact run: %w", err)
+	}
+	return runID, nil
+}
+
 // Delete 删除产物（级联删除全部版本）；不存在返回 ErrNotFound。
 func (r *ArtifactRepo) Delete(ctx context.Context, id string) error {
 	res, err := r.db.ExecContext(ctx, `DELETE FROM artifacts WHERE id = ?`, id)

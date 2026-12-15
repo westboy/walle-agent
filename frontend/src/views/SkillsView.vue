@@ -7,7 +7,7 @@
 <template>
   <section class="settings-section">
     <header class="settings-section-head">
-      <h2 class="settings-section-title">技能（Skills）</h2>
+      <h2 class="settings-section-title">技能</h2>
       <p class="settings-section-desc">SKILL.md · 项目级覆盖用户级覆盖内置</p>
     </header>
     <div class="settings-section-body">

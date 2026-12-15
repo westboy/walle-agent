@@ -1,12 +1,12 @@
 import { computed, ref } from 'vue'
 
 const chips = {
-  plan: { key: 'plan', label: '计划', icon: 'file-text',
-    title: '下一条消息先出计划，确认后实施', placeholder: '描述要交付的结果，Enter 生成只读计划' },
-  goal: { key: 'goal', label: '目标', icon: 'target',
-    title: '输入目标描述，Enter 直接创建并执行', placeholder: '描述要达成的目标，Enter 直接创建并执行' },
-  compare: { key: 'compare', label: '对比模式', icon: 'columns',
-    title: '同时比较多个模型的回答，不调用工具', placeholder: '输入消息，将同时发送给所选模型…' },
+  plan: { key: 'plan', label: '制定计划', exitLabel: '退出计划模式', icon: 'file-text',
+    title: '下一条消息先出计划，确认后实施', placeholder: '你想完成什么？我会先制定计划' },
+  goal: { key: 'goal', label: '目标模式', exitLabel: '退出目标模式', icon: 'target',
+    title: '提交后可能立即执行多轮，需要你决定时会提示你', placeholder: '描述目标和完成标准，按 Enter 提交' },
+  compare: { key: 'compare', label: '多模型对比', exitLabel: '退出多模型对比', icon: 'columns',
+    title: '同时比较多个模型的回答，不调用工具', placeholder: '输入问题，对比所选模型的回答' },
 } as const
 
 export type ComposerActionMode = keyof typeof chips

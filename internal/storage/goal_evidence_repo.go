@@ -300,8 +300,16 @@ func (r *GoalEvidenceRepo) ConfirmCriterion(ctx context.Context, goalID string, 
 
 func requireUnknownCriterion(ctx context.Context, tx *sql.Tx, goalID string, criterionRevision int64, itemID string) error {
 	var status string
-	if err := tx.QueryRowContext(ctx, `SELECT status FROM goal_criterion_items
-		WHERE goal_id = ? AND criterion_revision = ? AND item_id = ?`, goalID, criterionRevision, itemID).Scan(&status); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT i.status FROM goal_criterion_items i
+		JOIN goals g ON g.id = i.goal_id AND g.criterion_revision = i.criterion_revision
+		WHERE i.goal_id = ? AND i.criterion_revision = ? AND i.item_id = ?
+			AND g.status = ? AND g.schema_version = 2 AND i.required = 1 AND i.verification = 'manual'
+			AND NOT EXISTS (
+				SELECT 1 FROM goal_criterion_items pending
+				WHERE pending.goal_id = i.goal_id AND pending.criterion_revision = i.criterion_revision
+					AND pending.required = 1 AND pending.status != 'satisfied'
+					AND NOT (pending.verification = 'manual' AND pending.status = 'unknown')
+			)`, goalID, criterionRevision, itemID, GoalAwaitingReview).Scan(&status); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}

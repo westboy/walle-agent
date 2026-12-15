@@ -1,10 +1,10 @@
-/* SettingsBehavior：Agent 行为设置节（上下文压缩 + 故障转移）。
+/* SettingsBehavior：智能体行为设置节（上下文压缩 + 故障转移）。
  * 键名与 internal/agent/context_compress.go、failover.go 的读取方一致；
  * 空值写 ""，读取方解析失败即回落缺省（等价"自动"）。 */
 <template>
   <section class="settings-section">
     <header class="settings-section-head">
-      <h2 class="settings-section-title">Agent 行为</h2>
+      <h2 class="settings-section-title">智能体行为</h2>
       <p class="settings-section-desc">上下文压缩与故障转移，保存后对新对话生效</p>
     </header>
     <div class="settings-section-body">

@@ -16,7 +16,7 @@
       </span>
     </div>
     <div class="composer-card">
-      <input ref="fileInput" type="file" hidden multiple :accept="acceptAttachments" aria-label="添加图片或文件" @change="chooseFiles" />
+      <input ref="fileInput" type="file" hidden multiple :accept="acceptAttachments" aria-label="添加附件" @change="chooseFiles" />
       <div v-if="conversationId && files.length" class="draft-files" aria-label="待发送附件">
         <template v-for="item in files" :key="item.key">
           <AttachmentCard v-if="item.info" :file="item.info" :conversation-id="conversationId" draft :disabled="sending" @remove="removeFile(item)" />
@@ -76,7 +76,7 @@
           <div class="composer-mode-controls">
             <ComposerMenu
               icon="plus"
-              title="快捷操作"
+              title="添加与更多操作"
               :disabled="!canSend"
               :items="plusItems"
               @select="onPlusSelect"
@@ -101,7 +101,7 @@
               <Icon :name="actionModeChip.icon" />
               <span>{{ actionModeChip.label }}</span>
               <span v-if="compareMode" class="compare-count" aria-live="polite">{{ compareModels.length }}/{{ maxCompareModels }}</span>
-              <button type="button" class="action-mode-clear" :aria-label="compareMode ? '退出对比模式' : `退出${actionModeChip.label}模式`" @click="clearActionMode">
+              <button type="button" class="action-mode-clear" :aria-label="actionModeChip.exitLabel" @click="clearActionMode">
                 <Icon name="close" />
               </button>
             </div>
@@ -286,7 +286,7 @@ const approvalLabel = computed(() =>
   fullAccessSelected.value ? '完全访问权限 · 待确认' : approvalModeLabel(effectiveApprovalMode.value),
 )
 const approvalTitle = computed(() => {
-  if (fullAccessSelected.value) return '完全访问权限 · 待确认。发送时查看范围并确认，仅用于这条消息。'
+  if (fullAccessSelected.value) return '完全访问权限 · 待确认。仅授权下一条普通消息，发送前确认，最长 30 分钟，可随时撤回。'
   const description = approvalModeDescription(effectiveApprovalMode.value)
   return description ? `${approvalLabel.value}。${description}。` : approvalLabel.value
 })
@@ -340,13 +340,13 @@ const inputDisabled = computed(() => !props.canSend || planLocked.value)
 const placeholder = computed(() => {
   if (planLocked.value) return '计划正在处理，请等待计划卡更新'
   if (refineTarget.value) {
-    if (planNeedsAnswers(props.activePlan)) return '补充问题答案，Enter 生成新版本'
+    if (planNeedsAnswers(props.activePlan)) return '回答计划中的问题，生成新版本'
     const version = refineTarget.value.version
-    return version > 0 ? `补充计划 v${version}，Enter 提交` : '补充计划，Enter 提交'
+    return version > 0 ? `想调整计划 v${version} 的哪些内容？` : '想调整计划的哪些内容？'
   }
   if (actionModeChip.value) return actionModeChip.value.placeholder
-  if (files.value.length) return '可直接发送附件，或补充你的问题…'
-  return '输入消息，以 / 开头使用命令或技能'
+  if (files.value.length) return '直接发送附件，或补充你的问题'
+  return '描述你的任务，或输入 / 使用技能'
 })
 watch([() => props.conversationId, () => workspaceStore.stateKey], () => {
   text.value = workspaceStore.state.composerDraft
@@ -483,7 +483,7 @@ function pickSlashSkill(name: string) {
 // 「+」快捷菜单：添加本轮材料、发起动作与打开工作区。
 // 轨迹、产物属查看面板，不放此处——移入 ChatView 页头图标按钮
 const goalDisabledReason = computed(() => {
-  if (compareMode.value) return '退出对比模式后可设定目标'
+  if (compareMode.value) return '退出多模型对比后可设定目标'
   if (refineTarget.value || props.activePlan) return '请先完成或取消当前计划'
   if (presetId.value === 'plan') return '当前运行模式为只读分析，无法启动目标'
   if (props.goalPresent) return '请先完成或终止当前目标'
@@ -492,36 +492,36 @@ const goalDisabledReason = computed(() => {
 })
 
 const plusItems = computed<ComposerMenuItem[]>(() => [
-  { key: 'attach', icon: 'file-image', label: '添加图片或文件', desc: 'PNG、JPEG、WebP、TXT、Markdown · 最多 4 个',
+  { key: 'attach', icon: 'file-image', label: '添加附件', desc: '支持 PNG、JPEG、WebP、TXT 和 Markdown，最多 4 个',
     disabled: props.sending || inputDisabled.value || !fileMode.value || files.value.length >= 4 },
   {
     key: 'plan',
     icon: 'file-text',
-    label: '计划',
+    label: '制定计划',
     desc: props.activePlan
-      ? '当前对话已有计划，请在计划卡继续'
+      ? '请在计划卡中补充要求或确认实施'
       : presetId.value === 'plan'
         ? '请先切换到可写入的运行模式'
         : !props.workspaceBound
-          ? '先为当前对话选择工作目录'
-          : '下一条消息先出计划，确认后实施',
+          ? '选择工作目录'
+          : '先生成只读计划，等你确认后再实施',
     active: planAction.value,
     disabled: !!props.activePlan || compareMode.value || presetId.value === 'plan',
   },
   {
     key: 'goal',
     icon: 'target',
-    label: '目标',
-    desc: goalDisabledReason.value || '输入目标描述，直接创建并持续推进',
+    label: '目标模式',
+    desc: goalDisabledReason.value || '提交后可能立即执行多轮，需要你决定时会提示你',
     active: goalAction.value,
     disabled: !!goalDisabledReason.value,
   },
-  { key: 'compare', icon: 'columns', label: '对比模式', desc: '多模型并行回答同一问题，工具不可用', active: compareMode.value, disabled: planAction.value || goalAction.value || !!refineTarget.value || !!props.activePlan },
+  { key: 'compare', icon: 'columns', label: '多模型对比', desc: '同时向所选模型提问，不调用工具', active: compareMode.value, disabled: planAction.value || goalAction.value || !!refineTarget.value || !!props.activePlan },
   ...(props.showWorkspaceAction ? [{
     key: 'workspace',
     icon: 'columns',
     label: '工作区',
-    desc: workspaceStore.open ? '折叠右侧工作区' : '打开右侧工作区',
+    desc: workspaceStore.open ? '收起右侧工作区' : '打开右侧工作区',
     active: workspaceStore.open,
   }] : []),
 ])
@@ -531,7 +531,7 @@ const approvalItems = computed<ComposerMenuItem[]>(() => [
     key: 'balanced',
     icon: 'key',
     label: approvalModeLabel('balanced'),
-    desc: approvalModeDescription('balanced'),
+    desc: approvalModeDescription(effectiveApprovalMode.value === 'strict' ? 'strict' : 'balanced'),
     active: !fullAccessSelected.value && ['strict', 'balanced'].includes(effectiveApprovalMode.value),
   },
   {
@@ -544,8 +544,8 @@ const approvalItems = computed<ComposerMenuItem[]>(() => [
   ...(fullAccessEligible.value ? [{
     key: 'full-access',
     icon: 'key',
-    label: '完全访问权限',
-    desc: props.workspaceBound ? '仅授权下一条消息，发送时确认' : '先为当前对话选择工作目录',
+    label: '完全访问权限（仅本轮）',
+    desc: props.workspaceBound ? '仅授权下一条普通消息，发送前确认，最长 30 分钟，可随时撤回' : '选择工作目录',
     active: fullAccessSelected.value,
   }] : []),
 ])
@@ -796,7 +796,7 @@ watch(presetId, async (_, _previous, onCleanup) => {
   flex-wrap: wrap;
   gap: var(--w-space-1) var(--w-space-2);
   width: 100%;
-  max-width: var(--w-chat-max-width);
+  max-width: var(--w-chat-content-width);
   margin: 0 auto var(--w-space-2);
   pointer-events: auto;
 }
@@ -816,31 +816,31 @@ watch(presetId, async (_, _previous, onCleanup) => {
 }
 .plan-hint .w-icon { flex-shrink: 0; color: var(--w-color-warning); }
 .file-hint { flex-wrap: wrap; }
-.file-hint button { border: 0; background: transparent; padding: 0; font: inherit; cursor: pointer; color: var(--w-color-primary); }
+.file-hint button { border: 0; background: transparent; padding: 0; font: inherit; cursor: pointer; color: var(--w-color-link); }
 .draft-files { display: flex; flex-wrap: wrap; gap: var(--w-space-2); margin-bottom: var(--w-space-2); max-height: 152px; overflow: auto; }
 .pending-file { display: flex; gap: var(--w-space-2); align-items: center; background: var(--w-color-surface-2); border: 0; border-radius: var(--w-radius-sm); color: var(--w-color-text); padding: var(--w-space-2); max-width: 100%; cursor: pointer; }
 .pending-file span { max-width: 140px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.pending-file small { color: var(--w-color-warning); }
+.pending-file small { color: var(--w-color-warning-text); }
 .composer-card {
-  max-width: var(--w-chat-max-width);
+  max-width: var(--w-chat-content-width);
   margin: 0 auto;
   background: var(--w-color-surface);
   border: 1px solid var(--w-color-border);
   border-radius: var(--w-radius-lg);
   padding: var(--w-space-3) var(--w-space-3) var(--w-space-2);
-  box-shadow: var(--w-shadow-pop);
+  box-shadow: var(--w-shadow-composer);
   transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
 .composer.is-center .composer-card {
-  box-shadow: var(--w-shadow-pop);
+  box-shadow: var(--w-shadow-composer);
   padding: var(--w-space-3) var(--w-space-3) var(--w-space-2);
 }
 .composer-card:focus-within {
   border-color: var(--w-color-primary);
-  box-shadow: 0 0 0 3px var(--w-color-primary-soft);
+  box-shadow: var(--w-shadow-composer), 0 0 0 3px var(--w-color-primary-soft);
 }
 .composer.is-center .composer-card:focus-within {
-  box-shadow: 0 0 0 3px var(--w-color-primary-soft), var(--w-shadow-pop);
+  box-shadow: var(--w-shadow-composer), 0 0 0 3px var(--w-color-primary-soft);
 }
 .composer.is-disabled .composer-card { opacity: 0.7; }
 
@@ -851,7 +851,7 @@ watch(presetId, async (_, _previous, onCleanup) => {
 }
 .composer-card :deep(.n-input .n-input-wrapper) { padding: 0; }
 .composer-card :deep(.n-input textarea) { caret-color: var(--w-color-primary); }
-.composer-input { font-size: var(--w-font-size-lg); }
+.composer-input { font-size: var(--w-chat-font-size); line-height: var(--w-chat-line-height); }
 .composer-action-chip {
   display: flex;
   align-items: center;
@@ -862,7 +862,7 @@ watch(presetId, async (_, _previous, onCleanup) => {
   padding: var(--w-space-1) var(--w-space-1) var(--w-space-1) var(--w-space-2);
   border-radius: var(--w-radius-md);
   background: var(--w-color-primary-soft);
-  color: var(--w-color-primary);
+  color: var(--w-color-selected-text);
   font-size: var(--w-font-size-sm);
   font-weight: var(--w-font-weight-medium);
 }
@@ -912,7 +912,7 @@ watch(presetId, async (_, _previous, onCleanup) => {
 .composer-mode-controls { max-width: 100%; flex-wrap: wrap; }
 .composer-mode-controls .composer-mode-control { min-width: 0; flex-shrink: 1; }
 .composer-mode-control :deep(.approval-chip) { min-width: 0; max-width: 100%; font-weight: var(--w-font-weight-medium); color: var(--w-color-text-2); }
-.composer-mode-control :deep(.full-access-chip), .full-access-error { color: var(--w-color-danger); }
+.composer-mode-control :deep(.full-access-chip), .full-access-error { color: var(--w-color-danger-text); }
 .composer-mode-control :deep(.trigger-label),
 .agent-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .composer-mode-control :deep(.trigger-label) { max-width: 120px; }

@@ -84,7 +84,7 @@ const navGroups: { label: string; items: { key: SettingsCategory; label: string;
     label: '模型',
     items: [
       { key: 'provider', label: '模型供应商', icon: 'server' },
-      { key: 'behavior', label: 'Agent 行为', icon: 'cpu' },
+      { key: 'behavior', label: '智能体行为', icon: 'cpu' },
     ],
   },
   {
@@ -99,11 +99,11 @@ const navGroups: { label: string; items: { key: SettingsCategory; label: string;
   {
     label: '数据',
     items: [
-      { key: 'im', label: 'IM 远程', icon: 'radio' },
-      { key: 'usage', label: '用量与成本', icon: 'chart' },
+      { key: 'im', label: '消息与远程控制', icon: 'radio' },
+      { key: 'usage', label: '用量与费用', icon: 'chart' },
       { key: 'memory', label: '跨对话记忆', icon: 'brain' },
-      { key: 'presets', label: '运行模式', icon: 'layers' },
-      { key: 'trajectory', label: '数据与轨迹', icon: 'activity' },
+      { key: 'presets', label: '工作模式', icon: 'layers' },
+      { key: 'trajectory', label: '数据与诊断', icon: 'activity' },
     ],
   },
 ]

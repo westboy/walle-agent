@@ -1,22 +1,22 @@
 <template>
-  <section v-if="goal" class="goal-decision-card" :data-goal-id="goal.id" aria-label="Goal 验收决策卡片">
+  <section v-if="goal" class="goal-decision-card" :data-goal-id="goal.id" aria-label="目标验收决策卡片">
     <header class="goal-decision-head">
       <div class="goal-main">
         <n-tag size="small" :bordered="false" :type="statusType">{{ goalStatusLabel(goal.status) }}</n-tag>
         <strong class="goal-objective" :title="goal.objective">{{ goal.objective }}</strong>
-        <span class="goal-stats">第 {{ formatGoalUsage(prog.turn, goal.maxTurns) }} 轮 · {{ formatGoalUsage(prog.inputTokens + prog.outputTokens, goal.maxTokens) }} tokens</span>
+        <span class="goal-stats">第 {{ formatGoalUsage(prog.turn, goal.maxTurns) }} 轮 · {{ formatGoalUsage(prog.inputTokens + prog.outputTokens, goal.maxTokens) }} Token</span>
         <span v-if="prog.detail" class="goal-detail" :title="prog.detail">{{ prog.detail }}</span>
       </div>
       <div class="goal-actions">
-        <n-button v-if="primaryAction === 'confirm'" size="tiny" type="primary" :disabled="busy" @click="perform(goalStore.confirm)">确认达成</n-button>
-        <n-button v-if="goal.allowedActions.includes('resume')" size="tiny" :disabled="busy" @click="perform(goalStore.resume)">{{ goal.status === 'awaiting_review' ? '继续改进' : '继续执行' }}</n-button>
+        <n-button v-if="primaryAction === 'confirm'" size="tiny" type="primary" :disabled="busy" @click="perform(goalStore.confirm)">确认完成</n-button>
+        <n-button v-if="goal.allowedActions.includes('resume')" size="tiny" :disabled="busy" @click="perform(goalStore.resume)">{{ goal.status === 'awaiting_review' ? '继续完善' : '继续执行' }}</n-button>
         <template v-if="!ending">
-          <n-button size="tiny" quaternary type="error" :disabled="busy" @click="ending = true">终止</n-button>
+          <n-button size="tiny" quaternary type="error" :disabled="busy" @click="ending = true">终止目标</n-button>
         </template>
         <template v-else>
-          <span class="goal-end-confirm">确认终止整个目标？</span>
+          <span class="goal-end-confirm">终止后，walle 将停止推进此目标。确定终止吗？</span>
           <n-button size="tiny" quaternary :disabled="busy" @click="ending = false">取消</n-button>
-          <n-button size="tiny" type="error" :loading="acting" @click="endGoal">确认终止</n-button>
+          <n-button size="tiny" type="error" :loading="acting" @click="endGoal">终止目标</n-button>
         </template>
       </div>
     </header>
@@ -24,9 +24,9 @@
     <section class="goal-review" aria-label="目标完成标准与证据">
       <header class="goal-review-head">
         <strong>完成标准</strong>
-        <span>来源：{{ criterionSourceLabel(goal.criterionSource) }} · 修订 {{ goal.criterionRevision }} · 目标修订 {{ goal.revision }}</span>
+        <span>{{ criterionSourceLabel(goal.criterionSource) }} · 标准第 {{ goal.criterionRevision }} 版 · 目标修订 {{ goal.revision }}</span>
       </header>
-      <p v-if="primaryAction === 'review'" class="goal-judge-reason">请逐项核验，必需项通过后可确认达成。</p>
+      <p v-if="primaryAction === 'review'" class="goal-judge-reason">请逐项核验，所有必需项满足后可确认完成。</p>
       <p v-if="goal.judgeReason" class="goal-judge-reason">验收意见 · {{ goal.judgeReason }}</p>
       <div v-for="criterion in goal.criteria" :key="criterion.id" class="goal-criterion">
         <div class="goal-criterion-main">
@@ -47,11 +47,11 @@
           </button>
         </div>
         <n-button
-          v-if="goal.status === 'awaiting_review' && criterion.status === 'unknown'"
+          v-if="criterion.allowedActions.includes('confirm')"
           size="tiny"
           :disabled="busy"
           @click="confirmCriterion(criterion.id)"
-        >人工确认此项</n-button>
+        >确认此项</n-button>
       </div>
       <n-button
         v-if="primaryAction === 'confirm_criteria'"
@@ -67,8 +67,8 @@
       <details :open="needsInput" :key="goal.id + ':' + goal.revision">
         <summary>{{ primaryAction === 'clarify' ? '补充目标' : primaryAction === 'edit_criteria' ? '补充完成标准' : '高级设置' }}</summary>
         <div class="goal-meta">
-          <span>活动时长 {{ formatActiveDuration(prog.activeDurationMs || goal.activeDurationMs) }}</span>
-          <span v-if="goal.maxActiveDurationMin">活动预算 {{ goal.maxActiveDurationMin }} 分钟</span>
+          <span>活动时长 {{ formatActiveDuration(prog.activeDurationMs ?? goal.activeDurationMs ?? 0) }}</span>
+          <span v-if="goal.maxActiveDurationMin">活动时长上限 {{ goal.maxActiveDurationMin }} 分钟</span>
         </div>
         <label class="goal-field">
           <span>{{ primaryAction === 'clarify' ? '补充必要信息并保存目标，再核对完成标准。' : '目标' }}</span>
@@ -92,16 +92,16 @@
         </template>
         <template v-if="goal.allowedActions.includes('resume') || goal.status === 'active'">
           <div class="goal-meta">
-            <span>执行预算（选填，留空不限）</span>
+            <span>执行限制（可选）</span>
             <n-button v-for="preset in budgets" :key="preset.label" size="tiny" @click="Object.assign(budgetDraft, preset.values)">{{ preset.label }}</n-button>
           </div>
           <div class="goal-budget-grid">
             <label class="goal-field">
-              <span>最大轮次</span>
+              <span>最多执行轮数</span>
               <n-input-number v-model:value="budgetDraft.maxTurns" :min="1" :precision="0" placeholder="不限" clearable />
             </label>
             <label class="goal-field">
-              <span>累计 Token 上限</span>
+              <span>累计 Token</span>
               <n-input-number v-model:value="budgetDraft.maxTokens" :min="1" :precision="0" placeholder="不限" clearable />
             </label>
             <label class="goal-field">
@@ -110,7 +110,7 @@
             </label>
           </div>
           <div class="goal-field-actions">
-            <n-button size="tiny" :loading="saving" :disabled="busy || !validBudget" @click="saveBudget">保存预算</n-button>
+            <n-button size="tiny" :loading="saving" :disabled="busy || !validBudget" @click="saveBudget">保存限制</n-button>
           </div>
         </template>
         <p v-if="goal.status === 'active'" class="goal-judge-reason">保存修改将暂停当前执行。</p>
@@ -197,8 +197,8 @@ watch([() => goal.value?.id, () => goal.value?.revision], () => {
 
 function criterionSourceLabel(source: string): string {
   if (source === 'user') return '用户'
-  if (source === 'mixed') return '用户与 Agent'
-  return 'Agent 推导'
+  if (source === 'mixed') return '用户与 walle'
+  return '由 walle 生成'
 }
 
 function criterionStatusLabel(status: string): string {
@@ -249,13 +249,13 @@ async function saveObjective() {
 async function saveCriteria() {
   if (!goal.value) return
   const items: GoalCriterionDTO[] = criteriaDraft.value.map(row => ({
-    ...row, text: row.text.trim(), status: 'pending', reason: '', evidence: [],
+    ...row, text: row.text.trim(), status: 'pending', reason: '', evidence: [], allowedActions: [],
   }))
   saving.value = true
   try {
     await goalStore.updateCriteria(goal.value.id, items)
   } catch (error: unknown) {
-    message.error(error instanceof Error ? error.message : '发布标准修订失败')
+    message.error(error instanceof Error ? error.message : '保存完成标准失败')
   } finally {
     saving.value = false
   }
@@ -273,7 +273,7 @@ async function saveBudget() {
       maxDurationMin: goal.value.maxDurationMin,
     })
   } catch (error: unknown) {
-    message.error(error instanceof Error ? error.message : '保存预算失败')
+    message.error(error instanceof Error ? error.message : '保存执行限制失败')
   } finally {
     saving.value = false
   }
@@ -307,10 +307,10 @@ async function saveBudget() {
 .goal-criterion { display: grid; gap: var(--w-space-1); padding: var(--w-space-2); border: 1px solid var(--w-color-border); border-radius: var(--w-radius-sm); }
 .goal-criterion-main { display: flex; align-items: center; gap: var(--w-space-2); }
 .goal-criterion-status { color: var(--w-color-text-3); font-size: var(--w-font-size-xs); }
-.goal-criterion-status.satisfied { color: var(--w-color-success); }
-.goal-criterion-status.unknown { color: var(--w-color-warning); }
+.goal-criterion-status.satisfied { color: var(--w-color-success-text); }
+.goal-criterion-status.unknown { color: var(--w-color-warning-text); }
 .goal-evidence { display: flex; flex-wrap: wrap; gap: var(--w-space-1); }
-.goal-evidence-item { border: 0; background: transparent; color: var(--w-color-primary); cursor: pointer; text-align: left; }
+.goal-evidence-item { border: 0; background: transparent; color: var(--w-color-link); cursor: pointer; text-align: left; }
 .goal-evidence-item:disabled { color: var(--w-color-text-3); cursor: default; }
 .goal-advanced { padding: 0 var(--w-space-3) var(--w-space-3); }
 .goal-advanced summary { cursor: pointer; color: var(--w-color-text-2); font-size: var(--w-font-size-sm); }

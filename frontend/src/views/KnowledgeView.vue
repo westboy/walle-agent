@@ -238,7 +238,7 @@ onUnmounted(() => {
 /* ---- 嵌入模型 / 路径导入 ---- */
 .model-bar { display: flex; align-items: center; gap: var(--w-space-3); flex-wrap: wrap; }
 .model-select { width: 320px; }
-.warn { color: var(--w-color-warning); font-size: var(--w-font-size-sm); }
+.warn { color: var(--w-color-warning-text); font-size: var(--w-font-size-sm); }
 .path-input { max-width: 480px; }
 .section-foot { display: flex; justify-content: flex-end; }
 
@@ -257,8 +257,8 @@ onUnmounted(() => {
   color: var(--w-color-text); font-family: inherit; text-align: left;
   display: block; min-width: 0; max-width: 100%;
 }
-.doc-name:hover { color: var(--w-color-primary); }
-.doc-error { color: var(--w-color-danger); font-size: var(--w-font-size-sm); margin-top: 2px; }
+.doc-name:hover { color: var(--w-color-link); }
+.doc-error { color: var(--w-color-danger-text); font-size: var(--w-font-size-sm); margin-top: 2px; }
 .doc-meta { display: flex; align-items: center; gap: var(--w-space-3); flex-wrap: wrap; }
 .meta-item { font-family: var(--w-font-mono); }
 

@@ -1,4 +1,4 @@
-/* UserMessage：用户消息（右对齐主色气泡，pre-wrap 保留换行）。 */
+/* UserMessage：用户消息（右对齐柔紫气泡，pre-wrap 保留换行）。 */
 <template>
   <div class="msg user">
     <div v-if="conversationId && message.attachments?.length" class="files">
@@ -22,14 +22,13 @@ defineProps<{ message: MessageDTO; conversationId: string | null }>()
 .bubble {
   max-width: 80%;
   margin-left: auto;
-  background: var(--w-color-primary);
-  color: #fff;
+  background: var(--w-color-primary-soft);
+  color: var(--w-color-text);
   padding: var(--w-space-2) var(--w-space-3);
   border-radius: var(--w-radius-md) var(--w-radius-md) var(--w-radius-sm) var(--w-radius-md);
-  font-size: var(--w-font-size-lg);
-  line-height: var(--w-line-height);
+  font-size: var(--w-chat-font-size);
+  line-height: var(--w-chat-line-height);
   white-space: pre-wrap;
   word-break: break-word;
-  box-shadow: var(--w-shadow-pop);
 }
 </style>

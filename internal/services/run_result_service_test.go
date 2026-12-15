@@ -227,7 +227,7 @@ func TestRunResultServiceEnforcesConversationAndSourceOwnership(t *testing.T) {
 		t.Fatal(err)
 	}
 	legacyDetail, err := service.GetRunDetail(conversation.ID, legacyID)
-	if err != nil || legacyDetail.Source != "legacy" || legacyDetail.Status != storage.RunDone || legacyDetail.CreatedAt != legacy.CreatedAt.Format("2006-01-02 15:04:05") {
+	if err != nil || legacyDetail.Source != "legacy" || legacyDetail.Status != storage.RunDone || legacyDetail.CreatedAt != legacy.CreatedAt.UTC().Format(time.RFC3339Nano) {
 		t.Fatalf("legacy run detail = %+v, %v", legacyDetail, err)
 	}
 	if events, err := service.GetRunEvents(conversation.ID, legacyID); err != nil || len(events) != 1 {

@@ -2,6 +2,7 @@ import type { ConversationTaskDTO, MessageDTO, RunDetailDTO, RunWorkItemDTO } fr
 import type { SubagentState } from '@/stores/conversation'
 import type { RunMetricsSnapshot } from '@/stores/runMetrics'
 import { executionDuration, isMeasured } from './observabilityFormat'
+import { outputTimeLabel } from './messageOutputs'
 
 export type TaskOverviewResult =
   | {
@@ -13,8 +14,8 @@ export type TaskOverviewResult =
       tone: 'success' | 'danger' | 'warning' | 'default'
       summary: string
     }
-  | { kind: 'file'; id: string; title: string; path: string; outsideWorkspace: boolean }
-  | { kind: 'artifact'; id: string; title: string; artifactId: string; version: number; type: string }
+  | { kind: 'file'; id: string; title: string; path: string; outsideWorkspace: boolean; timeLabel: string }
+  | { kind: 'artifact'; id: string; title: string; artifactId: string; version: number; type: string; timeLabel: string }
 
 export function taskOverviewCount(task?: ConversationTaskDTO): number {
   return task?.progress?.total ?? task?.workItems?.length ?? 0
@@ -73,6 +74,7 @@ export function taskOverviewResults(detail?: RunDetailDTO | null): TaskOverviewR
       title: file.relativePath,
       path: file.relativePath,
       outsideWorkspace: file.outsideWorkspace,
+      timeLabel: outputTimeLabel(file.createdAt),
     })
   }
   for (const artifact of detail.artifacts ?? []) {
@@ -83,6 +85,7 @@ export function taskOverviewResults(detail?: RunDetailDTO | null): TaskOverviewR
       artifactId: artifact.artifactId,
       version: artifact.version,
       type: artifact.type,
+      timeLabel: outputTimeLabel(artifact.createdAt),
     })
   }
   return results

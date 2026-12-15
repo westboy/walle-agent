@@ -13,7 +13,7 @@ export function goalStatusLabel(status: string): string {
     case 'active': return '进行中'
     case 'paused': return '已暂停'
     case 'awaiting_review': return '待验收'
-    case 'blocked': return '受阻待介入'
+    case 'blocked': return '需要你处理'
     case 'completed': return '已达成'
     case 'cancelled': return '已终止'
     case 'failed': return '执行失败'

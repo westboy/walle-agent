@@ -31,6 +31,24 @@ describe('供应商和目录隔离', () => {
     expect(config.aiTitle).toBe(true)
   })
 
+  it('对话字号默认标准，归一化未知值，保存失败不改变偏好', async () => {
+    const config = useConfigStore()
+    await config.load()
+    expect(config.chatFontSize).toBe('standard')
+    await config.setChatFontSize('large')
+    expect(api.SetSetting).toHaveBeenCalledWith('ui.chatFontSize', 'large')
+    expect(config.chatFontSize).toBe('large')
+    api.GetSetting.mockImplementation((key: string) => key === 'ui.chatFontSize' ? 'large' : '')
+    await config.load()
+    expect(config.chatFontSize).toBe('large')
+    api.GetSetting.mockImplementation((key: string) => key === 'ui.chatFontSize' ? 'unknown' : '')
+    await config.load()
+    expect(config.chatFontSize).toBe('standard')
+    api.SetSetting.mockRejectedValueOnce(new Error('write failed'))
+    await expect(config.setChatFontSize('large')).rejects.toThrow('write failed')
+    expect(config.chatFontSize).toBe('standard')
+  })
+
   it('启动和切换账号不查目录，停用默认账号后从可用模型重新选择', async () => {
     const config = useConfigStore()
     const account = { id: 'a', enabled: true, name: '示例', models: [{ id: 'm' }] }

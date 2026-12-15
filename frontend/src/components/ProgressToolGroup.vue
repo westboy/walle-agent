@@ -41,7 +41,7 @@
             <span v-if="callTarget(row.key)" class="call-target" :title="callTarget(row.key)">{{ callTarget(row.key) }}</span>
             <span v-if="reasonLabel(row.call.reason)" class="call-reason">{{ reasonLabel(row.call.reason) }}</span>
             <span class="batch-state" :data-status="displayStatus(row.call)">{{ statusLabel(displayStatus(row.call)) }}</span>
-            <span v-if="row.call.durationMs != null" class="call-duration">{{ row.call.durationMs }} ms</span>
+            <span v-if="row.call.durationMs != null" class="call-duration">{{ formatDurationMs(row.call.durationMs) }}</span>
             <Icon :name="detailTarget === row.key ? 'chevron-down' : 'chevron-right'" class="batch-chevron" />
           </button>
           <div v-if="detailTarget === row.key" class="call-details" :aria-busy="detailLoading">
@@ -71,7 +71,7 @@
 import { computed, ref, useId, watch } from 'vue'
 import { RunResultService, type ProgressCallDTO, type ProgressPartDTO, type ProgressToolDetailDTO } from '@/api'
 import { progressExecutionSummary, uniqueProgressCalls, type ProgressCallRow } from '@/composables/progressTools'
-import { liveToolCallFor, shortToolTarget, toolDisplayName, toolIconName, toolInputIsSummaryOnly, toolInputTarget } from '@/composables/toolPresentation'
+import { formatDurationMs, liveToolCallFor, shortToolTarget, toolDisplayName, toolIconName, toolInputIsSummaryOnly, toolInputTarget } from '@/composables/toolPresentation'
 import { useConversationStore, type ToolCallState } from '@/stores/conversation'
 import Icon from './Icon.vue'
 
@@ -125,7 +125,7 @@ const waitingApprovals = computed(() => conversation.pendingApprovals.filter((ap
   !!approval.progressBatchId && !!approval.progressCallId &&
   calls.value.some(({ batchId, call }) => batchId === approval.progressBatchId && call.id === approval.progressCallId),
 ))
-const summary = computed(() => progressExecutionSummary(calls.value, false))
+const summary = computed(() => progressExecutionSummary(calls.value, false, false))
 const counts = computed(() => {
   const statuses = ['waiting_approval', 'queued', 'running', 'failed', 'denied', 'not_executed', 'stopped', 'needs_review', 'unknown']
   return statuses.map((status) => ({
@@ -269,7 +269,7 @@ function statusLabel(status: string): string {
     case 'denied': return '审批已拒绝'
     case 'not_executed': return '未执行'
     case 'stopped': return '已停止'
-    case 'needs_review': return '待确认'
+    case 'needs_review': return '待核验'
     case 'unknown': return '结果未知'
     default: return '状态未知'
   }
@@ -302,7 +302,7 @@ function reasonLabel(reason: string): string {
 }
 .batch-trigger, .call-trigger { display: flex; flex-wrap: wrap; align-items: center; gap: var(--w-space-1) var(--w-space-2); width: 100%; max-width: 100%; min-height: 28px; padding: 0; }
 .batch-trigger { min-height: 32px; }
-.batch-link:hover { color: var(--w-color-primary); }
+.batch-link:hover { color: var(--w-color-link); }
 .batch-trigger:focus-visible, .call-trigger:focus-visible, .batch-link:focus-visible { outline: 1px solid var(--w-color-primary); outline-offset: -1px; }
 .batch-trigger strong { font-size: var(--w-font-size); }
 .batch-disclosure { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; flex-shrink: 0; }
@@ -311,8 +311,10 @@ function reasonLabel(reason: string): string {
 .call-trigger .batch-state { margin-inline-start: auto; }
 .call-icon { flex-shrink: 0; font-size: 16px; color: var(--w-color-text-3); }
 .batch-state { white-space: nowrap; }
-.batch-state[data-status='running'], .batch-state[data-status='waiting_approval'] { color: var(--w-color-info); }
-.batch-state[data-status='failed'], .batch-state[data-status='unknown'], .batch-state[data-status='needs_review'], .batch-state[data-status='not_executed'], .batch-state[data-status='denied'] { color: var(--w-color-danger); }
+.batch-state[data-status='running'] { color: var(--w-color-info-text); }
+.batch-state[data-status='waiting_approval'] { color: var(--w-color-warning-text); }
+.batch-state[data-status='failed'], .batch-state[data-status='not_executed'], .batch-state[data-status='denied'] { color: var(--w-color-danger-text); }
+.batch-state[data-status='unknown'], .batch-state[data-status='needs_review'] { color: var(--w-color-warning-text); }
 .batch-panel { margin-inline-start: var(--w-space-6); }
 .progress-tools.is-headless .batch-panel,
 .progress-tools.is-headless .batch-approvals { margin-inline-start: 0; }
@@ -326,6 +328,6 @@ function reasonLabel(reason: string): string {
 .call-details pre { max-height: 240px; overflow: auto; padding: var(--w-space-1); font: inherit; font-family: var(--w-font-mono); white-space: pre; }
 .call-details-empty { margin: 0; color: var(--w-color-text-2); line-height: 1.6; }
 .call-details > div + div { margin-top: var(--w-space-2); }
-.batch-link { min-height: 24px; padding: var(--w-space-1) 0; color: var(--w-color-primary); }
+.batch-link { min-height: 24px; padding: var(--w-space-1) 0; color: var(--w-color-link); }
 .batch-approvals { display: flex; flex-wrap: wrap; margin-inline-start: var(--w-space-6); }
 </style>

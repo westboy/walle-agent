@@ -1,4 +1,5 @@
 import type { ProgressCallDTO, ProgressPartDTO } from '@/api'
+import { toolDisplayName } from './toolPresentation'
 
 export interface ProgressCallRow {
   key: string
@@ -24,12 +25,33 @@ export function countUniqueProgressCalls(batches: ProgressPartDTO[]): number {
   return uniqueProgressCalls(batches).length
 }
 
+export function progressExecutionIssues(rows: ProgressCallRow[], needsReview = false): string[] {
+  const failed = rows.filter(({ call }) => call.status === 'failed').length
+  const unknownRows = rows.filter(({ call }) => call.status === 'unknown')
+  const review = needsReview ? unknownRows.filter(({ call }) => call.reviewable === true).length : 0
+  const unknown = unknownRows.length - review
+  return [
+    failed ? `${failed} 项失败` : '',
+    unknown ? `${unknown} 项结果未知` : '',
+    review ? `${review} 项待核验` : '',
+  ].filter(Boolean)
+}
+
 // 布局保留所有请求，只有守卫确认已启动的调用计入执行次数。
-export function progressExecutionSummary(rows: ProgressCallRow[], includeSkipped = true): string {
-  const started = rows.filter(({ call }) => call.started).length
+export function progressExecutionSummary(rows: ProgressCallRow[], includeSkipped = true, includeIssues = true, needsReview = false): string {
+  const startedRows = rows.filter(({ call }) => call.started)
+  const started = startedRows.length
   const skipped = includeSkipped ? rows.filter(({ call }) => call.status === 'not_executed').length : 0
+  const tools = new Set(startedRows.map(({ call }) => call.tool))
   const parts: string[] = []
-  if (started) parts.push(`执行工具 ${started} 次`)
+  if (started && tools.size === 1) {
+    const tool = startedRows[0].call.tool
+    parts.push(`${toolDisplayName(tool)} · ${started} 次调用`)
+  } else if (started) {
+    parts.push(`执行过程（${started} 次调用）`)
+  }
   if (skipped) parts.push(`${skipped} 项未执行`)
-  return parts.join(' · ') || '工具批次'
+  if (!parts.length) parts.push('执行过程')
+  if (includeIssues) parts.push(...progressExecutionIssues(rows, needsReview))
+  return parts.join(' · ')
 }

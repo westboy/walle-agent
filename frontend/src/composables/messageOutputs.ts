@@ -82,7 +82,11 @@ export function documentPresentation(name = '', artifactType = ''): DocumentPres
 }
 
 export function outputTimeLabel(value: string): string {
-  return /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}/.test(value) ? value.slice(0, 16).replace('T', ' ') : value
+  if (!value || /^\d{4}-\d{2}-\d{2}$/.test(value)) return value
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return value
+  const pad = (part: number) => String(part).padStart(2, '0')
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
 }
 
 // 工作区文本变更只出现一次。导出文件和固定版本产物继续使用独立预览入口。

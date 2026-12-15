@@ -14,8 +14,8 @@ const rendered = computed(() => renderMarkdown(props.text))
 <style scoped>
 .progress-text {
   min-width: 0;
-  font-size: var(--w-font-size-lg);
-  line-height: var(--w-line-height);
+  font-size: var(--w-chat-font-size);
+  line-height: var(--w-chat-line-height);
   overflow-wrap: anywhere;
 }
 </style>

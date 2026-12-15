@@ -14,7 +14,7 @@ vi.mock('@/stores/goal', () => ({
       id: 'g', schemaVersion: 2, revision: 1, status: state.status, allowedActions: state.actions,
       criterionRevision: 1, objective: '报告', turn: 2, inputTokens: 300, outputTokens: 40,
       maxTurns: state.maxTurns, maxTokens: state.maxTokens, maxActiveDurationMin: state.maxActiveDurationMin,
-      criteria: [{id:'a', verification:'manual', required:true, text:'排版满意', status: state.actions[0] === 'review' ? 'unknown' : 'satisfied', reason:'请核对印刷效果', evidence:[]}],
+      criteria: [{id:'a', allowedActions: state.actions[0] === 'review' ? ['confirm'] : [], verification:'manual', required:true, text:'排版满意', status: state.actions[0] === 'review' ? 'unknown' : 'satisfied', reason:'请核对印刷效果', evidence:[]}],
     }),
   }),
 }))
@@ -29,23 +29,23 @@ async function render(component: Component, props = {}) {
 describe('目标与计划决策卡片', () => {
   it('已满足时确认与继续均可用，展示逐项依据并仅编辑活动时长', async () => {
     const html = await render(GoalDecisionCard)
-    expect(html).toContain('确认达成')
-    expect(html).toContain('继续改进')
+    expect(html).toContain('确认完成')
+    expect(html).toContain('继续完善')
     expect(html).toContain('请核对印刷效果')
     expect(html).not.toContain('最长时长')
     expect(html).toContain('活动时长（分钟）')
-    expect(html).toContain('第 2 / 10 轮 · 340 / 1000 tokens')
+    expect(html).toContain('第 2 / 10 轮 · 340 / 1000 Token')
   })
   it('不限预算时仅展示实际用量，单独设限时只显示对应上限', async () => {
     Object.assign(state, { maxTurns: 0, maxTokens: 0, maxActiveDurationMin: 0 })
     try {
       const html = await render(GoalDecisionCard)
-      expect(html).toContain('第 2 轮 · 340 tokens')
+      expect(html).toContain('第 2 轮 · 340 Token')
       expect(html).not.toContain('/ 0')
       expect(html).not.toContain('活动预算')
-      expect(html).toContain('留空不限')
+      expect(html).toContain('执行限制（可选）')
       state.maxTokens = 5000
-      expect(await render(GoalDecisionCard)).toContain('第 2 轮 · 340 / 5000 tokens')
+      expect(await render(GoalDecisionCard)).toContain('第 2 轮 · 340 / 5000 Token')
     } finally {
       Object.assign(state, { maxTurns: 10, maxTokens: 1000, maxActiveDurationMin: 30 })
     }
@@ -53,7 +53,7 @@ describe('目标与计划决策卡片', () => {
   it('人工核验和澄清期间不提供整体确认', async () => {
     state.actions = ['review', 'resume']
     const html = await render(GoalDecisionCard)
-    expect(html).toContain('人工确认此项')
+    expect(html).toContain('确认此项')
     expect(html).not.toContain('>确认达成<')
     state.status = 'blocked'
     state.actions = ['clarify']

@@ -120,6 +120,11 @@ func (m *Manager) Versions(ctx context.Context, id string) ([]storage.ArtifactVe
 	return m.repo.Versions(ctx, id)
 }
 
+// RunIDForVersion 查询固定版本在指定会话中的执行来源。
+func (m *Manager) RunIDForVersion(ctx context.Context, conversationID, artifactID string, version int) (string, error) {
+	return m.repo.RunIDForVersion(ctx, conversationID, artifactID, version)
+}
+
 // Detail 返回产物头记录与全部版本（面板编辑/版本回切用）。
 func (m *Manager) Detail(ctx context.Context, id string) (*storage.Artifact, []storage.ArtifactVersion, error) {
 	a, err := m.repo.Get(ctx, id)

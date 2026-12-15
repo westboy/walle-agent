@@ -71,8 +71,8 @@ describe('task presentation', () => {
         secondaryActions: [], allowedActions: ['review', 'view_run', 'end'],
       },
     })
-    expect(taskHeaderStatus(task)).toEqual({ label: '需处理', type: 'warning', active: false })
-    expect(taskPrimaryLabel(task)).toBe('处理阻塞')
+    expect(taskHeaderStatus(task)).toEqual({ label: '待处理', type: 'warning', active: false })
+    expect(taskPrimaryLabel(task)).toBe('核对操作结果')
     expect(taskDescription(task)).toContain('无法确认')
     expect(taskCanContinue(task)).toBe(false)
   })
@@ -161,5 +161,7 @@ it('上下文、累计预算和网络错误使用不同的恢复提示', () => {
   expect(taskFailureDescription('context_compression_failed')).toContain('整理')
   expect(taskFailureDescription('budget_exhausted')).toContain('预算')
   expect(taskFailureDescription('provider_network')).toContain('网络')
+  expect(taskFailureDescription('provider_auth')).toBe('无法验证 API 密钥，请检查模型配置。')
+  expect(taskFailureDescription('provider_quota')).toBe('模型账户余额或可用额度不足，请检查账户。')
   expect(taskFailureDescription('internal')).not.toContain('连接中断')
 })

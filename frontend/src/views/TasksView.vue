@@ -4,7 +4,7 @@
  * PageHeader/EmptyState/Icon（工程契约 §3.3 组件规范）。 */
 <template>
   <div class="page-view">
-    <PageHeader title="任务中心" description="定时任务按 cron 周期触发；一次性任务在指定时间执行一次；闲时任务在系统空闲 ≥5 分钟时执行（仅 Windows）。">
+    <PageHeader title="自动化" description="定时任务按设定周期执行；一次性任务在指定时间执行一次；闲时任务在电脑空闲满 5 分钟后执行一次（仅 Windows）。">
       <template #actions>
         <div class="header-tools">
           <div class="filter-chips" role="group" aria-label="任务类型筛选">
@@ -65,7 +65,9 @@
         </div>
       </section>
 
-      <EmptyState v-if="!tasks.length" icon="target" :title="emptyTitle" :description="emptyDesc" />
+      <EmptyState v-if="!tasks.length" icon="target" :title="emptyTitle" :description="emptyDesc">
+        <n-button v-if="!filter" size="small" type="primary" @click="openCreate">新建任务</n-button>
+      </EmptyState>
     </div>
 
     <n-modal v-model:show="showCreate" preset="card" style="width: 560px" title="新建任务">
@@ -73,8 +75,8 @@
         <n-form-item label="目标对话">
           <n-select v-model:value="form.conversationId" :options="conversationOptions" placeholder="选择对话" />
         </n-form-item>
-        <n-form-item label="运行模式">
-          <n-select v-model:value="form.presetId" :options="presetOptions" placeholder="选择运行模式" />
+        <n-form-item label="工作模式">
+          <n-select v-model:value="form.presetId" :options="presetOptions" placeholder="选择工作模式" />
         </n-form-item>
         <n-form-item label="类型">
           <n-radio-group v-model:value="form.type">
@@ -82,18 +84,16 @@
             <n-radio-button value="once">一次性</n-radio-button>
             <n-radio-button value="idle">闲时</n-radio-button>
           </n-radio-group>
+          <span class="hint type-hint">{{ taskTypeHint }}</span>
         </n-form-item>
         <n-form-item label="任务内容">
-          <n-input v-model:value="form.prompt" type="textarea" :autosize="{ minRows: 2, maxRows: 5 }" placeholder="到点后让 Agent 做什么" />
+          <n-input v-model:value="form.prompt" type="textarea" :autosize="{ minRows: 2, maxRows: 5 }" placeholder="任务触发时，希望 walle 做什么？" />
         </n-form-item>
         <n-form-item v-if="form.type === 'cron'" label="Cron 表达式">
           <n-input v-model:value="form.cron" placeholder="如 0 9 * * *（每天 9 点）或 @every 1h" />
         </n-form-item>
         <n-form-item v-if="form.type === 'once'" label="触发时间">
           <n-date-picker v-model:value="form.runAt" type="datetime" clearable style="width: 100%" />
-        </n-form-item>
-        <n-form-item v-if="form.type === 'idle'" label="触发条件">
-          <span class="hint">系统空闲 ≥5 分钟时执行一次（当前仅 Windows 支持检测）</span>
         </n-form-item>
       </n-form>
       <template #footer>
@@ -139,6 +139,11 @@ const presetOptions = computed(() => presets.value
   .filter((preset) => preset.selectable)
   .sort((a, b) => a.order - b.order)
   .map((preset) => ({ label: preset.name, value: preset.id })))
+const taskTypeHint = computed(() => ({
+  cron: '按设定的周期执行',
+  once: '在指定时间执行一次',
+  idle: '电脑空闲满 5 分钟后执行一次，仅支持 Windows',
+} as Record<string, string>)[form.value.type] ?? '')
 const canCreate = computed(() => !!form.value.conversationId && !!form.value.prompt.trim()
   && presetOptions.value.some((preset) => preset.value === form.value.presetId)
   && (form.value.type !== 'cron' || !!form.value.cron.trim())
@@ -171,7 +176,7 @@ const groups = computed(() => {
     else finished.push(t)
   }
   return [
-    { key: 'running', label: '执行中', icon: 'activity', hint: '正在执行的任务', items: running },
+    { key: 'running', label: '运行中', icon: 'activity', hint: '正在执行的任务', items: running },
     { key: 'pending', label: '待触发', icon: 'clock', hint: '等待触发条件满足', items: pending },
     { key: 'finished', label: '已结束', icon: 'check', hint: '已完成 / 失败 / 已取消', items: finished },
   ]
@@ -181,8 +186,8 @@ const groups = computed(() => {
 const emptyTitle = computed(() => (filter.value ? '该筛选下暂无任务' : '暂无任务'))
 const emptyDesc = computed(() =>
   filter.value
-    ? '切换上方筛选查看其他任务，或新建一个任务。'
-    : '定时任务如「每小时总结今日工作」，一次性任务如「30 分钟后提醒我」，闲时任务在系统空闲时执行。',
+    ? '当前分类没有任务，试试查看全部。'
+    : '定时任务如「每小时总结今日工作」，一次性任务如「30 分钟后提醒我」，闲时任务在电脑空闲满 5 分钟后执行一次（仅 Windows）。',
 )
 
 async function reload() {
@@ -259,7 +264,7 @@ function statusType(s: string) {
   return s === 'done' ? 'success' : s === 'error' ? 'error' : s === 'running' ? 'info' : s === 'cancelled' ? 'default' : 'warning'
 }
 function statusLabel(s: string) {
-  return s === 'done' ? '已完成' : s === 'error' ? '失败' : s === 'running' ? '执行中' : s === 'cancelled' ? '已取消' : '待触发'
+  return s === 'done' ? '已完成' : s === 'error' ? '失败' : s === 'running' ? '运行中' : s === 'cancelled' ? '已取消' : '待触发'
 }
 
 function scrollToNotificationTask() {
@@ -305,7 +310,7 @@ watch([notificationTaskId, hasNotificationTask], scrollToNotificationTask, { flu
 .chip:hover { color: var(--w-color-text); }
 /* 激活态：surface 底 + primary 文字 + 边框内描边（纯令牌，双主题成立） */
 .chip.active {
-  background: var(--w-color-surface); color: var(--w-color-primary);
+  background: var(--w-color-surface); color: var(--w-color-selected-text);
   box-shadow: inset 0 0 0 1px var(--w-color-border);
 }
 
@@ -332,5 +337,6 @@ watch([notificationTaskId, hasNotificationTask], scrollToNotificationTask, { flu
 /* ---- 新建任务弹窗：仅间距走令牌，结构逻辑与原实现一致 ---- */
 .create-form :deep(.n-form-item) { margin-bottom: var(--w-space-3); }
 .hint { color: var(--w-color-text-2); font-size: var(--w-font-size-sm); }
+.type-hint { display: block; margin-top: var(--w-space-1); }
 .create-footer { display: flex; justify-content: flex-end; gap: var(--w-space-2); }
 </style>

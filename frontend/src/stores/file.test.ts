@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { nextTick } from 'vue'
-import { FileService, type ConversationDTO, type FileContentDTO, type FileEntryDTO } from '@/api'
+import { FileService, type ConversationDTO, type FileContentDTO, type FileEntryDTO, type FileListResultDTO } from '@/api'
 import { useConversationStore } from './conversation'
 import { useFileStore } from './file'
 
@@ -33,7 +33,7 @@ describe('file store workspace scope', () => {
   })
 
   it('切换文件时不允许先前尚未展开的目录覆盖新预览，回到目录标签清空预览', async () => {
-    const pending = deferred<FileEntryDTO[]>()
+    const pending = deferred<FileListResultDTO>()
     vi.mocked(FileService.ListDirectory).mockReturnValueOnce(pending.promise as ReturnType<typeof FileService.ListDirectory>)
     vi.mocked(FileService.ReadFile).mockResolvedValueOnce({ path: 'README.v2.md', content: '# 新文档', truncated: false, totalSize: 11 } as FileContentDTO)
     const conversations = useConversationStore()
@@ -42,7 +42,7 @@ describe('file store workspace scope', () => {
     const files = useFileStore()
     const opening = files.revealFile('docs/old.md')
     await files.revealFile('README.v2.md')
-    pending.resolve([entry('docs/old.md')])
+    pending.resolve({ entries: [entry('docs/old.md')], truncated: false, stopReason: '' })
     await opening
     expect(files.currentFile?.path).toBe('README.v2.md')
     expect(FileService.ReadFile).toHaveBeenCalledTimes(1)
@@ -51,7 +51,7 @@ describe('file store workspace scope', () => {
   })
 
   it('clears data and rejects an old response when the workspace becomes invalid', async () => {
-    const pending = deferred<FileEntryDTO[]>()
+    const pending = deferred<FileListResultDTO>()
     vi.mocked(FileService.ListDirectory).mockReturnValue(pending.promise as ReturnType<typeof FileService.ListDirectory>)
     const conversations = useConversationStore()
     conversations.conversations = [conversation('c1', '/root-a')]
@@ -61,7 +61,7 @@ describe('file store workspace scope', () => {
     conversations.conversations = [conversation('c1', '/root-a', '工作目录不可访问')]
     await nextTick()
     expect(files.directories['']).toBeUndefined()
-    pending.resolve([entry('old.txt')])
+    pending.resolve({ entries: [entry('old.txt')], truncated: false, stopReason: '' })
     await loading
     expect(files.directories['']).toBeUndefined()
   })
@@ -80,6 +80,16 @@ describe('file store workspace scope', () => {
     pending.resolve({ path: 'old.txt', content: 'old', truncated: false, totalSize: 3 })
     await loading
     expect(files.currentFile).toBeNull()
+  })
+
+  it('keeps directory truncation metadata with the cached entries', async () => {
+    vi.mocked(FileService.ListDirectory).mockResolvedValue({ entries: [entry('a.txt')], truncated: true, stopReason: 'result_limit' })
+    const conversations = useConversationStore()
+    conversations.conversations = [conversation('c1', '/repo')]
+    conversations.activeId = 'c1'
+    const files = useFileStore()
+    await files.loadDirectory()
+    expect(files.directoryListings['']).toMatchObject({ truncated: true, stopReason: 'result_limit' })
   })
 
   it('allows a new read after moving from unbound to bound', async () => {

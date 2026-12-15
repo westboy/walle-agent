@@ -170,6 +170,10 @@ type MessageWithParts struct {
 	Attachments               []AttachmentInfo
 	PlanGenerationID          string
 	PlanImplementationVersion int
+	GoalID                    string
+	GoalTurn                  int
+	GoalSystemTurn            bool
+	GoalObjective             string
 	FailureCode               string
 	Message                   Message
 	Parts                     []MessagePart

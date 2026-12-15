@@ -21,16 +21,21 @@
       <section class="approval-source" aria-label="审批来源">
         <div class="source-heading">
           <span>来源对话</span>
-          <n-button v-if="current?.conversationId" size="tiny" quaternary @click="locateSource">定位对话</n-button>
+          <n-button v-if="current?.conversationId" size="tiny" quaternary :loading="locating" @click="locateSource">查看来源</n-button>
         </div>
         <strong class="source-title">{{ sourceTitle }}</strong>
         <dl class="source-meta">
+          <div><dt>项目</dt><dd :title="projectLabel">{{ projectLabel }}</dd></div>
           <div><dt>工作目录</dt><dd :title="current?.workspace">{{ workspaceLabel }}</dd></div>
           <div><dt>工具身份</dt><dd :title="toolIdentityLabel">{{ toolIdentityLabel }}</dd></div>
           <div><dt>Run</dt><dd :title="current?.runId">{{ shortRunID }}</dd></div>
         </dl>
       </section>
+      <p v-if="sourceIssues.length" class="source-issue" role="alert">
+        来源信息不完整：{{ sourceIssues.join('；') }}。{{ sourceIssueNote }}
+      </p>
       <p class="desc">Agent 请求执行以下操作，需要你确认：</p>
+      <p class="scope-note">允许一次仅适用于此请求；本对话总是允许仅适用于当前请求所属对话中的这个工具，并绑定上方工作目录。</p>
       <pre class="args">{{ formattedInput }}</pre>
     </div>
 
@@ -38,8 +43,14 @@
       <div class="approval-footer">
         <n-button size="small" quaternary :disabled="deciding" @click="defer">稍后处理</n-button>
         <n-button size="small" quaternary type="error" :disabled="deciding" @click="decide(false, false)">拒绝</n-button>
-        <n-button size="small" :disabled="deciding" @click="decide(true, false)">允许一次</n-button>
-        <n-button size="small" type="primary" :disabled="deciding" @click="decide(true, true)">本对话总是允许</n-button>
+        <n-button size="small" type="primary" :disabled="deciding || !sourceComplete" @click="decide(true, false)">允许一次</n-button>
+        <n-button
+          size="small"
+          secondary
+          title="仅适用于当前请求所属对话中的这个工具"
+          :disabled="deciding || !sourceComplete"
+          @click="decide(true, true)"
+        >本对话总是允许</n-button>
       </div>
     </template>
   </n-modal>
@@ -48,25 +59,41 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { useMessage } from 'naive-ui'
-import { useRouter } from 'vue-router'
+import { approvalSourceIssues } from '@/composables/approvalLabels'
+import { useTaskSource } from '@/composables/useTaskSource'
 import { useConversationStore } from '@/stores/conversation'
+import { useProjectStore } from '@/stores/project'
 
 const store = useConversationStore()
-const router = useRouter()
 const message = useMessage()
 const deciding = ref(false)
+const locating = ref(false)
+const projects = useProjectStore()
+const { openTaskSource } = useTaskSource()
 const current = computed(() => store.currentApproval)
 
 const riskType = computed(() => (current.value?.risk === 'high' ? 'error' : 'warning'))
+const sourceIssues = computed(() => approvalSourceIssues(current.value))
+const sourceComplete = computed(() => sourceIssues.value.length === 0)
+const sourceIssueNote = computed(() => current.value?.conversationId
+  ? '已暂停允许操作，仍可查看来源或拒绝。'
+  : '已暂停允许操作，仍可拒绝。')
 const sourceTitle = computed(() => {
   const id = current.value?.conversationId
   return store.conversations.find((item) => item.id === id)?.title || id || '来源未知'
 })
+const projectLabel = computed(() => {
+  const conversation = store.conversations.find((item) => item.id === current.value?.conversationId)
+  const projectId = current.value?.projectId || conversation?.projectId || ''
+  if (!projectId) return '未分组'
+  return projects.projects.find((item) => item.id === projectId)?.name || projectId
+})
 const workspaceLabel = computed(() => current.value?.workspace || '未绑定工作目录')
 const toolIdentityLabel = computed(() => {
-  const identity = current.value?.toolIdentity || current.value?.toolName || 'unknown'
+  const identity = current.value?.toolIdentity || '未提供工具身份'
   const version = current.value?.toolVersion
-  return version ? `${identity} · ${version}` : identity
+  const revision = current.value?.toolRevision
+  return [identity, version, revision ? `修订 ${revision}` : ''].filter(Boolean).join(' · ')
 })
 const shortRunID = computed(() => {
   const id = current.value?.runId || ''
@@ -74,10 +101,16 @@ const shortRunID = computed(() => {
 })
 
 async function locateSource(): Promise<void> {
-  const id = current.value?.conversationId
-  if (!id) return
-  await store.selectConversation(id)
-  await router.push('/')
+  const request = current.value
+  if (!request?.conversationId || locating.value) return
+  locating.value = true
+  try {
+    await openTaskSource(request.conversationId, request.runId || undefined)
+  } catch (error: unknown) {
+    message.error(error instanceof Error ? error.message : '无法打开审批来源')
+  } finally {
+    locating.value = false
+  }
 }
 
 function defer(): void {
@@ -93,7 +126,7 @@ const formattedInput = computed(() => {
 })
 
 async function decide(allow: boolean, remember: boolean) {
-  if (!current.value || deciding.value) return
+  if (!current.value || deciding.value || (allow && !sourceComplete.value)) return
   deciding.value = true
   try {
     await store.resolveApproval(current.value.toolCallId, allow, remember)
@@ -125,6 +158,8 @@ async function decide(allow: boolean, remember: boolean) {
 .source-meta dt { color: var(--w-color-text-3); font-size: var(--w-font-size-sm); }
 .source-meta dd { margin: 0; overflow: hidden; color: var(--w-color-text-2); font-family: var(--w-font-mono); font-size: var(--w-font-size-sm); text-overflow: ellipsis; white-space: nowrap; }
 .desc { color: var(--w-color-text-2); font-size: var(--w-font-size-sm); }
+.scope-note { margin: 0; color: var(--w-color-text-3); font-size: var(--w-font-size-sm); line-height: var(--w-line-height); }
+.source-issue { margin: 0; padding: var(--w-space-2); border-radius: var(--w-radius-sm); background: var(--w-color-surface-2); color: var(--w-color-danger-text); font-size: var(--w-font-size-sm); line-height: var(--w-line-height); }
 .args {
   font-family: var(--w-font-mono);
   font-size: var(--w-font-size-sm);

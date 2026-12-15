@@ -138,7 +138,7 @@ function reload(): void {
 .task-current-activity span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .task-list { max-height: min(360px, 50vh); overflow: auto; padding: var(--w-space-2) 0 var(--w-space-1); }
 .task-empty { margin: 0; padding: var(--w-space-4) var(--w-space-3); color: var(--w-color-text-2); font-size: var(--w-font-size-sm); }
-.overview-error { display: flex; align-items: center; justify-content: space-between; gap: var(--w-space-2); margin: 0; padding: var(--w-space-3); color: var(--w-color-danger); font-size: var(--w-font-size-sm); }
+.overview-error { display: flex; align-items: center; justify-content: space-between; gap: var(--w-space-2); margin: 0; padding: var(--w-space-3); color: var(--w-color-danger-text); font-size: var(--w-font-size-sm); }
 .subagent-section { padding: var(--w-space-2) var(--w-space-3); border-top: 1px solid var(--w-color-border); }
 .subagent-section h4 { display: flex; align-items: center; justify-content: space-between; gap: var(--w-space-2); margin: 0 0 var(--w-space-1); color: var(--w-color-text-2); font-size: var(--w-font-size-sm); font-weight: 500; }
 .subagent-list { display: grid; gap: var(--w-space-1); max-height: 132px; margin: 0; padding: 0; overflow: auto; list-style: none; }
@@ -146,6 +146,6 @@ function reload(): void {
 .subagent-list li > .w-icon { color: var(--w-color-agent); }
 .subagent-brief { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .subagent-state { flex-shrink: 0; color: var(--w-color-text-3); font-size: var(--w-font-size-xs); }
-.subagent-state.running { color: var(--w-color-info); }
-.subagent-state.done { color: var(--w-color-success); }
+.subagent-state.running { color: var(--w-color-info-text); }
+.subagent-state.done { color: var(--w-color-success-text); }
 </style>

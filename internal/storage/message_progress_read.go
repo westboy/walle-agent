@@ -50,11 +50,22 @@ func listProgressConversationMessages(ctx context.Context, tx *sql.Tx, conversat
 	rows, err := tx.QueryContext(ctx, `SELECT m.id,m.conversation_id,m.role,m.status,m.parent_id,COALESCE(m.run_id,''),m.created_at,
 		COALESCE(p.version,0),COALESCE(p.revision,0),COALESCE(p.finalized,0),COALESCE(r.failure_code,''),
 		COALESCE(r.source,''),COALESCE(r.plan_id,''),COALESCE(r.plan_version,0),COALESCE(r.user_message_id,''),
+		COALESCE(orun.goal_id,''),COALESCE(gr.turn,0),
+		CASE WHEN orun.source = ? AND COALESCE(gr.turn,0) > 1 THEN 1 ELSE 0 END,
+		COALESCE(g.objective,''),
 		EXISTS(SELECT 1 FROM conversation_task_resume_requests s WHERE s.run_id=r.id AND s.conversation_id=m.conversation_id
 			AND s.task_id=r.conversation_task_id AND s.request_id='auto:' || s.task_id || ':' || r.continuation_of_run_id)
-		FROM messages m LEFT JOIN runs r ON m.role='assistant' AND r.id=m.run_id AND r.conversation_id=m.conversation_id
+		FROM messages m
+		LEFT JOIN runs r ON m.role='assistant' AND r.id=m.run_id AND r.conversation_id=m.conversation_id
+		LEFT JOIN runs orun ON orun.conversation_id=m.conversation_id
+			AND ((m.role='assistant' AND orun.id=m.run_id) OR (m.role='user' AND orun.user_message_id=m.id))
+		LEFT JOIN goals g ON g.id = orun.goal_id AND g.conversation_id = m.conversation_id
+		LEFT JOIN (
+			SELECT id, ROW_NUMBER() OVER (PARTITION BY goal_id ORDER BY created_at,rowid) AS turn
+			FROM runs WHERE source = ? AND goal_id IS NOT NULL AND goal_id != ''
+		) gr ON gr.id = orun.id
 		LEFT JOIN message_progress p ON p.message_id = m.id AND p.conversation_id = m.conversation_id AND p.run_id = m.run_id
-		WHERE m.conversation_id = ? ORDER BY m.created_at,m.rowid`, conversationID)
+		WHERE m.conversation_id = ? ORDER BY m.created_at,m.rowid`, RunSourceGoal, RunSourceGoal, conversationID)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -66,16 +77,16 @@ func listProgressConversationMessages(ctx context.Context, tx *sql.Tx, conversat
 	autoInputs := map[string]bool{}
 	for rows.Next() {
 		var message Message
-		var failureCode, source, planID, userMessageID string
-		var planVersion int
-		var auto bool
+		var failureCode, source, planID, userMessageID, goalID, goalObjective string
+		var planVersion, goalTurn int
+		var goalSystemTurn, auto bool
 		progress := &MessageProgress{Parts: []ProgressPart{}}
 		if err := rows.Scan(&message.ID, &message.ConversationID, &message.Role, &message.Status, &message.ParentID, &message.RunID,
 			&message.CreatedAt, &progress.Version, &progress.Revision, &progress.Finalized, &failureCode,
-			&source, &planID, &planVersion, &userMessageID, &auto); err != nil {
+			&source, &planID, &planVersion, &userMessageID, &goalID, &goalTurn, &goalSystemTurn, &goalObjective, &auto); err != nil {
 			return nil, nil, err
 		}
-		item := MessageWithParts{Message: message, FailureCode: failureCode}
+		item := MessageWithParts{Message: message, FailureCode: failureCode, GoalID: goalID, GoalTurn: goalTurn, GoalSystemTurn: goalSystemTurn, GoalObjective: goalObjective}
 		if auto {
 			autoInputs[userMessageID] = true
 		}

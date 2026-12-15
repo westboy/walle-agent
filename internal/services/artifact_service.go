@@ -2,6 +2,7 @@ package services
 
 import (
 	"context"
+	"time"
 
 	"walle-agent/internal/artifact"
 	"walle-agent/internal/lifecycle"
@@ -25,6 +26,7 @@ type (
 		Version   int    `json:"version"`
 		Content   string `json:"content"`
 		CreatedAt string `json:"createdAt"`
+		RunID     string `json:"runId,omitempty"`
 	}
 	// ArtifactDetailDTO 产物详情：头记录 + 全部版本（编辑/预览用）。
 	ArtifactDetailDTO struct {
@@ -91,11 +93,11 @@ func (s *ArtifactService) GetDetail(conversationID, id string) (*ArtifactDetailD
 	dto := toArtifactDTO(a)
 	versionDTOs := make([]ArtifactVersionDTO, 0, len(versions))
 	for i := range versions {
-		versionDTOs = append(versionDTOs, ArtifactVersionDTO{
-			Version:   versions[i].Version,
-			Content:   versions[i].Content,
-			CreatedAt: versions[i].CreatedAt.Format("2006-01-02 15:04"),
-		})
+		dto, err := s.toArtifactVersionDTO(op.Context, conversationID, a, versions[i])
+		if err != nil {
+			return nil, err
+		}
+		versionDTOs = append(versionDTOs, dto)
 	}
 	return &ArtifactDetailDTO{Artifact: dto, Versions: versionDTOs}, nil
 }
@@ -140,7 +142,8 @@ func (s *ArtifactService) GetVersions(conversationID, artifactID string) ([]Arti
 		return nil, err
 	}
 	defer op.Done()
-	if _, err := s.authorizeArtifact(op.Context, conversationID, artifactID); err != nil {
+	a, err := s.authorizeArtifact(op.Context, conversationID, artifactID)
+	if err != nil {
 		return nil, err
 	}
 	versions, err := s.mgr.Versions(op.Context, artifactID)
@@ -149,11 +152,11 @@ func (s *ArtifactService) GetVersions(conversationID, artifactID string) ([]Arti
 	}
 	out := make([]ArtifactVersionDTO, 0, len(versions))
 	for i := range versions {
-		out = append(out, ArtifactVersionDTO{
-			Version:   versions[i].Version,
-			Content:   versions[i].Content,
-			CreatedAt: versions[i].CreatedAt.Format("2006-01-02 15:04"),
-		})
+		dto, err := s.toArtifactVersionDTO(op.Context, conversationID, a, versions[i])
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, dto)
 	}
 	return out, nil
 }
@@ -191,6 +194,17 @@ func (s *ArtifactService) authorizeArtifact(ctx context.Context, conversationID,
 	return nil, storage.ErrNotFound
 }
 
+func (s *ArtifactService) toArtifactVersionDTO(ctx context.Context, conversationID string, artifact *storage.Artifact, version storage.ArtifactVersion) (ArtifactVersionDTO, error) {
+	runID, err := s.mgr.RunIDForVersion(ctx, conversationID, artifact.ID, version.Version)
+	if err != nil {
+		return ArtifactVersionDTO{}, err
+	}
+	return ArtifactVersionDTO{
+		Version: version.Version, Content: version.Content, RunID: runID,
+		CreatedAt: version.CreatedAt.UTC().Format(time.RFC3339Nano),
+	}, nil
+}
+
 // toArtifactDTO 产物实体转 DTO。
 func toArtifactDTO(a *storage.Artifact) ArtifactDTO {
 	return ArtifactDTO{
@@ -200,6 +214,6 @@ func toArtifactDTO(a *storage.Artifact) ArtifactDTO {
 		Title:          a.Title,
 		Type:           a.Type,
 		CurrentVersion: a.CurrentVersion,
-		CreatedAt:      a.CreatedAt.Format("2006-01-02 15:04"),
+		CreatedAt:      a.CreatedAt.UTC().Format(time.RFC3339Nano),
 	}
 }

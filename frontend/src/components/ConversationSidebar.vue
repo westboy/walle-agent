@@ -771,7 +771,7 @@ onBeforeUnmount(() => {
   outline-offset: -1px;
 }
 .conv-item:hover { background: var(--w-color-surface-2); color: var(--w-color-text); }
-.conv-item.active { background: var(--w-color-primary-soft); color: var(--w-color-primary); font-weight: var(--w-font-weight-medium); }
+.conv-item.active { background: var(--w-color-primary-soft); color: var(--w-color-selected-text); font-weight: var(--w-font-weight-medium); }
 .conv-icon { font-size: var(--w-icon-size); flex-shrink: 0; }
 .conv-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .conv-pin { color: var(--w-color-primary); font-size: var(--w-font-size-sm); flex-shrink: 0; }
@@ -799,7 +799,7 @@ onBeforeUnmount(() => {
   font-weight: var(--w-font-weight-medium);
 }
 .nav-item:hover { background: var(--w-color-surface-2); color: var(--w-color-text); }
-.nav-item.active { background: var(--w-color-primary-soft); color: var(--w-color-primary); }
+.nav-item.active { background: var(--w-color-primary-soft); color: var(--w-color-selected-text); }
 .nav-item .w-icon { font-size: var(--w-icon-size); }
 
 /* ---- 底部：设置入口（弹窗）+ 主题 ---- */
@@ -872,7 +872,7 @@ onBeforeUnmount(() => {
   cursor: pointer;
 }
 .preview-message:hover { background: var(--w-color-primary-soft); color: var(--w-color-text); }
-.preview-role { color: var(--w-color-primary); font-weight: var(--w-font-weight-semibold); }
+.preview-role { color: var(--w-color-selected-text); font-weight: var(--w-font-weight-semibold); }
 .preview-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .preview-message time { color: var(--w-color-text-3); font-size: var(--w-font-size-sm); }
 .preview-foot {

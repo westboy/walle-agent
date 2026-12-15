@@ -78,10 +78,10 @@ function describe(ev: RunEventDTO): string {
 }
 .event:hover { background: var(--w-color-surface-2); }
 .ev-time { font-family: var(--w-font-mono); color: var(--w-color-text-3); flex-shrink: 0; }
-.ev-type { color: var(--w-color-info); flex-shrink: 0; min-width: 56px; }
-.ev-error .ev-type { color: var(--w-color-danger); }
-.ev-done .ev-type { color: var(--w-color-success); }
-.ev-interrupt .ev-type { color: var(--w-color-warning); }
+.ev-type { color: var(--w-color-info-text); flex-shrink: 0; min-width: 56px; }
+.ev-error .ev-type { color: var(--w-color-danger-text); }
+.ev-done .ev-type { color: var(--w-color-success-text); }
+.ev-interrupt .ev-type { color: var(--w-color-warning-text); }
 .ev-thinking .ev-type { color: var(--w-color-thinking); }
 .ev-desc { color: var(--w-color-text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .empty { color: var(--w-color-text-3); font-size: var(--w-font-size-sm); }

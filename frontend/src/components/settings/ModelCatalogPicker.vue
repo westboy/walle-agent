@@ -126,8 +126,8 @@ function apply() {
 .provider .w-icon { color: var(--w-color-text-3); }
 .muted, code, .limits, .notice, .empty { font-size: var(--w-font-size-xs); color: var(--w-color-text-3); }
 code { font-family: var(--w-font-mono); overflow-wrap: anywhere; }
-.notice, small { color: var(--w-color-primary); }
-[role="alert"] { color: var(--w-color-danger); }
+.notice, small { color: var(--w-color-link); }
+[role="alert"] { color: var(--w-color-danger-text); }
 .results { flex: 1 1 auto; min-height: 135px; overflow-y: auto; border-block: 1px solid var(--w-color-border); }
 .result { display: flex; align-items: center; gap: var(--w-space-3); padding: var(--w-space-3) var(--w-space-2); cursor: pointer; }
 .result + .result { border-top: 1px solid var(--w-color-border); }

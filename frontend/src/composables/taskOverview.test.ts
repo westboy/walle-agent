@@ -149,15 +149,15 @@ describe('task overview projection', () => {
       },
       {
         kind: 'file', id: 'file:F:/workspace:src/main.ts:file_write', title: 'src/main.ts',
-        path: 'src/main.ts', outsideWorkspace: false,
+        path: 'src/main.ts', outsideWorkspace: false, timeLabel: '',
       },
       {
         kind: 'file', id: 'file:F:/workspace:F:/outside.txt:file_write', title: 'F:/outside.txt',
-        path: 'F:/outside.txt', outsideWorkspace: true,
+        path: 'F:/outside.txt', outsideWorkspace: true, timeLabel: '',
       },
       {
         kind: 'artifact', id: 'artifact:artifact-1:2', title: '验收报告',
-        artifactId: 'artifact-1', version: 2, type: 'markdown',
+        artifactId: 'artifact-1', version: 2, type: 'markdown', timeLabel: '',
       },
     ])
     expect(taskOverviewResults(null)).toEqual([])
@@ -166,13 +166,13 @@ describe('task overview projection', () => {
   it('shows live elapsed time while running and preserves terminal duration', () => {
     expect(taskOverviewElapsedLabel({
       source: 'chat', startedAtMs: 1_000, running: true, elapsedMs: 1_500,
-    }, 4_000)).toBe('已用时 3s')
+    }, 4_000)).toBe('已用时 3 秒')
     expect(taskOverviewElapsedLabel({
       source: 'chat', startedAtMs: 1_000, running: true, elapsedMs: 5_000,
-    }, 4_000)).toBe('已用时 5s')
+    }, 4_000)).toBe('已用时 5 秒')
     expect(taskOverviewElapsedLabel({
       source: 'chat', startedAtMs: 1_000, running: false, elapsedMs: 65_000,
-    }, 4_000)).toBe('用时 1m 5s')
+    }, 4_000)).toBe('用时 1 分 5 秒')
     expect(taskOverviewElapsedLabel(null, 4_000)).toBe('')
   })
 

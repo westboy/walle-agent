@@ -62,7 +62,7 @@ watch(show, (open) => {
   font-size: var(--w-font-size-xs);
   cursor: pointer;
 }
-.goal-status-chip:hover:not(:disabled), .goal-status-chip[aria-expanded='true']:not(:disabled) { border-color: var(--w-color-primary); color: var(--w-color-primary); }
+.goal-status-chip:hover:not(:disabled), .goal-status-chip[aria-expanded='true']:not(:disabled) { border-color: var(--w-color-primary); color: var(--w-color-selected-text); }
 .goal-status-chip:focus-visible { outline: 2px solid var(--w-color-primary); outline-offset: 1px; }
 .goal-status-chip:disabled { cursor: default; }
 .goal-status-count { color: var(--w-color-text-3); font-variant-numeric: tabular-nums; }

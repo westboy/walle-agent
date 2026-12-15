@@ -16,7 +16,7 @@
         </n-button>
         <n-button size="small" type="primary" @click="showAdd = true">
           <template #icon><Icon name="plus" /></template>
-          添加 Server
+          添加服务器
         </n-button>
       </div>
     </header>
@@ -50,8 +50,8 @@
       <EmptyState
         v-else
         icon="plug"
-        title="还没有 MCP Server"
-        description="可从发现目录一键添加社区常用 Server，或粘贴 Claude Desktop 的 mcpServers 配置导入。"
+        title="尚未添加 MCP 服务器"
+        description="可从发现目录一键添加社区常用服务器，或粘贴 Claude Desktop 的 mcpServers 配置导入。"
       />
 
       <div class="list-rows">
@@ -70,8 +70,8 @@
       </div>
     </div>
 
-    <!-- 添加 Server -->
-    <n-modal v-model:show="showAdd" preset="card" style="width: 560px" title="添加 MCP Server">
+    <!-- 添加服务器 -->
+    <n-modal v-model:show="showAdd" preset="card" style="width: 560px" title="添加 MCP 服务器">
       <n-form label-placement="top">
         <n-form-item label="名称">
           <n-input v-model:value="form.name" placeholder="如 my-server" />
@@ -181,7 +181,7 @@ async function toggle(s: MCPServerDTO, enabled: boolean) {
 }
 
 async function remove(id: string) {
-  if (!window.confirm('删除该 MCP Server？')) return
+  if (!window.confirm('删除该 MCP 服务器？')) return
   await MCPService.DeleteServer(id)
   await load()
 }
@@ -191,7 +191,7 @@ async function doImport() {
   importing.value = true
   try {
     const n = await MCPService.ImportClaudeConfig(importText.value.trim())
-    message.info(`已导入 ${n} 个 Server`)
+    message.info(`已导入 ${n} 个服务器`)
     showImport.value = false
     importText.value = ''
     await load()
@@ -228,7 +228,7 @@ onMounted(load)
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .s-error {
-  font-size: var(--w-font-size-sm); color: var(--w-color-danger);
+  font-size: var(--w-font-size-sm); color: var(--w-color-danger-text);
   margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 

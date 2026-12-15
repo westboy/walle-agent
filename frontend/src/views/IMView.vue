@@ -1,4 +1,4 @@
-/* IMView：IM 远程设置节（设置弹窗内嵌）。原「渠道」分区标签已由弹窗左侧分类导航承担，
+/* IMView：消息与远程控制设置节（设置弹窗内嵌）。原「渠道」分区标签已由弹窗左侧分类导航承担，
  * 内容平铺进 settings-section-body：渠道 list-row（平台图标 / 方向 / 状态 / 启停开关）
  * + 入站渠道的配对码与绑定关系区 + 添加渠道弹窗，逻辑与交互保持不变。
  * 字段按平台显隐：飞书 inbound 用 App ID + App Secret；outbound 用群机器人 Webhook。 */
@@ -6,7 +6,7 @@
   <section class="settings-section">
     <header class="settings-section-head">
       <div class="section-head-row">
-        <h2 class="settings-section-title">IM 远程</h2>
+        <h2 class="settings-section-title">消息与远程控制</h2>
         <n-button type="primary" size="small" @click="openAdd">
           <template #icon><Icon name="plus" /></template>
           添加渠道
@@ -21,7 +21,7 @@
       <EmptyState
         v-else-if="!imStore.channels.length"
         icon="radio"
-        title="还没有配置 IM 渠道"
+        title="尚未添加消息渠道"
         description="添加入站渠道可用手机远程操控 walle；添加出站渠道可把任务结果推送到群。"
       >
         <n-button type="primary" size="small" @click="openAdd">添加渠道</n-button>
@@ -103,7 +103,7 @@
     </div>
 
     <!-- 添加渠道 -->
-    <n-modal v-model:show="showAdd" preset="card" style="width: 560px" title="添加 IM 渠道">
+    <n-modal v-model:show="showAdd" preset="card" style="width: 560px" title="添加消息渠道">
       <n-form label-placement="left" label-width="80px">
         <n-form-item label="平台">
           <n-radio-group v-model:value="form.platform">
@@ -317,7 +317,7 @@ onMounted(() => imStore.load())
 
 .channel-meta { display: flex; flex-wrap: wrap; gap: var(--w-space-4); }
 .meta-item { font-family: var(--w-font-mono); color: var(--w-color-text-3); font-size: var(--w-font-size-sm); }
-.meta-warn { color: var(--w-color-warning); }
+.meta-warn { color: var(--w-color-warning-text); }
 
 .loading-hint { color: var(--w-color-text-3); font-size: var(--w-font-size-sm); padding: var(--w-space-4); }
 
@@ -352,6 +352,6 @@ onMounted(() => imStore.load())
 .b-time { color: var(--w-color-text-3); font-size: var(--w-font-size-sm); flex-shrink: 0; }
 .bind-empty { color: var(--w-color-text-3); font-size: var(--w-font-size-sm); }
 
-.field-warn { color: var(--w-color-warning); font-size: var(--w-font-size-sm); margin-left: var(--w-space-2); }
+.field-warn { color: var(--w-color-warning-text); font-size: var(--w-font-size-sm); margin-left: var(--w-space-2); }
 .modal-footer { display: flex; justify-content: flex-end; gap: var(--w-space-2); }
 </style>

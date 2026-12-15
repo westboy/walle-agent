@@ -8,7 +8,7 @@
   <section class="settings-section">
     <header class="settings-section-head">
       <div class="section-head-text">
-        <h2 class="settings-section-title">插件（Plugins）</h2>
+        <h2 class="settings-section-title">插件</h2>
         <p class="settings-section-desc">plugin.json + 脚本 · 三级作用域 · 创造模式可让 Agent 自动生成</p>
       </div>
       <n-button size="small" quaternary :loading="reloading" @click="reload">
@@ -27,7 +27,7 @@
                 <n-tag v-if="p.version" size="tiny" :bordered="false">v{{ p.version }}</n-tag>
                 <n-tag size="small" :bordered="false" :type="scopeType(p.scope)">{{ scopeLabel(p.scope) }}</n-tag>
                 <n-tag size="small" :bordered="false" :type="riskType(p.riskLevel)">{{ p.riskLevel }}</n-tag>
-                <n-tag v-if="p.createdBy === 'agent'" size="small" :bordered="false" type="info">Agent 生成</n-tag>
+                <n-tag v-if="p.createdBy === 'agent'" size="small" :bordered="false" type="info">walle 生成</n-tag>
               </div>
               <p class="list-row-sub plugin-desc">{{ p.description }}</p>
               <div class="plugin-meta">
@@ -38,7 +38,7 @@
               <p class="plugin-path" :title="p.path">{{ p.path }}</p>
             </div>
             <div class="list-row-actions">
-              <n-button size="tiny" quaternary @click="preview(p)">查看 manifest</n-button>
+              <n-button size="tiny" quaternary @click="preview(p)">查看插件清单</n-button>
               <n-switch :value="p.enabled" size="small" @update:value="(v) => toggle(p, v)" />
             </div>
           </div>
@@ -95,7 +95,7 @@ async function toggle(p: PluginDTO, enabled: boolean) {
 
 function preview(p: PluginDTO) {
   previewName.value = p.name
-  previewContent.value = p.manifest || '（无 manifest）'
+  previewContent.value = p.manifest || '暂无可查看的插件清单'
   showPreview.value = true
 }
 

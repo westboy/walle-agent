@@ -25,6 +25,8 @@ const (
 	maxDirectoryEntries  = 1000
 	maxFileSearchResults = 50
 	maxFileSearchVisited = 20000
+	fileStopResultLimit  = "result_limit"
+	fileStopVisitLimit   = "visit_limit"
 	defaultFileReadLimit = 500
 	maxFileReadLimit     = 2000
 	binaryProbeSize      = 8 * 1024
@@ -45,6 +47,20 @@ type FileEntryDTO struct {
 	IsDir      bool   `json:"isDir"`
 	Size       int64  `json:"size"`
 	ModifiedAt string `json:"modifiedAt"`
+}
+
+// FileListResultDTO 返回目录条目以及是否因上限而停止。
+type FileListResultDTO struct {
+	Entries    []FileEntryDTO `json:"entries"`
+	Truncated  bool           `json:"truncated"`
+	StopReason string         `json:"stopReason,omitempty"`
+}
+
+// FileSearchResultDTO 返回文件搜索结果以及明确的停止原因。
+type FileSearchResultDTO struct {
+	Entries    []FileEntryDTO `json:"entries"`
+	Truncated  bool           `json:"truncated"`
+	StopReason string         `json:"stopReason,omitempty"`
 }
 
 // FileContentDTO 返回文本文件的一段内容与分页状态。
@@ -113,21 +129,21 @@ func NewFileServiceWithLifecycle(workspace string, resolver *workspacepkg.Resolv
 }
 
 // ListDirectory 列出目录内容，空路径表示工作区根目录。
-func (s *FileService) ListDirectory(conversationID, path string) ([]FileEntryDTO, error) {
+func (s *FileService) ListDirectory(conversationID, path string) (FileListResultDTO, error) {
 	op, err := beginServiceOperation(s.lifecycle, context.Background())
 	if err != nil {
-		return nil, err
+		return FileListResultDTO{}, err
 	}
 	defer op.Done()
 	root, relPath, _, err := s.openPath(op.Context, conversationID, path)
 	if err != nil {
-		return nil, err
+		return FileListResultDTO{}, err
 	}
 	defer root.Close()
 
 	entries, err := fs.ReadDir(root.FS(), relPath)
 	if err != nil {
-		return nil, fmt.Errorf("读取目录 %q: %w", path, err)
+		return FileListResultDTO{}, fmt.Errorf("读取目录 %q: %w", path, err)
 	}
 	sort.Slice(entries, func(i, j int) bool {
 		leftDir, rightDir := fileEntryIsDir(entries[i]), fileEntryIsDir(entries[j])
@@ -140,7 +156,8 @@ func (s *FileService) ListDirectory(conversationID, path string) ([]FileEntryDTO
 		}
 		return entries[i].Name() < entries[j].Name()
 	})
-	if len(entries) > maxDirectoryEntries {
+	truncated := len(entries) > maxDirectoryEntries
+	if truncated {
 		entries = entries[:maxDirectoryEntries]
 	}
 
@@ -148,7 +165,7 @@ func (s *FileService) ListDirectory(conversationID, path string) ([]FileEntryDTO
 	for _, entry := range entries {
 		entryInfo, err := entry.Info()
 		if err != nil {
-			return nil, fmt.Errorf("读取条目 %q 的元数据: %w", entry.Name(), err)
+			return FileListResultDTO{}, fmt.Errorf("读取条目 %q 的元数据: %w", entry.Name(), err)
 		}
 		entryPath := filepath.ToSlash(filepath.Join(relPath, entry.Name()))
 		result = append(result, FileEntryDTO{
@@ -159,29 +176,35 @@ func (s *FileService) ListDirectory(conversationID, path string) ([]FileEntryDTO
 			ModifiedAt: entryInfo.ModTime().UTC().Format(time.RFC3339),
 		})
 	}
-	return result, nil
+	dto := FileListResultDTO{Entries: result, Truncated: truncated}
+	if truncated {
+		dto.StopReason = fileStopResultLimit
+	}
+	return dto, nil
 }
 
 // SearchFiles 在工作区内按文件名和相对路径搜索文件，跳过依赖、构建和版本控制目录。
-func (s *FileService) SearchFiles(conversationID, query string) ([]FileEntryDTO, error) {
+func (s *FileService) SearchFiles(conversationID, query string) (FileSearchResultDTO, error) {
 	op, err := beginServiceOperation(s.lifecycle, context.Background())
 	if err != nil {
-		return nil, err
+		return FileSearchResultDTO{}, err
 	}
 	defer op.Done()
 	root, _, _, err := s.openPath(op.Context, conversationID, ".")
 	if err != nil {
-		return nil, err
+		return FileSearchResultDTO{}, err
 	}
 	defer root.Close()
 
 	query = strings.ToLower(strings.TrimSpace(query))
 	if query == "" {
-		return []FileEntryDTO{}, nil
+		return FileSearchResultDTO{Entries: []FileEntryDTO{}}, nil
 	}
 
 	results := make([]FileEntryDTO, 0)
 	visited := 0
+	truncated := false
+	stopReason := ""
 	err = fs.WalkDir(root.FS(), ".", func(path string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			if entry != nil && entry.IsDir() {
@@ -194,6 +217,8 @@ func (s *FileService) SearchFiles(conversationID, query string) ([]FileEntryDTO,
 		}
 		visited++
 		if visited > maxFileSearchVisited {
+			truncated = true
+			stopReason = fileStopVisitLimit
 			return fs.SkipAll
 		}
 		if entry.IsDir() {
@@ -214,6 +239,11 @@ func (s *FileService) SearchFiles(conversationID, query string) ([]FileEntryDTO,
 		if err != nil {
 			return nil
 		}
+		if len(results) >= maxFileSearchResults {
+			truncated = true
+			stopReason = fileStopResultLimit
+			return fs.SkipAll
+		}
 		results = append(results, FileEntryDTO{
 			Name:       entry.Name(),
 			Path:       relPath,
@@ -221,13 +251,10 @@ func (s *FileService) SearchFiles(conversationID, query string) ([]FileEntryDTO,
 			Size:       info.Size(),
 			ModifiedAt: info.ModTime().UTC().Format(time.RFC3339),
 		})
-		if len(results) >= maxFileSearchResults {
-			return fs.SkipAll
-		}
 		return nil
 	})
 	if err != nil && !errors.Is(err, fs.SkipAll) {
-		return nil, fmt.Errorf("搜索工作区文件: %w", err)
+		return FileSearchResultDTO{}, fmt.Errorf("搜索工作区文件: %w", err)
 	}
 
 	sort.Slice(results, func(i, j int) bool {
@@ -238,7 +265,7 @@ func (s *FileService) SearchFiles(conversationID, query string) ([]FileEntryDTO,
 		}
 		return results[i].Path < results[j].Path
 	})
-	return results, nil
+	return FileSearchResultDTO{Entries: results, Truncated: truncated, StopReason: stopReason}, nil
 }
 
 func skipFileSearchDir(name string) bool {

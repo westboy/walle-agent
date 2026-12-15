@@ -11,7 +11,7 @@ describe('composer action mode', () => {
     const mode = createMode()
     mode?.select('plan')
 
-    expect(mode?.chip.value).toMatchObject({ key: 'plan', label: '计划', icon: 'file-text', placeholder: '描述要交付的结果，Enter 生成只读计划' })
+    expect(mode?.chip.value).toMatchObject({ key: 'plan', label: '制定计划', icon: 'file-text', placeholder: '你想完成什么？我会先制定计划' })
     expect(mode?.planAction.value).toBe(true)
     expect(mode?.goalAction.value).toBe(false)
   })
@@ -21,7 +21,7 @@ describe('composer action mode', () => {
     mode?.select('plan')
     mode?.select('goal')
 
-    expect(mode?.chip.value).toMatchObject({ key: 'goal', label: '目标', icon: 'target', placeholder: '描述要达成的目标，Enter 直接创建并执行' })
+    expect(mode?.chip.value).toMatchObject({ key: 'goal', label: '目标模式', icon: 'target', placeholder: '描述目标和完成标准，按 Enter 提交' })
     expect(mode?.planAction.value).toBe(false)
     expect(mode?.goalAction.value).toBe(true)
   })
@@ -51,7 +51,7 @@ describe('composer action mode', () => {
     const mode = createMode()!
     mode.select('goal')
     mode.select('compare', 'p::a')
-    expect(mode.chip.value).toMatchObject({ key: 'compare', label: '对比模式', icon: 'columns' })
+    expect(mode.chip.value).toMatchObject({ key: 'compare', label: '多模型对比', icon: 'columns' })
     expect(mode.requestId.value).toBeNull()
     expect(mode.compareMode.value).toBe(true)
     expect(mode.compareModels.value).toEqual(['p::a'])

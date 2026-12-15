@@ -135,7 +135,7 @@ onMounted(load)
 }
 .preset-title { display: flex; flex-wrap: wrap; align-items: center; gap: var(--w-space-2); min-width: 0; }
 .preset-title strong { font-size: var(--w-font-size-lg); font-weight: 600; }
-.current-badge { color: var(--w-color-primary); font-size: var(--w-font-size-sm); }
+.current-badge { color: var(--w-color-selected-text); font-size: var(--w-font-size-sm); }
 .preset-description { margin: 0; color: var(--w-color-text-2); line-height: 1.6; }
 .preset-capabilities { display: flex; flex-wrap: wrap; gap: var(--w-space-1); }
 .preset-capabilities span {

@@ -78,6 +78,6 @@ async function revoke(runId: string): Promise<void> {
 }
 .run-source { display: grid; flex: 1 1 180px; min-width: 0; gap: var(--w-space-1); overflow-wrap: anywhere; }
 .run-id { font-family: var(--w-font-mono); }
-.status { color: var(--w-color-danger); }
+.status { color: var(--w-color-danger-text); }
 .run-actions { display: flex; flex-wrap: wrap; gap: var(--w-space-1); margin-left: auto; }
 </style>

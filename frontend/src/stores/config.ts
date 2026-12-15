@@ -5,6 +5,11 @@ import { ConfigService, type ModelCatalog, type ProviderDTO, type ProviderInput,
 import { accountModels } from '../composables/modelCatalog'
 
 export type ExecutionCollapseMode = 'collapsed' | 'active' | 'expanded'
+export type ChatFontSize = 'standard' | 'large'
+
+function normalizeChatFontSize(value: string): ChatFontSize {
+  return value === 'large' ? 'large' : 'standard'
+}
 
 function normalizeExecutionCollapseMode(value: string): ExecutionCollapseMode {
   return value === 'active' || value === 'expanded' ? value : 'collapsed'
@@ -17,6 +22,7 @@ export const useConfigStore = defineStore('config', () => {
   const defaultModelRef = ref('')
   const executionCollapseMode = ref<ExecutionCollapseMode>('collapsed')
   const aiTitle = ref(false)
+  const chatFontSize = ref<ChatFontSize>('standard')
   const loaded = ref(false)
 
   const models = computed(() => accountModels(providers.value))
@@ -29,16 +35,18 @@ export const useConfigStore = defineStore('config', () => {
   }
 
   async function load() {
-    const [providerList, templateList, collapseMode, titleMode] = await Promise.all([
+    const [providerList, templateList, collapseMode, titleMode, fontSize] = await Promise.all([
       ConfigService.ListProviders(),
       ConfigService.ListProviderTemplates(),
       ConfigService.GetSetting('ui.executionCollapseMode'),
       ConfigService.GetSetting('chat.aiTitle'),
+      ConfigService.GetSetting('ui.chatFontSize'),
     ])
     providers.value = providerList
     templates.value = templateList
     executionCollapseMode.value = normalizeExecutionCollapseMode(collapseMode)
     aiTitle.value = titleMode === 'true'
+    chatFontSize.value = normalizeChatFontSize(fontSize)
     if (!models.value.some(model => model.ref === defaultModelRef.value)) {
       defaultModelRef.value = models.value[0]?.ref ?? ''
     }
@@ -48,6 +56,11 @@ export const useConfigStore = defineStore('config', () => {
   async function setExecutionCollapseMode(mode: ExecutionCollapseMode): Promise<void> {
     executionCollapseMode.value = mode
     await ConfigService.SetSetting('ui.executionCollapseMode', mode)
+  }
+
+  async function setChatFontSize(size: ChatFontSize): Promise<void> {
+    await ConfigService.SetSetting('ui.chatFontSize', size)
+    chatFontSize.value = size
   }
 
   async function setAITitle(enabled: boolean) {
@@ -71,6 +84,6 @@ export const useConfigStore = defineStore('config', () => {
 
   const hasProvider = () => providers.value.length > 0
 
-  return { providers, templates, catalog, loadCatalog, defaultModelRef, executionCollapseMode, aiTitle, loaded,
-    availableModels, load, setExecutionCollapseMode, setAITitle, save, remove, test, hasProvider }
+  return { providers, templates, catalog, loadCatalog, defaultModelRef, executionCollapseMode, aiTitle, chatFontSize, loaded,
+    availableModels, load, setExecutionCollapseMode, setAITitle, setChatFontSize, save, remove, test, hasProvider }
 })

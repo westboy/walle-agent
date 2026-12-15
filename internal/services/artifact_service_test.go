@@ -3,6 +3,7 @@ package services
 import (
 	"context"
 	"testing"
+	"time"
 
 	"walle-agent/internal/artifact"
 	"walle-agent/internal/eventbus"
@@ -52,6 +53,14 @@ func TestArtifactServiceDTO(t *testing.T) {
 	if len(versions) != 2 || versions[0].Version != 1 || versions[1].Content != "func main() { println(1) }" {
 		t.Fatalf("unexpected versions: %+v", versions)
 	}
+	for _, version := range versions {
+		if version.RunID != "" {
+			t.Fatalf("manual version exposed a run source: %+v", version)
+		}
+		if _, err := time.Parse(time.RFC3339Nano, version.CreatedAt); err != nil {
+			t.Fatalf("version timestamp is not a UTC instant: %q, %v", version.CreatedAt, err)
+		}
+	}
 
 	// 详情（头记录 + 版本）
 	detail, err := svc.GetDetail(conv.ID, dto.ID)
@@ -72,5 +81,51 @@ func TestArtifactServiceDTO(t *testing.T) {
 	}
 	if _, err := svc.GetDetail(conv.ID, dto.ID); err != storage.ErrNotFound {
 		t.Fatalf("expected ErrNotFound after delete, got %v", err)
+	}
+}
+
+func TestArtifactServiceProjectsVersionRunSourceWithinConversation(t *testing.T) {
+	ctx := context.Background()
+	t.Setenv("WALLE_DATA_DIR", t.TempDir())
+	db, err := storage.Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	conversations := storage.NewConversationRepo(db)
+	conversation := &storage.Conversation{Title: "来源会话"}
+	other := &storage.Conversation{Title: "其他会话"}
+	for _, item := range []*storage.Conversation{conversation, other} {
+		if err := conversations.Create(ctx, item); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runs := storage.NewRunRepo(db, testTaskPolicy())
+	first, err := runs.Prepare(ctx, storage.PrepareRunInput{ConversationID: conversation.ID, Source: storage.RunSourceChat, Content: "第一轮"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := runs.Prepare(ctx, storage.PrepareRunInput{ConversationID: conversation.ID, Source: storage.RunSourceChat, Content: "第二轮"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager := artifact.NewManager(storage.NewArtifactRepo(db), eventbus.New(64))
+	record, err := manager.Create(ctx, conversation.ID, first.Run.ID, artifact.TypeMarkdown, "报告", "v1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := manager.UpdateForRun(ctx, record.ID, "v2", second.Run.ID); err != nil {
+		t.Fatal(err)
+	}
+	service := NewArtifactService(manager)
+	versions, err := service.GetVersions(conversation.ID, record.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(versions) != 2 || versions[0].RunID != first.Run.ID || versions[1].RunID != second.Run.ID {
+		t.Fatalf("version sources = %+v", versions)
+	}
+	if _, err := service.GetVersions(other.ID, record.ID); err != storage.ErrNotFound {
+		t.Fatalf("cross-conversation artifact read error = %v", err)
 	}
 }

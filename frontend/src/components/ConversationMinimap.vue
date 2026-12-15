@@ -45,7 +45,7 @@
               <span class="preview-status" :class="turn.status">{{ statusLabel(turn.status) }}</span>
             </header>
             <section class="preview-answer">
-              <span class="preview-role">你</span>
+              <span class="preview-role">{{ turn.system ? '目标进度' : '你' }}</span>
               <p>{{ turn.question }}</p>
             </section>
             <section class="preview-answer">
@@ -73,6 +73,7 @@ type ConversationTurn = {
   question: string
   answer: string
   status: 'streaming' | 'done' | 'error' | 'stopped' | 'cancelled' | 'empty'
+  system: boolean
 }
 
 type MutableTurn = {
@@ -81,6 +82,7 @@ type MutableTurn = {
 }
 
 const props = defineProps<{ messages: MessageDTO[]; conversationId: string | null }>()
+const emit = defineEmits<{ (e: 'visible-change', visible: boolean): void }>()
 const { request: requestMessageJump } = useMessageJump()
 const instanceId = useId()
 const openTurnId = ref<string | null>(null)
@@ -155,11 +157,13 @@ function buildTurns(messages: MessageDTO[]): ConversationTurn[] {
       question: truncatePreview(questionText || '起始助手消息', 80),
       answer: truncatePreview(answer, 120),
       status,
+      system: group.userMessages.some((message) => message.goalSystemTurn),
     }
   })
 }
 
 const turns = computed(() => buildTurns(props.messages))
+watch(turns, (list) => emit('visible-change', list.length >= 2), { immediate: true })
 
 function previewDomId(turn: ConversationTurn) {
   return `${instanceId}-${turn.id}`
@@ -308,7 +312,7 @@ onBeforeUnmount(() => {
   position: absolute;
   top: var(--w-space-6);
   bottom: calc(var(--composer-height, 0px) + var(--fade-height) + var(--w-space-4));
-  left: var(--w-space-2);
+  left: max(var(--w-space-2), calc((100% - var(--w-chat-column-outer-width)) / 2 + var(--w-space-2) - 3px));
   z-index: 3;
   width: 24px;
   display: flex;
@@ -383,8 +387,8 @@ onBeforeUnmount(() => {
 }
 .preview-head strong { font-weight: 600; }
 .preview-status { color: var(--w-color-text-3); }
-.preview-status.streaming { color: var(--w-color-info); }
-.preview-status.error { color: var(--w-color-danger); }
+.preview-status.streaming { color: var(--w-color-info-text); }
+.preview-status.error { color: var(--w-color-danger-text); }
 .preview-status.cancelled, .preview-status.stopped { color: var(--w-color-text-3); }
 .preview-answer {
   display: grid;

@@ -79,6 +79,63 @@ func TestArtifactRepoVersioning(t *testing.T) {
 	}
 }
 
+func TestArtifactRepoRunSourceForVersion(t *testing.T) {
+	ctx := context.Background()
+	db := newTestDB(t)
+	conversations := NewConversationRepo(db)
+	runs := NewRunRepo(db, testTaskPolicy())
+	repo := NewArtifactRepo(db)
+	conversation := &Conversation{Title: "版本来源"}
+	other := &Conversation{Title: "其他会话"}
+	if err := conversations.Create(ctx, conversation); err != nil {
+		t.Fatal(err)
+	}
+	if err := conversations.Create(ctx, other); err != nil {
+		t.Fatal(err)
+	}
+	first, err := runs.Prepare(ctx, PrepareRunInput{ConversationID: conversation.ID, Source: RunSourceChat, Content: "第一轮"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := runs.Prepare(ctx, PrepareRunInput{ConversationID: conversation.ID, Source: RunSourceChat, Content: "第二轮"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	artifact := &Artifact{ConversationID: conversation.ID, RunID: first.Run.ID, Title: "报告", Type: "markdown"}
+	if err := repo.Create(ctx, artifact, "v1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.UpdateContentForRun(ctx, artifact.ID, "v2", second.Run.ID); err != nil {
+		t.Fatal(err)
+	}
+	for version, want := range map[int]string{1: first.Run.ID, 2: second.Run.ID} {
+		got, err := repo.RunIDForVersion(ctx, conversation.ID, artifact.ID, version)
+		if err != nil || got != want {
+			t.Fatalf("version %d source = %q, %v, want %q", version, got, err, want)
+		}
+		got, err = repo.RunIDForVersion(ctx, other.ID, artifact.ID, version)
+		if err != nil || got != "" {
+			t.Fatalf("cross-conversation version %d source = %q, %v", version, got, err)
+		}
+	}
+	manual := &Artifact{ConversationID: conversation.ID, Title: "手动", Type: "markdown"}
+	if err := repo.Create(ctx, manual, "manual"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := repo.RunIDForVersion(ctx, conversation.ID, manual.ID, 1); err != nil || got != "" {
+		t.Fatalf("manual version source = %q, %v", got, err)
+	}
+	if _, err := db.SQL.ExecContext(ctx, `DELETE FROM run_artifacts WHERE artifact_id = ?`, artifact.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := repo.RunIDForVersion(ctx, conversation.ID, artifact.ID, 1); err != nil || got != first.Run.ID {
+		t.Fatalf("legacy v1 source = %q, %v, want %q", got, err, first.Run.ID)
+	}
+	if got, err := repo.RunIDForVersion(ctx, conversation.ID, artifact.ID, 2); err != nil || got != "" {
+		t.Fatalf("unlinked v2 source = %q, %v", got, err)
+	}
+}
+
 // TestArtifactRepoCascade 覆盖级联删除语义：
 // 删产物级联版本；删会话级联产物（FK ON DELETE CASCADE + foreign_keys=ON）。
 func TestArtifactRepoCascade(t *testing.T) {

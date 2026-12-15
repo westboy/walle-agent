@@ -34,3 +34,24 @@ func TestGoalEventRevision(t *testing.T) {
 		t.Fatalf("goal progress metadata = %+v", progress)
 	}
 }
+
+func TestGoalCriterionActionsRequiresReadyManualReview(t *testing.T) {
+	items := []storage.GoalCriterionItem{
+		{ID: "auto", Required: true, Verification: "auto", Status: "satisfied"},
+		{ID: "manual", Required: true, Verification: "manual", Status: "unknown"},
+		{ID: "optional", Required: false, Verification: "manual", Status: "unknown"},
+	}
+	goal := &storage.Goal{SchemaVersion: 2, Status: storage.GoalAwaitingReview}
+	if got := GoalCriterionActions(goal, items, "manual"); len(got) != 1 || got[0] != "confirm" {
+		t.Fatalf("manual action = %v", got)
+	}
+	for _, id := range []string{"auto", "optional", "missing"} {
+		if got := GoalCriterionActions(goal, items, id); len(got) != 0 {
+			t.Fatalf("unexpected action for %s: %v", id, got)
+		}
+	}
+	items[0].Status = "pending"
+	if got := GoalCriterionActions(goal, items, "manual"); len(got) != 0 {
+		t.Fatalf("pending required work exposed confirmation: %v", got)
+	}
+}

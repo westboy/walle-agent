@@ -62,9 +62,11 @@ function description(item: WorkItem): string {
 .work-item-status, .work-items-empty { color: var(--w-color-text-2); font-size: var(--w-font-size-sm); }
 .work-item-status { white-space: nowrap; }
 .work-items-empty { margin: 0; padding: var(--w-space-3); }
-.work-item[data-status='in_progress'] :is(.work-item-icon, .work-item-status) { color: var(--w-color-primary); }
+.work-item[data-status='in_progress'] .work-item-icon { color: var(--w-color-info); }
+.work-item[data-status='in_progress'] .work-item-status { color: var(--w-color-info-text); }
 .work-item[data-status='completed'] .work-item-icon { color: var(--w-color-success); }
-.work-item[data-status='failed'] :is(.work-item-icon, .work-item-status) { color: var(--w-color-danger); }
+.work-item[data-status='failed'] .work-item-icon { color: var(--w-color-danger); }
+.work-item[data-status='failed'] .work-item-status { color: var(--w-color-danger-text); }
 .work-items.is-compact { padding: var(--w-space-1) 0; }
 .work-items.is-compact .work-item { grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: var(--w-space-2); padding: var(--w-space-1) var(--w-space-3); }
 .work-items.is-compact .work-item + .work-item { border-top: 0; }

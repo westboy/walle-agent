@@ -284,7 +284,7 @@ export const useConversationStore = defineStore('conversation', () => {
         runId: request.runId || ev.runId,
         conversationId: request.conversationId || ev.conversationId,
         toolName: request.toolName ?? 'unknown',
-        toolIdentity: request.toolIdentity || request.toolName,
+        toolIdentity: request.toolIdentity ?? '',
         input: request.input ?? {},
         risk: request.risk ?? 'high',
       }
@@ -552,6 +552,13 @@ export const useConversationStore = defineStore('conversation', () => {
       .finally(() => { pendingList = null })
     pendingList = { changes, promise }
     return promise
+  }
+
+  async function recheckWorkspace(): Promise<ConversationDTO | undefined> {
+    const id = activeId.value
+    if (!id) return undefined
+    await refreshConversationList()
+    return conversations.value.find((conversation) => conversation.id === id)
   }
 
   async function selectDefaultConversation() {
@@ -990,7 +997,7 @@ export const useConversationStore = defineStore('conversation', () => {
     activeApprovalMode, setApprovalMode, setConversationPreset, prepareFullAccess, confirmFullAccess,
     continueTask,
     deferredApprovalId, currentApproval, deferApproval, showDeferredApproval, showRunApproval,
-    loadConversations, createConversation, upsertConversation, selectConversation,
+    loadConversations, recheckWorkspace, createConversation, upsertConversation, selectConversation,
     renameConversation, togglePin, deleteConversation,
     send, cancelActiveRun, resolveApproval, reloadMessages,
     sendCompare, adoptCompare, cancelCompare,

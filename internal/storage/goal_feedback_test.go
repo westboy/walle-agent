@@ -95,3 +95,41 @@ func TestGoalManualConfirmationOnlyAdvancesCurrentRevisionOnce(t *testing.T) {
 		t.Fatal(records, err)
 	}
 }
+
+func TestGoalManualConfirmationRejectsNonManualOrUnreadyCriteria(t *testing.T) {
+	ctx := t.Context()
+	db := newTestDB(t)
+	c := &Conversation{Title: "核验限制"}
+	if err := NewConversationRepo(db).Create(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	g := &Goal{ConversationID: c.ID, RequestID: "manual-limits", Objective: "确认摘要", Status: GoalAwaitingReview}
+	goals := NewGoalRepo(db)
+	if err := goals.CreateV2WithCriteria(ctx, g, GoalCriterionSet{Revision: 1, Source: "user", Items: []GoalCriterionItem{
+		{ID: "auto", Text: "自动项", Verification: "auto", Required: true, Status: "pending"},
+		{ID: "manual", Text: "人工项", Verification: "manual", Required: true, Status: "unknown"},
+		{ID: "optional", Text: "可选项", Verification: "manual", Required: false, Status: "unknown"},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	r := goals.EvidenceRepo()
+	for _, id := range []string{"auto", "optional"} {
+		if err := r.ConfirmCriterion(ctx, g.ID, 1, id, g.Revision); err == nil {
+			t.Fatalf("确认了不允许的标准 %s", id)
+		}
+	}
+	if err := r.ConfirmCriterion(ctx, g.ID, 1, "manual", g.Revision); err == nil {
+		t.Fatal("仍有未完成的必需自动项时开放了人工确认")
+	}
+	set, err := r.GetCriterionSet(ctx, g.ID, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	set.Items[0].Status = "satisfied"
+	if err := r.SaveCriterionSet(ctx, *set); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.ConfirmCriterion(ctx, g.ID, 1, "manual", g.Revision); err != nil {
+		t.Fatal(err)
+	}
+}

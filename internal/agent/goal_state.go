@@ -48,6 +48,22 @@ func GoalActions(goal *storage.Goal, items []storage.GoalCriterionItem) []string
 	return []string{}
 }
 
+// GoalCriterionActions 只开放领域规则允许的人工确认动作。
+func GoalCriterionActions(goal *storage.Goal, items []storage.GoalCriterionItem, itemID string) []string {
+	if goal == nil || goal.SchemaVersion != 2 || goal.Status != storage.GoalAwaitingReview || itemID == "" {
+		return []string{}
+	}
+	if !slices.Contains(GoalActions(goal, items), "review") {
+		return []string{}
+	}
+	for _, item := range items {
+		if item.ID == itemID && item.Required && item.Verification == "manual" && item.Status == "unknown" {
+			return []string{"confirm"}
+		}
+	}
+	return []string{}
+}
+
 func reviewActions(items []storage.GoalCriterionItem) []string {
 	if !hasRequiredCriterion(items) {
 		return []string{"resume"}

@@ -4,7 +4,7 @@
  * n-config-provider 把 walle 设计令牌注入 naive-ui：暗色模式 + 主色/表面/圆角对齐，
  * 否则 naive 组件按默认亮色渲染（默认绿主色、暗色下白色输入框）。 */
 <template>
-  <n-config-provider abstract :theme="theme" :theme-overrides="themeOverrides">
+  <n-config-provider abstract :theme="theme" :theme-overrides="themeOverrides" :locale="zhCN" :date-locale="dateZhCN">
     <n-message-provider>
       <div class="app-root">
         <WindowChrome
@@ -31,6 +31,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
+import { dateZhCN, zhCN } from 'naive-ui'
 import { useNaiveTheme } from './theme/naive'
 import { useTheme } from './composables/useTheme'
 import { toggleSidebar } from './composables/useSidebarVisibility'
@@ -98,16 +99,16 @@ const windowMenuActions = {
 const settingsEntries: { key: SettingsCategory; label: string; icon: string }[] = [
   { key: 'general', label: '通用（主题）', icon: 'sun' },
   { key: 'provider', label: '模型供应商', icon: 'server' },
-  { key: 'behavior', label: 'Agent 行为', icon: 'cpu' },
+  { key: 'behavior', label: '智能体行为', icon: 'cpu' },
   { key: 'skills', label: '技能', icon: 'zap' },
   { key: 'plugins', label: '插件', icon: 'package' },
   { key: 'mcp', label: 'MCP', icon: 'plug' },
   { key: 'knowledge', label: '知识库', icon: 'book' },
-  { key: 'im', label: 'IM 远程', icon: 'radio' },
-  { key: 'usage', label: '用量与成本', icon: 'chart' },
+  { key: 'im', label: '消息与远程控制', icon: 'radio' },
+  { key: 'usage', label: '用量与费用', icon: 'chart' },
   { key: 'memory', label: '跨对话记忆', icon: 'brain' },
-  { key: 'presets', label: '运行模式', icon: 'layers' },
-  { key: 'trajectory', label: '数据与轨迹', icon: 'activity' },
+  { key: 'presets', label: '工作模式', icon: 'layers' },
+  { key: 'trajectory', label: '数据与诊断', icon: 'activity' },
 ]
 
 const paletteActions = computed<PaletteAction[]>(() => {
@@ -147,7 +148,7 @@ const paletteActions = computed<PaletteAction[]>(() => {
     })),
     {
       id: 'cmd:tasks',
-      label: '打开任务中心',
+      label: '打开自动化',
       group: '命令',
       icon: 'target',
       run: openTasks,

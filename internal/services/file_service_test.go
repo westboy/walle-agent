@@ -24,7 +24,8 @@ func TestFileServiceListDirectory(t *testing.T) {
 		}
 
 		svc := NewFileService(workspace)
-		entries, err := svc.ListDirectory(fileTestConversationID, "")
+		listing, err := svc.ListDirectory(fileTestConversationID, "")
+		entries := listing.Entries
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -47,7 +48,8 @@ func TestFileServiceListDirectory(t *testing.T) {
 			}
 		}
 
-		children, err := svc.ListDirectory(fileTestConversationID, "Alpha")
+		childrenListing, err := svc.ListDirectory(fileTestConversationID, "Alpha")
+		children := childrenListing.Entries
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -61,7 +63,8 @@ func TestFileServiceListDirectory(t *testing.T) {
 			writeFileTestFile(t, filepath.Join(workspace, fmt.Sprintf("file-%04d.txt", i)), "x")
 		}
 
-		entries, err := NewFileService(workspace).ListDirectory(fileTestConversationID, "")
+		listing, err := NewFileService(workspace).ListDirectory(fileTestConversationID, "")
+		entries := listing.Entries
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -100,7 +103,8 @@ func TestFileServiceListDirectory(t *testing.T) {
 		}
 
 		svc := NewFileService(workspace)
-		entries, err := svc.ListDirectory(fileTestConversationID, "")
+		listing, err := svc.ListDirectory(fileTestConversationID, "")
+		entries := listing.Entries
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -115,6 +119,29 @@ func TestFileServiceListDirectory(t *testing.T) {
 			t.Fatal("ReadFile 应拒绝指向工作区外的符号链接")
 		}
 	})
+}
+
+func TestFileServiceListDirectoryTruncationBoundaries(t *testing.T) {
+	workspace := newFileTestWorkspace(t)
+	for i := 0; i < maxDirectoryEntries; i++ {
+		writeFileTestFile(t, filepath.Join(workspace, fmt.Sprintf("file-%04d.txt", i)), "x")
+	}
+	svc := NewFileService(workspace)
+	listing, err := svc.ListDirectory(fileTestConversationID, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(listing.Entries) != maxDirectoryEntries || listing.Truncated || listing.StopReason != "" {
+		t.Fatalf("exact limit must not be reported as truncated: %+v", listing)
+	}
+	writeFileTestFile(t, filepath.Join(workspace, "file-1000.txt"), "x")
+	listing, err = svc.ListDirectory(fileTestConversationID, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(listing.Entries) != maxDirectoryEntries || !listing.Truncated || listing.StopReason != fileStopResultLimit {
+		t.Fatalf("limit+1 must expose result truncation: %+v", listing)
+	}
 }
 
 func TestFileServiceListDirectoryRejectsFile(t *testing.T) {
@@ -275,20 +302,23 @@ func TestFileServiceSearchFiles(t *testing.T) {
 	writeFileTestFile(t, filepath.Join(workspace, ".git", "config"), "ignored")
 
 	svc := NewFileService(workspace)
-	entries, err := svc.SearchFiles(fileTestConversationID, "readme")
+	search, err := svc.SearchFiles(fileTestConversationID, "readme")
+	entries := search.Entries
 	if err != nil {
 		t.Fatal(err)
 	}
 	assertFileEntryPaths(t, entries, []string{"README.md"})
 
-	entries, err = svc.SearchFiles(fileTestConversationID, "docs")
+	search, err = svc.SearchFiles(fileTestConversationID, "docs")
+	entries = search.Entries
 	if err != nil {
 		t.Fatal(err)
 	}
 	assertFileEntryPaths(t, entries, []string{"docs/guide.md", "docs/notes.txt"})
 
 	for _, query := range []string{"node_modules", ".git", ""} {
-		entries, err = svc.SearchFiles(fileTestConversationID, query)
+		search, err = svc.SearchFiles(fileTestConversationID, query)
+		entries = search.Entries
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -304,13 +334,62 @@ func TestFileServiceSearchFilesLimitsResults(t *testing.T) {
 		writeFileTestFile(t, filepath.Join(workspace, fmt.Sprintf("match-%02d.txt", i)), "x")
 	}
 
-	entries, err := NewFileService(workspace).SearchFiles(fileTestConversationID, "match")
+	search, err := NewFileService(workspace).SearchFiles(fileTestConversationID, "match")
+	entries := search.Entries
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(entries) != 50 {
 		t.Fatalf("expected 50 results, got %d", len(entries))
 	}
+}
+
+func TestFileServiceSearchFilesTruncationBoundaries(t *testing.T) {
+	t.Run("结果上限只在存在第五十一项时截断", func(t *testing.T) {
+		workspace := newFileTestWorkspace(t)
+		for i := 0; i < maxFileSearchResults; i++ {
+			writeFileTestFile(t, filepath.Join(workspace, fmt.Sprintf("match-%02d.txt", i)), "x")
+		}
+		svc := NewFileService(workspace)
+		search, err := svc.SearchFiles(fileTestConversationID, "match")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(search.Entries) != maxFileSearchResults || search.Truncated || search.StopReason != "" {
+			t.Fatalf("exact result limit must not be truncated: %+v", search)
+		}
+		writeFileTestFile(t, filepath.Join(workspace, "match-50.txt"), "x")
+		search, err = svc.SearchFiles(fileTestConversationID, "match")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(search.Entries) != maxFileSearchResults || !search.Truncated || search.StopReason != fileStopResultLimit {
+			t.Fatalf("result limit+1 must be truncated: %+v", search)
+		}
+	})
+
+	t.Run("访问上限与结果上限分别报告", func(t *testing.T) {
+		workspace := newFileTestWorkspace(t)
+		for i := 0; i < maxFileSearchVisited; i++ {
+			writeFileTestFile(t, filepath.Join(workspace, fmt.Sprintf("entry-%05d.txt", i)), "x")
+		}
+		svc := NewFileService(workspace)
+		search, err := svc.SearchFiles(fileTestConversationID, "no-match")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if search.Truncated || search.StopReason != "" {
+			t.Fatalf("exact visit limit must not be truncated: %+v", search)
+		}
+		writeFileTestFile(t, filepath.Join(workspace, "entry-20000.txt"), "x")
+		search, err = svc.SearchFiles(fileTestConversationID, "no-match")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !search.Truncated || search.StopReason != fileStopVisitLimit {
+			t.Fatalf("visit limit+1 must report visit_limit: %+v", search)
+		}
+	})
 }
 
 func newFileTestWorkspace(t *testing.T) string {

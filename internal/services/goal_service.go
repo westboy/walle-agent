@@ -49,13 +49,14 @@ type GoalDTO struct {
 
 // GoalCriterionDTO 返回单个标准项及其证据。
 type GoalCriterionDTO struct {
-	Verification string            `json:"verification"`
-	Reason       string            `json:"reason"`
-	ID           string            `json:"id"`
-	Text         string            `json:"text"`
-	Required     bool              `json:"required"`
-	Status       string            `json:"status"`
-	Evidence     []GoalEvidenceDTO `json:"evidence"`
+	AllowedActions []string          `json:"allowedActions"`
+	Verification   string            `json:"verification"`
+	Reason         string            `json:"reason"`
+	ID             string            `json:"id"`
+	Text           string            `json:"text"`
+	Required       bool              `json:"required"`
+	Status         string            `json:"status"`
+	Evidence       []GoalEvidenceDTO `json:"evidence"`
 }
 
 // GoalEvidenceDTO 返回可追溯的业务证据引用。
@@ -386,12 +387,12 @@ func (s *GoalService) loadGoalDTO(ctx context.Context, goal *storage.Goal) (*Goa
 	dto.AllowedActions = agent.GoalActions(goal, set.Items)
 	dto.CriterionSource = set.Source
 	dto.CriterionConfirmedByUser = set.ConfirmedByUser
-	dto.Criteria = projectGoalCriteria(set.Items, evidence, judgment)
+	dto.Criteria = projectGoalCriteria(goal, set.Items, evidence, judgment)
 	return dto, nil
 }
 
 // toGoalDTO 转换并解析进度 JSON。
-func projectGoalCriteria(items []storage.GoalCriterionItem, evidence []storage.GoalEvidence, judgment *storage.GoalJudgment) []GoalCriterionDTO {
+func projectGoalCriteria(goal *storage.Goal, items []storage.GoalCriterionItem, evidence []storage.GoalEvidence, judgment *storage.GoalJudgment) []GoalCriterionDTO {
 	byID := make(map[string]storage.GoalJudgedItem)
 	if judgment != nil {
 		for _, j := range judgment.Items {
@@ -401,7 +402,7 @@ func projectGoalCriteria(items []storage.GoalCriterionItem, evidence []storage.G
 	out := make([]GoalCriterionDTO, 0, len(items))
 	for _, item := range items {
 		j := byID[item.ID]
-		out = append(out, GoalCriterionDTO{ID: item.ID, Text: item.Text, Required: item.Required, Status: item.Status, Verification: item.Verification, Reason: j.Reason, Evidence: criterionEvidence(item.ID, j.EvidenceRefs, evidence)})
+		out = append(out, GoalCriterionDTO{AllowedActions: agent.GoalCriterionActions(goal, items, item.ID), ID: item.ID, Text: item.Text, Required: item.Required, Status: item.Status, Verification: item.Verification, Reason: j.Reason, Evidence: criterionEvidence(item.ID, j.EvidenceRefs, evidence)})
 	}
 	return out
 }
@@ -450,7 +451,7 @@ func toGoalDTO(g *storage.Goal) *GoalDTO {
 		dto.CriterionSource = "user"
 		dto.CriterionConfirmedByUser = true
 		dto.Criteria = append(dto.Criteria, GoalCriterionDTO{
-			ID: "legacy-criterion", Text: g.Criterion, Required: true, Status: "pending", Evidence: make([]GoalEvidenceDTO, 0),
+			AllowedActions: make([]string, 0), ID: "legacy-criterion", Text: g.Criterion, Required: true, Status: "pending", Evidence: make([]GoalEvidenceDTO, 0),
 		})
 	}
 	var execution struct {

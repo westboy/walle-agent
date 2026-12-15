@@ -42,6 +42,9 @@ type (
 		Attachments               []storage.AttachmentInfo `json:"attachments,omitempty"`
 		PlanGenerationID          string                   `json:"planGenerationId,omitempty"`
 		PlanImplementationVersion int                      `json:"planImplementationVersion,omitempty"`
+		GoalID                    string                   `json:"goalId,omitempty"`
+		GoalTurn                  int                      `json:"goalTurn,omitempty"`
+		GoalSystemTurn            bool                     `json:"goalSystemTurn,omitempty"`
 		FailureCode               string                   `json:"failureCode,omitempty"`
 		ID                        string                   `json:"id"`
 		Role                      string                   `json:"role"`
@@ -260,6 +263,9 @@ func (s *ChatService) ListMessages(conversationID string) ([]MessageDTO, error) 
 			// 旧版错误片段可能含上游原文。保留序号，展示由 failureCode 和 Run ID 驱动。
 			if p.Type == storage.PartError {
 				p.Content = "本轮执行失败。"
+			} else if p.Type == storage.PartText && mwp.Message.Role == storage.RoleUser && mwp.GoalTurn == 1 && mwp.GoalObjective != "" {
+				// 首轮 Goal 的持久输入包含内部执行指令，界面只保留用户目标原话。
+				p.Content = mwp.GoalObjective
 			}
 			parts = append(parts, PartDTO{Seq: p.Seq, Type: p.Type, Content: p.Content})
 		}
@@ -268,6 +274,9 @@ func (s *ChatService) ListMessages(conversationID string) ([]MessageDTO, error) 
 			Attachments:               mwp.Attachments,
 			PlanGenerationID:          mwp.PlanGenerationID,
 			PlanImplementationVersion: mwp.PlanImplementationVersion,
+			GoalID:                    mwp.GoalID,
+			GoalTurn:                  mwp.GoalTurn,
+			GoalSystemTurn:            mwp.GoalSystemTurn,
 			FailureCode:               mwp.FailureCode,
 			ID:                        mwp.Message.ID,
 			Role:                      mwp.Message.Role,

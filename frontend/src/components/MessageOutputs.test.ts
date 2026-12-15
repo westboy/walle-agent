@@ -27,6 +27,16 @@ describe('消息文件清单', () => {
     expect(conflict).not.toContain('撤销本轮')
     expect(conflict).toContain('查看变更')
   })
+  it('只在差异类型完整时统计新增或修改文件', async () => {
+    const items = messageOutputItems([{
+      source: 'file_write', relativePath: 'unknown.txt', workspacePath: '/repo', outsideWorkspace: false,
+      createdAt: '', diffState: '',
+    }], [])
+    const html = await renderToString(createSSRApp({ render: () => h(MessageOutputs, { items, runId: 'run' }) }))
+    expect(html).toContain('已写入 1 个文件')
+    expect(html).not.toContain('新增/修改')
+  })
+
   it('归并重复路径，最多展示五行，交付物和固定版本只显示一次', async () => {
     const files = ['a.md', 'a.md', 'b.ts', 'c.py', 'd.go', 'e.css', 'f.html', 'table.csv'].map(relativePath => ({
       source: 'file_write', relativePath, workspacePath: '/repo', outsideWorkspace: false,
@@ -37,7 +47,7 @@ describe('消息文件清单', () => {
     }))
     const items = messageOutputItems(files, artifacts)
     const html = await renderToString(createSSRApp({ render: () => h(MessageOutputs, { items, runId: 'run' }) }))
-    expect(html).toContain('已写入 6 个文件')
+    expect(html).toContain('新增/修改 6 个文件')
     expect(html).toContain('新增 12 行，删除 6 行')
     expect(html.match(/class="change-file"/g)).toHaveLength(5)
     expect(html).not.toContain('f.html')

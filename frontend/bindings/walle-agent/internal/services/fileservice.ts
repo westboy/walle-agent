@@ -35,9 +35,9 @@ export function GitChanges(conversationID: string): $CancellablePromise<$models.
 /**
  * ListDirectory 列出目录内容，空路径表示工作区根目录。
  */
-export function ListDirectory(conversationID: string, path: string): $CancellablePromise<$models.FileEntryDTO[]> {
+export function ListDirectory(conversationID: string, path: string): $CancellablePromise<$models.FileListResultDTO> {
     return $Call.ByID(3725020683, conversationID, path).then(($result: any) => {
-        return $$createType4($result);
+        return $$createType3($result);
     });
 }
 
@@ -53,7 +53,7 @@ export function OpenWorkspaceTarget(conversationID: string, target: string): $Ca
  */
 export function ReadDiff(conversationID: string, category: string, path: string, offset: number, limit: number): $CancellablePromise<$models.GitDiffDTO> {
     return $Call.ByID(4207760211, conversationID, category, path, offset, limit).then(($result: any) => {
-        return $$createType5($result);
+        return $$createType4($result);
     });
 }
 
@@ -62,16 +62,16 @@ export function ReadDiff(conversationID: string, category: string, path: string,
  */
 export function ReadFile(conversationID: string, path: string, offset: number, limit: number): $CancellablePromise<$models.FileContentDTO> {
     return $Call.ByID(1479682530, conversationID, path, offset, limit).then(($result: any) => {
-        return $$createType6($result);
+        return $$createType5($result);
     });
 }
 
 /**
  * SearchFiles 在工作区内按文件名和相对路径搜索文件，跳过依赖、构建和版本控制目录。
  */
-export function SearchFiles(conversationID: string, query: string): $CancellablePromise<$models.FileEntryDTO[]> {
+export function SearchFiles(conversationID: string, query: string): $CancellablePromise<$models.FileSearchResultDTO> {
     return $Call.ByID(1523223547, conversationID, query).then(($result: any) => {
-        return $$createType4($result);
+        return $$createType6($result);
     });
 }
 
@@ -79,7 +79,7 @@ export function SearchFiles(conversationID: string, query: string): $Cancellable
 const $$createType0 = $models.WorkspaceExternalAppsDTO.createFrom;
 const $$createType1 = $Create.Nullable($$createType0);
 const $$createType2 = $models.GitChangesDTO.createFrom;
-const $$createType3 = $models.FileEntryDTO.createFrom;
-const $$createType4 = $Create.Array($$createType3);
-const $$createType5 = $models.GitDiffDTO.createFrom;
-const $$createType6 = $models.FileContentDTO.createFrom;
+const $$createType3 = $models.FileListResultDTO.createFrom;
+const $$createType4 = $models.GitDiffDTO.createFrom;
+const $$createType5 = $models.FileContentDTO.createFrom;
+const $$createType6 = $models.FileSearchResultDTO.createFrom;

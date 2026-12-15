@@ -70,7 +70,7 @@ li { display: flex; gap: var(--w-space-3); padding: var(--w-space-2) 0; border-b
 li span { flex: 0 0 6em; color: var(--w-color-text-2); }
 li strong, .failure { font-weight: 500; overflow-wrap: anywhere; }
 .note { color: var(--w-color-text-2); font-size: var(--w-font-size-sm); }
-.remove, .failure { color: var(--w-color-danger); }
+.remove, .failure { color: var(--w-color-danger-text); }
 .failure { margin-top: var(--w-space-2); }
 .actions { display: flex; justify-content: flex-end; gap: var(--w-space-2); }
 </style>

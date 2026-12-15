@@ -69,11 +69,13 @@ func TestFileServiceUsesConversationWorkspace(t *testing.T) {
 		t.Fatal("cross-workspace absolute path must be rejected")
 	}
 
-	entries, err := service.SearchFiles(boundA.ID, "only-a")
+	search, err := service.SearchFiles(boundA.ID, "only-a")
+	entries := search.Entries
 	if err != nil || len(entries) != 1 || entries[0].Path != "only-a.txt" {
 		t.Fatalf("SearchFiles A = %+v, %v", entries, err)
 	}
-	entries, err = service.SearchFiles(boundB.ID, "only-a")
+	search, err = service.SearchFiles(boundB.ID, "only-a")
+	entries = search.Entries
 	if err != nil || len(entries) != 0 {
 		t.Fatalf("SearchFiles B leaked A: %+v, %v", entries, err)
 	}

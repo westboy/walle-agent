@@ -2,7 +2,7 @@
  * 切换会话时清空视图并拒绝迟到响应。 */
 import { computed, ref, watch } from 'vue'
 import { defineStore } from 'pinia'
-import { FileService, type FileContentDTO, type FileEntryDTO } from '@/api'
+import { FileService, type FileContentDTO, type FileEntryDTO, type FileListResultDTO } from '@/api'
 import { useConversationStore } from './conversation'
 
 /** 目录树中的一行可见数据，depth 用于组件按层级缩进。 */
@@ -42,6 +42,7 @@ export const useFileStore = defineStore('file', () => {
     activeConversation.value?.workspaceMode ?? 'unbound', activeConversation.value?.workspaceError ?? '',
   ].join('|'))
   const directories = ref<Record<string, FileEntryDTO[]>>(Object.create(null) as Record<string, FileEntryDTO[]>)
+  const directoryListings = ref<Record<string, FileListResultDTO>>(Object.create(null) as Record<string, FileListResultDTO>)
   const expandedPaths = ref<Set<string>>(new Set())
   const currentFile = ref<FileContentDTO | null>(null)
   const requestedPath = ref('')
@@ -61,6 +62,7 @@ export const useFileStore = defineStore('file', () => {
     fileRequestId += 1
     directoryRequests.clear()
     directories.value = Object.create(null) as Record<string, FileEntryDTO[]>
+    directoryListings.value = Object.create(null) as Record<string, FileListResultDTO>
     expandedPaths.value = new Set()
     currentFile.value = null
     requestedPath.value = ''
@@ -109,9 +111,11 @@ export const useFileStore = defineStore('file', () => {
     loadingDirectories.value.add(key)
     directoryError.value = null
     try {
-      const entries = await FileService.ListDirectory(id, key)
+      const listing = await FileService.ListDirectory(id, key)
       if (generation !== conversationGeneration || id !== conversationId.value || directoryRequests.get(key) !== requestId) return null
+      const entries = listing?.entries ?? []
       directories.value[key] = entries
+      directoryListings.value[key] = listing ?? { entries, truncated: false, stopReason: '' }
       return entries
     } catch (cause) {
       if (generation === conversationGeneration && id === conversationId.value && directoryRequests.get(key) === requestId) {
@@ -224,6 +228,7 @@ export const useFileStore = defineStore('file', () => {
   return {
     scopeKey,
     directories,
+    directoryListings,
     expandedPaths,
     currentFile,
     requestedPath,

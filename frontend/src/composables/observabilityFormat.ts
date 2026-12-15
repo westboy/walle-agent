@@ -18,13 +18,13 @@ export function compactTokens(value: number | null | undefined): string {
 
 export function executionDuration(value: number | null | undefined): string {
   if (!isMeasured(value)) return ''
-  if (value < 1_000) return `${Math.round(value)}ms`
+  if (value < 1_000) return `${Math.round(value)} 毫秒`
   const totalSeconds = Math.floor(value / 1_000)
-  if (totalSeconds < 60) return `${totalSeconds}s`
+  if (totalSeconds < 60) return `${totalSeconds} 秒`
   const minutes = Math.floor(totalSeconds / 60)
   const seconds = totalSeconds % 60
-  if (minutes < 60) return `${minutes}m ${seconds}s`
-  return `${Math.floor(minutes / 60)}h ${minutes % 60}m ${seconds}s`
+  if (minutes < 60) return `${minutes} 分${seconds ? ` ${seconds} 秒` : ''}`
+  return `${Math.floor(minutes / 60)} 小时${minutes % 60 ? ` ${minutes % 60} 分` : ''}${seconds ? ` ${seconds} 秒` : ''}`
 }
 
 export function contextPercent(data: ObservabilityContext | null | undefined): number | undefined {

@@ -2,7 +2,7 @@
  * 滚动未到底部时在底部显示渐变遮罩，避免内容被容器硬切。 */
 <template>
   <div class="message-list-wrap">
-    <ConversationMinimap :messages="messages" :conversation-id="conversationId" />
+    <ConversationMinimap :messages="messages" :conversation-id="conversationId" @visible-change="(visible) => emit('minimap-visibility', visible)" />
     <div ref="scrollEl" class="message-list" @scroll="onScroll">
       <div ref="innerEl" class="inner">
         <div
@@ -13,6 +13,7 @@
           :data-message-id="m.id"
         >
           <div v-if="m.autoContinuation" class="auto-continuation">自动续作</div>
+          <div v-else-if="m.goalSystemTurn" class="auto-continuation goal-continuation">目标进度 · 第 {{ m.goalTurn }} 轮</div>
           <UserMessage v-else-if="m.role === 'user'" :message="m" :conversation-id="conversationId" />
           <AssistantMessage
             v-else-if="m.role === 'assistant'"
@@ -105,6 +106,7 @@ const cards = computed(() => {
 })
 const emit = defineEmits<{
   (e: 'task-action', action: TaskAction, task: ConversationTaskDTO): void
+  (e: 'minimap-visibility', visible: boolean): void
 }>()
 const workspaceStore = useWorkspaceStore()
 const scrollEl = ref<HTMLElement>()
@@ -275,6 +277,7 @@ onBeforeUnmount(() => {
   overflow-anchor: none;
   overscroll-behavior: contain;
   scrollbar-width: thin;
+  scrollbar-gutter: stable;
   scrollbar-color: transparent transparent;
   transition: scrollbar-color 0.2s ease;
 }
@@ -296,22 +299,21 @@ onBeforeUnmount(() => {
 .message-list:focus-within::-webkit-scrollbar-thumb { background: var(--w-color-border); }
 .inner {
   position: relative;
-  max-width: var(--w-chat-max-width);
+  width: min(100%, var(--w-chat-column-outer-width));
   margin: 0 auto;
-  padding: var(--w-space-6) var(--w-space-6) calc(var(--composer-height, 0px) + var(--fade-height) + var(--w-space-4));
+  padding: var(--w-space-6) var(--w-chat-gutter) calc(var(--composer-height, 0px) + var(--fade-height) + var(--w-space-4)) calc(var(--w-chat-gutter) + var(--w-chat-track-space));
 }
 .message-row { position: relative; }
 .auto-continuation { display: flex; align-items: center; gap: var(--w-space-2); color: var(--w-color-text-3); font-size: var(--w-font-size-xs); }
 .auto-continuation::before, .auto-continuation::after { content: ''; height: 1px; background: var(--w-color-border); flex: 1; }
 .unlinked-tasks { margin-bottom: var(--w-space-3); }
 .unlinked-tasks summary { cursor: pointer; font-size: var(--w-font-size-sm); color: var(--w-color-text-2); }
-.message-list-wrap:has(.conversation-minimap) .inner {
-  padding-left: calc(var(--w-space-6) + 16px);
-}
 .scroll-latest {
   position: absolute;
-  inset-inline: 0;
-  margin-inline: auto;
+  left: calc(50% - var(--w-chat-track-space) / 2 - 3px);
+  right: auto;
+  margin-inline: 0;
+  transform: translateX(-50%);
   /* 输入区高度已包含状态行和顶部的 12px 留白。 */
   bottom: var(--composer-height, var(--w-space-3));
   z-index: 4;
@@ -333,7 +335,7 @@ onBeforeUnmount(() => {
 .scroll-latest:hover {
   background: var(--w-color-surface);
   border-color: var(--w-color-primary);
-  color: var(--w-color-primary);
+  color: var(--w-color-selected-text);
 }
 .scroll-latest:focus-visible {
   outline: 2px solid var(--w-color-primary);

@@ -100,6 +100,13 @@ function buildOverrides(): GlobalThemeOverrides {
       boxShadow2: '0 4px 16px rgba(0, 0, 0, 0.10)',
       boxShadow3: '0 8px 32px rgba(0, 0, 0, 0.14)',
     },
+    Button: {
+      textColorPrimary: c('--w-color-on-primary'),
+      textColorHoverPrimary: c('--w-color-on-primary'),
+      textColorPressedPrimary: c('--w-color-on-primary'),
+      textColorFocusPrimary: c('--w-color-on-primary'),
+      textColorDisabledPrimary: c('--w-color-on-primary'),
+    },
     Card: {
       borderRadius: radiusMd,
       borderColor: border,
@@ -107,6 +114,10 @@ function buildOverrides(): GlobalThemeOverrides {
     Tag: {
       borderRadius: '4px',
       borderColor: border,
+      textColorInfo: c('--w-color-info-text'),
+      textColorSuccess: c('--w-color-success-text'),
+      textColorWarning: c('--w-color-warning-text'),
+      textColorError: c('--w-color-danger-text'),
     },
     Input: {
       borderFocus: primary,

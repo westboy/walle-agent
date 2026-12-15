@@ -6,9 +6,9 @@
   <div class="tool-card" :class="statusClass">
     <div class="tool-header" @click="toggle">
       <span class="status-dot" :class="`dot-${call.status}`" />
-      <span class="tool-name" :title="call.name">{{ call.name }}</span>
+      <span class="tool-name" :title="call.name">{{ toolDisplayName(call.name) }}</span>
       <n-tag class="status-tag" size="small" :bordered="false" :type="tagType">{{ tagLabel }}</n-tag>
-      <span v-if="call.durationMs != null" class="duration">{{ call.durationMs }}ms</span>
+      <span v-if="call.durationMs != null" class="duration">{{ formatDurationMs(call.durationMs) }}</span>
       <Icon name="play" class="caret" :class="{ open: expanded }" />
     </div>
     <div v-if="expanded" class="tool-body">
@@ -28,6 +28,7 @@
 import { computed, ref, watch } from 'vue'
 import Icon from './Icon.vue'
 import { highlightJson } from '@/composables/useMarkdown'
+import { formatDurationMs, toolDisplayName } from '@/composables/toolPresentation'
 import type { ToolCallState } from '@/stores/conversation'
 
 const props = defineProps<{ call: ToolCallState }>()

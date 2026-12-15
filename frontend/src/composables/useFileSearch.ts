@@ -8,6 +8,9 @@ export function useFileSearch(query: Ref<string>) {
   const fileStore = useFileStore()
   const results = ref<FileEntryDTO[]>([])
   const loading = ref(false)
+  const truncated = ref(false)
+  const stopReason = ref('')
+  const error = ref('')
   let timer: ReturnType<typeof setTimeout> | undefined
   let requestId = 0
 
@@ -20,16 +23,29 @@ export function useFileSearch(query: Ref<string>) {
     if (!keyword || !conversationId || conversation?.workspaceMode === 'unbound' || conversation?.workspaceError) {
       results.value = []
       loading.value = false
+      truncated.value = false
+      stopReason.value = ''
+      error.value = ''
       return
     }
 
     loading.value = true
     timer = setTimeout(async () => {
       try {
-        const items = await FileService.SearchFiles(conversationId, keyword)
-        if (currentRequest === requestId && conversationId === conversationStore.activeId) results.value = items
+        const result = await FileService.SearchFiles(conversationId, keyword)
+        if (currentRequest === requestId && conversationId === conversationStore.activeId) {
+          results.value = result?.entries ?? []
+          truncated.value = result?.truncated ?? false
+          stopReason.value = result?.stopReason ?? ''
+          error.value = ''
+        }
       } catch {
-        if (currentRequest === requestId && conversationId === conversationStore.activeId) results.value = []
+        if (currentRequest === requestId && conversationId === conversationStore.activeId) {
+          results.value = []
+          truncated.value = false
+          stopReason.value = ''
+          error.value = '未能搜索工作区文件，请重试。'
+        }
       } finally {
         if (currentRequest === requestId) loading.value = false
       }
@@ -41,5 +57,5 @@ export function useFileSearch(query: Ref<string>) {
     requestId++
   })
 
-  return { results, loading }
+  return { results, loading, truncated, stopReason, error }
 }

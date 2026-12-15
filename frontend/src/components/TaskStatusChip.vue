@@ -71,7 +71,7 @@ function close(): void {
   font-size: var(--w-font-size-xs);
   cursor: pointer;
 }
-.task-status-chip:hover, .task-status-chip[aria-expanded='true'] { border-color: var(--w-color-primary); color: var(--w-color-primary); }
+.task-status-chip:hover, .task-status-chip[aria-expanded='true'] { border-color: var(--w-color-primary); color: var(--w-color-selected-text); }
 .task-status-chip:focus-visible { outline: 2px solid var(--w-color-primary); outline-offset: 1px; }
 .task-activity-icon { color: var(--w-color-info); transform-origin: 50% 50%; }
 .task-status-chip:hover .task-activity-icon, .task-status-chip[aria-expanded='true'] .task-activity-icon { color: var(--w-color-primary); }

@@ -13,6 +13,7 @@
         <button v-if="!historical" class="icon-button" type="button" title="刷新 Git 变更" aria-label="刷新 Git 变更"
           :disabled="store.loading" @click="refresh"><Icon name="refresh" /></button>
       </div>
+      <p class="source-note">{{ historical ? '当前显示执行时记录的差异，不会随工作区变化更新。' : '当前差异仅供查看；撤销请切换到本轮快照。' }}</p>
       <div v-if="tab.runId" class="modes" role="group" aria-label="变更范围">
         <button type="button" :aria-pressed="historical" @click="chooseScope('snapshot')">本轮快照</button>
         <button type="button" :aria-pressed="scope === 'related'" @click="chooseScope('related')">本轮文件 · 实时</button>
@@ -20,7 +21,10 @@
       </div>
     </header>
     <div ref="list" class="files" @scroll="rememberScroll">
-      <p v-if="problem" class="hint" role="alert">{{ problem }}</p>
+      <div v-if="problem" class="problem-block">
+        <p class="hint" role="alert">{{ problem }}</p>
+        <n-button v-if="workspaceError" size="tiny" :loading="rechecking" @click="onRecheck">重新核对</n-button>
+      </div>
       <p v-else-if="loading" class="hint">正在读取变更…</p>
       <p v-else-if="!historical && !store.snapshot?.available" class="hint">{{ store.snapshot?.message || '当前目录不是 Git 仓库' }}</p>
       <p v-else-if="!files.length" class="hint">{{ historical ? '该轮没有记录可审阅的文件。' : scope === 'related' ? '本轮涉及的文件当前没有 Git 变更。' : '当前工作区没有改动。' }}</p>
@@ -59,6 +63,7 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { useMessage } from 'naive-ui'
 import { useConversationStore } from '@/stores/conversation'
 import { useGitDiffStore } from '@/stores/gitdiff'
 import { useMessageOutputsStore } from '@/stores/messageOutputs'
@@ -74,7 +79,9 @@ const workspace = useWorkspaceStore()
 const conversation = useConversationStore()
 const outputs = useMessageOutputsStore()
 const store = useGitDiffStore()
+const message = useMessage()
 const list = ref<HTMLElement>()
+const rechecking = ref(false)
 const conversationId = workspace.activeConversationId ?? ''
 const scope = computed(() => tab.scope ?? 'all')
 const historical = computed(() => scope.value === 'snapshot')
@@ -108,6 +115,18 @@ function chooseScope(value: DiffTab['scope']) {
 }
 function refresh() {
   return store.load()
+}
+async function onRecheck(): Promise<void> {
+  if (rechecking.value) return
+  rechecking.value = true
+  try {
+    await conversation.recheckWorkspace()
+    if (!workspaceError.value && !historical.value) await refresh()
+  } catch (error: unknown) {
+    message.error(error instanceof Error ? error.message : '重新核对工作区失败，请重试')
+  } finally {
+    rechecking.value = false
+  }
 }
 function fileKey(file: ReviewFile) {
   return file.category + ':' + file.path
@@ -175,20 +194,23 @@ function statusLabel(status: string) {
 .review select, .modes button { padding: 5px 8px; background: var(--w-color-surface-2); border-radius: var(--w-radius-sm); font-size: var(--w-font-size-xs); }
 .review select option { background: var(--w-color-surface); }
 .source, small, .hint { color: var(--w-color-text-2); font-size: var(--w-font-size-xs); }
+.source-note { margin: 0; color: var(--w-color-text-3); font-size: var(--w-font-size-xs); }
+.problem-block { display: flex; align-items: center; gap: var(--w-space-2); padding-right: var(--w-space-3); }
+.problem-block .hint { flex: 1; }
 .live::before { content: ''; display: inline-block; width: 6px; height: 6px; background: var(--w-color-success); border-radius: 50%; margin-right: 5px; }
 .modes { gap: 4px; }
-.modes button[aria-pressed="true"] { color: var(--w-color-primary); background: var(--w-color-primary-soft); font-weight: 600; }
+.modes button[aria-pressed="true"] { color: var(--w-color-selected-text); background: var(--w-color-primary-soft); font-weight: 600; }
 .files { flex: 1; min-height: 0; overflow: auto; position: relative; overflow-anchor: none; }
 .file-head { padding-right: 8px; gap: 4px; border-bottom: 1px solid var(--w-color-border); }
 .file-head > small, .file-head .undo { flex-shrink: 0; color: var(--w-color-text-2); font-size: var(--w-font-size-xs); }
-.file-head .undo:hover { color: var(--w-color-danger); }
+.file-head .undo:hover { color: var(--w-color-danger-text); }
 .file-head:hover, .chosen .file-head { background: var(--w-color-surface-2); }
 .file-name { flex: 1; text-align: left; padding: 10px 4px 10px 10px; }
 .file-name > :not(.path) { flex-shrink: 0; }
 .path { min-width: 0; flex: 1; line-height: 1.5; }
 .path strong, .path small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .path strong { font-weight: 500; }
-.type { color: var(--w-color-primary); }
+.type { color: var(--w-color-link); }
 .icon-button { display: grid; place-items: center; width: 26px; height: 26px; border-radius: 5px; flex: none; }
 .icon-button:hover, .modes button:hover { background: var(--w-color-primary-soft); }
 .hint { padding: 12px; margin: 0; overflow-wrap: anywhere; }

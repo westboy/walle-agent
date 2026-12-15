@@ -59,6 +59,7 @@
 import { computed, onBeforeUnmount, ref, useId, useTemplateRef, watch, type ComputedRef } from 'vue'
 import { RunResultService, type RunEventDTO } from '@/api'
 import { executionDuration } from '@/composables/observabilityFormat'
+import { toolDisplayName, toolIconName } from '@/composables/toolPresentation'
 import type { SubagentState, ToolCallState } from '@/stores/conversation'
 import Icon from './Icon.vue'
 import LoadingRing from './LoadingRing.vue'
@@ -235,8 +236,8 @@ const toolSteps = computed<Step[]>(() => tools.value.map((call) => {
   const fileChange = fileWritingTools.has(call.name)
   return {
     key: `tool:${call.toolCallId}`,
-    title: fileChange ? '文件改动' : (call.name || '工具调用'),
-    icon: fileChange ? 'file-text' : 'zap',
+    title: fileChange ? '文件改动' : toolDisplayName(call.name),
+    icon: fileChange ? 'file-text' : toolIconName(call.name),
     status: stepState(call.status),
     path: displayPath(call.input),
     tool: call,
@@ -271,7 +272,7 @@ const summaryState = computed(() => {
 })
 const summaryTitle = computed(() => {
   if (summaryState.value === 'running') {
-    return hasThinking.value && !tools.value.length && !subagents.value.length ? '正在思考' : '正在执行'
+    return hasThinking.value && !tools.value.length && !subagents.value.length ? '正在思考…' : '正在处理…'
   }
   return { done: '已完成', error: '执行失败', cancelled: '已停止' }[summaryState.value]
 })
@@ -386,7 +387,7 @@ function collapseOnEscape(event: KeyboardEvent): void {
 .summary-status.error { color: var(--w-color-danger); }
 .summary-status.cancelled { color: var(--w-color-text-2); }
 .summary-status-icon { font-size: 14px; }
-.summary-failure, .step-state.error { color: var(--w-color-danger); }
+.summary-failure, .step-state.error { color: var(--w-color-danger-text); }
 .summary-time { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .disclosure-icon { font-size: 14px; flex-shrink: 0; }
 
@@ -411,7 +412,7 @@ function collapseOnEscape(event: KeyboardEvent): void {
 .step-title { font-size: var(--w-font-size); font-weight: 500; }
 .step-path { color: var(--w-color-text-3); }
 .step-state { flex-shrink: 0; white-space: nowrap; }
-.step-state.running, .step-state.pending { color: var(--w-color-info); }
+.step-state.running, .step-state.pending { color: var(--w-color-info-text); }
 
 .step-detail {
   margin: var(--w-space-1) 0 var(--w-space-2);

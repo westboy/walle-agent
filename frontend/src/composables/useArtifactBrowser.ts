@@ -1,5 +1,6 @@
 import { computed, ref, watch } from 'vue'
 import { ArtifactService } from '@/api'
+import { outputTimeLabel } from './messageOutputs'
 
 export type ArtifactBrowserItem = Awaited<ReturnType<typeof ArtifactService.ListByConversation>>[number]
 export type ArtifactBrowserDetail = NonNullable<Awaited<ReturnType<typeof ArtifactService.GetDetail>>>
@@ -25,7 +26,7 @@ export function useArtifactBrowser(options: ArtifactBrowserOptions) {
   let detailRequest = 0
 
   const versionOptions = computed(() =>
-    (detail.value?.versions ?? []).map((version) => ({ label: `v${version.version}（${version.createdAt}）`, value: version.version })),
+    (detail.value?.versions ?? []).map((version) => ({ label: `v${version.version}（${outputTimeLabel(version.createdAt)}）`, value: version.version })),
   )
   const viewingContent = computed(() =>
     detail.value?.versions.find((version) => version.version === viewingVersion.value)?.content ?? '',

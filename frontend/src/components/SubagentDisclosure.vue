@@ -53,8 +53,8 @@ const statusLabel = computed(() => props.subagent.status === 'done' ? '已完成
 .subagent-title { flex-shrink: 0; font-size: var(--w-font-size); font-weight: 500; }
 .subagent-target { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--w-color-text-3); font-size: var(--w-font-size-sm); font-weight: 400; }
 .subagent-state { flex-shrink: 0; margin-inline-start: auto; font-size: var(--w-font-size-sm); }
-.subagent-state.running { color: var(--w-color-info); }
-.subagent-state.done { color: var(--w-color-success); }
+.subagent-state.running { color: var(--w-color-info-text); }
+.subagent-state.done { color: var(--w-color-success-text); }
 .subagent-chevron { margin-left: auto; flex-shrink: 0; font-size: 14px; }
 .subagent-content { margin: var(--w-space-1) 0 var(--w-space-2) 24px; color: var(--w-color-text-2); font-size: var(--w-font-size-sm); line-height: 1.6; }
 .subagent-content p { margin: 0 0 var(--w-space-1); white-space: pre-wrap; overflow-wrap: anywhere; }

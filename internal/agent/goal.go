@@ -475,6 +475,13 @@ func (g *GoalEngine) ConfirmCriterion(ctx context.Context, goal *storage.Goal, i
 	if goal.Status != storage.GoalAwaitingReview {
 		return fmt.Errorf("目标状态为 %s，无法确认标准项", goal.Status)
 	}
+	items, err := g.goalRepo.EvidenceRepo().ListCriteria(ctx, goal.ID, goal.CriterionRevision)
+	if err != nil {
+		return err
+	}
+	if !slices.Contains(GoalCriterionActions(goal, items, itemID), "confirm") {
+		return storage.ErrGoalConflict
+	}
 	return g.goalRepo.EvidenceRepo().ConfirmCriterion(ctx, goal.ID, goal.CriterionRevision, itemID, goal.Revision)
 }
 

@@ -230,7 +230,8 @@ watch([() => props.metrics?.running, () => props.metrics?.startedAtMs], ([runnin
   align-items: center;
   justify-content: center;
   gap: 0 var(--w-space-1);
-  max-width: min(var(--w-chat-max-width), calc(100% - 2 * var(--w-space-6)));
+  width: 100%;
+  max-width: var(--w-chat-content-width);
   min-width: 0;
   margin: var(--w-space-1) auto 0;
 }

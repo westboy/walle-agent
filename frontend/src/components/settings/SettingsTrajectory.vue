@@ -1,7 +1,7 @@
 <template>
   <section class="settings-section">
     <header class="settings-section-head">
-      <h2 class="settings-section-title">数据与轨迹</h2>
+      <h2 class="settings-section-title">数据与诊断</h2>
       <p class="settings-section-desc">管理本机的执行轨迹和应用日志</p>
     </header>
     <div class="settings-section-body">
@@ -108,5 +108,5 @@ onMounted(load)
 .log-level-row { flex-wrap: wrap; }
 .log-level-row .list-row-main { flex-basis: 200px; }
 .level-select { width: 148px; }
-.level-error { color: var(--w-color-danger); font-size: var(--w-font-size-sm); }
+.level-error { color: var(--w-color-danger-text); font-size: var(--w-font-size-sm); }
 </style>

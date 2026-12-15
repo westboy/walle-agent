@@ -10,17 +10,17 @@
       <li v-for="result in results" :key="result.id">
         <button v-if="result.kind === 'file' && !result.outsideWorkspace" type="button" class="result-link" @click="openFile(result.path)">
           <Icon name="file-text" />
-          <span class="result-title">{{ result.title }}</span>
+          <span class="result-title">{{ result.title }}<small v-if="result.timeLabel" class="result-time">{{ result.timeLabel }}</small></span>
           <small>当前文件</small>
         </button>
         <div v-else-if="result.kind === 'file'" class="result-row">
           <Icon name="file-text" />
-          <span class="result-title">{{ result.title }}</span>
+          <span class="result-title">{{ result.title }}<small v-if="result.timeLabel" class="result-time">{{ result.timeLabel }}</small></span>
           <small>项目外</small>
         </div>
         <button v-else-if="result.kind === 'artifact'" type="button" class="result-link" @click="openArtifact(result)">
           <Icon name="layers" />
-          <span class="result-title">{{ result.title }}</span>
+          <span class="result-title">{{ result.title }}<small v-if="result.timeLabel" class="result-time">{{ result.timeLabel }}</small></span>
           <small>v{{ result.version }}</small>
         </button>
         <div v-else class="result-validation" :data-tone="result.tone">
@@ -107,7 +107,7 @@ function validationIcon(status: string): string {
 .task-results { padding: var(--w-space-2) var(--w-space-3); border-top: 1px solid var(--w-color-border); }
 .task-results h4 { margin: 0 0 var(--w-space-1); color: var(--w-color-text-2); font-size: var(--w-font-size-sm); font-weight: 500; }
 .result-state, .result-error { margin: 0; color: var(--w-color-text-2); font-size: var(--w-font-size-sm); }
-.result-error { display: flex; align-items: center; justify-content: space-between; gap: var(--w-space-2); color: var(--w-color-danger); }
+.result-error { display: flex; align-items: center; justify-content: space-between; gap: var(--w-space-2); color: var(--w-color-danger-text); }
 .result-list { display: grid; gap: var(--w-space-1); max-height: 132px; margin: 0; padding: 0; overflow: auto; list-style: none; }
 .result-list li { min-width: 0; }
 .result-link, .result-row, .result-validation {
@@ -126,12 +126,16 @@ function validationIcon(status: string): string {
   text-align: left;
 }
 .result-link { cursor: pointer; }
-.result-link:hover { color: var(--w-color-primary); }
+.result-link:hover { color: var(--w-color-link); }
 .result-link:focus-visible { outline: 1px solid var(--w-color-primary); outline-offset: 2px; }
-.result-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.result-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.result-time { display: block; color: var(--w-color-text-3); font-size: var(--w-font-size-xs); font-weight: 400; }
 .result-link small, .result-row small, .result-status { flex-shrink: 0; color: var(--w-color-text-3); font-size: var(--w-font-size-xs); }
-.result-validation[data-tone='success'] > .w-icon, .result-validation[data-tone='success'] .result-status { color: var(--w-color-success); }
-.result-validation[data-tone='danger'] > .w-icon, .result-validation[data-tone='danger'] .result-status { color: var(--w-color-danger); }
-.result-validation[data-tone='warning'] > .w-icon, .result-validation[data-tone='warning'] .result-status { color: var(--w-color-warning); }
+.result-validation[data-tone='success'] > .w-icon { color: var(--w-color-success); }
+.result-validation[data-tone='success'] .result-status { color: var(--w-color-success-text); }
+.result-validation[data-tone='danger'] > .w-icon { color: var(--w-color-danger); }
+.result-validation[data-tone='danger'] .result-status { color: var(--w-color-danger-text); }
+.result-validation[data-tone='warning'] > .w-icon { color: var(--w-color-warning); }
+.result-validation[data-tone='warning'] .result-status { color: var(--w-color-warning-text); }
 .result-summary { grid-column: 1 / -1; margin: 0; color: var(--w-color-text-2); font-size: var(--w-font-size-xs); overflow-wrap: anywhere; }
 </style>

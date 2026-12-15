@@ -1,6 +1,6 @@
 /* ChatView：对话与工作区共享页头，保留会话内的输入与执行状态。 */
 <template>
-  <section ref="chatViewEl" class="chat-view" :class="{ 'is-narrow': narrow, 'is-maximized': maximized }" :style="workspaceStyle">
+  <section ref="chatViewEl" class="chat-view" :class="{ 'is-narrow': narrow, 'is-maximized': maximized, 'has-minimap': minimapVisible }" :style="workspaceStyle">
     <ChatHeader
       v-if="activeId && (!isEmpty || workspaceOpen)"
       ref="chatHeaderEl"
@@ -36,14 +36,14 @@
     </ChatHeader>
 
     <div class="chat-main" :class="{ 'is-narrow': narrow }">
-      <div v-show="showChat" class="chat-column">
+      <div v-show="showChat" class="chat-column chat-reading" :data-chat-font-size="configStore.chatFontSize">
       <main ref="chatBodyEl" class="chat-body" :class="{ 'is-empty': isEmpty, 'has-messages': !isEmpty }" @click="onChatReferenceClick">
       <!-- 空态：问候 + 输入卡整体居中 -->
       <template v-if="isEmpty">
         <div class="hero">
           <WalleLogo class="hero-mark" interactive />
           <h2 class="hero-title">你好，我是 walle</h2>
-          <p class="hero-sub">本地优先的个人智能体。输入消息开始对话，输入 / 触发技能，Enter 发送。</p>
+          <p class="hero-sub">今天想做点什么？</p>
         </div>
         <PlanCard
           v-if="currentPlan"
@@ -85,7 +85,8 @@
           </template>
         </Composer>
         <div v-else class="no-provider-card">
-          还没有配置模型 Provider —— <a class="no-provider-link" @click="openSettings('provider')">去设置</a>
+          <span>还没有可用的模型。</span>
+          <n-button size="tiny" type="primary" @click="openSettings('provider')">设置模型</n-button>
         </div>
         <RunMetricsBar v-if="hasProvider && activeId" v-bind="footerMetrics" @open-context="workspaceStore.openContext" />
       </template>
@@ -99,6 +100,7 @@
           :sending="sending"
           :conversation-id="activeId"
           @task-action="onTaskAction"
+          @minimap-visibility="minimapVisible = $event"
         >
           <template #plan="{ plan }">
             <PlanCard
@@ -180,7 +182,8 @@
           </Composer>
           <RunMetricsBar v-if="hasProvider" v-bind="footerMetrics" @open-context="workspaceStore.openContext" />
           <div v-else class="no-provider-card">
-            还没有配置模型 Provider —— <a class="no-provider-link" @click="openSettings('provider')">去设置</a>
+            <span>还没有可用的模型。</span>
+            <n-button size="tiny" type="primary" @click="openSettings('provider')">设置模型</n-button>
           </div>
         </div>
       </template>
@@ -277,6 +280,7 @@ const adopting = ref(false)
 const planActing = ref(false)
 const goalActing = ref(false)
 const comparePanelEl = ref<HTMLElement>()
+const minimapVisible = ref(false)
 const chatViewEl = ref<HTMLElement>()
 const chatBodyEl = ref<HTMLElement>()
 const chatHeaderEl = ref<{ focusWorkspaceToggle: () => void }>()
@@ -845,10 +849,17 @@ onMounted(async () => {
   flex-wrap: wrap;
   align-items: center;
   gap: var(--w-space-1) var(--w-space-2);
-  color: var(--w-color-danger);
+  color: var(--w-color-danger-text);
   font-size: var(--w-font-size-sm);
 }
-.chat-view { position: relative; display: flex; flex-direction: column; height: 100%; min-width: 0; background: var(--w-chat-bg); }
+.chat-view {
+  --w-chat-track-space: 0px;
+  --w-chat-column-outer-width: calc(var(--w-chat-content-width) + var(--w-chat-gutter) + var(--w-chat-gutter) + var(--w-chat-track-space));
+  --w-chat-column-start: max(var(--w-chat-gutter), calc((100% - var(--w-chat-column-outer-width)) / 2 + var(--w-chat-gutter) + var(--w-chat-track-space)));
+  --w-chat-column-end: max(var(--w-chat-gutter), calc((100% - var(--w-chat-column-outer-width)) / 2 + var(--w-chat-gutter)));
+  position: relative; display: flex; flex-direction: column; height: 100%; min-width: 0; background: var(--w-chat-bg);
+}
+.chat-view.has-minimap { --w-chat-track-space: 40px; }
 .chat-main { flex: 1; min-height: 0; min-width: 0; display: flex; overflow: hidden; }
 .chat-column { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 .workspace-pane { width: var(--workspace-width, 460px); margin-left: var(--workspace-resizer-width); flex-shrink: 0; min-width: 0; min-height: 0; border-left: 1px solid var(--w-color-border); }
@@ -873,16 +884,17 @@ onMounted(async () => {
 /* 会话态：消息区铺满整个 chat-body，输入卡浮动覆盖，滚动条可一直到窗口底部 */
 .chat-body.has-messages .message-list-wrap { position: absolute; inset: 0; }
 .composer-dock {
-  position: absolute; left: 0; right: 0; bottom: 0;
+  position: absolute; left: 0; right: var(--w-chat-scrollbar-space); bottom: 0;
   z-index: 3;
+  padding-inline: var(--w-chat-column-start) var(--w-chat-column-end);
   padding-bottom: var(--w-space-4);
   pointer-events: none;
 }
-.composer-dock :deep(.composer) { padding-bottom: 0; }
+.composer-dock :deep(.composer) { padding: var(--w-space-3) 0 var(--w-space-4); }
 .composer-dock :deep(.composer-card) { pointer-events: auto; }
 .composer-dock :deep(.goal-status-chip), .composer-dock :deep(.task-status-chip) { pointer-events: auto; }
 /* 空态：问候 + 输入卡整体垂直居中 */
-.chat-body.is-empty { justify-content: center; padding: var(--w-space-6); gap: var(--w-space-6); }
+.chat-body.is-empty { justify-content: center; padding: var(--w-space-6) 0; padding-inline: var(--w-chat-column-start) var(--w-chat-column-end); gap: var(--w-space-6); }
 .hero {
   display: flex; flex-direction: column;
   align-items: center; justify-content: center;
@@ -896,7 +908,7 @@ onMounted(async () => {
 .hero-title { font-size: 20px; font-weight: 600; color: var(--w-color-text); }
 .hero-sub { font-size: var(--w-font-size); color: var(--w-color-text-3); max-width: 420px; line-height: var(--w-line-height); }
 .no-provider-card {
-  max-width: var(--w-chat-max-width); width: 100%; margin: 0 auto;
+  max-width: var(--w-chat-content-width); width: 100%; margin: 0 auto;
   padding: var(--w-space-4); text-align: center;
   background: var(--w-color-surface);
   border: 1px solid var(--w-color-border);
@@ -906,10 +918,9 @@ onMounted(async () => {
 .no-provider-link { color: var(--w-color-primary); cursor: pointer; text-decoration: underline; }
 .composer-dock .no-provider-card { margin-top: var(--w-space-3); pointer-events: auto; }
 .error-banner {
-  position: absolute; top: var(--w-space-2); left: 50%;
-  transform: translateX(-50%); z-index: 6;
+  position: absolute; top: var(--w-space-2); z-index: 6;
+  left: var(--w-chat-column-start); right: var(--w-chat-column-end);
   margin: 0;
-  max-width: var(--w-chat-max-width); width: calc(100% - 2 * var(--w-space-6));
   padding: var(--w-space-2) var(--w-space-3);
   background: var(--w-color-danger); color: #fff;
   font-size: var(--w-font-size-sm);
@@ -918,8 +929,8 @@ onMounted(async () => {
 
 /* 对比结果分列（M5 D6） */
 .compare-panel {
-  max-width: var(--w-chat-max-width); margin: 0 auto var(--w-space-4);
-  padding: 0 var(--w-space-6); width: 100%;
+  width: 100%;
+  margin: 0 auto var(--w-space-4);
 }
 .compare-header { display: flex; align-items: baseline; gap: var(--w-space-3); margin-bottom: var(--w-space-2); }
 .compare-title { font-size: var(--w-font-size-lg); font-weight: 600; }
@@ -939,18 +950,19 @@ onMounted(async () => {
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .col-meta {
+  font-variant-numeric: tabular-nums;
   display: flex; gap: var(--w-space-3); margin-bottom: var(--w-space-2);
   color: var(--w-color-text-3); font-size: var(--w-font-size-sm); font-family: var(--w-font-mono);
 }
 .col-body {
   flex: 1; max-height: 420px; overflow-y: auto;
-  font-size: var(--w-font-size-lg); line-height: var(--w-line-height);
+  font-size: var(--w-chat-font-size); line-height: var(--w-chat-line-height);
   word-break: break-word;
 }
 .col-error {
   margin-top: var(--w-space-2); padding: var(--w-space-2) var(--w-space-3);
   background: var(--w-color-surface-2); border-radius: var(--w-radius-sm);
-  color: var(--w-color-danger); font-size: var(--w-font-size-sm);
+  color: var(--w-color-danger-text); font-size: var(--w-font-size-sm);
 }
 .col-footer { margin-top: var(--w-space-2); display: flex; justify-content: flex-end; }
 </style>

@@ -47,6 +47,7 @@
               class="version-select"
               @update:value="onVersionChange"
             />
+            <n-button v-if="viewingRunId" size="tiny" @click="openRunSource">查看执行详情</n-button>
             <n-radio-group v-model:value="mode" size="tiny">
               <n-radio-button value="preview">预览</n-radio-button>
               <n-radio-button value="edit">编辑</n-radio-button>
@@ -90,6 +91,7 @@ import { computed } from 'vue'
 import { useMessage } from 'naive-ui'
 import { renderMarkdown } from '@/composables/useMarkdown'
 import { useArtifactBrowser, type ArtifactBrowserItem } from '@/composables/useArtifactBrowser'
+import { useWorkspaceStore } from '@/stores/workspace'
 
 const props = defineProps<{ modelValue: boolean; conversationId: string | null; embedded?: boolean; artifactId?: string | null; version?: number }>()
 const emit = defineEmits<{
@@ -98,6 +100,7 @@ const emit = defineEmits<{
 }>()
 
 const message = useMessage()
+const workspaceStore = useWorkspaceStore()
 const visible = computed({ get: () => props.modelValue, set: (v) => emit('update:modelValue', v) })
 const {
   list, loading, saving, currentId, detail, viewingVersion, mode, editContent,
@@ -110,9 +113,14 @@ const {
   onOpenArtifact: (id, title, type) => emit('open-artifact', id, title, type),
 })
 
+const viewingRunId = computed(() => detail.value?.versions.find((version) => version.version === viewingVersion.value)?.runId ?? '')
 const renderedPreview = computed(() =>
   detail.value?.artifact.type === 'markdown' ? renderMarkdown(viewingContent.value) : '',
 )
+
+function openRunSource(): void {
+  if (viewingRunId.value) workspaceStore.openRun(viewingRunId.value)
+}
 
 function onVersionChange(version: number) {
   viewingVersion.value = version
@@ -151,9 +159,9 @@ async function remove(item: ArtifactBrowserItem) {
 .a-title { font-weight: 600; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .a-ver { color: var(--w-color-text-3); font-size: var(--w-font-size-sm); font-family: var(--w-font-mono); }
 .detail { display: flex; flex-direction: column; gap: var(--w-space-2); }
-.detail-toolbar { display: flex; align-items: center; justify-content: space-between; gap: var(--w-space-2); }
+.detail-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--w-space-2); }
 .version-select { width: 220px; }
-.stale-note { color: var(--w-color-warning); font-size: var(--w-font-size-sm); }
+.stale-note { color: var(--w-color-warning-text); font-size: var(--w-font-size-sm); }
 .preview { max-height: calc(100vh - 220px); overflow-y: auto; }
 .artifacts-embedded .preview { max-height: none; }
 .code-view pre {

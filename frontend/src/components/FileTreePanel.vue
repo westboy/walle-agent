@@ -6,11 +6,23 @@
     @update:show="(value) => { if (!embedded) visible = value }"
   >
     <component :is="embedded ? 'div' : 'n-drawer-content'" v-bind="embedded ? {} : { title: '文件' }" class="file-drawer-content">
-      <div class="file-browser">
+      <div class="file-browser" :class="{ 'is-tree-collapsed': treeCollapsed }">
         <nav class="tree-pane" aria-label="工作区文件">
           <header class="pane-toolbar">
-            <span class="pane-title">工作区</span>
             <n-button
+              size="tiny"
+              quaternary
+              :title="treeCollapsed ? '展开文件树' : '收起文件树'"
+              :aria-label="treeCollapsed ? '展开文件树' : '收起文件树'"
+              :aria-expanded="!treeCollapsed"
+              aria-controls="workspace-tree"
+              @click="treeCollapsed = !treeCollapsed"
+            >
+              <template #icon><Icon :name="treeCollapsed ? 'sidebar-expand' : 'sidebar-collapse'" /></template>
+            </n-button>
+            <span v-if="!treeCollapsed" class="pane-title">工作区</span>
+            <n-button
+              v-if="!treeCollapsed"
               size="tiny"
               quaternary
               title="刷新文件列表"
@@ -23,14 +35,16 @@
             </n-button>
           </header>
 
-          <p v-if="workspaceError" class="pane-error" role="alert">
-            {{ workspaceError }}
-          </p>
-          <p v-else-if="fileStore.directoryError" class="pane-error" role="alert">
-            {{ fileStore.directoryError }}
-          </p>
+          <div id="workspace-tree" v-show="!treeCollapsed" class="tree-content">
+            <div v-if="workspaceError" class="pane-error" role="alert">
+              <p>{{ workspaceError }}</p>
+              <n-button size="tiny" :loading="rechecking" @click="onRecheck">重新核对</n-button>
+            </div>
+            <p v-else-if="fileStore.directoryError" class="pane-error" role="alert">
+              {{ fileStore.directoryError }}
+            </p>
 
-          <div class="tree-scroll" :aria-busy="treeLoading">
+            <div class="tree-scroll" :aria-busy="treeLoading">
             <div v-if="workspaceUnbound" class="state workspace-state">
               <p>尚未选择工作目录</p>
               <n-button size="tiny" type="primary" secondary :loading="bindingWorkspace" @click="chooseWorkspace">
@@ -54,9 +68,14 @@
                   <Icon :name="entryIcon(row)" />
                   <span class="item-name">{{ row.entry.name }}</span>
                   <span v-if="row.entry.isDir && fileStore.loadingDirectories.has(row.entry.path)" class="dir-status" aria-label="加载中">…</span>
+                  <span v-else-if="row.entry.isDir && fileStore.directoryListings[row.entry.path]?.truncated" class="dir-status" title="此目录还有未显示的条目">部分</span>
                 </button>
               </li>
-            </ul>
+              </ul>
+              <p v-for="listing in truncatedDirectories" :key="listing.path" class="truncate-note">
+                {{ listing.path ? `目录“${listing.path}”` : '工作区目录' }}项目较多，仅显示前 1,000 项。
+              </p>
+            </div>
           </div>
         </nav>
 
@@ -130,6 +149,8 @@ const conversationStore = useConversationStore()
 const projectStore = useProjectStore()
 const message = useMessage()
 const bindingWorkspace = ref(false)
+const rechecking = ref(false)
+const treeCollapsed = ref(false)
 const visible = computed({
   get: () => props.show,
   set: (value) => emit('update:show', value),
@@ -143,6 +164,10 @@ const workspaceError = computed(() => activeConversation.value?.workspaceError ?
 const hasRootDirectory = computed(() => fileStore.directories[''] !== undefined)
 const treeLoading = computed(() => !workspaceUnbound.value && !workspaceError.value && fileStore.loading && !hasRootDirectory.value)
 const treeEmpty = computed(() => hasRootDirectory.value && fileStore.visibleRows.length === 0)
+const truncatedDirectories = computed(() => Object.entries(fileStore.directoryListings ?? {})
+  .filter(([, listing]) => listing.truncated)
+  .map(([path]) => ({ path }))
+  .sort((left, right) => left.path.localeCompare(right.path)))
 const currentName = computed(() => {
   const path = fileStore.currentFile?.path ?? ''
   return path.split('/').filter(Boolean).pop() ?? ''
@@ -201,6 +226,19 @@ watch([visible, () => fileStore.scopeKey, () => props.path], ([show, , path]) =>
   if (!hasRootDirectory.value) void fileStore.loadDirectory()
   if (path !== undefined && fileStore.requestedPath !== path) void fileStore.revealFile(path)
 }, { immediate: true })
+
+async function onRecheck(): Promise<void> {
+  if (rechecking.value) return
+  rechecking.value = true
+  try {
+    await conversationStore.recheckWorkspace()
+    if (!activeConversation.value?.workspaceError) await fileStore.refresh()
+  } catch (error: unknown) {
+    message.error(error instanceof Error ? error.message : '重新核对工作区失败，请重试')
+  } finally {
+    rechecking.value = false
+  }
+}
 
 async function chooseWorkspace(): Promise<void> {
   const id = conversationStore.activeId
@@ -262,6 +300,7 @@ function formatSize(bytes: number): string {
   height: 100%;
   min-height: 0;
 }
+.file-browser.is-tree-collapsed { grid-template-columns: 40px minmax(0, 1fr); }
 .tree-pane {
   display: flex;
   flex-direction: column;
@@ -280,6 +319,8 @@ function formatSize(bytes: number): string {
   padding: 0 var(--w-space-3);
   border-bottom: 1px solid var(--w-color-border);
 }
+.tree-content { display: flex; flex: 1; min-height: 0; flex-direction: column; }
+.file-browser.is-tree-collapsed .pane-toolbar { justify-content: center; padding-inline: 4px; }
 .pane-title { color: var(--w-color-text-2); font-size: var(--w-font-size-sm); font-weight: 600; white-space: nowrap; }
 @container (max-width: 140px) {
   .pane-toolbar { padding-inline: var(--w-space-2); }
@@ -287,11 +328,13 @@ function formatSize(bytes: number): string {
 }
 .pane-error {
   padding: var(--w-space-2) var(--w-space-3);
-  color: var(--w-color-danger);
+  color: var(--w-color-danger-text);
   font-size: var(--w-font-size-sm);
   line-height: var(--w-line-height);
 }
+.pane-error p { margin: 0 0 var(--w-space-2); }
 .tree-scroll { flex: 1; min-height: 0; overflow: auto; padding: var(--w-space-1); }
+.truncate-note { margin: 0; padding: var(--w-space-2); color: var(--w-color-text-3); font-size: var(--w-font-size-xs); line-height: var(--w-line-height); overflow-wrap: anywhere; }
 .workspace-state { display: flex; flex-direction: column; align-items: center; gap: var(--w-space-3); text-align: center; }
 .workspace-state p { margin: 0; }
 .tree-list { list-style: none; margin: 0; padding: 0; }
@@ -312,7 +355,7 @@ function formatSize(bytes: number): string {
   cursor: pointer;
 }
 .tree-item:hover { background: var(--w-color-surface-2); color: var(--w-color-text); }
-.tree-item.is-current { background: var(--w-color-primary-soft); color: var(--w-color-primary); }
+.tree-item.is-current { background: var(--w-color-primary-soft); color: var(--w-color-selected-text); }
 .tree-item:focus-visible { outline: 2px solid var(--w-color-primary); outline-offset: -2px; }
 .tree-item .w-icon { font-size: var(--w-font-size-lg); }
 .item-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -355,7 +398,7 @@ function formatSize(bytes: number): string {
 .preview-modes label:hover span { color: var(--w-color-text); }
 .preview-modes input:checked + span {
   background: var(--w-color-surface);
-  color: var(--w-color-primary);
+  color: var(--w-color-selected-text);
   font-weight: var(--w-font-weight-semibold);
   box-shadow: 0 1px 3px color-mix(in srgb, var(--w-color-text) 12%, transparent);
 }
@@ -373,7 +416,7 @@ function formatSize(bytes: number): string {
   padding: var(--w-space-2) var(--w-space-3);
   border-radius: var(--w-radius-sm);
   background: var(--w-color-surface-2);
-  color: var(--w-color-danger);
+  color: var(--w-color-danger-text);
   font-size: var(--w-font-size-sm);
   line-height: var(--w-line-height);
 }
@@ -408,7 +451,7 @@ function formatSize(bytes: number): string {
   color: var(--w-color-text-2);
   font-size: var(--w-font-size-xs);
 }
-.truncate-note { margin: 0; color: var(--w-color-warning); font-size: var(--w-font-size-sm); }
+.truncate-note { margin: 0; color: var(--w-color-warning-text); font-size: var(--w-font-size-sm); }
 .empty-file { margin: 0; color: var(--w-color-text-3); font-size: var(--w-font-size-sm); }
 .code-preview {
   flex: 1;

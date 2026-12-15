@@ -18,7 +18,7 @@ export function taskStatusLabel(status: string): string {
     case 'waiting_approval': return '运行中'
     case 'awaiting_plan':
     case 'needs_review':
-    case 'awaiting_acceptance': return '需处理'
+    case 'awaiting_acceptance': return '待处理'
     case 'ready': return '已暂停'
     case 'completed': return '已完成'
     case 'ended': return '已结束'
@@ -37,7 +37,7 @@ export function taskDisplayStatus(task: ConversationTaskDTO): string {
     case 'fix_configuration':
     case 'await_plan':
     case 'await_acceptance':
-    case 'view_goal': return '需处理'
+    case 'view_goal': return '待处理'
     default: return taskStatusLabel(task.status)
   }
 }
@@ -51,7 +51,7 @@ export type TaskHeaderStatus = {
 export function taskHeaderStatus(task: ConversationTaskDTO): TaskHeaderStatus {
   const label = taskDisplayStatus(task)
   if (task.recovery.kind === 'active') return { label, type: 'info', active: true }
-  if (label === '需处理') return { label, type: 'warning', active: false }
+  if (label === '待处理') return { label, type: 'warning', active: false }
   if (task.status === 'completed') return { label, type: 'success', active: false }
   return { label, type: 'default', active: false }
 }
@@ -59,7 +59,7 @@ export function taskHeaderStatus(task: ConversationTaskDTO): TaskHeaderStatus {
 export function taskPrimaryLabel(task: ConversationTaskDTO): string {
   switch (task.recovery.primaryAction) {
     case 'continue': return '继续'
-    case 'review': return '处理阻塞'
+    case 'review': return '核对操作结果'
     case 'recheck': return '重新核对'
     case 'open_settings': return '检查模型配置'
     case 'view_run': return '查看执行'
@@ -72,10 +72,11 @@ export function taskPrimaryLabel(task: ConversationTaskDTO): string {
 export function taskDescription(task: ConversationTaskDTO): string {
   switch (task.recovery.kind) {
     case 'continue_work':
-      return runPauseReason(task.recovery.reasonCode)
+      return runPauseReason(task.recovery.reasonCode) ||
+        (task.recovery.allowedActions.includes('continue') ? '进度已保留，可以继续执行。' : '')
     case 'finish_result':
       return runPauseReason(task.recovery.reasonCode) ||
-        (task.recovery.reasonCode ? '' : '工作项已完成，尚未确认最终结果。自动续作已暂停。')
+        (task.recovery.reasonCode ? '' : '工作项已完成，尚未确认最终结果。已暂停自动执行。')
     case 'review_operations':
       return '有操作结果无法确认，需要先处理。'
     case 'recheck_workspace':
@@ -119,7 +120,7 @@ export function taskDecisionActions(task: ConversationTaskDTO): TaskAction[] {
 export function runPauseReason(code?: string): string {
   switch (code) {
     case 'iteration_limit': return '本轮已达到执行上限。'
-    case 'no_progress': return '连续多次调用相同工具，结果没有变化。'
+    case 'no_progress': return '多次调用同一工具后结果没有变化，已暂停任务。'
     default: return ''
   }
 }
@@ -144,15 +145,15 @@ export function taskStopReasonLabel(reason: string): string {
 
 export function taskFailureDescription(code: string): string {
   switch (code) {
-    case 'context_window_exceeded': return '模型上下文空间不足，请缩小读取范围或精简输入后继续。'
+    case 'context_window_exceeded': return '内容超出模型的上下文限制，请精简输入或缩小读取范围。'
     case 'context_compression_failed': return '上下文整理失败，已保留进度。请检查模型配置后继续。'
     case 'budget_exhausted': return '本次执行预算已用尽。'
-    case 'provider_auth': return 'API Key 无效或未配置，请检查模型 Provider。'
-    case 'provider_quota': return '账户余额或额度不足，请检查 Provider 账户。'
+    case 'provider_auth': return '无法验证 API 密钥，请检查模型配置。'
+    case 'provider_quota': return '模型账户余额或可用额度不足，请检查账户。'
     case 'provider_invalid_request': return '模型请求参数无效，请检查模型配置。'
     case 'model_not_found': return '模型不存在，请检查模型配置。'
-    case 'provider_rate_limit': return '请求被限流，请稍后重试。'
-    case 'provider_timeout': return '模型请求超时，请重试。'
+    case 'provider_rate_limit': return '请求过于频繁，请稍后重试。'
+    case 'provider_timeout': return '等待模型回复超时，请重试。'
     case 'provider_network': return '模型服务连接失败，请检查网络后重试。'
     case 'provider_server': return '模型服务暂时不可用，请稍后重试。'
     case 'tool_failed': return '工具执行失败，请查看失败步骤后决定是否继续。'

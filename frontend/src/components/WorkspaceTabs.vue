@@ -158,7 +158,7 @@ async function closeTab(id: string): Promise<void> {
 }
 
 .tab-wrap:hover { background: var(--w-color-surface-2); }
-.tab-wrap.active { background: var(--w-color-primary-soft); color: var(--w-color-primary); }
+.tab-wrap.active { background: var(--w-color-primary-soft); color: var(--w-color-selected-text); }
 
 .workspace-tab, .tab-close, .workspace-action {
   border: 0;

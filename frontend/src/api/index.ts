@@ -62,6 +62,8 @@ export {
   type MCPTemplate,
   type PresetDTO,
   type FileEntryDTO,
+  type FileListResultDTO,
+  type FileSearchResultDTO,
   type FileContentDTO,
   type GitChangeDTO,
   type GitChangesDTO,

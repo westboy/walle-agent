@@ -67,7 +67,7 @@ func TestGoalDecisionIncludesOnlyReferencedGeneralEvidence(t *testing.T) {
 	items := []storage.GoalCriterionItem{{ID: "a", Text: "报告", Required: true, Verification: "artifact", Status: "satisfied"}}
 	judgment := storage.GoalJudgment{Items: []storage.GoalJudgedItem{{ID: "a", Status: "satisfied", EvidenceRefs: []string{"selected"}, Reason: "已保存报告"}}}
 	evidence := []storage.GoalEvidence{{ID: "other", Kind: "file"}, {ID: "selected", Kind: "artifact", Summary: "artifact-1", Revision: 3}, {ID: "user", Kind: "user_confirmation", CriterionID: "a"}}
-	got := projectGoalCriteria(items, evidence, &judgment)
+	got := projectGoalCriteria(nil, items, evidence, &judgment)
 	if len(got) != 1 || got[0].Reason != "已保存报告" || len(got[0].Evidence) != 2 || got[0].Evidence[0].Summary != "artifact-1" || got[0].Evidence[0].Revision != 3 {
 		t.Fatal(got)
 	}
@@ -107,7 +107,13 @@ func TestGoalReviewCannotFinishBeforeRequiredItem(t *testing.T) {
 	if err := f.service.Confirm(conv, goal.ID, rev); err == nil {
 		t.Fatal("待完成必需项被整体确认")
 	}
-	if err := repo.UpdateCriterionStatus(t.Context(), goal.ID, 1, "criterion-1", "unknown"); err != nil {
+	set, err := repo.GetCriterionSet(t.Context(), goal.ID, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	set.Items[0].Status = "unknown"
+	set.Items[0].Verification = "manual"
+	if err := repo.SaveCriterionSet(t.Context(), *set); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.service.Confirm(conv, goal.ID, rev); err == nil {

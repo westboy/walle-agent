@@ -20,12 +20,12 @@
         <n-select v-model:value="template" :options="templateOptions" placeholder="自定义" @update:value="applyTemplate" />
       </label>
       <div v-else class="account-id">账号 ID <code>{{ account.id }}</code></div>
-      <label class="wide">Base URL
+      <label class="wide">接口地址
         <n-input v-model:value="form.baseUrl" placeholder="https://api.example.com/v1" />
       </label>
-      <label class="wide">API Key
+      <label class="wide">API 密钥
         <n-input v-model:value="form.apiKey" type="password" show-password-on="click" autocomplete="off"
-          :placeholder="account?.hasKey ? '已保存在系统钥匙串，留空保持不变' : '保存到系统钥匙串，本地免密端点可留空'" />
+          :placeholder="account?.hasKey ? '已保存在系统安全存储，留空保持不变' : '保存到系统安全存储，本地免密端点可留空'" />
       </label>
     </div>
     <div class="toolbar">
@@ -139,7 +139,7 @@ function setEfforts(row: ModelDraft, values: string[]) {
 
 async function save() {
   if (!form.name.trim() || !form.baseUrl.trim()) {
-    error.value = '请填写供应商名称和 Base URL'
+    error.value = '请填写供应商名称和接口地址'
     return
   }
   saving.value = true
@@ -162,7 +162,7 @@ async function save() {
 header { position: sticky; top: calc(-1 * var(--w-space-6)); background: var(--w-color-surface); padding-block: var(--w-space-2); z-index: 2; }
 .spacer { flex: 1; }
 .muted, code { color: var(--w-color-text-3); font-size: var(--w-font-size-xs); }
-.error { font-size: var(--w-font-size-sm); color: var(--w-color-danger); }
+.error { font-size: var(--w-font-size-sm); color: var(--w-color-danger-text); }
 .fields { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: var(--w-space-3); }
 .fields label, .account-id { display: grid; align-content: start; gap: var(--w-space-1); font-size: var(--w-font-size-sm); color: var(--w-color-text-2); }
 .account-id code { font-family: var(--w-font-mono); overflow-wrap: anywhere; }

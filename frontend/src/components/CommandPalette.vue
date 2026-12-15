@@ -27,6 +27,8 @@
       </div>
 
       <p v-if="fileLoading" class="palette-loading">正在搜索工作区文件…</p>
+      <p v-else-if="fileError" class="palette-loading" role="alert">{{ fileError }}</p>
+      <p v-else-if="fileTruncated" class="palette-loading">{{ fileTruncationLabel }}</p>
       <div v-if="filteredGroups.length" class="palette-list">
         <template v-for="group in filteredGroups" :key="group.name">
           <div class="palette-group">{{ group.name }}</div>
@@ -45,7 +47,7 @@
           </button>
         </template>
       </div>
-      <p v-else class="palette-empty">没有匹配的结果</p>
+      <p v-else-if="!fileLoading && !fileError && !fileTruncated" class="palette-empty">没有匹配的结果</p>
 
       <footer class="palette-foot">
         <span><kbd>↑</kbd><kbd>↓</kbd> 选择</span>
@@ -71,7 +73,10 @@ const { visible, close } = useCommandPalette()
 const router = useRouter()
 const { request: requestFilePreview } = useFilePreview()
 const query = ref('')
-const { results: fileResults, loading: fileLoading } = useFileSearch(query)
+const { results: fileResults, loading: fileLoading, truncated: fileTruncated, stopReason: fileStopReason, error: fileError } = useFileSearch(query)
+const fileTruncationLabel = computed(() => fileStopReason.value === 'visit_limit'
+  ? '搜索已达到访问上限，结果可能不完整。请缩小搜索范围。'
+  : '结果较多，仅显示前 50 个文件。请缩小搜索范围。')
 const activeIndex = ref(0)
 const inputEl = ref<HTMLInputElement>()
 
@@ -182,11 +187,11 @@ function run(item: PaletteAction) {
   font-family: inherit; font-size: var(--w-font-size);
   color: var(--w-color-text-2); text-align: left;
 }
-.palette-item.active { background: var(--w-color-primary-soft); color: var(--w-color-primary); }
+.palette-item.active { background: var(--w-color-primary-soft); color: var(--w-color-selected-text); }
 .item-icon { font-size: var(--w-icon-size); flex-shrink: 0; }
 .item-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .item-hint { color: var(--w-color-text-3); font-size: var(--w-font-size-sm); flex-shrink: 0; }
-.palette-item.active .item-hint { color: var(--w-color-primary); opacity: 0.7; }
+.palette-item.active .item-hint { color: var(--w-color-selected-text); }
 .palette-loading {
   padding: var(--w-space-2) var(--w-space-4);
   color: var(--w-color-text-3); font-size: var(--w-font-size-sm);

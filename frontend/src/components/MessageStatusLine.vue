@@ -19,7 +19,7 @@ const props = defineProps<{
 }>()
 
 const title = computed(() => {
-  if (props.state === 'running') return props.thinkingOnly ? '正在思考' : '正在执行'
+  if (props.state === 'running') return props.thinkingOnly ? '正在思考…' : '正在处理…'
   return { done: '已完成', error: '执行失败', cancelled: '已停止' }[props.state]
 })
 const icon = computed(() => ({

@@ -11,7 +11,7 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
-::selection { background: var(--w-color-primary-soft); }
+::selection { background: var(--w-color-selection-bg); color: var(--w-color-selection-text); }
 
 /* 细滚动条（桌面密度） */
 ::-webkit-scrollbar { width: 8px; height: 8px; }
@@ -76,7 +76,7 @@ body {
   text-align: left; font-family: inherit;
 }
 .settings-nav-item:hover { background: var(--w-color-surface-2); color: var(--w-color-text); }
-.settings-nav-item.active { background: var(--w-color-primary-soft); color: var(--w-color-primary); }
+.settings-nav-item.active { background: var(--w-color-primary-soft); color: var(--w-color-selected-text); }
 .settings-nav-item .w-icon { font-size: var(--w-icon-size); }
 .settings-nav-group {
   font-size: var(--w-font-size-sm); font-weight: var(--w-font-weight-semibold); letter-spacing: 0.06em;
@@ -97,7 +97,6 @@ body {
   --w-hl-keyword: #A626A4;
   --w-hl-string: #50A14F;
   --w-hl-number: #986801;
-  --w-hl-comment: #A0A1A7;
   --w-hl-function: #4078F2;
   --w-hl-type: #C18401;
   --w-hl-variable: #E45649;
@@ -107,7 +106,6 @@ body {
   --w-hl-keyword: #C678DD;
   --w-hl-string: #98C379;
   --w-hl-number: #D19A66;
-  --w-hl-comment: #7F848E;
   --w-hl-function: #61AFEF;
   --w-hl-type: #E5C07B;
   --w-hl-variable: #E06C75;
@@ -129,7 +127,7 @@ body {
 .markdown-body h1 { font-size: var(--w-font-size-lg); }
 .markdown-body h2 { font-size: var(--w-font-size-lg); }
 .markdown-body h3, .markdown-body h4 { font-size: var(--w-font-size-lg); }
-.markdown-body a { color: var(--w-color-primary); }
+.markdown-body a { color: var(--w-color-link); text-decoration: underline; text-underline-offset: 2px; }
 .markdown-body blockquote {
   margin: 0 0 var(--w-space-2);
   padding: var(--w-space-1) var(--w-space-3);
@@ -146,6 +144,14 @@ body {
   border-radius: var(--w-radius-sm);
   padding: 1px 5px;
 }
+
+/* 聊天专用排版在容器上切换，产物预览继续使用上面的全局 Markdown 样式。 */
+.chat-reading .markdown-body { font-size: var(--w-chat-font-size); line-height: var(--w-chat-line-height); }
+.chat-reading .markdown-body h1 { font-size: var(--w-chat-h1-size); line-height: var(--w-chat-h1-line-height); }
+.chat-reading .markdown-body h2 { font-size: var(--w-chat-h2-size); line-height: var(--w-chat-h2-line-height); }
+.chat-reading .markdown-body h3 { font-size: var(--w-chat-h3-size); line-height: var(--w-chat-h3-line-height); }
+.chat-reading .markdown-body h4 { font-size: var(--w-chat-h4-size); line-height: var(--w-chat-h3-line-height); }
+.chat-reading .w-code-block pre { line-height: 21px; }
 
 /* ---- 代码块：头部（语言 + 复制）+ 高亮区 ---- */
 .w-code-block {
@@ -199,6 +205,6 @@ body {
 .hljs-type, .hljs-title.class_, .hljs-class .hljs-title, .hljs-built_in { color: var(--w-hl-type); }
 .hljs-variable, .hljs-template-variable, .hljs-attr, .hljs-attribute, .hljs-params { color: var(--w-hl-variable); }
 .hljs-tag { color: var(--w-hl-variable); }
-.hljs-deletion { color: var(--w-color-danger); }
+.hljs-deletion { color: var(--w-color-danger-text); }
 .hljs-emphasis { font-style: italic; }
 .hljs-strong { font-weight: 600; }

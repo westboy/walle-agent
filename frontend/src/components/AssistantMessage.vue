@@ -67,7 +67,7 @@
       v-if="ordered && message.status === 'streaming'"
       class="running-indicator"
       role="status"
-      :aria-label="thinkingOnly ? '正在思考' : '正在执行'"
+      :aria-label="thinkingOnly ? '正在思考…' : '正在处理…'"
     >
       <LoadingRing />
       <span class="running-label">运行中</span>
@@ -282,7 +282,7 @@ const activeToolCall = computed(() => toolList.value.find((call) => call.status 
   toolList.value.find((call) => call.status === 'pending'))
 const runningTitle = computed(() => activeToolCall.value
   ? runningActivityLabel(activeToolCall.value.name, activeToolCall.value.input)
-  : liveThinkingText.value || thinkingOnly.value ? '正在思考' : '正在执行')
+  : liveThinkingText.value || thinkingOnly.value ? '正在思考…' : '正在处理…')
 const allowLiveToolDetails = computed(() => !fullAccessStore.runs.some((run) => run.runId === props.message.runId))
 const showStreamStatus = computed(() => props.message.status === 'streaming' && !ordered.value && !executionVisible.value)
 const showStreamSkeleton = computed(() => props.message.status === 'streaming' && !hasText.value &&
@@ -394,7 +394,7 @@ async function copyText() {
 }
 .status.streaming .loading-ring { color: var(--w-color-info); }
 .status.cancelled { color: var(--w-color-text-2); }
-.status.error { color: var(--w-color-danger); }
+.status.error { color: var(--w-color-danger-text); }
 .message-actions {
   margin-top: var(--w-space-2);
   display: flex;
@@ -408,10 +408,11 @@ async function copyText() {
   color: var(--w-color-text-2);
   font-size: var(--w-font-size-sm);
   font-family: var(--w-font-mono);
+  font-variant-numeric: tabular-nums;
 }
 .message-actions :deep(.n-button) { min-width: 28px; min-height: 28px; color: var(--w-color-text-2); }
 .message-actions :deep(.w-icon) { font-size: 15px; }
-.message-actions :deep(.n-button:hover:not(:disabled)) { color: var(--w-color-primary); }
+.message-actions :deep(.n-button:hover:not(:disabled)) { color: var(--w-color-link); }
 .message-actions :deep(.n-button:disabled) { opacity: 0.35; }
 .content { font-size: var(--w-font-size-lg); line-height: var(--w-line-height); }
 .stream-spinner { margin-left: var(--w-space-1); color: var(--w-color-primary); vertical-align: text-bottom; }
@@ -466,10 +467,11 @@ async function copyText() {
   display: flex;
   align-items: center;
   gap: var(--w-space-2);
-  color: var(--w-color-danger);
+  color: var(--w-color-danger-text);
   font-size: var(--w-font-size);
 }
 .error-icon {
+  color: var(--w-color-danger);
   display: inline-flex;
   align-items: center;
   justify-content: center;

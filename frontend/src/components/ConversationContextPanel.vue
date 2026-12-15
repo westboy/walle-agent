@@ -338,7 +338,7 @@ function historyRoleLabel(role: string): string {
 .context-section h3 { margin-bottom: var(--w-space-2); font-size: var(--w-font-size); }
 .context-section h3[tabindex] { width: fit-content; outline: none; border-radius: var(--w-radius-sm); }
 .context-section h3:focus-visible { outline: 1px solid var(--w-color-primary); outline-offset: 2px; }
-.context-notice { padding: var(--w-space-2) 0; color: var(--w-color-danger); font-size: var(--w-font-size-sm); }
+.context-notice { padding: var(--w-space-2) 0; color: var(--w-color-danger-text); font-size: var(--w-font-size-sm); }
 .context-occupancy { margin-top: var(--w-space-2); font-variant-numeric: tabular-nums; }
 .context-meter { flex-basis: 100%; height: 5px; overflow: hidden; border-radius: 999px; background: var(--w-color-surface-2); }
 .context-meter span { display: block; height: 100%; background: var(--w-color-primary); }
@@ -353,13 +353,13 @@ function historyRoleLabel(role: string): string {
 .context-sources li span { color: var(--w-color-text-2); }
 .context-link, .context-filters button {
   min-height: 24px; padding: var(--w-space-1) var(--w-space-2); border: 0; border-radius: var(--w-radius-sm);
-  background: transparent; color: var(--w-color-primary); font: inherit; text-align: left; cursor: pointer;
+  background: transparent; color: var(--w-color-link); font: inherit; text-align: left; cursor: pointer;
 }
 .context-link:hover, .context-filters button:hover { background: var(--w-color-surface-2); }
 .context-link:focus-visible, .context-filters button:focus-visible { outline: 1px solid var(--w-color-primary); outline-offset: -1px; }
 .context-filters, .context-pagination { display: flex; flex-wrap: wrap; align-items: center; gap: var(--w-space-1); font-size: var(--w-font-size-sm); }
 .context-filters button { color: var(--w-color-text-2); }
-.context-filters button[aria-pressed='true'] { background: var(--w-color-primary-soft); color: var(--w-color-primary); }
+.context-filters button[aria-pressed='true'] { background: var(--w-color-primary-soft); color: var(--w-color-selected-text); }
 .context-history { padding: 0; margin: var(--w-space-2) 0; list-style: none; }
 .context-history li { padding: var(--w-space-2) 0; border-bottom: 1px solid var(--w-color-border); }
 .context-history p { margin: var(--w-space-1) 0; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; white-space: pre-wrap; }

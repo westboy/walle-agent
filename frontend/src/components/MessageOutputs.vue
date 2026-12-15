@@ -9,7 +9,7 @@
     <header>
       <button type="button" class="fold" :aria-expanded="!folded" @click="folded = !folded">
         <Icon :name="folded ? 'chevron-right' : 'chevron-down'" />
-        已写入 {{ changes.length }} 个文件
+        {{ changeSummaryLabel }}
       </button>
       <DiffCount v-if="total" v-bind="total" />
       <button v-if="canUndo" type="button" class="undo" @click="emit('undo')">撤销本轮</button>
@@ -93,6 +93,9 @@ const changes = computed(() => props.items.filter((item): item is Extract<Messag
   !!props.runId && item.kind === 'file' && isReviewFile(item.file)))
 const outputs = computed(() => props.items.filter(item => item.kind === 'artifact' || !props.runId || !isReviewFile(item.file)))
 const visibleFiles = computed(() => expanded.value ? changes.value : changes.value.slice(0, 5))
+const changeSummaryLabel = computed(() => changes.value.every(({ file }) => hasPatch(file))
+  ? `新增/修改 ${changes.value.length} 个文件`
+  : `已写入 ${changes.value.length} 个文件`)
 const selected = computed(() => {
   const tab = workspaceStore.activeTab
   return workspaceStore.open && tab?.kind === 'diff' && tab.runId === props.runId ? tab.path : ''
@@ -130,12 +133,12 @@ function open(item: MessageOutputItem): void {
 .change-summary button { border: 0; background: transparent; color: inherit; cursor: pointer; font: inherit; font-size: var(--w-font-size-sm); text-align: left; padding: 4px 0; }
 .change-summary button:focus-visible { outline: 2px solid var(--w-color-primary); outline-offset: -2px; }
 .change-summary .fold { font-weight: 600; }
-.change-summary .open-changes, .change-summary .more { margin-left: auto; color: var(--w-color-primary); }
+.change-summary .open-changes, .change-summary .more { margin-left: auto; color: var(--w-color-link); }
 .change-summary .undo, .message-outputs .undo { margin-left: auto; color: var(--w-color-text-2); background: transparent; border: 0; white-space: nowrap; font-size: var(--w-font-size-sm); cursor: pointer; }
-.change-summary .undo:hover, .message-outputs .undo:hover { color: var(--w-color-danger); }
+.change-summary .undo:hover, .message-outputs .undo:hover { color: var(--w-color-danger-text); }
 .change-summary .undo + .open-changes { margin-left: var(--w-space-1); }
 .undo-note { margin: 0; padding: var(--w-space-2) var(--w-space-3); color: var(--w-color-text-2); font-size: var(--w-font-size-sm); }
-.change-file .blocked { color: var(--w-color-warning); }
+.change-file .blocked { color: var(--w-color-warning-text); }
 .delivery, .undo-exports { display: flex; align-items: center; gap: var(--w-space-2); min-width: 0; }
 .delivery .message-output { min-width: 0; }
 .change-summary .more { margin-right: auto; }
@@ -179,11 +182,11 @@ function open(item: MessageOutputItem): void {
 .output-title { overflow: hidden; color: var(--w-color-text); font-size: var(--w-font-size); font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
 .output-meta { color: var(--w-color-text-3); font-size: var(--w-font-size-sm); }
 .output-open { color: var(--w-color-text-3); font-size: 16px; }
-.message-output:hover .output-open { color: var(--w-color-primary); }
+.message-output:hover .output-open { color: var(--w-color-link); }
 .message-output.is-disabled { cursor: default; }
 .is-disabled .output-icon { background: var(--w-color-surface-2); color: var(--w-color-text-3); }
 .output-note { flex-shrink: 0; color: var(--w-color-text-3); font-size: var(--w-font-size-sm); }
 .message-outputs-error { display: flex; align-items: center; gap: var(--w-space-2); margin-top: var(--w-space-3); color: var(--w-color-text-2); font-size: var(--w-font-size-sm); }
-.message-outputs-error button { padding: 2px 4px; border: 0; border-radius: var(--w-radius-sm); background: transparent; color: var(--w-color-primary); font: inherit; cursor: pointer; }
+.message-outputs-error button { padding: 2px 4px; border: 0; border-radius: var(--w-radius-sm); background: transparent; color: var(--w-color-link); font: inherit; cursor: pointer; }
 .message-outputs-error button:focus-visible { outline: 1px solid var(--w-color-primary); outline-offset: 2px; }
 </style>

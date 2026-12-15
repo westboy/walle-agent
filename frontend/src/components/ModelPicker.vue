@@ -131,13 +131,13 @@ h4 { padding: var(--w-space-2); font-weight: var(--w-font-weight-medium); }
 .choice { width: 100%; text-align: left; padding: var(--w-space-2); }
 .choice span { flex: 1; }
 .choice:disabled { opacity: .6; cursor: not-allowed; }
-.choice[aria-pressed=true] { background: var(--w-color-primary-soft); color: var(--w-color-primary); }
+.choice[aria-pressed=true] { background: var(--w-color-primary-soft); color: var(--w-color-selected-text); }
 .empty { text-align: center; padding: var(--w-space-4); }
 .reasoning { padding: var(--w-space-3) var(--w-space-4); border-top: 1px solid var(--w-color-border); }
-.level-head strong { margin-left: auto; color: var(--w-color-primary); }
+.level-head strong { margin-left: auto; color: var(--w-color-selected-text); }
 .reset { display: grid; place-items: center; padding: 4px; }
 input[type=range] { width: 100%; accent-color: var(--w-color-primary); cursor: pointer; margin: var(--w-space-2) 0 0; }
 .labels { justify-content: space-between; margin-inline: -6px; }
 .labels button { min-width: 28px; padding: 4px 0; }
-.labels button[aria-pressed=true], .labels button:hover { color: var(--w-color-primary); }
+.labels button[aria-pressed=true], .labels button:hover { color: var(--w-color-selected-text); }
 </style>
