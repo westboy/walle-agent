@@ -16,6 +16,8 @@ import (
 
 	"github.com/cloudwego/eino/components/model"
 	"github.com/cloudwego/eino/schema"
+
+	"go.uber.org/zap"
 )
 
 // slowModel 后台任务模型：直接返回结果（多轮由调用方驱动）。
@@ -82,7 +84,7 @@ func setupTaskMgr(t *testing.T, shared *slowModel) (*Manager, *storage.TaskRepo,
 			return shared, nil
 		},
 	})
-	mgr := NewManager(engine, storage.NewTaskRepo(db), convRepo, msgRepo, bus, nil)
+	mgr := NewManager(engine, storage.NewTaskRepo(db), convRepo, msgRepo, bus, zap.NewNop(), nil)
 
 	conv := &storage.Conversation{Title: "t", ModelID: agent.MakeModelRef("p", "m")}
 	if err := convRepo.Create(context.Background(), conv); err != nil {

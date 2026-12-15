@@ -8,7 +8,6 @@ import (
 	"context"
 	"embed"
 	"fmt"
-	"log"
 	"os"
 	"os/signal"
 	"syscall"
@@ -24,7 +23,7 @@ func main() {
 	defer stop()
 	if err := run(ctx); err != nil {
 		app.PresentStartupError(err)
-		log.Fatal(err)
+		os.Exit(1)
 	}
 }
 
@@ -33,11 +32,6 @@ func run(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("[walle] init app: %w", err)
 	}
-	defer func() {
-		if err := walleApp.Close(); err != nil {
-			log.Printf("[walle] close app: %v", err)
-		}
-	}()
-
+	// RunWithContext 在所有返回路径统一等待停机。
 	return walleApp.RunWithContext(ctx)
 }

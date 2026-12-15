@@ -9,6 +9,8 @@ import (
 
 	"walle-agent/internal/provider"
 	"walle-agent/internal/storage"
+
+	"go.uber.org/zap"
 )
 
 // fakeEmbedder 词袋嵌入：维度=词表大小，文本命中某词对应位记 1。
@@ -67,7 +69,7 @@ func newTestStoreWithDB(t *testing.T, factory EmbedderFactory) (*Store, *storage
 		storage.NewChunkRepo(db),
 		storage.NewRAGRepo(db),
 		nil,
-		factory,
+		zap.NewNop(), factory,
 	), db
 }
 

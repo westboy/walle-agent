@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/subtle"
 	"fmt"
-	"log"
 	"math/rand"
 	"sort"
 	"strings"
@@ -16,6 +15,8 @@ import (
 	"walle-agent/internal/secret"
 	"walle-agent/internal/storage"
 	"walle-agent/internal/task"
+
+	"go.uber.org/zap"
 )
 
 // maxIMConcurrent 单个 open_id 的并发 IM 任务上限（设计 §3.6 防滥用）。
@@ -49,8 +50,8 @@ type Deps struct {
 	NewListener func(deps ListenerDeps) FeishuListener
 	// NewCode 生成 6 位配对码；缺省随机数字。
 	NewCode func() string
-	// Logf 日志出口；缺省 log.Printf（日志禁打印 Webhook 全串与密钥）。
-	Logf func(format string, args ...any)
+	// Logger 只记录受控元数据，省略外部地址、消息和用户标识。
+	Logger *zap.Logger
 }
 
 // imTask 一次 IM 下发的任务记录（结果回推路由与 status/list/cancel 用）。
@@ -88,8 +89,8 @@ func New(deps Deps) *Manager {
 	if deps.NewCode == nil {
 		deps.NewCode = NewBindCode
 	}
-	if deps.Logf == nil {
-		deps.Logf = log.Printf
+	if deps.Logger == nil {
+		deps.Logger = zap.NewNop()
 	}
 	return &Manager{
 		deps:        deps,
@@ -162,6 +163,12 @@ func (m *Manager) Reload(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("list inbound channels: %w", err)
 	}
+	var unavailable int
+	defer func() {
+		if unavailable > 0 {
+			m.deps.Logger.Warn("remote.channel_config_unavailable", zap.Int("count", unavailable))
+		}
+	}()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.stopped {
@@ -174,10 +181,16 @@ func (m *Manager) Reload(ctx context.Context) error {
 		if _, ok := m.listeners[ch.ID]; ok {
 			continue
 		}
+		value, err := secret.GetIMSecret(ch.ID)
+		if err != nil {
+			unavailable++
+			value = ""
+		}
 		listener := m.deps.NewListener(ListenerDeps{
+			Logger:    m.deps.Logger,
 			ChannelID: ch.ID,
 			AppID:     ch.AppID,
-			AppSecret: m.channelSecret(ch.ID),
+			AppSecret: value,
 			OnMessage: func(openID, text string) string {
 				return m.HandleInbound(ch.ID, openID, text)
 			},
@@ -218,7 +231,9 @@ func (m *Manager) runListener(listener FeishuListener, channelID string) {
 		ctx = context.Background()
 	}
 	if err := listener.Start(ctx); err != nil {
-		m.logf("[remote] feishu channel %s listener stopped: %v", channelID, err)
+		if ctx.Err() == nil {
+			m.deps.Logger.Warn("remote.listener_stopped", zap.String("channel_id", channelID), zap.String("error_type", fmt.Sprintf("%T", err)))
+		}
 		m.mu.Lock()
 		if cur, ok := m.listeners[channelID]; ok && cur == listener {
 			delete(m.listeners, channelID)
@@ -274,7 +289,7 @@ func (m *Manager) cmdBind(ctx context.Context, ch *storage.IMChannel, openID, co
 		return "配对码无效，请检查 walle 设置页显示的配对码"
 	}
 	if err := m.deps.Bindings.Bind(ctx, ch.ID, openID); err != nil {
-		m.logf("[remote] bind channel %s open_id: %v", ch.ID, err)
+		m.deps.Logger.Warn("remote.bind_failed", zap.String("channel_id", ch.ID), zap.String("error_type", fmt.Sprintf("%T", err)))
 		return "绑定失败，请稍后重试"
 	}
 	return "绑定成功，可以下发任务了。发送 help 查看指令。"
@@ -302,12 +317,12 @@ func (m *Manager) cmdRun(ctx context.Context, ch *storage.IMChannel, openID, pro
 		Archived: true,
 	}
 	if err := m.deps.ConvRepo.Create(ctx, conv); err != nil {
-		m.logf("[remote] create im conversation: %v", err)
+		m.deps.Logger.Warn("remote.conversation_failed", zap.String("error_type", fmt.Sprintf("%T", err)))
 		return "任务创建失败：无法建立任务对话"
 	}
 	t, err := m.deps.Dispatcher.RunBackground(ctx, conv.ID, prompt, modelRef, "")
 	if err != nil {
-		m.logf("[remote] dispatch task: %v", err)
+		m.deps.Logger.Warn("remote.dispatch_failed", zap.String("conversation_id", conv.ID), zap.String("error_type", fmt.Sprintf("%T", err)))
 		return "任务创建失败，请稍后重试"
 	}
 
@@ -397,7 +412,7 @@ func (m *Manager) cmdCancel(ctx context.Context, openID, idOrPrefix string) stri
 		return fmt.Sprintf("任务 %s 已结束（%s），无需取消", shortID(t.ID), statusLabelCN(t.Status))
 	}
 	if err := m.deps.Dispatcher.Cancel(ctx, taskID); err != nil {
-		m.logf("[remote] cancel task %s: %v", taskID, err)
+		m.deps.Logger.Warn("remote.cancel_failed", zap.String("task_id", taskID), zap.String("error_type", fmt.Sprintf("%T", err)))
 		return "取消失败，请稍后重试"
 	}
 	return fmt.Sprintf("已取消任务 %s", shortID(t.ID))
@@ -501,7 +516,7 @@ func (m *Manager) pushResult(notify task.TaskNotify) {
 
 	channels, err := m.deps.Channels.ListEnabledOutbound(context.Background())
 	if err != nil {
-		m.logf("[remote] list outbound channels: %v", err)
+		m.deps.Logger.Warn("remote.channels_failed", zap.String("error_type", fmt.Sprintf("%T", err)))
 		return
 	}
 	if len(channels) == 0 {
@@ -515,22 +530,10 @@ func (m *Manager) pushResult(notify task.TaskNotify) {
 		ch := channels[i]
 		if err := m.outbound.SendText(ctx, &ch, text); err != nil {
 			// 日志只带渠道 ID，禁打印 Webhook 全串（§10.1）。
-			m.logf("[remote] push result to channel %s failed: %v", ch.ID, err)
+			m.deps.Logger.Warn("remote.push_failed", zap.String("channel_id", ch.ID), zap.String("task_id", notify.TaskID), zap.String("error_type", fmt.Sprintf("%T", err)))
 		}
 	}
 }
-
-// channelSecret 读取渠道密钥（飞书 App Secret / 加签 secret）；未设置返回空串。
-func (m *Manager) channelSecret(channelID string) string {
-	v, err := secret.GetIMSecret(channelID)
-	if err != nil {
-		m.logf("[remote] read channel %s secret: %v", channelID, err)
-		return ""
-	}
-	return v
-}
-
-func (m *Manager) logf(format string, args ...any) { m.deps.Logf(format, args...) }
 
 // shortID 取任务 ID 前 8 位（IM 内展示用；输入仍接受全量 ID）。
 func shortID(id string) string {

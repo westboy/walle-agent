@@ -245,7 +245,7 @@ func (s *CompareService) runSlot(ctx context.Context, slot CompareSlot, prompt s
 	slot.InputTokens = result.InputTokens
 	slot.OutputTokens = result.OutputTokens
 	if result.Err != nil {
-		slot.Error = result.Err.Error()
+		slot.Error = fmt.Sprintf("%s · %s", slot.ModelRef, result.PublicError())
 	}
 	if result.Status == storage.StatusDone {
 		slot.Answer = result.Text

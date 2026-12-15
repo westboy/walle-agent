@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+
+	"github.com/cloudwego/eino-ext/components/model/openai"
 )
 
 // ErrorCode is a stable machine-readable provider failure category.
@@ -71,8 +73,12 @@ func ClassifyError(err error) error {
 	return &ClassifiedError{Code: code, Message: text, Retryable: retryable, Err: err}
 }
 
-// StatusCode extracts an HTTP status code when the wrapped provider error exposes one.
+// StatusCode 从错误链提取 HTTP 状态。兼容旧调用方，未知时返回 200，诊断只采纳明确的错误码。
 func StatusCode(err error) int {
+	var apiErr *openai.APIError
+	if errors.As(err, &apiErr) && apiErr.HTTPStatusCode > 0 {
+		return apiErr.HTTPStatusCode
+	}
 	var status interface{ StatusCode() int }
 	if errors.As(err, &status) {
 		return status.StatusCode()

@@ -3,7 +3,6 @@ package task
 import (
 	"context"
 	"fmt"
-	"log"
 	"strings"
 	"sync"
 	"time"
@@ -11,6 +10,8 @@ import (
 	"walle-agent/internal/storage"
 
 	cron "github.com/robfig/cron/v3"
+
+	"go.uber.org/zap"
 )
 
 const (
@@ -50,6 +51,12 @@ func NewScheduler(manager *Manager, taskRepo *storage.TaskRepo, convRepo *storag
 
 // Start 恢复生效的周期计划、尚未触发的一次性计划及闲时巡检。
 func (s *Scheduler) Start(ctx context.Context) error {
+	var invalid []string
+	defer func() {
+		for _, id := range invalid {
+			s.manager.logger.Warn("scheduler.invalid_cron", zap.String("task_id", id))
+		}
+	}()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.stopped || s.ctx != nil {
@@ -70,7 +77,7 @@ func (s *Scheduler) Start(ctx context.Context) error {
 		case storage.TaskCron:
 			schedule, err := cron.ParseStandard(plan.ScheduleCron)
 			if err != nil {
-				log.Printf("[scheduler] restore cron task %s failed: %v", plan.ID, err)
+				invalid = append(invalid, plan.ID)
 				continue
 			}
 			s.registerCron(plan.ID, schedule)
@@ -223,7 +230,7 @@ func (s *Scheduler) idleLoop(ctx context.Context) {
 			}
 			tasks, err := s.taskRepo.List(ctx, storage.TaskIdle)
 			if err != nil {
-				log.Printf("[scheduler] list idle tasks: %v", err)
+				s.manager.logger.Warn("scheduler.idle_list_failed", zap.String("error_type", fmt.Sprintf("%T", err)))
 				continue
 			}
 			for _, plan := range tasks {

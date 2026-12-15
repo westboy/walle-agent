@@ -1,7 +1,6 @@
 package secret
 
 import (
-	"log"
 	"os"
 	"sync"
 
@@ -61,7 +60,6 @@ func SetProviderKey(providerID, apiKey string) error {
 	if err := keyringSet(serviceName, "provider/"+providerID, apiKey); err != nil {
 		return err
 	}
-	log.Printf("[secret] api key stored for provider %s", providerID)
 	return nil
 }
 

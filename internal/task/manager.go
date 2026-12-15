@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
 	"strings"
 	"sync"
 	"time"
@@ -15,6 +14,8 @@ import (
 	"walle-agent/internal/events"
 	"walle-agent/internal/lifecycle"
 	"walle-agent/internal/storage"
+
+	"go.uber.org/zap"
 )
 
 // Notifier 系统通知回调（main.go 注入 Wails 通知能力）。
@@ -38,6 +39,7 @@ type scheduleTrigger struct {
 // Manager 后台任务管理器：把 Agent Run 包装为可追踪的后台任务，
 // 完成时落结果摘要并发系统通知。
 type Manager struct {
+	logger    *zap.Logger
 	engine    *agent.Engine
 	taskRepo  *storage.TaskRepo
 	convRepo  *storage.ConversationRepo
@@ -49,12 +51,12 @@ type Manager struct {
 }
 
 // NewManager 创建任务管理器。notify 为空时只发应用内事件。
-func NewManager(engine *agent.Engine, taskRepo *storage.TaskRepo, convRepo *storage.ConversationRepo, msgRepo *storage.MessageRepo, bus *eventbus.Bus, notify Notifier, managers ...*lifecycle.Manager) *Manager {
+func NewManager(engine *agent.Engine, taskRepo *storage.TaskRepo, convRepo *storage.ConversationRepo, msgRepo *storage.MessageRepo, bus *eventbus.Bus, logger *zap.Logger, notify Notifier, managers ...*lifecycle.Manager) *Manager {
 	var manager *lifecycle.Manager
 	if len(managers) > 0 {
 		manager = managers[0]
 	}
-	return &Manager{engine: engine, taskRepo: taskRepo, convRepo: convRepo, msgRepo: msgRepo, bus: bus, notify: notify, lifecycle: manager}
+	return &Manager{logger: logger, engine: engine, taskRepo: taskRepo, convRepo: convRepo, msgRepo: msgRepo, bus: bus, notify: notify, lifecycle: manager}
 }
 
 func (m *Manager) begin(ctx context.Context) (*lifecycle.Operation, error) {
@@ -150,7 +152,7 @@ func (m *Manager) runTask(ctx context.Context, id, modelRef string, trigger *sch
 	op, err := m.begin(ctx)
 	if err != nil {
 		if !errors.Is(err, lifecycle.ErrStopping) {
-			log.Printf("[task] begin operation: %v", err)
+			m.logger.Warn("task.start_failed", zap.String("task_id", id), zap.String("error_type", fmt.Sprintf("%T", err)))
 		}
 		return
 	}
@@ -167,7 +169,7 @@ func (m *Manager) runTaskWithOperation(op *lifecycle.Operation, id, modelRef str
 			summary := "任务无法启动，请检查目标对话和模型配置"
 			m.complete(finishCtx, task, storage.TaskError, summary)
 		} else if !errors.Is(err, storage.ErrNotFound) && !errors.Is(err, context.Canceled) {
-			log.Printf("[task] claim task %s: %v", id, err)
+			m.logger.Warn("task.claim_failed", zap.String("task_id", id), zap.String("error_type", fmt.Sprintf("%T", err)))
 		}
 		return
 	}
@@ -211,7 +213,7 @@ func (m *Manager) runTaskWithOperation(op *lifecycle.Operation, id, modelRef str
 func (m *Manager) complete(ctx context.Context, task *storage.Task, status, summary string) {
 	updated, err := m.taskRepo.CompleteRun(ctx, task.ID, task.RunID, status, summary)
 	if err != nil {
-		log.Printf("[task] complete task %s: %v", task.ID, err)
+		m.logger.Error("task.finalize_failed", zap.String("task_id", task.ID), zap.String("run_id", task.RunID), zap.String("error_type", fmt.Sprintf("%T", err)))
 		return
 	}
 	if updated {

@@ -11,6 +11,7 @@ import (
 
 	"github.com/cloudwego/eino/adk"
 	"github.com/cloudwego/eino/schema"
+	"go.uber.org/zap"
 )
 
 type runUsageObservation struct {
@@ -27,7 +28,7 @@ func (usageLogicalMiddleware) BeforeModelRewriteState(ctx context.Context, state
 	return provider.WithLogicalModelRequest(ctx), state, nil
 }
 
-func (e *Engine) beginUsageObservation(ctx, finish context.Context, runID, modelRef, endpoint string) (context.Context, *runUsageObservation) {
+func (e *Engine) beginUsageObservation(ctx, finish context.Context, runID, modelRef, endpoint string, logger *zap.Logger) (context.Context, *runUsageObservation) {
 	if e.usageRepo == nil || e.runRepo == nil || e.registry == nil || e.modelFactory != nil {
 		return ctx, nil
 	}
@@ -42,7 +43,14 @@ func (e *Engine) beginUsageObservation(ctx, finish context.Context, runID, model
 			}
 			return observed.compression.Load().(string)
 		},
-		Committed:        e.onUsageCommitted,
+		Committed: func(attempt *storage.UsageAttempt) {
+			if e.onUsageCommitted != nil {
+				e.onUsageCommitted(attempt)
+			}
+			if attempt != nil && logger != nil && logger.Core().Enabled(zap.DebugLevel) {
+				logger.Debug("model.attempt", zap.String("logical_request_id", attempt.LogicalRequestID), zap.String("request_id", attempt.ID), zap.String("purpose", attempt.Purpose), zap.String("state", attempt.State), zap.String("model", logModel(attempt.Model)))
+			}
+		},
 		PersistenceError: func(error) { observed.failed.Store(true) },
 		CanDispatch: func() error {
 			if observed.failed.Load() {
@@ -100,7 +108,7 @@ func (e *Engine) prepareFailoverHistory(ctx context.Context, providerID, modelID
 	return prepared
 }
 
-func (e *Engine) observeRunUsage(ctx, finish context.Context, runID string, options RunOptions, providerID, modelID string) (context.Context, *runUsageObservation) {
+func (e *Engine) observeRunUsage(ctx, finish context.Context, runID string, options RunOptions, providerID, modelID string, logger *zap.Logger) (context.Context, *runUsageObservation) {
 	var route, ref string
 	if options.PinModel {
 		ref = MakeModelRef(providerID, modelID)
@@ -111,7 +119,7 @@ func (e *Engine) observeRunUsage(ctx, finish context.Context, runID string, opti
 			route = options.attachment.endpoint
 		}
 	}
-	return e.beginUsageObservation(ctx, finish, runID, ref, route)
+	return e.beginUsageObservation(ctx, finish, runID, ref, route, logger)
 }
 
 func runUsageMetrics(start time.Time, firstReply *int64) *storage.RunUsageMetricsInput {

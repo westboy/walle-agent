@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"strings"
 	"sync"
 	"time"
@@ -19,6 +18,8 @@ import (
 	"walle-agent/internal/storage"
 	"walle-agent/internal/tools"
 	"walle-agent/internal/workspace"
+
+	"go.uber.org/zap"
 )
 
 var (
@@ -69,6 +70,7 @@ type PlanRunDTO struct {
 
 // PlanService 编排计划生成、细化、确认、实施与取消。
 type PlanService struct {
+	logger       *zap.Logger
 	engine       *agent.Engine
 	planRepo     *storage.PlanRepo
 	runRepo      *storage.RunRepo
@@ -83,12 +85,12 @@ type PlanService struct {
 }
 
 // NewPlanService 创建 PlanService。
-func NewPlanService(engine *agent.Engine, planRepo *storage.PlanRepo, runRepo *storage.RunRepo, convRepo *storage.ConversationRepo, resolver *workspace.Resolver, toolReg *tools.Registry, providerRepo *storage.ProviderRepo, bus *eventbus.Bus, managers ...*lifecycle.Manager) *PlanService {
+func NewPlanService(engine *agent.Engine, planRepo *storage.PlanRepo, runRepo *storage.RunRepo, convRepo *storage.ConversationRepo, resolver *workspace.Resolver, toolReg *tools.Registry, providerRepo *storage.ProviderRepo, bus *eventbus.Bus, logger *zap.Logger, managers ...*lifecycle.Manager) *PlanService {
 	var manager *lifecycle.Manager
 	if len(managers) > 0 {
 		manager = managers[0]
 	}
-	return &PlanService{engine: engine, planRepo: planRepo, runRepo: runRepo, convRepo: convRepo, resolver: resolver, toolReg: toolReg, providerRepo: providerRepo, bus: bus, lifecycle: manager}
+	return &PlanService{logger: logger, engine: engine, planRepo: planRepo, runRepo: runRepo, convRepo: convRepo, resolver: resolver, toolReg: toolReg, providerRepo: providerRepo, bus: bus, lifecycle: manager}
 }
 
 // GeneratePlan 在原会话启动一次只读计划生成。
@@ -473,7 +475,7 @@ func (s *PlanService) runImplementation(op *lifecycle.Operation, runCtx context.
 	if op.Context.Err() != nil {
 		interrupted, err := s.runRepo.MarkInterrupted(finishCtx, runID, chain.ConversationID, "application stopped during implementation")
 		if err != nil {
-			log.Printf("[plan] could not reconcile implementation %s during shutdown: %v", runID, err)
+			s.logger.Error("plan.shutdown_reconcile_failed", zap.String("run_id", runID), zap.String("plan_id", planID), zap.String("error_type", fmt.Sprintf("%T", err)))
 			return
 		}
 		if interrupted {
@@ -495,7 +497,7 @@ func (s *PlanService) finishPendingImplementation(op *lifecycle.Operation, planI
 		updated, err = s.planRepo.FailPendingImplementation(ctx, planID, version, runID, conversationID, reason)
 	}
 	if err != nil {
-		log.Printf("[plan] could not finalize unstarted implementation %s: %v", runID, err)
+		s.logger.Error("plan.claim_finalize_failed", zap.String("run_id", runID), zap.String("plan_id", planID), zap.String("error_type", fmt.Sprintf("%T", err)))
 		if s.bus != nil {
 			s.bus.Publish("chat:event", events.StreamEvent{
 				ConversationID: conversationID, RunID: runID, Type: events.EventError,
@@ -851,13 +853,13 @@ func (s *PlanService) reportPlanPersistenceError(ctx context.Context, planID, ru
 	if cause == nil {
 		return
 	}
-	log.Printf("[plan] could not finalize plan %s: %v", planID, cause)
+	s.logger.Error("plan.finalize_failed", zap.String("plan_id", planID), zap.String("run_id", runID), zap.String("error_type", fmt.Sprintf("%T", cause)))
 	conversationID := ""
 	if chain, err := s.planRepo.Get(ctx, planID); err == nil {
 		conversationID = chain.ConversationID
 		if chain.Status == storage.PlanConfirmed {
 			if _, err := s.planRepo.RecoverConfirmedFromRuns(ctx); err != nil {
-				log.Printf("[plan] could not reconcile confirmed plan %s: %v", planID, err)
+				s.logger.Error("plan.reconcile_failed", zap.String("plan_id", planID), zap.String("run_id", runID), zap.String("error_type", fmt.Sprintf("%T", err)))
 			} else {
 				s.emitPlanChanged(ctx, planID)
 			}
@@ -867,7 +869,7 @@ func (s *PlanService) reportPlanPersistenceError(ctx context.Context, planID, ru
 		s.bus.Publish("chat:event", events.StreamEvent{
 			ConversationID: conversationID, RunID: runID, Type: events.EventError,
 			Payload: events.ErrorPayload{
-				Code: "plan_finalize_failed", Message: fmt.Sprintf("计划状态保存失败：%v", cause),
+				Code: "plan_finalize_failed", Message: "计划状态保存失败，请检查本地存储。",
 				Retryable: true, FailureCode: string(storage.RunFailureInternal),
 			},
 			Timestamp: time.Now().UnixMilli(),

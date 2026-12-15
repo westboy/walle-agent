@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"log"
 	"strings"
 
 	"walle-agent/internal/tools"
@@ -47,7 +46,6 @@ func NewFileRead(workspace string) (tool.InvokableTool, error) {
 		data, err := target.ReadFile(ctx, target.Relative)
 		if err := tools.ObserveWorkspaceFile(ctx, target.Relative, data, err); err != nil {
 			if errors.Is(err, fs.ErrNotExist) {
-				log.Printf("[file_read] missing path=%s", strings.ReplaceAll(target.Relative, "\\", "/"))
 				return "", &fileReadNotFoundError{path: target.DisplayPath(target.Relative), err: err}
 			}
 			return "", fmt.Errorf("read file: %w", err)

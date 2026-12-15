@@ -22,6 +22,13 @@ export function Enabled(): $CancellablePromise<boolean> {
 }
 
 /**
+ * GetLogLevel 返回本次启动中所有应用日志共用的级别。
+ */
+export function GetLogLevel(): $CancellablePromise<string> {
+    return $Call.ByID(2234204229);
+}
+
+/**
  * GetRunEvents 回放指定 Run 的全部事件。
  */
 export function GetRunEvents(runID: string): $CancellablePromise<$models.RunEventDTO[]> {
@@ -40,10 +47,24 @@ export function ListRunIDs(limit: number): $CancellablePromise<string[]> {
 }
 
 /**
+ * OpenLogDirectory 仅打开本实例已有的日志目录，不接受前端路径或打开方式。
+ */
+export function OpenLogDirectory(): $CancellablePromise<void> {
+    return $Call.ByID(3817128202);
+}
+
+/**
  * SetEnabled 开关轨迹落盘（下一次事件生效）。
  */
 export function SetEnabled(enabled: boolean): $CancellablePromise<void> {
     return $Call.ByID(1493221142, enabled);
+}
+
+/**
+ * SetLogLevel 即时切换当前实例的级别，独立于轨迹开关，不保存到数据库。
+ */
+export function SetLogLevel(value: string): $CancellablePromise<void> {
+    return $Call.ByID(2969862849, value);
 }
 
 // Private type creation functions

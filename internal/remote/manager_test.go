@@ -16,6 +16,9 @@ import (
 	"walle-agent/internal/events"
 	"walle-agent/internal/storage"
 	"walle-agent/internal/task"
+
+	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 )
 
 // fakeListener 记录启停并暴露 OnMessage，供测试直连模拟飞书 inbound 消息。
@@ -127,7 +130,6 @@ func newTestManager(t *testing.T) (*Manager, *fakeDispatcher, map[string]*fakeLi
 			return fl
 		},
 		NewCode: func() string { return "654321" },
-		Logf:    func(format string, args ...any) { t.Logf("[remote] "+format, args...) },
 	})
 	return m, disp, listeners, srv, map[string]any{
 		"channels": channels, "bindings": bindings, "convRepo": convRepo,
@@ -301,6 +303,28 @@ func TestHandleInboundStatusListCancel(t *testing.T) {
 	// 已取消后再 cancel 应提示已结束。
 	if reply := m.HandleInbound("feishu-inbound", "ou_a", "cancel imtask01"); !strings.Contains(reply, "已结束") {
 		t.Fatalf("expected terminal hint, got %q", reply)
+	}
+}
+
+func TestWebhookFailureLogOmitsExternalValues(t *testing.T) {
+	m, _, _, _, deps := newTestManager(t)
+	core, logs := observer.New(zap.DebugLevel)
+	m.deps.Logger = zap.New(core)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `{"errcode":1,"errmsg":"private-response"}`)
+	}))
+	defer server.Close()
+	channel := seedChannel(t, m, deps, storage.IMPlatformWecom, storage.IMDirectionOut, server.URL+"/private-path?token=private-token")
+	m.tasks["t"] = &imTask{TaskID: "t", OpenID: "private-user", Prompt: "private-prompt"}
+	m.pushResult(task.TaskNotify{TaskID: "t", Status: storage.TaskDone, Summary: "private-summary"})
+	rows := logs.All()
+	if len(rows) != 1 || rows[0].Message != "remote.push_failed" || rows[0].Level != zap.WarnLevel {
+		t.Fatal(rows)
+	}
+	fields := rows[0].ContextMap()
+	if len(fields) != 3 || fields["channel_id"] != channel.ID || fields["task_id"] != "t" || fields["error_type"] == nil ||
+		strings.Contains(fmt.Sprint(fields), "private-") || strings.Contains(fmt.Sprint(fields), server.URL) {
+		t.Fatal("unexpected webhook diagnostic fields")
 	}
 }
 

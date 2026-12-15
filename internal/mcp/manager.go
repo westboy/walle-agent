@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"sync"
 	"time"
 
@@ -22,6 +21,8 @@ import (
 
 	"github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/schema"
+
+	"go.uber.org/zap"
 )
 
 // ToolPrefix MCP 工具命名空间前缀。
@@ -43,6 +44,7 @@ type ServerConn struct {
 
 // Manager MCP Host 管理器。
 type Manager struct {
+	logger  *zap.Logger
 	repo    *storage.MCPServerRepo
 	toolReg ToolRegistrar
 
@@ -51,8 +53,8 @@ type Manager struct {
 }
 
 // NewManager 创建管理器。
-func NewManager(repo *storage.MCPServerRepo, toolReg ToolRegistrar) *Manager {
-	return &Manager{repo: repo, toolReg: toolReg, conns: make(map[string]*ServerConn)}
+func NewManager(repo *storage.MCPServerRepo, toolReg ToolRegistrar, logger *zap.Logger) *Manager {
+	return &Manager{logger: logger, repo: repo, toolReg: toolReg, conns: make(map[string]*ServerConn)}
 }
 
 // Start 连接全部启用的 Server（启动时调用）。
@@ -67,7 +69,7 @@ func (m *Manager) Start(ctx context.Context) error {
 			continue
 		}
 		if err := m.Connect(ctx, &s); err != nil {
-			log.Printf("[mcp] connect %s failed: %v", s.Name, err)
+			m.logger.Warn("mcp.connect_failed", zap.String("server_id", s.ID), zap.String("error_type", fmt.Sprintf("%T", err)))
 			m.repo.UpdateStatus(ctx, s.ID, "error", err.Error(), 0)
 		}
 	}
@@ -136,7 +138,7 @@ func (m *Manager) Connect(ctx context.Context, s *storage.MCPServer) error {
 	m.mu.Unlock()
 
 	m.repo.UpdateStatus(ctx, s.ID, "connected", "", len(conn.Tools))
-	log.Printf("[mcp] server %s connected: %d tools", s.Name, len(conn.Tools))
+	m.logger.Info("mcp.connected", zap.String("server_id", s.ID), zap.Int("tool_count", len(conn.Tools)))
 	return nil
 }
 

@@ -1,8 +1,6 @@
 package secret
 
 import (
-	"log"
-
 	"github.com/zalando/go-keyring"
 )
 
@@ -12,7 +10,6 @@ func SetIMSecret(channelID, secret string) error {
 	if err := keyringSet(serviceName, "im/"+channelID, secret); err != nil {
 		return err
 	}
-	log.Printf("[secret] im secret stored for channel %s", channelID)
 	return nil
 }
 

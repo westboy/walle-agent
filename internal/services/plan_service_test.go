@@ -24,6 +24,8 @@ import (
 	"github.com/cloudwego/eino/components/model"
 	"github.com/cloudwego/eino/components/tool/utils"
 	"github.com/cloudwego/eino/schema"
+
+	"go.uber.org/zap"
 )
 
 func testTaskPolicy() storage.TaskPolicy {
@@ -196,7 +198,7 @@ func newPlanServiceFixture(t *testing.T, fakeModel *planServiceModel) *planServi
 		Resolver:     workspace.NewResolver(convRepo, t.TempDir()),
 		ModelFactory: func(string, string) (model.ToolCallingChatModel, error) { return fakeModel, nil },
 	})
-	service := NewPlanService(engine, planRepo, runRepo, convRepo, workspace.NewResolver(convRepo, t.TempDir()), toolReg, providerRepo, bus)
+	service := NewPlanService(engine, planRepo, runRepo, convRepo, workspace.NewResolver(convRepo, t.TempDir()), toolReg, providerRepo, bus, zap.NewNop())
 	return &planServiceFixture{service: service, engine: engine, db: db, planRepo: planRepo, runRepo: runRepo, msgRepo: msgRepo, bus: bus, model: fakeModel, workspace: workspaceDir, conversation: conversation, resolver: workspace.NewResolver(convRepo, t.TempDir()), toolReg: toolReg, providerRepo: providerRepo}
 }
 

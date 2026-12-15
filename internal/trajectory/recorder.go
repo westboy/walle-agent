@@ -4,17 +4,20 @@ package trajectory
 import (
 	"context"
 	"encoding/json"
-	"log"
+	"fmt"
 	"sync"
 	"sync/atomic"
 
 	"walle-agent/internal/eventbus"
 	"walle-agent/internal/events"
 	"walle-agent/internal/storage"
+
+	"go.uber.org/zap"
 )
 
 // Recorder 订阅事件总线并记录运行轨迹。
 type Recorder struct {
+	logger   *zap.Logger
 	trajRepo *storage.TrajectoryRepo
 
 	enabled atomic.Bool // 内存级开关（启动时从 settings 读，运行期可切）
@@ -26,8 +29,8 @@ type Recorder struct {
 }
 
 // NewRecorder 创建记录器；enabled 缺省 true。
-func NewRecorder(trajRepo *storage.TrajectoryRepo, enabled bool) *Recorder {
-	r := &Recorder{trajRepo: trajRepo}
+func NewRecorder(trajRepo *storage.TrajectoryRepo, enabled bool, logger *zap.Logger) *Recorder {
+	r := &Recorder{logger: logger, trajRepo: trajRepo}
 	r.enabled.Store(enabled)
 	return r
 }
@@ -97,6 +100,7 @@ func (r *Recorder) record(ev events.StreamEvent) {
 
 	payload, err := json.Marshal(ev.Payload)
 	if err != nil {
+		r.logger.Warn("trajectory.encode_failed", zap.String("run_id", ev.RunID), zap.Int64("seq", ev.Seq), zap.String("error_type", fmt.Sprintf("%T", err)))
 		payload = []byte("{}")
 	}
 
@@ -106,6 +110,6 @@ func (r *Recorder) record(ev events.StreamEvent) {
 		Type:    string(ev.Type),
 		Payload: payload,
 	}); err != nil {
-		log.Printf("[trajectory] append failed: %v", err)
+		r.logger.Error("trajectory.append_failed", zap.String("run_id", ev.RunID), zap.Int64("seq", ev.Seq), zap.String("error_type", fmt.Sprintf("%T", err)))
 	}
 }

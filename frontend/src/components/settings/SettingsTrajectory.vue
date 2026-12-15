@@ -1,19 +1,41 @@
-/* SettingsTrajectory：数据与轨迹设置节。
- * 轨迹开关在启动时由 internal/app 读取，故标注重启后生效。 */
 <template>
   <section class="settings-section">
     <header class="settings-section-head">
       <h2 class="settings-section-title">数据与轨迹</h2>
-      <p class="settings-section-desc">轨迹记录在下次启动时生效</p>
+      <p class="settings-section-desc">管理本机的执行轨迹和应用日志</p>
     </header>
     <div class="settings-section-body">
       <div class="list-rows">
         <div class="list-row">
           <div class="list-row-main">
-            <div class="list-row-title">运行轨迹记录</div>
-            <div class="list-row-sub">记录每次运行的完整事件流，便于回放与审计</div>
+            <div class="list-row-title" id="trajectory-label">运行轨迹记录</div>
+            <div class="list-row-sub">记录可回放的执行事件。更改后重启生效。</div>
           </div>
-          <n-switch v-model:value="trajectoryEnabled" />
+          <n-button v-if="trajectoryFailed" size="small" @click="loadTrajectory">重试</n-button>
+          <n-switch
+            v-else :value="trajectoryEnabled" aria-labelledby="trajectory-label"
+            :loading="trajectoryBusy" @update:value="saveTrajectory"
+          />
+        </div>
+        <div class="list-row log-level-row">
+          <div class="list-row-main">
+            <div id="log-level-label" class="list-row-title">应用日志级别</div>
+            <div id="log-level-info" class="list-row-sub">即时生效，仅限本次运行。排查问题时可选 DEBUG。</div>
+            <div v-if="error" class="level-error" role="alert">{{ error }}</div>
+          </div>
+          <n-button v-if="!level && error" size="small" @click="load">重试</n-button>
+          <n-select
+            v-else class="level-select" size="small" aria-labelledby="log-level-label"
+            aria-describedby="log-level-info" placeholder="读取中…" :options="levelOptions"
+            :value="level" :loading="busy" :disabled="busy || !level" @update:value="change"
+          />
+        </div>
+        <div class="list-row">
+          <div class="list-row-main">
+            <div class="list-row-title">日志文件</div>
+            <div class="list-row-sub">使用诊断编号在 walle.log 或历史归档中查找记录。</div>
+          </div>
+          <n-button size="small" secondary :loading="openingLogs" @click="openLogDirectory">打开日志目录</n-button>
         </div>
       </div>
     </div>
@@ -21,28 +43,70 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, ref, watch } from 'vue'
+import { onMounted, ref } from 'vue'
 import { useMessage } from 'naive-ui'
-import { ConfigService } from '@/api'
+import { ConfigService, TrajectoryService } from '@/api'
+import { useSessionLogLevel } from '@/composables/useSessionLogLevel'
 
 const message = useMessage()
-const trajectoryEnabled = ref(true)
-// 加载完成前不触发回写
-const trajLoaded = ref(false)
+const openingLogs = ref(false)
 
-async function loadTrajectory() {
-  const v = await ConfigService.GetSetting('trajectory.enabled')
-  trajectoryEnabled.value = v !== '0'
-  trajLoaded.value = true
+async function openLogDirectory() {
+  openingLogs.value = true
+  try {
+    await TrajectoryService.OpenLogDirectory()
+  } catch {
+    message.error('无法打开日志目录，请确认目录存在且可访问。')
+  } finally {
+    openingLogs.value = false
+  }
 }
 
-watch(trajectoryEnabled, async (v) => {
-  if (!trajLoaded.value) return
-  await ConfigService.SetSetting('trajectory.enabled', v ? '1' : '0')
-  message.info('轨迹设置已保存，重启后生效')
-})
+const { level, busy, error, load, change } = useSessionLogLevel()
+const levelOptions = [
+  { label: 'DEBUG · 调试', value: 'debug' },
+  { label: 'INFO · 信息', value: 'info' },
+  { label: 'WARN · 警告', value: 'warn' },
+  { label: 'ERROR · 错误', value: 'error' },
+]
 
-onMounted(() => {
-  void loadTrajectory()
-})
+const trajectoryEnabled = ref(true)
+const trajectoryBusy = ref(false)
+const trajectoryFailed = ref(false)
+
+async function loadTrajectory() {
+  trajectoryBusy.value = true
+  trajectoryFailed.value = false
+  try {
+    trajectoryEnabled.value = (await ConfigService.GetSetting('trajectory.enabled')) !== '0'
+  } catch {
+    trajectoryFailed.value = true
+    message.error('读取轨迹设置失败')
+  } finally {
+    trajectoryBusy.value = false
+  }
+}
+
+async function saveTrajectory(enabled: boolean) {
+  trajectoryBusy.value = true
+  try {
+    await ConfigService.SetSetting('trajectory.enabled', enabled ? '1' : '0')
+    trajectoryEnabled.value = enabled
+    message.info('轨迹设置已保存，重启后生效')
+  } catch {
+    message.error('保存轨迹设置失败')
+  } finally {
+    trajectoryBusy.value = false
+  }
+}
+
+onMounted(loadTrajectory)
+onMounted(load)
 </script>
+
+<style scoped>
+.log-level-row { flex-wrap: wrap; }
+.log-level-row .list-row-main { flex-basis: 200px; }
+.level-select { width: 148px; }
+.level-error { color: var(--w-color-danger); font-size: var(--w-font-size-sm); }
+</style>

@@ -254,7 +254,7 @@ func TestFallbackCompressionMetersAuthorizedSummaryAndKeepsToolPairs(t *testing.
 		t.Fatal(err)
 	}
 	engine := NewEngine(EngineDeps{Bus: bus, Registry: registry, RunRepo: runs, UsageRepo: usage, Settings: settings})
-	scope, observed := engine.beginUsageObservation(ctx, ctx, prepared.Run.ID, "", "")
+	scope, observed := engine.beginUsageObservation(ctx, ctx, prepared.Run.ID, "", "", engine.logger)
 	firstSystem := schema.SystemMessage("fixed-system-marker one")
 	secondSystem := schema.SystemMessage("fixed-system-marker two")
 	request := schema.AssistantMessage("执行读取", []schema.ToolCall{{ID: "keep-call", Type: "function", Function: schema.FunctionCall{Name: "file_read", Arguments: `{}`}}})

@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log"
 	"strings"
 
 	lark "github.com/larksuite/oapi-sdk-go/v3"
@@ -12,6 +11,8 @@ import (
 	larkdispatcher "github.com/larksuite/oapi-sdk-go/v3/event/dispatcher"
 	larkim "github.com/larksuite/oapi-sdk-go/v3/service/im/v1"
 	larkws "github.com/larksuite/oapi-sdk-go/v3/ws"
+
+	"go.uber.org/zap"
 )
 
 // FeishuListener 飞书事件订阅长连接 inbound 监听器（SDK 主动出站，无需公网落地）。
@@ -25,6 +26,7 @@ type FeishuListener interface {
 // ListenerDeps 是单个飞书渠道监听器的依赖。OnMessage 返回回复文本，
 // 空串表示不回复（未绑定用户的指令即此路径：静默忽略）。
 type ListenerDeps struct {
+	Logger    *zap.Logger
 	ChannelID string
 	AppID     string
 	AppSecret string
@@ -98,7 +100,7 @@ func (l *feishuListener) handleEvent(ev *larkim.P2MessageReceiveV1) {
 		return
 	}
 	if err := l.reply(*ev.Event.Message.MessageId, reply); err != nil {
-		log.Printf("[remote] feishu channel %s reply failed: %v", l.deps.ChannelID, err)
+		l.deps.Logger.Warn("remote.reply_failed", zap.String("channel_id", l.deps.ChannelID), zap.String("error_type", fmt.Sprintf("%T", err)))
 	}
 }
 

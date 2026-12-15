@@ -202,7 +202,7 @@ func (g *GoalEngine) planCriteria(ctx context.Context, conversationID, objective
 	}
 	result := <-done
 	if result.Err != nil {
-		return CriterionPlan{}, result.Err
+		return CriterionPlan{}, result.PublicError()
 	}
 	if result.Status != storage.StatusDone {
 		return CriterionPlan{}, fmt.Errorf("目标标准规划未完成: %s", result.Status)

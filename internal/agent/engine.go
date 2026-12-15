@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"os"
 	"strings"
 	"sync"
@@ -33,6 +32,7 @@ import (
 	"github.com/cloudwego/eino/compose"
 	"github.com/cloudwego/eino/schema"
 	"github.com/google/uuid"
+	"go.uber.org/zap"
 )
 
 // ModelRefSeparator 是对话中引用模型的格式分隔符："providerID::modelID"。
@@ -94,6 +94,7 @@ func DefaultPreset() *Preset {
 
 // Engine 是 walle 的 Agent 运行时（M2：基于 Eino ADK）。
 type Engine struct {
+	logger               *zap.Logger
 	bus                  *eventbus.Bus
 	registry             *provider.Registry
 	convRepo             *storage.ConversationRepo
@@ -128,6 +129,8 @@ type Engine struct {
 
 // EngineDeps 引擎依赖。
 type EngineDeps struct {
+	// Logger 由应用实例注入，未配置时不输出诊断。
+	Logger           *zap.Logger
 	Bus              *eventbus.Bus
 	Registry         *provider.Registry
 	ConvRepo         *storage.ConversationRepo
@@ -166,7 +169,11 @@ func NewEngine(d EngineDeps) *Engine {
 	if hooksEngine == nil {
 		hooksEngine = hooks.Empty()
 	}
+	if d.Logger == nil {
+		d.Logger = zap.NewNop()
+	}
 	return &Engine{
+		logger:               d.Logger.Named("agent"),
 		bus:                  d.Bus,
 		registry:             d.Registry,
 		convRepo:             d.ConvRepo,
@@ -282,6 +289,7 @@ type RunResult struct {
 	OutputTokens int
 	Text         string
 	Err          error
+	notice       string
 	StopReason   storage.RunStopReason
 	FailureCode  storage.RunFailureCode
 }
@@ -320,6 +328,7 @@ type RunOptions struct {
 	ScheduleTaskID     string
 	workspaceIdentity  string
 	previousTaskRunID  string
+	conversationTaskID string
 	progressVersion    int
 }
 
@@ -382,7 +391,12 @@ func (e *Engine) RunWithPresetAndOptions(ctx context.Context, conversationID, co
 }
 
 // run 是各 Run 变体的共同实现；preset 非空时优先使用。
-func (e *Engine) run(ctx context.Context, conversationID, content, modelRef, presetID string, preset *Preset, options RunOptions, background bool) (*storage.Message, *storage.Message, <-chan RunResult, error) {
+func (e *Engine) run(ctx context.Context, conversationID, content, modelRef, presetID string, preset *Preset, options RunOptions, background bool) (_ *storage.Message, _ *storage.Message, _ <-chan RunResult, runErr error) {
+	defer func() {
+		if runErr != nil && options.fullAccess == nil {
+			e.logPrepareFailure(runErr, "")
+		}
+	}()
 	op, err := e.beginRunOperation(ctx)
 	if err != nil {
 		return nil, nil, nil, err
@@ -684,13 +698,19 @@ func (e *Engine) prepareRun(ctx context.Context, runID string, conv *storage.Con
 		prepared.Options.attachment.messageID = record.UserMessage.ID
 	}
 	prepared.Options.previousTaskRunID = record.Run.ContinuationOfRunID
+	prepared.Options.conversationTaskID = record.Run.ConversationTaskID
 	prepared.Options.progressVersion = record.ProgressVersion
 	prepared.replayed = record.Replayed
 	return prepared, nil
 }
 
 // RunPrepared 执行已经完成持久化准备的 Run；不再创建初始消息或重新分配 Run ID。
-func (e *Engine) RunPrepared(ctx context.Context, prepared *PreparedRun) (*storage.Message, *storage.Message, <-chan RunResult, error) {
+func (e *Engine) RunPrepared(ctx context.Context, prepared *PreparedRun) (_ *storage.Message, _ *storage.Message, _ <-chan RunResult, runErr error) {
+	defer func() {
+		if runErr != nil && prepared != nil && prepared.Options.fullAccess == nil {
+			e.logPrepareFailure(runErr, prepared.RunID)
+		}
+	}()
 	if prepared == nil || prepared.Conversation == nil || prepared.UserMessage == nil || prepared.AssistantMessage == nil || prepared.Preset == nil || prepared.RunID == "" {
 		return nil, nil, nil, fmt.Errorf("prepared run is incomplete")
 	}
@@ -858,7 +878,7 @@ func (e *Engine) startPrepared(ctx context.Context, op *lifecycle.Operation, pre
 			}
 			next, err := e.prepareTaskAutoContinuation(loopCtx, current)
 			if err != nil {
-				log.Printf("[walle] task auto-continuation stopped run=%s: %v", current.RunID, err)
+				e.logger.Warn("task.auto_continue_stopped", zap.String("run_id", current.RunID), zap.String("error_type", fmt.Sprintf("%T", err)))
 				e.publishTaskSnapshot(current.Conversation.ID, current.RunID)
 			}
 			e.cancels.Delete(current.RunID)
@@ -942,7 +962,9 @@ func (e *Engine) runADK(
 	metrics := runMetrics{started: time.Now(), payload: events.RunMetricsPayload{Source: source}}
 	seq := &seqCounter{}
 	bgCtx := finishCtx
-	ctx, usageObserver := e.observeRunUsage(ctx, bgCtx, runID, options, providerID, modelID)
+	diagnostics := e.newRunLog(runID, conv.ID, assistantMsg.ID, source, options, metrics.started)
+	diagnostics.detail.Info("run.started", zap.String("model", logModel(modelID)))
+	ctx, usageObserver := e.observeRunUsage(ctx, bgCtx, runID, options, providerID, modelID, diagnostics.detail)
 	recordUsage := func(usage *schema.TokenUsage) {
 		result.InputTokens += usage.PromptTokens
 		result.OutputTokens += usage.CompletionTokens
@@ -1030,10 +1052,19 @@ func (e *Engine) runADK(
 		}
 		return nil
 	}
-	persistenceFailure := func(err error) RunResult {
+	persistenceFailure := func(at string, err error, prior string) RunResult {
+		var extra []zap.Field
+		if prior != "" {
+			extra = []zap.Field{zap.String("prior_failure_code", string(result.FailureCode)), zap.String("prior_observed_at", prior)}
+		}
 		result.FailureCode = storage.RunFailureInternal
-		emit(events.EventError, events.ErrorPayload{Code: "persistence_error", Message: err.Error(), Retryable: true, FailureCode: string(result.FailureCode)})
-		result.Status, result.Err = storage.StatusError, err
+		diagnostics.finish("run.persistence_failed", "persistence_error", at, result, err, extra...)
+		const notice = "无法保存执行记录，请检查本地存储。"
+		emit(events.EventError, events.ErrorPayload{Code: "persistence_error", Message: notice, Retryable: true, FailureCode: string(result.FailureCode)})
+		result.Status, result.Err, result.notice = storage.StatusError, err, notice
+		if options.fullAccess != nil {
+			result.Err = &runFailure{notice, err}
+		}
 		return result
 	}
 	cancelRun := func() RunResult {
@@ -1050,22 +1081,23 @@ func (e *Engine) runADK(
 			result.StopReason, result.FailureCode = storage.RunStopBudgetExhausted, storage.RunFailureBudgetExhausted
 		}
 		if err := finish(storage.StatusCancelled, "", ""); err != nil {
-			return persistenceFailure(err)
+			return persistenceFailure("run.finish", err, "")
 		}
+		diagnostics.finish("run.cancelled", "", "", result, nil)
 		emit(events.EventDone, events.DonePayload{Status: "cancelled"})
 		result.Status, result.Err = storage.StatusCancelled, ctx.Err()
 		return result
 	}
-	fail := func(code string, err error) RunResult {
+	fail := func(code, at string, err error) RunResult {
 		stopReason, failureCode := classifyTaskFailure(code, err, taskBudgetDeadlineActive(options, ctx))
 		if ctx.Err() != nil && stopReason != storage.RunStopUnknownEffect {
 			return cancelRun()
 		}
 		result.StopReason, result.FailureCode = stopReason, failureCode
-		log.Printf("[walle] run failed code=%s stop_reason=%s failure_code=%s", code, stopReason, failureCode)
-		notice := err.Error()
+		notice := "本轮执行失败，请根据诊断编号排查。"
 		retryable := stopReason == storage.RunStopTemporaryFailure
-		if code == "provider_error" || code == "run_error" || code == "agent_error" {
+		switch code {
+		case "provider_error", "run_error", "agent_error":
 			var typed *provider.ClassifiedError
 			if errors.As(provider.ClassifyError(err), &typed) {
 				notice, retryable = typed.Message, typed.Retryable
@@ -1074,29 +1106,42 @@ func (e *Engine) runADK(
 					err = typed
 				}
 			}
+		case "persistence_error", "usage_persistence":
+			notice = "无法保存执行记录，请检查本地存储。"
+		case "history_error":
+			notice = "无法读取会话历史。"
+		case "task_context":
+			notice = "无法恢复任务上下文，请检查工作区和已保存的结果。"
+		case "plan_read_only":
+			notice = "计划模式不允许运行可执行 Hook。"
+		case "tools_error":
+			notice = "无法准备本次执行所需的工具。"
 		}
-		if stopReason == storage.RunStopBudgetExhausted {
+		switch {
+		case stopReason == storage.RunStopBudgetExhausted:
 			code, notice, retryable = string(failureCode), errGoalTokenBudget.Error(), false
+		case stopReason == storage.RunStopIterationLimit:
+			code, notice, retryable = "iteration_limit", iterationLimitMessage, true
+		case errors.Is(err, tools.ErrConversationProgress):
+			code, notice = "conversation_progress", tools.ErrConversationProgress.Error()
+		case options.fullAccess != nil && (code == "run_error" || code == "provider_error"):
+			notice = "完全访问 Run 无法继续，已停止本轮"
 		}
-		if stopReason == storage.RunStopIterationLimit {
-			code = "iteration_limit"
-			notice = iterationLimitMessage
-			retryable = true
-		}
-		if errors.Is(err, tools.ErrConversationProgress) {
-			code = "conversation_progress"
-			notice = tools.ErrConversationProgress.Error()
-			err = tools.ErrConversationProgress
-		}
-		if options.fullAccess != nil && (code == "run_error" || code == "provider_error") {
-			err = fmt.Errorf("完全访问 Run 无法继续，已停止本轮")
-			notice = err.Error()
+		// 两种流错误路径共用安全提示，保留底层错误给执行者处理。
+		if options.fullAccess == nil && (at == "adk.event" || at == "model.stream.recv") {
+			if partErr := e.msgRepo.AppendPart(bgCtx, &storage.MessagePart{MessageID: assistantMsg.ID, Type: storage.PartError, Content: notice}); partErr != nil {
+				return persistenceFailure("message.error", partErr, at)
+			}
 		}
 		if finishErr := finish(storage.StatusError, code, notice); finishErr != nil {
-			return persistenceFailure(finishErr)
+			return persistenceFailure("run.finish", finishErr, at)
 		}
+		diagnostics.finish("run.failed", code, at, result, err)
 		emit(events.EventError, events.ErrorPayload{Code: code, Message: notice, Retryable: retryable, FailureCode: string(result.FailureCode)})
-		result.Status, result.Err = storage.StatusError, err
+		result.Status, result.Err, result.notice = storage.StatusError, err, notice
+		if options.fullAccess != nil {
+			result.Err = &runFailure{notice, err}
+		}
 		return result
 	}
 	emitDelta := func(modelID string, role schema.RoleType, text string) error {
@@ -1123,7 +1168,7 @@ func (e *Engine) runADK(
 	}
 	curProviderID, curModelID := providerID, modelID
 	stream := newRunStream(runStreamConfig{
-		ctx: ctx, options: options, progress: progress, flushBytes: e.flushBytes, fullAccess: options.fullAccess != nil,
+		ctx: ctx, options: options, progress: progress, flushBytes: e.flushBytes,
 		emit: emit, emitDelta: emitDelta,
 		appendPart: func(part *storage.MessagePart) error {
 			part.MessageID = assistantMsg.ID
@@ -1138,10 +1183,9 @@ func (e *Engine) runADK(
 			recordUsage(usage)
 			emit(events.EventUsage, events.UsagePayload{InputTokens: usage.PromptTokens, OutputTokens: usage.CompletionTokens, ProviderID: providerID, Model: modelID})
 		},
-		currentModel:       func() (string, string) { return curProviderID, curModelID },
-		fail:               fail,
-		cancelRun:          cancelRun,
-		persistenceFailure: persistenceFailure,
+		currentModel: func() (string, string) { return curProviderID, curModelID },
+		fail:         fail,
+		cancelRun:    cancelRun,
 	})
 	defer func() { result.Text = stream.text() }()
 	if ctx.Err() != nil {
@@ -1151,25 +1195,25 @@ func (e *Engine) runADK(
 	if e.workTasks != nil && (managesConversationTask(options) || options.PlanID != "") {
 		facts, err := e.workTasks.ResumeFacts(ctx, conv.ID, runID)
 		if err != nil && !errors.Is(err, storage.ErrNotFound) {
-			return fail("task_context", err)
+			return fail("task_context", "task.resume", err)
 		}
 		taskFacts = facts
 		if options.TaskContinuation != nil {
 			if facts == nil || facts.Task == nil {
-				return fail("task_context", errTaskScopeChanged)
+				return fail("task_context", "task.resume", errTaskScopeChanged)
 			}
 			if err := verifyTaskEvidence(ctx, options.Workspace, facts); err != nil {
-				return fail("task_context", err)
+				return fail("task_context", "task.resume", err)
 			}
 			if err := verifyTaskBaseline(ctx, options.Workspace, facts.Checkpoint, facts.Operations); err != nil {
-				return fail("task_context", err)
+				return fail("task_context", "task.resume", err)
 			}
 		}
 	}
 	if options.PlanMode {
 		for _, event := range []string{hooks.EventPreToolUse, hooks.EventPostToolUse} {
 			if matches := e.hooks.Matching(event, preset.Tools); len(matches) > 0 {
-				return fail("plan_read_only", fmt.Errorf("plan mode blocks executable %s hook matching %q before any model or hook call", event, matches[0].Matcher))
+				return fail("plan_read_only", "plan.check", fmt.Errorf("plan mode blocks executable %s hook matching %q before any model or hook call", event, matches[0].Matcher))
 			}
 		}
 	}
@@ -1177,12 +1221,12 @@ func (e *Engine) runADK(
 	// 1. 历史 + 系统提示（M6 T8：超窗时中间历史经小模型摘要压缩）
 	msgs, err := e.messagesForTurn(ctx, conv, assistantMsg.ID, options.attachment)
 	if err != nil {
-		return fail("history_error", err)
+		return fail("history_error", "history.load", err)
 	}
 	if taskFacts != nil {
 		previous, err := e.previousTaskRun(ctx, conv.ID, runID, options.previousTaskRunID, taskFacts)
 		if err != nil {
-			return fail("task_context", err)
+			return fail("task_context", "task.resume", err)
 		}
 		msgs = withTaskResumeMessage(msgs, taskResumeText(taskFacts, previous))
 	}
@@ -1195,7 +1239,7 @@ func (e *Engine) runADK(
 		cm, err = e.chatModelWithEffort(ctx, providerID, modelID, options.ReasoningEffort)
 	}
 	if err != nil {
-		return fail("provider_error", err)
+		return fail("provider_error", "model.open", err)
 	}
 	limits := e.modelLimits(providerID, modelID)
 	if budget := options.requestBudget(); budget != nil {
@@ -1205,7 +1249,7 @@ func (e *Engine) runADK(
 	// 3. 工具集（守卫包装 + 白名单过滤 + Hooks 链）
 	runTools, err := e.buildRunTools(conv.ID, assistantMsg.ID, runID, preset, options)
 	if err != nil {
-		return fail("tools_error", err)
+		return fail("tools_error", "tools.prepare", err)
 	}
 
 	// 4. 多模型故障转移（M6 T6/D4）：settings failover.chain 配置化转移链，
@@ -1220,6 +1264,7 @@ func (e *Engine) runADK(
 				// 用量归属随实际模型切换（usage 事件带 providerId/model，落库不变）
 				curProviderID, curModelID = p, m
 			}
+			diagnostics.detail.Warn("model.failover", zap.Uint("attempt", attempt), zap.String("model", logModel(curModelID)))
 			emit(events.EventModelFailover, modelFailoverPayload{FromModel: fromRef, ToModel: toRef, Reason: reason, Attempt: attempt})
 		})
 
@@ -1233,7 +1278,7 @@ func (e *Engine) runADK(
 	}
 	handlers, err := e.contextHandlers(ctx, MakeModelRef(providerID, modelID), cm, limits, options)
 	if err != nil {
-		return fail("agent_error", err)
+		return fail("agent_error", "agent.prepare", err)
 	}
 	if progress != nil {
 		progress.allowed = make(map[string]bool, len(runTools.allowedTools))
@@ -1250,7 +1295,7 @@ func (e *Engine) runADK(
 		Description:      "walle 个人智能体",
 		Instruction:      instruction,
 		Model:            cm,
-		ModelRetryConfig: e.modelRetryConfig(bgCtx, assistantMsg.ID, publish),
+		ModelRetryConfig: e.modelRetryConfig(bgCtx, assistantMsg.ID, publish, diagnostics.detail),
 		ToolsConfig: adk.ToolsConfig{
 			ToolsNodeConfig: compose.ToolsNodeConfig{
 				Tools:               runTools.selectedTools,
@@ -1262,25 +1307,27 @@ func (e *Engine) runADK(
 		Handlers:            handlers,
 	})
 	if err != nil {
-		return fail("agent_error", err)
+		return fail("agent_error", "agent.prepare", err)
 	}
 	runner := adk.NewRunner(bgCtx, adk.RunnerConfig{Agent: agent, EnableStreaming: true})
 
 	// RunContext 注入：守卫工具据此审批
 	e.configureRunContext(bgCtx, runTools, conv.ID, runID, options, taskFacts, progress)
+	runTools.context.Logger = diagnostics.detail.Named("tools")
 	runCtx := tools.WithRunContext(modelCtx, runTools.context)
 
 	// 6. 迭代事件并翻译
-	streamResult := stream.consume(runner.Run(runCtx, msgs))
+	streamResult := stream.consume(runner.Run(runCtx, msgs, diagnostics.callbacks()...))
 	if streamResult.Status != storage.StatusDone {
 		return streamResult
 	}
 	if usageObserver != nil && usageObserver.failed.Load() {
-		return fail("usage_persistence", provider.ErrUsagePersistence)
+		return fail("usage_persistence", "usage.commit", provider.ErrUsagePersistence)
 	}
 	if err := finish(storage.StatusDone, "", ""); err != nil {
-		return persistenceFailure(err)
+		return persistenceFailure("run.finish", err, "")
 	}
+	diagnostics.finish("run.finished", "", "", result, nil)
 	emit(events.EventDone, events.DonePayload{Status: "done"})
 	result.Status = storage.StatusDone
 	if options.AllowTitleSummary && usageObserver != nil && curProviderID == providerID && curModelID == modelID {

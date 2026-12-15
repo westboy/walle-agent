@@ -1,7 +1,6 @@
 package eventbus
 
 import (
-	"log"
 	"sync"
 )
 
@@ -41,9 +40,7 @@ func (b *Bus) Publish(topic string, payload any) {
 		b.dropped[topic] += dropped
 	}
 	b.mu.Unlock()
-	if dropped > 0 {
-		log.Printf("[eventbus] dropped %d event deliveries on topic %q (slow subscriber)", dropped, topic)
-	}
+
 }
 
 // Subscribe 订阅 topic，返回事件通道与退订函数。退订幂等。

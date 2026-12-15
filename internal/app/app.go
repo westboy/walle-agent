@@ -14,7 +14,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -49,6 +48,7 @@ import (
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 	wailsEvents "github.com/wailsapp/wails/v3/pkg/events"
+	"go.uber.org/zap"
 )
 
 //go:embed appicon.png
@@ -71,6 +71,7 @@ const (
 
 // App 是装配完成的应用：持有存储、总线、引擎、工具表、全部 Service 与后台服务句柄。
 type App struct {
+	logs          *appLogs
 	db            *storage.DB
 	bus           *eventbus.Bus
 	engine        *agent.Engine
@@ -104,11 +105,11 @@ type App struct {
 
 const defaultShutdownTimeout = 10 * time.Second
 
-func recoverInterrupted(ctx context.Context, db *storage.DB) error {
+func recoverInterrupted(ctx context.Context, db *storage.DB, logger *zap.Logger) error {
 	if n, err := storage.NewMessageRepo(db).MarkStreamingInterrupted(ctx); err != nil {
 		return fmt.Errorf("mark interrupted messages: %w", err)
 	} else if n > 0 {
-		log.Printf("[walle] marked %d interrupted streaming messages as error", n)
+		logger.Info("app.recovered", zap.String("kind", "messages"), zap.Int64("count", n))
 	}
 	if err := storage.NewTaskRepo(db).RecoverInterrupted(ctx); err != nil {
 		return fmt.Errorf("recover interrupted tasks: %w", err)
@@ -116,35 +117,35 @@ func recoverInterrupted(ctx context.Context, db *storage.DB) error {
 	if n, err := storage.NewGoalRepo(db).RecoverInterrupted(ctx); err != nil {
 		return fmt.Errorf("recover interrupted goals: %w", err)
 	} else if n > 0 {
-		log.Printf("[walle] paused %d interrupted goals", n)
+		logger.Info("app.recovered", zap.String("kind", "goals"), zap.Int64("count", n))
 	}
 	taskPolicy := storage.TaskPolicy{Terminal: workitem.DecideTaskTerminal, Operation: workitem.DecideTaskOperation}
 	if n, err := storage.NewRunRepo(db, taskPolicy).RecoverInterrupted(ctx); err != nil {
 		return fmt.Errorf("recover interrupted runs: %w", err)
 	} else if n > 0 {
-		log.Printf("[walle] interrupted %d unfinished runs", n)
+		logger.Info("app.recovered", zap.String("kind", "runs"), zap.Int64("count", n))
 	}
 	planRepo := storage.NewPlanRepo(db, taskPolicy)
 	if n, err := planRepo.RecoverInterrupted(ctx); err != nil {
 		return fmt.Errorf("recover interrupted plans: %w", err)
 	} else if n > 0 {
-		log.Printf("[walle] interrupted %d unfinished plan generations", n)
+		logger.Info("app.recovered", zap.String("kind", "plan_generations"), zap.Int64("count", n))
 	}
 	if n, err := planRepo.RecoverConfirmedFromRuns(ctx); err != nil {
 		return fmt.Errorf("recover confirmed plans: %w", err)
 	} else if n > 0 {
-		log.Printf("[walle] synchronized %d confirmed plans from recovered runs", n)
+		logger.Info("app.recovered", zap.String("kind", "plans"), zap.Int64("count", n))
 	}
 	if n, err := storage.NewConversationTaskRepo(db, taskPolicy).RecoverInterrupted(ctx); err != nil {
 		return fmt.Errorf("recover interrupted conversation tasks: %w", err)
 	} else if n > 0 {
-		log.Printf("[walle] reconciled %d interrupted conversation tasks", n)
+		logger.Info("app.recovered", zap.String("kind", "tasks"), zap.Int64("count", n))
 	}
 	return nil
 }
 
 // New 装配应用（不启动 GUI、不连后台服务）。任何装配失败返回 error，不 panic。
-func New(opts Options) (*App, error) {
+func New(opts Options) (_ *App, initErr error) {
 	a := &App{
 		assets:       opts.Assets,
 		lifecycle:    lifecycle.New(),
@@ -162,10 +163,20 @@ func New(opts Options) (*App, error) {
 	}
 	a.db = db
 	a.dataDir = db.DataDir()
+	a.logs = newAppLogs(a.dataDir, os.Stderr)
+	logger := a.logs.logger.Named("app")
+	if n := db.AppliedMigrations(); n > 0 {
+		logger.Info("storage.migrated", zap.Int("count", n))
+	}
+	defer func() {
+		if initErr != nil {
+			logger.Error("app.start_failed", zap.String("error_type", fmt.Sprintf("%T", initErr)))
+			initErr = errors.Join(initErr, a.Close())
+		}
+	}()
 
 	// 2. 崩溃恢复仅由持锁进程执行，失败时关闭数据库并释放锁。
-	if err := recoverInterrupted(context.Background(), db); err != nil {
-		a.Close()
+	if err := recoverInterrupted(context.Background(), db, logger); err != nil {
 		return nil, err
 	}
 
@@ -176,7 +187,6 @@ func New(opts Options) (*App, error) {
 	// 4. Provider 注册表
 	registry, err := provider.NewRegistry(storage.NewProviderRepo(db))
 	if err != nil {
-		a.Close()
 		return nil, fmt.Errorf("init provider registry: %w", err)
 	}
 	a.registry = registry
@@ -188,20 +198,18 @@ func New(opts Options) (*App, error) {
 	// 6. Hooks：用户级 ~/.walle + 项目级 <workspace>/.agent
 	hooksEngine, err := hooks.Load(a.dataDir, filepath.Join(workspace, ".agent"))
 	if err != nil {
-		a.Close()
 		return nil, fmt.Errorf("load hooks: %w", err)
 	}
 	if hooksEngine.HasHooks(hooks.EventPreToolUse) {
-		log.Printf("[walle] PreToolUse hooks active (user: %s, project: %s)", a.dataDir, filepath.Join(workspace, ".agent"))
+		logger.Debug("hooks.active")
 	}
 
 	// 7. Skills：内置 + 用户级 + 项目级
 	skillsReg, err := skills.New(filepath.Join(a.dataDir, "skills"), filepath.Join(workspace, ".agent", "skills"))
 	if err != nil {
-		a.Close()
 		return nil, fmt.Errorf("load skills: %w", err)
 	}
-	log.Printf("[walle] skills loaded: %d", len(skillsReg.List()))
+	logger.Debug("skills.loaded", zap.Int("count", len(skillsReg.List())))
 
 	// 8. 记忆
 	memoryMgr := memory.NewManager(storage.NewMemoryRepo(db))
@@ -209,10 +217,9 @@ func New(opts Options) (*App, error) {
 	// 9. 插件：内置 + 用户级 + 项目级
 	pluginReg, err := plugin.New(filepath.Join(a.dataDir, "plugins"), filepath.Join(workspace, ".agent", "plugins"))
 	if err != nil {
-		a.Close()
 		return nil, fmt.Errorf("load plugins: %w", err)
 	}
-	log.Printf("[walle] plugins loaded: %d", len(pluginReg.List()))
+	logger.Debug("plugins.loaded", zap.Int("count", len(pluginReg.List())))
 
 	// 10. 旧版预设仓库：仅用于已有会话兼容，不再种子化内置预设。
 	presetRepo := storage.NewPresetRepo(db)
@@ -222,7 +229,6 @@ func New(opts Options) (*App, error) {
 	toolReg := tools.NewRegistry()
 	a.toolReg = toolReg
 	if err := registerBuiltinTools(toolReg, workspace, skillsReg, memoryMgr, runResultRepo); err != nil {
-		a.Close()
 		return nil, fmt.Errorf("register builtin tools: %w", err)
 	}
 
@@ -247,7 +253,8 @@ func New(opts Options) (*App, error) {
 	a.runResultRepo = runResultRepo
 	usageRepo := storage.NewUsageRepo(db)
 	engine := agent.NewEngine(agent.EngineDeps{
-		Bus: bus, Registry: registry,
+		Logger: a.logs.logger,
+		Bus:    bus, Registry: registry,
 		ConvRepo: convRepo, MsgRepo: msgRepo, RunRepo: runRepo,
 		UsageRepo: usageRepo,
 		OnUsageCommitted: func(attempt *storage.UsageAttempt) {
@@ -278,47 +285,38 @@ func New(opts Options) (*App, error) {
 	subagentSpawner := agent.NewSubagentSpawner(engine, convRepo, msgRepo, bus)
 	taskTool, err := subagentSpawner.TaskTool()
 	if err != nil {
-		a.Close()
 		return nil, fmt.Errorf("create task tool: %w", err)
 	}
 	if err := toolReg.Register(tools.Entry{Name: "task", Risk: tools.RiskMedium, Tool: taskTool}); err != nil {
-		a.Close()
 		return nil, err
 	}
 	batchTool, err := subagentSpawner.BatchTool()
 	if err != nil {
-		a.Close()
 		return nil, fmt.Errorf("create task_batch tool: %w", err)
 	}
 	if err := toolReg.Register(tools.Entry{Name: "task_batch", Risk: tools.RiskMedium, Tool: batchTool}); err != nil {
-		a.Close()
 		return nil, err
 	}
 
 	// 13.5 会话任务清单工具自行持久化工作项变更。
 	taskCreateTool, err := builtin.NewTaskCreate(workItemMgr)
 	if err != nil {
-		a.Close()
 		return nil, fmt.Errorf("create TaskCreate tool: %w", err)
 	}
 	taskListTool, err := builtin.NewTaskList(workItemMgr)
 	if err != nil {
-		a.Close()
 		return nil, fmt.Errorf("create TaskList tool: %w", err)
 	}
 	taskGetTool, err := builtin.NewTaskGet(workItemMgr)
 	if err != nil {
-		a.Close()
 		return nil, fmt.Errorf("create TaskGet tool: %w", err)
 	}
 	taskUpdateTool, err := builtin.NewTaskUpdate(workItemMgr)
 	if err != nil {
-		a.Close()
 		return nil, fmt.Errorf("create TaskUpdate tool: %w", err)
 	}
 	taskCompleteTool, err := builtin.NewTaskComplete(workItemMgr)
 	if err != nil {
-		a.Close()
 		return nil, fmt.Errorf("create TaskComplete tool: %w", err)
 	}
 	for _, entry := range []tools.Entry{
@@ -329,7 +327,6 @@ func New(opts Options) (*App, error) {
 		{Name: "TaskComplete", Risk: tools.RiskLow, Tool: taskCompleteTool, Effect: tools.EffectNone},
 	} {
 		if err := toolReg.Register(entry); err != nil {
-			a.Close()
 			return nil, err
 		}
 	}
@@ -340,21 +337,17 @@ func New(opts Options) (*App, error) {
 	wtMgr.CleanupStale(context.Background(), 24*time.Hour)
 	reviewTool, err := wtMgr.ReviewTool()
 	if err != nil {
-		a.Close()
 		return nil, fmt.Errorf("create worktree_review tool: %w", err)
 	}
 	mergeTool, err := wtMgr.MergeTool()
 	if err != nil {
-		a.Close()
 		return nil, fmt.Errorf("create worktree_merge tool: %w", err)
 	}
 	discardTool, err := wtMgr.DiscardTool()
 	if err != nil {
-		a.Close()
 		return nil, fmt.Errorf("create worktree_discard tool: %w", err)
 	}
 	if err := toolReg.Register(tools.Entry{Name: "worktree_review", Risk: tools.RiskLow, Tool: reviewTool, Effect: tools.EffectNone}); err != nil {
-		a.Close()
 		return nil, err
 	}
 	toolReg.Register(tools.Entry{Name: "worktree_merge", Risk: tools.RiskHigh, Tool: mergeTool})
@@ -374,11 +367,10 @@ func New(opts Options) (*App, error) {
 		if err := toolReg.ReplacePluginEntries(entries); err != nil {
 			return fmt.Errorf("replace plugin tools: %w", err)
 		}
-		log.Printf("[walle] plugins reloaded: %v", toolReg.Names())
+		logger.Info("plugins.reloaded", zap.Int("tool_count", len(toolReg.Names())))
 		return nil
 	}
 	if err := syncPluginTools(); err != nil {
-		a.Close()
 		return nil, err
 	}
 
@@ -387,11 +379,10 @@ func New(opts Options) (*App, error) {
 	pluginCreator := plugin.NewCreator(userPluginsDir, filepath.Join(workspace, ".agent", "plugins"), pluginReg, toolReg, approval, bus)
 	pluginCreator.OnSolidify = func(string) error { return syncPluginTools() }
 	if err := pluginCreator.CleanStaging(); err != nil {
-		log.Printf("[walle] clean staging: %v", err)
+		logger.Warn("staging.cleanup_failed", zap.String("error_type", fmt.Sprintf("%T", err)))
 	}
 	createTool, testTool, registerTool, err := pluginCreator.Tools()
 	if err != nil {
-		a.Close()
 		return nil, fmt.Errorf("create creator tools: %w", err)
 	}
 	toolReg.Register(tools.Entry{Name: "create_tool", Risk: tools.RiskMedium, Tool: createTool})
@@ -401,26 +392,24 @@ func New(opts Options) (*App, error) {
 	// 17. PTC 运行时
 	ptcTool, err := ptc.NewRunProgramTool(nil)
 	if err != nil {
-		a.Close()
 		return nil, fmt.Errorf("create run_program tool: %w", err)
 	}
 	toolReg.Register(tools.Entry{Name: "run_program", Risk: tools.RiskMedium, Tool: ptcTool, Effect: tools.EffectNone})
 
 	// 18. MCP Host（仅构造；Start 延后到 Run）
 	mcpRepo := storage.NewMCPServerRepo(db)
-	a.mcpManager = mcp.NewManager(mcpRepo, toolReg)
+	a.mcpManager = mcp.NewManager(mcpRepo, toolReg, a.logs.logger.Named("mcp"))
 
 	// 19. RAG 知识库
 	providerRepoMain := storage.NewProviderRepo(db)
 	ragStore := rag.NewStore(
-		storage.NewDocumentRepo(db), storage.NewChunkRepo(db), storage.NewRAGRepo(db), bus,
+		storage.NewDocumentRepo(db), storage.NewChunkRepo(db), storage.NewRAGRepo(db), bus, a.logs.logger.Named("rag"),
 		func(ctx context.Context, modelRef string) (provider.Embedder, error) {
 			return provider.NewEmbedderFromRef(ctx, providerRepoMain, modelRef)
 		},
 	)
 	knowledgeTool, err := builtin.NewKnowledgeSearch(ragStore)
 	if err != nil {
-		a.Close()
 		return nil, fmt.Errorf("create knowledge_search tool: %w", err)
 	}
 	toolReg.Register(tools.Entry{Name: "knowledge_search", Risk: tools.RiskLow, Tool: knowledgeTool, Effect: tools.EffectNone})
@@ -430,7 +419,6 @@ func New(opts Options) (*App, error) {
 	artifactMgr := artifact.NewManager(storage.NewArtifactRepo(db), bus)
 	saveArtifactTool, err := builtin.NewSaveArtifact(artifactMgr)
 	if err != nil {
-		a.Close()
 		return nil, fmt.Errorf("create save_artifact tool: %w", err)
 	}
 	toolReg.Register(tools.Entry{Name: "save_artifact", Risk: tools.RiskMedium, Tool: saveArtifactTool, Effect: tools.EffectNone})
@@ -443,12 +431,11 @@ func New(opts Options) (*App, error) {
 	// 20. 用量与成本
 	priceRepo := storage.NewPriceRepo(db)
 	if err := priceRepo.SeedBuiltinPrices(context.Background(), storage.BuiltinModelPrices()); err != nil {
-		a.Close()
 		return nil, fmt.Errorf("seed model prices: %w", err)
 	}
 	usageService := services.NewUsageService(usageRepo, priceRepo, a.lifecycle)
 
-	log.Printf("[walle] tools registered: %v (workspace: %s)", toolReg.Names(), workspace)
+	logger.Debug("tools.registered", zap.Int("count", len(toolReg.Names())))
 
 	// 21. 核心服务
 	mcpService := services.NewMCPService(a.mcpManager, mcpRepo, a.lifecycle)
@@ -458,7 +445,7 @@ func New(opts Options) (*App, error) {
 	projectService := services.NewProjectService(workspaceManager, workspaceResolver, a.lifecycle)
 	services.ConfigureFullAccessStorage(chatService, projectService, projectRepo, runRepo, bus)
 	a.chatService = chatService
-	planService := services.NewPlanService(engine, planRepo, runRepo, convRepo, workspaceResolver, toolReg, providerRepoMain, bus, a.lifecycle)
+	planService := services.NewPlanService(engine, planRepo, runRepo, convRepo, workspaceResolver, toolReg, providerRepoMain, bus, a.logs.logger.Named("plan"), a.lifecycle)
 	goalRepo := storage.NewGoalRepo(db)
 	goalEngine := agent.NewGoalEngine(engine, goalRepo, nil, a.lifecycle)
 	goalEngine.SetEvidenceCollector(agent.NewStorageEvidenceCollector(db))
@@ -468,9 +455,9 @@ func New(opts Options) (*App, error) {
 	//     + 调度器（仅构造；Start 延后到 Run）。
 	// notify.Show 返回 error，包一层适配 task.Notifier（无返回值）；推送失败降级为日志。
 	taskRepoMain := storage.NewTaskRepo(db)
-	taskManager := task.NewManager(engine, taskRepoMain, convRepo, msgRepo, bus, func(title, body string) {
+	taskManager := task.NewManager(engine, taskRepoMain, convRepo, msgRepo, bus, a.logs.logger.Named("task"), func(title, body string) {
 		if err := notify.Show(title, body); err != nil {
-			log.Printf("[walle] notify %q failed: %v", title, err)
+			logger.Warn("notify.failed", zap.String("error_type", fmt.Sprintf("%T", err)))
 		}
 	}, a.lifecycle)
 	a.scheduler = task.NewScheduler(taskManager, taskRepoMain, convRepo)
@@ -478,6 +465,7 @@ func New(opts Options) (*App, error) {
 
 	// 23. IM 远程控制（仅构造；Start 延后到 Run）
 	a.imManager = remote.New(remote.Deps{
+		Logger:     a.logs.logger.Named("remote"),
 		Channels:   storage.NewIMChannelRepo(db),
 		Bindings:   storage.NewIMBindingRepo(db),
 		ConvRepo:   convRepo,
@@ -492,19 +480,19 @@ func New(opts Options) (*App, error) {
 	configService := services.NewConfigService(providerRepoMain, settings, presetRepo, registry, a.lifecycle)
 	skillService := services.NewSkillService(skillsReg, storage.NewSettingsRepo(db), a.lifecycle)
 	if err := skillService.ApplyPersistedState(); err != nil {
-		log.Printf("[walle] apply skill states: %v", err)
+		logger.Warn("skills.restore_failed", zap.String("error_type", fmt.Sprintf("%T", err)))
 	}
 	memoryService := services.NewMemoryService(memoryMgr, a.lifecycle)
 	fileService := services.NewFileServiceWithLifecycle(workspace, workspaceResolver, a.lifecycle)
 	pluginService := services.NewPluginService(pluginReg, storage.NewSettingsRepo(db), userPluginsDir, filepath.Join(workspace, ".agent", "plugins"), a.lifecycle)
 	pluginService.OnReload = syncPluginTools
 	if err := pluginService.ApplyPersistedState(); err != nil {
-		log.Printf("[walle] apply plugin states: %v", err)
+		logger.Warn("plugins.restore_failed", zap.String("error_type", fmt.Sprintf("%T", err)))
 	}
 
 	trajEnabled, _ := settings.Get(context.Background(), "trajectory.enabled")
-	a.recorder = trajectory.NewRecorder(storage.NewTrajectoryRepo(db), trajEnabled != "0")
-	trajectoryService := services.NewTrajectoryService(storage.NewTrajectoryRepo(db), a.recorder, a.lifecycle)
+	a.recorder = trajectory.NewRecorder(storage.NewTrajectoryRepo(db), trajEnabled != "0", a.logs.logger.Named("trajectory"))
+	trajectoryService := services.NewTrajectoryService(storage.NewTrajectoryRepo(db), a.recorder, a.logs.level, filepath.Join(a.dataDir, logDirectory), a.lifecycle)
 
 	a.services = []application.Service{
 		application.NewService(chatService),
@@ -527,6 +515,7 @@ func New(opts Options) (*App, error) {
 		application.NewService(compareService),
 		application.NewService(&services.PingService{}),
 	}
+	logger.Info("app.started")
 	return a, nil
 }
 
@@ -596,6 +585,9 @@ func (a *App) RunWithContext(ctx context.Context) (err error) {
 		return fmt.Errorf("start im manager: %w", err)
 	}
 
+	if a.assets == nil {
+		a.logs.logger.Named("app").Warn("app.assets_missing")
+	}
 	app := application.New(application.Options{
 		Name:        "walle",
 		Description: "本地优先的个人智能体工作台",
@@ -779,7 +771,7 @@ func (a *App) RunOnceWithWorkspace(ctx context.Context, prompt, modelRef, preset
 	wg.Wait()
 	if result.Status != storage.StatusDone {
 		if result.Err != nil {
-			return "", result.Err
+			return "", fmt.Errorf("Run %s: %w", assistantMsg.RunID, result.PublicError())
 		}
 		return "", fmt.Errorf("执行未成功完成：%s", result.Status)
 	}
@@ -819,6 +811,11 @@ func (a *App) runShutdown(ctx context.Context) {
 
 	var shutdownErr error
 	a.lifecycle.BeginStop(cleanupCtx)
+	logger := zap.NewNop()
+	if a.logs != nil {
+		logger = a.logs.logger.Named("app")
+		logger.Info("app.stopping")
+	}
 	if a.chatService != nil {
 		shutdownErr = errors.Join(shutdownErr, services.StopDesktopFullAccess(a.chatService))
 	}
@@ -827,12 +824,12 @@ func (a *App) runShutdown(ctx context.Context) {
 	}
 	if a.imManager != nil {
 		if err := a.imManager.StopContext(cleanupCtx); err != nil {
-			log.Printf("[walle] im stop wait timed out, continuing shutdown: %v", err)
+			logger.Warn("app.shutdown_timeout", zap.String("component", "im"))
 			_ = a.imManager.StopContext(context.Background())
 		}
 	}
 	if err := a.lifecycle.Wait(cleanupCtx); err != nil {
-		log.Printf("[walle] operation wait timed out, continuing shutdown: %v", err)
+		logger.Warn("app.shutdown_timeout", zap.String("component", "operation"))
 		_ = a.lifecycle.Wait(context.Background())
 	}
 	if a.mcpManager != nil {
@@ -841,13 +838,21 @@ func (a *App) runShutdown(ctx context.Context) {
 	if a.stopRecorder != nil {
 		recorderCtx, recorderCancel := context.WithTimeout(context.Background(), defaultShutdownTimeout)
 		if err := a.stopRecorder(recorderCtx); err != nil {
-			log.Printf("[walle] recorder drain timed out, continuing shutdown: %v", err)
+			logger.Warn("app.shutdown_timeout", zap.String("component", "recorder"))
 			_ = a.stopRecorder(context.Background())
 		}
 		recorderCancel()
 	}
 	if a.stopEventBridge != nil {
 		a.stopEventBridge()
+	}
+	if a.bus != nil {
+		if n := a.bus.Dropped("chat:event"); n > 0 {
+			logger.Warn("eventbus.deliveries_dropped", zap.Int64("count", n))
+		}
+	}
+	if a.logs != nil {
+		a.logs.close()
 	}
 	if a.db != nil {
 		shutdownErr = errors.Join(shutdownErr, a.db.Close())

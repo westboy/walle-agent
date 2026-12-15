@@ -21,19 +21,17 @@ type runEventIterator interface {
 }
 
 type runStreamConfig struct {
-	ctx                context.Context
-	options            RunOptions
-	progress           *conversationProgress
-	flushBytes         int
-	fullAccess         bool
-	emit               func(events.EventType, any)
-	emitDelta          func(string, schema.RoleType, string) error
-	appendPart         func(*storage.MessagePart) error
-	recordUsage        func(*schema.TokenUsage, string, string, textStreamTiming, schema.RoleType, error)
-	currentModel       func() (string, string)
-	fail               func(string, error) RunResult
-	cancelRun          func() RunResult
-	persistenceFailure func(error) RunResult
+	ctx          context.Context
+	options      RunOptions
+	progress     *conversationProgress
+	flushBytes   int
+	emit         func(events.EventType, any)
+	emitDelta    func(string, schema.RoleType, string) error
+	appendPart   func(*storage.MessagePart) error
+	recordUsage  func(*schema.TokenUsage, string, string, textStreamTiming, schema.RoleType, error)
+	currentModel func() (string, string)
+	fail         func(string, string, error) RunResult
+	cancelRun    func() RunResult
 }
 
 type toolCallFrag struct {
@@ -146,10 +144,10 @@ func (s *runStream) appendToolFrags(calls []schema.ToolCall) {
 func (s *runStream) failWithFlush(code string, cause error) RunResult {
 	if err := s.flush(); err != nil {
 		s.flushUnfinishedTools()
-		return s.config.fail("persistence_error", err)
+		return s.config.fail("persistence_error", "message.flush", err)
 	}
 	s.flushUnfinishedTools()
-	return s.config.fail(code, cause)
+	return s.config.fail(code, "progress.commit", cause)
 }
 
 func (s *runStream) consume(iter runEventIterator) RunResult {
@@ -168,26 +166,14 @@ func (s *runStream) consume(iter runEventIterator) RunResult {
 		if ev.Err != nil {
 			if err := s.flush(); err != nil {
 				s.flushUnfinishedTools()
-				return s.config.fail("persistence_error", err)
+				return s.config.fail("persistence_error", "message.flush", err)
 			}
 			if s.config.ctx.Err() != nil || errors.Is(ev.Err, context.Canceled) {
 				cancelled = true
 				break
 			}
-			if !s.config.fullAccess {
-				notice := ev.Err.Error()
-				if errors.Is(ev.Err, tools.ErrConversationProgress) {
-					notice = tools.ErrConversationProgress.Error()
-				}
-				if stopReason, _ := classifyTaskFailure("run_error", ev.Err, taskBudgetDeadlineActive(s.config.options, s.config.ctx)); stopReason == storage.RunStopIterationLimit {
-					notice = iterationLimitMessage
-				}
-				if err := s.config.appendPart(&storage.MessagePart{Type: storage.PartError, Content: notice}); err != nil {
-					return s.config.persistenceFailure(err)
-				}
-			}
 			s.flushUnfinishedTools()
-			return s.config.fail("run_error", ev.Err)
+			return s.config.fail("run_error", "adk.event", ev.Err)
 		}
 
 		if ev.Output == nil || ev.Output.MessageOutput == nil {
@@ -199,6 +185,7 @@ func (s *runStream) consume(iter runEventIterator) RunResult {
 			if mo.MessageStream != nil {
 				var usage *schema.TokenUsage
 				var streamErr error
+				observedAt := "model.stream.recv"
 				var timing textStreamTiming
 				var modelOutputID string
 				for {
@@ -221,6 +208,7 @@ func (s *runStream) consume(iter runEventIterator) RunResult {
 						if s.config.progress != nil {
 							if err := s.config.progress.thinking(modelOutputID, chunk.ReasoningContent); err != nil {
 								streamErr = err
+								observedAt = "progress.commit"
 								break
 							}
 						}
@@ -232,13 +220,14 @@ func (s *runStream) consume(iter runEventIterator) RunResult {
 						}
 						if err := s.config.emitDelta(modelOutputID, mo.Role, chunk.Content); err != nil {
 							streamErr = err
+							observedAt = "progress.commit"
 							break
 						}
 						if s.buf.Len() >= s.config.flushBytes {
 							if err := s.flush(); err != nil {
 								mo.MessageStream.Close()
 								s.flushUnfinishedTools()
-								return s.config.fail("persistence_error", err)
+								return s.config.fail("persistence_error", "message.flush", err)
 							}
 						}
 					}
@@ -257,18 +246,18 @@ func (s *runStream) consume(iter runEventIterator) RunResult {
 				if streamErr != nil {
 					if err := s.flush(); err != nil {
 						s.flushUnfinishedTools()
-						return s.config.fail("persistence_error", err)
+						return s.config.fail("persistence_error", "message.flush", err)
 					}
 					s.flushUnfinishedTools()
 					if s.config.progress != nil {
 						if err := s.config.progress.failure(); err != nil {
-							return s.config.fail("conversation_progress", err)
+							return s.config.fail("conversation_progress", "progress.commit", err)
 						}
 					}
 					if errors.Is(streamErr, tools.ErrConversationProgress) {
-						return s.config.fail("conversation_progress", streamErr)
+						return s.config.fail("conversation_progress", "progress.commit", streamErr)
 					}
-					return s.config.fail("run_error", streamErr)
+					return s.config.fail("run_error", observedAt, streamErr)
 				}
 			}
 			continue
@@ -308,7 +297,7 @@ func (s *runStream) consume(iter runEventIterator) RunResult {
 
 	if err := s.flush(); err != nil {
 		s.flushUnfinishedTools()
-		return s.config.fail("persistence_error", err)
+		return s.config.fail("persistence_error", "message.flush", err)
 	}
 	if cancelled || s.config.ctx.Err() != nil {
 		s.flushUnfinishedTools()

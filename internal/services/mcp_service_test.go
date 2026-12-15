@@ -9,6 +9,8 @@ import (
 	"walle-agent/internal/mcp"
 	"walle-agent/internal/storage"
 	"walle-agent/internal/tools"
+
+	"go.uber.org/zap"
 )
 
 // setupMCPService 搭建 MCP 服务测试环境（manager 不真实连接）。
@@ -27,7 +29,7 @@ func setupMCPServiceWithDB(t *testing.T) (*MCPService, *storage.MCPServerRepo, *
 	}
 	t.Cleanup(func() { db.Close() })
 	repo := storage.NewMCPServerRepo(db)
-	mgr := mcp.NewManager(repo, tools.NewRegistry())
+	mgr := mcp.NewManager(repo, tools.NewRegistry(), zap.NewNop())
 	return NewMCPService(mgr, repo), repo, mgr, db
 }
 

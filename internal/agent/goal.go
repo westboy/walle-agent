@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"slices"
 	"strings"
 	"sync"
@@ -18,6 +17,7 @@ import (
 	"walle-agent/internal/tools"
 
 	"github.com/cloudwego/eino/schema"
+	"go.uber.org/zap"
 )
 
 // JudgeFunc 完成校验函数：输入目标/完成标准/最近一轮输出，
@@ -719,7 +719,7 @@ func (l *goalLoop) pauseForContext(err error) bool {
 		return false
 	}
 	if err := l.transitionGoal(context.Background(), l.goal, storage.GoalPaused, issue.Message, l.progress, string(issue.Code)); err != nil && !errors.Is(err, storage.ErrGoalConflict) {
-		log.Printf("[goal] %s context pause failed", l.goal.ID)
+		l.engine.logger.Warn("goal.pause_failed", zap.String("goal_id", l.goal.ID), zap.String("error_type", fmt.Sprintf("%T", err)))
 	}
 	return true
 }
@@ -745,7 +745,7 @@ func goalStopAfterExecution(result RunResult, managed bool) (string, string) {
 	}
 	detail := "模型执行失败"
 	if result.Err != nil {
-		detail = result.Err.Error()
+		detail = result.PublicError().Error()
 	}
 	status := storage.GoalFailed
 	if managed {
@@ -761,7 +761,7 @@ func goalStopAfterExecution(result RunResult, managed bool) (string, string) {
 
 func (l *goalLoop) review(ctx, finishCtx context.Context, runID, text string) bool {
 	ref := l.execution.ModelRef
-	judgeCtx, obs := l.engine.beginUsageObservation(ctx, finishCtx, runID, ref, l.execution.EndpointID)
+	judgeCtx, obs := l.engine.beginUsageObservation(ctx, finishCtx, runID, ref, l.execution.EndpointID, l.engine.logger.With(zap.String("run_id", runID)))
 	judgeCtx = provider.WithUsagePurpose(judgeCtx, "goal_judge", ref)
 	var achieved bool
 	var revision int64
@@ -866,7 +866,7 @@ func (g *GoalEngine) reviewFeedback(ctx context.Context, goal *storage.Goal) (st
 func (g *GoalEngine) finish(goal *storage.Goal, status, detail string, progress map[string]any) {
 	err := g.transitionGoal(context.Background(), goal, status, detail, progress, goalStopReason(status))
 	if err != nil && !errors.Is(err, storage.ErrNotFound) {
-		log.Printf("[goal] %s state update failed", goal.ID)
+		g.engine.logger.Error("goal.update_failed", zap.String("goal_id", goal.ID), zap.String("error_type", fmt.Sprintf("%T", err)))
 	}
 }
 

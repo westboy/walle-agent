@@ -1,0 +1,188 @@
+package agent
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"strings"
+	"testing"
+	"time"
+
+	"walle-agent/internal/storage"
+	"walle-agent/internal/tools"
+
+	"github.com/cloudwego/eino/components/model"
+	"github.com/cloudwego/eino/schema"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
+)
+
+type diagnosticModel struct {
+	late  bool
+	cause error
+}
+
+func (m *diagnosticModel) WithTools([]*schema.ToolInfo) (model.ToolCallingChatModel, error) {
+	return m, nil
+}
+func (m *diagnosticModel) Generate(context.Context, []*schema.Message, ...model.Option) (*schema.Message, error) {
+	return nil, m.cause
+}
+func (m *diagnosticModel) Stream(context.Context, []*schema.Message, ...model.Option) (*schema.StreamReader[*schema.Message], error) {
+	if !m.late {
+		return nil, fmt.Errorf("construct: %w", m.cause)
+	}
+	sr, sw := schema.Pipe[*schema.Message](4)
+	sw.Send(schema.AssistantMessage("局部输出", nil), nil)
+	sw.Send(nil, fmt.Errorf("read: %w", m.cause))
+	sw.Close()
+	return sr, nil
+}
+
+func TestRunDiagnosticsDistinguishEinoAndStreamFailures(t *testing.T) {
+	for _, tc := range []struct {
+		at   string
+		late bool
+	}{{"adk.event", false}, {"model.stream.recv", true}} {
+		t.Run(tc.at, func(t *testing.T) {
+			const marker = "private-probe-value"
+			original := errors.New(marker)
+			h := newAutoTaskHarness(t, func() func(string, string) (model.ToolCallingChatModel, error) {
+				return func(string, string) (model.ToolCallingChatModel, error) {
+					return &diagnosticModel{late: tc.late, cause: original}, nil
+				}
+			})
+			core, logs := observer.New(zap.DebugLevel)
+			h.engine.logger = zap.New(core)
+			ctx := t.Context()
+			_, reply, done, err := h.engine.RunWithPresetAndOptions(ctx, h.conversation.ID, marker, MakeModelRef("p", "m"), h.preset, RunOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			result := waitAutoTaskResult(t, done)
+			if !errors.Is(result.Err, original) {
+				t.Fatalf("cause was lost: %v", result.Err)
+			}
+			run, err := h.runRepo.Get(ctx, reply.RunID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if run.FailureCode != "internal" || run.FailurePhase != "run_error" {
+				t.Fatalf("failure classification: %s %s", run.FailureCode, run.FailurePhase)
+			}
+			parts, err := h.engine.msgRepo.ListParts(ctx, reply.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(fmt.Sprint(parts, run.FailureReason, logs.All(), result.PublicError()), marker) {
+				t.Fatal("raw input or error leaked")
+			}
+			if !tc.late && logs.FilterMessage("eino.component_error").Len() == 0 {
+				t.Fatal("missing model component observation")
+			}
+			if logs.FilterLevelExact(zap.ErrorLevel).Len() != 1 || logs.FilterMessage("run.failed").Len() != 1 || logs.FilterMessage("run.started").Len() != 1 {
+				t.Fatalf("events: %+v", logs.All())
+			}
+			fields := logs.FilterMessage("run.failed").All()[0].ContextMap()
+			if fields["run_id"] != reply.RunID || fields["message_id"] != reply.ID || fields["conversation_id"] != h.conversation.ID || fields["observed_at"] != tc.at || fields["failure_code"] != "internal" || fields["stack_kind"] != "observer" || !strings.Contains(fmt.Sprint(fields["stack"]), "run_stream.go:") {
+				t.Fatalf("fields: %v", fields)
+			}
+			found := false
+			for _, p := range parts {
+				found = found || p.Type == storage.PartError
+				if p.Type == storage.PartError && p.Content != run.FailureReason {
+					t.Fatal("inconsistent notice")
+				}
+			}
+			if !found {
+				t.Fatal("missing safe message part")
+			}
+		})
+	}
+}
+
+func TestRestrictedRunSuppressesDetailsEvenAtDebug(t *testing.T) {
+	core, logs := observer.New(zap.DebugLevel)
+	e := NewEngine(EngineDeps{Logger: zap.New(core)})
+	r := e.newRunLog("run-private", "private-conv", "private-message", "chat", RunOptions{fullAccess: &fullAccessExecution{}}, time.Now())
+	r.detail.Error("tool.finished", zap.String("tool", "private-name"))
+	r.finish("run.failed", "run_error", "adk.event", RunResult{FailureCode: storage.RunFailureInternal}, errors.New("private-cause"))
+	if logs.Len() != 1 || len(r.callbacks()) != 0 {
+		t.Fatal("unexpected details")
+	}
+	fields := logs.All()[0].ContextMap()
+	if fields["run_id"] != "run-private" || fields["failure_code"] != "internal" || len(fields) != 4 {
+		t.Fatal(fields)
+	}
+}
+
+func TestLogLevelSwitchDuringModelCallEnablesComponentDiagnostics(t *testing.T) {
+	level := zap.NewAtomicLevel()
+	core, logs := observer.New(level)
+	h := newAutoTaskHarness(t, func() func(string, string) (model.ToolCallingChatModel, error) {
+		return func(string, string) (model.ToolCallingChatModel, error) {
+			return &autoTaskModel{script: func(context.Context, int) (*schema.Message, error) {
+				level.SetLevel(zap.DebugLevel)
+				return nil, errors.New("private-upstream-error")
+			}}, nil
+		}
+	})
+	h.engine.logger = zap.New(core)
+	_, reply, done, err := h.engine.RunWithPresetAndOptions(t.Context(), h.conversation.ID, "测试切换", MakeModelRef("p", "m"), h.preset, RunOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = waitAutoTaskResult(t, done)
+	rows := logs.FilterMessage("eino.component_error").All()
+	if len(rows) != 1 || rows[0].ContextMap()["run_id"] != reply.RunID || logs.FilterMessage("run.failed").Len() != 1 {
+		t.Fatalf("in-flight component events = %d", len(rows))
+	}
+}
+
+func TestRunDiagnosticsSeparateCancellationAndUnexpectedEOF(t *testing.T) {
+	core, logs := observer.New(zap.DebugLevel)
+	e := NewEngine(EngineDeps{Logger: zap.New(core)})
+	r := e.newRunLog("r", "c", "m", "chat", RunOptions{}, time.Now())
+	r.finish("run.cancelled", "", "", RunResult{StopReason: storage.RunStopUserCancelled}, nil)
+	r.finish("run.failed", "run_error", "model.stream.recv", RunResult{FailureCode: storage.RunFailureProviderNetwork}, errors.Join(errors.New("private"), io.ErrUnexpectedEOF))
+	rows := logs.All()
+	if len(rows) != 2 || rows[0].Level != zap.InfoLevel || rows[1].Level != zap.WarnLevel {
+		t.Fatal(rows)
+	}
+	fields := rows[1].ContextMap()
+	if fields["cause_kind"] != "unexpected_eof" || fields["stack"] != nil || fields["http_status"] != nil || strings.Contains(fmt.Sprint(fields), "private") {
+		t.Fatal(fields)
+	}
+}
+
+func TestTerminalWriteFailureKeepsPriorClassification(t *testing.T) {
+	bus, db := newTestEnv(t)
+	repo := storage.NewConversationRepo(db)
+	conv := &storage.Conversation{Title: "失败收尾", ModelID: "p::m", WorkspaceMode: storage.WorkspaceUnbound}
+	if err := repo.Create(t.Context(), conv); err != nil {
+		t.Fatal(err)
+	}
+	core, logs := observer.New(zap.DebugLevel)
+	e := NewEngine(EngineDeps{Logger: zap.New(core), Bus: bus, ConvRepo: repo, MsgRepo: storage.NewMessageRepo(db),
+		RunRepo: storage.NewRunRepo(db, testTaskPolicy()), ToolReg: tools.NewRegistry(),
+		ModelFactory: func(string, string) (model.ToolCallingChatModel, error) {
+			if err := db.Close(); err != nil {
+				t.Error(err)
+			}
+			return nil, errors.New("401 private-response")
+		}})
+	_, _, done, err := e.Run(t.Context(), conv.ID, "private-content", "p::m", "standard")
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := waitAutoTaskResult(t, done)
+	failures := logs.FilterLevelExact(zap.ErrorLevel).All()
+	if result.Status != storage.StatusError || len(failures) != 1 || failures[0].Message != "run.persistence_failed" || logs.FilterMessage("run.failed").Len() != 0 {
+		t.Fatal(result, failures)
+	}
+	fields := failures[0].ContextMap()
+	if fields["observed_at"] != "run.finish" || fields["prior_failure_code"] != "provider_auth" || fields["prior_observed_at"] != "model.open" || fields["stack"] == nil {
+		t.Fatal(fields)
+	}
+}

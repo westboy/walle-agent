@@ -14,7 +14,6 @@ import (
 	"flag"
 	"fmt"
 	"io/fs"
-	"log"
 	"os"
 	"os/signal"
 	"strings"
@@ -92,8 +91,7 @@ func cmdServeWithContext(ctx context.Context, args []string) error {
 	var assets fs.FS
 	if _, err := os.Stat("frontend/dist"); err == nil {
 		assets = os.DirFS("frontend/dist")
-	} else {
-		log.Printf("[walle] 未找到 frontend/dist，GUI 以无资产模式启动")
+
 	}
 	walleApp, err := app.New(app.Options{Assets: assets})
 	if err != nil {
@@ -142,10 +140,9 @@ func cmdRunWithContext(ctx context.Context, args []string) error {
 	if _, err := walleApp.RunOnceWithWorkspace(ctx, *prompt, modelRef, *preset, *workspace, func(delta string) {
 		fmt.Print(delta)
 	}); err != nil {
-		return fmt.Errorf("执行失败（model=%s, preset=%s）: %w", modelRef, *preset, err)
+		return fmt.Errorf("执行失败: %w", err)
 	}
 	fmt.Println()
-	fmt.Fprintf(os.Stderr, "[walle] 完成：model=%s preset=%s\n", modelRef, *preset)
 	return nil
 }
 

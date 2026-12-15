@@ -9,6 +9,8 @@ import (
 	"walle-agent/internal/eventbus"
 	"walle-agent/internal/events"
 	"walle-agent/internal/storage"
+
+	"go.uber.org/zap"
 )
 
 func newTestRecorder(t *testing.T, enabled bool) (*Recorder, *storage.TrajectoryRepo, *storage.UsageRepo) {
@@ -21,7 +23,7 @@ func newTestRecorder(t *testing.T, enabled bool) (*Recorder, *storage.Trajectory
 	t.Cleanup(func() { db.Close() })
 	trajRepo := storage.NewTrajectoryRepo(db)
 	usageRepo := storage.NewUsageRepo(db)
-	return NewRecorder(trajRepo, enabled), trajRepo, usageRepo
+	return NewRecorder(trajRepo, enabled, zap.NewNop()), trajRepo, usageRepo
 }
 
 type deltaPayload struct {

@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"log"
 	"os"
 	"path/filepath"
 	"sync"
@@ -22,9 +21,10 @@ var migrationsFS embed.FS
 type DB struct {
 	SQL *sql.DB
 
-	executionLock *ExecutionLock
-	closeOnce     sync.Once
-	closeErr      error
+	executionLock     *ExecutionLock
+	appliedMigrations int
+	closeOnce         sync.Once
+	closeErr          error
 }
 
 // DataDir 返回规范化后的 walle 数据目录：默认 ~/.walle，可用 WALLE_DATA_DIR 覆盖。
@@ -81,14 +81,10 @@ func Open() (*DB, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("清理附件草稿: %w", err)
 	}
-	log.Printf("[storage] database ready at %s", filepath.Join(dir, "walle.db"))
 	return db, nil
 }
 
 func openSQLite(dir string) (*sql.DB, error) {
-	if err := os.MkdirAll(filepath.Join(dir, "logs"), 0o755); err != nil {
-		return nil, fmt.Errorf("create data dir: %w", err)
-	}
 	dbPath := filepath.Join(dir, "walle.db")
 	// _txlock=immediate：事务以写锁开始。默认 deferred 事务「先读后写」时锁升级
 	// 不触发 busy handler，并发 AppendPart 等读-改-写路径会立即 SQLITE_BUSY。
@@ -100,6 +96,9 @@ func openSQLite(dir string) (*sql.DB, error) {
 	sqlDB.SetMaxOpenConns(4)
 	return sqlDB, nil
 }
+
+// AppliedMigrations 返回本次打开数据库时成功提交的迁移数量。
+func (db *DB) AppliedMigrations() int { return db.appliedMigrations }
 
 // DataDir 返回当前数据库持有的规范化数据目录。
 func (db *DB) DataDir() string {
@@ -166,7 +165,7 @@ func (db *DB) migrate() error {
 		if err := tx.Commit(); err != nil {
 			return err
 		}
-		log.Printf("[storage] applied migration %s", entry)
+		db.appliedMigrations++
 	}
 	return nil
 }

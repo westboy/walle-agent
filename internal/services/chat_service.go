@@ -256,6 +256,10 @@ func (s *ChatService) ListMessages(conversationID string) ([]MessageDTO, error) 
 	for _, mwp := range all {
 		parts := make([]PartDTO, 0, len(mwp.Parts))
 		for _, p := range mwp.Parts {
+			// 旧版错误片段可能含上游原文。保留序号，展示由 failureCode 和 Run ID 驱动。
+			if p.Type == storage.PartError {
+				p.Content = "本轮执行失败。"
+			}
 			parts = append(parts, PartDTO{Seq: p.Seq, Type: p.Type, Content: p.Content})
 		}
 		out = append(out, MessageDTO{

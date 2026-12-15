@@ -1,0 +1,228 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"runtime"
+	"strings"
+	"time"
+
+	"walle-agent/internal/provider"
+	"walle-agent/internal/storage"
+
+	"github.com/cloudwego/eino/adk"
+	"github.com/cloudwego/eino/callbacks"
+	"github.com/cloudwego/eino/components"
+	"go.uber.org/zap"
+)
+
+// 配置中允许自定义名称，只输出来自程序内置目录的模型 ID。
+var builtinModelIDs = func() map[string]bool {
+	ids := make(map[string]bool)
+	for _, p := range provider.Templates() {
+		for _, m := range p.Models {
+			ids[m.ID] = true
+		}
+	}
+	return ids
+}()
+
+func logModel(modelID string) string {
+	if builtinModelIDs[modelID] {
+		return modelID
+	}
+	return "custom"
+}
+
+func (e *Engine) logPrepareFailure(err error, runID string) {
+	if errors.Is(err, context.Canceled) {
+		return
+	}
+	fields := diagnosticFields(err)
+	if runID != "" {
+		fields = append(fields, zap.String("run_id", runID))
+	}
+	e.logger.Warn("run.prepare_failed", fields...)
+}
+
+// 每轮独立构造，不在异步回调中从“当前会话”反查身份。
+// 完全访问只保留最小终态；下游拿到的 detail 不具备记录能力。
+type runLog struct {
+	terminal, detail *zap.Logger
+	started          time.Time
+	restricted       bool
+}
+
+func (e *Engine) newRunLog(runID, conversationID, messageID, source string, opts RunOptions, started time.Time) runLog {
+	l := e.logger.With(zap.String("run_id", runID))
+	if opts.fullAccess != nil {
+		return runLog{l.WithOptions(zap.AddCallerSkip(1)), zap.NewNop(), started, true}
+	}
+	fields := []zap.Field{
+		zap.String("conversation_id", conversationID), zap.String("message_id", messageID), zap.String("source", source),
+	}
+	if opts.ParentRunID != "" {
+		fields = append(fields, zap.String("parent_run_id", opts.ParentRunID))
+	}
+	if opts.previousTaskRunID != "" {
+		fields = append(fields, zap.String("continuation_of_run_id", opts.previousTaskRunID))
+	}
+	if opts.conversationTaskID != "" {
+		fields = append(fields, zap.String("conversation_task_id", opts.conversationTaskID))
+	}
+	if opts.PlanID != "" {
+		fields = append(fields, zap.String("plan_id", opts.PlanID), zap.Int("plan_version", opts.PlanVersion))
+	}
+	if opts.GoalID != "" {
+		fields = append(fields, zap.String("goal_id", opts.GoalID))
+	}
+	if opts.ScheduleTaskID != "" {
+		fields = append(fields, zap.String("schedule_task_id", opts.ScheduleTaskID))
+	}
+	l = l.With(fields...)
+	// 终态统一经过 finish，源码位置指向调用它的收尾分支。
+	return runLog{l.WithOptions(zap.AddCallerSkip(1)), l, started, false}
+}
+
+// 只观察组件级失败。Graph/Chain 会再次上报同一错误，流中断由消费方处理。
+func (r runLog) callbacks() []adk.AgentRunOption {
+	if r.restricted {
+		return nil
+	}
+	handler := callbacks.NewHandlerBuilder().OnErrorFn(func(ctx context.Context, info *callbacks.RunInfo, err error) context.Context {
+		if info != nil && (info.Component == components.ComponentOfChatModel || info.Component == components.ComponentOfTool) {
+			// 长任务运行期间也可以打开 DEBUG，按错误发生时的级别决定是否记录。
+			if entry := r.detail.Check(zap.DebugLevel, "eino.component_error"); entry != nil {
+				entry.Write(zap.String("component", string(info.Component)), zap.String("error_type", fmt.Sprintf("%T", err)))
+			}
+		}
+		return ctx
+	}).Build()
+	return []adk.AgentRunOption{adk.WithCallbacks(handler)}
+}
+
+func (r runLog) finish(event, phase, at string, result RunResult, cause error, extra ...zap.Field) {
+	level := zap.InfoLevel
+	switch event {
+	case "run.persistence_failed":
+		level = zap.ErrorLevel
+	case "run.failed":
+		level = zap.WarnLevel
+		if result.FailureCode == storage.RunFailureInternal || result.FailureCode == storage.RunFailureOperationUnknown {
+			level = zap.ErrorLevel
+		}
+	}
+	entry := r.terminal.Check(level, event)
+	if entry == nil {
+		return
+	}
+	fields := []zap.Field{zap.Int64("elapsed_ms", time.Since(r.started).Milliseconds())}
+	if result.StopReason != "" {
+		fields = append(fields, zap.String("stop_reason", string(result.StopReason)))
+	}
+	if result.FailureCode != "" {
+		fields = append(fields, zap.String("failure_code", string(result.FailureCode)))
+	}
+	if phase != "" {
+		fields = append(fields, zap.String("failure_phase", phase))
+	}
+	if !r.restricted && cause != nil {
+		fields = append(fields, zap.String("observed_at", at))
+		fields = append(fields, diagnosticFields(cause)...)
+		fields = append(fields, extra...)
+		if level == zap.ErrorLevel {
+			fields = append(fields, zap.String("stack_kind", "observer"), zap.Strings("stack", observationStack()))
+		}
+	}
+	entry.Write(fields...)
+}
+
+// 只提取类型及确定的数值。错误字符串可能包含请求体、路径或凭据。
+func diagnosticFields(err error) []zap.Field {
+	fields := []zap.Field{zap.String("error_type", fmt.Sprintf("%T", err))}
+	var chain []string
+	var visit func(error)
+	visit = func(cause error) {
+		if cause == nil || len(chain) >= 6 {
+			return
+		}
+		chain = append(chain, fmt.Sprintf("%T", cause))
+		if multi, ok := cause.(interface{ Unwrap() []error }); ok {
+			for _, child := range multi.Unwrap() {
+				if len(chain) >= 6 {
+					break
+				}
+				visit(child)
+			}
+		} else {
+			visit(errors.Unwrap(cause))
+		}
+	}
+	visit(err)
+	kind := "unknown"
+	var syntax *json.SyntaxError
+	status := provider.StatusCode(err)
+	var db interface{ Code() int }
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		kind = "deadline"
+	case errors.Is(err, context.Canceled):
+		kind = "cancelled"
+	case errors.Is(err, io.ErrUnexpectedEOF):
+		kind = "unexpected_eof"
+	case errors.As(err, &syntax):
+		kind = "json_syntax"
+		fields = append(fields, zap.Int64("offset", syntax.Offset))
+	case status >= 400 && status < 600:
+		kind = "http"
+		fields = append(fields, zap.Int("http_status", status))
+	case errors.As(err, &db):
+		kind = "coded_error"
+		fields = append(fields, zap.Int("error_code", db.Code()))
+	}
+	return append(fields, zap.Strings("error_chain", chain), zap.String("cause_kind", kind))
+}
+
+// 记录接收异常的调用栈，不能据此还原模型 SDK 其他 goroutine 的栈。
+func observationStack() []string {
+	var pcs [16]uintptr
+	n := runtime.Callers(3, pcs[:])
+	frames := runtime.CallersFrames(pcs[:n])
+	var lines []string
+	for {
+		frame, more := frames.Next()
+		if frame.Function != "" {
+			fn := strings.TrimPrefix(frame.Function, "walle-agent/internal/")
+			lines = append(lines, fmt.Sprintf("%s %s:%d", fn, frame.File[strings.LastIndexAny(frame.File, "/\\")+1:], frame.Line))
+		}
+		if !more {
+			break
+		}
+	}
+	return lines
+}
+
+// PublicError 对外提供安全描述，内部仍能通过错误链判断执行失败的原因。
+func (r RunResult) PublicError() error {
+	if r.Err == nil {
+		return nil
+	}
+	if r.Status == storage.StatusCancelled {
+		return &runFailure{"执行已停止", r.Err}
+	}
+	if r.notice == "" {
+		return &runFailure{"本轮执行失败", r.Err}
+	}
+	return &runFailure{r.notice, r.Err}
+}
+
+type runFailure struct {
+	notice string
+	cause  error
+}
+
+func (f *runFailure) Error() string { return f.notice }
+func (f *runFailure) Unwrap() error { return f.cause }

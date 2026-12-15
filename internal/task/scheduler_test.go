@@ -14,6 +14,8 @@ import (
 
 	"github.com/cloudwego/eino/components/model"
 	"github.com/cloudwego/eino/schema"
+
+	"go.uber.org/zap"
 )
 
 // schedModel 调度测试用模型。
@@ -56,7 +58,7 @@ func setupScheduler(t *testing.T) (*Scheduler, *Manager, *storage.TaskRepo, *sto
 			return &schedModel{}, nil
 		},
 	})
-	mgr := NewManager(engine, taskRepo, convRepo, msgRepo, bus, nil)
+	mgr := NewManager(engine, taskRepo, convRepo, msgRepo, bus, zap.NewNop(), nil)
 	sched := NewScheduler(mgr, taskRepo, convRepo)
 	// 启动调度器（cron 开始计时 + 恢复 pending 任务）
 	if err := sched.Start(context.Background()); err != nil {

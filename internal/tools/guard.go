@@ -2,19 +2,23 @@ package tools
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"strings"
+	"time"
 
 	"github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/compose"
 	"github.com/cloudwego/eino/schema"
+	"go.uber.org/zap"
 )
 
 // RunContext 携带一次 Run 的上下文，供守卫工具做审批判定。
 type RunContext struct {
+	// Logger 已绑定本次执行身份，完全访问不记录工具细节。
+	Logger                     *zap.Logger
 	ConversationID             string
 	ProjectID                  string
 	RunID                      string
@@ -278,22 +282,54 @@ func executeGuarded(ctx context.Context, e Entry, argsJSON string, preHook PreTo
 
 // InvokableRun 执行链：ExecuteGuarded（Hook→审批→执行）→ PostToolHook。
 func (g *GuardedTool) InvokableRun(ctx context.Context, argumentsInJSON string, opts ...tool.Option) (string, error) {
-	if rc, _ := RunContextFrom(ctx); rc != nil && rc.FullAccess != nil && g.postHook != nil {
+	rc, _ := RunContextFrom(ctx)
+	if rc != nil && rc.FullAccess != nil && g.postHook != nil {
 		return "[工具调用已拒绝] 完全访问不允许运行 Hook", nil
 	}
+	started := time.Now()
 	out, executed, err := executeGuarded(ctx, g.Entry, argumentsInJSON, g.preHook, g.validate, g.registry)
+	if rc != nil && rc.Logger != nil && rc.FullAccess == nil {
+		defer func() { logToolResult(ctx, rc.Logger, g.Entry, executed, err, started) }()
+	}
 	if executed && g.postHook != nil && ctx.Err() == nil && !errors.Is(err, ErrOperationOutcome) && !errors.Is(err, ErrOperationEvidence) && !errors.Is(err, ErrConversationProgress) && g.validate(ctx) == nil {
 		if hookErr := g.postHook(ctx, g.Name, json.RawMessage(argumentsInJSON), out, err); hookErr != nil {
-			return "", hookErr
+			err = hookErr
+			return "", err
 		}
 	}
-	if err != nil {
-		log.Printf("[tools] execution failed name=%s call_id=%s effect=%s error_type=%T", g.Name, compose.GetToolCallID(ctx), toolEffectName(g.Effect), err)
-		if g.Effect == EffectNone && !fatalToolError(err) {
-			return fmt.Sprintf("[工具调用失败] %s: %v", g.Name, err), nil
-		}
+	if err != nil && g.Effect == EffectNone && !fatalToolError(err) {
+		return fmt.Sprintf("[工具调用失败] %s: %v", g.Name, err), nil
 	}
 	return out, err
+}
+
+// 外部调用标识和动态工具名均可能包含用户数据。
+func logToolResult(ctx context.Context, logger *zap.Logger, tool Entry, executed bool, err error, started time.Time) {
+	outcome, level := "completed", zap.DebugLevel
+	switch {
+	case errors.Is(err, context.Canceled):
+		outcome = "cancelled"
+	case errors.Is(err, ErrOperationOutcome):
+		outcome, level = "unknown", zap.WarnLevel
+	case err != nil:
+		outcome, level = "failed", zap.WarnLevel
+	case !executed:
+		outcome = "not_executed"
+	}
+	if entry := logger.Check(level, "tool.finished"); entry != nil {
+		fields := []zap.Field{zap.String("effect", toolEffectName(tool.Effect)), zap.String("outcome", outcome), zap.Int64("elapsed_ms", time.Since(started).Milliseconds())}
+		if tool.fullAccessBuiltin {
+			fields = append(fields, zap.String("tool", tool.Name))
+		}
+		if id := compose.GetToolCallID(ctx); id != "" {
+			sum := sha256.Sum256([]byte(id))
+			fields = append(fields, zap.String("call_hash", fmt.Sprintf("%x", sum[:8])))
+		}
+		if err != nil {
+			fields = append(fields, zap.String("error_type", fmt.Sprintf("%T", err)))
+		}
+		entry.Write(fields...)
+	}
 }
 
 func fatalToolError(err error) bool {

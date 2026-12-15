@@ -11,6 +11,8 @@ import (
 	"github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/components/tool/utils"
 	"github.com/cloudwego/eino/schema"
+
+	"go.uber.org/zap"
 )
 
 // fakeInvokable 测试替身工具。
@@ -87,7 +89,7 @@ func TestRegisterToolsConflictPreservesExistingAndConditionalRemove(t *testing.T
 	if err := registry.Register(tools.Entry{Name: "mcp__same__x", Identity: "original", Tool: original, Risk: tools.RiskMedium}); err != nil {
 		t.Fatal(err)
 	}
-	manager := NewManager(nil, registry)
+	manager := NewManager(nil, registry, zap.NewNop())
 	server := &storage.MCPServer{Name: "same"}
 	if _, err := manager.registerTools(context.Background(), server, []tool.BaseTool{&fakeInvokable{name: "x"}}); err == nil {
 		t.Fatal("same namespace must fail instead of replacing the existing tool")

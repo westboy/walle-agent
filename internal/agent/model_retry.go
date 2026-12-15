@@ -14,6 +14,7 @@ import (
 	"github.com/cloudwego/eino/adk"
 	"github.com/cloudwego/eino/compose"
 	"github.com/google/uuid"
+	"go.uber.org/zap"
 )
 
 const (
@@ -21,7 +22,7 @@ const (
 	modelRetryBaseDelay = 250 * time.Millisecond
 )
 
-func (e *Engine) modelRetryConfig(finish context.Context, messageID string, publish func(events.EventType, any)) *adk.ModelRetryConfig {
+func (e *Engine) modelRetryConfig(finish context.Context, messageID string, publish func(events.EventType, any), logger *zap.Logger) *adk.ModelRetryConfig {
 	return &adk.ModelRetryConfig{
 		MaxRetries: modelMaxRetries,
 		ShouldRetry: func(ctx context.Context, retryCtx *adk.RetryContext) *adk.RetryDecision {
@@ -46,6 +47,7 @@ func (e *Engine) modelRetryConfig(finish context.Context, messageID string, publ
 			if err := e.msgRepo.AppendPart(finish, &storage.MessagePart{MessageID: messageID, Type: storage.PartRetry, Content: string(encoded)}); err != nil {
 				return &adk.RetryDecision{RewriteError: fmt.Errorf("保存模型重试信息失败: %w", err)}
 			}
+			logger.Warn("model.retry", zap.Int("attempt", payload.Attempt), zap.String("failure_code", payload.Code))
 			publish(events.EventModelRetry, payload)
 			return &adk.RetryDecision{Retry: true, Backoff: modelRetryBackoff(retryCtx.RetryAttempt)}
 		},

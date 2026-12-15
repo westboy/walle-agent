@@ -353,11 +353,23 @@ func TestContextErrorSurvivesMessageReload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	messages := storage.NewMessageRepo(db)
+	const legacy = "private upstream body"
+	if err := messages.AppendPart(t.Context(), &storage.MessagePart{MessageID: run.AssistantMessage.ID, Type: storage.PartError, Content: legacy}); err != nil {
+		t.Fatal(err)
+	}
 	if err := runs.Finish(t.Context(), storage.FinishRunInput{RunID: run.Run.ID, ConversationID: conv.ID, AssistantMessageID: run.AssistantMessage.ID, MessageStatus: storage.StatusError, FailureCode: "context_window_exceeded"}); err != nil {
 		t.Fatal(err)
 	}
 	got, err := chat.ListMessages(conv.ID)
 	if err != nil || len(got) != 2 || got[1].FailureCode != "context_window_exceeded" || got[0].FailureCode != "" {
 		t.Fatal(got, err)
+	}
+	if got[1].RunID != run.Run.ID || len(got[1].Parts) != 1 || got[1].Parts[0].Content == legacy {
+		t.Fatal("诊断编号丢失或历史异常原文外泄")
+	}
+	saved, err := messages.ListParts(t.Context(), run.AssistantMessage.ID)
+	if err != nil || len(saved) != 1 || saved[0].Content != legacy {
+		t.Fatal("查询不应改写历史消息", err)
 	}
 }

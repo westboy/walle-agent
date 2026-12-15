@@ -216,7 +216,7 @@ func (s *SubagentSpawner) spawnOne(ctx context.Context, in taskInput, opts spawn
 	}
 	if summary == "" {
 		if result.Err != nil {
-			summary = fmt.Sprintf("子任务失败: %v", result.Err)
+			summary = fmt.Sprintf("子任务失败: %v", result.PublicError())
 		} else {
 			summary = "子任务未产生输出"
 		}

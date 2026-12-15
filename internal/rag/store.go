@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -15,6 +14,8 @@ import (
 	"walle-agent/internal/events"
 	"walle-agent/internal/provider"
 	"walle-agent/internal/storage"
+
+	"go.uber.org/zap"
 )
 
 // SettingKeyEmbeddingModel 嵌入模型设置键；值格式 "providerID::modelID"（设计 §3.2）。
@@ -55,6 +56,7 @@ type EmbedderFactory func(ctx context.Context, modelRef string) (provider.Embedd
 
 // Store 知识库核心：导入/检索/删除 + 内存向量索引（导入、删除、切换模型时失效，D1）。
 type Store struct {
+	logger    *zap.Logger
 	docRepo   *storage.DocumentRepo
 	chunkRepo *storage.ChunkRepo
 	ragRepo   *storage.RAGRepo
@@ -83,9 +85,10 @@ func NewStore(
 	chunkRepo *storage.ChunkRepo,
 	ragRepo *storage.RAGRepo,
 	bus *eventbus.Bus,
+	logger *zap.Logger,
 	factory EmbedderFactory,
 ) *Store {
-	return &Store{docRepo: docRepo, chunkRepo: chunkRepo, ragRepo: ragRepo, bus: bus, factory: factory}
+	return &Store{logger: logger, docRepo: docRepo, chunkRepo: chunkRepo, ragRepo: ragRepo, bus: bus, factory: factory}
 }
 
 // CurrentEmbeddingModel 返回当前设置的嵌入模型引用；空串表示未配置。
@@ -349,7 +352,7 @@ func (s *Store) indexFor(ctx context.Context, ref string) ([]indexEntry, error) 
 		vec, err := DecodeFloat32(cv.Embedding)
 		if err != nil {
 			// 单条损坏不阻断整体检索：记录后跳过
-			log.Printf("[rag] skip chunk %s: %v", cv.ChunkID, err)
+			s.logger.Warn("rag.chunk_skipped", zap.String("chunk_id", cv.ChunkID), zap.String("error_type", fmt.Sprintf("%T", err)))
 			continue
 		}
 		entries = append(entries, indexEntry{
@@ -380,7 +383,7 @@ func (s *Store) invalidateIndex() {
 // markError 把文档置 error 状态并记录原因（导入/重嵌入失败路径）。
 func (s *Store) markError(ctx context.Context, docID string, cause error) {
 	if err := s.docRepo.UpdateStatus(ctx, docID, storage.DocumentStatusError, 0, cause.Error()); err != nil {
-		log.Printf("[rag] mark document %s error failed: %v", docID, err)
+		s.logger.Error("rag.status_update_failed", zap.String("document_id", docID), zap.String("error_type", fmt.Sprintf("%T", err)))
 	}
 	s.emitStatus(DocStatusPayload{DocumentID: docID, Status: storage.DocumentStatusError, Error: cause.Error()})
 }
