@@ -31,6 +31,10 @@
         <Icon name="plus" aria-hidden="true" />
       </button>
     </n-dropdown>
+    <button v-if="!narrow" type="button" class="workspace-action" :title="workspaceStore.state.maximized ? '还原工作区' : '最大化工作区'"
+      :aria-label="workspaceStore.state.maximized ? '还原工作区' : '最大化工作区'" @click="workspaceStore.state.maximized = !workspaceStore.state.maximized">
+      <Icon :name="workspaceStore.state.maximized ? 'restore' : 'maximize'" aria-hidden="true" />
+    </button>
     <button type="button" class="workspace-action" title="折叠工作区" aria-label="折叠工作区" @click="emit('close')">
       <Icon name="close" aria-hidden="true" />
     </button>
@@ -38,17 +42,22 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, ref } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { useWorkspaceStore, type WorkspaceTab } from '@/stores/workspace'
 import { documentPresentation } from '@/composables/messageOutputs'
 import Icon from './Icon.vue'
 
+defineProps<{ narrow?: boolean }>()
 const emit = defineEmits<{ (e: 'close'): void }>()
 const workspaceStore = useWorkspaceStore()
 const tabs = computed(() => workspaceStore.tabs)
 const activeTabId = computed(() => workspaceStore.activeTab?.id)
 const tabStripEl = ref<HTMLElement>()
 const addTabEl = ref<HTMLButtonElement>()
+
+watch([activeTabId, tabStripEl], () => {
+  tabStripEl.value?.querySelector('.tab-wrap.active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+}, { flush: 'post' })
 
 const addOptions = computed(() => {
   const options = [
@@ -77,7 +86,11 @@ function tabLabel(tab: WorkspaceTab): string {
     case 'artifact': return tab.title || (tab.version == null ? '产物' : `产物 v${tab.version}`)
     case 'run': return `执行 ${tab.runId.slice(0, 6)}`
     case 'evidence': return '目标证据'
-    case 'diff': return tab.path ? `变更 · ${tab.path.split('/').pop()}` : '当前工作区变更'
+    case 'diff': {
+      if (!tab.runId) return '当前工作区变更'
+      const round = workspaceStore.reviewTurns.find(item => item.id === tab.runId)
+      return round ? `变更 · 第 ${round.turn} 轮` : '变更 · 本轮'
+    }
     case 'context': return '上下文'
   }
 }

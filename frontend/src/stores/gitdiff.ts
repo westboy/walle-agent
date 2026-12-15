@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia'
 import { computed, ref, watch } from 'vue'
-import { FileService, type GitChangeDTO, type GitChangesDTO, type GitDiffDTO } from '@/api'
+import { FileService, RunResultService, type GitChangeDTO, type GitChangesDTO, type GitDiffDTO } from '@/api'
 import { useConversationStore } from './conversation'
 
 export const useGitDiffStore = defineStore('gitdiff', () => {
@@ -12,30 +12,24 @@ export const useGitDiffStore = defineStore('gitdiff', () => {
   const rootKey = computed(() => activeConversation.value?.effectiveWorkspace || activeConversation.value?.workspacePath || 'unbound')
   const workspaceError = computed(() => activeConversation.value?.workspaceError ?? '')
   const snapshot = ref<GitChangesDTO | null>(null)
-  const selected = ref<GitChangeDTO | null>(null)
-  const diff = ref<GitDiffDTO | null>(null)
   const loading = ref(false)
-  const diffLoading = ref(false)
   const error = ref('')
   let generation = 0
-  let diffRequest = 0
 
-  watch([conversationId, rootKey, workspaceError], () => {
+  function reset() {
     generation += 1
-    diffRequest += 1
     snapshot.value = null
-    selected.value = null
-    diff.value = null
     error.value = ''
     loading.value = false
-    diffLoading.value = false
-    if (conversationId.value && !workspaceError.value) void load()
-  }, { immediate: true })
+  }
+
+  // 只清理上一个根的状态。是否查询 Git 由当前可见的实时视图决定。
+  watch([conversationId, rootKey, workspaceError], reset, { flush: 'sync' })
 
   async function load(): Promise<void> {
     const id = conversationId.value
     if (!id || workspaceError.value) return
-    const requestGeneration = generation
+    const requestGeneration = ++generation
     const root = rootKey.value
     const scopeError = workspaceError.value
     loading.value = true
@@ -53,49 +47,47 @@ export const useGitDiffStore = defineStore('gitdiff', () => {
     }
   }
 
-  async function select(change: GitChangeDTO): Promise<void> {
-    selected.value = change
-    diff.value = null
-    error.value = ''
-    await readPage(1, false)
-  }
+  return { snapshot, loading, error, load, reset }
+})
 
-  async function readPage(offset: number, append: boolean): Promise<void> {
-    const id = conversationId.value
-    const change = selected.value
-    if (!id || !change) return
-    const request = ++diffRequest
-    const requestGeneration = generation
-    diffLoading.value = true
+// 每个展开的文件拥有独立分页状态。收起文件或切换会话、目录、标签时由组件销毁。
+export function useDiffPage(id: string, change: GitChangeDTO, runId = '') {
+  const diff = ref<GitDiffDTO | null>(null)
+  const loading = ref(false)
+  const error = ref('')
+  let generation = 0
+  function reset() {
+    generation++
+    diff.value = null
+    loading.value = false
+    error.value = ''
+  }
+  async function readPage(append = false): Promise<void> {
+    if (!id || loading.value || (append && !diff.value?.truncated)) return
+    const offset = append ? diff.value!.nextOffset : 1
+    const request = ++generation
+    loading.value = true
     error.value = ''
     try {
-      const result = await FileService.ReadDiff(id, change.category, change.path, offset, 500)
-      if (request !== diffRequest || requestGeneration !== generation || id !== conversationId.value || selected.value !== change) return
+      const result = change.category === 'snapshot'
+        ? await RunResultService.ReadRunDiff(id, runId, change.path, offset, 500)
+        : await FileService.ReadDiff(id, change.category, change.path, offset, 500)
+      if (request !== generation) return
       if (append && diff.value && diff.value.version !== result.version) {
         error.value = '文件内容已变化，请刷新后重新查看。'
         return
       }
       diff.value = append && diff.value
-        ? { ...result, content: diff.value.content + (diff.value.content && result.content && !diff.value.content.endsWith('\n') ? '\n' : '') + result.content, offset: diff.value.offset, truncated: result.truncated, nextOffset: result.nextOffset }
+        ? { ...result, content: diff.value.content + '\n' + result.content, offset: diff.value.offset }
         : result
     } catch (cause: unknown) {
-      if (request === diffRequest && requestGeneration === generation && id === conversationId.value) {
+      if (request === generation) {
         error.value = cause instanceof Error ? cause.message : String(cause)
       }
     } finally {
-      if (request === diffRequest && requestGeneration === generation) diffLoading.value = false
+      if (request === generation) loading.value = false
     }
   }
 
-  async function loadMore(): Promise<void> {
-    if (!diff.value?.truncated || diffLoading.value) return
-    await readPage(diff.value.nextOffset, true)
-  }
-
-  async function refresh(): Promise<void> {
-    await load()
-    if (selected.value) await readPage(1, false)
-  }
-
-  return { snapshot, selected, diff, loading, diffLoading, error, load, select, loadMore, refresh }
-})
+  return { diff, loading, error, readPage, reset }
+}

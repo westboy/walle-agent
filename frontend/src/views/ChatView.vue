@@ -1,6 +1,6 @@
 /* ChatView：对话与工作区共享页头，保留会话内的输入与执行状态。 */
 <template>
-  <section ref="chatViewEl" class="chat-view" :class="{ 'is-narrow': narrow }" :style="workspaceStyle">
+  <section ref="chatViewEl" class="chat-view" :class="{ 'is-narrow': narrow, 'is-maximized': maximized }" :style="workspaceStyle">
     <ChatHeader
       v-if="activeId && (!isEmpty || workspaceOpen)"
       ref="chatHeaderEl"
@@ -201,7 +201,7 @@
       />
     </div>
     <div
-      v-if="showWorkspace && !narrow"
+      v-if="showWorkspace && !narrow && !maximized"
       class="workspace-resizer"
       role="separator"
       aria-label="调整工作区宽度"
@@ -218,6 +218,7 @@
       @keydown.left.prevent="resizeByKeyboard(8)"
       @keydown.right.prevent="resizeByKeyboard(-8)"
     ></div>
+    <FileUndoDialog />
     <nav v-if="narrow && workspaceOpen" class="mobile-pane-switch" aria-label="窄窗区域切换">
       <n-button size="tiny" :type="mobilePane === 'chat' ? 'primary' : 'tertiary'" @click="workspaceStore.setMobilePane('chat')">对话</n-button>
       <n-button size="tiny" :type="mobilePane === 'workspace' ? 'primary' : 'tertiary'" @click="workspaceStore.setMobilePane('workspace')">工作区</n-button>
@@ -235,6 +236,7 @@ import GoalStatusChip from '@/components/GoalStatusChip.vue'
 import GoalDecisionCard from '@/components/GoalDecisionCard.vue'
 import PlanCard from '@/components/PlanCard.vue'
 import WorkspacePanel from '@/components/WorkspacePanel.vue'
+import FileUndoDialog from '@/components/FileUndoDialog.vue'
 import ChatHeader from '@/components/ChatHeader.vue'
 import TaskStatusChip from '@/components/TaskStatusChip.vue'
 import WalleLogo from '@/components/WalleLogo.vue'
@@ -333,11 +335,12 @@ const maxWorkspaceWidth = computed(() =>
 )
 const workspaceWidth = computed(() => Math.min(workspaceStore.width, maxWorkspaceWidth.value))
 const mobilePane = computed(() => workspaceStore.mobilePane)
-const showChat = computed(() => !narrow.value || mobilePane.value === 'chat')
+const maximized = computed(() => workspaceOpen.value && !narrow.value && workspaceStore.state.maximized)
+const showChat = computed(() => !maximized.value && (!narrow.value || mobilePane.value === 'chat'))
 const showWorkspace = computed(() => workspaceOpen.value && (!narrow.value || mobilePane.value === 'workspace'))
 const workspaceStyle = computed(() => ({
-  '--workspace-width': `${workspaceWidth.value}px`,
-  '--workspace-resizer-width': `${workspaceResizerWidth}px`,
+  '--workspace-width': maximized.value ? '100%' : `${workspaceWidth.value}px`,
+  '--workspace-resizer-width': maximized.value ? '0px' : `${workspaceResizerWidth}px`,
 }))
 const compareSlots = computed(() => convStore.compareSlots)
 const comparing = computed(() => convStore.comparing)
@@ -868,6 +871,7 @@ onMounted(async () => {
   outline: none;
 }
 .chat-main.is-narrow .workspace-pane { width: 100%; margin-left: 0; border-left: 0; }
+.chat-view.is-maximized :deep(.chat-header .chat-context) { visibility: hidden; }
 .mobile-pane-switch { display: flex; justify-content: center; gap: var(--w-space-1); padding: var(--w-space-1); border-top: 1px solid var(--w-color-border); background: var(--w-color-surface); }
 .chat-body { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
 /* 会话态：消息区铺满整个 chat-body，输入卡浮动覆盖，滚动条可一直到窗口底部 */

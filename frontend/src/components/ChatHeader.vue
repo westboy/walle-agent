@@ -58,6 +58,7 @@
 
     <WorkspaceTabs
       v-if="workspaceVisible"
+      :narrow="narrow"
       class="workspace-controls"
       @close="emit('toggle-workspace')"
     />

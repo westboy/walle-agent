@@ -96,7 +96,9 @@
     <MessageOutputs
       v-if="outputItems.length || outputEntry?.error"
       :items="outputItems"
+      :run-id="message.runId"
       :error="outputEntry?.error"
+      @undo="path => outputEntry && outputsStore.requestUndo(outputEntry, path)"
       @retry="retryOutputs"
     />
 

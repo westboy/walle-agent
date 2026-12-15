@@ -9,8 +9,13 @@ export type WorkspaceTab =
   | { id: string; kind: 'artifact'; artifactId: string; version?: number; title?: string; type?: string }
   | { id: string; kind: 'run'; runId: string }
   | { id: string; kind: 'evidence'; evidence: GoalEvidenceDTO }
-  | { id: string; kind: 'diff'; path?: string; category?: string }
+  | DiffTab
   | { id: string; kind: 'context' }
+
+export type DiffTab = {
+  id: string; kind: 'diff'; runId?: string; path?: string; category?: string
+  scope?: 'snapshot' | 'related' | 'all'; expanded?: string[]; scrollTop?: number; navigation?: number
+}
 
 export type ContextSection = 'context' | 'session'
 export type ContextHistoryRole = '' | 'user' | 'assistant' | 'tool'
@@ -27,6 +32,7 @@ interface ContextViewState {
 export interface WorkspaceViewState {
   rootKey: string
   width: number
+  maximized: boolean
   open: boolean
   mobilePane: 'chat' | 'workspace'
   tabs: WorkspaceTab[]
@@ -52,7 +58,7 @@ function tabId(tab: WorkspaceTabInput): string {
     case 'artifact': return `artifact:${tab.artifactId}:${tab.version ?? 'current'}`
     case 'run': return `run:${tab.runId}`
     case 'evidence': return `evidence:${tab.evidence.id}`
-    case 'diff': return `diff:${tab.category ?? 'all'}:${normalizePath(tab.path ?? '')}`
+    case 'diff': return tab.runId ? `diff:run:${tab.runId}` : `diff:${tab.category ?? 'all'}:${normalizePath(tab.path ?? '')}`
     case 'context': return 'context'
   }
 }
@@ -68,12 +74,22 @@ export const useWorkspaceStore = defineStore('workspace', () => {
   const activeConversation = computed(() =>
     conversationStore.conversations.find((entry) => entry.id === activeConversationId.value),
   )
+  const reviewTurns = computed(() => {
+    const messages = conversationStore.messages?.[activeConversationId.value ?? ''] ?? []
+    let turn = 0
+    return messages.flatMap(message => {
+      if (message.role === 'user') turn++
+      if (message.role !== 'assistant' || !message.runId) return []
+      if (!turn) turn = 1
+      return [{ id: message.runId, messageId: message.id, turn }]
+    })
+  })
   const stateKey = computed(() => `${activeConversationId.value ?? 'none'}|${activeRootKey.value}`)
   const state = computed<WorkspaceViewState>(() => {
     const key = stateKey.value
     if (!states.value[key]) {
       states.value[key] = {
-        rootKey: activeRootKey.value, width: DEFAULT_WIDTH, open: false, mobilePane: 'chat',
+        rootKey: activeRootKey.value, width: DEFAULT_WIDTH, maximized: false, open: false, mobilePane: 'chat',
         tabs: [], activeTabId: null, composerDraft: '', attachments: [], messageScrollTop: null,
       }
     }
@@ -116,6 +132,7 @@ export const useWorkspaceStore = defineStore('workspace', () => {
       if (tabs.value.length === 0) addTab({ kind: 'file', path: '' })
       state.value.mobilePane = 'workspace'
     } else {
+      state.value.maximized = false
       state.value.mobilePane = 'chat'
     }
   }
@@ -174,6 +191,17 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     setOpen(true)
   }
 
+  function openRunDiff(runId: string, path = ''): void {
+    if (!runId || !activeConversationId.value) return
+    const tab = addTab({ kind: 'diff', runId, scope: 'snapshot' }) as DiffTab
+    if (path || tab.scope !== 'snapshot') {
+      if (tab.scope !== 'snapshot') tab.expanded = undefined
+      Object.assign(tab, { path, scope: 'snapshot', category: 'snapshot', scrollTop: 0 })
+      tab.navigation = (tab.navigation ?? 0) + 1
+    }
+    setOpen(true)
+  }
+
   function openContext(section: ContextSection = 'context'): void {
     if (!activeConversationId.value) return
     contextView.value.section = section
@@ -190,6 +218,7 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     const index = tabs.value.findIndex((tab) => tab.id === id)
     if (index < 0) return
     tabs.value.splice(index, 1)
+    if (!tabs.value.length) setOpen(false)
     if (state.value.activeTabId === id) {
       state.value.activeTabId = tabs.value[Math.min(index, tabs.value.length - 1)]?.id ?? null
     }
@@ -206,9 +235,9 @@ export const useWorkspaceStore = defineStore('workspace', () => {
 
   return {
     states, activeConversationId, activeRootKey, activeConversation, stateKey, state, contextView,
-    open, width, tabs, activeTab, mobilePane,
+    open, width, tabs, activeTab, mobilePane, reviewTurns,
     syncConversation, setOpen, toggle, setWidth, setMobilePane, addTab,
-    openFile, openArtifact, openRun, openEvidence, openDiff, openContext, setActiveTab, closeTab,
+    openFile, openArtifact, openRun, openEvidence, openDiff, openRunDiff, openContext, setActiveTab, closeTab,
     setComposerDraft, clearComposerDraft, setMessageScrollTop,
   }
 })

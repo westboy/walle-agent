@@ -9,6 +9,7 @@ export type MessageOutputItem =
   | (DocumentPresentation & {
     id: string
     kind: 'file'
+    file: RunFileDTO
     title: string
     path: string
     createdAt: string
@@ -84,10 +85,40 @@ export function outputTimeLabel(value: string): string {
   return /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}/.test(value) ? value.slice(0, 16).replace('T', ' ') : value
 }
 
+// 工作区文本变更只出现一次。导出文件和固定版本产物继续使用独立预览入口。
+export function isReviewFile(file: RunFileDTO): boolean {
+  return !file.outsideWorkspace && file.source === 'file_write' &&
+    !/\.(pdf|docx?|odt|xlsx?|xlsm|ods|csv|tsv|pptx?|odp|png|jpe?g|webp|gif|bmp|ico|avif|zip|rar|7z|tar|gz|mp[34]|wav|mov|webm)$/i.test(file.relativePath)
+}
+
+export function hasPatch(file: RunFileDTO): boolean {
+  return file.diffState === 'added' || file.diffState === 'modified'
+}
+
+export function undoLabel(state?: string): string {
+  switch (state) {
+    case 'undone': return '已撤销'
+    case 'expired': return '撤销已过期'
+    case 'conflict': return '文件已变化'
+    case 'missing': return '文件已移走或删除'
+    case 'unverified': return '无法核验'
+    default: return ''
+  }
+}
+
+export function undoBlocker(state?: string): string {
+  switch (state) {
+    case 'conflict': return '写入后文件又有修改，无法确认修改来源。已保留当前文件，不能自动撤销。'
+    case 'missing': return '当前路径找不到文件，无法撤销。'
+    case 'unverified': return '无法安全核对文件，请检查工作区、文件类型和访问权限。'
+    default: return ''
+  }
+}
+
 export function messageOutputItems(files: RunFileDTO[], artifacts: RunArtifactDTO[]): MessageOutputItem[] {
   const uniqueFiles = new Map<string, RunFileDTO>()
   for (const file of files) {
-    if (!uniqueFiles.has(file.relativePath)) uniqueFiles.set(file.relativePath, file)
+    if (!uniqueFiles.has(file.relativePath) || file.diffState) uniqueFiles.set(file.relativePath, file)
   }
   const latestArtifacts = new Map<string, RunArtifactDTO>()
   for (const artifact of artifacts) {
@@ -100,6 +131,7 @@ export function messageOutputItems(files: RunFileDTO[], artifacts: RunArtifactDT
     items.push({
       id: `file:${file.relativePath}`,
       kind: 'file',
+      file,
       title: file.relativePath,
       path: file.relativePath,
       outsideWorkspace: file.outsideWorkspace,

@@ -19,7 +19,7 @@
         @continue-legacy="(id, runId) => emit('continue-legacy', id, runId)"
       />
       <GoalEvidencePanel v-else-if="activeTab?.kind === 'evidence'" :evidence="activeTab.evidence" />
-      <WorkspaceDiffPanel v-else-if="activeTab?.kind === 'diff'" />
+      <WorkspaceDiffPanel v-else-if="activeTab?.kind === 'diff' && visible" :key="workspaceStore.stateKey + activeTab.id" :tab="activeTab" />
       <ConversationContextPanel v-else-if="activeTab?.kind === 'context' && conversationId" :conversation-id="conversationId" :visible="visible" />
       <div v-else class="workspace-state">
         <Icon name="folder" class="state-icon" />

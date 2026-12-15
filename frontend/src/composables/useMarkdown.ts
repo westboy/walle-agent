@@ -49,6 +49,14 @@ function escapeHtml(src: string): string {
     .replace(/"/g, '&quot;')
 }
 
+// 差异行只允许语法高亮的 span。未知语言和超长行按纯文本处理。
+export function highlightDiffLine(src: string, path: string): string {
+  const language = path.split('.').pop()?.toLowerCase() ?? ''
+  if (!src || src.length > 2048 || !Object.hasOwn(LANGUAGES, language)) return escapeHtml(src)
+  const html = hljs.highlight(src, { language, ignoreIllegals: true }).value
+  return DOMPurify.sanitize(html, { ALLOWED_TAGS: ['span'], ALLOWED_ATTR: ['class'] })
+}
+
 const md = new MarkdownIt({
   html: false, // 不解析原始 HTML，安全第一
   linkify: true,
