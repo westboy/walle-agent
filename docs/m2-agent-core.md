@@ -2,7 +2,7 @@
 
 > 所属里程碑：M2（对应《walle 架构设计文档》v4.0 第 8 章）
 > 目标：**"读取目录并总结代码结构"类任务端到端完成；危险命令被 Hook 拦截；跨会话记忆生效**
-> 文档版本：v1.0（2026-11-26）
+> 原始设计 v1.0（2026-11-26）。2026-12-14 对照 `daee62d` 更新计划与审批入口。M2 初期接口示例保留原阶段范围，实际接口见[服务概览](architecture-design.md#62-service-api-概览)。
 
 ---
 
@@ -13,7 +13,7 @@
 - Eino ADK 接入：M1 的裸 `ChatModel.Stream` 替换为 `adk.ChatModelAgent` + `Runner`，获得 ReAct 循环、多轮工具调用、中断恢复
 - 工具框架：统一注册表 + 风险分级 + 白名单解析（供预设使用）
 - 内置工具：只读（`file_read`/`dir_list`/`grep`/`web_fetch`）+ 写入（`file_write`/`shell_exec`）
-- 审批与权限模式：`strict`/`balanced`/`auto` 三档，高风险工具触发审批弹层
+- 预设内部保留 `strict`、`balanced`、`auto`。输入区可选择「请求批准」和「仅高风险需批准」，符合条件的 Windows 单轮授权见[完全访问权限](full-access-design.md)。
 - Hooks 执行器：PreToolUse 可拦截
 - Skills：`SKILL.md` 加载、`load_skill` 工具、斜杠命令
 - `AGENTS.md` 项目记忆注入 + 计划模式预设
@@ -105,7 +105,7 @@ type ApprovalDecision struct {
 
 // Request 发 interrupt 事件并阻塞等待；ctx 取消自动判拒绝
 func (m *ApprovalManager) Request(ctx context.Context, req ApprovalRequest) (ApprovalDecision, error)
-func (m *ApprovalManager) Resolve(toolCallID string, d ApprovalDecision) error // AgentService 调用
+func (m *ApprovalManager) Resolve(toolCallID string, d ApprovalDecision) error // 前端审批经 ChatService.ResolveApproval 提交
 ```
 
 工具包装链（每次调用）按 `PreToolUse Hook → 权限判定与审批 → 执行 → PostToolUse Hook` 执行。高风险工具始终经过审批管理器。`auto` 仅放行中低风险工具。用户显式选择「本会话总是允许」时，审批管理器才记录该工具在当前来源范围内的授权。
@@ -126,14 +126,12 @@ func (m *ApprovalManager) Resolve(toolCallID string, d ApprovalDecision) error /
 ### 3.3 ADK 运行时（T5）
 
 ```go
-// agent/runtime.go
-runner := adk.NewRunner(ctx, adk.RunnerConfig{Agent: agent, EnableCheckpoint: true})
-iter := runner.Query(ctx, input)  // input 已包含 system + 历史
-for {
-    event, ok := iter.Next()
-    // event.Message → delta/thinking/tool_call；event.Err → error；event.Done → done
-}
+// internal/agent/engine.go，省略模型配置和守卫装配
+runner := adk.NewRunner(bgCtx, adk.RunnerConfig{Agent: agent, EnableStreaming: true})
+streamResult := stream.consume(runner.Run(runCtx, msgs, diagnostics.callbacks()...))
 ```
+
+[工具装配](../internal/agent/run_tools.go)只向 Eino 提供当前执行允许的工具。[引擎](../internal/agent/engine.go)通过 `ToolsNodeConfig.UnknownToolsHandler` 将未知调用关联到原请求，返回固定的“未执行”反馈供模型修正。处理器不查全局工具表，不猜测替代工具，不重新派发整个批次。其余工具仍按原顺序通过守卫、审批和操作登记。已取消的执行不继续请求模型，反复请求未知工具仍受现有迭代和预算约束。
 
 事件翻译映射（M1 的翻译层扩展）：
 
@@ -141,7 +139,8 @@ for {
 |---|---|
 | `Message.Content` 增量 | `delta` |
 | `Message.ReasoningContent` | `thinking` |
-| 工具调用开始 | `tool_call`{status: pending} |
+| 已知工具请求 | `tool_call`，兼容事件标记为 running，是否真正执行以守卫记录为准 |
+| 未提供的工具 | 兼容事件使用 `unknown_tool` 占位，附固定的未执行提示结束调用，不输出未知名称及参数 |
 | 工具返回 | `tool_result`{status, durationMs} |
 | 审批请求 | `interrupt` |
 | `ResponseMeta.Usage` | `usage` |
@@ -152,44 +151,27 @@ for {
 
 ### 3.4 Hooks（T7）
 
-- 配置：`~/.walle/hooks.json` 与 `<workspace>/.agent/hooks.json`，格式 `[{event, matcher, command, timeoutMs}]`
-- 事件集：`PreToolUse`/`PostToolUse`/`UserPromptSubmit`/`SessionStart`
-- 执行：本地 shell，stdin 传事件 JSON（含 tool/params），stdout 作为注入内容回给模型；退出码非零 → PreToolUse 拦截
-- 安全：超时 5s 强杀、输出限 16KB、默认只允许项目级 Hook 首次启用确认
+- [加载器](../internal/hooks/hooks.go)依次读取数据目录和全局工作区 `.agent` 下的 `hooks.json`，顶层对象的 `hooks` 数组包含 `event`、`matcher`、`command` 与 `timeoutMs`。
+- 当前工具调用链接入 `PreToolUse` 与 `PostToolUse`。事件上下文由 stdin 传入，前置 Hook 非零退出会阻断工具执行。默认超时 5 秒，上限 30 秒。
+- 项目级扩展没有首次信任确认入口，选中其他会话目录不会自动加载该目录的 Hook。见[扩展加载边界](workspace-design.md#33-项目级扩展的过渡策略)。
 
 ### 3.5 Skills（T8）
 
-- 目录：`<workspace>/.agent/skills/<name>/SKILL.md`、`~/.walle/skills/...`、内置嵌入 `internal/skills/builtin/`（代码审查、插件开发留 M4，M2 先内置"代码结构分析"示例）
+- 目录包括全局工作区 `.agent/skills/`、数据目录 `skills/` 和[内置技能](../internal/skills/builtin/)。现有内置技能为 `code-structure` 与 `plugin-dev`。
 - 格式：YAML frontmatter（`name`/`description`/`triggers`）+ Markdown
-- 加载：启动/切换会话时扫描，索引（name+description）进系统提示
-- `load_skill` 工具：按名读全文，注入为用户消息
-- 斜杠命令：Composer 输入 `/` 时前端拉列表（SkillService.ListSkills），选择后把技能全文作为前缀插入输入
+- 启动时扫描，`SkillService` 提供重新加载接口。设置页可查看和启停技能，系统提示包含技能名和描述索引。
+- `load_skill` 按名返回技能全文。
+- 输入 `/` 时，`Composer` 通过 `SkillService.ListSkills` 获取启用的技能。选中后输入框填入 `/技能名`，用户可继续补充正文。
 
 ### 3.6 预设与 AGENTS.md（T9）
 
-迁移 0002：
-
-```sql
-CREATE TABLE presets (
-  id TEXT PRIMARY KEY, name TEXT, icon TEXT,
-  system_prompt TEXT, model_id TEXT,
-  tools_json TEXT, permission_mode TEXT,
-  skills_json TEXT, max_iterations INTEGER,
-  builtin INTEGER, created_at DATETIME
-);
-ALTER TABLE conversations ADD COLUMN workspace_path TEXT;
-ALTER TABLE conversations ADD COLUMN preset_id TEXT;
-```
+[迁移 0002](../internal/storage/migrations/0002_presets.sql) 创建兼容预设表和会话预设、目录字段。[迁移 0016](../internal/storage/migrations/0016_workspace_projects.sql) 补充项目与目录模式。
 
 内置运行模式清单：standard（全工具+balanced）、plan（只读工具+strict，旧版兼容）、creator（M4）、ptc（程序化编排）、minimal（shell+file+strict）、auto（旧版兼容）。清单经 `go:embed` 随程序发布，启动时校验 schemaVersion、稳定 ID、权限档、工具与迭代上限；数据库不再保存内置定义。
 
 系统提示组装顺序：预设 system_prompt → AGENTS.md（workspace）→ Skills 索引 → 记忆索引 → 工作目录信息。
 
 输入区的「计划」是一次性发起动作。只读 `plan` 预设限定 `file_read`、`dir_list` 和 `grep`，计划版本、基线与实施确认由 `PlanService` 与 `plan` 领域包管理。
-**版本对比。** 选择 vN 时可展开与 vN−1 的差异，包括目标、依赖、拟改路径、重命名、步骤顺序、验证动作与预期、必答问题和可选建议。对比内容来自两个不可变版本。配置和 Git 实时变更分别审阅，不能据此推断旧版仍可实施。
-
-**实施与验证分开。** `done` 表示实施 Run 正常结束。卡片按会话和实施 Run 读取 `GetRunDetail`，核对计划 ID 和版本，切换版本时丢弃旧回包。按验证项 ID 取该项最后一条记录，缺失按未执行处理。汇总优先展示验证失败、待核验、已取消、待验证，仅在所有验证项均有通过记录时显示「已完成并验证」。读取失败可重新查询，不能把失败当成通过。
-
 
 #### 3.6.1 计划确认与实施
 
@@ -203,6 +185,10 @@ ALTER TABLE conversations ADD COLUMN preset_id TEXT;
 
 **实施配置快照。** 记录计划卡展示的实施模型引用、解析后的模型和目标端点标识、预设、工具身份与权限、审批档位及有效工作目录。快照保存非秘密配置。实施固定使用已确认的模型和端点。模型或端点不可用时记录失败原因，更换模型或配置后由用户确认新版本。每次工具调用继续检查当前授权，禁用与撤权约束后续调用。
 
+**版本对比。** 选择 vN 时可展开与 vN−1 的差异，包括目标、依赖、拟改路径、重命名、步骤顺序、验证动作与预期、必答问题和可选建议。对比内容来自两个不可变版本。配置和 Git 实时变更分别审阅，不能据此推断旧版仍可实施。
+
+**实施与验证分开。** `done` 表示实施 Run 正常结束。卡片按会话和实施 Run 读取 `GetRunDetail`，核对计划 ID 和版本，切换版本时丢弃旧回包。按验证项 ID 取该项最后一条记录，缺失按未执行处理。汇总优先展示验证失败、待核验、已取消、待验证，仅在所有验证项均有通过记录时显示「已完成并验证」。读取失败可重新查询，不能把失败当成通过。
+
 **工作区基线。** 保存计划所依赖及拟改动的路径基线。Git 工作区记录当前分支和 `HEAD`，并记录相关路径的暂存内容指纹、工作树文件内容指纹和未跟踪状态。非 Git 工作区记录相关路径是否存在及其内容指纹。确认时及实际启动前复核基线，相关内容变化时展示差异并要求新版本重新确认。用户和外部程序可以继续编辑工作区，这些编辑可能使基线过期。
 
 **实施边界。** 计划中的拟改范围供用户审阅。执行依据已确认工作目录、有效工具权限及现有审批和 Hook 规则。发现任务范围需要变化时，停止推进相关改动，修订计划并重新确认。确认只接受用户在计划卡发出的显式操作。
@@ -213,20 +199,20 @@ ALTER TABLE conversations ADD COLUMN preset_id TEXT;
 
 计划确认记录用户在实施前批准的方案版本。[Goal](m3-autonomy.md) 的验收用于核对执行结果。[M7](m7-work-items.md) 的工作项按会话任务维护，保留各次 Run 的来源与修订。
 
-[M7 会话任务与续作](m7-work-items.md) 在同一会话内保存可续作的工作进度。普通消息先启动普通 Run，首次创建工作项、获准发起需记录结果的副作用或发生可续作中断时才建立任务。普通任务在 Run 正常结束且仍有剩余工作时，由 Harness 在任务级轮次、token 和时长预算内自动创建新 Run；用户停止、审批、配置错误、未知副作用和授权失效不自动续作。计划续作可关联原会话任务和新 Run，仍须生成并确认新的计划版本。旧版、原 Run 和既有结果保留，应用恢复时不会自动重放操作。
+[M7 会话任务与续作](m7-work-items.md) 按会话持久化清单与完成证据。Eino 通过 `MaxIterations` 限制单次执行，内置 `standard` 和 `auto` 为 100 次。触及上限或连续三批工具调用及结果完全相同时保留检查点并暂停。普通任务正常收尾后，只有清单仍有待办、无待核验项，且本轮新增或完成了工作项时，才按[续作策略](task-runtime-redesign.md#5-自动续作与显式继续)自动推进。可重试临时故障独立判断。全部完成但缺少有效回执时保留进度并暂停自动续作。计划仍需确认新版本，重启不会自动重放操作。
 
 ### 3.7 记忆（T10）
 
 - `memory/` 包：CRUD + 索引摘要生成（存库时用规则截取，不调模型——M2 从简）
 - 工具：`save_memory{category, content}`（走审批：balanced 模式下 medium 风险，首次审批）、`recall_memory{query}`（low）
 - 注入：系统提示加"个人记忆索引"段（category+summary 列表）
-- 前端：设置页记忆管理（列表/删除/停用），会话开关 `memoryEnabled`（settings 键 `conversation.<id>.memoryEnabled`，默认开）
+- 前端在设置页列出记忆，支持按条目停用、启用和删除。
 
 ---
 
 ## 4. E2E 验收清单（T12）
 
-> 状态：✅ 已完成（2026-11-26）。带测试引用的项目已由自动化 E2E 覆盖，其余需真实端点上人工确认。
+> 2026-11-26 的完成记录针对 M2 基础能力。带测试引用的行为由自动化覆盖，真实端点及后续 Phase 2 验收范围另列。
 
 **Agent 链路**
 

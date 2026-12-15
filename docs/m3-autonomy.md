@@ -25,19 +25,21 @@
 
 ### 1.3 关键设计决策
 
-**D1 轨迹是事件总线的订阅者，不是埋点。** `eventbus` 上新增一个订阅者，把全部 `StreamEvent` append-only 写入 `run_events`。Agent 代码零改动即获得全链路追踪——这是"事件驱动"架构的直接红利。敏感会话可关闭落盘（settings 键 `trajectory.enabled`，默认开）。
+**D1 轨迹订阅事件总线。** `trajectory.enabled` 控制诊断记录。记录器过滤实时指标和部分刷新通知，并遵守 `OmitDiagnostics`。任务状态、进度与实际请求计量通过独立业务记录恢复。
 
 **D2 Goal 循环复用 M2 的 Run。** 各轮使用创建时保存的模型和预设，并记录完成标准与执行配置修订。验收模型只能根据目标、完成标准和已提交证据提出建议，不能仅凭 Agent 自述判定事实完成；用户核验实际结果后确认达成。
 
 **D3 Goal 状态机与恢复准入。** 运行中可暂停、受阻、进入待验收、失败或终止。待验收可确认达成或继续执行。暂停和终止取消正在运行的模型、工具审批或验收请求。所有操作校验目标与会话归属；恢复前复核工作区、模型端点、预设、工具权限和未决副作用，旧审批及未知结果不得自动获得新一轮执行权。
 
-**D4 子智能体 = 独立会话 + 独立 Run + 结果回收。** 主 Agent 通过 `task` 工具（medium 风险，首次审批）派生子任务：创建隐藏会话（标题=任务简报），以极简预设跑一轮，取最后 assistant 消息作为摘要回填。串行执行、单层级（子任务的工具集移除 `task`，禁止递归派生）。
+**D4 子智能体使用独立会话和 Run。** `task` 使用中风险策略，默认选择极简预设。子任务返回摘要，不能再次派生子任务。批量派发由 [M6](m6-advanced.md) 的 `task_batch` 实现。
 
-**D5 后台任务不阻塞对话。** `engine.Run` 增加 `background` 参数：前台 Run 照常推送 `chat:event`；后台 Run 同样推送，但完成后由 TaskManager 发系统通知并落 `tasks.result_summary`。任务中心 API 统一查询。
+**D5 后台任务不阻塞前台。** `task.Manager` 通过 `RunBackgroundWithOptions` 传入任务 ID，按实际 Run 保存摘要、发布任务通知，并调用应用层注入的通知函数。
 
 **D6 调度器三类触发。** `robfig/cron/v3` 处理周期计划，`tasks` 保存调度配置及最近一轮执行结果。重启重新注册已启用的周期计划，从下一次触发时间继续。仅错过不超过一小时的一次性任务会补跑。闲时检测目前支持 Windows。
 
-**D7 用量和活动时间。** Goal 执行与验收共用轮次、token 和活动时间预算。活动时间只在 Goal 实际执行或验收时累计，暂停、受阻、待验收和应用关闭均不计时。每次请求按剩余额度估算输入并传入输出上限；供应商实际上报优先，本地估算必须标记来源并采用保守扣减，不得用较低估算覆盖实际上报。受预算的目标使用同一供应商和模型，暂停或续跑沿用已消耗的额度。
+**D7 用量和可选预算。** 新 Goal 默认不限制累计轮次、Token 或活动时长。三项相互独立，未设置上限时仍记录实际用量。工作轮和验收共用同一个目标，历史摘要也计入 Token。优先使用供应商的实际回执，缺少回执时目标进度采用本地估算。暂停、受阻、待验收和应用关闭期间不累计活动时间。恢复时沿用已消耗的轮次、Token 和活动时间。
+
+每次请求仍检查模型上下文窗口及输入、输出上限，并尊重调用方指定的较小输出上限。仅当用户设置累计 Token 上限时，才从剩余额度中预留估算输入。未设置时间上限的目标仍可由用户取消、暂停或随应用停机。
 
 ---
 
@@ -51,7 +53,7 @@
 | **T4** | 子智能体 | `task` 工具 + 独立会话派生 + 摘要回收 + 嵌套卡片事件 | M2 | E2E：主 Agent 派生子任务→子会话独立执行→摘要回填→主 Agent 基于摘要继续 |
 | **T5** | 后台任务 | `engine.Run` background 参数、TaskManager、任务中心 API、系统通知 | M2 | E2E：后台 Run 不阻塞同会话新消息；完成发通知、落 result_summary |
 | **T6** | 调度器 | `task/scheduler.go`（cron/idle/once）、TaskService 调度 API、启动补跑 | T5 | E2E：cron 到点触发；idle_only 任务仅在空闲时跑；一次性任务到时触发一次 |
-| **T7** | 前端 | Composer 目标标签、只读 Goal 摘要、对话 Goal 决策卡片（标准/证据/验收/高级设置）、任务中心页、轨迹视图（时间轴回放） | T3–T6 | 目标无需启动表单即可创建；逐项标准与证据可核对；进度实时可见；任务中心可管理；任意 Run 可回放 |
+| **T7** | 前端 | Composer 目标标签、只读 Goal 摘要、对话 Goal 决策卡片（标准/证据/验收/高级设置）、任务中心页、轨迹视图（时间轴回放） | T3–T6 | 目标无需启动表单即可创建；逐项标准与证据可核对；进度实时可见；任务中心可管理已创建的任务，执行详情可查询已保存的轨迹 |
 | **T8** | E2E 验收 | 验收清单 | 全部 | 第 4 章清单通过 |
 
 工作量粗估（1 人）：T2(1d) T3(2d) T4(1.5d) T5(1d) T6(1.5d) T7(2d) T8(1d) ≈ **10 人日**。
@@ -116,8 +118,8 @@ CREATE TABLE tasks (
 ### 3.2 轨迹（T2）
 
 - `TrajectoryRepo`：`Append(event)`（单条插入）、`ListByRun(runID)`（按 seq 升序）、`PurgeOlderThan(days)`
-- eventbus 订阅者（main.go 装配）：`chat:event` → 写 `run_events`；开关关闭时订阅者直接丢弃
-- 前端轨迹视图：按 RunID 拉取，时间轴展示全部事件（类型图标 + 摘要），点击展开 payload
+- [诊断记录器](../internal/trajectory/recorder.go)由 `internal/app` 装配，在开启记录时将允许保存的事件追加到 `run_events`。
+- [执行详情](../frontend/src/components/RunResultPanel.vue)按会话和 Run 查询可用诊断记录。
 
 ### 3.3 Goal Engine（T3）
 
@@ -164,17 +166,20 @@ type GoalEvidence struct {
 }
 
 type GoalBudget struct {
-    MaxTurns            int   `json:"maxTurns"`            // 默认 10
-    MaxTokens           int   `json:"maxTokens"`           // 默认 200000
-    MaxActiveDurationMs int64 `json:"maxActiveDurationMs"` // 默认 30 分钟活动时间
+    MaxTurns            int   `json:"maxTurns"`                      // 0 表示不限
+    MaxTokens           int   `json:"maxTokens"`                     // 0 表示不限
+    MaxDurationMs       int64 `json:"maxDurationMs"`                 // v1 创建后的总时长
+    MaxActiveDurationMs int64 `json:"maxActiveDurationMs,omitempty"` // v2 活动时长，0 或省略表示不限
 }
 ```
 
-目标可以直接输入。高级设置按条目编辑标准、必需性和验收方式，至少保留一项必需标准。Goal v2 只编辑轮次、Token、活动时长。标准预算为 10 轮、200,000 Token 和 30 分钟，精简预算为 3 轮、50,000 Token 和 10 分钟。快捷选择只填充草稿，保存后生效。旧版绝对截止时间 `maxDurationMs` 继续用于旧目标，不参与 v2 的活动时间判定。
+目标可以直接输入。高级设置支持编辑标准、必需性和验收方式，至少保留一项必需标准。最大轮次、累计 Token 和活动时长均可留空。正整数表示上限，清空单项即可解除该项限制。「不限」清空三项草稿。「标准」填入 10 轮、200,000 Token 和 30 分钟，「精简」填入 3 轮、50,000 Token 和 10 分钟。快捷选择只修改草稿，保存后生效。
+
+已有目标继续使用落库的正数上限，包括旧版自动写入的默认值。保存预算会暂停当前执行，保留累计用量，等待用户显式继续。旧版 `maxDurationMs` 以创建时间为起点，仅适用于 v1。v2 仅在设置了 `maxActiveDurationMs` 时计算剩余活动时长。
 
 #### 3.3.2 创建与修订
 
-1. 用户在 Composer 选择「目标」标签后直接输入目标并发送，不弹出启动表单。模型、预设和审批档位沿用当前输入区选择，预算采用默认值并放入目标详情的「高级设置」。
+1. 用户在 Composer 选择「目标」后直接输入并发送，模型、预设和审批档位沿用当前选择。新目标三项预算均不限，用户可在「高级设置」单独设限。
 2. 单独提供标准时直接采用用户标准。普通桌面入口以自然语言目标发起，候选标准由只读推导生成。绑定目录时只开放可核实的只读工具，推导仅使用标准输出格式，避免与工程计划的 JSON 结构混用。
 3. 明确且低风险的目标可以直接启动。需要确认的目标以 `confirmation_required` 受阻，用户确认当前非空标准或编辑并保存标准后进入暂停。确认标准本身不会开始新一轮。
 4. 目标需要澄清时以 `objective_required` 受阻。用户必须修改目标，原文提交无效。保存目标后，原标准复制到新的待确认修订。无必需标准时先补充，有候选标准时可确认或修订。服务端和引擎均在恢复前复核，修改预算不能消除阻断。
@@ -202,7 +207,7 @@ type GoalBudget struct {
 
 ```text
 1. 校验创建或恢复准入，读取已提交的 Goal、完成标准和执行配置修订
-2. 检查轮次、token 和剩余活动时间；预算耗尽 → failed
+2. 只检查已显式设置的轮次、累计 Token 和活动时长上限，任一耗尽 → failed
 3. engine.Run（同会话追加一轮，输入 = 目标 + 标准修订 + 已验证进度 + 上轮差距）
 4. 提交本轮用量、证据和检查点，再以同一修订执行 Judge
 5. 达到验收条件且 Judge 建议验收 → awaiting_review；否则根据差距进入下一轮
@@ -218,7 +223,7 @@ type GoalBudget struct {
 | `failed` | 终态；用户以新 Goal 重新发起 | 保留预算、停因和历史证据，不直接恢复旧循环 |
 | `completed / cancelled` | 终态 | 历史只读，后续工作使用新 Goal |
 
-`StopReason` 至少区分 `user_stop`、`process_interrupted`、`temporary_failure`、`budget_turns`、`budget_tokens`、`budget_active_duration`、`no_progress`、`workspace_changed`、`permission_changed`、`unknown_effect` 和 `judge_unavailable`。前端根据机器可读停因展示恢复动作，不解析自由文本；`detail` 只用于补充人类可读说明。
+目标通过 `StopReason` 记录停因。用户暂停为 `user_stop`，进程中断为 `process_interrupted`，无进展为 `no_progress`。目标因已设置的预算耗尽进入 `failed` 时，停因为 `execution_failed`，`detail` 说明触及哪一项限制。前端按服务端提供的允许动作展示入口。
 
 #### 3.3.5 归属、恢复与权限
 
@@ -229,40 +234,34 @@ type GoalBudget struct {
 - 对结果未知的副作用先进入 `blocked / unknown_effect`，按会话任务的核验契约处理。未经用户明确决定和当前准入，不得重放。
 - `goal_progress` 增加 `goalId + revision`，携带状态、停因、轮次和用量。事件只用于通知刷新，前端以持久查询为准并忽略旧修订；事件丢失或乱序不得改变 Goal 状态。
 
-无进展检测以已提交证据为准：检查点、文件或产物版本、验证结果、工作项状态任一前进，都视为有进展。重复正文只能作为弱信号；连续 3 轮没有任何可提交进展才进入 `blocked / no_progress`。
+单轮仍由 Eino 的迭代上限和[重复工具批次检查](../internal/agent/tool_loop.go)保护。跨轮验收以证据修订判断进展，旧版或没有证据采集器时比较输出指纹。验收请求连续出错、没有新的可核验证据或旧版持续空输出，均计入无进展判断。连续 3 轮无进展进入 `blocked / no_progress`。用户介入并继续后重置该计数，保留累计用量。
 
 ### 3.4 子智能体（T4）
 
-- `task` 工具（medium）：入参 `{brief, presetID?}`；执行：
-  1. 创建隐藏会话（`archived=1`，标题=brief 前 40 字），预设默认 minimal
-  2. 该会话工具白名单移除 `task`（防递归）
-  3. `engine.Run` 同步执行（阻塞在父 Run 内——父 Agent 等待结果）
-  4. 取最后 assistant 消息文本（超 2000 字截断）作为结果返回
-  5. 子会话的 RunID 关联父 `run_id`（事件 `subagent_start/subagent_end`，前端嵌套卡片）
-- M3 只做串行单层级；并行与 worktree 隔离在 M6
+[SubagentSpawner](../internal/agent/subagent.go) 通过中风险工具 `task` 接收任务简报和可选预设，创建独立的隐藏会话与子 Run。子预设受父级工具和审批上限约束，移除递归派生入口。完成后回传摘要，父消息通过 `subagent_start` 和 `subagent_end` 展示子任务。批量并发和 Worktree 隔离见 [M6](m6-advanced.md#33-并行子智能体-task_batcht4)。
 
 ### 3.5 后台任务（T5）
 
-- `Engine.Run` 增加 `background bool`：后台 Run 不占用会话的"活跃"互斥位（`active` map 改用 runID 维度），可与其他 Run 并发
+- `TaskService.RunBackgroundNow` 提交后台任务，独立执行并由任务中心管理。
 - TaskManager 保存实际的 Run ID，并按 Run ID 提交终态与结果摘要。结果取自该 Run 对应的助手消息。任务通知经 `eventbus` 投递。
 - 任务中心提供列表、取消和删除。取消正在执行的任务时终止对应 Run，晚到结果无法覆盖取消状态。删除时同时撤销调度和正在执行的 Run。
-- 待补任务列表和完成通知的结果入口。列表按任务展示最近一轮状态；完成通知保留发出时的会话 ID 和本次 Run ID。打开任一入口时定位该会话的对应结果，后续周期触发不改变已发通知的落点。
+- [任务列表](../frontend/src/views/TasksView.vue)的「查看来源」与[应用内通知](../frontend/src/components/TaskNotifications.vue)复用 `useTaskSource`。列表定位最近一轮，通知优先使用发出时的会话和 Run。多轮触发后的联合验收见第 4 章。
 
 ### 3.6 调度器（T6）
 
 - `task/scheduler.go` 每个周期计划注册一个 cron entry。回调从 SQLite 原子认领任务，跳过重复触发、运行中的周期、已停用或已删除的计划。
-- 触发流程：到点 → 创建/复用目标会话 → `engine.Run`（background）→ 完成通知
-- `idle_only`：触发时检测系统空闲（≥5 分钟无输入且 CPU 占用低）；不空闲则顺延到下个周期
+- 触发后由任务管理器启动后台执行，按实际 Run 收尾并发送通知。
+- 闲时任务每 30 秒检查一次，要求系统连续空闲至少 5 分钟。当前实现没有 CPU 占用判断。
 - 完成、失败或运行中断会保留周期计划的启用状态。取消计划会停止后续触发，已结束的周期保留最近一次结果。周期计划重启后按下一次到点执行。
 - 一次性计划在一小时窗口内补跑，失败后保留失败状态。
-- 闲时检测平台实现：Windows `GetLastInputInfo`（syscall）；macOS `CGEventSourceSecondsSinceLastEventType`（cgo，M3 简化为 Windows only，其他平台记为"不支持闲时"，任务按 cron 周期跑）
+- [Windows](../internal/task/idle_windows.go)通过 `GetLastInputInfo` 检测空闲。其他平台的[兼容实现](../internal/task/idle_other.go)返回零，闲时任务不会自动触发。
 
 ### 3.7 前端（T7）
 
 - **Composer 目标入口**：以可退出的「目标」标签表示下一条消息的发起方式。用户直接输入目标并发送，不展示启动前的完成标准与预算表单；只有目标模糊或高风险时才进入只读澄清。
 - **Goal 状态 Chip 与决策卡片**：Composer 正上方以只读 Chip 显示 Goal 进行中状态和轮次，不再使用页面顶部横幅；任务概览只读展示目标、当前活动、token/剩余活动时间和结果。需要确认标准或验收时，在对话决策卡片展示完成标准修订及来源、逐项证据、Judge 理由和机器可读停因，并提供当前许可操作。高级设置从目标摘要或决策卡片进入，不作为启动阻塞步骤。停止当前执行复用输入区按钮并使 Goal 进入 `paused / user_stop`；终止整个 Goal 仅在决策卡片中确认。[执行概览统一设计](execution-overview-design.md)
 - **任务中心页**：后台/定时/闲时/一次性任务列表（类型/状态/下次触发/结果摘要），可取消
-- **轨迹视图**（ChatView 底部抽屉）：按 RunID 时间轴回放，事件类型图标 + 摘要 + 展开 payload
+- **轨迹视图**。`RunResultPanel` 按需加载 `TrajectoryDrawer`。普通任务概览保持只读。
 - 子智能体：助手消息内嵌套任务卡片（`subagent_start/end`）
 
 ---
@@ -276,7 +275,7 @@ type GoalBudget struct {
 - [x] 旧版目标循环多轮迭代后进入待验收，用户确认才达成（`TestGoalLoopCompletes`）
 - [x] 旧版轮次预算耗尽（maxTurns=1）→ failed 且原因持久化（`TestGoalBudgetExhausted`）
 - [x] 旧版连续相同输出 → blocked（`TestGoalNoProgressBlocked`；v1.1 仍需补充真实进展场景）
-- [x] 旧版面板实时显示轮次/token/时长消耗（GoalPanel + goal_progress 事件）
+- [x] [运行时测试](../internal/agent/goal_test.go)覆盖默认不限的目标跨越旧的 10 轮和 20 万 Token 阈值、单项时长限制、验收连续失败和模型窗口保护。[服务测试](../internal/services/goal_decisions_test.go)覆盖单项设置和清空。
 - [x] 明确目标通过 Composer 标签直接创建，无启动表单；推导标准记录来源与修订，模糊或高风险目标先只读澄清。
 - [x] 只有模型自述完成而没有证据时，Judge 不得将对应标准判为满足；Goal 验收决策卡片展示未知项、逐项证据和 Judge 理由，用户确认后才完成。
 - [x] 跨会话传入 Goal ID 不能读取或修改目标；重复创建和重复事件不会产生重复循环或覆盖新修订。
@@ -299,23 +298,23 @@ type GoalBudget struct {
 **子智能体**
 
 - [x] 主 Agent 派生子任务 → 子会话独立执行 → 摘要回填（`TestSubagentTaskFlow`）
-- [x] 子任务工具集不含 `task`（`TestSubagentPresetExcludesTask` + spawner 展开 `*` 后剔除）
+- [x] 子任务工具集移除递归入口，受父级工具和权限上限约束（`TestFilterSubagentTools`、`TestSubagentInheritsToolCeilingsAndPermissionMode`）。
 - [x] 子智能体嵌套卡片（subagent_start/end 事件 + AssistantMessage）
 
 **后台与调度**
 
-- [x] 生成中发送新消息 → 旧任务转后台继续，不阻塞（`TestBackgroundDoesNotBlock`）
+- [x] 后台执行不阻塞前台运行（`TestBackgroundDoesNotBlock`）。
 - [x] cron 任务到点执行并发通知（`TestCronTaskFires`）
 - [x] 一次性任务到时触发一次后不再触发（`TestOnceTaskFires`）
 - [x] 重启恢复已启用的周期计划，停用计划不恢复（`TestSchedulerRestore`）
 - [ ] 重启后，周期计划等待下一次触发。用可控时钟验证一小时内错过的一次性任务只补跑一次，超出一小时的任务不补跑。
 - [ ] 两轮周期执行后，从任务列表打开最近一轮，从首轮完成通知仍能打开首轮。两条入口通过会话 ID 和各自的 Run ID 查找结果。
 - [ ] 闲时任务仅空闲时跑（`IdleDuration` Windows 已实现；真实空闲触发待人工确认）
-- [ ] OS 级系统通知（Wails v3.1.0 无 API，M3 用应用内 toast，M6 补平台实现）
+- [ ] Windows 已接入 `notify.Show`，待实机核对通知送达。其他平台当前不发送系统通知。
 
 **轨迹**
 
-- [x] 任意一次 Run 可回放（提示词/工具/审批/结果全记录）（`TestRecorderCapturesEvents` + TrajectoryDrawer）
+- [x] 诊断开启时可读取保存的事件，受保护的载荷按策略省略（`TestRecorderCapturesEvents`、`TestFullAccessRecorderOmitsSensitivePayloads`）。
 - [x] 关闭 `trajectory.enabled` 后不产生新事件（`TestRecorderDisabled`）
 - [x] 保留期清理（`TestTrajectoryPurge`）
 
@@ -325,7 +324,7 @@ type GoalBudget struct {
 
 | 风险 | 对策 |
 |---|---|
-| Goal 循环空转烧钱 | 轮次/token/活动时间预算 + 基于已提交证据的无进展检测 + 前端实时成本 |
+| Goal 持续空转 | 单轮迭代上限与重复工具批次检查、跨轮无进展阻断、人工停止和可选预算。持续有进展且未设上限时，目标可能持续消耗模型额度。 |
 | judge 误判（过早 YES） | 逐项完成标准必须关联可核对证据；保存 Judge 理由并由用户验收，模型自述不能作为充分证据 |
 | 恢复时配置或权限已经变化 | 继续前复核工作区、模型端点、预设和工具权限；失败进入 blocked，不静默切换或继承旧授权 |
 | 重复文本掩盖真实进展 | 以检查点、文件/产物版本、验证结果和工作项变化判断进展，正文指纹只作弱信号 |

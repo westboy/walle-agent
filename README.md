@@ -22,17 +22,20 @@
 
 | 域 | 能力 |
 |---|---|
-| **对话** | 多模型对话与切换 · 多模型同屏对比/接力 · 流式输出 · 消息分支 · 会话搜索 |
+| **对话** | 多模型对话与切换 · 多模型同屏对比与接力 · 流式输出 · 会话搜索 · 临时故障重试提示 |
 | **Agent** | ReAct 工具循环 · 内置文件/Shell/搜索/抓取工具 · 工具审批 · [有序对话进度](docs/conversation-progress-design.md) · [会话任务续作和结果核验](docs/m7-work-items.md) |
-| **自主执行** | Goal 目标模式（人工验收 + 轮次、用量与时间预算）· 子智能体 · 后台任务 · cron 定时与闲时任务 |
+| **自主执行** | Goal 目标模式（人工验收，轮次、累计 Token 与活动时长上限均选填，默认不限）· 子智能体 · 后台任务 · cron 定时与闲时任务 |
 | **能力可生长** | Skills · Hooks · 脚本插件（热插拔，Agent 可自生成并固化）· PTC 程序化编排 · MCP Host |
-| **知识** | 跨会话个人记忆 · 项目记忆（`AGENTS.md`）· 本地知识库（RAG + 引用溯源） |
-| **可观测** | 运行轨迹回放 · token 与成本统计 |
-| **产物** | Artifacts 面板：文档/代码/HTML 版本化存储与实时预览 |
+| **知识** | 跨会话个人记忆 · 项目记忆（`AGENTS.md`）· [知识库检索与编号引用](docs/m5-knowledge.md#32-rag-知识库t2t3) · 在设置中查看文档分块 |
+| **可观测** | 诊断轨迹回放 · [会话用量、上下文和输出速度](docs/conversation-observability-design.md) · 分币种费用统计 |
+| **产物** | 在右侧工作区预览文档、代码和 HTML，编辑后保存为新版本，按来源打开历史版本 |
 | **文件** | 工作区文件树：目录浏览 + 只读文本预览 + 分段加载 |
 | **项目与计划** | 本地项目绑定 · 原会话只读计划生成与细化 · 不可变计划版本 · 显式确认后实施 · 基线/配置过期复核 |
-| **右侧工作区** | 文件、当前 Git 变更、产物版本与 Run 执行结果同栏审阅 · 拖宽/折叠 · 窄窗切换 · 会话级标签与草稿恢复 |
-| **双形态** | GUI（Wails v3）+ CLI（`serve` / `run` headless 单次执行） |
+| **右侧工作区** | 消息文件清单、历史写入差异、实时 Git 变更和产物审阅。支持[本地文件撤销](docs/workspace-design.md#342-本地文件快照与撤销)，无需 Git，可按单文件或整轮操作，默认保留 30 天 |
+| **远程** | 飞书长连接接收指令，飞书和企业微信群机器人 Webhook 推送结果 |
+| **双形态** | GUI（Wails v3）+ CLI（`serve` 打开 GUI，`run` 单次无窗口执行） |
+
+消息分支和自动更新仍为预留入口。系统通知与闲时检测目前只在 Windows 实现。各模块的实现范围及验收记录见[开发路线图](docs/architecture-design.md#8-开发路线图)。
 
 ---
 
@@ -56,28 +59,31 @@
 
 ## 快速开始
 
-**开发运行**
+**首次检出**
+
+从仓库根目录执行以下命令。GUI 入口嵌入 `frontend/dist`，首次 Go 构建前先生成前端资源。
 
 ```bash
-cd frontend && npm install   # 安装前端依赖
-wails3 dev                   # 完整应用开发模式（前端热重载 + Go 后端）
-cd frontend && npm run dev   # 仅前端 UI 调试（不接后端）
+npm --prefix frontend ci
+npm --prefix frontend run build
+go run .                              # 启动含内嵌前端的桌面应用
 ```
 
-`wails3 dev` 会同时启动 Vite 开发服务器和原生 WebView2 窗口。不要手动打开终端输出的 `http://127.0.0.1:9245`；那只是浏览器预览，会提示 `Only UI previews are available in the browser`，不具备完整桌面能力。原生窗口可在任务栏或 Alt+Tab 中找到。
+**开发运行**
 
-开发配置通过 `scripts/dev-go.mjs` 启动 Go，并自动使用系统临时目录，避免本机 `GOTMPDIR` 路径格式错误导致 `go run` 退出。
-
-> `wails3 dev` 已可通过 `build/config.yml` 启动；`Taskfile.yml` 引用的平台 Taskfile（`build/Taskfile.yml` 等）尚未入库，因此 `task dev/build` 仍暂不可用。
+- `npm --prefix frontend run dev` 可单独预览前端。浏览器预览缺少 Wails 桌面服务，完整功能请在原生窗口中验证。
+- 本地已配置 `build/config.yml` 时可用 `wails3 dev` 启动热重载。该配置及 [Taskfile.yml](Taskfile.yml) 引用的平台任务文件尚未入库，全新检出可用上面的 `go run .`。仓库提供 [dev-go.mjs](scripts/dev-go.mjs) 供本地开发配置调用。
 
 **构建**
 
 ```bash
-cd frontend && npm run build              # 前端产物 → frontend/dist（GUI 内嵌它）
+npm --prefix frontend run build           # 更新 GUI 内嵌资产
 go build -o bin/walle.exe .               # GUI 二进制
 go build -o bin/walle-cli.exe ./cmd/walle # CLI 二进制
-bash scripts/build.sh                     # 三平台打包
+bash scripts/build.sh                     # 交叉编译 GUI 和 CLI
 ```
+
+[构建脚本](scripts/build.sh) 为 Windows amd64、macOS amd64/arm64、Linux amd64 分别生成 GUI 和 CLI，共 8 个二进制文件。安装包、签名、公证和自动发布仍待接入。
 
 Windows 的 GUI 构建会自动链接对应架构的 `walle_gui_windows_*.syso`。更新 [应用图标](internal/app/appicon.png) 后，在 PowerShell 中用与 `go.mod` 对应的 `wails3` 版本运行 `./scripts/generate-windows-icon.ps1`，并随图标提交重新生成的资源。
 
@@ -85,7 +91,7 @@ Windows 的 GUI 构建会自动链接对应架构的 `walle_gui_windows_*.syso`�
 
 ```bash
 ./bin/walle.exe                                     # 启动 GUI
-./bin/walle-cli.exe serve                           # CLI 形态启动 GUI
+./bin/walle-cli.exe serve                           # 从当前目录的 frontend/dist 加载 GUI 资源
 ./bin/walle-cli.exe run --prompt "总结当前目录结构"   # Headless 单次执行，流式输出后退出
 ```
 
@@ -97,7 +103,21 @@ Windows 的 GUI 构建会自动链接对应架构的 `walle_gui_windows_*.syso`�
 2. API Key 存入 OS Keychain，数据库只存引用
 3. 侧栏点击 **新会话** 开始对话；输入 `/` 触发技能命令
 
-数据默认位于 `~/.walle/`（可用 `WALLE_DATA_DIR` 覆盖）；项目级扩展（Skills / Hooks / 插件）位于 `<workspace>/.agent/`。
+数据默认位于 `~/.walle/`，可用 `WALLE_DATA_DIR` 覆盖。同一数据目录同一时间只允许一个 GUI 或 CLI 进程运行。独立数据目录有各自的会话和供应商配置。
+
+**排查执行失败**
+
+展开失败回复的 **技术详情 → 复制诊断信息**，再到 **设置 → 数据与轨迹 → 打开日志目录**。用复制内容里的完整 `run_id` 在 `walle.log` 或解压后的历史归档中查找对应记录。默认日志目录为 `~/.walle/logs/`，设置过 `WALLE_DATA_DIR` 时使用该目录下的 `logs/`。
+
+控制台和文件默认使用本地时间与文本格式，异常堆栈逐行显示。控制台简写 Run 和请求编号，文件保留完整标识。需要机器采集时，启动前设置 `WALLE_LOG_FORMAT=json`，文件改为 UTC 时间的逐行 JSON，控制台仍为文本。恢复默认可用 `WALLE_LOG_FORMAT=text`。切换格式后，非空的原日志会先归档。
+
+默认记录 INFO 及以上级别。打开 **设置 → 数据与轨迹 → 应用日志级别** 可在 DEBUG、INFO、WARN、ERROR 间即时切换，仅限本次运行。排查启动问题可设置 `WALLE_LOG_LEVEL=debug`。使用 `WALLE_LOG_FILE=0` 可关闭文件输出。运行轨迹开关独立控制，重启后生效。详见[执行故障诊断](docs/logging-design.md)。
+
+会话绑定的目录用于文件工具和右侧审阅。当前 Skills、Hooks 与插件的项目级加载位置仍是应用全局工作区的 `.agent/`，全局工作区默认取用户主目录，可用 `WALLE_WORKSPACE` 指定。切换会话目录不会自动加载该目录的可执行扩展。
+
+**知识库使用边界**
+
+在设置的知识库中选择支持 `/embeddings` 的模型，再导入单个 TXT、Markdown、支持的代码文件或带文本层的 PDF。当前知识库在同一数据目录内共享。文档分块和检索词会发给所选嵌入服务，模型调用 `knowledge_search` 时还会收到命中片段。**停用供应商后，已保存的嵌入配置仍可能向该服务发送请求**，导入敏感内容前请核对实际端点。回答中的编号暂不能直接跳转到原文。详见 [M5 已知问题](docs/m5-knowledge.md#5-已知问题与验收边界)。
 
 ---
 
@@ -106,15 +126,16 @@ Windows 的 GUI 构建会自动链接对应架构的 `walle_gui_windows_*.syso`�
 ```
 walle-agent/
 ├── main.go                     # GUI 薄入口（内嵌前端资产 → internal/app 装配 → Run）
-├── cmd/walle/                  # CLI 入口：serve / run / update
+├── cmd/walle/                  # CLI 入口，update 仅输出占位提示
 ├── internal/
 │   ├── services/               # Wails Services（编排层）
+│   ├── workitem/               # 会话任务、工作项与续作状态规则
 │   ├── agent/                  # Agent 运行时：Engine / Goal / 子智能体 / 运行模式
 │   ├── app/                    # 应用装配：依赖创建与生命周期
 │   ├── lifecycle/              # 应用 Operation 登记、取消与停机等待
 │   ├── workspace/              # 项目绑定、目录规范化与会话有效根
 │   ├── plan/                   # 计划版本、基线复核与实施配置快照
-│   ├── gitdiff/                # 会话根限定的当前 Git 变更与逐文件 diff
+│   ├── gitdiff/                # 受管写入差异、根内实时 Git 变更和分页
 │   ├── provider/               # 模型 Provider 注册表与端点模板
 │   ├── tools/                  # 工具框架：注册表 / 审批 / 守卫（builtin/ 内置工具）
 │   ├── hooks/  skills/  memory/# 声明式扩展与记忆
@@ -147,7 +168,7 @@ walle-agent/
 
 旧版「计划」和「自动」预设仅用于已有会话兼容，不再出现在新选择器中。
 
-桌面输入区提供**请求批准**和**仅高风险需批准**。两档都对写文件、执行 Shell 等高风险工具应用审批。命令行单次运行无法请求人工批准，需要新授权的操作会被拒绝。
+桌面输入区常规审批档位为**请求批准**和**仅高风险需批准**，两档都审批高风险操作。符合条件的 Windows 桌面普通对话还可申请[单轮完全访问](docs/full-access-design.md)，单独确认后仅对该轮有效，可随时撤回。CLI 单次运行无法弹出人工审批，需要新授权的操作会被拒绝。
 
 ---
 
@@ -155,7 +176,8 @@ walle-agent/
 
 ```bash
 go build ./... && go vet ./... && go test ./internal/...   # 后端
-cd frontend && npm run build                                # 前端
+npm --prefix frontend run build                            # 前端类型检查和构建
+npm --prefix frontend test                                 # Vitest 与 Node 测试
 ```
 
 E2E 测试使用临时 `WALLE_DATA_DIR` + mock OpenAI 服务器，不依赖真实模型。
@@ -164,7 +186,7 @@ E2E 测试使用临时 `WALLE_DATA_DIR` + mock OpenAI 服务器，不依赖真�
 
 ## 更多文档
 
-- 架构与详细设计：[`docs/`](docs/)（architecture-design、m1–m6 里程碑、ui-design-spec）
+- [总体架构](docs/architecture-design.md) · [项目、计划与工作区](docs/phase2-implementation-plan.md) · [会话任务与续作](docs/m7-work-items.md) · [执行概览](docs/execution-overview-design.md) · [UI 规范](docs/ui-design-spec.md)
 - 工程规则（提交前必读）：[`.rule/`](.rule/)（project-charter、engineering-contract、package-structure）
 
 ---

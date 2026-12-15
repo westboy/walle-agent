@@ -2,7 +2,7 @@
 
 > 所属里程碑：M1（对应《walle 架构设计文档》v4.0 第 8 章）
 > 目标：**填 Key 后与任意 OpenAI 兼容端点多轮流式对话，重启保留历史；`StreamEvent` 契约冻结**
-> 文档版本：v1.0（2026-11-26）
+> 原始设计 v1.0（2026-11-26）。本文的示例和任务拆解保留 M1 阶段范围。2026-12-14 复核时，GUI 与 CLI 已共用 [internal/app](../internal/app/app.go)，事件已扩展至任务、进度、计量和模型重试。最新接口以[事件契约](../internal/events/stream_event.go)和[生成绑定](../frontend/bindings/walle-agent/internal/services/)为准。
 
 ---
 
@@ -10,7 +10,7 @@
 
 ### 1.1 本阶段交付
 
-- Wails v3 + Vue 3 项目脚手架，`wails3 dev` 前后端联调可用
+- Wails v3 + Vue 3 桌面应用，首次构建和本地热重载的前提见 [README](../README.md#快速开始)。
 - SQLite 存储层（会话/消息/消息片段/Provider/设置），含迁移机制
 - 事件总线 + `StreamEvent` 前后端契约（**冻结**）
 - Provider 层：OpenAI 兼容协议接入（DeepSeek/GLM/Kimi/OpenAI 等共用），Key 存 OS Keychain，连通性测试
@@ -28,12 +28,12 @@
 
 ### 1.3 关键约束
 
-- **M1 直接用 Eino 的 ChatModel 流式调用，不接 ADK。** ADK 的 ReAct/工具循环是 M2 内容；但消息历史组装、事件翻译的代码要按"M2 可复用"来设计（见 3.5）
-- `StreamEvent` 协议一次设计完整（含 M2+ 的事件类型），M1 只实现子集，但**字段结构不允许再改**——这是前后端并行开发的前提
+- M1 初期直接调用 Eino ChatModel。当前普通对话已复用 ADK 执行引擎，见 [§3.5](#35-chatservice-与执行引擎t5)。
+- `StreamEvent` 自 M1 冻结。保留既有字段和类型，允许兼容地新增字段与事件。
 
 ---
 
-## 2. M1 架构视图
+## 2. M1 架构视图（历史阶段）
 
 ```
 ┌────────────────────────────────────────────────────┐
@@ -60,7 +60,7 @@
 
 ## 3. 后端详细设计
 
-### 3.1 模块与包结构（M1 子集）
+### 3.1 模块与包结构（M1 初始设计）
 
 ```
 walle/
@@ -96,7 +96,7 @@ walle/
 
 **驱动**：`modernc.org/sqlite`（纯 Go，免 CGO）。开启 `PRAGMA journal_mode=WAL`、`foreign_keys=ON`。
 
-**数据目录**：`~/.walle/`（Windows：`%APPDATA%/walle/`），含 `walle.db`、`logs/`。目录路径由 `storage.DataDir()` 统一解析，允许 `WALLE_DATA_DIR` 环境变量覆盖（方便开发隔离）。
+**数据目录。** [storage.DataDir](../internal/storage/db.go) 优先使用 `WALLE_DATA_DIR`，否则使用用户主目录下的 `.walle`（Windows 通常为 `%USERPROFILE%\.walle`）。目录包含 `walle.db` 与 `logs/`。`storage.Open` 规范化目录并取得独占锁后才打开数据库和迁移。
 
 **迁移机制**：`schema_migrations(version INTEGER, applied_at DATETIME)`，启动时按版本号顺序执行嵌入式 SQL 文件（`embed.FS`）。M1 只有 `0001_init.sql`。
 
@@ -172,7 +172,7 @@ func (b *Bus) Publish(topic string, payload any)   // 非阻塞，订阅者慢�
 func (b *Bus) Subscribe(topic string) (<-chan any, func()) // 返回 channel 与退订函数
 ```
 
-M1 只有一个订阅者：main.go 中把 `chat:event` 转发给 `app.Event.Emit("chat:event", payload)`。轨迹落盘（M3）、Hooks（M2）后续作为新订阅者接入，不改总线。
+当前由 `internal/app` 桥接 `chat:event` 到桌面前端，诊断记录器按配置订阅总线。工具守卫在调用链中执行同步 Hook。下例展示 M1 的事件子集。
 
 **StreamEvent 契约（完整定义，M1 实现加粗子集）**：
 
@@ -215,151 +215,40 @@ const (
 
 ### 3.4 Provider 层（T4）
 
-```go
-package provider
-
-type ModelMeta struct {
-    ID               string   `json:"id"`
-    Name             string   `json:"name"`
-    ContextWindow    int      `json:"contextWindow"`
-    Capabilities     []string `json:"capabilities"` // tools / vision / reasoning
-    ReasoningEfforts []string `json:"reasoningEfforts,omitempty"`
-    ReasoningEffort  string   `json:"reasoningEffort,omitempty"`
-}
-
-type Provider struct {
-    ID, Type, Name, BaseURL string
-    Models   []ModelMeta
-    Enabled  bool
-    // APIKey 不存结构体也不落库，运行时从 Keychain 取
-}
-
-type Registry struct { /* providers map + repo + keychain */ }
-
-func (r *Registry) ChatModel(ctx context.Context, providerID, modelID string) (model.ChatModel, error)
-func (r *Registry) TestConnection(ctx context.Context, p Provider, apiKey string) error // 发一条 1-token 请求
-```
-
-- **实现**：用 `github.com/cloudwego/eino-ext/components/model/openai` 的 `ChatModel`，`BaseURL`/`APIKey`/`Model` 可配即覆盖全部 OpenAI 兼容端点
-- **内置模板**（`models.go`）：DeepSeek（`https://api.deepseek.com`）、GLM（`https://open.bigmodel.cn/api/paas/v4`）、Kimi（`https://api.moonshot.cn/v1`）、OpenAI、Ollama（`http://localhost:11434/v1`，免 Key）。模板预填 base_url 与推荐模型列表，用户选模板 → 填 Key → 即可用；也允许完全自定义
-- **Keychain**：`zalando/go-keyring`，service=`walle`，account=`provider/<id>`；`ConfigService` 的保存接口接收 Key 后只写 Keychain，DB 永不落明文；日志中对 `Authorization` 头脱敏
-- **缓存**：`ChatModel` 实例按 `providerID+modelID` 缓存，配置变更时失效重建
+- [Registry](../internal/provider/registry.go) 从供应商仓储加载配置，`ChatModelWithEffort` 按供应商、模型和推理强度缓存实例。端点模板和模型元数据见 [models.go](../internal/provider/models.go)。
+- `TestConnection(ctx, providerID)` 选择该供应商的第一个模型发送 `ping`，超时为 30 秒。连通性测试针对对话模型，不能据此确认嵌入接口可用。
+- [Keychain](../internal/secret/keychain.go) 以 `provider/<id>` 标识密钥。供应商列表只返回是否存在密钥，配置与密钥变更后刷新缓存。
 
 ### 3.5 ChatService 与执行引擎（T5）
 
-```go
-package services
-
-type ChatService struct { /* repos, engine, bus */ }
-
-// ---- 会话管理（同步 API，Wails 绑定直接生成）----
-func (s *ChatService) ListConversations() ([]ConversationDTO, error)
-func (s *ChatService) CreateConversation(modelRef string) (ConversationDTO, error)
-func (s *ChatService) RenameConversation(id, title string) error
-func (s *ChatService) DeleteConversation(id string) error
-func (s *ChatService) ListMessages(conversationID string) ([]MessageDTO, error) // 含 parts
-
-// ---- 对话（核心）----
-func (s *ChatService) SendMessage(conversationID, content, modelRef, presetID, reasoningEffort string) (SendResult, error)
-// 同步返回 SendResult{userMessageId, assistantMessageId, runId}；
-// 后续流式过程全部走 chat:event，前端按 assistantMessageId 接收
-func (s *ChatService) CancelRun(runID string) error
-```
-
-**SendMessage 流程**：
-
-```
-1. 校验会话/Provider/模型；创建 user 消息落库
-2. 创建 assistant 消息（status=streaming）与 run_id，落库，同步返回三元组
-3. 启动 goroutine 执行 engine.Run：
-   a. 读取会话历史（system_prompt + 全部 done 状态消息），组装 []*schema.Message
-   b. provider.Registry.ChatModel 获取模型实例
-   c. model.Stream(ctx, history) 逐 chunk 读取：
-      - 每 chunk → bus.Publish("chat:event", delta) + 内存 buffer 累积
-      - 每 500ms 或每 2KB 将 buffer flush 为 message_part 追加写库（避免逐 token 写 SQLite）
-   d. 正常结束：事务内完成 part 定稿 + status=done + 会话 updated_at → 发 done 事件
-   e. 出错：status=error + error part 落库 → 发 error 事件（含 retryable 标记）
-   f. CancelRun：context cancel → 已生成内容保留，status=cancelled → 发 done{cancelled}
-```
-
-**M2 可复用性**：`engine.Run` 的"历史组装""chunk→StreamEvent 翻译""buffer 落库"三个函数独立，M2 把 `model.Stream` 换成 ADK Runner 即可，事件翻译层直接复用。
-
-**并发约束**：同一会话同时只允许一个活跃 Run（`map[conversationID]runID` + mutex），重复发送返回明确错误；取消以 run_id 为单位。
+1. [ChatService](../internal/services/chat_service.go) 的 `CreateConversation(modelRef, presetID)` 创建普通未绑定会话。项目内创建和显式绑定目录由 [ProjectService](../internal/services/project_service.go) 提供。
+2. `SendMessage` 接收会话、正文、模型引用、预设和推理强度。`SendMessageWithApproval` 可指定当轮审批档位。服务先检查会话计划占用，再通过 `Engine.RunWithOptions` 创建本次执行。
+3. 普通 Run、用户消息、正文与助手占位在准备事务中建立。返回 `userMessageId`、`assistantMessageId`、`runId` 后，前端按 `chat:event` 接收流式更新。停止按 `CancelRun(runID)` 定位。前台执行占用与后台任务分别管理。
+4. 已提交消息按服务端快照恢复，诊断轨迹独立于业务进度。分段、工具批次与重启回查详见[对话进度](conversation-progress-design.md)，工作项和跨轮恢复见 [M7](m7-work-items.md)。
 
 ### 3.6 ConfigService（T8 后端部分）
 
-```go
-func (s *ConfigService) ListProviders() ([]ProviderDTO, error)        // DTO 不含 Key，含 hasKey: bool
-func (s *ConfigService) SaveProvider(p ProviderInput) (ProviderDTO, error) // apiKey 写 Keychain
-func (s *ConfigService) DeleteProvider(id string) error               // 同时删 Keychain 条目
-func (s *ConfigService) TestProvider(id string) (TestResult, error)   // {ok, latencyMs, error}
-func (s *ConfigService) ListProviderTemplates() ([]ProviderTemplate, error)
-func (s *ConfigService) GetSetting(key string) (string, error)
-func (s *ConfigService) SetSetting(key, value string) error
-```
-
----
+[ConfigService](../internal/services/config_service.go) 提供供应商列表、保存、删除、连通性测试、模板和运行模式列表，以及设置读写。保存时留空密钥保留原值。密钥写入、删除或注册表刷新失败时的处理见[配置回归测试](../internal/services/config_service_test.go)。
 
 ## 4. 前端详细设计
 
 ### 4.1 技术栈落地（T1/T6）
 
-- `wails3 init` 生成骨架，前端替换为 **Vite + Vue 3 + TypeScript + Pinia + Vue Router + Naive UI + UnoCSS**
-- 视觉样式遵循《walle UI 设计规范》（`docs/ui-design-spec.md`）：设计令牌、暗色模式、Naive UI 主题集成在 T6 落地
-- Wails v3 生成 TS 绑定（`wails3 generate bindings` 或 dev 自动），封装在 `frontend/src/api/` 下统一导出，组件不直接 import 生成的文件
-- 路由：`/`（ChatView）与 `/settings`；M1 只有这两个页面
+Vite、Vue 3、TypeScript、Pinia、Vue Router、Naive UI 与 UnoCSS。依赖版本以 [package.json](../frontend/package.json) 和锁文件为准。Wails 绑定由工具生成，组件经 [API 出口](../frontend/src/api/index.ts) 调用。
 
 ### 4.2 组件结构（T7）
 
-```
-App.vue
-├── layouts/MainLayout.vue
-│   ├── ConversationSidebar.vue     # 会话列表：新建/置顶/重命名/删除/选中
-│   └── router-view
-├── views/ChatView.vue
-│   ├── MessageList.vue             # 虚拟滚动（M1 消息量小，可先用普通列表 + 自动滚动）
-│   │   ├── UserMessage.vue
-│   │   └── AssistantMessage.vue    # markdown-it 渲染 + 流式打字机 + 状态标识
-│   └── Composer.vue                # 输入框 + 模型选择器 + 发送/停止按钮
-└── views/SettingsView.vue
-    └── ProviderPanel.vue           # Provider 列表 + 编辑弹窗 + 测试按钮 + 模型表
-```
-
-- Markdown：`markdown-it` + `dompurify`；M1 不引入 shiki/katex（M2 再加，控制依赖体积）
-- 空态：无会话时显示引导页（"先配置 Provider"链接到设置页）
-- 发送快捷键：Enter 发送、Shift+Enter 换行；生成中按钮变"停止"（调 `CancelRun`）
+- [路由](../frontend/src/router/index.ts) 在 `MainLayout` 中挂载 `/` 对话和 `/tasks` 任务中心。供应商与模型管理在设置弹窗内。
+- [ChatView](../frontend/src/views/ChatView.vue) 组织消息列表、输入区、审批与工作区。消息分支按钮禁用，数据库的 `parent_id` 保留兼容字段。
+- [MessageList](../frontend/src/components/MessageList.vue) 支持回到最新消息。用户上滚查阅历史时保留当前阅读位置。
 
 ### 4.3 Store 设计（T6/T7）
 
-```ts
-// stores/conversation.ts
-state: {
-  conversations: ConversationDTO[]
-  activeId: string
-  messages: Record<string, MessageDTO[]>        // conversationId → 消息树
-  streaming: Record<string, StreamingState>     // messageId → {buffer, status, lastSeq}
-}
-actions: {
-  loadConversations / selectConversation / send / cancel
-  onStreamEvent(e: StreamEvent)                 // 唯一事件入口
-}
-
-// stores/config.ts
-state: { providers: ProviderDTO[], templates: ProviderTemplate[] }
-actions: { load / save / test / remove }
-```
-
-**onStreamEvent 处理逻辑**：
-
-1. 按 `type` 分发，未知类型直接忽略（契约向前兼容）
-2. `delta`：`streaming[messageId].buffer += text`，**不立即触发响应式更新**；用 `requestAnimationFrame` 每帧把 buffer flush 到消息内容（约 60fps 上限）
-3. `done`/`error`：flush 剩余 buffer，更新消息状态，重新拉取该消息最终内容（以后端落库为准，避免前端累积误差）
-4. `usage`：更新消息上的 token 显示
-5. 事件 `Seq <= lastSeq` 的丢弃（去重）
+[会话 store](../frontend/src/stores/conversation.ts) 管理会话、消息、流式事件和对比组。[配置 store](../frontend/src/stores/config.ts) 管理供应商、模板和可用模型。消息进度与会话计量分别通过 [messageProgress](../frontend/src/stores/messageProgress.ts) 和 [conversationObservability](../frontend/src/stores/conversationObservability.ts) 按来源和修订恢复。
 
 ---
 
-## 5. 子任务拆解
+## 5. 子任务拆解（原始计划）
 
 > 建议顺序：T1 → T2 → T3 → T4 可并行 T6 → T5 → T7 → T8 → T9。
 > T3（契约）必须在 T5/T7 之前完成并评审，这是冻结点。
@@ -381,6 +270,8 @@ actions: { load / save / test / remove }
 ---
 
 ## 6. 端到端验收清单（T9）
+
+以下保留原生窗口及真实模型验收目标。现有 [Agent 回归](../internal/agent/engine_test.go)和[应用恢复测试](../internal/app/recovery_test.go)覆盖部分行为。模拟模型结果不能代替真实端点逐项验证。
 
 **配置链路**
 
@@ -415,16 +306,16 @@ actions: { load / save / test / remove }
 
 | 风险 | 对策 |
 |---|---|
-| Wails v3 绑定生成器问题 | T1 就先验证 ping 绑定；异常时退回手写 `app.Event` + JSON RPC，不阻塞主线 |
+| Wails v3 绑定生成器问题 | 按工程契约 §6.2 重新生成并检查绑定，在 `frontend/src/api/index.ts` 统一导出，禁止手写调用协议 |
 | Eino openai 组件对某些端点的兼容性（如 reasoning 字段） | T4 用真实 DeepSeek/Kimi 端点各测一次；reasoning_content 按扩展字段处理 |
 | Windows 上 WebView2 缺失/过旧 | 启动检测并给出安装引导链接 |
-| Keychain 在无桌面环境（CI/服务器）不可用 | `secret` 包提供内存实现 fallback + 启动警告，便于自动化测试 |
+| Keychain 在无桌面环境不可用 | 测试可显式选择进程内密钥存储，应用默认使用系统凭据库。内存模式不会跨进程保存密钥 |
 | SQLite 并发写 | 单写连接 + WAL；所有写操作走 repo 层串行化 |
 | 契约蔓延（M1 就想实现 M2 事件） | 评审时坚守：M1 只发 delta/usage/done/error 四种事件 |
 
 ---
 
-## 8. M1 完成定义（DoD）
+## 8. M1 完成定义（原始验收目标）
 
 1. 第 6 章验收清单全部通过（真实 DeepSeek 或 Kimi 端点实测）
 2. T2–T5 后端单测通过，`go build ./...` 与 `wails3 build` 成功
