@@ -252,6 +252,17 @@ func taskResumeText(facts *storage.TaskResumeFacts, previous *storage.Run) strin
 	task := facts.Task
 	var text strings.Builder
 	text.WriteString("## 当前会话任务\n以下是已提交的业务记录，当前指令见随后的用户消息。\n")
+	if reconciliation := facts.WorkspaceReconciliation; reconciliation != nil && len(reconciliation.Changes) > 0 {
+		text.WriteString("## 工作区已重新同步\n以下现场变化已记录，历史文件回执仅保留审计，不再代表当前文件状态：\n")
+		for _, change := range reconciliation.Changes {
+			if change.Path != "" {
+				fmt.Fprintf(&text, "- %s：%s\n", change.Path, taskWorkspaceChangeLabel(change.Kind))
+			} else {
+				fmt.Fprintf(&text, "- %s\n", taskWorkspaceChangeLabel(change.Kind))
+			}
+		}
+		text.WriteString("请先读取当前文件，再决定剩余工作；不要重放已过期操作。\n")
+	}
 	fmt.Fprintf(&text, "原始请求：%s\n当前目标：%s\n完成条件：%s\n", task.OriginalRequest, task.Objective, task.CompletionCriteria)
 	if previous != nil {
 		fmt.Fprintf(&text, "上次执行：%s [%s]，停止原因：%s\n", previous.ID, previous.Status, previous.StopReason)
@@ -272,6 +283,10 @@ func taskResumeText(facts *storage.TaskResumeFacts, previous *storage.Run) strin
 	}
 	start := max(0, len(facts.Operations)-50)
 	for _, operation := range facts.Operations[start:] {
+		if operation.EvidenceStale {
+			fmt.Fprintf(&text, "- 操作 %s [%s] 历史回执过期：%s\n", operation.ID, operation.Status, operation.Evidence)
+			continue
+		}
 		if operation.Superseded || operation.AcceptedFailure {
 			fmt.Fprintf(&text, "- 操作 %s [%s] 已结算，无需重试\n", operation.ID, operation.Status)
 			continue
@@ -478,4 +493,23 @@ func captureTaskBaseline(ctx context.Context, workspace string, operationIDs []s
 func taskBaselineDigest(ctx context.Context, workspace string, operationIDs []string, operations []storage.TaskOperation) (string, error) {
 	_, digest, _, err := captureTaskBaseline(ctx, workspace, operationIDs, operations)
 	return digest, err
+}
+
+func taskWorkspaceChangeLabel(kind string) string {
+	switch kind {
+	case "file_modified", "worktree":
+		return "内容已变化"
+	case "file_deleted", "file":
+		return "文件状态已变化"
+	case "index":
+		return "暂存区已变化"
+	case "untracked":
+		return "未跟踪状态已变化"
+	case "git":
+		return "Git 分支或 HEAD 已变化"
+	case "baseline_changed":
+		return "工作区基线已变化"
+	default:
+		return "工作区已变化"
+	}
 }

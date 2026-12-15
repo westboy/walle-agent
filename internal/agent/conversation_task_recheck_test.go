@@ -17,7 +17,7 @@ import (
 	"github.com/cloudwego/eino/schema"
 )
 
-func TestTaskScopeRecheckAdoptsCurrentGitBaseline(t *testing.T) {
+func TestTaskContinuationReconcilesGitBaselineChange(t *testing.T) {
 	ctx := context.Background()
 	bus, db := newTestEnv(t)
 	workspace := initGitRepo(t)
@@ -76,6 +76,7 @@ func TestTaskScopeRecheckAdoptsCurrentGitBaseline(t *testing.T) {
 		t.Fatalf("initial checkpoint = %+v, err = %v", checkpoint, err)
 	}
 	oldDigest := checkpoint.BaselineDigest
+	preset.MaxIterations = 3
 
 	if err := os.WriteFile(filepath.Join(workspace, "next.txt"), []byte("next"), 0o644); err != nil {
 		t.Fatal(err)
@@ -88,20 +89,15 @@ func TestTaskScopeRecheckAdoptsCurrentGitBaseline(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result := waitAutoTaskResult(t, driftDone); result.StopReason != storage.RunStopScopeChanged {
+	if result := waitAutoTaskResult(t, driftDone); result.Status != storage.StatusDone {
 		t.Fatalf("drift result = %+v", result)
 	}
-	blocked, err := taskRepo.Get(ctx, conversation.ID, view.Task.ID)
-	if err != nil || blocked.State != storage.ConversationTaskNeedsReview {
-		t.Fatalf("blocked task = %+v, err = %v", blocked, err)
-	}
-
-	ready, err := engine.RecheckTaskWorkspace(ctx, conversation.ID, blocked.ID, blocked.Revision)
+	ready, err := taskRepo.Get(ctx, conversation.ID, view.Task.ID)
 	if err != nil {
-		t.Fatalf("explicit recheck rejected the current workspace: %v", err)
+		t.Fatal(err)
 	}
 	if ready.State != storage.ConversationTaskReady {
-		t.Fatalf("rechecked task = %+v", ready)
+		t.Fatalf("reconciled task = %+v", ready)
 	}
 	refreshed, err := taskRepo.GetCheckpoint(ctx, conversation.ID, ready.ID, ready.CheckpointID)
 	if err != nil {
@@ -112,9 +108,9 @@ func TestTaskScopeRecheckAdoptsCurrentGitBaseline(t *testing.T) {
 		t.Fatal(err)
 	}
 	if refreshed.BaselineDigest != expected || refreshed.BaselineDigest == oldDigest {
-		t.Fatalf("recheck did not adopt the current baseline: old=%s new=%s expected=%s", oldDigest, refreshed.BaselineDigest, expected)
+		t.Fatalf("reconciliation did not adopt the current baseline: old=%s new=%s expected=%s", oldDigest, refreshed.BaselineDigest, expected)
 	}
-	if models.Load() != 1 {
-		t.Fatalf("scope recheck dispatched %d model calls", models.Load())
+	if models.Load() != 2 {
+		t.Fatalf("reconciled continuation dispatched %d model calls", models.Load())
 	}
 }

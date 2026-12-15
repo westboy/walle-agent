@@ -267,6 +267,9 @@ func TestReconcileWorkspaceCommitsEvidenceAndCheckpointTogether(t *testing.T) {
 	if err != nil || len(reconciliation.Changes) != 1 {
 		t.Fatalf("reconciliation = %+v, %v", reconciliation, err)
 	}
+	if stored.WorkspaceReconciliation == nil || stored.WorkspaceReconciliation.ID != reconciliation.ID {
+		t.Fatalf("resume reconciliation = %+v", stored.WorkspaceReconciliation)
+	}
 }
 
 func seedSucceededFileOperation(t *testing.T, f *taskRepositoryFixture, run *Run) *TaskOperation {

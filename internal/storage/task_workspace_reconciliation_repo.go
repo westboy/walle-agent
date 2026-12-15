@@ -133,14 +133,10 @@ func (r *ConversationTaskRepo) ReconcileWorkspace(ctx context.Context, input Rec
 	return commitTask(ctx, tx, task.ID)
 }
 
-// GetWorkspaceReconciliation 按会话、任务和检查点归属读取一次恢复记录。
-func (r *ConversationTaskRepo) GetWorkspaceReconciliation(ctx context.Context, conversationID, taskID, checkpointID string) (*TaskWorkspaceReconciliation, error) {
-	if _, err := r.Get(ctx, conversationID, taskID); err != nil {
-		return nil, err
-	}
+func getWorkspaceReconciliationIn(ctx context.Context, q taskQueryer, taskID, checkpointID string) (*TaskWorkspaceReconciliation, error) {
 	var item TaskWorkspaceReconciliation
 	var changesJSON string
-	err := r.db.QueryRowContext(ctx, `SELECT id,task_id,source_run_id,previous_checkpoint_id,checkpoint_id,task_revision,changes_json,created_at
+	err := q.QueryRowContext(ctx, `SELECT id,task_id,source_run_id,previous_checkpoint_id,checkpoint_id,task_revision,changes_json,created_at
 		FROM conversation_task_workspace_reconciliations WHERE task_id=? AND checkpoint_id=?`, taskID, checkpointID).
 		Scan(&item.ID, &item.TaskID, &item.SourceRunID, &item.PreviousCheckpointID, &item.CheckpointID, &item.TaskRevision, &changesJSON, &item.CreatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -153,4 +149,12 @@ func (r *ConversationTaskRepo) GetWorkspaceReconciliation(ctx context.Context, c
 		return nil, err
 	}
 	return &item, nil
+}
+
+// GetWorkspaceReconciliation 按会话、任务和检查点归属读取一次恢复记录。
+func (r *ConversationTaskRepo) GetWorkspaceReconciliation(ctx context.Context, conversationID, taskID, checkpointID string) (*TaskWorkspaceReconciliation, error) {
+	if _, err := r.Get(ctx, conversationID, taskID); err != nil {
+		return nil, err
+	}
+	return getWorkspaceReconciliationIn(ctx, r.db, taskID, checkpointID)
 }

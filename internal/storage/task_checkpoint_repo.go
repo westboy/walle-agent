@@ -40,10 +40,11 @@ type ConversationTaskView struct {
 
 // TaskResumeFacts is the committed business context for an admitted continuation.
 type TaskResumeFacts struct {
-	Task       *ConversationTask
-	Checkpoint *TaskCheckpoint
-	Items      []WorkItem
-	Operations []TaskOperation
+	Task                    *ConversationTask
+	Checkpoint              *TaskCheckpoint
+	Items                   []WorkItem
+	Operations              []TaskOperation
+	WorkspaceReconciliation *TaskWorkspaceReconciliation
 }
 
 // GetView reads the task, current checklist revision and operation receipts under one SQLite snapshot.
@@ -110,7 +111,17 @@ func (r *WorkItemRepo) ResumeFacts(ctx context.Context, conversationID, runID st
 	if err != nil {
 		return nil, err
 	}
-	return &TaskResumeFacts{Task: task, Checkpoint: checkpoint, Items: view.Items, Operations: view.Operations}, tx.Commit()
+	var reconciliation *TaskWorkspaceReconciliation
+	if checkpoint != nil {
+		reconciliation, err = getWorkspaceReconciliationIn(ctx, tx, task.ID, checkpoint.ID)
+		if err != nil && !errors.Is(err, ErrNotFound) {
+			return nil, err
+		}
+		if errors.Is(err, ErrNotFound) {
+			reconciliation = nil
+		}
+	}
+	return &TaskResumeFacts{Task: task, Checkpoint: checkpoint, Items: view.Items, Operations: view.Operations, WorkspaceReconciliation: reconciliation}, tx.Commit()
 }
 
 func getTaskCheckpoint(ctx context.Context, q taskQueryer, taskID, checkpointID string) (*TaskCheckpoint, error) {

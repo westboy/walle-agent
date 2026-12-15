@@ -1217,11 +1217,24 @@ func (e *Engine) runADK(
 			if facts == nil || facts.Task == nil {
 				return fail("task_context", "task.resume", errTaskScopeChanged)
 			}
-			if err := verifyTaskEvidence(ctx, options.Workspace, facts); err != nil {
+			inspection, err := e.inspectTaskWorkspace(ctx, conv.ID, options.Workspace, facts)
+			if err != nil {
 				return fail("task_context", "task.resume", err)
 			}
-			if err := verifyTaskBaseline(ctx, options.Workspace, facts.Checkpoint, facts.Operations); err != nil {
-				return fail("task_context", "task.resume", err)
+			if len(inspection.Changes) > 0 {
+				task, err := e.reconcileTaskWorkspace(ctx, conv.ID, runID, facts, inspection)
+				if err != nil {
+					return fail("task_context", "task.resume", err)
+				}
+				diagnostics.detail.Info("task.workspace_reconciled", zap.Int("change_count", len(inspection.Changes)), zap.Int("stale_operation_count", len(inspection.StaleOperationIDs)))
+				publish(events.EventConversationTaskChanged, events.ConversationTaskChangedPayload{
+					TaskID: task.ID, Revision: task.Revision, ActiveRunID: task.ActiveRunID, ActiveMessageID: assistantMsg.ID,
+				})
+				facts, err = e.workTasks.ResumeFacts(ctx, conv.ID, runID)
+				if err != nil {
+					return fail("task_context", "task.resume", err)
+				}
+				taskFacts = facts
 			}
 		}
 	}

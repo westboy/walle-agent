@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -25,11 +24,12 @@ import (
 )
 
 type taskAttemptModel struct {
-	turn         int
-	continuation bool
-	itemID       string
-	updated      bool
-	completed    bool
+	turn                   int
+	continuation           bool
+	itemID                 string
+	updated                bool
+	completed              bool
+	requireWorkspaceNotice bool
 }
 
 func (m *taskAttemptModel) WithTools([]*schema.ToolInfo) (model.ToolCallingChatModel, error) {
@@ -46,8 +46,12 @@ func (m *taskAttemptModel) Generate(_ context.Context, input []*schema.Message, 
 			}
 			history.WriteString(message.Content)
 		}
-		if text := history.String(); !strings.Contains(text, "当前会话任务") || !strings.Contains(text, "待核对后续结果") || !strings.Contains(text, "文件写入完成") {
+		text := history.String()
+		if !strings.Contains(text, "当前会话任务") || !strings.Contains(text, "待核对后续结果") || !strings.Contains(text, "文件写入完成") {
 			return nil, fmt.Errorf("missing durable continuation facts")
+		}
+		if m.requireWorkspaceNotice && (!strings.Contains(text, "工作区已重新同步") || !strings.Contains(text, "历史回执过期")) {
+			return nil, fmt.Errorf("missing workspace reconciliation notice")
 		}
 		if !m.updated {
 			m.updated = true
@@ -205,29 +209,7 @@ func TestTaskContinuationUsesDurableFactsAndDoesNotReplayFileWrite(t *testing.T)
 		t.Fatal(err)
 	}
 	preset.MaxIterations = 3
-	drift := RunOptions{TaskContinuation: &RunTaskContinuation{TaskID: view.Task.ID, RequestID: "observe-drift", ExpectedRevision: view.Task.Revision}}
-	_, _, driftDone, err := engine.RunWithPresetAndOptions(ctx, conversation.ID, "继续剩余事项", modelRef, preset, drift)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if result := wait(driftDone); result.StopReason != storage.RunStopScopeChanged || models != 1 {
-		t.Fatalf("drift reached the model or lost its stop reason: %+v, models = %d", result, models)
-	}
-	blocked, err := taskRepo.Get(ctx, conversation.ID, view.Task.ID)
-	if err != nil || blocked.State != storage.ConversationTaskNeedsReview {
-		t.Fatalf("scope review state = %+v, %v", blocked, err)
-	}
-	if _, err := engine.RecheckTaskWorkspace(ctx, conversation.ID, blocked.ID, blocked.Revision); !errors.Is(err, errTaskScopeChanged) {
-		t.Fatalf("changed file should keep the task blocked: %v", err)
-	}
-	if err := os.WriteFile(path, []byte("known result"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	ready, err := engine.RecheckTaskWorkspace(ctx, conversation.ID, blocked.ID, blocked.Revision)
-	if err != nil || ready.State != storage.ConversationTaskReady || models != 1 {
-		t.Fatalf("scope recheck did not restore eligibility without a model call: %+v, %v; models = %d", ready, err, models)
-	}
-	options := RunOptions{TaskContinuation: &RunTaskContinuation{TaskID: view.Task.ID, RequestID: "continue-once", ExpectedRevision: ready.Revision}}
+	options := RunOptions{TaskContinuation: &RunTaskContinuation{TaskID: view.Task.ID, RequestID: "continue-once", ExpectedRevision: view.Task.Revision}}
 	_, continued, continuedDone, err := engine.RunWithPresetAndOptions(ctx, conversation.ID, "继续剩余事项", modelRef, preset, options)
 	if err != nil || continuedDone == nil || continued.RunID == original.RunID {
 		t.Fatalf("continuation did not start a distinct run: %v, %v", continued, err)
@@ -242,6 +224,12 @@ func TestTaskContinuationUsesDurableFactsAndDoesNotReplayFileWrite(t *testing.T)
 	after, err := taskRepo.GetView(ctx, conversation.ID, view.Task.ID)
 	if err != nil || len(after.Items) != 1 || after.Items[0].ID != view.Items[0].ID || len(after.Operations) != 1 || writes != 1 || models != 2 {
 		t.Fatalf("resumed task changed original evidence: %+v, %v; writes = %d; models = %d", after, err, writes, models)
+	}
+	if !after.Operations[0].EvidenceStale {
+		t.Fatalf("external change did not stale the original receipt: %+v", after.Operations[0])
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != "external change" {
+		t.Fatalf("continuation replayed the original file write: %q, %v", got, err)
 	}
 	if after.Task.State != storage.ConversationTaskCompleted {
 		t.Fatalf("explicit TaskComplete did not complete the task: %+v", after.Task)
