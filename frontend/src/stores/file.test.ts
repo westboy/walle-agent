@@ -32,6 +32,24 @@ describe('file store workspace scope', () => {
     vi.clearAllMocks()
   })
 
+  it('切换文件时不允许先前尚未展开的目录覆盖新预览，回到目录标签清空预览', async () => {
+    const pending = deferred<FileEntryDTO[]>()
+    vi.mocked(FileService.ListDirectory).mockReturnValueOnce(pending.promise as ReturnType<typeof FileService.ListDirectory>)
+    vi.mocked(FileService.ReadFile).mockResolvedValueOnce({ path: 'README.v2.md', content: '# 新文档', truncated: false, totalSize: 11 } as FileContentDTO)
+    const conversations = useConversationStore()
+    conversations.conversations = [conversation('c1', '/repo')]
+    conversations.activeId = 'c1'
+    const files = useFileStore()
+    const opening = files.revealFile('docs/old.md')
+    await files.revealFile('README.v2.md')
+    pending.resolve([entry('docs/old.md')])
+    await opening
+    expect(files.currentFile?.path).toBe('README.v2.md')
+    expect(FileService.ReadFile).toHaveBeenCalledTimes(1)
+    await files.revealFile('')
+    expect(files.currentFile).toBeNull()
+  })
+
   it('clears data and rejects an old response when the workspace becomes invalid', async () => {
     const pending = deferred<FileEntryDTO[]>()
     vi.mocked(FileService.ListDirectory).mockReturnValue(pending.promise as ReturnType<typeof FileService.ListDirectory>)

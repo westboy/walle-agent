@@ -1,7 +1,7 @@
 <template>
   <aside id="chat-workspace-panel" class="workspace-panel" role="tabpanel" aria-label="工作区">
     <div class="workspace-body">
-      <FileTreePanel v-if="activeTab?.kind === 'file'" embedded :show="true" @open-file="onOpenFile" />
+      <FileTreePanel v-if="activeTab?.kind === 'file'" embedded :show="visible" :path="activeTab.path" @open-file="onOpenFile" />
       <ArtifactsPanel
         v-else-if="activeTab?.kind === 'artifact'"
         embedded

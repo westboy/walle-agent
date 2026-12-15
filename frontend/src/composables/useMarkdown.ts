@@ -74,6 +74,28 @@ const md = new MarkdownIt({
   },
 })
 
+// 工作区文档使用标准软换行。打开不可信文件时不向外部地址发起图片请求。
+const fileMarkdown = new MarkdownIt({ ...md.options, breaks: false, html: true })
+
+function renderDocument(src: string): string {
+  // README 常混用 Markdown 和 HTML。只保留文档排版，禁止 src、事件、样式、表单和嵌入内容。
+  const body = DOMPurify.sanitize(fileMarkdown.render(src), {
+    RETURN_DOM: true,
+    ALLOWED_TAGS: ['h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'p', 'div', 'span', 'strong', 'b', 'i', 'em',
+      's', 'del', 'br', 'hr', 'blockquote', 'pre', 'code', 'kbd', 'sup', 'sub', 'a', 'img', 'ol', 'ul', 'li',
+      'table', 'thead', 'tbody', 'tr', 'th', 'td', 'details', 'summary'],
+    ALLOWED_ATTR: ['href', 'title', 'alt', 'align', 'start', 'class', 'colspan', 'rowspan'],
+    ALLOW_DATA_ATTR: false,
+  })
+  body.querySelectorAll('img').forEach(image => {
+    const label = document.createElement('span')
+    label.className = 'image-alt'
+    label.textContent = image.alt || '图片'
+    image.replaceWith(label)
+  })
+  return body.innerHTML
+}
+
 /** 代码块装饰：包一层带头部（语言标签 + 复制按钮）的容器。
  * 在消毒前对 HTML 字符串做结构注入，复制行为由全局事件委托完成。 */
 function decorateCodeBlocks(html: string): string {
@@ -100,8 +122,9 @@ function decorateCodeBlocks(html: string): string {
 }
 
 // LLM 输出不可信：渲染前强制消毒
-export function renderMarkdown(src: string): string {
-  return DOMPurify.sanitize(decorateCodeBlocks(md.render(src ?? '')))
+export function renderMarkdown(src: string, source: 'chat' | 'file' = 'chat'): string {
+  const html = source === 'file' ? renderDocument(src) : md.render(src ?? '')
+  return DOMPurify.sanitize(decorateCodeBlocks(html))
 }
 
 // 代码块复制按钮：全局委托（v-html 内容无法绑定 Vue 事件）

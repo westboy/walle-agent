@@ -1,5 +1,4 @@
-/* FileTreePanel：工作区文件浏览抽屉。左侧按层级展示目录，右侧以只读
- * 等宽文本预览文件；分页加载由 File Store 统一管理。 */
+/* FileTreePanel：只读文件浏览。Markdown 默认预览，其余文件显示源码，分页由 File Store 管理。 */
 <template>
   <component
     :is="embedded ? 'div' : 'n-drawer'"
@@ -15,11 +14,12 @@
               size="tiny"
               quaternary
               title="刷新文件列表"
+              aria-label="刷新文件列表"
               :loading="fileStore.loading"
               @click="onRefresh"
             >
               <template #icon><Icon name="refresh" /></template>
-              刷新
+              <span class="refresh-label">刷新</span>
             </n-button>
           </header>
 
@@ -62,17 +62,19 @@
 
         <section class="preview-pane" aria-label="文件预览">
           <header class="preview-header">
-            <div class="preview-heading">
-              <h2 class="preview-title" :title="fileStore.currentFile?.path">
-                {{ currentName || '文件预览' }}
-              </h2>
-              <p v-if="fileStore.currentFile" class="preview-meta">
-                {{ formatSize(fileStore.currentFile.totalSize) }}
-              </p>
+            <div class="preview-heading" :title="fileStore.currentFile ? `${fileStore.currentFile.path} · ${fileSize}` : undefined">
+              <h2 class="preview-title">{{ currentName || '文件预览' }}</h2>
+              <span v-if="fileSize" class="preview-meta">{{ fileSize }}</span>
+            </div>
+            <div v-if="isDocument" class="preview-modes" role="radiogroup" aria-label="Markdown 显示方式">
+              <label v-for="option in modes" :key="option.value" :title="option.label">
+                <input v-model="mode" type="radio" :name="modeGroup" :value="option.value" :aria-label="option.label" />
+                <span><Icon :name="option.icon" />{{ option.label }}</span>
+              </label>
             </div>
           </header>
 
-          <div class="preview-scroll">
+          <div :key="fileStore.currentFile?.path" class="preview-scroll">
             <p v-if="fileStore.fileError" class="preview-error" role="alert">{{ previewError }}</p>
 
             <template v-if="fileStore.currentFile">
@@ -81,7 +83,10 @@
                   文件内容较多，当前仅显示部分文本。
                 </p>
                 <p v-if="!fileStore.currentFile.content" class="empty-file">空文件</p>
-                <pre class="code-preview"><code>{{ fileStore.currentFile.content }}</code></pre>
+                <article v-else-if="isDocument && mode === 'preview'" ref="documentBody"
+                  class="markdown-body file-markdown" aria-label="Markdown 预览"
+                  @click="onDocumentClick" @auxclick.prevent v-html="renderedDocument"></article>
+                <pre v-else class="code-preview"><code>{{ fileStore.currentFile.content }}</code></pre>
                 <div v-if="fileStore.currentFile.truncated" class="load-more-wrap">
                   <n-button
                     size="tiny"
@@ -104,14 +109,17 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, ref, useId, watch } from 'vue'
 import { useMessage } from 'naive-ui'
+import { Browser } from '@/api'
+import { renderMarkdown } from '@/composables/useMarkdown'
+import { isMarkdownFile, markdownFileLink, openWorkspaceFile } from '@/composables/useWorkspaceFile'
 import Icon from '@/components/Icon.vue'
 import { useFileStore, type FileTreeRow } from '@/stores/file'
 import { useConversationStore } from '@/stores/conversation'
 import { useProjectStore } from '@/stores/project'
 
-const props = defineProps<{ show: boolean; embedded?: boolean }>()
+const props = defineProps<{ show: boolean; embedded?: boolean; path?: string }>()
 const emit = defineEmits<{
   (e: 'update:show', value: boolean): void
   (e: 'open-file', path: string): void
@@ -139,6 +147,48 @@ const currentName = computed(() => {
   const path = fileStore.currentFile?.path ?? ''
   return path.split('/').filter(Boolean).pop() ?? ''
 })
+const fileSize = computed(() => fileStore.currentFile ? formatSize(fileStore.currentFile.totalSize) : '')
+const modes = [
+  { value: 'preview', label: '预览', icon: 'eye' },
+  { value: 'source', label: '源码', icon: 'code' },
+] as const
+const modeGroup = useId()
+const mode = ref<'preview' | 'source'>('preview')
+const documentBody = ref<HTMLElement>()
+const isDocument = computed(() => isMarkdownFile(currentName.value))
+const renderedDocument = computed(() => renderMarkdown(fileStore.currentFile?.content ?? '', 'file'))
+watch([() => fileStore.scopeKey, () => fileStore.currentFile?.path], () => { mode.value = 'preview' })
+
+async function onDocumentClick(event: MouseEvent) {
+  const link = event.target instanceof Element ? event.target.closest('a') : null
+  const current = fileStore.currentFile
+  if (!link || !current) return
+  event.preventDefault()
+  const href = link.getAttribute('href') ?? ''
+  if (/^https?:\/\//i.test(href)) {
+    await Browser.OpenURL(href).catch(() => message.error('无法打开外部链接'))
+    return
+  }
+  const target = markdownFileLink(current.path, href)
+  if (!target) {
+    message.warning('仅支持工作区内的相对路径和网页链接')
+    return
+  }
+  if (target.directory) {
+    if (target.path && !fileStore.expandedPaths.has(target.path)) await fileStore.toggleDir(target.path)
+    return
+  }
+  const scope = fileStore.scopeKey
+  if (target.path !== current.path) await openWorkspaceFile(target.path)
+  if (!target.anchor) return
+  await nextTick()
+  if (scope !== fileStore.scopeKey || fileStore.currentFile?.path !== target.path || !documentBody.value) return
+  const headings = documentBody.value.querySelectorAll('h1,h2,h3,h4,h5,h6')
+  const heading = Array.from(headings).find(el =>
+    el.textContent?.trim().toLowerCase().replace(/[^\p{L}\p{N}\s_-]/gu, '').replace(/\s+/g, '-') === target.anchor.toLowerCase())
+  if (heading) heading.scrollIntoView({ block: 'start' })
+  else message.info('当前已加载内容中未找到该章节')
+}
 const previewError = computed(() => {
   const text = fileStore.fileError ?? ''
   return /binary|二进制|nul|utf-?8/i.test(text)
@@ -146,10 +196,10 @@ const previewError = computed(() => {
     : text
 })
 
-watch([visible, () => fileStore.scopeKey], ([show]) => {
-  if (show && !workspaceUnbound.value && !workspaceError.value && !hasRootDirectory.value) {
-    void fileStore.loadDirectory()
-  }
+watch([visible, () => fileStore.scopeKey, () => props.path], ([show, , path]) => {
+  if (!show || workspaceUnbound.value || workspaceError.value) return
+  if (!hasRootDirectory.value) void fileStore.loadDirectory()
+  if (path !== undefined && fileStore.requestedPath !== path) void fileStore.revealFile(path)
 }, { immediate: true })
 
 async function chooseWorkspace(): Promise<void> {
@@ -215,20 +265,26 @@ function formatSize(bytes: number): string {
 .tree-pane {
   display: flex;
   flex-direction: column;
+  container-type: inline-size;
   min-width: 0;
   min-height: 0;
   border-right: 1px solid var(--w-color-border);
   background: var(--w-color-surface);
 }
-.pane-toolbar {
+.pane-toolbar, .preview-header {
   display: flex;
+  flex: 0 0 var(--w-page-header-height);
   align-items: center;
   justify-content: space-between;
   gap: var(--w-space-2);
-  padding: var(--w-space-2) var(--w-space-3);
+  padding: 0 var(--w-space-3);
   border-bottom: 1px solid var(--w-color-border);
 }
-.pane-title { color: var(--w-color-text-2); font-size: var(--w-font-size-sm); font-weight: 600; }
+.pane-title { color: var(--w-color-text-2); font-size: var(--w-font-size-sm); font-weight: 600; white-space: nowrap; }
+@container (max-width: 140px) {
+  .pane-toolbar { padding-inline: var(--w-space-2); }
+  .refresh-label { display: none; }
+}
 .pane-error {
   padding: var(--w-space-2) var(--w-space-3);
   color: var(--w-color-danger);
@@ -261,22 +317,56 @@ function formatSize(bytes: number): string {
 .tree-item .w-icon { font-size: var(--w-font-size-lg); }
 .item-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dir-status { margin-left: auto; color: var(--w-color-text-3); }
-.preview-pane { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
-.preview-header {
-  padding: var(--w-space-2) var(--w-space-3);
-  border-bottom: 1px solid var(--w-color-border);
-}
-.preview-heading { min-width: 0; }
+.preview-pane { display: flex; flex-direction: column; min-width: 0; min-height: 0; container-type: inline-size; }
+.preview-heading { display: flex; align-items: baseline; min-width: 0; gap: var(--w-space-2); }
 .preview-title {
   margin: 0;
   overflow: hidden;
   color: var(--w-color-text);
-  font-size: var(--w-font-size);
-  font-weight: 600;
+  font-size: var(--w-font-size-sm);
+  font-weight: var(--w-font-weight-medium);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.preview-meta { margin: var(--w-space-1) 0 0; color: var(--w-color-text-3); font-size: var(--w-font-size-sm); }
+.preview-meta { flex: none; color: var(--w-color-text-3); font-size: var(--w-font-size-xs); font-variant-numeric: tabular-nums; }
+.preview-meta::before { content: '·'; margin-right: var(--w-space-2); }
+.preview-modes {
+  display: flex;
+  flex: none;
+  padding: 2px;
+  border-radius: var(--w-radius-md);
+  background: var(--w-color-surface-2);
+}
+.preview-modes label { position: relative; }
+.preview-modes input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+.preview-modes span {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--w-space-1);
+  height: 24px;
+  padding: 0 var(--w-space-2);
+  border-radius: var(--w-radius-sm);
+  color: var(--w-color-text-2);
+  font-size: var(--w-font-size-xs);
+  white-space: nowrap;
+}
+.preview-modes .w-icon { font-size: var(--w-font-size); }
+.preview-modes label:hover span { color: var(--w-color-text); }
+.preview-modes input:checked + span {
+  background: var(--w-color-surface);
+  color: var(--w-color-primary);
+  font-weight: var(--w-font-weight-semibold);
+  box-shadow: 0 1px 3px color-mix(in srgb, var(--w-color-text) 12%, transparent);
+}
+.preview-modes input:focus-visible + span { outline: 2px solid var(--w-color-primary); outline-offset: 1px; }
+@container (max-width: 340px) {
+  .preview-modes .w-icon { display: none; }
+  .preview-header { padding-inline: var(--w-space-2); }
+}
+@container (max-width: 265px) {
+  .preview-meta { display: none; }
+}
 .preview-scroll { flex: 1; min-height: 0; overflow: auto; padding: var(--w-space-3); }
 .preview-error {
   margin: 0 0 var(--w-space-3);
@@ -288,6 +378,36 @@ function formatSize(bytes: number): string {
   line-height: var(--w-line-height);
 }
 .preview-content { display: flex; flex-direction: column; gap: var(--w-space-3); min-height: 100%; }
+.file-markdown {
+  min-width: 0;
+  width: 100%;
+  max-width: 820px;
+  margin: 0 auto;
+  padding: var(--w-space-1);
+  font-size: var(--w-font-size);
+  line-height: 1.75;
+  overflow-wrap: anywhere;
+}
+.file-markdown :deep(h1) { font-size: 1.6em; }
+.file-markdown :deep(h2) { font-size: 1.3em; }
+.file-markdown :deep(h3) { font-size: 1.12em; }
+.file-markdown :deep(h1), .file-markdown :deep(h2) {
+  margin-bottom: var(--w-space-3);
+  padding-bottom: var(--w-space-2);
+  border-bottom: 1px solid var(--w-color-border);
+}
+.file-markdown :deep(hr) { border: 0; border-top: 1px solid var(--w-color-border); margin: var(--w-space-4) 0; }
+.file-markdown :deep(table) { display: block; max-width: 100%; overflow-x: auto; }
+.file-markdown :deep(th), .file-markdown :deep(td) { min-width: 5em; vertical-align: top; text-align: left; }
+.file-markdown :deep(.image-alt) {
+  display: inline-block;
+  margin: 2px;
+  padding: 1px 6px;
+  background: var(--w-color-surface-2);
+  border-radius: var(--w-radius-sm);
+  color: var(--w-color-text-2);
+  font-size: var(--w-font-size-xs);
+}
 .truncate-note { margin: 0; color: var(--w-color-warning); font-size: var(--w-font-size-sm); }
 .empty-file { margin: 0; color: var(--w-color-text-3); font-size: var(--w-font-size-sm); }
 .code-preview {

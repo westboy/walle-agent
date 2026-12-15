@@ -44,6 +44,7 @@ export const useFileStore = defineStore('file', () => {
   const directories = ref<Record<string, FileEntryDTO[]>>(Object.create(null) as Record<string, FileEntryDTO[]>)
   const expandedPaths = ref<Set<string>>(new Set())
   const currentFile = ref<FileContentDTO | null>(null)
+  const requestedPath = ref('')
   const directoryError = ref<string | null>(null)
   const fileError = ref<string | null>(null)
   const error = computed(() => fileError.value ?? directoryError.value)
@@ -62,6 +63,7 @@ export const useFileStore = defineStore('file', () => {
     directories.value = Object.create(null) as Record<string, FileEntryDTO[]>
     expandedPaths.value = new Set()
     currentFile.value = null
+    requestedPath.value = ''
     directoryError.value = null
     fileError.value = null
     loadingMore.value = false
@@ -144,6 +146,7 @@ export const useFileStore = defineStore('file', () => {
     const id = requireConversationId()
     const generation = conversationGeneration
     const requestId = ++fileRequestId
+    requestedPath.value = normalizePath(path)
     pendingOperations.value += 1
     fileError.value = null
     currentFile.value = null
@@ -164,15 +167,21 @@ export const useFileStore = defineStore('file', () => {
     const id = requireConversationId()
     const generation = conversationGeneration
     const normalized = normalizePath(path)
+    // 标签可能在父目录加载期间切换，旧请求不能再打开此前的文件。
+    const requestId = ++fileRequestId
+    requestedPath.value = normalized
+    currentFile.value = null
+    fileError.value = null
+    if (!normalized) return
     const parts = normalized.split('/').filter(Boolean)
     let current = ''
     for (let i = 0; i < parts.length - 1; i++) {
-      if (generation !== conversationGeneration || id !== conversationId.value) return
+      if (requestId !== fileRequestId || generation !== conversationGeneration || id !== conversationId.value) return
       current = current ? `${current}/${parts[i]}` : parts[i]
       expandedPaths.value.add(current)
       await loadDirectory(current)
     }
-    if (generation === conversationGeneration && id === conversationId.value) await openFile(normalized)
+    if (requestId === fileRequestId && generation === conversationGeneration && id === conversationId.value) await openFile(normalized)
   }
 
   /** 追加下一页；offset 严格累加已返回行数。 */
@@ -217,6 +226,7 @@ export const useFileStore = defineStore('file', () => {
     directories,
     expandedPaths,
     currentFile,
+    requestedPath,
     directoryError,
     fileError,
     error,
