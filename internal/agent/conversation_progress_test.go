@@ -438,6 +438,51 @@ func assertDurableProgress(t *testing.T, fixture progressTestFixture, owner stor
 	}
 }
 
+func TestConversationProgressFlushesThinkingBeforeText(t *testing.T) {
+	fixture := newProgressTestFixture(t, &progressScriptModel{})
+	ctx, stop := context.WithCancelCause(context.Background())
+	defer stop(nil)
+	prepared, err := fixture.engine.runRepo.Prepare(ctx, storage.PrepareRunInput{
+		ConversationID: fixture.conversation.ID, Content: "思考与正文", ProgressVersion: storage.ProgressVersionOrdered,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner := storage.ProgressOwner{ConversationID: fixture.conversation.ID, RunID: prepared.Run.ID, MessageID: prepared.AssistantMessage.ID}
+	progress := newConversationProgress(fixture.messages, owner, ctx, func(events.ConversationProgressChangedPayload) {}, stop)
+	initialReasoning := strings.Repeat("r", progressFlushBytes)
+	message := &schema.Message{
+		Role: schema.Assistant, Content: strings.Repeat("x", progressFlushBytes), ReasoningContent: initialReasoning + "pending reasoning",
+	}
+	adk.EnsureMessageID(message)
+	modelID := adk.GetMessageID(message)
+	if err := progress.thinking(modelID, initialReasoning); err != nil {
+		t.Fatal(err)
+	}
+	if err := progress.thinking(modelID, "pending reasoning"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := progress.delta(modelID, message.Content); err != nil {
+		t.Fatal(err)
+	}
+	if err := progress.completeAssistant(ctx, message); err != nil {
+		t.Fatalf("text commit must preserve pending thinking: %v", err)
+	}
+	if err := fixture.engine.runRepo.Finish(ctx, storage.FinishRunInput{
+		RunID: owner.RunID, ConversationID: owner.ConversationID, AssistantMessageID: owner.MessageID,
+		MessageStatus: storage.StatusDone, ProgressTail: progress.terminalTail(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := fixture.messages.GetMessageProgress(ctx, owner.ConversationID, owner.RunID, owner.MessageID)
+	if err != nil || !snapshot.Finalized || len(snapshot.Parts) != 2 {
+		t.Fatalf("final progress = %+v, %v", snapshot, err)
+	}
+	if snapshot.Parts[0].Thinking != message.ReasoningContent || snapshot.Parts[1].Text != message.Content {
+		t.Fatalf("thinking and text order = %+v", snapshot.Parts)
+	}
+}
+
 func TestConversationProgressThinkingMismatchKeepsStreamedText(t *testing.T) {
 	fixture := newProgressTestFixture(t, &progressScriptModel{})
 	ctx, stop := context.WithCancelCause(context.Background())

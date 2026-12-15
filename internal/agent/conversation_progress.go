@@ -25,7 +25,8 @@ const (
 )
 
 type progressText struct {
-	id string
+	id      string
+	modelID string
 	// Displayed tracks only bytes received from the legacy stream. AfterModel can seal a complete
 	// response before the subscriber finishes reading that stream. Those late deltas keep their offsets.
 	displayed strings.Builder
@@ -102,7 +103,7 @@ func (p *conversationProgress) announce(commit *storage.ProgressCommit, callID s
 func (p *conversationProgress) turn(modelID string) *progressText {
 	text := p.texts[modelID]
 	if text == nil {
-		text = &progressText{id: uuid.NewString()}
+		text = &progressText{id: uuid.NewString(), modelID: modelID}
 		p.texts[modelID] = text
 	}
 	return text
@@ -172,7 +173,7 @@ func (p *conversationProgress) thinking(modelID, text string) error {
 func (p *conversationProgress) flushThinkingLocked(turn *progressThinking, seal bool) error {
 	p.stopThinkingTimerLocked()
 	text := turn.displayed.String()
-	if text == "" && !seal {
+	if int64(len(text)) == turn.offset && !seal {
 		return nil
 	}
 	commit, err := p.repo.AppendProgressThinking(p.finish, p.owner, storage.ProgressThinkingInput{
@@ -281,6 +282,11 @@ func (p *conversationProgress) flushLocked(turn *progressText, text string, seal
 	p.stopTimerLocked()
 	if len(text) == 0 || int64(len(text)) == turn.committed && !seal {
 		return nil
+	}
+	if thinking := p.thinkings[turn.modelID]; thinking != nil && !thinking.sealed {
+		if err := p.flushThinkingLocked(thinking, false); err != nil {
+			return err
+		}
 	}
 	commit, err := p.repo.AppendProgressText(p.finish, p.owner, storage.ProgressTextInput{
 		PartID: turn.id, Text: text[turn.committed:], Offset: turn.committed, Seal: seal,
