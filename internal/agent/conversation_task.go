@@ -426,7 +426,7 @@ func (e *Engine) buildTaskCheckpoint(ctx context.Context, workspace, conversatio
 	if workspace == "" {
 		return checkpoint, nil
 	}
-	checkpoint.BaselineDigest, err = taskBaselineDigest(ctx, workspace, checkpoint.OperationIDs, facts.Operations)
+	_, checkpoint.BaselineDigest, checkpoint.BaselineJSON, err = captureTaskBaseline(ctx, workspace, checkpoint.OperationIDs, facts.Operations)
 	return checkpoint, err
 }
 
@@ -441,9 +441,9 @@ func verifyTaskBaseline(ctx context.Context, workspace string, checkpoint *stora
 	return nil
 }
 
-func taskBaselineDigest(ctx context.Context, workspace string, operationIDs []string, operations []storage.TaskOperation) (string, error) {
+func captureTaskBaseline(ctx context.Context, workspace string, operationIDs []string, operations []storage.TaskOperation) (*plan.Baseline, string, string, error) {
 	if workspace == "" {
-		return "", errTaskScopeChanged
+		return nil, "", "", errTaskScopeChanged
 	}
 	include := make(map[string]bool, len(operationIDs))
 	for _, id := range operationIDs {
@@ -464,13 +464,18 @@ func taskBaselineDigest(ctx context.Context, workspace string, operationIDs []st
 	defer cancel()
 	baseline, err := plan.CapturePaths(readCtx, workspace, paths)
 	if err != nil {
-		return "", err
+		return nil, "", "", err
 	}
 	baseline.CapturedAt = time.Time{}
 	data, err := json.Marshal(baseline)
 	if err != nil {
-		return "", err
+		return nil, "", "", err
 	}
 	digest := sha256.Sum256(data)
-	return hex.EncodeToString(digest[:]), nil
+	return baseline, hex.EncodeToString(digest[:]), string(data), nil
+}
+
+func taskBaselineDigest(ctx context.Context, workspace string, operationIDs []string, operations []storage.TaskOperation) (string, error) {
+	_, digest, _, err := captureTaskBaseline(ctx, workspace, operationIDs, operations)
+	return digest, err
 }

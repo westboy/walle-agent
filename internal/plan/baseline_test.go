@@ -9,6 +9,15 @@ import (
 	"testing"
 )
 
+func TestDiffBaselinesReportsContentAndGitChanges(t *testing.T) {
+	before := &Baseline{Git: &GitBaseline{Root: "repo", Branch: "main", Head: "a"}, Files: []FileBaseline{{Path: "a.txt", Worktree: &FileState{Exists: true, Type: "file", SHA256: "a"}}}}
+	after := &Baseline{Git: &GitBaseline{Root: "repo", Branch: "main", Head: "b"}, Files: []FileBaseline{{Path: "a.txt", Worktree: &FileState{Exists: true, Type: "file", SHA256: "b"}}}}
+	changes := DiffBaselines(before, after)
+	if len(changes) != 2 || changes[0].Kind != "git" || changes[1].Kind != "worktree" {
+		t.Fatalf("changes = %+v", changes)
+	}
+}
+
 func TestBaselineCapturesAndVerifiesNonGitFiles(t *testing.T) {
 	ctx := context.Background()
 	workspace := t.TempDir()

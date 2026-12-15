@@ -130,6 +130,19 @@ func Verify(ctx context.Context, workspacePath string, structured *StructuredPla
 	if err != nil {
 		return nil, err
 	}
+	changes := DiffBaselines(baseline, current)
+	observed, err := verifyWorkspaceReads(ctx, workspacePath, baseline.ReadFiles, baseline.Directories)
+	if err != nil {
+		return nil, err
+	}
+	return append(changes, observed...), nil
+}
+
+// DiffBaselines 比较两个只读基线并返回变化。
+func DiffBaselines(baseline, current *Baseline) []Change {
+	if baseline == nil || current == nil {
+		return []Change{{Kind: "baseline", Detail: "baseline missing"}}
+	}
 	var changes []Change
 	if current.WorkspacePath != baseline.WorkspacePath {
 		changes = append(changes, Change{Kind: "workspace", Detail: "effective workspace changed"})
@@ -168,11 +181,7 @@ func Verify(ctx context.Context, workspacePath string, structured *StructuredPla
 			changes = append(changes, Change{Kind: "file", Path: file.Path, Detail: "path added to plan"})
 		}
 	}
-	observed, err := verifyWorkspaceReads(ctx, workspacePath, baseline.ReadFiles, baseline.Directories)
-	if err != nil {
-		return nil, err
-	}
-	return append(changes, observed...), nil
+	return changes
 }
 
 func openBaselineWorkspace(workspacePath string) (*os.Root, error) {
