@@ -445,6 +445,27 @@ func TestDeferredWorkspaceAdmissionRetainsIdentityValidation(t *testing.T) {
 	if active.Options.ValidateWorkspace == nil {
 		t.Fatal("PreparedRun.Options lost deferred workspace validation")
 	}
+	reboundWorkspace := t.TempDir()
+	if _, err := db.SQL.ExecContext(ctx, `UPDATE conversations SET workspace_path = ?, workspace_mode = ? WHERE id = ?`, reboundWorkspace, storage.WorkspaceBound, conversation.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := active.Options.ValidateWorkspace(ctx); !errors.Is(err, errTaskScopeChanged) {
+		t.Fatalf("rebound conversation validation error = %v", err)
+	}
+	runTools, err := engine.buildRunTools(conversation.ID, active.AssistantMessage.ID, active.RunID, preset, active.Options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = runTools.allowedTools["probe"].InvokableRun(tools.WithRunContext(ctx, runTools.context), `{}`)
+	if !errors.Is(err, errTaskScopeChanged) {
+		t.Fatalf("tool guard accepted a rebound conversation: %v", err)
+	}
+	if probeCalls.Load() != 0 {
+		t.Fatalf("tool executed after conversation rebinding: %d calls", probeCalls.Load())
+	}
+	if _, err := db.SQL.ExecContext(ctx, `UPDATE conversations SET workspace_path = ?, workspace_mode = ? WHERE id = ?`, workspace, storage.WorkspaceBound, conversation.ID); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Rename(workspace, savedPath); err != nil {
 		t.Fatal(err)
 	}
@@ -454,7 +475,7 @@ func TestDeferredWorkspaceAdmissionRetainsIdentityValidation(t *testing.T) {
 	if err := active.Options.ValidateWorkspace(ctx); !errors.Is(err, errTaskScopeChanged) {
 		t.Fatalf("replaced root validation error = %v", err)
 	}
-	runTools, err := engine.buildRunTools(conversation.ID, active.AssistantMessage.ID, active.RunID, preset, active.Options)
+	runTools, err = engine.buildRunTools(conversation.ID, active.AssistantMessage.ID, active.RunID, preset, active.Options)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -985,6 +1006,112 @@ func TestInspectTaskFileAtomicReplacementIsRecoverable(t *testing.T) {
 	if change.Kind != "file_modified" || change.Path != "receipt.txt" || change.AfterHash != expectedNew {
 		t.Fatalf("atomic replacement change = %+v", change)
 	}
+}
+
+func TestInspectTaskFileOpenOldLstatNewUsesCurrentHash(t *testing.T) {
+	dir := t.TempDir()
+	oldPath := filepath.Join(dir, "old.txt")
+	newPath := filepath.Join(dir, "new.txt")
+	if err := os.WriteFile(oldPath, []byte("old"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(newPath, []byte("new"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	oldInfo, err := os.Stat(oldPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newInfo, err := os.Stat(newPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expected := taskFilePathDigest(t, oldPath)
+	expectedNew := taskFilePathDigest(t, newPath)
+	lstatCalls, openCalls := 0, 0
+	stub := taskFileFSStub{
+		lstat: func(string) (os.FileInfo, error) {
+			lstatCalls++
+			if lstatCalls == 1 {
+				return oldInfo, nil
+			}
+			return newInfo, nil
+		},
+		open: func(string) (*os.File, error) {
+			openCalls++
+			if openCalls == 1 {
+				return os.Open(oldPath)
+			}
+			return os.Open(newPath)
+		},
+	}
+	change, matched, err := inspectTaskFileWithFS(context.Background(), stub, "receipt.txt", expected)
+	if err != nil || matched {
+		t.Fatalf("Open(old)/Lstat(new) = %+v, matched=%v, err=%v", change, matched, err)
+	}
+	if change.Kind != "file_modified" || change.AfterHash != expectedNew {
+		t.Fatalf("Open(old)/Lstat(new) hashed the stale inode: %+v", change)
+	}
+}
+
+func TestInspectTaskFilePostDigestReplacementUsesCurrentHash(t *testing.T) {
+	dir := t.TempDir()
+	oldPath := filepath.Join(dir, "old.txt")
+	newPath := filepath.Join(dir, "new.txt")
+	if err := os.WriteFile(oldPath, []byte("old"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(newPath, []byte("new"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	oldInfo, err := os.Stat(oldPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newInfo, err := os.Stat(newPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expected := taskFilePathDigest(t, oldPath)
+	expectedNew := taskFilePathDigest(t, newPath)
+	lstatCalls, openCalls := 0, 0
+	stub := taskFileFSStub{
+		lstat: func(string) (os.FileInfo, error) {
+			lstatCalls++
+			if lstatCalls <= 2 {
+				return oldInfo, nil
+			}
+			return newInfo, nil
+		},
+		open: func(string) (*os.File, error) {
+			openCalls++
+			if openCalls == 1 {
+				return os.Open(oldPath)
+			}
+			return os.Open(newPath)
+		},
+	}
+	change, matched, err := inspectTaskFileWithFS(context.Background(), stub, "receipt.txt", expected)
+	if err != nil || matched {
+		t.Fatalf("post-digest replacement = %+v, matched=%v, err=%v", change, matched, err)
+	}
+	if change.Kind != "file_modified" || change.AfterHash != expectedNew {
+		t.Fatalf("post-digest replacement hashed the stale inode: %+v", change)
+	}
+}
+
+func taskFilePathDigest(t *testing.T, path string) string {
+	t.Helper()
+	file, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest, err := taskFileDigest(file)
+	_ = file.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return digest
 }
 
 func TestInspectTaskFileTransientLstatFailureIsTemporary(t *testing.T) {

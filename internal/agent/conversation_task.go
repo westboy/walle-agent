@@ -384,6 +384,20 @@ func (e *Engine) buildTaskCheckpoint(ctx context.Context, workspace, conversatio
 	return checkpoint, err
 }
 
+func (e *Engine) preservedTaskCheckpointInput(ctx context.Context, conversationID, runID string) (*storage.TaskCheckpointInput, error) {
+	facts, err := e.workTasks.ResumeFacts(ctx, conversationID, runID)
+	if err != nil {
+		return nil, err
+	}
+	if facts.Checkpoint != nil {
+		return &storage.TaskCheckpointInput{
+			Step: "attempt_finished", Summary: "工作区检查失败，保留已验证检查点",
+			OperationIDs: facts.Checkpoint.OperationIDs, BaselineDigest: facts.Checkpoint.BaselineDigest, BaselineJSON: facts.Checkpoint.BaselineJSON,
+		}, nil
+	}
+	return &storage.TaskCheckpointInput{Step: "attempt_finished", Summary: "工作区检查失败，保留已提交结果"}, nil
+}
+
 func (e *Engine) captureTaskBaseline(ctx context.Context, workspace string, operationIDs []string, operations []storage.TaskOperation) (*plan.Baseline, string, string, error) {
 	capture := plan.CapturePaths
 	if e != nil && e.baselineCapture != nil {

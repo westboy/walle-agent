@@ -151,44 +151,100 @@ func inspectTaskFileWithFS(ctx context.Context, fs taskFileSystem, path, expecte
 	if err != nil {
 		return taskFileLookupChange(path, err)
 	}
-	defer file.Close()
-	stop := context.AfterFunc(ctx, func() { _ = file.Close() })
-	defer stop()
-	info, err := file.Stat()
+	currentFile := file
+	defer func() { _ = currentFile.Close() }()
+	replaced := false
+	var actual string
+	for attempt := 0; attempt < 3; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return storage.TaskWorkspaceChange{}, false, err
+		}
+		info, err := currentFile.Stat()
+		if err != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return storage.TaskWorkspaceChange{}, false, ctxErr
+			}
+			return storage.TaskWorkspaceChange{}, false, taskFileIOError(err)
+		}
+		if change, err := taskFileInfoChange(path, info); err != nil {
+			return storage.TaskWorkspaceChange{}, false, err
+		} else if change.Kind != "" {
+			return change, false, nil
+		}
+		replaced = replaced || !os.SameFile(before, info)
+		current, err := fs.Lstat(path)
+		if err != nil {
+			return taskFileLookupChange(path, err)
+		}
+		if change, err := taskFileInfoChange(path, current); err != nil {
+			return storage.TaskWorkspaceChange{}, false, err
+		} else if change.Kind != "" {
+			return change, false, nil
+		}
+		if !os.SameFile(info, current) {
+			replaced = true
+			next, err := fs.Open(path)
+			if err != nil {
+				return taskFileLookupChange(path, err)
+			}
+			_ = currentFile.Close()
+			currentFile = next
+			continue
+		}
+		actual, err = digestTaskFile(ctx, currentFile)
+		if err != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return storage.TaskWorkspaceChange{}, false, ctxErr
+			}
+			return storage.TaskWorkspaceChange{}, false, taskFileIOError(err)
+		}
+		after, err := fs.Lstat(path)
+		if err != nil {
+			return taskFileLookupChange(path, err)
+		}
+		if change, err := taskFileInfoChange(path, after); err != nil {
+			return storage.TaskWorkspaceChange{}, false, err
+		} else if change.Kind != "" {
+			return change, false, nil
+		}
+		if os.SameFile(info, after) {
+			if actual == expected && !replaced {
+				return storage.TaskWorkspaceChange{}, true, nil
+			}
+			return storage.TaskWorkspaceChange{Kind: "file_modified", Path: path, BeforeHash: expected, AfterHash: actual}, false, nil
+		}
+		replaced = true
+		next, err := fs.Open(path)
+		if err != nil {
+			return taskFileLookupChange(path, err)
+		}
+		_ = currentFile.Close()
+		currentFile = next
+	}
+	actual, err = digestTaskFile(ctx, currentFile)
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return storage.TaskWorkspaceChange{}, false, ctxErr
 		}
 		return storage.TaskWorkspaceChange{}, false, taskFileIOError(err)
-	}
-	if !info.Mode().IsRegular() {
-		if info.IsDir() {
-			return storage.TaskWorkspaceChange{Kind: "file_type_changed", Path: path}, false, nil
-		}
-		return storage.TaskWorkspaceChange{}, false, errTaskScopeChanged
-	}
-	current, err := fs.Lstat(path)
-	if err != nil {
-		return taskFileLookupChange(path, err)
-	}
-	if current.Mode()&os.ModeSymlink != 0 || !current.Mode().IsRegular() && !current.IsDir() {
-		return storage.TaskWorkspaceChange{}, false, errTaskScopeChanged
-	}
-	if current.IsDir() {
-		return storage.TaskWorkspaceChange{Kind: "file_type_changed", Path: path}, false, nil
-	}
-	replaced := !os.SameFile(before, info) || !os.SameFile(before, current)
-	actual, err := taskFileDigest(file)
-	if err != nil {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return storage.TaskWorkspaceChange{}, false, ctxErr
-		}
-		return storage.TaskWorkspaceChange{}, false, taskFileIOError(err)
-	}
-	if actual == expected && !replaced {
-		return storage.TaskWorkspaceChange{}, true, nil
 	}
 	return storage.TaskWorkspaceChange{Kind: "file_modified", Path: path, BeforeHash: expected, AfterHash: actual}, false, nil
+}
+
+func taskFileInfoChange(path string, info os.FileInfo) (storage.TaskWorkspaceChange, error) {
+	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() && !info.IsDir() {
+		return storage.TaskWorkspaceChange{}, errTaskScopeChanged
+	}
+	if info.IsDir() {
+		return storage.TaskWorkspaceChange{Kind: "file_type_changed", Path: path}, nil
+	}
+	return storage.TaskWorkspaceChange{}, nil
+}
+
+func digestTaskFile(ctx context.Context, file *os.File) (string, error) {
+	stop := context.AfterFunc(ctx, func() { _ = file.Close() })
+	defer stop()
+	return taskFileDigest(file)
 }
 
 func taskFileLookupChange(path string, err error) (storage.TaskWorkspaceChange, bool, error) {

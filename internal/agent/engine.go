@@ -672,8 +672,18 @@ func (e *Engine) deferWorkspaceAdmission(ctx context.Context, conversationID str
 	options.WorkspaceMode = task.WorkspaceMode
 	options.ProjectID = task.ProjectID
 	options.workspaceIdentity = task.WorkspaceIdentity
+	savedProjectID, savedMode := task.ProjectID, task.WorkspaceMode
 	savedPath, savedIdentity := task.WorkspacePath, task.WorkspaceIdentity
 	options.ValidateWorkspace = func(validateCtx context.Context) error {
+		if e.resolver != nil {
+			current, err := e.resolver.Resolve(validateCtx, conversationID)
+			if err != nil {
+				return fmt.Errorf("%w: %v", errTaskScopeChanged, err)
+			}
+			if current.ProjectID != savedProjectID || current.Mode != savedMode || current.Path != savedPath {
+				return errTaskScopeChanged
+			}
+		}
 		return validateSavedTaskWorkspace(validateCtx, savedPath, savedIdentity)
 	}
 	return true
@@ -1102,30 +1112,47 @@ func (e *Engine) runADK(
 				input.UsageMetrics = runUsageMetrics(metrics.started, metrics.payload.FirstReplyMs)
 				input.UsageMetricsRevision = new(int64)
 			}
+			applyCheckpointFailure := func(err error) (bool, error) {
+				classified := taskBaselineCaptureError(bgCtx, err)
+				if !errors.Is(classified, errTaskWorkspaceInspection) && !errors.Is(classified, errTaskScopeChanged) {
+					return false, nil
+				}
+				stopReason, failureCode := classifyTaskFailure("task_context", classified, false)
+				result.StopReason, result.FailureCode = stopReason, failureCode
+				status = storage.StatusError
+				failurePhase = "task.checkpoint"
+				checkpointFailure = &finalizationFailure{code: "task_context", err: classified, retryable: stopReason == storage.RunStopTemporaryFailure}
+				if stopReason == storage.RunStopTemporaryFailure {
+					failureReason = "工作区检查暂时失败，无法保存本轮检查点，请稍后重试。"
+				} else {
+					failureReason = "工作区身份或权限已变化，无法保存本轮检查点，请重新核对工作区。"
+					input.TaskCheckpointUnavailable = true
+				}
+				checkpointFailure.notice = failureReason
+				preserved, preserveErr := e.preservedTaskCheckpointInput(bgCtx, conv.ID, runID)
+				if preserveErr != nil {
+					return true, preserveErr
+				}
+				input.Checkpoint = preserved
+				input.MessageStatus = status
+				input.FailurePhase = failurePhase
+				input.FailureReason = failureReason
+				input.StopReason = result.StopReason
+				input.FailureCode = string(result.FailureCode)
+				return true, nil
+			}
 			if e.workTasks != nil && managesConversationTask(options) {
 				if input.StopReason != storage.RunStopScopeChanged && input.StopReason != storage.RunStopUnknownEffect && result.FailureCode != storage.RunFailureWorkspaceInspection {
 					checkpoint, err := e.buildTaskCheckpoint(bgCtx, options.Workspace, conv.ID, runID)
+					if err == nil && checkpoint != nil {
+						err = storage.ValidateTaskCheckpointInput(*checkpoint)
+					}
 					if err != nil {
-						classified := taskBaselineCaptureError(bgCtx, err)
-						if errors.Is(classified, errTaskWorkspaceInspection) || errors.Is(classified, errTaskScopeChanged) {
-							stopReason, failureCode := classifyTaskFailure("task_context", classified, false)
-							result.StopReason, result.FailureCode = stopReason, failureCode
-							status = storage.StatusError
-							failurePhase = "task.checkpoint"
-							checkpointFailure = &finalizationFailure{code: "task_context", err: classified, retryable: stopReason == storage.RunStopTemporaryFailure}
-							if stopReason == storage.RunStopTemporaryFailure {
-								failureReason = "工作区检查暂时失败，无法保存本轮检查点，请稍后重试。"
-							} else {
-								failureReason = "工作区身份或权限已变化，无法保存本轮检查点，请重新核对工作区。"
-								input.TaskCheckpointUnavailable = true
-							}
-							checkpointFailure.notice = failureReason
-							input.MessageStatus = status
-							input.FailurePhase = failurePhase
-							input.FailureReason = failureReason
-							input.StopReason = result.StopReason
-							input.FailureCode = string(result.FailureCode)
-						} else {
+						handled, classifyErr := applyCheckpointFailure(err)
+						if classifyErr != nil {
+							return classifyErr
+						}
+						if !handled {
 							input.TaskCheckpointUnavailable = true
 						}
 					} else {
@@ -1138,7 +1165,19 @@ func (e *Engine) runADK(
 				input.ProgressCommit = &storage.ProgressCommit{}
 			}
 			if err := e.runRepo.Finish(bgCtx, input); err != nil {
-				return err
+				if !errors.Is(err, storage.ErrTaskCheckpointValidation) {
+					return err
+				}
+				handled, classifyErr := applyCheckpointFailure(err)
+				if classifyErr != nil {
+					return classifyErr
+				}
+				if !handled {
+					return err
+				}
+				if retryErr := e.runRepo.Finish(bgCtx, input); retryErr != nil {
+					return retryErr
+				}
 			}
 			if len(input.FileConflicts) > 0 {
 				diagnostics.detail.Info("snapshot.conflict", zap.Int("file_count", len(input.FileConflicts)))

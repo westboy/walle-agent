@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 
+	"walle-agent/internal/eventbus"
 	"walle-agent/internal/plan"
 	"walle-agent/internal/storage"
 	"walle-agent/internal/tools"
@@ -18,7 +20,23 @@ import (
 	"github.com/cloudwego/eino/schema"
 )
 
-func TestTaskFinalizationCaptureTimeoutPreservesTemporaryClassification(t *testing.T) {
+type finalizationCaptureFixture struct {
+	ctx            context.Context
+	bus            *eventbus.Bus
+	db             *storage.DB
+	workspace      string
+	conversations  *storage.ConversationRepo
+	conversation   *storage.Conversation
+	runRepo        *storage.RunRepo
+	taskRepo       *storage.ConversationTaskRepo
+	workItems      *storage.WorkItemRepo
+	task           *storage.ConversationTask
+	baselineDigest string
+	baselineJSON   string
+}
+
+func newFinalizationCaptureFixture(t *testing.T) *finalizationCaptureFixture {
+	t.Helper()
 	ctx := context.Background()
 	bus, db := newTestEnv(t)
 	workspace := t.TempDir()
@@ -27,7 +45,7 @@ func TestTaskFinalizationCaptureTimeoutPreservesTemporaryClassification(t *testi
 		t.Fatal(err)
 	}
 	conversations := storage.NewConversationRepo(db)
-	conversation := &storage.Conversation{Title: "收尾基线超时", ModelID: MakeModelRef("p", "m"), WorkspacePath: workspace, WorkspaceMode: storage.WorkspaceBound}
+	conversation := &storage.Conversation{Title: "收尾基线失败", ModelID: MakeModelRef("p", "m"), WorkspacePath: workspace, WorkspaceMode: storage.WorkspaceBound}
 	if err := conversations.Create(ctx, conversation); err != nil {
 		t.Fatal(err)
 	}
@@ -93,48 +111,98 @@ func TestTaskFinalizationCaptureTimeoutPreservesTemporaryClassification(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	var failCapture atomic.Bool
+	return &finalizationCaptureFixture{
+		ctx: ctx, bus: bus, db: db, workspace: workspace, conversations: conversations, conversation: conversation,
+		runRepo: runRepo, taskRepo: taskRepo, workItems: workItems, task: task,
+		baselineDigest: baselineDigest, baselineJSON: baselineJSON,
+	}
+}
+
+func (f *finalizationCaptureFixture) run(t *testing.T, capture func(context.Context, string, []string) (*plan.Baseline, error), script func(context.Context, int) (*schema.Message, error)) (RunResult, *storage.Run, *storage.ConversationTask, *storage.TaskCheckpoint) {
+	t.Helper()
 	engine := NewEngine(EngineDeps{
-		Bus: bus, ConvRepo: conversations, MsgRepo: storage.NewMessageRepo(db), RunRepo: runRepo,
-		WorkTasks: workitem.NewManager(workItems, bus), TaskRepo: taskRepo, ToolReg: tools.NewRegistry(), Approval: tools.NewApprovalManager(bus),
-		Workspace: workspace, Resolver: workspacepkg.NewResolver(conversations, workspace),
-		BaselineCapture: func(ctx context.Context, workspacePath string, paths []string) (*plan.Baseline, error) {
-			if failCapture.Load() {
-				return nil, context.DeadlineExceeded
-			}
-			return plan.CapturePaths(ctx, workspacePath, paths)
-		},
+		Bus: f.bus, ConvRepo: f.conversations, MsgRepo: storage.NewMessageRepo(f.db), RunRepo: f.runRepo,
+		WorkTasks: workitem.NewManager(f.workItems, f.bus), TaskRepo: f.taskRepo, ToolReg: tools.NewRegistry(), Approval: tools.NewApprovalManager(f.bus),
+		Workspace: f.workspace, Resolver: workspacepkg.NewResolver(f.conversations, f.workspace),
+		BaselineCapture: capture,
 		ModelFactory: func(string, string) (model.ToolCallingChatModel, error) {
-			return &autoTaskModel{script: func(context.Context, int) (*schema.Message, error) {
-				failCapture.Store(true)
-				return schema.AssistantMessage("本轮结束。", nil), nil
-			}}, nil
+			return &autoTaskModel{script: script}, nil
 		},
 	})
-	preset := &Preset{ID: "finalization-timeout", Tools: []string{}, PermissionMode: tools.PermAuto, MaxIterations: 1}
-	_, continued, done, err := engine.RunWithPresetAndOptions(ctx, conversation.ID, "继续", MakeModelRef("p", "m"), preset, RunOptions{
-		TaskContinuation: &RunTaskContinuation{TaskID: task.ID, RequestID: "finalization-capture-timeout", ExpectedRevision: task.Revision},
+	preset := &Preset{ID: "finalization-capture", Tools: []string{}, PermissionMode: tools.PermAuto, MaxIterations: 1}
+	_, continued, done, err := engine.RunWithPresetAndOptions(f.ctx, f.conversation.ID, "继续", MakeModelRef("p", "m"), preset, RunOptions{
+		TaskContinuation: &RunTaskContinuation{TaskID: f.task.ID, RequestID: "finalization-capture", ExpectedRevision: f.task.Revision},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	result := waitAutoTaskResult(t, done)
-	if result.Status != storage.StatusError || result.StopReason != storage.RunStopTemporaryFailure || result.FailureCode != storage.RunFailureWorkspaceInspection {
-		t.Fatalf("finalization timeout result = %+v", result)
-	}
-	run, err := runRepo.Get(ctx, continued.RunID)
-	if err != nil || run.Status != storage.RunFailed || run.StopReason != storage.RunStopTemporaryFailure || run.FailureCode != string(storage.RunFailureWorkspaceInspection) {
-		t.Fatalf("persisted finalization timeout Run = %+v, %v", run, err)
-	}
-	stored, err := taskRepo.Get(ctx, conversation.ID, task.ID)
-	if err != nil || stored.State != storage.ConversationTaskReady || stored.StopReason != storage.RunStopTemporaryFailure {
-		t.Fatalf("finalization timeout task = %+v, %v", stored, err)
-	}
-	checkpoint, err := taskRepo.GetCheckpoint(ctx, conversation.ID, task.ID, stored.CheckpointID)
+	run, err := f.runRepo.Get(f.ctx, continued.RunID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if checkpoint.BaselineDigest != baselineDigest || checkpoint.BaselineJSON != baselineJSON {
+	stored, err := f.taskRepo.Get(f.ctx, f.conversation.ID, f.task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkpoint, err := f.taskRepo.GetCheckpoint(f.ctx, f.conversation.ID, f.task.ID, stored.CheckpointID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return result, run, stored, checkpoint
+}
+
+func assertTemporaryFinalization(t *testing.T, fixture *finalizationCaptureFixture, result RunResult, run *storage.Run, task *storage.ConversationTask, checkpoint *storage.TaskCheckpoint) {
+	t.Helper()
+	if result.Status != storage.StatusError || result.StopReason != storage.RunStopTemporaryFailure || result.FailureCode != storage.RunFailureWorkspaceInspection {
+		t.Fatalf("finalization result = %+v", result)
+	}
+	if run.Status != storage.RunFailed || run.StopReason != storage.RunStopTemporaryFailure || run.FailureCode != string(storage.RunFailureWorkspaceInspection) {
+		t.Fatalf("persisted finalization Run = %+v", run)
+	}
+	if task.State != storage.ConversationTaskReady || task.StopReason != storage.RunStopTemporaryFailure {
+		t.Fatalf("finalization task = %+v", task)
+	}
+	if checkpoint.BaselineDigest != fixture.baselineDigest || checkpoint.BaselineJSON != fixture.baselineJSON {
 		t.Fatalf("verified baseline was not preserved: digest=%s json=%s", checkpoint.BaselineDigest, checkpoint.BaselineJSON)
 	}
+}
+
+func TestTaskFinalizationCaptureTimeoutPreservesTemporaryClassification(t *testing.T) {
+	fixture := newFinalizationCaptureFixture(t)
+	var failCapture atomic.Bool
+	result, run, task, checkpoint := fixture.run(t,
+		func(ctx context.Context, workspacePath string, paths []string) (*plan.Baseline, error) {
+			if failCapture.Load() {
+				return nil, context.DeadlineExceeded
+			}
+			return plan.CapturePaths(ctx, workspacePath, paths)
+		},
+		func(context.Context, int) (*schema.Message, error) {
+			failCapture.Store(true)
+			return schema.AssistantMessage("本轮结束。", nil), nil
+		},
+	)
+	assertTemporaryFinalization(t, fixture, result, run, task, checkpoint)
+}
+
+func TestTaskFinalizationOversizedBaselinePreservesTemporaryClassification(t *testing.T) {
+	fixture := newFinalizationCaptureFixture(t)
+	var oversized atomic.Bool
+	result, run, task, checkpoint := fixture.run(t,
+		func(ctx context.Context, workspacePath string, paths []string) (*plan.Baseline, error) {
+			if oversized.Load() {
+				return &plan.Baseline{
+					Version: 1, WorkspacePath: workspacePath,
+					Files: []plan.FileBaseline{{Path: strings.Repeat("x", 1<<20), Worktree: &plan.FileState{Type: "missing"}}},
+				}, nil
+			}
+			return plan.CapturePaths(ctx, workspacePath, paths)
+		},
+		func(context.Context, int) (*schema.Message, error) {
+			oversized.Store(true)
+			return schema.AssistantMessage("本轮结束。", nil), nil
+		},
+	)
+	assertTemporaryFinalization(t, fixture, result, run, task, checkpoint)
 }
