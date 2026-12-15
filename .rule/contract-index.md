@@ -32,6 +32,7 @@
 - Wails / main.go / 服务注册 / 启动顺序 / 崩溃恢复
 - 测试 / 单元测试 / E2E / mock OpenAI / fake 模型 / WALLE_DATA_DIR / 禁止反射 private
 - 会话任务 / 工作项 / workitem / TaskCreate / TaskList / TaskGet / TaskUpdate / 跨 Run 续作 / 检查点 / 待核验 / 旧清单迁移 / Windows 真机验收
+- 工作区恢复 / 内容漂移 / 目录身份 / scope_changed / workspace_changed / workspace_inspection_failed / evidence_stale / 基线重建 / 过期回执
 - 对话进度 / 消息分段 / 工具批次 / 逻辑位置 / 修订 / 旧消息 / 关闭诊断轨迹 / 长任务与右侧工作区验收
 - 会话用量 / 上下文窗口 / 请求尝试 / TTFT / TPS / 缓存 / 计量归属 / 费用覆盖
 - 计划 / plan / PlanID / plan_versions / runs / PreparedRun / 基线 / 只读 / 确认 / 认领 / 中断恢复
