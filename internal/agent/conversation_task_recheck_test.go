@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"sync/atomic"
@@ -261,6 +262,135 @@ func TestTaskScopeRecheckAdoptsCurrentGitBaseline(t *testing.T) {
 	}
 	if got, err := os.ReadFile(path); err != nil || string(got) != "external change" {
 		t.Fatalf("continuation changed the reconciled file: %q, %v", got, err)
+	}
+}
+
+func TestTaskScopeRecheckKeepsUnknownEffectReviewWithContentDrift(t *testing.T) {
+	ctx := context.Background()
+	_, db := newTestEnv(t)
+	workspace := initGitRepo(t)
+	identity, err := TaskWorkspaceIdentity(workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conversations := storage.NewConversationRepo(db)
+	conversation := &storage.Conversation{
+		Title: "未知效果与内容变化", ModelID: MakeModelRef("p", "m"), WorkspacePath: workspace, WorkspaceMode: storage.WorkspaceBound,
+	}
+	if err := conversations.Create(ctx, conversation); err != nil {
+		t.Fatal(err)
+	}
+	workItems := storage.NewWorkItemRepo(db, testTaskPolicy())
+	runRepo := storage.NewRunRepo(db, testTaskPolicy())
+	taskRepo := storage.NewConversationTaskRepo(db, testTaskPolicy())
+	input := storage.PrepareRunInput{
+		ConversationID: conversation.ID, Content: "建立待复核任务", ModelRef: MakeModelRef("p", "m"), PresetID: "standard",
+		WorkspacePath: workspace, WorkspaceMode: storage.WorkspaceBound, WorkspaceIdentity: identity,
+	}
+	first, err := runRepo.Prepare(ctx, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	item := &storage.WorkItem{ConversationID: conversation.ID, RunID: first.Run.ID, Subject: "保留未知效果", Status: storage.WorkItemPending}
+	if err := workItems.CreateForExecution(ctx, item); err != nil {
+		t.Fatal(err)
+	}
+	if err := runRepo.Finish(ctx, storage.FinishRunInput{
+		RunID: first.Run.ID, ConversationID: conversation.ID, AssistantMessageID: first.AssistantMessage.ID,
+		MessageStatus: storage.StatusError, StopReason: storage.RunStopIterationLimit,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	task, err := taskRepo.GetByRun(ctx, conversation.ID, first.Run.ID)
+	if err != nil || task.State != storage.ConversationTaskReady {
+		t.Fatalf("initial task = %+v, err = %v", task, err)
+	}
+	input.Content = "核验未知效果"
+	input.TaskContinuation = &storage.TaskContinuationInput{TaskID: task.ID, ExpectedRevision: task.Revision, RequestID: "unknown-effect-content-drift"}
+	active, err := runRepo.Prepare(ctx, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(workspace, "README.md")
+	file, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest, err := taskFileDigest(file)
+	_ = file.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	evidence, err := json.Marshal(tools.EffectEvidence{Path: "README.md", SHA256: digest})
+	if err != nil {
+		t.Fatal(err)
+	}
+	succeeded, err := workItems.BeginOperation(ctx, storage.TaskOperationInput{
+		ConversationID: conversation.ID, RunID: active.Run.ID, OperationKey: "file:README.md",
+		ToolName: "file_write", ToolIdentity: "builtin:file_write", Scope: workspace,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := workItems.FinishOperation(ctx, storage.FinishTaskOperationInput{
+		ConversationID: conversation.ID, RunID: active.Run.ID, OperationID: succeeded.ID,
+		Status: storage.TaskOperationSucceeded, Evidence: string(evidence),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	unknown, err := workItems.BeginOperation(ctx, storage.TaskOperationInput{
+		ConversationID: conversation.ID, RunID: active.Run.ID, OperationKey: "unknown-effect",
+		ToolName: "shell_exec", ToolIdentity: "builtin:shell_exec", Scope: "隔离服务请求",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := workItems.FinishOperation(ctx, storage.FinishTaskOperationInput{
+		ConversationID: conversation.ID, RunID: active.Run.ID, OperationID: unknown.ID,
+		Status: storage.TaskOperationUnknown, Evidence: "执行结果未知，需要人工核验",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := runRepo.Finish(ctx, storage.FinishRunInput{
+		RunID: active.Run.ID, ConversationID: conversation.ID, AssistantMessageID: active.AssistantMessage.ID,
+		MessageStatus: storage.StatusError, StopReason: storage.RunStopScopeChanged,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	blocked, err := taskRepo.Get(ctx, conversation.ID, task.ID)
+	if err != nil || blocked.State != storage.ConversationTaskNeedsReview || blocked.StopReason != storage.RunStopScopeChanged {
+		t.Fatalf("blocked task = %+v, err = %v", blocked, err)
+	}
+	if err := os.WriteFile(path, []byte("external content drift"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	engine := NewEngine(EngineDeps{TaskRepo: taskRepo, Resolver: workspacepkg.NewResolver(conversations, workspace)})
+	rechecked, err := engine.RecheckTaskWorkspace(ctx, conversation.ID, blocked.ID, blocked.Revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rechecked.State != storage.ConversationTaskNeedsReview || rechecked.StopReason != storage.RunStopUnknownEffect {
+		t.Fatalf("content drift cleared unknown effect review: %+v", rechecked)
+	}
+	view, err := taskRepo.GetView(ctx, conversation.ID, task.ID)
+	if err != nil || len(view.Operations) != 2 {
+		t.Fatalf("operations after drift = %+v, %v", view, err)
+	}
+	for _, operation := range view.Operations {
+		switch operation.ID {
+		case succeeded.ID:
+			if !operation.EvidenceStale {
+				t.Fatalf("drifted receipt was not marked stale: %+v", operation)
+			}
+		case unknown.ID:
+			if operation.Status != storage.TaskOperationUnknown || operation.EvidenceStale || operation.AcceptedFailure {
+				t.Fatalf("unknown effect was resolved by content drift: %+v", operation)
+			}
+		}
+	}
+	record, err := taskRepo.GetWorkspaceReconciliation(ctx, conversation.ID, task.ID, rechecked.CheckpointID)
+	if err != nil || len(record.Changes) == 0 || record.Changes[0].Kind != "file_modified" || record.Changes[0].Path != "README.md" {
+		t.Fatalf("content drift reconciliation = %+v, %v", record, err)
 	}
 }
 
