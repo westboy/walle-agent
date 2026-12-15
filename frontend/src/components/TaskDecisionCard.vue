@@ -1,26 +1,33 @@
 <template>
   <section
-    v-for="task in decisionTasks"
-    :key="task.id"
     class="task-decision-card"
+    :class="{ embedded: source?.status === 'error' }"
     :data-task-id="task.id"
     tabindex="-1"
     aria-label="任务决策"
   >
-    <header class="decision-heading">
-      <div>
-        <strong>{{ task.title }}</strong>
-        <p v-if="task.objective" class="decision-objective">{{ task.objective }}</p>
+    <div class="decision-heading">
+      <TaskStatusBadge :task="task" />
+      <span v-if="!source" class="decision-title" :title="task.title">{{ task.title || '历史任务' }}</span>
+      <span v-if="task.progress?.total" class="decision-progress">已完成 {{ task.progress.completed }}/{{ task.progress.total }} 项</span>
+      <div v-if="task.recovery.kind !== 'review_operations'" class="decision-actions">
+        <n-button
+          v-for="action in actions"
+          :key="action"
+          size="small"
+          secondary
+          :type="action === 'continue' ? 'primary' : undefined"
+          :disabled="actionDisabled(action)"
+          :loading="submitting === task.id && (action === 'recheck' || action === 'continue')"
+          @click="runAction(task, action)"
+        >{{ actionLabel(action) }}</n-button>
       </div>
-      <span class="decision-status">{{ taskDisplayStatus(task) }}</span>
-    </header>
-
-    <p v-if="description(task)" class="decision-copy">{{ description(task) }}</p>
+    </div>
+    <p v-if="description" class="decision-copy">{{ description }}</p>
 
     <template v-if="task.recovery.kind === 'review_operations'">
-      <p v-if="!blockingOperations(task).length" class="decision-copy">没有待核验操作，请刷新任务状态。</p>
       <article
-        v-for="operation in blockingOperations(task)"
+        v-for="operation in blockingOperations"
         :key="operation.id"
         class="operation-review"
       >
@@ -34,58 +41,34 @@
         </div>
       </article>
     </template>
-
-    <div v-else class="decision-actions">
-      <n-button
-        v-for="action in decisionActions(task)"
-        :key="action"
-        size="tiny"
-        :type="action === 'continue' ? 'primary' : undefined"
-        :disabled="!!acting || !!submitting"
-        :loading="submitting === task.id && action === 'recheck'"
-        @click="runAction(task, action)"
-      >{{ actionLabel(action) }}</n-button>
-    </div>
   </section>
 </template>
 
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { useMessage } from 'naive-ui'
-import type { ConversationTaskDTO } from '@/api'
+import type { ConversationTaskDTO, MessageDTO } from '@/api'
+import { useConversationStore } from '@/stores/conversation'
 import { useConversationTasksStore, type OperationResolution } from '@/stores/conversationTasks'
-import {
-  taskDecisionActions,
-  taskDescription,
-  taskDisplayStatus,
-  taskNeedsDecision,
-  type TaskAction,
-} from '@/composables/taskPresentation'
+import { taskDecisionActions, taskDescription, taskFailureDescription, type TaskAction } from '@/composables/taskPresentation'
 import { toolDisplayName } from '@/composables/toolPresentation'
+import TaskStatusBadge from './TaskStatusBadge.vue'
 
-const props = defineProps<{ conversationId: string | null; submitting?: string }>()
+const props = defineProps<{ task: ConversationTaskDTO; source?: MessageDTO; submitting?: string }>()
 const emit = defineEmits<{ (e: 'task-action', action: TaskAction, task: ConversationTaskDTO): void }>()
 const store = useConversationTasksStore()
+const conversation = useConversationStore()
 const message = useMessage()
 const acting = ref('')
-
-const decisionTasks = computed(() =>
-  (store.lists[props.conversationId ?? ''] ?? []).filter(taskNeedsDecision),
-)
-
-function description(task: ConversationTaskDTO): string {
-  return taskDescription(task)
-}
-
-function blockingOperations(task: ConversationTaskDTO): ConversationTaskDTO['operations'][number][] {
-  return (task.operations ?? []).filter((operation) =>
-    operation.reviewRequired && ['unknown', 'pending'].includes(operation.status),
-  )
-}
-
-function decisionActions(task: ConversationTaskDTO): TaskAction[] {
-  return taskDecisionActions(task)
-}
+const actions = computed(() => taskDecisionActions(props.task))
+const description = computed(() => {
+  const text = taskDescription(props.task)
+  if (props.source?.status === 'error' && text === taskFailureDescription(props.source.failureCode ?? '')) return ''
+  return text
+})
+const blockingOperations = computed(() => (props.task.operations ?? []).filter(operation =>
+  operation.reviewRequired && ['unknown', 'pending'].includes(operation.status),
+))
 
 function actionLabel(action: TaskAction): string {
   if (action === 'continue') return '继续执行'
@@ -101,8 +84,12 @@ function ensureCurrent(task: ConversationTaskDTO): boolean {
   return false
 }
 
+function actionDisabled(action: TaskAction): boolean {
+  return !!acting.value || !!props.submitting || (action === 'continue' && conversation.busy)
+}
+
 function runAction(task: ConversationTaskDTO, action: TaskAction): void {
-  if (acting.value || props.submitting || !ensureCurrent(task)) return
+  if (actionDisabled(action) || !ensureCurrent(task)) return
   emit('task-action', action, task)
 }
 
@@ -129,16 +116,24 @@ function resolutionEvidence(resolution: OperationResolution): string {
 .task-decision-card {
   display: grid;
   gap: var(--w-space-2);
-  margin-bottom: var(--w-space-3);
-  padding: var(--w-space-3);
-  border: 1px solid var(--w-color-warning);
+  margin-top: var(--w-space-2);
+  padding: var(--w-space-2) var(--w-space-3);
+  border: 1px solid var(--w-color-border);
   border-radius: var(--w-radius-md);
   background: var(--w-color-surface);
 }
-.decision-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--w-space-3); }
-.decision-heading strong { font-size: var(--w-font-size); }
-.decision-objective, .decision-copy, .operation-scope, .operation-evidence { margin: 0; color: var(--w-color-text-2); font-size: var(--w-font-size-sm); overflow-wrap: anywhere; }
-.decision-status { flex-shrink: 0; color: var(--w-color-warning); font-size: var(--w-font-size-sm); }
+.task-decision-card.embedded {
+  padding: var(--w-space-2) 0 0;
+  border: 0;
+  border-top: 1px solid var(--w-color-danger-border);
+  border-radius: 0;
+  background: transparent;
+}
+.decision-heading { display: flex; align-items: center; flex-wrap: wrap; gap: var(--w-space-2); min-width: 0; }
+.decision-title { flex: 1 1 140px; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.decision-progress { font-size: var(--w-font-size-xs); color: var(--w-color-text-2); font-variant-numeric: tabular-nums; }
+.decision-heading .decision-actions { margin-inline-start: auto; }
+.decision-copy, .operation-scope, .operation-evidence { margin: 0; color: var(--w-color-text-2); font-size: var(--w-font-size-sm); overflow-wrap: anywhere; }
 .operation-review { display: grid; gap: var(--w-space-1); padding: var(--w-space-2); border: 1px solid var(--w-color-border); border-radius: var(--w-radius-sm); }
 .decision-actions { display: flex; flex-wrap: wrap; gap: var(--w-space-1); }
 </style>

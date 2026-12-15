@@ -144,7 +144,14 @@ export function taskFailureDescription(code: string): string {
     case 'provider_network': return '模型服务连接失败，请检查网络后重试。'
     case 'provider_server': return '模型服务暂时不可用，请稍后重试。'
     case 'tool_failed': return '工具执行失败，请查看失败步骤后决定是否继续。'
-    case 'internal': return '执行遇到内部错误，请查看详情后重试。'
+    case 'iteration_limit': return '本轮已达到迭代上限。可以从原任务继续。'
+    case 'workspace_changed': return '工作区状态已变化，请核对后再继续。'
+    case 'operation_unknown': return '有操作结果尚未确认，请先核验。'
+    case 'interrupted': return '上次执行已中断。'
+    case 'authorization_expired': return '本轮完全访问已到期。'
+    case 'authorization_revoked': return '本轮完全访问已撤回。'
+    case 'user_cancelled': return '本轮执行已停止。'
+    case 'internal': return '本轮执行遇到内部错误。'
     default: return ''
   }
 }

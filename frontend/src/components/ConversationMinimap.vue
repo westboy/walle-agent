@@ -63,6 +63,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
 import { useMessageJump } from '@/composables/useMessageJump'
 import { messageDisplayText } from '@/composables/dialogueLabels'
+import { taskFailureDescription } from '@/composables/taskPresentation'
 import type { MessageDTO } from '@/api'
 
 type ConversationTurn = {
@@ -125,8 +126,7 @@ function buildTurns(messages: MessageDTO[]): ConversationTurn[] {
     const answerText = group.assistantMessages.map(messageText).filter(Boolean).join(' ')
     const errorText = [...group.assistantMessages]
       .reverse()
-      .flatMap((message) => [...(message.parts ?? [])].reverse().filter((part) => part.type === 'error'))
-      .map((part) => normalisePreviewText(part.content))
+      .map((message) => taskFailureDescription(message.failureCode ?? ''))
       .find(Boolean)
     const streaming = group.assistantMessages.some((message) => message.status === 'streaming')
     const hasError = group.assistantMessages.some(

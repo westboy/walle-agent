@@ -24,7 +24,6 @@ export interface StreamingState {
   buffer: string
   status: 'streaming' | 'done' | 'error' | 'cancelled'
   lastSeq: number
-  error?: string
 }
 
 export interface ApprovalRequest {
@@ -395,7 +394,7 @@ export const useConversationStore = defineStore('conversation', () => {
       }
       case 'error': {
         const p = ev.payload as any
-        finishMessage(ev.conversationId, ev.messageId, 'error', p?.message, p?.failureCode)
+        finishMessage(ev.conversationId, ev.messageId, 'error', ev.runId, p?.failureCode)
         break
       }
       default:
@@ -478,16 +477,16 @@ export const useConversationStore = defineStore('conversation', () => {
     }
   }
 
-  function finishMessage(conversationId: string, messageId: string, status: StreamingState['status'], errMsg?: string, failureCode?: string) {
+  function finishMessage(conversationId: string, messageId: string, status: StreamingState['status'], runId?: string, failureCode?: string) {
     flushThinking(messageId)
     const st = streaming.value[messageId]
     if (st) {
       st.status = status
-      st.error = errMsg
       const list = messages.value[conversationId] ?? []
       const target = list.find((m) => m.id === messageId)
       if (target) {
         target.status = status
+        if (runId) target.runId = runId
         if (failureCode) target.failureCode = failureCode
         if (st.buffer && !target.parts.some((part) => part.type === 'text')) {
           target.parts.push({ seq: target.parts.length + 1, type: 'text', content: st.buffer })
@@ -985,7 +984,7 @@ export const useConversationStore = defineStore('conversation', () => {
 
   return {
     conversations, visibleConversations, activeId, messages, modelRetries, streaming, thinking, toolCalls, subagents, sending, stopping, error, pendingApprovals, notifications,
-    foregroundRunId, fullAccessConfirming, workItemsChanged,
+    busy, foregroundRunId, fullAccessConfirming, workItemsChanged,
     getRunMetrics,
     compareSlots, comparing,
     activeApprovalMode, setApprovalMode, setConversationPreset, prepareFullAccess, confirmFullAccess,

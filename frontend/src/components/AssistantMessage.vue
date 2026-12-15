@@ -48,7 +48,7 @@
       :conversation-id="conversationId"
       :run-id="message.runId"
       :message-id="message.id"
-      :needs-review="messageTask?.status === 'needs_review'"
+      :needs-review="needsReview"
       :thinking-text="thinkingText"
       :live-thinking-text="liveThinkingText"
       :has-thinking="hasVisibleThinking"
@@ -75,16 +75,22 @@
       <span v-if="executionElapsedLabel" class="running-time">{{ executionElapsedLabel }}</span>
     </div>
 
-    <div v-if="message.status === 'error'" class="error-box" role="alert">
-      <div class="error-heading">
-        <span class="error-icon"><Icon name="alert" /></span>
-        <strong>执行失败</strong>
+    <div v-if="message.status === 'error' || messageTask" :class="{ 'error-box': message.status === 'error' }">
+      <div v-if="message.status === 'error'" role="alert">
+        <div class="error-heading">
+          <span class="error-icon"><Icon name="alert" /></span>
+          <strong>执行失败</strong>
+        </div>
+        <p class="error-message">{{ errorSummary }}</p>
       </div>
-      <p class="error-message">{{ errorSummary }}</p>
-      <details v-if="errorText" class="error-details">
-        <summary>技术详情</summary>
-        <pre>{{ errorText }}</pre>
-      </details>
+      <RunDiagnostics
+        v-if="message.status === 'error'" :key="message.runId" :conversation-id="conversationId"
+        :run-id="message.runId" :failure-code="message.failureCode"
+      />
+      <TaskDecisionCard
+        v-if="messageTask" :key="messageTask.id" :task="messageTask" :source="message"
+        :submitting="taskSubmitting" @task-action="(action, task) => emit('task-action', action, task)"
+      />
     </div>
 
     <MessageOutputs
@@ -132,7 +138,7 @@ import { countUniqueProgressCalls } from '@/composables/progressTools'
 import { messageOutputItems } from '@/composables/messageOutputs'
 import { mergeModelRetryEntries, modelRetryEntriesFromParts } from '@/composables/modelRetry'
 import { renderMarkdown } from '@/composables/useMarkdown'
-import { taskFailureDescription } from '@/composables/taskPresentation'
+import { taskFailureDescription, type TaskAction } from '@/composables/taskPresentation'
 import { runningActivityLabel } from '@/composables/toolPresentation'
 import { useConversationObservabilityStore } from '@/stores/conversationObservability'
 import ExecutionTimeline from './ExecutionTimeline.vue'
@@ -143,16 +149,24 @@ import MessageProgress from './MessageProgress.vue'
 import MessageStatusLine from './MessageStatusLine.vue'
 import ModelRetryNotice from './ModelRetryNotice.vue'
 import { useConversationStore } from '@/stores/conversation'
-import { useConversationTasksStore } from '@/stores/conversationTasks'
+import TaskDecisionCard from './TaskDecisionCard.vue'
+import RunDiagnostics from './RunDiagnostics.vue'
 import { useFullAccessStore } from '@/stores/fullAccess'
 import { useMessageOutputsStore } from '@/stores/messageOutputs'
 import { useMessageProgressStore } from '@/stores/messageProgress'
-import type { MessageDTO, PlanVersionDTO } from '@/api'
+import type { ConversationTaskDTO, MessageDTO, PlanVersionDTO } from '@/api'
 
-const props = defineProps<{ message: MessageDTO; conversationId: string | null; planVersion?: PlanVersionDTO }>()
+const props = defineProps<{
+  message: MessageDTO
+  conversationId: string | null
+  planVersion?: PlanVersionDTO
+  messageTask?: ConversationTaskDTO
+  needsReview?: boolean
+  taskSubmitting?: string
+}>()
+const emit = defineEmits<{ (e: 'task-action', action: TaskAction, task: ConversationTaskDTO): void }>()
 const store = useConversationStore()
 const observability = useConversationObservabilityStore()
-const taskStore = useConversationTasksStore()
 const progressStore = useMessageProgressStore()
 const outputsStore = useMessageOutputsStore()
 const fullAccessStore = useFullAccessStore()
@@ -279,20 +293,7 @@ const unmatchedApprovals = computed(() => !ordered.value ? [] : store.pendingApp
   !ordered.value?.parts.some((part) => part.id === approval.progressBatchId &&
     part.calls.some((call) => call.id === approval.progressCallId)),
 ))
-const messageTask = computed(() => {
-  const { message, conversationId } = props
-  if (!conversationId || !message.runId || message.status === 'streaming') return undefined
-  return taskStore.lists[conversationId]?.find((task) =>
-    task.lastRunId === message.runId && !task.planId && !task.goalId &&
-    (task.status === 'ready' || task.status === 'needs_review'),
-  )
-})
 
-const errorText = computed(() => {
-  const errParts = props.message.parts.filter((p) => p.type === 'error')
-  if (errParts.length) return errParts[errParts.length - 1].content
-  return streamState.value?.error ?? '生成失败'
-})
 const errorSummary = computed(() => taskFailureDescription(props.message.failureCode ?? '') || '本轮执行失败。')
 
 // 轨迹回查可以让只有工具操作的历史回复重新显示。
@@ -307,7 +308,7 @@ const hasBody = computed(
     retryEntries.value.length > 0 ||
     outputItems.value.length > 0 ||
     !!outputEntry.value?.error ||
-    !!messageTask.value ||
+    !!props.messageTask ||
     props.message.status === 'error' ||
     props.message.status === 'cancelled',
 )
@@ -479,19 +480,5 @@ async function copyText() {
   line-height: 1.6;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-}
-.error-details {
-  margin: var(--w-space-2) 0 0 var(--w-space-6);
-  color: var(--w-color-text-2);
-  font-size: var(--w-font-size-sm);
-}
-.error-details summary { cursor: pointer; }
-.error-details pre {
-  max-height: 160px;
-  overflow: auto;
-  margin: var(--w-space-2) 0 0;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  font-family: var(--w-font-mono);
 }
 </style>

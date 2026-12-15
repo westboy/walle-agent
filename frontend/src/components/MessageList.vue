@@ -17,6 +17,9 @@
             v-else-if="m.role === 'assistant'"
             :message="m"
             :plan-version="cards.versions.get(m.id)"
+            :message-task="decisions.inline.get(m.id)"
+            :needs-review="decisions.review.has(m.id)"
+            :task-submitting="taskSubmitting"
             :conversation-id="conversationId"
             @task-action="(action, task) => emit('task-action', action, task)"
           >
@@ -29,6 +32,13 @@
           发送第一条消息开始对话
         </p>
         <slot v-for="plan in cards.pending" :key="plan.id" name="plan" :plan="plan" />
+        <details v-if="decisions.unlinked.length" :key="conversationId ?? ''" class="unlinked-tasks">
+          <summary>其他待处理任务 · {{ decisions.unlinked.length }}</summary>
+          <TaskDecisionCard
+            v-for="task in decisions.unlinked" :key="task.id" :task="task" :submitting="taskSubmitting"
+            @task-action="(action, target) => emit('task-action', action, target)"
+          />
+        </details>
         <slot name="footer" />
       </div>
     </div>
@@ -48,14 +58,34 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch, nextTick } from 'vue'
 import UserMessage from './UserMessage.vue'
 import AssistantMessage from './AssistantMessage.vue'
+import TaskDecisionCard from './TaskDecisionCard.vue'
 import ConversationMinimap from './ConversationMinimap.vue'
 import Icon from './Icon.vue'
 import type { ConversationTaskDTO, MessageDTO, PlanDTO, PlanVersionDTO } from '@/api'
-import type { TaskAction } from '@/composables/taskPresentation'
+import { taskNeedsDecision, type TaskAction } from '@/composables/taskPresentation'
+import { useConversationTasksStore } from '@/stores/conversationTasks'
 import { useWorkspaceStore } from '@/stores/workspace'
 import { messageAtBottom, restoreMessageScrollTop, shouldFollowMessageTail } from '@/composables/messageScroll'
 
-const props = defineProps<{ messages: MessageDTO[]; plans: PlanDTO[]; sending: boolean; conversationId: string | null }>()
+const props = defineProps<{ messages: MessageDTO[]; plans: PlanDTO[]; sending: boolean; conversationId: string | null; taskSubmitting?: string }>()
+const taskStore = useConversationTasksStore()
+const decisions = computed(() => {
+  const inline = new Map<string, ConversationTaskDTO>()
+  const review = new Set<string>()
+  const unlinked: ConversationTaskDTO[] = []
+  const replies = new Map(props.messages.filter(m => m.role === 'assistant' && m.runId).map(m => [m.runId, m]))
+  for (const task of taskStore.lists[props.conversationId ?? ''] ?? []) {
+    if (task.conversationId !== props.conversationId || task.planId || task.goalId) continue
+    // 续作后只在最近一次执行上提供操作。没有来源时不按消息顺序猜测。
+    const reply = replies.get(task.lastRunId)
+    if (reply?.status === 'streaming') continue
+    if (reply && task.status === 'needs_review') review.add(reply.id)
+    if (!taskNeedsDecision(task)) continue
+    if (reply) inline.set(reply.id, task)
+    else unlinked.push(task)
+  }
+  return { inline, review, unlinked }
+})
 const cards = computed(() => {
   const inline = new Map<string, PlanDTO>()
   const versions = new Map<string, PlanVersionDTO>()
@@ -273,6 +303,8 @@ onBeforeUnmount(() => {
   padding: var(--w-space-6) var(--w-space-6) calc(var(--composer-height, 0px) + var(--fade-height) + var(--w-space-4));
 }
 .message-row { position: relative; }
+.unlinked-tasks { margin-bottom: var(--w-space-3); }
+.unlinked-tasks summary { cursor: pointer; font-size: var(--w-font-size-sm); color: var(--w-color-text-2); }
 .message-list-wrap:has(.conversation-minimap) .inner {
   padding-left: calc(var(--w-space-6) + 16px);
 }

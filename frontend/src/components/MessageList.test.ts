@@ -2,15 +2,18 @@ import { createPinia } from 'pinia'
 import { createSSRApp, h } from 'vue'
 import { renderToString } from 'vue/server-renderer'
 import { describe, expect, it, vi } from 'vitest'
-import type { MessageDTO, PlanDTO } from '@/api'
+import type { ConversationTaskDTO, MessageDTO, PlanDTO } from '@/api'
+import { useConversationTasksStore } from '@/stores/conversationTasks'
 import MessageList from './MessageList.vue'
 import PlanCard from './PlanCard.vue'
 
-vi.mock('naive-ui', () => ({ useMessage: () => ({}) }))
+vi.mock('naive-ui', () => ({ useMessage: () => ({ success: vi.fn(), error: vi.fn() }) }))
 vi.mock('@/api', () => ({ RunResultService: { GetRunDetail: vi.fn() } }))
 vi.mock('@/composables/useMarkdown', () => ({ renderMarkdown: (text: string) => text }))
 vi.mock('@/stores/workspace', () => ({ useWorkspaceStore: () => ({}) }))
+const conversation = vi.hoisted(() => ({ busy: false }))
 vi.mock('@/stores/conversation', () => ({ useConversationStore: () => ({
+  get busy() { return conversation.busy },
   streaming: {}, thinking: {}, modelRetries: {}, subagents: {}, toolCalls: {}, pendingApprovals: [], getRunMetrics: () => null,
 }) }))
 vi.mock('@/stores/messageOutputs', () => ({ useMessageOutputsStore: () => ({ entries: {}, load: vi.fn() }) }))
@@ -32,17 +35,182 @@ const plan: PlanDTO = {
   } }],
 }
 
-async function render(messages: MessageDTO[], plans: PlanDTO[] = []) {
-  const root = createSSRApp({ render: () => h(MessageList, { messages, plans, conversationId: 'c', sending: false }, {
+async function render(
+  messages: MessageDTO[], plans: PlanDTO[] = [], tasks: ConversationTaskDTO[] = [],
+  controls?: { clicks: Array<() => void>; label?: string; onTaskAction?: (action: string, task: ConversationTaskDTO) => void },
+) {
+  const root = createSSRApp({ render: () => h(MessageList, {
+    messages, plans, conversationId: 'c', sending: false, onTaskAction: controls?.onTaskAction,
+  }, {
     plan: ({ plan }: { plan: PlanDTO }) => h(PlanCard, { plan }),
   }) })
-  root.use(createPinia())
-  root.component('NButton', (_, { attrs, slots }) => h('button', attrs, slots.default?.()))
+  const pinia = createPinia()
+  root.use(pinia)
+  useConversationTasksStore(pinia).lists.c = tasks
+  root.component('NButton', (_, { attrs, slots }) => {
+    const content = slots.default?.()
+    const click = attrs.onClick
+    if (typeof click === 'function' && content?.some(node => String(node.children).trim() === (controls?.label ?? '继续执行'))) {
+      controls?.clicks.push(() => click())
+    }
+    return h('button', attrs, content)
+  })
   for (const name of ['NTag', 'NPopover', 'NSelect', 'NTooltip']) {
     root.component(name, (_, { slots }) => h('span', slots.default?.()))
   }
   return renderToString(root)
 }
+
+function paused(runId: string, title: string, extra: Partial<ConversationTaskDTO> = {}): ConversationTaskDTO {
+  return {
+    id: 'task-' + runId, conversationId: 'c', title, objective: title + ' 详细内容',
+    completionCriteria: '', source: 'chat', status: 'ready', stopReason: 'temporary_failure',
+    revision: 1, activeRunId: '', lastRunId: runId, planId: '', goalId: '', checkpointSummary: '',
+    progress: { total: 3, completed: 1, inProgress: 1, pending: 1, needsReview: 0 },
+    recovery: { kind: 'continue_work', reasonCode: 'internal', primaryAction: 'continue',
+      secondaryActions: [], allowedActions: ['continue', 'view_run'] },
+    workItems: [], operations: [], ...extra,
+  }
+}
+
+describe('对话中的任务恢复入口', () => {
+  it('复制完整诊断编号和已知错误码，不带提示词、旧错误或未知文本', async () => {
+    const clicks: Array<() => void> = []
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    vi.stubGlobal('navigator', { clipboard: { writeText } })
+    try {
+      const first = 'run-d2ad9d27-0be8-4c06-a38c-c710a3356028'
+      await render([
+        message('q', 'user', 'private prompt'),
+        message(first, 'assistant', '', { status: 'error', failureCode: 'internal' }),
+        message('other', 'assistant', '', { status: 'error', failureCode: 'untrusted text' }),
+      ], [], [], { clicks, label: '复制诊断信息' })
+      expect(clicks).toHaveLength(2)
+      for (const click of clicks) await click()
+      expect(writeText).toHaveBeenNthCalledWith(1, 'run_id=' + first + '\nfailure_code=internal')
+      expect(writeText).toHaveBeenNthCalledWith(2, 'run_id=other')
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('失败详情使用持久错误码和本轮编号，屏蔽旧错误片段并保留继续操作', async () => {
+    const id = 'run-d2ad9d27-0be8-4c06-a38c-c710a3356028'
+    const html = await render([message(id, 'assistant', '', {
+      status: 'error', failureCode: 'internal',
+      parts: [{ seq: 1, type: 'error', content: 'PRIVATE upstream request' }],
+    })], [], [paused(id, '日志测试')])
+    expect(html).toContain('诊断编号')
+    expect(html).toContain('internal')
+    expect(html).toContain('复制诊断信息')
+    expect(html).toContain('继续执行')
+    expect(html).not.toContain('PRIVATE')
+    expect(html).not.toContain('生成失败')
+  })
+
+  it('没有编号和错误码的历史失败消息不展示空的技术详情', async () => {
+    const html = await render([message('legacy', 'assistant', '', { runId: '', status: 'error' })])
+    expect(html).toContain('执行失败')
+    expect(html).not.toContain('技术详情')
+  })
+
+  it('两次暂停分别跟随原回复，失败提示与继续按钮合并，不重复请求或日志', async () => {
+    const html = await render([
+      message('a', 'assistant', '第一轮'), message('q', 'user', '新问题'),
+      message('b', 'assistant', '', { status: 'error', failureCode: 'internal' }),
+    ], [], [paused('b', '原始日志 failure_code=internal'), paused('a', '之前的问题')])
+    const [first, second] = html.split('data-message-id="q"')
+    expect(first).toContain('data-task-id="task-a"')
+    expect(second).toContain('data-task-id="task-b"')
+    expect(second.indexOf('继续执行')).toBeGreaterThan(second.indexOf('执行失败'))
+    expect(second.indexOf('继续执行')).toBeLessThan(second.indexOf('class="message-actions"'))
+    expect(html.match(/继续执行/g)).toHaveLength(2)
+    expect(html).not.toContain('之前的问题')
+    expect(html).not.toContain('原始日志')
+    expect(html).not.toContain('详细内容')
+  })
+
+  it('按回复顺序点击继续时传回各自的任务，即使任务列表是倒序', async () => {
+    const clicks: Array<() => void> = []
+    const onTaskAction = vi.fn()
+    await render([
+      message('a', 'assistant', '第一轮'), message('b', 'assistant', '', { status: 'error' }),
+    ], [], [paused('b', '第二项'), paused('a', '第一项')], { clicks, onTaskAction })
+    expect(clicks).toHaveLength(2)
+    for (const click of clicks) click()
+    expect(onTaskAction).toHaveBeenNthCalledWith(1, 'continue', expect.objectContaining({ id: 'task-a' }))
+    expect(onTaskAction).toHaveBeenNthCalledWith(2, 'continue', expect.objectContaining({ id: 'task-b' }))
+  })
+
+  it('会话忙碌时禁用已关联和历史任务的继续入口，保留配置入口，空闲后恢复', async () => {
+    const messages = [message('a', 'assistant', '第一轮')]
+    const tasks = [paused('a', '第一项'), paused('old', '历史任务'), paused('config', '配置检查', {
+      recovery: { kind: 'fix_configuration', reasonCode: 'provider_quota', primaryAction: 'open_settings',
+        secondaryActions: [], allowedActions: ['open_settings'] },
+    })]
+    const disabledContinue = /<button[^>]* disabled[^>]*>继续执行<\/button>/g
+    conversation.busy = true
+    try {
+      const html = await render(messages, [], tasks)
+      expect(html.match(disabledContinue)).toHaveLength(2)
+      expect(html).toContain('检查模型配置')
+      expect(html).not.toMatch(/<button[^>]* disabled[^>]*>检查模型配置/)
+    } finally {
+      conversation.busy = false
+    }
+    const idle = await render(messages, [], tasks)
+    expect(idle.match(/继续执行/g)).toHaveLength(2)
+    expect(idle).not.toMatch(disabledContinue)
+  })
+
+  it('只在最后一次执行展示，跳过正在生成、已结束、计划、目标和其他会话的任务', async () => {
+    const tasks = [
+      paused('b', '续作'), paused('stream', '生成中'), paused('done', '已完成', { status: 'completed' }),
+      paused('plan', '计划', { planId: 'p' }), paused('goal', '目标', { goalId: 'g' }),
+      paused('other', '外部', { conversationId: 'other' }),
+    ]
+    vi.stubGlobal('window', { setInterval: vi.fn() })
+    try {
+      const html = await render([message('a', 'assistant', '旧回复'), message('b', 'assistant', '续作回复'),
+        message('stream', 'assistant', '', { status: 'streaming' })], [], tasks)
+      expect(html.match(/data-task-id=/g)).toHaveLength(1)
+      expect(html.indexOf('data-task-id="task-b"')).toBeGreaterThan(html.indexOf('续作回复'))
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('找不到来源的历史任务保留可展开入口，不误挂到最新回复', async () => {
+    const html = await render([message('a', 'assistant', '普通回复')], [], [paused('legacy', '历史任务')])
+    expect(html).toContain('其他待处理任务')
+    expect(html).toContain('data-task-id="task-legacy"')
+    expect(html).toContain('历史任务')
+    expect(html).not.toContain('详细内容')
+  })
+
+  it('保留操作核验与配置入口，不给受阻任务添加继续按钮或重复报错', async () => {
+    const review = paused('a', '操作检查', {
+      status: 'needs_review',
+      recovery: { kind: 'review_operations', reasonCode: 'unknown_effect', primaryAction: 'review',
+        secondaryActions: [], allowedActions: ['review'] },
+      operations: [{ id: 'op', runId: 'a', tool: 'file_write', scope: 'report.md', evidence: '等待核对',
+        status: 'unknown', retryOf: '', acceptedFailure: false, superseded: false, reviewRequired: true }],
+    })
+    const config = paused('b', '配置检查', {
+      recovery: { kind: 'fix_configuration', reasonCode: 'provider_quota', primaryAction: 'open_settings',
+        secondaryActions: [], allowedActions: ['open_settings'] },
+    })
+    const html = await render([message('a', 'assistant', '写入中断'),
+      message('b', 'assistant', '', { status: 'error', failureCode: 'provider_quota' })], [], [review, config])
+    expect(html).toContain('report.md')
+    expect(html).toContain('已生效')
+    expect(html).toContain('未生效')
+    expect(html).toContain('允许重试')
+    expect(html).toContain('检查模型配置')
+    expect(html.match(/账户余额或额度不足/g)).toHaveLength(1)
+    expect(html).not.toContain('继续执行')
+  })
+})
 
 describe('会话中的计划', () => {
   it('在生成回复处显示结构化计划，确认只显示版本，保留实施结果', async () => {

@@ -99,6 +99,7 @@
         <MessageList
           :messages="currentMessages"
           :plans="activeId ? planStore.plans[activeId] ?? [] : []"
+          :task-submitting="taskSubmitting"
           :sending="sending"
           :conversation-id="activeId"
           @task-action="onTaskAction"
@@ -117,7 +118,6 @@
           <!-- 多模型对比结果随消息流滚动，不挤占滚动区高度（M5 D6） -->
           <template #footer>
             <GoalDecisionCard v-if="hasActiveGoal" @open-evidence="onOpenGoalEvidence" />
-            <TaskDecisionCard :conversation-id="activeId" :submitting="taskSubmitting" @task-action="onTaskAction" />
             <section v-if="compareSlots.length" ref="comparePanelEl" class="compare-panel">
               <header class="compare-header">
                 <span class="compare-title">对比结果</span>
@@ -236,7 +236,6 @@ import GoalDecisionCard from '@/components/GoalDecisionCard.vue'
 import PlanCard from '@/components/PlanCard.vue'
 import WorkspacePanel from '@/components/WorkspacePanel.vue'
 import ChatHeader from '@/components/ChatHeader.vue'
-import TaskDecisionCard from '@/components/TaskDecisionCard.vue'
 import TaskStatusChip from '@/components/TaskStatusChip.vue'
 import WalleLogo from '@/components/WalleLogo.vue'
 import { renderMarkdown } from '@/composables/useMarkdown'
