@@ -144,6 +144,59 @@ func TestConversationTaskDTOExposesPersistedWorkspaceNotice(t *testing.T) {
 	}
 }
 
+func TestConversationTaskDTOExposesStaleEvidence(t *testing.T) {
+	fixture := newFullAccessFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		sendMockFullAccessReply(w, r)
+	})
+	conversation := createUnboundTaskConversation(t, fixture)
+	seedInterruptedTask(t, fixture, conversation.ID, false)
+	tasks, err := fixture.chat.ListConversationTasks(conversation.ID)
+	if err != nil || len(tasks) != 1 {
+		t.Fatalf("tasks = %+v, %v", tasks, err)
+	}
+	ctx := context.Background()
+	active, err := fixture.runs.Prepare(ctx, storage.PrepareRunInput{
+		ConversationID: conversation.ID, ModelRef: fixture.input.ModelRef, PresetID: "standard",
+		Content: "同步过期回执", WorkspaceMode: storage.WorkspaceUnbound,
+		TaskContinuation: &storage.TaskContinuationInput{TaskID: tasks[0].ID, ExpectedRevision: tasks[0].Revision, RequestID: "stale-evidence-dto"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	operation, err := fixture.workItems.BeginOperation(ctx, storage.TaskOperationInput{
+		ConversationID: conversation.ID, RunID: active.Run.ID, OperationKey: "file:receipt.txt",
+		ToolName: "file_write", ToolIdentity: "builtin:file_write", Scope: "receipt.txt",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := fixture.workItems.FinishOperation(ctx, storage.FinishTaskOperationInput{
+		ConversationID: conversation.ID, RunID: active.Run.ID, OperationID: operation.ID,
+		Status: storage.TaskOperationSucceeded, Evidence: `{"summary":"文件写入完成","path":"receipt.txt"}`,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	task, err := fixture.chat.taskRepo.Get(ctx, conversation.ID, tasks[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fixture.chat.taskRepo.ReconcileWorkspace(ctx, storage.ReconcileTaskWorkspaceInput{
+		ConversationID: conversation.ID, TaskID: task.ID, SourceRunID: active.Run.ID, ExpectedActiveRunID: active.Run.ID, ExpectedRevision: task.Revision,
+		Changes:           []storage.TaskWorkspaceChange{{Kind: "file_modified", Path: "receipt.txt", OperationID: operation.ID}},
+		StaleOperationIDs: []string{operation.ID},
+		Checkpoint:        storage.TaskCheckpointInput{Step: "workspace_reconciled", Summary: "回执已过期", OperationIDs: []string{operation.ID}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	tasks, err = fixture.chat.ListConversationTasks(conversation.ID)
+	if err != nil || len(tasks) != 1 || len(tasks[0].Operations) != 1 {
+		t.Fatalf("tasks after reconciliation = %+v, %v", tasks, err)
+	}
+	if !tasks[0].Operations[0].EvidenceStale {
+		t.Fatalf("stale evidence missing from DTO: %+v", tasks[0].Operations[0])
+	}
+}
+
 func TestConversationTaskDTOKeepsWorkspaceNoticeAfterRunFinish(t *testing.T) {
 	fixture := newFullAccessFixture(t, func(w http.ResponseWriter, r *http.Request) {
 		sendMockFullAccessReply(w, r)

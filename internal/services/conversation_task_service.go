@@ -91,6 +91,7 @@ type TaskOperationDTO struct {
 	RetryOf         string `json:"retryOf"`
 	AcceptedFailure bool   `json:"acceptedFailure"`
 	Superseded      bool   `json:"superseded"`
+	EvidenceStale   bool   `json:"evidenceStale"`
 	ReviewRequired  bool   `json:"reviewRequired"`
 }
 
@@ -369,7 +370,7 @@ func (s *ChatService) taskDTO(ctx context.Context, task *storage.ConversationTas
 			ID: operation.ID, RunID: operation.RunID, Tool: operation.ToolName, Status: string(operation.Status),
 			Scope: operation.Scope, Evidence: operation.Evidence, RetryOf: operation.RetryOf,
 			AcceptedFailure: operation.AcceptedFailure, Superseded: operation.Superseded,
-			ReviewRequired: storage.TaskOperationRequiresReview(operation),
+			EvidenceStale: operation.EvidenceStale, ReviewRequired: storage.TaskOperationRequiresReview(operation),
 		})
 	}
 	projection := workitem.ProjectRecovery(task, items, operations, lastRun)

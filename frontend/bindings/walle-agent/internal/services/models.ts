@@ -4024,6 +4024,7 @@ export class TaskOperationDTO {
     "retryOf": string;
     "acceptedFailure": boolean;
     "superseded": boolean;
+    "evidenceStale": boolean;
     "reviewRequired": boolean;
 
     /** Creates a new TaskOperationDTO instance. */
@@ -4054,6 +4055,9 @@ export class TaskOperationDTO {
         }
         if (!("superseded" in $$source)) {
             this["superseded"] = false;
+        }
+        if (!("evidenceStale" in $$source)) {
+            this["evidenceStale"] = false;
         }
         if (!("reviewRequired" in $$source)) {
             this["reviewRequired"] = false;
