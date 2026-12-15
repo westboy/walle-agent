@@ -2,8 +2,8 @@
   <section v-if="notice" class="workspace-notice" aria-label="工作区同步通知">
     <strong>工作区已同步</strong>
     <p>{{ notice.summary }}</p>
-    <ul v-if="notice.changes.length">
-      <li v-for="change in notice.changes" :key="`${change.kind}:${change.path ?? ''}`">
+    <ul v-if="changes.length">
+      <li v-for="(change, index) in changes" :key="`${change.kind}:${change.path ?? ''}:${index}`">
         <code v-if="change.path">{{ change.path }}</code>
         <span v-else>{{ changeLabel(change.kind) }}</span>
       </li>
@@ -17,6 +17,15 @@ import type { ConversationTaskDTO } from '@/api'
 
 const props = defineProps<{ task: ConversationTaskDTO }>()
 const notice = computed(() => props.task.workspaceNotice)
+const changes = computed(() => {
+  const seenPaths = new Set<string>()
+  return (notice.value?.changes ?? []).filter(change => {
+    if (!change.path) return true
+    if (seenPaths.has(change.path)) return false
+    seenPaths.add(change.path)
+    return true
+  })
+})
 
 function changeLabel(kind: string): string {
   if (kind === 'git') return 'Git 分支或 HEAD 已变化'

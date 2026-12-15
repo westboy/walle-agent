@@ -29,6 +29,24 @@ describe('任务工作区同步通知', () => {
     expect(html).toMatch(/<code[^>]*>frontend\/src\/App\.vue<\/code>/)
   })
 
+  it('重复路径只展示首次记录并保留无路径项和顺序', async () => {
+    const html = await renderNotice({
+      summary: '检测到工作区外部变化，已按当前现场重建恢复基线',
+      reconciledAt: '2026-12-15T09:54:14Z',
+      changes: [
+        { kind: 'file_modified', path: 'frontend/src/App.vue' },
+        { kind: 'worktree', path: 'frontend/src/App.vue' },
+        { kind: 'git' },
+        { kind: 'file_modified', path: 'frontend/src/Main.vue' },
+      ],
+    })
+    expect((html.match(/frontend\/src\/App\.vue/g) ?? []).length).toBe(1)
+    expect((html.match(/frontend\/src\/Main\.vue/g) ?? []).length).toBe(1)
+    expect(html).toContain('Git 分支或 HEAD 已变化')
+    expect(html.indexOf('frontend/src/App.vue')).toBeLessThan(html.indexOf('Git 分支或 HEAD 已变化'))
+    expect(html.indexOf('Git 分支或 HEAD 已变化')).toBeLessThan(html.indexOf('frontend/src/Main.vue'))
+  })
+
   it('无路径变化展示对应的工作区状态文案', async () => {
     const html = await renderNotice({
       summary: '工作区复核通过',
