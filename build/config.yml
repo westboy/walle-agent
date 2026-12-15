@@ -1,0 +1,44 @@
+version: '3'
+
+info:
+  companyName: "walle"
+  productName: "walle"
+  productIdentifier: "com.walle.app"
+  description: "本地优先的个人智能体工作台"
+  copyright: "(c) 2026, walle"
+  comments: "Go + Wails v3 + Vue 3"
+  version: "0.1.0"
+
+dev_mode:
+  root_path: .
+  log_level: warn
+  debounce: 1000
+  ignore:
+    dir:
+      - .git
+      - .idea
+      - .cache
+      - .tmp-v10
+      - node_modules
+      - frontend
+      - bin
+    file:
+      - .DS_Store
+      - .gitignore
+      - .gitkeep
+      - "*_test.go"
+    watched_extension:
+      - "*.go"
+      - "*.mod"
+      - "*.sum"
+    git_ignore: true
+  executes:
+    - cmd: npm --prefix frontend install
+      type: once
+    - cmd: npm --prefix frontend run dev
+      type: background
+    - cmd: node scripts/dev-go.mjs
+      type: primary
+      exit_policy: shutdown
+
+fileAssociations:
