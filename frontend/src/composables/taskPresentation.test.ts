@@ -88,7 +88,7 @@ describe('task presentation', () => {
     expect(taskCanContinue(task)).toBe(false)
   })
 
-  it('explains that workspace recheck adopts the current workspace', () => {
+  it('explains that workspace identity or permission changes require a hard stop', () => {
     const task = makeTask({
       status: 'needs_review',
       recovery: {
@@ -96,7 +96,18 @@ describe('task presentation', () => {
         secondaryActions: [], allowedActions: ['recheck', 'view_run', 'end'],
       },
     })
-    expect(taskDescription(task)).toBe('工作区或文件有变化，重新核对后会同步当前内容并继续。')
+    expect(taskDescription(task)).toBe(taskFailureDescription('workspace_changed'))
+  })
+
+  it('uses neutral copy when workspace content needs a recheck', () => {
+    const task = makeTask({
+      status: 'needs_review',
+      recovery: {
+        kind: 'recheck_workspace', reasonCode: 'scope_changed', primaryAction: 'recheck',
+        secondaryActions: [], allowedActions: ['recheck', 'view_run', 'end'],
+      },
+    })
+    expect(taskDescription(task)).toBe('工作区或文件有变化，请重新核对工作区。')
   })
 
   it('把内容变化恢复展示为同步通知而不是失败', () => {

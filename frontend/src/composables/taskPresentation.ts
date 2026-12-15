@@ -80,7 +80,8 @@ export function taskDescription(task: ConversationTaskDTO): string {
     case 'review_operations':
       return '有操作结果无法确认，需要先处理。'
     case 'recheck_workspace':
-      return '工作区或文件有变化，重新核对后会同步当前内容并继续。'
+      if (task.recovery.reasonCode === 'workspace_changed') return taskFailureDescription('workspace_changed')
+      return '工作区或文件有变化，请重新核对工作区。'
     case 'fix_configuration':
       return taskFailureDescription(task.recovery.reasonCode)
     default:
