@@ -263,3 +263,94 @@ func TestTaskScopeRecheckAdoptsCurrentGitBaseline(t *testing.T) {
 		t.Fatalf("continuation changed the reconciled file: %q, %v", got, err)
 	}
 }
+
+func TestTaskScopeRecheckKeepsUnknownEffectReviewWithoutDrift(t *testing.T) {
+	ctx := context.Background()
+	_, db := newTestEnv(t)
+	workspace := initGitRepo(t)
+	identity, err := TaskWorkspaceIdentity(workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conversations := storage.NewConversationRepo(db)
+	conversation := &storage.Conversation{
+		Title: "未知效果复核", ModelID: MakeModelRef("p", "m"), WorkspacePath: workspace, WorkspaceMode: storage.WorkspaceBound,
+	}
+	if err := conversations.Create(ctx, conversation); err != nil {
+		t.Fatal(err)
+	}
+	workItems := storage.NewWorkItemRepo(db, testTaskPolicy())
+	runRepo := storage.NewRunRepo(db, testTaskPolicy())
+	taskRepo := storage.NewConversationTaskRepo(db, testTaskPolicy())
+	input := storage.PrepareRunInput{
+		ConversationID: conversation.ID, Content: "建立待复核任务", ModelRef: MakeModelRef("p", "m"), PresetID: "standard",
+		WorkspacePath: workspace, WorkspaceMode: storage.WorkspaceBound, WorkspaceIdentity: identity,
+	}
+	first, err := runRepo.Prepare(ctx, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	item := &storage.WorkItem{ConversationID: conversation.ID, RunID: first.Run.ID, Subject: "保留未知效果", Status: storage.WorkItemPending}
+	if err := workItems.CreateForExecution(ctx, item); err != nil {
+		t.Fatal(err)
+	}
+	if err := runRepo.Finish(ctx, storage.FinishRunInput{
+		RunID: first.Run.ID, ConversationID: conversation.ID, AssistantMessageID: first.AssistantMessage.ID,
+		MessageStatus: storage.StatusError, StopReason: storage.RunStopIterationLimit,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	task, err := taskRepo.GetByRun(ctx, conversation.ID, first.Run.ID)
+	if err != nil || task.State != storage.ConversationTaskReady {
+		t.Fatalf("initial task = %+v, err = %v", task, err)
+	}
+	input.Content = "核验未知效果"
+	input.TaskContinuation = &storage.TaskContinuationInput{TaskID: task.ID, ExpectedRevision: task.Revision, RequestID: "unknown-effect-recheck"}
+	active, err := runRepo.Prepare(ctx, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	operation, err := workItems.BeginOperation(ctx, storage.TaskOperationInput{
+		ConversationID: conversation.ID, RunID: active.Run.ID, OperationKey: "unknown-effect",
+		ToolName: "shell_exec", ToolIdentity: "builtin:shell_exec", Scope: "隔离服务请求",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := workItems.FinishOperation(ctx, storage.FinishTaskOperationInput{
+		ConversationID: conversation.ID, RunID: active.Run.ID, OperationID: operation.ID,
+		Status: storage.TaskOperationUnknown, Evidence: "执行结果未知，需要人工核验",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := runRepo.Finish(ctx, storage.FinishRunInput{
+		RunID: active.Run.ID, ConversationID: conversation.ID, AssistantMessageID: active.AssistantMessage.ID,
+		MessageStatus: storage.StatusError, StopReason: storage.RunStopScopeChanged,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	blocked, err := taskRepo.Get(ctx, conversation.ID, task.ID)
+	if err != nil || blocked.State != storage.ConversationTaskNeedsReview || blocked.StopReason != storage.RunStopScopeChanged {
+		t.Fatalf("blocked task = %+v, err = %v", blocked, err)
+	}
+
+	engine := NewEngine(EngineDeps{TaskRepo: taskRepo, Resolver: workspacepkg.NewResolver(conversations, workspace)})
+	rechecked, err := engine.RecheckTaskWorkspace(ctx, conversation.ID, blocked.ID, blocked.Revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rechecked.State != storage.ConversationTaskNeedsReview || rechecked.StopReason != storage.RunStopUnknownEffect {
+		t.Fatalf("recheck cleared unknown effect review: %+v", rechecked)
+	}
+	checkpoint, err := taskRepo.GetCheckpoint(ctx, conversation.ID, rechecked.ID, rechecked.CheckpointID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if checkpoint.Step != "workspace_rechecked" || checkpoint.Summary != "工作区复核通过" {
+		t.Fatalf("recheck summary does not match retained review state: %+v", checkpoint)
+	}
+	reconciliation, err := taskRepo.GetWorkspaceReconciliation(ctx, conversation.ID, rechecked.ID, rechecked.CheckpointID)
+	if err != nil || len(reconciliation.Changes) != 1 || reconciliation.Changes[0].Kind != "rechecked" {
+		t.Fatalf("no-drift reconciliation = %+v, err = %v", reconciliation, err)
+	}
+}

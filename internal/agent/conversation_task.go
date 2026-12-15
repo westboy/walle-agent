@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
@@ -133,7 +132,7 @@ func (e *Engine) RecheckTaskWorkspace(ctx context.Context, conversationID, taskI
 	if len(inspection.Changes) == 0 {
 		inspection.Changes = []storage.TaskWorkspaceChange{{Kind: "rechecked"}}
 		inspection.Checkpoint.Step = "workspace_rechecked"
-		inspection.Checkpoint.Summary = "工作区复核通过，已恢复当前任务"
+		inspection.Checkpoint.Summary = "工作区复核通过"
 	}
 	return e.taskRepo.ReconcileWorkspace(ctx, storage.ReconcileTaskWorkspaceInput{
 		ConversationID: conversationID, TaskID: taskID, SourceRunID: task.LatestRunID,
@@ -337,60 +336,6 @@ func (e *Engine) executeTaskHook(ctx context.Context, event string, input hooks.
 	}
 	signature, _ := json.Marshal(matches)
 	return tools.ExecuteRecordedHook(ctx, event, input.Tool, string(input.Input), string(signature), invoke)
-}
-
-// verifyTaskEvidence rechecks the latest in-workspace overwrite receipts. External paths remain historical
-// observations and cannot be opened by borrowing the original Run's access grant.
-func verifyTaskEvidence(ctx context.Context, workspace string, facts *storage.TaskResumeFacts) error {
-	if workspace == "" || facts == nil {
-		return nil
-	}
-	root, err := os.OpenRoot(workspace)
-	if err != nil {
-		return fmt.Errorf("%w: %v", errTaskScopeChanged, err)
-	}
-	defer root.Close()
-	seen := make(map[string]bool)
-	for i := len(facts.Operations) - 1; i >= 0; i-- {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		operation := facts.Operations[i]
-		var receipt tools.EffectEvidence
-		if json.Unmarshal([]byte(operation.Evidence), &receipt) != nil || receipt.Path == "" || !filepath.IsLocal(filepath.FromSlash(receipt.Path)) || seen[taskEvidencePathKey(receipt.Path)] {
-			continue
-		}
-		seen[taskEvidencePathKey(receipt.Path)] = true
-		if operation.Status == storage.TaskOperationSucceeded && receipt.SHA256 != "" {
-			if err := verifyTaskFile(ctx, root, filepath.FromSlash(receipt.Path), receipt.SHA256); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
-func verifyTaskFile(ctx context.Context, root *os.Root, path, expected string) error {
-	before, err := root.Stat(path)
-	if err != nil || !before.Mode().IsRegular() {
-		return fmt.Errorf("%w: 已保存结果的文件无法核验", errTaskScopeChanged)
-	}
-	file, err := root.Open(path)
-	if err != nil {
-		return fmt.Errorf("%w: 已保存结果的文件无法核验", errTaskScopeChanged)
-	}
-	defer file.Close()
-	stop := context.AfterFunc(ctx, func() { _ = file.Close() })
-	defer stop()
-	info, err := file.Stat()
-	if err != nil || !info.Mode().IsRegular() || !os.SameFile(before, info) {
-		return fmt.Errorf("%w: 已保存结果的文件类型变化", errTaskScopeChanged)
-	}
-	actual, err := taskFileDigest(file)
-	if err != nil || actual != expected {
-		return fmt.Errorf("%w: 已保存结果的文件有改动", errTaskScopeChanged)
-	}
-	return nil
 }
 
 func taskEvidencePathKey(path string) string {

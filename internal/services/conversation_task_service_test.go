@@ -101,6 +101,49 @@ func TestConversationTaskDTOExposesWorkspaceNotice(t *testing.T) {
 	}
 }
 
+func TestConversationTaskDTOExposesPersistedWorkspaceNotice(t *testing.T) {
+	fixture := newFullAccessFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		sendMockFullAccessReply(w, r)
+	})
+	conversation := createUnboundTaskConversation(t, fixture)
+	original := seedInterruptedTask(t, fixture, conversation.ID, false)
+	tasks, err := fixture.chat.ListConversationTasks(conversation.ID)
+	if err != nil || len(tasks) != 1 {
+		t.Fatalf("tasks = %+v, %v", tasks, err)
+	}
+	blocked, err := fixture.chat.taskRepo.MarkScopeChanged(context.Background(), conversation.ID, tasks[0].ID, tasks[0].Revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const summary = "工作区已按当前现场重新同步"
+	reconciled, err := fixture.chat.taskRepo.ReconcileWorkspace(context.Background(), storage.ReconcileTaskWorkspaceInput{
+		ConversationID: conversation.ID, TaskID: blocked.ID, SourceRunID: original.Run.ID, ExpectedRevision: blocked.Revision,
+		Changes:    []storage.TaskWorkspaceChange{{Kind: "file_modified", Path: "receipt.txt"}, {Kind: "git"}},
+		Checkpoint: storage.TaskCheckpointInput{Step: "workspace_reconciled", Summary: summary},
+	})
+	if err != nil || reconciled.State != storage.ConversationTaskReady {
+		t.Fatalf("reconciled task = %+v, err = %v", reconciled, err)
+	}
+	record, err := fixture.chat.taskRepo.GetWorkspaceReconciliation(context.Background(), conversation.ID, reconciled.ID, reconciled.CheckpointID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tasks, err = fixture.chat.ListConversationTasks(conversation.ID)
+	if err != nil || len(tasks) != 1 {
+		t.Fatalf("tasks after reconciliation = %+v, %v", tasks, err)
+	}
+	notice := tasks[0].WorkspaceNotice
+	if notice == nil {
+		t.Fatal("missing persisted workspace notice")
+	}
+	if notice.Summary != summary || notice.ReconciledAt != record.CreatedAt.Format(time.RFC3339Nano) {
+		t.Fatalf("notice metadata = %+v, record = %+v", notice, record)
+	}
+	if len(notice.Changes) != 2 || notice.Changes[0].Kind != "file_modified" || notice.Changes[0].Path != "receipt.txt" || notice.Changes[1].Kind != "git" || notice.Changes[1].Path != "" {
+		t.Fatalf("notice changes = %+v", notice.Changes)
+	}
+}
+
 func TestConversationTaskBlocksNextRunUntilUnknownOperationIsReviewed(t *testing.T) {
 	var calls atomic.Int32
 	fixture := newFullAccessFixture(t, func(w http.ResponseWriter, r *http.Request) {
