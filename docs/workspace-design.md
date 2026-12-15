@@ -1,12 +1,12 @@
 # 项目、会话工作区与右侧分栏设计（Phase 2）
 
-> 待评审 · v0.5 · 2026-12-04
+> v0.6 · 2026-12-14 · 对照 `daee62d`。项目、计划和右侧工作区已接入，[联合验收记录](phase2-implementation-plan.md#6-联合验收与发布)列出自动化与 Windows 验证范围。
 >
 > 用户可以直接开始普通对话，也可以在项目会话中确认计划并实施，回到原会话核对结果。
 
 ## 1. 背景与目标
 
-当前普通会话使用应用级默认目录，`conversations.workspace_path` 尚未接通新建流程。文件、产物和轨迹各有一个抽屉，查看这些内容时会遮挡对话，也缺少面向用户的 Git 变更审阅入口。
+新建普通对话默认未绑定目录。用户可以在项目内创建会话，也可以为未绑定会话选定目录。旧库中没有显式路径的会话沿用兼容模式。右侧工作区可以与对话并排查看，窄窗下可切换。
 
 Phase 2 的主流程是添加项目、在项目内新建会话、生成并确认一版计划、实施并审阅结果。左侧用持久项目组织会话，中间保存计划与执行记录，右侧展示当前文件或 Git 变更，以及关联到 Run 的验证结果和产物版本。非 Git 目录走同样的计划和实施流程，交付通过文件、产物和验证记录验收。
 
@@ -14,8 +14,8 @@ Phase 2 的主流程是添加项目、在项目内新建会话、生成并确认
 
 - 项目可以独立添加、重命名、关闭和重新打开。项目下创建的对话绑定其目录，没有项目归属的对话显示在「对话」分区。
 - 「计划」用于下一条消息，用户确认具体版本后才开始实施。状态与审批契约见 [M2 计划确认与实施](m2-agent-core.md#361-计划确认与实施)。
-- 右侧首批入口为「文件」「变更」「产物」。执行详情从对应助手回复按需打开。
-- 原会话可继续同一个任务，右侧按 Run 审阅每次执行。 [会话任务续作](#38-会话任务续跑)
+- 右侧支持文件、按轮次保存的写入差异、当前 Git 变更、产物和上下文。普通任务从消息中的清单或交付物直接进入审阅。
+- 原会话可继续同一任务，任务概览只读。历史 Run 保留各次工作项修订和结果。[会话任务续作](#38-会话任务续跑)
 - 项目级扩展沿用 §3.3 的加载范围。终端、网页和侧边聊天各自具备可用能力后，再评估加入工作区。
 
 ## 3. 核心决策
@@ -80,6 +80,8 @@ Phase 2 采用以下过渡策略：
 ### 3.4 文件、变更与预览
 
 - 目录列表、文件搜索、文本预览、变更列表和逐文件 diff 都由后端使用同一套会话根解析。前端传会话 ID 和工作区相对路径，文件引用通过受根约束的打开操作重新校验。
+- [文件预览](../frontend/src/components/FileTreePanel.vue)对 `.md`、`.markdown`、`.mdx` 忽略扩展名大小写，默认显示静态 Markdown，允许切回只读源码。只保留文档排版需要的 HTML，使用 DOMPurify 过滤脚本、事件和嵌入内容，图片以替代文字展示。MDX 不执行组件。相对链接以当前文档所在目录为基准并限定在会话根内，网页链接交给系统浏览器。章节定位只查找已经加载的标题。
+- 切换文件标签时同步打开对应路径，目录请求和文件请求均检查当前会话、工作区与请求代次。加载更多时保留预览模式并渲染合并后的文本，差异视图继续按源码显示。
 - 「本轮快照」默认显示所选 Run 的已保存文本差异。「本轮文件 · 实时」按本轮清单中的相对路径筛选当前 Git 差异，重命名同时匹配新旧路径。「全部变更」显示会话有效根内的当前 Git 变更。后两项始终标注「当前工作区 · 实时」，可能包含其他轮次和用户后来的修改。已暂存、未暂存和未跟踪分开显示，可手动刷新。
 - 历史快照和当前 Git 差异共用只读差异组件。文件独立展开，代码按文件类型高亮。每个差异块根据 `@@` 头恢复旧、新行号。首屏按文件读取 500 行，加载后续页时核对版本。二进制、超限和不可读取的文件保留原因，缺失的行数不计为零。只有各项统计均可用时才展示总增删数。
 - 实时 Git 通过固定参数读取 `--numstat -z`，禁用外部 diff 和 textconv。未跟踪文件按新增内容展示。列表最多检查 64 个未跟踪文件，总读取预算为 2 MiB，超限时可单独打开。仓库子目录严格限定在当前会话根。
@@ -151,33 +153,16 @@ Phase 2 采用以下过渡策略：
 - 重开会话或重启应用时，以已保存的任务、工作项和 Run 终态恢复清单与续跑入口。中断的执行保留原记录和已确认结果；只读历史未知结果不阻塞续作，不可逆未知结果保留「需处理」。用户继续时重新核对有效目录、现有改动和工作项状态，再推进剩余工作。新 Run 重新使用自身的工具与审批边界。
 - 计划在实施中断后仍要重新规划并确认新版本。Goal 从自己的继续执行入口恢复。后台调度继续使用各自的触发与执行记录。 [M7 工作项](m7-work-items.md)
 
-## 4. API 草案
+## 4. 当前服务接口
 
-```go
-// ProjectService
-OpenProject(path string) (*ProjectDTO, error)
-ListProjects(includeClosed bool) ([]ProjectDTO, error)
-RenameProject(projectID, name string) error
-CloseProject(projectID string) error
-
-// ChatService
-CreateProjectConversation(projectID, modelRef, presetID string) (*ConversationDTO, error)
-BindConversationWorkspace(conversationID, path string) (*ConversationDTO, error)
-
-type ConversationDTO struct {
-    // ...existing fields
-    ProjectID     string `json:"projectId"`
-    WorkspacePath string `json:"workspacePath"`
-    WorkspaceMode string `json:"workspaceMode"`
-}
-
-// FileService
-ListDirectory(conversationID, path string) ([]FileEntryDTO, error)
-SearchFiles(conversationID, query string) ([]FileEntryDTO, error)
-ReadFile(conversationID, path string, offset, limit int) (FileContentDTO, error)
-ListChanges(conversationID string) ([]FileChangeDTO, error)
-ReadDiff(conversationID, path, changeKind string, offset, limit int) (FileDiffDTO, error)
-```
+| 服务 | 接口与归属 |
+|---|---|
+| [ProjectService](../internal/services/project_service.go) | `OpenProject`、`ListProjects`、`RenameProject`、`CloseProject` 管理项目。`CreateProjectConversation(projectID, modelRef, presetID)` 创建项目会话，`BindConversationWorkspace(conversationID, path)` 为已有会话绑定目录 |
+| [ChatService](../internal/services/chat_service.go) | `CreateConversation` 创建普通会话，`ListConversations` 查询列表。会话 DTO 提供 `projectId`、`workspacePath`、`workspaceMode` |
+| [FileService](../internal/services/file_service.go) | `ListDirectory`、`SearchFiles`、`ReadFile` 均先传会话 ID。`GitChanges(conversationID)` 返回 `GitChangesDTO`，`ReadDiff(conversationID, category, path, offset, limit)` 返回 `GitDiffDTO` |
+| [目录菜单](../internal/services/file_service_open.go) | `FileService.GetWorkspaceExternalApps` 查询可用应用，`OpenWorkspaceTarget` 按会话目录和目标打开 |
+| [PlanService](../internal/services/plan_service.go) | 生成、细化、确认、取消和查询计划，细化与确认均携带预期版本 |
+| [RunResultService](../internal/services/run_result_service.go) | `GetRunOutputs` 和 `GetRunDetail` 返回复核后的撤销状态。`ReadRunDiff` 分页读取已保存差异。`UndoRunFiles(conversationID, runID, paths)` 只接受已确认的非空路径清单。成功返回空值，预期冲突返回含 `code` 和 `message` 的 `FileUndoIssueDTO`（`conflict`、`missing`、`unverified`、`busy`、`unavailable`）。其他错误仍通过绑定返回。 |
 
 - `OpenProject` 兼具首次添加和重开语义。既有 `CreateConversation` 创建未分组、未绑定的会话，项目内创建按项目 ID 解析目录。一次性目录绑定校验会话仍为未绑定，DTO 返回绑定状态与当前有效路径。
 - 会话内的列表、搜索、预览和变更查询均传有效会话 ID，由后端按该会话的持久绑定状态解析。缺少 ID 或目录时返回明确错误。差异按变更类型分段返回。
@@ -215,21 +200,23 @@ ReadDiff(conversationID, path, changeKind string, offset, limit int) (FileDiffDT
 
 具体组件样式、焦点和键盘交互见 [UI 设计规范](ui-design-spec.md#39-右侧工作区)。
 
-## 6. 规则补充草案（实现前写入 `.rule/engineering-contract.md`）
+## 6. 工程约束
+
+项目目录、计划实施和审阅归属见[工程契约 §5.4–5.6](../.rule/engineering-contract.md#54-项目与会话工作区must)。下列行为摘要用于理解对应实现。
 
 1. 项目与会话独立持久化。新普通会话初始为未绑定。项目内创建或由用户为未绑定会话显式选目录时建立绑定。兼容旧默认根有单独状态，显式目录失效时返回错误。
 2. 工作区路径须规范化并验证存在、为目录、可访问；Windows 比较不区分大小写
-3. 会话工作目录绑定后固定，RunContext 携带有效根。文件 API 在打开时强制根内访问。Shell 使用该根作为初始目录，并沿用命令的工作区校验、审批和 Hook 规则。
+3. 会话工作目录绑定后固定，RunContext 携带有效根。右侧文件 API 始终限定在根内。普通文件工具按工作区范围校验，单轮完全访问按[专门契约](../.rule/engineering-contract.md#102-单轮完全访问must)处理。
 4. Phase 2 项目级扩展策略：AGENTS.md 按会话根加载；Skills/Hooks/Plugins 仍只从全局 workspace 加载，禁止自动加载未信任会话目录的可执行扩展
 5. 显式请求的 Worktree 隔离须绑定受支持的仓库，隔离不可用时返回错误
 6. 文件搜索、预览和 Git 差异使用同一个会话有效根，沿用工作区路径校验与读写权限
 7. 计划确认和工具审批分别校验。实施 Run 使用已确认版本的目录、模型和权限快照。工具审批使用实际发起的会话、Run 和目录，子任务权限受父 Run 授权约束。
 
-## 7. 实施顺序
+## 7. 实施记录
 
 任务范围、代码落点、依赖和联合验收见 [Phase 2 详细开发方案](phase2-implementation-plan.md)。
 
-1. **规则与契约**。确认项目持久化、会话根、数据目录执行归属和计划确认边界，并在实现前同步工程契约。
+1. **规则与契约**。工程契约已覆盖项目持久化、会话根、数据目录执行归属和计划确认边界。
 2. **项目与会话根**。打通项目添加、关闭重开、组内新建，以及 Agent 与文件服务的统一目录解析。
 3. **计划交接**。实现计划版本、待确认状态、确认后的实施 Run 和重启恢复。变更 Service 后重新生成绑定。
 4. **右侧审阅**。接通文件与只读 Git 差异，复用产物和轨迹内容，从原会话打开。
@@ -241,7 +228,7 @@ ReadDiff(conversationID, path, changeKind string, offset, limit int) (FileDiffDT
 - 全局新建后可立即对话，文件能力保持未绑定。取消选目录保留会话；显式选择成功后使用该根。从项目内创建会话自动继承项目根，重命名、关闭重开和全部收起保留历史与根。
 - 在项目 A 发起计划，确认前该计划执行链没有写入。待确认时输入「继续」进入细化。修改计划、切换分支或变更相关文件后，旧版本须重新规划与确认。
 - 验证确认后未启动、实施已有改动两类中断。保存原 Run、改动和已知结果，用户重新规划后看到新版本，确认后使用同一目录和新版本绑定的模型启动一次实施。
-- 会话任务达到迭代上限或可恢复临时失败后，Harness 在预算内自动创建关联同一任务的新 Run，保留旧执行的工作项快照和已知结果。用户停止、审批、配置错误和不可逆未知结果不自动续作。关闭诊断轨迹后仍可读取结果与证据。普通任务概览只读，不出现「重试 / 继续 / 停止」或 Run 详情。
+- 普通任务在清单仍有待办、无待核验项且本轮新增或完成了工作项时可自动续作。可重试故障独立处理。自动指令显示「自动续作」分隔提示，用户主动输入保留原气泡。清单全部完成但缺少有效回执时保留进度，用户停止、审批、权限失效、迭代上限和结果未知均不自动重启。见[会话任务验收](m7-work-items.md#64-文件交付后的自动续作复验)。
 - 项目 A 与 B 同时有审批时，切换到 B 后仍能识别 A 的请求、真实 Run 和目标目录。允许或记录授权只作用于请求的来源会话。
 - 项目 A 在原会话可打开当前 Git diff 和该 Run 的验证结果。存在用户既有编辑、实施后又修改文件时，界面仍标明实时差异与原 Run 记录的区别。切到 B 再切回 A 时恢复各自的标签。
 - 非 Git 目录完成计划实施后，从原回复打开文件或产物版本及验证记录。关闭诊断轨迹并重启后，仍能读取计划、确认记录和关联结果。
