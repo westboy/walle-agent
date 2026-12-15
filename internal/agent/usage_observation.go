@@ -132,7 +132,7 @@ func (e *Engine) modelLimits(providerID, modelID string) modelLimits {
 		if models, err := e.registry.Models(providerID); err == nil {
 			for _, model := range models {
 				if model.ID == modelID {
-					return modelLimits{window: model.ContextWindow, input: model.InputTokenLimit}
+					return modelLimits{window: model.ContextWindow, input: model.InputTokenLimit, output: model.OutputTokenLimit}
 				}
 			}
 		}

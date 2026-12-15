@@ -21,6 +21,10 @@ export function goalStatusLabel(status: string): string {
   }
 }
 
+export function formatGoalUsage(used: number, limit: number): string {
+  return limit > 0 ? `${used} / ${limit}` : String(used)
+}
+
 export function formatActiveDuration(ms: number): string {
   const seconds = Math.max(0, Math.floor(ms / 1000))
   const hours = Math.floor(seconds / 3600)

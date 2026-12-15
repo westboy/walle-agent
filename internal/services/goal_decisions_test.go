@@ -127,19 +127,29 @@ func TestGoalReviewCannotFinishBeforeRequiredItem(t *testing.T) {
 	}
 }
 
-func TestGoalV2BudgetOnlyNeedsActiveTime(t *testing.T) {
+func TestGoalBudgetDefaultsToUnlimitedAndCanBeCleared(t *testing.T) {
 	f := newGoalServiceFixture(t)
-	g := f.createGoal(f.conversation.ID, "budget-active")
-	in := GoalBudgetInput{MaxTurns: 5, MaxTokens: 15000, MaxActiveDurationMin: 12}
-	if err := f.service.UpdateBudget(g.ConversationID, g.ID, g.Revision, in); err != nil {
-		t.Fatal(err)
+	start := f.startInput(f.conversation.ID, "optional-budget")
+	start.MaxTurns, start.MaxTokens, start.MaxActiveDurationMin = 0, 0, 0
+	g := f.start(start)
+	if g.MaxTurns != 0 || g.MaxTokens != 0 || g.MaxActiveDurationMin != 0 {
+		t.Fatalf("unexpected default budget: %+v", g)
 	}
-	now := f.loadGoal(g.ID)
-	if agent.DecodeGoalBudget(now.BudgetJSON).MaxActiveDurationMs != 720000 {
-		t.Fatal("活动预算未保存")
+	for _, in := range []GoalBudgetInput{{MaxTurns: 5}, {MaxTokens: 15000}, {MaxActiveDurationMin: 12}, {}} {
+		current := f.loadGoal(g.ID)
+		if err := f.service.UpdateBudget(g.ConversationID, g.ID, current.Revision, in); err != nil {
+			t.Fatal(err)
+		}
+		waitGoalLoopStopped(t, f, g.ID)
+		saved := f.loadGoal(g.ID)
+		b := agent.DecodeGoalBudget(saved.BudgetJSON)
+		if saved.Status != storage.GoalPaused || b.MaxTurns != in.MaxTurns || b.MaxTokens != in.MaxTokens || b.MaxActiveDurationMs != int64(in.MaxActiveDurationMin)*60000 {
+			t.Fatalf("budget round trip: %+v -> %+v", in, b)
+		}
 	}
-	in.MaxActiveDurationMin = 0
-	if err := f.service.UpdateBudget(g.ConversationID, g.ID, now.Revision, in); err == nil {
-		t.Fatal("不接受空活动预算")
+	for _, in := range []GoalBudgetInput{{MaxTurns: -1}, {MaxTokens: -1}, {MaxActiveDurationMin: -1}} {
+		if err := f.service.UpdateBudget(g.ConversationID, g.ID, f.loadGoal(g.ID).Revision, in); err == nil {
+			t.Fatalf("accepted negative budget: %+v", in)
+		}
 	}
 }

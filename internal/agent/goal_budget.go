@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"math"
 	"sync"
 
 	"walle-agent/internal/provider"
@@ -56,7 +57,7 @@ func (b *goalTokenBudget) record(attemptID string, usage *schema.TokenUsage, est
 	b.attempts[attemptID] = goalAttemptUsage{input: input, output: output}
 }
 
-// goalBudgetModel 在每次请求前留出估算输入的空间，并把剩余额度发给模型作为输出上限。
+// goalBudgetModel 始终统计执行与验收用量，只有显式设置累计上限时才扣减可用额度。
 // Provider 有实际用量时以其为准，缺少用量时仍记入本地估算值。
 type goalBudgetModel struct {
 	model.ToolCallingChatModel
@@ -94,16 +95,22 @@ func (m *goalBudgetModel) requestOptions(messages []*schema.Message, options []m
 	if !m.limits.fits(estimated) {
 		return 0, nil, errContextWindow
 	}
-	input, output := m.budget.totals()
-	maxOutput := m.budget.limit - input - output - estimated
-	if maxOutput <= 0 {
-		return 0, nil, errGoalTokenBudget
+	maxOutput := math.MaxInt
+	if m.budget.limit > 0 {
+		input, output := m.budget.totals()
+		maxOutput = m.budget.limit - input - output - estimated
+		if maxOutput <= 0 {
+			return 0, nil, errGoalTokenBudget
+		}
 	}
 	if m.limits.window > 0 {
 		maxOutput = min(maxOutput, m.limits.window-estimated)
 	}
-	if bound := common.MaxTokens; bound != nil && *bound > 0 {
-		maxOutput = min(maxOutput, *bound)
+	if m.limits.output > 0 {
+		maxOutput = min(maxOutput, m.limits.output)
+	}
+	if maxOutput == math.MaxInt || (common.MaxTokens != nil && *common.MaxTokens > 0 && *common.MaxTokens <= maxOutput) {
+		return estimated, options, nil
 	}
 	return estimated, append(options[:len(options):len(options)], model.WithMaxTokens(maxOutput)), nil
 }

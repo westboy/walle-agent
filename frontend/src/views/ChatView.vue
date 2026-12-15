@@ -38,7 +38,6 @@
     <div class="chat-main" :class="{ 'is-narrow': narrow }">
       <div v-show="showChat" class="chat-column">
       <main ref="chatBodyEl" class="chat-body" :class="{ 'is-empty': isEmpty, 'has-messages': !isEmpty }" @click="onChatReferenceClick">
-      <GoalDecisionCard v-if="hasActiveGoal && isEmpty" @open-evidence="onOpenGoalEvidence" />
       <!-- 空态：问候 + 输入卡整体居中 -->
       <template v-if="isEmpty">
         <div class="hero">
@@ -59,16 +58,14 @@
           v-if="hasProvider"
           ref="centerComposerEl"
           class="is-center"
-          :sending="sending || hasRunningGoal"
+          :sending="sending"
           :stopping="stopping"
           :can-send="!!activeId"
           :conversation-id="activeId"
           :active-model-ref="selectedModelRef"
           :active-preset-id="activePresetId"
           :approval-mode="convStore.activeApprovalMode"
-          :goal-running="hasRunningGoal"
-          :goal-present="hasActiveGoal"
-          :show-status="hasActiveGoal || hasTaskStatus"
+          :show-status="hasTaskStatus"
           :active-plan="activePlan"
           :workspace-bound="workspaceBound"
           :show-workspace-action="isEmpty && !workspaceOpen"
@@ -84,8 +81,7 @@
           @cancel="onCancel"
         >
           <template #status>
-            <GoalStatusChip v-if="hasActiveGoal" :goal="goalStore.activeGoal()" />
-            <TaskStatusChip v-else :conversation-id="activeId" />
+            <TaskStatusChip :conversation-id="activeId" />
           </template>
         </Composer>
         <div v-else class="no-provider-card">
@@ -416,8 +412,8 @@ function matchesActiveSource(source: string): boolean {
   if (planActing.value) return source === 'plan_generation' || source === 'plan_implementation'
   return hasRunningGoal.value && source === 'goal'
 }
-// 空会话（含生成前的瞬态）：问候 + 输入卡整体居中
-const isEmpty = computed(() => currentMessages.value.length === 0 && !sending.value)
+// 目标可能先于首条消息进入澄清或暂停，决策卡统一放在可滚动的消息区。
+const isEmpty = computed(() => currentMessages.value.length === 0 && !sending.value && !hasActiveGoal.value)
 // 主会话绑定模型：切换会话 / 接力后同步给 Composer 的模型选择
 const activeModelRef = computed(
   () => convStore.conversations.find((c) => c.id === convStore.activeId)?.modelRef ?? '',
@@ -668,10 +664,10 @@ async function onGoal(content: string, modelRef: string, presetId: string, appro
       presetId,
       approvalMode,
       criterion: '',
-      maxTurns: 10,
-      maxTokens: 200_000,
+      maxTurns: 0,
+      maxTokens: 0,
       maxDurationMin: 0,
-      maxActiveDurationMin: 30,
+      maxActiveDurationMin: 0,
     })
     await convStore.reloadMessages(conversationId)
   } catch (cause: unknown) {

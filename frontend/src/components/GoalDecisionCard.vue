@@ -4,7 +4,7 @@
       <div class="goal-main">
         <n-tag size="small" :bordered="false" :type="statusType">{{ goalStatusLabel(goal.status) }}</n-tag>
         <strong class="goal-objective" :title="goal.objective">{{ goal.objective }}</strong>
-        <span class="goal-stats">第 {{ prog.turn }} / {{ goal.maxTurns }} 轮 · {{ prog.inputTokens + prog.outputTokens }} / {{ goal.maxTokens }} tokens</span>
+        <span class="goal-stats">第 {{ formatGoalUsage(prog.turn, goal.maxTurns) }} 轮 · {{ formatGoalUsage(prog.inputTokens + prog.outputTokens, goal.maxTokens) }} tokens</span>
         <span v-if="prog.detail" class="goal-detail" :title="prog.detail">{{ prog.detail }}</span>
       </div>
       <div class="goal-actions">
@@ -92,21 +92,21 @@
         </template>
         <template v-if="goal.allowedActions.includes('resume') || goal.status === 'active'">
           <div class="goal-meta">
-            <span>预算快捷选择</span>
+            <span>执行预算（选填，留空不限）</span>
             <n-button v-for="preset in budgets" :key="preset.label" size="tiny" @click="Object.assign(budgetDraft, preset.values)">{{ preset.label }}</n-button>
           </div>
           <div class="goal-budget-grid">
             <label class="goal-field">
               <span>最大轮次</span>
-              <n-input-number v-model:value="budgetDraft.maxTurns" :min="1" :max="50" />
+              <n-input-number v-model:value="budgetDraft.maxTurns" :min="1" :precision="0" placeholder="不限" clearable />
             </label>
             <label class="goal-field">
-              <span>最大 Token</span>
-              <n-input-number v-model:value="budgetDraft.maxTokens" :min="1" />
+              <span>累计 Token 上限</span>
+              <n-input-number v-model:value="budgetDraft.maxTokens" :min="1" :precision="0" placeholder="不限" clearable />
             </label>
             <label class="goal-field">
               <span>活动时长（分钟）</span>
-              <n-input-number v-model:value="budgetDraft.maxActiveDurationMin" :min="1" />
+              <n-input-number v-model:value="budgetDraft.maxActiveDurationMin" :min="1" :precision="0" placeholder="不限" clearable />
             </label>
           </div>
           <div class="goal-field-actions">
@@ -122,9 +122,9 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { useMessage } from 'naive-ui'
-import type { GoalBudgetInput, GoalCriterionDTO, GoalEvidenceDTO } from '@/api'
+import type { GoalCriterionDTO, GoalEvidenceDTO } from '@/api'
 import { useGoalStore } from '@/stores/goal'
-import { formatActiveDuration, goalPrimaryAction, goalStatusLabel } from '@/composables/goalPresentation'
+import { formatActiveDuration, formatGoalUsage, goalPrimaryAction, goalStatusLabel } from '@/composables/goalPresentation'
 
 const emit = defineEmits<{ (e: 'open-evidence', evidence: GoalEvidenceDTO): void }>()
 const goalStore = useGoalStore()
@@ -144,13 +144,15 @@ function addCriterion() {
   criteriaDraft.value.push({ id: crypto.randomUUID(), text: '', required: true, verification: 'auto' })
 }
 const validCriteria = computed(() => criteriaDraft.value.some(row => row.required) && criteriaDraft.value.every(row => row.text.trim()))
+type BudgetDraft = Record<'maxTurns' | 'maxTokens' | 'maxActiveDurationMin', number | null>
 const budgets = [
+  { label: '不限', values: { maxTurns: null, maxTokens: null, maxActiveDurationMin: null } },
   { label: '精简', values: { maxTurns: 3, maxTokens: 50_000, maxActiveDurationMin: 10 } },
   { label: '标准', values: { maxTurns: 10, maxTokens: 200_000, maxActiveDurationMin: 30 } },
 ]
-const budgetDraft = ref<GoalBudgetInput>({ ...budgets[1].values, maxDurationMin: 0 })
-const validBudget = computed(() => [budgetDraft.value.maxTurns, budgetDraft.value.maxTokens, budgetDraft.value.maxActiveDurationMin]
-  .every(value => Number.isSafeInteger(value) && (value ?? 0) > 0))
+const budgetDraft = ref<BudgetDraft>({ ...budgets[0].values })
+const validBudget = computed(() => Object.values(budgetDraft.value)
+  .every(value => value === null || (Number.isSafeInteger(value) && value > 0)))
 const busy = computed(() => acting.value || saving.value)
 const goal = computed(() => goalStore.activeGoal())
 const primaryAction = computed(() => goal.value ? goalPrimaryAction(goal.value) : 'none')
@@ -187,10 +189,9 @@ watch([() => goal.value?.id, () => goal.value?.revision], () => {
   criteriaDraft.value = goal.value.criteria.map(({ id, text, verification, required }) => ({ id, text, verification, required }))
   if (!criteriaDraft.value.length) addCriterion()
   budgetDraft.value = {
-    maxTurns: goal.value.maxTurns,
-    maxTokens: goal.value.maxTokens,
-    maxDurationMin: goal.value.maxDurationMin,
-    maxActiveDurationMin: goal.value.maxActiveDurationMin || 30,
+    maxTurns: goal.value.maxTurns || null,
+    maxTokens: goal.value.maxTokens || null,
+    maxActiveDurationMin: goal.value.maxActiveDurationMin || null,
   }
 }, { immediate: true })
 
@@ -264,7 +265,13 @@ async function saveBudget() {
   if (!goal.value) return
   saving.value = true
   try {
-    await goalStore.updateBudget(goal.value.id, budgetDraft.value)
+    const { maxTurns, maxTokens, maxActiveDurationMin } = budgetDraft.value
+    await goalStore.updateBudget(goal.value.id, {
+      maxTurns: maxTurns ?? 0,
+      maxTokens: maxTokens ?? 0,
+      maxActiveDurationMin: maxActiveDurationMin ?? 0,
+      maxDurationMin: goal.value.maxDurationMin,
+    })
   } catch (error: unknown) {
     message.error(error instanceof Error ? error.message : '保存预算失败')
   } finally {

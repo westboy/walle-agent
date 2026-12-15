@@ -18,7 +18,7 @@
       >
         <Icon name="target" />
         <span>{{ goalStatusLabel(goal.status) }}</span>
-        <span class="goal-status-count">{{ goal.turn }} / {{ goal.maxTurns }}</span>
+        <span class="goal-status-count">第 {{ formatGoalUsage(goal.turn, goal.maxTurns) }} 轮</span>
       </button>
     </template>
     <TaskOverview :conversation-id="goal.conversationId" include-linked :active="show" />
@@ -28,7 +28,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import type { GoalDTO } from '@/api'
-import { goalStatusLabel } from '@/composables/goalPresentation'
+import { formatGoalUsage, goalStatusLabel } from '@/composables/goalPresentation'
 import { useConversationTasksStore } from '@/stores/conversationTasks'
 import Icon from './Icon.vue'
 import TaskOverview from './TaskOverview.vue'

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -209,9 +210,7 @@ func TestGoalNoProgressBlocked(t *testing.T) {
 	}
 	goalEngine, goalRepo, _, conv := setupGoalEngine(t, judge, "每次都一样的输出")
 
-	budget := DefaultGoalBudget()
-	budget.MaxTurns = 10 // 轮次充足，靠无进展拦截
-	goal, err := goalEngine.Start(context.Background(), conv.ID, "卡住的任务", "", budget)
+	goal, err := goalEngine.Start(context.Background(), conv.ID, "卡住的任务", "", GoalBudget{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -252,6 +251,16 @@ func TestGoalRejectsPlanPreset(t *testing.T) {
 }
 
 func TestGoalDeadlineCoversVerification(t *testing.T) {
+	t.Run("legacy", func(t *testing.T) {
+		checkGoalDeadline(t, GoalBudget{MaxDurationMs: 1000}, "")
+	})
+	t.Run("active duration only", func(t *testing.T) {
+		checkGoalDeadline(t, GoalBudget{MaxActiveDurationMs: 1000}, "active-duration")
+	})
+}
+
+func checkGoalDeadline(t *testing.T, budget GoalBudget, requestID string) {
+	t.Helper()
 	judgeDeadline := make(chan error, 1)
 	judge := func(ctx context.Context, _, _, _ string) (bool, string, error) {
 		<-ctx.Done()
@@ -261,10 +270,8 @@ func TestGoalDeadlineCoversVerification(t *testing.T) {
 	goalEngine, goalRepo, bus, conv := setupGoalEngine(t, judge, "待验收")
 	ch, unsubscribe := bus.Subscribe("chat:event")
 	defer unsubscribe()
-	budget := DefaultGoalBudget()
-	budget.MaxDurationMs = 1000
 	goal, err := goalEngine.StartWithOptions(context.Background(), conv.ID, "执行测试任务", "有执行结果", budget,
-		GoalOptions{PresetID: "auto", ModelRef: "p::chosen"})
+		GoalOptions{PresetID: "auto", ModelRef: "p::chosen", RequestID: requestID})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -302,6 +309,114 @@ func TestGoalDeadlineCoversVerification(t *testing.T) {
 			return
 		case <-timeout:
 			t.Fatal("goal did not persist a deadline failure")
+		}
+	}
+}
+
+func TestGoalOptionalBudgetKeepsProgressAndUsage(t *testing.T) {
+	if DefaultGoalBudget() != (GoalBudget{}) {
+		t.Fatal("defaults must not impose any goal limit")
+	}
+	legacy := DecodeGoalBudget(`{"maxTurns":10,"maxTokens":200000,"maxActiveDurationMs":1800000}`)
+	if legacy.MaxTurns != 10 || legacy.MaxTokens != 200000 || legacy.MaxActiveDurationMs != 1800000 {
+		t.Fatalf("lost saved limits: %+v", legacy)
+	}
+	t.Run("unlimited", func(t *testing.T) {
+		checkGoalTokenUsage(t, GoalBudget{}, 12, storage.GoalAwaitingReview)
+	})
+	t.Run("token limit only", func(t *testing.T) {
+		checkGoalTokenUsage(t, GoalBudget{MaxTokens: 50_020}, 2, storage.GoalFailed)
+	})
+}
+
+func checkGoalTokenUsage(t *testing.T, budget GoalBudget, wantTurns int, wantStatus string) {
+	t.Helper()
+	g, goals, _, conv := setupGoalEngine(t, func(ctx context.Context, _, _, output string) (bool, string, error) {
+		if _, limited := ctx.Deadline(); limited {
+			t.Error("unexpected goal deadline")
+		}
+		return output == "结果12", "", nil
+	}, "")
+	script := &autoTaskModel{script: func(_ context.Context, turn int) (*schema.Message, error) {
+		if turn > 12 {
+			return nil, errors.New("unexpected extra turn")
+		}
+		reply := schema.AssistantMessage(fmt.Sprintf("结果%d", turn), nil)
+		reply.ResponseMeta = &schema.ResponseMeta{Usage: &schema.TokenUsage{PromptTokens: 25_000, CompletionTokens: 10}}
+		return reply, nil
+	}}
+	g.engine.modelFactory = func(string, string) (model.ToolCallingChatModel, error) { return script, nil }
+	goal, err := g.StartWithOptions(t.Context(), conv.ID, "持续生成结果", "交付十二项", budget, GoalOptions{RequestID: "optional-budget"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(8 * time.Second)
+	for g.HasActiveRun(goal.ID) && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	final, err := goals.Get(t.Context(), goal.ID)
+	if err != nil || final.Status != wantStatus {
+		t.Fatalf("expected %s, got %+v, %v", wantStatus, final, err)
+	}
+	if budget.MaxTokens > 0 && !strings.Contains(final.ProgressJSON, "token 预算耗尽") {
+		t.Fatalf("unexpected reason: %s", final.ProgressJSON)
+	}
+	p := g.loadProgress(final)
+	if progressInt(p, "turn") != wantTurns || progressInt(p, "inputTokens") != 25_000*wantTurns || progressInt(p, "outputTokens") != 10*wantTurns {
+		t.Fatalf("unexpected goal progress: %s", final.ProgressJSON)
+	}
+}
+
+func TestGoalWithoutTokenLimitStillChecksWindowAndEstimatesUsage(t *testing.T) {
+	b := &goalTokenBudget{input: 2_100_000}
+	m := &goalBudgetModel{ToolCallingChatModel: &goalScriptModel{}, budget: b}
+	msgs := []*schema.Message{schema.UserMessage("继续")}
+	_, opts, err := m.requestOptions(msgs, nil)
+	if err != nil || model.GetCommonOptions(nil, opts...).MaxTokens != nil {
+		t.Fatalf("unexpected synthetic output limit: %v", err)
+	}
+	if _, err := m.Generate(t.Context(), msgs); err != nil {
+		t.Fatal(err)
+	}
+	if input, output := b.totals(); input <= 2_100_000 || output <= 0 {
+		t.Fatalf("missing estimated usage: %d/%d", input, output)
+	}
+	m.limits = modelLimits{window: 2048, output: 128}
+	_, opts, err = m.requestOptions(msgs, []model.Option{model.WithMaxTokens(64)})
+	if limit := model.GetCommonOptions(nil, opts...).MaxTokens; err != nil || limit == nil || *limit != 64 {
+		t.Fatalf("lost explicit request cap: %v, %v", limit, err)
+	}
+	m.limits.window = 1
+	if _, err := m.Generate(t.Context(), msgs); !errors.Is(err, errContextWindow) {
+		t.Fatalf("window check skipped: %v", err)
+	}
+}
+
+func TestUnlimitedGoalStopsAfterRepeatedJudgeErrors(t *testing.T) {
+	judge := func(context.Context, string, string, string) (bool, string, error) {
+		return false, "", errors.New("judge unavailable")
+	}
+	g, _, bus, conv := setupGoalEngine(t, judge, "")
+	ch, unsubscribe := bus.Subscribe("chat:event")
+	defer unsubscribe()
+	goal, err := g.Start(t.Context(), conv.ID, "检查目标", "验收", GoalBudget{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.After(5 * time.Second)
+	for {
+		select {
+		case value := <-ch:
+			p, ok := value.(events.StreamEvent).Payload.(GoalProgress)
+			if ok && p.Status == storage.GoalBlocked {
+				if p.Turn != 3 {
+					t.Fatalf("turns = %d", p.Turn)
+				}
+				return
+			}
+		case <-deadline:
+			_ = g.Cancel(t.Context(), goal.ID)
+			t.Fatal("judge errors did not stop the goal")
 		}
 	}
 }

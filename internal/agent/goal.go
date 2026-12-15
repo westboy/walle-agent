@@ -24,11 +24,11 @@ import (
 // 返回是否达成与一句话理由。可注入假实现用于测试。
 type JudgeFunc func(ctx context.Context, objective, criterion, lastOutput string) (bool, string, error)
 
-// GoalBudget 目标执行的三重预算（任一超限即停止，防止空转烧钱）。
+// GoalBudget 各项独立生效，零值表示不设该项上限。
 type GoalBudget struct {
-	MaxTurns            int   `json:"maxTurns"`                      // 最大轮次，默认 10
-	MaxTokens           int   `json:"maxTokens"`                     // 最大 token，默认 200000
-	MaxDurationMs       int64 `json:"maxDurationMs"`                 // v1 最大时长 ms，默认 30 分钟
+	MaxTurns            int   `json:"maxTurns"`
+	MaxTokens           int   `json:"maxTokens"`
+	MaxDurationMs       int64 `json:"maxDurationMs"`                 // v1 从创建起的时长 ms
 	MaxActiveDurationMs int64 `json:"maxActiveDurationMs,omitempty"` // v2 活动时长 ms
 }
 
@@ -52,9 +52,9 @@ type goalExecution struct {
 	ToolsJSON      json.RawMessage `json:"toolsJson"`
 }
 
-// DefaultGoalBudget 返回默认预算。
+// DefaultGoalBudget 默认只统计用量。
 func DefaultGoalBudget() GoalBudget {
-	return GoalBudget{MaxTurns: 10, MaxTokens: 200000, MaxDurationMs: 30 * 60 * 1000, MaxActiveDurationMs: 30 * 60 * 1000}
+	return GoalBudget{}
 }
 
 // errGoalInPlanMode 目标模式与只读计划预设互斥。
@@ -143,7 +143,10 @@ func (g *GoalEngine) StartWithOptions(ctx context.Context, conversationID, objec
 	if err != nil {
 		return nil, err
 	}
-	budgetJSON, err := json.Marshal(normalizeGoalBudget(budget))
+	if err := budget.validate(); err != nil {
+		return nil, err
+	}
+	budgetJSON, err := json.Marshal(budget)
 	if err != nil {
 		return nil, err
 	}
@@ -306,7 +309,11 @@ func (g *GoalEngine) resolveExecution(ctx context.Context, conversationID string
 }
 
 func (g *GoalEngine) startLoop(goal *storage.Goal, execution goalExecution) {
-	budget := parseBudget(goal.BudgetJSON)
+	var budget GoalBudget
+	if json.Unmarshal([]byte(goal.BudgetJSON), &budget) != nil || budget.validate() != nil {
+		g.finish(goal, storage.GoalPaused, "目标预算无效，请检查后继续", g.loadProgress(goal))
+		return
+	}
 	var op *lifecycle.Operation
 	if g.lifecycle != nil {
 		var err error
@@ -320,20 +327,19 @@ func (g *GoalEngine) startLoop(goal *storage.Goal, execution goalExecution) {
 	}
 	var ctx context.Context
 	var cancel context.CancelFunc
-	if goal.SchemaVersion == 2 {
-		activeBudget := budget.MaxActiveDurationMs
-		if activeBudget <= 0 {
-			activeBudget = DefaultGoalBudget().MaxActiveDurationMs
-		}
-		remaining := activeBudget - elapsedActive(goal, g.clock.Now()).Milliseconds()
+	switch {
+	case goal.SchemaVersion == 2 && budget.MaxActiveDurationMs > 0:
+		remaining := budget.MaxActiveDurationMs - elapsedActive(goal, g.clock.Now()).Milliseconds()
 		if remaining <= 0 {
 			g.finish(goal, storage.GoalFailed, "活动时长预算耗尽", g.loadProgress(goal))
 			op.Done()
 			return
 		}
-		ctx, cancel = context.WithDeadline(op.Context, g.clock.Now().Add(time.Duration(remaining)*time.Millisecond))
-	} else {
+		ctx, cancel = context.WithTimeout(op.Context, time.Duration(remaining)*time.Millisecond)
+	case goal.SchemaVersion != 2 && budget.MaxDurationMs > 0:
 		ctx, cancel = context.WithDeadline(op.Context, goal.CreatedAt.Add(time.Duration(budget.MaxDurationMs)*time.Millisecond))
+	default:
+		ctx, cancel = context.WithCancel(op.Context)
 	}
 	g.running[goal.ID] = cancel
 	go func() {
@@ -576,9 +582,8 @@ func (g *GoalEngine) UpdateBudget(ctx context.Context, goal *storage.Goal, expec
 	if !editableGoal(goal, expectedRevision) || goal.Status != storage.GoalActive && CheckGoalResume(goal) != nil {
 		return storage.ErrGoalConflict
 	}
-	budget = normalizeGoalBudget(budget)
-	if budget.MaxTurns <= 0 || budget.MaxTokens <= 0 || budget.MaxActiveDurationMs <= 0 {
-		return storage.ErrGoalConflict
+	if err := budget.validate(); err != nil {
+		return err
 	}
 	payload, err := json.Marshal(budget)
 	if err != nil {
@@ -666,11 +671,11 @@ func (l *goalLoop) startNext(ctx context.Context) bool {
 	if l.stopped(ctx) {
 		return false
 	}
-	if progressInt(l.progress, "turn") >= l.budget.MaxTurns {
+	if l.budget.MaxTurns > 0 && progressInt(l.progress, "turn") >= l.budget.MaxTurns {
 		l.finish(l.goal, storage.GoalFailed, "轮次预算耗尽", l.progress)
 		return false
 	}
-	if progressInt(l.progress, "inputTokens")+progressInt(l.progress, "outputTokens") >= l.budget.MaxTokens {
+	if l.budget.MaxTokens > 0 && progressInt(l.progress, "inputTokens")+progressInt(l.progress, "outputTokens") >= l.budget.MaxTokens {
 		l.finish(l.goal, storage.GoalFailed, "token 预算耗尽", l.progress)
 		return false
 	}
@@ -750,7 +755,7 @@ func goalStopAfterExecution(result RunResult, managed bool) (string, string) {
 	status := storage.GoalFailed
 	if managed {
 		switch result.StopReason {
-		case storage.RunStopIterationLimit, storage.RunStopTemporaryFailure:
+		case storage.RunStopIterationLimit, storage.RunStopNoProgress, storage.RunStopTemporaryFailure:
 			status = storage.GoalPaused
 		case storage.RunStopUnknownEffect, storage.RunStopScopeChanged:
 			status = storage.GoalBlocked
@@ -800,15 +805,15 @@ func (l *goalLoop) reviewPending(achieved bool, err error, obs *runUsageObservat
 func (l *goalLoop) noteProgress(text string, revision int64, err error) {
 	if err != nil {
 		l.progress["detail"] = "模型未能提供验收建议"
+		l.progress["noProgress"] = progressInt(l.progress, "noProgress") + 1
+		return
 	}
 	if l.goal.SchemaVersion == 2 && l.collector != nil {
-		if err == nil {
-			noteEvidenceProgress(l.progress, EvidenceSnapshot{Revision: revision})
-		}
+		noteEvidenceProgress(l.progress, EvidenceSnapshot{Revision: revision})
 		return
 	}
 	current := fingerprint(text)
-	if current != "" && current == l.lastFingerprint {
+	if current == "" || current == l.lastFingerprint {
 		l.progress["noProgress"] = progressInt(l.progress, "noProgress") + 1
 	} else {
 		l.progress["noProgress"] = 0
@@ -1043,29 +1048,23 @@ func (g *GoalEngine) judgeRound(ctx context.Context, modelRef string, goal *stor
 	return strings.EqualFold(word, "YES"), answer, nil
 }
 
-// DecodeGoalBudget 解析落库预算，并为旧记录补齐缺省值。
-func DecodeGoalBudget(s string) GoalBudget { return parseBudget(s) }
-
-func parseBudget(s string) GoalBudget {
+// DecodeGoalBudget 投影已保存的配置，保留旧目标的显式上限。
+func DecodeGoalBudget(s string) GoalBudget {
 	var b GoalBudget
 	if err := json.Unmarshal([]byte(s), &b); err != nil {
 		return DefaultGoalBudget()
 	}
-	return normalizeGoalBudget(b)
+	return b
 }
 
-func normalizeGoalBudget(b GoalBudget) GoalBudget {
-	defaults := DefaultGoalBudget()
-	if b.MaxTurns <= 0 {
-		b.MaxTurns = defaults.MaxTurns
+func (b GoalBudget) validate() error {
+	if b.MaxTurns < 0 || b.MaxTokens < 0 || b.MaxDurationMs < 0 || b.MaxActiveDurationMs < 0 {
+		return errors.New("目标预算不能为负数")
 	}
-	if b.MaxTokens <= 0 {
-		b.MaxTokens = defaults.MaxTokens
+	if max(b.MaxDurationMs, b.MaxActiveDurationMs) > int64(time.Duration(1<<63-1)/time.Millisecond) {
+		return errors.New("目标时长超过支持范围")
 	}
-	if b.MaxDurationMs <= 0 || b.MaxDurationMs > int64(time.Duration(1<<63-1)/time.Millisecond) {
-		b.MaxDurationMs = defaults.MaxDurationMs
-	}
-	return b
+	return nil
 }
 
 func progressInt(m map[string]any, key string) int {

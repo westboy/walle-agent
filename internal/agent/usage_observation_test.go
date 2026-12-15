@@ -276,6 +276,14 @@ func TestFallbackCompressionMetersAuthorizedSummaryAndKeepsToolPairs(t *testing.
 }
 
 func TestGoalJudgeUsageKeepsCompletedWorkRunOwnership(t *testing.T) {
+	t.Run("unlimited", func(t *testing.T) { checkGoalJudgeUsage(t, GoalBudget{}) })
+	t.Run("explicit limits", func(t *testing.T) {
+		checkGoalJudgeUsage(t, GoalBudget{MaxTurns: 1, MaxTokens: 5000, MaxDurationMs: 5000})
+	})
+}
+
+func checkGoalJudgeUsage(t *testing.T, budget GoalBudget) {
+	t.Helper()
 	bus, db := newTestEnv(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 	defer cancel()
@@ -322,7 +330,7 @@ func TestGoalJudgeUsageKeepsCompletedWorkRunOwnership(t *testing.T) {
 	})
 	goals := storage.NewGoalRepo(db)
 	goalEngine := NewGoalEngine(engine, goals, nil)
-	goal, err := goalEngine.StartWithOptions(ctx, conversation.ID, "完成一个模拟任务", "有结果", GoalBudget{MaxTurns: 1, MaxTokens: 5000, MaxDurationMs: 5000}, GoalOptions{ModelRef: modelRef})
+	goal, err := goalEngine.StartWithOptions(ctx, conversation.ID, "完成一个模拟任务", "有结果", budget, GoalOptions{ModelRef: modelRef})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -334,6 +342,10 @@ func TestGoalJudgeUsageKeepsCompletedWorkRunOwnership(t *testing.T) {
 			t.Fatalf("Goal did not reach review: %+v, %v", current, err)
 		}
 		if current.Status == storage.GoalAwaitingReview {
+			progress := goalEngine.loadProgress(current)
+			if progressInt(progress, "inputTokens") != 44 || progressInt(progress, "outputTokens") != 12 {
+				t.Fatalf("goal must include execution and review usage: %s", current.ProgressJSON)
+			}
 			break
 		}
 		select {

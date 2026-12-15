@@ -139,6 +139,15 @@ func TestGoalContextSummaryTimeoutIsNotWorkTimeout(t *testing.T) {
 	}
 }
 
+func TestTaskBudgetRespectsModelOutputLimit(t *testing.T) {
+	m := &goalBudgetModel{budget: &goalTokenBudget{limit: 2_000_000}, limits: modelLimits{window: 128_000, output: 8192}}
+	_, options, err := m.requestOptions([]*schema.Message{schema.UserMessage("继续")}, nil)
+	limit := model.GetCommonOptions(nil, options...).MaxTokens
+	if err != nil || limit == nil || *limit != 8192 {
+		t.Fatalf("output limit = %v, err = %v", limit, err)
+	}
+}
+
 func TestGoalContextIncludesBoundToolSchemas(t *testing.T) {
 	base := &contextScript{t: t}
 	m := &goalBudgetModel{ToolCallingChatModel: base, budget: &goalTokenBudget{limit: 3000}, limits: modelLimits{window: 300}}

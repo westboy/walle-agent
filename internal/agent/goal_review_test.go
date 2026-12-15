@@ -44,6 +44,7 @@ func TestGoalDecisionAfterExecution(t *testing.T) {
 		{storage.StatusCancelled, "", storage.GoalPaused},
 		{storage.StatusError, storage.RunStopTemporaryFailure, storage.GoalPaused},
 		{storage.StatusError, storage.RunStopIterationLimit, storage.GoalPaused},
+		{storage.StatusError, storage.RunStopNoProgress, storage.GoalPaused},
 		{storage.StatusError, storage.RunStopUnknownEffect, storage.GoalBlocked},
 		{storage.StatusError, storage.RunStopScopeChanged, storage.GoalBlocked},
 		{storage.StatusError, "", storage.GoalFailed},

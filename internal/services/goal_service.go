@@ -94,6 +94,16 @@ type GoalBudgetInput struct {
 	MaxActiveDurationMin int `json:"maxActiveDurationMin,omitempty"`
 }
 
+func (in GoalBudgetInput) budget() (agent.GoalBudget, error) {
+	if min(in.MaxDurationMin, in.MaxActiveDurationMin) < 0 || max(in.MaxDurationMin, in.MaxActiveDurationMin) > int(time.Duration(1<<63-1)/time.Minute) {
+		return agent.GoalBudget{}, errors.New("目标时长超过支持范围")
+	}
+	return agent.GoalBudget{
+		MaxTurns: in.MaxTurns, MaxTokens: in.MaxTokens,
+		MaxDurationMs: int64(in.MaxDurationMin) * 60000, MaxActiveDurationMs: int64(in.MaxActiveDurationMin) * 60000,
+	}, nil
+}
+
 // GoalService 目标驱动执行 API。
 type GoalService struct {
 	goalEngine *agent.GoalEngine
@@ -129,27 +139,12 @@ func (s *GoalService) Start(in StartGoalInput) (*GoalDTO, error) {
 		return nil, err
 	}
 	criterion := strings.TrimSpace(in.Criterion)
-	budget := agent.DefaultGoalBudget()
-	if in.MaxTurns > 0 {
-		budget.MaxTurns = in.MaxTurns
+	budget, err := (GoalBudgetInput{
+		MaxTurns: in.MaxTurns, MaxTokens: in.MaxTokens, MaxDurationMin: in.MaxDurationMin, MaxActiveDurationMin: in.MaxActiveDurationMin,
+	}).budget()
+	if err != nil {
+		return nil, err
 	}
-	if in.MaxTokens > 0 {
-		budget.MaxTokens = in.MaxTokens
-	}
-	if in.MaxDurationMin > int(time.Duration(1<<63-1)/time.Minute) {
-		return nil, errors.New("目标时长超过支持范围")
-	}
-	if in.MaxDurationMin > 0 {
-		budget.MaxDurationMs = int64(in.MaxDurationMin) * 60 * 1000
-	}
-	if in.MaxActiveDurationMin < 0 || in.MaxActiveDurationMin > int(time.Duration(1<<63-1)/time.Minute) {
-		return nil, errors.New("目标活动时长超过支持范围")
-	}
-	activeMinutes := in.MaxActiveDurationMin
-	if activeMinutes == 0 {
-		activeMinutes = 30
-	}
-	budget.MaxActiveDurationMs = int64(activeMinutes) * 60 * 1000
 	options := agent.GoalOptions{PresetID: in.PresetID, ModelRef: in.ModelRef, ApprovalMode: tools.PermissionMode(in.ApprovalMode), RequestID: requestID}
 	var snapshot *agent.GoalExecutionSnapshot
 	if s.admission != nil {
@@ -272,13 +267,10 @@ func (s *GoalService) UpdateBudget(conversationID, goalID string, expectedRevisi
 	if goal.Revision != expectedRevision {
 		return ErrGoalConflict
 	}
-	if input.MaxTurns <= 0 || input.MaxTokens <= 0 || input.MaxActiveDurationMin <= 0 || input.MaxActiveDurationMin > int(time.Duration(1<<63-1)/time.Minute) {
-		return ErrGoalConflict
+	budget, err := input.budget()
+	if err != nil {
+		return err
 	}
-	budget := agent.DecodeGoalBudget(goal.BudgetJSON)
-	budget.MaxTurns = input.MaxTurns
-	budget.MaxTokens = input.MaxTokens
-	budget.MaxActiveDurationMs = int64(input.MaxActiveDurationMin) * 60000
 	return s.goalEngine.UpdateBudget(op.Context, goal, expectedRevision, budget)
 }
 
