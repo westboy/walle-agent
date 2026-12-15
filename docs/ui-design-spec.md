@@ -2,7 +2,9 @@
 
 > 配套文档：[总体架构](architecture-design.md)、[会话级工作区设计](workspace-design.md)、《M1 详细设计》
 > 定位：**设计令牌 + 关键组件样式约定**。不做高保真视觉稿，视觉细节以本规范为唯一事实来源（Single Source of Truth）
-> 文档版本 v1.8 · 2026-12-14
+> 文档版本 v1.10 · 2026-12-15
+>
+> [字体、配色、尺寸与主题](ui-visual-design.md)对照现有令牌说明视觉调整建议。[界面文案设计](ui-copywriting.md)收录用语和适用条件。两份提案尚未应用到客户端，下文保留现有基线。
 >
 > 项目分组、右侧工作区、计划卡和跨会话审批已接入。当前实现与后续范围见[总体架构 §8.1](architecture-design.md#81-演进方向)。
 > 会话任务清单跨 Run 保留，执行历史按各次 Run 查询。 [会话任务续作](workspace-design.md#38-会话任务续跑)
@@ -15,6 +17,7 @@
 2. **语义化颜色**：所有颜色通过语义令牌引用（`--w-color-*`），禁止组件内写死色值——暗色主题与后续换肤依赖这一点
 3. **状态可辨**：Agent 的运行状态（流式中/待审批/执行中/成功/失败）必须一眼可辨，颜色 + 图标双通道（不只靠颜色，照顾色弱）
 4. **桌面密度**：保留紧凑间距，常规界面文字使用 14px、辅助信息 13px、消息与输入正文 15px；导航和选中项适度增加字重，兼顾列表密度与中文可读性
+5. **表达清楚**。让用户能分清自己提出的要求、walle 正在做的事和需要自己决定的事。任务状态、文件来源和授权范围在短标签与完整说明中保持一致。
 
 ## 2. 设计令牌（Design Tokens）
 
@@ -31,7 +34,7 @@ walle 采用紫色品牌主色，搭配中性灰阶。双镜头履带机器人�
 | `--w-color-surface` | `#FFFFFF` | `#1E1E20` | 卡片/面板背景 |
 | `--w-shell-bg` | `#FAFAFC` | `#1E1E20` | 侧栏与顶部 Chrome 的极浅紫灰背景 |
 | `--w-chat-bg` | `#FFFFFF` | `#161617` | 聊天内容区背景；浅色纯白，暗色保持深色 |
-| `--w-color-surface-2` | `#F0F0F2` | `#262629` | 次级背景（输入区、代码块、工具卡片） |
+| `--w-color-surface-2` | `#F0F0F2` | `#262629` | 次级背景（常规表单、代码块、工具卡片）。对话输入卡使用 surface |
 | `--w-color-border` | `#E4E4E7` | `#333336` | 分隔线/边框 |
 | `--w-color-text` | `#1F2329` | `#E8E8EA` | 正文 |
 | `--w-color-text-2` | `#555B65` | `#B8B8C0` | 次要文字（导航、时间、说明） |
@@ -79,8 +82,8 @@ walle 采用紫色品牌主色，搭配中性灰阶。双镜头履带机器人�
 | `--w-radius-sm` | `6px` | 按钮、输入框、小卡片 |
 | `--w-radius-md` | `10px` | 消息气泡、工具卡片 |
 | `--w-radius-lg` | `14px` | 弹窗、产物面板 |
-| `--w-shadow-pop` | `0 4px 24px rgba(0,0,0,.12)`（暗色 `rgba(0,0,0,.4)`） | 弹层/下拉，其余场景尽量不用阴影 |
-| `--w-sidebar-width` | `280px` | DeepSeek 式侧栏宽度 |
+| `--w-shadow-pop` | `0 4px 24px rgba(0,0,0,.12)`（暗色 `rgba(0,0,0,.4)`） | 弹层、下拉、用户气泡与对话输入卡当前共用 |
+| `--w-sidebar-width` | `280px` | 展开时的侧栏宽度 |
 | `--w-chat-max-width` | `820px` | 消息流最大宽度，居中 |
 | `--w-chrome-height` | `40px` | Windows/Linux 自绘顶部 Chrome 高度；macOS 保持 32px |
 | `--w-page-header-height` | `40px` | 应用页面页头最小高度 |
@@ -239,29 +242,16 @@ walle 采用紫色品牌主色，搭配中性灰阶。双镜头履带机器人�
 
 ## 4. 与 Naive UI 的集成
 
-```ts
-// frontend/src/theme/index.ts
-const themeOverrides: GlobalThemeOverrides = {
-  common: {
-    primaryColor:        '#E07A3F',
-    primaryColorHover:   '#C96532',
-    borderRadius:        '6px',
-    fontSize:            '14px',
-    bodyColor:           'var(--w-color-bg)',
-    cardColor:           'var(--w-color-surface)',
-    textColorBase:       'var(--w-color-text)',
-    borderColor:         'var(--w-color-border)',
-    fontFamily:          'var(--w-font-family)',
-    fontFamilyMono:      'var(--w-font-mono)',
-  },
-  Button: { heightMedium: '32px' },
-  Input:  { heightMedium: '32px' },
-}
-```
+[useTheme.ts](../frontend/src/composables/useTheme.ts) 区分用户偏好 `mode` 与实际外观 `effective`。[naive.ts](../frontend/src/theme/naive.ts) 根据实际外观选择 Naive UI 主题，从根元素读取 [tokens.css](../frontend/src/theme/tokens.css) 的生效值，生成 `themeOverrides`。[App.vue](../frontend/src/App.vue) 通过 `n-config-provider` 将主题传给组件。
 
-- 所有 `--w-*` 令牌定义在 `frontend/src/theme/tokens.css`，组件样式一律引用令牌
-- 组件库只覆盖基础令牌；walle 自有组件（消息/工具卡片/审批层）的语义色（thinking/agent 等）不进 Naive UI 配置，只走 CSS 变量
-- UnoCSS 配置 `theme.colors` 映射同名令牌，模板里可用 `bg-surface text-text-2` 等工具类
+| 配置 | 当前映射 |
+|---|---|
+| 主色与交互 | `primaryColor` 读取 `--w-color-primary`，悬停与按下读取 `--w-color-primary-hover` |
+| 表面与文字 | 卡片、弹窗和弹出层读取 surface，通用输入框读取 surface-2。三级文字分别对应 text、text-2、text-3 |
+| 字体与控件 | 界面和代码字体分别读取 `--w-font-family`、`--w-font-mono`。通用控件小、中、大三档高度为 26、30、36px |
+| 其他样式 | [UnoCSS](../frontend/uno.config.ts) 映射语义色。Markdown 和代码高亮目前在 [style.css](../frontend/src/style.css) 中随主题切换 |
+
+图标、加载状态和业务组件使用对应语义令牌。视觉调整的候选值、适用组件和验证场景见[视觉设计提案](ui-visual-design.md)。
 
 ## 5. M1 范围说明
 
