@@ -30,6 +30,8 @@ type taskAttemptModel struct {
 	updated                bool
 	completed              bool
 	requireWorkspaceNotice bool
+	requireCurrentContent  string
+	readCurrentContent     bool
 }
 
 func (m *taskAttemptModel) WithTools([]*schema.ToolInfo) (model.ToolCallingChatModel, error) {
@@ -52,6 +54,14 @@ func (m *taskAttemptModel) Generate(_ context.Context, input []*schema.Message, 
 		}
 		if m.requireWorkspaceNotice && (!strings.Contains(text, "工作区已重新同步") || !strings.Contains(text, "历史回执过期")) {
 			return nil, fmt.Errorf("missing workspace reconciliation notice")
+		}
+		if m.requireCurrentContent != "" && !m.readCurrentContent {
+			m.readCurrentContent = true
+			read := schema.ToolCall{ID: "read-current", Type: "function", Function: schema.FunctionCall{Name: "file_read", Arguments: `{"path":"receipt.txt"}`}}
+			return schema.AssistantMessage("", []schema.ToolCall{read}), nil
+		}
+		if m.requireCurrentContent != "" && !strings.Contains(text, m.requireCurrentContent) {
+			return nil, fmt.Errorf("missing current workspace content %q", m.requireCurrentContent)
 		}
 		if !m.updated {
 			m.updated = true
@@ -111,6 +121,10 @@ func TestTaskContinuationUsesDurableFactsAndDoesNotReplayFileWrite(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
+	read, err := builtin.NewFileRead(workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
 	registry := tools.NewRegistry()
 	if err := registry.Register(tools.Entry{Name: "TaskCreate", Risk: tools.RiskLow, Effect: tools.EffectNone, Tool: create}); err != nil {
 		t.Fatal(err)
@@ -124,6 +138,9 @@ func TestTaskContinuationUsesDurableFactsAndDoesNotReplayFileWrite(t *testing.T)
 	if err := registry.Register(tools.Entry{Name: "file_write", Risk: tools.RiskHigh, Effect: tools.EffectReported, Tool: write}); err != nil {
 		t.Fatal(err)
 	}
+	if err := registry.Register(tools.Entry{Name: "file_read", Risk: tools.RiskLow, Effect: tools.EffectNone, Tool: read}); err != nil {
+		t.Fatal(err)
+	}
 	runRepo := storage.NewRunRepo(db, testTaskPolicy())
 	taskRepo := storage.NewConversationTaskRepo(db, testTaskPolicy())
 	var models int
@@ -134,7 +151,7 @@ func TestTaskContinuationUsesDurableFactsAndDoesNotReplayFileWrite(t *testing.T)
 		Resolver: workspacepkg.NewResolver(conversations, workspace),
 		ModelFactory: func(string, string) (model.ToolCallingChatModel, error) {
 			models++
-			return &taskAttemptModel{continuation: models > 1, itemID: continuationItemID}, nil
+			return &taskAttemptModel{continuation: models > 1, itemID: continuationItemID, requireCurrentContent: "external change"}, nil
 		},
 	})
 	changes, unsubscribe := bus.Subscribe("chat:event")
@@ -167,7 +184,7 @@ func TestTaskContinuationUsesDurableFactsAndDoesNotReplayFileWrite(t *testing.T)
 			}
 		}
 	}
-	preset := &Preset{ID: "task-tests", Tools: []string{"TaskCreate", "TaskUpdate", "TaskComplete", "file_write"}, PermissionMode: tools.PermBalanced, MaxIterations: 1}
+	preset := &Preset{ID: "task-tests", Tools: []string{"TaskCreate", "TaskUpdate", "TaskComplete", "file_read", "file_write"}, PermissionMode: tools.PermBalanced, MaxIterations: 1}
 	modelRef := MakeModelRef("p", "m")
 	_, original, done, err := engine.RunWithPresetAndOptions(ctx, conversation.ID, "创建结果并逐项核验", modelRef, preset, RunOptions{TaskAutoContinue: true})
 	if err != nil {
@@ -208,7 +225,7 @@ func TestTaskContinuationUsesDurableFactsAndDoesNotReplayFileWrite(t *testing.T)
 	if err := os.WriteFile(path, []byte("external change"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	preset.MaxIterations = 3
+	preset.MaxIterations = 4
 	options := RunOptions{TaskContinuation: &RunTaskContinuation{TaskID: view.Task.ID, RequestID: "continue-once", ExpectedRevision: view.Task.Revision}}
 	_, continued, continuedDone, err := engine.RunWithPresetAndOptions(ctx, conversation.ID, "继续剩余事项", modelRef, preset, options)
 	if err != nil || continuedDone == nil || continued.RunID == original.RunID {
@@ -218,7 +235,7 @@ func TestTaskContinuationUsesDurableFactsAndDoesNotReplayFileWrite(t *testing.T)
 	if err != nil || duplicateDone != nil || duplicate.RunID != continued.RunID {
 		t.Fatalf("duplicate start mismatch: %+v, %v", duplicate, err)
 	}
-	if result := wait(continuedDone); result.Status != storage.StatusDone || result.Err != nil {
+	if result := wait(continuedDone); result.Status != storage.StatusDone || result.Err != nil || result.StopReason == storage.RunStopScopeChanged {
 		t.Fatalf("continuation result = %+v", result)
 	}
 	after, err := taskRepo.GetView(ctx, conversation.ID, view.Task.ID)
