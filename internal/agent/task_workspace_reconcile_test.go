@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -180,7 +181,7 @@ func TestInspectTaskWorkspaceReconcilesFileDeletion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(inspection.Changes) != 1 || inspection.Changes[0].Kind != "file_deleted" || inspection.Changes[0].Path != "receipt.txt" || inspection.Changes[0].OperationID != operation.ID {
+	if len(inspection.Changes) != 2 || inspection.Changes[0].Kind != "file_deleted" || inspection.Changes[0].Path != "receipt.txt" || inspection.Changes[0].OperationID != operation.ID || inspection.Changes[1].Kind != "worktree" {
 		t.Fatalf("changes = %+v", inspection.Changes)
 	}
 	if len(inspection.StaleOperationIDs) != 1 || inspection.StaleOperationIDs[0] != operation.ID {
@@ -283,4 +284,98 @@ func TestInspectTaskWorkspaceHandlesMissingCheckpointByWorkspaceMode(t *testing.
 			t.Fatalf("bound task without checkpoint error = %v", err)
 		}
 	})
+}
+
+func TestInspectTaskWorkspaceHonorsCanceledContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	workspace := t.TempDir()
+	path := filepath.Join(workspace, "receipt.txt")
+	if err := os.WriteFile(path, []byte("known result"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest, err := taskFileDigest(file)
+	_ = file.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	evidence, err := json.Marshal(tools.EffectEvidence{Path: "receipt.txt", SHA256: digest})
+	if err != nil {
+		t.Fatal(err)
+	}
+	operation := storage.TaskOperation{ID: "operation", Status: storage.TaskOperationSucceeded, Evidence: string(evidence)}
+	identity, err := TaskWorkspaceIdentity(workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	facts := &storage.TaskResumeFacts{
+		Task:       &storage.ConversationTask{WorkspaceIdentity: identity},
+		Checkpoint: &storage.TaskCheckpoint{OperationIDs: []string{operation.ID}},
+		Operations: []storage.TaskOperation{operation},
+	}
+	if _, err := (&Engine{}).inspectTaskWorkspace(ctx, "", workspace, facts); !errors.Is(err, context.Canceled) {
+		t.Fatalf("workspace inspection cancellation error = %v", err)
+	}
+	root, err := os.OpenRoot(workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	if _, _, err := inspectTaskFile(ctx, root, "receipt.txt", digest); !errors.Is(err, context.Canceled) {
+		t.Fatalf("file inspection cancellation error = %v", err)
+	}
+}
+
+func TestUniqueTaskWorkspaceChangesPreservesAuditDetails(t *testing.T) {
+	changes := []storage.TaskWorkspaceChange{
+		{Kind: "file_modified", Path: "Receipt.txt", BeforeHash: "generic", AfterHash: "generic"},
+		{Kind: "file_modified", Path: "Receipt.txt", OperationID: "operation", BeforeHash: "before", AfterHash: "after"},
+		{Kind: "worktree", Path: "Receipt.txt"},
+		{Kind: "index", Path: "Receipt.txt"},
+		{Kind: "untracked", Path: "Receipt.txt"},
+		{Kind: "worktree", Path: "Receipt.txt"},
+	}
+	got := uniqueTaskWorkspaceChanges(changes)
+	if len(got) != 4 {
+		t.Fatalf("changes = %+v, want 4 distinct audit entries", got)
+	}
+	if got[0].Kind != "file_modified" || got[0].OperationID != "operation" || got[0].BeforeHash != "before" || got[0].AfterHash != "after" {
+		t.Fatalf("evidence-backed change lost precedence: %+v", got[0])
+	}
+}
+
+func TestUniqueTaskWorkspaceChangesRespectsPlatformCaseSensitivity(t *testing.T) {
+	changes := []storage.TaskWorkspaceChange{
+		{Kind: "worktree", Path: "Receipt.txt"},
+		{Kind: "worktree", Path: "receipt.txt"},
+	}
+	got := uniqueTaskWorkspaceChanges(changes)
+	want := 2
+	if runtime.GOOS == "windows" {
+		want = 1
+	}
+	if len(got) != want {
+		t.Fatalf("case-distinct changes = %d, want %d on %s", len(got), want, runtime.GOOS)
+	}
+}
+
+func TestInspectTaskFilePreservesFilesystemErrorChain(t *testing.T) {
+	workspace := t.TempDir()
+	root, err := os.OpenRoot(workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	_, _, err = inspectTaskFile(context.Background(), root, "receipt\x00.txt", strings.Repeat("a", 64))
+	if !errors.Is(err, errTaskScopeChanged) {
+		t.Fatalf("filesystem error lost scope classification: %v", err)
+	}
+	var pathErr *os.PathError
+	if !errors.As(err, &pathErr) {
+		t.Fatalf("filesystem error chain was not preserved: %v", err)
+	}
 }

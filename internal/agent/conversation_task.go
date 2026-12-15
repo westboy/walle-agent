@@ -445,17 +445,6 @@ func (e *Engine) buildTaskCheckpoint(ctx context.Context, workspace, conversatio
 	return checkpoint, err
 }
 
-func verifyTaskBaseline(ctx context.Context, workspace string, checkpoint *storage.TaskCheckpoint, operations []storage.TaskOperation) error {
-	if checkpoint == nil || checkpoint.BaselineDigest == "" {
-		return nil
-	}
-	actual, err := taskBaselineDigest(ctx, workspace, checkpoint.OperationIDs, operations)
-	if err != nil || actual != checkpoint.BaselineDigest {
-		return fmt.Errorf("%w: Git 或已保存结果的文件有改动", errTaskScopeChanged)
-	}
-	return nil
-}
-
 func captureTaskBaseline(ctx context.Context, workspace string, operationIDs []string, operations []storage.TaskOperation) (*plan.Baseline, string, string, error) {
 	if workspace == "" {
 		return nil, "", "", errTaskScopeChanged

@@ -49,7 +49,7 @@ func (r *ConversationTaskRepo) ReconcileWorkspace(ctx context.Context, input Rec
 	if r.taskPolicy.Reconciliation == nil {
 		return nil, ErrTaskPolicyRequired
 	}
-	if input.ConversationID == "" || input.TaskID == "" || input.SourceRunID == "" || len(input.Changes) > 128 || len(input.StaleOperationIDs) > 128 {
+	if input.ConversationID == "" || input.TaskID == "" || input.SourceRunID == "" {
 		return nil, ErrTaskConflict
 	}
 	for _, change := range input.Changes {

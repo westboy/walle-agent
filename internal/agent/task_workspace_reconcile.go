@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
-	"strings"
 
 	"walle-agent/internal/plan"
 	"walle-agent/internal/storage"
@@ -23,17 +22,26 @@ type taskWorkspaceInspection struct {
 
 func (e *Engine) inspectTaskWorkspace(ctx context.Context, conversationID, workspace string, facts *storage.TaskResumeFacts) (taskWorkspaceInspection, error) {
 	var result taskWorkspaceInspection
+	if err := ctx.Err(); err != nil {
+		return result, err
+	}
 	if facts == nil || facts.Task == nil {
 		return result, errTaskScopeChanged
 	}
 	if e.resolver != nil {
 		current, err := e.resolver.Resolve(ctx, conversationID)
-		if err != nil || current.ProjectID != facts.Task.ProjectID || current.Mode != facts.Task.WorkspaceMode || current.Path != facts.Task.WorkspacePath {
+		if err != nil {
+			return result, fmt.Errorf("%w: %w", errTaskScopeChanged, err)
+		}
+		if current.ProjectID != facts.Task.ProjectID || current.Mode != facts.Task.WorkspaceMode || current.Path != facts.Task.WorkspacePath {
 			return result, errTaskScopeChanged
 		}
 	}
 	identity, err := TaskWorkspaceIdentity(workspace)
-	if err != nil || identity != facts.Task.WorkspaceIdentity {
+	if err != nil {
+		return result, fmt.Errorf("%w: %w", errTaskScopeChanged, err)
+	}
+	if identity != facts.Task.WorkspaceIdentity {
 		return result, errTaskScopeChanged
 	}
 	if workspace == "" {
@@ -50,11 +58,14 @@ func (e *Engine) inspectTaskWorkspace(ctx context.Context, conversationID, works
 	}
 	root, err := os.OpenRoot(workspace)
 	if err != nil {
-		return result, fmt.Errorf("%w: %v", errTaskScopeChanged, err)
+		return result, fmt.Errorf("%w: %w", errTaskScopeChanged, err)
 	}
 	defer root.Close()
 	seen := make(map[string]bool)
 	for i := len(facts.Operations) - 1; i >= 0; i-- {
+		if err := ctx.Err(); err != nil {
+			return result, err
+		}
 		operation := facts.Operations[i]
 		if operation.EvidenceStale || operation.Status != storage.TaskOperationSucceeded {
 			continue
@@ -80,7 +91,10 @@ func (e *Engine) inspectTaskWorkspace(ctx context.Context, conversationID, works
 	}
 	baseline, digest, baselineJSON, err := captureTaskBaseline(ctx, workspace, facts.Checkpoint.OperationIDs, facts.Operations)
 	if err != nil {
-		return result, fmt.Errorf("%w: %v", errTaskScopeChanged, err)
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return result, ctxErr
+		}
+		return result, fmt.Errorf("%w: %w", errTaskScopeChanged, err)
 	}
 	if facts.Checkpoint.BaselineDigest != "" && facts.Checkpoint.BaselineDigest != digest {
 		if facts.Checkpoint.BaselineJSON == "" {
@@ -103,25 +117,42 @@ func (e *Engine) inspectTaskWorkspace(ctx context.Context, conversationID, works
 }
 
 func inspectTaskFile(ctx context.Context, root *os.Root, path, expected string) (storage.TaskWorkspaceChange, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return storage.TaskWorkspaceChange{}, false, err
+	}
 	before, err := root.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return storage.TaskWorkspaceChange{Kind: "file_deleted", Path: path}, false, nil
 	}
-	if err != nil || !before.Mode().IsRegular() {
+	if err != nil {
+		return storage.TaskWorkspaceChange{}, false, fmt.Errorf("%w: %w", errTaskScopeChanged, err)
+	}
+	if !before.Mode().IsRegular() {
 		return storage.TaskWorkspaceChange{}, false, errTaskScopeChanged
 	}
 	file, err := root.Open(path)
 	if err != nil {
-		return storage.TaskWorkspaceChange{}, false, errTaskScopeChanged
+		return storage.TaskWorkspaceChange{}, false, fmt.Errorf("%w: %w", errTaskScopeChanged, err)
 	}
 	defer file.Close()
+	stop := context.AfterFunc(ctx, func() { _ = file.Close() })
+	defer stop()
 	info, err := file.Stat()
-	if err != nil || !info.Mode().IsRegular() || !os.SameFile(before, info) {
+	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return storage.TaskWorkspaceChange{}, false, ctxErr
+		}
+		return storage.TaskWorkspaceChange{}, false, fmt.Errorf("%w: %w", errTaskScopeChanged, err)
+	}
+	if !info.Mode().IsRegular() || !os.SameFile(before, info) {
 		return storage.TaskWorkspaceChange{}, false, errTaskScopeChanged
 	}
 	actual, err := taskFileDigest(file)
 	if err != nil {
-		return storage.TaskWorkspaceChange{}, false, errTaskScopeChanged
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return storage.TaskWorkspaceChange{}, false, ctxErr
+		}
+		return storage.TaskWorkspaceChange{}, false, fmt.Errorf("%w: %w", errTaskScopeChanged, err)
 	}
 	if actual == expected {
 		return storage.TaskWorkspaceChange{}, true, nil
@@ -138,13 +169,21 @@ func taskBaselineChanges(changes []plan.Change) []storage.TaskWorkspaceChange {
 }
 
 func uniqueTaskWorkspaceChanges(changes []storage.TaskWorkspaceChange) []storage.TaskWorkspaceChange {
+	ordered := make([]storage.TaskWorkspaceChange, 0, len(changes))
+	for _, change := range changes {
+		if change.OperationID != "" {
+			ordered = append(ordered, change)
+		}
+	}
+	for _, change := range changes {
+		if change.OperationID == "" {
+			ordered = append(ordered, change)
+		}
+	}
 	seen := make(map[string]bool)
 	out := make([]storage.TaskWorkspaceChange, 0, len(changes))
-	for _, change := range changes {
-		key := strings.ToLower(change.Kind + "\x00" + change.Path)
-		if change.Path != "" {
-			key = "path:" + strings.ToLower(change.Path)
-		}
+	for _, change := range ordered {
+		key := change.Kind + "\x00" + taskEvidencePathKey(change.Path)
 		if seen[key] {
 			continue
 		}

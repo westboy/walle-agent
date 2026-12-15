@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -387,5 +388,68 @@ func TestReconcileWorkspaceRejectsOlderSourceRunForActiveAttempt(t *testing.T) {
 	operations, err := f.tasks.ListOperations(ctx, f.conv.ID, task.ID)
 	if err != nil || len(operations) != 1 || operations[0].EvidenceStale {
 		t.Fatalf("older source run changed evidence = %+v, %v", operations, err)
+	}
+}
+
+func TestReconcileWorkspaceCommits129Changes(t *testing.T) {
+	f := newTaskRepositoryFixture(t)
+	ctx := context.Background()
+	run := prepareTaskTestRun(t, f, f.input("批量恢复外部变化")).Run
+	changes := make([]TaskWorkspaceChange, 0, 129)
+	staleOperationIDs := make([]string, 0, 129)
+	var taskID string
+	for i := 0; i < 129; i++ {
+		path := fmt.Sprintf("receipt-%03d.txt", i)
+		operation, err := f.items.BeginOperation(ctx, TaskOperationInput{
+			ConversationID: f.conv.ID, RunID: run.ID, OperationKey: "file:" + path,
+			ToolName: "file_write", ToolIdentity: "builtin:file_write", Scope: path,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		evidence := fmt.Sprintf(`{"path":%q,"sha256":%q}`, path, strings.Repeat("a", 64))
+		if err := f.items.FinishOperation(ctx, FinishTaskOperationInput{
+			ConversationID: f.conv.ID, RunID: run.ID, OperationID: operation.ID,
+			Status: TaskOperationSucceeded, Evidence: evidence,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if taskID == "" {
+			taskID = operation.TaskID
+		}
+		changes = append(changes, TaskWorkspaceChange{Kind: "file_modified", Path: path, OperationID: operation.ID})
+		staleOperationIDs = append(staleOperationIDs, operation.ID)
+	}
+	task, err := f.tasks.Get(ctx, f.conv.ID, taskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	updated, err := f.tasks.ReconcileWorkspace(ctx, ReconcileTaskWorkspaceInput{
+		ConversationID: f.conv.ID, TaskID: task.ID, SourceRunID: run.ID,
+		ExpectedActiveRunID: run.ID, ExpectedRevision: task.Revision,
+		Changes: changes, StaleOperationIDs: staleOperationIDs,
+		Checkpoint: TaskCheckpointInput{Step: "workspace_reconciled", Summary: "批量恢复外部变化", OperationIDs: staleOperationIDs[:1]},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.Revision != task.Revision+1 {
+		t.Fatalf("task revision = %d, want %d", updated.Revision, task.Revision+1)
+	}
+	stored, err := f.items.ResumeFacts(ctx, f.conv.ID, run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(stored.Operations) != 129 {
+		t.Fatalf("operations = %d, want 129", len(stored.Operations))
+	}
+	for _, operation := range stored.Operations {
+		if !operation.EvidenceStale {
+			t.Fatalf("operation %s was not marked stale", operation.ID)
+		}
+	}
+	reconciliation, err := f.tasks.GetWorkspaceReconciliation(ctx, f.conv.ID, task.ID, updated.CheckpointID)
+	if err != nil || len(reconciliation.Changes) != 129 {
+		t.Fatalf("reconciliation changes = %d, err = %v", len(reconciliation.Changes), err)
 	}
 }
