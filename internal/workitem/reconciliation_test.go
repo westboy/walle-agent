@@ -21,6 +21,28 @@ func TestDecideTaskWorkspaceReconciliation(t *testing.T) {
 			want: storage.TaskWorkspaceReconciliationDecision{Allowed: true, State: storage.ConversationTaskRunning},
 		},
 		{
+			name: "waiting approval adopts content drift",
+			facts: storage.TaskWorkspaceReconciliationFacts{
+				State: storage.ConversationTaskWaitingApproval, ActiveRunID: "run-new", ExpectedActiveRunID: "run-new",
+				Revision: 8, ExpectedRevision: 8,
+			},
+			want: storage.TaskWorkspaceReconciliationDecision{Allowed: true, State: storage.ConversationTaskWaitingApproval},
+		},
+		{
+			name: "completed task rejected",
+			facts: storage.TaskWorkspaceReconciliationFacts{
+				State: storage.ConversationTaskCompleted, ActiveRunID: "run-new", ExpectedActiveRunID: "run-new",
+				Revision: 8, ExpectedRevision: 8,
+			},
+		},
+		{
+			name: "ended task rejected",
+			facts: storage.TaskWorkspaceReconciliationFacts{
+				State: storage.ConversationTaskEnded, ActiveRunID: "run-new", ExpectedActiveRunID: "run-new",
+				Revision: 8, ExpectedRevision: 8,
+			},
+		},
+		{
 			name: "manual recheck restores ready",
 			facts: storage.TaskWorkspaceReconciliationFacts{
 				State: storage.ConversationTaskNeedsReview, StopReason: storage.RunStopScopeChanged,

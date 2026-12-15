@@ -87,7 +87,8 @@ func testTaskPolicy() TaskPolicy {
 			return decision
 		}
 		if facts.ExpectedActiveRunID != "" {
-			decision.Allowed = facts.ActiveRunID == facts.ExpectedActiveRunID
+			decision.Allowed = facts.ActiveRunID == facts.ExpectedActiveRunID &&
+				(facts.State == ConversationTaskRunning || facts.State == ConversationTaskWaitingApproval)
 			decision.State = facts.State
 			decision.StopReason = facts.StopReason
 			return decision

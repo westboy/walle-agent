@@ -81,6 +81,9 @@ func (r *ConversationTaskRepo) ReconcileWorkspace(ctx context.Context, input Rec
 	if sourceRun.ConversationTaskID != task.ID {
 		return nil, ErrTaskConflict
 	}
+	if input.ExpectedActiveRunID != "" && input.SourceRunID != input.ExpectedActiveRunID {
+		return nil, ErrTaskConflict
+	}
 	unknown, err := taskHasReviewRequiredEffects(ctx, tx, task.ID)
 	if err != nil {
 		return nil, err

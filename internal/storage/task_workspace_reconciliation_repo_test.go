@@ -330,3 +330,59 @@ func TestReconcileWorkspaceRejectsForeignSourceRun(t *testing.T) {
 		t.Fatalf("foreign source run changed task = %+v", stored)
 	}
 }
+
+func TestReconcileWorkspaceRejectsOlderSourceRunForActiveAttempt(t *testing.T) {
+	f := newTaskRepositoryFixture(t)
+	ctx := context.Background()
+	first := prepareTaskTestRun(t, f, f.input("原始工作请求"))
+	item := &WorkItem{ConversationID: f.conv.ID, RunID: first.Run.ID, Subject: "继续处理", Status: WorkItemInProgress}
+	if err := f.items.CreateForExecution(ctx, item); err != nil {
+		t.Fatal(err)
+	}
+	finishTaskTestRun(t, f, first, StatusError, RunStopIterationLimit, false)
+	task, err := f.tasks.Get(ctx, f.conv.ID, item.TaskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resume := f.input("继续当前任务")
+	resume.TaskContinuation = &TaskContinuationInput{TaskID: task.ID, ExpectedRevision: task.Revision, RequestID: "active-reconciliation"}
+	active := prepareTaskTestRun(t, f, resume).Run
+	operation := seedSucceededFileOperation(t, f, active)
+	task, err = f.tasks.Get(ctx, f.conv.ID, operation.TaskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	activeBefore, err := f.runs.Get(ctx, active.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = f.tasks.ReconcileWorkspace(ctx, ReconcileTaskWorkspaceInput{
+		ConversationID: f.conv.ID, TaskID: task.ID, SourceRunID: first.Run.ID,
+		ExpectedActiveRunID: active.ID, ExpectedRevision: task.Revision,
+		Changes:           []TaskWorkspaceChange{{Kind: "file_modified", Path: "receipt.txt", OperationID: operation.ID}},
+		StaleOperationIDs: []string{operation.ID},
+		Checkpoint:        TaskCheckpointInput{Step: "workspace_reconciled", Summary: "已按当前现场重建恢复基线", OperationIDs: []string{operation.ID}},
+	})
+	if !errors.Is(err, ErrTaskConflict) {
+		t.Fatalf("older source run error = %v", err)
+	}
+	stored, err := f.tasks.Get(ctx, f.conv.ID, task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.Revision != task.Revision || stored.CheckpointID != task.CheckpointID {
+		t.Fatalf("older source run changed task = %+v", stored)
+	}
+	activeAfter, err := f.runs.Get(ctx, active.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if activeAfter.CheckpointID != activeBefore.CheckpointID || activeAfter.TaskRevision != activeBefore.TaskRevision {
+		t.Fatalf("older source run advanced active checkpoint = %+v", activeAfter)
+	}
+	operations, err := f.tasks.ListOperations(ctx, f.conv.ID, task.ID)
+	if err != nil || len(operations) != 1 || operations[0].EvidenceStale {
+		t.Fatalf("older source run changed evidence = %+v, %v", operations, err)
+	}
+}
