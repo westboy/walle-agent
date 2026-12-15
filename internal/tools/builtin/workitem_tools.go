@@ -34,8 +34,9 @@ type taskGetInput struct {
 }
 
 type taskCompleteInput struct {
-	Summary  string `json:"summary" jsonschema_description:"明确说明任务已经完成及最终交付结果"`
-	Evidence string `json:"evidence,omitempty" jsonschema_description:"可核验的完成依据，例如验证结果、文件或产物引用"`
+	Summary                string   `json:"summary" jsonschema_description:"明确说明任务已经完成及最终交付结果"`
+	Evidence               string   `json:"evidence,omitempty" jsonschema_description:"可核验的完成依据，例如验证结果、文件或产物引用"`
+	SupersededOperationIDs []string `json:"supersededOperationIds,omitempty" jsonschema_description:"仅列出已被后续成功操作替代的失败命令 ID，在 evidence 中说明替代和验证依据。不可忽略尚未解决的失败或未知结果"`
 }
 
 type taskToolView struct {
@@ -155,7 +156,7 @@ func NewTaskComplete(mgr *workitem.Manager) (tool.InvokableTool, error) {
 				return taskToolFailure(ctx, "任务完成失败：工具缺少 Run 上下文")
 			}
 			completion, err := mgr.Complete(ctx, conversationID, runID, storage.TaskCompletionInput{
-				Summary: in.Summary, Evidence: in.Evidence,
+				Summary: in.Summary, Evidence: in.Evidence, SupersededOperationIDs: in.SupersededOperationIDs,
 			})
 			if err != nil {
 				return taskToolFailure(ctx, fmt.Sprintf("任务完成失败：%v", err))

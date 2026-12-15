@@ -30,7 +30,7 @@ func DecideTaskTerminal(facts storage.TaskTerminalFacts) storage.TaskTerminalDec
 
 func canAdoptTaskAtStop(reason storage.RunStopReason) bool {
 	switch reason {
-	case storage.RunStopIterationLimit, storage.RunStopTemporaryFailure, storage.RunStopUserCancelled,
+	case storage.RunStopIterationLimit, storage.RunStopNoProgress, storage.RunStopTemporaryFailure, storage.RunStopUserCancelled,
 		storage.RunStopInterrupted, storage.RunStopScopeChanged, storage.RunStopUnknownEffect,
 		storage.RunStopAuthorizationExpired, storage.RunStopAuthorizationRevoked:
 		return true

@@ -162,12 +162,12 @@ func TestTaskContinuationUsesDurableFactsAndDoesNotReplayFileWrite(t *testing.T)
 	}
 	preset := &Preset{ID: "task-tests", Tools: []string{"TaskCreate", "TaskUpdate", "TaskComplete", "file_write"}, PermissionMode: tools.PermBalanced, MaxIterations: 1}
 	modelRef := MakeModelRef("p", "m")
-	_, original, done, err := engine.RunWithPresetAndOptions(ctx, conversation.ID, "创建结果并逐项核验", modelRef, preset, RunOptions{})
+	_, original, done, err := engine.RunWithPresetAndOptions(ctx, conversation.ID, "创建结果并逐项核验", modelRef, preset, RunOptions{TaskAutoContinue: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result := wait(done); result.StopReason != storage.RunStopIterationLimit {
-		t.Fatalf("typed iteration stop = %+v", result)
+	if result := wait(done); result.StopReason != storage.RunStopIterationLimit || models != 1 {
+		t.Fatalf("typed iteration stop = %+v, models = %d", result, models)
 	}
 	parts, err := storage.NewMessageRepo(db).ListParts(ctx, original.ID)
 	if err != nil || len(parts) == 0 || parts[len(parts)-1].Type != storage.PartError || parts[len(parts)-1].Content != iterationLimitMessage {
@@ -177,7 +177,8 @@ func TestTaskContinuationUsesDurableFactsAndDoesNotReplayFileWrite(t *testing.T)
 		t.Fatalf("the original file write did not occur: %q, %v", got, err)
 	}
 	tasks, err := taskRepo.List(ctx, conversation.ID)
-	if err != nil || len(tasks) != 1 || tasks[0].State != storage.ConversationTaskReady || tasks[0].LatestRunID != original.RunID {
+	if err != nil || len(tasks) != 1 || tasks[0].State != storage.ConversationTaskReady || tasks[0].LatestRunID != original.RunID ||
+		tasks[0].CheckpointID == "" || tasks[0].StopReason != storage.RunStopIterationLimit {
 		t.Fatalf("task after soft limit = %+v, %v", tasks, err)
 	}
 	view, err := taskRepo.GetView(ctx, conversation.ID, tasks[0].ID)

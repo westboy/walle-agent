@@ -115,10 +115,11 @@ func finishTaskAttempt(policy TaskTerminalPolicy, ctx context.Context, tx *sql.T
 		}
 		if err == nil && strings.TrimSpace(completion.Summary) != "" {
 			facts.CompletionRecorded = true
-			facts.CompletionEvidenceReady, err = taskHasCompletionEvidence(ctx, tx, task)
+			blocker, err := taskCompletionBlocker(ctx, tx, task)
 			if err != nil {
 				return err
 			}
+			facts.CompletionEvidenceReady = blocker == ""
 		}
 	}
 	decision := policy(facts)
@@ -155,23 +156,46 @@ func finishTaskAttempt(policy TaskTerminalPolicy, ctx context.Context, tx *sql.T
 	return err
 }
 
-func taskHasCompletionEvidence(ctx context.Context, q taskQueryer, task *ConversationTask) (bool, error) {
+func taskCompletionBlocker(ctx context.Context, q taskQueryer, task *ConversationTask) (string, error) {
 	items, err := listTaskItems(ctx, q, task.ConversationID, task.ID, task.Revision)
 	if err != nil {
-		return false, err
+		return "", err
 	}
 	for _, item := range items {
 		if item.Status != WorkItemCompleted || item.NeedsReview {
-			return false, nil
+			return "还有未完成或待核验的工作项，请先通过 TaskList 核对", nil
 		}
 	}
-	var unresolved bool
-	err = q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM conversation_task_operations o
+	rows, err := q.QueryContext(ctx, `SELECT o.id, o.tool_name, o.status FROM conversation_task_operations o
 		WHERE o.task_id = ? AND (
+			(o.status IN ('pending','unknown') AND `+taskOperationReviewFilter+`) OR
 			o.status IN ('retry_authorized','verified_not_applied') OR
 			(o.status = 'failed' AND o.accepted_failure = 0 AND o.superseded = 0)
-		) AND NOT EXISTS (SELECT 1 FROM conversation_task_operations next WHERE next.retry_of = o.id))`, task.ID).Scan(&unresolved)
-	return err == nil && !unresolved, err
+		) AND NOT EXISTS (SELECT 1 FROM conversation_task_operations next WHERE next.retry_of = o.id)
+		ORDER BY o.created_at, o.id`, task.ID)
+	if err != nil {
+		return "", err
+	}
+	defer rows.Close()
+	var failed []string
+	for rows.Next() {
+		var id, name string
+		var status TaskOperationStatus
+		if err := rows.Scan(&id, &name, &status); err != nil {
+			return "", err
+		}
+		if name != "shell_exec" || status != TaskOperationFailed {
+			return "仍有未解决的操作，请核对结果，勿重复提交完成或重放操作", nil
+		}
+		failed = append(failed, id)
+	}
+	if err := rows.Err(); err != nil {
+		return "", err
+	}
+	if len(failed) > 0 {
+		return "尚有失败的命令，操作 ID 为 " + strings.Join(failed, ", ") + "。仅在已通过后续操作替代并验证时，重新调用 TaskComplete，在 supersededOperationIds 数组列出已替代的 ID 并在 evidence 中说明依据。否则说明阻塞并停止", nil
+	}
+	return "", nil
 }
 
 func committedOperationIDs(ctx context.Context, q taskQueryer, taskID string) ([]string, error) {

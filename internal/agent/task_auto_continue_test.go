@@ -49,6 +49,7 @@ func (m *autoTaskModel) WithTools([]*schema.ToolInfo) (model.ToolCallingChatMode
 
 type autoTaskHarness struct {
 	engine       *Engine
+	usage        *storage.UsageRepo
 	conversation *storage.Conversation
 	taskRepo     *storage.ConversationTaskRepo
 	runRepo      *storage.RunRepo
@@ -94,7 +95,7 @@ func newAutoTaskHarness(t *testing.T, factory func() func(string, string) (model
 		t.Fatal(err)
 	}
 	h := &autoTaskHarness{
-		conversation: conversation, taskRepo: storage.NewConversationTaskRepo(db, testTaskPolicy()), runRepo: storage.NewRunRepo(db, testTaskPolicy()), bus: bus,
+		conversation: conversation, taskRepo: storage.NewConversationTaskRepo(db, testTaskPolicy()), runRepo: storage.NewRunRepo(db, testTaskPolicy()), bus: bus, usage: storage.NewUsageRepo(db),
 		preset: &Preset{ID: "auto-task", Tools: []string{"TaskCreate", "TaskList", "TaskUpdate", "TaskComplete"}, PermissionMode: tools.PermAuto, MaxIterations: 3},
 	}
 	h.engine = NewEngine(EngineDeps{
@@ -128,17 +129,27 @@ func onlyAutoTask(t *testing.T, h *autoTaskHarness) *storage.ConversationTask {
 	return &tasks[0]
 }
 
-func TestTaskAutoContinueCompletesUnfinishedTask(t *testing.T) {
+func TestTaskAutoContinueCompletesUnfinishedTaskAfterHighUsage(t *testing.T) {
 	var h *autoTaskHarness
 	var factories atomic.Int32
 	h = newAutoTaskHarness(t, func() func(string, string) (model.ToolCallingChatModel, error) {
 		return func(string, string) (model.ToolCallingChatModel, error) {
 			if factories.Add(1) == 1 {
-				return &autoTaskModel{script: func(_ context.Context, turn int) (*schema.Message, error) {
+				return &autoTaskModel{script: func(ctx context.Context, turn int) (*schema.Message, error) {
 					switch turn {
 					case 1:
 						return autoTaskToolCall("create", "TaskCreate", `{"subject":"整理试题"}`), nil
 					case 2:
+						// 已有用量超过原来的两档额度，普通任务仍应续作。
+						run, ok := tools.RunContextFrom(ctx)
+						if !ok {
+							return nil, errors.New("missing run context")
+						}
+						if err := h.usage.Create(ctx, &storage.UsageRecord{
+							RunID: run.RunID, ProviderID: "p", Model: "m", InputTokens: 2_100_000, OutputTokens: 500,
+						}); err != nil {
+							return nil, err
+						}
 						return schema.AssistantMessage("正在整理现有试题。", nil), nil
 					default:
 						return autoTaskToolCall("list", "TaskList", `{}`), nil
@@ -185,6 +196,14 @@ func TestTaskAutoContinueCompletesUnfinishedTask(t *testing.T) {
 		t.Fatalf("runs = %+v, err = %v", runs, err)
 	}
 	first, second := runs[1], runs[0]
+	history, err := h.engine.msgRepo.ListByConversationWithProgress(t.Context(), h.conversation.ID)
+	if err != nil || len(history) != 4 || history[0].AutoContinuation || !history[2].AutoContinuation || history[3].AutoContinuation {
+		t.Fatalf("automatic instruction not distinguished from user input: %+v, %v", history, err)
+	}
+	in, out, err := h.usage.SumByRunIDs(t.Context(), []string{first.ID})
+	if err != nil || in != 2_100_000 || out != 500 {
+		t.Fatalf("metering lost after continuation: %d/%d, %v", in, out, err)
+	}
 	if first.ID != assistant.RunID || first.Status != storage.RunDone || second.ContinuationOfRunID != first.ID {
 		t.Fatalf("automatic continuation chain = %+v, %+v", first, second)
 	}
@@ -193,20 +212,133 @@ func TestTaskAutoContinueCompletesUnfinishedTask(t *testing.T) {
 	}
 }
 
-func TestTaskAutoContinueStopsAtBudget(t *testing.T) {
+func TestTaskAutoContinueStopsAtEinoLimitAfterTransientFailure(t *testing.T) {
 	var factories atomic.Int32
 	h := newAutoTaskHarness(t, func() func(string, string) (model.ToolCallingChatModel, error) {
 		return func(string, string) (model.ToolCallingChatModel, error) {
-			call := factories.Add(1)
+			if factories.Add(1) == 1 {
+				return nil, errors.New("HTTP 503 Service Unavailable")
+			}
 			return &autoTaskModel{script: func(context.Context, int) (*schema.Message, error) {
-				if call == 1 {
-					return autoTaskToolCall("create", "TaskCreate", `{"subject":"有预算边界的工作"}`), nil
-				}
 				return autoTaskToolCall("list", "TaskList", `{}`), nil
 			}}, nil
 		}
 	})
 	h.preset.MaxIterations = 1
+	changes, unsubscribe := h.bus.Subscribe("chat:event")
+	defer unsubscribe()
+	_, first, done, err := h.engine.RunWithPresetAndOptions(t.Context(), h.conversation.ID, "检查工作项", "p::m", h.preset, RunOptions{TaskAutoContinue: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := waitAutoTaskResult(t, done)
+	task := onlyAutoTask(t, h)
+	if factories.Load() != 2 || result.StopReason != storage.RunStopIterationLimit || task.State != storage.ConversationTaskReady || task.LatestRunID == first.RunID {
+		t.Fatalf("factories = %d, result = %+v, task = %+v", factories.Load(), result, task)
+	}
+	unsubscribe()
+	for value := range changes {
+		event := value.(events.StreamEvent)
+		if event.Type == events.EventError && event.RunID == task.LatestRunID {
+			payload := event.Payload.(events.ErrorPayload)
+			if payload.Retryable || payload.FailureCode != string(storage.RunFailureIterationLimit) {
+				t.Fatalf("iteration stop must not advertise a retry: %+v", payload)
+			}
+			return
+		}
+	}
+	t.Fatal("no terminal event for the second run")
+}
+
+func TestTaskAutoContinueStopsWhenChecklistIsDoneWithoutReceipt(t *testing.T) {
+	t.Run("missing", func(t *testing.T) { checkTaskFinalization(t, false, false) })
+	t.Run("rejected", func(t *testing.T) { checkTaskFinalization(t, true, false) })
+	t.Run("explicit replacement", func(t *testing.T) { checkTaskFinalization(t, true, true) })
+}
+
+func checkTaskFinalization(t *testing.T, failedCommand, resolved bool) {
+	t.Helper()
+	var h *autoTaskHarness
+	var factories atomic.Int32
+	var failedID string
+	h = newAutoTaskHarness(t, func() func(string, string) (model.ToolCallingChatModel, error) {
+		return func(string, string) (model.ToolCallingChatModel, error) {
+			attempt := factories.Add(1)
+			return &autoTaskModel{script: func(ctx context.Context, turn int) (*schema.Message, error) {
+				if attempt == 1 {
+					switch turn {
+					case 1:
+						return autoTaskToolCall("create", "TaskCreate", `{"subject":"生成 README.v2.md"}`), nil
+					case 2:
+						run, _ := tools.RunContextFrom(ctx)
+						if failedCommand {
+							for _, status := range []storage.TaskOperationStatus{storage.TaskOperationFailed, storage.TaskOperationSucceeded} {
+								op, err := h.engine.workTasks.BeginOperation(ctx, storage.TaskOperationInput{
+									ConversationID: run.ConversationID, RunID: run.RunID, OperationKey: string(status),
+									ToolName: "shell_exec", ToolIdentity: "builtin:shell_exec",
+								})
+								if err != nil {
+									return nil, err
+								}
+								if status == storage.TaskOperationFailed {
+									failedID = op.ID
+								}
+								err = h.engine.workTasks.FinishOperation(ctx, storage.FinishTaskOperationInput{
+									ConversationID: run.ConversationID, RunID: run.RunID, OperationID: op.ID, Status: status, Evidence: string(status),
+								})
+								if err != nil {
+									return nil, err
+								}
+							}
+						}
+						items, err := h.engine.workTasks.List(ctx, run.RunID)
+						if err != nil || len(items) != 1 {
+							return nil, errors.New("missing checklist")
+						}
+						return autoTaskToolCall("update", "TaskUpdate", `{"taskId":"`+items[0].ID+`","status":"completed"}`), nil
+					case 3:
+						if failedCommand {
+							return autoTaskToolCall("finish", "TaskComplete", `{"summary":"文件已生成"}`), nil
+						}
+					case 4:
+						if resolved {
+							return autoTaskToolCall("resolve", "TaskComplete", `{"summary":"文件已生成","evidence":"改用本地检查确认链接有效","supersededOperationIds":["`+failedID+`"]}`), nil
+						}
+					}
+				}
+				return schema.AssistantMessage("文件已生成，工作项已完成。", nil), nil
+			}}, nil
+		}
+	})
+	h.preset.MaxIterations = 5
+	_, first, done, err := h.engine.RunWithPresetAndOptions(t.Context(), h.conversation.ID, "生成文档", "p::m", h.preset, RunOptions{TaskAutoContinue: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := waitAutoTaskResult(t, done)
+	task := onlyAutoTask(t, h)
+	want := storage.ConversationTaskReady
+	if resolved {
+		want = storage.ConversationTaskCompleted
+	}
+	if result.Status != storage.StatusDone || factories.Load() != 1 || task.State != want || task.LatestRunID != first.RunID {
+		t.Fatalf("runs=%d state=%s result=%+v", factories.Load(), task.State, result)
+	}
+}
+
+func TestTaskAutoContinueStopsAtBudget(t *testing.T) {
+	var factories atomic.Int32
+	h := newAutoTaskHarness(t, func() func(string, string) (model.ToolCallingChatModel, error) {
+		return func(string, string) (model.ToolCallingChatModel, error) {
+			factories.Add(1)
+			return &autoTaskModel{script: func(_ context.Context, turn int) (*schema.Message, error) {
+				if turn == 1 {
+					return autoTaskToolCall("create", "TaskCreate", `{"subject":"有预算边界的工作"}`), nil
+				}
+				return schema.AssistantMessage("仍有待完成的工作。", nil), nil
+			}}, nil
+		}
+	})
 	_, _, done, err := h.engine.RunWithPresetAndOptions(context.Background(), h.conversation.ID, "持续整理", MakeModelRef("p", "m"), h.preset, RunOptions{TaskAutoContinue: true})
 	if err != nil {
 		t.Fatal(err)

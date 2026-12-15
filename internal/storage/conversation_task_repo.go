@@ -33,7 +33,6 @@ const (
 	ConversationTaskSourceLegacy = "legacy"
 
 	DefaultTaskMaxTurns      = 10
-	DefaultTaskMaxTokens     = 200000
 	DefaultTaskMaxDurationMs = 30 * 60 * 1000
 )
 
@@ -42,6 +41,7 @@ type RunStopReason string
 
 const (
 	RunStopIterationLimit       RunStopReason = "iteration_limit"
+	RunStopNoProgress           RunStopReason = "no_progress"
 	RunStopTemporaryFailure     RunStopReason = "temporary_failure"
 	RunStopUserCancelled        RunStopReason = "user_cancelled"
 	RunStopInterrupted          RunStopReason = "interrupted"
@@ -69,7 +69,7 @@ type ConversationTask struct {
 	State                                                  ConversationTaskState
 	StopReason                                             RunStopReason
 	Revision                                               int64
-	MaxTurns, MaxTokens                                    int
+	MaxTurns                                               int
 	MaxDurationMs                                          int64
 	CreatedAt, UpdatedAt                                   time.Time
 }
@@ -108,7 +108,7 @@ const conversationTaskColumns = `t.id, t.conversation_id, COALESCE(t.project_id,
 		WHEN 'cancelled' THEN 'ended' WHEN 'failed' THEN 'ended' ELSE t.state END
 		FROM goals g WHERE g.id = t.source_id AND g.conversation_id = t.conversation_id),t.state)
 	ELSE t.state END, t.stop_reason,
-	t.revision, t.max_turns, t.max_tokens, t.max_duration_ms, t.created_at, t.updated_at`
+	t.revision, t.max_turns, t.max_duration_ms, t.created_at, t.updated_at`
 
 type taskQueryer interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
@@ -124,7 +124,7 @@ func scanConversationTask(row interface{ Scan(...any) error }) (*ConversationTas
 	err := row.Scan(&task.ID, &task.ConversationID, &task.ProjectID, &task.WorkspacePath, &task.WorkspaceMode, &task.WorkspaceIdentity,
 		&task.OriginalMessageID, &task.OriginalRunID, &task.OriginalRequest, &task.Title, &task.Objective, &task.CompletionCriteria,
 		&task.Source, &task.SourceID, &task.ActiveRunID, &task.LatestRunID, &task.CheckpointID, &task.State, &task.StopReason,
-		&task.Revision, &task.MaxTurns, &task.MaxTokens, &task.MaxDurationMs, &task.CreatedAt, &task.UpdatedAt)
+		&task.Revision, &task.MaxTurns, &task.MaxDurationMs, &task.CreatedAt, &task.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -221,20 +221,32 @@ func (r *ConversationTaskRepo) MarkScopeChanged(ctx context.Context, conversatio
 	return commitTask(ctx, tx, taskID)
 }
 
-// TaskBudgetUsage is computed from durable Run and metering facts.
+// TaskBudgetUsage 只包含自动续作需要的执行次数和活动时长。
 type TaskBudgetUsage struct {
-	Runs   int
-	Tokens int
+	Runs       int
+	ActiveTime time.Duration
 }
 
-// BudgetUsage returns the number of task Runs and their metered token total.
+// BudgetUsage 按 Run 统计活动时长，排除两次执行之间的等待。
 func (r *ConversationTaskRepo) BudgetUsage(ctx context.Context, conversationID, taskID string) (TaskBudgetUsage, error) {
 	var usage TaskBudgetUsage
-	err := r.db.QueryRowContext(ctx, `SELECT COUNT(DISTINCT r.id),
-		COALESCE(SUM(COALESCE(l.input_tokens,0) + COALESCE(l.output_tokens,0)),0)
-		FROM runs r LEFT JOIN metered_usage_ledger l ON l.run_id = r.id
-		WHERE r.conversation_id = ? AND r.conversation_task_id = ?`, conversationID, taskID).Scan(&usage.Runs, &usage.Tokens)
-	return usage, err
+	rows, err := r.db.QueryContext(ctx, `SELECT claimed_at, finished_at FROM runs
+		WHERE conversation_id = ? AND conversation_task_id = ?`, conversationID, taskID)
+	if err != nil {
+		return usage, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var start, end sql.NullTime
+		if err := rows.Scan(&start, &end); err != nil {
+			return TaskBudgetUsage{}, err
+		}
+		usage.Runs++
+		if start.Valid && end.Valid && end.Time.After(start.Time) {
+			usage.ActiveTime += end.Time.Sub(start.Time)
+		}
+	}
+	return usage, rows.Err()
 }
 
 func commitTask(ctx context.Context, tx *sql.Tx, taskID string) (*ConversationTask, error) {

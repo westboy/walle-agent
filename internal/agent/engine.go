@@ -323,7 +323,6 @@ type RunOptions struct {
 	AllowTitleSummary  bool // 仅桌面普通发送可按用户设置概括首轮对话。
 	AttachmentIDs      []string
 	attachment         *attachmentTurn
-	taskTokenBudget    *goalTokenBudget
 	taskDeadline       time.Time
 	GoalID             string
 	ScheduleTaskID     string
@@ -1135,7 +1134,9 @@ func (e *Engine) runADK(
 		case stopReason == storage.RunStopBudgetExhausted:
 			code, notice, retryable = string(failureCode), errGoalTokenBudget.Error(), false
 		case stopReason == storage.RunStopIterationLimit:
-			code, notice, retryable = "iteration_limit", iterationLimitMessage, true
+			code, notice, retryable = string(failureCode), iterationLimitMessage, false
+		case stopReason == storage.RunStopNoProgress:
+			code, notice, retryable = string(failureCode), errNoProgress.Error(), false
 		case errors.Is(err, tools.ErrConversationProgress):
 			code, notice = "conversation_progress", tools.ErrConversationProgress.Error()
 		case options.fullAccess != nil && (code == "run_error" || code == "provider_error"):
@@ -1256,7 +1257,7 @@ func (e *Engine) runADK(
 		return fail("provider_error", "model.open", err)
 	}
 	limits := e.modelLimits(providerID, modelID)
-	if budget := options.requestBudget(); budget != nil {
+	if budget := options.tokenBudget; budget != nil {
 		cm = &goalBudgetModel{ToolCallingChatModel: cm, budget: budget, limits: limits}
 	}
 
@@ -1296,6 +1297,10 @@ func (e *Engine) runADK(
 	handlers, err := e.contextHandlers(ctx, MakeModelRef(providerID, modelID), cm, limits, options)
 	if err != nil {
 		return fail("agent_error", "agent.prepare", err)
+	}
+	if (source == storage.RunSourceChat || source == storage.RunSourceGoal) && !options.PlanMode && options.fullAccess == nil {
+		// 在 Eino 清理旧工具结果之前观察本轮最后一个完整批次。
+		handlers = append([]adk.ChatModelAgentMiddleware{&toolLoopGuard{}}, handlers...)
 	}
 	stream.allowed = make(map[string]bool, len(runTools.allowedTools))
 	for name := range runTools.allowedTools {

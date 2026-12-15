@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -12,8 +13,9 @@ import (
 
 // TaskCompletionInput is the explicit completion candidate produced inside an admitted Run.
 type TaskCompletionInput struct {
-	Summary  string
-	Evidence string
+	Summary                string
+	Evidence               string
+	SupersededOperationIDs []string
 }
 
 // TaskCompletion is durable evidence that the model explicitly declared the task complete.
@@ -49,24 +51,34 @@ func (r *WorkItemRepo) RecordCompletion(ctx context.Context, conversationID, run
 	if task.State == ConversationTaskNeedsReview {
 		return nil, ErrTaskNeedsReview
 	}
-	ready, err := taskHasCompletionEvidence(ctx, tx, task)
+	existing, err := getTaskCompletion(ctx, tx, task.ID, runID)
+	if err != nil && !errors.Is(err, ErrNotFound) {
+		return nil, err
+	}
+	now := time.Now().UTC()
+	if existing == nil && len(input.SupersededOperationIDs) != 0 {
+		if evidence == "" || task.Source != ConversationTaskSourceChat && task.Source != ConversationTaskSourceLegacy {
+			return nil, fmt.Errorf("需要在 evidence 中说明本次普通任务的替代操作和验证结果: %w", ErrTaskConflict)
+		}
+		for _, id := range input.SupersededOperationIDs {
+			if err := supersedeFailedCommand(ctx, tx, task, id, evidence, now); err != nil {
+				return nil, err
+			}
+		}
+	}
+	blocker, err := taskCompletionBlocker(ctx, tx, task)
 	if err != nil {
 		return nil, err
 	}
-	if !ready {
-		return nil, ErrTaskConflict
+	if blocker != "" {
+		return nil, fmt.Errorf("%w。%s", ErrTaskConflict, blocker)
 	}
-	existing, err := getTaskCompletion(ctx, tx, task.ID, runID)
-	if err == nil {
+	if existing != nil {
 		if existing.Summary != summary || existing.Evidence != evidence {
 			return nil, ErrTaskConflict
 		}
 		return existing, tx.Commit()
 	}
-	if !errors.Is(err, ErrNotFound) {
-		return nil, err
-	}
-	now := time.Now().UTC()
 	completion := &TaskCompletion{ID: uuid.NewString(), TaskID: task.ID, RunID: runID, Summary: summary, Evidence: evidence, CreatedAt: now}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO conversation_task_completions
 		(id,task_id,run_id,summary,evidence,created_at) VALUES (?,?,?,?,?,?)`, completion.ID, completion.TaskID, completion.RunID,
@@ -82,6 +94,25 @@ func (r *WorkItemRepo) RecordCompletion(ctx context.Context, conversationID, run
 		return nil, err
 	}
 	return completion, tx.Commit()
+}
+
+// 只结算明确指定且已有后续成功回执的失败命令。保留原始退出码，随完成证据一起提交或回滚。
+func supersedeFailedCommand(ctx context.Context, tx *sql.Tx, task *ConversationTask, id, evidence string, now time.Time) error {
+	res, err := tx.ExecContext(ctx, `UPDATE conversation_task_operations AS failed
+		SET superseded=1, updated_at=? WHERE id=? AND task_id=? AND tool_name='shell_exec'
+		AND status='failed' AND accepted_failure=0 AND superseded=0
+		AND EXISTS (SELECT 1 FROM conversation_task_operations later WHERE later.task_id=failed.task_id
+			AND later.tool_name='shell_exec' AND later.status='succeeded' AND later.rowid>failed.rowid)`, now, id, task.ID)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		return fmt.Errorf("%w。只能替代当前任务中已有后续成功命令回执的失败命令", ErrTaskConflict)
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO conversation_task_operation_resolutions
+		(operation_id,task_revision,decision,evidence,created_at) VALUES (?,?,?,?,?)`,
+		id, task.Revision+1, TaskOperationSuperseded, "TaskComplete: "+evidence, now)
+	return err
 }
 
 // GetCompletion returns the explicit completion candidate for one task and Run.

@@ -10,7 +10,7 @@
   "tools": ["*"],
   "permissionMode": "balanced",
   "skills": [],
-  "maxIterations": 25,
+  "maxIterations": 100,
   "builtin": true,
   "selectable": true,
   "order": 10

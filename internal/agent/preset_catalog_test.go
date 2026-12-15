@@ -87,8 +87,12 @@ func TestResolvePresetPrefersEmbeddedAndSupportsLegacy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if embedded.Name != "标准" || embedded.PermissionMode != tools.PermBalanced || embedded.MaxIterations != 25 {
+	if embedded.Name != "标准" || embedded.PermissionMode != tools.PermBalanced || embedded.MaxIterations != 100 {
 		t.Fatalf("stored preset shadowed embedded definition: %+v", embedded)
+	}
+	auto, err := engine.ResolvePreset(context.Background(), "auto", "")
+	if err != nil || auto.MaxIterations != 100 {
+		t.Fatalf("auto preset = %+v, %v", auto, err)
 	}
 
 	old, err := engine.ResolvePreset(context.Background(), legacy.ID, "")

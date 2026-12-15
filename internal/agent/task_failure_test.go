@@ -3,11 +3,27 @@ package agent
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 
 	"walle-agent/internal/storage"
 	"walle-agent/internal/tools"
+
+	"github.com/cloudwego/eino/adk"
+	"github.com/cloudwego/eino/compose"
 )
+
+func TestClassifyTaskFailureUsesEinoSentinels(t *testing.T) {
+	for _, limit := range []error{adk.ErrExceedMaxIterations, compose.ErrExceedMaxSteps} {
+		stop, code := classifyTaskFailure("run_error", fmt.Errorf("agent: %w", limit), false)
+		if stop != storage.RunStopIterationLimit || code != storage.RunFailureIterationLimit {
+			t.Fatalf("classify %v = %s/%s", limit, stop, code)
+		}
+		if stop, _ := classifyTaskFailure("run_error", errors.New(limit.Error()), false); stop == storage.RunStopIterationLimit {
+			t.Fatalf("classified by text alone: %s", limit)
+		}
+	}
+}
 
 func TestClassifyTaskFailureSeparatesGoalBudgetFromProviderTimeout(t *testing.T) {
 	stop, code := classifyTaskFailure("provider_error", context.DeadlineExceeded, true)

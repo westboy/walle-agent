@@ -6,49 +6,58 @@ import (
 	"walle-agent/internal/storage"
 )
 
-// TaskAutoContinueDecision reports whether Harness may start another ordinary task
-// Run, or whether the task's internal execution budget is exhausted.
-func TaskAutoContinueDecision(task *storage.ConversationTask, lastRun *storage.Run, usage storage.TaskBudgetUsage, now time.Time) (continueTask, budgetExhausted bool) {
+// TaskContinuationDecision 的零值表示保留当前任务，等待显式操作。
+type TaskContinuationDecision struct {
+	Continue, BudgetExhausted bool
+	RemainingTime             time.Duration
+}
+
+// TaskAutoContinueDecision 先判断本轮能否自动续作，再计算新 Run 可用的剩余预算。
+func TaskAutoContinueDecision(task *storage.ConversationTask, lastRun *storage.Run, items []storage.WorkItem, usage storage.TaskBudgetUsage) TaskContinuationDecision {
 	if task == nil || lastRun == nil || lastRun.ConversationTaskID != task.ID || task.LatestRunID != lastRun.ID {
-		return false, false
+		return TaskContinuationDecision{}
 	}
 	if task.Source != storage.ConversationTaskSourceChat && task.Source != storage.ConversationTaskSourceLegacy {
-		return false, false
+		return TaskContinuationDecision{}
 	}
 	if task.State != storage.ConversationTaskReady || task.ActiveRunID != "" {
-		return false, false
+		return TaskContinuationDecision{}
 	}
 	if lastRun.StopReason == storage.RunStopBudgetExhausted {
-		return false, true
+		return TaskContinuationDecision{BudgetExhausted: true}
 	}
-	if !taskAttemptMayAutoContinue(lastRun) {
-		return false, false
+	if !taskAttemptMayAutoContinue(lastRun, items) {
+		return TaskContinuationDecision{}
 	}
 
-	maxTurns, maxTokens, maxDurationMs := task.MaxTurns, task.MaxTokens, task.MaxDurationMs
+	maxTurns, maxDurationMs := task.MaxTurns, task.MaxDurationMs
 	if maxTurns <= 0 {
 		maxTurns = storage.DefaultTaskMaxTurns
-	}
-	if maxTokens <= 0 {
-		maxTokens = storage.DefaultTaskMaxTokens
 	}
 	if maxDurationMs <= 0 {
 		maxDurationMs = storage.DefaultTaskMaxDurationMs
 	}
-	if usage.Runs >= maxTurns || usage.Tokens >= maxTokens || !now.Before(task.CreatedAt.Add(time.Duration(maxDurationMs)*time.Millisecond)) {
-		return false, true
+	duration := time.Duration(maxDurationMs) * time.Millisecond
+	if usage.Runs >= maxTurns || usage.ActiveTime >= duration {
+		return TaskContinuationDecision{BudgetExhausted: true}
 	}
-	return true, false
+	return TaskContinuationDecision{Continue: true, RemainingTime: duration - usage.ActiveTime}
 }
 
-func taskAttemptMayAutoContinue(run *storage.Run) bool {
+func taskAttemptMayAutoContinue(run *storage.Run, items []storage.WorkItem) bool {
 	switch run.Status {
 	case storage.RunDone:
-		return true
-	case storage.RunFailed:
-		if run.StopReason == storage.RunStopIterationLimit {
-			return true
+		// ready 也可能只缺完成回执。只有清单上还有工作，且本轮推进了清单，才自动续作。
+		var remaining, advanced bool
+		for _, item := range items {
+			if item.NeedsReview {
+				return false
+			}
+			remaining = remaining || item.Status == storage.WorkItemPending || item.Status == storage.WorkItemInProgress
+			advanced = advanced || item.CreatedByRunID == run.ID || (item.UpdatedByRunID == run.ID && item.Status == storage.WorkItemCompleted)
 		}
+		return run.StopReason == "" && remaining && advanced
+	case storage.RunFailed:
 		if run.StopReason != storage.RunStopTemporaryFailure {
 			return false
 		}

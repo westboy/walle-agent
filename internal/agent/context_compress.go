@@ -73,7 +73,7 @@ var (
 )
 
 // 单次请求的上下文窗口和独立输入上限，零值表示供应商未提供该限制。
-type modelLimits struct{ window, input int }
+type modelLimits struct{ window, input, output int }
 
 func (l modelLimits) fits(tokens int) bool {
 	return (l.window <= 0 || tokens < l.window) && (l.input <= 0 || tokens <= l.input)
@@ -157,21 +157,14 @@ func (e *Engine) contextHandlers(ctx context.Context, ref string, cm model.ToolC
 	if err != nil {
 		return nil, err
 	}
-	// 固定模型与带预算的调用复用原实例，摘要同时受端点授权、Token 和取消约束。
-	if options.PinModel || cfg.SummarizeModel == "" || options.requestBudget() != nil {
+	// 固定模型和 Goal 复用原实例，摘要沿用端点授权并计入目标用量。
+	if options.PinModel || cfg.SummarizeModel == "" || options.tokenBudget != nil {
 		cfg.SummarizeModel = ref
 	} else if cfg.SummarizeModel != ref {
 		cm = nil
 	}
 	setUsageCompression(ctx, "not_needed")
 	return []adk.ChatModelAgentMiddleware{reduce, &historyPolicy{engine: e, cfg: cfg, model: cm, limits: limits, threshold: threshold}}, nil
-}
-
-func (o RunOptions) requestBudget() *goalTokenBudget {
-	if o.tokenBudget != nil {
-		return o.tokenBudget
-	}
-	return o.taskTokenBudget
 }
 
 type historyPolicy struct {

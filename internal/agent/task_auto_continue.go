@@ -13,7 +13,7 @@ import (
 )
 
 func taskBudgetDeadlineActive(options RunOptions, ctx context.Context) bool {
-	return options.tokenBudget != nil || (!options.taskDeadline.IsZero() && errors.Is(ctx.Err(), context.DeadlineExceeded))
+	return (options.tokenBudget != nil || !options.taskDeadline.IsZero()) && errors.Is(ctx.Err(), context.DeadlineExceeded)
 }
 
 func (e *Engine) prepareTaskAutoContinuation(ctx context.Context, current *PreparedRun) (*PreparedRun, error) {
@@ -34,19 +34,26 @@ func (e *Engine) prepareTaskAutoContinuation(ctx context.Context, current *Prepa
 		}
 		return nil, err
 	}
+	var items []storage.WorkItem
+	if run.Status == storage.RunDone && task.State == storage.ConversationTaskReady {
+		items, err = e.taskRepo.ListItems(ctx, task.ConversationID, task.ID)
+		if err != nil {
+			return nil, err
+		}
+	}
 	usage, err := e.taskRepo.BudgetUsage(ctx, task.ConversationID, task.ID)
 	if err != nil {
 		return nil, err
 	}
-	continueTask, budgetExhausted := workitem.TaskAutoContinueDecision(task, run, usage, time.Now())
-	if budgetExhausted {
+	decision := workitem.TaskAutoContinueDecision(task, run, items, usage)
+	if decision.BudgetExhausted {
 		ended, endErr := e.taskRepo.EndWithReason(ctx, task.ConversationID, task.ID, task.Revision, storage.RunStopBudgetExhausted)
 		if endErr == nil {
 			e.publishConversationTask(ended, "", "")
 		}
 		return nil, endErr
 	}
-	if !continueTask {
+	if !decision.Continue {
 		e.publishConversationTask(task, "", "")
 		return nil, nil
 	}
@@ -64,14 +71,6 @@ func (e *Engine) prepareTaskAutoContinuation(ctx context.Context, current *Prepa
 		}
 	}
 
-	maxTokens := task.MaxTokens
-	if maxTokens <= 0 {
-		maxTokens = storage.DefaultTaskMaxTokens
-	}
-	maxDurationMs := task.MaxDurationMs
-	if maxDurationMs <= 0 {
-		maxDurationMs = storage.DefaultTaskMaxDurationMs
-	}
 	nextOptions := current.Options
 	// 续作是新一轮，不继承用户仅为上一轮选中的附件或临时端点信息。
 	nextOptions.AttachmentIDs = nil
@@ -84,8 +83,7 @@ func (e *Engine) prepareTaskAutoContinuation(ctx context.Context, current *Prepa
 	nextOptions.Source = storage.RunSourceChat
 	nextOptions.fullAccess = nil
 	nextOptions.tokenBudget = nil
-	nextOptions.taskTokenBudget = &goalTokenBudget{limit: maxTokens - usage.Tokens}
-	nextOptions.taskDeadline = task.CreatedAt.Add(time.Duration(maxDurationMs) * time.Millisecond)
+	nextOptions.taskDeadline = time.Now().Add(decision.RemainingTime)
 	nextOptions.GoalID, nextOptions.ScheduleTaskID = "", ""
 	nextOptions.PlanID, nextOptions.PlanVersion, nextOptions.PlanMode = "", 0, false
 

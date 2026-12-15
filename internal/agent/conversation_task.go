@@ -41,7 +41,7 @@ func (c RunTaskContinuation) storageInput() storage.TaskContinuationInput {
 
 type taskRequestKey struct{ conversation, request string }
 
-const iterationLimitMessage = "本轮已达到迭代上限。可以从原任务继续。"
+const iterationLimitMessage = "本轮已达到执行上限。"
 
 // The storage transaction deduplicates cross-process/recovered requests. A local gate also lets a concurrent
 // duplicate observe the first committed receipt while the first request holds the foreground execution slot.
@@ -155,6 +155,8 @@ func classifyTaskFailure(code string, err error, goalBudget bool) (storage.RunSt
 	switch {
 	case errors.Is(err, adk.ErrExceedMaxIterations), errors.Is(err, compose.ErrExceedMaxSteps):
 		return storage.RunStopIterationLimit, storage.RunFailureIterationLimit
+	case errors.Is(err, errNoProgress):
+		return storage.RunStopNoProgress, storage.RunFailureNoProgress
 	case errors.Is(err, errGoalTokenBudget):
 		return storage.RunStopBudgetExhausted, storage.RunFailureBudgetExhausted
 	case errors.Is(err, errContextSummary):
@@ -270,6 +272,10 @@ func taskResumeText(facts *storage.TaskResumeFacts, previous *storage.Run) strin
 	}
 	start := max(0, len(facts.Operations)-50)
 	for _, operation := range facts.Operations[start:] {
+		if operation.Superseded || operation.AcceptedFailure {
+			fmt.Fprintf(&text, "- 操作 %s [%s] 已结算，无需重试\n", operation.ID, operation.Status)
+			continue
+		}
 		if operation.Evidence == "" {
 			fmt.Fprintf(&text, "- 操作 %s [%s] 无确定回执\n", operation.ID, operation.Status)
 			continue
