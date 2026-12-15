@@ -1,7 +1,7 @@
 <template>
   <section
     class="task-decision-card"
-    :class="{ embedded: source?.status === 'error' }"
+    :class="{ embedded }"
     :data-task-id="task.id"
     tabindex="-1"
     aria-label="任务决策"
@@ -50,7 +50,7 @@ import { useMessage } from 'naive-ui'
 import type { ConversationTaskDTO, MessageDTO } from '@/api'
 import { useConversationStore } from '@/stores/conversation'
 import { useConversationTasksStore, type OperationResolution } from '@/stores/conversationTasks'
-import { taskDecisionActions, taskDescription, taskFailureDescription, type TaskAction } from '@/composables/taskPresentation'
+import { runPauseReason, taskDecisionActions, taskDescription, taskFailureDescription, type TaskAction } from '@/composables/taskPresentation'
 import { toolDisplayName } from '@/composables/toolPresentation'
 import TaskStatusBadge from './TaskStatusBadge.vue'
 
@@ -61,9 +61,10 @@ const conversation = useConversationStore()
 const message = useMessage()
 const acting = ref('')
 const actions = computed(() => taskDecisionActions(props.task))
+const embedded = computed(() => props.source?.status === 'error' && !runPauseReason(props.source.failureCode))
 const description = computed(() => {
   const text = taskDescription(props.task)
-  if (props.source?.status === 'error' && text === taskFailureDescription(props.source.failureCode ?? '')) return ''
+  if (embedded.value && text === taskFailureDescription(props.source?.failureCode ?? '')) return ''
   return text
 })
 const blockingOperations = computed(() => (props.task.operations ?? []).filter(operation =>

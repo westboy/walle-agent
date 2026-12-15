@@ -74,6 +74,37 @@ function paused(runId: string, title: string, extra: Partial<ConversationTaskDTO
 }
 
 describe('对话中的任务恢复入口', () => {
+  it('只将后台生成的续作指令显示为系统提示，保留用户输入的继续', async () => {
+    const html = await render([
+      message('u', 'user', '继续'),
+      message('a', 'assistant', '处理中'),
+      message('auto', 'user', '继续', { autoContinuation: true }),
+      message('b', 'assistant', '已处理'),
+    ])
+    expect(html).toMatch(/class="auto-continuation"[^>]*>自动续作</)
+    expect(html.match(/class="bubble"[^>]*>继续</g)).toHaveLength(1)
+  })
+
+  it.each([
+    ['iteration_limit', '本轮已达到执行上限。'],
+    ['no_progress', '连续多次调用相同工具，结果没有变化。'],
+  ])('将 %s 显示为可继续的暂停，旧轮次不再保留操作', async (code, reason) => {
+    const attempt = message('a', 'assistant', '', { status: 'error', failureCode: code })
+    const task = paused('a', '补齐测试', { stopReason: code })
+    task.recovery.reasonCode = code
+    const html = await render([attempt], [], [task])
+    expect(html).toContain('已暂停')
+    expect(html.split(reason)).toHaveLength(2)
+    expect(html.split('继续执行')).toHaveLength(2)
+    expect(html).not.toContain('执行失败')
+    expect(html).not.toContain('error-box')
+    expect(html).not.toContain('诊断编号')
+    const history = await render([attempt, message('b', 'assistant', '已完成')])
+    expect(history).toContain(reason)
+    expect(history).not.toContain('继续执行')
+    expect(history).not.toContain('执行失败')
+  })
+
   it('复制完整诊断编号和已知错误码，不带提示词、旧错误或未知文本', async () => {
     const clicks: Array<() => void> = []
     const writeText = vi.fn().mockResolvedValue(undefined)

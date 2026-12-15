@@ -1979,6 +1979,7 @@ export class MemoryDTO {
  * DTO：前后端数据结构。
  */
 export class MessageDTO {
+    "autoContinuation"?: boolean;
     "attachments"?: storage$0.AttachmentInfo[];
     "planGenerationId"?: string;
     "planImplementationVersion"?: number;
@@ -2019,18 +2020,18 @@ export class MessageDTO {
      * Creates a new MessageDTO instance from a string or object.
      */
     static createFrom($$source: any = {}): MessageDTO {
-        const $$createField0_0 = $$createType36;
-        const $$createField9_0 = $$createType38;
-        const $$createField10_0 = $$createType40;
+        const $$createField1_0 = $$createType36;
+        const $$createField10_0 = $$createType38;
+        const $$createField11_0 = $$createType40;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("attachments" in $$parsedSource) {
-            $$parsedSource["attachments"] = $$createField0_0($$parsedSource["attachments"]);
+            $$parsedSource["attachments"] = $$createField1_0($$parsedSource["attachments"]);
         }
         if ("parts" in $$parsedSource) {
-            $$parsedSource["parts"] = $$createField9_0($$parsedSource["parts"]);
+            $$parsedSource["parts"] = $$createField10_0($$parsedSource["parts"]);
         }
         if ("progress" in $$parsedSource) {
-            $$parsedSource["progress"] = $$createField10_0($$parsedSource["progress"]);
+            $$parsedSource["progress"] = $$createField11_0($$parsedSource["progress"]);
         }
         return new MessageDTO($$parsedSource as Partial<MessageDTO>);
     }

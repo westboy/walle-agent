@@ -63,7 +63,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
 import { useMessageJump } from '@/composables/useMessageJump'
 import { messageDisplayText } from '@/composables/dialogueLabels'
-import { taskFailureDescription } from '@/composables/taskPresentation'
+import { runPauseReason, taskFailureDescription } from '@/composables/taskPresentation'
 import type { MessageDTO } from '@/api'
 
 type ConversationTurn = {
@@ -72,7 +72,7 @@ type ConversationTurn = {
   anchorMessageId: string
   question: string
   answer: string
-  status: 'streaming' | 'done' | 'error' | 'cancelled' | 'empty'
+  status: 'streaming' | 'done' | 'error' | 'stopped' | 'cancelled' | 'empty'
 }
 
 type MutableTurn = {
@@ -129,23 +129,23 @@ function buildTurns(messages: MessageDTO[]): ConversationTurn[] {
       .map((message) => taskFailureDescription(message.failureCode ?? ''))
       .find(Boolean)
     const streaming = group.assistantMessages.some((message) => message.status === 'streaming')
-    const hasError = group.assistantMessages.some(
-      (message) => message.status === 'error' || (message.parts ?? []).some((part) => part.type === 'error'),
-    )
+    const stopped = group.assistantMessages.some((message) => runPauseReason(message.failureCode))
+    const hasError = group.assistantMessages.some((message) => !runPauseReason(message.failureCode) &&
+      (message.status === 'error' || (message.parts ?? []).some((part) => part.type === 'error')))
     const cancelled = group.assistantMessages.some((message) => message.status === 'cancelled')
     const status: ConversationTurn['status'] = streaming
       ? 'streaming'
       : hasError
         ? 'error'
-        : cancelled
-          ? 'cancelled'
+        : stopped || cancelled
+          ? stopped ? 'stopped' : 'cancelled'
           : answerText
             ? 'done'
             : 'empty'
 
     let answer = answerText
     if (streaming) answer = '正在生成回答…'
-    else if (!answerText && hasError) answer = truncatePreview(errorText ?? '回答失败', 120)
+    else if (!answerText && (hasError || stopped)) answer = truncatePreview(errorText ?? '回答失败', 120)
     else if (!answerText) answer = '暂无文字回答'
 
     return {
@@ -174,6 +174,7 @@ function statusLabel(status: ConversationTurn['status']) {
     streaming: '生成中',
     done: '已完成',
     error: '回答失败',
+    stopped: '已停止',
     cancelled: '已取消',
     empty: '暂无回答',
   }[status]
@@ -384,7 +385,7 @@ onBeforeUnmount(() => {
 .preview-status { color: var(--w-color-text-3); }
 .preview-status.streaming { color: var(--w-color-info); }
 .preview-status.error { color: var(--w-color-danger); }
-.preview-status.cancelled { color: var(--w-color-text-3); }
+.preview-status.cancelled, .preview-status.stopped { color: var(--w-color-text-3); }
 .preview-answer {
   display: grid;
   grid-template-columns: 32px minmax(0, 1fr);

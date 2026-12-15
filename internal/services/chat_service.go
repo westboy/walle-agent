@@ -38,6 +38,7 @@ type (
 		Content string `json:"content"`
 	}
 	MessageDTO struct {
+		AutoContinuation          bool                     `json:"autoContinuation,omitempty"`
 		Attachments               []storage.AttachmentInfo `json:"attachments,omitempty"`
 		PlanGenerationID          string                   `json:"planGenerationId,omitempty"`
 		PlanImplementationVersion int                      `json:"planImplementationVersion,omitempty"`
@@ -263,6 +264,7 @@ func (s *ChatService) ListMessages(conversationID string) ([]MessageDTO, error) 
 			parts = append(parts, PartDTO{Seq: p.Seq, Type: p.Type, Content: p.Content})
 		}
 		out = append(out, MessageDTO{
+			AutoContinuation:          mwp.AutoContinuation,
 			Attachments:               mwp.Attachments,
 			PlanGenerationID:          mwp.PlanGenerationID,
 			PlanImplementationVersion: mwp.PlanImplementationVersion,

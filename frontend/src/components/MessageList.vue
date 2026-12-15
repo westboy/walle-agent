@@ -12,7 +12,8 @@
           :class="m.role"
           :data-message-id="m.id"
         >
-          <UserMessage v-if="m.role === 'user'" :message="m" :conversation-id="conversationId" />
+          <div v-if="m.autoContinuation" class="auto-continuation">自动续作</div>
+          <UserMessage v-else-if="m.role === 'user'" :message="m" :conversation-id="conversationId" />
           <AssistantMessage
             v-else-if="m.role === 'assistant'"
             :message="m"
@@ -28,9 +29,6 @@
             </template>
           </AssistantMessage>
         </div>
-        <p v-if="messages.length === 0 && !sending" class="empty-hint">
-          发送第一条消息开始对话
-        </p>
         <slot v-for="plan in cards.pending" :key="plan.id" name="plan" :plan="plan" />
         <details v-if="decisions.unlinked.length" :key="conversationId ?? ''" class="unlinked-tasks">
           <summary>其他待处理任务 · {{ decisions.unlinked.length }}</summary>
@@ -303,6 +301,8 @@ onBeforeUnmount(() => {
   padding: var(--w-space-6) var(--w-space-6) calc(var(--composer-height, 0px) + var(--fade-height) + var(--w-space-4));
 }
 .message-row { position: relative; }
+.auto-continuation { display: flex; align-items: center; gap: var(--w-space-2); color: var(--w-color-text-3); font-size: var(--w-font-size-xs); }
+.auto-continuation::before, .auto-continuation::after { content: ''; height: 1px; background: var(--w-color-border); flex: 1; }
 .unlinked-tasks { margin-bottom: var(--w-space-3); }
 .unlinked-tasks summary { cursor: pointer; font-size: var(--w-font-size-sm); color: var(--w-color-text-2); }
 .message-list-wrap:has(.conversation-minimap) .inner {
@@ -359,5 +359,4 @@ onBeforeUnmount(() => {
     var(--w-chat-bg) 100%
   );
 }
-.empty-hint { color: var(--w-color-text-3); text-align: center; padding: var(--w-space-8) 0; }
 </style>

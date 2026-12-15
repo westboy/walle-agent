@@ -264,6 +264,7 @@ const summaryCounts = computed(() => [
 const failedCount = computed(() => steps.value.filter((step) => step.status === 'error').length)
 const summaryState = computed(() => {
   if (props.running) return 'running'
+  if (props.messageStatus === 'stopped') return 'cancelled'
   if (props.messageStatus === 'error' || failedCount.value > 0) return 'error'
   if (props.messageStatus === 'cancelled') return 'cancelled'
   return 'done'

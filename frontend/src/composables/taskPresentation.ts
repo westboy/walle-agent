@@ -71,6 +71,11 @@ export function taskPrimaryLabel(task: ConversationTaskDTO): string {
 
 export function taskDescription(task: ConversationTaskDTO): string {
   switch (task.recovery.kind) {
+    case 'continue_work':
+      return runPauseReason(task.recovery.reasonCode)
+    case 'finish_result':
+      return runPauseReason(task.recovery.reasonCode) ||
+        (task.recovery.reasonCode ? '' : '工作项已完成，尚未确认最终结果。自动续作已暂停。')
     case 'review_operations':
       return '有操作结果无法确认，需要先处理。'
     case 'recheck_workspace':
@@ -111,9 +116,16 @@ export function taskDecisionActions(task: ConversationTaskDTO): TaskAction[] {
   )
 }
 
+export function runPauseReason(code?: string): string {
+  switch (code) {
+    case 'iteration_limit': return '本轮已达到执行上限。'
+    case 'no_progress': return '连续多次调用相同工具，结果没有变化。'
+    default: return ''
+  }
+}
+
 export function taskStopReasonLabel(reason: string): string {
   switch (reason) {
-    case 'iteration_limit': return '上次执行达到迭代上限'
     case 'temporary_failure': return '上次执行遇到临时故障'
     case 'user_cancelled':
     case 'cancelled':
@@ -126,7 +138,7 @@ export function taskStopReasonLabel(reason: string): string {
     case 'budget_exhausted': return '上次执行预算已用尽'
     case 'authorization_expired': return '本轮完全访问已到期'
     case 'authorization_revoked': return '本轮完全访问已撤回'
-    default: return reason
+    default: return runPauseReason(reason) || reason
   }
 }
 
@@ -144,7 +156,6 @@ export function taskFailureDescription(code: string): string {
     case 'provider_network': return '模型服务连接失败，请检查网络后重试。'
     case 'provider_server': return '模型服务暂时不可用，请稍后重试。'
     case 'tool_failed': return '工具执行失败，请查看失败步骤后决定是否继续。'
-    case 'iteration_limit': return '本轮已达到迭代上限。可以从原任务继续。'
     case 'workspace_changed': return '工作区状态已变化，请核对后再继续。'
     case 'operation_unknown': return '有操作结果尚未确认，请先核验。'
     case 'interrupted': return '上次执行已中断。'
@@ -152,6 +163,6 @@ export function taskFailureDescription(code: string): string {
     case 'authorization_revoked': return '本轮完全访问已撤回。'
     case 'user_cancelled': return '本轮执行已停止。'
     case 'internal': return '本轮执行遇到内部错误。'
-    default: return ''
+    default: return runPauseReason(code)
   }
 }

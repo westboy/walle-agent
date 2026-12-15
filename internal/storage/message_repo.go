@@ -165,6 +165,7 @@ func (r *MessageRepo) ListParts(ctx context.Context, messageID string) ([]Messag
 
 // MessageWithParts 是消息 + 片段的聚合视图。
 type MessageWithParts struct {
+	AutoContinuation          bool
 	HasAttachments            bool
 	Attachments               []AttachmentInfo
 	PlanGenerationID          string

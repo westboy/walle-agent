@@ -106,6 +106,7 @@ import { computed, ref, watch } from 'vue'
 import { RunResultService, type RunDetailDTO, type RunWorkItemDTO } from '@/api'
 import { fullAccessStopReason } from '@/composables/approvalLabels'
 import {
+  runPauseReason,
   taskFailureDescription,
   taskStopReasonLabel,
 } from '@/composables/taskPresentation'
@@ -141,6 +142,7 @@ const laterRunId = computed(() => {
 })
 
 const statusLabel = computed(() => {
+  if (runPauseReason(detail.value?.failureCode)) return '已停止'
   switch (detail.value?.status) {
     case 'done': return '已完成'
     case 'failed': return detail.value.failurePhase === 'implementation_not_started' ? '实施未启动' : '失败'
@@ -152,6 +154,7 @@ const statusLabel = computed(() => {
   }
 })
 const statusType = computed(() => {
+  if (runPauseReason(detail.value?.failureCode)) return 'default'
   switch (detail.value?.status) {
     case 'done': return 'success'
     case 'failed':

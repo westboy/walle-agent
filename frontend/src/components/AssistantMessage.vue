@@ -1,6 +1,6 @@
 /* AssistantMessage：正文独占会话列，执行过程按需展开。 */
 <template>
-  <div v-show="message.status === 'streaming' || hasBody || $slots.plan" class="msg assistant" :class="{ error: message.status === 'error' }" :data-run-id="message.runId">
+  <div v-show="message.status === 'streaming' || hasBody || $slots.plan" class="msg assistant" :class="{ error: showFailure }" :data-run-id="message.runId">
     <ModelRetryNotice v-if="retryEntries.length" :entries="retryEntries" />
     <ExecutionTimeline
       v-if="hasTimeline"
@@ -12,7 +12,7 @@
       :conversation-id="conversationId"
       :run-id="message.runId"
       :running="message.status === 'streaming'"
-      :message-status="message.status"
+      :message-status="pauseReason ? 'stopped' : message.status"
       :elapsed-ms="elapsedMs"
       @visibility-change="executionVisible = $event"
     />
@@ -75,8 +75,9 @@
       <span v-if="executionElapsedLabel" class="running-time">{{ executionElapsedLabel }}</span>
     </div>
 
-    <div v-if="message.status === 'error' || messageTask" :class="{ 'error-box': message.status === 'error' }">
-      <div v-if="message.status === 'error'" role="alert">
+    <div v-if="pauseReason && !messageTask" class="meta" role="status">{{ pauseReason }}</div>
+    <div v-if="showFailure || messageTask" :class="{ 'error-box': showFailure }">
+      <div v-if="showFailure" role="alert">
         <div class="error-heading">
           <span class="error-icon"><Icon name="alert" /></span>
           <strong>执行失败</strong>
@@ -84,7 +85,7 @@
         <p class="error-message">{{ errorSummary }}</p>
       </div>
       <RunDiagnostics
-        v-if="message.status === 'error'" :key="message.runId" :conversation-id="conversationId"
+        v-if="showFailure" :key="message.runId" :conversation-id="conversationId"
         :run-id="message.runId" :failure-code="message.failureCode"
       />
       <TaskDecisionCard
@@ -140,7 +141,7 @@ import { countUniqueProgressCalls } from '@/composables/progressTools'
 import { messageOutputItems } from '@/composables/messageOutputs'
 import { mergeModelRetryEntries, modelRetryEntriesFromParts } from '@/composables/modelRetry'
 import { renderMarkdown } from '@/composables/useMarkdown'
-import { taskFailureDescription, type TaskAction } from '@/composables/taskPresentation'
+import { runPauseReason, taskFailureDescription, type TaskAction } from '@/composables/taskPresentation'
 import { runningActivityLabel } from '@/composables/toolPresentation'
 import { useConversationObservabilityStore } from '@/stores/conversationObservability'
 import ExecutionTimeline from './ExecutionTimeline.vue'
@@ -296,6 +297,8 @@ const unmatchedApprovals = computed(() => !ordered.value ? [] : store.pendingApp
     part.calls.some((call) => call.id === approval.progressCallId)),
 ))
 
+const pauseReason = computed(() => runPauseReason(props.message.failureCode))
+const showFailure = computed(() => props.message.status === 'error' && !pauseReason.value)
 const errorSummary = computed(() => taskFailureDescription(props.message.failureCode ?? '') || '本轮执行失败。')
 
 // 轨迹回查可以让只有工具操作的历史回复重新显示。

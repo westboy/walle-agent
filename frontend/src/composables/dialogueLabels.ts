@@ -8,6 +8,7 @@ export function dialogueDisplayTitle(title?: string): string {
 
 // 气泡和导航预览共用同一份可见文本。普通对话的内容不参与计划识别。
 export function messageDisplayText(message: MessageDTO, separator = ''): string {
+  if (message.autoContinuation) return '自动续作'
   if (message.planImplementationVersion) return `确认并实施计划 v${message.planImplementationVersion}`
   if (message.planGenerationId) return '实施计划'
   const text = message.parts.filter(part => part.type === 'text').map(part => part.content).join(separator)
