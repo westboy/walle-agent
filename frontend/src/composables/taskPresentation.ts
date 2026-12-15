@@ -80,7 +80,7 @@ export function taskDescription(task: ConversationTaskDTO): string {
     case 'review_operations':
       return '有操作结果无法确认，需要先处理。'
     case 'recheck_workspace':
-      return '工作区状态有变化，重新核对后会按当前工作区继续。'
+      return '工作区或文件有变化，重新核对后会同步当前内容并继续。'
     case 'fix_configuration':
       return taskFailureDescription(task.recovery.reasonCode)
     default:
@@ -157,7 +157,7 @@ export function taskFailureDescription(code: string): string {
     case 'provider_network': return '模型服务连接失败，请检查网络后重试。'
     case 'provider_server': return '模型服务暂时不可用，请稍后重试。'
     case 'tool_failed': return '工具执行失败，请查看失败步骤后决定是否继续。'
-    case 'workspace_changed': return '工作区状态已变化，请核对后再继续。'
+    case 'workspace_changed': return '工作区身份或权限已变化，请重新核对工作区。'
     case 'operation_unknown': return '有操作结果尚未确认，请先核验。'
     case 'interrupted': return '上次执行已中断。'
     case 'authorization_expired': return '本轮完全访问已到期。'

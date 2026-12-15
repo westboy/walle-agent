@@ -24,6 +24,7 @@
       </div>
     </div>
     <p v-if="description" class="decision-copy">{{ description }}</p>
+    <TaskWorkspaceNotice :task="task" />
 
     <template v-if="task.recovery.kind === 'review_operations'">
       <article
@@ -53,6 +54,7 @@ import { useConversationTasksStore, type OperationResolution } from '@/stores/co
 import { runPauseReason, taskDecisionActions, taskDescription, taskFailureDescription, type TaskAction } from '@/composables/taskPresentation'
 import { toolDisplayName } from '@/composables/toolPresentation'
 import TaskStatusBadge from './TaskStatusBadge.vue'
+import TaskWorkspaceNotice from './TaskWorkspaceNotice.vue'
 
 const props = defineProps<{ task: ConversationTaskDTO; source?: MessageDTO; submitting?: string }>()
 const emit = defineEmits<{ (e: 'task-action', action: TaskAction, task: ConversationTaskDTO): void }>()

@@ -96,7 +96,22 @@ describe('task presentation', () => {
         secondaryActions: [], allowedActions: ['recheck', 'view_run', 'end'],
       },
     })
-    expect(taskDescription(task)).toBe('工作区状态有变化，重新核对后会按当前工作区继续。')
+    expect(taskDescription(task)).toBe('工作区或文件有变化，重新核对后会同步当前内容并继续。')
+  })
+
+  it('把内容变化恢复展示为同步通知而不是失败', () => {
+    const task = makeTask({ stopReason: 'scope_changed' })
+    task.recovery.kind = 'continue_work'
+    task.recovery.reasonCode = ''
+    task.recovery.primaryAction = 'continue'
+    task.recovery.allowedActions = ['continue', 'view_run', 'end']
+    task.workspaceNotice = {
+      summary: '检测到工作区外部变化，已按当前现场重建恢复基线',
+      reconciledAt: '2026-12-15T09:54:14Z',
+      changes: [{ kind: 'file_modified', path: 'frontend/src/App.vue' }],
+    }
+    expect(taskDescription(task)).toContain('进度已保留')
+    expect(taskFailureDescription('workspace_changed')).toContain('身份或权限')
   })
 
   it('maps header tasks to status color and activity without progress counts', () => {
