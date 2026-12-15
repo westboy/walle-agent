@@ -6,8 +6,8 @@
         <span class="overview-count">{{ count }}</span>
       </div>
       <div v-if="currentTask" class="overview-meta">
-        <span class="overview-status">{{ displayStatus }}</span>
-        <span v-if="elapsedLabel" class="overview-elapsed" aria-live="off">{{ elapsedLabel }}</span>
+        <TaskStatusBadge :task="currentTask" :active="active" />
+        <span v-if="elapsedLabel" class="overview-elapsed" role="timer" aria-live="off">{{ elapsedLabel }}</span>
       </div>
     </header>
 
@@ -53,10 +53,11 @@
 import { computed, ref, watch } from 'vue'
 import { useConversationTasksStore } from '@/stores/conversationTasks'
 import { useConversationStore } from '@/stores/conversation'
-import { currentConversationTask, taskDisplayStatus } from '@/composables/taskPresentation'
+import { currentConversationTask } from '@/composables/taskPresentation'
 import { taskOverviewCount, taskOverviewCurrentActivity, taskOverviewElapsedLabel, taskOverviewRunId, taskOverviewSubagents } from '@/composables/taskOverview'
 import { isMeasured } from '@/composables/observabilityFormat'
 import Icon from './Icon.vue'
+import TaskStatusBadge from './TaskStatusBadge.vue'
 import TaskOverviewResults from './TaskOverviewResults.vue'
 import WorkItemsList from './WorkItemsList.vue'
 
@@ -76,7 +77,6 @@ const currentTask = computed(() => currentConversationTask(
 ))
 const count = computed(() => taskOverviewCount(currentTask.value))
 const currentActivity = computed(() => taskOverviewCurrentActivity(currentTask.value))
-const displayStatus = computed(() => currentTask.value ? taskDisplayStatus(currentTask.value) : '')
 const runId = computed(() => taskOverviewRunId(currentTask.value))
 const metrics = computed(() => conversationStore.getRunMetrics(props.conversationId, runId.value))
 const nowMs = ref(Date.now())
@@ -118,14 +118,21 @@ function reload(): void {
   justify-content: space-between;
   gap: var(--w-space-2);
   min-height: var(--w-page-header-height);
-  padding: 0 var(--w-space-3);
+  padding: var(--w-space-2) var(--w-space-3);
   border-bottom: 1px solid var(--w-color-border);
 }
 .overview-title { display: flex; align-items: baseline; gap: var(--w-space-2); }
 .overview-title strong { font-size: var(--w-font-size); font-weight: 600; }
-.overview-meta { display: grid; justify-items: end; gap: var(--w-space-2); line-height: 1.3; }
-.overview-count, .overview-status { color: var(--w-color-text-2); font-size: var(--w-font-size-sm); font-variant-numeric: tabular-nums; }
-.overview-elapsed { color: var(--w-color-text-3); font-size: var(--w-font-size-xs); font-variant-numeric: tabular-nums; }
+.overview-count { color: var(--w-color-text-2); font-size: var(--w-font-size-sm); font-variant-numeric: tabular-nums; }
+.overview-meta {
+  display: flex;
+  align-items: center;
+  gap: var(--w-space-2);
+  white-space: nowrap;
+  font-size: var(--w-font-size-xs);
+  line-height: 1.3;
+}
+.overview-elapsed { color: var(--w-color-text-2); font-variant-numeric: tabular-nums; }
 .task-current-activity { display: flex; align-items: center; gap: var(--w-space-2); margin: var(--w-space-2) var(--w-space-3) 0; padding: var(--w-space-2); border: 1px solid var(--w-color-border); border-radius: var(--w-radius-sm); background: var(--w-color-surface-2); color: var(--w-color-text); font-size: var(--w-font-size-sm); line-height: 1.4; }
 .task-current-activity .w-icon { flex-shrink: 0; color: var(--w-color-info); }
 .task-current-activity span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
