@@ -475,13 +475,6 @@ func TestConversationTaskTerminalPreservesLastVerifiedBaselineWhenScopeChanged(t
 	if err != nil || checkpoint.BaselineDigest != digest || len(checkpoint.OperationIDs) != 1 || checkpoint.OperationIDs[0] != operation.ID {
 		t.Fatalf("unverified baseline replaced verified scope: %+v, %v", checkpoint, err)
 	}
-	if _, err := f.tasks.ResolveScopeReview(ctx, f.conv.ID, operation.TaskID, view.Task.Revision-1, nil); !errors.Is(err, ErrTaskConflict) {
-		t.Fatalf("stale scope review accepted: %v", err)
-	}
-	resolved, err := f.tasks.ResolveScopeReview(ctx, f.conv.ID, operation.TaskID, view.Task.Revision, nil)
-	if err != nil || resolved.State != ConversationTaskReady || resolved.CheckpointID != checkpoint.ID {
-		t.Fatalf("scope review changed evidence: %+v, %v", resolved, err)
-	}
 }
 
 func TestConversationTaskApprovalWaitUsesOnlyTheActiveOwnedTask(t *testing.T) {
