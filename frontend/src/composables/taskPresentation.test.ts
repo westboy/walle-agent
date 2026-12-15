@@ -130,6 +130,16 @@ describe('task presentation', () => {
     expect(taskFailureDescription('workspace_inspection_failed')).not.toBe(taskFailureDescription('workspace_changed'))
   })
 
+  it('surfaces workspace inspection failure reason codes on the task card', () => {
+    const task = makeTask({
+      recovery: {
+        kind: 'continue_work', reasonCode: 'workspace_inspection_failed', primaryAction: 'continue',
+        secondaryActions: [], allowedActions: ['continue'],
+      },
+    })
+    expect(taskDescription(task)).toBe(taskFailureDescription('workspace_inspection_failed'))
+  })
+
   it('maps header tasks to status color and activity without progress counts', () => {
     expect(taskHeaderStatus(makeTask({
       status: 'running',

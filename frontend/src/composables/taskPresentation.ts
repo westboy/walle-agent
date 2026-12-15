@@ -122,6 +122,7 @@ export function runPauseReason(code?: string): string {
   switch (code) {
     case 'iteration_limit': return '本轮已达到执行上限。'
     case 'no_progress': return '多次调用同一工具后结果没有变化，已暂停任务。'
+    case 'workspace_inspection_failed': return '工作区检查暂时失败，请稍后重试。'
     default: return ''
   }
 }
