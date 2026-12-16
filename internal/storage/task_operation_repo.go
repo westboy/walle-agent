@@ -52,20 +52,27 @@ type TaskOperation struct {
 	ID, ConversationID, TaskID, RunID, OperationKey, ToolName string
 	ToolIdentity, ToolVersion, Scope, WorkItemID, RetryOf     string
 	AcceptedFailure, Superseded                               bool
+	NotStarted                                                bool
 	Evidence                                                  string
 	Status                                                    TaskOperationStatus
+	TargetPath                                                string
+	KeyVersion                                                int
 	CreatedAt, UpdatedAt                                      time.Time
 }
 
 // TaskOperationInput is assembled after ordinary tool admission and before dispatch.
 type TaskOperationInput struct {
 	ConversationID, RunID, OperationKey, ToolName, ToolIdentity, ToolVersion, Scope, WorkItemID, RetryOf string
+	LegacyOperationKey                                                                                   string
+	KeyVersion                                                                                           int
 }
 
 // FinishTaskOperationInput records a trusted tool receipt and optionally advances its checkpoint.
 type FinishTaskOperationInput struct {
 	ConversationID, RunID, OperationID, Evidence string
 	Status                                       TaskOperationStatus
+	NotStarted                                   bool
+	TargetPath                                   string
 	Checkpoint                                   *TaskCheckpointInput
 }
 
@@ -76,15 +83,15 @@ type ResolveTaskOperationInput struct {
 }
 
 const taskOperationColumns = `o.id,t.conversation_id,o.task_id,o.run_id,o.operation_key,o.tool_name,o.tool_identity,
-	o.tool_version,o.scope,COALESCE(o.work_item_id,''),COALESCE(o.retry_of,''),o.accepted_failure,o.superseded,o.evidence,o.status,o.created_at,o.updated_at`
+	o.tool_version,o.scope,COALESCE(o.work_item_id,''),COALESCE(o.retry_of,''),o.accepted_failure,o.superseded,o.not_started,o.evidence,o.status,o.target_path,o.key_version,o.created_at,o.updated_at`
 
 const taskOperationJoin = ` FROM conversation_task_operations o JOIN conversation_tasks t ON o.task_id = t.id`
 
 func scanTaskOperation(row interface{ Scan(...any) error }) (*TaskOperation, error) {
 	var item TaskOperation
 	err := row.Scan(&item.ID, &item.ConversationID, &item.TaskID, &item.RunID, &item.OperationKey, &item.ToolName, &item.ToolIdentity,
-		&item.ToolVersion, &item.Scope, &item.WorkItemID, &item.RetryOf, &item.AcceptedFailure, &item.Superseded,
-		&item.Evidence, &item.Status, &item.CreatedAt, &item.UpdatedAt)
+		&item.ToolVersion, &item.Scope, &item.WorkItemID, &item.RetryOf, &item.AcceptedFailure, &item.Superseded, &item.NotStarted,
+		&item.Evidence, &item.Status, &item.TargetPath, &item.KeyVersion, &item.CreatedAt, &item.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -122,7 +129,8 @@ func (r *WorkItemRepo) BeginOperation(ctx context.Context, input TaskOperationIn
 	if input.ConversationID == "" || input.RunID == "" || strings.TrimSpace(input.OperationKey) == "" ||
 		strings.TrimSpace(input.ToolIdentity) == "" || strings.TrimSpace(input.ToolName) == "" ||
 		!validTaskEvidence(input.OperationKey, 200) || !validTaskEvidence(input.ToolName, 128) ||
-		!validTaskEvidence(input.ToolIdentity, 256) || !validTaskEvidence(input.ToolVersion, 128) || !validTaskEvidence(input.Scope, 600) {
+		!validTaskEvidence(input.ToolIdentity, 256) || !validTaskEvidence(input.ToolVersion, 128) || !validTaskEvidence(input.Scope, 600) ||
+		input.LegacyOperationKey != "" && !validTaskEvidence(input.LegacyOperationKey, 200) || input.KeyVersion < 0 {
 		return nil, ErrTaskConflict
 	}
 	tx, err := r.db.BeginTx(ctx, nil)
@@ -151,14 +159,23 @@ func (r *WorkItemRepo) BeginOperation(ctx context.Context, input TaskOperationIn
 	}
 	var priorID, priorItemID, priorIdentity, priorVersion string
 	var priorStatus TaskOperationStatus
-	err = tx.QueryRowContext(ctx, `SELECT o.id,o.status,COALESCE(o.work_item_id,''),o.tool_identity,o.tool_version FROM conversation_task_operations o
+	var priorNotStarted bool
+	err = tx.QueryRowContext(ctx, `SELECT o.id,o.status,COALESCE(o.work_item_id,''),o.tool_identity,o.tool_version,o.not_started FROM conversation_task_operations o
 		WHERE o.task_id = ? AND o.operation_key = ? AND NOT EXISTS
 		(SELECT 1 FROM conversation_task_operations next WHERE next.retry_of = o.id)`, task.ID, input.OperationKey).
-		Scan(&priorID, &priorStatus, &priorItemID, &priorIdentity, &priorVersion)
+		Scan(&priorID, &priorStatus, &priorItemID, &priorIdentity, &priorVersion, &priorNotStarted)
+	if errors.Is(err, sql.ErrNoRows) && input.LegacyOperationKey != "" && input.LegacyOperationKey != input.OperationKey {
+		err = tx.QueryRowContext(ctx, `SELECT o.id,o.status,COALESCE(o.work_item_id,''),o.tool_identity,o.tool_version,o.not_started FROM conversation_task_operations o
+			WHERE o.task_id = ? AND o.operation_key = ? AND o.key_version = 0 AND NOT EXISTS
+			(SELECT 1 FROM conversation_task_operations next WHERE next.retry_of = o.id)`, task.ID, input.LegacyOperationKey).
+			Scan(&priorID, &priorStatus, &priorItemID, &priorIdentity, &priorVersion, &priorNotStarted)
+	}
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
 	}
-	if priorID != "" && (input.RetryOf != priorID || priorStatus != TaskOperationRetryAuthorized ||
+	retryRejected := priorID != "" && priorStatus == TaskOperationFailed && priorNotStarted && input.RetryOf == "" &&
+		input.ToolIdentity == priorIdentity && input.ToolVersion == priorVersion
+	if priorID != "" && !retryRejected && (input.RetryOf != priorID || priorStatus != TaskOperationRetryAuthorized ||
 		input.ToolIdentity != priorIdentity || input.ToolVersion != priorVersion) || priorID == "" && input.RetryOf != "" {
 		return nil, ErrTaskOperationDuplicate
 	}
@@ -180,13 +197,44 @@ func (r *WorkItemRepo) BeginOperation(ctx context.Context, input TaskOperationIn
 		}
 	}
 	now := time.Now().UTC()
+	if retryRejected {
+		if r.taskPolicy.Operation == nil {
+			return nil, ErrTaskPolicyRequired
+		}
+		decision := r.taskPolicy.Operation(TaskOperationTransition{From: priorStatus, To: TaskOperationPending, NotStarted: true})
+		if !decision.Allowed || !decision.RetryRejected {
+			return nil, ErrTaskConflict
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE conversation_task_operations
+			SET run_id=?,status='pending',evidence='',not_started=0,target_path='',updated_at=? WHERE id=?`, run.ID, now, priorID); err != nil {
+			return nil, err
+		}
+		if err := bumpTaskRevision(ctx, tx, task, now); err != nil {
+			return nil, err
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO conversation_task_operation_resolutions
+			(operation_id,task_revision,decision,evidence,created_at) VALUES (?,?,?,?,?)`,
+			priorID, task.Revision, "retry_rejected", `{"reason":"retry_rejected"}`, now); err != nil {
+			return nil, err
+		}
+		if taskOperationNameRequiresReview(input.ToolName) {
+			if err := writeItemReviewRevision(ctx, tx, task, item, run.ID, true, now); err != nil {
+				return nil, err
+			}
+		}
+		operation, err := scanTaskOperation(tx.QueryRowContext(ctx, `SELECT `+taskOperationColumns+taskOperationJoin+` WHERE o.id=?`, priorID))
+		if err != nil {
+			return nil, err
+		}
+		return operation, tx.Commit()
+	}
 	operation := &TaskOperation{ID: uuid.NewString(), ConversationID: run.ConversationID, TaskID: task.ID, RunID: run.ID,
 		OperationKey: input.OperationKey, ToolName: input.ToolName, ToolIdentity: input.ToolIdentity, ToolVersion: input.ToolVersion,
-		Scope: input.Scope, WorkItemID: input.WorkItemID, RetryOf: input.RetryOf, Status: TaskOperationPending, CreatedAt: now, UpdatedAt: now}
+		Scope: input.Scope, WorkItemID: input.WorkItemID, RetryOf: input.RetryOf, Status: TaskOperationPending, KeyVersion: input.KeyVersion, CreatedAt: now, UpdatedAt: now}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO conversation_task_operations
-		(id,task_id,run_id,operation_key,tool_name,tool_identity,tool_version,scope,work_item_id,retry_of,status,created_at,updated_at)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`, operation.ID, task.ID, run.ID, operation.OperationKey, operation.ToolName,
-		operation.ToolIdentity, operation.ToolVersion, operation.Scope, nullIfEmpty(operation.WorkItemID), nullIfEmpty(operation.RetryOf), operation.Status, now, now); err != nil {
+		(id,task_id,run_id,operation_key,tool_name,tool_identity,tool_version,scope,work_item_id,retry_of,status,key_version,created_at,updated_at)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, operation.ID, task.ID, run.ID, operation.OperationKey, operation.ToolName,
+		operation.ToolIdentity, operation.ToolVersion, operation.Scope, nullIfEmpty(operation.WorkItemID), nullIfEmpty(operation.RetryOf), operation.Status, operation.KeyVersion, now, now); err != nil {
 		return nil, err
 	}
 	if err := bumpTaskRevision(ctx, tx, task, now); err != nil {
@@ -223,7 +271,7 @@ func (r *WorkItemRepo) FinishOperation(ctx context.Context, input FinishTaskOper
 	if r.taskPolicy.Operation == nil {
 		return ErrTaskPolicyRequired
 	}
-	if !validTaskEvidence(input.Evidence, 2000) {
+	if !validTaskEvidence(input.Evidence, 2000) || input.TargetPath != "" && !validTaskEvidence(input.TargetPath, 600) {
 		return ErrTaskConflict
 	}
 	tx, err := r.db.BeginTx(ctx, nil)
@@ -253,7 +301,7 @@ func (r *WorkItemRepo) FinishOperation(ctx context.Context, input FinishTaskOper
 		return ErrNotFound
 	}
 	now := time.Now().UTC()
-	if err := updateTaskOperation(ctx, tx, task, operation, input.Status, strings.TrimSpace(input.Evidence), now); err != nil {
+	if err := updateTaskOperation(ctx, tx, task, operation, input.Status, strings.TrimSpace(input.Evidence), input.NotStarted, input.TargetPath, now); err != nil {
 		return err
 	}
 	if input.Checkpoint != nil {
@@ -264,8 +312,9 @@ func (r *WorkItemRepo) FinishOperation(ctx context.Context, input FinishTaskOper
 	return tx.Commit()
 }
 
-func updateTaskOperation(ctx context.Context, tx *sql.Tx, task *ConversationTask, operation *TaskOperation, status TaskOperationStatus, evidence string, now time.Time) error {
-	if _, err := tx.ExecContext(ctx, `UPDATE conversation_task_operations SET status = ?, evidence = ?, updated_at = ? WHERE id = ?`, status, evidence, now, operation.ID); err != nil {
+func updateTaskOperation(ctx context.Context, tx *sql.Tx, task *ConversationTask, operation *TaskOperation, status TaskOperationStatus, evidence string, notStarted bool, targetPath string, now time.Time) error {
+	if _, err := tx.ExecContext(ctx, `UPDATE conversation_task_operations SET status = ?, evidence = ?, not_started = ?, target_path = ?, updated_at = ? WHERE id = ?`,
+		status, evidence, notStarted, targetPath, now, operation.ID); err != nil {
 		return err
 	}
 	var item *WorkItem
@@ -349,7 +398,7 @@ func (r *ConversationTaskRepo) ResolveOperation(ctx context.Context, input Resol
 			return nil, err
 		}
 	} else {
-		if err := updateTaskOperation(ctx, tx, task, operation, status, evidence, now); err != nil {
+		if err := updateTaskOperation(ctx, tx, task, operation, status, evidence, operation.NotStarted, operation.TargetPath, now); err != nil {
 			return nil, err
 		}
 	}

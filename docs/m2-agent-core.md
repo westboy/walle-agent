@@ -118,7 +118,7 @@ func (m *ApprovalManager) Resolve(toolCallID string, d ApprovalDecision) error /
 | `dir_list` | low | 树形/平铺可选，默认深度 2，忽略 .git/node_modules |
 | `grep` | low | 基于正则的文件内容搜索，返回 `文件:行号:内容`，限 100 条 |
 | `web_fetch` | medium | GET 抓取网页正文（提取 `<article>`/`<main>` 或全文去标签），限 100KB |
-| `file_write` | high | 新建、覆盖、追加或局部替换，自动创建父目录。普通工作区内用唯一非空的 `oldText` 定位原文，`content` 指定替换片段，与追加互斥。多次写入沿用[首次快照](workspace-design.md#341-写入差异的来源与边界)。 |
+| `file_write` | high | 新建、覆盖、追加或局部替换，自动创建父目录。普通工作区内用非空 `oldText` 定位原文，CRLF/LF 等价匹配后必须唯一，`content` 指定替换片段，与追加互斥。未修改区域保留原始字节，替换片段采用命中区域多数换行风格，平票取首个。局部替换只有在快照和撤销证据可完整保存时才执行；写前拒绝返回模型并按任务规则重试或结算，写冲突和未知副作用仍停止。多次写入沿用[首次快照](workspace-design.md#341-写入差异的来源与边界)。 |
 | `shell_exec` | high | 用于构建、测试和检查。默认超时 60 秒，合并输出上限 64 KiB。若改写本轮已登记的文件，收尾时核对写入哈希，发现冲突则保留历史差异并阻止撤销。 |
 
 参数 schema 全部用 `utils.InferTool` 从结构体推断。

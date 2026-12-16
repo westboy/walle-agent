@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"walle-agent/internal/gitdiff"
 	"walle-agent/internal/storage"
 	"walle-agent/internal/tools"
 
@@ -89,7 +90,7 @@ func TestFileWriteManagedEdit(t *testing.T) {
 		t.Fatal(err)
 	}
 	var latest *storage.RunFile
-	writer, err := NewFileWriteWithRecorder(ws, func(_ context.Context, file *storage.RunFile) error { latest = file; return nil }, nil)
+	writer, err := NewFileWriteWithRecorder(ws, func(_ context.Context, file *storage.RunFile) error { latest = file; return nil }, func(string) (string, error) { return "before", nil })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,8 +120,8 @@ func TestFileWriteManagedEdit(t *testing.T) {
 	if err := os.WriteFile(path, []byte("manual"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := writer.InvokableRun(ctx, `{"path":"README.v2.md","content":"overwrite"}`); err == nil {
-		t.Fatal("late write accepted")
+	if _, err := writer.InvokableRun(ctx, `{"path":"README.v2.md","content":"overwrite"}`); !errors.Is(err, tools.ErrOperationScope) || !errors.Is(err, gitdiff.ErrWriteConflict) {
+		t.Fatalf("late write error = %v, want ErrOperationScope and ErrWriteConflict", err)
 	}
 	if got, err := os.ReadFile(path); err != nil || string(got) != "manual" {
 		t.Fatalf("lost manual change: %q %v", got, err)
@@ -255,5 +256,126 @@ func TestBuiltinToolsUseRunWorkspace(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(workspace, "shell-result.txt")); !os.IsNotExist(err) {
 		t.Fatalf("shell wrote outside its configured checkout: %v", err)
+	}
+}
+
+func TestFileWriteManagedEditNormalizesLineEndings(t *testing.T) {
+	ws := setupWorkspace(t)
+	path := filepath.Join(ws, "application.yml")
+	original := "province-alias: 湖北省\r\n          province: hubei\r\n"
+	if err := os.WriteFile(path, []byte(original), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writer, err := NewFileWrite(ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := invoke(t, writer, `{"path":"application.yml","oldText":"province-alias: 湖北省\n          province: hubei","content":"province-alias: 湖北省\n          province: hunan"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "换行兼容匹配") {
+		t.Fatalf("missing normalized-match feedback: %q", out)
+	}
+	want := "province-alias: 湖北省\r\n          province: hunan\r\n"
+	if got, err := os.ReadFile(path); err != nil || string(got) != want {
+		t.Fatalf("edited file = %q, %v; want %q", got, err, want)
+	}
+}
+
+func TestFileWriteRejectsSnapshotExpansionBeforeWrite(t *testing.T) {
+	ws := setupWorkspace(t)
+	path := filepath.Join(ws, "x")
+	original := "a\r\nb" + strings.Repeat("z", (512<<10)-4)
+	if err := os.WriteFile(path, []byte(original), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	saved := 0
+	writer, err := NewFileWriteWithRecorder(ws, func(context.Context, *storage.RunFile) error {
+		t.Fatal("rejected edit recorded")
+		return nil
+	}, func(string) (string, error) {
+		saved++
+		return "hash", nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := tools.WithRunContext(t.Context(), &tools.RunContext{RunID: "test", Workspace: ws})
+	_, err = writer.InvokableRun(ctx, `{"path":"x","oldText":"a\nb","content":"X\n\nY"}`)
+	if !errors.Is(err, tools.ErrToolRejected) || !errors.Is(err, gitdiff.ErrSnapshotLimit) {
+		t.Fatalf("expanded edit error = %v", err)
+	}
+	if saved != 0 {
+		t.Fatalf("backup called %d times", saved)
+	}
+	if got, _ := os.ReadFile(path); string(got) != original {
+		t.Fatalf("rejected expansion changed file: %d bytes", len(got))
+	}
+}
+
+func TestWriteConflictStopsInsteadOfRereadRetry(t *testing.T) {
+	ws := setupWorkspace(t)
+	path := filepath.Join(ws, "x")
+	if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writer, err := NewFileWriteWithRecorder(ws, func(context.Context, *storage.RunFile) error { return nil }, func(string) (string, error) { return "hash", nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader, err := NewFileRead(ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := tools.WithRunContext(t.Context(), &tools.RunContext{RunID: "test", Workspace: ws})
+	if _, err := writer.InvokableRun(ctx, `{"path":"x","oldText":"x","content":"new"}`); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("external"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reader.InvokableRun(ctx, `{"path":"x"}`); err != nil {
+		t.Fatal(err)
+	}
+	_, err = writer.InvokableRun(ctx, `{"path":"x","oldText":"external","content":"edited"}`)
+	if !errors.Is(err, tools.ErrOperationScope) || !errors.Is(err, gitdiff.ErrWriteConflict) {
+		t.Fatalf("conflict after reread = %v", err)
+	}
+	if got, _ := os.ReadFile(path); string(got) != "external" {
+		t.Fatalf("conflict overwrite = %q", got)
+	}
+}
+
+func TestFileWritePathErrorsAreScoped(t *testing.T) {
+	ws := setupWorkspace(t)
+	writer, err := NewFileWrite(ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(t.TempDir(), "outside.txt")
+	_, err = writer.InvokableRun(t.Context(), `{"path":"`+filepath.ToSlash(outside)+`","oldText":"x","content":"y"}`)
+	if !errors.Is(err, tools.ErrOperationScope) {
+		t.Fatalf("path error = %v, want ErrOperationScope", err)
+	}
+}
+
+func TestFileWriteEvidenceFailureKeepsEvidenceError(t *testing.T) {
+	ws := setupWorkspace(t)
+	if err := os.WriteFile(filepath.Join(ws, "x"), []byte("a\r\nb\r\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	evidenceErr := errors.New("evidence unavailable")
+	writer, err := NewFileWriteWithRecorder(ws, func(context.Context, *storage.RunFile) error { return evidenceErr }, func(string) (string, error) { return "before", nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := tools.WithRunContext(t.Context(), &tools.RunContext{RunID: "test", Workspace: ws})
+	_, err = writer.InvokableRun(ctx, `{"path":"x","oldText":"a\nb","content":"c\nd"}`)
+	if !errors.Is(err, tools.ErrOperationEvidence) || !errors.Is(err, evidenceErr) {
+		t.Fatalf("evidence failure = %v", err)
+	}
+	if got, _ := os.ReadFile(filepath.Join(ws, "x")); string(got) != "c\r\nd\r\n" {
+		t.Fatalf("post-write evidence fixture = %q", got)
 	}
 }

@@ -57,36 +57,95 @@ type FileVersion struct {
 	Text        string
 	Missing     bool
 	Unavailable string
+	Cause       error
 }
 
 // ReadVersion 仅读取工作区内适合文本审阅的文件。
 func ReadVersion(root *os.Root, path string) FileVersion {
-	text, missing, reason := readBefore(root, path)
-	return FileVersion{Text: text, Missing: missing, Unavailable: reason}
+	text, missing, reason, cause := readBefore(root, path)
+	return FileVersion{Text: text, Missing: missing, Unavailable: reason, Cause: cause}
 }
 
 var ErrWriteConflict = errors.New("文件在上次写入后已变化，已停止写入，请先核对当前内容")
+var ErrSnapshotLimit = errors.New("局部替换超出可保存快照限制")
+var ErrSnapshotBackupUnavailable = errors.New("局部替换缺少原文备份能力")
 
 // CaptureWrite 在截断前备份首次写入的原文。仅写入成功后才提交本轮新基线和哈希。
 func (h *WriteHistory) CaptureWrite(path string, version FileVersion, content string, appendMode bool, save func(string) (string, error)) (func() FilePatch, error) {
+	return h.captureWrite(path, version, content, appendMode, save, false)
+}
+
+// CaptureManagedEdit 要求局部替换保留完整快照和撤销证据，无法保存时在写入前拒绝。
+func (h *WriteHistory) CaptureManagedEdit(path string, version FileVersion, content string, save func(string) (string, error)) (func() FilePatch, error) {
+	return h.captureWrite(path, version, content, false, save, true)
+}
+
+func (h *WriteHistory) captureWrite(path string, version FileVersion, content string, appendMode bool, save func(string) (string, error), strict bool) (func() FilePatch, error) {
 	before, created, reason := version.Text, version.Missing, version.Unavailable
 	h.mu.Lock()
 	previous := h.files[path]
+	if previous != nil && previous.unavailable == "pending" {
+		h.mu.Unlock()
+		return nil, ErrWriteConflict
+	}
 	if previous != nil && previous.unavailable == "" && (created || reason != "" || sha256.Sum256([]byte(before)) != previous.last) {
 		h.mu.Unlock()
 		return nil, ErrWriteConflict
 	}
+	if strict && previous != nil && previous.unavailable != "" {
+		h.mu.Unlock()
+		return nil, ErrSnapshotLimit
+	}
 	first := previous == nil
-	if first && h.bytes+len(before) > 4<<20 {
-		before, reason = "", "too_large"
+	reserved := 0
+	if first {
+		if h.bytes+len(before) > 4<<20 {
+			if strict {
+				h.mu.Unlock()
+				return nil, ErrSnapshotLimit
+			}
+			before, reason = "", "too_large"
+		} else {
+			reserved = len(before)
+		}
+		h.bytes += reserved
+		if h.files == nil {
+			h.files = make(map[string]*baseline)
+		}
+		h.files[path] = &baseline{unavailable: "pending"}
 	}
 	h.mu.Unlock()
+	rollback := func() {
+		if !first {
+			return
+		}
+		h.mu.Lock()
+		delete(h.files, path)
+		h.bytes -= reserved
+		h.mu.Unlock()
+	}
+	if strict && reason != "" {
+		rollback()
+		return nil, ErrSnapshotLimit
+	}
+	if strict && first && !created && save == nil {
+		rollback()
+		return nil, ErrSnapshotBackupUnavailable
+	}
 	if appendMode && len(content) <= maxSnapshotBytes {
 		content = before + content
 	}
 	if len(content) > maxSnapshotBytes || strings.Count(content, "\n") > 10000 {
+		if strict {
+			rollback()
+			return nil, ErrSnapshotLimit
+		}
 		reason = "too_large"
 	} else if strings.IndexByte(content, 0) >= 0 || !utf8.ValidString(content) {
+		if strict {
+			rollback()
+			return nil, ErrSnapshotLimit
+		}
 		reason = "binary"
 	}
 	var hash string
@@ -94,20 +153,22 @@ func (h *WriteHistory) CaptureWrite(path string, version FileVersion, content st
 		var err error
 		hash, err = save(before)
 		if err != nil {
+			rollback()
 			return nil, err
 		}
 	}
 	return func() FilePatch {
 		h.mu.Lock()
 		defer h.mu.Unlock()
-		if h.files == nil {
-			h.files = make(map[string]*baseline)
-		}
 		base := h.files[path]
 		if base == nil {
-			base = &baseline{text: before, hash: hash, created: created}
-			h.files[path] = base
-			h.bytes += len(before)
+			return FilePatch{State: "unavailable"}
+		}
+		if base.unavailable == "pending" {
+			base.unavailable = ""
+		}
+		if first {
+			base.text, base.hash, base.created = before, hash, created
 		} else if created || sha256.Sum256([]byte(before)) != base.last {
 			// 两次写入之间存在其他修改，不能把它们算到本轮名下。
 			base.unavailable = "diverged"
@@ -134,37 +195,40 @@ func (h *WriteHistory) CaptureWrite(path string, version FileVersion, content st
 	}, nil
 }
 
-func readBefore(root *os.Root, path string) (string, bool, string) {
+func readBefore(root *os.Root, path string) (string, bool, string, error) {
 	name := strings.ToLower(filepath.Base(path))
 	if name == ".env" || strings.HasPrefix(name, ".env.") || strings.HasSuffix(name, ".pem") || strings.HasSuffix(name, ".key") {
-		return "", false, "excluded"
+		return "", false, "excluded", nil
 	}
 	info, err := root.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return "", true, ""
+		return "", true, "", nil
 	}
-	if err != nil || !info.Mode().IsRegular() {
-		return "", false, "unavailable"
+	if err != nil {
+		return "", false, "unavailable", err
+	}
+	if !info.Mode().IsRegular() {
+		return "", false, "unavailable", nil
 	}
 	if info.Size() > maxSnapshotBytes {
-		return "", false, "too_large"
+		return "", false, "too_large", nil
 	}
 	f, err := root.Open(path)
 	if err != nil {
-		return "", false, "unavailable"
+		return "", false, "unavailable", err
 	}
 	defer f.Close()
 	b, err := io.ReadAll(io.LimitReader(f, maxSnapshotBytes+1))
 	if err != nil {
-		return "", false, "unavailable"
+		return "", false, "unavailable", err
 	}
 	if len(b) > maxSnapshotBytes || bytes.Count(b, []byte("\n")) > 10000 {
-		return "", false, "too_large"
+		return "", false, "too_large", nil
 	}
 	if bytes.IndexByte(b, 0) >= 0 || !utf8.Valid(b) {
-		return "", false, "binary"
+		return "", false, "binary", nil
 	}
-	return string(b), false, ""
+	return string(b), false, "", nil
 }
 
 func patchLines(text string) []string {

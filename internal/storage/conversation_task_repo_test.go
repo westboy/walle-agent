@@ -61,6 +61,9 @@ func testTaskPolicy() TaskPolicy {
 		return decision
 	}, Operation: func(transition TaskOperationTransition) TaskOperationDecision {
 		if !transition.UserResolution {
+			if transition.To == TaskOperationPending && transition.From == TaskOperationFailed && transition.NotStarted {
+				return TaskOperationDecision{Allowed: true, RetryRejected: true}
+			}
 			if transition.From == transition.To && transition.SameEvidence {
 				return TaskOperationDecision{Allowed: true, Idempotent: true}
 			}

@@ -39,6 +39,7 @@ type TaskOperationTransition struct {
 	SameEvidence                bool
 	AcceptedFailure, Superseded bool
 	UnknownEffect               bool
+	NotStarted                  bool
 	TaskStopReason              RunStopReason
 }
 
@@ -46,6 +47,7 @@ type TaskOperationTransition struct {
 type TaskOperationDecision struct {
 	Allowed, Idempotent      bool
 	AcceptFailure, Supersede bool
+	RetryRejected            bool
 	ResumeTask               bool
 }
 
