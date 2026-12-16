@@ -1,5 +1,5 @@
 <template>
-  <nav v-if="turns.length >= 2" class="conversation-minimap" aria-label="对话轮次导航" @mouseleave="scheduleHide">
+  <nav v-if="turns.length >= 2" ref="minimapEl" class="conversation-minimap" aria-label="对话轮次导航" @mouseleave="scheduleHide">
     <div ref="railEl" class="minimap-rail">
       <div
         v-for="(turn, index) in turns"
@@ -85,6 +85,7 @@ const props = defineProps<{ messages: MessageDTO[]; conversationId: string | nul
 const emit = defineEmits<{ (e: 'visible-change', visible: boolean): void }>()
 const { request: requestMessageJump } = useMessageJump()
 const instanceId = useId()
+const minimapEl = ref<HTMLElement>()
 const openTurnId = ref<string | null>(null)
 const focusedTurnId = ref<string | null>(null)
 const buttonRefs = new Map<string, HTMLButtonElement>()
@@ -92,6 +93,7 @@ let showTimer: ReturnType<typeof setTimeout> | undefined
 let hideTimer: ReturnType<typeof setTimeout> | undefined
 let suppressionTimer: ReturnType<typeof setTimeout> | undefined
 let suppressedTurnId: string | null = null
+let resizeObserver: ResizeObserver | undefined
 
 function normalisePreviewText(value: string): string {
   return (value ?? '')
@@ -300,9 +302,16 @@ watch(() => props.conversationId, () => {
   hidePreview()
 })
 
-onMounted(() => document.addEventListener('keydown', onGlobalKeydown))
+onMounted(() => {
+  document.addEventListener('keydown', onGlobalKeydown)
+  resizeObserver = new ResizeObserver(() => {
+    if (!minimapEl.value?.clientWidth) hidePreview()
+  })
+  if (minimapEl.value) resizeObserver.observe(minimapEl.value)
+})
 onBeforeUnmount(() => {
   document.removeEventListener('keydown', onGlobalKeydown)
+  resizeObserver?.disconnect()
   hidePreview()
 })
 </script>
@@ -312,15 +321,15 @@ onBeforeUnmount(() => {
   position: absolute;
   top: var(--w-space-6);
   bottom: calc(var(--composer-height, 0px) + var(--fade-height) + var(--w-space-4));
-  left: max(var(--w-space-2), calc((100% - var(--w-chat-column-outer-width)) / 2 + var(--w-space-2) - 3px));
+  left: var(--w-space-3);
   z-index: 3;
-  width: 24px;
-  display: flex;
+  width: 28px;
+  display: none;
   justify-content: center;
 }
 .minimap-rail {
   position: relative;
-  width: 24px;
+  width: 28px;
   height: 100%;
   display: flex;
   flex-direction: column;
@@ -335,11 +344,12 @@ onBeforeUnmount(() => {
 .minimap-item {
   position: relative;
   z-index: 1;
-  height: 24px;
+  flex: 0 0 12px;
+  height: 12px;
 }
 .minimap-tick {
-  width: 24px;
-  height: 24px;
+  width: 28px;
+  height: 12px;
   display: grid;
   place-items: center;
   padding: 0;
@@ -349,22 +359,25 @@ onBeforeUnmount(() => {
   cursor: pointer;
 }
 .minimap-mark {
-  width: 10px;
-  height: 1px;
+  width: 20px;
+  height: 2px;
   border-radius: 1px;
   background: var(--w-color-text-3);
-  transition: width 120ms ease, height 120ms ease, background-color 120ms ease;
+  opacity: 0.7;
+  transform: scaleX(0.5);
+  transition: transform 160ms ease-out, opacity 160ms ease-out;
 }
 .minimap-tick:hover .minimap-mark,
 .minimap-tick:focus-visible .minimap-mark,
 .minimap-item.is-open .minimap-mark {
-  width: 16px;
-  height: 2px;
   background: var(--w-color-primary);
+  opacity: 1;
+  transform: scaleX(1);
 }
+.minimap-tick:active .minimap-mark { transform: scaleX(0.8); }
 .minimap-tick:focus-visible {
   outline: 2px solid var(--w-color-primary);
-  outline-offset: -3px;
+  outline-offset: 1px;
 }
 .turn-preview {
   box-sizing: border-box;
@@ -414,6 +427,9 @@ onBeforeUnmount(() => {
   overflow: hidden;
 }
 .preview-answer:first-of-type p { -webkit-line-clamp: 2; }
+@container (min-width: 680px) {
+  .conversation-minimap { display: flex; }
+}
 @media (prefers-reduced-motion: reduce) {
   .minimap-mark { transition: none; }
 }

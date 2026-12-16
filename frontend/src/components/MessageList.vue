@@ -2,7 +2,11 @@
  * 滚动未到底部时在底部显示渐变遮罩，避免内容被容器硬切。 */
 <template>
   <div class="message-list-wrap">
-    <ConversationMinimap :messages="messages" :conversation-id="conversationId" @visible-change="(visible) => emit('minimap-visibility', visible)" />
+    <ConversationMinimap
+      :messages="messages"
+      :conversation-id="conversationId"
+      @visible-change="(visible) => emit('minimap-visibility', visible)"
+    />
     <div ref="scrollEl" class="message-list" @scroll="onScroll">
       <div ref="innerEl" class="inner">
         <div
@@ -270,6 +274,7 @@ onBeforeUnmount(() => {
   flex: 1;
   min-height: 0;
   display: flex;
+  container-type: inline-size;
 }
 .message-list {
   flex: 1;

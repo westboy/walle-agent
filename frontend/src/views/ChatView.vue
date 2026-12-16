@@ -859,9 +859,11 @@ onMounted(async () => {
   --w-chat-column-end: max(var(--w-chat-gutter), calc((100% - var(--w-chat-column-outer-width)) / 2 + var(--w-chat-gutter)));
   position: relative; display: flex; flex-direction: column; height: 100%; min-width: 0; background: var(--w-chat-bg);
 }
-.chat-view.has-minimap { --w-chat-track-space: 40px; }
 .chat-main { flex: 1; min-height: 0; min-width: 0; display: flex; overflow: hidden; }
-.chat-column { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.chat-column { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; container-type: inline-size; }
+@container (min-width: 680px) and (max-width: 907px) {
+  .chat-view.has-minimap .chat-body { --w-chat-track-space: 40px; }
+}
 .workspace-pane { width: var(--workspace-width, 460px); margin-left: var(--workspace-resizer-width); flex-shrink: 0; min-width: 0; min-height: 0; border-left: 1px solid var(--w-color-border); }
 .workspace-resizer {
   position: absolute;
