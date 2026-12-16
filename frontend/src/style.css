@@ -107,10 +107,10 @@ body {
   padding: 0 var(--w-space-2) var(--w-space-1);
 }
 .settings-content { flex: 1; min-width: 0; overflow-y: auto; padding: var(--w-space-6); }
-@media (max-height: 665px) {
+@media (max-height: 695px) {
   .settings-nav [role="group"] + [role="group"] { margin-top: var(--w-space-1); }
-  .settings-nav-group { padding-bottom: 2px; }
-  .settings-nav-item { min-height: 27px; padding-block: 2px; }
+  .settings-nav-group { padding-bottom: 1px; }
+  .settings-nav-item { min-height: 26px; padding-block: 2px; }
 }
 
 /* ---- 设置节（原功能页嵌入弹窗后的形态：无页头条，标题内联） ---- */
@@ -119,6 +119,19 @@ body {
 .settings-section-title { font-size: var(--w-font-size-lg); font-weight: 600; }
 .settings-section-desc { color: var(--w-color-text-3); font-size: var(--w-font-size-sm); }
 .settings-section-body { display: flex; flex-direction: column; gap: var(--w-space-3); }
+.settings-option-group {
+  padding: 0 var(--w-space-4);
+  border: 1px solid var(--w-color-border);
+  border-radius: var(--w-radius-md);
+  background: var(--w-color-surface);
+}
+.settings-option-group .list-row {
+  padding: var(--w-space-2) 0;
+  border: 0;
+  border-radius: 0;
+}
+.settings-option-group .list-row + .list-row { border-top: 1px solid var(--w-color-border); }
+.settings-option-group h3 { font-size: inherit; font-weight: var(--w-font-weight-semibold); }
 
 /* ---- 代码高亮配色（GitHub Light / One Dark，随 data-theme 切换） ---- */
 :root {

@@ -47,7 +47,7 @@
 | T6、T8 模型调用 | [重试](../internal/agent/model_retry.go)、[故障转移](../internal/agent/failover.go)、[压缩](../internal/agent/context_compress.go) | 已接入 |
 | T7 远程控制 | [remote](../internal/remote/)、[IMService](../internal/services/remote_service.go) | 本地模拟覆盖指令和推送，真实渠道待复验 |
 | T9、T10 更新与分发 | [构建脚本](../scripts/build.sh) | 支持交叉编译，分发与升级未完成 |
-| T11 前端 | [IM 设置](../frontend/src/views/IMView.vue)、[行为设置](../frontend/src/components/settings/SettingsBehavior.vue) | 渠道、故障转移链和历史压缩可配置，更新区未实现 |
+| T11 前端 | [IM 设置](../frontend/src/views/IMView.vue)、[模型偏好](../frontend/src/components/settings/SettingsBehavior.vue)、[会话设置](../frontend/src/components/settings/SettingsSession.vue) | 渠道、故障转移链和历史压缩可配置，更新区未实现 |
 
 ## 3. 详细设计
 

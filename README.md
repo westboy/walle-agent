@@ -99,7 +99,7 @@ Windows 的 GUI 构建会自动链接对应架构的 `walle_gui_windows_*.syso`�
 
 **首次使用**
 
-1. 打开 **设置 → 模型与密钥**，填写 BaseURL 与 API Key（OpenAI 兼容协议，内置 DeepSeek / GLM / Kimi 等端点模板），测试连通性
+1. 打开 **设置 → 模型供应商**，填写 BaseURL 与 API Key（OpenAI 兼容协议，内置 DeepSeek / GLM / Kimi 等端点模板），测试连通性
 2. API Key 存入 OS Keychain，数据库只存引用
 3. 侧栏点击 **新会话** 开始对话；输入 `/` 触发技能命令
 

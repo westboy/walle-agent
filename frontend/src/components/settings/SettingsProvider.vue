@@ -3,8 +3,8 @@
   <section v-else class="settings-section">
     <header class="provider-header">
       <div>
-        <h2 class="settings-section-title">模型与密钥</h2>
-        <p class="settings-section-desc">添加模型供应商，设置 API 密钥和可用模型。</p>
+        <h2 class="settings-section-title">模型供应商</h2>
+        <p class="settings-section-desc">管理各供应商的接口地址、API 密钥和可用模型。</p>
       </div>
       <n-button size="small" @click="editor = { browse: true }">
         <template #icon><Icon name="download" /></template>

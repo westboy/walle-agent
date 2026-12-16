@@ -86,7 +86,7 @@ wails3 dev -config build/config.yml
 
 ### 2. 配置模型
 
-1. 打开 **设置 → 模型与密钥**。
+1. 打开 **设置 → 模型供应商**。
 2. 填写 BaseURL 与 API Key，选择 OpenAI 兼容协议；内置 DeepSeek、GLM、Kimi 等端点模板。
 3. 测试连通性后保存。
 4. 点击 **新会话** 开始对话，输入 `/` 可触发技能命令。

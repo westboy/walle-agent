@@ -6,7 +6,7 @@
   <section class="settings-section">
     <header class="settings-section-head">
       <div class="section-head-row">
-        <h2 class="settings-section-title">飞书与企业微信</h2>
+        <h2 class="settings-section-title">外部连接</h2>
         <n-button type="primary" size="small" @click="openAdd">
           <template #icon><Icon name="plus" /></template>
           添加渠道

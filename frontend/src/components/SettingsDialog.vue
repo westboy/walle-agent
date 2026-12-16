@@ -74,6 +74,7 @@ import SettingsIm from '@/views/IMView.vue'
 import SettingsUsage from '@/views/UsageView.vue'
 import SettingsMemory from './settings/SettingsMemory.vue'
 import SettingsPresets from './settings/SettingsPresets.vue'
+import SettingsSession from './settings/SettingsSession.vue'
 
 const { visible, category, close } = useSettingsDialog()
 
@@ -84,6 +85,7 @@ const pages: Record<SettingsCategory, Component> = {
   behavior: SettingsBehavior,
   usage: SettingsUsage,
   presets: SettingsPresets,
+  session: SettingsSession,
   memory: SettingsMemory,
   knowledge: SettingsKnowledge,
   skills: SettingsSkills,

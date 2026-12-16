@@ -35,15 +35,15 @@ describe('设置导航', () => {
     expect(html).toContain('>通用</h2>')
     expect(settingsGroups.map(group => [group.label, ...group.items.map(item => item.label)])).toEqual([
       ['应用', '通用', '日志与诊断'],
-      ['模型', '模型与密钥', '模型偏好', '用量与费用'],
-      ['智能体', '工作模式', '跨对话记忆', '文档知识库'],
+      ['模型', '模型供应商', '模型偏好', '用量与费用'],
+      ['智能体', '工作模式', '会话设置', '跨对话记忆', '文档知识库'],
       ['扩展', '技能', '插件', '外部工具（MCP）'],
-      ['连接', '飞书与企业微信'],
+      ['连接', '外部连接'],
     ])
     const [groups, footer] = html.split('class="settings-nav-footer"')
     expect(groups).not.toContain('关于 walle')
     expect(footer.split('</nav>')[0]).toContain('关于 walle')
-    expect(new Set(settingsEntries.map(item => item.key)).size).toBe(13)
+    expect(new Set(settingsEntries.map(item => item.key)).size).toBe(14)
   })
 
   it('逐项直达后，选中项与实际页面标题一致', async () => {
@@ -56,11 +56,15 @@ describe('设置导航', () => {
     }
   })
 
-  it('长对话压缩和备用模型共用模型偏好页，分别提供独立开关', async () => {
-    const html = await renderSettings('behavior')
-    expect(html).toContain('>自动压缩长对话</h3>')
-    expect(html).toContain('>自动切换备用模型</h3>')
-    expect(html.match(/role="switch"/g)).toHaveLength(2)
+  it('会话设置管理长对话压缩和摘要，模型偏好只管理备用模型', async () => {
+    const session = await renderSettings('session')
+    const model = await renderSettings('behavior')
+    for (const label of ['自动压缩长对话', '保留原文的轮数', '开始压缩的 Token 数', '生成摘要的模型']) {
+      expect(session).toContain(label)
+      expect(model).not.toContain(label)
+    }
+    expect(session).not.toContain('自动切换备用模型')
+    expect(model).toContain('自动切换备用模型')
   })
 
   it('关于页和帮助菜单展示相同的桌面版本与项目主页', async () => {

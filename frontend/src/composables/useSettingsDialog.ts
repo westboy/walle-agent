@@ -15,8 +15,8 @@ export const settingsGroups = [
   {
     label: '模型',
     items: [
-      { key: 'provider', label: '模型与密钥', icon: 'server', keywords: '模型供应商 账号 API Key 接口地址' },
-      { key: 'behavior', label: '模型偏好', icon: 'sliders', keywords: '长对话压缩与备用模型 上下文压缩 摘要 故障转移 自动切换 智能体行为' },
+      { key: 'provider', label: '模型供应商', icon: 'server', keywords: '模型与密钥 账号 API 密钥 API Key 接口地址' },
+      { key: 'behavior', label: '模型偏好', icon: 'sliders', keywords: '备用模型 故障转移 自动切换' },
       { key: 'usage', label: '用量与费用', icon: 'chart', keywords: 'Token 消耗 统计 用量报表' },
     ],
   },
@@ -24,6 +24,7 @@ export const settingsGroups = [
     label: '智能体',
     items: [
       { key: 'presets', label: '工作模式', icon: 'layers', keywords: '当前对话 运行模式 预设' },
+      { key: 'session', label: '会话设置', icon: 'chat', keywords: '自动压缩长对话 对话压缩 上下文压缩 保留原文 轮数 摘要模型 Token 智能体行为' },
       { key: 'memory', label: '跨对话记忆', icon: 'brain', keywords: '个人偏好 长期记忆' },
       { key: 'knowledge', label: '文档知识库', icon: 'book', keywords: '导入文件 PDF 嵌入模型 检索' },
     ],
@@ -38,7 +39,7 @@ export const settingsGroups = [
   },
   {
     label: '连接',
-    items: [{ key: 'im', label: '飞书与企业微信', icon: 'radio', keywords: '消息与远程控制 推送 通知 群机器人 企微' }],
+    items: [{ key: 'im', label: '外部连接', icon: 'radio', keywords: '飞书与企业微信 企微 消息与远程控制 推送 通知 群机器人' }],
   },
 ] as const
 
