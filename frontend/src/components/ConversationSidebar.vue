@@ -782,7 +782,6 @@ onBeforeUnmount(() => {
   height: 6px;
   border-radius: 50%;
   background: var(--w-color-primary);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--w-color-primary) 18%, transparent);
 }
 .conv-pin { color: var(--w-color-primary); font-size: var(--w-font-size-sm); flex-shrink: 0; }
 .more { opacity: 0; }
@@ -792,20 +791,6 @@ onBeforeUnmount(() => {
 .project-row:is(:hover, :focus-within) .project-action { opacity: 1; pointer-events: auto; }
 .project-row:is(:hover, :focus-within) .project-action:disabled { opacity: 0.4; }
 .empty-hint { color: var(--w-color-text-3); font-size: var(--w-font-size-sm); text-align: center; padding: var(--w-space-4); }
-
-@media (prefers-reduced-motion: no-preference) {
-  .conv-running {
-    animation-name: conv-running-pulse;
-    animation-duration: 1.6s;
-    animation-timing-function: ease-in-out;
-    animation-iteration-count: 3;
-  }
-}
-
-@keyframes conv-running-pulse {
-  0%, 100% { opacity: .35; }
-  50% { opacity: 1; }
-}
 
 @media (prefers-reduced-motion: reduce) {
   .section-chevron, .project-chevron { transition: none; }

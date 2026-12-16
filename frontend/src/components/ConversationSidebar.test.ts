@@ -9,9 +9,10 @@ describe('会话列表运行状态', () => {
     expect(sidebarSource).toContain("label.push('运行中')")
   })
 
-  it('状态点仅短暂脉冲且尊重减少动态效果', () => {
-    expect(sidebarSource).toContain('@keyframes conv-running-pulse')
-    expect(sidebarSource).toContain('animation-iteration-count: 3')
-    expect(sidebarSource).toContain('@media (prefers-reduced-motion: no-preference)')
+  it('状态点保持静态以避免列表滚动重绘', () => {
+    expect(sidebarSource).toContain('background: var(--w-color-primary);')
+    expect(sidebarSource).not.toContain('@keyframes conv-running-pulse')
+    expect(sidebarSource).not.toContain('animation-name: conv-running-pulse')
+    expect(sidebarSource).not.toContain('box-shadow: 0 0 0 2px color-mix')
   })
 })
