@@ -42,6 +42,29 @@ function visibleIds(conversations) {
   return conversations.visibleConversations.map(({ id }) => id)
 }
 
+test('running conversations expose a stable sidebar status', async () => {
+  const { conversations } = setup([{ ...row('running'), title: '运行中的对话' }, { ...row('idle'), title: '空闲对话' }], [])
+  await conversations.loadConversations()
+  await conversations.selectConversation('running')
+  const pending = Promise.withResolvers()
+  api.ChatService.SendMessage = () => pending.promise
+  let onEvent
+  api.Events.On = (_name, callback) => {
+    onEvent = callback
+    return () => {}
+  }
+  conversations.startListening()
+  const sending = conversations.send('继续执行', 'model')
+  assert.equal(conversations.isConversationRunning('running'), true)
+  assert.equal(conversations.isConversationRunning('idle'), false)
+  pending.resolve({ runId: 'run', assistantMessageId: 'message' })
+  await sending
+  assert.equal(conversations.isConversationRunning('running'), true)
+  onEvent({ type: 'done', conversationId: 'running', messageId: 'message', runId: 'run', seq: 1, payload: {}, timestamp: Date.now() })
+  assert.equal(conversations.isConversationRunning('running'), false)
+  conversations.stopListening()
+})
+
 test('first persisted request updates the originating project title even on failure', async () => {
   const rows = [{ ...row('project-chat', 'project'), title: '新对话' }, { ...row('other'), title: '保留' }]
   const { conversations } = setup(rows, [{ id: 'project' }])

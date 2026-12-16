@@ -134,6 +134,7 @@ export const useConversationStore = defineStore('conversation', () => {
   const notifications = ref<{ id: number; title: string; body: string; taskId?: string; conversationId?: string; runId?: string }[]>([])
   const error = ref('')
   const foreground = ref<Record<string, ForegroundSend>>({})
+  const runningTaskConversations = ref(new Set<string>())
   const runMetrics = shallowReactive(new Map<string, RunMetricsEntry>())
   const workItemsChanged = shallowRef<StreamEvent | null>(null)
   const activeTask = computed(() => {
@@ -149,6 +150,20 @@ export const useConversationStore = defineStore('conversation', () => {
   const comparing = computed(() => selectedCompare.value?.running ?? false)
   const fullAccessConfirming = computed(() => !!(activeId.value && foreground.value[activeId.value]?.awaitingAuthorization))
   const busy = computed(() => comparing.value || !!(activeId.value && foreground.value[activeId.value]) || !!activeTask.value)
+  const runningConversationIds = computed(() => {
+    const ids = new Set(runningTaskConversations.value)
+    for (const [id, request] of Object.entries(foreground.value)) {
+      if (!request.awaitingAuthorization) ids.add(id)
+    }
+    for (const [id, state] of Object.entries(comparisons.value)) {
+      if (state.running) ids.add(id)
+    }
+    for (const [id, tasks] of Object.entries(taskStore.lists)) {
+      if (tasks.some(conversationTaskActive)) ids.add(id)
+    }
+    return ids
+  })
+  const isConversationRunning = (id: string): boolean => runningConversationIds.value.has(id)
   const sending = computed(() => busy.value && !fullAccessConfirming.value)
   const stopping = computed(() =>
     selectedCompare.value?.running
@@ -235,6 +250,7 @@ export const useConversationStore = defineStore('conversation', () => {
       const conversationId = ev.conversationId
       const runId = payload?.activeRunId
       const messageId = payload?.activeMessageId
+      if (conversationId && runId) runningTaskConversations.value.add(conversationId)
       if (conversationId && runId && messageId && conversationId === activeId.value) {
         let request = foreground.value[conversationId]
         if (!request || request.runId !== runId) {
@@ -296,6 +312,7 @@ export const useConversationStore = defineStore('conversation', () => {
     const finished = ev.type === 'done' || ev.type === 'error'
     if (finished) {
       pendingApprovals.value = pendingApprovals.value.filter((entry) => entry.runId !== ev.runId)
+      if (ev.conversationId) runningTaskConversations.value.delete(ev.conversationId)
       if (ev.conversationId && ev.messageId) {
         useConversationObservabilityStore().recheck(ev.conversationId)
         useMessageProgressStore().finish(ev)
@@ -991,7 +1008,7 @@ export const useConversationStore = defineStore('conversation', () => {
 
   return {
     conversations, visibleConversations, activeId, messages, modelRetries, streaming, thinking, toolCalls, subagents, sending, stopping, error, pendingApprovals, notifications,
-    busy, foregroundRunId, fullAccessConfirming, workItemsChanged,
+    busy, foregroundRunId, fullAccessConfirming, workItemsChanged, isConversationRunning,
     getRunMetrics,
     compareSlots, comparing,
     activeApprovalMode, setApprovalMode, setConversationPreset, prepareFullAccess, confirmFullAccess,

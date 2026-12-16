@@ -112,6 +112,7 @@
                 >
                   <Icon name="chat" class="conv-icon" aria-hidden="true" />
                   <span class="conv-title" :title="dialogueTitle(row.conversation.title)">{{ dialogueTitle(row.conversation.title) }}</span>
+                  <span v-if="convStore.isConversationRunning(row.conversation.id)" class="conv-running" aria-hidden="true" title="运行中"></span>
                   <Icon v-if="row.conversation.pinned" name="pin" class="conv-pin" title="已置顶" />
                 </button>
                 <n-dropdown trigger="click" :options="menuOptions(row.conversation)" @select="(key) => onMenu(key, row.conversation)">
@@ -266,6 +267,7 @@ function sidebarRowKey(row: SidebarRow): string {
 
 function conversationLabel(conversation: ConversationDTO): string {
   const label = [dialogueTitle(conversation.title)]
+  if (convStore.isConversationRunning(conversation.id)) label.push('运行中')
   if (conversation.pinned) label.push('已置顶')
   return label.join('，')
 }
@@ -774,6 +776,14 @@ onBeforeUnmount(() => {
 .conv-item.active { background: var(--w-color-primary-soft); color: var(--w-color-selected-text); font-weight: var(--w-font-weight-medium); }
 .conv-icon { font-size: var(--w-icon-size); flex-shrink: 0; }
 .conv-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.conv-running {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--w-color-primary);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--w-color-primary) 18%, transparent);
+}
 .conv-pin { color: var(--w-color-primary); font-size: var(--w-font-size-sm); flex-shrink: 0; }
 .more { opacity: 0; }
 .project-row .project-action { opacity: 0; pointer-events: none; }
@@ -782,6 +792,20 @@ onBeforeUnmount(() => {
 .project-row:is(:hover, :focus-within) .project-action { opacity: 1; pointer-events: auto; }
 .project-row:is(:hover, :focus-within) .project-action:disabled { opacity: 0.4; }
 .empty-hint { color: var(--w-color-text-3); font-size: var(--w-font-size-sm); text-align: center; padding: var(--w-space-4); }
+
+@media (prefers-reduced-motion: no-preference) {
+  .conv-running {
+    animation-name: conv-running-pulse;
+    animation-duration: 1.6s;
+    animation-timing-function: ease-in-out;
+    animation-iteration-count: 3;
+  }
+}
+
+@keyframes conv-running-pulse {
+  0%, 100% { opacity: .35; }
+  50% { opacity: 1; }
+}
 
 @media (prefers-reduced-motion: reduce) {
   .section-chevron, .project-chevron { transition: none; }
