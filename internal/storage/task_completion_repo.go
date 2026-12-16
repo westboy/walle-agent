@@ -61,7 +61,7 @@ func (r *WorkItemRepo) RecordCompletion(ctx context.Context, conversationID, run
 			return nil, fmt.Errorf("需要在 evidence 中说明本次普通任务的替代操作和验证结果: %w", ErrTaskConflict)
 		}
 		for _, id := range input.SupersededOperationIDs {
-			if err := supersedeFailedCommand(ctx, tx, task, id, evidence, now); err != nil {
+			if err := supersedeFailedOperation(ctx, tx, task, id, evidence, now); err != nil {
 				return nil, err
 			}
 		}
@@ -96,8 +96,40 @@ func (r *WorkItemRepo) RecordCompletion(ctx context.Context, conversationID, run
 	return completion, tx.Commit()
 }
 
-// 只结算明确指定且已有后续成功回执的失败命令。保留原始退出码，随完成证据一起提交或回滚。
-func supersedeFailedCommand(ctx context.Context, tx *sql.Tx, task *ConversationTask, id, evidence string, now time.Time) error {
+// 只结算明确指定且已有后续成功回执的失败操作。保留原始回执，随完成证据一起提交或回滚。
+func supersedeFailedOperation(ctx context.Context, tx *sql.Tx, task *ConversationTask, id, evidence string, now time.Time) error {
+	var fileWrite bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM conversation_task_operations
+		WHERE id=? AND task_id=? AND tool_name='file_write' AND status='failed' AND not_started=1 AND target_path<>''
+		AND accepted_failure=0 AND superseded=0
+		AND EXISTS (SELECT 1 FROM conversation_task_operations later WHERE later.task_id=conversation_task_operations.task_id
+			AND later.tool_name='file_write' AND later.status='succeeded'
+			AND later.target_path=conversation_task_operations.target_path
+			AND COALESCE(later.work_item_id,'')=COALESCE(conversation_task_operations.work_item_id,'')
+			AND EXISTS (SELECT 1 FROM conversation_task_operation_resolutions later_result
+				WHERE later_result.operation_id=later.id AND later_result.decision='succeeded'
+				AND later_result.task_revision > (SELECT MAX(failed_result.task_revision) FROM conversation_task_operation_resolutions failed_result
+					WHERE failed_result.operation_id=conversation_task_operations.id AND failed_result.decision='failed'))))`, id, task.ID).Scan(&fileWrite); err != nil {
+		return err
+	}
+	if fileWrite {
+		res, err := tx.ExecContext(ctx, `UPDATE conversation_task_operations SET superseded=1,updated_at=?
+			WHERE id=? AND task_id=? AND tool_name='file_write' AND status='failed' AND not_started=1`, now, id, task.ID)
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("检查文件拒绝替代结果: %w", err)
+		}
+		if n != 1 {
+			return fmt.Errorf("%w。只能替代已有同工作项同路径后续成功回执的文件写前拒绝", ErrTaskConflict)
+		}
+		_, err = tx.ExecContext(ctx, `INSERT INTO conversation_task_operation_resolutions
+			(operation_id,task_revision,decision,evidence,created_at) VALUES (?,?,?,?,?)`,
+			id, task.Revision+1, TaskOperationSuperseded, "TaskComplete: "+evidence, now)
+		return err
+	}
 	res, err := tx.ExecContext(ctx, `UPDATE conversation_task_operations AS failed
 		SET superseded=1, updated_at=? WHERE id=? AND task_id=? AND tool_name='shell_exec'
 		AND status='failed' AND accepted_failure=0 AND superseded=0
@@ -106,7 +138,11 @@ func supersedeFailedCommand(ctx context.Context, tx *sql.Tx, task *ConversationT
 	if err != nil {
 		return err
 	}
-	if n, err := res.RowsAffected(); err != nil || n != 1 {
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("检查命令替代结果: %w", err)
+	}
+	if n != 1 {
 		return fmt.Errorf("%w。只能替代当前任务中已有后续成功命令回执的失败命令", ErrTaskConflict)
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO conversation_task_operation_resolutions

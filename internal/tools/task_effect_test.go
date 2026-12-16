@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"errors"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -72,6 +73,69 @@ func TestTaskOperationJournalGuardsBeforeEffect(t *testing.T) {
 	}
 }
 
+func TestJournaledRejectionRequiresTrustedReceipt(t *testing.T) {
+	journal := &effectTestJournal{}
+	testTool, err := utils.InferTool("sample_effect", "test missing rejection receipt", func(context.Context, struct{}) (string, error) {
+		return "", ErrToolRejected
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := WithRunContext(context.Background(), &RunContext{ConversationID: "conversation", RunID: "run", OperationJournal: journal})
+	_, err = ExecuteGuarded(ctx, Entry{Name: "sample_effect", Identity: "builtin:sample_effect", Effect: EffectReported, Tool: testTool}, `{}`, nil)
+	if !errors.Is(err, ErrOperationEvidence) || errors.Is(err, ErrOperationOutcome) {
+		t.Fatalf("missing receipt error = %v, want ErrOperationEvidence", err)
+	}
+}
+
+func TestOrdinaryErrorDoesNotPersistRejectedReceipt(t *testing.T) {
+	journal := &effectTestJournal{}
+	testTool, err := utils.InferTool("sample_effect", "test rejected receipt scope", func(ctx context.Context, _ struct{}) (string, error) {
+		ReportToolRejected(ctx, "test", "a.txt")
+		return "", errTestToolFailed
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := WithRunContext(context.Background(), &RunContext{ConversationID: "conversation", RunID: "run", OperationJournal: journal})
+	_, err = ExecuteGuarded(ctx, Entry{Name: "sample_effect", Identity: "builtin:sample_effect", Effect: EffectReported, Tool: testTool}, `{}`, nil)
+	if !errors.Is(err, errTestToolFailed) {
+		t.Fatal(err)
+	}
+	if journal.result.NotStarted {
+		t.Fatal("ordinary error persisted as retryable rejection")
+	}
+}
+
+func TestFullAccessDoesNotPersistHostTargetPath(t *testing.T) {
+	journal := &effectTestJournal{}
+	testTool, err := utils.InferTool("file_write", "test host path evidence", func(ctx context.Context, _ struct{}) (string, error) {
+		ReportToolEffect(ctx, storage.TaskOperationSucceeded, EffectEvidence{Summary: "已写入", Path: `C:\outside\x`})
+		return "done", nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := WithRunContext(context.Background(), &RunContext{ConversationID: "conversation", RunID: "run", OperationJournal: journal, FullAccess: &FullAccessGrant{}})
+	if _, err := ExecuteGuarded(ctx, Entry{Name: "file_write", Identity: "builtin:file_write", Effect: EffectReported, Tool: testTool}, `{}`, nil); err != nil {
+		t.Fatal(err)
+	}
+	if journal.result.TargetPath != "" {
+		t.Fatalf("host target path persisted: %q", journal.result.TargetPath)
+	}
+}
+
+func TestEffectTargetPathNormalization(t *testing.T) {
+	got := effectTargetPath(`A\B.TXT`)
+	want := "A/B.TXT"
+	if runtime.GOOS == "windows" {
+		want = "a/b.txt"
+	}
+	if got != want {
+		t.Fatalf("target path = %q, want %q", got, want)
+	}
+}
+
 func TestTaskOperationKeyUsesNativeEffectIdentity(t *testing.T) {
 	entry := Entry{Name: "shell_exec", Identity: "shell_exec", Effect: EffectReported}
 	one := taskOperationKey("workspace", entry, `{"command":"echo result","timeout":1}`)
@@ -88,5 +152,22 @@ func TestManagedEditOperationKeyIncludesOriginalText(t *testing.T) {
 	if a == key(`{"path":"a","oldText":"two","content":"new"}`) || a == key(`{"path":"a","content":"new"}`) ||
 		a != key(`{"content":"new","oldText":"one","path":"a"}`) {
 		t.Fatal("incorrect edit replay identity")
+	}
+}
+
+func TestManagedEditOperationKeyNormalizesLineEndings(t *testing.T) {
+	entry := Entry{Name: "file_write", Identity: "builtin:file_write", Effect: EffectReported}
+	key := func(args string) string { return taskOperationKey("workspace", entry, args) }
+	crlf := key(`{"path":"a","oldText":"a\r\nb","content":"x\r\ny"}`)
+	lf := key(`{"path":"a","oldText":"a\nb","content":"x\ny"}`)
+	if crlf != lf {
+		t.Fatal("newline-equivalent edits have different operation keys")
+	}
+	if crlf == key(`{"path":"a","oldText":"a\nb","content":"x\ny","append":true}`) {
+		t.Fatal("replacement key ignores append")
+	}
+	legacy := func(args string) string { return legacyTaskOperationKey("workspace", entry, args) }
+	if legacy(`{"path":"a","oldText":"a\r\nb","content":"x\r\ny"}`) == legacy(`{"path":"a","oldText":"a\nb","content":"x\ny"}`) {
+		t.Fatal("legacy key lost original text identity")
 	}
 }

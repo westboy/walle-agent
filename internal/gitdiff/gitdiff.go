@@ -160,7 +160,7 @@ func countUntracked(workspace string, changes []Change) {
 			continue
 		}
 		remaining -= info.Size()
-		text, missing, reason := readBefore(root, change.Path)
+		text, missing, reason, _ := readBefore(root, change.Path)
 		if missing || reason != "" {
 			continue
 		}

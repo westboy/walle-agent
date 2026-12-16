@@ -105,6 +105,7 @@ func TestDecideTaskOperationMatrix(t *testing.T) {
 		accepted   bool
 		superseded bool
 		unknown    bool
+		notStarted bool
 		stop       storage.RunStopReason
 		want       storage.TaskOperationDecision
 	}{
@@ -113,6 +114,8 @@ func TestDecideTaskOperationMatrix(t *testing.T) {
 		{name: "等待中记录成功", from: storage.TaskOperationPending, to: storage.TaskOperationSucceeded, want: storage.TaskOperationDecision{Allowed: true}},
 		{name: "等待中记录失败", from: storage.TaskOperationPending, to: storage.TaskOperationFailed, want: storage.TaskOperationDecision{Allowed: true}},
 		{name: "等待中记录未知", from: storage.TaskOperationPending, to: storage.TaskOperationUnknown, want: storage.TaskOperationDecision{Allowed: true}},
+		{name: "写前拒绝允许同键重试", from: storage.TaskOperationFailed, to: storage.TaskOperationPending, notStarted: true, want: storage.TaskOperationDecision{Allowed: true, RetryRejected: true}},
+		{name: "真实失败不能自动重试", from: storage.TaskOperationFailed, to: storage.TaskOperationPending},
 		{name: "工具不能直接核验", from: storage.TaskOperationPending, to: storage.TaskOperationVerifiedApplied},
 		{name: "核验已生效", from: storage.TaskOperationUnknown, to: storage.TaskOperationVerifiedApplied, resolution: true, want: storage.TaskOperationDecision{Allowed: true}},
 		{name: "核验未生效", from: storage.TaskOperationUnknown, to: storage.TaskOperationVerifiedNotApplied, resolution: true, want: storage.TaskOperationDecision{Allowed: true}},
@@ -136,7 +139,7 @@ func TestDecideTaskOperationMatrix(t *testing.T) {
 			}
 			got := DecideTaskOperation(storage.TaskOperationTransition{
 				From: tt.from, To: tt.to, UserResolution: tt.resolution, SameEvidence: tt.same,
-				AcceptedFailure: tt.accepted, Superseded: tt.superseded, UnknownEffect: tt.unknown, TaskStopReason: tt.stop,
+				AcceptedFailure: tt.accepted, Superseded: tt.superseded, UnknownEffect: tt.unknown, NotStarted: tt.notStarted, TaskStopReason: tt.stop,
 			})
 			if got != tt.want {
 				t.Fatalf("DecideTaskOperation() = %+v, want %+v", got, tt.want)

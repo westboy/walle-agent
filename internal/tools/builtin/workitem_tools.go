@@ -36,7 +36,7 @@ type taskGetInput struct {
 type taskCompleteInput struct {
 	Summary                string   `json:"summary" jsonschema_description:"明确说明任务已经完成及最终交付结果"`
 	Evidence               string   `json:"evidence,omitempty" jsonschema_description:"可核验的完成依据，例如验证结果、文件或产物引用"`
-	SupersededOperationIDs []string `json:"supersededOperationIds,omitempty" jsonschema_description:"仅列出已被后续成功操作替代的失败命令 ID，在 evidence 中说明替代和验证依据。不可忽略尚未解决的失败或未知结果"`
+	SupersededOperationIDs []string `json:"supersededOperationIds,omitempty" jsonschema_description:"仅列出已被后续成功操作替代的失败命令 ID，或已有同工作项同路径后续成功写入的 file_write 写前拒绝 ID。在 evidence 中说明替代和验证依据，不可忽略尚未解决的失败或未知结果"`
 }
 
 type taskToolView struct {

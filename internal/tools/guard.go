@@ -303,7 +303,12 @@ func (g *GuardedTool) InvokableRun(ctx context.Context, argumentsInJSON string, 
 			return "", err
 		}
 	}
-	if err != nil && g.Effect == EffectNone && !fatalToolError(err) {
+	if err != nil && !fatalToolError(err) &&
+		(g.Effect == EffectNone || g.Effect == EffectReported && errors.Is(err, ErrToolRejected)) {
+		var rejection *OperationRejection
+		if errors.As(err, &rejection) && rejection.OperationID != "" {
+			return fmt.Sprintf("[工具调用失败] %s: %v。可直接重试同一操作；若改用新参数并已写入同一路径，TaskComplete 需在 supersededOperationIds 中包含 %s", g.Name, err, rejection.OperationID), nil
+		}
 		return fmt.Sprintf("[工具调用失败] %s: %v", g.Name, err), nil
 	}
 	return out, err
@@ -317,6 +322,10 @@ func logToolResult(ctx context.Context, logger *zap.Logger, tool Entry, executed
 		outcome = "cancelled"
 	case errors.Is(err, ErrOperationOutcome):
 		outcome, level = "unknown", zap.WarnLevel
+	case err != nil && fatalToolError(err):
+		outcome, level = "failed", zap.WarnLevel
+	case errors.Is(err, ErrToolRejected):
+		outcome, level = "rejected", zap.DebugLevel
 	case err != nil:
 		outcome, level = "failed", zap.WarnLevel
 	case !executed:

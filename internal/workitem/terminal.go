@@ -43,6 +43,11 @@ func canAdoptTaskAtStop(reason storage.RunStopReason) bool {
 func DecideTaskOperation(transition storage.TaskOperationTransition) storage.TaskOperationDecision {
 	var decision storage.TaskOperationDecision
 	if !transition.UserResolution {
+		if transition.To == storage.TaskOperationPending {
+			decision.Allowed = transition.From == storage.TaskOperationFailed && transition.NotStarted
+			decision.RetryRejected = decision.Allowed
+			return decision
+		}
 		switch transition.To {
 		case storage.TaskOperationSucceeded, storage.TaskOperationFailed, storage.TaskOperationUnknown:
 		default:
