@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"walle-agent/internal/agent"
 	"walle-agent/internal/storage"
 )
 
@@ -83,6 +84,71 @@ func TestConversationTaskDTOExposesRecoveryProjection(t *testing.T) {
 	}
 	if task.Objective == "" || task.CompletionCriteria == "" || task.CheckpointSummary == "" {
 		t.Fatalf("task context missing: %+v", task)
+	}
+}
+
+func TestRecheckTaskWorkspaceEstablishesBaselineAfterFirstRunScopeChange(t *testing.T) {
+	ctx := context.Background()
+	var calls atomic.Int32
+	f := newFullAccessFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		sendMockFullAccessReply(w, r)
+	})
+	cid := f.input.ConversationID
+	root, err := f.chat.resolver.Resolve(ctx, cid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity, err := agent.TaskWorkspaceIdentity(root.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := f.runs.Prepare(ctx, storage.PrepareRunInput{
+		ConversationID: cid, ProjectID: root.ProjectID, Content: f.input.Content, ModelRef: f.input.ModelRef,
+		WorkspaceMode: root.Mode, WorkspacePath: root.Path, WorkspaceIdentity: identity,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.runs.Finish(ctx, storage.FinishRunInput{
+		ConversationID: cid, RunID: first.Run.ID, AssistantMessageID: first.AssistantMessage.ID,
+		MessageStatus: storage.StatusError, StopReason: storage.RunStopScopeChanged, FailureCode: string(storage.RunFailureWorkspaceChanged),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	repo := f.chat.taskRepo
+	blocked, err := repo.GetByRun(ctx, cid, first.Run.ID)
+	if err != nil || blocked.State != storage.ConversationTaskNeedsReview || blocked.StopReason != storage.RunStopScopeChanged {
+		t.Fatalf("first task = %+v, err = %v", blocked, err)
+	}
+	before, err := repo.GetCheckpoint(ctx, cid, blocked.ID, blocked.CheckpointID)
+	if err != nil || before == nil || before.BaselineDigest != "" {
+		t.Fatalf("first checkpoint = %+v, err = %v", before, err)
+	}
+
+	ready, err := f.chat.RecheckTaskWorkspace(cid, blocked.ID, blocked.Revision)
+	if err != nil || ready.Status != string(storage.ConversationTaskReady) || ready.StopReason != "" ||
+		ready.Recovery.PrimaryAction != "continue" || ready.Revision != blocked.Revision+1 || calls.Load() != 0 {
+		t.Fatalf("recheck = %+v, err = %v, model calls = %d", ready, err, calls.Load())
+	}
+	if _, err := f.chat.RecheckTaskWorkspace(cid, blocked.ID, blocked.Revision); !errors.Is(err, storage.ErrTaskConflict) {
+		t.Fatalf("stale recheck error = %v", err)
+	}
+	result, err := f.chat.ContinueTask(TaskContinueRequest{
+		ConversationID: cid, TaskID: ready.ID, ExpectedRevision: ready.Revision, RequestID: "after-first-recheck",
+		Content: "继续", ModelRef: f.input.ModelRef, PresetID: f.input.PresetID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitTaskRunEnd(t, f, result.RunID)
+	run, err := f.runs.Get(ctx, result.RunID)
+	if err != nil || run.ContinuationOfRunID != first.Run.ID || calls.Load() != 1 {
+		t.Fatalf("continuation = %+v, err = %v, model calls = %d", run, err, calls.Load())
+	}
+	after, err := repo.GetCheckpoint(ctx, cid, ready.ID, run.CheckpointID)
+	if err != nil || after == nil || after.Sequence != before.Sequence+1 || after.BaselineDigest == "" || after.RunID != first.Run.ID {
+		t.Fatalf("continuation checkpoint = %+v, err = %v", after, err)
 	}
 }
 

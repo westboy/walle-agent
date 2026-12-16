@@ -97,7 +97,7 @@ func newFullAccessFixture(t *testing.T, server http.HandlerFunc) *fullAccessFixt
 	engine := agent.NewEngine(agent.EngineDeps{
 		Bus: bus, Registry: registry, ConvRepo: convRepo, MsgRepo: msgRepo, RunRepo: runRepo,
 		ToolReg: toolsRegistry, Approval: tools.NewApprovalManager(bus), Resolver: resolver, Lifecycle: life,
-		WorkTasks: workitem.NewManager(workItems, bus),
+		WorkTasks: workitem.NewManager(workItems, bus), TaskRepo: taskRepo,
 	})
 	chat := NewChatServiceWithPlanGuard(engine, convRepo, msgRepo, resolver, planRepo, life)
 	chat.autoContinueTasks = false

@@ -131,8 +131,9 @@ func (e *Engine) RecheckTaskWorkspace(ctx context.Context, conversationID, taskI
 	if err != nil {
 		return nil, err
 	}
-	if current.Path != "" && (checkpoint == nil || checkpoint.BaselineDigest == "") {
-		return nil, fmt.Errorf("%w: 缺少可核验的历史目录和文件基线", errTaskScopeChanged)
+	// 首轮就发生范围变化时没有旧基线可继承，显式复核可在核验原目录和回执后建立首份基线。
+	if current.Path != "" && checkpoint == nil {
+		return nil, fmt.Errorf("%w: 缺少可核验的任务检查点", errTaskScopeChanged)
 	}
 	if err := verifyTaskEvidence(ctx, current.Path, &storage.TaskResumeFacts{Operations: view.Operations}); err != nil {
 		return nil, err
