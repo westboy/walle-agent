@@ -12,7 +12,7 @@ vi.mock('@/stores/file', () => ({
 }))
 
 describe('openWorkspaceFile', () => {
-  it('识别多段文件名和大小写扩展名，源码文件保持纯文本', () => {
+  it('识别多段文件名和大小写扩展名，非 Markdown 文件不进入文档预览', () => {
     expect(['README.v2.md', 'docs/guide.MARKDOWN', 'notes.MDX'].every(isMarkdownFile)).toBe(true)
     expect(['README.md.txt', 'main.go', 'page.html', 'folder.md/code.ts'].some(isMarkdownFile)).toBe(false)
   })

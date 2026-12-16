@@ -81,6 +81,9 @@ Phase 2 采用以下过渡策略：
 
 - 目录列表、文件搜索、文本预览、变更列表和逐文件 diff 都由后端使用同一套会话根解析。前端传会话 ID 和工作区相对路径，文件引用通过受根约束的打开操作重新校验。
 - [文件预览](../frontend/src/components/FileTreePanel.vue)对 `.md`、`.markdown`、`.mdx` 忽略扩展名大小写，默认显示静态 Markdown，允许切回只读源码。只保留文档排版需要的 HTML，使用 DOMPurify 过滤脚本、事件和嵌入内容，图片以替代文字展示。MDX 不执行组件。相对链接以当前文档所在目录为基准并限定在会话根内，网页链接交给系统浏览器。章节定位只查找已经加载的标题。
+- 源码模式与普通文本预览复用同一套 highlight.js 语言识别，覆盖常见脚本、编译、配置和标记语言，并按文件名识别 Dockerfile 与 Makefile。CSS 文件只展示语法高亮源码，不在宿主页面执行。高亮结果只保留语法生成的 `span` 与 `class`；未知语言、高亮失败、总字符数或单行长度超限时退回转义纯文本，超限时明确提示已关闭语法高亮。HTML 与 Vue 文件只展示源码，不作为页面执行。
+- PNG、JPEG、GIF、WebP、BMP 与 SVG 通过独立的 `ReadFileAsset` / `ReadFileAssetAtRoot` 资源接口完整读取，仍按 `conversationId + rootId` 校验有效根和目录身份。后端按内容识别栅格图片并校验可解码尺寸，单文件最多 20 MiB、2000 万像素；路径中的符号链接不透明跟随，SVG 保留 UTF-8 源码供前端消毒。图片预览提供适应窗口、原始大小、缩放、尺寸与失败重试，并使用语义令牌绘制透明棋盘格。
+- SVG 默认进入安全预览，可切回 XML 源码。前端先移除脚本、事件、外部引用、嵌入内容和动画，再经 DOMPurify SVG profile 消毒；消毒结果只作为 blob 交给 `<img>`，原始 SVG 不注入宿主 DOM。消毒失败时显示错误，不退回原文。未知语言与超限源码继续按纯文本显示。
 - 切换文件标签时同步打开对应路径，目录请求和文件请求均检查当前会话、工作区与请求代次。加载更多时保留预览模式并渲染合并后的文本，差异视图继续按源码显示。
 - 「本轮快照」默认显示所选 Run 的已保存文本差异。「本轮文件 · 实时」按本轮清单中的相对路径筛选当前 Git 差异，重命名同时匹配新旧路径。「全部变更」显示会话有效根内的当前 Git 变更。后两项始终标注「实时」，可能包含其他轮次和用户后来的修改。已暂存、未暂存和未跟踪分开显示，可手动刷新。
 - 历史快照和当前 Git 差异共用只读差异组件。文件独立展开，代码按文件类型高亮。每个差异块根据 `@@` 头恢复旧、新行号。首屏按文件读取 500 行，加载后续页时核对版本。二进制、超限和不可读取的文件保留原因，缺失的行数不计为零。只有各项统计均可用时才展示总增删数。
@@ -173,7 +176,7 @@ Phase 2 采用以下过渡策略：
 |---|---|
 | [ProjectService](../internal/services/project_service.go) | `OpenProject`、`ListProjects`、`RenameProject`、`CloseProject` 管理项目。`CreateProjectConversation(projectID, modelRef, presetID)` 创建项目会话，`BindConversationWorkspace(conversationID, path)` 为已有会话绑定目录 |
 | [ChatService](../internal/services/chat_service.go) | `CreateConversation` 创建普通会话，`ListConversations` 查询列表。会话 DTO 提供 `projectId`、`workspacePath`、`workspaceMode` |
-| [FileService](../internal/services/file_service.go) | `ListDirectory`、`SearchFiles`、`ReadFile` 均先传会话 ID。`GitChanges(conversationID)` 返回 `GitChangesDTO`，`ReadDiff(conversationID, category, path, offset, limit)` 返回 `GitDiffDTO` |
+| [FileService](../internal/services/file_service.go) | `ListDirectory`、`SearchFiles`、`ReadFile` 均先传会话 ID。`ReadFileAsset` / `ReadFileAssetAtRoot` 按同一有效根读取受支持的完整图片资源。`GitChanges(conversationID)` 返回 `GitChangesDTO`，`ReadDiff(conversationID, category, path, offset, limit)` 返回 `GitDiffDTO` |
 | [目录菜单](../internal/services/file_service_open.go) | `FileService.GetWorkspaceExternalApps` 查询可用应用，`OpenWorkspaceTarget` 按会话目录和目标打开 |
 | [PlanService](../internal/services/plan_service.go) | 生成、细化、确认、取消和查询计划，细化与确认均携带预期版本 |
 | [RunResultService](../internal/services/run_result_service.go) | `GetRunOutputs` 和 `GetRunDetail` 返回复核后的撤销状态。`ReadRunDiff` 分页读取已保存差异。`UndoRunFiles(conversationID, runID, paths)` 只接受已确认的非空路径清单。成功返回空值，预期冲突返回含 `code` 和 `message` 的 `FileUndoIssueDTO`（`conflict`、`missing`、`unverified`、`busy`、`unavailable`）。其他错误仍通过绑定返回。 |

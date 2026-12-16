@@ -1,4 +1,4 @@
-/* FileTreePanel：只读文件浏览。Markdown 默认预览，其余文件显示源码，分页由 File Store 管理。 */
+/* FileTreePanel：只读文件浏览。Markdown 默认预览，源码按语言高亮，图片与 SVG 使用独立安全预览。 */
 <template>
   <component
     :is="embedded ? 'div' : 'n-drawer'"
@@ -93,11 +93,11 @@
 
         <section class="preview-pane" aria-label="文件预览">
           <header class="preview-header">
-            <div class="preview-heading" :title="fileStore.currentFile ? `${fileStore.currentFile.path} · ${fileSize}` : undefined">
+            <div class="preview-heading" :title="currentPath ? `${currentPath} · ${fileSize}` : undefined">
               <h2 class="preview-title">{{ currentName || '文件预览' }}</h2>
               <span v-if="fileSize" class="preview-meta">{{ fileSize }}</span>
             </div>
-            <div v-if="isDocument" class="preview-modes" role="radiogroup" aria-label="Markdown 显示方式">
+            <div v-if="isDocument || isSvg" class="preview-modes" role="radiogroup" :aria-label="isSvg ? 'SVG 显示方式' : 'Markdown 显示方式'">
               <label v-for="option in modes" :key="option.value" :title="option.label">
                 <input v-model="mode" type="radio" :name="modeGroup" :value="option.value" :aria-label="option.label" />
                 <span><Icon :name="option.icon" />{{ option.label }}</span>
@@ -105,19 +105,32 @@
             </div>
           </header>
 
-          <div :key="fileStore.currentFile?.path" class="preview-scroll">
+          <div :key="currentPath" class="preview-scroll">
             <p v-if="fileStore.fileError" class="preview-error" role="alert">{{ previewError }}</p>
 
-            <template v-if="fileStore.currentFile">
+            <template v-if="fileStore.currentAsset">
+              <div class="preview-content">
+                <SvgFilePreview v-if="isSvg && mode === 'preview'" :source="svgSource" :name="currentName" />
+                <FileMediaPreview v-else-if="isImage" :src="imageSource" :name="currentName" :content-type="fileStore.currentAsset.contentType" />
+                <template v-else>
+                  <p v-if="highlightedSource.limited" class="highlight-note">文件较大，已关闭语法高亮。</p>
+                  <pre class="code-preview"><code v-html="highlightedSource.html"></code></pre>
+                </template>
+              </div>
+            </template>
+            <template v-else-if="fileStore.currentFile">
               <div class="preview-content">
                 <p v-if="fileStore.currentFile.truncated" class="truncate-note">
                   文件内容较多，当前仅显示部分文本。
                 </p>
                 <p v-if="!fileStore.currentFile.content" class="empty-file">空文件</p>
-                <article v-else-if="isDocument && mode === 'preview'" ref="documentBody"
-                  class="markdown-body file-markdown" aria-label="Markdown 预览"
-                  @click="onDocumentClick" @auxclick.prevent v-html="renderedDocument"></article>
-                <pre v-else class="code-preview"><code>{{ fileStore.currentFile.content }}</code></pre>
+                <template v-else>
+                  <p v-if="highlightedSource.limited" class="highlight-note">文件较大，已关闭语法高亮。</p>
+                  <article v-if="isDocument && mode === 'preview'" ref="documentBody"
+                    class="markdown-body file-markdown" aria-label="Markdown 预览"
+                    @click="onDocumentClick" @auxclick.prevent v-html="renderedDocument"></article>
+                  <pre v-else class="code-preview"><code v-html="highlightedSource.html"></code></pre>
+                </template>
                 <div v-if="fileStore.currentFile.truncated" class="load-more-wrap">
                   <n-button
                     size="tiny"
@@ -131,10 +144,10 @@
             </template>
             <p v-else-if="workspaceUnbound" class="state">选择工作目录后可预览文件</p>
             <p v-else-if="fileStore.loading" class="state">正在读取文件…</p>
-            <div v-else class="state empty-preview">
+            <div v-else-if="!fileStore.fileError" class="state empty-preview">
               <Icon name="file-text" class="empty-preview-icon" aria-hidden="true" />
               <p>选择文件以预览内容</p>
-              <span>支持文本和 Markdown</span>
+              <span>支持 Markdown、代码、CSS、图片与 SVG</span>
             </div>
           </div>
         </section>
@@ -148,9 +161,13 @@ import { computed, nextTick, ref, useId, watch } from 'vue'
 import { useMessage } from 'naive-ui'
 import { Browser, Dialogs } from '@/api'
 import { renderMarkdown } from '@/composables/useMarkdown'
+import { highlightCodeResult } from '@/composables/useCodeHighlight'
+import { decodeBase64Text, fileAssetDataUrl, filePreviewKind } from '@/composables/filePreview'
 import { copyDirectoryPath } from '@/composables/directoryMenu'
-import { isMarkdownFile, markdownFileLink, openWorkspaceFile } from '@/composables/useWorkspaceFile'
+import { markdownFileLink, openWorkspaceFile } from '@/composables/useWorkspaceFile'
 import Icon from '@/components/Icon.vue'
+import FileMediaPreview from '@/components/FileMediaPreview.vue'
+import SvgFilePreview from '@/components/SvgFilePreview.vue'
 import WorkspaceRootSelector from '@/components/WorkspaceRootSelector.vue'
 import AddWorkspaceRootDialog from '@/components/AddWorkspaceRootDialog.vue'
 import { resolveWorkspaceRootPath, type WorkspaceRootScope } from '@/composables/workspaceRootPath'
@@ -196,11 +213,13 @@ const truncatedDirectories = computed(() => Object.entries(fileStore.directoryLi
   .filter(([, listing]) => listing.truncated)
   .map(([path]) => ({ path }))
   .sort((left, right) => left.path.localeCompare(right.path)))
-const currentName = computed(() => {
-  const path = fileStore.currentFile?.path ?? ''
-  return path.split('/').filter(Boolean).pop() ?? ''
+const currentPath = computed(() => fileStore.currentFile?.path ?? fileStore.currentAsset?.path ?? '')
+const currentName = computed(() => currentPath.value.split('/').filter(Boolean).pop() ?? '')
+const fileSize = computed(() => {
+  const size = fileStore.currentFile?.totalSize ?? fileStore.currentAsset?.totalSize
+  return size === undefined ? '' : formatSize(size)
 })
-const fileSize = computed(() => fileStore.currentFile ? formatSize(fileStore.currentFile.totalSize) : '')
+const previewKind = computed(() => filePreviewKind(currentPath.value))
 const modes = [
   { value: 'preview', label: '预览', icon: 'eye' },
   { value: 'source', label: '源码', icon: 'code' },
@@ -208,9 +227,30 @@ const modes = [
 const modeGroup = useId()
 const mode = ref<'preview' | 'source'>('preview')
 const documentBody = ref<HTMLElement>()
-const isDocument = computed(() => isMarkdownFile(currentName.value))
-const renderedDocument = computed(() => renderMarkdown(fileStore.currentFile?.content ?? '', 'file'))
-watch([() => fileStore.scopeKey, () => fileStore.currentFile?.path], () => { mode.value = 'preview' })
+const isDocument = computed(() => previewKind.value === 'markdown')
+const isImage = computed(() => previewKind.value === 'image')
+const isSvg = computed(() => previewKind.value === 'svg')
+const renderedDocument = computed(() => isDocument.value && mode.value === 'preview'
+  ? renderMarkdown(fileStore.currentFile?.content ?? '', 'file')
+  : '')
+const svgSource = computed(() => {
+  const asset = fileStore.currentAsset
+  return isSvg.value && asset ? decodeBase64Text(asset.data) : ''
+})
+const imageSource = computed(() => {
+  const asset = fileStore.currentAsset
+  return isImage.value && asset ? fileAssetDataUrl(asset.contentType, asset.data) : ''
+})
+const highlightedSource = computed(() => {
+  if (isImage.value || ((isDocument.value || isSvg.value) && mode.value === 'preview')) {
+    return { html: '', language: '', limited: false }
+  }
+  if (isSvg.value) return highlightCodeResult(svgSource.value, currentPath.value)
+  const file = fileStore.currentFile
+  if (!file) return { html: '', language: '', limited: false }
+  return highlightCodeResult(file.content, file.path)
+})
+watch([() => fileStore.scopeKey, currentPath], () => { mode.value = 'preview' })
 
 async function onDocumentClick(event: MouseEvent) {
   const link = event.target instanceof Element ? event.target.closest('a') : null
@@ -348,12 +388,18 @@ function treeIndent(row: FileTreeRow): Record<string, string> {
 }
 
 function entryIcon(row: FileTreeRow): string {
-  if (!row.entry.isDir) return 'file-text'
+  if (!row.entry.isDir) {
+    const kind = filePreviewKind(row.entry.path)
+    if (kind === 'image' || kind === 'svg') return 'file-image'
+    if (kind === 'markdown') return 'file-markdown'
+    if (kind === 'css') return 'file-code'
+    return 'file-text'
+  }
   return fileStore.expandedPaths.has(row.entry.path) ? 'folder-open' : 'folder'
 }
 
 function isCurrent(path: string): boolean {
-  return fileStore.currentFile?.path === path
+  return currentPath.value === path
 }
 
 async function onEntryClick(entry: FileTreeRow['entry']): Promise<void> {
@@ -566,6 +612,7 @@ function formatSize(bytes: number): string {
   font-size: var(--w-font-size-xs);
 }
 .truncate-note { margin: 0; color: var(--w-color-warning-text); font-size: var(--w-font-size-sm); }
+.highlight-note { margin: 0; color: var(--w-color-text-3); font-size: var(--w-font-size-xs); line-height: var(--w-line-height); }
 .empty-file { margin: 0; color: var(--w-color-text-3); font-size: var(--w-font-size-sm); }
 .code-preview {
   flex: 1;

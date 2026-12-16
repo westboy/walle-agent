@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { nextTick } from 'vue'
-import { FileService, ProjectService, type ConversationDTO, type FileContentDTO, type FileEntryDTO, type FileListResultDTO, type WorkspaceRootDTO } from '@/api'
+import { FileService, ProjectService, type ConversationDTO, type FileAssetDTO, type FileContentDTO, type FileEntryDTO, type FileListResultDTO, type WorkspaceRootDTO } from '@/api'
 import { useConversationStore } from './conversation'
 import { useFileStore } from './file'
 import { useWorkspaceStore } from './workspace'
@@ -9,6 +9,7 @@ import { useWorkspaceStore } from './workspace'
 vi.mock('@/api', () => ({
   FileService: {
     ListDirectory: vi.fn(), ReadFile: vi.fn(), SearchFiles: vi.fn(),
+    ReadFileAsset: vi.fn(), ReadFileAssetAtRoot: vi.fn(),
     ListDirectoryAtRoot: vi.fn(), ReadFileAtRoot: vi.fn(), SearchFilesAtRoot: vi.fn(),
   },
   ProjectService: { ListWorkspaceRoots: vi.fn(), AddWorkspaceRoot: vi.fn(), RevokeWorkspaceRoot: vi.fn() },
@@ -204,5 +205,69 @@ describe('file store workspace scope', () => {
     expect(ProjectService.AddWorkspaceRoot).toHaveBeenCalledWith('c1', '/shared')
     expect(files.activeRootId).toBe('additional')
     expect(files.currentRoot?.id).toBe('additional')
+  })
+
+  it('reads image assets without sending binary data through the text endpoint', async () => {
+    const asset = { path: 'assets/logo.png', rootId: 'primary', contentType: 'image/png', data: 'cG5n', totalSize: 3, width: 1, height: 1 } as FileAssetDTO
+    vi.mocked(FileService.ReadFileAsset).mockResolvedValueOnce(asset)
+    const conversations = useConversationStore()
+    conversations.conversations = [conversation('c1', '/repo')]
+    conversations.activeId = 'c1'
+    const files = useFileStore()
+
+    await files.openFile('assets/logo.png')
+    expect(FileService.ReadFileAsset).toHaveBeenCalledWith('c1', 'assets/logo.png')
+    expect(FileService.ReadFile).not.toHaveBeenCalled()
+    expect(files.currentAsset).toEqual(asset)
+    expect(files.currentFile).toBeNull()
+  })
+
+  it('uses the selected additional root for SVG assets', async () => {
+    vi.mocked(ProjectService.ListWorkspaceRoots).mockResolvedValue([root('primary'), root('additional')])
+    const asset = { path: 'vector.svg', rootId: 'additional', contentType: 'image/svg+xml', data: 'c3Zn', totalSize: 3 } as FileAssetDTO
+    vi.mocked(FileService.ReadFileAssetAtRoot).mockResolvedValueOnce(asset)
+    const conversations = useConversationStore()
+    conversations.conversations = [conversation('c1', '/repo')]
+    conversations.activeId = 'c1'
+    const files = useFileStore()
+    await files.loadRoots()
+    await files.selectRoot('additional')
+
+    await files.openFile('vector.svg')
+    expect(FileService.ReadFileAssetAtRoot).toHaveBeenCalledWith('c1', 'additional', 'vector.svg')
+    expect(files.currentAsset?.rootId).toBe('additional')
+  })
+
+  it('refreshes the current image through the asset endpoint', async () => {
+    const first = { path: 'assets/logo.png', contentType: 'image/png', data: 'b25l', totalSize: 3, width: 1, height: 1 } as FileAssetDTO
+    const second = { ...first, data: 'dHdv', totalSize: 3 }
+    vi.mocked(FileService.ListDirectory).mockResolvedValue({ entries: [], truncated: false, stopReason: '' })
+    vi.mocked(FileService.ReadFileAsset).mockResolvedValueOnce(first).mockResolvedValueOnce(second)
+    const conversations = useConversationStore()
+    conversations.conversations = [conversation('c1', '/repo')]
+    conversations.activeId = 'c1'
+    const files = useFileStore()
+
+    await files.openFile('assets/logo.png')
+    await files.refresh()
+    expect(FileService.ReadFileAsset).toHaveBeenCalledTimes(2)
+    expect(FileService.ReadFile).not.toHaveBeenCalled()
+    expect(files.currentAsset).toEqual(second)
+  })
+
+  it('rejects a stale image response after the workspace root changes', async () => {
+    vi.mocked(ProjectService.ListWorkspaceRoots).mockResolvedValue([root('primary'), root('additional')])
+    const pending = deferred<FileAssetDTO>()
+    vi.mocked(FileService.ReadFileAsset).mockReturnValueOnce(pending.promise as ReturnType<typeof FileService.ReadFileAsset>)
+    const conversations = useConversationStore()
+    conversations.conversations = [conversation('c1', '/root-a')]
+    conversations.activeId = 'c1'
+    const files = useFileStore()
+    await files.loadRoots()
+    const loading = files.openFile('old.png')
+    await files.selectRoot('additional')
+    pending.resolve({ path: 'old.png', contentType: 'image/png', data: 'cG5n', totalSize: 3 })
+    await loading
+    expect(files.currentAsset).toBeNull()
   })
 })

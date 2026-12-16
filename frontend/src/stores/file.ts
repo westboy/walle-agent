@@ -2,10 +2,11 @@
  * 切换会话、工作区根或标签时清空视图并拒绝迟到响应。 */
 import { computed, nextTick, ref, watch } from 'vue'
 import { defineStore } from 'pinia'
-import { FileService, ProjectService, type FileContentDTO, type FileEntryDTO, type FileListResultDTO, type WorkspaceRootDTO } from '@/api'
+import { FileService, ProjectService, type FileAssetDTO, type FileContentDTO, type FileEntryDTO, type FileListResultDTO, type WorkspaceRootDTO } from '@/api'
 import { useConversationStore } from './conversation'
 import { useWorkspaceStore } from './workspace'
 import type { WorkspaceRootScope } from '@/composables/workspaceRootPath'
+import { filePreviewKind } from '@/composables/filePreview'
 
 /** 目录树中的一行可见数据，depth 用于组件按层级缩进。 */
 export type FileTreeRow = { entry: FileEntryDTO; depth: number }
@@ -55,6 +56,7 @@ export const useFileStore = defineStore('file', () => {
   const directoryListings = ref<Record<string, FileListResultDTO>>(Object.create(null) as Record<string, FileListResultDTO>)
   const expandedPaths = ref<Set<string>>(new Set())
   const currentFile = ref<FileContentDTO | null>(null)
+  const currentAsset = ref<FileAssetDTO | null>(null)
   const requestedPath = ref('')
   const directoryError = ref<string | null>(null)
   const fileError = ref<string | null>(null)
@@ -76,6 +78,7 @@ export const useFileStore = defineStore('file', () => {
     directoryListings.value = Object.create(null) as Record<string, FileListResultDTO>
     expandedPaths.value = new Set()
     currentFile.value = null
+    currentAsset.value = null
     requestedPath.value = ''
     directoryError.value = null
     fileError.value = null
@@ -239,10 +242,21 @@ export const useFileStore = defineStore('file', () => {
     pendingOperations.value += 1
     fileError.value = null
     currentFile.value = null
+    currentAsset.value = null
     try {
+      const normalized = normalizePath(path)
+      const kind = filePreviewKind(normalized)
+      if (kind === 'image' || kind === 'svg') {
+        const asset = rootID === 'primary'
+          ? await FileService.ReadFileAsset(id, normalized)
+          : await FileService.ReadFileAssetAtRoot(id, rootID, normalized)
+        if (requestId !== fileRequestId || generation !== conversationGeneration || id !== conversationId.value || rootID !== activeRootId.value) return
+        currentAsset.value = asset
+        return
+      }
       const file = rootID === 'primary'
-        ? await FileService.ReadFile(id, normalizePath(path), 1, 500)
-        : await FileService.ReadFileAtRoot(id, rootID, normalizePath(path), 1, 500)
+        ? await FileService.ReadFile(id, normalized, 1, 500)
+        : await FileService.ReadFileAtRoot(id, rootID, normalized, 1, 500)
       if (requestId !== fileRequestId || generation !== conversationGeneration || id !== conversationId.value || rootID !== activeRootId.value) return
       currentFile.value = file
     } catch (cause) {
@@ -263,6 +277,7 @@ export const useFileStore = defineStore('file', () => {
     const requestId = ++fileRequestId
     requestedPath.value = normalized
     currentFile.value = null
+    currentAsset.value = null
     fileError.value = null
     if (!normalized) return
     const parts = normalized.split('/').filter(Boolean)
@@ -310,16 +325,16 @@ export const useFileStore = defineStore('file', () => {
     const id = requireConversationId()
     const generation = conversationGeneration
     const paths = new Set(['', ...expandedPaths.value])
-    const filePath = currentFile.value?.path
+    const filePath = currentFile.value?.path ?? currentAsset.value?.path
     await Promise.all([...paths].map((path) => loadDirectory(path, true)))
     if (generation !== conversationGeneration || id !== conversationId.value) return
-    if (filePath && currentFile.value?.path === filePath) await openFile(filePath)
+    if (filePath && (currentFile.value?.path === filePath || currentAsset.value?.path === filePath)) await openFile(filePath)
   }
 
   return {
     scopeKey, roots, activeRootId, currentRoot, isAdditionalRoot, rootsLoading, rootError,
     loadRoots, selectRoot, addRoot, revokeRoot,
-    directories, directoryListings, expandedPaths, currentFile, requestedPath,
+    directories, directoryListings, expandedPaths, currentFile, currentAsset, requestedPath,
     directoryError, fileError, error, loading, loadingMore, loadingDirectories, visibleRows,
     loadDirectory, toggleDir, openFile, revealFile, loadMore, refresh,
   }

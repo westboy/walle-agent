@@ -107,7 +107,7 @@ type GitDiffDTO struct {
 	Message    string `json:"message,omitempty"`
 }
 
-// FileService 提供限定在会话有效工作区内的目录浏览、文本预览与 Git 差异能力。
+// FileService 提供限定在会话有效工作区内的目录浏览、文本与图片预览及 Git 差异能力。
 type FileService struct {
 	workspace    string
 	resolver     *workspacepkg.Resolver

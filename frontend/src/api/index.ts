@@ -63,6 +63,7 @@ export {
   type MCPTemplate,
   type PresetDTO,
   type FileEntryDTO,
+  type FileAssetDTO,
   type FileListResultDTO,
   type FileSearchResultDTO,
   type FileContentDTO,

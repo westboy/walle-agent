@@ -60,6 +60,7 @@ export {
     DayUsageDTO,
     DocumentDTO,
     DocumentDetailDTO,
+    FileAssetDTO,
     FileContentDTO,
     FileEntryDTO,
     FileListResultDTO,

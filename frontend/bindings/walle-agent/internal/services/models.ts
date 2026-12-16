@@ -882,6 +882,45 @@ export class DocumentDetailDTO {
 }
 
 /**
+ * FileAssetDTO 返回受会话根约束的完整图片资源，Data 为 Base64 编码的原始字节。
+ */
+export class FileAssetDTO {
+    "path": string;
+    "rootId"?: string;
+    "contentType": string;
+    "data": string;
+    "totalSize": number;
+    "width"?: number;
+    "height"?: number;
+
+    /** Creates a new FileAssetDTO instance. */
+    constructor($$source: Partial<FileAssetDTO> = {}) {
+        if (!("path" in $$source)) {
+            this["path"] = "";
+        }
+        if (!("contentType" in $$source)) {
+            this["contentType"] = "";
+        }
+        if (!("data" in $$source)) {
+            this["data"] = "";
+        }
+        if (!("totalSize" in $$source)) {
+            this["totalSize"] = 0;
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new FileAssetDTO instance from a string or object.
+     */
+    static createFrom($$source: any = {}): FileAssetDTO {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new FileAssetDTO($$parsedSource as Partial<FileAssetDTO>);
+    }
+}
+
+/**
  * FileContentDTO 返回文本文件的一段内容与分页状态。
  */
 export class FileContentDTO {
