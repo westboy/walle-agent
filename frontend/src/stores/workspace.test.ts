@@ -71,6 +71,49 @@ describe('workspace pane state', () => {
     expect(store.tabs).toHaveLength(0)
   })
 
+  it('文件默认复用一个预览标签', () => {
+    const store = useWorkspaceStore()
+    store.syncConversation('c', '/repo')
+    store.openFile('docs/a.md')
+    store.openFile('docs/b.md')
+
+    expect(store.tabs).toHaveLength(1)
+    expect(store.activeTab).toMatchObject({ id: 'file:preview', kind: 'file', path: 'docs/b.md', preview: true })
+  })
+
+  it('固定预览后保留独立文件并优先复用同路径固定标签', () => {
+    const store = useWorkspaceStore()
+    store.syncConversation('c', '/repo')
+    store.openFile('docs/a.md')
+    expect(store.pinTab).toBeTypeOf('function')
+    store.pinTab('file:preview')
+
+    expect(store.activeTab).toMatchObject({ id: 'file:docs/a.md', path: 'docs/a.md', preview: false })
+    store.openFile('docs/b.md')
+    expect(store.tabs).toHaveLength(2)
+    expect(store.activeTab).toMatchObject({ id: 'file:preview', path: 'docs/b.md', preview: true })
+
+    store.openFile('docs/a.md')
+    expect(store.tabs).toHaveLength(2)
+    expect(store.activeTab?.id).toBe('file:docs/a.md')
+    expect(store.tabs.find(tab => tab.id === 'file:preview')).toMatchObject({ path: 'docs/b.md' })
+  })
+
+  it('当前工作区变更和上下文保持单例', () => {
+    const store = useWorkspaceStore()
+    store.syncConversation('c', '/repo')
+    store.openDiff('docs/a.md')
+    store.openDiff('docs/b.md')
+    store.openContext()
+    store.openContext()
+
+    expect(store.tabs).toHaveLength(2)
+    expect(store.tabs.filter(tab => tab.kind === 'diff' && !tab.runId)).toHaveLength(1)
+    expect(store.tabs.find(tab => tab.kind === 'diff' && !tab.runId)).toMatchObject({ path: 'docs/b.md' })
+    expect(store.tabs.filter(tab => tab.kind === 'context')).toHaveLength(1)
+    expect(store.activeTab?.kind).toBe('context')
+  })
+
   it('每轮复用审阅标签，按会话和根隔离展开状态与滚动位置', () => {
     const store = useWorkspaceStore()
     store.syncConversation('c', '/a')

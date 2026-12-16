@@ -72,7 +72,7 @@ go run .                              # 启动含内嵌前端的桌面应用
 **开发运行**
 
 - `npm --prefix frontend run dev` 可单独预览前端。浏览器预览缺少 Wails 桌面服务，完整功能请在原生窗口中验证。
-- 本地已配置 `build/config.yml` 时可用 `wails3 dev` 启动热重载。该配置及 [Taskfile.yml](Taskfile.yml) 引用的平台任务文件尚未入库，全新检出可用上面的 `go run .`。仓库提供 [dev-go.mjs](scripts/dev-go.mjs) 供本地开发配置调用。
+- 本地已配置 `build/config.yml` 时，可直接执行 `wails3 dev -config ./build/config.yml -port 9245` 启动热重载。根 [Taskfile.yml](Taskfile.yml) 引用的公共与平台任务文件尚未入库，因此 `task dev`、`task build` 等命令当前不可用；全新检出可用上面的 `go run .`。仓库提供 [dev-go.mjs](scripts/dev-go.mjs) 供本地开发配置调用，任务说明见 [Taskfile 使用与维护](docs/taskfile.md)。
 
 **构建**
 

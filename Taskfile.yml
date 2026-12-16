@@ -1,5 +1,10 @@
 version: '3'
 
+# walle 根 Task 入口（Wails v3 模板）。
+# 当前 build/ 下仅 config.yml 已入库，includes 指向的公共与平台任务文件尚未补齐；
+# 在补齐前所有 task 命令都会在解析阶段失败，请使用 scripts/build.sh、go run .
+# 或直接执行 wails3 dev。任务说明与维护约定见 docs/taskfile.md。
+
 vars:
   APP_NAME: "walle"
   BIN_DIR: "bin"

@@ -5,7 +5,7 @@ import type { DraftAttachment, PastedText } from '@/composables/attachments'
 import { useConversationStore } from './conversation'
 
 export type WorkspaceTab =
-  | { id: string; kind: 'file'; path: string }
+  | { id: string; kind: 'file'; path: string; preview?: boolean }
   | { id: string; kind: 'artifact'; artifactId: string; version?: number; title?: string; type?: string }
   | { id: string; kind: 'run'; runId: string }
   | { id: string; kind: 'evidence'; evidence: GoalEvidenceDTO }
@@ -45,6 +45,7 @@ export interface WorkspaceViewState {
 
 type WithoutId<T> = T extends unknown ? Omit<T, 'id'> : never
 type WorkspaceTabInput = WithoutId<WorkspaceTab>
+type FileTab = Extract<WorkspaceTab, { kind: 'file' }>
 
 export const MIN_WORKSPACE_WIDTH = 320
 const DEFAULT_WIDTH = 460
@@ -55,11 +56,11 @@ function normalizePath(path: string): string {
 
 function tabId(tab: WorkspaceTabInput): string {
   switch (tab.kind) {
-    case 'file': return `file:${normalizePath(tab.path)}`
+    case 'file': return tab.preview ? 'file:preview' : `file:${normalizePath(tab.path)}`
     case 'artifact': return `artifact:${tab.artifactId}:${tab.version ?? 'current'}`
     case 'run': return `run:${tab.runId}`
     case 'evidence': return `evidence:${tab.evidence.id}`
-    case 'diff': return tab.runId ? `diff:run:${tab.runId}` : `diff:${tab.category ?? 'all'}:${normalizePath(tab.path ?? '')}`
+    case 'diff': return tab.runId ? `diff:run:${tab.runId}` : 'diff:current'
     case 'context': return 'context'
   }
 }
@@ -147,7 +148,7 @@ export const useWorkspaceStore = defineStore('workspace', () => {
   function setOpen(value: boolean): void {
     state.value.open = value
     if (value) {
-      if (tabs.value.length === 0) addTab({ kind: 'file', path: '' })
+      if (tabs.value.length === 0) addTab({ kind: 'file', path: '', preview: true })
       state.value.mobilePane = 'workspace'
     } else {
       state.value.maximized = false
@@ -184,8 +185,23 @@ export const useWorkspaceStore = defineStore('workspace', () => {
   }
 
   function openFile(path: string): void {
-    addTab({ kind: 'file', path: normalizePath(path) })
+    const normalized = normalizePath(path)
+    const pinned = tabs.value.find((tab): tab is FileTab => tab.kind === 'file' && !tab.preview && tab.path === normalized)
+    const preview = tabs.value.find((tab): tab is FileTab => tab.kind === 'file' && tab.preview === true)
+    if (pinned) state.value.activeTabId = pinned.id
+    else if (preview) {
+      preview.path = normalized
+      state.value.activeTabId = preview.id
+    } else addTab({ kind: 'file', path: normalized, preview: true })
     setOpen(true)
+  }
+
+  function pinTab(id: string): void {
+    const tab = tabs.value.find(entry => entry.id === id)
+    if (tab?.kind !== 'file' || !tab.preview || !tab.path) return
+    tab.preview = false
+    tab.id = tabId({ kind: 'file', path: tab.path })
+    state.value.activeTabId = tab.id
   }
 
   function openPrimaryFile(path: string): void {
@@ -211,7 +227,8 @@ export const useWorkspaceStore = defineStore('workspace', () => {
 
   function openDiff(path = '', category = 'all'): void {
     setSelectedRoot('primary')
-    addTab({ kind: 'diff', path: normalizePath(path), category })
+    const tab = addTab({ kind: 'diff', path: normalizePath(path), category }) as DiffTab
+    Object.assign(tab, { path: normalizePath(path), category })
     setOpen(true)
   }
 
@@ -262,7 +279,7 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     states, activeConversationId, activeRootKey, selectedRootId, activeConversation, stateKey, state, contextView,
     open, width, tabs, activeTab, mobilePane, reviewTurns,
     syncConversation, setSelectedRoot, removeRootState, setOpen, toggle, setWidth, setMobilePane, addTab,
-    openFile, openPrimaryFile, openArtifact, openRun, openEvidence, openDiff, openRunDiff, openContext, setActiveTab, closeTab,
+    openFile, openPrimaryFile, pinTab, openArtifact, openRun, openEvidence, openDiff, openRunDiff, openContext, setActiveTab, closeTab,
     setComposerDraft, clearComposerDraft, setMessageScrollTop,
   }
 })

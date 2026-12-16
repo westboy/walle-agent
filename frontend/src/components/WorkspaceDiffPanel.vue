@@ -1,23 +1,25 @@
 <template>
   <section class="review" aria-label="文件变更审阅">
     <header class="toolbar">
-      <div class="summary">
-        <select v-if="rounds.length" :value="tab.runId ?? ''" aria-label="切换变更轮次" @change="switchRun">
-          <option v-if="!tab.runId" value="">当前工作区</option>
-          <option v-for="round in rounds" :key="round.id" :value="round.id">第 {{ round.turn }} 轮</option>
-        </select>
-        <span v-if="!historical" class="source live">当前工作区 · 实时</span>
-        <small v-if="files.length">{{ files.length }} 项</small>
-        <span class="spacer" />
-        <DiffCount v-if="total" v-bind="total" />
-        <button v-if="!historical" class="icon-button" type="button" title="刷新 Git 变更" aria-label="刷新 Git 变更"
-          :disabled="store.loading" @click="refresh"><Icon name="refresh" /></button>
-      </div>
-      <p class="source-note">{{ historical ? '当前显示执行时记录的差异，不会随工作区变化更新。' : '当前差异仅供查看；撤销请切换到本轮快照。' }}</p>
-      <div v-if="tab.runId" class="modes" role="group" aria-label="变更范围">
-        <button type="button" :aria-pressed="historical" @click="chooseScope('snapshot')">本轮快照</button>
-        <button type="button" :aria-pressed="scope === 'related'" @click="chooseScope('related')">本轮文件 · 实时</button>
-        <button type="button" :aria-pressed="scope === 'all'" @click="chooseScope('all')">全部变更</button>
+      <div class="summary" :class="{ 'with-modes': tab.runId }">
+        <div class="summary-context">
+          <select v-if="rounds.length" :value="tab.runId ?? ''" aria-label="切换变更轮次" @change="switchRun">
+            <option v-if="!tab.runId" value="">当前工作区</option>
+            <option v-for="round in rounds" :key="round.id" :value="round.id">第 {{ round.turn }} 轮</option>
+          </select>
+          <span v-if="!historical" class="source live">实时</span>
+          <small v-if="files.length" class="file-count">{{ files.length }} 个文件</small>
+        </div>
+        <div v-if="tab.runId" class="modes" role="group" aria-label="变更范围">
+          <button type="button" :aria-pressed="historical" @click="chooseScope('snapshot')">本轮快照</button>
+          <button type="button" :aria-pressed="scope === 'related'" @click="chooseScope('related')">本轮文件 · 实时</button>
+          <button type="button" :aria-pressed="scope === 'all'" @click="chooseScope('all')">全部变更</button>
+        </div>
+        <div class="summary-actions">
+          <DiffCount v-if="total" v-bind="total" />
+          <button v-if="!historical" class="icon-button" type="button" title="刷新 Git 变更" aria-label="刷新 Git 变更"
+            :disabled="store.loading" @click="refresh"><Icon name="refresh" /></button>
+        </div>
       </div>
     </header>
     <div ref="list" class="files" @scroll="rememberScroll">
@@ -186,19 +188,23 @@ function statusLabel(status: string) {
 <style scoped>
 .review { display: flex; flex-direction: column; height: 100%; min-height: 0; font-size: var(--w-font-size-sm); color: var(--w-color-text); }
 .toolbar { flex: none; display: grid; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--w-color-border); }
-.summary, .modes, .file-head, .file-name { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.summary, .modes { flex-wrap: wrap; }
-.spacer { flex: 1; }
+.summary, .summary-context, .modes, .file-head, .file-name { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.summary, .summary-context, .modes { flex-wrap: wrap; }
+.summary-context { flex: none; }
+.summary-actions { display: flex; align-items: center; gap: 8px; margin-inline-start: auto; }
+.summary.with-modes .summary-actions { margin-inline-start: 0; }
 .review button, .review select { color: inherit; background: none; border: none; cursor: pointer; font: inherit; }
 .review button:focus-visible, .review select:focus-visible { outline: 2px solid var(--w-color-primary); outline-offset: -2px; }
-.review select, .modes button { padding: 5px 8px; background: var(--w-color-surface-2); border-radius: var(--w-radius-sm); font-size: var(--w-font-size-xs); }
+.review select { padding: 5px 8px; background: var(--w-color-surface-2); border-radius: var(--w-radius-sm); font-size: var(--w-font-size-xs); }
 .review select option { background: var(--w-color-surface); }
 .source, small, .hint { color: var(--w-color-text-2); font-size: var(--w-font-size-xs); }
-.source-note { margin: 0; color: var(--w-color-text-3); font-size: var(--w-font-size-xs); }
+.source { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+.file-count { white-space: nowrap; }
 .problem-block { display: flex; align-items: center; gap: var(--w-space-2); padding-right: var(--w-space-3); }
 .problem-block .hint { flex: 1; }
-.live::before { content: ''; display: inline-block; width: 6px; height: 6px; background: var(--w-color-success); border-radius: 50%; margin-right: 5px; }
-.modes { gap: 4px; }
+.live::before { content: ''; width: 6px; height: 6px; background: var(--w-color-success); border-radius: 50%; }
+.modes { width: fit-content; gap: 2px; margin-inline: auto; padding: 3px; background: var(--w-color-surface-2); border: 1px solid var(--w-color-border); border-radius: var(--w-radius-sm); }
+.modes button { padding: 4px 8px; color: var(--w-color-text-2); border-radius: calc(var(--w-radius-sm) - 2px); font-size: var(--w-font-size-xs); white-space: nowrap; }
 .modes button[aria-pressed="true"] { color: var(--w-color-selected-text); background: var(--w-color-primary-soft); font-weight: 600; }
 .files { flex: 1; min-height: 0; overflow: auto; position: relative; overflow-anchor: none; }
 .file-head { padding-right: 8px; gap: 4px; border-bottom: 1px solid var(--w-color-border); }

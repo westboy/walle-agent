@@ -1,6 +1,6 @@
 <template>
   <div class="workspace-tabs">
-    <div ref="tabStripEl" class="tab-strip" role="tablist" aria-label="工作区标签">
+    <div ref="tabStripEl" class="tab-strip" role="tablist" aria-label="工作区标签" @wheel="onTabStripWheel">
       <div v-for="(tab, index) in tabs" :key="tab.id" class="tab-wrap" :class="{ active: tab.id === activeTabId }">
         <button
           type="button"
@@ -19,6 +19,10 @@
         >
           <Icon :name="tabIcon(tab)" class="tab-icon" aria-hidden="true" />
           <span class="tab-label">{{ tabLabel(tab) }}</span>
+        </button>
+        <button v-if="tab.kind === 'file' && tab.preview && tab.path" type="button" class="tab-pin"
+          title="固定当前文件，打开其他文件时保留此标签" :aria-label="`固定标签：${tabTitle(tab)}`" @click="workspaceStore.pinTab(tab.id)">
+          <Icon name="pin" aria-hidden="true" />
         </button>
         <button type="button" class="tab-close" :aria-label="`关闭标签：${tabLabel(tab)}`" @click="closeTab(tab.id)">
           <Icon name="close" aria-hidden="true" />
@@ -60,6 +64,16 @@ const addTabEl = ref<HTMLButtonElement>()
 watch([activeTabId, tabStripEl], () => {
   tabStripEl.value?.querySelector('.tab-wrap.active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
 }, { flush: 'post' })
+
+function onTabStripWheel(event: WheelEvent): void {
+  const el = tabStripEl.value
+  if (!el || el.scrollWidth <= el.clientWidth || Math.abs(event.deltaX) > Math.abs(event.deltaY)) return
+  const atStart = event.deltaY < 0 && el.scrollLeft <= 0
+  const atEnd = event.deltaY > 0 && Math.ceil(el.scrollLeft + el.clientWidth) >= el.scrollWidth
+  if (atStart || atEnd) return
+  event.preventDefault()
+  el.scrollLeft += event.deltaY
+}
 
 const addOptions = computed(() => {
   const options = [
@@ -150,7 +164,44 @@ async function closeTab(id: string): Promise<void> {
   min-width: 0;
   gap: 2px;
   overflow-x: auto;
-  scrollbar-width: thin;
+}
+
+@media (forced-colors: none) {
+  .tab-strip {
+    --tab-scrollbar-thumb: var(--w-color-text-3);
+    scrollbar-width: thin;
+    scrollbar-color: var(--tab-scrollbar-thumb) transparent;
+  }
+
+  @supports selector(::-webkit-scrollbar) {
+    .tab-strip {
+      scrollbar-width: auto;
+      scrollbar-color: auto;
+    }
+
+    .tab-strip::-webkit-scrollbar { height: 6px; }
+    .tab-strip::-webkit-scrollbar-track { background: transparent; }
+    .tab-strip::-webkit-scrollbar-button { display: none; width: 0; height: 0; }
+    .tab-strip::-webkit-scrollbar-thumb {
+      min-width: 32px;
+      border: 1px solid transparent;
+      border-radius: 999px;
+      background: var(--tab-scrollbar-thumb) padding-box;
+    }
+    .tab-strip::-webkit-scrollbar-thumb:hover,
+    .tab-strip::-webkit-scrollbar-thumb:active { background-color: var(--w-color-text-2); }
+  }
+}
+
+@media (prefers-contrast: more) {
+  .tab-strip { --tab-scrollbar-thumb: var(--w-color-text); }
+}
+
+@media (forced-colors: active) {
+  .tab-strip { scrollbar-width: auto; scrollbar-color: auto; }
+  .tab-strip::-webkit-scrollbar { height: 8px; }
+  .tab-strip::-webkit-scrollbar-track { background: Canvas; }
+  .tab-strip::-webkit-scrollbar-thumb { background: ButtonText; }
 }
 
 .tab-wrap {
@@ -162,7 +213,7 @@ async function closeTab(id: string): Promise<void> {
 .tab-wrap:hover { background: var(--w-color-surface-2); }
 .tab-wrap.active { background: var(--w-color-primary-soft); color: var(--w-color-selected-text); }
 
-.workspace-tab, .tab-close, .workspace-action {
+.workspace-tab, .tab-close, .tab-pin, .workspace-action {
   border: 0;
   border-radius: var(--w-radius-sm);
   background: transparent;
@@ -177,7 +228,7 @@ async function closeTab(id: string): Promise<void> {
   font: inherit;
 }
 
-.workspace-tab:focus-visible, .tab-close:focus-visible, .workspace-action:focus-visible {
+.workspace-tab:focus-visible, .tab-close:focus-visible, .tab-pin:focus-visible, .workspace-action:focus-visible {
   outline: 1px solid var(--w-color-primary);
   outline-offset: -1px;
 }
@@ -191,20 +242,21 @@ async function closeTab(id: string): Promise<void> {
   font-size: var(--w-font-size-sm);
 }
 
-.tab-close, .workspace-action {
+.tab-close, .tab-pin, .workspace-action {
   display: grid;
   place-items: center;
   padding: 0;
 }
 
-.tab-close {
+.tab-close, .tab-pin {
   width: 24px;
   height: 24px;
-  margin-right: 2px;
   opacity: .8;
 }
 
+.tab-close { margin-right: 2px; }
 .tab-close .w-icon { font-size: 14px; }
+.tab-pin .w-icon { font-size: 13px; }
 .workspace-action {
   width: 26px;
   height: 26px;
@@ -213,5 +265,5 @@ async function closeTab(id: string): Promise<void> {
 }
 
 .workspace-action .w-icon { font-size: var(--w-font-size-lg); }
-.tab-close:hover, .workspace-action:hover { background: var(--w-color-surface-2); opacity: 1; }
+.tab-close:hover, .tab-pin:hover, .workspace-action:hover { background: var(--w-color-surface-2); opacity: 1; }
 </style>
