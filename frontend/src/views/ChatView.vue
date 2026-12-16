@@ -598,7 +598,10 @@ async function onSend(content: string, modelRef: string, presetId: string, reaso
   const result = await convStore.send(content, modelRef, presetId, reasoningEffort, approvalMode, attachmentIds)
   if (result && attachmentIds.length) {
     draft.attachments = draft.attachments.filter(item => !item.info || !attachmentIds.includes(item.info.id))
-    if (draft.composerDraft === original) draft.composerDraft = ''
+    if (draft.composerDraft === original) {
+      draft.composerDraft = ''
+      draft.pastedTexts = []
+    }
   }
 }
 

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { ChatService, type AttachmentInfo } from '@/api'
 import { attachmentIssue, stageFile, receiveFiles, type DraftAttachment } from './attachments'
+import * as attachmentUtils from './attachments'
 import { accountModels, draftModel, importModels } from './modelCatalog'
 import { messageDisplayText } from './dialogueLabels'
 
@@ -58,5 +59,29 @@ describe('对话附件', () => {
   })
   it('只有附件时导航显示简要描述', () => {
     expect(messageDisplayText({id:'u',role:'user',status:'done',createdAt:'',runId:'',parts:[],attachments:[image]})).toContain('图片')
+  })
+})
+
+describe('长文本粘贴', () => {
+  it('统计行数和字符数，发送时保留长文本与补充问题', () => {
+    expect(attachmentUtils.pastedTextStats).toBeTypeOf('function')
+    expect(attachmentUtils.pastedTextStats('a\n🙂')).toEqual({ lines: 2, chars: 3 })
+    expect(attachmentUtils.pastedMessageContent).toBeTypeOf('function')
+    expect(attachmentUtils.pastedMessageContent([{ id: 1, text: '长文本' }], '分析这个问题')).toBe('长文本\n\n分析这个问题')
+  })
+
+  it('只折叠长文本，短文本仍由编辑器处理', () => {
+    const addFiles = vi.fn()
+    const addText = vi.fn()
+    const shortEvent = { clipboardData: { files: [], getData: () => '普通短文本' }, preventDefault: vi.fn() }
+    receiveFiles(shortEvent, addFiles, addText)
+    expect(shortEvent.preventDefault).not.toHaveBeenCalled()
+    expect(addText).not.toHaveBeenCalled()
+
+    const longText = Array.from({ length: 12 }, () => '一行').join('\n')
+    const longEvent = { clipboardData: { files: [], getData: () => longText }, preventDefault: vi.fn() }
+    receiveFiles(longEvent, addFiles, addText)
+    expect(longEvent.preventDefault).toHaveBeenCalledOnce()
+    expect(addText).toHaveBeenCalledWith(longText)
   })
 })

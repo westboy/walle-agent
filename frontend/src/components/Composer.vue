@@ -1,6 +1,6 @@
 /* Composer：会话输入、发起动作与本轮审批选择。Agent 配置由当前会话提供。 */
 <template>
-  <div class="composer" :class="{ 'is-disabled': !canSend }" @paste.capture="receiveFiles($event, addFiles)"
+  <div class="composer" :class="{ 'is-disabled': !canSend }" @paste.capture="onPaste"
     @dragover.prevent @drop="receiveFiles($event, addFiles)">
     <div v-if="(showStatus && $slots.status) || planHint || fileHint" class="composer-status">
       <slot v-if="showStatus" name="status" />
@@ -24,6 +24,30 @@
             <span>{{ item.name }}</span><small>{{ item.error || '处理中' }}</small><Icon name="close" />
           </button>
         </template>
+      </div>
+      <div v-if="pastedCards.length" class="pasted-text-list" aria-label="待发送长文本">
+        <div v-for="item in pastedCards" :key="item.id" class="pasted-text-card">
+          <n-popover trigger="hover" placement="top-start" :show-arrow="false" class="pasted-text-popover">
+            <template #trigger>
+              <button type="button" class="pasted-text-open" :aria-label="`查看粘贴文本，${item.lines} 行，${item.chars} 个字符`" @click="previewPasted = item">
+                <Icon name="file-text" />
+                <span class="pasted-text-copy">
+                  <strong class="pasted-text-title">{{ item.title }}</strong>
+                  <small class="pasted-text-meta">{{ item.lines }} 行 · {{ item.chars }} 个字符</small>
+                </span>
+              </button>
+            </template>
+            <div class="pasted-text-preview">
+              <pre class="pasted-text-hover">{{ item.text }}</pre>
+              <button type="button" class="pasted-text-more" aria-label="显示更多粘贴文本" @click.stop="previewPasted = item">
+                显示更多<Icon name="chevron-down" />
+              </button>
+            </div>
+          </n-popover>
+          <button type="button" class="pasted-text-remove" :disabled="sending || inputDisabled" aria-label="移除粘贴文本" title="移除粘贴文本" @click.stop="removePastedText(item)">
+            <Icon name="close" />
+          </button>
+        </div>
       </div>
       <!-- 输入区：斜杠技能浮层以输入框为锚点顶部展开 -->
       <n-popover :show="slashOpen && filteredSlashSkills.length > 0" trigger="manual" placement="top-start" :show-arrow="false" style="padding: 0">
@@ -55,6 +79,9 @@
           <p v-if="!filteredSlashSkills.length" class="slash-empty">无匹配技能</p>
         </div>
       </n-popover>
+      <n-modal :show="previewPasted !== null" preset="card" title="粘贴文本" style="width: min(760px, 92vw)" @update:show="previewPasted = null">
+        <pre class="pasted-text-full">{{ previewPasted?.text }}</pre>
+      </n-modal>
 
       <div v-if="taskTarget" class="composer-task" aria-label="继续任务的发送目标">
         <Icon name="list" />
@@ -166,7 +193,7 @@
           type="primary"
           circle
           class="send-btn"
-          :disabled="!canSend || planLocked || (!text.trim() && !files.length) || !sendReady || fullAccessWaiting || taskSubmitting"
+          :disabled="!canSend || planLocked || (!text.trim() && !files.length && !pastedTexts.length) || !sendReady || fullAccessWaiting || taskSubmitting"
           :loading="fullAccessWaiting || taskSubmitting"
           title="发送（Enter）"
           @click="onSend"
@@ -191,7 +218,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { ChatService, ConfigService, SkillService, type ConversationTaskDTO, type PlanDTO, type PresetDTO } from '@/api'
-import { acceptAttachments, attachmentIssue, fileBytes, receiveFiles, stageFile, type DraftAttachment } from '@/composables/attachments'
+import { acceptAttachments, attachmentIssue, fileBytes, pastedMessageContent, pastedTextStats, receiveFiles, stageFile, type DraftAttachment, type PastedText } from '@/composables/attachments'
 import { useConfigStore } from '@/stores/config'
 import { useConversationStore } from '@/stores/conversation'
 import { useConversationTasksStore, type TaskResumeTarget } from '@/stores/conversationTasks'
@@ -247,6 +274,14 @@ const inputRef = ref<any>(null)
 const fileInput = ref<HTMLInputElement>()
 const picker = ref<InstanceType<typeof ModelPicker>>()
 const files = computed(() => workspaceStore.state.attachments ?? [])
+const pastedTexts = computed(() => workspaceStore.state.pastedTexts ?? [])
+const pastedCards = computed(() => pastedTexts.value.map(item => ({
+  ...item,
+  ...pastedTextStats(item.text),
+  title: item.text.split(/\r?\n/).find(line => line.trim())?.trim() || '粘贴文本',
+})))
+const previewPasted = ref<PastedText | null>(null)
+let pastedTextId = 0
 const fileError = ref('')
 const {
   chip: actionModeChip, planAction, goalAction, compareMode, compareModels,
@@ -346,10 +381,12 @@ const placeholder = computed(() => {
   }
   if (actionModeChip.value) return actionModeChip.value.placeholder
   if (files.value.length) return '直接发送附件，或补充你的问题'
+  if (pastedTexts.value.length) return '补充你的问题，或直接发送长文本'
   return '描述你的任务，或输入 / 使用技能'
 })
 watch([() => props.conversationId, () => workspaceStore.stateKey], () => {
   text.value = workspaceStore.state.composerDraft
+  previewPasted.value = null
   fileError.value = ''
   clearActionMode()
 })
@@ -409,6 +446,22 @@ const fileIssue = computed(() => attachmentIssue(files.value, selectedModel.valu
 const fileHint = computed(() => fileError.value || fileIssue.value)
 const switchForImage = computed(() => fileMode.value && hasImages.value && selectedModel.value?.imageSupport !== 'supported')
 const sendReady = computed(() => !fileHint.value && (compareMode.value ? compareModels.value.length > 0 : !!selectedModel.value))
+
+function onPaste(event: ClipboardEvent) {
+  if (props.sending || inputDisabled.value || fullAccessWaiting.value || taskSubmitting.value) return
+  receiveFiles(event, addFiles, addPastedText)
+}
+
+function addPastedText(value: string) {
+  if (!props.conversationId) return
+  pastedTexts.value.push({ id: ++pastedTextId, text: value })
+}
+
+function removePastedText(item: PastedText) {
+  const index = pastedTexts.value.findIndex(entry => entry.id === item.id)
+  if (index >= 0) pastedTexts.value.splice(index, 1)
+  if (previewPasted.value?.id === item.id) previewPasted.value = null
+}
 
 function addFiles(list: File[]) {
   const id = props.conversationId
@@ -630,7 +683,10 @@ function continuationInput(target: TaskResumeTarget, content: string) {
 
 function consumeTaskDraft(target: TaskResumeTarget, requestId: string, draftKey: string, draft: string): void {
   const cleared = workspaceStore.clearComposerDraft(draftKey, draft)
-  if (mounted && workspaceStore.stateKey === draftKey && cleared && text.value === draft) text.value = ''
+  if (mounted && workspaceStore.stateKey === draftKey && cleared && text.value === draft) {
+    text.value = ''
+    workspaceStore.state.pastedTexts = []
+  }
   if (taskStore.resumeTarget === target) taskStore.clearResume(target.conversationId)
   taskStore.finishRequest(target.conversationId, requestId)
   void taskStore.refresh(target.conversationId)
@@ -704,7 +760,10 @@ async function sendWithFullAccess(content: string, target: TaskResumeTarget | nu
       consumeTaskDraft(target, continuationRequest.input.requestId, draftKey, draft)
     } else {
       const cleared = workspaceStore.clearComposerDraft(draftKey, draft)
-      if (isSource() && cleared && text.value === draft) text.value = ''
+      if (isSource() && cleared && text.value === draft) {
+        text.value = ''
+        workspaceStore.state.pastedTexts = []
+      }
     }
     if (isSource()) {
       clearFullAccessChoice()
@@ -724,7 +783,7 @@ function onSend() {
     handleTargetPrimaryAction()
     return
   }
-  const content = text.value.trim() || (target ? '继续' : '')
+  const content = pastedMessageContent(pastedTexts.value, text.value) || (target ? '继续' : '')
   if ((!content && !files.value.length) || !sendReady.value || planLocked.value || props.sending || fullAccessWaiting.value || taskSubmitting.value) return
   if (files.value.length) {
     emit('send', content, modelRef.value, presetId.value, effectiveReasoningEffort.value, approvalMode.value, files.value.map(item => item.info!.id))
@@ -742,6 +801,7 @@ function onSend() {
     if (!props.conversationId || goalDisabledReason.value || !actionRequestId.value) return
     text.value = ''
     workspaceStore.setComposerDraft('')
+    workspaceStore.state.pastedTexts = []
     emit('goal', content, modelRef.value, presetId.value, approvalMode.value, actionRequestId.value)
     clearActionMode()
     slashOpen.value = false
@@ -750,6 +810,7 @@ function onSend() {
   // 首次发送会立即切换到常规输入区，先清除共享草稿以免重挂载时读回已发送的内容。
   text.value = ''
   workspaceStore.setComposerDraft('')
+  workspaceStore.state.pastedTexts = []
   if (planAction.value) {
     emit('plan', content, modelRef.value, presetId.value, approvalMode.value)
     clearActionMode()
@@ -821,6 +882,71 @@ watch(presetId, async (_, _previous, onCleanup) => {
 .pending-file { display: flex; gap: var(--w-space-2); align-items: center; background: var(--w-color-surface-2); border: 0; border-radius: var(--w-radius-sm); color: var(--w-color-text); padding: var(--w-space-2); max-width: 100%; cursor: pointer; }
 .pending-file span { max-width: 140px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .pending-file small { color: var(--w-color-warning-text); }
+.pasted-text-list { display: flex; flex-wrap: wrap; gap: var(--w-space-1); margin-bottom: var(--w-space-1); }
+.pasted-text-card { position: relative; flex: 0 1 360px; min-width: 0; max-width: 100%; }
+.pasted-text-open {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+  padding: var(--w-space-1) 30px var(--w-space-1) var(--w-space-2);
+  border: 1px solid var(--w-color-border);
+  border-radius: var(--w-radius-sm);
+  background: var(--w-color-surface-2);
+  color: var(--w-color-text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.pasted-text-open:hover, .pasted-text-open:focus-visible { border-color: var(--w-color-primary); outline: 1px solid var(--w-color-primary); outline-offset: -1px; }
+.pasted-text-open > .w-icon { flex-shrink: 0; width: 14px; height: 14px; color: var(--w-color-primary); }
+.pasted-text-copy { display: flex; flex: 1; align-items: baseline; gap: 6px; min-width: 0; }
+.pasted-text-title { min-width: 0; overflow: hidden; font-size: var(--w-font-size-xs); font-weight: var(--w-font-weight-medium); text-overflow: ellipsis; white-space: nowrap; }
+.pasted-text-meta { flex-shrink: 0; color: var(--w-color-text-3); font-size: var(--w-font-size-xs); }
+.pasted-text-remove {
+  position: absolute;
+  top: 50%;
+  right: 5px;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  transform: translateY(-50%);
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--w-color-text-3);
+  cursor: pointer;
+}
+.pasted-text-remove:hover, .pasted-text-remove:focus-visible { background: var(--w-color-surface); color: var(--w-color-text); outline: 1px solid var(--w-color-primary); }
+.pasted-text-hover, .pasted-text-full {
+  margin: 0;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: var(--w-font-size-xs)/1.6 var(--w-font-mono);
+}
+.pasted-text-preview { display: grid; gap: var(--w-space-2); }
+.pasted-text-hover { max-width: min(520px, 82vw); max-height: 240px; }
+.pasted-text-more {
+  display: inline-flex;
+  align-items: center;
+  justify-self: start;
+  gap: var(--w-space-1);
+  padding: var(--w-space-1) 0 0;
+  border: 0;
+  border-top: 1px solid var(--w-color-border);
+  background: transparent;
+  color: var(--w-color-link);
+  font: inherit;
+  font-size: var(--w-font-size-sm);
+  cursor: pointer;
+}
+.pasted-text-more:hover, .pasted-text-more:focus-visible { color: var(--w-color-primary); outline: 1px solid var(--w-color-primary); outline-offset: 2px; }
+.pasted-text-more .w-icon { width: 14px; height: 14px; }
+.pasted-text-full { max-height: 65vh; }
 .composer-card {
   max-width: var(--w-chat-content-width);
   margin: 0 auto;

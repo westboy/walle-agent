@@ -12,6 +12,18 @@ describe('workspace pane state', () => {
     setActivePinia(createPinia())
   })
 
+  it('按会话隔离并恢复长文本粘贴草稿', () => {
+    const store = useWorkspaceStore()
+    store.syncConversation('conversation-1', '/workspace')
+    expect(store.state.pastedTexts).toEqual([])
+
+    store.state.pastedTexts.push({ id: 1, text: '长文本' })
+    store.syncConversation('other', '/workspace')
+    expect(store.state.pastedTexts).toEqual([])
+    store.syncConversation('conversation-1', '/workspace')
+    expect(store.state.pastedTexts).toEqual([{ id: 1, text: '长文本' }])
+  })
+
   it('returns narrow windows to chat when the workspace closes', () => {
     const store = useWorkspaceStore()
     store.syncConversation('conversation-1', '/workspace')

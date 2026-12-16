@@ -1,7 +1,7 @@
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import type { GoalEvidenceDTO } from '@/api'
-import type { DraftAttachment } from '@/composables/attachments'
+import type { DraftAttachment, PastedText } from '@/composables/attachments'
 import { useConversationStore } from './conversation'
 
 export type WorkspaceTab =
@@ -39,6 +39,7 @@ export interface WorkspaceViewState {
   activeTabId: string | null
   composerDraft: string
   attachments: DraftAttachment[]
+  pastedTexts: PastedText[]
   messageScrollTop: number | null
 }
 
@@ -92,7 +93,7 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     if (!states.value[key]) {
       states.value[key] = {
         rootKey: activeRootKey.value, width: DEFAULT_WIDTH, maximized: false, open: false, mobilePane: 'chat',
-        tabs: [], activeTabId: null, composerDraft: '', attachments: [], messageScrollTop: null,
+        tabs: [], activeTabId: null, composerDraft: '', attachments: [], pastedTexts: [], messageScrollTop: null,
       }
     }
     return states.value[key]

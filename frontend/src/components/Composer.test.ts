@@ -7,23 +7,26 @@ import * as actionModes from '@/composables/useComposerActionMode'
 
 vi.mock('@/api', () => ({ ConfigService: { ListPresets: async () => [] } }))
 vi.mock('@/stores/conversation', () => ({ useConversationStore: () => ({}) }))
-vi.mock('@/stores/workspace', () => ({ useWorkspaceStore: () => ({ state: { composerDraft: '' } }) }))
+const workspace = vi.hoisted(() => ({ state: { composerDraft: '', attachments: [], pastedTexts: [] as { id: number; text: string }[] } }))
+vi.mock('@/stores/workspace', () => ({ useWorkspaceStore: () => workspace }))
 
-async function renderComposer(status?: string, showStatus = false) {
+async function renderComposer(status?: string, showStatus = false, pastedTexts: { id: number; text: string }[] = []) {
   const activePlan = status ? {
     id: 'p', status, currentVersion: 1, versions: [], runs: [], generationRunId: '',
     revision: 1, createdAt: '', updatedAt: '', conversationId: 'c', projectId: '',
   } : null
+  workspace.state.pastedTexts = pastedTexts
   const app = createSSRApp({
     render: () => h(Composer, {
       activePlan, showStatus, sending: false, stopping: false, conversationId: 'c', canSend: true,
     }, { status: () => h('span', '任务进度') }),
   })
   app.use(createPinia())
-  app.component('NPopover', (_, { slots }) => slots.trigger?.())
+  app.component('NPopover', (_, { slots }) => h('div', [slots.trigger?.(), slots.default?.()]))
   app.component('NInput', (_, { attrs }) => h('textarea', { placeholder: attrs.placeholder }))
   app.component('NButton', () => h('button'))
   app.component('NSelect', () => h('select'))
+  app.component('NModal', () => h('div'))
   return renderToString(app)
 }
 
@@ -56,6 +59,19 @@ describe('普通输入提示', () => {
     expect(html).toContain('描述你的任务，或输入 / 使用技能')
     expect(html).toContain('aria-label="添加附件"')
     expect(html).toContain('title="添加与更多操作"')
+  })
+})
+
+describe('长文本粘贴卡片', () => {
+  it('显示首行、行数和字符数，并提供查看入口', async () => {
+    const html = await renderComposer(undefined, false, [{ id: 1, text: 'a\nbb' }])
+
+    expect(html).toContain('pasted-text-card')
+    expect(html).toContain('2 行 · 4 个字符')
+    expect(html).toContain('aria-label="查看粘贴文本，2 行，4 个字符"')
+    expect(html).toContain('aria-label="移除粘贴文本"')
+    expect(html).toContain('aria-label="显示更多粘贴文本"')
+    expect(html).toContain('显示更多')
   })
 })
 

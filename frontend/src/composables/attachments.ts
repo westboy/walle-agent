@@ -8,19 +8,46 @@ export type DraftAttachment = {
   error?: string
 }
 
+export type PastedText = {
+  id: number
+  text: string
+}
+
 export const acceptAttachments = '.png,.jpg,.jpeg,.webp,.txt,.md,.markdown'
 let nextKey = 0
 
-type FileTransfer = { files: ArrayLike<File> }
+type FileTransfer = { files: ArrayLike<File>; getData?: (type: string) => string }
+
+export function pastedTextStats(text: string): { lines: number; chars: number } {
+  const normalized = text.replace(/\r\n?/g, '\n').replace(/\n+$/, '')
+  return { lines: normalized ? normalized.split('\n').length : 0, chars: Array.from(text).length }
+}
+
+export function pastedMessageContent(items: PastedText[], draft: string): string {
+  const pasted = items.map(item => item.text).filter(text => text.trim()).join('\n\n')
+  return [pasted, draft.trim()].filter(part => part.trim()).join('\n\n').trim()
+}
+
+export function isLongText(text: string): boolean {
+  const stats = pastedTextStats(text)
+  return stats.chars >= 800 || stats.lines >= 12
+}
+
 export function receiveFiles(event: {
   clipboardData?: FileTransfer | null
   dataTransfer?: FileTransfer | null
   preventDefault: () => void
-}, add: (files: File[]) => void) {
+}, add: (files: File[]) => void, addPasted?: (text: string) => void) {
   const files = (event.clipboardData ?? event.dataTransfer)?.files
-  if (!files?.length) return
+  if (files?.length) {
+    event.preventDefault()
+    add(Array.from(files))
+    return
+  }
+  const text = event.clipboardData?.getData?.('text/plain') ?? ''
+  if (!addPasted || !isLongText(text)) return
   event.preventDefault()
-  add(Array.from(files))
+  addPasted(text)
 }
 
 export function attachmentIssue(items: DraftAttachment[], support: string, ordinary: boolean) {
