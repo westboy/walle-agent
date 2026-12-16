@@ -10,16 +10,17 @@ import (
 
 // TaskTerminalFacts 是一次执行收尾时已由仓储核实的事务内事实。
 type TaskTerminalFacts struct {
-	TaskLinked              bool
-	CanAdopt                bool
-	RunStatus               string
-	RunSource               string
-	TaskSource              string
-	StopReason              RunStopReason
-	UnknownEffect           bool
-	CheckpointUnavailable   bool
-	CompletionRecorded      bool
-	CompletionEvidenceReady bool
+	TaskLinked                bool
+	CanAdopt                  bool
+	RunStatus                 string
+	RunSource                 string
+	TaskSource                string
+	StopReason                RunStopReason
+	UnknownEffect             bool
+	CheckpointUnavailable     bool
+	CompletionRecorded        bool
+	CompletionEvidenceReady   bool
+	CompletionEvidenceInvalid bool
 }
 
 // TaskTerminalDecision 只描述领域终态，不包含 SQL 或提交行为。
@@ -92,8 +93,15 @@ func selectTaskPolicy(policies []TaskPolicy) TaskPolicy {
 	return policies[0]
 }
 
+// TaskCompletionCheck 将终态前的现场验证绑定到本次候选及任务快照。
+type TaskCompletionCheck struct {
+	ID       string
+	Revision int64
+	Invalid  bool
+}
+
 func finishTaskAttempt(policy TaskTerminalPolicy, ctx context.Context, tx *sql.Tx, run *Run, status string, stop RunStopReason,
-	checkpointInput *TaskCheckpointInput, now time.Time, checkpointUnavailable bool,
+	checkpointInput *TaskCheckpointInput, now time.Time, checkpointUnavailable bool, check *TaskCompletionCheck,
 ) error {
 	canAdopt := run.Status == RunRunning && run.UserMessageID != ""
 	if run.ConversationTaskID == "" && !canAdopt {
@@ -144,6 +152,10 @@ func finishTaskAttempt(policy TaskTerminalPolicy, ctx context.Context, tx *sql.T
 				return err
 			}
 			facts.CompletionEvidenceReady = blocker == ""
+			if len(completion.Files) > 0 || check != nil {
+				facts.CompletionEvidenceInvalid = check == nil || check.Invalid || check.ID != completion.ID || check.Revision != task.Revision
+				facts.CompletionEvidenceReady = facts.CompletionEvidenceReady && !facts.CompletionEvidenceInvalid
+			}
 		}
 	}
 	decision := policy(facts)
@@ -274,9 +286,48 @@ func (r *ConversationTaskRepo) RecoverInterrupted(ctx context.Context) (int64, e
 		if stop == "" {
 			stop = RunStopInterrupted
 		}
-		if err := finishTaskAttempt(r.taskPolicy.Terminal, ctx, tx, run, run.Status, stop, nil, now, false); err != nil {
+		if err := finishTaskAttempt(r.taskPolicy.Terminal, ctx, tx, run, run.Status, stop, nil, now, false, nil); err != nil {
 			return 0, err
 		}
 	}
+	if err := expireConflictRetries(ctx, tx, now); err != nil {
+		return 0, err
+	}
 	return int64(len(pending)), tx.Commit()
+}
+
+// 重启后不沿用旧的写冲突确认。已有 retry_of 的尝试交由实际回执或未知结果处理。
+func expireConflictRetries(ctx context.Context, tx *sql.Tx, now time.Time) error {
+	rows, err := tx.QueryContext(ctx, `SELECT `+taskOperationColumns+taskOperationJoin+`
+		WHERE o.status='retry_authorized' AND o.conflict_version<>'' AND t.state NOT IN ('ended','completed')
+		AND NOT EXISTS(SELECT 1 FROM conversation_task_operations n WHERE n.retry_of=o.id)`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	var retries []*TaskOperation
+	for rows.Next() {
+		op, err := scanTaskOperation(rows)
+		if err != nil {
+			return err
+		}
+		retries = append(retries, op)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, op := range retries {
+		task, err := queryTask(ctx, tx, `t.id=?`, op.TaskID)
+		if err != nil {
+			return err
+		}
+		if err := updateTaskOperation(ctx, tx, task, op, TaskOperationFailed, "写冲突确认已过期，请重新核对", true, op.TargetPath, now); err != nil {
+			return err
+		}
+		if _, err = tx.ExecContext(ctx, `UPDATE conversation_tasks SET state=?,stop_reason=? WHERE id=? AND state=?`,
+			ConversationTaskNeedsReview, RunStopWriteConflict, task.ID, ConversationTaskReady); err != nil {
+			return err
+		}
+	}
+	return nil
 }

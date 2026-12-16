@@ -24,6 +24,64 @@ type FileToolPath struct {
 	close            func()
 }
 
+var errToolPathOutsideWorkspace = errors.New("目标不在已授权工作区内")
+
+func rejectedToolPath(err error) error {
+	return fmt.Errorf("%w: %w，请改用已授权工作区内的相对路径", ErrToolRejected, err)
+}
+
+// ValidateFileWriteTarget 在写入操作登记前识别普通路径拒绝，避免为不会执行的调用留下待结算记录。
+func ValidateFileWriteTarget(ctx context.Context, fallback, path string) error {
+	if !filepath.IsAbs(path) {
+		if !filepath.IsLocal(path) {
+			return rejectedToolPath(errors.New("项目外目标需要显式绝对路径"))
+		}
+		return nil
+	}
+	primary, ok := WorkspaceFrom(ctx, fallback)
+	if !ok {
+		return nil
+	}
+	if _, err := ResolvePath(primary, path); err == nil {
+		return nil
+	}
+	rc, _ := RunContextFrom(ctx)
+	if rc != nil && rc.AdditionalRoots != nil {
+		_, _, err := rc.AdditionalRoots.ResolveAbsolutePath(ctx, rc.ConversationID, path)
+		switch {
+		case err == nil:
+			return fmt.Errorf("%w: %w，请改用单轮完全访问", ErrToolRejected, workspacepkg.ErrWorkspaceRootReadOnly)
+		case errors.Is(err, workspacepkg.ErrWorkspaceRootNotFound):
+			return rejectedToolPath(err)
+		case errors.Is(err, workspacepkg.ErrWorkspaceRootRevoked), errors.Is(err, workspacepkg.ErrWorkspaceRootInvalid):
+			return fmt.Errorf("%w: %w", ErrOperationScope, err)
+		default:
+			return err
+		}
+	}
+	if rc != nil && rc.Source != "" && rc.Source != storage.RunSourceChat {
+		return rejectedToolPath(workspacepkg.ErrWorkspaceRootSourceDenied)
+	}
+	return rejectedToolPath(errToolPathOutsideWorkspace)
+}
+
+func absolutePathOutsideWorkspace(ctx context.Context, fallback, path string) bool {
+	workspace, ok := WorkspaceFrom(ctx, fallback)
+	if !ok || workspace == "" || !filepath.IsAbs(path) {
+		return false
+	}
+	workspaceAbs, err := filepath.Abs(workspace)
+	if err != nil {
+		return false
+	}
+	pathAbs, err := filepath.Abs(path)
+	if err != nil {
+		return false
+	}
+	relative, err := filepath.Rel(workspaceAbs, pathAbs)
+	return err != nil || !filepath.IsLocal(relative)
+}
+
 // OpenFileToolPath 解读现有工作区路径，或在已准入的完全访问调用中解读显式宿主路径。
 func OpenFileToolPath(ctx context.Context, toolName, fallback, path string) (*FileToolPath, error) {
 	fullAccess, err := FullAccessInvocation(ctx, toolName)
@@ -31,6 +89,9 @@ func OpenFileToolPath(ctx context.Context, toolName, fallback, path string) (*Fi
 		return nil, err
 	}
 	if !fullAccess {
+		if !filepath.IsAbs(path) && !filepath.IsLocal(path) {
+			return nil, rejectedToolPath(errors.New("项目外目标需要显式绝对路径"))
+		}
 		root, rel, primaryErr := OpenWorkspacePath(ctx, fallback, path)
 		if primaryErr == nil {
 			return &FileToolPath{Root: root, Relative: rel, close: closeFileToolHandle(ctx, root, false)}, nil
@@ -39,23 +100,36 @@ func OpenFileToolPath(ctx context.Context, toolName, fallback, path string) (*Fi
 		if filepath.IsAbs(path) && rc != nil && rc.AdditionalRoots != nil {
 			resolved, relative, resolveErr := rc.AdditionalRoots.ResolveAbsolutePath(ctx, rc.ConversationID, path)
 			if resolveErr != nil {
-				return nil, fmt.Errorf("%w: %w", ErrOperationScope, resolveErr)
+				switch {
+				case errors.Is(resolveErr, workspacepkg.ErrWorkspaceRootNotFound):
+					return nil, rejectedToolPath(resolveErr)
+				case errors.Is(resolveErr, workspacepkg.ErrWorkspaceRootRevoked), errors.Is(resolveErr, workspacepkg.ErrWorkspaceRootInvalid):
+					return nil, fmt.Errorf("%w: %w", ErrOperationScope, resolveErr)
+				default:
+					return nil, resolveErr
+				}
 			}
 			additionalRoot, opened, err := rc.AdditionalRoots.OpenRoot(ctx, rc.ConversationID, resolved.ID)
 			if err != nil {
+				if errors.Is(err, workspacepkg.ErrWorkspaceRootRevoked) || errors.Is(err, workspacepkg.ErrWorkspaceRootInvalid) {
+					return nil, fmt.Errorf("%w: %w", ErrOperationScope, err)
+				}
 				return nil, fmt.Errorf("打开附加工作区: %w", err)
 			}
 			return &FileToolPath{Root: additionalRoot, Relative: relative, additionalRootID: opened.ID,
 				close: closeFileToolHandle(ctx, additionalRoot, false)}, nil
 		}
 		if filepath.IsAbs(path) && rc != nil && rc.Source != "" && rc.Source != storage.RunSourceChat {
-			return nil, fmt.Errorf("%w: %w", ErrOperationScope, workspacepkg.ErrWorkspaceRootSourceDenied)
+			return nil, rejectedToolPath(workspacepkg.ErrWorkspaceRootSourceDenied)
+		}
+		if absolutePathOutsideWorkspace(ctx, fallback, path) {
+			return nil, rejectedToolPath(errToolPathOutsideWorkspace)
 		}
 		return nil, primaryErr
 	}
 	if !filepath.IsAbs(path) {
 		if !filepath.IsLocal(path) {
-			return nil, fmt.Errorf("项目外目标需要显式绝对路径")
+			return nil, rejectedToolPath(errors.New("项目外目标需要显式绝对路径"))
 		}
 		root, rel, err := OpenWorkspacePath(ctx, fallback, path)
 		if err != nil {
@@ -65,14 +139,14 @@ func OpenFileToolPath(ctx context.Context, toolName, fallback, path string) (*Fi
 	}
 	path = filepath.Clean(path)
 	if !regularHostPath(path) {
-		return nil, fmt.Errorf("只允许本地或共享文件系统的绝对路径")
+		return nil, rejectedToolPath(errors.New("只允许本地或共享文件系统的绝对路径"))
 	}
 	parent, rel, err := hostFileParent(path)
 	if err != nil {
 		return nil, err
 	}
 	if !regularHostPath(parent) || !filepath.IsLocal(rel) {
-		return nil, fmt.Errorf("宿主路径无法安全定位")
+		return nil, rejectedToolPath(errors.New("宿主路径无法安全定位"))
 	}
 	if _, err := FullAccessInvocation(ctx, toolName); err != nil {
 		return nil, err

@@ -21,10 +21,15 @@ import (
 )
 
 type fileWriteScriptModel struct {
-	t          *testing.T
-	mode       string
-	turn       int
-	rejectedID string
+	t               *testing.T
+	mode            string
+	turn            int
+	rejectedID      string
+	itemID          string
+	revision        int64
+	successID       string
+	successRevision int64
+	manager         *workitem.Manager
 }
 
 func (m *fileWriteScriptModel) WithTools([]*schema.ToolInfo) (model.ToolCallingChatModel, error) {
@@ -39,8 +44,42 @@ func (m *fileWriteScriptModel) Stream(ctx context.Context, input []*schema.Messa
 	return schema.StreamReaderFromArray([]*schema.Message{msg}), nil
 }
 
-func (m *fileWriteScriptModel) Generate(_ context.Context, input []*schema.Message, _ ...model.Option) (*schema.Message, error) {
+func (m *fileWriteScriptModel) Generate(ctx context.Context, input []*schema.Message, _ ...model.Option) (*schema.Message, error) {
 	m.turn++
+	if m.mode == "cross" || m.mode == "unrelated" {
+		switch m.turn {
+		case 1:
+			return autoTaskToolCall("create", "TaskCreate", `{"subject":"按用户指定的路径编辑"}`), nil
+		case 2:
+			rc, ok := tools.RunContextFrom(ctx)
+			if !ok {
+				return nil, fmt.Errorf("missing run")
+			}
+			items, err := m.manager.List(ctx, rc.RunID)
+			if err != nil || len(items) != 1 {
+				return nil, fmt.Errorf("missing item: %v", err)
+			}
+			m.itemID = items[0].ID
+			return autoTaskToolCall("start", "TaskUpdate", fmt.Sprintf(`{"taskId":%q,"status":"in_progress"}`, m.itemID)), nil
+		case 3:
+			return autoTaskToolCall("wrong-path", "file_write", `{"path":"other.txt","oldText":"missing","content":"x"}`), nil
+		case 4:
+			_, tail, _ := strings.Cut(input[len(input)-1].Content, "rejectedOperationId=")
+			if _, err := fmt.Sscanf(tail, "%s rejectedResultRevision=%d", &m.rejectedID, &m.revision); err != nil {
+				return nil, err
+			}
+			return autoTaskToolCall("correct", "file_write", `{"path":"a.txt","oldText":"a\nb","content":"c\nd"}`), nil
+		case 5:
+			_, tail, _ := strings.Cut(input[len(input)-1].Content, "replacementOperationId=")
+			if _, err := fmt.Sscanf(tail, "%s replacementResultRevision=%d", &m.successID, &m.successRevision); err != nil {
+				return nil, err
+			}
+			return autoTaskToolCall("finish", "TaskUpdate", fmt.Sprintf(`{"taskId":%q,"status":"completed"}`, m.itemID)), nil
+		case 6:
+			return autoTaskToolCall("complete", "TaskComplete", fmt.Sprintf(`{"summary":"已交付","evidence":"已核对目标文件","correctedOperations":[{"rejectedOperationId":%q,"rejectedResultRevision":%d,"replacementOperationId":%q,"replacementResultRevision":%d}]}`, m.rejectedID, m.revision, m.successID, m.successRevision)), nil
+		}
+		return schema.AssistantMessage("结束", nil), nil
+	}
 	if n := len(input); n > 0 && input[n-1].Role == schema.Tool {
 		result := input[n-1].Content
 		m.t.Logf("tool result: %q", result)
@@ -80,7 +119,7 @@ func (m *fileWriteScriptModel) Generate(_ context.Context, input []*schema.Messa
 }
 
 func TestFileWriteTaskCompletion(t *testing.T) {
-	for _, mode := range []string{"control", "wrong", "invalid_append", "ambiguous", "snapshot_limit", "replay"} {
+	for _, mode := range []string{"control", "wrong", "invalid_append", "ambiguous", "snapshot_limit", "replay", "cross", "unrelated"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx := t.Context()
 			bus, db := newTestEnv(t)
@@ -105,11 +144,21 @@ func TestFileWriteTaskCompletion(t *testing.T) {
 				t.Fatal(err)
 			}
 			manager := workitem.NewManager(storage.NewWorkItemRepo(db, testTaskPolicy()), bus)
+			create, err := builtin.NewTaskCreate(manager)
+			if err != nil {
+				t.Fatal(err)
+			}
+			update, err := builtin.NewTaskUpdate(manager)
+			if err != nil {
+				t.Fatal(err)
+			}
 			complete, err := builtin.NewTaskComplete(manager)
 			if err != nil {
 				t.Fatal(err)
 			}
 			for _, entry := range []tools.Entry{
+				{Name: "TaskCreate", Tool: create, Risk: tools.RiskLow, Effect: tools.EffectNone},
+				{Name: "TaskUpdate", Tool: update, Risk: tools.RiskLow, Effect: tools.EffectNone},
 				{Name: "file_write", Tool: writer, Risk: tools.RiskHigh, Effect: tools.EffectReported},
 				{Name: "TaskComplete", Tool: complete, Risk: tools.RiskLow, Effect: tools.EffectNone},
 			} {
@@ -118,14 +167,14 @@ func TestFileWriteTaskCompletion(t *testing.T) {
 				}
 			}
 			tasks := storage.NewConversationTaskRepo(db, testTaskPolicy())
-			script := &fileWriteScriptModel{t: t, mode: mode}
+			script := &fileWriteScriptModel{t: t, mode: mode, manager: manager}
 			engine := NewEngine(EngineDeps{
 				Bus: bus, Workspace: root, ConvRepo: convs, MsgRepo: storage.NewMessageRepo(db),
 				RunRepo: storage.NewRunRepo(db, testTaskPolicy()), WorkTasks: manager, TaskRepo: tasks,
 				ToolReg: registry, Approval: tools.NewApprovalManager(bus), Resolver: workspacepkg.NewResolver(convs, root),
 				ModelFactory: func(string, string) (model.ToolCallingChatModel, error) { return script, nil },
 			})
-			preset := &Preset{ID: "file-write-test", Tools: []string{"file_write", "TaskComplete"}, PermissionMode: tools.PermAuto, MaxIterations: 6}
+			preset := &Preset{ID: "file-write-test", Tools: []string{"file_write", "TaskComplete", "TaskCreate", "TaskUpdate"}, PermissionMode: tools.PermAuto, MaxIterations: 8}
 			changes, unsubscribe := bus.Subscribe("chat:event")
 			defer unsubscribe()
 			waitResult := func(done <-chan RunResult) RunResult {
@@ -147,7 +196,11 @@ func TestFileWriteTaskCompletion(t *testing.T) {
 					}
 				}
 			}
-			_, reply, done, err := engine.RunWithPresetAndOptions(ctx, conversation.ID, "编辑文件", "p::m", preset, RunOptions{})
+			request := "编辑 a.txt"
+			if mode == "unrelated" {
+				request = "编辑 report.txt"
+			}
+			_, reply, done, err := engine.RunWithPresetAndOptions(ctx, conversation.ID, request, "p::m", preset, RunOptions{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -183,6 +236,12 @@ func TestFileWriteTaskCompletion(t *testing.T) {
 				}
 				if succeeded != 1 {
 					t.Fatalf("newline-equivalent replay executed %d writes", succeeded)
+				}
+				return
+			}
+			if mode == "unrelated" {
+				if view.Task.State == storage.ConversationTaskCompleted || len(view.Operations) != 2 || view.Operations[0].Superseded || view.Operations[1].Status != storage.TaskOperationSucceeded {
+					t.Fatalf("unrelated success settled task: %+v", view)
 				}
 				return
 			}

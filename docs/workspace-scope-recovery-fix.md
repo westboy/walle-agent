@@ -1,10 +1,16 @@
 # 会话任务工作区范围失效修复：现状审计与剩余方案
 
-> **发布结论** 暂不建议发布。当前代码可能在普通路径错误后卡住任务，也可能在交付文件已失效时错误地判定完成。
+> **实施状态** 已实现路径拒绝分类、冲突专项重试、跨路径结算、证据复核及用户处置入口。下文保留原审计基线和复现条件，尚未完成全部 Windows 原生发布验收。
 >
 > **审计基线** 2026-12-16，`main@e58b1f8`。`8c445e0` 修复首轮空摘要，`58683ce` 更新工程契约，`6d04d0f` 摘取工作区协调能力，`7b4b04d` 补充修复规格与并发验收。`e58b1f8` 未改动相关后端。`feat/task-workspace-reconciliation` 仅供追溯。
 >
-> **适用范围** 普通会话任务及用户显式采用的旧执行。§2–§4 记录现状，§5–§8 是待实施方案与验收要求。计划、Goal、自动化和单轮完全访问保留各自的准入与授权边界。
+> **适用范围** 普通会话任务及用户显式采用的旧执行。§2–§4 描述修复前的代码。§5–§8 列出设计和验收目标。计划、Goal、自动化和单轮完全访问保留各自的准入与授权边界。
+
+### 本轮实现与限制
+
+- [声明与终态复核](../internal/agent/task_completion.go)检查主工作区中已登记的最新文件写入。缺失或版本不符时阻止完成。已标记过期的结果要求本轮重新读取并与当前版本一致。现有证据能核对文件版本，不能自动判断任意自然语言验收条件。跨路径替代要求用户请求或工作项中能识别出完整目标路径。无法确认时走用户处置入口。
+- [尝试、完成和冲突记录](../internal/storage/migrations/0037_task_evidence_and_conflicts.sql)与[并发回归](../internal/storage/task_completion_concurrency_test.go)覆盖原始尝试归属、迟到回执、重发请求和一次性授权。未知结果保持单独核验。已绑定旧 Run 首次采用时先保存来源检查点，通过准入后在模型调用前建立当前基线。
+- [Windows 点验范围](m7-work-items.md#63-当前覆盖与复验范围)单独记录。范围失效子原因和异常历史数据处理继续按 §5.5、§5.6 跟踪。
 
 ## 1. 发布决策
 
@@ -100,7 +106,7 @@ OpenFileToolPath → ErrOperationScope → 工具守卫返回致命错误
 
 ## 5. 剩余修复规格
 
-以下新增字段和动作属于设计提案。当前 [TaskComplete](../internal/tools/builtin/workitem_tools.go) 接收 `summary`、`evidence` 和 `supersededOperationIds`，尚无 `correctedOperations`。[完成阻塞检查](../internal/storage/task_terminal_repo.go)已按任务查询操作，仍缺少对文件当前版本的完整核验。
+[TaskComplete](../internal/tools/builtin/workitem_tools.go) 保留原有字段，新增可选的 `correctedOperations`。模型可引用回执 ID 和结果修订，文件指纹、执行身份和预期任务修订由引擎提供。
 
 `workitem` 决定状态与允许动作，`agent` 负责执行和现场核验，`storage` 核对归属并提交事务，`services` 负责参数校验、编排及 DTO 转换。前端按服务端投影展示动作。
 
@@ -179,13 +185,13 @@ OpenFileToolPath → ErrOperationScope → 工具守卫返回致命错误
 
 普通聊天可以直接写文件，无需先创建工作项。[soleInProgressItem](../internal/storage/task_operation_repo.go) 无法确定唯一归属时，不补造工作项，不要求模型通过再次写入来取得配对资格。
 
-[当前任务卡](../frontend/src/components/TaskDecisionCard.vue)的操作核验入口只筛选 `unknown / pending`。对已登记、无法配对且仍阻塞完成的可信写前拒绝，建议由 [ProjectRecovery](../internal/workitem/recovery.go) 单独投影“处理写前拒绝”。当前 Run 返回未满足的条件并暂停，等待用户期间不自动续作。无活动 Run 时，卡片展示安全的目标信息、拒绝原因和已有交付证据，按服务端允许动作提供“接受本次失败”“明确重试”或“结束任务”。
+[任务卡](../frontend/src/components/TaskDecisionCard.vue)按服务端返回的逐操作动作显示入口。对已登记、无法配对且仍阻塞完成的可信写前拒绝，由 [ProjectRecovery](../internal/workitem/recovery.go) 单独投影“处理写前拒绝”。当前 Run 返回未满足的条件并暂停，等待用户期间不自动续作。无活动 Run 时，卡片展示安全的目标信息、拒绝原因和已有交付证据，按服务端允许动作提供“接受本次失败”“明确重试”或“结束任务”。
 
 “接受本次失败”和“明确重试”通过 [ResolveTaskOperation](../internal/services/conversation_task_service.go) 分别提交 `accepted_failure` 和 `retry_authorized`，结束任务沿用 `EndTask`。服务端复核归属、操作、预期修订和允许动作。接受失败只解除该操作的阻塞，保留原拒绝和用户决定。用户显式继续后，新 Run 可直接复验已有交付物，无需重写。未决副作用不得借此入口被接受或跳过。
 
 #### 5.2.4 完成请求的幂等性
 
-[当前完成表](../internal/storage/migrations/0023_task_recovery.sql)按任务和 Run 限制候选数量。[RecordCompletion](../internal/storage/task_completion_repo.go) 对已有候选只比较正文和证据文本。建议保留每个 Run 至多一个候选的约束，另外持久化以下请求信息。
+[当前完成表](../internal/storage/migrations/0023_task_recovery.sql)按任务和 Run 限制候选数量。[RecordCompletion](../internal/storage/task_completion_repo.go) 保留每个 Run 至多一个候选的约束，并持久化以下请求信息。
 
 - **请求身份。** 由执行层为逻辑调用提供稳定的 `requestId`，重发复用。以 `(conversationId, taskId, runId, requestId)` 定位请求，前三者取自已认领的执行上下文。不能把新模型调用或另一次续作当成原请求。
 - **内容摘要。** 输入包括原始预期修订、`summary`、`evidence`、`supersededOperationIds`、完整 `correctedOperations` 关联对及两端修订、提交时引用的证据标识和版本。先拒绝重复或歧义，再对无序集合稳定排序，按规范化后的内容计算 SHA-256 并持久化为 `requestDigest`。重发使用原请求的版本引用，不能换入最新版本后当成原请求。
@@ -213,7 +219,7 @@ OpenFileToolPath → ErrOperationScope → 工具守卫返回致命错误
 
 ### 5.4 P0 最新有效回执与完成证据
 
-[当前检查](../internal/agent/task_workspace_reconcile.go)对每个路径只处理逆序遇到的首个带指纹的成功回执。[替代查询](../internal/storage/task_completion_repo.go)仍可命中更早的成功行。替代、`TaskComplete` 和终态复核应共用以下判定。
+[工作区检查](../internal/agent/task_workspace_reconcile.go)和[替代查询](../internal/storage/task_completion_repo.go)按结果修订判断回执的适用性。替代、`TaskComplete` 和终态复核遵循以下原则。
 
 1. **先确定版本，再判断有效性。** 按任务、工作区身份和平台等价的规范相对路径确定目标，按持久化结果修订选取影响该目标的最新写入。不能按登记时间、行号或过滤过期记录后的成功列表选取。结果顺序不明时先核验。未启动拒绝不改变文件版本，但仍需按 §5.2 处置。
 2. **失效不回退。** 同一路径先后写入 B、C 后，如 C 对应的文件被删除或修改，C 已失效，B 也不能重新取得资格。保留历史和操作去重约束。新核验可以产生独立的当前证据，不得把过期回执改回有效或据此授权重写。
@@ -241,7 +247,7 @@ SQLite 事务只保证数据库内的一致性。外部文件不受数据库锁�
 
 ### 5.5 旧执行首次采用（P1）与历史检查点兼容（P2）
 
-[adoptLegacyTask](../internal/storage/task_continuation_repo.go) 会创建任务并复制旧清单，当前没有同时建立初始检查点。已有 [TestContinueLegacyTaskAdoptsHistoricalRun](../internal/services/conversation_task_service_test.go) 使用未绑定会话，无法覆盖已绑定目录的首次采用。
+[adoptLegacyTask](../internal/storage/task_continuation_repo.go) 对有可核验目录身份的已绑定历史执行建立来源检查点。[服务回归](../internal/services/conversation_task_service_test.go)分别覆盖已绑定和未绑定两种情况。
 
 | 来源与持久状态 | 处理方案 |
 | --- | --- |
@@ -284,7 +290,7 @@ SQLite 事务只保证数据库内的一致性。外部文件不受数据库锁�
 | --- | --- |
 | [TestFileWriteTaskCompletion](../internal/agent/file_write_rejection_test.go)、[TestTaskRejectedFileWriteDoesNotBlockCompletionOrRunPostHook](../internal/agent/task_rejected_tool_test.go) | 保留同路径纠正、显式替代、拒绝后不执行后置 Hook 和最终 `completed` 断言。 |
 | [TestFileWriteRejectionSupersedeRequiresSameItemAndPath](../internal/storage/file_write_operation_test.go) | 保留原字段对无关路径、不同工作项和过期成功的拒绝。跨路径成功必须另走 §5.2 的显式关联。 |
-| [TestFileWritePathErrorsAreScoped、TestFileWriteManagedEdit、TestWriteConflictStopsInsteadOfRereadRetry](../internal/tools/builtin/write_tools_test.go) | 分开测试普通输入错误与真实范围失效。调整普通越界和写冲突的错误类型断言，保留重读后不能覆盖外部修改的断言。 |
+| [TestFileWritePathErrorsAreRejected、TestFileWriteManagedEdit、TestWriteConflictStopsInsteadOfRereadRetry](../internal/tools/builtin/write_tools_test.go) | 分开测试普通输入错误与真实范围失效。调整普通越界和写冲突的错误类型断言，保留重读后不能覆盖外部修改的断言。 |
 | [TestAdditionalRootReadToolsAndWriteBoundaries](../internal/tools/builtin/additional_roots_test.go) | 更新只读附加根写入的拒绝分类，保留只读边界、来源限制、目标文件未变和安全路径检查。 |
 | [TestTaskContinuationUsesDurableFactsAndDoesNotReplayFileWrite](../internal/agent/conversation_task_test.go) | 区分“已重读且新版本满足条件”和“模型声称内容一致”。保留续作幂等、原始回执可查及文件未被重放的断言。 |
 | [TestTaskContinuationWorkspaceIdentityChangeFailsRunBeforeModel、TestTaskContinuationReconcilesExternalFileChangeBeforeModel](../internal/agent/task_workspace_reconcile_test.go) | 目录替换时在模型调用前停止，内容变化时先提交协调记录再调用模型。 |
@@ -389,7 +395,7 @@ Engine 用例核对工具调用顺序、实际写入次数、磁盘内容、操�
 
 1. **先落实 P0。** §5.1–§5.4 一起验收。发布前同步修订 [M7 §5 及 W10](m7-work-items.md) 和 `TaskComplete` 工具说明，注明同键重试保留尝试历史、旧字段仍限制同路径、跨路径关联需指明结果修订，并说明无工作项处置流程。保留原有负例。
 2. **安排 P1 和 P2。** 已绑定旧执行首次采用建议与 P0 同批交付。若此问题导致 W7 失败，须先修复并复验，不能按优先级豁免。范围子原因可独立发布，需兼容无子原因的旧数据。已有任务缺失检查点的修复单独验证来源与可恢复性。
-3. **按契约演进。** 当前最新迁移为 [0035](../internal/storage/migrations/0035_task_workspace_reconciliation.sql)。尝试来源、结果关联、完成请求摘要、授权消费和证据版本所需的新结构通过追加迁移建立。实施前确认可用编号，禁止修改已应用迁移。旧记录缺少可验证的请求摘要时不得仅凭文本一致认定幂等。任务通知仅在提交后触发回查。服务方法签名或 DTO 变化时运行 `wails3 generate bindings -ts -d frontend/bindings ./...`，不手改绑定。
+3. **按契约演进。** 在 [0035](../internal/storage/migrations/0035_task_workspace_reconciliation.sql) 之上追加 [0036](../internal/storage/migrations/0036_task_operation_attempts_and_completion_requests.sql) 与 [0037](../internal/storage/migrations/0037_task_evidence_and_conflicts.sql)。尝试来源、结果关联、完成请求摘要、授权消费和证据版本所需的新结构通过追加迁移建立。实施前确认可用编号，禁止修改已应用迁移。旧记录缺少可验证的请求摘要时不得仅凭文本一致认定幂等。任务通知仅在提交后触发回查。服务方法签名或 DTO 变化时运行 `wails3 generate bindings -ts -d frontend/bindings ./...`，不手改绑定。
 4. **限制恢复数据。** 只保存核验所需的受限标识、工作区相对路径、修订、哈希和安全摘要。对拒绝的外部目标不保存宿主绝对路径。禁止把文件正文、凭据或原始工具参数写入恢复记录。
 5. **验证回滚。** 先停用新增入口，禁止回退后把未结算或未知操作视作成功。旧程序使用与之兼容的迁移前备份。保留升级后的数据及对应程序以回查历史 Run、拒绝与重试、协调记录、过期回执、结算决定和完成证据。回滚不恢复旧审批，不触发重放。
 

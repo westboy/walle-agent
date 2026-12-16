@@ -284,7 +284,7 @@ func checkTaskFinalization(t *testing.T, failedCommand, resolved bool) {
 									failedID = op.ID
 								}
 								err = h.engine.workTasks.FinishOperation(ctx, storage.FinishTaskOperationInput{
-									ConversationID: run.ConversationID, RunID: run.RunID, OperationID: op.ID, Status: status, Evidence: string(status),
+									ConversationID: run.ConversationID, RunID: run.RunID, OperationID: op.ID, AttemptID: op.AttemptID, Status: status, Evidence: string(status),
 								})
 								if err != nil {
 									return nil, err

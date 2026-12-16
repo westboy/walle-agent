@@ -125,6 +125,7 @@ func (e *Engine) configureRunContext(ctx context.Context, run *runTools, convers
 	}
 	if e.workTasks != nil && managesConversationTask(options) {
 		run.context.OperationJournal = e.workTasks
+		e.configureCompletionChecks(run.context, options)
 		run.context.OperationFinishContext = ctx
 		run.context.AuthorizedOperationRetries = taskOperationRetries(taskFacts)
 		run.context.ApprovalWaiting = tools.NewApprovalWaitState(ctx, func(waitCtx context.Context, waiting bool) error {

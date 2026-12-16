@@ -31,7 +31,7 @@ func TestTaskCompletionRequiresExplicitEvidence(t *testing.T) {
 		if err := f.items.CreateForExecution(ctx, item); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := f.items.RecordCompletion(ctx, f.conv.ID, run.Run.ID, TaskCompletionInput{Summary: "已交付", Evidence: "文件存在"}); err != nil {
+		if _, err := f.items.RecordCompletion(ctx, f.conv.ID, run.Run.ID, TaskCompletionInput{RequestID: "fixture-completion", ExpectedRevision: f.completionRevision(t, run.Run.ID), Summary: "已交付", Evidence: "文件存在"}); err != nil {
 			t.Fatal(err)
 		}
 		finishTaskTestRun(t, f, run, StatusDone, "", false)
@@ -46,7 +46,7 @@ func TestTaskCompletionAllowsExplicitSimpleTask(t *testing.T) {
 	ctx := context.Background()
 	f := newTaskRepositoryFixture(t)
 	run := prepareTaskTestRun(t, f, f.input("完成简单任务"))
-	if _, err := f.items.RecordCompletion(ctx, f.conv.ID, run.Run.ID, TaskCompletionInput{Summary: "简单任务已直接完成"}); err != nil {
+	if _, err := f.items.RecordCompletion(ctx, f.conv.ID, run.Run.ID, TaskCompletionInput{RequestID: "fixture-completion", ExpectedRevision: f.completionRevision(t, run.Run.ID), Summary: "简单任务已直接完成"}); err != nil {
 		t.Fatal(err)
 	}
 	finishTaskTestRun(t, f, run, StatusDone, "", false)
@@ -64,7 +64,7 @@ func TestTaskCompletionRejectsUnfinishedWork(t *testing.T) {
 	if err := f.items.CreateForExecution(ctx, item); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.items.RecordCompletion(ctx, f.conv.ID, run.Run.ID, TaskCompletionInput{Summary: "提前完成"}); !errors.Is(err, ErrTaskConflict) {
+	if _, err := f.items.RecordCompletion(ctx, f.conv.ID, run.Run.ID, TaskCompletionInput{RequestID: "fixture-completion", ExpectedRevision: f.completionRevision(t, run.Run.ID), Summary: "提前完成"}); !errors.Is(err, ErrTaskConflict) {
 		t.Fatalf("premature completion error = %v", err)
 	}
 }
@@ -84,7 +84,7 @@ func TestTaskCompletionSupersedesOnlyNamedFailuresWithEvidence(t *testing.T) {
 			t.Fatal(err)
 		}
 		if err := f.items.FinishOperation(ctx, FinishTaskOperationInput{ConversationID: f.conv.ID, RunID: run.Run.ID,
-			OperationID: op.ID, Status: status, Evidence: key}); err != nil {
+			OperationID: op.ID, AttemptID: op.AttemptID, Status: status, Evidence: key}); err != nil {
 			t.Fatal(err)
 		}
 		return op.ID
@@ -93,7 +93,7 @@ func TestTaskCompletionSupersedesOnlyNamedFailuresWithEvidence(t *testing.T) {
 	fail2 := record("invalid-option", "shell_exec", TaskOperationFailed)
 	record("written", "file_write", TaskOperationSucceeded)
 	complete := func(evidence string, ids ...string) error {
-		_, err := f.items.RecordCompletion(ctx, f.conv.ID, run.Run.ID, TaskCompletionInput{
+		_, err := f.items.RecordCompletion(ctx, f.conv.ID, run.Run.ID, TaskCompletionInput{RequestID: "fixture-completion", ExpectedRevision: f.completionRevision(t, run.Run.ID),
 			Summary: "文档已交付", Evidence: evidence, SupersededOperationIDs: ids})
 		return err
 	}
@@ -145,7 +145,7 @@ func TestFailedOperationCanBeAcceptedBeforeCompletion(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := f.items.FinishOperation(ctx, FinishTaskOperationInput{
-		ConversationID: f.conv.ID, RunID: first.Run.ID, OperationID: operation.ID,
+		ConversationID: f.conv.ID, RunID: first.Run.ID, OperationID: operation.ID, AttemptID: operation.AttemptID,
 		Status: TaskOperationFailed, Evidence: "退出码 1",
 	}); err != nil {
 		t.Fatal(err)
@@ -171,7 +171,7 @@ func TestFailedOperationCanBeAcceptedBeforeCompletion(t *testing.T) {
 	if _, err := f.items.UpdateForExecution(ctx, second.Run.ID, item.ID, WorkItemChanges{Status: WorkItemCompleted}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.items.RecordCompletion(ctx, f.conv.ID, second.Run.ID, TaskCompletionInput{Summary: "替代方案已完成"}); err != nil {
+	if _, err := f.items.RecordCompletion(ctx, f.conv.ID, second.Run.ID, TaskCompletionInput{RequestID: "fixture-completion", ExpectedRevision: f.completionRevision(t, second.Run.ID), Summary: "替代方案已完成"}); err != nil {
 		t.Fatal(err)
 	}
 	finishTaskTestRun(t, f, second, StatusDone, "", false)
@@ -197,7 +197,7 @@ func TestFailedOperationCanBeRetriedOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := f.items.FinishOperation(ctx, FinishTaskOperationInput{
-		ConversationID: f.conv.ID, RunID: first.Run.ID, OperationID: operation.ID,
+		ConversationID: f.conv.ID, RunID: first.Run.ID, OperationID: operation.ID, AttemptID: operation.AttemptID,
 		Status: TaskOperationFailed, Evidence: "退出码 1",
 	}); err != nil {
 		t.Fatal(err)
@@ -234,7 +234,7 @@ func TestFailedOperationCanBeRetriedOnce(t *testing.T) {
 		t.Fatalf("retry authorization reused: %v", err)
 	}
 	if err := f.items.FinishOperation(ctx, FinishTaskOperationInput{
-		ConversationID: f.conv.ID, RunID: second.Run.ID, OperationID: retry.ID,
+		ConversationID: f.conv.ID, RunID: second.Run.ID, OperationID: retry.ID, AttemptID: retry.AttemptID,
 		Status: TaskOperationSucceeded, Evidence: "重试成功",
 	}); err != nil {
 		t.Fatal(err)
@@ -242,7 +242,7 @@ func TestFailedOperationCanBeRetriedOnce(t *testing.T) {
 	if _, err := f.items.UpdateForExecution(ctx, second.Run.ID, item.ID, WorkItemChanges{Status: WorkItemCompleted}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.items.RecordCompletion(ctx, f.conv.ID, second.Run.ID, TaskCompletionInput{Summary: "重试后完成"}); err != nil {
+	if _, err := f.items.RecordCompletion(ctx, f.conv.ID, second.Run.ID, TaskCompletionInput{RequestID: "fixture-completion", ExpectedRevision: f.completionRevision(t, second.Run.ID), Summary: "重试后完成"}); err != nil {
 		t.Fatal(err)
 	}
 	finishTaskTestRun(t, f, second, StatusDone, "", false)

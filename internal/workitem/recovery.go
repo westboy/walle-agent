@@ -126,6 +126,21 @@ func ProjectRecovery(task *storage.ConversationTask, items []storage.WorkItem, o
 			return projection
 		}
 	}
+	for _, op := range operations {
+		if needsWriteDecision(op) {
+			projection.Kind = RecoveryReviewOperations
+			projection.PrimaryAction = TaskActionReview
+			projection.ReasonCode = "write_rejected"
+			if op.ConflictVersion != "" {
+				projection.ReasonCode = string(storage.RunFailureWriteConflict)
+			}
+			projection.AllowedActions = []TaskAction{TaskActionReview, TaskActionViewRun, TaskActionEnd}
+			return projection
+		}
+	}
+	if projection.ReasonCode == string(storage.RunFailureWriteConflict) {
+		projection.ReasonCode = ""
+	}
 	switch storage.RunFailureCode(projection.ReasonCode) {
 	case storage.RunFailureProviderAuth, storage.RunFailureProviderQuota, storage.RunFailureInvalidRequest, storage.RunFailureModelNotFound:
 		projection.Kind = RecoveryFixConfiguration
@@ -147,6 +162,24 @@ func ProjectRecovery(task *storage.ConversationTask, items []storage.WorkItem, o
 	projection.SecondaryActions = []TaskAction{TaskActionSupplement}
 	projection.AllowedActions = []TaskAction{TaskActionContinue, TaskActionSupplement, TaskActionViewRun, TaskActionEnd}
 	return projection
+}
+
+func needsWriteDecision(op storage.TaskOperation) bool {
+	return op.ToolName == "file_write" && op.Status == storage.TaskOperationFailed && op.NotStarted && !op.AcceptedFailure && !op.Superseded
+}
+
+// OperationResolutions 为每条待处理操作计算允许用户提交的决定。
+func OperationResolutions(op storage.TaskOperation) []string {
+	if op.Status == storage.TaskOperationUnknown && storage.TaskOperationRequiresReview(op) {
+		return []string{string(storage.TaskOperationVerifiedApplied), string(storage.TaskOperationVerifiedNotApplied), string(storage.TaskOperationRetryAuthorized)}
+	}
+	if !needsWriteDecision(op) {
+		return nil
+	}
+	if op.ConflictVersion == "unverified" {
+		return []string{string(storage.TaskOperationAcceptedFailure)}
+	}
+	return []string{string(storage.TaskOperationAcceptedFailure), string(storage.TaskOperationRetryAuthorized)}
 }
 
 func hasReviewRequiredUnknown(operations []storage.TaskOperation) bool {

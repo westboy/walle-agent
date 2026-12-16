@@ -53,6 +53,9 @@ func NewFileRead(workspace string) (tool.InvokableTool, error) {
 		if isBinary(data) {
 			return "", fmt.Errorf("%s appears to be a binary file", in.Path)
 		}
+		if rc, ok := tools.RunContextFrom(ctx); ok && rc != nil && rc.ObserveTaskFileRead != nil && !target.IsAdditionalRoot() && !target.IsFullAccess() {
+			rc.ObserveTaskFileRead(target.Relative, data)
+		}
 
 		lines := strings.Split(string(data), "\n")
 		total := len(lines)

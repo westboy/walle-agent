@@ -41,13 +41,20 @@
       >
         <strong>{{ toolDisplayName(operation.tool) }}</strong>
         <p v-if="operation.scope" class="operation-scope">{{ operation.scope }}</p>
-        <p v-if="operation.evidence" class="operation-evidence">{{ operation.evidence }}</p>
+        <p v-if="operation.conflictVersion" class="operation-evidence">
+          {{ conflictLabel(operation.conflictVersion) }}
+        </p>
+        <p v-else-if="operation.status === 'failed'" class="operation-evidence">文件写入前已拒绝，未修改目标。</p>
+        <p v-else-if="operation.evidence" class="operation-evidence">{{ operation.evidence }}</p>
         <div class="decision-actions">
-          <n-button size="tiny" secondary :disabled="!!acting" @click="resolve(task, operation.id, 'verified_applied')">已生效</n-button>
-          <n-button size="tiny" secondary :disabled="!!acting" @click="resolve(task, operation.id, 'verified_not_applied')">未生效</n-button>
-          <n-button size="tiny" secondary :disabled="!!acting" @click="resolve(task, operation.id, 'retry_authorized')">允许重试</n-button>
+          <n-button v-for="decision in operation.decisions" :key="decision" size="tiny" secondary
+            :disabled="!!acting || !!submitting" @click="resolve(task, operation.id, decision)"
+          >{{ decision === 'retry_authorized' && operation.conflictVersion ? '允许按此版本重试一次' : decisionLabels[decision] }}</n-button>
         </div>
       </article>
+      <div v-if="task.recovery.allowedActions.includes('end')" class="decision-actions">
+        <n-button size="tiny" secondary :disabled="!!acting || !!submitting" @click="endTask">结束任务</n-button>
+      </div>
     </template>
   </section>
 </template>
@@ -58,7 +65,7 @@ import { useMessage } from 'naive-ui'
 import type { ConversationTaskDTO, MessageDTO } from '@/api'
 import { useConversationStore } from '@/stores/conversation'
 import { useConversationTasksStore, type OperationResolution } from '@/stores/conversationTasks'
-import { runPauseReason, taskDecisionActions, taskDescription, taskFailureDescription, type TaskAction } from '@/composables/taskPresentation'
+import { operationReviewActions, runPauseReason, taskDecisionActions, taskDescription, taskFailureDescription, type TaskAction } from '@/composables/taskPresentation'
 import { toolDisplayName } from '@/composables/toolPresentation'
 import TaskStatusBadge from './TaskStatusBadge.vue'
 import TaskWorkspaceNotice from './TaskWorkspaceNotice.vue'
@@ -76,10 +83,33 @@ const description = computed(() => {
   if (embedded.value && text === taskFailureDescription(props.source?.failureCode ?? '')) return ''
   return text
 })
-const blockingOperations = computed(() => (props.task.operations ?? []).filter(operation =>
-  operation.reviewRequired && ['unknown', 'pending'].includes(operation.status),
-))
+const decisionLabels = {
+  verified_applied: '已生效', verified_not_applied: '未生效', accepted_failure: '接受本次失败', retry_authorized: '允许重试',
+} satisfies Partial<Record<OperationResolution, string>>
+const blockingOperations = computed(() => (props.task.operations ?? []).map(operation => ({
+  ...operation,
+  decisions: operationReviewActions(operation).filter((action): action is keyof typeof decisionLabels =>
+    Object.hasOwn(decisionLabels, action)),
+})).filter(operation => operation.decisions.length))
 const staleOperations = computed(() => (props.task.operations ?? []).filter(operation => operation.evidenceStale))
+
+function conflictLabel(version: string) {
+  if (version === 'missing') return '冲突时文件不存在，重试前将再次检查。'
+  if (version === 'unverified') return '无法核验冲突时的版本，请先检查目标文件。'
+  return `冲突时的 SHA-256 为 ${version}。仅允许显式继续后重试原操作。`
+}
+
+async function endTask() {
+  if (acting.value || !ensureCurrent(props.task)) return
+  acting.value = props.task.id
+  try {
+    await store.end(props.task)
+  } catch (cause: unknown) {
+    message.error(cause instanceof Error ? cause.message : String(cause))
+  } finally {
+    acting.value = ''
+  }
+}
 
 function actionLabel(action: TaskAction): string {
   if (action === 'continue') return '继续执行'
@@ -119,6 +149,7 @@ async function resolve(task: ConversationTaskDTO, operationId: string, resolutio
 function resolutionEvidence(resolution: OperationResolution): string {
   if (resolution === 'verified_applied') return '用户确认操作已生效'
   if (resolution === 'verified_not_applied') return '用户确认操作未生效'
+  if (resolution === 'accepted_failure') return '用户接受本次写入失败'
   return '用户确认允许重试'
 }
 </script>

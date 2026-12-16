@@ -369,7 +369,7 @@ func TestMessageProgressSuccessRequiresMatchingOperationReceipt(t *testing.T) {
 		t.Fatalf("pending receipt published success: %v", err)
 	}
 	if err := work.FinishOperation(ctx, FinishTaskOperationInput{ConversationID: f.owner.ConversationID, RunID: f.owner.RunID,
-		OperationID: operation.ID, Status: TaskOperationSucceeded, Evidence: "确认结果"}); err != nil {
+		OperationID: operation.ID, AttemptID: operation.AttemptID, Status: TaskOperationSucceeded, Evidence: "确认结果"}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.messages.UpdateProgressCall(ctx, f.owner, update); err != nil {
@@ -393,7 +393,7 @@ func TestMessageProgressSuccessRequiresMatchingOperationReceipt(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := work.FinishOperation(ctx, FinishTaskOperationInput{ConversationID: f.owner.ConversationID, RunID: f.owner.RunID,
-		OperationID: second.ID, Status: TaskOperationSucceeded, Evidence: "结果在展示更新前已提交"}); err != nil {
+		OperationID: second.ID, AttemptID: second.AttemptID, Status: TaskOperationSucceeded, Evidence: "结果在展示更新前已提交"}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.runs.RecoverInterrupted(ctx); err != nil {

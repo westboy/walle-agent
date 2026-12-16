@@ -147,6 +147,13 @@ func TestTaskScopeRecheckAdoptsCurrentGitBaseline(t *testing.T) {
 		t.Fatal(err)
 	}
 	registry := tools.NewRegistry()
+	reader, err := builtin.NewFileRead(workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := registry.Register(tools.Entry{Name: "file_read", Tool: reader, Risk: tools.RiskLow, Effect: tools.EffectNone}); err != nil {
+		t.Fatal(err)
+	}
 	if err := registry.Register(tools.Entry{Name: "TaskCreate", Risk: tools.RiskLow, Effect: tools.EffectNone, Tool: create}); err != nil {
 		t.Fatal(err)
 	}
@@ -169,7 +176,7 @@ func TestTaskScopeRecheckAdoptsCurrentGitBaseline(t *testing.T) {
 		Workspace: workspace, Resolver: workspacepkg.NewResolver(conversations, workspace),
 		ModelFactory: func(string, string) (model.ToolCallingChatModel, error) {
 			models.Add(1)
-			return &taskAttemptModel{continuation: models.Load() > 1, itemID: continuationItemID, requireWorkspaceNotice: true}, nil
+			return &taskAttemptModel{continuation: models.Load() > 1, itemID: continuationItemID, requireWorkspaceNotice: true, requireCurrentContent: "external change"}, nil
 		},
 	})
 	changes, unsubscribe := bus.Subscribe("chat:event")
@@ -195,7 +202,7 @@ func TestTaskScopeRecheckAdoptsCurrentGitBaseline(t *testing.T) {
 			}
 		}
 	}
-	preset := &Preset{ID: "content-recheck", Tools: []string{"TaskCreate", "TaskUpdate", "TaskComplete", "file_write"}, PermissionMode: tools.PermAuto, MaxIterations: 1}
+	preset := &Preset{ID: "content-recheck", Tools: []string{"TaskCreate", "TaskUpdate", "TaskComplete", "file_write", "file_read"}, PermissionMode: tools.PermAuto, MaxIterations: 1}
 	modelRef := MakeModelRef("p", "m")
 	_, _, done, err := engine.RunWithPresetAndOptions(ctx, conversation.ID, "创建结果并保留后续核验", modelRef, preset, RunOptions{})
 	if err != nil {
@@ -247,7 +254,7 @@ func TestTaskScopeRecheckAdoptsCurrentGitBaseline(t *testing.T) {
 		t.Fatalf("recheck did not stale the old receipt: %+v, err = %v", after, err)
 	}
 
-	preset.MaxIterations = 3
+	preset.MaxIterations = 4
 	_, continued, continuedDone, err := engine.RunWithPresetAndOptions(ctx, conversation.ID, "继续剩余事项", modelRef, preset, RunOptions{
 		TaskContinuation: &RunTaskContinuation{TaskID: ready.ID, RequestID: "continue-after-content-recheck", ExpectedRevision: ready.Revision},
 	})
@@ -259,6 +266,10 @@ func TestTaskScopeRecheckAdoptsCurrentGitBaseline(t *testing.T) {
 	}
 	if models.Load() != 2 {
 		t.Fatalf("recheck and continuation dispatched %d model calls", models.Load())
+	}
+	finished, err := taskRepo.Get(ctx, conversation.ID, ready.ID)
+	if err != nil || finished.State != storage.ConversationTaskCompleted {
+		t.Fatalf("current evidence did not allow completion: %+v %v", finished, err)
 	}
 	if got, err := os.ReadFile(path); err != nil || string(got) != "external change" {
 		t.Fatalf("continuation changed the reconciled file: %q, %v", got, err)
@@ -333,7 +344,7 @@ func TestTaskScopeRecheckKeepsUnknownEffectReviewWithContentDrift(t *testing.T) 
 		t.Fatal(err)
 	}
 	if err := workItems.FinishOperation(ctx, storage.FinishTaskOperationInput{
-		ConversationID: conversation.ID, RunID: active.Run.ID, OperationID: succeeded.ID,
+		ConversationID: conversation.ID, RunID: active.Run.ID, OperationID: succeeded.ID, AttemptID: succeeded.AttemptID,
 		Status: storage.TaskOperationSucceeded, Evidence: string(evidence),
 	}); err != nil {
 		t.Fatal(err)
@@ -346,7 +357,7 @@ func TestTaskScopeRecheckKeepsUnknownEffectReviewWithContentDrift(t *testing.T) 
 		t.Fatal(err)
 	}
 	if err := workItems.FinishOperation(ctx, storage.FinishTaskOperationInput{
-		ConversationID: conversation.ID, RunID: active.Run.ID, OperationID: unknown.ID,
+		ConversationID: conversation.ID, RunID: active.Run.ID, OperationID: unknown.ID, AttemptID: unknown.AttemptID,
 		Status: storage.TaskOperationUnknown, Evidence: "执行结果未知，需要人工核验",
 	}); err != nil {
 		t.Fatal(err)
@@ -448,7 +459,7 @@ func TestTaskScopeRecheckKeepsUnknownEffectReviewWithoutDrift(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := workItems.FinishOperation(ctx, storage.FinishTaskOperationInput{
-		ConversationID: conversation.ID, RunID: active.Run.ID, OperationID: operation.ID,
+		ConversationID: conversation.ID, RunID: active.Run.ID, OperationID: operation.ID, AttemptID: operation.AttemptID,
 		Status: storage.TaskOperationUnknown, Evidence: "执行结果未知，需要人工核验",
 	}); err != nil {
 		t.Fatal(err)

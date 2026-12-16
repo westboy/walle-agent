@@ -119,6 +119,10 @@ func prepareTaskContinuation(ctx context.Context, tx *sql.Tx, run *Run, input *T
 		if blocked {
 			return task, ErrTaskNeedsReview
 		}
+	} else if conflict, err := taskHasWriteConflict(ctx, tx, task.ID); err != nil {
+		return nil, err
+	} else if conflict {
+		return task, ErrTaskNeedsReview
 	}
 	if task.Source != ConversationTaskSourceChat && task.Source != ConversationTaskSourceLegacy ||
 		task.State != ConversationTaskReady && task.State != ConversationTaskNeedsReview ||
@@ -251,6 +255,14 @@ func adoptLegacyTask(ctx context.Context, tx *sql.Tx, next *Run, legacyID string
 	if task.State == ConversationTaskNeedsReview {
 		task.StopReason = RunStopUnknownEffect
 		if _, err := tx.ExecContext(ctx, `UPDATE conversation_tasks SET state = ?, stop_reason = ? WHERE id = ?`, task.State, task.StopReason, task.ID); err != nil {
+			return nil, err
+		}
+	}
+	if task.WorkspacePath != "" && old != nil && old.WorkspaceIdentity != "" {
+		// 只记录已经核实的来源，实际目录基线由本次续作在模型调用前采集。
+		if _, err := writeTaskCheckpoint(ctx, tx, task, legacyID, TaskCheckpointInput{
+			Step: "legacy_adopted", Summary: "已核对旧执行归属，等待建立当前工作区基线",
+		}, now); err != nil {
 			return nil, err
 		}
 	}

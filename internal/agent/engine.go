@@ -1252,6 +1252,9 @@ func (e *Engine) runADK(
 				input.ProgressTail = progress.terminalTail()
 				input.ProgressCommit = &storage.ProgressCommit{}
 			}
+			if e.workTasks != nil && managesConversationTask(options) && input.MessageStatus == storage.StatusDone {
+				input.CompletionCheck = e.finalCompletionCheck(bgCtx, conv.ID, runID, options)
+			}
 			if err := e.runRepo.Finish(bgCtx, input); err != nil {
 				if !errors.Is(err, storage.ErrTaskCheckpointValidation) {
 					return err

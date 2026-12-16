@@ -241,7 +241,7 @@ func TestConversationTaskDTOExposesStaleEvidence(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := fixture.workItems.FinishOperation(ctx, storage.FinishTaskOperationInput{
-		ConversationID: conversation.ID, RunID: active.Run.ID, OperationID: operation.ID,
+		ConversationID: conversation.ID, RunID: active.Run.ID, OperationID: operation.ID, AttemptID: operation.AttemptID,
 		Status: storage.TaskOperationSucceeded, Evidence: `{"summary":"文件写入完成","path":"receipt.txt"}`,
 	}); err != nil {
 		t.Fatal(err)
@@ -410,6 +410,42 @@ func TestConversationTaskBlocksNextRunUntilUnknownOperationIsReviewed(t *testing
 	waitTaskRunEnd(t, fixture, result.RunID)
 	if calls.Load() != 1 {
 		t.Fatalf("provider calls after review = %d, want 1", calls.Load())
+	}
+}
+
+func TestContinueBoundLegacyRunInitializesWorkspaceBeforeModel(t *testing.T) {
+	ctx := t.Context()
+	var calls atomic.Int32
+	f := newFullAccessFixture(t, func(w http.ResponseWriter, r *http.Request) { calls.Add(1); sendMockFullAccessReply(w, r) })
+	cid := f.input.ConversationID
+	root, err := f.chat.resolver.Resolve(ctx, cid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity, err := agent.TaskWorkspaceIdentity(root.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old, err := f.runs.Prepare(ctx, storage.PrepareRunInput{ConversationID: cid, Content: "历史请求", ProjectID: root.ProjectID,
+		WorkspaceMode: root.Mode, WorkspacePath: root.Path, WorkspaceIdentity: identity, ModelRef: f.input.ModelRef, PresetID: "standard"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.runs.Finish(ctx, storage.FinishRunInput{RunID: old.Run.ID, ConversationID: cid, AssistantMessageID: old.AssistantMessage.ID, MessageStatus: storage.StatusDone}); err != nil {
+		t.Fatal(err)
+	}
+	result, err := f.chat.ContinueLegacyTask(LegacyTaskContinueRequest{ConversationID: cid, RunID: old.Run.ID, RequestID: "bound-adopt", Content: "继续", ModelRef: f.input.ModelRef, PresetID: "standard"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitTaskRunEnd(t, f, result.RunID)
+	run, err := f.runs.Get(ctx, result.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cp, err := f.chat.taskRepo.GetCheckpoint(ctx, cid, run.ConversationTaskID, run.CheckpointID)
+	if err != nil || cp == nil || cp.BaselineDigest == "" || run.ContinuationOfRunID != old.Run.ID || calls.Load() != 1 {
+		t.Fatalf("bound legacy cp=%+v, err=%v calls=%d", cp, err, calls.Load())
 	}
 }
 

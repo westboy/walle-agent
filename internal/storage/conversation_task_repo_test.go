@@ -150,10 +150,29 @@ func prepareTaskTestRun(t *testing.T, f *taskRepositoryFixture, input PrepareRun
 	return run
 }
 
+func (f *taskRepositoryFixture) completionRevision(t *testing.T, runID string) int64 {
+	t.Helper()
+	task, err := f.tasks.GetByRun(t.Context(), f.conv.ID, runID)
+	if errors.Is(err, ErrNotFound) {
+		return 0
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	existing, err := f.tasks.GetCompletion(t.Context(), f.conv.ID, task.ID, runID)
+	if err == nil {
+		return existing.ExpectedRevision
+	}
+	if !errors.Is(err, ErrNotFound) {
+		t.Fatal(err)
+	}
+	return task.Revision
+}
+
 func finishTaskTestRun(t *testing.T, f *taskRepositoryFixture, run *PreparedRunRecord, status string, reason RunStopReason, completed bool) {
 	t.Helper()
 	if completed {
-		if _, err := f.items.RecordCompletion(context.Background(), f.conv.ID, run.Run.ID, TaskCompletionInput{Summary: "测试任务已完成"}); err != nil {
+		if _, err := f.items.RecordCompletion(context.Background(), f.conv.ID, run.Run.ID, TaskCompletionInput{RequestID: "fixture-completion", ExpectedRevision: f.completionRevision(t, run.Run.ID), Summary: "测试任务已完成"}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -337,7 +356,7 @@ func TestConversationTaskRequiresReviewAndExplicitRetryAfterInterruptedOperation
 	if _, err := f.items.BeginOperation(ctx, input); !errors.Is(err, ErrTaskOperationDuplicate) {
 		t.Fatalf("retry authorization used twice: %v", err)
 	}
-	if err := f.items.FinishOperation(ctx, FinishTaskOperationInput{ConversationID: f.conv.ID, RunID: second.Run.ID, OperationID: retry.ID,
+	if err := f.items.FinishOperation(ctx, FinishTaskOperationInput{ConversationID: f.conv.ID, RunID: second.Run.ID, OperationID: retry.ID, AttemptID: retry.AttemptID,
 		Status: TaskOperationSucceeded, Evidence: "临时文件写入结果已确认"}); err != nil {
 		t.Fatal(err)
 	}
@@ -456,7 +475,7 @@ func TestConversationTaskTerminalPreservesLastVerifiedBaselineWhenScopeChanged(t
 	}
 	digest := strings.Repeat("1", 64)
 	if err := f.items.FinishOperation(ctx, FinishTaskOperationInput{ConversationID: f.conv.ID, RunID: first.Run.ID,
-		OperationID: operation.ID, Status: TaskOperationSucceeded, Evidence: "写入已确认", Checkpoint: &TaskCheckpointInput{
+		OperationID: operation.ID, AttemptID: operation.AttemptID, Status: TaskOperationSucceeded, Evidence: "写入已确认", Checkpoint: &TaskCheckpointInput{
 			Step: "known_effect", BaselineDigest: digest, OperationIDs: []string{operation.ID},
 		}}); err != nil {
 		t.Fatal(err)

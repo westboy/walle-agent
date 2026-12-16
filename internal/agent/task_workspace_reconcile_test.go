@@ -866,7 +866,7 @@ func TestTaskContinuationUnmergedIndexFailsTemporarilyBeforeModel(t *testing.T) 
 		t.Fatal(err)
 	}
 	if err := workItems.FinishOperation(ctx, storage.FinishTaskOperationInput{
-		ConversationID: conversation.ID, RunID: prepared.Run.ID, OperationID: operation.ID,
+		ConversationID: conversation.ID, RunID: prepared.Run.ID, OperationID: operation.ID, AttemptID: operation.AttemptID,
 		Status: storage.TaskOperationSucceeded, Evidence: string(evidence),
 	}); err != nil {
 		t.Fatal(err)

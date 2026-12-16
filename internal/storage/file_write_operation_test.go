@@ -21,7 +21,7 @@ func TestRejectedOperationRetryPreservesResolutionHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := f.items.FinishOperation(ctx, FinishTaskOperationInput{ConversationID: f.conv.ID, RunID: run.Run.ID,
-		OperationID: operation.ID, Status: TaskOperationFailed, Evidence: `{"reason":"old_text_not_found"}`, NotStarted: true, TargetPath: "a.txt"}); err != nil {
+		OperationID: operation.ID, AttemptID: operation.AttemptID, Status: TaskOperationFailed, Evidence: `{"reason":"old_text_not_found"}`, NotStarted: true, TargetPath: "a.txt"}); err != nil {
 		t.Fatal(err)
 	}
 	retry, err := f.items.BeginOperation(ctx, input)
@@ -29,7 +29,7 @@ func TestRejectedOperationRetryPreservesResolutionHistory(t *testing.T) {
 		t.Fatalf("rejected retry = %+v, %v", retry, err)
 	}
 	if err := f.items.FinishOperation(ctx, FinishTaskOperationInput{ConversationID: f.conv.ID, RunID: run.Run.ID,
-		OperationID: retry.ID, Status: TaskOperationSucceeded, Evidence: `{"path":"a.txt"}`, TargetPath: "a.txt"}); err != nil {
+		OperationID: retry.ID, AttemptID: retry.AttemptID, Status: TaskOperationSucceeded, Evidence: `{"path":"a.txt"}`, TargetPath: "a.txt"}); err != nil {
 		t.Fatal(err)
 	}
 	rows, err := f.db.SQL.Query(`SELECT decision FROM conversation_task_operation_resolutions WHERE operation_id=? ORDER BY task_revision`, operation.ID)
@@ -61,7 +61,7 @@ func TestActualFailureStillRequiresUserRetry(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := f.items.FinishOperation(ctx, FinishTaskOperationInput{ConversationID: f.conv.ID, RunID: run.Run.ID,
-		OperationID: operation.ID, Status: TaskOperationFailed, Evidence: "write failed"}); err != nil {
+		OperationID: operation.ID, AttemptID: operation.AttemptID, Status: TaskOperationFailed, Evidence: "write failed"}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.items.BeginOperation(ctx, input); !errors.Is(err, ErrTaskOperationDuplicate) {
@@ -88,13 +88,13 @@ func TestFileWriteRejectionSupersedeRequiresSameItemAndPath(t *testing.T) {
 			t.Fatal(err)
 		}
 		if err := f.items.FinishOperation(ctx, FinishTaskOperationInput{ConversationID: f.conv.ID, RunID: runID,
-			OperationID: op.ID, Status: status, Evidence: path, NotStarted: notStarted, TargetPath: path}); err != nil {
+			OperationID: op.ID, AttemptID: op.AttemptID, Status: status, Evidence: path, NotStarted: notStarted, TargetPath: path}); err != nil {
 			t.Fatal(err)
 		}
 		return op.ID
 	}
 	complete := func(f *taskRepositoryFixture, run *PreparedRunRecord, rejected string, ids ...string) error {
-		_, err := f.items.RecordCompletion(ctx, f.conv.ID, run.Run.ID, TaskCompletionInput{
+		_, err := f.items.RecordCompletion(ctx, f.conv.ID, run.Run.ID, TaskCompletionInput{RequestID: "fixture-completion", ExpectedRevision: f.completionRevision(t, run.Run.ID),
 			Summary: "编辑完成", Evidence: "已核对目标文件", SupersededOperationIDs: ids})
 		return err
 	}
@@ -155,11 +155,11 @@ func TestFileWriteRejectionSupersedeRequiresSameItemAndPath(t *testing.T) {
 			t.Fatal(err)
 		}
 		if err := f.items.FinishOperation(ctx, FinishTaskOperationInput{ConversationID: f.conv.ID, RunID: run.Run.ID,
-			OperationID: rejected.ID, Status: TaskOperationFailed, Evidence: "a.txt", NotStarted: true, TargetPath: "a.txt"}); err != nil {
+			OperationID: rejected.ID, AttemptID: rejected.AttemptID, Status: TaskOperationFailed, Evidence: "a.txt", NotStarted: true, TargetPath: "a.txt"}); err != nil {
 			t.Fatal(err)
 		}
 		if err := f.items.FinishOperation(ctx, FinishTaskOperationInput{ConversationID: f.conv.ID, RunID: run.Run.ID,
-			OperationID: succeeded.ID, Status: TaskOperationSucceeded, Evidence: "a.txt", TargetPath: "a.txt"}); err != nil {
+			OperationID: succeeded.ID, AttemptID: succeeded.AttemptID, Status: TaskOperationSucceeded, Evidence: "a.txt", TargetPath: "a.txt"}); err != nil {
 			t.Fatal(err)
 		}
 		if err := complete(f, run, rejected.ID, rejected.ID); err != nil {
@@ -180,11 +180,11 @@ func TestFileWriteRejectionSupersedeRequiresSameItemAndPath(t *testing.T) {
 			t.Fatal(err)
 		}
 		if err := f.items.FinishOperation(ctx, FinishTaskOperationInput{ConversationID: f.conv.ID, RunID: run.Run.ID,
-			OperationID: succeeded.ID, Status: TaskOperationSucceeded, Evidence: "a.txt", TargetPath: "a.txt"}); err != nil {
+			OperationID: succeeded.ID, AttemptID: succeeded.AttemptID, Status: TaskOperationSucceeded, Evidence: "a.txt", TargetPath: "a.txt"}); err != nil {
 			t.Fatal(err)
 		}
 		if err := f.items.FinishOperation(ctx, FinishTaskOperationInput{ConversationID: f.conv.ID, RunID: run.Run.ID,
-			OperationID: rejected.ID, Status: TaskOperationFailed, Evidence: "a.txt", NotStarted: true, TargetPath: "a.txt"}); err != nil {
+			OperationID: rejected.ID, AttemptID: rejected.AttemptID, Status: TaskOperationFailed, Evidence: "a.txt", NotStarted: true, TargetPath: "a.txt"}); err != nil {
 			t.Fatal(err)
 		}
 		if err := complete(f, run, rejected.ID, rejected.ID); !errors.Is(err, ErrTaskConflict) {
@@ -219,7 +219,7 @@ func TestOperationKeyAliasMatchesOnlyHistoricalRows(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := f.items.FinishOperation(ctx, FinishTaskOperationInput{ConversationID: f.conv.ID, RunID: run.Run.ID,
-		OperationID: legacy.ID, Status: TaskOperationSucceeded, Evidence: "legacy"}); err != nil {
+		OperationID: legacy.ID, AttemptID: legacy.AttemptID, Status: TaskOperationSucceeded, Evidence: "legacy"}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.items.BeginOperation(ctx, TaskOperationInput{ConversationID: f.conv.ID, RunID: run.Run.ID,
@@ -235,7 +235,7 @@ func TestOperationKeyAliasMatchesOnlyHistoricalRows(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := f.items.FinishOperation(ctx, FinishTaskOperationInput{ConversationID: f.conv.ID, RunID: run.Run.ID,
-		OperationID: rejected.ID, Status: TaskOperationFailed, Evidence: "invalid append", NotStarted: true, TargetPath: "a.txt"}); err != nil {
+		OperationID: rejected.ID, AttemptID: rejected.AttemptID, Status: TaskOperationFailed, Evidence: "invalid append", NotStarted: true, TargetPath: "a.txt"}); err != nil {
 		t.Fatal(err)
 	}
 	corrected, err := f.items.BeginOperation(ctx, TaskOperationInput{ConversationID: f.conv.ID, RunID: run.Run.ID,
@@ -258,7 +258,7 @@ func TestOperationKeyCompatibilityAcrossRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := f.items.FinishOperation(ctx, FinishTaskOperationInput{ConversationID: f.conv.ID, RunID: run.Run.ID,
-		OperationID: operation.ID, Status: TaskOperationSucceeded, Evidence: "a.txt", TargetPath: "a.txt"}); err != nil {
+		OperationID: operation.ID, AttemptID: operation.AttemptID, Status: TaskOperationSucceeded, Evidence: "a.txt", TargetPath: "a.txt"}); err != nil {
 		t.Fatal(err)
 	}
 	legacy, err := f.items.BeginOperation(ctx, TaskOperationInput{ConversationID: f.conv.ID, RunID: run.Run.ID,
@@ -267,7 +267,7 @@ func TestOperationKeyCompatibilityAcrossRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := f.items.FinishOperation(ctx, FinishTaskOperationInput{ConversationID: f.conv.ID, RunID: run.Run.ID,
-		OperationID: legacy.ID, Status: TaskOperationSucceeded, Evidence: "legacy"}); err != nil {
+		OperationID: legacy.ID, AttemptID: legacy.AttemptID, Status: TaskOperationSucceeded, Evidence: "legacy"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.db.Close(); err != nil {

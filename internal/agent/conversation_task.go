@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"walle-agent/internal/gitdiff"
 	"walle-agent/internal/hooks"
 	"walle-agent/internal/plan"
 	"walle-agent/internal/provider"
@@ -166,6 +167,8 @@ func classifyTaskFailure(code string, err error, goalBudget bool) (storage.RunSt
 		return storage.RunStopTemporaryFailure, storage.RunFailureProviderTimeout
 	case errors.Is(err, errTaskScopeChanged):
 		return storage.RunStopScopeChanged, storage.RunFailureWorkspaceChanged
+	case errors.Is(err, gitdiff.ErrWriteConflict):
+		return storage.RunStopWriteConflict, storage.RunFailureWriteConflict
 	case errors.Is(err, tools.ErrOperationOutcome):
 		return storage.RunStopUnknownEffect, storage.RunFailureOperationUnknown
 	}
@@ -281,6 +284,12 @@ func taskResumeText(facts *storage.TaskResumeFacts, previous *storage.Run) strin
 	}
 	start := max(0, len(facts.Operations)-50)
 	for _, operation := range facts.Operations[start:] {
+		if operation.ToolName == "file_write" && operation.ResultRevision > 0 {
+			fmt.Fprintf(&text, "- 写入操作 %s 的结果修订 %d，工作项 %s\n", operation.ID, operation.ResultRevision, operation.WorkItemID)
+		}
+		if operation.Status == storage.TaskOperationRetryAuthorized && operation.ConflictVersion != "" {
+			fmt.Fprintf(&text, "- 文件 %s 仅允许在版本不变时重试已确认的原操作，仍须经过当前审批。\n", operation.TargetPath)
+		}
 		if operation.EvidenceStale {
 			fmt.Fprintf(&text, "- 操作 %s [%s] 历史回执过期：%s\n", operation.ID, operation.Status, operation.Evidence)
 			continue

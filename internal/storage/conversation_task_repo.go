@@ -46,6 +46,7 @@ const (
 	RunStopUserCancelled        RunStopReason = "user_cancelled"
 	RunStopInterrupted          RunStopReason = "interrupted"
 	RunStopScopeChanged         RunStopReason = "scope_changed"
+	RunStopWriteConflict        RunStopReason = "write_conflict"
 	RunStopUnknownEffect        RunStopReason = "unknown_effect"
 	RunStopBudgetExhausted      RunStopReason = "budget_exhausted"
 	RunStopAuthorizationExpired RunStopReason = "authorization_expired"

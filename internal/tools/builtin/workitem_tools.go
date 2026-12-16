@@ -13,6 +13,7 @@ import (
 
 	"github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/components/tool/utils"
+	"github.com/cloudwego/eino/compose"
 )
 
 type taskCreateInput struct {
@@ -33,10 +34,18 @@ type taskGetInput struct {
 	TaskID string `json:"taskId" jsonschema_description:"要查询的工作项 ID"`
 }
 
+type taskOperationCorrectionInput struct {
+	RejectedOperationID       string `json:"rejectedOperationId" jsonschema_description:"可信写前拒绝的操作 ID"`
+	RejectedResultRevision    int64  `json:"rejectedResultRevision" jsonschema_description:"该拒绝最新失败回执的任务修订号"`
+	ReplacementOperationID    string `json:"replacementOperationId" jsonschema_description:"同一工作项下更晚成功的 file_write 操作 ID"`
+	ReplacementResultRevision int64  `json:"replacementResultRevision" jsonschema_description:"替代成功回执的任务修订号"`
+}
+
 type taskCompleteInput struct {
-	Summary                string   `json:"summary" jsonschema_description:"明确说明任务已经完成及最终交付结果"`
-	Evidence               string   `json:"evidence,omitempty" jsonschema_description:"可核验的完成依据，例如验证结果、文件或产物引用"`
-	SupersededOperationIDs []string `json:"supersededOperationIds,omitempty" jsonschema_description:"仅列出已被后续成功操作替代的失败命令 ID，或已有同工作项同路径后续成功写入的 file_write 写前拒绝 ID。在 evidence 中说明替代和验证依据，不可忽略尚未解决的失败或未知结果"`
+	Summary                string                         `json:"summary" jsonschema_description:"明确说明任务已经完成及最终交付结果"`
+	Evidence               string                         `json:"evidence,omitempty" jsonschema_description:"可核验的完成依据，例如验证结果、文件或产物引用"`
+	SupersededOperationIDs []string                       `json:"supersededOperationIds,omitempty" jsonschema_description:"仅列出已被后续成功操作替代的失败命令 ID，或已有同工作项同路径后续成功写入的 file_write 写前拒绝 ID。在 evidence 中说明替代和验证依据，不可忽略尚未解决的失败或未知结果"`
+	CorrectedOperations    []taskOperationCorrectionInput `json:"correctedOperations,omitempty" jsonschema_description:"显式关联同一非空工作项下的写前拒绝与更晚的成功写入；适用于纠正到不同目标路径的情况"`
 }
 
 type taskToolView struct {
@@ -155,9 +164,23 @@ func NewTaskComplete(mgr *workitem.Manager) (tool.InvokableTool, error) {
 			if !ok {
 				return taskToolFailure(ctx, "任务完成失败：工具缺少 Run 上下文")
 			}
-			completion, err := mgr.Complete(ctx, conversationID, runID, storage.TaskCompletionInput{
+			corrections := make([]storage.TaskOperationCorrection, 0, len(in.CorrectedOperations))
+			for _, correction := range in.CorrectedOperations {
+				corrections = append(corrections, storage.TaskOperationCorrection{
+					RejectedOperationID: correction.RejectedOperationID, RejectedResultRevision: correction.RejectedResultRevision,
+					ReplacementOperationID: correction.ReplacementOperationID, ReplacementResultRevision: correction.ReplacementResultRevision,
+				})
+			}
+			input := storage.TaskCompletionInput{
 				Summary: in.Summary, Evidence: in.Evidence, SupersededOperationIDs: in.SupersededOperationIDs,
-			})
+				CorrectedOperations: corrections, RequestID: compose.GetToolCallID(ctx),
+			}
+			if rc, ok := tools.RunContextFrom(ctx); ok && rc != nil && rc.VerifyTaskCompletion != nil {
+				if err := rc.VerifyTaskCompletion(ctx, conversationID, runID, &input); err != nil {
+					return taskToolFailure(ctx, fmt.Sprintf("任务完成失败：%v", err))
+				}
+			}
+			completion, err := mgr.Complete(ctx, conversationID, runID, input)
 			if err != nil {
 				return taskToolFailure(ctx, fmt.Sprintf("任务完成失败：%v", err))
 			}

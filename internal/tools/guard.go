@@ -7,11 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
 	"walle-agent/internal/gitdiff"
+	"walle-agent/internal/storage"
 	workspacepkg "walle-agent/internal/workspace"
 
 	"github.com/cloudwego/eino/components/tool"
@@ -55,6 +55,8 @@ type RunContext struct {
 	Progress                   ProgressObserver
 	// MarkFullAccessUnverified records admitted operations whose external effects cannot be fully observed.
 	MarkFullAccessUnverified func(context.Context) error
+	VerifyTaskCompletion     func(context.Context, string, string, *storage.TaskCompletionInput) error
+	ObserveTaskFileRead      func(string, []byte)
 }
 
 // RunVerification 只携带本实施 Run 已获确认的验证身份和命令。
@@ -247,22 +249,11 @@ func executeGuarded(ctx context.Context, e Entry, argsJSON string, preHook PreTo
 		return invokeJournaledTool(callCtx, rc, e, argsJSON, validate)
 	}
 
-	if e.Name == "file_write" && rc.AdditionalRoots != nil {
+	if e.Name == "file_write" {
 		var in struct{ Path string }
-		if json.Unmarshal([]byte(argsJSON), &in) == nil && filepath.IsAbs(in.Path) {
-			primaryContains := false
-			if primary, ok := WorkspaceFrom(ctx, ""); ok {
-				_, primaryErr := ResolvePath(primary, in.Path)
-				primaryContains = primaryErr == nil
-			}
-			if !primaryContains {
-				_, _, resolveErr := rc.AdditionalRoots.ResolveAbsolutePath(ctx, rc.ConversationID, in.Path)
-				if resolveErr == nil {
-					return reject(fmt.Errorf("%w: %w，请改用单轮完全访问", ErrOperationScope, workspacepkg.ErrWorkspaceRootReadOnly))
-				}
-				if !errors.Is(resolveErr, workspacepkg.ErrWorkspaceRootNotFound) {
-					return reject(fmt.Errorf("%w: %w", ErrOperationScope, resolveErr))
-				}
+		if json.Unmarshal([]byte(argsJSON), &in) == nil {
+			if err := ValidateFileWriteTarget(ctx, rc.Workspace, in.Path); err != nil {
+				return reject(err)
 			}
 		}
 	}
@@ -338,7 +329,7 @@ func (g *GuardedTool) InvokableRun(ctx context.Context, argumentsInJSON string, 
 		(g.Effect == EffectNone || g.Effect == EffectReported && errors.Is(err, ErrToolRejected)) {
 		var rejection *OperationRejection
 		if errors.As(err, &rejection) && rejection.OperationID != "" {
-			return fmt.Sprintf("[工具调用失败] %s: %v。可直接重试同一操作；若改用新参数并已写入同一路径，TaskComplete 需在 supersededOperationIds 中包含 %s", g.Name, err, rejection.OperationID), nil
+			return fmt.Sprintf("[工具调用失败] %s: %v。未启动回执 rejectedOperationId=%s rejectedResultRevision=%d。同工作项改到正确路径后用 correctedOperations 关联成功回执。同路径纠正时 TaskComplete 需在 supersededOperationIds 中包含 %s", g.Name, err, rejection.OperationID, rejection.ResultRevision, rejection.OperationID), nil
 		}
 		return fmt.Sprintf("[工具调用失败] %s: %v", g.Name, err), nil
 	}
@@ -384,7 +375,7 @@ func fatalToolError(err error) bool {
 	}
 	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
 		errors.Is(err, ErrOperationOutcome) || errors.Is(err, ErrOperationEvidence) ||
-		errors.Is(err, ErrOperationScope) || errors.Is(err, ErrConversationProgress) ||
+		errors.Is(err, ErrOperationScope) || errors.Is(err, gitdiff.ErrWriteConflict) || errors.Is(err, ErrConversationProgress) ||
 		errors.Is(err, ErrProgressCallUnavailable)
 }
 

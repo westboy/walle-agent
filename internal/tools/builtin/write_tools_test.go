@@ -120,8 +120,8 @@ func TestFileWriteManagedEdit(t *testing.T) {
 	if err := os.WriteFile(path, []byte("manual"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := writer.InvokableRun(ctx, `{"path":"README.v2.md","content":"overwrite"}`); !errors.Is(err, tools.ErrOperationScope) || !errors.Is(err, gitdiff.ErrWriteConflict) {
-		t.Fatalf("late write error = %v, want ErrOperationScope and ErrWriteConflict", err)
+	if _, err := writer.InvokableRun(ctx, `{"path":"README.v2.md","content":"overwrite"}`); !errors.Is(err, tools.ErrToolRejected) || !errors.Is(err, gitdiff.ErrWriteConflict) || errors.Is(err, tools.ErrOperationScope) {
+		t.Fatalf("late write error = %v, want ErrToolRejected and ErrWriteConflict", err)
 	}
 	if got, err := os.ReadFile(path); err != nil || string(got) != "manual" {
 		t.Fatalf("lost manual change: %q %v", got, err)
@@ -339,7 +339,7 @@ func TestWriteConflictStopsInsteadOfRereadRetry(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = writer.InvokableRun(ctx, `{"path":"x","oldText":"external","content":"edited"}`)
-	if !errors.Is(err, tools.ErrOperationScope) || !errors.Is(err, gitdiff.ErrWriteConflict) {
+	if !errors.Is(err, tools.ErrToolRejected) || !errors.Is(err, gitdiff.ErrWriteConflict) || errors.Is(err, tools.ErrOperationScope) {
 		t.Fatalf("conflict after reread = %v", err)
 	}
 	if got, _ := os.ReadFile(path); string(got) != "external" {
@@ -347,7 +347,7 @@ func TestWriteConflictStopsInsteadOfRereadRetry(t *testing.T) {
 	}
 }
 
-func TestFileWritePathErrorsAreScoped(t *testing.T) {
+func TestFileWritePathErrorsAreRejected(t *testing.T) {
 	ws := setupWorkspace(t)
 	writer, err := NewFileWrite(ws)
 	if err != nil {
@@ -355,8 +355,14 @@ func TestFileWritePathErrorsAreScoped(t *testing.T) {
 	}
 	outside := filepath.Join(t.TempDir(), "outside.txt")
 	_, err = writer.InvokableRun(t.Context(), `{"path":"`+filepath.ToSlash(outside)+`","oldText":"x","content":"y"}`)
-	if !errors.Is(err, tools.ErrOperationScope) {
-		t.Fatalf("path error = %v, want ErrOperationScope", err)
+	if !errors.Is(err, tools.ErrToolRejected) {
+		t.Fatalf("path error = %v, want ErrToolRejected", err)
+	}
+	if errors.Is(err, tools.ErrOperationScope) {
+		t.Fatalf("ordinary path rejection must not invalidate the workspace: %v", err)
+	}
+	if strings.Contains(err.Error(), outside) {
+		t.Fatalf("path rejection leaked the host path: %v", err)
 	}
 }
 

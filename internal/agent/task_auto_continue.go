@@ -35,10 +35,15 @@ func (e *Engine) prepareTaskAutoContinuation(ctx context.Context, current *Prepa
 		return nil, err
 	}
 	var items []storage.WorkItem
-	if run.Status == storage.RunDone && task.State == storage.ConversationTaskReady {
-		items, err = e.taskRepo.ListItems(ctx, task.ConversationID, task.ID)
+	if task.State == storage.ConversationTaskReady {
+		view, err := e.taskRepo.GetView(ctx, task.ConversationID, task.ID)
 		if err != nil {
 			return nil, err
+		}
+		items = view.Items
+		if workitem.ProjectRecovery(view.Task, items, view.Operations, run).Kind == workitem.RecoveryReviewOperations {
+			e.publishConversationTask(view.Task, "", "")
+			return nil, nil
 		}
 	}
 	usage, err := e.taskRepo.BudgetUsage(ctx, task.ConversationID, task.ID)

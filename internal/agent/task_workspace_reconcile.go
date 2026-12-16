@@ -64,12 +64,8 @@ func (e *Engine) inspectTaskWorkspace(ctx context.Context, conversationID, works
 		return result, fmt.Errorf("%w: %w", errTaskScopeChanged, err)
 	}
 	defer root.Close()
-	seen := make(map[string]bool)
-	for i := len(facts.Operations) - 1; i >= 0; i-- {
-		if err := ctx.Err(); err != nil {
-			return result, err
-		}
-		operation := facts.Operations[i]
+	latest := make(map[string]storage.TaskOperation)
+	for _, operation := range facts.Operations {
 		if operation.Status != storage.TaskOperationSucceeded {
 			continue
 		}
@@ -78,12 +74,26 @@ func (e *Engine) inspectTaskWorkspace(ctx context.Context, conversationID, works
 			continue
 		}
 		key := taskEvidencePathKey(receipt.Path)
-		if seen[key] {
-			continue
+		if current, ok := latest[key]; !ok || operation.ResultRevision >= current.ResultRevision {
+			latest[key] = operation
 		}
-		seen[key] = true
+	}
+	keys := make([]string, 0, len(latest))
+	for key := range latest {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		if err := ctx.Err(); err != nil {
+			return result, err
+		}
+		operation := latest[key]
 		if operation.EvidenceStale {
 			continue
+		}
+		var receipt tools.EffectEvidence
+		if err := json.Unmarshal([]byte(operation.Evidence), &receipt); err != nil {
+			return result, fmt.Errorf("%w: 文件回执无法解析", errTaskWorkspaceInspection)
 		}
 		change, matched, err := inspectTaskFile(ctx, root, receipt.Path, receipt.SHA256)
 		if err != nil {
@@ -95,7 +105,21 @@ func (e *Engine) inspectTaskWorkspace(ctx context.Context, conversationID, works
 			result.StaleOperationIDs = append(result.StaleOperationIDs, operation.ID)
 		}
 	}
-	baseline, digest, baselineJSON, err := e.captureTaskBaseline(ctx, workspace, facts.Checkpoint.OperationIDs, facts.Operations)
+	// 用户授权重试后，原失败记录不再是确定的检查点回执。
+	// 仍从任务事实读取授权，不能把它作为已执行的证据写回新检查点。
+	retrying := make(map[string]bool)
+	for _, op := range facts.Operations {
+		if op.Status == storage.TaskOperationRetryAuthorized {
+			retrying[op.ID] = true
+		}
+	}
+	ids := make([]string, 0, len(facts.Checkpoint.OperationIDs))
+	for _, id := range facts.Checkpoint.OperationIDs {
+		if !retrying[id] {
+			ids = append(ids, id)
+		}
+	}
+	baseline, digest, baselineJSON, err := e.captureTaskBaseline(ctx, workspace, ids, facts.Operations)
 	if err != nil {
 		return result, taskBaselineCaptureError(ctx, err)
 	}
@@ -121,10 +145,16 @@ func (e *Engine) inspectTaskWorkspace(ctx context.Context, conversationID, works
 		}
 	}
 	result.Changes = uniqueTaskWorkspaceChanges(result.Changes)
+	if facts.Task.Source == storage.ConversationTaskSourceLegacy && facts.Checkpoint.Step == "legacy_adopted" && facts.Checkpoint.BaselineDigest == "" {
+		result.Changes = append(result.Changes, storage.TaskWorkspaceChange{Kind: "rechecked"})
+	}
 	sort.Strings(result.StaleOperationIDs)
 	result.Checkpoint = storage.TaskCheckpointInput{
 		Step: "workspace_reconciled", Summary: "检测到工作区外部变化，已按当前现场重建恢复基线",
-		OperationIDs: facts.Checkpoint.OperationIDs, BaselineDigest: digest, BaselineJSON: baselineJSON,
+		OperationIDs: ids, BaselineDigest: digest, BaselineJSON: baselineJSON,
+	}
+	if facts.Checkpoint.Step == "legacy_adopted" {
+		result.Checkpoint.Summary = "已按当前工作区建立旧执行的续作基线"
 	}
 	return result, nil
 }

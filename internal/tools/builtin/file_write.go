@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"time"
@@ -31,6 +32,21 @@ func rejectFileWrite(ctx context.Context, reason, path string, err error) (strin
 	return "", fmt.Errorf("%w: %w", tools.ErrToolRejected, err)
 }
 
+func writeVersion(v gitdiff.FileVersion) string {
+	if v.Missing {
+		return "missing"
+	}
+	if v.Cause != nil || v.Unavailable != "" {
+		return "unverified"
+	}
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(v.Text)))
+}
+
+func rejectWriteConflict(ctx context.Context, path string, v gitdiff.FileVersion) (string, error) {
+	tools.ReportWriteConflict(ctx, path, writeVersion(v))
+	return "", fmt.Errorf("%w: %w", tools.ErrToolRejected, gitdiff.ErrWriteConflict)
+}
+
 // NewFileWrite 创建 file_write 工具（高风险）：覆盖或追加写文件，自动创建父目录。
 func NewFileWrite(workspace string) (tool.InvokableTool, error) {
 	return NewFileWriteWithRecorder(workspace, nil, nil)
@@ -42,6 +58,9 @@ func NewFileWriteWithRecorder(workspace string, recordFile func(context.Context,
 		tools.ReportToolEffect(ctx, storage.TaskOperationFailed, tools.EffectEvidence{Summary: "写入未启动"})
 		target, err := tools.OpenFileToolPath(ctx, "file_write", workspace, in.Path)
 		if err != nil {
+			if errors.Is(err, tools.ErrToolRejected) {
+				return rejectFileWrite(ctx, "path_rejected", "", err)
+			}
 			tools.ReportToolEffect(ctx, storage.TaskOperationFailed, tools.EffectEvidence{Summary: "路径解析失败"})
 			return "", fmt.Errorf("%w: %w", tools.ErrOperationScope, err)
 		}
@@ -56,24 +75,31 @@ func NewFileWriteWithRecorder(workspace string, recordFile func(context.Context,
 			rejectionPath = target.DisplayPath(target.Relative)
 		}
 		if target.IsAdditionalRoot() {
-			tools.ReportToolEffect(ctx, storage.TaskOperationFailed, tools.EffectEvidence{Summary: "附加工作区为只读"})
-			return "", fmt.Errorf("%w: %w，请改用单轮完全访问", tools.ErrOperationScope, workspacepkg.ErrWorkspaceRootReadOnly)
+			return rejectFileWrite(ctx, "additional_root_read_only", target.DisplayPath(target.Relative), workspacepkg.ErrWorkspaceRootReadOnly)
 		}
 		var version gitdiff.FileVersion
 		normalizedMatch := false
 		if in.OldText != nil && (in.Append || *in.OldText == "" || target.IsFullAccess()) {
 			return rejectFileWrite(ctx, "invalid_arguments", rejectionPath, errors.New("局部替换仅支持普通工作区文件，oldText 不能为空或与 append 同用"))
 		}
-		if tracked || in.OldText != nil {
+		retryVersion := tools.WriteRetryVersion(ctx)
+		if tracked || in.OldText != nil || retryVersion != "" {
 			version = gitdiff.ReadVersion(target.Root, target.Relative)
+		}
+		if retryVersion != "" && retryVersion != writeVersion(version) {
+			return rejectWriteConflict(ctx, rejectionPath, version)
 		}
 		if in.OldText != nil {
 			if version.Cause != nil {
-				tools.ReportToolEffect(ctx, storage.TaskOperationFailed, tools.EffectEvidence{Summary: "无法安全读取原文", Path: rejectionPath})
+				tools.ReportToolRejected(ctx, "unsafe_original_path", rejectionPath)
 				return "", fmt.Errorf("%w: %w", tools.ErrOperationScope, version.Cause)
 			}
 			if version.Missing {
 				return rejectFileWrite(ctx, "original_missing", rejectionPath, errors.New("原文不存在，局部替换已取消"))
+			}
+			if version.Unavailable == "unavailable" {
+				tools.ReportToolRejected(ctx, "unsafe_original_type", rejectionPath)
+				return "", fmt.Errorf("%w: 原文不是可安全读取的普通文件", tools.ErrOperationScope)
 			}
 			if version.Unavailable != "" {
 				return rejectFileWrite(ctx, "original_"+version.Unavailable, rejectionPath, fmt.Errorf("原文不可用于局部替换（%s）", version.Unavailable))
@@ -110,8 +136,7 @@ func NewFileWriteWithRecorder(workspace string, recordFile func(context.Context,
 			if err != nil {
 				switch {
 				case errors.Is(err, gitdiff.ErrWriteConflict):
-					tools.ReportToolEffect(ctx, storage.TaskOperationFailed, tools.EffectEvidence{Summary: "写入冲突，需核对现场", Path: rejectionPath})
-					return "", fmt.Errorf("%w: %w", tools.ErrOperationScope, err)
+					return rejectWriteConflict(ctx, rejectionPath, version)
 				case errors.Is(err, gitdiff.ErrSnapshotLimit):
 					return rejectFileWrite(ctx, "snapshot_limit", rejectionPath, err)
 				default:
@@ -120,9 +145,25 @@ func NewFileWriteWithRecorder(workspace string, recordFile func(context.Context,
 				}
 			}
 		}
+		if retryVersion != "" {
+			// 快照保存可能耗时。写入前再次验证获准的版本，避免以旧确认覆盖后来的编辑。
+			current := gitdiff.ReadVersion(target.Root, target.Relative)
+			if retryVersion != writeVersion(current) {
+				return rejectWriteConflict(ctx, rejectionPath, current)
+			}
+			if current.Missing {
+				flag |= os.O_EXCL
+			} else {
+				// 先验证实际打开的文件句柄，不能在打开时就截断被并发替换的目标。
+				flag &^= os.O_CREATE | os.O_TRUNC | os.O_WRONLY
+				flag |= os.O_RDWR
+			}
+		}
 		tools.ReportToolEffect(ctx, storage.TaskOperationUnknown, tools.EffectEvidence{Summary: "文件操作已发起，结果待核验", Path: target.DisplayPath(target.Relative)})
-		if err := target.Root.MkdirAll(filepath.Dir(target.Relative), 0o755); err != nil {
-			return "", fmt.Errorf("create dir: %w", err)
+		if retryVersion == "" || version.Missing {
+			if err := target.Root.MkdirAll(filepath.Dir(target.Relative), 0o755); err != nil {
+				return "", fmt.Errorf("create dir: %w", err)
+			}
 		}
 		if err := ctx.Err(); err != nil {
 			return "", err
@@ -132,6 +173,34 @@ func NewFileWriteWithRecorder(workspace string, recordFile func(context.Context,
 			return "", fmt.Errorf("open file: %w", err)
 		}
 		defer target.TrackHandle(ctx, f)()
+		if retryVersion != "" && !version.Missing {
+			info, err := f.Stat()
+			if err != nil {
+				return "", fmt.Errorf("核对重试文件: %w", err)
+			}
+			if !info.Mode().IsRegular() {
+				return "", tools.ErrOperationScope
+			}
+			h := sha256.New()
+			if _, err := io.Copy(h, io.LimitReader(f, int64(len(version.Text))+1)); err != nil {
+				return "", fmt.Errorf("核对写入版本: %w", err)
+			}
+			actual, err := target.Root.Lstat(target.Relative)
+			if err != nil || !os.SameFile(info, actual) || hex.EncodeToString(h.Sum(nil)) != retryVersion {
+				return rejectWriteConflict(ctx, rejectionPath, gitdiff.ReadVersion(target.Root, target.Relative))
+			}
+			if err := ctx.Err(); err != nil {
+				return "", err
+			}
+			if !in.Append {
+				if _, err := f.Seek(0, io.SeekStart); err != nil {
+					return "", fmt.Errorf("定位重试文件: %w", err)
+				}
+				if err := f.Truncate(0); err != nil {
+					return "", fmt.Errorf("重试截断文件: %w", err)
+				}
+			}
+		}
 		evidencePath := filepath.ToSlash(target.Relative)
 		if target.IsFullAccess() {
 			info, err := f.Stat()

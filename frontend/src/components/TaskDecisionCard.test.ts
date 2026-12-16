@@ -48,6 +48,21 @@ async function render(task: ConversationTaskDTO): Promise<string> {
 }
 
 describe('任务决策卡历史回执', () => {
+  it('只显示后端允许的冲突处置，不将拒绝误报为未知结果', async () => {
+    const task = taskWithOperation(false)
+    Object.assign(task.recovery, { kind: 'review_operations', primaryAction: 'review',
+      reasonCode: 'write_conflict', allowedActions: ['review', 'end'] })
+    Object.assign(task.operations[0], { status: 'failed', conflictVersion: 'a'.repeat(64),
+      reviewActions: ['accepted_failure', 'retry_authorized'] })
+    const html = await render(task)
+    expect(html).toContain('允许按此版本重试一次')
+    expect(html).toContain('接受本次失败')
+    expect(html).toContain('结束任务')
+    expect(html).not.toContain('已生效')
+    expect(html).not.toContain('继续执行')
+    task.operations[0].reviewActions = ['accepted_failure']
+    expect(await render(task)).not.toContain('重试一次')
+  })
   it('明确标记历史回执已过期', async () => {
     const html = await render(taskWithOperation(true))
     expect(html).toContain('历史回执已过期')

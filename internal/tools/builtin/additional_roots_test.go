@@ -56,7 +56,7 @@ func TestAdditionalRootReadToolsAndWriteBoundaries(t *testing.T) {
 	if out, err := grep.InvokableRun(ctx, `{"path":"`+filepath.ToSlash(additional)+`","pattern":"shared-marker"}`); err != nil || !strings.Contains(out, "shared-marker") {
 		t.Fatalf("additional grep = %q, %v", out, err)
 	}
-	if _, err := write.InvokableRun(ctx, `{"path":"`+filepath.ToSlash(target)+`","content":"changed"}`); !errors.Is(err, tools.ErrOperationScope) || !errors.Is(err, workspace.ErrWorkspaceRootReadOnly) {
+	if _, err := write.InvokableRun(ctx, `{"path":"`+filepath.ToSlash(target)+`","content":"changed"}`); !errors.Is(err, tools.ErrToolRejected) || !errors.Is(err, workspace.ErrWorkspaceRootReadOnly) {
 		t.Fatalf("additional file_write = %v", err)
 	}
 	if got, _ := os.ReadFile(target); string(got) != "shared-marker" {

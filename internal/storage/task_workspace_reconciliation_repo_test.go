@@ -155,7 +155,7 @@ func TestTaskCheckpointPersistsBaselineJSON(t *testing.T) {
 	const baselineJSON = `{"files":[{"path":"receipt.txt","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]}`
 	digest := strings.Repeat("a", 64)
 	if err := f.items.FinishOperation(ctx, FinishTaskOperationInput{
-		ConversationID: f.conv.ID, RunID: run.Run.ID, OperationID: operation.ID,
+		ConversationID: f.conv.ID, RunID: run.Run.ID, OperationID: operation.ID, AttemptID: operation.AttemptID,
 		Status: TaskOperationSucceeded, Evidence: "文件写入完成",
 		Checkpoint: &TaskCheckpointInput{
 			Step: "baseline_saved", Summary: "保存可比较基线", OperationIDs: []string{operation.ID},
@@ -223,7 +223,7 @@ func TestTaskCheckpointInheritsBaselineJSON(t *testing.T) {
 	const baselineJSON = `{"files":[{"path":"first.txt","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]}`
 	digest := strings.Repeat("a", 64)
 	if err := f.items.FinishOperation(ctx, FinishTaskOperationInput{
-		ConversationID: f.conv.ID, RunID: run.Run.ID, OperationID: first.ID,
+		ConversationID: f.conv.ID, RunID: run.Run.ID, OperationID: first.ID, AttemptID: first.AttemptID,
 		Status: TaskOperationSucceeded, Evidence: "第一份回执",
 		Checkpoint: &TaskCheckpointInput{
 			Step: "baseline_saved", Summary: "保存基线", OperationIDs: []string{first.ID},
@@ -240,7 +240,7 @@ func TestTaskCheckpointInheritsBaselineJSON(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := f.items.FinishOperation(ctx, FinishTaskOperationInput{
-		ConversationID: f.conv.ID, RunID: run.Run.ID, OperationID: second.ID,
+		ConversationID: f.conv.ID, RunID: run.Run.ID, OperationID: second.ID, AttemptID: second.AttemptID,
 		Status: TaskOperationSucceeded, Evidence: "第二份回执",
 		Checkpoint: &TaskCheckpointInput{Step: "baseline_inherited", Summary: "继承基线"},
 	}); err != nil {
@@ -284,7 +284,7 @@ func TestTaskCheckpointRejectsInvalidBaselineJSON(t *testing.T) {
 				t.Fatal(err)
 			}
 			if err := f.items.FinishOperation(ctx, FinishTaskOperationInput{
-				ConversationID: f.conv.ID, RunID: run.Run.ID, OperationID: operation.ID,
+				ConversationID: f.conv.ID, RunID: run.Run.ID, OperationID: operation.ID, AttemptID: operation.AttemptID,
 				Status: TaskOperationSucceeded, Evidence: "文件写入完成",
 				Checkpoint: &TaskCheckpointInput{Step: "baseline_saved", Summary: "保存基线", BaselineJSON: tt.data},
 			}); !errors.Is(err, ErrTaskConflict) {
@@ -348,7 +348,7 @@ func seedSucceededFileOperation(t *testing.T, f *taskRepositoryFixture, run *Run
 	}
 	evidence := `{"summary":"文件写入完成","path":"receipt.txt","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}`
 	if err := f.items.FinishOperation(ctx, FinishTaskOperationInput{
-		ConversationID: f.conv.ID, RunID: run.ID, OperationID: operation.ID,
+		ConversationID: f.conv.ID, RunID: run.ID, OperationID: operation.ID, AttemptID: operation.AttemptID,
 		Status: TaskOperationSucceeded, Evidence: evidence,
 	}); err != nil {
 		t.Fatal(err)
@@ -472,7 +472,7 @@ func TestReconcileWorkspaceCommits129Changes(t *testing.T) {
 		}
 		evidence := fmt.Sprintf(`{"path":%q,"sha256":%q}`, path, strings.Repeat("a", 64))
 		if err := f.items.FinishOperation(ctx, FinishTaskOperationInput{
-			ConversationID: f.conv.ID, RunID: run.ID, OperationID: operation.ID,
+			ConversationID: f.conv.ID, RunID: run.ID, OperationID: operation.ID, AttemptID: operation.AttemptID,
 			Status: TaskOperationSucceeded, Evidence: evidence,
 		}); err != nil {
 			t.Fatal(err)
@@ -533,7 +533,7 @@ func TestTaskTerminalCheckpointIncludesAllCommittedOperationIDs(t *testing.T) {
 			t.Fatal(err)
 		}
 		if err := f.items.FinishOperation(ctx, FinishTaskOperationInput{
-			ConversationID: f.conv.ID, RunID: run.ID, OperationID: operation.ID,
+			ConversationID: f.conv.ID, RunID: run.ID, OperationID: operation.ID, AttemptID: operation.AttemptID,
 			Status: TaskOperationSucceeded, Evidence: `{"summary":"文件写入完成"}`,
 		}); err != nil {
 			t.Fatal(err)

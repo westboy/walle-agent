@@ -13,6 +13,8 @@ import (
 	"strings"
 
 	"walle-agent/internal/storage"
+
+	"github.com/google/uuid"
 )
 
 // ToolEffectMode defines where the runtime can establish a trustworthy operation receipt.
@@ -29,8 +31,9 @@ var ErrToolRejected = errors.New("工具调用已拒绝")
 
 // OperationRejection 保留可信写前拒绝及其任务操作 ID。
 type OperationRejection struct {
-	OperationID string
-	Err         error
+	OperationID    string
+	ResultRevision int64
+	Err            error
 }
 
 func (e *OperationRejection) Error() string { return e.Err.Error() }
@@ -61,12 +64,31 @@ type EffectEvidence struct {
 }
 
 type effectReceipt struct {
-	status     storage.TaskOperationStatus
-	notStarted bool
-	evidence   EffectEvidence
+	status          storage.TaskOperationStatus
+	notStarted      bool
+	attemptID       string
+	retryVersion    string
+	conflictVersion string
+	evidence        EffectEvidence
 }
 
 type effectReceiptKey struct{}
+
+// WriteRetryVersion 仅由本轮已登记的冲突重试携带用户核对过的版本。
+func WriteRetryVersion(ctx context.Context) string {
+	if result, ok := ctx.Value(effectReceiptKey{}).(*effectReceipt); ok {
+		return result.retryVersion
+	}
+	return ""
+}
+
+// ReportWriteConflict 保留独立冲突边界，不允许按一般输入错误直接重试。
+func ReportWriteConflict(ctx context.Context, path, version string) {
+	ReportToolRejected(ctx, "write_conflict", path)
+	if result, ok := ctx.Value(effectReceiptKey{}).(*effectReceipt); ok {
+		result.conflictVersion = version
+	}
+}
 
 // ReportToolEffect is called by native code after observing what happened, never by model arguments.
 func ReportToolEffect(ctx context.Context, status storage.TaskOperationStatus, evidence EffectEvidence) {
@@ -105,11 +127,24 @@ func invokeJournaledTool(ctx context.Context, rc *RunContext, entry Entry, args 
 	}
 	key := taskOperationKey(rc.Workspace, entry, args)
 	legacyKey, keyVersion := "", 0
+	var target string
 	if entry.Name == "file_write" {
 		legacyKey = legacyTaskOperationKey(rc.Workspace, entry, args)
-		var in struct{ OldText *string }
-		if json.Unmarshal([]byte(args), &in) == nil && in.OldText != nil {
-			keyVersion = 2
+		var in struct {
+			OldText *string
+			Path    string
+		}
+		if json.Unmarshal([]byte(args), &in) == nil {
+			if in.OldText != nil {
+				keyVersion = 2
+			}
+			if rc.FullAccess == nil {
+				if abs, err := ResolvePath(rc.Workspace, in.Path); err == nil {
+					if rel, err := filepath.Rel(rc.Workspace, abs); err == nil {
+						target = effectTargetPath(rel)
+					}
+				}
+			}
 		}
 	}
 	if binding := recordedValidationScope(rc.Verification, entry, args); binding != "" {
@@ -119,7 +154,7 @@ func invokeJournaledTool(ctx context.Context, rc *RunContext, entry Entry, args 
 	if retryOf == "" {
 		retryOf = rc.AuthorizedOperationRetries[legacyKey]
 	}
-	return invokeRecordedEffect(ctx, rc, entry, key, legacyKey, keyVersion, retryOf, progress, func(callCtx context.Context) (string, error) {
+	return invokeRecordedEffect(ctx, rc, entry, key, legacyKey, keyVersion, retryOf, target, progress, func(callCtx context.Context) (string, error) {
 		if validate != nil {
 			if err := validate(callCtx); err != nil {
 				ReportToolEffect(callCtx, storage.TaskOperationFailed, EffectEvidence{Summary: "执行范围已变更，操作未启动"})
@@ -146,7 +181,7 @@ func ExecuteRecordedHook(ctx context.Context, event, toolName, input, hookSignat
 	}
 	entry := Entry{Name: event, Identity: "hook:" + event + ":" + toolName, Effect: EffectReported}
 	key := effectKey(rc.Workspace, entry.Identity, hookSignature, input)
-	out, executed, err := invokeRecordedEffect(ctx, rc, entry, key, "", 0, "", nil, func(callCtx context.Context) (string, error) {
+	out, executed, err := invokeRecordedEffect(ctx, rc, entry, key, "", 0, "", "", nil, func(callCtx context.Context) (string, error) {
 		return "", invoke(callCtx)
 	})
 	if !executed && err == nil {
@@ -155,14 +190,16 @@ func ExecuteRecordedHook(ctx context.Context, event, toolName, input, hookSignat
 	return err
 }
 
-func invokeRecordedEffect(ctx context.Context, rc *RunContext, entry Entry, key, legacyKey string, keyVersion int, retryOf string, progress *toolCallProgress, invoke func(context.Context) (string, error)) (string, bool, error) {
+func invokeRecordedEffect(ctx context.Context, rc *RunContext, entry Entry, key, legacyKey string, keyVersion int, retryOf, target string, progress *toolCallProgress, invoke func(context.Context) (string, error)) (string, bool, error) {
 	if err := ctx.Err(); err != nil {
 		return "", false, err
 	}
+	attemptID := uuid.NewString()
 	operation, err := rc.OperationJournal.BeginOperation(ctx, storage.TaskOperationInput{
+		TargetPath:     target,
 		ConversationID: rc.ConversationID, RunID: rc.RunID, OperationKey: key,
 		ToolName: entry.Name, ToolIdentity: entry.Identity, ToolVersion: entry.Version, Scope: rc.Workspace,
-		RetryOf: retryOf, LegacyOperationKey: legacyKey, KeyVersion: keyVersion,
+		RetryOf: retryOf, LegacyOperationKey: legacyKey, AttemptID: attemptID, KeyVersion: keyVersion,
 	})
 	if errors.Is(err, storage.ErrTaskOperationDuplicate) {
 		progress.block("blocked")
@@ -174,11 +211,11 @@ func invokeRecordedEffect(ctx context.Context, rc *RunContext, entry Entry, key,
 	if progress != nil {
 		progress.operationID = operation.ID
 	}
-	receipt := effectReceipt{status: storage.TaskOperationUnknown, evidence: EffectEvidence{Summary: "尚无可确认的实际操作结果"}}
+	receipt := effectReceipt{status: storage.TaskOperationUnknown, attemptID: attemptID, retryVersion: operation.RetryVersion, evidence: EffectEvidence{Summary: "尚无可确认的实际操作结果"}}
 	var out string
 	var callErr error
 	if err := ctx.Err(); err != nil {
-		receipt = effectReceipt{status: storage.TaskOperationFailed, evidence: EffectEvidence{Summary: "在调用前取消，操作未启动"}}
+		receipt = effectReceipt{status: storage.TaskOperationFailed, attemptID: attemptID, evidence: EffectEvidence{Summary: "在调用前取消，操作未启动"}}
 		callErr = err
 	} else {
 		out, callErr = invoke(context.WithValue(ctx, effectReceiptKey{}, &receipt))
@@ -196,8 +233,10 @@ func invokeRecordedEffect(ctx context.Context, rc *RunContext, entry Entry, key,
 		targetPath = effectTargetPath(receipt.evidence.Path)
 	}
 	notStarted := errors.Is(callErr, ErrToolRejected) && receipt.notStarted
+	var revision int64
 	if err := rc.OperationJournal.FinishOperation(finishCtx, storage.FinishTaskOperationInput{
-		ConversationID: rc.ConversationID, RunID: rc.RunID, OperationID: operation.ID,
+		CommittedRevision: &revision, ConflictVersion: receipt.conflictVersion,
+		ConversationID: rc.ConversationID, RunID: rc.RunID, OperationID: operation.ID, AttemptID: receipt.attemptID,
 		Status: receipt.status, Evidence: string(evidence), NotStarted: notStarted, TargetPath: targetPath,
 	}); err != nil {
 		progress.recordReceipt(storage.TaskOperationUnknown, operation.ID)
@@ -208,10 +247,13 @@ func invokeRecordedEffect(ctx context.Context, rc *RunContext, entry Entry, key,
 		if entry.Effect != EffectReported || !notStarted {
 			return "", true, fmt.Errorf("%w: 写前拒绝缺少可信未启动回执", ErrOperationEvidence)
 		}
-		return out, true, &OperationRejection{OperationID: operation.ID, Err: callErr}
+		return out, true, &OperationRejection{OperationID: operation.ID, ResultRevision: revision, Err: callErr}
 	}
 	if receipt.status == storage.TaskOperationUnknown {
 		return "", true, ErrOperationOutcome
+	}
+	if entry.Name == "file_write" && receipt.status == storage.TaskOperationSucceeded && revision > 0 {
+		out += fmt.Sprintf("\n写入回执 replacementOperationId=%s replacementResultRevision=%d", operation.ID, revision)
 	}
 	return out, true, callErr
 }

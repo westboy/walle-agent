@@ -72,6 +72,7 @@ type ConversationTaskView struct {
 
 // TaskResumeFacts is the committed business context for an admitted continuation.
 type TaskResumeFacts struct {
+	Completion              *TaskCompletion
 	Task                    *ConversationTask
 	Checkpoint              *TaskCheckpoint
 	Items                   []WorkItem
@@ -153,7 +154,11 @@ func (r *WorkItemRepo) ResumeFacts(ctx context.Context, conversationID, runID st
 			reconciliation = nil
 		}
 	}
-	return &TaskResumeFacts{Task: task, Checkpoint: checkpoint, Items: view.Items, Operations: view.Operations, WorkspaceReconciliation: reconciliation}, tx.Commit()
+	completion, err := getTaskCompletion(ctx, tx, task.ID, runID)
+	if err != nil && !errors.Is(err, ErrNotFound) {
+		return nil, err
+	}
+	return &TaskResumeFacts{Task: task, Checkpoint: checkpoint, Items: view.Items, Operations: view.Operations, WorkspaceReconciliation: reconciliation, Completion: completion}, tx.Commit()
 }
 
 func getTaskCheckpoint(ctx context.Context, q taskQueryer, taskID, checkpointID string) (*TaskCheckpoint, error) {

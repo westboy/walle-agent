@@ -1,10 +1,30 @@
 package workitem
 
 import (
+	"slices"
 	"testing"
 
 	"walle-agent/internal/storage"
 )
+
+func TestWriteDecisionOnlyOffersApplicableResolutions(t *testing.T) {
+	task := &storage.ConversationTask{Source: storage.ConversationTaskSourceChat, State: storage.ConversationTaskReady}
+	op := storage.TaskOperation{ID: "unassigned", ToolName: "file_write", Status: storage.TaskOperationFailed, NotStarted: true}
+	for _, version := range []string{"", "missing", "unverified"} {
+		op.ConflictVersion = version
+		projection := ProjectRecovery(task, nil, []storage.TaskOperation{op}, nil)
+		actions := OperationResolutions(op)
+		if projection.Kind != RecoveryReviewOperations || projection.PrimaryAction != TaskActionReview ||
+			!slices.Contains(actions, "accepted_failure") || slices.Contains(actions, "verified_applied") ||
+			slices.Contains(actions, "retry_authorized") != (version != "unverified") {
+			t.Fatalf("version=%q actions=%v projection=%+v", version, actions, projection)
+		}
+	}
+	op.AcceptedFailure = true
+	if len(OperationResolutions(op)) != 0 || ProjectRecovery(task, nil, []storage.TaskOperation{op}, nil).PrimaryAction != TaskActionContinue {
+		t.Fatal("settled rejection still blocks explicit continuation")
+	}
+}
 
 func TestProjectRecoveryDistinguishesContinueWorkAndFinishResult(t *testing.T) {
 	items := []storage.WorkItem{

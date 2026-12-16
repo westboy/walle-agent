@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -113,5 +115,86 @@ func TestWebFetchReadOnlyFailureDoesNotCreateOperation(t *testing.T) {
 	}
 	if !strings.Contains(out, "503") || strings.Contains(out, "secret") {
 		t.Fatalf("unexpected safe tool result: %q", out)
+	}
+}
+
+func TestFileWriteOutsidePathRejectedBeforeOperationJournal(t *testing.T) {
+	workspace := t.TempDir()
+	outside := filepath.Join(t.TempDir(), "outside.txt")
+	relativeOutside, err := filepath.Rel(workspace, outside)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writer, err := NewFileWrite(workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rejectedPath := range []string{outside, filepath.ToSlash(relativeOutside)} {
+		t.Run(rejectedPath, func(t *testing.T) {
+			journal := &taskEffectReceiptJournal{}
+			ctx := tools.WithRunContext(context.Background(), &tools.RunContext{
+				PermissionMode: tools.PermAuto, RunID: "run", ConversationID: "conversation",
+				Workspace: workspace, WorkspaceMode: storage.WorkspaceBound, WorkspaceBound: true,
+				OperationJournal: journal,
+			})
+			entry := tools.Entry{Name: "file_write", Identity: "builtin:file_write", Risk: tools.RiskHigh, Effect: tools.EffectReported, Tool: writer}
+			args, err := json.Marshal(map[string]string{"path": rejectedPath, "content": "must not write"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			out, err := tools.ExecuteGuarded(ctx, entry, string(args), nil)
+			if err != nil {
+				t.Fatalf("ordinary path rejection escaped the tool boundary: %v", err)
+			}
+			if journal.began {
+				t.Fatalf("pre-execution path rejection created an operation: %+v", journal.input)
+			}
+			if !strings.Contains(out, "工具调用已拒绝") || strings.Contains(out, outside) || strings.Contains(out, workspace) {
+				t.Fatalf("unsafe rejection result: %q", out)
+			}
+			if _, err := os.Stat(outside); !os.IsNotExist(err) {
+				t.Fatalf("outside file was created: %v", err)
+			}
+		})
+	}
+}
+
+func TestFileReadOutsidePathReturnsCorrectableToolResult(t *testing.T) {
+	workspace := t.TempDir()
+	outside := filepath.Join(t.TempDir(), "outside.txt")
+	if err := os.WriteFile(outside, []byte("outside-secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	relativeOutside, err := filepath.Rel(workspace, outside)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader, err := NewFileRead(workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry := tools.NewRegistry()
+	if err := registry.Register(tools.Entry{Name: "file_read", Identity: "builtin:file_read", Risk: tools.RiskLow, Effect: tools.EffectNone, Tool: reader}); err != nil {
+		t.Fatal(err)
+	}
+	guarded, err := registry.WrapWhitelist([]string{"file_read"}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := tools.WithRunContext(context.Background(), &tools.RunContext{
+		PermissionMode: tools.PermAuto, WorkspaceMode: storage.WorkspaceBound, WorkspaceBound: true, Workspace: workspace,
+	})
+	for _, rejectedPath := range []string{outside, filepath.ToSlash(relativeOutside)} {
+		args, err := json.Marshal(map[string]string{"path": rejectedPath})
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, err := guarded[0].(*tools.GuardedTool).InvokableRun(ctx, string(args))
+		if err != nil {
+			t.Fatalf("ordinary read rejection escaped the tool boundary: %v", err)
+		}
+		if !strings.Contains(out, "工具调用失败") || strings.Contains(out, "outside-secret") || strings.Contains(out, outside) || strings.Contains(out, workspace) {
+			t.Fatalf("unsafe read rejection result: %q", out)
+		}
 	}
 }

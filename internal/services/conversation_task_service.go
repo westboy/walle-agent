@@ -82,17 +82,19 @@ type ConversationTaskDTO struct {
 
 // TaskOperationDTO 展示用于判断续作资格的实际操作记录。
 type TaskOperationDTO struct {
-	ID              string `json:"id"`
-	RunID           string `json:"runId"`
-	Tool            string `json:"tool"`
-	Status          string `json:"status"`
-	Scope           string `json:"scope"`
-	Evidence        string `json:"evidence"`
-	RetryOf         string `json:"retryOf"`
-	AcceptedFailure bool   `json:"acceptedFailure"`
-	Superseded      bool   `json:"superseded"`
-	EvidenceStale   bool   `json:"evidenceStale"`
-	ReviewRequired  bool   `json:"reviewRequired"`
+	ID              string   `json:"id"`
+	RunID           string   `json:"runId"`
+	Tool            string   `json:"tool"`
+	Status          string   `json:"status"`
+	Scope           string   `json:"scope"`
+	Evidence        string   `json:"evidence"`
+	RetryOf         string   `json:"retryOf"`
+	AcceptedFailure bool     `json:"acceptedFailure"`
+	Superseded      bool     `json:"superseded"`
+	EvidenceStale   bool     `json:"evidenceStale"`
+	ReviewRequired  bool     `json:"reviewRequired"`
+	ReviewActions   []string `json:"reviewActions,omitempty"`
+	ConflictVersion string   `json:"conflictVersion,omitempty"`
 }
 
 // TaskContinueRequest 描述用户明确选定的任务和本轮执行配置。
@@ -365,15 +367,24 @@ func (s *ChatService) taskDTO(ctx context.Context, task *storage.ConversationTas
 	for _, item := range items {
 		dto.WorkItems = append(dto.WorkItems, toRunWorkItemDTO(item))
 	}
+	projection := workitem.ProjectRecovery(task, items, operations, lastRun)
 	for _, operation := range operations {
+		var decisions []string
+		if projection.Kind == workitem.RecoveryReviewOperations {
+			decisions = workitem.OperationResolutions(operation)
+		}
+		scope := operation.Scope
+		if operation.ToolName == "file_write" {
+			scope = operation.TargetPath
+		}
 		dto.Operations = append(dto.Operations, TaskOperationDTO{
 			ID: operation.ID, RunID: operation.RunID, Tool: operation.ToolName, Status: string(operation.Status),
-			Scope: operation.Scope, Evidence: operation.Evidence, RetryOf: operation.RetryOf,
+			Scope: scope, Evidence: operation.Evidence, RetryOf: operation.RetryOf,
+			ReviewActions: decisions, ConflictVersion: operation.ConflictVersion,
 			AcceptedFailure: operation.AcceptedFailure, Superseded: operation.Superseded,
 			EvidenceStale: operation.EvidenceStale, ReviewRequired: storage.TaskOperationRequiresReview(operation),
 		})
 	}
-	projection := workitem.ProjectRecovery(task, items, operations, lastRun)
 	dto.Progress = TaskProgressDTO{
 		Total: projection.Progress.Total, Completed: projection.Progress.Completed,
 		InProgress: projection.Progress.InProgress, Pending: projection.Progress.Pending,

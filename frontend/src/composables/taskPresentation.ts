@@ -78,6 +78,8 @@ export function taskDescription(task: ConversationTaskDTO): string {
       return runPauseReason(task.recovery.reasonCode) ||
         (task.recovery.reasonCode ? '' : '工作项已完成，尚未确认最终结果。已暂停自动执行。')
     case 'review_operations':
+      if (task.recovery.reasonCode === 'write_conflict') return '文件已被修改，写入已停止。请先核对当前版本，再决定是否允许重试。'
+      if (task.recovery.reasonCode === 'write_rejected') return '写入尚未执行。接受失败后仍需核验交付结果。'
       return '有操作结果无法确认，需要先处理。'
     case 'recheck_workspace':
       if (task.recovery.reasonCode === 'workspace_changed') return taskFailureDescription('workspace_changed')
@@ -101,13 +103,19 @@ export function currentConversationTask(tasks: ConversationTaskDTO[], selectedId
     tasks[0]
 }
 
+export function operationReviewActions(operation: ConversationTaskDTO['operations'][number]): string[] {
+  if (operation.reviewActions != null) return operation.reviewActions
+  // 兼容尚未返回逐操作动作的历史未知回执。
+  return operation.reviewRequired && operation.status === 'unknown'
+    ? ['verified_applied', 'verified_not_applied', 'retry_authorized'] : []
+}
+
 export function taskNeedsDecision(task: ConversationTaskDTO): boolean {
   if (task.planId || task.goalId || task.activeRunId || ['completed', 'ended'].includes(task.status)) return false
   if (!['continue_work', 'finish_result', 'retry_later', 'review_operations', 'recheck_workspace', 'fix_configuration', 'await_acceptance'].includes(task.recovery.kind)) return false
   if (task.recovery.kind === 'review_operations') {
-    return (task.operations ?? []).some((operation) =>
-      operation.reviewRequired && ['unknown', 'pending'].includes(operation.status),
-    )
+    return task.recovery.allowedActions.includes('review') &&
+      (task.operations ?? []).some((operation) => operationReviewActions(operation).length > 0)
   }
   return task.recovery.allowedActions.some((action) => ['continue', 'review', 'recheck', 'open_settings'].includes(action))
 }
@@ -136,6 +144,7 @@ export function taskStopReasonLabel(reason: string): string {
     case 'interrupted': return '上次执行中断'
     case 'scope_changed':
     case 'workspace_changed': return '工作区状态有变化，请核对已有结果'
+    case 'write_conflict': return '文件已被修改，写入已停止'
     case 'unknown_effect':
     case 'operation_unknown': return '有操作结果无法确认'
     case 'budget_exhausted': return '上次执行预算已用尽'
@@ -160,6 +169,7 @@ export function taskFailureDescription(code: string): string {
     case 'provider_server': return '模型服务暂时不可用，请稍后重试。'
     case 'tool_failed': return '工具执行失败，请查看失败步骤后决定是否继续。'
     case 'workspace_changed': return '工作区身份或权限已变化，请重新核对工作区。'
+    case 'write_conflict': return '写入冲突。重试前请核对外部修改。'
     case 'workspace_inspection_failed': return '工作区检查暂时失败，请稍后重试。'
     case 'operation_unknown': return '有操作结果尚未确认，请先核验。'
     case 'interrupted': return '上次执行已中断。'

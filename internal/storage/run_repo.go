@@ -34,6 +34,7 @@ const (
 	RunFailureInterrupted         RunFailureCode = "interrupted"
 	RunFailureWorkspaceChanged    RunFailureCode = "workspace_changed"
 	RunFailureWorkspaceInspection RunFailureCode = "workspace_inspection_failed"
+	RunFailureWriteConflict       RunFailureCode = "write_conflict"
 	RunFailureOperationUnknown    RunFailureCode = "operation_unknown"
 	RunFailureAuthExpired         RunFailureCode = "authorization_expired"
 	RunFailureAuthRevoked         RunFailureCode = "authorization_revoked"
@@ -148,6 +149,7 @@ type FinishRunInput struct {
 	StopReason                RunStopReason
 	Checkpoint                *TaskCheckpointInput
 	TaskCheckpointUnavailable bool
+	CompletionCheck           *TaskCompletionCheck
 	ProgressTail              *ProgressTextInput
 	ProgressCommit            *ProgressCommit // Set only after the terminal transaction succeeds.
 	UsageMetrics              *RunUsageMetricsInput
@@ -534,7 +536,7 @@ func (r *RunRepo) MarkInterrupted(ctx context.Context, runID, conversationID, re
 		return false, err
 	}
 	if run.Status == RunRunning {
-		if err := finishTaskAttempt(r.taskPolicy.Terminal, ctx, tx, run, RunInterrupted, RunStopInterrupted, nil, now, false); err != nil {
+		if err := finishTaskAttempt(r.taskPolicy.Terminal, ctx, tx, run, RunInterrupted, RunStopInterrupted, nil, now, false, nil); err != nil {
 			return false, err
 		}
 	} else if run.ConversationTaskID != "" {
@@ -627,7 +629,7 @@ func (r *RunRepo) Finish(ctx context.Context, input FinishRunInput) error {
 	if err != nil {
 		return err
 	}
-	if err := finishTaskAttempt(r.taskPolicy.Terminal, ctx, tx, run, runStatus, input.StopReason, input.Checkpoint, now, input.TaskCheckpointUnavailable); err != nil {
+	if err := finishTaskAttempt(r.taskPolicy.Terminal, ctx, tx, run, runStatus, input.StopReason, input.Checkpoint, now, input.TaskCheckpointUnavailable, input.CompletionCheck); err != nil {
 		return err
 	}
 	var metricsRevision int64
@@ -697,7 +699,7 @@ func (r *RunRepo) RecoverInterrupted(ctx context.Context) (int64, error) {
 			MessageID: run.AssistantMessageID}, nil, ProgressReasonInterrupted); err != nil {
 			return 0, err
 		}
-		if err := finishTaskAttempt(r.taskPolicy.Terminal, ctx, tx, run, RunInterrupted, RunStopInterrupted, nil, now, false); err != nil {
+		if err := finishTaskAttempt(r.taskPolicy.Terminal, ctx, tx, run, RunInterrupted, RunStopInterrupted, nil, now, false, nil); err != nil {
 			return 0, err
 		}
 	}

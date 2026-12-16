@@ -19,9 +19,11 @@ func DecideTaskTerminal(facts storage.TaskTerminalFacts) storage.TaskTerminalDec
 			decision.StopReason = storage.RunStopUnknownEffect
 		}
 		decision.ClearBaseline = true
+	case stop == storage.RunStopWriteConflict:
+		decision.State = storage.ConversationTaskNeedsReview
 	case facts.RunSource == storage.RunSourcePlanGeneration && facts.RunStatus == storage.RunDone:
 		decision.State = storage.ConversationTaskAwaitingPlan
-	case facts.RunStatus == storage.RunDone && facts.CompletionRecorded && facts.CompletionEvidenceReady &&
+	case facts.RunStatus == storage.RunDone && facts.CompletionRecorded && facts.CompletionEvidenceReady && !facts.CompletionEvidenceInvalid &&
 		(facts.TaskSource == storage.ConversationTaskSourceChat || facts.TaskSource == storage.ConversationTaskSourceLegacy):
 		decision.State = storage.ConversationTaskCompleted
 	}
@@ -31,7 +33,7 @@ func DecideTaskTerminal(facts storage.TaskTerminalFacts) storage.TaskTerminalDec
 func canAdoptTaskAtStop(reason storage.RunStopReason) bool {
 	switch reason {
 	case storage.RunStopIterationLimit, storage.RunStopNoProgress, storage.RunStopTemporaryFailure, storage.RunStopUserCancelled,
-		storage.RunStopInterrupted, storage.RunStopScopeChanged, storage.RunStopUnknownEffect,
+		storage.RunStopInterrupted, storage.RunStopScopeChanged, storage.RunStopWriteConflict, storage.RunStopUnknownEffect,
 		storage.RunStopAuthorizationExpired, storage.RunStopAuthorizationRevoked:
 		return true
 	default:
