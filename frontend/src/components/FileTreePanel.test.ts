@@ -12,7 +12,17 @@ const state = vi.hoisted(() => ({
   selectRoot: vi.fn(), revokeRoot: vi.fn(), addRoot: vi.fn(),
 }))
 vi.mock('@/api', () => ({ Browser: {} }))
-vi.mock('naive-ui', () => ({ useMessage: () => ({}) }))
+vi.mock('naive-ui', async () => {
+  const { defineComponent, h } = await import('vue')
+  return {
+    useMessage: () => ({}),
+    NDropdown: defineComponent({
+      setup(_, { slots }) {
+        return () => h('div', slots.default?.())
+      },
+    }),
+  }
+})
 vi.mock('@/stores/file', () => ({ useFileStore: () => state }))
 vi.mock('@/stores/project', () => ({ useProjectStore: () => ({}) }))
 vi.mock('@/stores/conversation', () => ({ useConversationStore: () => ({ activeId: 'c', conversations: [] }) }))
@@ -20,14 +30,24 @@ vi.mock('@/composables/useMarkdown', () => ({
   renderMarkdown: vi.fn(() => '<h1>示例文档</h1>'),
 }))
 
-async function render(path: string, content: string, truncated = false) {
-  state.currentFile = { path, content, truncated, totalSize: 20 }
+async function render(path: string, content: string | null, truncated = false) {
+  state.currentFile = content === null
+    ? null as unknown as typeof state.currentFile
+    : { path, content, truncated, totalSize: 20 }
   const app = createSSRApp({ render: () => h(FileTreePanel, { show: true, embedded: true }) })
   app.component('NButton', (_, { slots }) => h('span', slots.default?.()))
   return renderToString(app)
 }
 
 describe('工作区文件预览', () => {
+  it('根选择与添加操作保留在文件树工具栏同一行', async () => {
+    const html = await render('', '')
+    const toolbar = html.match(/<header class="pane-toolbar"[\s\S]*?<\/header>/)?.[0] ?? ''
+    expect(toolbar).toContain('root-selector')
+    expect(toolbar).toContain('aria-label="目录操作"')
+    expect(toolbar).not.toContain('class="refresh-label"')
+  })
+
   it('在同一工具栏保留完整路径、大小与可键盘操作的互斥显示方式', async () => {
     const path = 'docs/a-very-long-workspace-document-name.markdown'
     const html = await render(path, '# 示例文档')
@@ -54,6 +74,12 @@ describe('工作区文件预览', () => {
     expect(html).not.toContain('Markdown 预览')
     expect(html).not.toContain('role="radiogroup"')
     expect(await render('empty.md', '')).toContain('空文件')
+  })
+
+  it('未选择文件时显示简洁的预览引导', async () => {
+    const html = await render('', null)
+    expect(html).toContain('选择文件以预览内容')
+    expect(html).toContain('支持文本和 Markdown')
   })
 
   it('符号链接显示标识但不默认打开确认框', async () => {

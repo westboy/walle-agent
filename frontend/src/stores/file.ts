@@ -138,7 +138,7 @@ export const useFileStore = defineStore('file', () => {
   async function addRoot(path: string, expected?: WorkspaceRootScope): Promise<WorkspaceRootDTO | null> {
     const id = requireConversationId()
     if (expected && (expected.conversationId !== id || expected.rootId !== activeRootId.value || expected.scopeKey !== scopeKey.value)) {
-      throw new Error('工作区已切换，请重新确认添加目录')
+      throw new Error('目录已切换，请重新确认添加')
     }
     const root = await ProjectService.AddWorkspaceRoot(id, path)
     await loadRoots()

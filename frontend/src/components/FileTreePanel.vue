@@ -20,30 +20,19 @@
             >
               <template #icon><Icon :name="treeCollapsed ? 'sidebar-expand' : 'sidebar-collapse'" /></template>
             </n-button>
-            <span v-if="!treeCollapsed" class="pane-title">工作区</span>
-            <n-button
+            <WorkspaceRootSelector
               v-if="!treeCollapsed"
-              size="tiny"
-              quaternary
-              title="刷新文件列表"
-              aria-label="刷新文件列表"
-              :loading="fileStore.loading"
-              @click="onRefresh"
-            >
-              <template #icon><Icon name="refresh" /></template>
-              <span class="refresh-label">刷新</span>
-            </n-button>
+              :roots="fileStore.roots"
+              :model-value="fileStore.activeRootId"
+              :loading="fileStore.rootsLoading"
+              @update:model-value="fileStore.selectRoot"
+              @add="onAddRoot"
+              @revoke="onRevokeRoot"
+              @refresh="onRefresh"
+              @copy-path="onCopyRootPath"
+            />
           </header>
-          <WorkspaceRootSelector
-            v-if="!treeCollapsed"
-            :roots="fileStore.roots"
-            :model-value="fileStore.activeRootId"
-            :loading="fileStore.rootsLoading"
-            @update:model-value="fileStore.selectRoot"
-            @add="onAddRoot"
-            @revoke="onRevokeRoot"
-          />
-          <p v-if="!treeCollapsed && fileStore.isAdditionalRoot" class="readonly-note">只读附加工作区 · 写入请使用单轮完全访问</p>
+          <p v-if="!treeCollapsed && fileStore.isAdditionalRoot" class="readonly-note">只读目录 · 修改文件请使用完全访问</p>
           <AddWorkspaceRootDialog
             :open="linkDialogOpen"
             :path="linkScope?.absolutePath ?? ''"
@@ -142,7 +131,11 @@
             </template>
             <p v-else-if="workspaceUnbound" class="state">选择工作目录后可预览文件</p>
             <p v-else-if="fileStore.loading" class="state">正在读取文件…</p>
-            <p v-else class="state">选择一个文本文件查看内容</p>
+            <div v-else class="state empty-preview">
+              <Icon name="file-text" class="empty-preview-icon" aria-hidden="true" />
+              <p>选择文件以预览内容</p>
+              <span>支持文本和 Markdown</span>
+            </div>
           </div>
         </section>
       </div>
@@ -155,6 +148,7 @@ import { computed, nextTick, ref, useId, watch } from 'vue'
 import { useMessage } from 'naive-ui'
 import { Browser, Dialogs } from '@/api'
 import { renderMarkdown } from '@/composables/useMarkdown'
+import { copyDirectoryPath } from '@/composables/directoryMenu'
 import { isMarkdownFile, markdownFileLink, openWorkspaceFile } from '@/composables/useWorkspaceFile'
 import Icon from '@/components/Icon.vue'
 import WorkspaceRootSelector from '@/components/WorkspaceRootSelector.vue'
@@ -317,7 +311,7 @@ async function onConfirmLink(): Promise<void> {
     await fileStore.addRoot(scope.absolutePath, scope)
     linkDialogOpen.value = false
     linkScope.value = null
-    message.success('已添加只读附加工作区')
+    message.success('已添加只读目录')
   } catch (error: unknown) {
     message.error(error instanceof Error ? error.message : '添加工作区失败')
   } finally {
@@ -343,9 +337,9 @@ async function onOpenLinkedProject(): Promise<void> {
 async function onRevokeRoot(rootID: string): Promise<void> {
   try {
     await fileStore.revokeRoot(rootID)
-    message.success('已撤销附加工作区')
+    message.success('已移除只读目录')
   } catch (error: unknown) {
-    message.error(error instanceof Error ? error.message : '撤销工作区失败')
+    message.error(error instanceof Error ? error.message : '移除只读目录失败')
   }
 }
 
@@ -383,6 +377,15 @@ async function onEntryClick(entry: FileTreeRow['entry']): Promise<void> {
 
 async function onRefresh(): Promise<void> {
   await fileStore.refresh()
+}
+
+async function onCopyRootPath(path: string): Promise<void> {
+  try {
+    await copyDirectoryPath(path)
+    message.success('目录路径已复制')
+  } catch (error: unknown) {
+    message.error(error instanceof Error ? error.message : '复制目录路径失败')
+  }
 }
 
 function formatSize(bytes: number): string {
@@ -434,10 +437,8 @@ function formatSize(bytes: number): string {
 }
 .tree-content { display: flex; flex: 1; min-height: 0; flex-direction: column; }
 .file-browser.is-tree-collapsed .pane-toolbar { justify-content: center; padding-inline: 4px; }
-.pane-title { color: var(--w-color-text-2); font-size: var(--w-font-size-sm); font-weight: 600; white-space: nowrap; }
-@container (max-width: 140px) {
+@container (max-width: 220px) {
   .pane-toolbar { padding-inline: var(--w-space-2); }
-  .refresh-label { display: none; }
 }
 .pane-error {
   padding: var(--w-space-2) var(--w-space-3);
@@ -586,5 +587,30 @@ function formatSize(bytes: number): string {
   font-size: var(--w-font-size-sm);
   line-height: var(--w-line-height);
   text-align: center;
+}
+
+.empty-preview {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 100%;
+  flex-direction: column;
+  gap: var(--w-space-2);
+}
+
+.empty-preview p {
+  margin: 0;
+  color: var(--w-color-text-2);
+  font-size: var(--w-font-size);
+}
+
+.empty-preview span {
+  color: var(--w-color-text-3);
+  font-size: var(--w-font-size-sm);
+}
+
+.empty-preview-icon {
+  color: var(--w-color-text-3);
+  font-size: 32px;
 }
 </style>

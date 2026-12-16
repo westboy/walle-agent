@@ -171,7 +171,7 @@ describe('file store workspace scope', () => {
     await files.loadRoots()
     const scope = { conversationId: 'c1', rootId: 'primary', scopeKey: files.scopeKey, absolutePath: '/shared/_hlc' }
     await files.selectRoot('additional')
-    await expect(files.addRoot('/shared/_hlc', scope)).rejects.toThrow('工作区已切换')
+    await expect(files.addRoot('/shared/_hlc', scope)).rejects.toThrow('目录已切换')
     expect(ProjectService.AddWorkspaceRoot).not.toHaveBeenCalled()
   })
 
