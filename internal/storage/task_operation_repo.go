@@ -51,7 +51,7 @@ var ErrTaskOperationDuplicate = errors.New("等价操作已有记录，请核对
 type TaskOperation struct {
 	ID, ConversationID, TaskID, RunID, OperationKey, ToolName string
 	ToolIdentity, ToolVersion, Scope, WorkItemID, RetryOf     string
-	AcceptedFailure, Superseded                               bool
+	AcceptedFailure, Superseded, EvidenceStale                bool
 	NotStarted                                                bool
 	Evidence                                                  string
 	Status                                                    TaskOperationStatus
@@ -83,14 +83,14 @@ type ResolveTaskOperationInput struct {
 }
 
 const taskOperationColumns = `o.id,t.conversation_id,o.task_id,o.run_id,o.operation_key,o.tool_name,o.tool_identity,
-	o.tool_version,o.scope,COALESCE(o.work_item_id,''),COALESCE(o.retry_of,''),o.accepted_failure,o.superseded,o.not_started,o.evidence,o.status,o.target_path,o.key_version,o.created_at,o.updated_at`
+	o.tool_version,o.scope,COALESCE(o.work_item_id,''),COALESCE(o.retry_of,''),o.accepted_failure,o.superseded,o.evidence_stale,o.not_started,o.evidence,o.status,o.target_path,o.key_version,o.created_at,o.updated_at`
 
 const taskOperationJoin = ` FROM conversation_task_operations o JOIN conversation_tasks t ON o.task_id = t.id`
 
 func scanTaskOperation(row interface{ Scan(...any) error }) (*TaskOperation, error) {
 	var item TaskOperation
 	err := row.Scan(&item.ID, &item.ConversationID, &item.TaskID, &item.RunID, &item.OperationKey, &item.ToolName, &item.ToolIdentity,
-		&item.ToolVersion, &item.Scope, &item.WorkItemID, &item.RetryOf, &item.AcceptedFailure, &item.Superseded, &item.NotStarted,
+		&item.ToolVersion, &item.Scope, &item.WorkItemID, &item.RetryOf, &item.AcceptedFailure, &item.Superseded, &item.EvidenceStale, &item.NotStarted,
 		&item.Evidence, &item.Status, &item.TargetPath, &item.KeyVersion, &item.CreatedAt, &item.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound

@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -18,12 +19,45 @@ type TaskCheckpointInput struct {
 	Step, Summary  string
 	OperationIDs   []string
 	BaselineDigest string
+	BaselineJSON   string
+}
+
+// ErrTaskCheckpointValidation marks rejected checkpoint input while remaining compatible with ErrTaskConflict.
+var ErrTaskCheckpointValidation = fmt.Errorf("%w: 检查点输入无效", ErrTaskConflict)
+
+// ValidateTaskCheckpointInput checks checkpoint size and shape before a terminal transaction is started.
+func ValidateTaskCheckpointInput(input TaskCheckpointInput) error {
+	if input.BaselineDigest != "" {
+		if digest, err := hex.DecodeString(input.BaselineDigest); err != nil || len(digest) != 32 {
+			return fmt.Errorf("%w: baseline digest", ErrTaskCheckpointValidation)
+		}
+	}
+	if input.BaselineJSON != "" && (!json.Valid([]byte(input.BaselineJSON)) || len(input.BaselineJSON) > 1<<20) {
+		return fmt.Errorf("%w: baseline JSON", ErrTaskCheckpointValidation)
+	}
+	if strings.TrimSpace(input.Step) == "" || !validTaskEvidence(input.Step, 200) || !validTaskEvidence(input.Summary, 4000) {
+		return fmt.Errorf("%w: step or summary", ErrTaskCheckpointValidation)
+	}
+	receipts := make([]string, 0, len(input.OperationIDs))
+	seen := make(map[string]bool, len(input.OperationIDs))
+	for _, operationID := range input.OperationIDs {
+		if !seen[operationID] {
+			seen[operationID] = true
+			receipts = append(receipts, operationID)
+		}
+	}
+	data, err := json.Marshal(receipts)
+	if err != nil || len(data) > 1<<20 {
+		return fmt.Errorf("%w: operation IDs", ErrTaskCheckpointValidation)
+	}
+	return nil
 }
 
 // TaskCheckpoint is a versioned read boundary for a future attempt.
 type TaskCheckpoint struct {
 	ID, TaskID, RunID, Step, Summary string
 	BaselineDigest                   string
+	BaselineJSON                     string
 	OperationIDs                     []string
 	Sequence, TaskRevision           int64
 	CreatedAt                        time.Time
@@ -38,10 +72,11 @@ type ConversationTaskView struct {
 
 // TaskResumeFacts is the committed business context for an admitted continuation.
 type TaskResumeFacts struct {
-	Task       *ConversationTask
-	Checkpoint *TaskCheckpoint
-	Items      []WorkItem
-	Operations []TaskOperation
+	Task                    *ConversationTask
+	Checkpoint              *TaskCheckpoint
+	Items                   []WorkItem
+	Operations              []TaskOperation
+	WorkspaceReconciliation *TaskWorkspaceReconciliation
 }
 
 // GetView reads the task, current checklist revision and operation receipts under one SQLite snapshot.
@@ -108,7 +143,17 @@ func (r *WorkItemRepo) ResumeFacts(ctx context.Context, conversationID, runID st
 	if err != nil {
 		return nil, err
 	}
-	return &TaskResumeFacts{Task: task, Checkpoint: checkpoint, Items: view.Items, Operations: view.Operations}, tx.Commit()
+	var reconciliation *TaskWorkspaceReconciliation
+	if checkpoint != nil {
+		reconciliation, err = getWorkspaceReconciliationIn(ctx, tx, task.ID, checkpoint.ID)
+		if err != nil && !errors.Is(err, ErrNotFound) {
+			return nil, err
+		}
+		if errors.Is(err, ErrNotFound) {
+			reconciliation = nil
+		}
+	}
+	return &TaskResumeFacts{Task: task, Checkpoint: checkpoint, Items: view.Items, Operations: view.Operations, WorkspaceReconciliation: reconciliation}, tx.Commit()
 }
 
 func getTaskCheckpoint(ctx context.Context, q taskQueryer, taskID, checkpointID string) (*TaskCheckpoint, error) {
@@ -117,10 +162,10 @@ func getTaskCheckpoint(ctx context.Context, q taskQueryer, taskID, checkpointID 
 	}
 	var checkpoint TaskCheckpoint
 	var operationIDs string
-	err := q.QueryRowContext(ctx, `SELECT id,task_id,run_id,sequence,task_revision,step,summary,operation_ids_json,baseline_digest,created_at
+	err := q.QueryRowContext(ctx, `SELECT id,task_id,run_id,sequence,task_revision,step,summary,operation_ids_json,baseline_digest,baseline_json,created_at
 		FROM conversation_task_checkpoints WHERE task_id = ? AND id = ?`, taskID, checkpointID).
 		Scan(&checkpoint.ID, &checkpoint.TaskID, &checkpoint.RunID, &checkpoint.Sequence, &checkpoint.TaskRevision,
-			&checkpoint.Step, &checkpoint.Summary, &operationIDs, &checkpoint.BaselineDigest, &checkpoint.CreatedAt)
+			&checkpoint.Step, &checkpoint.Summary, &operationIDs, &checkpoint.BaselineDigest, &checkpoint.BaselineJSON, &checkpoint.CreatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -141,17 +186,13 @@ func writeTaskCheckpoint(ctx context.Context, tx *sql.Tx, task *ConversationTask
 			return nil, err
 		}
 		if previous.BaselineDigest != "" {
-			input.BaselineDigest, input.OperationIDs = previous.BaselineDigest, previous.OperationIDs
+			input.BaselineDigest, input.BaselineJSON = previous.BaselineDigest, previous.BaselineJSON
+			input.OperationIDs = previous.OperationIDs
 			inheritedBaseline = true
 		}
 	}
-	if input.BaselineDigest != "" {
-		if digest, err := hex.DecodeString(input.BaselineDigest); err != nil || len(digest) != 32 {
-			return nil, ErrTaskConflict
-		}
-	}
-	if strings.TrimSpace(input.Step) == "" || !validTaskEvidence(input.Step, 200) || !validTaskEvidence(input.Summary, 4000) || len(input.OperationIDs) > 128 {
-		return nil, ErrTaskConflict
+	if err := ValidateTaskCheckpointInput(input); err != nil {
+		return nil, err
 	}
 	receipts := make([]string, 0, len(input.OperationIDs))
 	seen := make(map[string]bool, len(input.OperationIDs))
@@ -174,15 +215,15 @@ func writeTaskCheckpoint(ctx context.Context, tx *sql.Tx, task *ConversationTask
 	}
 	data, err := json.Marshal(receipts)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: operation IDs", ErrTaskCheckpointValidation)
 	}
 	checkpoint := &TaskCheckpoint{ID: uuid.NewString(), TaskID: task.ID, RunID: runID, Step: input.Step, Summary: input.Summary,
-		OperationIDs: receipts, BaselineDigest: input.BaselineDigest, TaskRevision: task.Revision, CreatedAt: now}
+		OperationIDs: receipts, BaselineDigest: input.BaselineDigest, BaselineJSON: input.BaselineJSON, TaskRevision: task.Revision, CreatedAt: now}
 	if err := tx.QueryRowContext(ctx, `INSERT INTO conversation_task_checkpoints
-		(id,task_id,run_id,sequence,task_revision,step,summary,operation_ids_json,baseline_digest,created_at)
-		VALUES (?,?,?,(SELECT COALESCE(MAX(sequence),0)+1 FROM conversation_task_checkpoints WHERE task_id = ?),?,?,?,?,?,?)
+		(id,task_id,run_id,sequence,task_revision,step,summary,operation_ids_json,baseline_digest,baseline_json,created_at)
+		VALUES (?,?,?,(SELECT COALESCE(MAX(sequence),0)+1 FROM conversation_task_checkpoints WHERE task_id = ?),?,?,?,?,?,?,?)
 		RETURNING sequence`, checkpoint.ID, task.ID, runID, task.ID, checkpoint.TaskRevision,
-		checkpoint.Step, checkpoint.Summary, string(data), checkpoint.BaselineDigest, now).Scan(&checkpoint.Sequence); err != nil {
+		checkpoint.Step, checkpoint.Summary, string(data), checkpoint.BaselineDigest, checkpoint.BaselineJSON, now).Scan(&checkpoint.Sequence); err != nil {
 		return nil, err
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE conversation_tasks SET checkpoint_id = ? WHERE id = ?`, checkpoint.ID, task.ID); err != nil {

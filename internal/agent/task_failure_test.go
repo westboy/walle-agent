@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"testing"
 
 	"walle-agent/internal/storage"
@@ -55,6 +56,24 @@ func TestClassifyTaskFailureUsesProviderCategories(t *testing.T) {
 				t.Fatalf("classification = %s/%s, want temporary_failure/%s", stop, code, test.code)
 			}
 		})
+	}
+}
+
+func TestClassifyTaskFailureTreatsWorkspaceInspectionTimeoutAsTemporary(t *testing.T) {
+	err := fmt.Errorf("%w: %w", errTaskWorkspaceInspection, context.DeadlineExceeded)
+	stop, code := classifyTaskFailure("task_context", err, false)
+	if stop != storage.RunStopTemporaryFailure || code != storage.RunFailureWorkspaceInspection || code == storage.RunFailureWorkspaceChanged {
+		t.Fatalf("workspace inspection timeout = %s/%s", stop, code)
+	}
+}
+
+func TestTaskBaselineCaptureErrorSeparatesPermissionFromTransientFailures(t *testing.T) {
+	ctx := context.Background()
+	if err := taskBaselineCaptureError(ctx, os.ErrPermission); !errors.Is(err, errTaskScopeChanged) {
+		t.Fatalf("permission capture error = %v", err)
+	}
+	if err := taskBaselineCaptureError(ctx, context.DeadlineExceeded); !errors.Is(err, errTaskWorkspaceInspection) {
+		t.Fatalf("timeout capture error = %v", err)
 	}
 }
 

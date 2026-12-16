@@ -134,6 +134,10 @@ func TestRecheckTaskWorkspaceEstablishesBaselineAfterFirstRunScopeChange(t *test
 	if _, err := f.chat.RecheckTaskWorkspace(cid, blocked.ID, blocked.Revision); !errors.Is(err, storage.ErrTaskConflict) {
 		t.Fatalf("stale recheck error = %v", err)
 	}
+	history, err := f.runs.Get(ctx, first.Run.ID)
+	if err != nil || history.CheckpointID != first.Run.CheckpointID || history.TaskRevision != blocked.Revision {
+		t.Fatalf("manual review changed the historical run: %+v, err = %v", history, err)
+	}
 	result, err := f.chat.ContinueTask(TaskContinueRequest{
 		ConversationID: cid, TaskID: ready.ID, ExpectedRevision: ready.Revision, RequestID: "after-first-recheck",
 		Content: "继续", ModelRef: f.input.ModelRef, PresetID: f.input.PresetID,
@@ -150,6 +154,220 @@ func TestRecheckTaskWorkspaceEstablishesBaselineAfterFirstRunScopeChange(t *test
 	if err != nil || after == nil || after.Sequence != before.Sequence+1 || after.BaselineDigest == "" || after.RunID != first.Run.ID {
 		t.Fatalf("continuation checkpoint = %+v, err = %v", after, err)
 	}
+}
+
+func TestConversationTaskDTOExposesWorkspaceNotice(t *testing.T) {
+	fixture := newFullAccessFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		sendMockFullAccessReply(w, r)
+	})
+	conversation := createUnboundTaskConversation(t, fixture)
+	seedInterruptedTask(t, fixture, conversation.ID, false)
+	tasks, err := fixture.chat.ListConversationTasks(conversation.ID)
+	if err != nil || len(tasks) != 1 {
+		t.Fatalf("tasks = %+v, %v", tasks, err)
+	}
+	if tasks[0].WorkspaceNotice != nil {
+		t.Fatalf("unexpected notice = %+v", tasks[0].WorkspaceNotice)
+	}
+}
+
+func TestConversationTaskDTOExposesPersistedWorkspaceNotice(t *testing.T) {
+	fixture := newFullAccessFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		sendMockFullAccessReply(w, r)
+	})
+	conversation := createUnboundTaskConversation(t, fixture)
+	original := seedInterruptedTask(t, fixture, conversation.ID, false)
+	tasks, err := fixture.chat.ListConversationTasks(conversation.ID)
+	if err != nil || len(tasks) != 1 {
+		t.Fatalf("tasks = %+v, %v", tasks, err)
+	}
+	blocked, err := fixture.chat.taskRepo.MarkScopeChanged(context.Background(), conversation.ID, tasks[0].ID, tasks[0].Revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const summary = "工作区已按当前现场重新同步"
+	reconciled, err := fixture.chat.taskRepo.ReconcileWorkspace(context.Background(), storage.ReconcileTaskWorkspaceInput{
+		ConversationID: conversation.ID, TaskID: blocked.ID, SourceRunID: original.Run.ID, ExpectedRevision: blocked.Revision,
+		Changes:    []storage.TaskWorkspaceChange{{Kind: "file_modified", Path: "receipt.txt"}, {Kind: "git"}},
+		Checkpoint: storage.TaskCheckpointInput{Step: "workspace_reconciled", Summary: summary},
+	})
+	if err != nil || reconciled.State != storage.ConversationTaskReady {
+		t.Fatalf("reconciled task = %+v, err = %v", reconciled, err)
+	}
+	record, err := fixture.chat.taskRepo.GetWorkspaceReconciliation(context.Background(), conversation.ID, reconciled.ID, reconciled.CheckpointID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tasks, err = fixture.chat.ListConversationTasks(conversation.ID)
+	if err != nil || len(tasks) != 1 {
+		t.Fatalf("tasks after reconciliation = %+v, %v", tasks, err)
+	}
+	notice := tasks[0].WorkspaceNotice
+	if notice == nil {
+		t.Fatal("missing persisted workspace notice")
+	}
+	if notice.Summary != summary || notice.ReconciledAt != record.CreatedAt.Format(time.RFC3339Nano) {
+		t.Fatalf("notice metadata = %+v, record = %+v", notice, record)
+	}
+	if len(notice.Changes) != 2 || notice.Changes[0].Kind != "file_modified" || notice.Changes[0].Path != "receipt.txt" || notice.Changes[1].Kind != "git" || notice.Changes[1].Path != "" {
+		t.Fatalf("notice changes = %+v", notice.Changes)
+	}
+}
+
+func TestConversationTaskDTOExposesStaleEvidence(t *testing.T) {
+	fixture := newFullAccessFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		sendMockFullAccessReply(w, r)
+	})
+	conversation := createUnboundTaskConversation(t, fixture)
+	seedInterruptedTask(t, fixture, conversation.ID, false)
+	tasks, err := fixture.chat.ListConversationTasks(conversation.ID)
+	if err != nil || len(tasks) != 1 {
+		t.Fatalf("tasks = %+v, %v", tasks, err)
+	}
+	ctx := context.Background()
+	active, err := fixture.runs.Prepare(ctx, storage.PrepareRunInput{
+		ConversationID: conversation.ID, ModelRef: fixture.input.ModelRef, PresetID: "standard",
+		Content: "同步过期回执", WorkspaceMode: storage.WorkspaceUnbound,
+		TaskContinuation: &storage.TaskContinuationInput{TaskID: tasks[0].ID, ExpectedRevision: tasks[0].Revision, RequestID: "stale-evidence-dto"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	operation, err := fixture.workItems.BeginOperation(ctx, storage.TaskOperationInput{
+		ConversationID: conversation.ID, RunID: active.Run.ID, OperationKey: "file:receipt.txt",
+		ToolName: "file_write", ToolIdentity: "builtin:file_write", Scope: "receipt.txt",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := fixture.workItems.FinishOperation(ctx, storage.FinishTaskOperationInput{
+		ConversationID: conversation.ID, RunID: active.Run.ID, OperationID: operation.ID,
+		Status: storage.TaskOperationSucceeded, Evidence: `{"summary":"文件写入完成","path":"receipt.txt"}`,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	task, err := fixture.chat.taskRepo.Get(ctx, conversation.ID, tasks[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fixture.chat.taskRepo.ReconcileWorkspace(ctx, storage.ReconcileTaskWorkspaceInput{
+		ConversationID: conversation.ID, TaskID: task.ID, SourceRunID: active.Run.ID, ExpectedActiveRunID: active.Run.ID, ExpectedRevision: task.Revision,
+		Changes:           []storage.TaskWorkspaceChange{{Kind: "file_modified", Path: "receipt.txt", OperationID: operation.ID}},
+		StaleOperationIDs: []string{operation.ID},
+		Checkpoint:        storage.TaskCheckpointInput{Step: "workspace_reconciled", Summary: "回执已过期", OperationIDs: []string{operation.ID}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	tasks, err = fixture.chat.ListConversationTasks(conversation.ID)
+	if err != nil || len(tasks) != 1 || len(tasks[0].Operations) != 1 {
+		t.Fatalf("tasks after reconciliation = %+v, %v", tasks, err)
+	}
+	if !tasks[0].Operations[0].EvidenceStale {
+		t.Fatalf("stale evidence missing from DTO: %+v", tasks[0].Operations[0])
+	}
+}
+
+func TestConversationTaskDTOKeepsWorkspaceNoticeAfterRunFinish(t *testing.T) {
+	fixture := newFullAccessFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		sendMockFullAccessReply(w, r)
+	})
+	conversation := createUnboundTaskConversation(t, fixture)
+	_, record, summary := seedReconciledTaskContinuation(t, fixture, conversation.ID)
+	tasks, err := fixture.chat.ListConversationTasks(conversation.ID)
+	if err != nil || len(tasks) != 1 {
+		t.Fatalf("tasks after finish = %+v, %v", tasks, err)
+	}
+	if tasks[0].CheckpointSummary != "续作执行完成检查点" {
+		t.Fatalf("finish checkpoint = %q", tasks[0].CheckpointSummary)
+	}
+	notice := tasks[0].WorkspaceNotice
+	if notice == nil {
+		t.Fatal("workspace notice disappeared after run finish")
+	}
+	if notice.Summary != summary || notice.ReconciledAt != record.CreatedAt.Format(time.RFC3339Nano) {
+		t.Fatalf("notice metadata = %+v, record = %+v", notice, record)
+	}
+	if len(notice.Changes) != 2 || notice.Changes[0].Kind != "file_modified" || notice.Changes[0].Path != "receipt.txt" || notice.Changes[1].Kind != "git" {
+		t.Fatalf("notice changes = %+v", notice.Changes)
+	}
+}
+
+func TestConversationTaskDTOClearsWorkspaceNoticeForNewerRun(t *testing.T) {
+	fixture := newFullAccessFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		sendMockFullAccessReply(w, r)
+	})
+	conversation := createUnboundTaskConversation(t, fixture)
+	seedReconciledTaskContinuation(t, fixture, conversation.ID)
+	tasks, err := fixture.chat.ListConversationTasks(conversation.ID)
+	if err != nil || len(tasks) != 1 {
+		t.Fatalf("tasks before newer run = %+v, %v", tasks, err)
+	}
+	ctx := context.Background()
+	newer, err := fixture.runs.Prepare(ctx, storage.PrepareRunInput{
+		ConversationID: conversation.ID, ModelRef: fixture.input.ModelRef, PresetID: "standard",
+		Content: "后续独立执行", WorkspaceMode: storage.WorkspaceUnbound,
+		TaskContinuation: &storage.TaskContinuationInput{TaskID: tasks[0].ID, ExpectedRevision: tasks[0].Revision, RequestID: "newer-without-reconciliation"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := fixture.runs.Finish(ctx, storage.FinishRunInput{
+		RunID: newer.Run.ID, ConversationID: conversation.ID, AssistantMessageID: newer.AssistantMessage.ID,
+		MessageStatus: storage.StatusError, StopReason: storage.RunStopIterationLimit,
+		Checkpoint: &storage.TaskCheckpointInput{Step: "attempt_finished", Summary: "后续独立执行检查点"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	tasks, err = fixture.chat.ListConversationTasks(conversation.ID)
+	if err != nil || len(tasks) != 1 || tasks[0].LastRunID != newer.Run.ID {
+		t.Fatalf("tasks after newer run = %+v, %v", tasks, err)
+	}
+	if tasks[0].WorkspaceNotice != nil {
+		t.Fatalf("stale workspace notice = %+v", tasks[0].WorkspaceNotice)
+	}
+}
+
+func seedReconciledTaskContinuation(t *testing.T, fixture *fullAccessFixture, conversationID string) (*storage.PreparedRunRecord, *storage.TaskWorkspaceReconciliation, string) {
+	t.Helper()
+	ctx := context.Background()
+	seedInterruptedTask(t, fixture, conversationID, false)
+	tasks, err := fixture.chat.ListConversationTasks(conversationID)
+	if err != nil || len(tasks) != 1 {
+		t.Fatalf("tasks before continuation = %+v, %v", tasks, err)
+	}
+	active, err := fixture.runs.Prepare(ctx, storage.PrepareRunInput{
+		ConversationID: conversationID, ModelRef: fixture.input.ModelRef, PresetID: "standard",
+		Content: "继续并同步工作区", WorkspaceMode: storage.WorkspaceUnbound,
+		TaskContinuation: &storage.TaskContinuationInput{TaskID: tasks[0].ID, ExpectedRevision: tasks[0].Revision, RequestID: "reconciled-continuation"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	task, err := fixture.chat.taskRepo.Get(ctx, conversationID, tasks[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const summary = "续作执行前已同步工作区"
+	reconciled, err := fixture.chat.taskRepo.ReconcileWorkspace(ctx, storage.ReconcileTaskWorkspaceInput{
+		ConversationID: conversationID, TaskID: task.ID, SourceRunID: active.Run.ID, ExpectedActiveRunID: active.Run.ID, ExpectedRevision: task.Revision,
+		Changes:    []storage.TaskWorkspaceChange{{Kind: "file_modified", Path: "receipt.txt"}, {Kind: "git"}},
+		Checkpoint: storage.TaskCheckpointInput{Step: "workspace_reconciled", Summary: summary},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	record, err := fixture.chat.taskRepo.GetWorkspaceReconciliation(ctx, conversationID, task.ID, reconciled.CheckpointID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := fixture.runs.Finish(ctx, storage.FinishRunInput{
+		RunID: active.Run.ID, ConversationID: conversationID, AssistantMessageID: active.AssistantMessage.ID,
+		MessageStatus: storage.StatusError, StopReason: storage.RunStopIterationLimit,
+		Checkpoint: &storage.TaskCheckpointInput{Step: "attempt_finished", Summary: "续作执行完成检查点"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return active, record, summary
 }
 
 func TestConversationTaskBlocksNextRunUntilUnknownOperationIsReviewed(t *testing.T) {

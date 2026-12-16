@@ -88,7 +88,7 @@ describe('task presentation', () => {
     expect(taskCanContinue(task)).toBe(false)
   })
 
-  it('explains that workspace recheck adopts the current workspace', () => {
+  it('explains that workspace identity or permission changes require a hard stop', () => {
     const task = makeTask({
       status: 'needs_review',
       recovery: {
@@ -96,7 +96,48 @@ describe('task presentation', () => {
         secondaryActions: [], allowedActions: ['recheck', 'view_run', 'end'],
       },
     })
-    expect(taskDescription(task)).toBe('工作区状态有变化，重新核对后会按当前工作区继续。')
+    expect(taskDescription(task)).toBe(taskFailureDescription('workspace_changed'))
+  })
+
+  it('uses neutral copy when workspace content needs a recheck', () => {
+    const task = makeTask({
+      status: 'needs_review',
+      recovery: {
+        kind: 'recheck_workspace', reasonCode: 'scope_changed', primaryAction: 'recheck',
+        secondaryActions: [], allowedActions: ['recheck', 'view_run', 'end'],
+      },
+    })
+    expect(taskDescription(task)).toBe('工作区或文件有变化，请重新核对工作区。')
+  })
+
+  it('把内容变化恢复展示为同步通知而不是失败', () => {
+    const task = makeTask({ stopReason: 'scope_changed' })
+    task.recovery.kind = 'continue_work'
+    task.recovery.reasonCode = ''
+    task.recovery.primaryAction = 'continue'
+    task.recovery.allowedActions = ['continue', 'view_run', 'end']
+    task.workspaceNotice = {
+      summary: '检测到工作区外部变化，已按当前现场重建恢复基线',
+      reconciledAt: '2026-12-15T09:54:14Z',
+      changes: [{ kind: 'file_modified', path: 'frontend/src/App.vue' }],
+    }
+    expect(taskDescription(task)).toContain('进度已保留')
+    expect(taskFailureDescription('workspace_changed')).toContain('身份或权限')
+  })
+
+  it('distinguishes temporary workspace inspection failures from scope changes', () => {
+    expect(taskFailureDescription('workspace_inspection_failed')).toContain('暂时')
+    expect(taskFailureDescription('workspace_inspection_failed')).not.toBe(taskFailureDescription('workspace_changed'))
+  })
+
+  it('surfaces workspace inspection failure reason codes on the task card', () => {
+    const task = makeTask({
+      recovery: {
+        kind: 'continue_work', reasonCode: 'workspace_inspection_failed', primaryAction: 'continue',
+        secondaryActions: [], allowedActions: ['continue'],
+      },
+    })
+    expect(taskDescription(task)).toBe(taskFailureDescription('workspace_inspection_failed'))
   })
 
   it('maps header tasks to status color and activity without progress counts', () => {
@@ -142,7 +183,7 @@ describe('task presentation', () => {
       status: 'needs_review',
       operations: [{
         id: 'operation-1', runId: 'run-1', tool: 'shell', status: 'unknown', scope: 'workspace',
-        evidence: 'exit status unknown', retryOf: '', acceptedFailure: false, superseded: false, reviewRequired: true,
+        evidence: 'exit status unknown', retryOf: '', acceptedFailure: false, superseded: false, evidenceStale: false, reviewRequired: true,
       }],
       recovery: {
         kind: 'review_operations', reasonCode: 'unknown_effect', primaryAction: 'review',

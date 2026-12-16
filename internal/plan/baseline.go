@@ -14,9 +14,17 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 
 	"walle-agent/internal/gitdiff"
+)
+
+var (
+	// ErrBaselineTemporary marks capture failures that can succeed after the workspace is repaired or retried.
+	ErrBaselineTemporary = errors.New("工作区基线暂时无法采集")
+	// ErrBaselineUnsafe marks symbolic links and special files that must not enter a task baseline.
+	ErrBaselineUnsafe = errors.New("工作区基线包含不安全或特殊文件")
 )
 
 // Baseline 是计划相关路径在生成时的只读快照。
@@ -75,7 +83,7 @@ func Capture(ctx context.Context, workspacePath string, structured *StructuredPl
 	if err := structured.Validate(); err != nil {
 		return nil, err
 	}
-	return capturePaths(ctx, workspacePath, structured.RelevantPaths())
+	return capturePaths(ctx, workspacePath, structured.RelevantPaths(), false)
 }
 
 // CapturePaths records the same read-only worktree and Git checks for persisted task effect paths.
@@ -84,10 +92,10 @@ func CapturePaths(ctx context.Context, workspacePath string, paths []string) (*B
 	if err != nil {
 		return nil, err
 	}
-	return capturePaths(ctx, workspacePath, relevant)
+	return capturePaths(ctx, workspacePath, relevant, true)
 }
 
-func capturePaths(ctx context.Context, workspacePath string, relevant []string) (*Baseline, error) {
+func capturePaths(ctx context.Context, workspacePath string, relevant []string, taskEvidence bool) (*Baseline, error) {
 	root, err := openBaselineWorkspace(workspacePath)
 	if err != nil {
 		return nil, err
@@ -106,7 +114,7 @@ func capturePaths(ctx context.Context, workspacePath string, relevant []string) 
 	}
 
 	for _, relative := range relevant {
-		file, err := captureFile(ctx, root, relative, gitRoot, gitPrefix)
+		file, err := captureFile(ctx, root, relative, gitRoot, gitPrefix, taskEvidence)
 		if err != nil {
 			return nil, fmt.Errorf("capture %s: %w", relative, err)
 		}
@@ -129,6 +137,19 @@ func Verify(ctx context.Context, workspacePath string, structured *StructuredPla
 	current, err := Capture(ctx, workspacePath, structured)
 	if err != nil {
 		return nil, err
+	}
+	changes := DiffBaselines(baseline, current)
+	observed, err := verifyWorkspaceReads(ctx, workspacePath, baseline.ReadFiles, baseline.Directories)
+	if err != nil {
+		return nil, err
+	}
+	return append(changes, observed...), nil
+}
+
+// DiffBaselines 比较两个只读基线并返回变化。
+func DiffBaselines(baseline, current *Baseline) []Change {
+	if baseline == nil || current == nil {
+		return []Change{{Kind: "baseline", Detail: "baseline missing"}}
 	}
 	var changes []Change
 	if current.WorkspacePath != baseline.WorkspacePath {
@@ -168,11 +189,7 @@ func Verify(ctx context.Context, workspacePath string, structured *StructuredPla
 			changes = append(changes, Change{Kind: "file", Path: file.Path, Detail: "path added to plan"})
 		}
 	}
-	observed, err := verifyWorkspaceReads(ctx, workspacePath, baseline.ReadFiles, baseline.Directories)
-	if err != nil {
-		return nil, err
-	}
-	return append(changes, observed...), nil
+	return changes
 }
 
 func openBaselineWorkspace(workspacePath string) (*os.Root, error) {
@@ -211,8 +228,8 @@ func sameGitContext(a, b *GitBaseline) bool {
 	return a.Root == b.Root && a.Branch == b.Branch && a.Head == b.Head
 }
 
-func captureFile(ctx context.Context, root *os.Root, relative, gitRoot, gitPrefix string) (FileBaseline, error) {
-	worktree, err := captureWorktree(root, relative)
+func captureFile(ctx context.Context, root *os.Root, relative, gitRoot, gitPrefix string, taskEvidence bool) (FileBaseline, error) {
+	worktree, err := captureWorktreeState(root, relative, taskEvidence)
 	if err != nil {
 		return FileBaseline{}, err
 	}
@@ -237,15 +254,23 @@ func captureFile(ctx context.Context, root *os.Root, relative, gitRoot, gitPrefi
 }
 
 func captureWorktree(root *os.Root, relative string) (*FileState, error) {
+	return captureWorktreeState(root, relative, false)
+}
+
+// 只有普通任务可将文件变成目录等类型变化记录为内容漂移，计划确认仍严格要求文件。
+func captureWorktreeState(root *os.Root, relative string, taskEvidence bool) (*FileState, error) {
 	info, err := lstatRelative(root, relative)
-	if os.IsNotExist(err) {
+	if os.IsNotExist(err) || taskEvidence && errors.Is(err, syscall.ENOTDIR) {
 		return &FileState{Type: "missing"}, nil
 	}
 	if err != nil {
 		return nil, err
 	}
+	if taskEvidence && info.IsDir() {
+		return &FileState{Exists: true, Type: "directory"}, nil
+	}
 	if !info.Mode().IsRegular() {
-		return nil, fmt.Errorf("unsupported file type %s; use a regular file path", info.Mode().Type())
+		return nil, fmt.Errorf("%w: unsupported file type %s; use a regular file path", ErrBaselineUnsafe, info.Mode().Type())
 	}
 	file, err := root.Open(relative)
 	if err != nil {
@@ -267,7 +292,7 @@ func captureIndex(ctx context.Context, gitRoot, gitPath string) (*FileState, err
 	}
 	records := strings.Split(strings.TrimSuffix(string(raw), "\x00"), "\x00")
 	if len(records) != 1 {
-		return nil, fmt.Errorf("unmerged or ambiguous index entry")
+		return nil, fmt.Errorf("%w: unmerged or ambiguous index entry", ErrBaselineTemporary)
 	}
 	meta := records[0]
 	if index := strings.IndexByte(meta, '\t'); index >= 0 {
@@ -275,16 +300,16 @@ func captureIndex(ctx context.Context, gitRoot, gitPath string) (*FileState, err
 	}
 	fields := strings.Fields(meta)
 	if len(fields) != 3 || fields[2] != "0" {
-		return nil, fmt.Errorf("unmerged or invalid index entry")
+		return nil, fmt.Errorf("%w: unmerged or invalid index entry", ErrBaselineTemporary)
 	}
 	switch fields[0] {
 	case "100644", "100755":
 	case "120000":
-		return nil, fmt.Errorf("symbolic links are not supported in plan baselines")
+		return nil, fmt.Errorf("%w: symbolic links are not supported in plan baselines", ErrBaselineUnsafe)
 	case "160000":
-		return nil, fmt.Errorf("submodules are not supported in plan baselines")
+		return nil, fmt.Errorf("%w: submodules are not supported in plan baselines", ErrBaselineUnsafe)
 	default:
-		return nil, fmt.Errorf("unsupported git index mode %s", fields[0])
+		return nil, fmt.Errorf("%w: unsupported git index mode %s", ErrBaselineTemporary, fields[0])
 	}
 	hash, size, err := hashGitBlob(ctx, gitRoot, fields[1])
 	if err != nil {
@@ -446,7 +471,7 @@ func lstatRelative(root *os.Root, relative string) (os.FileInfo, error) {
 			return nil, err
 		}
 		if info.Mode()&os.ModeSymlink != 0 {
-			return nil, fmt.Errorf("symbolic links are not supported in plan baselines")
+			return nil, fmt.Errorf("%w: symbolic links are not supported in plan baselines", ErrBaselineUnsafe)
 		}
 	}
 	return root.Lstat(path.Clean(relative))

@@ -43,27 +43,41 @@ type TaskRecoveryDTO struct {
 	AllowedActions   []string `json:"allowedActions"`
 }
 
+// TaskWorkspaceChangeDTO 描述任务恢复时吸收的工作区变化。
+type TaskWorkspaceChangeDTO struct {
+	Kind string `json:"kind"`
+	Path string `json:"path,omitempty"`
+}
+
+// TaskWorkspaceNoticeDTO 是最近一次工作区恢复的持久通知。
+type TaskWorkspaceNoticeDTO struct {
+	Summary      string                   `json:"summary"`
+	ReconciledAt string                   `json:"reconciledAt"`
+	Changes      []TaskWorkspaceChangeDTO `json:"changes"`
+}
+
 // ConversationTaskDTO 是当前会话任务及其清单的持久视图。
 type ConversationTaskDTO struct {
-	ID                 string             `json:"id"`
-	ConversationID     string             `json:"conversationId"`
-	Title              string             `json:"title"`
-	Objective          string             `json:"objective"`
-	CompletionCriteria string             `json:"completionCriteria"`
-	Source             string             `json:"source"`
-	Status             string             `json:"status"`
-	StopReason         string             `json:"stopReason"`
-	Revision           int64              `json:"revision"`
-	ActiveRunID        string             `json:"activeRunId"`
-	LastRunID          string             `json:"lastRunId"`
-	PlanID             string             `json:"planId"`
-	GoalID             string             `json:"goalId"`
-	CheckpointSummary  string             `json:"checkpointSummary"`
-	Progress           TaskProgressDTO    `json:"progress"`
-	LastAttempt        *TaskAttemptDTO    `json:"lastAttempt,omitempty"`
-	Recovery           TaskRecoveryDTO    `json:"recovery"`
-	WorkItems          []RunWorkItemDTO   `json:"workItems"`
-	Operations         []TaskOperationDTO `json:"operations"`
+	ID                 string                  `json:"id"`
+	ConversationID     string                  `json:"conversationId"`
+	Title              string                  `json:"title"`
+	Objective          string                  `json:"objective"`
+	CompletionCriteria string                  `json:"completionCriteria"`
+	Source             string                  `json:"source"`
+	Status             string                  `json:"status"`
+	StopReason         string                  `json:"stopReason"`
+	Revision           int64                   `json:"revision"`
+	ActiveRunID        string                  `json:"activeRunId"`
+	LastRunID          string                  `json:"lastRunId"`
+	PlanID             string                  `json:"planId"`
+	GoalID             string                  `json:"goalId"`
+	CheckpointSummary  string                  `json:"checkpointSummary"`
+	WorkspaceNotice    *TaskWorkspaceNoticeDTO `json:"workspaceNotice,omitempty"`
+	Progress           TaskProgressDTO         `json:"progress"`
+	LastAttempt        *TaskAttemptDTO         `json:"lastAttempt,omitempty"`
+	Recovery           TaskRecoveryDTO         `json:"recovery"`
+	WorkItems          []RunWorkItemDTO        `json:"workItems"`
+	Operations         []TaskOperationDTO      `json:"operations"`
 }
 
 // TaskOperationDTO 展示用于判断续作资格的实际操作记录。
@@ -77,6 +91,7 @@ type TaskOperationDTO struct {
 	RetryOf         string `json:"retryOf"`
 	AcceptedFailure bool   `json:"acceptedFailure"`
 	Superseded      bool   `json:"superseded"`
+	EvidenceStale   bool   `json:"evidenceStale"`
 	ReviewRequired  bool   `json:"reviewRequired"`
 }
 
@@ -330,6 +345,23 @@ func (s *ChatService) taskDTO(ctx context.Context, task *storage.ConversationTas
 			dto.CheckpointSummary = checkpoint.Summary
 		}
 	}
+	if task.LatestRunID != "" {
+		reconciliation, err := s.taskRepo.GetLatestWorkspaceReconciliationForRun(ctx, task.ConversationID, task.ID, task.LatestRunID)
+		if err != nil && !errors.Is(err, storage.ErrNotFound) {
+			return nil, err
+		}
+		if err == nil {
+			checkpoint, err := s.taskRepo.GetCheckpoint(ctx, task.ConversationID, task.ID, reconciliation.CheckpointID)
+			if err != nil {
+				return nil, err
+			}
+			notice := &TaskWorkspaceNoticeDTO{Summary: checkpoint.Summary, ReconciledAt: reconciliation.CreatedAt.Format(time.RFC3339Nano), Changes: []TaskWorkspaceChangeDTO{}}
+			for _, change := range reconciliation.Changes {
+				notice.Changes = append(notice.Changes, TaskWorkspaceChangeDTO{Kind: change.Kind, Path: change.Path})
+			}
+			dto.WorkspaceNotice = notice
+		}
+	}
 	for _, item := range items {
 		dto.WorkItems = append(dto.WorkItems, toRunWorkItemDTO(item))
 	}
@@ -338,7 +370,7 @@ func (s *ChatService) taskDTO(ctx context.Context, task *storage.ConversationTas
 			ID: operation.ID, RunID: operation.RunID, Tool: operation.ToolName, Status: string(operation.Status),
 			Scope: operation.Scope, Evidence: operation.Evidence, RetryOf: operation.RetryOf,
 			AcceptedFailure: operation.AcceptedFailure, Superseded: operation.Superseded,
-			ReviewRequired: storage.TaskOperationRequiresReview(operation),
+			EvidenceStale: operation.EvidenceStale, ReviewRequired: storage.TaskOperationRequiresReview(operation),
 		})
 	}
 	projection := workitem.ProjectRecovery(task, items, operations, lastRun)

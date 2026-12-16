@@ -119,7 +119,10 @@ func recoverInterrupted(ctx context.Context, db *storage.DB, logger *zap.Logger)
 	} else if n > 0 {
 		logger.Info("app.recovered", zap.String("kind", "goals"), zap.Int64("count", n))
 	}
-	taskPolicy := storage.TaskPolicy{Terminal: workitem.DecideTaskTerminal, Operation: workitem.DecideTaskOperation}
+	taskPolicy := storage.TaskPolicy{
+		Terminal: workitem.DecideTaskTerminal, Operation: workitem.DecideTaskOperation,
+		Reconciliation: workitem.DecideTaskWorkspaceReconciliation,
+	}
 	if n, err := storage.NewRunRepo(db, taskPolicy).RecoverInterrupted(ctx); err != nil {
 		return fmt.Errorf("recover interrupted runs: %w", err)
 	} else if n > 0 {
@@ -240,7 +243,10 @@ func New(opts Options) (_ *App, initErr error) {
 	approval := tools.NewApprovalManager(bus)
 	convRepo := storage.NewConversationRepo(db)
 	msgRepo := storage.NewMessageRepo(db)
-	taskPolicy := storage.TaskPolicy{Terminal: workitem.DecideTaskTerminal, Operation: workitem.DecideTaskOperation}
+	taskPolicy := storage.TaskPolicy{
+		Terminal: workitem.DecideTaskTerminal, Operation: workitem.DecideTaskOperation,
+		Reconciliation: workitem.DecideTaskWorkspaceReconciliation,
+	}
 	planRepo := storage.NewPlanRepo(db, taskPolicy)
 	runRepo := storage.NewRunRepo(db, taskPolicy)
 	projectRepo := storage.NewProjectRepo(db)

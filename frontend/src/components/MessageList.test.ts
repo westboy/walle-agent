@@ -225,7 +225,7 @@ describe('对话中的任务恢复入口', () => {
       recovery: { kind: 'review_operations', reasonCode: 'unknown_effect', primaryAction: 'review',
         secondaryActions: [], allowedActions: ['review'] },
       operations: [{ id: 'op', runId: 'a', tool: 'file_write', scope: 'report.md', evidence: '等待核对',
-        status: 'unknown', retryOf: '', acceptedFailure: false, superseded: false, reviewRequired: true }],
+        status: 'unknown', retryOf: '', acceptedFailure: false, superseded: false, evidenceStale: false, reviewRequired: true }],
     })
     const config = paused('b', '配置检查', {
       recovery: { kind: 'fix_configuration', reasonCode: 'provider_quota', primaryAction: 'open_settings',

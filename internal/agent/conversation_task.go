@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
@@ -69,7 +68,10 @@ func managesConversationTask(options RunOptions) bool {
 		options.Source == storage.RunSourcePlanImplementation || options.Source == storage.RunSourceGoal)
 }
 
-var errTaskScopeChanged = tools.ErrOperationScope
+var (
+	errTaskScopeChanged        = tools.ErrOperationScope
+	errTaskWorkspaceInspection = errors.New("任务工作区检查暂时失败")
+)
 
 func prepareTaskDirectory(options *RunOptions) error {
 	path := options.Workspace
@@ -116,40 +118,33 @@ func (e *Engine) RecheckTaskWorkspace(ctx context.Context, conversationID, taskI
 		return nil, err
 	}
 	task := view.Task
+	if task.Source != storage.ConversationTaskSourceChat && task.Source != storage.ConversationTaskSourceLegacy {
+		return nil, storage.ErrTaskNotApplicable
+	}
 	if task.State != storage.ConversationTaskNeedsReview || task.StopReason != storage.RunStopScopeChanged || task.Revision != expectedRevision || task.ActiveRunID != "" {
 		return nil, storage.ErrTaskConflict
 	}
-	current, err := e.resolver.Resolve(ctx, conversationID)
-	if err != nil || task.ProjectID != current.ProjectID || task.WorkspaceMode != current.Mode || task.WorkspacePath != current.Path {
-		return nil, errTaskScopeChanged
+	facts := &storage.TaskResumeFacts{Task: task, Items: view.Items, Operations: view.Operations}
+	if task.CheckpointID != "" {
+		facts.Checkpoint, err = e.taskRepo.GetCheckpoint(ctx, conversationID, taskID, task.CheckpointID)
+		if err != nil {
+			return nil, err
+		}
 	}
-	identity, err := TaskWorkspaceIdentity(current.Path)
-	if err != nil || identity != task.WorkspaceIdentity {
-		return nil, errTaskScopeChanged
-	}
-	checkpoint, err := e.taskRepo.GetCheckpoint(ctx, conversationID, taskID, task.CheckpointID)
+	inspection, err := e.inspectTaskWorkspace(ctx, conversationID, task.WorkspacePath, facts)
 	if err != nil {
 		return nil, err
 	}
-	// 首轮就发生范围变化时没有旧基线可继承，显式复核可在核验原目录和回执后建立首份基线。
-	if current.Path != "" && checkpoint == nil {
-		return nil, fmt.Errorf("%w: 缺少可核验的任务检查点", errTaskScopeChanged)
+	if len(inspection.Changes) == 0 {
+		inspection.Changes = []storage.TaskWorkspaceChange{{Kind: "rechecked"}}
+		inspection.Checkpoint.Step = "workspace_rechecked"
+		inspection.Checkpoint.Summary = "工作区复核通过"
 	}
-	if err := verifyTaskEvidence(ctx, current.Path, &storage.TaskResumeFacts{Operations: view.Operations}); err != nil {
-		return nil, err
-	}
-	var checkpointInput *storage.TaskCheckpointInput
-	if current.Path != "" {
-		baselineDigest, err := taskBaselineDigest(ctx, current.Path, checkpoint.OperationIDs, view.Operations)
-		if err != nil {
-			return nil, fmt.Errorf("%w: %v", errTaskScopeChanged, err)
-		}
-		checkpointInput = &storage.TaskCheckpointInput{
-			Step: "scope_rechecked", Summary: "已按当前工作区重新核对并更新基线",
-			OperationIDs: checkpoint.OperationIDs, BaselineDigest: baselineDigest,
-		}
-	}
-	return e.taskRepo.ResolveScopeReview(ctx, conversationID, taskID, expectedRevision, checkpointInput)
+	return e.taskRepo.ReconcileWorkspace(ctx, storage.ReconcileTaskWorkspaceInput{
+		ConversationID: conversationID, TaskID: taskID, SourceRunID: task.LatestRunID,
+		ExpectedRevision: expectedRevision, Changes: inspection.Changes,
+		StaleOperationIDs: inspection.StaleOperationIDs, Checkpoint: inspection.Checkpoint,
+	})
 }
 
 func classifyTaskFailure(code string, err error, goalBudget bool) (storage.RunStopReason, storage.RunFailureCode) {
@@ -165,6 +160,8 @@ func classifyTaskFailure(code string, err error, goalBudget bool) (storage.RunSt
 		return storage.RunStopTemporaryFailure, storage.RunFailureContextSummary
 	case goalBudget && errors.Is(err, context.DeadlineExceeded):
 		return storage.RunStopBudgetExhausted, storage.RunFailureBudgetExhausted
+	case errors.Is(err, errTaskWorkspaceInspection):
+		return storage.RunStopTemporaryFailure, storage.RunFailureWorkspaceInspection
 	case errors.Is(err, context.DeadlineExceeded):
 		return storage.RunStopTemporaryFailure, storage.RunFailureProviderTimeout
 	case errors.Is(err, errTaskScopeChanged):
@@ -253,6 +250,17 @@ func taskResumeText(facts *storage.TaskResumeFacts, previous *storage.Run) strin
 	task := facts.Task
 	var text strings.Builder
 	text.WriteString("## 当前会话任务\n以下是已提交的业务记录，当前指令见随后的用户消息。\n")
+	if reconciliation := facts.WorkspaceReconciliation; reconciliation != nil && len(reconciliation.Changes) > 0 {
+		text.WriteString("## 工作区已重新同步\n以下现场变化已记录，历史文件回执仅保留审计，不再代表当前文件状态：\n")
+		for _, change := range reconciliation.Changes {
+			if change.Path != "" {
+				fmt.Fprintf(&text, "- %s：%s\n", change.Path, taskWorkspaceChangeLabel(change.Kind))
+			} else {
+				fmt.Fprintf(&text, "- %s\n", taskWorkspaceChangeLabel(change.Kind))
+			}
+		}
+		text.WriteString("请先读取当前文件，再决定剩余工作；不要重放已过期操作。\n")
+	}
 	fmt.Fprintf(&text, "原始请求：%s\n当前目标：%s\n完成条件：%s\n", task.OriginalRequest, task.Objective, task.CompletionCriteria)
 	if previous != nil {
 		fmt.Fprintf(&text, "上次执行：%s [%s]，停止原因：%s\n", previous.ID, previous.Status, previous.StopReason)
@@ -273,6 +281,10 @@ func taskResumeText(facts *storage.TaskResumeFacts, previous *storage.Run) strin
 	}
 	start := max(0, len(facts.Operations)-50)
 	for _, operation := range facts.Operations[start:] {
+		if operation.EvidenceStale {
+			fmt.Fprintf(&text, "- 操作 %s [%s] 历史回执过期：%s\n", operation.ID, operation.Status, operation.Evidence)
+			continue
+		}
 		if operation.Superseded || operation.AcceptedFailure {
 			fmt.Fprintf(&text, "- 操作 %s [%s] 已结算，无需重试\n", operation.ID, operation.Status)
 			continue
@@ -334,60 +346,6 @@ func (e *Engine) executeTaskHook(ctx context.Context, event string, input hooks.
 	return tools.ExecuteRecordedHook(ctx, event, input.Tool, string(input.Input), string(signature), invoke)
 }
 
-// verifyTaskEvidence rechecks the latest in-workspace overwrite receipts. External paths remain historical
-// observations and cannot be opened by borrowing the original Run's access grant.
-func verifyTaskEvidence(ctx context.Context, workspace string, facts *storage.TaskResumeFacts) error {
-	if workspace == "" || facts == nil {
-		return nil
-	}
-	root, err := os.OpenRoot(workspace)
-	if err != nil {
-		return fmt.Errorf("%w: %v", errTaskScopeChanged, err)
-	}
-	defer root.Close()
-	seen := make(map[string]bool)
-	for i := len(facts.Operations) - 1; i >= 0; i-- {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		operation := facts.Operations[i]
-		var receipt tools.EffectEvidence
-		if json.Unmarshal([]byte(operation.Evidence), &receipt) != nil || receipt.Path == "" || !filepath.IsLocal(filepath.FromSlash(receipt.Path)) || seen[taskEvidencePathKey(receipt.Path)] {
-			continue
-		}
-		seen[taskEvidencePathKey(receipt.Path)] = true
-		if operation.Status == storage.TaskOperationSucceeded && receipt.SHA256 != "" {
-			if err := verifyTaskFile(ctx, root, filepath.FromSlash(receipt.Path), receipt.SHA256); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
-func verifyTaskFile(ctx context.Context, root *os.Root, path, expected string) error {
-	before, err := root.Stat(path)
-	if err != nil || !before.Mode().IsRegular() {
-		return fmt.Errorf("%w: 已保存结果的文件无法核验", errTaskScopeChanged)
-	}
-	file, err := root.Open(path)
-	if err != nil {
-		return fmt.Errorf("%w: 已保存结果的文件无法核验", errTaskScopeChanged)
-	}
-	defer file.Close()
-	stop := context.AfterFunc(ctx, func() { _ = file.Close() })
-	defer stop()
-	info, err := file.Stat()
-	if err != nil || !info.Mode().IsRegular() || !os.SameFile(before, info) {
-		return fmt.Errorf("%w: 已保存结果的文件类型变化", errTaskScopeChanged)
-	}
-	actual, err := taskFileDigest(file)
-	if err != nil || actual != expected {
-		return fmt.Errorf("%w: 已保存结果的文件有改动", errTaskScopeChanged)
-	}
-	return nil
-}
-
 func taskEvidencePathKey(path string) string {
 	if runtime.GOOS == "windows" {
 		return strings.ToLower(path)
@@ -420,31 +378,44 @@ func (e *Engine) buildTaskCheckpoint(ctx context.Context, workspace, conversatio
 		case storage.TaskOperationRetryAuthorized:
 			continue
 		}
-		if len(checkpoint.OperationIDs) < 128 {
-			checkpoint.OperationIDs = append(checkpoint.OperationIDs, operation.ID)
-		}
+		checkpoint.OperationIDs = append(checkpoint.OperationIDs, operation.ID)
 	}
 	if workspace == "" {
 		return checkpoint, nil
 	}
-	checkpoint.BaselineDigest, err = taskBaselineDigest(ctx, workspace, checkpoint.OperationIDs, facts.Operations)
+	_, checkpoint.BaselineDigest, checkpoint.BaselineJSON, err = e.captureTaskBaseline(ctx, workspace, checkpoint.OperationIDs, facts.Operations)
 	return checkpoint, err
 }
 
-func verifyTaskBaseline(ctx context.Context, workspace string, checkpoint *storage.TaskCheckpoint, operations []storage.TaskOperation) error {
-	if checkpoint == nil || checkpoint.BaselineDigest == "" {
-		return nil
+func (e *Engine) preservedTaskCheckpointInput(ctx context.Context, conversationID, runID string) (*storage.TaskCheckpointInput, error) {
+	facts, err := e.workTasks.ResumeFacts(ctx, conversationID, runID)
+	if err != nil {
+		return nil, err
 	}
-	actual, err := taskBaselineDigest(ctx, workspace, checkpoint.OperationIDs, operations)
-	if err != nil || actual != checkpoint.BaselineDigest {
-		return fmt.Errorf("%w: Git 或已保存结果的文件有改动", errTaskScopeChanged)
+	if facts.Checkpoint != nil {
+		return &storage.TaskCheckpointInput{
+			Step: "attempt_finished", Summary: "工作区检查失败，保留已验证检查点",
+			OperationIDs: facts.Checkpoint.OperationIDs, BaselineDigest: facts.Checkpoint.BaselineDigest, BaselineJSON: facts.Checkpoint.BaselineJSON,
+		}, nil
 	}
-	return nil
+	return &storage.TaskCheckpointInput{Step: "attempt_finished", Summary: "工作区检查失败，保留已提交结果"}, nil
 }
 
-func taskBaselineDigest(ctx context.Context, workspace string, operationIDs []string, operations []storage.TaskOperation) (string, error) {
+func (e *Engine) captureTaskBaseline(ctx context.Context, workspace string, operationIDs []string, operations []storage.TaskOperation) (*plan.Baseline, string, string, error) {
+	capture := plan.CapturePaths
+	if e != nil && e.baselineCapture != nil {
+		capture = e.baselineCapture
+	}
+	return captureTaskBaselineWith(ctx, workspace, operationIDs, operations, capture)
+}
+
+func captureTaskBaseline(ctx context.Context, workspace string, operationIDs []string, operations []storage.TaskOperation) (*plan.Baseline, string, string, error) {
+	return captureTaskBaselineWith(ctx, workspace, operationIDs, operations, plan.CapturePaths)
+}
+
+func captureTaskBaselineWith(ctx context.Context, workspace string, operationIDs []string, operations []storage.TaskOperation, capture func(context.Context, string, []string) (*plan.Baseline, error)) (*plan.Baseline, string, string, error) {
 	if workspace == "" {
-		return "", errTaskScopeChanged
+		return nil, "", "", errTaskScopeChanged
 	}
 	include := make(map[string]bool, len(operationIDs))
 	for _, id := range operationIDs {
@@ -454,7 +425,7 @@ func taskBaselineDigest(ctx context.Context, workspace string, operationIDs []st
 	var paths []string
 	for _, operation := range operations {
 		var receipt tools.EffectEvidence
-		if !include[operation.ID] || json.Unmarshal([]byte(operation.Evidence), &receipt) != nil || receipt.Path == "" || !filepath.IsLocal(filepath.FromSlash(receipt.Path)) || seen[receipt.Path] {
+		if !include[operation.ID] || operation.NotStarted || json.Unmarshal([]byte(operation.Evidence), &receipt) != nil || receipt.Path == "" || !filepath.IsLocal(filepath.FromSlash(receipt.Path)) || seen[receipt.Path] {
 			continue
 		}
 		seen[receipt.Path] = true
@@ -463,15 +434,53 @@ func taskBaselineDigest(ctx context.Context, workspace string, operationIDs []st
 	sort.Strings(paths)
 	readCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	baseline, err := plan.CapturePaths(readCtx, workspace, paths)
+	baseline, err := capture(readCtx, workspace, paths)
 	if err != nil {
-		return "", err
+		return nil, "", "", err
 	}
 	baseline.CapturedAt = time.Time{}
-	data, err := json.Marshal(baseline)
+	data, err := json.Marshal(taskCheckpointBaseline(baseline))
 	if err != nil {
-		return "", err
+		return nil, "", "", err
 	}
 	digest := sha256.Sum256(data)
-	return hex.EncodeToString(digest[:]), nil
+	return baseline, hex.EncodeToString(digest[:]), string(data), nil
+}
+
+// 任务只需比较目录是否变化，检查点不再复制宿主目录的绝对路径。
+func taskCheckpointBaseline(baseline *plan.Baseline) *plan.Baseline {
+	saved := *baseline
+	saved.WorkspacePath = fmt.Sprintf("%x", sha256.Sum256([]byte(baseline.WorkspacePath)))
+	if baseline.Git != nil {
+		git := *baseline.Git
+		git.Root = fmt.Sprintf("%x", sha256.Sum256([]byte(git.Root)))
+		saved.Git = &git
+	}
+	return &saved
+}
+
+func taskBaselineDigest(ctx context.Context, workspace string, operationIDs []string, operations []storage.TaskOperation) (string, error) {
+	_, digest, _, err := captureTaskBaseline(ctx, workspace, operationIDs, operations)
+	return digest, err
+}
+
+func taskWorkspaceChangeLabel(kind string) string {
+	switch kind {
+	case "file_modified", "worktree":
+		return "内容已变化"
+	case "file_deleted", "file":
+		return "文件状态已变化"
+	case "file_type_changed":
+		return "文件类型已变化"
+	case "index":
+		return "暂存区已变化"
+	case "untracked":
+		return "未跟踪状态已变化"
+	case "git":
+		return "Git 分支或 HEAD 已变化"
+	case "baseline_changed":
+		return "工作区基线已变化"
+	default:
+		return "工作区已变化"
+	}
 }

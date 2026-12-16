@@ -328,7 +328,7 @@ func (g *GuardedTool) InvokableRun(ctx context.Context, argumentsInJSON string, 
 	if rc != nil && rc.Logger != nil && rc.FullAccess == nil {
 		defer func() { logToolResult(ctx, rc.Logger, g.Entry, executed, err, started) }()
 	}
-	if executed && g.postHook != nil && ctx.Err() == nil && !errors.Is(err, ErrOperationOutcome) && !errors.Is(err, ErrOperationEvidence) && !errors.Is(err, ErrConversationProgress) && g.validate(ctx) == nil {
+	if executed && g.postHook != nil && ctx.Err() == nil && !errors.Is(err, ErrToolRejected) && !errors.Is(err, ErrOperationOutcome) && !errors.Is(err, ErrOperationEvidence) && !errors.Is(err, ErrConversationProgress) && g.validate(ctx) == nil {
 		if hookErr := g.postHook(ctx, g.Name, json.RawMessage(argumentsInJSON), out, err); hookErr != nil {
 			err = hookErr
 			return "", err

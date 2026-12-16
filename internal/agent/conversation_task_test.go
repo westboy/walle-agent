@@ -2,7 +2,9 @@ package agent
 
 import (
 	"context"
-	"errors"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -22,11 +24,14 @@ import (
 )
 
 type taskAttemptModel struct {
-	turn         int
-	continuation bool
-	itemID       string
-	updated      bool
-	completed    bool
+	turn                   int
+	continuation           bool
+	itemID                 string
+	updated                bool
+	completed              bool
+	requireWorkspaceNotice bool
+	requireCurrentContent  string
+	readCurrentContent     bool
 }
 
 func (m *taskAttemptModel) WithTools([]*schema.ToolInfo) (model.ToolCallingChatModel, error) {
@@ -43,8 +48,20 @@ func (m *taskAttemptModel) Generate(_ context.Context, input []*schema.Message, 
 			}
 			history.WriteString(message.Content)
 		}
-		if text := history.String(); !strings.Contains(text, "当前会话任务") || !strings.Contains(text, "待核对后续结果") || !strings.Contains(text, "文件写入完成") {
+		text := history.String()
+		if !strings.Contains(text, "当前会话任务") || !strings.Contains(text, "待核对后续结果") || !strings.Contains(text, "文件写入完成") {
 			return nil, fmt.Errorf("missing durable continuation facts")
+		}
+		if m.requireWorkspaceNotice && (!strings.Contains(text, "工作区已重新同步") || !strings.Contains(text, "历史回执过期")) {
+			return nil, fmt.Errorf("missing workspace reconciliation notice")
+		}
+		if m.requireCurrentContent != "" && !m.readCurrentContent {
+			m.readCurrentContent = true
+			read := schema.ToolCall{ID: "read-current", Type: "function", Function: schema.FunctionCall{Name: "file_read", Arguments: `{"path":"receipt.txt"}`}}
+			return schema.AssistantMessage("", []schema.ToolCall{read}), nil
+		}
+		if m.requireCurrentContent != "" && !strings.Contains(text, m.requireCurrentContent) {
+			return nil, fmt.Errorf("missing current workspace content %q", m.requireCurrentContent)
 		}
 		if !m.updated {
 			m.updated = true
@@ -104,6 +121,10 @@ func TestTaskContinuationUsesDurableFactsAndDoesNotReplayFileWrite(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
+	read, err := builtin.NewFileRead(workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
 	registry := tools.NewRegistry()
 	if err := registry.Register(tools.Entry{Name: "TaskCreate", Risk: tools.RiskLow, Effect: tools.EffectNone, Tool: create}); err != nil {
 		t.Fatal(err)
@@ -117,6 +138,9 @@ func TestTaskContinuationUsesDurableFactsAndDoesNotReplayFileWrite(t *testing.T)
 	if err := registry.Register(tools.Entry{Name: "file_write", Risk: tools.RiskHigh, Effect: tools.EffectReported, Tool: write}); err != nil {
 		t.Fatal(err)
 	}
+	if err := registry.Register(tools.Entry{Name: "file_read", Risk: tools.RiskLow, Effect: tools.EffectNone, Tool: read}); err != nil {
+		t.Fatal(err)
+	}
 	runRepo := storage.NewRunRepo(db, testTaskPolicy())
 	taskRepo := storage.NewConversationTaskRepo(db, testTaskPolicy())
 	var models int
@@ -127,7 +151,7 @@ func TestTaskContinuationUsesDurableFactsAndDoesNotReplayFileWrite(t *testing.T)
 		Resolver: workspacepkg.NewResolver(conversations, workspace),
 		ModelFactory: func(string, string) (model.ToolCallingChatModel, error) {
 			models++
-			return &taskAttemptModel{continuation: models > 1, itemID: continuationItemID}, nil
+			return &taskAttemptModel{continuation: models > 1, itemID: continuationItemID, requireCurrentContent: "external change"}, nil
 		},
 	})
 	changes, unsubscribe := bus.Subscribe("chat:event")
@@ -160,7 +184,7 @@ func TestTaskContinuationUsesDurableFactsAndDoesNotReplayFileWrite(t *testing.T)
 			}
 		}
 	}
-	preset := &Preset{ID: "task-tests", Tools: []string{"TaskCreate", "TaskUpdate", "TaskComplete", "file_write"}, PermissionMode: tools.PermBalanced, MaxIterations: 1}
+	preset := &Preset{ID: "task-tests", Tools: []string{"TaskCreate", "TaskUpdate", "TaskComplete", "file_read", "file_write"}, PermissionMode: tools.PermBalanced, MaxIterations: 1}
 	modelRef := MakeModelRef("p", "m")
 	_, original, done, err := engine.RunWithPresetAndOptions(ctx, conversation.ID, "创建结果并逐项核验", modelRef, preset, RunOptions{TaskAutoContinue: true})
 	if err != nil {
@@ -181,6 +205,22 @@ func TestTaskContinuationUsesDurableFactsAndDoesNotReplayFileWrite(t *testing.T)
 		tasks[0].CheckpointID == "" || tasks[0].StopReason != storage.RunStopIterationLimit {
 		t.Fatalf("task after soft limit = %+v, %v", tasks, err)
 	}
+	checkpoint, err := taskRepo.GetCheckpoint(ctx, conversation.ID, tasks[0].ID, tasks[0].CheckpointID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var saved struct {
+		WorkspacePath string
+		Git           *struct{ Root string }
+	}
+	if err := json.Unmarshal([]byte(checkpoint.BaselineJSON), &saved); err != nil || saved.Git == nil ||
+		filepath.IsAbs(saved.WorkspacePath) || filepath.IsAbs(saved.Git.Root) {
+		t.Fatalf("invalid or unredacted task baseline: %v", err)
+	}
+	digest := sha256.Sum256([]byte(checkpoint.BaselineJSON))
+	if checkpoint.BaselineDigest != hex.EncodeToString(digest[:]) {
+		t.Fatalf("checkpoint baseline digest = %s, want %s", checkpoint.BaselineDigest, hex.EncodeToString(digest[:]))
+	}
 	view, err := taskRepo.GetView(ctx, conversation.ID, tasks[0].ID)
 	if err != nil || len(view.Items) != 1 || len(view.Operations) != 1 || writes != 1 {
 		t.Fatalf("view after soft limit = %+v, %v; writes = %d", view, err, writes)
@@ -190,30 +230,8 @@ func TestTaskContinuationUsesDurableFactsAndDoesNotReplayFileWrite(t *testing.T)
 	if err := os.WriteFile(path, []byte("external change"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	preset.MaxIterations = 3
-	drift := RunOptions{TaskContinuation: &RunTaskContinuation{TaskID: view.Task.ID, RequestID: "observe-drift", ExpectedRevision: view.Task.Revision}}
-	_, _, driftDone, err := engine.RunWithPresetAndOptions(ctx, conversation.ID, "继续剩余事项", modelRef, preset, drift)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if result := wait(driftDone); result.StopReason != storage.RunStopScopeChanged || models != 1 {
-		t.Fatalf("drift reached the model or lost its stop reason: %+v, models = %d", result, models)
-	}
-	blocked, err := taskRepo.Get(ctx, conversation.ID, view.Task.ID)
-	if err != nil || blocked.State != storage.ConversationTaskNeedsReview {
-		t.Fatalf("scope review state = %+v, %v", blocked, err)
-	}
-	if _, err := engine.RecheckTaskWorkspace(ctx, conversation.ID, blocked.ID, blocked.Revision); !errors.Is(err, errTaskScopeChanged) {
-		t.Fatalf("changed file should keep the task blocked: %v", err)
-	}
-	if err := os.WriteFile(path, []byte("known result"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	ready, err := engine.RecheckTaskWorkspace(ctx, conversation.ID, blocked.ID, blocked.Revision)
-	if err != nil || ready.State != storage.ConversationTaskReady || models != 1 {
-		t.Fatalf("scope recheck did not restore eligibility without a model call: %+v, %v; models = %d", ready, err, models)
-	}
-	options := RunOptions{TaskContinuation: &RunTaskContinuation{TaskID: view.Task.ID, RequestID: "continue-once", ExpectedRevision: ready.Revision}}
+	preset.MaxIterations = 4
+	options := RunOptions{TaskContinuation: &RunTaskContinuation{TaskID: view.Task.ID, RequestID: "continue-once", ExpectedRevision: view.Task.Revision}}
 	_, continued, continuedDone, err := engine.RunWithPresetAndOptions(ctx, conversation.ID, "继续剩余事项", modelRef, preset, options)
 	if err != nil || continuedDone == nil || continued.RunID == original.RunID {
 		t.Fatalf("continuation did not start a distinct run: %v, %v", continued, err)
@@ -222,12 +240,18 @@ func TestTaskContinuationUsesDurableFactsAndDoesNotReplayFileWrite(t *testing.T)
 	if err != nil || duplicateDone != nil || duplicate.RunID != continued.RunID {
 		t.Fatalf("duplicate start mismatch: %+v, %v", duplicate, err)
 	}
-	if result := wait(continuedDone); result.Status != storage.StatusDone || result.Err != nil {
+	if result := wait(continuedDone); result.Status != storage.StatusDone || result.Err != nil || result.StopReason == storage.RunStopScopeChanged {
 		t.Fatalf("continuation result = %+v", result)
 	}
 	after, err := taskRepo.GetView(ctx, conversation.ID, view.Task.ID)
 	if err != nil || len(after.Items) != 1 || after.Items[0].ID != view.Items[0].ID || len(after.Operations) != 1 || writes != 1 || models != 2 {
 		t.Fatalf("resumed task changed original evidence: %+v, %v; writes = %d; models = %d", after, err, writes, models)
+	}
+	if !after.Operations[0].EvidenceStale {
+		t.Fatalf("external change did not stale the original receipt: %+v", after.Operations[0])
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != "external change" {
+		t.Fatalf("continuation replayed the original file write: %q, %v", got, err)
 	}
 	if after.Task.State != storage.ConversationTaskCompleted {
 		t.Fatalf("explicit TaskComplete did not complete the task: %+v", after.Task)

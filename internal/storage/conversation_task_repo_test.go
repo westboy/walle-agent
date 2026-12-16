@@ -84,6 +84,29 @@ func testTaskPolicy() TaskPolicy {
 		}
 		decision.ResumeTask = decision.Allowed && !transition.UnknownEffect && transition.TaskStopReason != RunStopScopeChanged
 		return decision
+	}, Reconciliation: func(facts TaskWorkspaceReconciliationFacts) TaskWorkspaceReconciliationDecision {
+		decision := TaskWorkspaceReconciliationDecision{}
+		if facts.Revision != facts.ExpectedRevision {
+			return decision
+		}
+		if facts.ExpectedActiveRunID != "" {
+			decision.Allowed = facts.ActiveRunID == facts.ExpectedActiveRunID &&
+				(facts.State == ConversationTaskRunning || facts.State == ConversationTaskWaitingApproval)
+			decision.State = facts.State
+			decision.StopReason = facts.StopReason
+			return decision
+		}
+		if facts.ActiveRunID != "" || facts.State != ConversationTaskNeedsReview || facts.StopReason != RunStopScopeChanged {
+			return decision
+		}
+		decision.Allowed = true
+		if facts.UnknownEffect {
+			decision.State = ConversationTaskNeedsReview
+			decision.StopReason = RunStopUnknownEffect
+		} else {
+			decision.State = ConversationTaskReady
+		}
+		return decision
 	}}
 }
 
@@ -166,11 +189,6 @@ func TestConversationTaskContinuationIsAtomicAndKeepsRunSnapshots(t *testing.T) 
 	}
 	resume := f.input("继续")
 	resume.TaskContinuation = &TaskContinuationInput{TaskID: item.TaskID, ExpectedRevision: old.Task.Revision, RequestID: "request-1"}
-	wrongWorkspace := resume
-	wrongWorkspace.WorkspaceIdentity = "another-directory"
-	if _, err := f.runs.Prepare(ctx, wrongWorkspace); !errors.Is(err, ErrTaskConflict) {
-		t.Fatalf("directory identity mismatch: %v", err)
-	}
 	type attempt struct {
 		run *PreparedRunRecord
 		err error
@@ -230,6 +248,43 @@ func TestConversationTaskContinuationIsAtomicAndKeepsRunSnapshots(t *testing.T) 
 	}
 	if _, err := f.tasks.GetView(ctx, "wrong-conversation", item.TaskID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("cross-conversation task read: %v", err)
+	}
+}
+
+func TestConversationTaskContinuationClaimsWorkspaceDriftForAdmission(t *testing.T) {
+	ctx := context.Background()
+	f := newTaskRepositoryFixture(t)
+	first := prepareTaskTestRun(t, f, f.input("原始工作请求"))
+	item := &WorkItem{ConversationID: f.conv.ID, RunID: first.Run.ID, Subject: "等待目录复核", Status: WorkItemPending}
+	if err := f.items.CreateForExecution(ctx, item); err != nil {
+		t.Fatal(err)
+	}
+	finishTaskTestRun(t, f, first, StatusError, RunStopIterationLimit, false)
+	old, err := f.tasks.GetView(ctx, f.conv.ID, item.TaskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resume := f.input("继续")
+	resume.WorkspaceIdentity = "another-directory"
+	resume.TaskContinuation = &TaskContinuationInput{TaskID: item.TaskID, ExpectedRevision: old.Task.Revision, RequestID: "workspace-drift"}
+	drifted, err := f.runs.Prepare(ctx, resume)
+	if err != nil {
+		t.Fatalf("workspace drift was rejected before admission: %v", err)
+	}
+	task, err := f.tasks.Get(ctx, f.conv.ID, item.TaskID)
+	if err != nil || task.State != ConversationTaskRunning || task.ActiveRunID != drifted.Run.ID {
+		t.Fatalf("workspace drift did not claim the task: %+v, %v", task, err)
+	}
+	if task.WorkspaceMode != old.Task.WorkspaceMode || task.WorkspacePath != old.Task.WorkspacePath || task.WorkspaceIdentity != old.Task.WorkspaceIdentity {
+		t.Fatalf("workspace drift replaced the saved task scope: %+v", task)
+	}
+	if drifted.Run.WorkspaceIdentity != resume.WorkspaceIdentity {
+		t.Fatalf("run did not retain the observed workspace identity: %+v", drifted.Run)
+	}
+	finishTaskTestRun(t, f, drifted, StatusError, RunStopScopeChanged, false)
+	task, err = f.tasks.Get(ctx, f.conv.ID, item.TaskID)
+	if err != nil || task.State != ConversationTaskNeedsReview || task.StopReason != RunStopScopeChanged || task.ActiveRunID != "" {
+		t.Fatalf("workspace drift did not persist scope review: %+v, %v", task, err)
 	}
 }
 
@@ -423,13 +478,6 @@ func TestConversationTaskTerminalPreservesLastVerifiedBaselineWhenScopeChanged(t
 	if err != nil || checkpoint.BaselineDigest != digest || len(checkpoint.OperationIDs) != 1 || checkpoint.OperationIDs[0] != operation.ID {
 		t.Fatalf("unverified baseline replaced verified scope: %+v, %v", checkpoint, err)
 	}
-	if _, err := f.tasks.ResolveScopeReview(ctx, f.conv.ID, operation.TaskID, view.Task.Revision-1, nil); !errors.Is(err, ErrTaskConflict) {
-		t.Fatalf("stale scope review accepted: %v", err)
-	}
-	resolved, err := f.tasks.ResolveScopeReview(ctx, f.conv.ID, operation.TaskID, view.Task.Revision, nil)
-	if err != nil || resolved.State != ConversationTaskReady || resolved.CheckpointID != checkpoint.ID {
-		t.Fatalf("scope review changed evidence: %+v, %v", resolved, err)
-	}
 }
 
 func TestConversationTaskApprovalWaitUsesOnlyTheActiveOwnedTask(t *testing.T) {
@@ -575,6 +623,11 @@ func TestConversationTaskPlanConfirmationReservesItsNamedScope(t *testing.T) {
 	}
 	const implementationID = "plan-implementation-fixture"
 	if err := plans.ConfirmVersion(ctx, ConfirmPlanInput{ConversationID: f.conv.ID, PlanID: chain.ID, ExpectedVersion: 1,
+		RunID: implementationID, WorkspacePath: input.WorkspacePath, WorkspaceMode: input.WorkspaceMode,
+		WorkspaceIdentity: "replacement-directory"}); !errors.Is(err, ErrTaskConflict) {
+		t.Fatalf("plan confirmation allowed workspace drift: %v", err)
+	}
+	if err := plans.ConfirmVersion(ctx, ConfirmPlanInput{ConversationID: f.conv.ID, PlanID: chain.ID, ExpectedVersion: 1,
 		RunID: implementationID, WorkspacePath: input.WorkspacePath, WorkspaceMode: input.WorkspaceMode}); err != nil {
 		t.Fatal(err)
 	}
@@ -644,9 +697,15 @@ func TestConversationTaskFirstBindingRequiresExplicitPersistedConversationScope(
 	if err != nil {
 		t.Fatal(err)
 	}
+	originalIdentity := task.WorkspaceIdentity
 	resume.WorkspaceIdentity = "different-object-at-original-path"
 	resume.TaskContinuation = &TaskContinuationInput{TaskID: task.ID, ExpectedRevision: task.Revision, RequestID: "rebind-established"}
-	if _, err := f.runs.Prepare(ctx, resume); !errors.Is(err, ErrTaskConflict) {
-		t.Fatalf("existing physical scope was silently rebound: %v", err)
+	drifted := prepareTaskTestRun(t, f, resume)
+	task, err = f.tasks.Get(ctx, unbound.ID, item.TaskID)
+	if err != nil || task.WorkspaceIdentity != originalIdentity || task.ActiveRunID != drifted.Run.ID {
+		t.Fatalf("established workspace scope was replaced during claim: %+v, %v", task, err)
+	}
+	if drifted.Run.WorkspaceIdentity != resume.WorkspaceIdentity {
+		t.Fatalf("run did not retain the observed directory identity: %+v", drifted.Run)
 	}
 }

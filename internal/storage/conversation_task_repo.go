@@ -314,40 +314,6 @@ func createConversationTask(ctx context.Context, tx *sql.Tx, run *Run, source, s
 	return queryTask(ctx, tx, `t.id = ?`, id)
 }
 
-// ResolveScopeReview publishes a successfully verified scope and optionally advances its baseline.
-func (r *ConversationTaskRepo) ResolveScopeReview(ctx context.Context, conversationID, taskID string, expectedRevision int64, checkpointInput *TaskCheckpointInput) (*ConversationTask, error) {
-	tx, err := r.db.BeginTx(ctx, nil)
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback()
-	task, err := queryTask(ctx, tx, `t.conversation_id = ? AND t.id = ?`, conversationID, taskID)
-	if err != nil {
-		return nil, err
-	}
-	if task.Revision != expectedRevision || task.ActiveRunID != "" || task.State != ConversationTaskNeedsReview || task.StopReason != RunStopScopeChanged {
-		return nil, ErrTaskConflict
-	}
-	unknown, err := taskHasReviewRequiredEffects(ctx, tx, taskID)
-	if err != nil {
-		return nil, err
-	}
-	if unknown {
-		return nil, ErrTaskNeedsReview
-	}
-	now := time.Now().UTC()
-	if checkpointInput != nil {
-		if _, err := writeTaskCheckpoint(ctx, tx, task, task.LatestRunID, *checkpointInput, now); err != nil {
-			return nil, err
-		}
-	}
-	if _, err := tx.ExecContext(ctx, `UPDATE conversation_tasks SET state = ?, stop_reason = '', revision = revision + 1, updated_at = ? WHERE id = ?`,
-		ConversationTaskReady, now, taskID); err != nil {
-		return nil, err
-	}
-	return commitTask(ctx, tx, taskID)
-}
-
 func truncateTaskText(value string, limit int) string {
 	runes := []rune(value)
 	if len(runes) > limit {
@@ -434,10 +400,13 @@ func claimConversationTask(ctx context.Context, tx *sql.Tx, task *ConversationTa
 		if err != nil {
 			return err
 		}
-		if !firstBinding {
+		if firstBinding {
+			task.WorkspaceMode, task.WorkspacePath, task.WorkspaceIdentity = run.WorkspaceMode, run.WorkspacePath, run.WorkspaceIdentity
+		} else if run.Source != RunSourceChat || task.WorkspaceMode == WorkspaceUnbound ||
+			(task.Source != ConversationTaskSourceChat && task.Source != ConversationTaskSourceLegacy) {
+			// 仅普通会话续作可保留原范围并在启动前记录范围失效。计划和目标仍须严格匹配。
 			return ErrTaskConflict
 		}
-		task.WorkspaceMode, task.WorkspacePath, task.WorkspaceIdentity = run.WorkspaceMode, run.WorkspacePath, run.WorkspaceIdentity
 	}
 	var busy bool
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM conversation_tasks WHERE conversation_id = ? AND active_run_id IS NOT NULL)`, run.ConversationID).Scan(&busy); err != nil {

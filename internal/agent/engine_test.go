@@ -38,7 +38,11 @@ func (f *fakeChatModel) WithTools(tools []*schema.ToolInfo) (model.ToolCallingCh
 }
 
 func testTaskPolicy() storage.TaskPolicy {
-	return storage.TaskPolicy{Terminal: workitem.DecideTaskTerminal, Operation: workitem.DecideTaskOperation}
+	return storage.TaskPolicy{
+		Terminal:       workitem.DecideTaskTerminal,
+		Operation:      workitem.DecideTaskOperation,
+		Reconciliation: workitem.DecideTaskWorkspaceReconciliation,
+	}
 }
 
 func newTestEnv(t *testing.T) (*eventbus.Bus, *storage.DB) {

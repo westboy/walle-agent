@@ -146,6 +146,21 @@ func (db *DB) migrate() error {
 		if applied > 0 {
 			continue
 		}
+		// 早期工作区恢复分支占用了 0032。仅在确认该分支的结构完整时，
+		// 用 0035 事务补齐主线的写入拒绝字段，保留已有协调记录。
+		if version == 35 {
+			var alternate32 bool
+			if err := db.SQL.QueryRow(`SELECT
+				EXISTS(SELECT 1 FROM pragma_table_info('conversation_task_checkpoints') WHERE name='baseline_json')
+				AND EXISTS(SELECT 1 FROM pragma_table_info('conversation_task_operations') WHERE name='evidence_stale')
+				AND EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='conversation_task_workspace_reconciliations')
+				AND NOT EXISTS(SELECT 1 FROM pragma_table_info('conversation_task_operations') WHERE name='not_started')`).Scan(&alternate32); err != nil {
+				return fmt.Errorf("识别工作区恢复迁移版本: %w", err)
+			}
+			if alternate32 {
+				entry = "migrations/0032_file_write_operation_rejection.sql"
+			}
+		}
 		content, err := migrationsFS.ReadFile(entry)
 		if err != nil {
 			return err

@@ -123,6 +123,8 @@ export {
     TaskOperationDTO,
     TaskProgressDTO,
     TaskRecoveryDTO,
+    TaskWorkspaceChangeDTO,
+    TaskWorkspaceNoticeDTO,
     TestResult,
     UsageCurrencyDTO,
     UsageCurrencyTotalDTO,

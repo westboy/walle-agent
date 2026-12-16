@@ -9,6 +9,15 @@ import (
 	"testing"
 )
 
+func TestDiffBaselinesReportsContentAndGitChanges(t *testing.T) {
+	before := &Baseline{Git: &GitBaseline{Root: "repo", Branch: "main", Head: "a"}, Files: []FileBaseline{{Path: "a.txt", Worktree: &FileState{Exists: true, Type: "file", SHA256: "a"}}}}
+	after := &Baseline{Git: &GitBaseline{Root: "repo", Branch: "main", Head: "b"}, Files: []FileBaseline{{Path: "a.txt", Worktree: &FileState{Exists: true, Type: "file", SHA256: "b"}}}}
+	changes := DiffBaselines(before, after)
+	if len(changes) != 2 || changes[0].Kind != "git" || changes[1].Kind != "worktree" {
+		t.Fatalf("changes = %+v", changes)
+	}
+}
+
 func TestBaselineCapturesAndVerifiesNonGitFiles(t *testing.T) {
 	ctx := context.Background()
 	workspace := t.TempDir()
@@ -46,6 +55,27 @@ func TestBaselineCapturesAndVerifiesNonGitFiles(t *testing.T) {
 	changes, err = Verify(ctx, workspace, structured, baseline)
 	if err != nil || len(changes) != 2 {
 		t.Fatalf("new file change = %+v, %v", changes, err)
+	}
+}
+
+func TestDirectoryDriftOnlyAllowedInTaskBaseline(t *testing.T) {
+	workspace := t.TempDir()
+	if err := os.Mkdir(filepath.Join(workspace, "result"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	task, err := CapturePaths(t.Context(), workspace, []string{"result"})
+	if err != nil || len(task.Files) != 1 || task.Files[0].Worktree.Type != "directory" {
+		t.Fatalf("task baseline = %+v, %v", task, err)
+	}
+	structured := &StructuredPlan{
+		Goal: "test", Dependencies: []string{"result"}, WritePaths: []string{"new.txt"},
+		Steps: []Step{{Title: "step"}}, Validations: []ValidationItem{{ID: "v1", Name: "test", Action: "test", Expected: "pass"}},
+	}
+	if err := structured.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Capture(t.Context(), workspace, structured); err == nil {
+		t.Fatal("plan accepted a directory instead of a file")
 	}
 }
 

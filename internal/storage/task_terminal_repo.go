@@ -54,10 +54,32 @@ type TaskOperationDecision struct {
 // TaskOperationPolicy 在事务内提供纯操作结果转换决策。
 type TaskOperationPolicy func(TaskOperationTransition) TaskOperationDecision
 
-// TaskPolicy 聚合任务收尾与操作结果政策，避免存储层反向依赖领域包。
+// TaskWorkspaceReconciliationFacts 描述工作区恢复前由仓储核实的事务内事实。
+type TaskWorkspaceReconciliationFacts struct {
+	State               ConversationTaskState
+	StopReason          RunStopReason
+	ActiveRunID         string
+	ExpectedActiveRunID string
+	Revision            int64
+	ExpectedRevision    int64
+	UnknownEffect       bool
+}
+
+// TaskWorkspaceReconciliationDecision 描述内容变化能否被任务安全吸收。
+type TaskWorkspaceReconciliationDecision struct {
+	Allowed    bool
+	State      ConversationTaskState
+	StopReason RunStopReason
+}
+
+// TaskWorkspaceReconciliationPolicy 在事务内提供纯工作区恢复决策。
+type TaskWorkspaceReconciliationPolicy func(TaskWorkspaceReconciliationFacts) TaskWorkspaceReconciliationDecision
+
+// TaskPolicy 聚合任务收尾、操作结果与工作区恢复政策，避免存储层反向依赖领域包。
 type TaskPolicy struct {
-	Terminal  TaskTerminalPolicy
-	Operation TaskOperationPolicy
+	Terminal       TaskTerminalPolicy
+	Operation      TaskOperationPolicy
+	Reconciliation TaskWorkspaceReconciliationPolicy
 }
 
 // ErrTaskPolicyRequired 表示真正需要任务决策时缺少应用装配的政策。
@@ -141,6 +163,7 @@ func finishTaskAttempt(policy TaskTerminalPolicy, ctx context.Context, tx *sql.T
 	if decision.ClearBaseline {
 		previous := *checkpointInput
 		previous.BaselineDigest = ""
+		previous.BaselineJSON = ""
 		checkpointInput = &previous
 	}
 	if _, err := writeTaskCheckpoint(ctx, tx, task, run.ID, *checkpointInput, now); err != nil {
@@ -202,7 +225,7 @@ func taskCompletionBlocker(ctx context.Context, q taskQueryer, task *Conversatio
 
 func committedOperationIDs(ctx context.Context, q taskQueryer, taskID string) ([]string, error) {
 	rows, err := q.QueryContext(ctx, `SELECT id FROM conversation_task_operations WHERE task_id = ?
-		AND status IN ('succeeded','failed','verified_applied','verified_not_applied') ORDER BY updated_at DESC,id ASC LIMIT 128`, taskID)
+		AND status IN ('succeeded','failed','verified_applied','verified_not_applied') ORDER BY updated_at DESC,id ASC`, taskID)
 	if err != nil {
 		return nil, err
 	}

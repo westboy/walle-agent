@@ -103,7 +103,7 @@ func supersedeFailedOperation(ctx context.Context, tx *sql.Tx, task *Conversatio
 		WHERE id=? AND task_id=? AND tool_name='file_write' AND status='failed' AND not_started=1 AND target_path<>''
 		AND accepted_failure=0 AND superseded=0
 		AND EXISTS (SELECT 1 FROM conversation_task_operations later WHERE later.task_id=conversation_task_operations.task_id
-			AND later.tool_name='file_write' AND later.status='succeeded'
+			AND later.tool_name='file_write' AND later.status='succeeded' AND later.evidence_stale=0
 			AND later.target_path=conversation_task_operations.target_path
 			AND COALESCE(later.work_item_id,'')=COALESCE(conversation_task_operations.work_item_id,'')
 			AND EXISTS (SELECT 1 FROM conversation_task_operation_resolutions later_result

@@ -108,6 +108,27 @@ func TestFileWriteRejectionSupersedeRequiresSameItemAndPath(t *testing.T) {
 		}
 	})
 
+	t.Run("过期的同路径成功回执不能替代", func(t *testing.T) {
+		f, run, item := newFixture(t)
+		rejected := record(t, f, run.Run.ID, "reject-a", 2, item, TaskOperationFailed, true, "a.txt")
+		success := record(t, f, run.Run.ID, "success-a", 2, item, TaskOperationSucceeded, false, "a.txt")
+		task, err := f.tasks.GetByRun(ctx, f.conv.ID, run.Run.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.tasks.ReconcileWorkspace(ctx, ReconcileTaskWorkspaceInput{
+			ConversationID: f.conv.ID, TaskID: task.ID, SourceRunID: run.Run.ID,
+			ExpectedActiveRunID: run.Run.ID, ExpectedRevision: task.Revision,
+			Changes:           []TaskWorkspaceChange{{Kind: "file_deleted", Path: "a.txt", OperationID: success}},
+			StaleOperationIDs: []string{success}, Checkpoint: TaskCheckpointInput{Step: "workspace_reconciled"},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := complete(f, run, rejected, rejected); !errors.Is(err, ErrTaskConflict) {
+			t.Fatalf("stale success superseded rejection: %v", err)
+		}
+	})
+
 	t.Run("不同工作项同路径成功不能替代", func(t *testing.T) {
 		f, run, item := newFixture(t)
 		other := &WorkItem{ConversationID: f.conv.ID, RunID: run.Run.ID, Subject: "其他编辑", Status: WorkItemCompleted}
