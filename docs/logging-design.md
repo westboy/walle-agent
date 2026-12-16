@@ -2,7 +2,7 @@
 
 > 2026-12-15 · P0 日志主链路、P1 模块迁移与级别控制已接入。规范见[工程契约](../.rule/engineering-contract.md) §4.3、§5.3、§7、§10。
 
-**定位一次失败**　展开“技术详情”，点击“复制诊断信息”。从“设置 → 数据与轨迹 → 打开日志目录”进入系统文件管理器。用完整 `run_id` 搜索 `walle.log` 或解压后的历史归档。先看 `run.failed` 或 `run.persistence_failed`，再看 `observed_at`、`cause_kind` 和调用栈。默认使用本地时间与文本格式。旧版本未写入的日志无法追补。
+**定位一次失败**　展开“技术详情”，点击“复制诊断信息”。从“设置 → 日志与诊断 → 打开日志目录”进入系统文件管理器。用完整 `run_id` 搜索 `walle.log` 或解压后的历史归档。先看 `run.failed` 或 `run.persistence_failed`，再看 `observed_at`、`cause_kind` 和调用栈。默认使用本地时间与文本格式。旧版本未写入的日志无法追补。
 
 - [日志装配](../internal/app/logging.go)与[文件滚动](../internal/app/log_file.go)归应用实例管理。
 - [Run 诊断](../internal/agent/run_logging.go)记录错误链的类型、受控原因和接收异常处的调用栈。
@@ -159,7 +159,7 @@ flowchart LR
 | 级别 | 正式环境 INFO，开发时显式设为 DEBUG。`WALLE_LOG_LEVEL` 支持 debug/info/warn/error，非法值回退 INFO，启动时只告警一次 |
 | 目标 | 文件默认启用，`WALLE_LOG_FILE=0` 关闭。开发控制台和 CLI 诊断走 stderr。`walle run` 的 stdout 仅保留回答正文 |
 | 滚动 | 单文件 20 MiB，最多 5 份备份，最长 7 天，gzip。按大小滚动，在轮换或重新打开时清理，未运行时不保证按时删除。容量估算不当作严格磁盘配额 |
-| 运行时切换 | 设置 → 数据与轨迹 → 应用日志级别。使用实例级 `zap.AtomicLevel`，仅影响当前进程后续输出，不开放 HTTP 管理端口 |
+| 运行时切换 | 设置 → 日志与诊断 → 应用日志级别。使用实例级 `zap.AtomicLevel`，仅影响当前进程后续输出，不开放 HTTP 管理端口 |
 
 [设置页](../frontend/src/components/settings/SettingsTrajectory.vue)通过生成的 [TrajectoryService](../internal/services/trajectory_service.go) 绑定读写当前级别。打开设置时读取当前值，后端确认后再切换选项，失败时保持先前级别。应用重启时重新读环境变量，未指定时恢复 INFO。界面只调整日志阈值，不能开启已关闭的文件写入，也不影响“运行轨迹记录”开关。
 
@@ -207,7 +207,7 @@ Eino 的组件错误在发生时检查当前级别，支持长任务中途启用
 
 ### 6.1 打开日志目录
 
-[数据与轨迹设置](../frontend/src/components/settings/SettingsTrajectory.vue)保留运行轨迹开关、应用日志级别和“日志文件”三项。点击“打开日志目录”时，前端通过生成的绑定调用 [TrajectoryService.OpenLogDirectory](../internal/services/trajectory_service.go)，无需选择会话。
+[日志与诊断设置](../frontend/src/components/settings/SettingsTrajectory.vue)保留运行轨迹开关、应用日志级别和“日志文件”三项。点击“打开日志目录”时，前端通过生成的绑定调用 [TrajectoryService.OpenLogDirectory](../internal/services/trajectory_service.go)，无需选择会话。
 
 - 应用装配时绑定规范化数据目录下的 `logs` 子目录。服务不接收前端路径或启动参数。只打开已有目录，缺失、被替换为文件或不可访问时提示失败，不自动创建或改变日志配置。
 - 复用[系统文件管理器启动逻辑](../internal/services/file_service_open.go)，按平台打开资源管理器、Finder 或默认文件管理器。操作受应用停机门控约束。

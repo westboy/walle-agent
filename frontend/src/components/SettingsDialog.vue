@@ -1,7 +1,4 @@
-/* SettingsDialog：设置弹窗（左侧分类 + 右侧内容）。
- * 收纳原侧栏的功能页（技能/插件/MCP/知识库/IM 远程/用量）与设置项，
- * 使侧栏只保留 对话 / 任务中心 / 设置入口，参考 Kimi Code 设置窗的信息架构。
- * 各设置节组件自行渲染 .settings-section 结构（标题内联，无页头条）。 */
+/* SettingsDialog：按分类键装配页面，保留各设置页独立的标题和操作区。 */
 <template>
   <n-modal
     v-model:show="visible"
@@ -10,57 +7,62 @@
     :bordered="false"
     size="huge"
     :mask-closable="true"
-    style="width: 880px; height: 640px; max-width: 92vw; max-height: 88vh"
+    style="width: 880px; height: 640px; max-width: 92vw; max-height: 92vh"
+    header-style="padding: var(--w-space-3) var(--w-space-4)"
     content-style="padding: 0; overflow: hidden"
+    @after-enter="revealCategory"
     @after-leave="close"
   >
     <template #header>
-      <div class="dialog-head">
-        <span class="dialog-title">设置</span>
-        <span class="dialog-sub">外观 / 模型 / 能力 / 数据</span>
-      </div>
+      <span class="dialog-title">设置</span>
     </template>
 
     <div class="settings-dialog">
-      <nav class="settings-nav">
-        <template v-for="group in navGroups" :key="group.label">
-          <div class="settings-nav-group">{{ group.label }}</div>
+      <nav class="settings-nav" aria-label="设置分类">
+        <div ref="nav" class="settings-nav-list">
+          <div v-for="group in settingsGroups" :key="group.label" role="group" :aria-label="group.label">
+            <div class="settings-nav-group">{{ group.label }}</div>
+            <button
+              v-for="item in group.items"
+              :key="item.key"
+              type="button"
+              class="settings-nav-item"
+              :aria-current="category === item.key ? 'page' : undefined"
+              @click="category = item.key"
+            >
+              <Icon :name="item.icon" />
+              <span>{{ item.label }}</span>
+            </button>
+          </div>
+        </div>
+        <div class="settings-nav-footer">
           <button
-            v-for="item in group.items"
-            :key="item.key"
+            type="button"
             class="settings-nav-item"
-            :class="{ active: category === item.key }"
-            @click="category = item.key"
+            :aria-current="category === aboutEntry.key ? 'page' : undefined"
+            @click="category = aboutEntry.key"
           >
-            <Icon :name="item.icon" />
-            <span>{{ item.label }}</span>
+            <Icon :name="aboutEntry.icon" />
+            <span>{{ aboutEntry.label }}</span>
+            <span class="settings-version" aria-hidden="true">v{{ appVersion }}</span>
           </button>
-        </template>
+        </div>
       </nav>
 
-      <div class="settings-content">
-        <SettingsGeneral v-if="category === 'general'" />
-        <SettingsProvider v-else-if="category === 'provider'" />
-        <SettingsBehavior v-else-if="category === 'behavior'" />
-        <SettingsSkills v-else-if="category === 'skills'" />
-        <SettingsPlugins v-else-if="category === 'plugins'" />
-        <SettingsMcp v-else-if="category === 'mcp'" />
-        <SettingsKnowledge v-else-if="category === 'knowledge'" />
-        <SettingsIm v-else-if="category === 'im'" />
-        <SettingsUsage v-else-if="category === 'usage'" />
-        <SettingsMemory v-else-if="category === 'memory'" />
-        <SettingsPresets v-else-if="category === 'presets'" />
-        <SettingsTrajectory v-else-if="category === 'trajectory'" />
+      <div :key="category" class="settings-content">
+        <component :is="pages[category]" />
       </div>
     </div>
   </n-modal>
 </template>
 
 <script setup lang="ts">
-import type { SettingsCategory } from '@/composables/useSettingsDialog'
-import { useSettingsDialog } from '@/composables/useSettingsDialog'
+import { useTemplateRef, watch, type Component } from 'vue'
+import { appVersion } from '@/composables/useHelpMenu'
+import { aboutEntry, settingsGroups, useSettingsDialog, type SettingsCategory } from '@/composables/useSettingsDialog'
 import Icon from './Icon.vue'
 import SettingsGeneral from './settings/SettingsGeneral.vue'
+import SettingsAbout from './settings/SettingsAbout.vue'
 import SettingsProvider from './settings/SettingsProvider.vue'
 import SettingsBehavior from './settings/SettingsBehavior.vue'
 import SettingsTrajectory from './settings/SettingsTrajectory.vue'
@@ -75,42 +77,32 @@ import SettingsPresets from './settings/SettingsPresets.vue'
 
 const { visible, category, close } = useSettingsDialog()
 
-const navGroups: { label: string; items: { key: SettingsCategory; label: string; icon: string }[] }[] = [
-  {
-    label: '通用',
-    items: [{ key: 'general', label: '通用', icon: 'gear' }],
-  },
-  {
-    label: '模型',
-    items: [
-      { key: 'provider', label: '模型供应商', icon: 'server' },
-      { key: 'behavior', label: '智能体行为', icon: 'cpu' },
-    ],
-  },
-  {
-    label: '能力',
-    items: [
-      { key: 'skills', label: '技能', icon: 'zap' },
-      { key: 'plugins', label: '插件', icon: 'package' },
-      { key: 'mcp', label: 'MCP', icon: 'plug' },
-      { key: 'knowledge', label: '知识库', icon: 'book' },
-    ],
-  },
-  {
-    label: '数据',
-    items: [
-      { key: 'im', label: '消息与远程控制', icon: 'radio' },
-      { key: 'usage', label: '用量与费用', icon: 'chart' },
-      { key: 'memory', label: '跨对话记忆', icon: 'brain' },
-      { key: 'presets', label: '工作模式', icon: 'layers' },
-      { key: 'trajectory', label: '数据与诊断', icon: 'activity' },
-    ],
-  },
-]
+const pages: Record<SettingsCategory, Component> = {
+  general: SettingsGeneral,
+  trajectory: SettingsTrajectory,
+  provider: SettingsProvider,
+  behavior: SettingsBehavior,
+  usage: SettingsUsage,
+  presets: SettingsPresets,
+  memory: SettingsMemory,
+  knowledge: SettingsKnowledge,
+  skills: SettingsSkills,
+  plugins: SettingsPlugins,
+  mcp: SettingsMcp,
+  im: SettingsIm,
+  about: SettingsAbout,
+}
+
+const nav = useTemplateRef<HTMLElement>('nav')
+
+// 矮窗口从命令面板直达末尾分类时，让选中项留在可视区。
+function revealCategory() {
+  nav.value?.querySelector('[aria-current="page"]')?.scrollIntoView({ block: 'nearest' })
+}
+
+watch(category, revealCategory, { flush: 'post' })
 </script>
 
 <style scoped>
-.dialog-head { display: flex; align-items: baseline; gap: var(--w-space-3); }
 .dialog-title { font-size: var(--w-font-size-lg); font-weight: 600; }
-.dialog-sub { color: var(--w-color-text-3); font-size: var(--w-font-size-sm); }
 </style>

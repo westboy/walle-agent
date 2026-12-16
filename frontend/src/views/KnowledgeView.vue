@@ -8,22 +8,22 @@
 <template>
   <section class="settings-section">
     <header class="settings-section-head">
-      <h2 class="settings-section-title">知识库</h2>
-      <p class="settings-section-desc">TXT / MD / 常见代码 / PDF → 分块 → 嵌入，模型经 knowledge_search 按需检索</p>
+      <h2 class="settings-section-title">文档知识库</h2>
+      <p class="settings-section-desc">导入文档后，walle 可以在回答问题时查找并引用其中的内容。</p>
     </header>
     <div class="settings-section-body">
       <!-- 嵌入模型：导入的前置条件，未配置时导入入口整体禁用 -->
       <div class="model-bar">
         <n-select
-          :value="ragStore.currentEmbeddingModel"
+          :value="ragStore.currentEmbeddingModel || null"
           :options="modelOptions"
           size="small"
           class="model-select"
-          placeholder="选择嵌入模型（未配置则无法导入）"
+          placeholder="选择用于检索的嵌入模型"
           :disabled="ragStore.loading"
           @update:value="onEmbeddingModelChange"
         />
-        <span v-if="!ragStore.currentEmbeddingModel" class="warn">未配置：导入前请先选择</span>
+        <span v-if="!ragStore.currentEmbeddingModel" class="warn">请先选择嵌入模型，再导入文件。</span>
       </div>
 
       <!-- 手动路径兜底：原生对话框不可用（或取消）时的替代导入入口 -->
@@ -31,7 +31,7 @@
         v-model:value="pathText"
         size="small"
         class="path-input"
-        placeholder="或粘贴文件绝对路径后回车"
+        placeholder="粘贴文件的完整路径，按回车导入"
         :disabled="ragStore.importing || !ragStore.currentEmbeddingModel"
         @keyup.enter="importByPath"
       />
@@ -72,7 +72,7 @@
         v-else-if="!ragStore.loading"
         icon="book"
         title="还没有文档"
-        description="点击「导入文件」选择 TXT / MD / 代码 / PDF，导入后模型即可通过 knowledge_search 检索引用。"
+        description="支持 TXT、Markdown、常见代码文件和可提取文字的 PDF。文档内容会发送给所选的嵌入模型。"
       />
       <p v-else class="loading-hint">加载中…</p>
 

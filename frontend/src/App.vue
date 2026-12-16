@@ -36,7 +36,7 @@ import { useNaiveTheme } from './theme/naive'
 import { useTheme } from './composables/useTheme'
 import { toggleSidebar } from './composables/useSidebarVisibility'
 import { useSidebarSections } from './composables/useSidebarSections'
-import { useSettingsDialog, type SettingsCategory } from './composables/useSettingsDialog'
+import { settingsEntries, useSettingsDialog } from './composables/useSettingsDialog'
 import { useCommandPalette, type PaletteAction } from './composables/useCommandPalette'
 import { dialogueDisplayTitle } from './composables/dialogueLabels'
 import { useConversationStore } from './stores/conversation'
@@ -96,20 +96,15 @@ const windowMenuActions = {
 }
 
 // 命令面板动作：会话切换/新建 + 设置分类 + 页面跳转 + 主题
-const settingsEntries: { key: SettingsCategory; label: string; icon: string }[] = [
-  { key: 'general', label: '通用（主题）', icon: 'sun' },
-  { key: 'provider', label: '模型供应商', icon: 'server' },
-  { key: 'behavior', label: '智能体行为', icon: 'cpu' },
-  { key: 'skills', label: '技能', icon: 'zap' },
-  { key: 'plugins', label: '插件', icon: 'package' },
-  { key: 'mcp', label: 'MCP', icon: 'plug' },
-  { key: 'knowledge', label: '知识库', icon: 'book' },
-  { key: 'im', label: '消息与远程控制', icon: 'radio' },
-  { key: 'usage', label: '用量与费用', icon: 'chart' },
-  { key: 'memory', label: '跨对话记忆', icon: 'brain' },
-  { key: 'presets', label: '工作模式', icon: 'layers' },
-  { key: 'trajectory', label: '数据与诊断', icon: 'activity' },
-]
+const settingsActions = settingsEntries.map<PaletteAction>(item => ({
+  id: `cmd:settings:${item.key}`,
+  label: `设置：${item.label}`,
+  hint: item.group,
+  keywords: item.keywords,
+  group: '命令',
+  icon: item.icon,
+  run: () => openSettings(item.key),
+}))
 
 const paletteActions = computed<PaletteAction[]>(() => {
   const convActions: PaletteAction[] = convStore.conversations.map((c) => ({
@@ -139,13 +134,7 @@ const paletteActions = computed<PaletteAction[]>(() => {
       icon: 'folder',
       run: addProject,
     },
-    ...settingsEntries.map<PaletteAction>((e) => ({
-      id: `cmd:settings:${e.key}`,
-      label: `设置：${e.label}`,
-      group: '命令',
-      icon: e.icon,
-      run: () => openSettings(e.key),
-    })),
+    ...settingsActions,
     {
       id: 'cmd:tasks',
       label: '打开自动化',

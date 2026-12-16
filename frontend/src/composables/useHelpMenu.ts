@@ -1,4 +1,6 @@
 export const helpRepositoryUrl = 'https://gitee.com/westboy/walle-agent'
+export const appDescription = '住在你电脑里、替你干活的个人智能体'
+export const appVersion: string = import.meta.env.WALLE_APP_VERSION
 
 export interface HelpMenuItem {
   key: 'help-docs' | 'help-shortcuts' | 'help-about'
@@ -32,8 +34,8 @@ export function shortcutHelpText(isMac: boolean): string {
 
 export function aboutHelpText(): string {
   return [
-    'walle',
-    '住在你电脑里、替你干活的个人智能体',
+    `walle v${appVersion}`,
+    appDescription,
     '',
     `项目主页：${helpRepositoryUrl}`,
   ].join('\n')

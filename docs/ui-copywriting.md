@@ -108,11 +108,11 @@
 
 | 当前用语 | 建议用语 |
 |---|---|
-| Agent 行为 / 运行模式 | 智能体行为 / 工作模式 |
+| Agent 行为 / 运行模式 | 模型偏好 / 工作模式 |
 | 技能（Skills）/ 插件（Plugins） | 技能 / 插件 |
 | 添加 Server / 还没有 MCP Server | 添加服务器 / 尚未添加 MCP 服务器 |
 | 查看 manifest / （无 manifest） | 查看插件清单 / 暂无可查看的插件清单 |
-| IM 远程 / 用量与成本 / 数据与轨迹 | 消息与远程控制 / 用量与费用 / 数据与诊断 |
+| IM 远程 / 用量与成本 / 数据与轨迹 | 飞书与企业微信 / 用量与费用 / 日志与诊断 |
 | 模型 Provider / API Key / Base URL | 模型供应商 / API 密钥 / 接口地址 |
 | 到点后让 Agent 做什么 | 任务触发时，希望 walle 做什么？ |
 | Select Date and Time / Now / Confirm | 选择日期和时间 / 现在 / 确定 |

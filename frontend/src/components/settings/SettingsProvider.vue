@@ -3,8 +3,8 @@
   <section v-else class="settings-section">
     <header class="provider-header">
       <div>
-        <h2 class="settings-section-title">模型供应商</h2>
-        <p class="settings-section-desc">管理本地账号和对话可用的模型</p>
+        <h2 class="settings-section-title">模型与密钥</h2>
+        <p class="settings-section-desc">添加模型供应商，设置 API 密钥和可用模型。</p>
       </div>
       <n-button size="small" @click="editor = { browse: true }">
         <template #icon><Icon name="download" /></template>
@@ -39,7 +39,7 @@
             </p>
           </div>
           <div class="list-row-actions">
-            <n-button size="tiny" @click="test(p)" :loading="testing === p.id">测试连通</n-button>
+            <n-button size="tiny" @click="test(p)" :loading="testing === p.id">测试连接</n-button>
             <n-button size="tiny" @click="editor = { account: p }">编辑</n-button>
             <n-button size="tiny" type="error" quaternary @click="remove(p)">删除</n-button>
             <span

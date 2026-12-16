@@ -7,7 +7,7 @@
       v-if="!memories.length"
       icon="brain"
       title="暂无记忆"
-      description="对 Agent 说「记住……」即可创建。"
+      description="试着对 walle 说「记住，我喜欢简短的回答」。"
     />
     <div v-else class="list-rows">
       <div v-for="m in memories" :key="m.id" class="list-row mem-row">
@@ -16,7 +16,7 @@
           <p class="list-row-title mem-content">{{ m.content }}</p>
           <div class="list-row-sub mem-meta">
             <n-tag size="small" :bordered="false" :type="categoryType(m.category)">{{ m.category }}</n-tag>
-            <span>{{ m.source === 'agent' ? 'Agent 记录' : '手动添加' }} · {{ m.createdAt }}</span>
+            <span>{{ m.source === 'agent' ? 'walle 记录' : '手动添加' }} · {{ m.createdAt }}</span>
           </div>
         </div>
         <div class="list-row-actions">

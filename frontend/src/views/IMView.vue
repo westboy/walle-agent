@@ -6,13 +6,13 @@
   <section class="settings-section">
     <header class="settings-section-head">
       <div class="section-head-row">
-        <h2 class="settings-section-title">消息与远程控制</h2>
+        <h2 class="settings-section-title">飞书与企业微信</h2>
         <n-button type="primary" size="small" @click="openAdd">
           <template #icon><Icon name="plus" /></template>
           添加渠道
         </n-button>
       </div>
-      <p class="settings-section-desc">经 IM 渠道远程下发指令与回推结果 · 密钥存系统 Keychain 不入库 · 启停只切收发，不会删除配置与密钥</p>
+      <p class="settings-section-desc">用飞书远程控制 walle，或将任务结果推送到飞书群和企业微信群。</p>
     </header>
 
     <div class="settings-section-body">
@@ -22,12 +22,13 @@
         v-else-if="!imStore.channels.length"
         icon="radio"
         title="尚未添加消息渠道"
-        description="添加入站渠道可用手机远程操控 walle；添加出站渠道可把任务结果推送到群。"
+        description="飞书支持接收指令和推送结果，企业微信仅支持推送结果。"
       >
         <n-button type="primary" size="small" @click="openAdd">添加渠道</n-button>
       </EmptyState>
 
       <div v-else class="list-rows">
+        <p class="settings-section-desc">密钥保存在系统安全存储中。停用渠道会停止收发消息，保留配置和密钥。</p>
         <div v-for="c in imStore.channels" :key="c.id" class="list-row channel-row">
           <span class="channel-icon" :class="{ off: !c.enabled }" :title="platformLabel(c.platform)">
             <Icon :name="platformIcon(c.platform)" />
@@ -45,7 +46,7 @@
                 :type="c.direction === 'inbound' ? 'success' : 'warning'"
               >
                 <Icon :name="c.direction === 'inbound' ? 'download' : 'send'" />
-                {{ c.direction === 'inbound' ? '接收' : '发送' }}
+                {{ c.direction === 'inbound' ? '接收指令' : '推送结果' }}
               </n-tag>
             </div>
 
@@ -66,7 +67,7 @@
                 <span class="bind-label">配对码</span>
                 <code class="bind-code">{{ c.bindCode || '—' }}</code>
                 <n-button size="tiny" quaternary :loading="resetting === c.id" @click="resetCode(c)">重置</n-button>
-                <span class="bind-hint">在 IM 中发送配对码完成绑定</span>
+                <span class="bind-hint">在飞书中向机器人发送配对码，完成绑定。</span>
               </div>
               <div class="bindings">
                 <div class="bindings-head">
@@ -111,13 +112,13 @@
             <n-radio-button value="wecom">企业微信</n-radio-button>
           </n-radio-group>
         </n-form-item>
-        <n-form-item label="方向">
+        <n-form-item label="用途">
           <n-radio-group v-model:value="form.direction">
-            <n-radio-button value="inbound">接收（长连接）</n-radio-button>
-            <n-radio-button value="outbound">发送（群机器人）</n-radio-button>
+            <n-radio-button value="inbound">接收指令</n-radio-button>
+            <n-radio-button value="outbound">推送结果</n-radio-button>
           </n-radio-group>
           <span v-if="form.platform === 'wecom' && form.direction === 'inbound'" class="field-warn">
-            企微机器人 Webhook 仅支持单向推送，请选择「发送」
+            企业微信仅支持推送结果，请选择「推送结果」。
           </span>
         </n-form-item>
         <n-form-item label="名称">
@@ -226,7 +227,7 @@ async function toggle(c: IMChannel, enabled: boolean) {
 }
 
 async function remove(c: IMChannel) {
-  if (!window.confirm(`删除渠道「${c.name}」？将联动解绑、停监听并清除密钥。`)) return
+  if (!window.confirm(`删除渠道「${c.name}」？删除后将停止收发消息，解除设备绑定并清除密钥。`)) return
   try {
     await imStore.remove(c.id)
   } catch (e: any) {

@@ -9,7 +9,7 @@
     <header class="settings-section-head">
       <div class="section-head-text">
         <h2 class="settings-section-title">插件</h2>
-        <p class="settings-section-desc">plugin.json + 脚本 · 三级作用域 · 创造模式可让 Agent 自动生成</p>
+        <p class="settings-section-desc">插件让 walle 运行脚本来完成任务。只启用你信任的插件。</p>
       </div>
       <n-button size="small" quaternary :loading="reloading" @click="reload">
         <template #icon><Icon name="refresh" /></template>
@@ -31,9 +31,9 @@
               </div>
               <p class="list-row-sub plugin-desc">{{ p.description }}</p>
               <div class="plugin-meta">
-                <span class="meta-item">runtime: {{ p.runtime }}</span>
-                <span class="meta-item">entry: {{ p.entry }}</span>
-                <span v-if="p.author" class="meta-item">author: {{ p.author }}</span>
+                <span class="meta-item">运行环境 {{ p.runtime }}</span>
+                <span class="meta-item">入口文件 {{ p.entry }}</span>
+                <span v-if="p.author" class="meta-item">作者 {{ p.author }}</span>
               </div>
               <p class="plugin-path" :title="p.path">{{ p.path }}</p>
             </div>
@@ -48,7 +48,7 @@
       <EmptyState v-if="!plugins.length" icon="package" title="暂无插件">
         <p>
           在 <code>~/.walle/plugins/&lt;name&gt;/</code> 放置 plugin.json + 脚本，
-          或切换到「创造」运行模式让 Agent 帮你生成。
+          或切换到「创造」工作模式，让 walle 帮你生成插件。
         </p>
       </EmptyState>
     </div>

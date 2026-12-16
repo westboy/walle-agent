@@ -3,19 +3,53 @@
  * 保证任何路由/页面都能打开（与 useTheme 同一模式）。 */
 import { ref } from 'vue'
 
-export type SettingsCategory =
-  | 'general'
-  | 'provider'
-  | 'behavior'
-  | 'skills'
-  | 'plugins'
-  | 'mcp'
-  | 'knowledge'
-  | 'im'
-  | 'usage'
-  | 'memory'
-  | 'presets'
-  | 'trajectory'
+// 设置导航和命令面板共享显示顺序与名称，保留各处直接跳转使用的分类键。
+export const settingsGroups = [
+  {
+    label: '应用',
+    items: [
+      { key: 'general', label: '通用', icon: 'gear', keywords: '主题与字号 外观与对话 浅色 暗色 对话字号 执行过程 折叠 对话标题' },
+      { key: 'trajectory', label: '日志与诊断', icon: 'activity', keywords: '运行记录与日志 数据与诊断 排查 运行轨迹 日志目录' },
+    ],
+  },
+  {
+    label: '模型',
+    items: [
+      { key: 'provider', label: '模型与密钥', icon: 'server', keywords: '模型供应商 账号 API Key 接口地址' },
+      { key: 'behavior', label: '模型偏好', icon: 'sliders', keywords: '长对话压缩与备用模型 上下文压缩 摘要 故障转移 自动切换 智能体行为' },
+      { key: 'usage', label: '用量与费用', icon: 'chart', keywords: 'Token 消耗 统计 用量报表' },
+    ],
+  },
+  {
+    label: '智能体',
+    items: [
+      { key: 'presets', label: '工作模式', icon: 'layers', keywords: '当前对话 运行模式 预设' },
+      { key: 'memory', label: '跨对话记忆', icon: 'brain', keywords: '个人偏好 长期记忆' },
+      { key: 'knowledge', label: '文档知识库', icon: 'book', keywords: '导入文件 PDF 嵌入模型 检索' },
+    ],
+  },
+  {
+    label: '扩展',
+    items: [
+      { key: 'skills', label: '技能', icon: 'zap', keywords: 'Skills 操作指南' },
+      { key: 'plugins', label: '插件', icon: 'package', keywords: 'Plugins 脚本' },
+      { key: 'mcp', label: '外部工具（MCP）', icon: 'plug', keywords: 'MCP 服务器' },
+    ],
+  },
+  {
+    label: '连接',
+    items: [{ key: 'im', label: '飞书与企业微信', icon: 'radio', keywords: '消息与远程控制 推送 通知 群机器人 企微' }],
+  },
+] as const
+
+export const aboutEntry = { key: 'about', label: '关于 walle', icon: 'info', keywords: '当前版本 项目主页' } as const
+
+export const settingsEntries = [
+  ...settingsGroups.flatMap(group => group.items.map(item => ({ ...item, group: group.label }))),
+  { ...aboutEntry, group: '' },
+]
+
+export type SettingsCategory = (typeof settingsEntries)[number]['key']
 
 const visible = ref(false)
 const category = ref<SettingsCategory>('general')

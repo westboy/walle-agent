@@ -8,7 +8,7 @@
   <section class="settings-section">
     <header class="settings-section-head">
       <h2 class="settings-section-title">技能</h2>
-      <p class="settings-section-desc">SKILL.md · 项目级覆盖用户级覆盖内置</p>
+      <p class="settings-section-desc">技能告诉 walle 如何完成特定任务。同名时优先使用项目技能，其次是个人技能和内置技能。</p>
     </header>
     <div class="settings-section-body">
       <div v-for="g in groups" :key="g.key" class="list-rows">

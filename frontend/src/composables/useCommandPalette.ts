@@ -7,6 +7,7 @@ export interface PaletteAction {
   id: string
   label: string
   hint?: string
+  keywords?: string
   group: string
   icon?: string
   run: () => void

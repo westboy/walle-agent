@@ -99,7 +99,7 @@ Windows 的 GUI 构建会自动链接对应架构的 `walle_gui_windows_*.syso`�
 
 **首次使用**
 
-1. 打开 **设置 → 模型供应商**，填写 BaseURL 与 API Key（OpenAI 兼容协议，内置 DeepSeek / GLM / Kimi 等端点模板），测试连通性
+1. 打开 **设置 → 模型与密钥**，填写 BaseURL 与 API Key（OpenAI 兼容协议，内置 DeepSeek / GLM / Kimi 等端点模板），测试连通性
 2. API Key 存入 OS Keychain，数据库只存引用
 3. 侧栏点击 **新会话** 开始对话；输入 `/` 触发技能命令
 
@@ -107,11 +107,11 @@ Windows 的 GUI 构建会自动链接对应架构的 `walle_gui_windows_*.syso`�
 
 **排查执行失败**
 
-展开失败回复的 **技术详情 → 复制诊断信息**，再到 **设置 → 数据与轨迹 → 打开日志目录**。用复制内容里的完整 `run_id` 在 `walle.log` 或解压后的历史归档中查找对应记录。默认日志目录为 `~/.walle/logs/`，设置过 `WALLE_DATA_DIR` 时使用该目录下的 `logs/`。
+展开失败回复的 **技术详情 → 复制诊断信息**，再到 **设置 → 日志与诊断 → 打开日志目录**。用复制内容里的完整 `run_id` 在 `walle.log` 或解压后的历史归档中查找对应记录。默认日志目录为 `~/.walle/logs/`，设置过 `WALLE_DATA_DIR` 时使用该目录下的 `logs/`。
 
 控制台和文件默认使用本地时间与文本格式，异常堆栈逐行显示。控制台简写 Run 和请求编号，文件保留完整标识。需要机器采集时，启动前设置 `WALLE_LOG_FORMAT=json`，文件改为 UTC 时间的逐行 JSON，控制台仍为文本。恢复默认可用 `WALLE_LOG_FORMAT=text`。切换格式后，非空的原日志会先归档。
 
-默认记录 INFO 及以上级别。打开 **设置 → 数据与轨迹 → 应用日志级别** 可在 DEBUG、INFO、WARN、ERROR 间即时切换，仅限本次运行。排查启动问题可设置 `WALLE_LOG_LEVEL=debug`。使用 `WALLE_LOG_FILE=0` 可关闭文件输出。运行轨迹开关独立控制，重启后生效。详见[执行故障诊断](docs/logging-design.md)。
+默认记录 INFO 及以上级别。打开 **设置 → 日志与诊断 → 应用日志级别** 可在 DEBUG、INFO、WARN、ERROR 间即时切换，仅限本次运行。排查启动问题可设置 `WALLE_LOG_LEVEL=debug`。使用 `WALLE_LOG_FILE=0` 可关闭文件输出。运行轨迹开关独立控制，重启后生效。详见[执行故障诊断](docs/logging-design.md)。
 
 会话绑定的目录用于文件工具和右侧审阅。当前 Skills、Hooks 与插件的项目级加载位置仍是应用全局工作区的 `.agent/`，全局工作区默认取用户主目录，可用 `WALLE_WORKSPACE` 指定。切换会话目录不会自动加载该目录的可执行扩展。
 

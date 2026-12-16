@@ -104,9 +104,9 @@ const filtered = computed(() => {
   const q = query.value.trim().toLowerCase()
   const actions = [...fileActions.value, ...props.actions]
   if (!q) return props.actions
-  return actions.filter(
-    (a) => a.label.toLowerCase().includes(q) || (a.hint ?? '').toLowerCase().includes(q),
-  )
+  return actions.filter(a => a.label.toLowerCase().includes(q)
+    || a.hint?.toLowerCase().includes(q)
+    || a.keywords?.toLowerCase().includes(q))
 })
 
 // 保持声明顺序分组（会话在前、命令在后），空组不占位

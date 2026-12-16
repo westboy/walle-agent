@@ -4,8 +4,8 @@
     <header class="settings-section-head">
       <div class="usage-head-row">
         <div class="usage-head-text">
-          <h2 class="settings-section-title">用量报表</h2>
-          <p class="settings-section-desc">按日期区间查看 Token 用量与费用估算（价格为写入时快照）</p>
+          <h2 class="settings-section-title">用量与费用</h2>
+          <p class="settings-section-desc">按日期查看各模型的 Token 用量。费用按调用时的价格估算。</p>
         </div>
         <div class="range-picker">
           <n-date-picker v-model:value="fromTs" type="date" size="small" placeholder="开始日期" />

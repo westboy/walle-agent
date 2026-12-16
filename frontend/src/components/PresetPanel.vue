@@ -1,15 +1,15 @@
-/* PresetPanel：展示程序内置运行模式，用户只为当前对话选择。 */
+/* PresetPanel：展示程序内置工作模式，用户只为当前对话选择。 */
 <template>
   <div class="preset-panel">
-    <p v-if="!convStore.activeId" class="hint">打开对话后可选择运行模式。</p>
+    <p v-if="!convStore.activeId" class="hint">打开对话后可选择工作模式。</p>
     <p v-if="legacyActive" class="legacy-notice">
-      当前对话使用旧版预设「{{ legacyActive.name }}」，建议切换到内置运行模式。
+      当前对话使用旧版预设「{{ legacyActive.name }}」，建议切换到内置工作模式。
     </p>
     <div v-if="loadError" class="load-error" role="alert">
       <span>{{ loadError }}</span>
       <n-button size="tiny" quaternary @click="load">重试</n-button>
     </div>
-    <p v-else-if="loading" class="loading">正在加载运行模式…</p>
+    <p v-else-if="loading" class="loading">正在加载工作模式…</p>
     <div v-else-if="selectablePresets.length" class="preset-grid">
       <article
         v-for="preset in selectablePresets"
@@ -41,7 +41,7 @@
         </div>
       </article>
     </div>
-    <p v-else class="empty">暂无可用运行模式。</p>
+    <p v-else class="empty">暂无可用工作模式。</p>
   </div>
 </template>
 
@@ -75,7 +75,7 @@ async function load() {
   try {
     presets.value = await ConfigService.ListPresets()
   } catch (error) {
-    loadError.value = `读取运行模式失败：${error instanceof Error ? error.message : String(error)}`
+    loadError.value = `读取工作模式失败：${error instanceof Error ? error.message : String(error)}`
   } finally {
     loading.value = false
   }
@@ -88,7 +88,7 @@ async function applyPreset(preset: PresetDTO) {
     await convStore.setConversationPreset(preset.id)
     message.success(`已应用「${preset.name}」`)
   } catch (error) {
-    message.error(`应用运行模式失败：${error instanceof Error ? error.message : String(error)}`)
+    message.error(`应用工作模式失败：${error instanceof Error ? error.message : String(error)}`)
   } finally {
     applyingPresetId.value = ''
   }

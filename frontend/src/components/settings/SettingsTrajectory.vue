@@ -1,15 +1,15 @@
 <template>
   <section class="settings-section">
     <header class="settings-section-head">
-      <h2 class="settings-section-title">数据与诊断</h2>
-      <p class="settings-section-desc">管理本机的执行轨迹和应用日志</p>
+      <h2 class="settings-section-title">日志与诊断</h2>
+      <p class="settings-section-desc">记录任务执行过程，查看日志以排查问题。</p>
     </header>
     <div class="settings-section-body">
       <div class="list-rows">
         <div class="list-row">
           <div class="list-row-main">
             <div class="list-row-title" id="trajectory-label">运行轨迹记录</div>
-            <div class="list-row-sub">记录可回放的执行事件。更改后重启生效。</div>
+            <div class="list-row-sub">开启后可回放执行步骤。更改后重启 walle 生效。</div>
           </div>
           <n-button v-if="trajectoryFailed" size="small" @click="loadTrajectory">重试</n-button>
           <n-switch

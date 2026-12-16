@@ -6,8 +6,8 @@
   <section class="settings-section">
     <header class="settings-section-head">
       <div class="head-main">
-        <h2 class="settings-section-title">MCP 服务器</h2>
-        <p class="settings-section-desc">连接 MCP 服务器，为智能体扩展外部工具能力</p>
+        <h2 class="settings-section-title">外部工具（MCP）</h2>
+        <p class="settings-section-desc">连接 MCP 服务器，让 walle 使用外部工具。</p>
       </div>
       <div class="head-actions">
         <n-button size="small" @click="showImport = true">
@@ -51,7 +51,7 @@
         v-else
         icon="plug"
         title="尚未添加 MCP 服务器"
-        description="可从发现目录一键添加社区常用服务器，或粘贴 Claude Desktop 的 mcpServers 配置导入。"
+        description="从下方选择常用服务器，也可以手动添加或导入 Claude Desktop 配置。"
       />
 
       <div class="list-rows">

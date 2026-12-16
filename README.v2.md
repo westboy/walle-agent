@@ -86,7 +86,7 @@ wails3 dev -config build/config.yml
 
 ### 2. 配置模型
 
-1. 打开 **设置 → 模型供应商**。
+1. 打开 **设置 → 模型与密钥**。
 2. 填写 BaseURL 与 API Key，选择 OpenAI 兼容协议；内置 DeepSeek、GLM、Kimi 等端点模板。
 3. 测试连通性后保存。
 4. 点击 **新会话** 开始对话，输入 `/` 可触发技能命令。
@@ -248,7 +248,7 @@ wails3 generate bindings -ts -d frontend/bindings ./...
 ## 故障诊断
 
 1. 展开失败回复的 **技术详情 → 复制诊断信息**。
-2. 打开 **设置 → 数据与轨迹 → 打开日志目录**。
+2. 打开 **设置 → 日志与诊断 → 打开日志目录**。
 3. 使用完整 `run_id` 搜索 `walle.log` 或解压后的历史归档。
 
 默认日志目录为 `~/.walle/logs/`；设置 `WALLE_DATA_DIR` 后使用该目录下的 `logs/`。默认记录 INFO 及以上级别，可通过 `WALLE_LOG_LEVEL=debug` 排查启动问题；`WALLE_LOG_FILE=0` 可关闭文件输出。需要机器采集时设置 `WALLE_LOG_FORMAT=json`。

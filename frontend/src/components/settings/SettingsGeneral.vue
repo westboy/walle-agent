@@ -1,16 +1,16 @@
-/* SettingsGeneral：通用设置节（外观/主题）。
+/* SettingsGeneral：外观与对话偏好。
  * 主题三选经 useTheme 的模块级 mode 直接绑定，切换由 watch 统一应用。 */
 <template>
   <section class="settings-section">
     <header class="settings-section-head">
       <h2 class="settings-section-title">通用</h2>
-      <p class="settings-section-desc">外观与对话偏好</p>
+      <p class="settings-section-desc">调整主题、对话字号、执行过程的显示方式和自动标题。</p>
     </header>
     <div class="settings-section-body">
       <div class="list-row">
         <div class="list-row-main">
           <div class="list-row-title">主题</div>
-          <div class="list-row-sub">跟随系统或手动指定浅色 / 暗色</div>
+          <div class="list-row-sub">选择「跟随系统」后，主题会随系统切换。</div>
         </div>
         <n-radio-group v-model:value="themeMode" size="small">
           <n-radio-button value="system">跟随系统</n-radio-button>
@@ -20,19 +20,19 @@
       </div>
       <div class="list-row">
         <div class="list-row-main">
-          <div class="list-row-title">执行块折叠</div>
-          <div class="list-row-sub">运行中默认展示方式，完成后仍默认折叠</div>
+          <div class="list-row-title">执行过程</div>
+          <div class="list-row-sub">选择任务进行时展开哪些步骤。完成后自动折叠。</div>
         </div>
         <n-radio-group :value="configStore.executionCollapseMode" size="small" @update:value="setCollapseMode">
           <n-radio-button value="collapsed">默认折叠</n-radio-button>
-          <n-radio-button value="active">跟随活动</n-radio-button>
+          <n-radio-button value="active">仅展开当前步骤</n-radio-button>
           <n-radio-button value="expanded">全部展开</n-radio-button>
         </n-radio-group>
       </div>
       <div class="list-row">
         <div class="list-row-main">
           <div class="list-row-title" id="chat-font-size-label">对话字号</div>
-          <div class="list-row-sub" id="chat-font-size-info">只调整消息、回答和输入文字；侧栏、文件与产物预览保持原字号。</div>
+          <div class="list-row-sub" id="chat-font-size-info">调整消息、回答和输入框的字号。侧栏和文件预览保持原样。</div>
         </div>
         <n-radio-group :value="configStore.chatFontSize" :disabled="savingFontSize" size="small"
           aria-labelledby="chat-font-size-label" aria-describedby="chat-font-size-info" @update:value="setFontSize">
@@ -54,7 +54,7 @@
       <div class="list-row">
         <div class="list-row-main">
           <div class="list-row-title" id="ai-title-label">AI 生成对话标题</div>
-          <div class="list-row-sub" id="ai-title-info">新对话首次回复后，用本轮模型概括提问和回答。会额外消耗少量 Token，手动标题保持不变。</div>
+          <div class="list-row-sub" id="ai-title-info">首次回复后自动生成标题，会额外消耗少量 Token。手动设置的标题保持不变。</div>
         </div>
         <n-switch :value="configStore.aiTitle" :loading="savingTitle" aria-labelledby="ai-title-label"
           aria-describedby="ai-title-info" @update:value="setTitleMode" />
