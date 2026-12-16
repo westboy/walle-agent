@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 
 	"walle-agent/internal/storage"
@@ -18,6 +19,16 @@ var (
 	ErrInvalidWorkspaceMode = errors.New("invalid conversation workspace mode")
 	// ErrWorkspaceUnbound 表示会话未绑定本地目录。
 	ErrWorkspaceUnbound = errors.New("conversation workspace is not bound")
+	// ErrWorkspaceRootNotFound 表示附加根不存在或不属于当前会话。
+	ErrWorkspaceRootNotFound = errors.New("附加工作区不存在")
+	// ErrWorkspaceRootRevoked 表示附加根已被撤销。
+	ErrWorkspaceRootRevoked = errors.New("附加工作区已撤销")
+	// ErrWorkspaceRootInvalid 表示附加根目录身份已失效。
+	ErrWorkspaceRootInvalid = errors.New("附加工作区目录已失效")
+	// ErrWorkspaceRootReadOnly 表示附加根不允许写入。
+	ErrWorkspaceRootReadOnly = errors.New("附加工作区为只读")
+	// ErrWorkspaceRootSourceDenied 表示当前执行来源不能使用附加根。
+	ErrWorkspaceRootSourceDenied = errors.New("当前执行来源不能使用附加工作区")
 	// ErrEmptyProjectName 表示项目显示名为空。
 	ErrEmptyProjectName = errors.New("project name is required")
 )
@@ -28,6 +39,20 @@ type EffectiveWorkspace struct {
 	ProjectID      string
 	Mode           string
 	Path           string
+}
+
+// RootKind 区分会话主工作区与显式只读附加工作区。
+type RootKind string
+
+const (
+	RootPrimary    RootKind = "primary"
+	RootAdditional RootKind = "additional"
+)
+
+// ResolvedRoot 是已通过目录身份复核的当前会话根。
+type ResolvedRoot struct {
+	ID, ConversationID, ProjectID, Path, DisplayName, Source string
+	Kind                                                     RootKind
 }
 
 // Manager 编排项目登记、会话绑定和目录校验。
@@ -50,7 +75,7 @@ func CanonicalizeDirectory(path string) (string, string, error) {
 	if err != nil {
 		return "", "", fmt.Errorf("resolve workspace path: %w", err)
 	}
-	canonical, err := filepath.EvalSymlinks(abs)
+	canonical, err := resolveFinalPath(abs)
 	if err != nil {
 		return "", "", fmt.Errorf("resolve workspace symlinks: %w", err)
 	}
@@ -142,12 +167,23 @@ func (m *Manager) BindConversationWorkspace(ctx context.Context, conversationID,
 // Resolver 按会话持久状态解析有效根。
 type Resolver struct {
 	conversations *storage.ConversationRepo
+	projects      *storage.ProjectRepo
 	defaultRoot   string
+	roots         *storage.WorkspaceRootRepo
 }
 
-// NewResolver 创建会话根解析器。
-func NewResolver(conversations *storage.ConversationRepo, defaultRoot string) *Resolver {
-	return &Resolver{conversations: conversations, defaultRoot: defaultRoot}
+// NewResolver 创建会话根解析器；可选仓储用于显式只读附加根。
+func NewResolver(conversations *storage.ConversationRepo, defaultRoot string, roots ...*storage.WorkspaceRootRepo) *Resolver {
+	resolver := &Resolver{conversations: conversations, defaultRoot: defaultRoot}
+	if len(roots) > 0 {
+		resolver.roots = roots[0]
+	}
+	return resolver
+}
+
+// NewResolverWithProjects 同时注入项目状态，用于附加根拒绝已关闭项目。
+func NewResolverWithProjects(conversations *storage.ConversationRepo, projects *storage.ProjectRepo, defaultRoot string, roots *storage.WorkspaceRootRepo) *Resolver {
+	return &Resolver{conversations: conversations, projects: projects, defaultRoot: defaultRoot, roots: roots}
 }
 
 // Resolve 返回会话有效根；未绑定会话返回空 Path，失效目录不会回退。
@@ -177,4 +213,212 @@ func (r *Resolver) Resolve(ctx context.Context, conversationID string) (Effectiv
 	default:
 		return EffectiveWorkspace{}, fmt.Errorf("%w: %q", ErrInvalidWorkspaceMode, conversation.WorkspaceMode)
 	}
+}
+
+// ResolveRoot 按主根或附加根 ID 返回已复核目录。
+func (r *Resolver) ResolveRoot(ctx context.Context, conversationID, rootID string) (ResolvedRoot, error) {
+	root, resolved, err := r.OpenRoot(ctx, conversationID, rootID)
+	if root != nil {
+		_ = root.Close()
+	}
+	return resolved, err
+}
+
+// OpenRoot 返回完成身份复核的根句柄，调用者负责关闭。
+func (r *Resolver) OpenRoot(ctx context.Context, conversationID, rootID string) (*os.Root, ResolvedRoot, error) {
+	if rootID == "" || rootID == string(RootPrimary) {
+		primary, err := r.Resolve(ctx, conversationID)
+		if err != nil {
+			return nil, ResolvedRoot{}, err
+		}
+		if primary.Mode == storage.WorkspaceUnbound || primary.Path == "" {
+			return nil, ResolvedRoot{}, ErrWorkspaceUnbound
+		}
+		root, err := os.OpenRoot(primary.Path)
+		if err != nil {
+			return nil, ResolvedRoot{}, err
+		}
+		info, err := root.Stat(".")
+		if err != nil || !info.IsDir() {
+			_ = root.Close()
+			return nil, ResolvedRoot{}, ErrWorkspaceRootInvalid
+		}
+		return root, ResolvedRoot{ID: string(RootPrimary), ConversationID: primary.ConversationID, ProjectID: primary.ProjectID,
+			Path: primary.Path, DisplayName: "主工作区", Source: "primary", Kind: RootPrimary}, nil
+	}
+	if r.roots == nil {
+		return nil, ResolvedRoot{}, ErrWorkspaceRootNotFound
+	}
+	stored, err := r.roots.Get(ctx, conversationID, rootID)
+	if err != nil {
+		if errors.Is(err, storage.ErrNotFound) {
+			return nil, ResolvedRoot{}, ErrWorkspaceRootNotFound
+		}
+		return nil, ResolvedRoot{}, err
+	}
+	if stored.Status == storage.WorkspaceRootRevoked {
+		return nil, ResolvedRoot{}, ErrWorkspaceRootRevoked
+	}
+	if stored.Status == storage.WorkspaceRootInvalid {
+		return nil, ResolvedRoot{}, ErrWorkspaceRootInvalid
+	}
+	primary, err := r.Resolve(ctx, conversationID)
+	if err != nil {
+		return nil, ResolvedRoot{}, err
+	}
+	if primary.Mode == storage.WorkspaceUnbound || primary.Path == "" {
+		return nil, ResolvedRoot{}, ErrWorkspaceUnbound
+	}
+	if err := r.checkProjectOpen(ctx, primary.ProjectID); err != nil {
+		return nil, ResolvedRoot{}, err
+	}
+	canonical, key, err := CanonicalizeDirectory(stored.Path)
+	if err != nil || key != stored.PathKey {
+		_ = r.roots.MarkInvalid(ctx, conversationID, stored.ID)
+		return nil, ResolvedRoot{}, ErrWorkspaceRootInvalid
+	}
+	root, err := os.OpenRoot(canonical)
+	if err != nil {
+		_ = r.roots.MarkInvalid(ctx, conversationID, stored.ID)
+		return nil, ResolvedRoot{}, ErrWorkspaceRootInvalid
+	}
+	identity, err := directoryIdentityFromRoot(root)
+	if err != nil || identity != stored.Identity {
+		_ = root.Close()
+		_ = r.roots.MarkInvalid(ctx, conversationID, stored.ID)
+		return nil, ResolvedRoot{}, ErrWorkspaceRootInvalid
+	}
+	return root, ResolvedRoot{ID: stored.ID, ConversationID: stored.ConversationID, ProjectID: primary.ProjectID,
+		Path: canonical, DisplayName: stored.DisplayName, Source: stored.Source, Kind: RootAdditional}, nil
+}
+
+// ResolveAbsolutePath 在显式附加根中定位绝对路径并返回根内相对路径。
+func (r *Resolver) ResolveAbsolutePath(ctx context.Context, conversationID, path string) (ResolvedRoot, string, error) {
+	if r.roots == nil || !filepath.IsAbs(path) {
+		return ResolvedRoot{}, "", ErrWorkspaceRootNotFound
+	}
+	roots, err := r.ListRoots(ctx, conversationID)
+	if err != nil {
+		return ResolvedRoot{}, "", err
+	}
+	sort.SliceStable(roots, func(i, j int) bool { return len(roots[i].Path) > len(roots[j].Path) })
+	absolute := filepath.Clean(path)
+	for _, root := range roots {
+		if root.Kind != RootAdditional {
+			continue
+		}
+		relative, err := filepath.Rel(root.Path, absolute)
+		if err == nil && filepath.IsLocal(relative) {
+			return root, relative, nil
+		}
+	}
+	return ResolvedRoot{}, "", ErrWorkspaceRootNotFound
+}
+
+// ListRoots 返回主根及当前可用的只读附加根。
+func (r *Resolver) ListRoots(ctx context.Context, conversationID string) ([]ResolvedRoot, error) {
+	roots := make([]ResolvedRoot, 0)
+	primary, err := r.ResolveRoot(ctx, conversationID, string(RootPrimary))
+	if err != nil {
+		return nil, err
+	}
+	if err := r.checkProjectOpen(ctx, primary.ProjectID); err != nil {
+		return nil, err
+	}
+	roots = append(roots, primary)
+	if r.roots == nil {
+		return roots, nil
+	}
+	stored, err := r.roots.ListActive(ctx, conversationID)
+	if err != nil {
+		return nil, err
+	}
+	for _, root := range stored {
+		validated, err := r.ResolveRoot(ctx, conversationID, root.ID)
+		if err != nil {
+			if errors.Is(err, ErrWorkspaceRootInvalid) {
+				continue
+			}
+			return nil, err
+		}
+		roots = append(roots, validated)
+	}
+	return roots, nil
+}
+
+// AddRoot 在用户显式操作后登记真实目录为只读附加根。
+func (r *Resolver) AddRoot(ctx context.Context, conversationID, path, source string) (*storage.WorkspaceRoot, error) {
+	primary, err := r.ResolveRoot(ctx, conversationID, string(RootPrimary))
+	if err != nil {
+		return nil, err
+	}
+	if err := r.checkProjectOpen(ctx, primary.ProjectID); err != nil {
+		return nil, err
+	}
+	if source == "" {
+		source = storage.WorkspaceRootManual
+		if info, err := os.Lstat(path); err == nil && info.Mode()&os.ModeSymlink != 0 {
+			source = storage.WorkspaceRootSymlink
+		}
+	}
+	if source != storage.WorkspaceRootManual && source != storage.WorkspaceRootSymlink {
+		return nil, fmt.Errorf("无效的附加根来源")
+	}
+	if r.roots == nil {
+		return nil, ErrWorkspaceRootNotFound
+	}
+	canonical, key, err := CanonicalizeDirectory(path)
+	if err != nil {
+		return nil, err
+	}
+	handle, err := os.OpenRoot(canonical)
+	if err != nil {
+		return nil, err
+	}
+	identity, identityErr := directoryIdentityFromRoot(handle)
+	_ = handle.Close()
+	if identityErr != nil {
+		return nil, identityErr
+	}
+	displayName := filepath.Base(canonical)
+	if displayName == "." || displayName == string(filepath.Separator) || displayName == "" {
+		displayName = canonical
+	}
+	root := &storage.WorkspaceRoot{ConversationID: conversationID, Path: canonical, PathKey: key,
+		DisplayName: displayName, Source: source, Status: storage.WorkspaceRootActive, Identity: identity}
+	if err := r.roots.Add(ctx, root); err != nil {
+		return nil, err
+	}
+	return root, nil
+}
+
+// RevokeRoot 撤销当前会话显式添加的只读附加根。
+func (r *Resolver) RevokeRoot(ctx context.Context, conversationID, rootID string) error {
+	if r.roots == nil {
+		return ErrWorkspaceRootNotFound
+	}
+	return r.roots.Revoke(ctx, conversationID, rootID)
+}
+
+func (r *Resolver) checkProjectOpen(ctx context.Context, projectID string) error {
+	if r.projects == nil || projectID == "" {
+		return nil
+	}
+	project, err := r.projects.Get(ctx, projectID)
+	if err != nil {
+		return err
+	}
+	if project.Closed {
+		return storage.ErrProjectClosed
+	}
+	return nil
+}
+
+func directoryIdentityFromRoot(root *os.Root) (string, error) {
+	file, err := root.Open(".")
+	if err != nil {
+		return "", err
+	}
+	defer file.Close()
+	return directoryIdentityFromFile(file)
 }

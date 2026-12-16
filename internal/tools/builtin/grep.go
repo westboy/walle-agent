@@ -17,7 +17,7 @@ import (
 
 type grepInput struct {
 	Pattern string `json:"pattern" jsonschema_description:"正则表达式（Go regexp 语法）"`
-	Path    string `json:"path" jsonschema_description:"搜索范围（默认工作区；项目外绝对路径需要本轮完全访问授权）"`
+	Path    string `json:"path" jsonschema_description:"搜索范围（默认主工作区；已授权只读附加工作区可使用绝对路径，其他项目外路径需要完全访问）"`
 	Glob    string `json:"glob" jsonschema_description:"文件名过滤（如 *.go），可选"`
 }
 

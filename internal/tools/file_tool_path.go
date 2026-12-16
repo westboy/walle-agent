@@ -9,15 +9,19 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+
+	"walle-agent/internal/storage"
+	workspacepkg "walle-agent/internal/workspace"
 )
 
 // FileToolPath 把文件操作限定为相对于已经打开的目录句柄。
 type FileToolPath struct {
-	Root       *os.Root
-	Relative   string
-	fullAccess bool
-	hostPath   bool
-	close      func()
+	Root             *os.Root
+	Relative         string
+	fullAccess       bool
+	hostPath         bool
+	additionalRootID string
+	close            func()
 }
 
 // OpenFileToolPath 解读现有工作区路径，或在已准入的完全访问调用中解读显式宿主路径。
@@ -26,15 +30,38 @@ func OpenFileToolPath(ctx context.Context, toolName, fallback, path string) (*Fi
 	if err != nil {
 		return nil, err
 	}
-	if !fullAccess || !filepath.IsAbs(path) {
-		if fullAccess && !filepath.IsLocal(path) {
+	if !fullAccess {
+		root, rel, primaryErr := OpenWorkspacePath(ctx, fallback, path)
+		if primaryErr == nil {
+			return &FileToolPath{Root: root, Relative: rel, close: closeFileToolHandle(ctx, root, false)}, nil
+		}
+		rc, _ := RunContextFrom(ctx)
+		if filepath.IsAbs(path) && rc != nil && rc.AdditionalRoots != nil {
+			resolved, relative, resolveErr := rc.AdditionalRoots.ResolveAbsolutePath(ctx, rc.ConversationID, path)
+			if resolveErr != nil {
+				return nil, fmt.Errorf("%w: %w", ErrOperationScope, resolveErr)
+			}
+			additionalRoot, opened, err := rc.AdditionalRoots.OpenRoot(ctx, rc.ConversationID, resolved.ID)
+			if err != nil {
+				return nil, fmt.Errorf("打开附加工作区: %w", err)
+			}
+			return &FileToolPath{Root: additionalRoot, Relative: relative, additionalRootID: opened.ID,
+				close: closeFileToolHandle(ctx, additionalRoot, false)}, nil
+		}
+		if filepath.IsAbs(path) && rc != nil && rc.Source != "" && rc.Source != storage.RunSourceChat {
+			return nil, fmt.Errorf("%w: %w", ErrOperationScope, workspacepkg.ErrWorkspaceRootSourceDenied)
+		}
+		return nil, primaryErr
+	}
+	if !filepath.IsAbs(path) {
+		if !filepath.IsLocal(path) {
 			return nil, fmt.Errorf("项目外目标需要显式绝对路径")
 		}
 		root, rel, err := OpenWorkspacePath(ctx, fallback, path)
 		if err != nil {
 			return nil, err
 		}
-		return &FileToolPath{Root: root, Relative: rel, fullAccess: fullAccess, close: closeFileToolHandle(ctx, root, fullAccess)}, nil
+		return &FileToolPath{Root: root, Relative: rel, fullAccess: true, close: closeFileToolHandle(ctx, root, true)}, nil
 	}
 	path = filepath.Clean(path)
 	if !regularHostPath(path) {
@@ -71,11 +98,17 @@ func (p *FileToolPath) Close() { p.close() }
 
 // DisplayPath 显示工具结果所使用的工作区相对路径或宿主绝对路径。
 func (p *FileToolPath) DisplayPath(rel string) string {
+	if p.additionalRootID != "" {
+		return "additional://" + p.additionalRootID + "/" + filepath.ToSlash(rel)
+	}
 	if p.hostPath {
 		rel = filepath.Join(p.Root.Name(), rel)
 	}
 	return filepath.ToSlash(rel)
 }
+
+// IsAdditionalRoot 表示当前路径来自显式只读附加工作区。
+func (p *FileToolPath) IsAdditionalRoot() bool { return p.additionalRootID != "" }
 
 // TrackHandle 在完全访问撤回或到期时关闭已打开的文件。
 func (p *FileToolPath) TrackHandle(ctx context.Context, file *os.File) func() {

@@ -224,7 +224,7 @@ async function load(keepDetails = false): Promise<void> {
   }
 }
 
-function openFile(path: string): void { workspaceStore.openFile(path) }
+function openFile(path: string): void { workspaceStore.openPrimaryFile(path) }
 function openArtifact(artifactId: string, version: number, title: string, type: string): void {
   workspaceStore.openArtifact(artifactId, version, title, type)
 }

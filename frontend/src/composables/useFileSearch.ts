@@ -19,7 +19,12 @@ export function useFileSearch(query: Ref<string>) {
     const keyword = String(value ?? '').trim()
     const conversationId = conversationStore.activeId
     const conversation = conversationStore.conversations.find((item) => item.id === conversationId)
+    const rootID = fileStore.activeRootId
     const currentRequest = ++requestId
+    results.value = []
+    truncated.value = false
+    stopReason.value = ''
+    error.value = ''
     if (!keyword || !conversationId || conversation?.workspaceMode === 'unbound' || conversation?.workspaceError) {
       results.value = []
       loading.value = false
@@ -32,8 +37,10 @@ export function useFileSearch(query: Ref<string>) {
     loading.value = true
     timer = setTimeout(async () => {
       try {
-        const result = await FileService.SearchFiles(conversationId, keyword)
-        if (currentRequest === requestId && conversationId === conversationStore.activeId) {
+        const result = rootID === 'primary'
+          ? await FileService.SearchFiles(conversationId, keyword)
+          : await FileService.SearchFilesAtRoot(conversationId, rootID, keyword)
+        if (currentRequest === requestId && conversationId === conversationStore.activeId && rootID === fileStore.activeRootId) {
           results.value = result?.entries ?? []
           truncated.value = result?.truncated ?? false
           stopReason.value = result?.stopReason ?? ''

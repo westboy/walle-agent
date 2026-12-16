@@ -15,11 +15,20 @@ import { Call as $Call, CancellablePromise as $CancellablePromise, Create as $Cr
 import * as $models from "./models.js";
 
 /**
+ * AddWorkspaceRoot 为用户显式选择的真实目录登记只读附加根。
+ */
+export function AddWorkspaceRoot(conversationID: string, path: string): $CancellablePromise<$models.WorkspaceRootDTO | null> {
+    return $Call.ByID(779736605, conversationID, path).then(($result: any) => {
+        return $$createType1($result);
+    });
+}
+
+/**
  * BindConversationWorkspace 为未绑定会话显式选择工作目录。
  */
 export function BindConversationWorkspace(conversationID: string, path: string): $CancellablePromise<$models.ConversationDTO | null> {
     return $Call.ByID(1436306626, conversationID, path).then(($result: any) => {
-        return $$createType1($result);
+        return $$createType3($result);
     });
 }
 
@@ -35,7 +44,7 @@ export function CloseProject(projectID: string): $CancellablePromise<void> {
  */
 export function CreateProjectConversation(projectID: string, modelRef: string, presetID: string): $CancellablePromise<$models.ConversationDTO | null> {
     return $Call.ByID(2543906417, projectID, modelRef, presetID).then(($result: any) => {
-        return $$createType1($result);
+        return $$createType3($result);
     });
 }
 
@@ -44,7 +53,16 @@ export function CreateProjectConversation(projectID: string, modelRef: string, p
  */
 export function ListProjects(includeClosed: boolean): $CancellablePromise<$models.ProjectDTO[]> {
     return $Call.ByID(1551909463, includeClosed).then(($result: any) => {
-        return $$createType3($result);
+        return $$createType5($result);
+    });
+}
+
+/**
+ * ListWorkspaceRoots 返回主工作区和当前可用的只读附加根。
+ */
+export function ListWorkspaceRoots(conversationID: string): $CancellablePromise<$models.WorkspaceRootDTO[]> {
+    return $Call.ByID(2798643171, conversationID).then(($result: any) => {
+        return $$createType6($result);
     });
 }
 
@@ -53,7 +71,7 @@ export function ListProjects(includeClosed: boolean): $CancellablePromise<$model
  */
 export function OpenProject(path: string): $CancellablePromise<$models.ProjectDTO | null> {
     return $Call.ByID(3484436478, path).then(($result: any) => {
-        return $$createType4($result);
+        return $$createType7($result);
     });
 }
 
@@ -64,9 +82,19 @@ export function RenameProject(projectID: string, name: string): $CancellableProm
     return $Call.ByID(2541993092, projectID, name);
 }
 
+/**
+ * RevokeWorkspaceRoot 撤销当前会话的只读附加根。
+ */
+export function RevokeWorkspaceRoot(conversationID: string, rootID: string): $CancellablePromise<void> {
+    return $Call.ByID(472861260, conversationID, rootID);
+}
+
 // Private type creation functions
-const $$createType0 = $models.ConversationDTO.createFrom;
+const $$createType0 = $models.WorkspaceRootDTO.createFrom;
 const $$createType1 = $Create.Nullable($$createType0);
-const $$createType2 = $models.ProjectDTO.createFrom;
-const $$createType3 = $Create.Array($$createType2);
-const $$createType4 = $Create.Nullable($$createType2);
+const $$createType2 = $models.ConversationDTO.createFrom;
+const $$createType3 = $Create.Nullable($$createType2);
+const $$createType4 = $models.ProjectDTO.createFrom;
+const $$createType5 = $Create.Array($$createType4);
+const $$createType6 = $Create.Array($$createType0);
+const $$createType7 = $Create.Nullable($$createType4);

@@ -6,10 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
 	"walle-agent/internal/gitdiff"
+	workspacepkg "walle-agent/internal/workspace"
 
 	"github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/compose"
@@ -17,12 +20,19 @@ import (
 	"go.uber.org/zap"
 )
 
+// AdditionalRootResolver 在普通聊天中解析用户显式授权的只读附加根。
+type AdditionalRootResolver interface {
+	ResolveAbsolutePath(context.Context, string, string) (workspacepkg.ResolvedRoot, string, error)
+	OpenRoot(context.Context, string, string) (*os.Root, workspacepkg.ResolvedRoot, error)
+}
+
 // RunContext 携带一次 Run 的上下文，供守卫工具做审批判定。
 type RunContext struct {
 	Writes *gitdiff.WriteHistory
 	// Logger 已绑定本次执行身份，完全访问不记录工具细节。
 	Logger                     *zap.Logger
 	ConversationID             string
+	Source                     string
 	ProjectID                  string
 	RunID                      string
 	MessageID                  string
@@ -31,6 +41,7 @@ type RunContext struct {
 	Workspace                  string
 	WorkspaceMode              string
 	WorkspaceBound             bool
+	AdditionalRoots            AdditionalRootResolver
 	ToolCeilings               map[string]ToolCeiling
 	ValidateWorkspace          func(context.Context) error
 	InvokeTool                 func(context.Context, string, string) (string, error)
@@ -234,6 +245,26 @@ func executeGuarded(ctx context.Context, e Entry, argsJSON string, preHook PreTo
 			}
 		}
 		return invokeJournaledTool(callCtx, rc, e, argsJSON, validate)
+	}
+
+	if e.Name == "file_write" && rc.AdditionalRoots != nil {
+		var in struct{ Path string }
+		if json.Unmarshal([]byte(argsJSON), &in) == nil && filepath.IsAbs(in.Path) {
+			primaryContains := false
+			if primary, ok := WorkspaceFrom(ctx, ""); ok {
+				_, primaryErr := ResolvePath(primary, in.Path)
+				primaryContains = primaryErr == nil
+			}
+			if !primaryContains {
+				_, _, resolveErr := rc.AdditionalRoots.ResolveAbsolutePath(ctx, rc.ConversationID, in.Path)
+				if resolveErr == nil {
+					return reject(fmt.Errorf("%w: %w，请改用单轮完全访问", ErrOperationScope, workspacepkg.ErrWorkspaceRootReadOnly))
+				}
+				if !errors.Is(resolveErr, workspacepkg.ErrWorkspaceRootNotFound) {
+					return reject(fmt.Errorf("%w: %w", ErrOperationScope, resolveErr))
+				}
+			}
+		}
 	}
 
 	if preHook != nil {

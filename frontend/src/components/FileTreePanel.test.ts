@@ -2,10 +2,14 @@ import { createSSRApp, h } from 'vue'
 import { renderToString } from 'vue/server-renderer'
 import { describe, expect, it, vi } from 'vitest'
 import FileTreePanel from './FileTreePanel.vue'
+import type { FileTreeRow } from '@/stores/file'
 
 const state = vi.hoisted(() => ({
   currentFile: { path: '', content: '', totalSize: 20, truncated: false },
-  directories: { '': [] }, visibleRows: [], scopeKey: 'c:project',
+  directories: { '': [] }, directoryListings: {}, visibleRows: [] as FileTreeRow[], scopeKey: 'c:project',
+  roots: [{ id: 'primary', kind: 'primary', displayName: '主工作区', path: '/repo', source: 'primary', status: 'active' }],
+  activeRootId: 'primary', rootsLoading: false, isAdditionalRoot: false, rootError: '',
+  selectRoot: vi.fn(), revokeRoot: vi.fn(), addRoot: vi.fn(),
 }))
 vi.mock('@/api', () => ({ Browser: {} }))
 vi.mock('naive-ui', () => ({ useMessage: () => ({}) }))
@@ -50,5 +54,14 @@ describe('工作区文件预览', () => {
     expect(html).not.toContain('Markdown 预览')
     expect(html).not.toContain('role="radiogroup"')
     expect(await render('empty.md', '')).toContain('空文件')
+  })
+
+  it('符号链接显示标识但不默认打开确认框', async () => {
+    state.visibleRows = [{ entry: { name: '_hlc', path: '_hlc', isDir: false, isSymlink: true, size: 0, modifiedAt: '' }, depth: 0 }]
+    const html = await render('', '')
+    expect(html).toContain('_hlc')
+    expect(html).toContain('链接')
+    expect(html).not.toContain('role="dialog"')
+    state.visibleRows = []
   })
 })

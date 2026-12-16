@@ -2,6 +2,7 @@ import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import type { RunArtifactDTO, RunFileDTO } from '@/api'
 import { undoBlocker } from '../composables/messageOutputs'
+import { useWorkspaceStore } from './workspace'
 
 export interface MessageOutputsEntry {
   conversationId: string
@@ -15,13 +16,14 @@ export interface MessageOutputsEntry {
 }
 
 export const useMessageOutputsStore = defineStore('messageOutputs', () => {
+  const workspaceStore = useWorkspaceStore()
   const entries = ref<Record<string, MessageOutputsEntry>>({})
   const requests = new Map<string, number>()
   const undoRequest = ref<{ entry: MessageOutputsEntry; files: RunFileDTO[]; single: boolean } | null>(null)
   const undoing = ref(false)
 
   function requestUndo(entry: MessageOutputsEntry, path?: string) {
-    if (undoing.value || entry.loading || entry.error) return
+    if (workspaceStore.selectedRootId !== 'primary' || undoing.value || entry.loading || entry.error) return
     if (path === undefined && entry.files.some(file => undoBlocker(file.undoState))) return
     const files = entry.files.filter(file => file.undoState === 'available' && !file.outsideWorkspace &&
       (path === undefined || file.relativePath === path))

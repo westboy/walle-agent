@@ -35,6 +35,7 @@ export {
   type LegacyTaskContinueRequest,
   type TaskContinueResult,
   type ProjectDTO,
+  type WorkspaceRootDTO,
   type PlanDTO,
   type PlanVersionDTO,
   type PlanRunDTO,

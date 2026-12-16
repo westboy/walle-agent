@@ -13,13 +13,14 @@ import (
 	"walle-agent/internal/gitdiff"
 	"walle-agent/internal/storage"
 	"walle-agent/internal/tools"
+	workspacepkg "walle-agent/internal/workspace"
 
 	"github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/components/tool/utils"
 )
 
 type fileWriteInput struct {
-	Path    string  `json:"path" jsonschema_description:"目标文件路径（相对工作区或绝对路径；项目外绝对路径需要本轮完全访问授权）"`
+	Path    string  `json:"path" jsonschema_description:"目标文件路径（相对主工作区或绝对路径；只读附加工作区不可写，其他项目外路径需要完全访问）"`
 	Content string  `json:"content" jsonschema_description:"默认写入完整内容，追加时传新增内容，局部替换时传替换后的片段"`
 	Append  bool    `json:"append" jsonschema_description:"是否追加而非覆盖（默认 false）"`
 	OldText *string `json:"oldText,omitempty" jsonschema_description:"仅局部替换时填写。非空原文，CRLF/LF 等价匹配后必须恰好出现一次，不可与 append 同用"`
@@ -53,6 +54,10 @@ func NewFileWriteWithRecorder(workspace string, recordFile func(context.Context,
 		rejectionPath := ""
 		if !target.IsFullAccess() {
 			rejectionPath = target.DisplayPath(target.Relative)
+		}
+		if target.IsAdditionalRoot() {
+			tools.ReportToolEffect(ctx, storage.TaskOperationFailed, tools.EffectEvidence{Summary: "附加工作区为只读"})
+			return "", fmt.Errorf("%w: %w，请改用单轮完全访问", tools.ErrOperationScope, workspacepkg.ErrWorkspaceRootReadOnly)
 		}
 		var version gitdiff.FileVersion
 		normalizedMatch := false

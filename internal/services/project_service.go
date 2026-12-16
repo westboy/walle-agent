@@ -19,6 +19,16 @@ type ProjectDTO struct {
 	UpdatedAt time.Time `json:"updatedAt"`
 }
 
+// WorkspaceRootDTO 描述当前会话的主根或显式只读附加根。
+type WorkspaceRootDTO struct {
+	ID          string `json:"id"`
+	Kind        string `json:"kind"`
+	DisplayName string `json:"displayName"`
+	Path        string `json:"path"`
+	Source      string `json:"source"`
+	Status      string `json:"status"`
+}
+
 // ProjectService 提供项目目录、项目内会话和会话绑定 API。
 type ProjectService struct {
 	manager    *workspace.Manager
@@ -125,6 +135,62 @@ func (s *ProjectService) BindConversationWorkspace(conversationID, path string) 
 	}
 	dto := toConversationDTO(op.Context, conversation, s.resolver)
 	return &dto, nil
+}
+
+// ListWorkspaceRoots 返回主工作区和当前可用的只读附加根。
+func (s *ProjectService) ListWorkspaceRoots(conversationID string) ([]WorkspaceRootDTO, error) {
+	op, err := beginServiceOperation(s.lifecycle, context.Background())
+	if err != nil {
+		return nil, err
+	}
+	defer op.Done()
+	if s.resolver == nil {
+		return nil, workspace.ErrWorkspaceUnbound
+	}
+	roots, err := s.resolver.ListRoots(op.Context, conversationID)
+	if err != nil {
+		return nil, err
+	}
+	result := make([]WorkspaceRootDTO, 0, len(roots))
+	for _, root := range roots {
+		result = append(result, WorkspaceRootDTO{ID: root.ID, Kind: string(root.Kind), DisplayName: root.DisplayName,
+			Path: root.Path, Source: root.Source, Status: storage.WorkspaceRootActive})
+	}
+	return result, nil
+}
+
+// AddWorkspaceRoot 为用户显式选择的真实目录登记只读附加根。
+func (s *ProjectService) AddWorkspaceRoot(conversationID, path string) (*WorkspaceRootDTO, error) {
+	op, err := beginServiceOperation(s.lifecycle, context.Background())
+	if err != nil {
+		return nil, err
+	}
+	defer op.Done()
+	if s.resolver == nil {
+		return nil, workspace.ErrWorkspaceUnbound
+	}
+	root, err := s.resolver.AddRoot(op.Context, conversationID, path, "")
+	if err != nil {
+		return nil, err
+	}
+	return &WorkspaceRootDTO{ID: root.ID, Kind: string(workspace.RootAdditional), DisplayName: root.DisplayName,
+		Path: root.Path, Source: root.Source, Status: root.Status}, nil
+}
+
+// RevokeWorkspaceRoot 撤销当前会话的只读附加根。
+func (s *ProjectService) RevokeWorkspaceRoot(conversationID, rootID string) error {
+	op, err := beginServiceOperation(s.lifecycle, context.Background())
+	if err != nil {
+		return err
+	}
+	defer op.Done()
+	if rootID == "" || rootID == string(workspace.RootPrimary) {
+		return workspace.ErrWorkspaceRootNotFound
+	}
+	if s.resolver == nil {
+		return workspace.ErrWorkspaceRootNotFound
+	}
+	return s.resolver.RevokeRoot(op.Context, conversationID, rootID)
 }
 
 func toProjectDTO(project *storage.Project) *ProjectDTO {

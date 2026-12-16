@@ -33,10 +33,19 @@ export function GitChanges(conversationID: string): $CancellablePromise<$models.
 }
 
 /**
- * ListDirectory 列出目录内容，空路径表示工作区根目录。
+ * ListDirectory 列出主工作区目录内容，空路径表示根目录。
  */
 export function ListDirectory(conversationID: string, path: string): $CancellablePromise<$models.FileListResultDTO> {
     return $Call.ByID(3725020683, conversationID, path).then(($result: any) => {
+        return $$createType3($result);
+    });
+}
+
+/**
+ * ListDirectoryAtRoot 列出指定主根或只读附加根目录内容。
+ */
+export function ListDirectoryAtRoot(conversationID: string, rootID: string, path: string): $CancellablePromise<$models.FileListResultDTO> {
+    return $Call.ByID(1281486666, conversationID, rootID, path).then(($result: any) => {
         return $$createType3($result);
     });
 }
@@ -58,7 +67,7 @@ export function ReadDiff(conversationID: string, category: string, path: string,
 }
 
 /**
- * ReadFile 按行读取文本文件，offset 从 1 开始且单次最多返回二千行。
+ * ReadFile 按行读取主工作区文本文件，offset 从 1 开始且单次最多返回二千行。
  */
 export function ReadFile(conversationID: string, path: string, offset: number, limit: number): $CancellablePromise<$models.FileContentDTO> {
     return $Call.ByID(1479682530, conversationID, path, offset, limit).then(($result: any) => {
@@ -67,10 +76,28 @@ export function ReadFile(conversationID: string, path: string, offset: number, l
 }
 
 /**
- * SearchFiles 在工作区内按文件名和相对路径搜索文件，跳过依赖、构建和版本控制目录。
+ * ReadFileAtRoot 按行读取指定主根或只读附加根文本文件。
+ */
+export function ReadFileAtRoot(conversationID: string, rootID: string, path: string, offset: number, limit: number): $CancellablePromise<$models.FileContentDTO> {
+    return $Call.ByID(2579596443, conversationID, rootID, path, offset, limit).then(($result: any) => {
+        return $$createType5($result);
+    });
+}
+
+/**
+ * SearchFiles 在主工作区内按文件名和相对路径搜索文件，跳过依赖、构建和版本控制目录。
  */
 export function SearchFiles(conversationID: string, query: string): $CancellablePromise<$models.FileSearchResultDTO> {
     return $Call.ByID(1523223547, conversationID, query).then(($result: any) => {
+        return $$createType6($result);
+    });
+}
+
+/**
+ * SearchFilesAtRoot 在指定主根或只读附加根内按文件名和相对路径搜索。
+ */
+export function SearchFilesAtRoot(conversationID: string, rootID: string, query: string): $CancellablePromise<$models.FileSearchResultDTO> {
+    return $Call.ByID(4229957146, conversationID, rootID, query).then(($result: any) => {
         return $$createType6($result);
     });
 }

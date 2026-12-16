@@ -2,8 +2,8 @@
 
 package agent
 
-import "fmt"
+import workspacepkg "walle-agent/internal/workspace"
 
-func taskDirectoryIdentity(string) (string, error) {
-	return "", fmt.Errorf("当前平台无法核验对话任务目录身份")
+func taskDirectoryIdentity(path string) (string, error) {
+	return workspacepkg.DirectoryIdentity(path)
 }

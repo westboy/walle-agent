@@ -1,12 +1,17 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { nextTick } from 'vue'
-import { FileService, type ConversationDTO, type FileContentDTO, type FileEntryDTO, type FileListResultDTO } from '@/api'
+import { FileService, ProjectService, type ConversationDTO, type FileContentDTO, type FileEntryDTO, type FileListResultDTO, type WorkspaceRootDTO } from '@/api'
 import { useConversationStore } from './conversation'
 import { useFileStore } from './file'
+import { useWorkspaceStore } from './workspace'
 
 vi.mock('@/api', () => ({
-  FileService: { ListDirectory: vi.fn(), ReadFile: vi.fn() },
+  FileService: {
+    ListDirectory: vi.fn(), ReadFile: vi.fn(), SearchFiles: vi.fn(),
+    ListDirectoryAtRoot: vi.fn(), ReadFileAtRoot: vi.fn(), SearchFilesAtRoot: vi.fn(),
+  },
+  ProjectService: { ListWorkspaceRoots: vi.fn(), AddWorkspaceRoot: vi.fn(), RevokeWorkspaceRoot: vi.fn() },
 }))
 
 function deferred<T>() {
@@ -23,13 +28,18 @@ function conversation(id: string, root: string, error = ''): ConversationDTO {
 }
 
 function entry(path: string): FileEntryDTO {
-  return { name: path, path, isDir: false, size: 1, modifiedAt: '2026-01-01T00:00:00Z' }
+  return { name: path, path, isDir: false, isSymlink: false, size: 1, modifiedAt: '2026-01-01T00:00:00Z' }
+}
+
+function root(id: string): WorkspaceRootDTO {
+  return { id, kind: id === 'primary' ? 'primary' : 'additional', displayName: id, path: `/${id}`, source: 'manual', status: 'active' }
 }
 
 describe('file store workspace scope', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
     vi.clearAllMocks()
+    vi.mocked(ProjectService.ListWorkspaceRoots).mockResolvedValue([root('primary')])
   })
 
   it('切换文件时不允许先前尚未展开的目录覆盖新预览，回到目录标签清空预览', async () => {
@@ -102,5 +112,97 @@ describe('file store workspace scope', () => {
     await nextTick()
     await files.openFile('new.txt')
     expect(files.currentFile?.content).toBe('new')
+  })
+
+  it('uses AtRoot only after explicit additional-root selection', async () => {
+    vi.mocked(ProjectService.ListWorkspaceRoots).mockResolvedValue([root('primary'), root('additional')])
+    vi.mocked(FileService.ListDirectoryAtRoot).mockResolvedValue({ entries: [entry('a.txt')], truncated: false, stopReason: '' })
+    const conversations = useConversationStore()
+    conversations.conversations = [conversation('c1', '/repo')]
+    conversations.activeId = 'c1'
+    const files = useFileStore()
+    await files.loadRoots()
+    expect(FileService.ListDirectoryAtRoot).not.toHaveBeenCalled()
+    await files.selectRoot('additional')
+    expect(FileService.ListDirectoryAtRoot).toHaveBeenCalledWith('c1', 'additional', '')
+    expect(FileService.ListDirectory).not.toHaveBeenCalled()
+    expect(files.roots.map(item => item.id)).toEqual(['primary', 'additional'])
+    expect(files.currentRoot?.id).toBe('additional')
+  })
+
+  it('primary workspace actions synchronize the file store root', async () => {
+    vi.mocked(ProjectService.ListWorkspaceRoots).mockResolvedValue([root('primary'), root('additional')])
+    vi.mocked(FileService.ReadFile).mockResolvedValue({ path: 'main.go', content: 'primary', truncated: false, totalSize: 7 } as FileContentDTO)
+    const conversations = useConversationStore()
+    conversations.conversations = [conversation('c1', '/repo')]
+    conversations.activeId = 'c1'
+    const files = useFileStore()
+    await files.loadRoots()
+    await files.selectRoot('additional')
+    useWorkspaceStore().openPrimaryFile('main.go')
+    await nextTick()
+    expect(files.activeRootId).toBe('primary')
+    await files.openFile('main.go')
+    expect(FileService.ReadFile).toHaveBeenCalledWith('c1', 'main.go', 1, 500)
+  })
+
+  it('rejects a primary-root response after switching to an additional root', async () => {
+    vi.mocked(ProjectService.ListWorkspaceRoots).mockResolvedValue([root('primary'), root('additional')])
+    const pending = deferred<FileContentDTO>()
+    vi.mocked(FileService.ReadFile).mockReturnValue(pending.promise as ReturnType<typeof FileService.ReadFile>)
+    const conversations = useConversationStore()
+    conversations.conversations = [conversation('c1', '/repo')]
+    conversations.activeId = 'c1'
+    const files = useFileStore()
+    await files.loadRoots()
+    const loading = files.openFile('old.txt')
+    await files.selectRoot('additional')
+    pending.resolve({ path: 'old.txt', content: 'old', truncated: false, totalSize: 3 })
+    await loading
+    expect(files.currentFile).toBeNull()
+  })
+
+  it('rejects a stale link-confirmation scope', async () => {
+    vi.mocked(ProjectService.ListWorkspaceRoots).mockResolvedValue([root('primary'), root('additional')])
+    const conversations = useConversationStore()
+    conversations.conversations = [conversation('c1', '/repo')]
+    conversations.activeId = 'c1'
+    const files = useFileStore()
+    await files.loadRoots()
+    const scope = { conversationId: 'c1', rootId: 'primary', scopeKey: files.scopeKey, absolutePath: '/shared/_hlc' }
+    await files.selectRoot('additional')
+    await expect(files.addRoot('/shared/_hlc', scope)).rejects.toThrow('工作区已切换')
+    expect(ProjectService.AddWorkspaceRoot).not.toHaveBeenCalled()
+  })
+
+  it('ignores a late root-list response after a newer request', async () => {
+    const pending = deferred<WorkspaceRootDTO[]>()
+    const conversations = useConversationStore()
+    conversations.conversations = [conversation('c1', '/repo')]
+    conversations.activeId = 'c1'
+    const files = useFileStore()
+    await files.loadRoots()
+    vi.mocked(ProjectService.ListWorkspaceRoots).mockReset()
+    vi.mocked(ProjectService.ListWorkspaceRoots).mockReturnValueOnce(pending.promise as ReturnType<typeof ProjectService.ListWorkspaceRoots>)
+    vi.mocked(ProjectService.ListWorkspaceRoots).mockResolvedValueOnce([root('primary'), root('new-root')])
+    const loading = files.loadRoots()
+    await files.loadRoots()
+    pending.resolve([root('primary'), root('old-root')])
+    await loading
+    expect(files.roots.map(item => item.id)).toEqual(['primary', 'new-root'])
+  })
+
+  it('adds an additional root only through the explicit service action', async () => {
+    vi.mocked(ProjectService.AddWorkspaceRoot).mockResolvedValue(root('additional'))
+    vi.mocked(ProjectService.ListWorkspaceRoots).mockResolvedValue([root('primary'), root('additional')])
+    const conversations = useConversationStore()
+    conversations.conversations = [conversation('c1', '/repo')]
+    conversations.activeId = 'c1'
+    const files = useFileStore()
+    expect(ProjectService.AddWorkspaceRoot).not.toHaveBeenCalled()
+    await files.addRoot('/shared')
+    expect(ProjectService.AddWorkspaceRoot).toHaveBeenCalledWith('c1', '/shared')
+    expect(files.activeRootId).toBe('additional')
+    expect(files.currentRoot?.id).toBe('additional')
   })
 })

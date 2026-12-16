@@ -39,5 +39,6 @@
 - go build / go vet / go test / npm run build / gofmt / scripts/build.sh / 跨平台编译
 - 界面一致性 / 整体复核 / 多轮迭代 / 已验证基线 / 不变约束 / 根因修正 / 真实环境验收 / 禁止局部打补丁 / 禁止反复切换
 - 安全 / Keychain / 日志脱敏 / ResolvePath / workspace / 审批链 / Hook 超时
+- 只读附加工作区 / rootId / 目录身份 / Junction / 符号链接 / 普通聊天只读工具
 - 完全访问权限 / 宿主范围 / 单次确认 / 运行准入 / 撤回 / 进程树 / 授权回执
 - Git / Conventional Commits / type / scope / 原子提交 / 禁止 --no-verify / 禁止 force push

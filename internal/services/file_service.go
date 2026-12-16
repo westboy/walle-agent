@@ -45,6 +45,7 @@ type FileEntryDTO struct {
 	Name       string `json:"name"`
 	Path       string `json:"path"`
 	IsDir      bool   `json:"isDir"`
+	IsSymlink  bool   `json:"isSymlink"`
 	Size       int64  `json:"size"`
 	ModifiedAt string `json:"modifiedAt"`
 }
@@ -66,6 +67,7 @@ type FileSearchResultDTO struct {
 // FileContentDTO 返回文本文件的一段内容与分页状态。
 type FileContentDTO struct {
 	Path      string `json:"path"`
+	RootID    string `json:"rootId,omitempty"`
 	Content   string `json:"content"`
 	Truncated bool   `json:"truncated"`
 	TotalSize int64  `json:"totalSize"`
@@ -128,14 +130,23 @@ func NewFileServiceWithLifecycle(workspace string, resolver *workspacepkg.Resolv
 	return &FileService{workspace: workspace, resolver: resolver, lifecycle: manager, openTarget: openWorkspaceTarget, externalApps: workspaceExternalApps}
 }
 
-// ListDirectory 列出目录内容，空路径表示工作区根目录。
+// ListDirectory 列出主工作区目录内容，空路径表示根目录。
 func (s *FileService) ListDirectory(conversationID, path string) (FileListResultDTO, error) {
+	return s.ListDirectoryAtRoot(conversationID, string(workspacepkg.RootPrimary), path)
+}
+
+// ListDirectoryAtRoot 列出指定主根或只读附加根目录内容。
+func (s *FileService) ListDirectoryAtRoot(conversationID, rootID, path string) (FileListResultDTO, error) {
 	op, err := beginServiceOperation(s.lifecycle, context.Background())
 	if err != nil {
 		return FileListResultDTO{}, err
 	}
 	defer op.Done()
-	root, relPath, _, err := s.openPath(op.Context, conversationID, path)
+	return s.listDirectoryAtRoot(op.Context, conversationID, rootID, path)
+}
+
+func (s *FileService) listDirectoryAtRoot(ctx context.Context, conversationID, rootID, path string) (FileListResultDTO, error) {
+	root, relPath, _, err := s.openPathAtRoot(ctx, conversationID, rootID, path)
 	if err != nil {
 		return FileListResultDTO{}, err
 	}
@@ -172,6 +183,7 @@ func (s *FileService) ListDirectory(conversationID, path string) (FileListResult
 			Name:       entry.Name(),
 			Path:       entryPath,
 			IsDir:      fileEntryIsDir(entry),
+			IsSymlink:  entry.Type()&os.ModeSymlink != 0,
 			Size:       entryInfo.Size(),
 			ModifiedAt: entryInfo.ModTime().UTC().Format(time.RFC3339),
 		})
@@ -183,14 +195,23 @@ func (s *FileService) ListDirectory(conversationID, path string) (FileListResult
 	return dto, nil
 }
 
-// SearchFiles 在工作区内按文件名和相对路径搜索文件，跳过依赖、构建和版本控制目录。
+// SearchFiles 在主工作区内按文件名和相对路径搜索文件，跳过依赖、构建和版本控制目录。
 func (s *FileService) SearchFiles(conversationID, query string) (FileSearchResultDTO, error) {
+	return s.SearchFilesAtRoot(conversationID, string(workspacepkg.RootPrimary), query)
+}
+
+// SearchFilesAtRoot 在指定主根或只读附加根内按文件名和相对路径搜索。
+func (s *FileService) SearchFilesAtRoot(conversationID, rootID, query string) (FileSearchResultDTO, error) {
 	op, err := beginServiceOperation(s.lifecycle, context.Background())
 	if err != nil {
 		return FileSearchResultDTO{}, err
 	}
 	defer op.Done()
-	root, _, _, err := s.openPath(op.Context, conversationID, ".")
+	return s.searchFilesAtRoot(op.Context, conversationID, rootID, query)
+}
+
+func (s *FileService) searchFilesAtRoot(ctx context.Context, conversationID, rootID, query string) (FileSearchResultDTO, error) {
+	root, _, _, err := s.openPathAtRoot(ctx, conversationID, rootID, ".")
 	if err != nil {
 		return FileSearchResultDTO{}, err
 	}
@@ -290,19 +311,28 @@ func fileSearchScore(path, query string) int {
 	}
 }
 
-// ReadFile 按行读取文本文件，offset 从 1 开始且单次最多返回二千行。
+// ReadFile 按行读取主工作区文本文件，offset 从 1 开始且单次最多返回二千行。
 func (s *FileService) ReadFile(conversationID, path string, offset, limit int) (FileContentDTO, error) {
+	return s.ReadFileAtRoot(conversationID, string(workspacepkg.RootPrimary), path, offset, limit)
+}
+
+// ReadFileAtRoot 按行读取指定主根或只读附加根文本文件。
+func (s *FileService) ReadFileAtRoot(conversationID, rootID, path string, offset, limit int) (FileContentDTO, error) {
 	op, err := beginServiceOperation(s.lifecycle, context.Background())
 	if err != nil {
 		return FileContentDTO{}, err
 	}
 	defer op.Done()
-	root, relPath, _, err := s.openPath(op.Context, conversationID, path)
+	return s.readFileAtRoot(op.Context, conversationID, rootID, path, offset, limit)
+}
+
+func (s *FileService) readFileAtRoot(ctx context.Context, conversationID, rootID, path string, offset, limit int) (FileContentDTO, error) {
+	root, relPath, resolvedRootID, err := s.openPathAtRoot(ctx, conversationID, rootID, path)
 	if err != nil {
 		return FileContentDTO{}, err
 	}
 	defer root.Close()
-	dto := FileContentDTO{Path: relPath}
+	dto := FileContentDTO{Path: relPath, RootID: resolvedRootID}
 
 	file, err := root.Open(relPath)
 	if err != nil {
@@ -455,7 +485,27 @@ func (s *FileService) resolveWorkspace(ctx context.Context, conversationID strin
 }
 
 func (s *FileService) openPath(ctx context.Context, conversationID, path string) (*os.Root, string, string, error) {
-	workspace, err := s.resolveWorkspace(ctx, conversationID)
+	return s.openPathAtRoot(ctx, conversationID, string(workspacepkg.RootPrimary), path)
+}
+
+func (s *FileService) openPathAtRoot(ctx context.Context, conversationID, rootID, path string) (*os.Root, string, string, error) {
+	var root *os.Root
+	var resolved workspacepkg.ResolvedRoot
+	var err error
+	if s.resolver != nil {
+		root, resolved, err = s.resolver.OpenRoot(ctx, conversationID, rootID)
+	} else {
+		if rootID != "" && rootID != string(workspacepkg.RootPrimary) {
+			return nil, "", "", workspacepkg.ErrWorkspaceRootNotFound
+		}
+		workspacePath, resolveErr := s.resolveWorkspace(ctx, conversationID)
+		if resolveErr != nil {
+			return nil, "", "", resolveErr
+		}
+		resolved = workspacepkg.ResolvedRoot{ID: string(workspacepkg.RootPrimary), ConversationID: conversationID,
+			Path: workspacePath, DisplayName: "主工作区", Source: "primary", Kind: workspacepkg.RootPrimary}
+		root, err = os.OpenRoot(workspacePath)
+	}
 	if err != nil {
 		return nil, "", "", err
 	}
@@ -463,11 +513,17 @@ func (s *FileService) openPath(ctx context.Context, conversationID, path string)
 	if input == "" {
 		input = "."
 	}
-	root, relPath, err := tools.OpenWorkspacePath(ctx, workspace, input)
+	absolute, err := tools.ResolvePath(resolved.Path, input)
 	if err != nil {
+		_ = root.Close()
 		return nil, "", "", fmt.Errorf("解析工作区路径 %q: %w", path, err)
 	}
-	return root, filepath.ToSlash(relPath), workspace, nil
+	relative, err := filepath.Rel(resolved.Path, absolute)
+	if err != nil {
+		_ = root.Close()
+		return nil, "", "", err
+	}
+	return root, filepath.ToSlash(relative), resolved.ID, nil
 }
 
 func fileEntryIsDir(entry os.DirEntry) bool {

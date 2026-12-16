@@ -46,7 +46,7 @@
               :aria-label="'撤销 ' + file.path" @click="outputs.requestUndo(entry, file.path)">撤销</button>
             <small v-else-if="historical && undoLabel(file.undoState)">{{ undoLabel(file.undoState) }}</small>
             <button v-if="file.status !== 'D'" type="button" class="icon-button" title="打开当前工作区文件"
-              :aria-label="'打开当前文件 ' + file.path" @click="workspace.openFile(file.path)"><Icon name="file" /></button>
+              :aria-label="'打开当前文件 ' + file.path" @click="workspace.openPrimaryFile(file.path)"><Icon name="file" /></button>
           </div>
           <template v-if="isOpen(file)">
             <p v-if="historical && undoBlocker(file.undoState)" class="hint">

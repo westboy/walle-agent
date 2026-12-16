@@ -34,11 +34,33 @@
               <span class="refresh-label">刷新</span>
             </n-button>
           </header>
+          <WorkspaceRootSelector
+            v-if="!treeCollapsed"
+            :roots="fileStore.roots"
+            :model-value="fileStore.activeRootId"
+            :loading="fileStore.rootsLoading"
+            @update:model-value="fileStore.selectRoot"
+            @add="onAddRoot"
+            @revoke="onRevokeRoot"
+          />
+          <p v-if="!treeCollapsed && fileStore.isAdditionalRoot" class="readonly-note">只读附加工作区 · 写入请使用单轮完全访问</p>
+          <AddWorkspaceRootDialog
+            :open="linkDialogOpen"
+            :path="linkScope?.absolutePath ?? ''"
+            :loading="addingRoot"
+            @update:open="linkDialogOpen = $event"
+            @confirm="onConfirmLink"
+            @open-project="onOpenLinkedProject"
+          />
 
           <div id="workspace-tree" v-show="!treeCollapsed" class="tree-content">
             <div v-if="workspaceError" class="pane-error" role="alert">
               <p>{{ workspaceError }}</p>
               <n-button size="tiny" :loading="rechecking" @click="onRecheck">重新核对</n-button>
+            </div>
+            <div v-else-if="fileStore.rootError" class="pane-error" role="alert">
+              <p>{{ fileStore.rootError }}</p>
+              <n-button size="tiny" :loading="fileStore.rootsLoading" @click="fileStore.loadRoots">重试</n-button>
             </div>
             <p v-else-if="fileStore.directoryError" class="pane-error" role="alert">
               {{ fileStore.directoryError }}
@@ -67,6 +89,7 @@
                 >
                   <Icon :name="entryIcon(row)" />
                   <span class="item-name">{{ row.entry.name }}</span>
+                  <span v-if="row.entry.isSymlink" class="link-badge" title="符号链接">链接</span>
                   <span v-if="row.entry.isDir && fileStore.loadingDirectories.has(row.entry.path)" class="dir-status" aria-label="加载中">…</span>
                   <span v-else-if="row.entry.isDir && fileStore.directoryListings[row.entry.path]?.truncated" class="dir-status" title="此目录还有未显示的条目">部分</span>
                 </button>
@@ -130,10 +153,13 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, useId, watch } from 'vue'
 import { useMessage } from 'naive-ui'
-import { Browser } from '@/api'
+import { Browser, Dialogs } from '@/api'
 import { renderMarkdown } from '@/composables/useMarkdown'
 import { isMarkdownFile, markdownFileLink, openWorkspaceFile } from '@/composables/useWorkspaceFile'
 import Icon from '@/components/Icon.vue'
+import WorkspaceRootSelector from '@/components/WorkspaceRootSelector.vue'
+import AddWorkspaceRootDialog from '@/components/AddWorkspaceRootDialog.vue'
+import { resolveWorkspaceRootPath, type WorkspaceRootScope } from '@/composables/workspaceRootPath'
 import { useFileStore, type FileTreeRow } from '@/stores/file'
 import { useConversationStore } from '@/stores/conversation'
 import { useProjectStore } from '@/stores/project'
@@ -150,6 +176,14 @@ const projectStore = useProjectStore()
 const message = useMessage()
 const bindingWorkspace = ref(false)
 const rechecking = ref(false)
+const linkDialogOpen = ref(false)
+const linkScope = ref<WorkspaceRootScope | null>(null)
+const addingRoot = ref(false)
+
+watch(() => fileStore.scopeKey, () => {
+  linkDialogOpen.value = false
+  linkScope.value = null
+})
 const treeCollapsed = ref(false)
 const visible = computed({
   get: () => props.show,
@@ -258,6 +292,63 @@ async function chooseWorkspace(): Promise<void> {
   }
 }
 
+async function onAddRoot(): Promise<void> {
+  const id = conversationStore.activeId
+  if (!id) return
+  try {
+    const path = await Dialogs.OpenFile({
+      Title: '添加只读工作区',
+      Message: '选择允许当前对话读取的本地目录',
+      CanChooseDirectories: true,
+      CanChooseFiles: false,
+      AllowsMultipleSelection: false,
+    })
+    if (path) await fileStore.addRoot(path)
+  } catch (error: unknown) {
+    message.error(error instanceof Error ? error.message : '添加工作区失败')
+  }
+}
+
+async function onConfirmLink(): Promise<void> {
+  const scope = linkScope.value
+  if (!scope || addingRoot.value) return
+  addingRoot.value = true
+  try {
+    await fileStore.addRoot(scope.absolutePath, scope)
+    linkDialogOpen.value = false
+    linkScope.value = null
+    message.success('已添加只读附加工作区')
+  } catch (error: unknown) {
+    message.error(error instanceof Error ? error.message : '添加工作区失败')
+  } finally {
+    addingRoot.value = false
+  }
+}
+
+async function onOpenLinkedProject(): Promise<void> {
+  const scope = linkScope.value
+  if (!scope) return
+  try {
+    if (scope.conversationId !== conversationStore.activeId || scope.rootId !== fileStore.activeRootId || scope.scopeKey !== fileStore.scopeKey) {
+      throw new Error('工作区已切换，请重新确认')
+    }
+    await projectStore.open(scope.absolutePath)
+    linkDialogOpen.value = false
+    linkScope.value = null
+  } catch (error: unknown) {
+    message.error(error instanceof Error ? error.message : '打开项目失败')
+  }
+}
+
+async function onRevokeRoot(rootID: string): Promise<void> {
+  try {
+    await fileStore.revokeRoot(rootID)
+    message.success('已撤销附加工作区')
+  } catch (error: unknown) {
+    message.error(error instanceof Error ? error.message : '撤销工作区失败')
+  }
+}
+
 function treeIndent(row: FileTreeRow): Record<string, string> {
   return { '--tree-indent': `${row.depth * 12}px` }
 }
@@ -272,6 +363,17 @@ function isCurrent(path: string): boolean {
 }
 
 async function onEntryClick(entry: FileTreeRow['entry']): Promise<void> {
+  if (entry.isSymlink) {
+    const rootPath = fileStore.currentRoot?.path || activeConversation.value?.effectiveWorkspace || activeConversation.value?.workspacePath || ''
+    linkScope.value = {
+      conversationId: conversationStore.activeId ?? '',
+      rootId: fileStore.activeRootId,
+      scopeKey: fileStore.scopeKey,
+      absolutePath: resolveWorkspaceRootPath(rootPath, entry.path),
+    }
+    linkDialogOpen.value = true
+    return
+  }
   if (entry.isDir) {
     await fileStore.toggleDir(entry.path)
     return
@@ -291,6 +393,17 @@ function formatSize(bytes: number): string {
 </script>
 
 <style scoped>
+.readonly-note {
+  margin: 0;
+  padding: 0 var(--w-space-2) var(--w-space-1);
+  color: var(--w-color-text-2);
+  font-size: var(--w-font-size-sm);
+}
+.link-badge {
+  margin-left: var(--w-space-1);
+  color: var(--w-color-text-2);
+  font-size: var(--w-font-size-sm);
+}
 .file-embedded { height: 100%; min-height: 0; }
 .file-drawer-content { display: flex; flex-direction: column; height: 100%; min-height: 0; }
 .file-drawer-content :deep(.n-drawer-content-content) { flex: 1; min-height: 0; overflow: hidden; }

@@ -89,12 +89,13 @@ func (e *Engine) buildRunTools(conversationID, assistantMessageID, runID string,
 		}
 		return guard.InvokableRun(tools.WithoutToolCallProgress(ctx), args)
 	}
-	return &runTools{
+	run := &runTools{
 		selectedTools: selectedTools,
 		allowedTools:  allowedTools,
 		toolCeilings:  toolCeilings,
 		context: &tools.RunContext{
 			ConversationID:       conversationID,
+			Source:               options.Source,
 			ProjectID:            options.ProjectID,
 			RunID:                runID,
 			MessageID:            assistantMessageID,
@@ -108,7 +109,11 @@ func (e *Engine) buildRunTools(conversationID, assistantMessageID, runID string,
 			Approval:             e.approval,
 			RequireFreshApproval: options.TaskContinuation != nil || options.Source == storage.RunSourcePlanImplementation || options.Source == storage.RunSourceGoal,
 		},
-	}, nil
+	}
+	if (options.Source == "" || options.Source == storage.RunSourceChat) && options.fullAccess == nil && e.resolver != nil {
+		run.context.AdditionalRoots = e.resolver
+	}
+	return run, nil
 }
 
 func (e *Engine) configureRunContext(ctx context.Context, run *runTools, conversationID, runID string, options RunOptions, taskFacts *storage.TaskResumeFacts, progress *conversationProgress) {

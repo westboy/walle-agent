@@ -44,12 +44,14 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
 import { useWorkspaceStore, type WorkspaceTab } from '@/stores/workspace'
+import { useFileStore } from '@/stores/file'
 import { documentPresentation } from '@/composables/messageOutputs'
 import Icon from './Icon.vue'
 
 defineProps<{ narrow?: boolean }>()
 const emit = defineEmits<{ (e: 'close'): void }>()
 const workspaceStore = useWorkspaceStore()
+const fileStore = useFileStore()
 const tabs = computed(() => workspaceStore.tabs)
 const activeTabId = computed(() => workspaceStore.activeTab?.id)
 const tabStripEl = ref<HTMLElement>()
@@ -62,7 +64,7 @@ watch([activeTabId, tabStripEl], () => {
 const addOptions = computed(() => {
   const options = [
     { label: '文件', key: 'file' },
-    { label: '当前工作区变更', key: 'diff' },
+    ...(fileStore.isAdditionalRoot ? [] : [{ label: '当前工作区变更', key: 'diff' }]),
     { label: '产物', key: 'artifact' },
   ]
   options.push({ label: '上下文', key: 'context' })

@@ -899,6 +899,89 @@ func (e *Engine) buildInstruction(preset *Preset) string {
 	return e.buildWorkspaceInstruction(context.Background(), preset, e.workspace)
 }
 
+func (e *Engine) hasAdditionalRoots(ctx context.Context, conversationID string) bool {
+	if e.resolver == nil {
+		return false
+	}
+	roots, err := e.resolver.ListRoots(ctx, conversationID)
+	if err != nil {
+		return true
+	}
+	for _, root := range roots {
+		if root.Kind == workspacepkg.RootAdditional {
+			return true
+		}
+	}
+	return false
+}
+
+func omitToolDiagnostics(eventType events.EventType, payload any, hasAdditionalRoots bool, sensitiveCalls map[string]bool) bool {
+	values, ok := payload.(map[string]any)
+	if !ok {
+		return false
+	}
+	callID, _ := values["toolCallId"].(string)
+	if eventType == events.EventToolCall && callID != "" && hasAdditionalRoots {
+		name, _ := values["name"].(string)
+		if name == "file_read" || name == "dir_list" || name == "grep" || name == "file_write" {
+			sensitiveCalls[callID] = true
+		}
+	}
+	return sensitiveCalls[callID]
+}
+
+type toolDiagnosticOmission struct {
+	hasAdditionalRoots bool
+	sensitiveCalls     map[string]bool
+}
+
+func newToolDiagnosticOmission() *toolDiagnosticOmission {
+	return &toolDiagnosticOmission{sensitiveCalls: make(map[string]bool)}
+}
+
+func (o *toolDiagnosticOmission) observe(hasAdditionalRoots bool) {
+	o.hasAdditionalRoots = o.hasAdditionalRoots || hasAdditionalRoots
+}
+
+func (o *toolDiagnosticOmission) omit(eventType events.EventType, payload any) bool {
+	return omitToolDiagnostics(eventType, payload, o.hasAdditionalRoots, o.sensitiveCalls)
+}
+
+func (e *Engine) newRunToolDiagnosticOmission(ctx context.Context, conversationID string, options RunOptions) *toolDiagnosticOmission {
+	omission := newToolDiagnosticOmission()
+	if options.fullAccess == nil && (options.Source == "" || options.Source == storage.RunSourceChat) && e.resolver != nil {
+		omission.observe(e.hasAdditionalRoots(ctx, conversationID))
+	}
+	return omission
+}
+
+func (e *Engine) additionalRootsInstruction(ctx context.Context, conversationID string) string {
+	if e.resolver == nil {
+		return ""
+	}
+	roots, err := e.resolver.ListRoots(ctx, conversationID)
+	if err != nil {
+		return ""
+	}
+	var additional []string
+	for _, root := range roots {
+		if root.Kind == workspacepkg.RootAdditional {
+			additional = append(additional, root.Path)
+		}
+	}
+	if len(additional) == 0 {
+		return ""
+	}
+	var sb strings.Builder
+	sb.WriteString("\n\n## 只读附加工作区\n以下目录已由用户授权当前会话只读访问，可使用绝对路径调用 file_read、dir_list、grep；file_write 和 Shell 不支持：\n")
+	for _, path := range additional {
+		sb.WriteString("- ")
+		sb.WriteString(path)
+		sb.WriteByte('\n')
+	}
+	return sb.String()
+}
+
 func (e *Engine) buildWorkspaceInstruction(ctx context.Context, preset *Preset, workspace string) string {
 	sb := preset.SystemPrompt
 
@@ -971,7 +1054,8 @@ func (e *Engine) runADK(
 		metrics.recordUsage(usage)
 	}
 
-	publish := func(t events.EventType, payload any) {
+	toolDiagnostics := e.newRunToolDiagnosticOmission(ctx, conv.ID, options)
+	publishWithOmit := func(t events.EventType, payload any, omitDiagnostics bool) {
 		e.bus.Publish("chat:event", events.StreamEvent{
 			ConversationID:  conv.ID,
 			MessageID:       assistantMsg.ID,
@@ -980,15 +1064,19 @@ func (e *Engine) runADK(
 			Seq:             seq.Next(),
 			Payload:         payload,
 			Timestamp:       time.Now().UnixMilli(),
-			OmitDiagnostics: options.fullAccess != nil || t == events.EventConversationProgressChanged || t == events.EventConversationObservabilityChanged,
+			OmitDiagnostics: omitDiagnostics || options.fullAccess != nil || t == events.EventConversationProgressChanged || t == events.EventConversationObservabilityChanged,
 		})
 	}
+	publish := func(t events.EventType, payload any) { publishWithOmit(t, payload, false) }
 	emit := func(t events.EventType, payload any) {
 		now := time.Now()
 		if t == events.EventDone || t == events.EventError {
 			publish(events.EventRunMetrics, metrics.snapshot(now, false))
 		}
-		publish(t, payload)
+		if options.fullAccess == nil && (options.Source == "" || options.Source == storage.RunSourceChat) && e.resolver != nil {
+			toolDiagnostics.observe(e.hasAdditionalRoots(ctx, conv.ID))
+		}
+		publishWithOmit(t, payload, toolDiagnostics.omit(t, payload))
 		if t == events.EventUsage {
 			publish(events.EventRunMetrics, metrics.snapshot(now, true))
 		}
@@ -1287,6 +1375,9 @@ func (e *Engine) runADK(
 	instruction := preset.SystemPrompt
 	if !options.OmitLocalContext {
 		instruction = e.buildWorkspaceInstruction(ctx, preset, options.Workspace)
+		if runTools.context.AdditionalRoots != nil {
+			instruction += e.additionalRootsInstruction(ctx, conv.ID)
+		}
 	}
 	if taskFacts != nil {
 		instruction += taskResumeSystemInstruction

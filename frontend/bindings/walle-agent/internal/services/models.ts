@@ -881,6 +881,7 @@ export class DocumentDetailDTO {
  */
 export class FileContentDTO {
     "path": string;
+    "rootId"?: string;
     "content": string;
     "truncated": boolean;
     "totalSize": number;
@@ -919,6 +920,7 @@ export class FileEntryDTO {
     "name": string;
     "path": string;
     "isDir": boolean;
+    "isSymlink": boolean;
     "size": number;
     "modifiedAt": string;
 
@@ -932,6 +934,9 @@ export class FileEntryDTO {
         }
         if (!("isDir" in $$source)) {
             this["isDir"] = false;
+        }
+        if (!("isSymlink" in $$source)) {
+            this["isSymlink"] = false;
         }
         if (!("size" in $$source)) {
             this["size"] = 0;
@@ -4482,6 +4487,50 @@ export class WorkspaceExternalAppsDTO {
     static createFrom($$source: any = {}): WorkspaceExternalAppsDTO {
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         return new WorkspaceExternalAppsDTO($$parsedSource as Partial<WorkspaceExternalAppsDTO>);
+    }
+}
+
+/**
+ * WorkspaceRootDTO 描述当前会话的主根或显式只读附加根。
+ */
+export class WorkspaceRootDTO {
+    "id": string;
+    "kind": string;
+    "displayName": string;
+    "path": string;
+    "source": string;
+    "status": string;
+
+    /** Creates a new WorkspaceRootDTO instance. */
+    constructor($$source: Partial<WorkspaceRootDTO> = {}) {
+        if (!("id" in $$source)) {
+            this["id"] = "";
+        }
+        if (!("kind" in $$source)) {
+            this["kind"] = "";
+        }
+        if (!("displayName" in $$source)) {
+            this["displayName"] = "";
+        }
+        if (!("path" in $$source)) {
+            this["path"] = "";
+        }
+        if (!("source" in $$source)) {
+            this["source"] = "";
+        }
+        if (!("status" in $$source)) {
+            this["status"] = "";
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new WorkspaceRootDTO instance from a string or object.
+     */
+    static createFrom($$source: any = {}): WorkspaceRootDTO {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new WorkspaceRootDTO($$parsedSource as Partial<WorkspaceRootDTO>);
     }
 }
 

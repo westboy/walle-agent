@@ -21,7 +21,7 @@ const (
 )
 
 type fileReadInput struct {
-	Path   string `json:"path" jsonschema_description:"文件路径（相对工作区或绝对路径；项目外绝对路径需要本轮完全访问授权）"`
+	Path   string `json:"path" jsonschema_description:"文件路径（相对主工作区，或主工作区/已授权只读附加工作区的绝对路径；其他项目外路径需要完全访问）"`
 	Offset int    `json:"offset" jsonschema_description:"起始行号（从 1 开始，默认 1）"`
 	Limit  int    `json:"limit" jsonschema_description:"读取行数上限（默认 500，最大 2000）"`
 }

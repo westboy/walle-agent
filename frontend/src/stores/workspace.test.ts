@@ -38,6 +38,27 @@ describe('workspace pane state', () => {
     expect(store.mobilePane).toBe('workspace')
     expect(store.tabs).toHaveLength(1)
   })
+  it('主根文件入口从附加根切回主根', () => {
+    const store = useWorkspaceStore()
+    store.syncConversation('c', '/repo')
+    store.setSelectedRoot('additional')
+    store.openPrimaryFile('main.go')
+    expect(store.selectedRootId).toBe('primary')
+    expect(store.activeTab).toMatchObject({ kind: 'file', path: 'main.go' })
+  })
+
+  it('撤销附加根时删除对应标签状态', () => {
+    const store = useWorkspaceStore()
+    store.syncConversation('c', '/repo')
+    store.setSelectedRoot('additional')
+    store.openFile('a.txt')
+    expect(store.tabs).toHaveLength(1)
+    store.removeRootState('c', '/repo', 'additional')
+    store.setSelectedRoot('primary')
+    store.setSelectedRoot('additional')
+    expect(store.tabs).toHaveLength(0)
+  })
+
   it('每轮复用审阅标签，按会话和根隔离展开状态与滚动位置', () => {
     const store = useWorkspaceStore()
     store.syncConversation('c', '/a')

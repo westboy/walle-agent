@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { RunResultService, type RunFileDTO } from '@/api'
 import { useMessageOutputsStore } from './messageOutputs'
+import { useWorkspaceStore } from './workspace'
 
 vi.mock('@/api', () => ({
   RunResultService: { UndoRunFiles: vi.fn(), GetRunOutputs: vi.fn() },
@@ -26,6 +27,13 @@ describe('文件撤销', () => {
   beforeEach(() => {
     vi.resetAllMocks()
     setActivePinia(createPinia())
+  })
+
+  it('附加根下不接受主根文件撤销', () => {
+    const { store, entry } = setup()
+    useWorkspaceStore().setSelectedRoot('additional')
+    store.requestUndo(entry)
+    expect(store.undoRequest).toBeNull()
   })
 
   it('确认前不改文件，整轮只提交清单中可撤销的路径，成功后读回持久状态', async () => {

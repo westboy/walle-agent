@@ -68,8 +68,10 @@ export const useWorkspaceStore = defineStore('workspace', () => {
   const states = ref<Record<string, WorkspaceViewState>>({})
   const activeConversationId = ref<string | null>(null)
   const activeRootKey = ref('unbound')
+  const selectedRootId = ref('primary')
   const contextStates = ref<Record<string, ContextViewState>>({})
   const latestRoot = new Map<string, string>()
+  const latestSelectedRoot = new Map<string, string>()
 
   const activeConversation = computed(() =>
     conversationStore.conversations.find((entry) => entry.id === activeConversationId.value),
@@ -84,7 +86,7 @@ export const useWorkspaceStore = defineStore('workspace', () => {
       return [{ id: message.runId, messageId: message.id, turn }]
     })
   })
-  const stateKey = computed(() => `${activeConversationId.value ?? 'none'}|${activeRootKey.value}`)
+  const stateKey = computed(() => `${activeConversationId.value ?? 'none'}|${activeRootKey.value}|${selectedRootId.value}`)
   const state = computed<WorkspaceViewState>(() => {
     const key = stateKey.value
     if (!states.value[key]) {
@@ -110,11 +112,16 @@ export const useWorkspaceStore = defineStore('workspace', () => {
 
   function syncConversation(conversationId: string | null, rootKey: string): void {
     const previousRoot = conversationId ? latestRoot.get(conversationId) : undefined
-    const previous = previousRoot ? states.value[conversationId + '|' + previousRoot] : undefined
+    const previousSelected = conversationId ? latestSelectedRoot.get(conversationId) ?? 'primary' : 'primary'
+    const previous = previousRoot ? states.value[conversationId + '|' + previousRoot + '|' + previousSelected] : undefined
     activeConversationId.value = conversationId
     activeRootKey.value = rootKey || 'unbound'
+    selectedRootId.value = 'primary'
     const next = state.value
-    if (conversationId) latestRoot.set(conversationId, activeRootKey.value)
+    if (conversationId) {
+      latestRoot.set(conversationId, activeRootKey.value)
+      latestSelectedRoot.set(conversationId, selectedRootId.value)
+    }
     if (previous && previous !== next) {
       const context = previous.tabs.find((tab) => tab.kind === 'context')
       if (context && !next.tabs.some((tab) => tab.kind === 'context')) next.tabs.push(context)
@@ -124,6 +131,16 @@ export const useWorkspaceStore = defineStore('workspace', () => {
         next.mobilePane = previous.mobilePane
       }
     }
+  }
+
+  function setSelectedRoot(rootID: string): void {
+    selectedRootId.value = rootID || 'primary'
+    if (activeConversationId.value) latestSelectedRoot.set(activeConversationId.value, selectedRootId.value)
+  }
+
+  function removeRootState(conversationId: string, rootKey: string, rootID: string): void {
+    delete states.value[`${conversationId}|${rootKey}|${rootID}`]
+    if (activeConversationId.value === conversationId && selectedRootId.value === rootID) selectedRootId.value = 'primary'
   }
 
   function setOpen(value: boolean): void {
@@ -170,6 +187,11 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     setOpen(true)
   }
 
+  function openPrimaryFile(path: string): void {
+    setSelectedRoot('primary')
+    openFile(path)
+  }
+
   function openArtifact(artifactId: string, version?: number, title?: string, type?: string): void {
     addTab({ kind: 'artifact', artifactId, version, title, type })
     setOpen(true)
@@ -187,12 +209,14 @@ export const useWorkspaceStore = defineStore('workspace', () => {
   }
 
   function openDiff(path = '', category = 'all'): void {
+    setSelectedRoot('primary')
     addTab({ kind: 'diff', path: normalizePath(path), category })
     setOpen(true)
   }
 
   function openRunDiff(runId: string, path = ''): void {
     if (!runId || !activeConversationId.value) return
+    setSelectedRoot('primary')
     const tab = addTab({ kind: 'diff', runId, scope: 'snapshot' }) as DiffTab
     if (path || tab.scope !== 'snapshot') {
       if (tab.scope !== 'snapshot') tab.expanded = undefined
@@ -234,10 +258,10 @@ export const useWorkspaceStore = defineStore('workspace', () => {
   function setMessageScrollTop(value: number): void { state.value.messageScrollTop = Math.max(0, value) }
 
   return {
-    states, activeConversationId, activeRootKey, activeConversation, stateKey, state, contextView,
+    states, activeConversationId, activeRootKey, selectedRootId, activeConversation, stateKey, state, contextView,
     open, width, tabs, activeTab, mobilePane, reviewTurns,
-    syncConversation, setOpen, toggle, setWidth, setMobilePane, addTab,
-    openFile, openArtifact, openRun, openEvidence, openDiff, openRunDiff, openContext, setActiveTab, closeTab,
+    syncConversation, setSelectedRoot, removeRootState, setOpen, toggle, setWidth, setMobilePane, addTab,
+    openFile, openPrimaryFile, openArtifact, openRun, openEvidence, openDiff, openRunDiff, openContext, setActiveTab, closeTab,
     setComposerDraft, clearComposerDraft, setMessageScrollTop,
   }
 })

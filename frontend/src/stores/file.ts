@@ -1,9 +1,11 @@
 /* File Store：用户侧文件浏览状态。请求始终携带当前会话 ID，
- * 切换会话时清空视图并拒绝迟到响应。 */
-import { computed, ref, watch } from 'vue'
+ * 切换会话、工作区根或标签时清空视图并拒绝迟到响应。 */
+import { computed, nextTick, ref, watch } from 'vue'
 import { defineStore } from 'pinia'
-import { FileService, type FileContentDTO, type FileEntryDTO, type FileListResultDTO } from '@/api'
+import { FileService, ProjectService, type FileContentDTO, type FileEntryDTO, type FileListResultDTO, type WorkspaceRootDTO } from '@/api'
 import { useConversationStore } from './conversation'
+import { useWorkspaceStore } from './workspace'
+import type { WorkspaceRootScope } from '@/composables/workspaceRootPath'
 
 /** 目录树中的一行可见数据，depth 用于组件按层级缩进。 */
 export type FileTreeRow = { entry: FileEntryDTO; depth: number }
@@ -32,15 +34,23 @@ function countLines(content: string): number {
 
 export const useFileStore = defineStore('file', () => {
   const conversationStore = useConversationStore()
+  const workspaceStore = useWorkspaceStore()
   const conversationId = computed(() => conversationStore.activeId)
   const activeConversation = computed(() =>
     conversationStore.conversations.find((entry) => entry.id === conversationId.value),
   )
-  const scopeKey = computed(() => [
+  const roots = ref<WorkspaceRootDTO[]>([])
+  const activeRootId = ref('primary')
+  const rootsLoading = ref(false)
+  const rootError = ref('')
+  const currentRoot = computed(() => roots.value.find((root) => root.id === activeRootId.value) ?? null)
+  const isAdditionalRoot = computed(() => activeRootId.value !== 'primary')
+  const rootScopeKey = computed(() => [
     conversationId.value ?? 'none',
     activeConversation.value?.effectiveWorkspace || activeConversation.value?.workspacePath || 'unbound',
     activeConversation.value?.workspaceMode ?? 'unbound', activeConversation.value?.workspaceError ?? '',
   ].join('|'))
+  const scopeKey = computed(() => `${rootScopeKey.value}|${activeRootId.value}`)
   const directories = ref<Record<string, FileEntryDTO[]>>(Object.create(null) as Record<string, FileEntryDTO[]>)
   const directoryListings = ref<Record<string, FileListResultDTO>>(Object.create(null) as Record<string, FileListResultDTO>)
   const expandedPaths = ref<Set<string>>(new Set())
@@ -48,12 +58,13 @@ export const useFileStore = defineStore('file', () => {
   const requestedPath = ref('')
   const directoryError = ref<string | null>(null)
   const fileError = ref<string | null>(null)
-  const error = computed(() => fileError.value ?? directoryError.value)
+  const error = computed(() => fileError.value ?? directoryError.value ?? rootError.value)
   const loadingMore = ref(false)
   const loadingDirectories = ref<Set<string>>(new Set())
   const pendingOperations = ref(0)
   const loading = computed(() => pendingOperations.value > 0)
   let fileRequestId = 0
+  let rootsRequestId = 0
   let conversationGeneration = 0
   const directoryRequests = new Map<string, number>()
 
@@ -70,11 +81,79 @@ export const useFileStore = defineStore('file', () => {
     fileError.value = null
     loadingMore.value = false
     loadingDirectories.value = new Set()
+    workspaceStore.setSelectedRoot(activeRootId.value)
   }, { immediate: true })
+
+  watch(rootScopeKey, async () => {
+    rootsRequestId += 1
+    roots.value = []
+    rootError.value = ''
+    activeRootId.value = 'primary'
+    await loadRoots()
+  }, { immediate: true })
+
+  watch(() => workspaceStore.selectedRootId, (rootID) => {
+    if (activeRootId.value !== rootID) activeRootId.value = rootID || 'primary'
+  })
 
   function requireConversationId(): string {
     if (!conversationId.value) throw new Error('请先选择对话')
     return conversationId.value
+  }
+
+  async function loadRoots(): Promise<void> {
+    const id = conversationId.value
+    if (!id || activeConversation.value?.workspaceMode === 'unbound' || activeConversation.value?.workspaceError) {
+      roots.value = []
+      rootError.value = ''
+      return
+    }
+    const requestId = ++rootsRequestId
+    const scope = rootScopeKey.value
+    rootsLoading.value = true
+    try {
+      const result = await ProjectService.ListWorkspaceRoots(id)
+      if (id !== conversationId.value || requestId !== rootsRequestId || scope !== rootScopeKey.value) return
+      roots.value = result ?? []
+      if (activeRootId.value !== 'primary' && !roots.value.some((root) => root.id === activeRootId.value)) {
+        activeRootId.value = 'primary'
+      }
+      rootError.value = ''
+    } catch (cause) {
+      if (id === conversationId.value && requestId === rootsRequestId && scope === rootScopeKey.value) rootError.value = errorMessage(cause)
+    } finally {
+      if (id === conversationId.value && requestId === rootsRequestId && scope === rootScopeKey.value) rootsLoading.value = false
+    }
+  }
+
+  async function selectRoot(rootID: string): Promise<void> {
+    if (rootID !== 'primary' && !roots.value.some((root) => root.id === rootID)) return
+    if (activeRootId.value === rootID) return
+    activeRootId.value = rootID
+    workspaceStore.setSelectedRoot(rootID)
+    await nextTick()
+    await loadDirectory()
+  }
+
+  async function addRoot(path: string, expected?: WorkspaceRootScope): Promise<WorkspaceRootDTO | null> {
+    const id = requireConversationId()
+    if (expected && (expected.conversationId !== id || expected.rootId !== activeRootId.value || expected.scopeKey !== scopeKey.value)) {
+      throw new Error('工作区已切换，请重新确认添加目录')
+    }
+    const root = await ProjectService.AddWorkspaceRoot(id, path)
+    await loadRoots()
+    if (root) await selectRoot(root.id)
+    return root
+  }
+
+  async function revokeRoot(rootID: string): Promise<void> {
+    const id = requireConversationId()
+    await ProjectService.RevokeWorkspaceRoot(id, rootID)
+    workspaceStore.removeRootState(id, activeConversation.value?.effectiveWorkspace || activeConversation.value?.workspacePath || 'unbound', rootID)
+    if (activeRootId.value === rootID) activeRootId.value = 'primary'
+    await loadRoots()
+    await nextTick()
+    await loadDirectory()
   }
 
   /** 扁平化当前展开的目录分支，供树组件直接渲染。 */
@@ -103,6 +182,7 @@ export const useFileStore = defineStore('file', () => {
     }
     const generation = conversationGeneration
     const key = normalizePath(path)
+    const rootID = activeRootId.value
     if (!force && directories.value[key]) return directories.value[key]
     const requestId = (directoryRequests.get(key) ?? 0) + 1
     directoryRequests.set(key, requestId)
@@ -111,14 +191,16 @@ export const useFileStore = defineStore('file', () => {
     loadingDirectories.value.add(key)
     directoryError.value = null
     try {
-      const listing = await FileService.ListDirectory(id, key)
-      if (generation !== conversationGeneration || id !== conversationId.value || directoryRequests.get(key) !== requestId) return null
+      const listing = rootID === 'primary'
+        ? await FileService.ListDirectory(id, key)
+        : await FileService.ListDirectoryAtRoot(id, rootID, key)
+      if (generation !== conversationGeneration || id !== conversationId.value || rootID !== activeRootId.value || directoryRequests.get(key) !== requestId) return null
       const entries = listing?.entries ?? []
       directories.value[key] = entries
       directoryListings.value[key] = listing ?? { entries, truncated: false, stopReason: '' }
       return entries
     } catch (cause) {
-      if (generation === conversationGeneration && id === conversationId.value && directoryRequests.get(key) === requestId) {
+      if (generation === conversationGeneration && id === conversationId.value && rootID === activeRootId.value && directoryRequests.get(key) === requestId) {
         directoryError.value = errorMessage(cause)
       }
       return null
@@ -138,10 +220,12 @@ export const useFileStore = defineStore('file', () => {
       return
     }
 
+    const generation = conversationGeneration
+    const rootID = activeRootId.value
     expandedPaths.value.add(key)
     if (!directories.value[key]) {
       const entries = await loadDirectory(key)
-      if (!entries) expandedPaths.value.delete(key)
+      if (!entries && generation === conversationGeneration && rootID === activeRootId.value) expandedPaths.value.delete(key)
     }
   }
 
@@ -149,18 +233,22 @@ export const useFileStore = defineStore('file', () => {
   async function openFile(path: string): Promise<void> {
     const id = requireConversationId()
     const generation = conversationGeneration
+    const rootID = activeRootId.value
     const requestId = ++fileRequestId
     requestedPath.value = normalizePath(path)
     pendingOperations.value += 1
     fileError.value = null
     currentFile.value = null
     try {
-      const file = await FileService.ReadFile(id, normalizePath(path), 1, 500)
-      if (requestId !== fileRequestId || generation !== conversationGeneration || id !== conversationId.value) return
+      const file = rootID === 'primary'
+        ? await FileService.ReadFile(id, normalizePath(path), 1, 500)
+        : await FileService.ReadFileAtRoot(id, rootID, normalizePath(path), 1, 500)
+      if (requestId !== fileRequestId || generation !== conversationGeneration || id !== conversationId.value || rootID !== activeRootId.value) return
       currentFile.value = file
     } catch (cause) {
-      if (requestId !== fileRequestId || generation !== conversationGeneration || id !== conversationId.value) return
-      fileError.value = errorMessage(cause)
+      if (requestId === fileRequestId && generation === conversationGeneration && id === conversationId.value && rootID === activeRootId.value) {
+        fileError.value = errorMessage(cause)
+      }
     } finally {
       pendingOperations.value -= 1
     }
@@ -170,8 +258,8 @@ export const useFileStore = defineStore('file', () => {
   async function revealFile(path: string): Promise<void> {
     const id = requireConversationId()
     const generation = conversationGeneration
+    const rootID = activeRootId.value
     const normalized = normalizePath(path)
-    // 标签可能在父目录加载期间切换，旧请求不能再打开此前的文件。
     const requestId = ++fileRequestId
     requestedPath.value = normalized
     currentFile.value = null
@@ -180,12 +268,12 @@ export const useFileStore = defineStore('file', () => {
     const parts = normalized.split('/').filter(Boolean)
     let current = ''
     for (let i = 0; i < parts.length - 1; i++) {
-      if (requestId !== fileRequestId || generation !== conversationGeneration || id !== conversationId.value) return
+      if (requestId !== fileRequestId || generation !== conversationGeneration || id !== conversationId.value || rootID !== activeRootId.value) return
       current = current ? `${current}/${parts[i]}` : parts[i]
       expandedPaths.value.add(current)
       await loadDirectory(current)
     }
-    if (requestId === fileRequestId && generation === conversationGeneration && id === conversationId.value) await openFile(normalized)
+    if (requestId === fileRequestId && generation === conversationGeneration && id === conversationId.value && rootID === activeRootId.value) await openFile(normalized)
   }
 
   /** 追加下一页；offset 严格累加已返回行数。 */
@@ -195,20 +283,23 @@ export const useFileStore = defineStore('file', () => {
 
     const id = requireConversationId()
     const generation = conversationGeneration
+    const rootID = activeRootId.value
     const requestId = fileRequestId
     const offset = countLines(file.content) + 1
     loadingMore.value = true
     fileError.value = null
     try {
-      const next = await FileService.ReadFile(id, file.path, offset, 500)
-      if (requestId !== fileRequestId || generation !== conversationGeneration || id !== conversationId.value || currentFile.value?.path !== file.path) return
+      const next = rootID === 'primary'
+        ? await FileService.ReadFile(id, file.path, offset, 500)
+        : await FileService.ReadFileAtRoot(id, rootID, file.path, offset, 500)
+      if (requestId !== fileRequestId || generation !== conversationGeneration || id !== conversationId.value || rootID !== activeRootId.value || currentFile.value?.path !== file.path) return
       const separator = file.content && !file.content.endsWith('\n') && next.content ? '\n' : ''
       currentFile.value = {
         ...next,
         content: file.content + separator + next.content,
       }
     } catch (cause) {
-      if (requestId === fileRequestId && generation === conversationGeneration && id === conversationId.value) fileError.value = errorMessage(cause)
+      if (requestId === fileRequestId && generation === conversationGeneration && id === conversationId.value && rootID === activeRootId.value) fileError.value = errorMessage(cause)
     } finally {
       if (generation === conversationGeneration) loadingMore.value = false
     }
@@ -226,24 +317,10 @@ export const useFileStore = defineStore('file', () => {
   }
 
   return {
-    scopeKey,
-    directories,
-    directoryListings,
-    expandedPaths,
-    currentFile,
-    requestedPath,
-    directoryError,
-    fileError,
-    error,
-    loading,
-    loadingMore,
-    loadingDirectories,
-    visibleRows,
-    loadDirectory,
-    toggleDir,
-    openFile,
-    revealFile,
-    loadMore,
-    refresh,
+    scopeKey, roots, activeRootId, currentRoot, isAdditionalRoot, rootsLoading, rootError,
+    loadRoots, selectRoot, addRoot, revokeRoot,
+    directories, directoryListings, expandedPaths, currentFile, requestedPath,
+    directoryError, fileError, error, loading, loadingMore, loadingDirectories, visibleRows,
+    loadDirectory, toggleDir, openFile, revealFile, loadMore, refresh,
   }
 })

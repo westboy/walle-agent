@@ -12,7 +12,7 @@ const state = vi.hoisted(() => ({
 
 vi.mock('@/api', () => ({ FileService: { SearchFiles: vi.fn() } }))
 vi.mock('@/stores/conversation', () => ({ useConversationStore: () => state }))
-vi.mock('@/stores/file', () => ({ useFileStore: () => ({ scopeKey: state.scopeKey }) }))
+vi.mock('@/stores/file', () => ({ useFileStore: () => ({ scopeKey: state.scopeKey, activeRootId: 'primary' }) }))
 
 async function search(result: Awaited<ReturnType<typeof FileService.SearchFiles>>) {
   vi.mocked(FileService.SearchFiles).mockResolvedValue(result)

@@ -88,7 +88,7 @@ async function load(keepDetails = false): Promise<void> {
 }
 
 function openFile(path: string): void {
-  workspaceStore.openFile(path)
+  workspaceStore.openPrimaryFile(path)
 }
 
 function openArtifact(result: Extract<ReturnType<typeof taskOverviewResults>[number], { kind: 'artifact' }>): void {

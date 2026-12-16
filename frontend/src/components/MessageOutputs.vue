@@ -121,7 +121,7 @@ function open(item: MessageOutputItem): void {
   if (item.kind === 'artifact') {
     workspaceStore.openArtifact(item.artifactId, item.version, item.title, item.label)
   } else if (!item.outsideWorkspace) {
-    workspaceStore.openFile(item.path)
+    workspaceStore.openPrimaryFile(item.path)
   }
 }
 </script>
