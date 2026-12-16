@@ -4,7 +4,7 @@
  * PageHeader/EmptyState/Icon（工程契约 §3.3 组件规范）。 */
 <template>
   <div class="page-view">
-    <PageHeader title="自动化" description="定时任务按设定周期执行；一次性任务在指定时间执行一次；闲时任务在电脑空闲满 5 分钟后执行一次（仅 Windows）。">
+    <PageHeader title="自动化" description="按周期、指定时间或系统空闲自动执行任务。">
       <template #actions>
         <div class="header-tools">
           <div class="filter-chips" role="group" aria-label="任务类型筛选">
@@ -79,12 +79,14 @@
           <n-select v-model:value="form.presetId" :options="presetOptions" placeholder="选择工作模式" />
         </n-form-item>
         <n-form-item label="类型">
-          <n-radio-group v-model:value="form.type">
-            <n-radio-button value="cron">定时（cron）</n-radio-button>
-            <n-radio-button value="once">一次性</n-radio-button>
-            <n-radio-button value="idle">闲时</n-radio-button>
-          </n-radio-group>
-          <span class="hint type-hint">{{ taskTypeHint }}</span>
+          <div class="type-field">
+            <n-radio-group v-model:value="form.type" aria-describedby="task-type-hint">
+              <n-radio-button value="cron">定时（cron）</n-radio-button>
+              <n-radio-button value="once">一次性</n-radio-button>
+              <n-radio-button value="idle">闲时</n-radio-button>
+            </n-radio-group>
+            <span id="task-type-hint" class="hint type-hint">{{ taskTypeHint }}</span>
+          </div>
         </n-form-item>
         <n-form-item label="任务内容">
           <n-input v-model:value="form.prompt" type="textarea" :autosize="{ minRows: 2, maxRows: 5 }" placeholder="任务触发时，希望 walle 做什么？" />
@@ -142,7 +144,7 @@ const presetOptions = computed(() => presets.value
 const taskTypeHint = computed(() => ({
   cron: '按设定的周期执行',
   once: '在指定时间执行一次',
-  idle: '电脑空闲满 5 分钟后执行一次，仅支持 Windows',
+  idle: '系统空闲 5 分钟后执行（仅 Windows）',
 } as Record<string, string>)[form.value.type] ?? '')
 const canCreate = computed(() => !!form.value.conversationId && !!form.value.prompt.trim()
   && presetOptions.value.some((preset) => preset.value === form.value.presetId)
@@ -187,7 +189,7 @@ const emptyTitle = computed(() => (filter.value ? '该筛选下暂无任务' : '
 const emptyDesc = computed(() =>
   filter.value
     ? '当前分类没有任务，试试查看全部。'
-    : '定时任务如「每小时总结今日工作」，一次性任务如「30 分钟后提醒我」，闲时任务在电脑空闲满 5 分钟后执行一次（仅 Windows）。',
+    : '支持定时、一次性和闲时触发。',
 )
 
 async function reload() {
@@ -337,6 +339,13 @@ watch([notificationTaskId, hasNotificationTask], scrollToNotificationTask, { flu
 /* ---- 新建任务弹窗：仅间距走令牌，结构逻辑与原实现一致 ---- */
 .create-form :deep(.n-form-item) { margin-bottom: var(--w-space-3); }
 .hint { color: var(--w-color-text-2); font-size: var(--w-font-size-sm); }
-.type-hint { display: block; margin-top: var(--w-space-1); }
+.type-field {
+  display: flex;
+  min-inline-size: 0;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--w-space-1);
+}
+.type-hint { display: block; line-height: var(--w-line-height); }
 .create-footer { display: flex; justify-content: flex-end; gap: var(--w-space-2); }
 </style>
