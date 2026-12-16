@@ -87,6 +87,8 @@ function renderDocument(src: string): string {
     ALLOWED_ATTR: ['href', 'title', 'alt', 'align', 'start', 'class', 'colspan', 'rowspan'],
     ALLOW_DATA_ATTR: false,
   })
+  // 极端情况下（如畸形 XHTML）消毒可能失败返回 null
+  if (!body) return ''
   body.querySelectorAll('img').forEach(image => {
     const label = document.createElement('span')
     label.className = 'image-alt'
