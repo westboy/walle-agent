@@ -1,253 +1,239 @@
 # 只读附加工作区设计
 
-## 1. 背景与目标
+> **状态**　待实施，配套[实施计划](../plans/2026-12-16-additional-workspace-roots.md)。本文提出的项目外只读授权在工程契约修订生效前不可启用。评审实验与实现验收分开记录。
 
-`_hlc` 等指向项目外目录的符号链接当前会被 `os.Root` 阻止。直接跟随链接会破坏工作区隔离，而主流 Agent 通常通过“用户明确授权的附加目录”支持这类共享代码场景。
+## 1. 用户目标与范围
 
-本设计引入**会话级只读附加工作区**：用户在文件树中显式添加真实目录后，右侧文件浏览和普通聊天中的 `file_read`、`dir_list`、`grep` 可以访问该目录。主工作区身份、项目归属和现有写入权限不变。
+用户在主工作区看到指向共享源码的 `_hlc` 时，可以查看它实际指向的目录，确认后在**当前会话**独立浏览、搜索，并让普通聊天的只读工具读取。重启应用后仍须复核授权与目录身份。主工作区、项目归属和已有写入权限保持不变。
 
-### 1.1 目标
+选择显式授权真实目录。透明跟随越界链接会让链接位置决定权限范围。多根写入还会改变快照、撤销、任务证据和计划基线，留待独立设计。一个附加根对应一条可撤销的授权。用户从链接进入，后续访问使用根 ID 和独立的目录句柄。
 
-- 支持 `_hlc` 等符号链接和 Windows Junction 的显式授权读取。
-- 附加根在数据库中稳定登记，重启后经目录身份复核可继续使用。
-- 右侧预览和 Agent 只读工具使用同一套根解析与路径边界。
-- 未授权链接仍然失败，并提供可操作的添加入口。
-- 权限、错误、日志和事件均可区分主根与附加根。
+### 1.1 评审中已验证的现状
 
-### 1.2 非目标
+| 环境与操作 | 观察结果 | 设计要求 |
+| --- | --- | --- |
+| Windows、Go 1.26.0，主根下创建指向外部目录的 `_hlc` Junction | `ReadDir` 返回 `ModeIrregular`，`IsDir` 与 `ModeSymlink` 判断均为假。主根 `os.Root` 拒绝穿越 | 增加平台链接识别，保留主根越界拒绝 |
+| 用现有 `CanonicalizeDirectory` 分别解析 Junction 和真实目录 | 规范路径仍以 `_hlc` 结尾，两个 `path_key` 不同，实际为同一目录 | 用已打开句柄核实最终路径和身份 |
+| 临时项目关闭，或把主根移走再创建同名新目录 | 现有 `Resolver.Resolve` 仍可返回有效路径。句柄身份能区分替换前后的目录 | 附加授权独立核对项目状态和主根身份 |
+| 普通工具事件写入启用诊断的临时 SQLite | 模拟路径和正文均可在 `run_events` 中读回 | 首个工具事件前落实诊断隔离，覆盖 Hook 和历史详情 |
 
-- 不让 `os.Root` 默认跟随越界链接。
-- 不改变主工作区路径、会话绑定模式和 Plan 基线。
-- 不支持附加根写入、Shell、Git diff、撤销、产物写入或多根任务基线。
-- 不允许模型、后台任务、远程入口、Goal、子 Run 或计划执行自行添加、撤销附加根。
-- 不把附加根授权升级为完全访问，也不扩大完全访问范围。
+依据见 [Go 的 Windows 链接语义变更](https://go.dev/doc/go1.23#os)、[os.OpenRoot](https://pkg.go.dev/os@go1.26.0#OpenRoot)、[现有主根解析](../../../internal/workspace/workspace.go)和[轨迹记录器](../../../internal/trajectory/recorder.go)。以上是旧实现的复现结果，不能替代新功能验收。
 
-附加根写入继续使用现有单轮完全访问。多根写入、快照和撤销另立设计。
+### 1.2 能力矩阵
 
-## 2. 方案比较与最终选择
+| 入口 | 新增能力 | 边界 |
+| --- | --- | --- |
+| 桌面用户在当前会话操作 | 预检、确认、列出和撤销 | 只允许主根有效的 `bound` 或 `legacy` 会话添加。失效时仍允许本人撤销 |
+| 右侧文件面板 | 列目录、只读预览、文件名搜索、分页和根内 Markdown 跳转 | 使用 `conversationId + rootId + 相对路径`，每次复核 |
+| 桌面普通聊天、用户手动继续普通任务 | 已获准的内置 `file_read`、`dir_list`、`grep` | 每轮重新取快照，工具只接受已授权真实目录内的显式绝对路径 |
+| 自动续作、定时或后台任务、远程、CLI、对比、子 Run、Goal、计划生成与实施、PTC 内层调用 | 无 | 不注入附加目录清单和访问能力，禁止经父上下文或回调继承 |
+| `file_write`、Git、diff、快照、撤销、产物写入、外部编辑器和终端 | 无 | 保持原主根归属。附加根不能成为上述入口的目标或默认目录 |
+| Shell、插件、MCP、执行型 Hook | 无 | 不提供附加根句柄、工作目录或免审批能力。Hook 另受 §7 限制 |
+| 单轮完全访问 | 无 | 保留已授权的显式宿主路径流程，不使用附加授权。普通附加根不能授予或继承完全访问 |
 
-| 方案 | 优点 | 主要问题 | 结论 |
-| --- | --- | --- | --- |
-| 透明跟随符号链接 | 实现最少 | 任意链接都可改变权限边界，Junction、替换竞争和敏感目录访问不可控 | 拒绝 |
-| 会话级只读附加根 | 用户授权明确，改动集中在解析器、只读工具和文件树 | 需要新增持久结构、DTO 和前端根选择 | 本阶段采用 |
-| 直接实现多根读写 | 功能完整 | 同时影响 RunFile、快照、撤销、Plan、任务检查点和权限快照，风险过大 | 后续独立设计 |
+**只读的保证范围**　附加授权只扩大表中的受管读取入口。Shell 继续从主根启动并按原风险审批，不解析脚本中的任意路径。已获准的宿主进程仍可能按操作系统权限访问其他目录。工作目录不是进程沙箱。文件面板、确认文案和测试不能承诺操作系统级的写入隔离。参见[完全访问设计](../../full-access-design.md)。
 
-最终原则：**先解析并授权真实目录，再以独立 `os.Root` 访问；授权针对目录，不针对链接名称。**
+## 2. 从选择到确认
 
-## 3. 使用范围与不变约束
+### 2.1 用户交互
 
-- 附加根只服务于桌面端普通聊天及其只读工具，以及右侧文件和文件名搜索。
-- 普通聊天续作可继续使用有效附加根；Plan、Goal、自动化、远程、CLI、子 Run、后台任务默认拒绝，返回明确的范围错误。
-- 会话必须已有 `bound` 或 `legacy` 主工作区；`unbound` 会话不能添加附加根。
-- 相对路径始终相对主工作区。附加根只接受已登记根内的绝对路径，前端则使用 `rootId + relativePath`。
-- 主根的 Git、写入、Shell、任务和 Plan 行为完全不变。
-- 附加根授权不继承到完全访问、其他会话、其他项目或新会话。
+1. 文件树中的链接显示链接标记，目录列表只检查条目本身，禁止隐式展开、读取目标、发送模型请求或自动申请权限。无法仅凭条目判断内外时，显示“查看链接目标”，不预判越界。用户也可直接通过目录选择器添加真实目录。
+2. 用户主动查看后，后端才做元数据预检。只解析指定条目所需的路径、类型和身份，不列目标目录，不读正文。失效链接、普通文件、不可核验的重解析点等返回明确原因。根内目录提示从原根访问，已授权目标可切换到已有根。
+3. 候选为独立外部目录时，展示真实路径和权限影响。用户可取消、添加为只读工作区或选择“在新工作区中打开”。取消不登记根，不触发预览。新工作区走独立项目确认和现有项目入口，复核同一候选身份，不修改当前会话主根，也不顺带登记附加根。
+4. 确认成功后重新查询根清单，仍在原会话时才切换到新根。展示“只读附加工作区”、真实目录和撤销入口。切换会话、关闭窗口或取消确认时使未用引用失效。
 
-## 4. 数据模型
+以下为用户看到的确认示例，路径仅作示意。
 
-新增迁移 `0034_conversation_workspace_roots.sql`；若其他分支先占用该编号，使用下一可用编号，禁止复用。
+> **添加只读工作区**
+>
+> 当前会话　订单服务排查
+>
+> 入口　`_hlc`（Windows Junction）
+>
+> 实际目录　`F:\developer\shared\hlc`
+>
+> 允许操作　浏览文件、读取文本、搜索
+>
+> 有效期　跨应用重启，直至撤销、项目关闭或目录身份失效
+>
+> 普通聊天及手动续作可将目录路径和读取的内容发送给该轮使用的模型。切换模型后，后续手动发起的对话仍可使用该目录。撤销会停止后续访问，已经发送的数据和已有聊天内容不会被收回。
+>
+> **取消**（默认）　**确认添加**
+
+### 2.2 两阶段授权
+
+- **预检**　手动入口接收桌面选择的绝对目录，若选择本身是链接，按实际条目类型复核。链接入口只接收来源根 ID、来源修订和根内相对条目，由后端验证来源归属、父目录与最后一个链接条目。禁止把前端传入的链接目标或 `source` 当作已核实事实。只在用户明确请求时向该桌面窗口返回预检目标，不进入模型、诊断或共享事件。
+- **确认引用**　由后端生成不可预测、短时、单用的引用，首版有效期 2 分钟，仅存内存。绑定桌面窗口、会话、项目、主根模式及身份、来源根和条目、候选真实路径及身份、授权集合修订、用户所见权限与操作目的。取消、超时、窗口销毁、应用重启或授权条件变化即失效。
+- **确认**　原子认领引用后，使用受信桌面确认回调展示绑定当前会话与窗口的后端快照。应用层负责原生窗口调用，Service 编排，`workspace` 做规则判断。取消是终态，禁止失败时自动通过。确认返回时再次验证有效期和窗口归属，重新打开原候选并比对身份、目标和授权范围，在事务中复核会话与项目状态后登记。拒绝重复、过期、跨会话或变更用途的引用。提交失败不得开放访问，重试需重新预检。
+- **确认后**　授权只绑定确认过的真实目录。原链接改指新目标不会把授权转移给新目录。按已授权真实根访问仍须核验原目录身份，再次点击变更后的链接必须重新预检。不得按 `_hlc` 名称自动重定向。
+
+## 3. 目录识别与重叠
+
+### 3.1 平台处理
+
+- **Windows**　枚举时使用不跟随链接的条目元数据和重解析标签，区分普通符号链接、可支持的 Junction 与其他重解析点。`ModeIrregular` 不能单独证明是 Junction。卷挂载点等未能证明为支持类型的条目拒绝。不要全局修改 `GODEBUG`。预检时用已打开目录句柄取得最终路径、卷和文件身份，参考现有 [GetFinalPathNameByHandle 用法](../../../internal/tools/file_path_evidence_windows.go)和[目录身份实现](../../../internal/agent/task_directory_windows.go)。统一盘符、分隔符、大小写和可核实的路径别名。拒绝设备路径、备用数据流与无法取得稳定身份的目标。
+- **Linux / macOS**　复用 [设备号和 inode](../../../internal/agent/task_directory_unix.go) 识别目录，先核验指定链接，再对真实目录句柄复核。处理相对链接、多级链接、循环、断链和路径别名。遇到不能证明边界的文件系统或挂载关系时拒绝该候选。
+- **所有平台**　将目录身份逻辑下沉 `workspace`，提供基于句柄的身份读取。保留 `agent.TaskWorkspaceIdentity` 及原平台字符串格式，防止既有任务基线整体失效。重开句柄后核验真实身份，禁止单凭 `EvalSymlinks`、字符串前缀或规范路径授权。不支持平台提供明确错误，主根现有行为保持不变。
+
+### 3.2 重叠决策
+
+按同一会话中主根与所有有效附加根的**最终路径和目录身份**判断，预检、确认事务和重新打开均适用。路径包含关系按组件判断，不能用字符串前缀。路径与身份相互矛盾时先复核旧记录，禁止覆盖已有授权。
+
+| 候选与现有根的关系 | 处理 |
+| --- | --- |
+| 与主根相同，或位于主根内部 | 不登记，提示已在主根范围内 |
+| 是主根的祖先 | 拒绝，避免把主根的同级目录一并授权 |
+| 与活跃附加根为同一目录，包括其他别名 | 返回已有根，不扩权、不重复登记 |
+| 与其他活跃附加根存在父子包含关系 | 首版拒绝，提示先处理已有授权 |
+| 同名路径已换目录，或身份与保存路径不符 | 旧授权失效，要求对新目录重新预检、确认 |
+| 相互独立的真实目录 | 可登记，同一目录在不同会话分别授权 |
+
+并发确认按会话串行复核。两份独立、仍匹配同一目标的确认可以返回同一活跃根。若预检后修订已变化，仅允许在重新核验后返回完全相同且仍活跃的已有授权，不得据旧引用创建、恢复、替换或扩大授权。
+
+## 4. 持久化与授权生命周期
+
+通过 `internal/storage/migrations/0034_conversation_workspace_roots.sql` 追加迁移。编号仅为预留，实施时核对已落地与并行迁移，冲突则选下一个未用编号。禁止修改已应用迁移。旧会话初始集合为空、修订为 0，不从聊天历史、最近访问或链接自动导入。
 
 ```sql
+CREATE TABLE conversation_workspace_root_sets (
+  conversation_id TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
+  revision INTEGER NOT NULL DEFAULT 0 CHECK (revision >= 0)
+);
+
 CREATE TABLE conversation_workspace_roots (
-  id TEXT PRIMARY KEY,
+  id TEXT PRIMARY KEY CHECK (id <> '' AND id <> 'primary'),
   conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+  project_id TEXT,
+  primary_mode TEXT NOT NULL CHECK (primary_mode IN ('bound','legacy')),
+  primary_path_key TEXT NOT NULL,
+  primary_identity TEXT NOT NULL,
   path TEXT NOT NULL,
   path_key TEXT NOT NULL,
-  display_name TEXT NOT NULL,
-  source TEXT NOT NULL CHECK (source IN ('manual','symlink')),
-  status TEXT NOT NULL CHECK (status IN ('active','revoked','invalid')) DEFAULT 'active',
   identity TEXT NOT NULL,
+  display_name TEXT NOT NULL,
+  source TEXT NOT NULL CHECK (source IN ('manual','symlink','junction')),
+  status TEXT NOT NULL CHECK (status IN ('active','revoked','invalid')),
+  revision INTEGER NOT NULL CHECK (revision > 0),
   created_at DATETIME NOT NULL,
   updated_at DATETIME NOT NULL,
-  revoked_at DATETIME
+  revoked_at DATETIME,
+  reason_code TEXT
 );
 
 CREATE UNIQUE INDEX idx_workspace_roots_active_path
   ON conversation_workspace_roots(conversation_id, path_key) WHERE status = 'active';
-
+CREATE UNIQUE INDEX idx_workspace_roots_active_identity
+  ON conversation_workspace_roots(conversation_id, identity) WHERE status = 'active';
 CREATE INDEX idx_workspace_roots_conversation
   ON conversation_workspace_roots(conversation_id, status, created_at, id);
 ```
 
-字段规则：
+- `path` 是附加根最终路径，`identity` 是真实目录身份。`primary_*` 与可空 `project_id` 是授权时的主根快照，尤其防止 `legacy` 在默认目录更换后沿用旧授权。主根不写为附加根。确认引用、原始链接目标文本、文件正文和模型输入不落入这两张表。
+- `WorkspaceRootRepo` 负责按会话查询、事务登记、撤销、失效、修订和批量关闭。每次实际变更在同一事务中推进会话集合修订 `rootsRevision`，将新值写入受影响记录的 `revision`。单根修订用于准入，集合修订用于刷新和并发比较。无关根变化不扩大当前 Run 的快照。重复操作不重复增修订。
+- 领域层做身份与包含判断，仓储在事务中校验预期修订和会话归属。并发冲突重新取快照复核。索引只负责最后的唯一性检查，无法代替父子关系校验。按 `conversationID + rootID` 查询，其他会话一律显示不存在，不泄露路径、状态或授权存在性。
 
-- `path` 是 `CanonicalizeDirectory` 后的真实目录，不是链接路径。
-- `path_key` 使用现有平台等价规则，Windows 小写并统一分隔符。
-- `identity` 是稳定目录身份摘要。将 `agent.taskDirectoryIdentity` 的平台实现移动到 `workspace` 领域包，保留原 agent 包装以兼容调用方。
-- `source` 只记录 `manual` 或 `symlink`，不记录敏感目标内容。
-- `revoked` 保留审计但不返回可用根；`invalid` 表示目录丢失、类型变化或身份不符。
-- 主工作区不写入该表，避免根身份重复和语义漂移。
+| 触发 | 状态与后续行为 |
+| --- | --- |
+| 确认添加 | 新建 `active` 和全新 `rootId`，储存前后均核实身份，未提交不可读 |
+| 用户撤销 | `active → revoked`，保存时间和原因。重复撤销同一记录幂等，旧请求不得撤销后来添加的根 |
+| 主根或附加根被替换、丢失、类型变化，项目或主根归属改变 | 相关 `active → invalid`。主根失效影响该会话全部附加根。不得回退或自动恢复 |
+| 暂时无法核实身份、权限不足或存储不可用 | 立即拒绝并停止交付结果，明确提示重新检查。不可把临时错误当成已确认的身份变化或撤销成功 |
+| 关闭项目 | 同一事务设置关闭状态并撤销所属会话的活跃附加根。保留 §10.2 既有完全访问撤回流程。重开项目不恢复附加授权，主根和历史保留既有语义 |
+| 应用重启 | 清空临时引用、句柄和 Run 快照。持锁实例只在逐根复核主根、项目与附加目录后恢复仍有效的 `active` |
+| 重新授权、删除会话 | 重新授权必须生成新 ID，历史行终态不逆转。删除会话取消在途读取并按外键级联清理 |
 
-`WorkspaceRootRepo` 提供 `Add`、`GetActive`、`ListActive`、`Revoke`、`MarkInvalid`。`Add` 在事务内处理同目录并发，返回同一活跃根；撤销是状态更新，不删除历史。
+刚失效或撤销的根不再列为可用。可向本会话管理界面返回不含真实路径的状态与原因，允许清理旧标签。主根不可用时撤销只依赖可信会话归属，不要求重新打开失效目录。
 
-## 5. 根解析与目录身份
+## 5. 读访问与撤销
 
-扩展现有 `workspace.Resolver`，保持 `Resolve` 的主根语义，并新增：
+### 5.1 解析和句柄
 
-```go
-type RootKind string
+保留 `workspace.Resolver.Resolve` 的主根语义。新增职责如下，入口名称与实现细节在配套计划中对应。
 
-const (
-    RootPrimary    RootKind = "primary"
-    RootAdditional RootKind = "additional"
-)
+| 领域能力 | 职责 |
+| --- | --- |
+| `ListRoots / ResolveRoot` | 仅为授权展示与管理返回根元数据。元数据不能作为直接读文件的凭据 |
+| `PrepareRoot / ConfirmRoot / RevokeRoot` | 执行 §2–4 的预检、确认、状态转换和撤销 |
+| `ResolveAbsolutePath` | 在本轮可用根内按路径组件定位候选，返回根标识、修订和根内相对路径，禁止对任意输入先做宿主目标探测 |
+| `OpenReadRoot` | 核对请求来源、当前授权与实际目录句柄，取得受取消控制的只读访问对象，统一供 FileService 和工具使用 |
 
-type ResolvedRoot struct {
-    ID             string
-    Kind           RootKind
-    ConversationID string
-    ProjectID      string
-    Path           string
-    DisplayName    string
-    Source         string
-}
+每次调用包括翻页、搜索、Markdown 跳转和重试，都执行以下步骤。
 
-func (r *Resolver) ResolveRoot(ctx context.Context, conversationID, rootID string) (ResolvedRoot, error)
-func (r *Resolver) ResolveAbsolutePath(ctx context.Context, conversationID, path string) (ResolvedRoot, string, error)
-func (r *Resolver) ListRoots(ctx context.Context, conversationID string) ([]ResolvedRoot, error)
-func (r *Resolver) AddRoot(ctx context.Context, conversationID, path, source string) (ResolvedRoot, error)
-func (r *Resolver) RevokeRoot(ctx context.Context, conversationID, rootID string) error
-```
+1. 按会话核验主根模式、项目归属与关闭状态、主根路径键及真实身份。核对根的活跃状态、预期修订、来源以及适用的 Run 快照。未绑定、无解析器或条件不符直接拒绝。
+2. 新版 UI 方法要求显式 `rootId`，主根固定为 `primary`。空 ID、未知 ID、过期 ID 不能自动解释为主根。旧主根方法内部显式指定 `primary`，保持兼容。UI 的 `path` 必须是根内相对路径，目录根用 `.`。拒绝绝对、越界、设备和非法路径。
+3. Agent 相对路径始终按主根处理。绝对路径先做词法归属检查，落在主根下的链接仍走主根边界，失败不重试其他根。只有明确位于已授权真实附加根内的绝对路径才可选择该根。使用 `filepath.Rel` 与本地相对路径校验，禁止字符串前缀判断、隐式遍历链接或无归属时回退。
+4. 从保存的真实目录打开独立 `os.Root`，用该根实际打开的 `.` 目录句柄取得身份和最终路径，和授权快照比对。检查与访问共用同一个根，禁止检查后返回字符串让调用者再次打开。根内子路径也受该句柄约束。首版不递归跟随附加根中的链接或未识别重解析点。列表允许显示安全的条目元数据。
+5. 暴露限定的列目录、受限读取、遍历和 `Close` 能力。附加路径不得向写工具交付可写 `*os.Root` 或裸宿主路径。所有派生文件句柄随请求登记并在结束、撤销和取消时关闭。禁止通过替换 `WorkspacePath` 或 `RunContext.Workspace` 模拟多根。
 
-`rootID == "" || rootID == "primary"` 走原 `Resolve`。`ResolveRoot` 供 UI 按 ID 定位，`ResolveAbsolutePath` 供工具按绝对路径定位并返回根内相对路径。附加根解析必须：
+### 5.2 并发与结果交付
 
-1. 校验会话、主根和活跃授权。
-2. 重新执行 `CanonicalizeDirectory`。
-3. 重新计算目录身份并与登记值比较。
-4. 绝对路径先经 `filepath.Rel` 做词法包含检查，再由目标 `os.Root` 做真实打开校验；找不到包含根时返回范围错误。
-5. 失效时标记 `invalid` 并返回 `ErrWorkspaceRootInvalid`，禁止回退到主根或应用目录。
+- 以会话和授权 ID 协调准入、撤销和结果交付。打开前登记可取消请求，打开后在同一门控中再次检查状态和修订。阻塞的文件 I/O 在门控之外执行。搜索和长读取逐批检查取消，返回 UI、模型或后续处理前最后复核，失效时丢弃尚未交付的正文和部分结果。
+- 撤销、失效、项目关闭、会话删除和停机先阻止新准入，再取消在途读取、收回受控句柄并等待有界收尾。撤销成功须以事务提交为准。提交失败继续阻止本进程使用该授权，提示持久化失败并允许重试，不报告已永久撤销。停机仅清理运行资源，不撤销本应跨重启保留的授权。
+- 已取得读取内容或绝对路径的 Run 遇到对应根撤销时，停止后续相关模型派发。无法从在途上下文剥离内容时取消该 Run，沿用既有取消、任务收尾和证据规则。无关会话不受影响。已经送达模型或已经生成的聊天文本无法追回。
+- 每次授权变更提交后通过 `internal/events/stream_event.go` 兼容新增 `workspace_roots_changed`，经 `eventbus` 发布会话 ID、根 ID、状态及集合修订，不携带路径。界面按修订重新查询，事件丢失、重复、乱序时以持久查询为准。切换会话、窗口重新激活和收到拒绝时主动复核。撤销发起窗口立即作废对应缓存和请求，不等事件送达。
 
-添加链接目标时，`filepath.EvalSymlinks` 只用于用户显式选择的链接，随后仍需 `CanonicalizeDirectory` 和独立根句柄校验。浏览目录时不自动解析链接目标。
+## 6. 服务与文件面板
 
-## 6. 服务与前后端契约
+### 6.1 服务契约
 
-### 6.1 ProjectService
+以下为拟新增的 Wails 入口。服务负责参数校验、生命周期、事务编排与 DTO 转换。领域判断归 `workspace`，数据库访问归 `storage`。桌面端原生确认与窗口归属由 `internal/app` 装配，模型工具表、CLI 和远程入口不注册管理能力。
 
-新增：
+| 服务 | 拟用接口 | 说明 |
+| --- | --- | --- |
+| ProjectService | `ListWorkspaceRoots(conversationID)` | 返回 `rootsRevision` 和根列表，根 DTO 含 `id/kind/displayName/source/status/revision`。只有已授权且复核成功的本会话根提供真实路径 |
+| ProjectService | `PrepareWorkspaceRoot(conversationID, candidate)` | 候选为手选目录或来源根内的链接条目，两者互斥。输出预检结果、短时引用和到期时间，禁止提供直接按路径授权的方法 |
+| ProjectService | `ConfirmWorkspaceRoot(conversationID, reference)` | 后端绑定受信用户确认，成功返回根 DTO 和集合修订。不接受修改路径、目标、身份或权限 |
+| ProjectService | `RevokeWorkspaceRoot(conversationID, rootID, expectedRevision)` | 校验单根修订，幂等撤销，返回已提交集合修订 |
+| FileService | `ListDirectoryAtRoot(conversationID, rootID, revision, path)` | 列出只读条目，禁止隐式展开链接 |
+| FileService | `ReadFileAtRoot(conversationID, rootID, revision, path, offset, limit)` | 受限文本预览和分页，返回 `nextOffset`，末页为空 |
+| FileService | `SearchFilesAtRoot(conversationID, rootID, revision, query)` | 仅搜索选定根的文件名和相对路径 |
 
-```go
-ListWorkspaceRoots(conversationID string) ([]WorkspaceRootDTO, error)
-AddWorkspaceRoot(conversationID, path string) (*WorkspaceRootDTO, error)
-RevokeWorkspaceRoot(conversationID, rootID string) error
-```
+- 主根使用 `primary` 和约定的修订 0，仍按实际会话有效根校验。响应均携带 `rootId/revision`，列表和搜索条目提供 `isSymlink` 和可选 `linkKind`，区分 `symlink/junction/unsupported`。`isSymlink` 作为界面链接标记，普通符号链接和已识别 Junction 都为真。未知重解析点显示不支持，不提供授权按钮。前端不自行判定目标位置。保留现有主根 API 和 DTO 字段。
+- 使用可判定领域错误 `ErrWorkspaceRootNotFound/Revoked/Invalid/ReadOnly/SourceDenied` 及重叠、预检过期、修订冲突、敏感目标、限额等原因。通过 `errors.Is` 处理，提供稳定 `code` 和中文 `message`，不解析英文系统错误，不泄露其他会话路径。
+- Service 或 DTO 变化后重新生成绑定。前端仅通过 `frontend/src/api/index.ts` 访问。事件只兼容新增，不以事件作为授权依据。
 
-`WorkspaceRootDTO` 包含 `id/kind/displayName/path/source/status`。路径只在用户已授权的当前会话返回，不进入应用日志。
+### 6.2 文件引用与前端状态
 
-只有桌面端用户操作可以调用添加和撤销。模型工具表不注册这些能力。
+统一 `WorkspaceFileRef = { rootId: string, path: string }`。`path` 是根内相对路径。标签、请求和结果额外绑定会话、主根标识、根修订和请求代次。
 
-### 6.2 FileService
+- 保留 `workspace` store 的会话与主根状态，避免切换附加根清空聊天草稿、附件、Run 或产物标签。文件标签 ID 使用 `rootId + 规范相对路径` 的无歧义组合。主根与附加根的 `README.md` 可以同时打开。
+- 文件树、搜索、`open-file`、`openWorkspaceFile`、Markdown 相对链接、锚点、加载更多、重新加载和标签恢复全程携带文件引用。来自 Git diff、任务证据、历史 Run、消息输出和旧版纯路径调用的引用一律显式归主根，不取当前选择器的值。
+- `file.ts`、`workspace.ts` 和搜索组合函数共同校验 `conversationId + 主根标识 + rootId + revision + 标签/路径 + 请求代次`。切换、关闭、撤销、失效和同标签新请求后丢弃迟到回包。撤销时清理对应目录、搜索、正文、预览与标签，必要时选择有效主根，不用原路径自动重读主根同名文件。
+- 附加根显示只读标识，禁用以该根为目标的 Git、写入、撤销和外部启动入口。既有主根功能可通过明确的主根入口使用。后端独立校验，不能依赖 UI 隐藏按钮。
 
-保留现有主根方法，新增：
+## 7. Agent、隐私与读取预算
 
-```go
-ListDirectoryAtRoot(conversationID, rootID, path string) (FileListResultDTO, error)
-ReadFileAtRoot(conversationID, rootID, path string, offset, limit int) (FileContentDTO, error)
-SearchFilesAtRoot(conversationID, rootID, query string) (FileSearchResultDTO, error)
-```
+### 7.1 来源、工具和模型
 
-`FileEntryDTO` 增加 `isSymlink`。`FileContentDTO` 增加 `rootId`。目录列表继续把链接目录显示为非目录，避免隐式展开。
+- 桌面手动发送、手动继续在服务端明确标记来源，不能只看 `RunSourceChat`。现有[自动续作](../../../internal/agent/task_auto_continue.go)会复制选项并使用同一来源值，必须显式清除能力。PTC 的 `InvokeTool` 使用隔离的内层上下文。请求参数、预设名称和历史记录均不能授予来源资格。
+- 在符合 §1.2 的 Run 准备阶段取得已复核的 `rootId + revision + 身份` 集合。实际读取取快照与当前授权、实际工具白名单的交集。中途新增根到下一次符合条件的手动 Run 才可用。续作重新核验、不复用旧快照。无可用只读工具时不把根清单发送给模型。
+- 仅在获准上下文说明可访问的真实目录和绝对路径用法，不将主根下的原链接当作别名。工具描述和返回的相对结果标明所属根。观察标识 `additional://<rootId>/<relativePath>` 仅用于本轮归属，不参与磁盘寻址、计划基线、写入证据、撤销或 Git。
+- `OpenFileToolPath` 保留完全访问优先的独立分支。普通 `file_write` 对已知附加根返回 `ErrWorkspaceRootReadOnly`，不交付句柄、不创建文件、不写入错误的主根快照。只读入口与写入入口分离，防止复用读授权获得写能力。
 
-Wails 绑定必须重新生成，禁止手改 `frontend/bindings`。
+### 7.2 诊断和 Hook
 
-### 6.3 Agent 只读工具
+- 事件可能先于守卫产生。带附加根上下文的 Run 在首个事件前启用诊断保护，复用 `OmitDiagnostics`，保留契约允许的计量及必要业务状态。工具参数分片、拒绝、错误、结果、审批事件和正文增量均不得把敏感信息写入 `run_events`。独立发布入口须同步处理，不能只改应用日志或事后清库。
+- 其他来源对附加路径的拒绝也要在事件落盘前保护原始输入。应用日志、诊断和进度摘要仅保留允许的非敏感状态、原因码、计数及必要引用。查看执行详情、重启回读和导出不能恢复原始附加路径、参数或正文。访问授权和必要的受控目录元数据独立持久化。
+- 对附加根读取，在执行型 PreToolUse 或 PostToolUse 取得原始输入前检查匹配规则。首版若命中需要原始参数或正文的执行型 Hook，直接阻断该次读取并说明原因，禁止跳过必需 Hook 后继续读取。保留非执行型检查。工具调用前后使用同一受控判定，配置变化时重新校验，禁止向脚本转交附加目录或内容。主根原有 Hook 行为不变。
+- 用户可见消息仍按现有会话历史保存。已生成的引用、摘要、模型响应可能包含读取内容。撤销禁止新的读取和未交付数据的继续传递，不承诺从既有消息、历史上下文或外部模型中抹除信息。禁止通过保存原始工具回包来替代业务证据。
 
-`tools.RunContext` 增加附加根解析函数，由 Engine 注入同一个 `workspace.Resolver`。普通聊天的只读上下文同时列出已授权的附加根规范路径，供模型构造绝对路径；该列表只描述当前用户已授权范围，不能新增权限，也不写入应用日志。
+### 7.3 共享读取策略
 
-```go
-type AdditionalRootResolver interface {
-    ResolveAbsolutePath(context.Context, string, string) (workspace.ResolvedRoot, string, error)
-}
-```
+当前 [file_read](../../../internal/tools/builtin/file_read.go) 会先读完整文件，[grep](../../../internal/tools/builtin/grep.go) 的直接文件路径与遍历分支也有不同限制。附加根在读入内存前落实同一策略，保留各入口原有更严格的限制。下表为首版建议默认值，真机验收时记录成本，调整须同步两份文档和边界测试。
 
-`OpenFileToolPath` 的顺序：
+| 项目 | 只读附加根处理 |
+| --- | --- |
+| 敏感内容 | 排除 `.env`、`.env.*`、`*.pem`、`*.key`、`id_rsa`、`id_ed25519`、`.ssh`、`.aws`、`.gnupg`、`.git` 和 `.walle`，覆盖大小写变体、路径各级、直接点读和候选根本身。枚举与搜索隐藏排除项，直读返回安全拒绝。名称过滤不能识别全部秘密 |
+| 文件 | 只读普通文本文件，按打开句柄复核类型和大小。单文件最多 8 MiB，grep 每文件最多 1 MiB。用有界流防止读取中增长，先探测二进制，单行最多 256 KiB，禁止无界整文件读取或无界跳行 |
+| 分页 | 默认 500 行，最多 2,000 行，单页正文最多 1 MiB。按完整行返回下一行号 `nextOffset`，超长单行明确报错，禁止分页重复或无限循环。Agent 保留现有 30,000 字符输出上限 |
+| 目录与搜索 | UI 每目录最多 1,000 项，文件名搜索最多 50 项。Agent 目录深度最多 5、每层最多 200 项，grep 最多 100 条匹配。单次遍历最多 20,000 个条目，累计读取最多 32 MiB，单请求最多 10 秒，服从更早的取消或截止时间 |
+| 截断与失败 | 达限返回 `truncated` 和明确 `stopReason`，区分无匹配、结果不完整、不可读、超时与撤销。撤销或身份失效丢弃结果，禁止交付部分正文 |
 
-1. 完全访问：沿用现有显式宿主路径流程。
-2. 主工作区：沿用现有相对或绝对路径流程。
-3. 普通聊天的附加根：仅对绝对路径调用 `ResolveRoot`，再使用独立 `os.Root` 打开。
-4. 其他来源或未登记路径：返回范围错误。
+## 8. 规则修订、验收与回退
 
-`file_read`、`dir_list`、`grep` 使用该路径。`file_write` 遇到附加根时返回 `ErrWorkspaceRootReadOnly`，提示改用单轮完全访问。附加根不提供 Shell cwd 或任意命令授权；Shell 不解析命令中的路径，继续沿用主工作区和现有完全访问规则。
+[工程契约](../../../.rule/engineering-contract.md) §10.1 当前只允许按 §10.2 授权的宿主范围访问项目外目标。实施前须按[项目宪章](../../../.rule/project-charter.md) §7 先完成规则修订，单独提交并更新[索引](../../../.rule/contract-index.md)。本设计本身不授予例外。
 
-只读观察者记录 `additional://<rootID>/<relativePath>`，防止与主根路径冲突；该标识只用于本次 Run 的观察归属，不作为磁盘路径。
-
-## 7. 文件树交互
-
-- 文件树顶部增加根选择器：`主工作区` 和已添加的附加根。
-- `FileEntryDTO.isSymlink=true` 的条目显示链接图标。点击越界链接时打开确认框：
-  - 显示“该链接指向工作区外，添加后可只读访问”；
-  - 提供“添加为只读工作区”和“在新工作区中打开”；
-  - 默认不执行任何读取。
-- 添加成功后切换到该附加根；撤销后回到主根并清理对应标签和缓存。
-- `file` store 的 `scopeKey` 加入 `rootId`，目录、文件、搜索和请求代次按 `conversationId + rootId + path` 隔离。
-- `open-file` 保留当前根上下文，加载更多携带同一 `rootId`。
-- 附加根下禁用 Git、写入和撤销入口，并显示“只读附加工作区”。
-- 所有生成绑定通过 `frontend/src/api/index.ts` 使用。
-
-## 8. 权限、安全与错误
-
-新增可判定错误：
-
-- `ErrWorkspaceRootNotFound`
-- `ErrWorkspaceRootRevoked`
-- `ErrWorkspaceRootInvalid`
-- `ErrWorkspaceRootReadOnly`
-- `ErrWorkspaceRootSourceDenied`
-
-安全要求：
-
-- 链接目标只在用户确认后解析，目录身份变化立即失效。
-- 不通过错误字符串判断越界；路径和授权错误使用领域错误。
-- 敏感文件排除、二进制、大小和行数限制与主根一致。
-- 日志不记录链接目标、宿主绝对路径、文件正文或工具参数。
-- 项目关闭、主根失效、附加根撤销或身份变化时拒绝新的附加根调用。
-- 附加根不是新的执行型 Hook、插件、MCP 或 Shell 授权来源。
-
-## 9. 规则修订
-
-实施前同步 `.rule/engineering-contract.md`：
-
-- §5.4：增加会话附加根的稳定 ID、真实路径、目录身份和失效规则；主根绑定语义不变。
-- §5.6：允许文件预览和文件名搜索按 `conversationId + rootId` 使用只读附加根；Git、历史快照和实时差异仍使用主根。
-- §10.1：明确只有用户显式登记的真实目录可以成为只读附加根，禁止透明跟随链接或以附加根绕过写入审批。
-- §10.2：附加根不属于完全访问，不产生宿主写入、Shell 或跨 Run 授权。
-
-同步 `docs/workspace-design.md`、`docs/full-access-design.md`、`docs/architecture-design.md` 和相关前端交互规范。
-
-## 10. 测试与验收
-
-### 10.1 单元与存储测试
-
-- 同目录并发添加返回同一根；撤销、失效和重新添加状态正确。
-- Windows 大小写、盘符、分隔符、Junction 与普通符号链接路径归一。
-- 目录被替换、删除、变成文件或身份变化后拒绝。
-- 未绑定会话、跨会话 rootId、过期 rootId 和伪造绝对路径均拒绝。
-- `OpenFileToolPath` 只读允许，`file_write`、Shell、Plan/Goal/子 Run 拒绝。
-
-### 10.2 服务与前端测试
-
-- 新 FileService 方法的主根兼容、附加根读取、搜索、分页和代次。
-- 符号链接不会隐式展开或读取；确认后才添加。
-- 根切换、撤销、迟到响应、加载更多和标签隔离。
-- 绑定生成后的 TypeScript 类型检查与构建。
-
-### 10.3 Windows 原生验收
-
-1. 创建主工作区、外部目录及 `_hlc` Junction；未添加前仍报越界。
-2. 用户确认添加后，文件树可展开、预览和搜索外部文本。
-3. 普通聊天 `file_read/dir_list/grep` 可读取显式绝对路径。
-4. `file_write`、Shell、Plan/Goal/子 Run 仍拒绝附加根。
-5. 重启后授权可复用；替换目录身份后失效。
-6. 撤销授权、关闭项目和跨会话访问均拒绝。
-7. 日志不出现宿主路径、正文或工具参数。
-
-## 11. 后续多根写入边界
-
-多根写入必须另行设计并覆盖：
-
-- `RunFile` 的根 ID、目录身份和路径唯一约束；
-- `WriteHistory` 的根隔离键；
-- 快照、撤销、Plan 基线、任务检查点和续作权限快照；
-- 每根审批、Run 准入、关闭/撤销语义和结果证据；
-- 多 Git 仓库的变更归属。
-
-不得通过把 `WorkspacePath` 临时替换成附加根来规避这些工作。
+- §5.4 增加附加根登记、主根快照、关闭撤销与身份失效规则，保持主根入口与已有完全访问撤回规则。§5.6 仅开放本会话按根定位的文件浏览和文件名搜索。§5.7–5.8 保持任务基线与展示证据的主根语义和隐私约束。
+- §10.1 新增显式授权的受管只读例外，写明适用来源、数据风险、撤销和回退。§10.2 保持单轮完全访问独立。§6 兼容增加状态刷新事件，保持 §4.3 和 §10 对日志和诊断的限制。
+- 验收按[实施计划](../plans/2026-12-16-additional-workspace-roots.md)的场景编号留证。关闭功能时停止准入、取消引用和在途读取、清理缓存与授权，不删除历史迁移，不自动恢复旧权限。保留原有主根 API 与完全访问语义。
+- 多根写入需另行设计每根审批、`RunFile` 和 `WriteHistory` 归属、快照与撤销、计划和任务检查点、Git 仓库归属及权限收回。禁止借本设计扩展写权限。

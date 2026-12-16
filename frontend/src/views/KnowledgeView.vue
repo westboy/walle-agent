@@ -8,7 +8,7 @@
 <template>
   <section class="settings-section">
     <header class="settings-section-head">
-      <h2 class="settings-section-title">文档知识库</h2>
+      <h2 class="settings-section-title">知识库</h2>
       <p class="settings-section-desc">导入文档后，walle 可以在回答问题时查找并引用其中的内容。</p>
     </header>
     <div class="settings-section-body">
