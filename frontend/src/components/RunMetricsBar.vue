@@ -95,13 +95,10 @@ const elapsedMilliseconds = computed(() => {
   }
   return run?.elapsedMs ?? metrics?.elapsedMs
 })
-const numbers = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 1 })
-
 function duration(ms: number, showMinutes = true): string {
-  if (ms < 1_000) return `${Math.round(ms)}ms`
   const seconds = ms / 1_000
-  if (!showMinutes || seconds < 60) return `${numbers.format(seconds)}s`
-  return `${Math.floor(seconds / 60)}m ${Math.floor(seconds % 60)}s`
+  if (!showMinutes || seconds < 60) return `${metricNumber(seconds)}s`
+  return `${metricNumber(Math.floor(seconds / 60))}m ${metricNumber(Math.floor(seconds % 60))}s`
 }
 
 const items = computed<MetricItem[]>(() => {
@@ -155,17 +152,17 @@ const items = computed<MetricItem[]>(() => {
   }
   if (isMeasured(metrics?.totalTokens)) {
     const breakdown: string[] = []
-    if (isMeasured(metrics.inputTokens)) breakdown.push(`输入 ${numbers.format(metrics.inputTokens)}`)
-    if (isMeasured(metrics.outputTokens)) breakdown.push(`输出 ${numbers.format(metrics.outputTokens)}`)
+    if (isMeasured(metrics.inputTokens)) breakdown.push(`输入 ${metricNumber(metrics.inputTokens)}`)
+    if (isMeasured(metrics.outputTokens)) breakdown.push(`输出 ${metricNumber(metrics.outputTokens)}`)
     result.push({
-      key: 'total', label: 'Tokens', value: numbers.format(metrics.totalTokens),
+      key: 'total', label: 'Tokens', value: metricNumber(metrics.totalTokens),
       definition: '本轮各次模型调用上报的 Token 用量合计。',
       breakdown: breakdown.length ? [breakdown.join(' · ')] : undefined,
     })
   }
   if (isMeasured(metrics?.cacheHitTokens)) {
     result.push({
-      key: 'cache', label: 'Cache', value: numbers.format(metrics.cacheHitTokens),
+      key: 'cache', label: 'Cache', value: metricNumber(metrics.cacheHitTokens),
       definition: '本轮累计命中的输入 Token 数。',
     })
   }
@@ -250,7 +247,8 @@ watch([() => props.metrics?.running, () => props.metrics?.startedAtMs], ([runnin
   background: transparent;
   color: var(--w-color-text-2);
   font: inherit;
-  font-size: var(--w-font-size-sm);
+  font-size: var(--w-font-size-xs);
+  font-weight: var(--w-font-weight-normal);
   line-height: 1.35;
   cursor: pointer;
   pointer-events: auto;

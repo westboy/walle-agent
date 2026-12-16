@@ -1,7 +1,7 @@
 import type { ObservabilityContext } from '@/stores/conversationObservability'
 
-const numberFormatter = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 1 })
-const compactFormatter = new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 })
+const numberFormatter = new Intl.NumberFormat('zh-CN', { minimumFractionDigits: 1, maximumFractionDigits: 1 })
+const compactFormatter = new Intl.NumberFormat('en', { notation: 'compact', minimumFractionDigits: 1, maximumFractionDigits: 1 })
 const costFormatter = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 8 })
 
 export function isMeasured(value: number | null | undefined): value is number {
