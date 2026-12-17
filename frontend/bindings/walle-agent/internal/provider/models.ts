@@ -108,11 +108,16 @@ export class ModelCatalog {
 }
 
 /**
- * ModelMeta 描述一个模型的元信息（上下文长度/能力位/推理强度）。
+ * ModelMeta 描述一个模型的元信息（用途/上下文长度/能力位/推理强度）。
  */
 export class ModelMeta {
     "id": string;
     "name": string;
+
+    /**
+     * chat / embedding；空值兼容旧配置
+     */
+    "type"?: string;
     "contextWindow": number;
     "inputTokenLimit"?: number;
     "outputTokenLimit"?: number;
@@ -148,18 +153,18 @@ export class ModelMeta {
      * Creates a new ModelMeta instance from a string or object.
      */
     static createFrom($$source: any = {}): ModelMeta {
-        const $$createField5_0 = $$createType5;
         const $$createField6_0 = $$createType5;
-        const $$createField8_0 = $$createType5;
+        const $$createField7_0 = $$createType5;
+        const $$createField9_0 = $$createType5;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("capabilities" in $$parsedSource) {
-            $$parsedSource["capabilities"] = $$createField5_0($$parsedSource["capabilities"]);
+            $$parsedSource["capabilities"] = $$createField6_0($$parsedSource["capabilities"]);
         }
         if ("inputModalities" in $$parsedSource) {
-            $$parsedSource["inputModalities"] = $$createField6_0($$parsedSource["inputModalities"]);
+            $$parsedSource["inputModalities"] = $$createField7_0($$parsedSource["inputModalities"]);
         }
         if ("reasoningEfforts" in $$parsedSource) {
-            $$parsedSource["reasoningEfforts"] = $$createField8_0($$parsedSource["reasoningEfforts"]);
+            $$parsedSource["reasoningEfforts"] = $$createField9_0($$parsedSource["reasoningEfforts"]);
         }
         return new ModelMeta($$parsedSource as Partial<ModelMeta>);
     }

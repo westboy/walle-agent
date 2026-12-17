@@ -20,7 +20,36 @@ func TestTemplatesWellFormed(t *testing.T) {
 			if m.ID == "" || m.ContextWindow <= 0 {
 				t.Fatalf("bad model meta in %s: %+v", tpl.Name, m)
 			}
+			if m.Type != ModelTypeChat && m.Type != ModelTypeEmbedding {
+				t.Fatalf("unclassified template model in %s: %+v", tpl.Name, m)
+			}
 		}
+	}
+}
+
+func TestNormalizeModelsTypeAndLegacyCompatibility(t *testing.T) {
+	models, err := NormalizeModels([]ModelMeta{
+		{ID: "chat", Type: " chat "},
+		{ID: "embed", Type: " embedding "},
+		{ID: "legacy"},
+	})
+	if err != nil {
+		t.Fatalf("normalize: %v", err)
+	}
+	if models[0].Type != ModelTypeChat || models[1].Type != ModelTypeEmbedding || models[2].Type != "" {
+		t.Fatalf("unexpected model types: %#v", models)
+	}
+	if !models[0].SupportsChat() || models[0].SupportsEmbedding() {
+		t.Fatal("chat model capabilities are incorrect")
+	}
+	if models[1].SupportsChat() || !models[1].SupportsEmbedding() {
+		t.Fatal("embedding model capabilities are incorrect")
+	}
+	if !models[2].SupportsChat() || models[2].SupportsEmbedding() {
+		t.Fatal("legacy model must remain chat-compatible but requires explicit embedding classification")
+	}
+	if _, err := NormalizeModels([]ModelMeta{{ID: "speech", Type: "speech"}}); err == nil {
+		t.Fatal("expected unsupported model type to be rejected")
 	}
 }
 

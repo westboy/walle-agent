@@ -118,7 +118,7 @@ func parseModelCatalog(raw []byte) ([]CatalogProvider, error) {
 			group.Name = id
 		}
 		for modelID, m := range p.Models {
-			if !m.chat() {
+			if !m.supported() {
 				continue
 			}
 			meta := m.metadata(modelID)
@@ -131,20 +131,32 @@ func parseModelCatalog(raw []byte) ([]CatalogProvider, error) {
 		result = append(result, group)
 	}
 	if len(result) == 0 {
-		return nil, errors.New("models.dev 目录中未找到兼容的对话模型")
+		return nil, errors.New("models.dev 目录中未找到兼容的对话或嵌入模型")
 	}
 	slices.SortFunc(result, func(a, b CatalogProvider) int { return strings.Compare(a.ID, b.ID) })
 	return result, nil
 }
 
-func (m directoryModel) chat() bool {
-	return (m.Type == "" || m.Type == "chat") && m.Status != "deprecated" &&
-		(m.Provider.NPM == "" || openAIProtocol(m.Provider.NPM)) &&
-		(len(m.Modalities.Output) == 0 || slices.Contains(m.Modalities.Output, "text"))
+func (m directoryModel) supported() bool {
+	if m.Status == "deprecated" || (m.Provider.NPM != "" && !openAIProtocol(m.Provider.NPM)) {
+		return false
+	}
+	switch m.Type {
+	case "", ModelTypeChat:
+		return len(m.Modalities.Output) == 0 || slices.Contains(m.Modalities.Output, "text")
+	case ModelTypeEmbedding:
+		return true
+	default:
+		return false
+	}
 }
 
 func (m directoryModel) metadata(id string) ModelMeta {
-	meta := ModelMeta{ID: id, Name: m.Name, ContextWindow: m.Limit.Context, InputTokenLimit: m.Limit.Input, OutputTokenLimit: m.Limit.Output, Capabilities: []string{}}
+	modelType := m.Type
+	if modelType == "" {
+		modelType = ModelTypeChat
+	}
+	meta := ModelMeta{ID: id, Name: m.Name, Type: modelType, ContextWindow: m.Limit.Context, InputTokenLimit: m.Limit.Input, OutputTokenLimit: m.Limit.Output, Capabilities: []string{}}
 	meta.InputModalities = m.Modalities.Input
 	if meta.Name == "" {
 		meta.Name = id

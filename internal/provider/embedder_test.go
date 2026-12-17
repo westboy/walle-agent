@@ -74,7 +74,7 @@ func TestEmbeddingClientRetriesServerError(t *testing.T) {
 		t.Fatalf("expected retry success, got %v", err)
 	}
 	if len(vecs) != 1 || len(vecs[0]) != 1 {
-		t.Fatalf("unexpected vectors %v", vecs)
+		t.Fatalf("unexpected vectors: %v", vecs)
 	}
 	if attempts != 2 {
 		t.Fatalf("expected 2 attempts, got %d", attempts)
@@ -129,7 +129,7 @@ func TestEmbeddingClientBatches(t *testing.T) {
 	if len(batches) != 2 || len(batches[0]) != embeddingBatchSize || len(batches[1]) != 3 {
 		t.Fatalf("unexpected batching: %v", batches)
 	}
-	// 顺序保持：第二批的首个向量对应该批 index 0
+	// 顺序保持：第二批的首个向量对应本批 index 0
 	if vecs[embeddingBatchSize][0] != 0 {
 		t.Fatalf("batch boundary vector mismatch: %v", vecs[embeddingBatchSize])
 	}
@@ -147,7 +147,7 @@ func TestNewEmbedderFromRef(t *testing.T) {
 	repo := storage.NewProviderRepo(db)
 	ctx := context.Background()
 
-	p := &storage.Provider{Name: "测试", BaseURL: "https://api.example.com/v1", Enabled: true}
+	p := &storage.Provider{Name: "测试", BaseURL: "https://api.example.com/v1", Enabled: true, ModelsJSON: `[{"id":"text-embedding","type":"embedding"}]`}
 	if err := repo.Create(ctx, p); err != nil {
 		t.Fatalf("create provider: %v", err)
 	}
@@ -155,7 +155,7 @@ func TestNewEmbedderFromRef(t *testing.T) {
 		t.Fatalf("set key: %v", err)
 	}
 
-	emb, err := NewEmbedderFromRef(ctx, repo, p.ID+"::text-embedding")
+	emb, err := NewEmbedderFromRef(ctx, repo, p.ID+"::text-embedding", "")
 	if err != nil {
 		t.Fatalf("new embedder: %v", err)
 	}
@@ -164,28 +164,80 @@ func TestNewEmbedderFromRef(t *testing.T) {
 	}
 
 	// 引用格式错误
-	if _, err := NewEmbedderFromRef(ctx, repo, "bad-ref"); err == nil {
+	if _, err := NewEmbedderFromRef(ctx, repo, "bad-ref", ""); err == nil {
 		t.Fatal("expected error for malformed ref")
 	}
 	// Provider 不存在
-	if _, err := NewEmbedderFromRef(ctx, repo, "missing::m"); err == nil {
+	if _, err := NewEmbedderFromRef(ctx, repo, "missing::m", ""); err == nil {
 		t.Fatal("expected error for missing provider")
 	}
 	// 未配置 Key 且非本地端点
-	remote := &storage.Provider{Name: "远程", BaseURL: "https://api.remote.com", Enabled: true}
+	remote := &storage.Provider{Name: "远程", BaseURL: "https://api.remote.com", Enabled: true, ModelsJSON: `[{"id":"m","type":"embedding"}]`}
 	if err := repo.Create(ctx, remote); err != nil {
 		t.Fatalf("create remote provider: %v", err)
 	}
-	if _, err := NewEmbedderFromRef(ctx, repo, remote.ID+"::m"); err == nil {
+	if _, err := NewEmbedderFromRef(ctx, repo, remote.ID+"::m", ""); err == nil {
 		t.Fatal("expected error for missing api key")
 	}
-	// 本地端点免 Key
-	local := &storage.Provider{Name: "Ollama", BaseURL: "http://localhost:11434/v1", Enabled: true}
+	// 本地端点免 Key；旧版未分类引用仍可服务已有知识库配置。
+	local := &storage.Provider{Name: "Ollama", BaseURL: "http://localhost:11434/v1", Enabled: true, ModelsJSON: `[{"id":"nomic"}]`}
 	if err := repo.Create(ctx, local); err != nil {
 		t.Fatalf("create local provider: %v", err)
 	}
-	if _, err := NewEmbedderFromRef(ctx, repo, local.ID+"::nomic"); err != nil {
+	if _, err := NewEmbedderFromRef(ctx, repo, local.ID+"::nomic", local.ID+"::nomic"); err != nil {
 		t.Fatalf("local endpoint should not require key: %v", err)
+	}
+	if _, err := NewEmbedderFromRef(ctx, repo, local.ID+"::nomic", ""); !errors.Is(err, ErrModelNotEmbedding) {
+		t.Fatalf("legacy model must not be usable outside the current embedding ref, got %v", err)
+	}
+	chat := &storage.Provider{Name: "对话", BaseURL: "https://api.chat.com", Enabled: true, ModelsJSON: `[{"id":"chat","type":"chat"}]`}
+	if err := repo.Create(ctx, chat); err != nil {
+		t.Fatalf("create chat provider: %v", err)
+	}
+	if err := secret.SetProviderKey(chat.ID, "sk-chat"); err != nil {
+		t.Fatalf("set chat key: %v", err)
+	}
+	if _, err := NewEmbedderFromRef(ctx, repo, chat.ID+"::chat", ""); !errors.Is(err, ErrModelNotEmbedding) {
+		t.Fatalf("expected chat model to be rejected for embeddings, got %v", err)
+	}
+}
+
+func TestValidateEmbeddingModelRef(t *testing.T) {
+	t.Setenv("WALLE_DATA_DIR", t.TempDir())
+	db, err := storage.Open()
+	if err != nil {
+		t.Fatalf("open test db: %v", err)
+	}
+	defer db.Close()
+	repo := storage.NewProviderRepo(db)
+	ctx := context.Background()
+	p := &storage.Provider{
+		Name: "分类", BaseURL: "http://localhost:11434/v1", Enabled: true,
+		ModelsJSON: `[{"id":"embed","type":"embedding"},{"id":"chat","type":"chat"},{"id":"legacy"}]`,
+	}
+	if err := repo.Create(ctx, p); err != nil {
+		t.Fatalf("create provider: %v", err)
+	}
+
+	for _, tc := range []struct {
+		name, ref, currentRef string
+		wantErr               error
+	}{
+		{name: "new embedding selection", ref: p.ID + "::embed"},
+		{name: "chat rejected", ref: p.ID + "::chat", wantErr: ErrModelNotEmbedding},
+		{name: "current legacy retained", ref: p.ID + "::legacy", currentRef: p.ID + "::legacy"},
+		{name: "legacy cannot be newly selected", ref: p.ID + "::legacy", wantErr: ErrModelNotEmbedding},
+		{name: "legacy cannot replace another current ref", ref: p.ID + "::legacy", currentRef: p.ID + "::embed", wantErr: ErrModelNotEmbedding},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := ValidateEmbeddingModelRef(ctx, repo, tc.ref, tc.currentRef)
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("ValidateEmbeddingModelRef() error = %v, want %v", err, tc.wantErr)
+			}
+		})
+	}
+	if err := ValidateEmbeddingModelRef(ctx, repo, p.ID+"::missing", ""); err == nil {
+		t.Fatal("expected unknown model to be rejected")
 	}
 }
 
@@ -197,11 +249,11 @@ func TestNewEmbedderFromRefRejectsDisabledProvider(t *testing.T) {
 	}
 	defer db.Close()
 	repo := storage.NewProviderRepo(db)
-	provider := &storage.Provider{Name: "已停用", BaseURL: "https://api.example.com/v1", Enabled: false}
+	provider := &storage.Provider{Name: "已停用", BaseURL: "https://api.example.com/v1", Enabled: false, ModelsJSON: `[{"id":"emb","type":"embedding"}]`}
 	if err := repo.Create(context.Background(), provider); err != nil {
 		t.Fatalf("create provider: %v", err)
 	}
-	if _, err := NewEmbedderFromRef(context.Background(), repo, provider.ID+"::emb"); !errors.Is(err, ErrProviderDisabled) {
+	if _, err := NewEmbedderFromRef(context.Background(), repo, provider.ID+"::emb", ""); !errors.Is(err, ErrProviderDisabled) {
 		t.Fatalf("expected ErrProviderDisabled, got %v", err)
 	}
 }

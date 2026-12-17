@@ -6,10 +6,18 @@ import (
 	"strings"
 )
 
-// ModelMeta 描述一个模型的元信息（上下文长度/能力位/推理强度）。
+const (
+	// ModelTypeChat 表示模型用于对话生成。
+	ModelTypeChat = "chat"
+	// ModelTypeEmbedding 表示模型用于文本向量化。
+	ModelTypeEmbedding = "embedding"
+)
+
+// ModelMeta 描述一个模型的元信息（用途/上下文长度/能力位/推理强度）。
 type ModelMeta struct {
 	ID               string   `json:"id"`
 	Name             string   `json:"name"`
+	Type             string   `json:"type,omitempty"` // chat / embedding；空值兼容旧配置
 	ContextWindow    int      `json:"contextWindow"`
 	InputTokenLimit  int      `json:"inputTokenLimit,omitempty"`
 	OutputTokenLimit int      `json:"outputTokenLimit,omitempty"`
@@ -18,6 +26,16 @@ type ModelMeta struct {
 	ImageOverride    string   `json:"imageOverride,omitempty"`
 	ReasoningEfforts []string `json:"reasoningEfforts,omitempty"`
 	ReasoningEffort  string   `json:"reasoningEffort,omitempty"`
+}
+
+// SupportsChat 判断模型是否可用于对话；旧版未分类模型按对话模型兼容。
+func (m ModelMeta) SupportsChat() bool {
+	return m.Type == "" || m.Type == ModelTypeChat
+}
+
+// SupportsEmbedding 判断模型是否明确用于嵌入；旧版未分类模型由引用校验层单独兼容。
+func (m ModelMeta) SupportsEmbedding() bool {
+	return m.Type == ModelTypeEmbedding
 }
 
 // ImageSupport 本地选择优先于目录；缺少目录的旧账号只采信已有的视觉能力。
@@ -45,6 +63,10 @@ func NormalizeModels(models []ModelMeta) ([]ModelMeta, error) {
 	out := make([]ModelMeta, len(models))
 	copy(out, models)
 	for i := range out {
+		out[i].Type = strings.TrimSpace(out[i].Type)
+		if out[i].Type != "" && out[i].Type != ModelTypeChat && out[i].Type != ModelTypeEmbedding {
+			return nil, fmt.Errorf("模型 %q 的用途 %q 无效", out[i].ID, out[i].Type)
+		}
 		if v := out[i].ImageOverride; v != "" && v != "allow" && v != "deny" {
 			return nil, fmt.Errorf("模型 %q 的图片输入设置无效", out[i].ID)
 		}
@@ -118,29 +140,30 @@ func Templates() []ProviderTemplate {
 			Type: "openai-compatible", Name: "DeepSeek", BaseURL: "https://api.deepseek.com", NeedKey: true,
 			Description: "DeepSeek 官方 API（V3/R1 系列）",
 			Models: []ModelMeta{
-				{ID: "deepseek-chat", Name: "DeepSeek Chat", ContextWindow: 65536, Capabilities: []string{"tools"}},
-				{ID: "deepseek-reasoner", Name: "DeepSeek Reasoner", ContextWindow: 65536, Capabilities: []string{"tools", "reasoning"}},
+				{ID: "deepseek-chat", Name: "DeepSeek Chat", Type: ModelTypeChat, ContextWindow: 65536, Capabilities: []string{"tools"}},
+				{ID: "deepseek-reasoner", Name: "DeepSeek Reasoner", Type: ModelTypeChat, ContextWindow: 65536, Capabilities: []string{"tools", "reasoning"}},
 			},
 		},
 		{
 			Type: "openai-compatible", Name: "智谱 GLM", BaseURL: "https://open.bigmodel.cn/api/paas/v4", NeedKey: true,
 			Description: "智谱开放平台（GLM 系列）",
 			Models: []ModelMeta{
-				{ID: "glm-5", Name: "GLM-5", ContextWindow: 131072, Capabilities: []string{"tools"}},
+				{ID: "glm-5", Name: "GLM-5", Type: ModelTypeChat, ContextWindow: 131072, Capabilities: []string{"tools"}},
 			},
 		},
 		{
 			Type: "openai-compatible", Name: "Kimi", BaseURL: "https://api.moonshot.cn/v1", NeedKey: true,
 			Description: "Moonshot Kimi API",
 			Models: []ModelMeta{
-				{ID: "kimi-k3", Name: "Kimi K3", ContextWindow: 131072, Capabilities: []string{"tools"}},
+				{ID: "kimi-k3", Name: "Kimi K3", Type: ModelTypeChat, ContextWindow: 131072, Capabilities: []string{"tools"}},
 			},
 		},
 		{
 			Type: "openai-compatible", Name: "OpenAI", BaseURL: openAIBaseURL, NeedKey: true,
 			Description: "OpenAI 官方 API",
 			Models: []ModelMeta{
-				{ID: "gpt-5", Name: "GPT-5", ContextWindow: 200000, Capabilities: []string{"tools", "vision", "reasoning"}, ReasoningEfforts: []string{"low", "medium", "high"}, ReasoningEffort: "medium"},
+				{ID: "gpt-5", Name: "GPT-5", Type: ModelTypeChat, ContextWindow: 200000, Capabilities: []string{"tools", "vision", "reasoning"}, ReasoningEfforts: []string{"low", "medium", "high"}, ReasoningEffort: "medium"},
+				{ID: "text-embedding-3-small", Name: "Text Embedding 3 Small", Type: ModelTypeEmbedding, ContextWindow: 8191, Capabilities: []string{}},
 			},
 		},
 		{

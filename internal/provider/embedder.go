@@ -60,25 +60,23 @@ func NewEmbeddingClient(baseURL, apiKey, model string) *EmbeddingClient {
 	}
 }
 
+// ValidateEmbeddingModelRef 在写入知识库设置前核对供应商、模型存在性和嵌入用途。
+// 旧版未分类模型仅在引用与当前配置相同时继续兼容，不能作为新选择写入。
+func ValidateEmbeddingModelRef(ctx context.Context, providerRepo *storage.ProviderRepo, ref, currentRef string) error {
+	_, _, err := resolveEmbeddingModel(ctx, providerRepo, ref, ref == currentRef)
+	return err
+}
+
 // NewEmbedderFromRef 按 "providerID::modelID" 引用构造嵌入客户端：
 // Provider 配置取自存储，API Key 经 Keychain（与 ChatModel 同路径）。
 // 本地端点（localhost/127.0.0.1，如 Ollama）允许无 Key。
-func NewEmbedderFromRef(ctx context.Context, providerRepo *storage.ProviderRepo, ref string) (Embedder, error) {
-	providerID, modelID, ok := strings.Cut(ref, "::")
-	if !ok || providerID == "" || modelID == "" {
-		return nil, fmt.Errorf("嵌入模型引用格式应为 providerID::modelID，当前为 %q", ref)
-	}
-	p, err := providerRepo.Get(ctx, providerID)
+// currentRef 用于仅兼容仍然生效的旧版未分类嵌入引用。
+func NewEmbedderFromRef(ctx context.Context, providerRepo *storage.ProviderRepo, ref, currentRef string) (Embedder, error) {
+	p, modelID, err := resolveEmbeddingModel(ctx, providerRepo, ref, ref == currentRef)
 	if err != nil {
-		if errors.Is(err, storage.ErrNotFound) {
-			return nil, fmt.Errorf("嵌入模型所属 Provider 不存在（%s）", providerID)
-		}
-		return nil, fmt.Errorf("读取 Provider 配置: %w", err)
+		return nil, err
 	}
-	if !p.Enabled {
-		return nil, ErrProviderDisabled
-	}
-	apiKey, err := secret.GetProviderKey(providerID)
+	apiKey, err := secret.GetProviderKey(p.ID)
 	if err != nil {
 		return nil, fmt.Errorf("读取 API Key: %w", err)
 	}
@@ -86,6 +84,31 @@ func NewEmbedderFromRef(ctx context.Context, providerRepo *storage.ProviderRepo,
 		return nil, fmt.Errorf("Provider %s 未配置 API Key，无法调用嵌入模型", p.Name)
 	}
 	return NewEmbeddingClient(p.BaseURL, apiKey, modelID), nil
+}
+
+func resolveEmbeddingModel(ctx context.Context, providerRepo *storage.ProviderRepo, ref string, allowLegacy bool) (*storage.Provider, string, error) {
+	providerID, modelID, ok := strings.Cut(ref, "::")
+	if !ok || providerID == "" || modelID == "" {
+		return nil, "", fmt.Errorf("嵌入模型引用格式应为 providerID::modelID，当前为 %q", ref)
+	}
+	p, err := providerRepo.Get(ctx, providerID)
+	if err != nil {
+		if errors.Is(err, storage.ErrNotFound) {
+			return nil, "", fmt.Errorf("嵌入模型所属 Provider 不存在（%s）", providerID)
+		}
+		return nil, "", fmt.Errorf("读取 Provider 配置: %w", err)
+	}
+	if !p.Enabled {
+		return nil, "", ErrProviderDisabled
+	}
+	meta, err := modelMetadata(p, modelID)
+	if err != nil {
+		return nil, "", fmt.Errorf("嵌入模型配置无效: %w", err)
+	}
+	if !meta.SupportsEmbedding() && !(allowLegacy && meta.Type == "") {
+		return nil, "", ErrModelNotEmbedding
+	}
+	return p, modelID, nil
 }
 
 // isLocalBaseURL 判断是否为本地端点（免 Key，与 Registry.ChatModel 同口径）。

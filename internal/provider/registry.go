@@ -89,6 +89,9 @@ func (r *Registry) AttachmentTarget(providerID, modelID string, images bool) (st
 	if err != nil {
 		return "", err
 	}
+	if !meta.SupportsChat() {
+		return "", ErrModelNotChat
+	}
 	if images {
 		switch meta.ImageSupport() {
 		case "unsupported":
@@ -120,6 +123,9 @@ func (r *Registry) ResolveReasoningEffort(providerID, modelID, requested string)
 	}
 	if meta == nil {
 		return "", fmt.Errorf("model %s not found", modelID)
+	}
+	if !meta.SupportsChat() {
+		return "", ErrModelNotChat
 	}
 	effort := strings.TrimSpace(requested)
 	if effort == "" {
@@ -229,14 +235,19 @@ func (r *Registry) FirstChatModel(ctx context.Context) (model.ToolCallingChatMod
 
 	for _, p := range providers {
 		models, err := r.Models(p.ID)
-		if err != nil || len(models) == 0 {
-			continue
-		}
-		cm, err := r.ChatModel(ctx, p.ID, models[0].ID)
 		if err != nil {
 			continue
 		}
-		return cm, nil
+		for _, meta := range models {
+			if !meta.SupportsChat() {
+				continue
+			}
+			cm, err := r.ChatModel(ctx, p.ID, meta.ID)
+			if err != nil {
+				continue
+			}
+			return cm, nil
+		}
 	}
 	return nil, fmt.Errorf("no available provider/model for judge")
 }
@@ -250,7 +261,17 @@ func (r *Registry) TestConnection(ctx context.Context, providerID string) error 
 	if len(models) == 0 {
 		return fmt.Errorf("provider has no models configured")
 	}
-	cm, err := r.ChatModel(ctx, providerID, models[0].ID)
+	var chatModelID string
+	for _, meta := range models {
+		if meta.SupportsChat() {
+			chatModelID = meta.ID
+			break
+		}
+	}
+	if chatModelID == "" {
+		return fmt.Errorf("provider has no chat models configured")
+	}
+	cm, err := r.ChatModel(ctx, providerID, chatModelID)
 	if err != nil {
 		return err
 	}

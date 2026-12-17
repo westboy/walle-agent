@@ -13,6 +13,20 @@ export function tokenLabel(value: number) {
   return compactLimit.format(value)
 }
 
+export function supportsChatModel(type?: string) {
+  return !type || type === 'chat'
+}
+
+export function supportsEmbeddingModel(type?: string) {
+  return type === 'embedding'
+}
+
+export function modelTypeLabel(type?: string) {
+  if (type === 'embedding') return '嵌入'
+  if (type === 'chat') return '对话'
+  return '对话（旧版未分类）'
+}
+
 export function catalogMatch(providers: Pick<CatalogProvider, 'id' | 'baseUrl'>[], baseUrl: string) {
   const url = baseUrl.trim().replace(/\/+$/, '')
   const matches = providers.filter(p => p.baseUrl === url)
@@ -21,7 +35,7 @@ export function catalogMatch(providers: Pick<CatalogProvider, 'id' | 'baseUrl'>[
 
 export function draftModel(meta?: ModelMeta) {
   return {
-    id: meta?.id ?? '', name: meta?.name ?? '',
+    id: meta?.id ?? '', name: meta?.name ?? '', type: meta ? meta.type ?? '' : 'chat',
     contextWindow: meta?.contextWindow || null, inputTokenLimit: meta?.inputTokenLimit || null,
     outputTokenLimit: meta?.outputTokenLimit || null, capabilities: [...(meta?.capabilities ?? ['tools'])],
     inputModalities: meta?.inputModalities, imageOverride: meta?.imageOverride ?? '',
@@ -71,7 +85,7 @@ export function saveModels(rows: ModelDraft[]): ModelMeta[] {
 export function accountModels(providers: ProviderDTO[]) {
   return providers.filter(p => p.enabled).flatMap(p => (p.models ?? []).map(m => ({
     ref: p.id + '::' + m.id, label: p.name + ' · ' + (m.name || m.id), providerId: p.id, providerName: p.name,
-    id: m.id, modelName: m.name || m.id, contextWindow: m.contextWindow,
+    id: m.id, modelName: m.name || m.id, type: m.type ?? '', contextWindow: m.contextWindow,
     imageSupport: p.imageSupport?.[m.id] ?? 'unknown',
     reasoningEfforts: m.reasoningEfforts ?? [], reasoningEffort: m.reasoningEffort ?? '',
   })))

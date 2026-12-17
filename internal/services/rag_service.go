@@ -64,12 +64,17 @@ type (
 	}
 )
 
+// EmbeddingModelValidator 在保存知识库设置前验证模型引用，防止把对话模型写入嵌入配置。
+// currentRef 用于仅兼容已经保存的旧版未分类引用。
+type EmbeddingModelValidator func(context.Context, string, string) error
+
 // RAGService 知识库管理 API（M5 T3）：导入/列表/删除/详情/嵌入模型切换。
 // 只做编排，业务逻辑在 rag.Store。
 type RAGService struct {
-	store     *rag.Store
-	lifecycle *lifecycle.Manager
-	bus       *eventbus.Bus
+	store                  *rag.Store
+	lifecycle              *lifecycle.Manager
+	bus                    *eventbus.Bus
+	validateEmbeddingModel EmbeddingModelValidator
 
 	mu   sync.Mutex
 	jobs map[string]*importJob
@@ -80,9 +85,9 @@ type importJob struct {
 	cancel context.CancelFunc
 }
 
-// NewRAGService 创建 RAGService。
-func NewRAGService(store *rag.Store, bus *eventbus.Bus, manager *lifecycle.Manager) *RAGService {
-	return &RAGService{store: store, lifecycle: manager, bus: bus, jobs: make(map[string]*importJob)}
+// NewRAGService 创建 RAGService；生产装配必须注入嵌入模型校验器，测试可显式传 nil。
+func NewRAGService(store *rag.Store, bus *eventbus.Bus, manager *lifecycle.Manager, validator EmbeddingModelValidator) *RAGService {
+	return &RAGService{store: store, lifecycle: manager, bus: bus, validateEmbeddingModel: validator, jobs: make(map[string]*importJob)}
 }
 
 // ImportDocument 保留同步导入入口，兼容既有调用方；界面使用 StartImport 获取进度与取消能力。
@@ -398,6 +403,15 @@ func (s *RAGService) SetEmbeddingModel(modelRef string) error {
 		return err
 	}
 	defer op.Done()
+	if s.validateEmbeddingModel != nil {
+		currentRef, err := s.store.CurrentEmbeddingModel(op.Context)
+		if err != nil {
+			return err
+		}
+		if err := s.validateEmbeddingModel(op.Context, modelRef, currentRef); err != nil {
+			return err
+		}
+	}
 	return s.store.SetEmbeddingModel(op.Context, modelRef)
 }
 

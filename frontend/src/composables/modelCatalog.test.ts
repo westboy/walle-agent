@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import type { ModelMeta, ProviderDTO } from '@/api'
-import { accountModels, catalogMatch, draftModel, effortLabel, groupModels, importModels, saveModels } from './modelCatalog'
+import {
+  accountModels, catalogMatch, draftModel, effortLabel, groupModels, importModels,
+  modelTypeLabel, saveModels, supportsChatModel, supportsEmbeddingModel,
+} from './modelCatalog'
 
 const step: ModelMeta = {
   id: 'step-5-preview', name: 'Step 5 Preview', contextWindow: 1_000_000, outputTokenLimit: 65536,
@@ -42,5 +45,31 @@ describe('模型目录与本地账号', () => {
     expect(effortLabel('xhigh')).toBe('极高')
     expect(effortLabel('max')).toBe('最高')
     expect(effortLabel('none')).not.toBe(effortLabel(''))
+  })
+})
+
+describe('模型用途分类', () => {
+  it('手动添加默认对话模型，编辑旧版模型保留未分类状态', () => {
+    expect(draftModel().type).toBe('chat')
+    expect(draftModel({ id: 'legacy' } as ModelMeta).type).toBe('')
+    expect(draftModel({ id: 'embed', type: 'embedding' } as ModelMeta).type).toBe('embedding')
+  })
+
+  it('保存和账号投影保留模型用途', () => {
+    const saved = saveModels([{ ...draftModel(), id: 'embed', type: 'embedding' }])
+    expect(saved[0].type).toBe('embedding')
+    const providers = [{ id: 'p', name: '供应商', enabled: true, models: saved }] as ProviderDTO[]
+    expect(accountModels(providers)[0].type).toBe('embedding')
+  })
+
+  it('用途判断兼容旧聊天数据，嵌入必须显式分类', () => {
+    expect(supportsChatModel('')).toBe(true)
+    expect(supportsEmbeddingModel('')).toBe(false)
+    expect(supportsChatModel('chat')).toBe(true)
+    expect(supportsEmbeddingModel('chat')).toBe(false)
+    expect(supportsChatModel('embedding')).toBe(false)
+    expect(supportsEmbeddingModel('embedding')).toBe(true)
+    expect(modelTypeLabel('embedding')).toBe('嵌入')
+    expect(modelTypeLabel()).toBe('对话（旧版未分类）')
   })
 })

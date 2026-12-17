@@ -2,7 +2,7 @@
 import { defineStore } from 'pinia'
 import { computed, ref, shallowRef } from 'vue'
 import { ConfigService, type ModelCatalog, type ProviderDTO, type ProviderInput, type ProviderTemplate } from '@/api'
-import { accountModels } from '../composables/modelCatalog'
+import { accountModels, supportsChatModel } from '../composables/modelCatalog'
 
 export type ExecutionCollapseMode = 'collapsed' | 'active' | 'expanded'
 export type ChatFontSize = 'standard' | 'large'
@@ -26,7 +26,9 @@ export const useConfigStore = defineStore('config', () => {
   const loaded = ref(false)
 
   const models = computed(() => accountModels(providers.value))
-  const availableModels = () => models.value
+  const availableModels = () => models.value.filter(model => supportsChatModel(model.type))
+  const availableEmbeddingModels = (currentRef = '') => models.value.filter(model =>
+    model.type === 'embedding' || (!model.type && model.ref === currentRef))
 
   // 仅目录面板调用。先用本地快照，首次打开或手动刷新才联网。
   async function loadCatalog(refresh = false) {
@@ -47,8 +49,9 @@ export const useConfigStore = defineStore('config', () => {
     executionCollapseMode.value = normalizeExecutionCollapseMode(collapseMode)
     aiTitle.value = titleMode === 'true'
     chatFontSize.value = normalizeChatFontSize(fontSize)
-    if (!models.value.some(model => model.ref === defaultModelRef.value)) {
-      defaultModelRef.value = models.value[0]?.ref ?? ''
+    const chatModels = availableModels()
+    if (!chatModels.some(model => model.ref === defaultModelRef.value)) {
+      defaultModelRef.value = chatModels[0]?.ref ?? ''
     }
     loaded.value = true
   }
@@ -85,5 +88,5 @@ export const useConfigStore = defineStore('config', () => {
   const hasProvider = () => providers.value.length > 0
 
   return { providers, templates, catalog, loadCatalog, defaultModelRef, executionCollapseMode, aiTitle, chatFontSize, loaded,
-    availableModels, load, setExecutionCollapseMode, setAITitle, setChatFontSize, save, remove, test, hasProvider }
+    availableModels, availableEmbeddingModels, load, setExecutionCollapseMode, setAITitle, setChatFontSize, save, remove, test, hasProvider }
 })

@@ -63,6 +63,22 @@ describe('供应商和目录隔离', () => {
     expect(api.GetModelCatalog).not.toHaveBeenCalled()
   })
 
+  it('聊天与嵌入模型分流，旧版未分类模型仅兼容当前嵌入引用', async () => {
+    const config = useConfigStore()
+    api.ListProviders.mockResolvedValueOnce([{
+      id: 'a', enabled: true, name: '示例', models: [
+        { id: 'embed', type: 'embedding' },
+        { id: 'chat', type: 'chat' },
+        { id: 'legacy' },
+      ],
+    }])
+    await config.load()
+    expect(config.defaultModelRef).toBe('a::chat')
+    expect(config.availableModels().map(model => model.ref)).toEqual(['a::chat', 'a::legacy'])
+    expect(config.availableEmbeddingModels().map(model => model.ref)).toEqual(['a::embed'])
+    expect(config.availableEmbeddingModels('a::legacy').map(model => model.ref)).toEqual(['a::embed', 'a::legacy'])
+  })
+
   it('命中本地快照直接显示，刷新失败仍可浏览旧目录', async () => {
     const config = useConfigStore()
     api.GetModelCatalog.mockResolvedValueOnce(snapshot).mockRejectedValueOnce(new Error('offline'))

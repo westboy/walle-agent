@@ -38,10 +38,12 @@
     </div>
     <div class="models">
       <div v-if="!rows.length" class="empty muted">从目录导入模型参数，或手动填写模型 ID 和上下文。</div>
-      <div v-else class="grid headings muted"><span>模型 ID</span><span>上下文</span><span>显示名</span></div>
+      <div v-else class="grid headings muted"><span>模型 ID</span><span>用途</span><span>上下文</span><span>显示名</span></div>
       <div v-for="(row, i) in rows" :key="i" class="model">
         <div class="grid">
           <n-input v-model:value="row.id" size="small" placeholder="模型 ID" aria-label="模型 ID" />
+          <n-select :value="row.type || null" :options="modelTypes" size="small" aria-label="模型用途"
+            placeholder="旧版未分类（按对话兼容）" @update:value="row.type = $event" />
           <n-input-number v-model:value="row.contextWindow" :min="1" :precision="0" :show-button="false"
             size="small" placeholder="未知" aria-label="上下文上限" />
           <n-input v-model:value="row.name" size="small" placeholder="同模型 ID" aria-label="显示名" />
@@ -107,6 +109,7 @@ const configured = computed(() => new Set(rows.value.map(row => row.id.trim())))
 const fillEndpoint = computed(() => !props.account && !form.baseUrl.trim() && !form.apiKey)
 const templateOptions = computed(() => config.templates.map(t => ({ value: t.name, label: t.name })))
 const capabilities = [{ value: 'tools', label: '工具' }, { value: 'reasoning', label: '推理' }]
+const modelTypes = [{ value: 'chat', label: '对话' }, { value: 'embedding', label: '嵌入' }]
 
 function imageOptions(row: ModelDraft) {
   const declared = row.inputModalities?.length
@@ -169,7 +172,7 @@ header { position: sticky; top: calc(-1 * var(--w-space-6)); background: var(--w
 .wide { grid-column: 1/-1; }
 .models { display: grid; gap: var(--w-space-2); }
 .empty { text-align: center; background: var(--w-color-surface-2); padding: var(--w-space-6); border-radius: var(--w-radius-md); }
-.grid { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(100px,.7fr) minmax(0,1fr) 56px; align-items: center; gap: var(--w-space-2); }
+.grid { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(104px,.6fr) minmax(100px,.7fr) minmax(0,1fr) 56px; align-items: center; gap: var(--w-space-2); }
 .buttons { flex-wrap: nowrap; gap: var(--w-space-1); }
 .advanced { background: var(--w-color-surface-2); padding: var(--w-space-3); border-radius: var(--w-radius-sm); margin-top: var(--w-space-2); }
 @container (max-width: 460px) {

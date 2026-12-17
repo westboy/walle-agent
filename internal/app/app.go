@@ -412,10 +412,15 @@ func New(opts Options) (_ *App, initErr error) {
 
 	// 19. RAG 知识库
 	providerRepoMain := storage.NewProviderRepo(db)
+	ragRepoMain := storage.NewRAGRepo(db)
 	ragStore := rag.NewStore(
-		storage.NewDocumentRepo(db), storage.NewChunkRepo(db), storage.NewRAGRepo(db), bus, a.logs.logger.Named("rag"),
+		storage.NewDocumentRepo(db), storage.NewChunkRepo(db), ragRepoMain, bus, a.logs.logger.Named("rag"),
 		func(ctx context.Context, modelRef string) (provider.Embedder, error) {
-			return provider.NewEmbedderFromRef(ctx, providerRepoMain, modelRef)
+			currentRef, err := ragRepoMain.CurrentEmbeddingModel(ctx)
+			if err != nil {
+				return nil, fmt.Errorf("读取当前嵌入模型: %w", err)
+			}
+			return provider.NewEmbedderFromRef(ctx, providerRepoMain, modelRef, currentRef)
 		},
 	)
 	if _, err := ragStore.RecoverInterruptedImports(context.Background()); err != nil {
@@ -426,7 +431,9 @@ func New(opts Options) (_ *App, initErr error) {
 		return nil, fmt.Errorf("create knowledge_search tool: %w", err)
 	}
 	toolReg.Register(tools.Entry{Name: "knowledge_search", Risk: tools.RiskLow, Tool: knowledgeTool, Effect: tools.EffectNone})
-	ragService := services.NewRAGService(ragStore, bus, a.lifecycle)
+	ragService := services.NewRAGService(ragStore, bus, a.lifecycle, func(ctx context.Context, modelRef, currentRef string) error {
+		return provider.ValidateEmbeddingModelRef(ctx, providerRepoMain, modelRef, currentRef)
+	})
 
 	// 20.5 Artifacts 产物（M5）：管理器 + save_artifact 工具（medium 风险）
 	artifactMgr := artifact.NewManager(storage.NewArtifactRepo(db), bus)
@@ -560,10 +567,14 @@ func (a *App) FirstModelRef(ctx context.Context) (string, error) {
 			continue
 		}
 		models, err := a.registry.Models(p.ID)
-		if err != nil || len(models) == 0 {
+		if err != nil {
 			continue
 		}
-		return agent.MakeModelRef(p.ID, models[0].ID), nil
+		for _, meta := range models {
+			if meta.SupportsChat() {
+				return agent.MakeModelRef(p.ID, meta.ID), nil
+			}
+		}
 	}
 	return "", errors.New("没有可用的模型：请先在设置中配置并启用 Provider")
 }

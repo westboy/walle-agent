@@ -1,6 +1,6 @@
 # walle M5 · 知识与体验
 
-> 2026-12-14 对照 `daee62d` 更新。2026-11-27 的阶段记录覆盖了主要实现，回答内引用跳转和部分端到端验收仍未完成。第 4 节列出可核对的回归，第 5 节记录已复现的问题。
+> 2026-12-17 补充模型用途分类与嵌入校验。2026-12-14 对照 `daee62d` 更新。2026-11-27 的阶段记录覆盖了主要实现，回答内引用跳转和部分端到端验收仍未完成。第 4 节列出可核对的回归，第 5 节记录已复现的问题。
 
 ## 1. 范围
 
@@ -11,7 +11,7 @@
 | 产物 | 在右侧工作区查看、编辑和保存版本 | 保存到应用数据库。切换版本前需先保存编辑内容 |
 | 用量 | 总览、按模型、日期和会话统计，支持编辑费率 | 用量缺失、未计价和不同币种分别展示 |
 
-**导入前核对数据去向。** 本地存储包括文件路径、分块文本和向量。导入与重新嵌入会把分块发到配置的嵌入端点，检索会把检索词发到该端点。调用 `knowledge_search` 的对话模型会收到命中的片段。已配置的嵌入服务有可能在供应商停用后继续接到请求，详见[已知问题](#5-已知问题与验收边界)。
+**导入前核对数据去向。** 本地存储包括文件路径、分块文本和向量。导入与重新嵌入会把分块发到配置的嵌入端点，检索会把检索词发到该端点。调用 `knowledge_search` 的对话模型会收到命中的片段。供应商停用后，新的导入、重嵌入和检索会在构造嵌入客户端时被拒绝，界面提示重新选择可用模型。
 
 ## 2. 实现入口
 
@@ -41,7 +41,7 @@
 
 ### 3.2 RAG 知识库（T2/T3）
 
-1. **配置模型**。在知识库中选择嵌入模型，设置键为 `rag.embeddingModelRef`。列表使用已启用供应商的全部可用模型，尚未过滤是否支持 `/embeddings`。未配置模型时不能导入或检索。
+1. **配置模型**。在知识库中选择嵌入模型，设置键为 `rag.embeddingModelRef`。列表只展示已启用供应商中明确标记为 `embedding` 的模型；旧版未分类模型仅在仍等于当前引用时兼容显示。未配置或当前引用不是可用嵌入模型时不能导入或检索。写入设置和运行时构造客户端都会校验用途，防止把对话模型用于 `/embeddings`。
 2. **导入单个文件**。使用原生文件选择器或粘贴路径。[解析器](../internal/rag/parse.go)支持 TXT、Markdown、常见代码与配置文件、带文本层的 PDF。Word、Excel 工作簿、PowerPoint 和扫描件 OCR 暂不支持。PDF 逐页读取后合并文本，不保存页码映射。某页解析报错或全篇无文本时导入失败。界面全页只保留一个主导入操作；未配置模型时该操作引导选择嵌入模型，按路径导入作为后备方式收纳在溢出菜单中，不再与空状态重复展示。
 3. **分块与嵌入**。[分块器](../internal/rag/chunker.go)按空行分段，超长段硬切，目标 800 字、最多重叠 120 字、单块上限 1200 字。嵌入客户端每批最多 16 条。向量以 float32 小端 BLOB 存入 SQLite，进程内缓存索引。
 4. **状态与更新**。解析成功后写入 `pending`，嵌入和分块写入成功后更新为 `ready`。切换模型会把使用其他模型且当时已就绪的文档标为 `stale`。界面仅对 `stale` 和 `error` 提供重新嵌入。重嵌入重新读取原路径，保留文档 ID，在事务内替换分块。删除文档会级联删除分块。
@@ -97,7 +97,7 @@ AdoptComparison(conversationID, shadowConversationID)
 
 | 范围 | 已有回归示例 | 尚需验收 |
 |---|---|---|
-| 导入与检索 | [导入、PDF、引用与模型切换](../internal/rag/store_test.go)中的 `TestImportDocumentAndSearchCitations`、`TestImportPDFEndToEnd`、`TestStaleDocumentsAndReembed`。另有[分块](../internal/rag/chunker_test.go)、[解析](../internal/rag/parse_test.go)、[向量](../internal/rag/vector_test.go)测试 | 真实嵌入服务、回答编号与命中块对应关系。点击引用跳转需要先补实现 |
+| 导入与检索 | [导入、PDF、引用与模型切换](../internal/rag/store_test.go)中的 `TestImportDocumentAndSearchCitations`、`TestImportPDFEndToEnd`、`TestStaleDocumentsAndReembed`。另有[分块](../internal/rag/chunker_test.go)、[解析](../internal/rag/parse_test.go)、[向量](../internal/rag/vector_test.go)测试。模型用途回归见 `TestValidateEmbeddingModelRef`、`TestRegistryRejectsEmbeddingModelForChat`、`TestRAGServiceRejectsInvalidEmbeddingModelBeforePersisting` | 真实嵌入服务、回答编号与命中块对应关系。点击引用跳转需要先补实现 |
 | 对比与接力 | [服务集成测试](../internal/services/compare_e2e_test.go)覆盖四路并发、单路失败、接力归属、计划预设禁用工具、运行中取消和入参校验 | 三模型并排、耗时和用量展示、接力后继续对话。准备后立即取消的重入语义尚未收敛 |
 | 产物 | [管理器](../internal/artifact/manager_test.go)、[版本与级联](../internal/storage/artifact_repo_test.go)、[前端异步加载](../frontend/src/composables/useArtifactBrowser.test.ts) | 原生窗口中切换历史版本、保存、HTML 隔离预览和未保存内容处理 |
 | 用量 | `TestUsageAttemptIdempotenceNullablePriceAndDistinctAttempts`、`TestUsageSummarySharesDateScopeWithoutMixingEstimateCurrencies` 覆盖请求去重、缺失字段、时间范围和币种 | 报表交互及价格编辑后新请求计价。历史实测见[会话指标验收](conversation-observability-design.md#7-验收标准) |
@@ -108,7 +108,6 @@ AdoptComparison(conversationID, shadowConversationID)
 
 | 场景 | 当前观察 | 修正后的验收目标 |
 |---|---|---|
-| 选择嵌入模型后停用对应供应商，再导入测试文档 | 本地模拟端点仍收到 1 次请求。构造嵌入客户端时没有校验供应商的启用状态 | 已停用的端点不再接收新请求，界面提示重新选择可用模型 |
 | 写入待处理记录后取消导入，再经过应用初始化和关停 | 记录仍为 `pending`，分块为 0，界面没有重试入口 | 遗留导入可区分中断并显式重试 |
 | 使用 A 模型开始导入，在嵌入返回前切换为 B | A 文档显示 `ready`，当前 B 检索命中 0 条 | 状态与实际可检索性一致，配置过期时可重新嵌入 |
 | 同路径、同内容连续导入两次 | 生成 2 条文档记录，检索得到 2 条重复结果 | 重复导入前能识别同一文档，避免无提示地重复索引 |

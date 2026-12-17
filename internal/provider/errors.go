@@ -9,6 +9,13 @@ import (
 	"github.com/cloudwego/eino-ext/components/model/openai"
 )
 
+var (
+	// ErrModelNotChat 表示所选模型明确用于嵌入，不能发送对话请求。
+	ErrModelNotChat = errors.New("所选模型是嵌入模型，不能用于对话")
+	// ErrModelNotEmbedding 表示所选模型明确用于对话，不能发送嵌入请求。
+	ErrModelNotEmbedding = errors.New("所选模型不是嵌入模型，请在供应商设置中调整模型用途")
+)
+
 // ErrorCode is a stable machine-readable provider failure category.
 type ErrorCode string
 

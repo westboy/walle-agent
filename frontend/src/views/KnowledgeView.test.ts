@@ -14,7 +14,11 @@ vi.mock('@/api', () => ({
 
 vi.mock('@/stores/config', () => ({
   useConfigStore: () => ({
-    availableModels: () => [{ ref: 'provider::embedding', label: '测试嵌入模型' }],
+    availableEmbeddingModels: (currentRef = '') => currentRef === 'provider::embedding'
+      ? [{ ref: 'provider::embedding', label: '测试嵌入模型' }]
+      : currentRef === 'provider::legacy'
+        ? [{ ref: 'provider::legacy', label: '旧版嵌入模型' }]
+        : [],
     load: vi.fn(),
   }),
 }))
@@ -81,6 +85,20 @@ describe('知识库导入入口', () => {
     const html = await renderKnowledge([], '')
     expect(buttonLabels(html)).toContain('选择嵌入模型')
     expect(buttonLabels(html).some((label) => label.includes('导入'))).toBe(false)
+    expect(html).toContain('暂无嵌入模型')
+  })
+
+  it('旧版未分类的当前嵌入引用继续兼容，不阻断导入', async () => {
+    const html = await renderKnowledge([], 'provider::legacy')
+    expect(buttonLabels(html)).toContain('导入文档')
+    expect(html).toContain('已配置')
+  })
+
+  it('当前引用是对话模型时按未配置处理，不能继续导入', async () => {
+    const html = await renderKnowledge([], 'provider::chat')
+    expect(buttonLabels(html)).toContain('选择嵌入模型')
+    expect(buttonLabels(html).some((label) => label.includes('导入'))).toBe(false)
+    expect(html).toContain('待配置')
   })
 
   it('已有文档时保留同一个页头导入入口，不重复展示空状态', async () => {

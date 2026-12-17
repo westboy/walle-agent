@@ -64,6 +64,36 @@ func TestNewAssemblesDependencies(t *testing.T) {
 	a.Close()
 }
 
+func TestFirstModelRefSkipsEmbeddingModels(t *testing.T) {
+	t.Setenv("WALLE_DATA_DIR", t.TempDir())
+	db, err := storage.Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	provider := &storage.Provider{
+		ID: "typed", Name: "Typed", BaseURL: "https://api.example.com/v1", Enabled: true,
+		ModelsJSON: `[{"id":"embed","type":"embedding"},{"id":"chat","type":"chat"}]`,
+	}
+	if err := storage.NewProviderRepo(db).Create(t.Context(), provider); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	app, err := New(Options{Workspace: t.TempDir()})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer app.Close()
+	ref, err := app.FirstModelRef(t.Context())
+	if err != nil {
+		t.Fatalf("FirstModelRef: %v", err)
+	}
+	if ref != "typed::chat" {
+		t.Fatalf("FirstModelRef = %q, want typed::chat", ref)
+	}
+}
+
 // TestResolveWorkspace 覆盖 workspace 解析优先级：显式参数 > 环境变量 > 主目录。
 func TestResolveWorkspace(t *testing.T) {
 	t.Setenv("WALLE_WORKSPACE", "/tmp/from-env")
@@ -178,13 +208,13 @@ func TestAssembledRunOncePersistsCancellation(t *testing.T) {
 	t.Cleanup(func() { _ = secret.DeleteProviderKey(provider.ID) })
 	app, err := New(Options{Workspace: t.TempDir()})
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("New: %v", err)
 	}
 	defer app.Close()
 	ctx, cancel := context.WithCancel(context.Background())
 	_, err = app.RunOnce(ctx, "cancel after the first chunk", "cancel-mock::m", "standard", func(string) { cancel() })
 	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("assembled RunOnce cancellation = %v", err)
+		t.Fatalf("assembled RunOnce cancellation = %v, want context.Canceled", err)
 	}
 	conversations, err := app.convRepo.List(t.Context())
 	if err != nil || len(conversations) != 1 {

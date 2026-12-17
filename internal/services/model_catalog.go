@@ -9,7 +9,7 @@ import (
 	"walle-agent/internal/provider"
 )
 
-const catalogSetting = "models.dev.catalog.v1"
+const catalogSetting = "models.dev.catalog.v2"
 
 // GetModelCatalog 默认仅回读本地快照，显式刷新成功后才整体替换。不会修改已保存的供应商。
 func (s *ConfigService) GetModelCatalog(refresh bool) (*provider.ModelCatalog, error) {

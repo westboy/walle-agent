@@ -8,7 +8,7 @@
         <template #icon><Icon name="refresh" /></template>刷新
       </n-button>
     </header>
-    <p class="muted">仅展示 OpenAI 兼容的对话模型。目录不需要密钥，实际可用模型以账号权限为准。</p>
+    <p class="muted">仅展示 OpenAI 兼容的对话与嵌入模型。目录不需要密钥，实际可用模型以账号权限为准。</p>
     <p v-if="error" role="alert">{{ error }}{{ providers.length ? '，已保留上次同步的目录。' : '，请刷新重试或返回手动添加。' }}</p>
     <template v-if="source">
       <div class="endpoint">
@@ -16,14 +16,17 @@
         <code>{{ source.baseUrl }}</code>
         <span v-if="!fillEndpoint && !matches" class="notice">仅导入模型，保留本地地址</span>
       </div>
-      <n-input v-model:value="query" clearable placeholder="搜索模型名称或 ID" aria-label="搜索目录模型" />
+      <div class="filters">
+        <n-input v-model:value="query" clearable placeholder="搜索模型名称或 ID" aria-label="搜索目录模型" />
+        <n-select v-model:value="typeFilter" :options="typeOptions" class="type-filter" aria-label="模型用途" />
+      </div>
       <div class="results">
         <label v-for="m in filtered" :key="m.meta.id" class="result" :class="{ checked: selected.includes(m.meta.id) }">
           <input v-model="selected" type="checkbox" :value="m.meta.id" />
           <span class="details">
             <span class="name">{{ m.meta.name }} <small v-if="configured.has(m.meta.id)">更新参数</small></span>
             <code>{{ m.meta.id }}</code>
-            <span class="muted">{{ features(m.meta) }}</span>
+            <span class="muted">{{ modelTypeLabel(m.meta.type) }}{{ features(m.meta) ? ' · ' + features(m.meta) : '' }}</span>
           </span>
           <span class="limits">
             <span>上下文 {{ limit(m.meta.contextWindow) }} · 输出 {{ limit(m.meta.outputTokenLimit) }}</span>
@@ -57,7 +60,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import type { CatalogProvider, ModelMeta } from '@/api'
-import { catalogMatch, effortLabel } from '@/composables/modelCatalog'
+import { catalogMatch, effortLabel, modelTypeLabel } from '@/composables/modelCatalog'
 import { metricNumber } from '@/composables/observabilityFormat'
 import { useConfigStore } from '@/stores/config'
 import Icon from '../Icon.vue'
@@ -69,6 +72,8 @@ const loading = ref(false)
 const error = ref('')
 const query = ref('')
 const providerQuery = ref('')
+const typeFilter = ref('all')
+const typeOptions = [{ value: 'all', label: '全部用途' }, { value: 'chat', label: '对话' }, { value: 'embedding', label: '嵌入' }]
 const selected = ref<string[]>([])
 const sourceId = ref<string | undefined>()
 const providers = computed(() => config.catalog?.providers ?? [])
@@ -81,7 +86,10 @@ const source = computed(() => providers.value.find(p => p.id === sourceId.value)
 const matches = computed(() => source.value && catalogMatch([source.value], props.baseUrl))
 const filtered = computed(() => {
   const q = query.value.trim().toLowerCase()
-  return source.value?.models.filter(m => (m.meta.id + ' ' + m.meta.name).toLowerCase().includes(q)) ?? []
+  return source.value?.models.filter(m => {
+    if (typeFilter.value !== 'all' && m.meta.type !== typeFilter.value) return false
+    return (m.meta.id + ' ' + m.meta.name).toLowerCase().includes(q)
+  }) ?? []
 })
 
 function limit(value?: number) {
@@ -96,6 +104,7 @@ function features(meta: ModelMeta) {
 }
 
 watch(sourceId, () => { selected.value = []; query.value = '' })
+watch(typeFilter, () => { selected.value = [] })
 async function load(refresh = false) {
   loading.value = true
   error.value = ''
@@ -119,8 +128,10 @@ function apply() {
 
 <style scoped>
 .catalog { display: flex; flex-direction: column; gap: var(--w-space-3); min-height: 0; height: 100%; }
-.toolbar, .endpoint { display: flex; align-items: center; flex-wrap: wrap; gap: var(--w-space-2); }
+.toolbar, .endpoint, .filters { display: flex; align-items: center; flex-wrap: wrap; gap: var(--w-space-2); }
 .toolbar > :last-child { margin-left: auto; }
+.filters { flex-wrap: nowrap; }
+.type-filter { flex: 0 0 128px; }
 .provider { width: 100%; text-align: left; font: inherit; color: inherit; background: transparent; border: 0; }
 .provider strong { font-weight: var(--w-font-weight-medium); }
 .provider .w-icon { color: var(--w-color-text-3); }

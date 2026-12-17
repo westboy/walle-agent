@@ -13,13 +13,13 @@
           type="primary"
           :loading="ragStore.importing"
           :disabled="ragStore.importing"
-          @click="ragStore.currentEmbeddingModel ? pickAndImport() : focusEmbeddingModel()"
+          @click="hasUsableEmbeddingModel ? pickAndImport() : focusEmbeddingModel()"
         >
-          <template #icon><Icon :name="ragStore.currentEmbeddingModel ? 'plus' : 'database'" /></template>
-          {{ ragStore.currentEmbeddingModel ? '导入文档' : '选择嵌入模型' }}
+          <template #icon><Icon :name="hasUsableEmbeddingModel ? 'plus' : 'database'" /></template>
+          {{ hasUsableEmbeddingModel ? '导入文档' : '选择嵌入模型' }}
         </n-button>
         <n-dropdown
-          v-if="ragStore.currentEmbeddingModel"
+          v-if="hasUsableEmbeddingModel"
           trigger="click"
           placement="bottom-end"
           :options="importMenuOptions"
@@ -37,9 +37,9 @@
       <div class="engine-content">
         <div class="engine-title-row">
           <h3 id="engine-title">嵌入模型</h3>
-          <span class="engine-status" :class="ragStore.currentEmbeddingModel ? 'is-ready' : 'is-pending'">
-            <Icon :name="ragStore.currentEmbeddingModel ? 'check' : 'clock'" />
-            {{ ragStore.currentEmbeddingModel ? '已配置' : '待配置' }}
+          <span class="engine-status" :class="hasUsableEmbeddingModel ? 'is-ready' : 'is-pending'">
+            <Icon :name="hasUsableEmbeddingModel ? 'check' : 'clock'" />
+            {{ hasUsableEmbeddingModel ? '已配置' : '待配置' }}
           </span>
         </div>
         <p class="engine-desc">决定资料如何被检索。切换模型后，旧文档需要重新嵌入。</p>
@@ -50,9 +50,10 @@
         :options="modelOptions"
         class="model-select"
         placeholder="选择嵌入模型"
-        :disabled="ragStore.loading || !modelOptions.length"
+        :disabled="ragStore.loading || !embeddingModels.length"
         @update:value="onEmbeddingModelChange"
       />
+      <p v-if="!embeddingModels.length" class="embedding-model-hint">暂无嵌入模型，请先在“模型供应商”中添加用途为“嵌入”的模型。</p>
       <p class="privacy-hint"><Icon name="info" />文档内容会发送到所选嵌入服务，本地仅保存路径、分块与向量。</p>
     </section>
 
@@ -154,7 +155,7 @@
     <section v-else-if="!ragStore.loading" class="import-hero">
       <div class="hero-icon"><Icon name="book" /></div>
       <h3>把你的资料交给 walle</h3>
-      <p>{{ ragStore.currentEmbeddingModel ? '导入后，walle 可以在对话中查找并引用这些内容。先从一篇文档开始。' : '先在上方选择嵌入模型，再导入你的第一篇文档。' }}</p>
+      <p>{{ hasUsableEmbeddingModel ? '导入后，walle 可以在对话中查找并引用这些内容。先从一篇文档开始。' : '先在上方选择嵌入模型，再导入你的第一篇文档。' }}</p>
       <div class="format-tags">
         <n-tag size="small" :bordered="false">TXT</n-tag>
         <n-tag size="small" :bordered="false">Markdown</n-tag>
@@ -291,7 +292,15 @@ const modelImpact = ref(0)
 const showDuplicateModal = ref(false)
 const duplicateJob = ref<RagImportJob | null>(null)
 
-const modelOptions = computed(() => configStore.availableModels().map((model) => ({ label: model.label, value: model.ref })))
+const embeddingModels = computed(() => configStore.availableEmbeddingModels(ragStore.currentEmbeddingModel))
+const hasUsableEmbeddingModel = computed(() => embeddingModels.value.some(model => model.ref === ragStore.currentEmbeddingModel))
+const modelOptions = computed(() => {
+  const options: { label: string; value: string; disabled?: boolean }[] = embeddingModels.value.map((model) => ({ label: model.label, value: model.ref }))
+  if (ragStore.currentEmbeddingModel && !hasUsableEmbeddingModel.value) {
+    options.unshift({ label: '当前模型不是嵌入模型，请重新选择', value: ragStore.currentEmbeddingModel, disabled: true })
+  }
+  return options
+})
 const filteredDocuments = computed(() => {
   const keyword = query.value.trim().toLowerCase()
   return ragStore.documents.filter((document) => {
@@ -325,11 +334,11 @@ function jobActionPath(job: RagImportJob) {
 function resetFilters() { query.value = ''; statusFilter.value = 'all' }
 function focusEmbeddingModel() {
   modelSelect.value?.focus()
-  message.info('请先选择一个嵌入模型')
+  message.info(embeddingModels.value.length ? '请先选择一个嵌入模型' : '暂无嵌入模型，请先在模型供应商中添加用途为“嵌入”的模型')
 }
 function onImportMenuSelect(key: string) {
   if (key !== 'path') return
-  if (!ragStore.currentEmbeddingModel) {
+  if (!hasUsableEmbeddingModel.value) {
     focusEmbeddingModel()
     return
   }
@@ -363,8 +372,8 @@ async function applyModelChange() {
 }
 
 async function pickAndImport(replaceDocumentID = '') {
-  if (!ragStore.currentEmbeddingModel) {
-    message.info('请先选择嵌入模型')
+  if (!hasUsableEmbeddingModel.value) {
+    focusEmbeddingModel()
     return
   }
   let path: string
@@ -392,8 +401,8 @@ async function importByPath() {
 }
 
 async function beginImport(path: string, replaceDuplicate = false, replaceDocumentID = '') {
-  if (!ragStore.currentEmbeddingModel) {
-    message.info('请先选择嵌入模型')
+  if (!hasUsableEmbeddingModel.value) {
+    focusEmbeddingModel()
     return
   }
   try {
@@ -551,6 +560,7 @@ onUnmounted(() => ragStore.stopListening())
 .engine-status.is-pending { color: var(--w-color-warning-text); }
 .engine-desc { margin-top: 2px; color: var(--w-color-text-3); font-size: var(--w-font-size-sm); }
 .model-select { width: 100%; }
+.embedding-model-hint { grid-column: 3; color: var(--w-color-warning-text); font-size: var(--w-font-size-xs); }
 .privacy-hint { grid-column: 2 / -1; display: flex; align-items: flex-start; gap: 6px; color: var(--w-color-text-3); font-size: var(--w-font-size-xs); }
 .privacy-hint .w-icon { margin-top: 2px; }
 .source-warning { display: inline-flex; align-items: center; gap: 6px; color: var(--w-color-warning-text); font-size: var(--w-font-size-sm); }

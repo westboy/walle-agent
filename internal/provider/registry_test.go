@@ -3,8 +3,10 @@ package provider
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -72,6 +74,53 @@ func TestRegistryReasoningEffortRequestAndCache(t *testing.T) {
 	req := generateReasoningRequest(t, registry, requests, "reasoner", "")
 	if got := req["reasoning_effort"]; got != "high" {
 		t.Fatalf("reasoning_effort after reload = %#v, want high", got)
+	}
+}
+
+func TestRegistryRejectsEmbeddingModelForChat(t *testing.T) {
+	registry, _ := newReasoningTestRegistry(t, []ModelMeta{{ID: "embed", Type: ModelTypeEmbedding}}, make(chan map[string]any, 1))
+	if _, err := registry.ChatModel(context.Background(), "p", "embed"); !errors.Is(err, ErrModelNotChat) {
+		t.Fatalf("expected ErrModelNotChat, got %v", err)
+	}
+	if _, err := registry.AttachmentTarget("p", "embed", false); !errors.Is(err, ErrModelNotChat) {
+		t.Fatalf("expected attachment target to reject embedding model, got %v", err)
+	}
+}
+
+func TestRegistryChatSelectionSkipsEmbeddingModels(t *testing.T) {
+	requests := make(chan map[string]any, 2)
+	registry, _ := newReasoningTestRegistry(t, []ModelMeta{
+		{ID: "embed", Type: ModelTypeEmbedding},
+		{ID: "chat", Type: ModelTypeChat},
+	}, requests)
+	if err := registry.TestConnection(context.Background(), "p"); err != nil {
+		t.Fatalf("test connection: %v", err)
+	}
+	if req := <-requests; req["model"] != "chat" {
+		t.Fatalf("connection test model = %v, want chat", req["model"])
+	}
+	chat, err := registry.FirstChatModel(context.Background())
+	if err != nil {
+		t.Fatalf("first chat model: %v", err)
+	}
+	if _, err := chat.Generate(context.Background(), []*schema.Message{schema.UserMessage("hi")}); err != nil {
+		t.Fatalf("generate: %v", err)
+	}
+	if req := <-requests; req["model"] != "chat" {
+		t.Fatalf("first chat model request = %v, want chat", req["model"])
+	}
+}
+
+func TestRegistryTestConnectionRejectsEmbeddingOnlyProvider(t *testing.T) {
+	requests := make(chan map[string]any, 1)
+	registry, _ := newReasoningTestRegistry(t, []ModelMeta{{ID: "embed", Type: ModelTypeEmbedding}}, requests)
+	if err := registry.TestConnection(context.Background(), "p"); err == nil || !strings.Contains(err.Error(), "no chat models") {
+		t.Fatalf("expected embedding-only provider to be rejected, got %v", err)
+	}
+	select {
+	case <-requests:
+		t.Fatal("embedding model must not receive a chat connectivity request")
+	default:
 	}
 }
 
