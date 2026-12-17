@@ -8,6 +8,15 @@ frontend/node_modules
 *.exe
 .tmp-v10/
 .worktrees/
+.cache/
+.stepcode/
+
+# Wails 本地生成的平台资源；仓库仅维护 build/config.yml
+/build/darwin/
+/build/ios/
+/build/linux/
+/build/windows/
+/build/android/
 
 # IDE
 .idea/
