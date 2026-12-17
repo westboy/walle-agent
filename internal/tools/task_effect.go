@@ -101,10 +101,15 @@ func ReportToolEffect(ctx context.Context, status storage.TaskOperationStatus, e
 
 // ReportToolRejected 记录可信的写前拒绝及安全工作区路径。
 func ReportToolRejected(ctx context.Context, reason, path string) {
+	ReportToolNotStarted(ctx, EffectEvidence{Summary: "写入未启动", Reason: reason, Path: path})
+}
+
+// ReportToolNotStarted 记录命令或其他工具在启动前的可信拒绝，供任务证据判定未执行。
+func ReportToolNotStarted(ctx context.Context, evidence EffectEvidence) {
 	if result, ok := ctx.Value(effectReceiptKey{}).(*effectReceipt); ok {
 		result.status = storage.TaskOperationFailed
 		result.notStarted = true
-		result.evidence = EffectEvidence{Summary: "写入未启动", Reason: reason, Path: path}
+		result.evidence = evidence
 	}
 }
 

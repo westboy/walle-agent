@@ -85,6 +85,16 @@ func newAutoTaskHarness(t *testing.T, factory func() func(string, string) (model
 	if err := registry.Register(tools.Entry{Name: "danger", Tool: danger, Risk: tools.RiskLow, Effect: tools.EffectReported}); err != nil {
 		t.Fatal(err)
 	}
+	queryProbe, err := utils.InferTool("query_probe", "successful effect test", func(ctx context.Context, _ struct{}) (string, error) {
+		tools.ReportToolEffect(ctx, storage.TaskOperationSucceeded, tools.EffectEvidence{Summary: "查询成功"})
+		return "main", nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := registry.Register(tools.Entry{Name: "query_probe", Tool: queryProbe, Risk: tools.RiskLow, Effect: tools.EffectReported}); err != nil {
+		t.Fatal(err)
+	}
 	approvalProbe, err := utils.InferTool("approval_probe", "approval wait test", func(context.Context, struct{}) (string, error) {
 		return "approved", nil
 	})
@@ -127,6 +137,51 @@ func onlyAutoTask(t *testing.T, h *autoTaskHarness) *storage.ConversationTask {
 		t.Fatalf("tasks = %+v, err = %v", tasks, err)
 	}
 	return &tasks[0]
+}
+
+func TestEmptyOperationTaskEndsWithoutContinueDecision(t *testing.T) {
+	var factories atomic.Int32
+	h := newAutoTaskHarness(t, func() func(string, string) (model.ToolCallingChatModel, error) {
+		return func(string, string) (model.ToolCallingChatModel, error) {
+			factories.Add(1)
+			return &autoTaskModel{script: func(_ context.Context, turn int) (*schema.Message, error) {
+				if turn == 1 {
+					return autoTaskToolCall("query", "query_probe", `{}`), nil
+				}
+				return schema.AssistantMessage("当前分支是 main。", nil), nil
+			}}, nil
+		}
+	})
+	h.preset.Tools = append(h.preset.Tools, "query_probe")
+	_, assistant, done, err := h.engine.RunWithPresetAndOptions(t.Context(), h.conversation.ID, "你在哪个分支下呢？", "p::m", h.preset, RunOptions{TaskAutoContinue: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := waitAutoTaskResult(t, done)
+	if result.Status != storage.StatusDone || result.Err != nil {
+		t.Fatalf("result = %+v", result)
+	}
+	task := onlyAutoTask(t, h)
+	if task.State != storage.ConversationTaskEnded || task.LatestRunID != assistant.RunID {
+		t.Fatalf("empty operation task = %+v", task)
+	}
+	view, err := h.taskRepo.GetView(t.Context(), h.conversation.ID, task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := h.runRepo.Get(t.Context(), assistant.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	projection := workitem.ProjectRecovery(view.Task, view.Items, view.Operations, run)
+	if len(view.Items) != 0 || len(view.Operations) != 1 || view.Operations[0].Status != storage.TaskOperationSucceeded ||
+		projection.Kind != workitem.RecoveryNone || projection.PrimaryAction != workitem.TaskActionViewRun {
+		t.Fatalf("empty task view = %+v, projection = %+v", view, projection)
+	}
+	runs, err := h.runRepo.ListByConversation(t.Context(), h.conversation.ID)
+	if err != nil || len(runs) != 1 || factories.Load() != 1 {
+		t.Fatalf("empty task dispatched another run: runs=%+v factories=%d err=%v", runs, factories.Load(), err)
+	}
 }
 
 func TestTaskAutoContinueCompletesUnfinishedTaskAfterHighUsage(t *testing.T) {

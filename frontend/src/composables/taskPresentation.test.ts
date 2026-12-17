@@ -178,6 +178,15 @@ describe('task presentation', () => {
     expect(currentConversationTask([latest], 'missing')?.id).toBe('latest')
   })
 
+  it('does not offer a decision for a settled empty task', () => {
+    const task = makeTask({
+      status: 'ready',
+      recovery: { kind: 'none', reasonCode: '', primaryAction: 'view_run', secondaryActions: [], allowedActions: ['view_run'] },
+    })
+    expect(taskNeedsDecision(task)).toBe(false)
+    expect(taskDecisionActions(task)).toEqual([])
+  })
+
   it('exposes only conversational decisions and never Run or end actions', () => {
     const task = makeTask({
       status: 'needs_review',

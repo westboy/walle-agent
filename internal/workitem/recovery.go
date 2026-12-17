@@ -93,6 +93,7 @@ func ProjectRecovery(task *storage.ConversationTask, items []storage.WorkItem, o
 	}
 	if task.State == storage.ConversationTaskCompleted || task.State == storage.ConversationTaskEnded {
 		projection.Kind = RecoveryNone
+		projection.PrimaryAction = TaskActionViewRun
 		projection.AllowedActions = []TaskAction{TaskActionViewRun}
 		return projection
 	}
@@ -140,6 +141,12 @@ func ProjectRecovery(task *storage.ConversationTask, items []storage.WorkItem, o
 	}
 	if projection.ReasonCode == string(storage.RunFailureWriteConflict) {
 		projection.ReasonCode = ""
+	}
+	if emptySuccessfulTaskSettled(task, progress.Total, operations, lastRun) {
+		projection.Kind = RecoveryNone
+		projection.PrimaryAction = TaskActionViewRun
+		projection.AllowedActions = []TaskAction{TaskActionViewRun}
+		return projection
 	}
 	switch storage.RunFailureCode(projection.ReasonCode) {
 	case storage.RunFailureProviderAuth, storage.RunFailureProviderQuota, storage.RunFailureInvalidRequest, storage.RunFailureModelNotFound:
@@ -190,4 +197,34 @@ func hasReviewRequiredUnknown(operations []storage.TaskOperation) bool {
 		}
 	}
 	return false
+}
+
+func emptySuccessfulTaskSettled(task *storage.ConversationTask, total int, operations []storage.TaskOperation, lastRun *storage.Run) bool {
+	if total != 0 || task.State != storage.ConversationTaskReady || task.StopReason != "" || task.LatestRunID == "" ||
+		lastRun == nil || lastRun.ID != task.LatestRunID || lastRun.ConversationTaskID != task.ID ||
+		lastRun.Status != storage.RunDone || lastRun.StopReason != "" || strings.TrimSpace(lastRun.FailureCode) != "" {
+		return false
+	}
+	for _, operation := range operations {
+		if operation.Superseded {
+			continue
+		}
+		if operation.ToolName == "file_write" &&
+			(operation.Status == storage.TaskOperationSucceeded || operation.Status == storage.TaskOperationVerifiedApplied) {
+			return false
+		}
+		switch operation.Status {
+		case storage.TaskOperationFailed:
+			if !operation.AcceptedFailure {
+				return false
+			}
+		case storage.TaskOperationRetryAuthorized, storage.TaskOperationVerifiedNotApplied:
+			return false
+		case storage.TaskOperationPending, storage.TaskOperationUnknown:
+			if storage.TaskOperationRequiresReview(operation) {
+				return false
+			}
+		}
+	}
+	return true
 }

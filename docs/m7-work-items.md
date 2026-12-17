@@ -56,6 +56,7 @@ Token 用量继续按请求、Run 和会话计量。普通续作无需查询用�
 - Run 认领任务后发布 `conversation_task_changed`，事件携带任务修订以及当前 Run 和助手消息身份；前端立即刷新任务投影并接管自动轮次的流式状态。普通任务概览只读，不展示“重试 / 继续 / 停止”或 Run 详情；停止统一放在输入区，需要用户决定的恢复动作由对话决策卡片提供。[执行概览统一设计](execution-overview-design.md)
 - 恢复情境区分 `continue_work`、`finish_result`、`review_operations`、`recheck_workspace`、`fix_configuration`、`retry_later`、`active`、`await_plan`、`await_acceptance` 与 `none`。`review_operations` 只用于不可逆且无法自动核验的未知结果；已知失败直接回到 Agent 循环。前端不得用任务状态或按钮文案自行推断资格。
 - 普通聊天任务在全部工作项完成、无未决操作且提交 `TaskComplete` 证据后，于 Run 终态事务中重新核验并进入已完成。仅有非空最终文本不得提交完成。
+- 空清单任务只有在 Run 成功、没有停因、操作已结算、没有完成候选，且没有任何成功文件写入时，才结束记账并进入 `ended`。恢复投影对这类任务返回 `none`，只提供查看执行，不展示“继续执行”。存在成功文件写入、失败或未知操作、完成候选或显式停因时，保持原有 `ready` / `needs_review` 恢复规则，避免把真实交付问题隐藏成空任务误报。
 - 普通任务中，`TaskComplete` 遇到未处理的失败命令时会返回相应操作 ID。确认已用后续成功命令替代且验证通过后，模型可在 `supersededOperationIds` 中逐项指定 ID，并在 `evidence` 提交依据。仓储要求同一任务中存在后续成功的 Shell 回执，保留原失败状态和退出码。替代标记、审计记录、完成证据与检查点在同一事务提交。仅有文件写入、成功退出码或完成文案均不会自动清除失败。结果未知仍须先核验。
 
 ## 3. 跨 Run 续作

@@ -57,6 +57,8 @@ func testTaskPolicy() TaskPolicy {
 			decision.State = ConversationTaskAwaitingPlan
 		} else if facts.RunStatus == RunDone && facts.CompletionRecorded && facts.CompletionEvidenceReady {
 			decision.State = ConversationTaskCompleted
+		} else if facts.RunStatus == RunDone && facts.StopReason == "" && facts.ChecklistEmpty && facts.OperationsSettled && !facts.HasSuccessfulFileWrite && !facts.CompletionRecorded {
+			decision.State = ConversationTaskEnded
 		}
 		return decision
 	}, Operation: func(transition TaskOperationTransition) TaskOperationDecision {

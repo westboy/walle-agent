@@ -56,6 +56,86 @@ func TestTaskCompletionAllowsExplicitSimpleTask(t *testing.T) {
 	}
 }
 
+func TestEmptyOperationTaskEndsAfterSuccessfulRun(t *testing.T) {
+	ctx := t.Context()
+	f := newTaskRepositoryFixture(t)
+	run := prepareTaskTestRun(t, f, f.input("查询当前分支"))
+	operation, err := f.items.BeginOperation(ctx, TaskOperationInput{
+		ConversationID: f.conv.ID, RunID: run.Run.ID, OperationKey: "branch-query",
+		ToolName: "shell_exec", ToolIdentity: "builtin:shell_exec", Scope: "git branch --show-current",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.items.FinishOperation(ctx, FinishTaskOperationInput{
+		ConversationID: f.conv.ID, RunID: run.Run.ID, OperationID: operation.ID, AttemptID: operation.AttemptID,
+		Status: TaskOperationSucceeded, Evidence: "main",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	finishTaskTestRun(t, f, run, StatusDone, "", false)
+	view, err := f.tasks.GetView(ctx, f.conv.ID, operation.TaskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if view.Task.State != ConversationTaskEnded || view.Task.ActiveRunID != "" || view.Task.StopReason != "" ||
+		len(view.Items) != 0 || len(view.Operations) != 1 || view.Operations[0].Status != TaskOperationSucceeded ||
+		view.Task.CheckpointID == "" {
+		t.Fatalf("settled empty task = %+v", view)
+	}
+	if _, err := f.tasks.GetCompletion(ctx, f.conv.ID, operation.TaskID, run.Run.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("empty task fabricated completion evidence: %v", err)
+	}
+}
+
+func TestEmptyOperationTaskWithSuccessfulFileWriteRemainsReady(t *testing.T) {
+	ctx := t.Context()
+	f := newTaskRepositoryFixture(t)
+	run := prepareTaskTestRun(t, f, f.input("写入结果文件"))
+	operation, err := f.items.BeginOperation(ctx, TaskOperationInput{
+		ConversationID: f.conv.ID, RunID: run.Run.ID, OperationKey: "write-result",
+		ToolName: "file_write", ToolIdentity: "builtin:file_write", Scope: "required.txt",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.items.FinishOperation(ctx, FinishTaskOperationInput{
+		ConversationID: f.conv.ID, RunID: run.Run.ID, OperationID: operation.ID, AttemptID: operation.AttemptID,
+		Status: TaskOperationSucceeded, Evidence: `{"path":"required.txt"}`, TargetPath: "required.txt",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	finishTaskTestRun(t, f, run, StatusDone, "", false)
+	task, err := f.tasks.Get(ctx, f.conv.ID, operation.TaskID)
+	if err != nil || task.State != ConversationTaskReady || task.ActiveRunID != "" {
+		t.Fatalf("file delivery task = %+v, %v", task, err)
+	}
+}
+
+func TestEmptyOperationTaskWithFailedCommandRemainsReady(t *testing.T) {
+	ctx := t.Context()
+	f := newTaskRepositoryFixture(t)
+	run := prepareTaskTestRun(t, f, f.input("查询当前分支"))
+	operation, err := f.items.BeginOperation(ctx, TaskOperationInput{
+		ConversationID: f.conv.ID, RunID: run.Run.ID, OperationKey: "branch-query-failed",
+		ToolName: "shell_exec", ToolIdentity: "builtin:shell_exec", Scope: "git branch --show-current",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.items.FinishOperation(ctx, FinishTaskOperationInput{
+		ConversationID: f.conv.ID, RunID: run.Run.ID, OperationID: operation.ID, AttemptID: operation.AttemptID,
+		Status: TaskOperationFailed, Evidence: "退出码 1",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	finishTaskTestRun(t, f, run, StatusDone, "", false)
+	task, err := f.tasks.Get(ctx, f.conv.ID, operation.TaskID)
+	if err != nil || task.State != ConversationTaskReady || task.ActiveRunID != "" {
+		t.Fatalf("failed command task = %+v, %v", task, err)
+	}
+}
+
 func TestTaskCompletionRejectsUnfinishedWork(t *testing.T) {
 	ctx := context.Background()
 	f := newTaskRepositoryFixture(t)

@@ -71,6 +71,39 @@ func TestProjectRecoveryPrioritizesConfigurationAndReview(t *testing.T) {
 	}
 }
 
+func TestProjectRecoveryDoesNotContinueSettledEmptySuccessfulTask(t *testing.T) {
+	task := &storage.ConversationTask{
+		ID: "task-empty", State: storage.ConversationTaskReady, Source: storage.ConversationTaskSourceChat, LatestRunID: "run-empty",
+	}
+	run := &storage.Run{ID: "run-empty", ConversationTaskID: task.ID, Status: storage.RunDone}
+	projection := ProjectRecovery(task, nil, nil, run)
+	if projection.Kind != RecoveryNone || projection.PrimaryAction != TaskActionViewRun ||
+		len(projection.AllowedActions) != 1 || projection.AllowedActions[0] != TaskActionViewRun {
+		t.Fatalf("settled empty task projection = %+v", projection)
+	}
+
+	projection = ProjectRecovery(task, nil, []storage.TaskOperation{{ToolName: "shell_exec", Status: storage.TaskOperationFailed}}, run)
+	if projection.Kind != RecoveryContinueWork || projection.PrimaryAction != TaskActionContinue {
+		t.Fatalf("failed operation must remain continuable: %+v", projection)
+	}
+
+	projection = ProjectRecovery(task, nil, []storage.TaskOperation{{ToolName: "file_write", Status: storage.TaskOperationSucceeded}}, run)
+	if projection.Kind != RecoveryContinueWork || projection.PrimaryAction != TaskActionContinue {
+		t.Fatalf("successful file write must remain continuable without completion evidence: %+v", projection)
+	}
+
+	projection = ProjectRecovery(task, nil, []storage.TaskOperation{{ToolName: "file_read", Status: storage.TaskOperationUnknown}}, run)
+	if projection.Kind != RecoveryNone {
+		t.Fatalf("read-only unknown result blocked an empty task: %+v", projection)
+	}
+
+	task.StopReason = storage.RunStopTemporaryFailure
+	projection = ProjectRecovery(task, nil, nil, run)
+	if projection.Kind != RecoveryContinueWork {
+		t.Fatalf("explicit task stop reason was hidden: %+v", projection)
+	}
+}
+
 func TestProjectRecoveryContinuesAfterKnownFailuresAndHandlesActiveTasks(t *testing.T) {
 	task := &storage.ConversationTask{State: storage.ConversationTaskReady, Source: storage.ConversationTaskSourceChat}
 	items := []storage.WorkItem{{ID: "one", Status: storage.WorkItemInProgress}}

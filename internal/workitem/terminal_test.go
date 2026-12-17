@@ -36,6 +36,46 @@ func TestDecideTaskTerminalMatrix(t *testing.T) {
 			f.CompletionRecorded = true
 			f.CompletionEvidenceReady = true
 		}, want: storage.TaskTerminalDecision{State: storage.ConversationTaskCompleted}},
+		{name: "空清单成功且操作确定结束记账", mutate: func(f *storage.TaskTerminalFacts) {
+			f.RunStatus = storage.RunDone
+			f.StopReason = ""
+			f.ChecklistEmpty = true
+			f.OperationsSettled = true
+		}, want: storage.TaskTerminalDecision{State: storage.ConversationTaskEnded}},
+		{name: "空清单含成功文件写入不自动结束", mutate: func(f *storage.TaskTerminalFacts) {
+			f.RunStatus = storage.RunDone
+			f.StopReason = ""
+			f.ChecklistEmpty = true
+			f.OperationsSettled = true
+			f.HasSuccessfulFileWrite = true
+		}, want: storage.TaskTerminalDecision{State: storage.ConversationTaskReady}},
+		{name: "空清单成功但有未决操作", mutate: func(f *storage.TaskTerminalFacts) {
+			f.RunStatus = storage.RunDone
+			f.StopReason = ""
+			f.ChecklistEmpty = true
+		}, want: storage.TaskTerminalDecision{State: storage.ConversationTaskReady}},
+		{name: "空清单显式完成优先于结束记账", mutate: func(f *storage.TaskTerminalFacts) {
+			f.RunStatus = storage.RunDone
+			f.StopReason = ""
+			f.ChecklistEmpty = true
+			f.OperationsSettled = true
+			f.CompletionRecorded = true
+			f.CompletionEvidenceReady = true
+		}, want: storage.TaskTerminalDecision{State: storage.ConversationTaskCompleted}},
+		{name: "非空清单成功不推定结束", mutate: func(f *storage.TaskTerminalFacts) {
+			f.RunStatus = storage.RunDone
+			f.StopReason = ""
+			f.OperationsSettled = true
+		}, want: storage.TaskTerminalDecision{State: storage.ConversationTaskReady}},
+		{name: "空清单失败不自动结束", mutate: func(f *storage.TaskTerminalFacts) {
+			f.ChecklistEmpty = true
+			f.OperationsSettled = true
+		}, want: storage.TaskTerminalDecision{State: storage.ConversationTaskReady, StopReason: storage.RunStopTemporaryFailure}},
+		{name: "空清单带停因不自动结束", mutate: func(f *storage.TaskTerminalFacts) {
+			f.RunStatus = storage.RunDone
+			f.ChecklistEmpty = true
+			f.OperationsSettled = true
+		}, want: storage.TaskTerminalDecision{State: storage.ConversationTaskReady, StopReason: storage.RunStopTemporaryFailure}},
 		{name: "其他来源不推定完成", mutate: func(f *storage.TaskTerminalFacts) {
 			f.RunStatus = storage.RunDone
 			f.TaskSource = storage.ConversationTaskSourcePlan

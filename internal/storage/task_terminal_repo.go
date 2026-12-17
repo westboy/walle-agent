@@ -21,6 +21,9 @@ type TaskTerminalFacts struct {
 	CompletionRecorded        bool
 	CompletionEvidenceReady   bool
 	CompletionEvidenceInvalid bool
+	ChecklistEmpty            bool
+	OperationsSettled         bool
+	HasSuccessfulFileWrite    bool
 }
 
 // TaskTerminalDecision 只描述领域终态，不包含 SQL 或提交行为。
@@ -141,15 +144,37 @@ func finishTaskAttempt(policy TaskTerminalPolicy, ctx context.Context, tx *sql.T
 	}
 	if !unknown && stop != RunStopScopeChanged && !checkpointUnavailable && status == RunDone &&
 		(task.Source == ConversationTaskSourceChat || task.Source == ConversationTaskSourceLegacy) {
+		var hasItems, hasFileWrite bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1`+taskItemJoin+`)`,
+			task.Revision, task.ConversationID, task.ID).Scan(&hasItems); err != nil {
+			return err
+		}
+		blocker := ""
+		facts.ChecklistEmpty = !hasItems
+		if facts.ChecklistEmpty {
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM conversation_task_operations
+				WHERE task_id = ? AND tool_name = 'file_write' AND status IN ('succeeded','verified_applied') AND superseded = 0)`,
+				task.ID).Scan(&hasFileWrite); err != nil {
+				return err
+			}
+			facts.HasSuccessfulFileWrite = hasFileWrite
+			blocker, err = taskCompletionBlocker(ctx, tx, task)
+			if err != nil {
+				return err
+			}
+			facts.OperationsSettled = blocker == ""
+		}
 		completion, err := getTaskCompletion(ctx, tx, task.ID, run.ID)
 		if err != nil && !errors.Is(err, ErrNotFound) {
 			return err
 		}
 		if err == nil && strings.TrimSpace(completion.Summary) != "" {
 			facts.CompletionRecorded = true
-			blocker, err := taskCompletionBlocker(ctx, tx, task)
-			if err != nil {
-				return err
+			if !facts.ChecklistEmpty {
+				blocker, err = taskCompletionBlocker(ctx, tx, task)
+				if err != nil {
+					return err
+				}
 			}
 			facts.CompletionEvidenceReady = blocker == ""
 			if len(completion.Files) > 0 || check != nil {
