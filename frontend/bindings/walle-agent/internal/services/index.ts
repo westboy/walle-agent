@@ -79,6 +79,7 @@ export {
     IMBindingDTO,
     IMChannelDTO,
     IMChannelInput,
+    ImportJobDTO,
     LegacyTaskContinueRequest,
     MCPServerDTO,
     MCPServerInput,

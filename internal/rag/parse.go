@@ -10,6 +10,12 @@ import (
 	"github.com/ledongthuc/pdf"
 )
 
+// 解析层可判定错误：服务层据此生成稳定错误码，前端不解析自然语言。
+var (
+	ErrUnsupportedFileType = errors.New("不支持的文件类型")
+	ErrNoExtractableText   = errors.New("文档没有可提取文字")
+)
+
 // textExtensions 按标准库整读的文本类扩展名（TXT/MD/常见代码与配置文件，设计 D4）。
 var textExtensions = map[string]bool{
 	".txt": true, ".md": true, ".markdown": true, ".rst": true,
@@ -37,9 +43,9 @@ func ParseDocument(path string) (string, error) {
 		return readText(path)
 	default:
 		if ext == ".docx" || ext == ".doc" {
-			return "", fmt.Errorf("Word 文档（%s）暂不支持，请转换为 MD/TXT 或 PDF（DOCX 解析排期 M6+）", ext)
+			return "", fmt.Errorf("%w：Word 文档（DOCX/DOC）暂不支持，请转换为 MD/TXT 或 PDF", ErrUnsupportedFileType)
 		}
-		return "", fmt.Errorf("不支持的文件类型 %q（支持 TXT/MD/常见代码文件/PDF）", ext)
+		return "", fmt.Errorf("%w %q（支持 TXT/MD/常见代码文件/PDF）", ErrUnsupportedFileType, ext)
 	}
 }
 
@@ -96,7 +102,7 @@ func extractPDFText(reader pageReader) (string, error) {
 	}
 	out := strings.TrimSpace(sb.String())
 	if out == "" {
-		return "", errors.New("PDF 无可提取文本（扫描件不支持 OCR，请提供带文本层的文件）")
+		return "", fmt.Errorf("%w：扫描件不支持 OCR，请提供带文本层的 PDF", ErrNoExtractableText)
 	}
 	return out, nil
 }

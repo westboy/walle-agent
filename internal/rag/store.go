@@ -34,10 +34,13 @@ var (
 
 // DocStatusPayload 文档状态事件负载（与设计 §3.6 RagDocStatusPayload 字段对齐）。
 type DocStatusPayload struct {
-	DocumentID string `json:"documentId"`
-	Status     string `json:"status"`
-	ChunkCount int    `json:"chunkCount"`
-	Error      string `json:"error,omitempty"`
+	DocumentID  string `json:"documentId"`
+	Name        string `json:"name,omitempty"`
+	Status      string `json:"status"`
+	ChunkCount  int    `json:"chunkCount"`
+	Error       string `json:"error,omitempty"`
+	ErrorCode   string `json:"errorCode,omitempty"`
+	ErrorAction string `json:"errorAction,omitempty"`
 }
 
 // Citation 检索命中引用：回答内 [n] 标记与前端引用芯片的溯源信息。
@@ -102,23 +105,35 @@ func (s *Store) CurrentEmbeddingModel(ctx context.Context) (string, error) {
 
 // SetEmbeddingModel 原子切换嵌入模型并使旧模型文档退出检索，成功后失效内存索引。
 func (s *Store) SetEmbeddingModel(ctx context.Context, modelRef string) error {
-	if err := s.ragRepo.SwitchEmbeddingModel(ctx, modelRef); err != nil {
-		return err
+	_, err := s.SetEmbeddingModelWithImpact(ctx, modelRef)
+	return err
+}
+
+// SetEmbeddingModelWithImpact 返回受切换影响的文档数，供界面在切换前确认。
+func (s *Store) SetEmbeddingModelWithImpact(ctx context.Context, modelRef string) (int, error) {
+	affected, err := s.ragRepo.SwitchEmbeddingModelWithImpact(ctx, modelRef)
+	if err != nil {
+		return 0, err
 	}
 	s.invalidateIndex()
-	return nil
+	return affected, nil
 }
 
 // ImportDocument 导入本地文件：解析 → 分块 → 嵌入 → 落库。
 // 未配置嵌入模型、文件解析失败在创建文档记录前直接返回错误；
 // 嵌入/写入失败会把文档置 error 状态并记录原因（设计：失败置 error 并记原因）。
 func (s *Store) ImportDocument(ctx context.Context, path string) (*storage.Document, error) {
+	return s.ImportDocumentWithOptions(ctx, path, ImportOptions{})
+}
+
+// ImportDocumentWithOptions 支持进度回报与重复内容替换；替换保留原文档 ID 和创建时间。
+func (s *Store) ImportDocumentWithOptions(ctx context.Context, path string, options ImportOptions) (*storage.Document, error) {
 	if strings.TrimSpace(path) == "" {
-		return nil, errors.New("文档路径不能为空")
+		return nil, &OperationError{Code: ErrorCodeSourceUnreadable, Message: "文档路径不能为空", Action: ErrorActionReplaceSource, Err: errors.New("empty document path")}
 	}
 	abs, err := filepath.Abs(path)
 	if err != nil {
-		return nil, fmt.Errorf("解析文档路径: %w", err)
+		return nil, ClassifyError(fmt.Errorf("解析文档路径: %w", err))
 	}
 	ref, err := s.CurrentEmbeddingModel(ctx)
 	if err != nil {
@@ -127,63 +142,126 @@ func (s *Store) ImportDocument(ctx context.Context, path string) (*storage.Docum
 	if ref == "" {
 		return nil, ErrNoEmbeddingModel
 	}
-	text, err := ParseDocument(abs)
+
+	reportProgress(options, ImportStageParsing, 0, 0, "正在读取并解析文档")
+	metadata, err := inspectSource(abs)
 	if err != nil {
-		return nil, fmt.Errorf("解析文档 %q: %w", filepath.Base(abs), err)
+		return nil, ClassifyError(err)
 	}
-	contents := SplitChunks(text)
-	if len(contents) == 0 {
-		return nil, fmt.Errorf("文档 %q 无可分块内容", filepath.Base(abs))
+	existing, err := s.docRepo.FindByHash(ctx, metadata.hash)
+	if err != nil {
+		return nil, ClassifyError(fmt.Errorf("检查重复文档: %w", err))
+	}
+	if options.ReplaceDocumentID != "" {
+		target, err := s.docRepo.Get(ctx, options.ReplaceDocumentID)
+		if err != nil {
+			return nil, ClassifyError(err)
+		}
+		if existing != nil && existing.ID != target.ID {
+			return nil, &DuplicateError{DocumentID: existing.ID, DocumentName: existing.Name}
+		}
+		existing = target
+	}
+	if existing != nil && !options.ReplaceDuplicate && options.ReplaceDocumentID == "" {
+		return nil, &DuplicateError{DocumentID: existing.ID, DocumentName: existing.Name}
 	}
 
-	// 先落文档记录（pending）：后续嵌入/写入失败置 error 并记原因，用户在列表可见失败文档
-	doc := &storage.Document{
-		Name:           filepath.Base(abs),
-		Path:           abs,
-		Mime:           strings.ToLower(filepath.Ext(abs)),
-		Status:         storage.DocumentStatusPending,
-		EmbeddingModel: ref,
+	text, err := ParseDocument(abs)
+	if err != nil {
+		return nil, ClassifyError(fmt.Errorf("解析文档 %q: %w", filepath.Base(abs), err))
 	}
-	if err := s.docRepo.Create(ctx, doc); err != nil {
-		return nil, err
+	if err := ensureSourceUnchanged(abs, metadata); err != nil {
+		return nil, ClassifyError(err)
+	}
+	reportProgress(options, ImportStageChunking, 0, 0, "正在切分文档")
+	contents := SplitChunks(text)
+	if len(contents) == 0 {
+		return nil, &OperationError{Code: ErrorCodeNoContent, Message: "文档没有可导入的内容", Action: ErrorActionReplaceSource, Err: errors.New("empty document")}
+	}
+	reportProgress(options, ImportStageChunking, len(contents), len(contents), fmt.Sprintf("已切分为 %d 个片段", len(contents)))
+
+	doc := existing
+	if doc == nil {
+		doc = &storage.Document{
+			Name:             filepath.Base(abs),
+			Path:             abs,
+			Mime:             strings.ToLower(filepath.Ext(abs)),
+			Status:           storage.DocumentStatusPending,
+			EmbeddingModel:   ref,
+			ContentHash:      metadata.hash,
+			SizeBytes:        metadata.size,
+			SourceModifiedAt: metadata.modifiedAt,
+			UpdatedAt:        time.Now().UTC(),
+		}
+		if err := s.docRepo.Create(ctx, doc); err != nil {
+			return nil, ClassifyError(fmt.Errorf("创建文档记录: %w", err))
+		}
+		s.emitStatus(DocStatusPayload{DocumentID: doc.ID, Name: doc.Name, Status: doc.Status})
 	}
 
 	emb, err := s.factory(ctx, ref)
 	if err != nil {
-		s.markError(ctx, doc.ID, err)
-		return nil, fmt.Errorf("初始化嵌入客户端: %w", err)
+		classified := ClassifyError(fmt.Errorf("初始化嵌入客户端: %w", err))
+		s.failDocument(ctx, doc.ID, classified)
+		return nil, classified
 	}
-	vectors, err := emb.EmbedStrings(ctx, contents)
+	reportProgress(options, ImportStageEmbedding, 0, len(contents), "正在生成向量")
+	vectors, err := embedWithProgress(ctx, emb, contents, func(completed, total int) {
+		reportProgress(options, ImportStageEmbedding, completed, total, "正在生成向量")
+	})
 	if err != nil {
-		s.markError(ctx, doc.ID, err)
-		return nil, fmt.Errorf("嵌入失败: %w", err)
+		classified := ClassifyError(fmt.Errorf("嵌入失败: %w", err))
+		s.failDocument(ctx, doc.ID, classified)
+		return nil, classified
 	}
 	blobs, err := encodeBlobs(vectors)
 	if err != nil {
-		s.markError(ctx, doc.ID, err)
-		return nil, err
+		classified := ClassifyError(err)
+		s.failDocument(ctx, doc.ID, classified)
+		return nil, classified
 	}
-	if err := s.chunkRepo.InsertBatch(ctx, doc.ID, contents, blobs); err != nil {
-		s.markError(ctx, doc.ID, err)
-		return nil, fmt.Errorf("写入分块: %w", err)
-	}
-	if err := s.docRepo.UpdateStatus(ctx, doc.ID, storage.DocumentStatusReady, len(contents), ""); err != nil {
-		return nil, fmt.Errorf("更新文档状态: %w", err)
-	}
-	doc.Status = storage.DocumentStatusReady
-	doc.ChunkCount = len(contents)
 
+	reportProgress(options, ImportStageStoring, len(contents), len(contents), "正在写入知识库")
+	currentRef, err := s.CurrentEmbeddingModel(ctx)
+	if err != nil {
+		classified := ClassifyError(err)
+		s.failDocument(ctx, doc.ID, classified)
+		return nil, classified
+	}
+	status := storage.DocumentStatusReady
+	if currentRef != ref {
+		status = storage.DocumentStatusStale
+	}
+	if err := s.ragRepo.ReplaceEmbedding(ctx, storage.ReplaceEmbeddingInput{
+		DocumentID: doc.ID, ModelRef: ref, Status: status, Contents: contents, Blobs: blobs,
+		Name: filepath.Base(abs), Path: abs, Mime: strings.ToLower(filepath.Ext(abs)),
+		ContentHash: metadata.hash, SizeBytes: metadata.size, SourceModifiedAt: metadata.modifiedAt,
+	}); err != nil {
+		classified := ClassifyError(fmt.Errorf("写入分块: %w", err))
+		s.failDocument(ctx, doc.ID, classified)
+		return nil, classified
+	}
+	stored, err := s.docRepo.Get(ctx, doc.ID)
+	if err != nil {
+		return nil, ClassifyError(err)
+	}
 	s.invalidateIndex()
-	s.emitStatus(DocStatusPayload{DocumentID: doc.ID, Status: doc.Status, ChunkCount: doc.ChunkCount})
-	return doc, nil
+	s.emitStatus(DocStatusPayload{DocumentID: stored.ID, Name: stored.Name, Status: stored.Status, ChunkCount: stored.ChunkCount})
+	return stored, nil
 }
 
 // ReembedDocument 用当前嵌入模型重新嵌入文档（stale 修复入口）：
 // 从原路径重新解析分块并替换旧分块，保留文档 ID 与创建时间。
 func (s *Store) ReembedDocument(ctx context.Context, id string) (*storage.Document, error) {
+	return s.ReembedDocumentWithProgress(ctx, id, nil)
+}
+
+// ReembedDocumentWithProgress 重新读取源文件并上报阶段进度；失败时保留旧分块。
+func (s *Store) ReembedDocumentWithProgress(ctx context.Context, id string, progress func(ImportProgress)) (*storage.Document, error) {
+	options := ImportOptions{Progress: progress}
 	doc, err := s.docRepo.Get(ctx, id)
 	if err != nil {
-		return nil, err
+		return nil, ClassifyError(err)
 	}
 	ref, err := s.CurrentEmbeddingModel(ctx)
 	if err != nil {
@@ -192,42 +270,85 @@ func (s *Store) ReembedDocument(ctx context.Context, id string) (*storage.Docume
 	if ref == "" {
 		return nil, ErrNoEmbeddingModel
 	}
+
+	reportProgress(options, ImportStageParsing, 0, 0, "正在重新读取源文件")
+	metadata, err := inspectSource(doc.Path)
+	if err != nil {
+		classified := ClassifyError(err)
+		s.failDocument(ctx, id, classified)
+		return nil, classified
+	}
 	text, err := ParseDocument(doc.Path)
 	if err != nil {
-		return nil, fmt.Errorf("重新解析文档 %q: %w", doc.Name, err)
+		classified := ClassifyError(fmt.Errorf("重新解析文档 %q: %w", doc.Name, err))
+		s.failDocument(ctx, id, classified)
+		return nil, classified
+	}
+	if err := ensureSourceUnchanged(doc.Path, metadata); err != nil {
+		classified := ClassifyError(err)
+		s.failDocument(ctx, id, classified)
+		return nil, classified
 	}
 	contents := SplitChunks(text)
 	if len(contents) == 0 {
-		s.markError(ctx, id, errors.New("文档无可分块内容"))
-		return nil, fmt.Errorf("文档 %q 无可分块内容", doc.Name)
+		classified := &OperationError{Code: ErrorCodeNoContent, Message: "文档没有可提取文字", Action: ErrorActionReplaceSource, Err: errors.New("empty document")}
+		s.failDocument(ctx, id, classified)
+		return nil, classified
 	}
-	if err := s.docRepo.UpdateStatus(ctx, id, storage.DocumentStatusPending, 0, ""); err != nil {
-		return nil, fmt.Errorf("更新文档状态: %w", err)
+	reportProgress(options, ImportStageChunking, len(contents), len(contents), fmt.Sprintf("已切分为 %d 个片段", len(contents)))
+	if err := s.docRepo.UpdateStatus(ctx, id, storage.DocumentStatusPending, doc.ChunkCount, ""); err != nil {
+		return nil, ClassifyError(err)
 	}
+	s.emitStatus(DocStatusPayload{DocumentID: id, Name: doc.Name, Status: storage.DocumentStatusPending, ChunkCount: doc.ChunkCount})
+
 	emb, err := s.factory(ctx, ref)
 	if err != nil {
-		s.markError(ctx, id, err)
-		return nil, fmt.Errorf("初始化嵌入客户端: %w", err)
+		classified := ClassifyError(fmt.Errorf("初始化嵌入客户端: %w", err))
+		s.failDocument(ctx, id, classified)
+		return nil, classified
 	}
-	vectors, err := emb.EmbedStrings(ctx, contents)
+	reportProgress(options, ImportStageEmbedding, 0, len(contents), "正在生成向量")
+	vectors, err := embedWithProgress(ctx, emb, contents, func(completed, total int) {
+		reportProgress(options, ImportStageEmbedding, completed, total, "正在生成向量")
+	})
 	if err != nil {
-		s.markError(ctx, id, err)
-		return nil, fmt.Errorf("嵌入失败: %w", err)
+		classified := ClassifyError(fmt.Errorf("嵌入失败: %w", err))
+		s.failDocument(ctx, id, classified)
+		return nil, classified
 	}
 	blobs, err := encodeBlobs(vectors)
 	if err != nil {
-		s.markError(ctx, id, err)
-		return nil, err
+		classified := ClassifyError(err)
+		s.failDocument(ctx, id, classified)
+		return nil, classified
+	}
+	reportProgress(options, ImportStageStoring, len(contents), len(contents), "正在替换旧分块")
+	currentRef, err := s.CurrentEmbeddingModel(ctx)
+	if err != nil {
+		classified := ClassifyError(err)
+		s.failDocument(ctx, id, classified)
+		return nil, classified
+	}
+	status := storage.DocumentStatusReady
+	if currentRef != ref {
+		status = storage.DocumentStatusStale
 	}
 	if err := s.ragRepo.ReplaceEmbedding(ctx, storage.ReplaceEmbeddingInput{
-		DocumentID: id, ModelRef: ref, Contents: contents, Blobs: blobs,
+		DocumentID: id, ModelRef: ref, Status: status, Contents: contents, Blobs: blobs,
+		Name: doc.Name, Path: doc.Path, Mime: doc.Mime, ContentHash: metadata.hash,
+		SizeBytes: metadata.size, SourceModifiedAt: metadata.modifiedAt,
 	}); err != nil {
-		s.markError(ctx, id, err)
-		return nil, fmt.Errorf("替换分块: %w", err)
+		classified := ClassifyError(fmt.Errorf("替换分块: %w", err))
+		s.failDocument(ctx, id, classified)
+		return nil, classified
+	}
+	stored, err := s.docRepo.Get(ctx, id)
+	if err != nil {
+		return nil, ClassifyError(err)
 	}
 	s.invalidateIndex()
-	s.emitStatus(DocStatusPayload{DocumentID: id, Status: storage.DocumentStatusReady, ChunkCount: len(contents)})
-	return s.docRepo.Get(ctx, id)
+	s.emitStatus(DocStatusPayload{DocumentID: id, Name: stored.Name, Status: stored.Status, ChunkCount: stored.ChunkCount})
+	return stored, nil
 }
 
 // Search 嵌入 query 后对全部匹配当前嵌入模型的分块做余弦排序，取 topK 返回引用。
@@ -256,11 +377,14 @@ func (s *Store) Search(ctx context.Context, query string, topK int) ([]Citation,
 	}
 	emb, err := s.factory(ctx, ref)
 	if err != nil {
-		return nil, fmt.Errorf("初始化嵌入客户端: %w", err)
+		return nil, ClassifyError(fmt.Errorf("初始化嵌入客户端: %w", err))
 	}
 	vectors, err := emb.EmbedStrings(ctx, []string{query})
 	if err != nil {
-		return nil, fmt.Errorf("嵌入检索词失败: %w", err)
+		return nil, ClassifyError(fmt.Errorf("嵌入检索词失败: %w", err))
+	}
+	if len(vectors) != 1 || len(vectors[0]) == 0 {
+		return nil, ClassifyError(errors.New("嵌入服务返回了无效检索向量"))
 	}
 	queryVec := vectors[0]
 
@@ -305,7 +429,12 @@ func (s *Store) Search(ctx context.Context, query string, topK int) ([]Citation,
 
 // ListDocuments 返回全部文档（管理页列表）。
 func (s *Store) ListDocuments(ctx context.Context) ([]storage.Document, error) {
-	return s.docRepo.List(ctx)
+	documents, err := s.docRepo.List(ctx)
+	if err != nil {
+		return nil, err
+	}
+	annotateSourceState(documents)
+	return documents, nil
 }
 
 // DocumentDetail 返回文档及其分块（不含向量，引用抽屉用）。
@@ -380,12 +509,18 @@ func (s *Store) invalidateIndex() {
 	s.mu.Unlock()
 }
 
-// markError 把文档置 error 状态并记录原因（导入/重嵌入失败路径）。
-func (s *Store) markError(ctx context.Context, docID string, cause error) {
-	if err := s.docRepo.UpdateStatus(ctx, docID, storage.DocumentStatusError, 0, cause.Error()); err != nil {
+// failDocument 用独立收尾上下文记录失败，避免用户取消后错误状态无法落库。
+func (s *Store) failDocument(ctx context.Context, docID string, cause error) {
+	classified := ClassifyError(cause)
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if err := s.docRepo.UpdateFailure(cleanupCtx, docID, classified.Message, classified.Code, classified.Action); err != nil {
 		s.logger.Error("rag.status_update_failed", zap.String("document_id", docID), zap.String("error_type", fmt.Sprintf("%T", err)))
 	}
-	s.emitStatus(DocStatusPayload{DocumentID: docID, Status: storage.DocumentStatusError, Error: cause.Error()})
+	s.emitStatus(DocStatusPayload{
+		DocumentID: docID, Status: storage.DocumentStatusError, Error: classified.Message,
+		ErrorCode: classified.Code, ErrorAction: classified.Action,
+	})
 }
 
 // emitStatus 发布文档状态事件（前端刷新列表）；bus 为空时跳过。
@@ -399,6 +534,17 @@ func (s *Store) emitStatus(payload DocStatusPayload) {
 		Payload:   payload,
 		Timestamp: time.Now().UnixMilli(),
 	})
+}
+
+func embedWithProgress(ctx context.Context, emb provider.Embedder, contents []string, progress provider.EmbeddingProgress) ([][]float64, error) {
+	if reporter, ok := emb.(provider.ProgressEmbedder); ok {
+		return reporter.EmbedStringsWithProgress(ctx, contents, progress)
+	}
+	vectors, err := emb.EmbedStrings(ctx, contents)
+	if err == nil && progress != nil {
+		progress(len(contents), len(contents))
+	}
+	return vectors, err
 }
 
 // encodeBlobs 校验嵌入结果维度一致并编码为存储 BLOB。

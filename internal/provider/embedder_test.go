@@ -3,6 +3,7 @@ package provider
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -146,7 +147,7 @@ func TestNewEmbedderFromRef(t *testing.T) {
 	repo := storage.NewProviderRepo(db)
 	ctx := context.Background()
 
-	p := &storage.Provider{Name: "测试", BaseURL: "https://api.example.com/v1"}
+	p := &storage.Provider{Name: "测试", BaseURL: "https://api.example.com/v1", Enabled: true}
 	if err := repo.Create(ctx, p); err != nil {
 		t.Fatalf("create provider: %v", err)
 	}
@@ -171,7 +172,7 @@ func TestNewEmbedderFromRef(t *testing.T) {
 		t.Fatal("expected error for missing provider")
 	}
 	// 未配置 Key 且非本地端点
-	remote := &storage.Provider{Name: "远程", BaseURL: "https://api.remote.com"}
+	remote := &storage.Provider{Name: "远程", BaseURL: "https://api.remote.com", Enabled: true}
 	if err := repo.Create(ctx, remote); err != nil {
 		t.Fatalf("create remote provider: %v", err)
 	}
@@ -179,11 +180,28 @@ func TestNewEmbedderFromRef(t *testing.T) {
 		t.Fatal("expected error for missing api key")
 	}
 	// 本地端点免 Key
-	local := &storage.Provider{Name: "Ollama", BaseURL: "http://localhost:11434/v1"}
+	local := &storage.Provider{Name: "Ollama", BaseURL: "http://localhost:11434/v1", Enabled: true}
 	if err := repo.Create(ctx, local); err != nil {
 		t.Fatalf("create local provider: %v", err)
 	}
 	if _, err := NewEmbedderFromRef(ctx, repo, local.ID+"::nomic"); err != nil {
 		t.Fatalf("local endpoint should not require key: %v", err)
+	}
+}
+
+func TestNewEmbedderFromRefRejectsDisabledProvider(t *testing.T) {
+	t.Setenv("WALLE_DATA_DIR", t.TempDir())
+	db, err := storage.Open()
+	if err != nil {
+		t.Fatalf("open test db: %v", err)
+	}
+	defer db.Close()
+	repo := storage.NewProviderRepo(db)
+	provider := &storage.Provider{Name: "已停用", BaseURL: "https://api.example.com/v1", Enabled: false}
+	if err := repo.Create(context.Background(), provider); err != nil {
+		t.Fatalf("create provider: %v", err)
+	}
+	if _, err := NewEmbedderFromRef(context.Background(), repo, provider.ID+"::emb"); !errors.Is(err, ErrProviderDisabled) {
+		t.Fatalf("expected ErrProviderDisabled, got %v", err)
 	}
 }

@@ -802,7 +802,16 @@ export class DocumentDTO {
     "chunkCount": number;
     "embeddingModel": string;
     "error": string;
+    "errorCode": string;
+    "errorAction": string;
+    "sizeBytes": number;
+
+    /**
+     * available / modified / missing
+     */
+    "sourceState": string;
     "createdAt": string;
+    "updatedAt": string;
 
     /** Creates a new DocumentDTO instance. */
     constructor($$source: Partial<DocumentDTO> = {}) {
@@ -827,8 +836,23 @@ export class DocumentDTO {
         if (!("error" in $$source)) {
             this["error"] = "";
         }
+        if (!("errorCode" in $$source)) {
+            this["errorCode"] = "";
+        }
+        if (!("errorAction" in $$source)) {
+            this["errorAction"] = "";
+        }
+        if (!("sizeBytes" in $$source)) {
+            this["sizeBytes"] = 0;
+        }
+        if (!("sourceState" in $$source)) {
+            this["sourceState"] = "";
+        }
         if (!("createdAt" in $$source)) {
             this["createdAt"] = "";
+        }
+        if (!("updatedAt" in $$source)) {
+            this["updatedAt"] = "";
         }
 
         Object.assign(this, $$source);
@@ -1796,6 +1820,80 @@ export class IMChannelInput {
     static createFrom($$source: any = {}): IMChannelInput {
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         return new IMChannelInput($$parsedSource as Partial<IMChannelInput>);
+    }
+}
+
+/**
+ * RAG 知识库 DTO：前后端数据结构。
+ *
+ * ImportJobDTO 是一次导入或重嵌入任务的运行时快照。
+ */
+export class ImportJobDTO {
+    "id": string;
+
+    /**
+     * import / reembed
+     */
+    "kind": string;
+
+    /**
+     * running / completed / failed / cancelled / duplicate
+     */
+    "status": string;
+    "stage": string;
+    "name": string;
+    "documentId"?: string;
+    "completed": number;
+    "total": number;
+    "message": string;
+    "errorCode"?: string;
+    "error"?: string;
+    "action"?: string;
+    "createdAt": string;
+    "updatedAt": string;
+
+    /** Creates a new ImportJobDTO instance. */
+    constructor($$source: Partial<ImportJobDTO> = {}) {
+        if (!("id" in $$source)) {
+            this["id"] = "";
+        }
+        if (!("kind" in $$source)) {
+            this["kind"] = "";
+        }
+        if (!("status" in $$source)) {
+            this["status"] = "";
+        }
+        if (!("stage" in $$source)) {
+            this["stage"] = "";
+        }
+        if (!("name" in $$source)) {
+            this["name"] = "";
+        }
+        if (!("completed" in $$source)) {
+            this["completed"] = 0;
+        }
+        if (!("total" in $$source)) {
+            this["total"] = 0;
+        }
+        if (!("message" in $$source)) {
+            this["message"] = "";
+        }
+        if (!("createdAt" in $$source)) {
+            this["createdAt"] = "";
+        }
+        if (!("updatedAt" in $$source)) {
+            this["updatedAt"] = "";
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new ImportJobDTO instance from a string or object.
+     */
+    static createFrom($$source: any = {}): ImportJobDTO {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new ImportJobDTO($$parsedSource as Partial<ImportJobDTO>);
     }
 }
 

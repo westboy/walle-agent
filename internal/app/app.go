@@ -418,12 +418,15 @@ func New(opts Options) (_ *App, initErr error) {
 			return provider.NewEmbedderFromRef(ctx, providerRepoMain, modelRef)
 		},
 	)
+	if _, err := ragStore.RecoverInterruptedImports(context.Background()); err != nil {
+		return nil, fmt.Errorf("recover interrupted rag imports: %w", err)
+	}
 	knowledgeTool, err := builtin.NewKnowledgeSearch(ragStore)
 	if err != nil {
 		return nil, fmt.Errorf("create knowledge_search tool: %w", err)
 	}
 	toolReg.Register(tools.Entry{Name: "knowledge_search", Risk: tools.RiskLow, Tool: knowledgeTool, Effect: tools.EffectNone})
-	ragService := services.NewRAGService(ragStore, a.lifecycle)
+	ragService := services.NewRAGService(ragStore, bus, a.lifecycle)
 
 	// 20.5 Artifacts 产物（M5）：管理器 + save_artifact 工具（medium 风险）
 	artifactMgr := artifact.NewManager(storage.NewArtifactRepo(db), bus)

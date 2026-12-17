@@ -381,3 +381,124 @@ func TestReembedDocumentInsertFailureKeepsPreviousChunks(t *testing.T) {
 		t.Fatal("failed replacement must not report ready")
 	}
 }
+
+type embedderFunc func(context.Context, []string) ([][]float64, error)
+
+func (f embedderFunc) EmbedStrings(ctx context.Context, texts []string) ([][]float64, error) {
+	return f(ctx, texts)
+}
+
+func TestImportDuplicateRequiresExplicitReplace(t *testing.T) {
+	ctx := context.Background()
+	store := newTestStore(t, func(context.Context, string) (provider.Embedder, error) {
+		return newFakeEmbedder("alpha"), nil
+	})
+	setModel(t, store, "p1::emb")
+	path := writeDoc(t, "duplicate.md", "alpha content")
+
+	first, err := store.ImportDocument(ctx, path)
+	if err != nil {
+		t.Fatalf("first import: %v", err)
+	}
+	if _, err := store.ImportDocument(ctx, path); err == nil {
+		t.Fatal("expected duplicate error")
+	} else {
+		var duplicate *DuplicateError
+		if !errors.As(err, &duplicate) || duplicate.DocumentID != first.ID {
+			t.Fatalf("expected duplicate with existing id, got %v", err)
+		}
+	}
+	documents, err := store.ListDocuments(ctx)
+	if err != nil || len(documents) != 1 {
+		t.Fatalf("duplicate import created extra document: %+v (%v)", documents, err)
+	}
+
+	replaced, err := store.ImportDocumentWithOptions(ctx, path, ImportOptions{ReplaceDuplicate: true})
+	if err != nil {
+		t.Fatalf("replace duplicate: %v", err)
+	}
+	if replaced.ID != first.ID {
+		t.Fatalf("replace should preserve document id: first=%s replaced=%s", first.ID, replaced.ID)
+	}
+}
+
+func TestImportCompletesStaleWhenModelChangesDuringEmbedding(t *testing.T) {
+	ctx := context.Background()
+	var store *Store
+	store = newTestStore(t, func(context.Context, string) (provider.Embedder, error) {
+		return embedderFunc(func(ctx context.Context, texts []string) ([][]float64, error) {
+			if err := store.SetEmbeddingModel(ctx, "p2::emb2"); err != nil {
+				return nil, err
+			}
+			vectors := make([][]float64, len(texts))
+			for i := range vectors {
+				vectors[i] = []float64{1}
+			}
+			return vectors, nil
+		}), nil
+	})
+	setModel(t, store, "p1::emb")
+	path := writeDoc(t, "race.md", "content")
+
+	doc, err := store.ImportDocument(ctx, path)
+	if err != nil {
+		t.Fatalf("import: %v", err)
+	}
+	if doc.Status != storage.DocumentStatusStale || doc.EmbeddingModel != "p1::emb" {
+		t.Fatalf("model race must not report ready for old model: %+v", doc)
+	}
+	citations, err := store.Search(ctx, "content", 5)
+	if err != nil || len(citations) != 0 {
+		t.Fatalf("old model document must not be searchable: %+v (%v)", citations, err)
+	}
+}
+
+func TestRecoverInterruptedImportsMarksPendingRetryable(t *testing.T) {
+	ctx := context.Background()
+	store, _ := newTestStoreWithDB(t, func(context.Context, string) (provider.Embedder, error) {
+		return newFakeEmbedder("x"), nil
+	})
+	doc := &storage.Document{Name: "pending.md", Status: storage.DocumentStatusPending, EmbeddingModel: "p1::emb"}
+	if err := store.docRepo.Create(ctx, doc); err != nil {
+		t.Fatalf("create pending: %v", err)
+	}
+	count, err := store.RecoverInterruptedImports(ctx)
+	if err != nil || count != 1 {
+		t.Fatalf("recover count=%d err=%v", count, err)
+	}
+	stored, err := store.docRepo.Get(ctx, doc.ID)
+	if err != nil {
+		t.Fatalf("get recovered: %v", err)
+	}
+	if stored.Status != storage.DocumentStatusError || stored.ErrorCode != ErrorCodeInterrupted || stored.ErrorAction != ErrorActionRetry {
+		t.Fatalf("unexpected recovered state: %+v", stored)
+	}
+}
+
+func TestImportProgressReportsStages(t *testing.T) {
+	ctx := context.Background()
+	store := newTestStore(t, func(context.Context, string) (provider.Embedder, error) {
+		return newFakeEmbedder("progress"), nil
+	})
+	setModel(t, store, "p1::emb")
+	path := writeDoc(t, "progress.md", "progress content")
+	var stages []ImportStage
+	_, err := store.ImportDocumentWithOptions(ctx, path, ImportOptions{Progress: func(progress ImportProgress) {
+		stages = append(stages, progress.Stage)
+	}})
+	if err != nil {
+		t.Fatalf("import: %v", err)
+	}
+	joined := strings.Join(func() []string {
+		out := make([]string, len(stages))
+		for i, stage := range stages {
+			out[i] = string(stage)
+		}
+		return out
+	}(), ",")
+	for _, want := range []string{"parsing", "chunking", "embedding", "storing"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("missing stage %s in %v", want, stages)
+		}
+	}
+}

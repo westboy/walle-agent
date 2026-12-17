@@ -20,6 +20,17 @@ type Embedder interface {
 	EmbedStrings(ctx context.Context, texts []string) ([][]float64, error)
 }
 
+// EmbeddingProgress 在每批向量提交后报告已完成条数，供知识库导入任务展示阶段进度。
+type EmbeddingProgress func(completed, total int)
+
+// ProgressEmbedder 是可报告进度的嵌入客户端；旧替身只需实现 Embedder。
+type ProgressEmbedder interface {
+	EmbedStringsWithProgress(ctx context.Context, texts []string, progress EmbeddingProgress) ([][]float64, error)
+}
+
+// ErrProviderDisabled 表示嵌入模型所属供应商已停用，禁止继续向该端点发送请求。
+var ErrProviderDisabled = errors.New("嵌入模型所属供应商已停用，请重新选择可用模型")
+
 const (
 	// embeddingBatchSize 单批嵌入条数（限流友好，设计风险对策：批量请求）。
 	embeddingBatchSize = 16
@@ -64,6 +75,9 @@ func NewEmbedderFromRef(ctx context.Context, providerRepo *storage.ProviderRepo,
 		}
 		return nil, fmt.Errorf("读取 Provider 配置: %w", err)
 	}
+	if !p.Enabled {
+		return nil, ErrProviderDisabled
+	}
 	apiKey, err := secret.GetProviderKey(providerID)
 	if err != nil {
 		return nil, fmt.Errorf("读取 API Key: %w", err)
@@ -99,6 +113,11 @@ type (
 
 // EmbedStrings 批量嵌入：内部按 embeddingBatchSize 分批请求，向量按输入顺序返回。
 func (c *EmbeddingClient) EmbedStrings(ctx context.Context, texts []string) ([][]float64, error) {
+	return c.EmbedStringsWithProgress(ctx, texts, nil)
+}
+
+// EmbedStringsWithProgress 批量嵌入并在每批完成后报告累计进度。
+func (c *EmbeddingClient) EmbedStringsWithProgress(ctx context.Context, texts []string, progress EmbeddingProgress) ([][]float64, error) {
 	if len(texts) == 0 {
 		return nil, nil
 	}
@@ -113,6 +132,9 @@ func (c *EmbeddingClient) EmbedStrings(ctx context.Context, texts []string) ([][
 			return nil, err
 		}
 		copy(out[start:end], vecs)
+		if progress != nil {
+			progress(end, len(texts))
+		}
 	}
 	return out, nil
 }
@@ -156,31 +178,34 @@ func (c *EmbeddingClient) embedBatch(ctx context.Context, batch []string) ([][]f
 			lastErr = fmt.Errorf("embeddings 接口返回 %d：%s", resp.StatusCode, apiErrorMessage(&er))
 			// 4xx（除 429）多为参数/鉴权问题，重试无意义
 			if resp.StatusCode < 500 && resp.StatusCode != http.StatusTooManyRequests {
-				return nil, classifyError(lastErr)
+				return nil, ClassifyError(lastErr)
 			}
 			continue
 		}
 		if er.Error != nil {
-			return nil, fmt.Errorf("embeddings 接口错误：%s", er.Error.Message)
+			return nil, ClassifyError(fmt.Errorf("embeddings 接口错误：%s", er.Error.Message))
 		}
 		if len(er.Data) != len(batch) {
-			return nil, fmt.Errorf("embeddings 接口返回 %d 个向量，与输入 %d 条不一致", len(er.Data), len(batch))
+			return nil, ClassifyError(fmt.Errorf("embeddings 接口返回 %d 个向量，与输入 %d 条不一致", len(er.Data), len(batch)))
 		}
 		out := make([][]float64, len(batch))
 		for _, d := range er.Data {
 			if d.Index < 0 || d.Index >= len(batch) {
-				return nil, fmt.Errorf("embeddings 接口返回越界序号 %d", d.Index)
+				return nil, ClassifyError(fmt.Errorf("embeddings 接口返回越界序号 %d", d.Index))
 			}
 			out[d.Index] = d.Embedding
 		}
 		for i, v := range out {
 			if len(v) == 0 {
-				return nil, fmt.Errorf("embeddings 接口第 %d 条返回空向量", i+1)
+				return nil, ClassifyError(fmt.Errorf("embeddings 接口第 %d 条返回空向量", i+1))
 			}
 		}
 		return out, nil
 	}
-	return nil, fmt.Errorf("embeddings 请求失败（重试 %d 次）: %w", embeddingMaxRetries, lastErr)
+	if lastErr == nil {
+		lastErr = errors.New("embeddings 请求失败")
+	}
+	return nil, ClassifyError(fmt.Errorf("embeddings 请求失败（重试 %d 次）: %w", embeddingMaxRetries, lastErr))
 }
 
 // apiErrorMessage 提取上游错误文案（响应体无 error 字段时为空）。

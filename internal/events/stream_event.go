@@ -23,6 +23,7 @@ const (
 	EventArtifactCreated EventType = "artifact_created"    // M5+：{artifactId, type, title}
 	EventArtifactUpdated EventType = "artifact_updated"    // M5+：{artifactId, version}
 	EventRagDocStatus    EventType = "rag_document_status" // M5+：{documentId, name, status, error?}
+	EventRagImportStatus EventType = "rag_import_status"   // M5+：{id, kind, status, stage, completed, total, errorCode?}
 	EventModelFailover   EventType = "model_failover"      // M6+：{from, to, reason}
 	EventModelRetry      EventType = "model_retry"         // {id, attempt, error, code}
 	EventPlanChanged     EventType = "plan_changed"        // Phase 2：{conversationId, runId, planId, version, status, revision}
@@ -31,9 +32,9 @@ const (
 	EventRunMetrics                       EventType = "run_metrics"                        // 当前 Run 的实时计量快照。
 	EventFullAccessChanged                EventType = "full_access_changed"                // 一轮完全访问的业务状态变更。
 	EventConversationTaskChanged          EventType = "conversation_task_changed"          // 会话任务已落库，按归属和修订查询。
-	EventConversationTitleChanged         EventType = "conversation_title_changed"         // 标题已保存，按会话 ID 回读，不推送正文。
-	EventConversationProgressChanged      EventType = "conversation_progress_changed"      // 对话进度已落库，按消息和修订查询。
-	EventConversationObservabilityChanged EventType = "conversation_observability_changed" // 会话计量已落库，按修订重新查询。
+	EventConversationTitleChanged         EventType = "conversation_title_changed"         // Title 已保存，按会话 ID 回读，不推送正文。
+	EventConversationProgressChanged      EventType = "conversation_progress_changed"      // 对话进度已落库，按消息和修订重新查询。
+	EventConversationObservabilityChanged EventType = "conversation_observability_changed" // 会话计量已落库，按会话和修订重新查询。
 )
 
 // StreamEvent 是后端推送前端的唯一流式事件协议。
@@ -88,8 +89,8 @@ type (
 		TotalTokens           int     `json:"totalTokens,omitempty"`
 		InputTokens           int     `json:"inputTokens,omitempty"`
 		OutputTokens          int     `json:"outputTokens,omitempty"`
-		OutputTokensPerSecond float64 `json:"outputTokensPerSecond,omitempty"`
 		CacheHitTokens        int     `json:"cacheHitTokens,omitempty"`
+		OutputTokensPerSecond float64 `json:"outputTokensPerSecond,omitempty"`
 	}
 	DonePayload struct {
 		Status       string `json:"status"` // done / cancelled

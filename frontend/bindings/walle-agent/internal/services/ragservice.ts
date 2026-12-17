@@ -16,6 +16,15 @@ import { Call as $Call, CancellablePromise as $CancellablePromise, Create as $Cr
 import * as $models from "./models.js";
 
 /**
+ * CancelImport 取消正在运行的任务；已结束任务返回当前状态，不重复改变结果。
+ */
+export function CancelImport(id: string): $CancellablePromise<$models.ImportJobDTO | null> {
+    return $Call.ByID(1106603005, id).then(($result: any) => {
+        return $$createType1($result);
+    });
+}
+
+/**
  * CurrentEmbeddingModel 返回当前嵌入模型引用；空串表示未配置。
  */
 export function CurrentEmbeddingModel(): $CancellablePromise<string> {
@@ -30,21 +39,36 @@ export function DeleteDocument(id: string): $CancellablePromise<void> {
 }
 
 /**
+ * EmbeddingModelSwitchImpact 返回切换模型后需要重新嵌入的文档数。
+ */
+export function EmbeddingModelSwitchImpact(modelRef: string): $CancellablePromise<number> {
+    return $Call.ByID(2285748634, modelRef);
+}
+
+/**
  * GetDocumentDetail 返回文档与分块（不含向量；引用抽屉展示原文档与命中块）。
  */
 export function GetDocumentDetail(id: string): $CancellablePromise<$models.DocumentDetailDTO | null> {
     return $Call.ByID(2483824978, id).then(($result: any) => {
+        return $$createType3($result);
+    });
+}
+
+/**
+ * GetImportJob 返回任务当前快照。
+ */
+export function GetImportJob(id: string): $CancellablePromise<$models.ImportJobDTO | null> {
+    return $Call.ByID(2841906554, id).then(($result: any) => {
         return $$createType1($result);
     });
 }
 
 /**
- * ImportDocument 导入本地文件（绝对路径；服务层用户主动操作，不走工具 workspace 校验）。
- * 返回导入后的文档；失败时错误信息面向用户（含引导设置嵌入模型的提示）。
+ * ImportDocument 保留同步导入入口，兼容既有调用方；界面使用 StartImport 获取进度与取消能力。
  */
 export function ImportDocument(path: string): $CancellablePromise<$models.DocumentDTO | null> {
     return $Call.ByID(1326096762, path).then(($result: any) => {
-        return $$createType3($result);
+        return $$createType5($result);
     });
 }
 
@@ -53,12 +77,21 @@ export function ImportDocument(path: string): $CancellablePromise<$models.Docume
  */
 export function ListDocuments(): $CancellablePromise<$models.DocumentDTO[]> {
     return $Call.ByID(4083524640).then(($result: any) => {
-        return $$createType4($result);
+        return $$createType6($result);
     });
 }
 
 /**
- * ReembedDocument 用当前嵌入模型重新嵌入文档（stale 修复；原文件需仍可访问）。
+ * ListImportJobs 返回最近任务快照，供页面刷新后恢复进度。
+ */
+export function ListImportJobs(): $CancellablePromise<$models.ImportJobDTO[]> {
+    return $Call.ByID(3902776699).then(($result: any) => {
+        return $$createType7($result);
+    });
+}
+
+/**
+ * ReembedDocument 保留同步重嵌入入口；界面使用 StartReembed 获取进度。
  */
 export function ReembedDocument(id: string): $CancellablePromise<void> {
     return $Call.ByID(1257603857, id);
@@ -71,9 +104,48 @@ export function SetEmbeddingModel(modelRef: string): $CancellablePromise<void> {
     return $Call.ByID(4092524556, modelRef);
 }
 
+/**
+ * StartImport 异步导入本地文件，立即返回任务标识；重复内容默认返回 duplicate 任务供界面确认。
+ */
+export function StartImport(path: string, replaceDuplicate: boolean): $CancellablePromise<$models.ImportJobDTO | null> {
+    return $Call.ByID(2107580663, path, replaceDuplicate).then(($result: any) => {
+        return $$createType1($result);
+    });
+}
+
+/**
+ * StartReembed 异步重新嵌入单个文档。
+ */
+export function StartReembed(id: string): $CancellablePromise<$models.ImportJobDTO | null> {
+    return $Call.ByID(450401424, id).then(($result: any) => {
+        return $$createType1($result);
+    });
+}
+
+/**
+ * StartReembedAll 为所有待重新嵌入或失败的文档建立任务。
+ */
+export function StartReembedAll(): $CancellablePromise<$models.ImportJobDTO[]> {
+    return $Call.ByID(3159588867).then(($result: any) => {
+        return $$createType7($result);
+    });
+}
+
+/**
+ * StartReplaceSource 为失败文档选择新源文件，并保留原文档 ID 与创建时间。
+ */
+export function StartReplaceSource(id: string, path: string): $CancellablePromise<$models.ImportJobDTO | null> {
+    return $Call.ByID(553965291, id, path).then(($result: any) => {
+        return $$createType1($result);
+    });
+}
+
 // Private type creation functions
-const $$createType0 = $models.DocumentDetailDTO.createFrom;
+const $$createType0 = $models.ImportJobDTO.createFrom;
 const $$createType1 = $Create.Nullable($$createType0);
-const $$createType2 = $models.DocumentDTO.createFrom;
+const $$createType2 = $models.DocumentDetailDTO.createFrom;
 const $$createType3 = $Create.Nullable($$createType2);
-const $$createType4 = $Create.Array($$createType2);
+const $$createType4 = $models.DocumentDTO.createFrom;
+const $$createType5 = $Create.Nullable($$createType4);
+const $$createType6 = $Create.Array($$createType4);
+const $$createType7 = $Create.Array($$createType0);

@@ -77,6 +77,10 @@ export {
   type RunArtifactDTO,
   type RunOutputsDTO,
   type RunWorkItemDTO,
+  type DocumentDTO,
+  type ChunkDTO,
+  type DocumentDetailDTO,
+  type ImportJobDTO,
 } from '../../bindings/walle-agent/internal/services/index.js'
 
 export type StreamEvent = {

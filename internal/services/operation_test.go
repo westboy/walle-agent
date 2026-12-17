@@ -12,7 +12,7 @@ func TestLongRunningServicesRejectOperationsAfterShutdown(t *testing.T) {
 	manager := lifecycle.New()
 	manager.BeginStop(context.Background())
 
-	ragService := NewRAGService(nil, manager)
+	ragService := NewRAGService(nil, nil, manager)
 	if _, err := ragService.ImportDocument("unused"); !errors.Is(err, lifecycle.ErrStopping) {
 		t.Fatalf("RAG ImportDocument error = %v, want ErrStopping", err)
 	}
