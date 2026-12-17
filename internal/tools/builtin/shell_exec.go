@@ -10,6 +10,7 @@ import (
 
 	"walle-agent/internal/storage"
 	"walle-agent/internal/tools"
+	workspacepkg "walle-agent/internal/workspace"
 
 	"github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/components/tool/utils"
@@ -19,6 +20,7 @@ import (
 
 type shellExecInput struct {
 	Command          string `json:"command" jsonschema_description:"要执行的 shell 命令"`
+	CWD              string `json:"cwd,omitempty" jsonschema_description:"工作区相对执行目录（默认工作区根）；进入子项目时优先设置 cwd"`
 	Timeout          int    `json:"timeout" jsonschema_description:"超时秒数（默认 60，最大 300）"`
 	ValidationItemID string `json:"validationItemId,omitempty" jsonschema_description:"实施计划中的验证项 ID；填入时命令必须逐字匹配当前已确认的验证动作"`
 }
@@ -43,7 +45,7 @@ func NewShellExec(workspace string) (tool.InvokableTool, error) {
 
 // NewShellExecWithRecorder 为匹配已确认验证项的命令保存执行证据。
 func NewShellExecWithRecorder(workspace string, recorder ShellValidationRecorder) (tool.InvokableTool, error) {
-	return utils.InferTool("shell_exec", "在 workspace 执行构建、测试和检查命令，返回合并的 stdout/stderr。编辑文件请使用 file_write，不要用脚本或重定向改写文件。", func(ctx context.Context, in shellExecInput) (string, error) {
+	return utils.InferTool("shell_exec", "在 workspace 或 cwd 指定的已授权子目录执行构建、测试和检查命令，返回合并的 stdout/stderr。进入子项目时设置 cwd；包管理器命令必须遵循项目检测到的 packageManager 或锁文件。编辑文件请使用 file_write，不要用脚本或重定向改写文件。", func(ctx context.Context, in shellExecInput) (string, error) {
 		tools.ReportToolEffect(ctx, storage.TaskOperationFailed, tools.EffectEvidence{Summary: "命令未启动"})
 		if strings.TrimSpace(in.Command) == "" {
 			return "", fmt.Errorf("command is required")
@@ -68,12 +70,26 @@ func NewShellExecWithRecorder(workspace string, recorder ShellValidationRecorder
 		if err != nil {
 			return "", err
 		}
+		commandDir, err := workspacepkg.ResolveProjectDirectory(workspaceDir, in.CWD)
+		if err != nil {
+			tools.ReportToolNotStarted(ctx, tools.EffectEvidence{Summary: "命令执行目录无效，命令未启动"})
+			return "", fmt.Errorf("%w: %w", tools.ErrToolRejected, err)
+		}
+		if fullAccess {
+			err = workspacepkg.ValidateFullAccessShellCommand(workspaceDir, commandDir, in.Command)
+		} else {
+			err = workspacepkg.ValidateShellCommand(workspaceDir, commandDir, in.Command)
+		}
+		if err != nil {
+			tools.ReportToolNotStarted(ctx, tools.EffectEvidence{Summary: "命令前置校验未通过，命令未启动"})
+			return "", fmt.Errorf("%w: %w", tools.ErrToolRejected, err)
+		}
 		if fullAccess {
 			if in.ValidationItemID != "" {
 				return "", errors.New("完全访问仅适用于普通对话")
 			}
 			tools.ReportToolEffect(ctx, storage.TaskOperationUnknown, tools.EffectEvidence{Summary: "受管命令结果待核验"})
-			output, exitCode, err := runFullAccessShell(runCtx, workspaceDir, in.Command)
+			output, exitCode, err := runFullAccessShell(runCtx, commandDir, in.Command)
 			if errors.Is(err, context.DeadlineExceeded) {
 				return output, fmt.Errorf("命令执行超过 %d 秒: %w", timeout, err)
 			}
@@ -94,7 +110,7 @@ func NewShellExecWithRecorder(workspace string, recorder ShellValidationRecorder
 		if err != nil {
 			return "", err
 		}
-		cmd.Dir = workspaceDir
+		cmd.Dir = commandDir
 		validation, finishCtx, err := shellValidation(ctx, in)
 		if err != nil {
 			return "", err

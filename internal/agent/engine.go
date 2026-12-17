@@ -1080,6 +1080,8 @@ func (e *Engine) buildWorkspaceInstruction(ctx context.Context, preset *Preset, 
 		}
 	}
 
+	sb += projectContextInstruction(workspace)
+
 	if e.skills != nil {
 		idx := e.skills.Index()
 		if len(idx) > 0 {

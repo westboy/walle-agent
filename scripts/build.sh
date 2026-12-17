@@ -3,7 +3,7 @@
 # 交叉编译到 bin/。纯 Go 链路（modernc.org/sqlite 免 CGO）：
 #   - windows/amd64 原生构建；
 #   - darwin/linux 需 -tags purego（Wails CGO-free 后端，见 wails internal/buildguard）。
-# 前端有变更时先执行：cd frontend && npm run build
+# 前端有变更时先执行：pnpm --dir frontend build
 set -euo pipefail
 
 cd "$(dirname "$0")/.."

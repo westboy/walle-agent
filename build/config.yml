@@ -33,9 +33,9 @@ dev_mode:
       - "*.sum"
     git_ignore: true
   executes:
-    - cmd: npm --prefix frontend install
+    - cmd: pnpm --dir frontend install
       type: once
-    - cmd: npm --prefix frontend run dev
+    - cmd: pnpm --dir frontend run dev
       type: background
     - cmd: node scripts/dev-go.mjs
       type: primary

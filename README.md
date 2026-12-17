@@ -51,7 +51,7 @@
 
 ## 环境要求
 
-- Go **1.26+** · Node.js **24+**
+- Go **1.26+** · Node.js **24+** · pnpm **12.11.2**（由 `frontend/package.json` 的 `packageManager` 固定）
 - `wails3` CLI（用于开发模式和重新生成 Windows 图标资源）
 - Windows 开箱即用；macOS / Linux 交叉编译需 `-tags purego`
 
@@ -64,20 +64,20 @@
 从仓库根目录执行以下命令。GUI 入口嵌入 `frontend/dist`，首次 Go 构建前先生成前端资源。
 
 ```bash
-npm --prefix frontend ci
-npm --prefix frontend run build
+pnpm --dir frontend install
+pnpm --dir frontend build
 go run .                              # 启动含内嵌前端的桌面应用
 ```
 
 **开发运行**
 
-- `npm --prefix frontend run dev` 可单独预览前端。浏览器预览缺少 Wails 桌面服务，完整功能请在原生窗口中验证。
+- `pnpm --dir frontend dev` 可单独预览前端。浏览器预览缺少 Wails 桌面服务，完整功能请在原生窗口中验证。
 - 本地已配置 `build/config.yml` 时，可直接执行 `wails3 dev -config ./build/config.yml -port 9245` 启动热重载。根 [Taskfile.yml](Taskfile.yml) 引用的公共与平台任务文件尚未入库，因此 `task dev`、`task build` 等命令当前不可用；全新检出可用上面的 `go run .`。仓库提供 [dev-go.mjs](scripts/dev-go.mjs) 供本地开发配置调用，任务说明见 [Taskfile 使用与维护](docs/taskfile.md)。
 
 **构建**
 
 ```bash
-npm --prefix frontend run build           # 更新 GUI 内嵌资产
+pnpm --dir frontend build           # 更新 GUI 内嵌资产
 go build -o bin/walle.exe .               # GUI 二进制
 go build -o bin/walle-cli.exe ./cmd/walle # CLI 二进制
 bash scripts/build.sh                     # 交叉编译 GUI 和 CLI
@@ -175,9 +175,9 @@ walle-agent/
 ## 测试
 
 ```bash
-go build ./... && go vet ./... && go test ./internal/...   # 后端
-npm --prefix frontend run build                            # 前端类型检查和构建
-npm --prefix frontend test                                 # Vitest 与 Node 测试
+go build ./... && go vet ./... && go test ./...      # 后端与 CLI
+pnpm --dir frontend build                            # 前端类型检查和构建
+pnpm --dir frontend test                             # Vitest 与 Node 测试
 ```
 
 E2E 测试使用临时 `WALLE_DATA_DIR` + mock OpenAI 服务器，不依赖真实模型。
@@ -186,7 +186,7 @@ E2E 测试使用临时 `WALLE_DATA_DIR` + mock OpenAI 服务器，不依赖真�
 
 ## 更多文档
 
-- [总体架构](docs/architecture-design.md) · [项目、计划与工作区](docs/phase2-implementation-plan.md) · [会话任务与续作](docs/m7-work-items.md) · [执行概览](docs/execution-overview-design.md)
+- [总体架构](docs/architecture-design.md) · [项目、计划与工作区](docs/phase2-implementation-plan.md) · [会话任务与续作](docs/m7-work-items.md) · [执行概览](docs/execution-overview-design.md) · [项目工具链识别](docs/project-toolchain-design.md)
 - [UI 设计规范](docs/ui-design-spec.md) · [字体、配色、尺寸与主题（提案）](docs/ui-visual-design.md) · [界面文案设计（提案）](docs/ui-copywriting.md)
 - 工程规则（提交前必读）：[`.rule/`](.rule/)（project-charter、engineering-contract、package-structure）
 

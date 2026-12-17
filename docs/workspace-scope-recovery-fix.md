@@ -376,8 +376,8 @@ Engine 用例核对工具调用顺序、实际写入次数、磁盘内容、操�
 
 - [ ] 通过状态机、SQLite、Engine 和服务层回归，按 §6.2 记录本次发布涉及的用例结果。分期实施的用例注明未实施，不计入已通过项。
 - [ ] §6.3 四项并发验收全部通过。保存不同提交顺序及重启回读结果，覆盖同一请求标识下更改参数、预检后失去执行权、一次性授权消费及候选提交后证据失效。
-- [ ] `gofmt -l` 对变更 Go 文件无输出。`go build ./...`、`go vet ./...`、`go test ./internal/...` 全部通过。
-- [ ] `npm --prefix frontend run build` 和 `npm --prefix frontend test` 通过，覆盖[恢复投影展示](../frontend/src/composables/taskPresentation.test.ts)、[任务决策卡](../frontend/src/components/TaskDecisionCard.test.ts)和[工作区通知](../frontend/src/components/TaskWorkspaceNotice.test.ts)。
+- [ ] `gofmt -l` 对变更 Go 文件无输出。`go build ./...`、`go vet ./...`、`go test ./...` 全部通过。
+- [ ] `pnpm --dir frontend build` 和 `pnpm --dir frontend test` 通过，覆盖[恢复投影展示](../frontend/src/composables/taskPresentation.test.ts)、[任务决策卡](../frontend/src/components/TaskDecisionCard.test.ts)和[工作区通知](../frontend/src/components/TaskWorkspaceNotice.test.ts)。
 - [ ] 如涉及平台相关代码，`scripts/build.sh` 全部目标平台产物构建成功。
 - [ ] 按 [M7 §6.1](m7-work-items.md#61-windows-真机验收) 使用待发布提交构建的原生 Windows EXE，**逐项执行 W1–W12**。下表列出本次复验重点，完整步骤与通过标准以 M7 为准。
 
