@@ -4,7 +4,7 @@
 
 ## A. 条款索引（按主题）
 
-- 依赖与版本治理：工程契约 §1
+- 依赖与版本治理：工程契约 §1（包管理器 §1.1 / 项目工具链识别 §1.3）
 - 复用优先（禁止重复实现）：工程契约 §2
 - 代码组织与命名：工程契约 §3（Go 命名 §3.2 / 前端命名 §3.3 / 注释 §3.4）
 - 错误处理：工程契约 §4（错误链 §4.1 / 用户可见错误 §4.2 / 应用日志与故障诊断 §4.3）
@@ -37,7 +37,8 @@
 - 会话用量 / 上下文窗口 / 请求尝试 / TTFT / TPS / 缓存 / 计量归属 / 费用覆盖
 - 计划 / plan / PlanID / plan_versions / runs / PreparedRun / 基线 / 只读 / 确认 / 认领 / 中断恢复
 - 右侧工作区 / Git diff / 当前工作区变更 / 产物版本 / 来源 Run / 跨会话归属
-- go build / go vet / go test / npm run build / gofmt / scripts/build.sh / 跨平台编译
+- go build / go vet / go test / pnpm --dir frontend build / pnpm --dir frontend test / gofmt / scripts/build.sh / 跨平台编译
+- 项目工具链 / packageManager / lockfile / cwd / shell_exec / 命令前置校验 / 验证证据
 - 界面一致性 / 整体复核 / 多轮迭代 / 已验证基线 / 不变约束 / 根因修正 / 真实环境验收 / 禁止局部打补丁 / 禁止反复切换
 - 安全 / Keychain / 日志脱敏 / ResolvePath / workspace / 审批链 / Hook 超时
 - 只读附加工作区 / rootId / 目录身份 / Junction / 符号链接 / 普通聊天只读工具

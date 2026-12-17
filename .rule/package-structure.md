@@ -42,7 +42,7 @@ walle-agent/
     ├── artifact/                # 产物领域：长文档/代码/HTML 版本化存储与事件
     ├── app/                     # 应用装配：依赖创建、生命周期、GUI/Headless 入口
     ├── lifecycle/               # 应用 Operation 登记、取消与停机等待
-    ├── workspace/               # 项目持久化编排、目录规范化与会话有效根解析
+    ├── workspace/               # 项目持久化编排、目录规范化、项目工具链识别与会话有效根解析
     ├── plan/                    # 计划链状态机、不可变版本、基线复核与实施配置快照
     ├── gitdiff/                 # 会话根限定的当前 Git 变更列表与逐文件只读 diff
     ├── notify/                  # OS 级系统通知（Windows go-toast；其余平台 no-op）
@@ -68,7 +68,7 @@ walle-agent/
 | `main` | GUI 薄入口：内嵌前端资产 → internal/app 装配 → Run | 写业务逻辑 |
 | `app` | 应用装配：依赖创建、生命周期与数据目录执行锁、GUI/Headless 入口 | 写业务规则、直接 SQL |
 | `lifecycle` | 应用 Operation 登记、取消、收尾上下文与停机等待 | 写业务规则、直接 SQL |
-| `workspace` | 项目持久化编排、目录规范化、路径去重与会话有效根解析 | 直接 SQL、写 Wails DTO |
+| `workspace` | 项目持久化编排、目录规范化、路径去重、项目工具链识别与会话有效根解析 | 直接 SQL、写 Wails DTO |
 | `plan` | 计划链状态机、不可变版本、结构化校验、基线复核与实施配置快照 | 直接 SQL、调用模型、写 Wails DTO |
 | `gitdiff` | 固定只读 Git 参数、根内变更列表、逐文件 diff 分页与内容版本 | 修改工作区、调用外部 diff/textconv、写 Wails DTO |
 | `notify` | OS 级系统通知：Windows go-toast 推送、其余平台 no-op | 知悉任务语义、弹交互对话框 |

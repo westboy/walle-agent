@@ -46,7 +46,7 @@
 3. 必要时读 `.rule/contract-index.md`，通过关键词定位相关规则。
 4. 若用户要求与 `.rule` 冲突，必须先说明冲突点并请求确认，不得直接违反禁止条款。
 5. 若 `.rule` 存在缺失、冲突或不可执行之处，应优先提出规则修订建议，而不是按历史习惯自行补充实现。
-6. 提交前必须满足工程契约 §9.1：`go build ./...` + `go vet ./...` + `go test ./internal/...` 全绿、前端 `npm run build` 通过。
+6. 提交前必须满足工程契约 §9.1：`go build ./...` + `go vet ./...` + `go test ./...` 全绿、前端 `pnpm --dir frontend build` 与 `pnpm --dir frontend test` 通过。
 7. Git 提交遵守工程契约 §11（Conventional Commits、scope 用模块名、subject 中文优先、原子提交）。
 
 ## 5. 规则维护
