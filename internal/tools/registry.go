@@ -25,6 +25,14 @@ const (
 	RiskHigh   RiskLevel = "high"
 )
 
+// PostExecutionReviewPolicy 声明不可逆操作在结果未知时是否需要人工决策。
+type PostExecutionReviewPolicy uint8
+
+const (
+	PostExecutionReviewNever PostExecutionReviewPolicy = iota
+	PostExecutionReviewRequired
+)
+
 var (
 	// ErrToolDisabled 表示工具当前被停用。
 	ErrToolDisabled = errors.New("tool is disabled")
@@ -46,8 +54,9 @@ type Entry struct {
 	Tool        tool.InvokableTool
 	Effect      ToolEffectMode
 
-	Revision          uint64
-	fullAccessBuiltin bool
+	PostExecutionReview PostExecutionReviewPolicy
+	Revision            uint64
+	fullAccessBuiltin   bool
 }
 
 // Registry 工具注册表。
@@ -124,7 +133,8 @@ func (r *Registry) ReplacePluginEntries(entries []Entry) error {
 		}
 		normalized.fullAccessBuiltin = false
 		if current, ok := r.entries[normalized.Name]; ok && current.Identity == normalized.Identity &&
-			current.Version == normalized.Version && current.Risk == normalized.Risk && current.Disabled == normalized.Disabled {
+			current.Version == normalized.Version && current.Risk == normalized.Risk && current.Disabled == normalized.Disabled &&
+			current.PostExecutionReview == normalized.PostExecutionReview {
 			normalized.Revision = current.Revision
 		} else {
 			nextRevision++
@@ -176,6 +186,11 @@ func normalizeRegistryEntry(e Entry) (Entry, error) {
 	case RiskLow, RiskMedium, RiskHigh:
 	default:
 		return Entry{}, fmt.Errorf("tool %q has invalid risk level %q", e.Name, e.Risk)
+	}
+	switch e.PostExecutionReview {
+	case PostExecutionReviewNever, PostExecutionReviewRequired:
+	default:
+		return Entry{}, fmt.Errorf("tool %q has invalid post-execution review policy %d", e.Name, e.PostExecutionReview)
 	}
 	if e.Identity == "" {
 		e.Identity = e.Name
@@ -237,7 +252,8 @@ func (r *Registry) validateEntryLocked(snapshot Entry) error {
 	if current.Disabled {
 		return ErrToolDisabled
 	}
-	if current.Revision != snapshot.Revision || current.Identity != snapshot.Identity || current.Version != snapshot.Version || current.Risk != snapshot.Risk || current.fullAccessBuiltin != snapshot.fullAccessBuiltin {
+	if current.Revision != snapshot.Revision || current.Identity != snapshot.Identity || current.Version != snapshot.Version ||
+		current.Risk != snapshot.Risk || current.PostExecutionReview != snapshot.PostExecutionReview || current.fullAccessBuiltin != snapshot.fullAccessBuiltin {
 		return ErrToolChanged
 	}
 	return nil
@@ -272,15 +288,17 @@ func (r *Registry) EnabledNames() []string {
 
 // ToolCeiling 是父 Run 允许子 Run 继承的工具身份与权限上限。
 type ToolCeiling struct {
-	Identity string
-	Version  string
-	Revision uint64
-	Risk     RiskLevel
+	Identity            string
+	Version             string
+	Revision            uint64
+	Risk                RiskLevel
+	PostExecutionReview PostExecutionReviewPolicy
 }
 
 // Allows 判断当前工具是否仍在父 Run 授权范围内。
 func (c ToolCeiling) Allows(e Entry) bool {
-	return c.Identity == e.Identity && c.Version == e.Version && c.Revision == e.Revision && riskRank(c.Risk) >= riskRank(e.Risk)
+	return c.Identity == e.Identity && c.Version == e.Version && c.Revision == e.Revision &&
+		c.PostExecutionReview == e.PostExecutionReview && riskRank(c.Risk) >= riskRank(e.Risk)
 }
 
 func riskRank(risk RiskLevel) int {

@@ -50,7 +50,7 @@ func TestRejectedOperationRetryPreservesResolutionHistory(t *testing.T) {
 	}
 }
 
-func TestActualFailureStillRequiresUserRetry(t *testing.T) {
+func TestActualFailureAllowsModelDrivenRetry(t *testing.T) {
 	ctx := context.Background()
 	f := newTaskRepositoryFixture(t)
 	run := prepareTaskTestRun(t, f, f.input("执行失败写入"))
@@ -64,8 +64,8 @@ func TestActualFailureStillRequiresUserRetry(t *testing.T) {
 		OperationID: operation.ID, AttemptID: operation.AttemptID, Status: TaskOperationFailed, Evidence: "write failed"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.items.BeginOperation(ctx, input); !errors.Is(err, ErrTaskOperationDuplicate) {
-		t.Fatalf("actual failure retry = %v", err)
+	if _, err := f.items.BeginOperation(ctx, input); err != nil {
+		t.Fatalf("known failure blocked a model-driven retry = %v", err)
 	}
 }
 
@@ -214,19 +214,32 @@ func TestOperationKeyAliasMatchesOnlyHistoricalRows(t *testing.T) {
 	f := newTaskRepositoryFixture(t)
 	run := prepareTaskTestRun(t, f, f.input("兼容旧操作键"))
 	legacy, err := f.items.BeginOperation(ctx, TaskOperationInput{ConversationID: f.conv.ID, RunID: run.Run.ID,
-		OperationKey: "legacy", ToolName: "file_write", ToolIdentity: "builtin:file_write"})
+		OperationKey: "legacy", ToolName: "file_write", ToolIdentity: "builtin:file_write", ReviewRequired: true})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := f.items.FinishOperation(ctx, FinishTaskOperationInput{ConversationID: f.conv.ID, RunID: run.Run.ID,
-		OperationID: legacy.ID, AttemptID: legacy.AttemptID, Status: TaskOperationSucceeded, Evidence: "legacy"}); err != nil {
+		OperationID: legacy.ID, AttemptID: legacy.AttemptID, Status: TaskOperationUnknown, Evidence: "legacy"}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.items.BeginOperation(ctx, TaskOperationInput{ConversationID: f.conv.ID, RunID: run.Run.ID,
 		OperationKey: "canonical", LegacyOperationKey: "legacy", KeyVersion: 2,
-		ToolName: "file_write", ToolIdentity: "builtin:file_write"}); !errors.Is(err, ErrTaskOperationDuplicate) {
-		t.Fatalf("legacy replay = %v", err)
+		ToolName: "file_write", ToolIdentity: "builtin:file_write", ReviewRequired: true}); !errors.Is(err, ErrTaskNeedsReview) {
+		t.Fatalf("legacy high-risk replay = %v", err)
 	}
+	finishTaskTestRun(t, f, run, StatusError, RunStopUnknownEffect, false)
+	view, err := f.tasks.GetView(ctx, f.conv.ID, legacy.TaskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolved, err := f.tasks.ResolveOperation(ctx, ResolveTaskOperationInput{ConversationID: f.conv.ID, TaskID: legacy.TaskID,
+		OperationID: legacy.ID, ExpectedRevision: view.Task.Revision, Decision: string(TaskOperationVerifiedApplied)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resume := f.input("继续新操作键")
+	resume.TaskContinuation = &TaskContinuationInput{TaskID: legacy.TaskID, ExpectedRevision: resolved.Revision, RequestID: "after-legacy-review"}
+	run = prepareTaskTestRun(t, f, resume)
 
 	rejected, err := f.items.BeginOperation(ctx, TaskOperationInput{ConversationID: f.conv.ID, RunID: run.Run.ID,
 		OperationKey: "append-true", LegacyOperationKey: "shared-legacy", KeyVersion: 2,
@@ -262,12 +275,12 @@ func TestOperationKeyCompatibilityAcrossRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	legacy, err := f.items.BeginOperation(ctx, TaskOperationInput{ConversationID: f.conv.ID, RunID: run.Run.ID,
-		OperationKey: "legacy", ToolName: "file_write", ToolIdentity: "builtin:file_write"})
+		OperationKey: "legacy", ToolName: "file_write", ToolIdentity: "builtin:file_write", ReviewRequired: true})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := f.items.FinishOperation(ctx, FinishTaskOperationInput{ConversationID: f.conv.ID, RunID: run.Run.ID,
-		OperationID: legacy.ID, AttemptID: legacy.AttemptID, Status: TaskOperationSucceeded, Evidence: "legacy"}); err != nil {
+		OperationID: legacy.ID, AttemptID: legacy.AttemptID, Status: TaskOperationUnknown, Evidence: "legacy"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.db.Close(); err != nil {
@@ -282,8 +295,8 @@ func TestOperationKeyCompatibilityAcrossRestart(t *testing.T) {
 	for _, key := range []string{"canonical", "canonical-v2"} {
 		input := TaskOperationInput{ConversationID: f.conv.ID, RunID: run.Run.ID, OperationKey: key, LegacyOperationKey: "legacy", KeyVersion: 2,
 			ToolName: "file_write", ToolIdentity: "builtin:file_write"}
-		if _, err := items.BeginOperation(ctx, input); !errors.Is(err, ErrTaskOperationDuplicate) {
-			t.Fatalf("restart replay with %s key = %v", key, err)
+		if _, err := items.BeginOperation(ctx, input); !errors.Is(err, ErrTaskNeedsReview) {
+			t.Fatalf("restart high-risk replay with %s key = %v", key, err)
 		}
 	}
 }

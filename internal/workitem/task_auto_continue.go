@@ -13,7 +13,7 @@ type TaskContinuationDecision struct {
 }
 
 // TaskAutoContinueDecision 先判断本轮能否自动续作，再计算新 Run 可用的剩余预算。
-func TaskAutoContinueDecision(task *storage.ConversationTask, lastRun *storage.Run, items []storage.WorkItem, usage storage.TaskBudgetUsage) TaskContinuationDecision {
+func TaskAutoContinueDecision(task *storage.ConversationTask, lastRun *storage.Run, items []storage.WorkItem, operations []storage.TaskOperation, usage storage.TaskBudgetUsage) TaskContinuationDecision {
 	if task == nil || lastRun == nil || lastRun.ConversationTaskID != task.ID || task.LatestRunID != lastRun.ID {
 		return TaskContinuationDecision{}
 	}
@@ -26,7 +26,7 @@ func TaskAutoContinueDecision(task *storage.ConversationTask, lastRun *storage.R
 	if lastRun.StopReason == storage.RunStopBudgetExhausted {
 		return TaskContinuationDecision{BudgetExhausted: true}
 	}
-	if !taskAttemptMayAutoContinue(lastRun, items) {
+	if !taskAttemptMayAutoContinue(lastRun, items, operations) {
 		return TaskContinuationDecision{}
 	}
 
@@ -44,17 +44,26 @@ func TaskAutoContinueDecision(task *storage.ConversationTask, lastRun *storage.R
 	return TaskContinuationDecision{Continue: true, RemainingTime: duration - usage.ActiveTime}
 }
 
-func taskAttemptMayAutoContinue(run *storage.Run, items []storage.WorkItem) bool {
+func taskAttemptMayAutoContinue(run *storage.Run, items []storage.WorkItem, operations []storage.TaskOperation) bool {
 	switch run.Status {
 	case storage.RunDone:
-		// ready 也可能只缺完成回执。只有清单上还有工作，且本轮推进了清单，才自动续作。
+		// ready 也可能只缺完成回执。实际工具结果与真实清单变更都算进展。
 		var remaining, advanced bool
 		for _, item := range items {
 			if item.NeedsReview {
 				return false
 			}
 			remaining = remaining || item.Status == storage.WorkItemPending || item.Status == storage.WorkItemInProgress
-			advanced = advanced || item.CreatedByRunID == run.ID || (item.UpdatedByRunID == run.ID && item.Status == storage.WorkItemCompleted)
+			advanced = advanced || item.CreatedByRunID == run.ID || item.UpdatedByRunID == run.ID
+		}
+		for _, operation := range operations {
+			if operation.RunID != run.ID || operation.NotStarted || operation.ReviewRequired {
+				continue
+			}
+			switch operation.Status {
+			case storage.TaskOperationSucceeded, storage.TaskOperationFailed, storage.TaskOperationUnknown:
+				advanced = true
+			}
 		}
 		return run.StopReason == "" && remaining && advanced
 	case storage.RunFailed:

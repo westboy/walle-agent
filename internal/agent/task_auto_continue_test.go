@@ -3,6 +3,8 @@ package agent
 import (
 	"context"
 	"errors"
+	"runtime"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -82,7 +84,7 @@ func newAutoTaskHarness(t *testing.T, factory func() func(string, string) (model
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := registry.Register(tools.Entry{Name: "danger", Tool: danger, Risk: tools.RiskLow, Effect: tools.EffectReported}); err != nil {
+	if err := registry.Register(tools.Entry{Name: "danger", Tool: danger, Risk: tools.RiskLow, Effect: tools.EffectReported, PostExecutionReview: tools.PostExecutionReviewRequired}); err != nil {
 		t.Fatal(err)
 	}
 	queryProbe, err := utils.InferTool("query_probe", "successful effect test", func(ctx context.Context, _ struct{}) (string, error) {
@@ -616,5 +618,58 @@ func TestTaskAutoContinueWaitsForApproval(t *testing.T) {
 		case <-deadline:
 			t.Fatal("approval request did not arrive")
 		}
+	}
+}
+
+func TestShellTimeoutReturnsToModelWithoutTaskReview(t *testing.T) {
+	workspace := t.TempDir()
+	h := newAutoTaskHarness(t, func() func(string, string) (model.ToolCallingChatModel, error) {
+		return func(string, string) (model.ToolCallingChatModel, error) {
+			return &autoTaskModel{script: func(_ context.Context, turn int) (*schema.Message, error) {
+				if turn == 1 {
+					command := "sleep 2"
+					if runtime.GOOS == "windows" {
+						command = "ping -n 3 127.0.0.1"
+					}
+					return autoTaskToolCall("shell-timeout", "shell_exec", `{"command":`+strconv.Quote(command)+`,"timeout":1}`), nil
+				}
+				return schema.AssistantMessage("模型已处理命令超时。", nil), nil
+			}}, nil
+		}
+	})
+	shell, err := builtin.NewShellExec(workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.engine.toolReg.Register(tools.Entry{Name: "shell_exec", Tool: shell, Risk: tools.RiskLow, Effect: tools.EffectReported}); err != nil {
+		t.Fatal(err)
+	}
+	h.preset.Tools = append(h.preset.Tools, "shell_exec")
+	h.preset.MaxIterations = 4
+	conversation := &storage.Conversation{Title: "Shell 超时", ModelID: MakeModelRef("p", "m"), WorkspacePath: workspace, WorkspaceMode: storage.WorkspaceBound}
+	if err := h.engine.convRepo.Create(t.Context(), conversation); err != nil {
+		t.Fatal(err)
+	}
+	_, assistant, done, err := h.engine.RunWithPresetAndOptions(t.Context(), conversation.ID, "运行超时命令", "p::m", h.preset, RunOptions{TaskAutoContinue: true, Workspace: workspace})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := waitAutoTaskResult(t, done)
+	if result.Status != storage.StatusDone || result.StopReason == storage.RunStopUnknownEffect {
+		t.Fatalf("timeout result = %+v", result)
+	}
+	task, err := h.taskRepo.GetByRun(t.Context(), conversation.ID, assistant.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if task.State == storage.ConversationTaskNeedsReview {
+		t.Fatalf("ordinary timeout entered review: %+v", task)
+	}
+	view, err := h.taskRepo.GetView(t.Context(), conversation.ID, task.ID)
+	if err != nil || len(view.Operations) != 1 {
+		t.Fatalf("timeout operations = %+v, %v", view, err)
+	}
+	if view.Operations[0].Status != storage.TaskOperationUnknown || view.Operations[0].ReviewRequired {
+		t.Fatalf("timeout audit = %+v", view.Operations[0])
 	}
 }

@@ -40,7 +40,7 @@
             <span class="call-name">{{ toolDisplayName(row.call.tool) }}</span>
             <span v-if="callTarget(row.key)" class="call-target" :title="callTarget(row.key)">{{ callTarget(row.key) }}</span>
             <span v-if="reasonLabel(row.call.reason)" class="call-reason">{{ reasonLabel(row.call.reason) }}</span>
-            <span class="batch-state" :data-status="displayStatus(row.call)">{{ statusLabel(displayStatus(row.call)) }}</span>
+            <span class="batch-state" :data-status="displayStatus(row.call)">{{ statusLabel(displayStatus(row.call), row.call.tool) }}</span>
             <span v-if="row.call.durationMs != null" class="call-duration">{{ formatDurationMs(row.call.durationMs) }}</span>
             <Icon :name="detailTarget === row.key ? 'chevron-down' : 'chevron-right'" class="batch-chevron" />
           </button>
@@ -259,7 +259,7 @@ function displayStatus(call: ProgressCallDTO): string {
     : call.status
 }
 
-function statusLabel(status: string): string {
+function statusLabel(status: string, tool?: string): string {
   switch (status) {
     case 'queued': return '待执行'
     case 'waiting_approval': return '等待审批'
@@ -270,7 +270,7 @@ function statusLabel(status: string): string {
     case 'not_executed': return '未执行'
     case 'stopped': return '已停止'
     case 'needs_review': return '待核验'
-    case 'unknown': return '结果未知'
+    case 'unknown': return tool === 'shell_exec' ? '命令超时' : '结果未完成'
     default: return '状态未知'
   }
 }

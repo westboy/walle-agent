@@ -214,10 +214,6 @@ func emptySuccessfulTaskSettled(task *storage.ConversationTask, total int, opera
 			return false
 		}
 		switch operation.Status {
-		case storage.TaskOperationFailed:
-			if !operation.AcceptedFailure {
-				return false
-			}
 		case storage.TaskOperationRetryAuthorized, storage.TaskOperationVerifiedNotApplied:
 			return false
 		case storage.TaskOperationPending, storage.TaskOperationUnknown:

@@ -47,7 +47,7 @@ func TestTaskAutoContinueDecision(t *testing.T) {
 			}
 			run := &storage.Run{ID: "run", ConversationTaskID: task.ID, Status: test.status, StopReason: test.stop, FailureCode: string(test.failure)}
 			items := []storage.WorkItem{{Status: storage.WorkItemPending, CreatedByRunID: run.ID}}
-			got := TaskAutoContinueDecision(&task, run, items, test.usage)
+			got := TaskAutoContinueDecision(&task, run, items, nil, test.usage)
 			if got.Continue != test.want || got.BudgetExhausted != test.exhausted {
 				t.Fatalf("decision = %+v, want %v/%v", got, test.want, test.exhausted)
 			}
@@ -60,7 +60,7 @@ func TestTaskAutoContinueDecisionRejectsNonOrdinaryTasks(t *testing.T) {
 	for _, source := range []string{storage.ConversationTaskSourcePlan, storage.ConversationTaskSourceGoal} {
 		task := &storage.ConversationTask{ID: "task", Source: source, State: storage.ConversationTaskReady, LatestRunID: "run", CreatedAt: now}
 		run := &storage.Run{ID: "run", ConversationTaskID: task.ID, Status: storage.RunDone}
-		if decision := TaskAutoContinueDecision(task, run, []storage.WorkItem{{Status: storage.WorkItemPending, CreatedByRunID: run.ID}}, storage.TaskBudgetUsage{Runs: 1}); decision.Continue || decision.BudgetExhausted {
+		if decision := TaskAutoContinueDecision(task, run, []storage.WorkItem{{Status: storage.WorkItemPending, CreatedByRunID: run.ID}}, nil, storage.TaskBudgetUsage{Runs: 1}); decision.Continue || decision.BudgetExhausted {
 			t.Fatalf("source %s was auto-continued", source)
 		}
 	}
@@ -74,11 +74,11 @@ func TestAutoContinuationUsesSameTimeLimitForProjectAndChat(t *testing.T) {
 	for _, mode := range []string{storage.WorkspaceBound, storage.WorkspaceUnbound} {
 		task.WorkspaceMode = mode
 		usage := storage.TaskBudgetUsage{Runs: 1, ActiveTime: 20 * time.Minute}
-		if d := TaskAutoContinueDecision(task, run, items, usage); !d.Continue || d.RemainingTime != 10*time.Minute {
+		if d := TaskAutoContinueDecision(task, run, items, nil, usage); !d.Continue || d.RemainingTime != 10*time.Minute {
 			t.Fatalf("%s remaining time = %+v", mode, d)
 		}
 		usage.ActiveTime = 30 * time.Minute
-		if d := TaskAutoContinueDecision(task, run, items, usage); !d.BudgetExhausted {
+		if d := TaskAutoContinueDecision(task, run, items, nil, usage); !d.BudgetExhausted {
 			t.Fatalf("%s should stop at duration limit: %+v", mode, d)
 		}
 	}
@@ -89,11 +89,32 @@ func TestSuccessfulRunNeedsActionableProgress(t *testing.T) {
 	done := storage.WorkItem{Status: storage.WorkItemCompleted, UpdatedByRunID: run.ID}
 	open := storage.WorkItem{Status: storage.WorkItemInProgress, CreatedByRunID: "old"}
 	for _, items := range [][]storage.WorkItem{nil, {done}, {open}, {open, {Status: storage.WorkItemCompleted, NeedsReview: true, UpdatedByRunID: run.ID}}} {
-		if taskAttemptMayAutoContinue(run, items) {
+		if taskAttemptMayAutoContinue(run, items, nil) {
 			t.Fatalf("unexpected continuation: %+v", items)
 		}
 	}
-	if !taskAttemptMayAutoContinue(run, []storage.WorkItem{done, open}) {
+	if !taskAttemptMayAutoContinue(run, []storage.WorkItem{done, open}, nil) {
 		t.Fatal("genuine checklist progress did not continue")
+	}
+}
+
+func TestSuccessfulRunCountsActualOperationProgress(t *testing.T) {
+	run := &storage.Run{ID: "r", Status: storage.RunDone}
+	open := storage.WorkItem{Status: storage.WorkItemInProgress, CreatedByRunID: "old"}
+	for _, status := range []storage.TaskOperationStatus{
+		storage.TaskOperationSucceeded, storage.TaskOperationFailed, storage.TaskOperationUnknown,
+	} {
+		operations := []storage.TaskOperation{{RunID: run.ID, Status: status}}
+		if !taskAttemptMayAutoContinue(run, []storage.WorkItem{open}, operations) {
+			t.Fatalf("actual %s operation must count as progress", status)
+		}
+	}
+	blocked := []storage.TaskOperation{{RunID: run.ID, Status: storage.TaskOperationUnknown, ReviewRequired: true}}
+	if taskAttemptMayAutoContinue(run, []storage.WorkItem{open}, blocked) {
+		t.Fatal("explicit review operation must block automatic continuation")
+	}
+	notStarted := []storage.TaskOperation{{RunID: run.ID, Status: storage.TaskOperationFailed, NotStarted: true}}
+	if taskAttemptMayAutoContinue(run, []storage.WorkItem{open}, notStarted) {
+		t.Fatal("pre-launch rejection must not create automatic progress")
 	}
 }

@@ -54,7 +54,7 @@ func TestProjectRecoveryPrioritizesConfigurationAndReview(t *testing.T) {
 
 	task.State = storage.ConversationTaskNeedsReview
 	task.StopReason = storage.RunStopUnknownEffect
-	projection = ProjectRecovery(task, items, []storage.TaskOperation{{Status: storage.TaskOperationUnknown}}, nil)
+	projection = ProjectRecovery(task, items, []storage.TaskOperation{{Status: storage.TaskOperationUnknown, ReviewRequired: true}}, nil)
 	if projection.Kind != RecoveryReviewOperations || projection.PrimaryAction != TaskActionReview {
 		t.Fatalf("review projection = %+v", projection)
 	}
@@ -83,8 +83,8 @@ func TestProjectRecoveryDoesNotContinueSettledEmptySuccessfulTask(t *testing.T) 
 	}
 
 	projection = ProjectRecovery(task, nil, []storage.TaskOperation{{ToolName: "shell_exec", Status: storage.TaskOperationFailed}}, run)
-	if projection.Kind != RecoveryContinueWork || projection.PrimaryAction != TaskActionContinue {
-		t.Fatalf("failed operation must remain continuable: %+v", projection)
+	if projection.Kind != RecoveryNone || projection.PrimaryAction != TaskActionViewRun {
+		t.Fatalf("known empty-task failure must settle without a continue decision: %+v", projection)
 	}
 
 	projection = ProjectRecovery(task, nil, []storage.TaskOperation{{ToolName: "file_write", Status: storage.TaskOperationSucceeded}}, run)

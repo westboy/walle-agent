@@ -28,14 +28,13 @@
           <div><dt>项目</dt><dd :title="projectLabel">{{ projectLabel }}</dd></div>
           <div><dt>工作目录</dt><dd :title="current?.workspace">{{ workspaceLabel }}</dd></div>
           <div><dt>工具身份</dt><dd :title="toolIdentityLabel">{{ toolIdentityLabel }}</dd></div>
-          <div><dt>Run</dt><dd :title="current?.runId">{{ shortRunID }}</dd></div>
         </dl>
       </section>
       <p v-if="sourceIssues.length" class="source-issue" role="alert">
         来源信息不完整：{{ sourceIssues.join('；') }}。{{ sourceIssueNote }}
       </p>
       <p class="desc">Agent 请求执行以下操作，需要你确认：</p>
-      <p class="scope-note">允许一次仅适用于此请求；本对话总是允许仅适用于当前请求所属对话中的这个工具，并绑定上方工作目录。</p>
+      <p class="scope-note">{{ scopeNote }}</p>
       <pre class="args">{{ formattedInput }}</pre>
     </div>
 
@@ -50,7 +49,7 @@
           title="仅适用于当前请求所属对话中的这个工具"
           :disabled="deciding || !sourceComplete"
           @click="decide(true, true)"
-        >本对话总是允许</n-button>
+        >{{ rememberLabel }}</n-button>
       </div>
     </template>
   </n-modal>
@@ -71,6 +70,10 @@ const locating = ref(false)
 const projects = useProjectStore()
 const { openTaskSource } = useTaskSource()
 const current = computed(() => store.currentApproval)
+const rememberLabel = computed(() => current.value?.rememberScope === 'run' ? '本轮内总是允许' : '本对话总是允许')
+const scopeNote = computed(() => current.value?.rememberScope === 'run'
+  ? '允许一次仅适用于此请求；本轮内总是允许仅适用于当前执行，续作时需要重新授权。'
+  : '允许一次仅适用于此请求；本对话总是允许仅适用于当前请求所属对话中的这个工具，并绑定上方工作目录。')
 
 const riskType = computed(() => (current.value?.risk === 'high' ? 'error' : 'warning'))
 const sourceIssues = computed(() => approvalSourceIssues(current.value))
@@ -94,10 +97,6 @@ const toolIdentityLabel = computed(() => {
   const version = current.value?.toolVersion
   const revision = current.value?.toolRevision
   return [identity, version, revision ? `修订 ${revision}` : ''].filter(Boolean).join(' · ')
-})
-const shortRunID = computed(() => {
-  const id = current.value?.runId || ''
-  return id.length > 12 ? `${id.slice(0, 8)}…${id.slice(-4)}` : id || '未知'
 })
 
 async function locateSource(): Promise<void> {

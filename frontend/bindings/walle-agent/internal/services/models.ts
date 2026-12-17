@@ -4167,6 +4167,7 @@ export class TaskOperationDTO {
     "acceptedFailure": boolean;
     "superseded": boolean;
     "evidenceStale": boolean;
+    "resultSummary"?: string;
     "reviewRequired": boolean;
     "reviewActions"?: string[];
     "conflictVersion"?: string;
@@ -4214,10 +4215,10 @@ export class TaskOperationDTO {
      * Creates a new TaskOperationDTO instance from a string or object.
      */
     static createFrom($$source: any = {}): TaskOperationDTO {
-        const $$createField11_0 = $$createType3;
+        const $$createField12_0 = $$createType3;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("reviewActions" in $$parsedSource) {
-            $$parsedSource["reviewActions"] = $$createField11_0($$parsedSource["reviewActions"]);
+            $$parsedSource["reviewActions"] = $$createField12_0($$parsedSource["reviewActions"]);
         }
         return new TaskOperationDTO($$parsedSource as Partial<TaskOperationDTO>);
     }

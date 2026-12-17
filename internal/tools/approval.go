@@ -36,6 +36,7 @@ type ApprovalRequest struct {
 	Input           json.RawMessage `json:"input"`
 	Risk            RiskLevel       `json:"risk"`
 	Description     string          `json:"description"` // 人类可读的操作摘要
+	RememberScope   string          `json:"rememberScope"`
 	ProgressBatchID string          `json:"progressBatchId,omitempty"`
 	ProgressCallID  string          `json:"progressCallId,omitempty"`
 	ApprovalSource
@@ -191,8 +192,10 @@ func (m *ApprovalManager) RequestWithSource(ctx context.Context, source Approval
 		ToolName: toolName, ToolIdentity: source.ToolIdentity, ToolVersion: source.ToolVersion,
 		ToolRevision: source.ToolRevision, Risk: risk,
 	}
+	rememberScope := "conversation"
 	if rc, _ := RunContextFrom(ctx); rc != nil && rc.RequireFreshApproval && rc.RunID == source.RunID {
 		allowKey.RunID = source.RunID
+		rememberScope = "run"
 	}
 
 	m.sessionMu.Lock()
@@ -246,6 +249,7 @@ func (m *ApprovalManager) RequestWithSource(ctx context.Context, source Approval
 			ToolName:        toolName,
 			Input:           input,
 			Risk:            risk,
+			RememberScope:   rememberScope,
 			ApprovalSource:  source,
 			ProgressBatchID: progressBatchID,
 			ProgressCallID:  progressCallID,

@@ -199,9 +199,9 @@ func TestShellExecTool(t *testing.T) {
 	if os.PathSeparator == '\\' {
 		sleepCmd = "ping -n 6 127.0.0.1"
 	}
-	_, err = invoke(t, tl, `{"command":"`+sleepCmd+`","timeout":1}`)
-	if err == nil || !strings.Contains(err.Error(), "timed out") {
-		t.Fatalf("expected timeout error, got %v", err)
+	out, err = invoke(t, tl, `{"command":"`+sleepCmd+`","timeout":1}`)
+	if err != nil || !strings.Contains(out, "命令执行超时") {
+		t.Fatalf("expected a model-visible timeout result, got %q, %v", out, err)
 	}
 	if time.Since(start) > 10*time.Second {
 		t.Fatal("timeout did not kill command promptly")

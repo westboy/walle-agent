@@ -80,7 +80,7 @@ func (e *Engine) buildRunTools(conversationID, assistantMessageID, runID string,
 		}
 		allowedTools[guard.Name] = guard
 		selectedTools = append(selectedTools, guard)
-		toolCeilings[guard.Name] = tools.ToolCeiling{Identity: guard.Identity, Version: guard.Version, Revision: guard.Revision, Risk: guard.Risk}
+		toolCeilings[guard.Name] = tools.ToolCeiling{Identity: guard.Identity, Version: guard.Version, Revision: guard.Revision, Risk: guard.Risk, PostExecutionReview: guard.PostExecutionReview}
 	}
 	invokeTool := func(ctx context.Context, name, args string) (string, error) {
 		guard := allowedTools[name]

@@ -105,3 +105,21 @@ describe('工具审批来源与操作', () => {
     expect(buttonAttrs(html, '拒绝')).not.toContain('disabled')
   })
 })
+
+
+describe('审批授权范围与内部标识', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    state.current = request()
+    state.sourceClicks.length = 0
+    state.conversations = [{ id: 'c1', title: '来源对话', projectId: '' }]
+  })
+
+  it('Run 级记忆使用真实文案且不展示 Run ID', async () => {
+    state.current = request({ rememberScope: 'run' })
+    const html = await render()
+    expect(html).toContain('本轮内总是允许')
+    expect(html).not.toContain('>Run<')
+    expect(html).not.toContain('run-1')
+  })
+})

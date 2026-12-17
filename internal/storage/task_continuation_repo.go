@@ -244,9 +244,9 @@ func adoptLegacyTask(ctx context.Context, tx *sql.Tx, next *Run, legacyID string
 		}
 		if item.NeedsReview {
 			if _, err := tx.ExecContext(ctx, `INSERT INTO conversation_task_operations
-				(id,task_id,run_id,operation_key,tool_name,tool_identity,scope,work_item_id,status,created_at,updated_at)
-				VALUES (?,?,?,?,?,?,?,?,?,?,?)`, uuid.NewString(), task.ID, legacyID, "legacy:"+item.LegacyItemID,
-				"旧执行", "legacy", "旧执行的已开始步骤缺少确定结果", item.ID, TaskOperationUnknown, now, now); err != nil {
+				(id,task_id,run_id,operation_key,tool_name,tool_identity,scope,work_item_id,status,review_required,created_at,updated_at)
+				VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`, uuid.NewString(), task.ID, legacyID, "legacy:"+item.LegacyItemID,
+				"旧执行", "legacy", "旧执行的已开始步骤缺少确定结果", item.ID, TaskOperationUnknown, true, now, now); err != nil {
 				return nil, err
 			}
 			task.State = ConversationTaskNeedsReview

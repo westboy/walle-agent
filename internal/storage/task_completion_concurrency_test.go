@@ -160,7 +160,7 @@ func TestConflictAuthorizationHasSingleConsumer(t *testing.T) {
 	f := newTaskRepositoryFixture(t)
 	ctx := t.Context()
 	first := prepareTaskTestRun(t, f, f.input("更新 result.txt"))
-	req := TaskOperationInput{ConversationID: f.conv.ID, RunID: first.Run.ID, OperationKey: "write-one", ToolName: "file_write", ToolIdentity: "builtin:file_write", TargetPath: "result.txt"}
+	req := TaskOperationInput{ConversationID: f.conv.ID, RunID: first.Run.ID, OperationKey: "write-one", ToolName: "file_write", ToolIdentity: "builtin:file_write", TargetPath: "result.txt", ReviewRequired: true}
 	failed, err := f.items.BeginOperation(ctx, req)
 	if err != nil {
 		t.Fatal(err)

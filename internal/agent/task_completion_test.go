@@ -52,7 +52,7 @@ func TestTaskWriteConflictAndCompletionEvidence(t *testing.T) {
 				t.Fatal(err)
 			}
 			reg := tools.NewRegistry()
-			for _, entry := range []tools.Entry{{Name: "file_write", Tool: writer, Risk: tools.RiskHigh, Effect: tools.EffectReported}, {Name: "file_read", Tool: reader, Risk: tools.RiskLow, Effect: tools.EffectNone}, {Name: "TaskComplete", Tool: complete, Risk: tools.RiskLow, Effect: tools.EffectNone}} {
+			for _, entry := range []tools.Entry{{Name: "file_write", Tool: writer, Risk: tools.RiskHigh, Effect: tools.EffectReported, PostExecutionReview: tools.PostExecutionReviewRequired}, {Name: "file_read", Tool: reader, Risk: tools.RiskLow, Effect: tools.EffectNone}, {Name: "TaskComplete", Tool: complete, Risk: tools.RiskLow, Effect: tools.EffectNone}} {
 				if err = reg.Register(entry); err != nil {
 					t.Fatal(err)
 				}

@@ -318,7 +318,7 @@ func TestConversationTaskRequiresReviewAndExplicitRetryAfterInterruptedOperation
 		t.Fatal(err)
 	}
 	input := TaskOperationInput{ConversationID: f.conv.ID, RunID: first.Run.ID, OperationKey: "equivalent-operation",
-		ToolName: "file_write", ToolIdentity: "builtin:file_write", Scope: "fixture.txt"}
+		ToolName: "file_write", ToolIdentity: "builtin:file_write", Scope: "fixture.txt", ReviewRequired: true}
 	operation, err := f.items.BeginOperation(ctx, input)
 	if err != nil || operation.Status != TaskOperationPending || operation.WorkItemID != item.ID {
 		t.Fatalf("operation was not recorded before execution: %+v, %v", operation, err)

@@ -158,11 +158,10 @@ func finishTaskAttempt(policy TaskTerminalPolicy, ctx context.Context, tx *sql.T
 				return err
 			}
 			facts.HasSuccessfulFileWrite = hasFileWrite
-			blocker, err = taskCompletionBlocker(ctx, tx, task)
+			facts.OperationsSettled, err = taskEmptyOperationsSettled(ctx, tx, task.ID)
 			if err != nil {
 				return err
 			}
-			facts.OperationsSettled = blocker == ""
 		}
 		completion, err := getTaskCompletion(ctx, tx, task.ID, run.ID)
 		if err != nil && !errors.Is(err, ErrNotFound) {
@@ -216,6 +215,16 @@ func finishTaskAttempt(policy TaskTerminalPolicy, ctx context.Context, tx *sql.T
 	}
 	_, err = tx.ExecContext(ctx, `UPDATE runs SET task_revision = ? WHERE id = ? AND conversation_task_id = ?`, task.Revision, run.ID, task.ID)
 	return err
+}
+
+func taskEmptyOperationsSettled(ctx context.Context, q taskQueryer, taskID string) (bool, error) {
+	var blocked bool
+	err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM conversation_task_operations o
+		WHERE o.task_id = ? AND (
+			(o.status IN ('pending','unknown') AND o.review_required = 1)
+			OR o.status IN ('retry_authorized','verified_not_applied')
+		) AND NOT EXISTS (SELECT 1 FROM conversation_task_operations next WHERE next.retry_of = o.id))`, taskID).Scan(&blocked)
+	return !blocked, err
 }
 
 func taskCompletionBlocker(ctx context.Context, q taskQueryer, task *ConversationTask) (string, error) {

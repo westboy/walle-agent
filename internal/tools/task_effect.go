@@ -132,6 +132,9 @@ func invokeJournaledTool(ctx context.Context, rc *RunContext, entry Entry, args 
 	}
 	key := taskOperationKey(rc.Workspace, entry, args)
 	legacyKey, keyVersion := "", 0
+	if entry.Name == "shell_exec" {
+		keyVersion = 1
+	}
 	var target string
 	if entry.Name == "file_write" {
 		legacyKey = legacyTaskOperationKey(rc.Workspace, entry, args)
@@ -205,6 +208,7 @@ func invokeRecordedEffect(ctx context.Context, rc *RunContext, entry Entry, key,
 		ConversationID: rc.ConversationID, RunID: rc.RunID, OperationKey: key,
 		ToolName: entry.Name, ToolIdentity: entry.Identity, ToolVersion: entry.Version, Scope: rc.Workspace,
 		RetryOf: retryOf, LegacyOperationKey: legacyKey, AttemptID: attemptID, KeyVersion: keyVersion,
+		ReviewRequired: entry.PostExecutionReview == PostExecutionReviewRequired,
 	})
 	if errors.Is(err, storage.ErrTaskOperationDuplicate) {
 		progress.block("blocked")
@@ -254,7 +258,7 @@ func invokeRecordedEffect(ctx context.Context, rc *RunContext, entry Entry, key,
 		}
 		return out, true, &OperationRejection{OperationID: operation.ID, ResultRevision: revision, Err: callErr}
 	}
-	if receipt.status == storage.TaskOperationUnknown {
+	if receipt.status == storage.TaskOperationUnknown && entry.PostExecutionReview == PostExecutionReviewRequired {
 		return "", true, ErrOperationOutcome
 	}
 	if entry.Name == "file_write" && receipt.status == storage.TaskOperationSucceeded && revision > 0 {
@@ -277,9 +281,17 @@ func fileOperationKey(workspace string, entry Entry, args string, legacy bool) s
 	if entry.Effect == EffectReported {
 		switch entry.Name {
 		case "shell_exec":
-			var in struct{ Command string }
+			var in struct{ Command, CWD string }
 			if json.Unmarshal([]byte(args), &in) == nil && in.Command != "" {
-				return effectKey(workspace, entry.Identity, in.Command)
+				cwd := strings.TrimSpace(in.CWD)
+				if cwd == "" {
+					cwd = "."
+				}
+				cwd = filepath.ToSlash(filepath.Clean(cwd))
+				if runtime.GOOS == "windows" {
+					cwd = strings.ToLower(cwd)
+				}
+				return effectKey(workspace, entry.Identity, entry.Version, cwd, in.Command)
 			}
 		case "file_write":
 			var in struct {

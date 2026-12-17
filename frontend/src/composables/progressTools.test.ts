@@ -36,7 +36,7 @@ describe('工具执行摘要', () => {
       call('2', 'file_read', 'failed', true),
       call('3', 'shell_exec', 'unknown', true),
     ])])
-    expect(progressExecutionSummary(result)).toBe('执行过程（3 次调用） · 1 项失败 · 1 项结果未知')
+    expect(progressExecutionSummary(result)).toBe('执行过程（3 次调用） · 1 项失败 · 1 项命令超时')
   })
 
   it('可核验的未知操作单列为待核验，不重复计入结果未知', () => {
@@ -44,6 +44,6 @@ describe('工具执行摘要', () => {
       call('1', 'file_write', 'unknown', true, { reviewable: true }),
       call('2', 'shell_exec', 'unknown', true),
     ])])
-    expect(progressExecutionSummary(result, true, true, true)).toBe('执行过程（2 次调用） · 1 项结果未知 · 1 项待核验')
+    expect(progressExecutionSummary(result, true, true, true)).toBe('执行过程（2 次调用） · 1 项命令超时 · 1 项待核验')
   })
 })

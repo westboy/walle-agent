@@ -225,8 +225,8 @@ func TestFileWriteTaskCompletion(t *testing.T) {
 				t.Fatal(err)
 			}
 			if mode == "replay" {
-				if string(content) != "a\r\nb\r\nx\r\n" || list[0].State != storage.ConversationTaskCompleted {
-					t.Fatalf("replay result: task %s file %q", list[0].State, content)
+				if string(content) != "a\r\nb\r\nx\r\nx\r\n" || list[0].State != storage.ConversationTaskCompleted {
+					t.Fatalf("model-driven repeat result: task %s file %q", list[0].State, content)
 				}
 				succeeded := 0
 				for _, operation := range view.Operations {
@@ -234,8 +234,8 @@ func TestFileWriteTaskCompletion(t *testing.T) {
 						succeeded++
 					}
 				}
-				if succeeded != 1 {
-					t.Fatalf("newline-equivalent replay executed %d writes", succeeded)
+				if succeeded != 2 {
+					t.Fatalf("newline-equivalent model attempts recorded %d writes", succeeded)
 				}
 				return
 			}

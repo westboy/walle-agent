@@ -351,7 +351,7 @@ func TestTaskScopeRecheckKeepsUnknownEffectReviewWithContentDrift(t *testing.T) 
 	}
 	unknown, err := workItems.BeginOperation(ctx, storage.TaskOperationInput{
 		ConversationID: conversation.ID, RunID: active.Run.ID, OperationKey: "unknown-effect",
-		ToolName: "shell_exec", ToolIdentity: "builtin:shell_exec", Scope: "隔离服务请求",
+		ToolName: "shell_exec", ToolIdentity: "builtin:shell_exec", Scope: "隔离服务请求", ReviewRequired: true,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -453,7 +453,7 @@ func TestTaskScopeRecheckKeepsUnknownEffectReviewWithoutDrift(t *testing.T) {
 	}
 	operation, err := workItems.BeginOperation(ctx, storage.TaskOperationInput{
 		ConversationID: conversation.ID, RunID: active.Run.ID, OperationKey: "unknown-effect",
-		ToolName: "shell_exec", ToolIdentity: "builtin:shell_exec", Scope: "隔离服务请求",
+		ToolName: "shell_exec", ToolIdentity: "builtin:shell_exec", Scope: "隔离服务请求", ReviewRequired: true,
 	})
 	if err != nil {
 		t.Fatal(err)

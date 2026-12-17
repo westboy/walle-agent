@@ -27,7 +27,7 @@
     <TaskWorkspaceNotice :task="task" />
     <ul v-if="staleOperations.length" class="stale-operations" aria-label="历史回执">
       <li v-for="operation in staleOperations" :key="operation.id">
-        <span class="stale-label">历史回执已过期</span>
+        <span class="stale-label">相关文件已有变化</span>
         <strong>{{ toolDisplayName(operation.tool) }}</strong>
         <code v-if="operation.scope">{{ operation.scope }}</code>
       </li>
@@ -45,7 +45,7 @@
           {{ conflictLabel(operation.conflictVersion) }}
         </p>
         <p v-else-if="operation.status === 'failed'" class="operation-evidence">文件写入前已拒绝，未修改目标。</p>
-        <p v-else-if="operation.evidence" class="operation-evidence">{{ operation.evidence }}</p>
+        <p v-else class="operation-evidence">{{ operation.resultSummary || '该操作的结果无法自动确认，请核对目标环境实际状态。' }}</p>
         <div class="decision-actions">
           <n-button v-for="decision in operation.decisions" :key="decision" size="tiny" secondary
             :disabled="!!acting || !!submitting" @click="resolve(task, operation.id, decision)"

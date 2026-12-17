@@ -91,7 +91,7 @@ func NewShellExecWithRecorder(workspace string, recorder ShellValidationRecorder
 			tools.ReportToolEffect(ctx, storage.TaskOperationUnknown, tools.EffectEvidence{Summary: "受管命令结果待核验"})
 			output, exitCode, err := runFullAccessShell(runCtx, commandDir, in.Command)
 			if errors.Is(err, context.DeadlineExceeded) {
-				return output, fmt.Errorf("命令执行超过 %d 秒: %w", timeout, err)
+				return shellTimeoutResult(output, timeout), nil
 			}
 			if err != nil {
 				return output, err
@@ -148,7 +148,8 @@ func NewShellExecWithRecorder(workspace string, recorder ShellValidationRecorder
 		}
 
 		if runCtx.Err() == context.DeadlineExceeded {
-			return result, fmt.Errorf("command timed out after %ds", timeout)
+			tools.ReportToolEffect(ctx, storage.TaskOperationUnknown, tools.EffectEvidence{Summary: "命令执行超时，外部效果无法完全确认"})
+			return shellTimeoutResult(result, timeout), nil
 		}
 		if err != nil && errors.Is(runCtx.Err(), context.Canceled) {
 			return result, context.Canceled
@@ -166,6 +167,16 @@ func NewShellExecWithRecorder(workspace string, recorder ShellValidationRecorder
 		}
 		return result, nil
 	})
+}
+
+func shellTimeoutResult(output string, timeout int) string {
+	if output == "" {
+		output = "（无输出）"
+	}
+	return output + fmt.Sprintf(
+		"\n（命令执行超时：已超过 %d 秒，受管进程树已请求终止。外部效果可能无法完全确认，请根据输出调整命令，避免未经检查直接重复可能产生副作用的操作。）",
+		timeout,
+	)
 }
 
 func reportShellExit(ctx context.Context, exitCode int) {

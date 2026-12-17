@@ -63,14 +63,37 @@ describe('任务决策卡历史回执', () => {
     task.operations[0].reviewActions = ['accepted_failure']
     expect(await render(task)).not.toContain('重试一次')
   })
-  it('明确标记历史回执已过期', async () => {
+  it('明确标记相关文件已有变化', async () => {
     const html = await render(taskWithOperation(true))
-    expect(html).toContain('历史回执已过期')
+    expect(html).toContain('相关文件已有变化')
     expect(html).toContain('receipt.txt')
   })
 
   it('不过期时不显示历史回执标签', async () => {
     const html = await render(taskWithOperation(false))
+    expect(html).not.toContain('历史回执已过期')
+  })
+})
+
+
+describe('任务决策信息边界', () => {
+  it('只显示用户向结果摘要，不显示原始 Evidence', async () => {
+    const task = taskWithOperation(false)
+    Object.assign(task.recovery, { kind: 'review_operations', primaryAction: 'review', allowedActions: ['review', 'end'] })
+    Object.assign(task.operations[0], {
+      status: 'unknown', evidence: '{"summary":"部署结果无法确认","private":"raw"}',
+      resultSummary: '部署结果无法确认', reviewRequired: true,
+      reviewActions: ['verified_applied', 'verified_not_applied', 'retry_authorized'],
+    })
+    const html = await render(task)
+    expect(html).toContain('部署结果无法确认')
+    expect(html).not.toContain('private')
+    expect(html).not.toContain('{"summary"')
+  })
+
+  it('历史变化使用用户向说明', async () => {
+    const html = await render(taskWithOperation(true))
+    expect(html).toContain('相关文件已有变化')
     expect(html).not.toContain('历史回执已过期')
   })
 })

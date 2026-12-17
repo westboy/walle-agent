@@ -169,3 +169,15 @@ func TestToolCeilingRejectsSameVersionReplacement(t *testing.T) {
 		t.Fatal("same-name replacement must invalidate inherited ceiling")
 	}
 }
+
+func TestToolCeilingIncludesPostExecutionReview(t *testing.T) {
+	entry := Entry{Identity: "deploy", Version: "1", Revision: 7, Risk: RiskHigh}
+	ceiling := ToolCeiling{Identity: "deploy", Version: "1", Revision: 7, Risk: RiskHigh}
+	if !ceiling.Allows(entry) {
+		t.Fatal("identical review policy must be admitted")
+	}
+	entry.PostExecutionReview = PostExecutionReviewRequired
+	if ceiling.Allows(entry) {
+		t.Fatal("post-execution policy change must invalidate the ceiling")
+	}
+}

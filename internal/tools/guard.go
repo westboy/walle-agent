@@ -325,8 +325,7 @@ func (g *GuardedTool) InvokableRun(ctx context.Context, argumentsInJSON string, 
 			return "", err
 		}
 	}
-	if err != nil && !fatalToolError(err) &&
-		(g.Effect == EffectNone || g.Effect == EffectReported && errors.Is(err, ErrToolRejected)) {
+	if err != nil && !fatalToolError(err) && g.Effect != EffectOpaque {
 		var rejection *OperationRejection
 		if errors.As(err, &rejection) && rejection.OperationID != "" {
 			return fmt.Sprintf("[工具调用失败] %s: %v。未启动回执 rejectedOperationId=%s rejectedResultRevision=%d。同工作项改到正确路径后用 correctedOperations 关联成功回执。同路径纠正时 TaskComplete 需在 supersededOperationIds 中包含 %s", g.Name, err, rejection.OperationID, rejection.ResultRevision, rejection.OperationID), nil

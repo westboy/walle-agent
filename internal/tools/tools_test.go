@@ -122,6 +122,9 @@ func TestApprovalFlow(t *testing.T) {
 		}
 		req := ev.Payload.(ApprovalRequest)
 		toolCallID = req.ToolCallID
+		if req.RememberScope != "conversation" {
+			t.Fatalf("ordinary approval scope = %q", req.RememberScope)
+		}
 		if req.ToolName != "shell_exec" || req.Risk != RiskHigh {
 			t.Fatalf("unexpected approval request: %+v", req)
 		}
@@ -372,4 +375,26 @@ func TestPluginEntryBatchesAreAtomic(t *testing.T) {
 	if err := registry.RegisterUniqueBatch([]Entry{originalSnapshot, gamma}); err != nil {
 		t.Fatalf("valid unique batch: %v", err)
 	}
+}
+
+func TestApprovalRememberScopeRun(t *testing.T) {
+	bus := eventbus.New(8)
+	manager := NewApprovalManager(bus)
+	ctx := WithRunContext(context.Background(), &RunContext{RequireFreshApproval: true, RunID: "run1", ConversationID: "conv1"})
+	decision := make(chan ApprovalDecision, 1)
+	go func() {
+		value, _ := manager.RequestWithSource(ctx, ApprovalSource{ConversationID: "conv1", RunID: "run1", ToolIdentity: "shell_exec"}, "shell_exec", nil, RiskHigh)
+		decision <- value
+	}()
+	changes, unsubscribe := bus.Subscribe("chat:event")
+	defer unsubscribe()
+	value := <-changes
+	request := value.(events.StreamEvent).Payload.(ApprovalRequest)
+	if request.RememberScope != "run" {
+		t.Fatalf("continuation approval scope = %q", request.RememberScope)
+	}
+	if err := manager.Resolve(request.ToolCallID, ApprovalDecision{Allow: true}); err != nil {
+		t.Fatal(err)
+	}
+	<-decision
 }

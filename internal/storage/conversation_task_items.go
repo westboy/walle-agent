@@ -271,6 +271,14 @@ func (r *WorkItemRepo) changeForExecution(ctx context.Context, runID, itemID str
 	if item.NeedsReview && (deleted || changes.Status == WorkItemCompleted) {
 		return nil, ErrTaskNeedsReview
 	}
+	unchanged := !deleted &&
+		(changes.Subject == nil || *changes.Subject == item.Subject) &&
+		(changes.Description == nil || *changes.Description == item.Description) &&
+		(changes.ActiveForm == nil || *changes.ActiveForm == item.ActiveForm) &&
+		(changes.Status == "" || changes.Status == item.Status)
+	if unchanged {
+		return item, nil
+	}
 	if changes.Subject != nil {
 		item.Subject = *changes.Subject
 	}

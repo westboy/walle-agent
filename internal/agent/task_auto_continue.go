@@ -35,12 +35,14 @@ func (e *Engine) prepareTaskAutoContinuation(ctx context.Context, current *Prepa
 		return nil, err
 	}
 	var items []storage.WorkItem
+	var operations []storage.TaskOperation
 	if task.State == storage.ConversationTaskReady {
 		view, err := e.taskRepo.GetView(ctx, task.ConversationID, task.ID)
 		if err != nil {
 			return nil, err
 		}
 		items = view.Items
+		operations = view.Operations
 		if workitem.ProjectRecovery(view.Task, items, view.Operations, run).Kind == workitem.RecoveryReviewOperations {
 			e.publishConversationTask(view.Task, "", "")
 			return nil, nil
@@ -50,7 +52,7 @@ func (e *Engine) prepareTaskAutoContinuation(ctx context.Context, current *Prepa
 	if err != nil {
 		return nil, err
 	}
-	decision := workitem.TaskAutoContinueDecision(task, run, items, usage)
+	decision := workitem.TaskAutoContinueDecision(task, run, items, operations, usage)
 	if decision.BudgetExhausted {
 		ended, endErr := e.taskRepo.EndWithReason(ctx, task.ConversationID, task.ID, task.Revision, storage.RunStopBudgetExhausted)
 		if endErr == nil {

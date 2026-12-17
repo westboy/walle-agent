@@ -29,10 +29,13 @@ export function progressExecutionIssues(rows: ProgressCallRow[], needsReview = f
   const failed = rows.filter(({ call }) => call.status === 'failed').length
   const unknownRows = rows.filter(({ call }) => call.status === 'unknown')
   const review = needsReview ? unknownRows.filter(({ call }) => call.reviewable === true).length : 0
-  const unknown = unknownRows.length - review
+  const unresolved = unknownRows.filter(({ call }) => !needsReview || call.reviewable !== true)
+  const timeouts = unresolved.filter(({ call }) => call.tool === 'shell_exec').length
+  const other = unresolved.length - timeouts
   return [
     failed ? `${failed} 项失败` : '',
-    unknown ? `${unknown} 项结果未知` : '',
+    timeouts ? `${timeouts} 项命令超时` : '',
+    other ? `${other} 项结果未完成` : '',
     review ? `${review} 项待核验` : '',
   ].filter(Boolean)
 }

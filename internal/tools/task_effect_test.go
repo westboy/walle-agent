@@ -171,3 +171,47 @@ func TestManagedEditOperationKeyNormalizesLineEndings(t *testing.T) {
 		t.Fatal("legacy key lost original text identity")
 	}
 }
+
+func TestUnknownEffectOnlyStopsExplicitReviewOperation(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		policy  PostExecutionReviewPolicy
+		wantErr bool
+	}{{"ordinary", PostExecutionReviewNever, false}, {"explicit review", PostExecutionReviewRequired, true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			journal := &effectTestJournal{}
+			implementation, err := utils.InferTool("effect", "effect test", func(ctx context.Context, _ struct{}) (string, error) {
+				ReportToolEffect(ctx, storage.TaskOperationUnknown, EffectEvidence{Summary: "结果无法确认"})
+				return "partial", errors.New("injected I/O failure")
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx := WithRunContext(context.Background(), &RunContext{ConversationID: "c", RunID: "r", OperationJournal: journal})
+			guard := &GuardedTool{Entry: Entry{Name: "effect", Tool: implementation, Effect: EffectReported, PostExecutionReview: tc.policy}}
+			out, err := guard.InvokableRun(ctx, `{}`)
+			if tc.wantErr && !errors.Is(err, ErrOperationOutcome) {
+				t.Fatalf("error = %v", err)
+			}
+			if !tc.wantErr && (err != nil || !strings.Contains(out, "工具调用失败") || !strings.Contains(out, "injected I/O failure")) {
+				t.Fatalf("out = %q, err = %v", out, err)
+			}
+			if journal.input.ReviewRequired != tc.wantErr {
+				t.Fatalf("review snapshot = %v", journal.input.ReviewRequired)
+			}
+		})
+	}
+}
+
+func TestShellOperationKeyIncludesDirectoryAndVersion(t *testing.T) {
+	entry := Entry{Name: "shell_exec", Identity: "builtin:shell_exec", Version: "1", Effect: EffectReported}
+	root := taskOperationKey("/workspace", entry, `{"command":"go test ./...","cwd":"."}`)
+	frontend := taskOperationKey("/workspace", entry, `{"command":"go test ./...","cwd":"frontend"}`)
+	if root == frontend {
+		t.Fatal("different shell directories must have different operation keys")
+	}
+	entry.Version = "2"
+	if root == taskOperationKey("/workspace", entry, `{"command":"go test ./...","cwd":"."}`) {
+		t.Fatal("tool version must be part of the shell operation identity")
+	}
+}

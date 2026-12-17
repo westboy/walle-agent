@@ -7,6 +7,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -196,5 +198,35 @@ func TestFileReadOutsidePathReturnsCorrectableToolResult(t *testing.T) {
 		if !strings.Contains(out, "工具调用失败") || strings.Contains(out, "outside-secret") || strings.Contains(out, outside) || strings.Contains(out, workspace) {
 			t.Fatalf("unsafe read rejection result: %q", out)
 		}
+	}
+}
+
+func TestShellExecTimeoutReturnsModelResult(t *testing.T) {
+	workspace := t.TempDir()
+	invokable, err := NewShellExec(workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	journal := &taskEffectReceiptJournal{}
+	ctx := tools.WithRunContext(context.Background(), &tools.RunContext{
+		RunID: "run", ConversationID: "conversation", Workspace: workspace,
+		WorkspaceBound: true, OperationJournal: journal,
+	})
+	command := "sleep 2"
+	if runtime.GOOS == "windows" {
+		command = "ping -n 3 127.0.0.1"
+	}
+	out, err := tools.ExecuteGuarded(ctx, tools.Entry{
+		Name: "shell_exec", Identity: "shell_exec", Risk: tools.RiskLow,
+		Effect: tools.EffectReported, Tool: invokable,
+	}, `{"command":`+strconv.Quote(command)+`,"timeout":1}`, nil)
+	if err != nil {
+		t.Fatalf("timeout must return a model-visible result: %v", err)
+	}
+	if !strings.Contains(out, "命令执行超时") || !strings.Contains(out, "避免未经检查直接重复") {
+		t.Fatalf("timeout output = %q", out)
+	}
+	if journal.result.Status != storage.TaskOperationUnknown {
+		t.Fatalf("timeout receipt = %q", journal.result.Status)
 	}
 }

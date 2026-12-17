@@ -533,7 +533,7 @@ func seedInterruptedTask(t *testing.T, fixture *fullAccessFixture, conversationI
 	if recordUnknown {
 		if _, err := fixture.workItems.BeginOperation(ctx, storage.TaskOperationInput{
 			ConversationID: conversationID, RunID: record.Run.ID, OperationKey: "effect-test-key",
-			ToolName: "shell_exec", ToolIdentity: "builtin:shell_exec", Scope: "隔离服务请求",
+			ToolName: "shell_exec", ToolIdentity: "builtin:shell_exec", Scope: "隔离服务请求", ReviewRequired: recordUnknown,
 		}); err != nil {
 			t.Fatal(err)
 		}

@@ -112,7 +112,7 @@ func TestEmptyOperationTaskWithSuccessfulFileWriteRemainsReady(t *testing.T) {
 	}
 }
 
-func TestEmptyOperationTaskWithFailedCommandRemainsReady(t *testing.T) {
+func TestEmptyOperationTaskWithFailedCommandEnds(t *testing.T) {
 	ctx := t.Context()
 	f := newTaskRepositoryFixture(t)
 	run := prepareTaskTestRun(t, f, f.input("查询当前分支"))
@@ -131,7 +131,7 @@ func TestEmptyOperationTaskWithFailedCommandRemainsReady(t *testing.T) {
 	}
 	finishTaskTestRun(t, f, run, StatusDone, "", false)
 	task, err := f.tasks.Get(ctx, f.conv.ID, operation.TaskID)
-	if err != nil || task.State != ConversationTaskReady || task.ActiveRunID != "" {
+	if err != nil || task.State != ConversationTaskEnded || task.ActiveRunID != "" {
 		t.Fatalf("failed command task = %+v, %v", task, err)
 	}
 }
@@ -271,7 +271,7 @@ func TestFailedOperationCanBeRetriedOnce(t *testing.T) {
 	}
 	operation, err := f.items.BeginOperation(ctx, TaskOperationInput{
 		ConversationID: f.conv.ID, RunID: first.Run.ID, OperationKey: "retry-failed-operation",
-		ToolName: "shell_exec", ToolIdentity: "builtin:shell_exec",
+		ToolName: "shell_exec", ToolIdentity: "builtin:shell_exec", ReviewRequired: true,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -302,14 +302,14 @@ func TestFailedOperationCanBeRetriedOnce(t *testing.T) {
 	second := prepareTaskTestRun(t, f, resume)
 	retry, err := f.items.BeginOperation(ctx, TaskOperationInput{
 		ConversationID: f.conv.ID, RunID: second.Run.ID, OperationKey: "retry-failed-operation",
-		ToolName: "shell_exec", ToolIdentity: "builtin:shell_exec", RetryOf: operation.ID,
+		ToolName: "shell_exec", ToolIdentity: "builtin:shell_exec", ReviewRequired: true, RetryOf: operation.ID,
 	})
 	if err != nil || retry.RetryOf != operation.ID {
 		t.Fatalf("authorized retry = %+v, %v", retry, err)
 	}
 	if _, err := f.items.BeginOperation(ctx, TaskOperationInput{
 		ConversationID: f.conv.ID, RunID: second.Run.ID, OperationKey: "retry-failed-operation",
-		ToolName: "shell_exec", ToolIdentity: "builtin:shell_exec", RetryOf: operation.ID,
+		ToolName: "shell_exec", ToolIdentity: "builtin:shell_exec", ReviewRequired: true, RetryOf: operation.ID,
 	}); !errors.Is(err, ErrTaskOperationDuplicate) {
 		t.Fatalf("retry authorization reused: %v", err)
 	}
@@ -422,5 +422,82 @@ func TestTaskRecoveryMigrationAddsColumnsAndBackfillsCriteria(t *testing.T) {
 	}
 	if chatCriteria == "" || legacyCriteria == "" || planCriteria != "" {
 		t.Fatalf("criteria backfill = %q / %q / %q", chatCriteria, legacyCriteria, planCriteria)
+	}
+}
+
+func TestModelDrivenAttemptsMayReuseSettledOperationKey(t *testing.T) {
+	f := newTaskRepositoryFixture(t)
+	run := prepareTaskTestRun(t, f, f.input("重复运行测试"))
+	input := TaskOperationInput{ConversationID: f.conv.ID, RunID: run.Run.ID,
+		OperationKey: "same-command", ToolName: "shell_exec", ToolIdentity: "builtin:shell_exec"}
+	first, err := f.items.BeginOperation(t.Context(), input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.items.FinishOperation(t.Context(), FinishTaskOperationInput{ConversationID: f.conv.ID,
+		RunID: run.Run.ID, OperationID: first.ID, AttemptID: first.AttemptID, Status: TaskOperationSucceeded}); err != nil {
+		t.Fatal(err)
+	}
+	second, err := f.items.BeginOperation(t.Context(), input)
+	if err != nil {
+		t.Fatalf("known success blocked a new model-driven attempt: %v", err)
+	}
+	if err := f.items.FinishOperation(t.Context(), FinishTaskOperationInput{ConversationID: f.conv.ID,
+		RunID: run.Run.ID, OperationID: second.ID, AttemptID: second.AttemptID, Status: TaskOperationUnknown}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.items.BeginOperation(t.Context(), input); err != nil {
+		t.Fatalf("ordinary unknown result blocked a new model-driven attempt: %v", err)
+	}
+}
+
+func TestNoOpWorkItemUpdateDoesNotAdvanceRevision(t *testing.T) {
+	f := newTaskRepositoryFixture(t)
+	run := prepareTaskTestRun(t, f, f.input("避免空转"))
+	item := &WorkItem{ConversationID: f.conv.ID, RunID: run.Run.ID, Subject: "保持不变", Status: WorkItemInProgress}
+	if err := f.items.CreateForExecution(t.Context(), item); err != nil {
+		t.Fatal(err)
+	}
+	before, err := f.tasks.Get(t.Context(), f.conv.ID, item.TaskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.items.UpdateForExecution(t.Context(), run.Run.ID, item.ID, WorkItemChanges{Status: WorkItemInProgress}); err != nil {
+		t.Fatal(err)
+	}
+	after, err := f.tasks.Get(t.Context(), f.conv.ID, item.TaskID)
+	if err != nil || after.Revision != before.Revision {
+		t.Fatalf("before = %d, after = %d, err = %v", before.Revision, after.Revision, err)
+	}
+}
+
+func TestEmptyOperationTaskUnknownResultStates(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		review bool
+		want   ConversationTaskState
+	}{{"ordinary unknown ends", false, ConversationTaskEnded}, {"explicit unknown needs review", true, ConversationTaskNeedsReview}} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newTaskRepositoryFixture(t)
+			run := prepareTaskTestRun(t, f, f.input("执行一次超时命令"))
+			operation, err := f.items.BeginOperation(t.Context(), TaskOperationInput{
+				ConversationID: f.conv.ID, RunID: run.Run.ID, OperationKey: tc.name,
+				ToolName: "shell_exec", ToolIdentity: "builtin:shell_exec", ReviewRequired: tc.review,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := f.items.FinishOperation(t.Context(), FinishTaskOperationInput{
+				ConversationID: f.conv.ID, RunID: run.Run.ID, OperationID: operation.ID,
+				AttemptID: operation.AttemptID, Status: TaskOperationUnknown,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			finishTaskTestRun(t, f, run, StatusDone, "", false)
+			task, err := f.tasks.Get(t.Context(), f.conv.ID, operation.TaskID)
+			if err != nil || task.State != tc.want {
+				t.Fatalf("task = %+v, err = %v", task, err)
+			}
+		})
 	}
 }

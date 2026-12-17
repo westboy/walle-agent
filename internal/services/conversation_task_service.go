@@ -2,6 +2,7 @@ package services
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"time"
@@ -92,6 +93,7 @@ type TaskOperationDTO struct {
 	AcceptedFailure bool     `json:"acceptedFailure"`
 	Superseded      bool     `json:"superseded"`
 	EvidenceStale   bool     `json:"evidenceStale"`
+	ResultSummary   string   `json:"resultSummary,omitempty"`
 	ReviewRequired  bool     `json:"reviewRequired"`
 	ReviewActions   []string `json:"reviewActions,omitempty"`
 	ConflictVersion string   `json:"conflictVersion,omitempty"`
@@ -377,12 +379,17 @@ func (s *ChatService) taskDTO(ctx context.Context, task *storage.ConversationTas
 		if operation.ToolName == "file_write" {
 			scope = operation.TargetPath
 		}
+		var receipt tools.EffectEvidence
+		resultSummary := ""
+		if json.Unmarshal([]byte(operation.Evidence), &receipt) == nil {
+			resultSummary = receipt.Summary
+		}
 		dto.Operations = append(dto.Operations, TaskOperationDTO{
 			ID: operation.ID, RunID: operation.RunID, Tool: operation.ToolName, Status: string(operation.Status),
 			Scope: scope, Evidence: operation.Evidence, RetryOf: operation.RetryOf,
 			ReviewActions: decisions, ConflictVersion: operation.ConflictVersion,
 			AcceptedFailure: operation.AcceptedFailure, Superseded: operation.Superseded,
-			EvidenceStale: operation.EvidenceStale, ReviewRequired: storage.TaskOperationRequiresReview(operation),
+			EvidenceStale: operation.EvidenceStale, ResultSummary: resultSummary, ReviewRequired: storage.TaskOperationRequiresReview(operation),
 		})
 	}
 	dto.Progress = TaskProgressDTO{

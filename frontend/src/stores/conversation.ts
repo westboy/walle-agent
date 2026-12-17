@@ -42,6 +42,7 @@ export interface ApprovalRequest {
   progressCallId?: string
   input: any
   risk: string
+  rememberScope?: 'conversation' | 'run'
 }
 
 export interface ToolCallState {
@@ -303,6 +304,7 @@ export const useConversationStore = defineStore('conversation', () => {
         toolIdentity: request.toolIdentity ?? '',
         input: request.input ?? {},
         risk: request.risk ?? 'high',
+        rememberScope: request.rememberScope ?? 'conversation',
       }
       if (normalized.toolCallId && !pendingApprovals.value.some((entry) => entry.toolCallId === normalized.toolCallId)) {
         pendingApprovals.value.push(normalized)
