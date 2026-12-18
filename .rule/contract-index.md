@@ -24,7 +24,7 @@
 - 包结构 / internal / services / agent / tools / storage / eventbus / events
 - 命名 / {Xxx}Service / {Xxx}Repo / {Xxx}DTO / {Xxx}Engine / {Xxx}Manager
 - 错误 / fmt.Errorf %w / errors.Is / 哨兵错误 / ErrorPayload
-- 应用日志 / Zap / run_id / observed_at / 调用栈 / 文件滚动 / 日志降级 / 脱敏（§4.3、§10）
+- 应用日志 / Zap / run_id / observed_at / 根因错误文本 / 错误链 / 调用栈 / 文件滚动 / 日志降级 / 脱敏（§4.3、§10）
 - 迁移 / migrations / schema_migrations / 只追加
 - SQL / 参数化 / 事务 / repo
 - StreamEvent / 冻结 / 只增不改 / 向后兼容
@@ -40,7 +40,7 @@
 - go build / go vet / go test / pnpm --dir frontend build / pnpm --dir frontend test / gofmt / scripts/build.sh / 跨平台编译
 - 项目工具链 / packageManager / lockfile / cwd / shell_exec / 命令前置校验 / 验证证据
 - 界面一致性 / 整体复核 / 多轮迭代 / 已验证基线 / 不变约束 / 根因修正 / 真实环境验收 / 禁止局部打补丁 / 禁止反复切换
-- 安全 / Keychain / 日志脱敏 / ResolvePath / workspace / 审批链 / Hook 超时
+- 安全 / Keychain / 日志脱敏 / 根因诊断 / ResolvePath / workspace / 审批链 / Hook 超时
 - 只读附加工作区 / rootId / 目录身份 / Junction / 符号链接 / 普通聊天只读工具
 - 完全访问权限 / 宿主范围 / 单次确认 / 运行准入 / 撤回 / 进程树 / 授权回执
 - Git / Conventional Commits / type / scope / 原子提交 / 禁止 --no-verify / 禁止 force push
