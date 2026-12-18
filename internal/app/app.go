@@ -63,8 +63,8 @@ type Options struct {
 }
 
 const (
-	initialWindowWidth  = 1440
-	initialWindowHeight = 900
+	initialWindowWidth  = 1600
+	initialWindowHeight = 1000
 	minimumWindowWidth  = 960
 	minimumWindowHeight = 600
 )

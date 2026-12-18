@@ -112,11 +112,11 @@ func TestInitialWindowSize(t *testing.T) {
 		wantWidth  int
 		wantHeight int
 	}{
-		{name: "桌面使用默认尺寸", screen: &application.Screen{WorkArea: application.Rect{Width: 1920, Height: 1040}}, wantWidth: 1440, wantHeight: 900},
+		{name: "桌面使用默认尺寸", screen: &application.Screen{WorkArea: application.Rect{Width: 1920, Height: 1040}}, wantWidth: 1600, wantHeight: 936},
 		{name: "小屏保留工作区余量", screen: &application.Screen{WorkArea: application.Rect{Width: 1366, Height: 728}}, wantWidth: 1229, wantHeight: 655},
 		{name: "不低于窗口最小尺寸", screen: &application.Screen{WorkArea: application.Rect{Width: 1000, Height: 650}}, wantWidth: 960, wantHeight: 600},
-		{name: "缺少屏幕信息使用默认尺寸", screen: nil, wantWidth: 1440, wantHeight: 900},
-		{name: "空工作区使用默认尺寸", screen: &application.Screen{}, wantWidth: 1440, wantHeight: 900},
+		{name: "缺少屏幕信息使用默认尺寸", screen: nil, wantWidth: 1600, wantHeight: 1000},
+		{name: "空工作区使用默认尺寸", screen: &application.Screen{}, wantWidth: 1600, wantHeight: 1000},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
