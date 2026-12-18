@@ -253,7 +253,8 @@ import { usePlanStore } from '@/stores/plan'
 import { useProjectStore } from '@/stores/project'
 import { MIN_WORKSPACE_WIDTH, useWorkspaceStore } from '@/stores/workspace'
 import { useFilePreview } from '@/composables/useFilePreview'
-import { openWorkspaceFile } from '@/composables/useWorkspaceFile'
+import { openWorkspaceFile, openWorkspaceFileReference } from '@/composables/useWorkspaceFile'
+import { normalizeFileReference } from '@/composables/filePreview'
 import { useMessageJump } from '@/composables/useMessageJump'
 import { useTaskActions } from '@/composables/useTaskActions'
 import { currentConversationTask, taskHeaderStatus, type TaskAction, type TaskHeaderStatus } from '@/composables/taskPresentation'
@@ -803,10 +804,9 @@ function onChatReferenceClick(event: MouseEvent): void {
   const code = target.closest('code')
   const raw = code?.textContent?.trim() ?? ''
   if (!raw || raw.length > 240 || raw.includes('\n') || /^https?:/i.test(raw)) return
-  const path = raw.replace(/\\/g, '/').replace(/^\.\//, '')
-  if (!path || path.startsWith('/') || path.split('/').includes('..')) return
-  if (!path.includes('/') && !/\.[A-Za-z0-9]{1,8}$/.test(path)) return
-  void openWorkspaceFile(path).catch((cause: unknown) => {
+  const path = normalizeFileReference(raw)
+  if (!path || !path.includes('/') && !/\.[A-Za-z0-9]{1,8}$/.test(path)) return
+  void openWorkspaceFileReference(path).catch((cause: unknown) => {
     message.error(cause instanceof Error ? cause.message : '打开文件失败')
   })
 }

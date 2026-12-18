@@ -33,3 +33,7 @@ export async function openWorkspaceFile(path: string): Promise<void> {
   workspaceStore.openFile(path)
   await fileStore.revealFile(path)
 }
+
+export async function openWorkspaceFileReference(reference: string): Promise<void> {
+  await useFileStore().openFileReference(reference)
+}

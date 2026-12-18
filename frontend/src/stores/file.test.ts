@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { nextTick } from 'vue'
-import { FileService, ProjectService, type ConversationDTO, type FileAssetDTO, type FileContentDTO, type FileEntryDTO, type FileListResultDTO, type WorkspaceRootDTO } from '@/api'
+import { FileService, ProjectService, type ConversationDTO, type FileAssetDTO, type FileContentDTO, type FileEntryDTO, type FileListResultDTO, type FileSearchResultDTO, type WorkspaceRootDTO } from '@/api'
 import { useConversationStore } from './conversation'
 import { useFileStore } from './file'
 import { useWorkspaceStore } from './workspace'
@@ -58,6 +58,70 @@ describe('file store workspace scope', () => {
     expect(files.currentFile?.path).toBe('README.v2.md')
     expect(FileService.ReadFile).toHaveBeenCalledTimes(1)
     await files.revealFile('')
+    expect(files.currentFile).toBeNull()
+  })
+
+  it('将回复中的裸文件名定位到工作区内唯一文件并打开完整路径', async () => {
+    const nested = 'internal/agent/goal_criteria.go'
+    vi.mocked(FileService.SearchFiles).mockResolvedValueOnce({
+      entries: [{ ...entry(nested), name: 'goal_criteria.go' }], truncated: false, stopReason: '',
+    })
+    vi.mocked(FileService.ReadFile).mockResolvedValueOnce({ path: nested, content: 'package agent', truncated: false, totalSize: 12 } as FileContentDTO)
+    const conversations = useConversationStore()
+    conversations.conversations = [conversation('c1', '/repo')]
+    conversations.activeId = 'c1'
+    const files = useFileStore()
+
+    await files.openFileReference('goal_criteria.go:186')
+
+    expect(FileService.SearchFiles).toHaveBeenCalledWith('c1', 'goal_criteria.go')
+    expect(FileService.ReadFile).toHaveBeenCalledWith('c1', nested, 1, 500)
+    expect(files.currentFile?.path).toBe(nested)
+  })
+
+  it('文件引用有多个匹配时拒绝猜测，不读取任意文件', async () => {
+    vi.mocked(FileService.SearchFiles).mockResolvedValueOnce({
+      entries: [entry('cmd/main.go'), entry('internal/main.go')], truncated: false, stopReason: '',
+    })
+    const conversations = useConversationStore()
+    conversations.conversations = [conversation('c1', '/repo')]
+    conversations.activeId = 'c1'
+    const files = useFileStore()
+
+    await expect(files.openFileReference('main.go')).rejects.toThrow('找到多个匹配')
+    expect(FileService.ReadFile).not.toHaveBeenCalled()
+  })
+
+  it('根目录同名文件优先于嵌套文件，并支持带行号的路径引用', async () => {
+    vi.mocked(FileService.SearchFiles).mockResolvedValueOnce({
+      entries: [entry('internal/main.go'), entry('main.go')], truncated: false, stopReason: '',
+    })
+    vi.mocked(FileService.ReadFile).mockResolvedValueOnce({ path: 'main.go', content: 'package main', truncated: false, totalSize: 12 } as FileContentDTO)
+    const conversations = useConversationStore()
+    conversations.conversations = [conversation('c1', '/repo')]
+    conversations.activeId = 'c1'
+    const files = useFileStore()
+
+    await files.openFileReference('main.go:10:2')
+
+    expect(FileService.ReadFile).toHaveBeenCalledWith('c1', 'main.go', 1, 500)
+  })
+
+  it('工作区切换后忽略文件引用搜索的迟到结果', async () => {
+    const pending = deferred<FileSearchResultDTO>()
+    vi.mocked(FileService.SearchFiles).mockReturnValueOnce(pending.promise as ReturnType<typeof FileService.SearchFiles>)
+    const conversations = useConversationStore()
+    conversations.conversations = [conversation('c1', '/repo')]
+    conversations.activeId = 'c1'
+    const files = useFileStore()
+
+    const opening = files.openFileReference('goal_criteria.go')
+    conversations.conversations = [conversation('c1', '/other')]
+    await nextTick()
+    pending.resolve({ entries: [entry('internal/agent/goal_criteria.go')], truncated: false, stopReason: '' })
+    await opening
+
+    expect(FileService.ReadFile).not.toHaveBeenCalled()
     expect(files.currentFile).toBeNull()
   })
 

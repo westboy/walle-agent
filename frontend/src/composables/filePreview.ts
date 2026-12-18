@@ -32,3 +32,13 @@ export function decodeBase64Text(encoded: string): string {
 export function fileAssetDataUrl(contentType: string, data: string): string {
   return `data:${contentType};base64,${data}`
 }
+
+/** 将回复中的文件代码引用归一为工作区相对路径，并去掉常见的行号后缀。 */
+export function normalizeFileReference(reference: string): string {
+  let path = reference.trim().replaceAll('\\', '/')
+  path = path.replace(/:\d+(?::\d+)?$/, '')
+  path = path.replace(/^\.\//, '')
+  if (!path || path.startsWith('/') || /^[A-Za-z]:\//.test(path) || path.includes('\0')) return ''
+  if (path.split('/').includes('..')) return ''
+  return path.replace(/^\/+|\/+$/g, '')
+}

@@ -6,13 +6,31 @@ import { FileService, ProjectService, type FileAssetDTO, type FileContentDTO, ty
 import { useConversationStore } from './conversation'
 import { useWorkspaceStore } from './workspace'
 import type { WorkspaceRootScope } from '@/composables/workspaceRootPath'
-import { filePreviewKind } from '@/composables/filePreview'
+import { filePreviewKind, normalizeFileReference } from '@/composables/filePreview'
 
 /** 目录树中的一行可见数据，depth 用于组件按层级缩进。 */
 export type FileTreeRow = { entry: FileEntryDTO; depth: number }
 
 function normalizePath(path: string): string {
   return path.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')
+}
+
+/** 优先精确根相对路径，其次按路径后缀或文件名定位聊天中的文件引用。 */
+function resolveFileReference(path: string, entries: FileEntryDTO[]): string {
+  const expected = path.toLowerCase()
+  const candidates = entries.map(entry => normalizePath(entry.path)).filter(Boolean)
+  const exact = candidates.find(candidate => candidate.toLowerCase() === expected)
+  if (exact) return exact
+  const matches = candidates.filter(candidate => {
+    const normalized = candidate.toLowerCase()
+    return normalized.endsWith('/' + expected) ||
+      (!expected.includes('/') && normalized.split('/').pop() === expected)
+  })
+  if (matches.length === 1) return matches[0]
+  if (matches.length > 1) {
+    throw new Error(`找到多个匹配“${path}”的文件，请使用完整路径或在文件树中选择`)
+  }
+  return ''
 }
 
 function errorMessage(error: unknown): string {
@@ -268,6 +286,27 @@ export const useFileStore = defineStore('file', () => {
     }
   }
 
+  /** 打开回复中的文件引用；裸文件名先在工作区内定位，避免误当成根目录文件。 */
+  async function openFileReference(reference: string): Promise<void> {
+    const path = normalizeFileReference(reference)
+    if (!path) return
+    const id = requireConversationId()
+    const generation = conversationGeneration
+    const rootID = activeRootId.value
+    const result = rootID === 'primary'
+      ? await FileService.SearchFiles(id, path)
+      : await FileService.SearchFilesAtRoot(id, rootID, path)
+    if (generation !== conversationGeneration || id !== conversationId.value || rootID !== activeRootId.value) return
+    let resolved = resolveFileReference(path, result?.entries ?? [])
+    if (!resolved) {
+      if (!path.includes('/')) throw new Error(`工作区中未找到文件：${reference}`)
+      resolved = path
+    }
+    if (generation !== conversationGeneration || id !== conversationId.value || rootID !== activeRootId.value) return
+    workspaceStore.openFile(resolved)
+    await revealFile(resolved)
+  }
+
   /** 展开目标文件的父目录并打开预览，供全局搜索直接定位文件。 */
   async function revealFile(path: string): Promise<void> {
     const id = requireConversationId()
@@ -336,6 +375,6 @@ export const useFileStore = defineStore('file', () => {
     loadRoots, selectRoot, addRoot, revokeRoot,
     directories, directoryListings, expandedPaths, currentFile, currentAsset, requestedPath,
     directoryError, fileError, error, loading, loadingMore, loadingDirectories, visibleRows,
-    loadDirectory, toggleDir, openFile, revealFile, loadMore, refresh,
+    loadDirectory, toggleDir, openFile, openFileReference, revealFile, loadMore, refresh,
   }
 })
