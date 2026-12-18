@@ -29,6 +29,9 @@ func TestEmbeddedPresetCatalog(t *testing.T) {
 		if !preset.Builtin {
 			t.Fatalf("embedded preset %q is not builtin", preset.ID)
 		}
+		if preset.MaxIterations != 1000 {
+			t.Fatalf("embedded preset %q maxIterations = %d, want 1000", preset.ID, preset.MaxIterations)
+		}
 		if preset.Selectable && preset.Description == "" {
 			t.Fatalf("selectable preset %q has no description", preset.ID)
 		}
@@ -87,11 +90,11 @@ func TestResolvePresetPrefersEmbeddedAndSupportsLegacy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if embedded.Name != "标准" || embedded.PermissionMode != tools.PermBalanced || embedded.MaxIterations != 100 {
+	if embedded.Name != "标准" || embedded.PermissionMode != tools.PermBalanced || embedded.MaxIterations != 1000 {
 		t.Fatalf("stored preset shadowed embedded definition: %+v", embedded)
 	}
 	auto, err := engine.ResolvePreset(context.Background(), "auto", "")
-	if err != nil || auto.MaxIterations != 100 {
+	if err != nil || auto.MaxIterations != 1000 {
 		t.Fatalf("auto preset = %+v, %v", auto, err)
 	}
 
