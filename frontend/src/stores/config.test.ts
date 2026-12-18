@@ -49,6 +49,18 @@ describe('供应商和目录隔离', () => {
     expect(config.chatFontSize).toBe('standard')
   })
 
+  it('执行过程默认展开，显式折叠偏好仍可恢复', async () => {
+    const config = useConfigStore()
+    expect(config.executionCollapseMode).toBe('expanded')
+    api.GetSetting.mockResolvedValue('')
+    await config.load()
+    expect(config.executionCollapseMode).toBe('expanded')
+
+    api.GetSetting.mockImplementation((key: string) => key === 'ui.executionCollapseMode' ? 'collapsed' : '')
+    await config.load()
+    expect(config.executionCollapseMode).toBe('collapsed')
+  })
+
   it('启动和切换账号不查目录，停用默认账号后从可用模型重新选择', async () => {
     const config = useConfigStore()
     const account = { id: 'a', enabled: true, name: '示例', models: [{ id: 'm' }] }
