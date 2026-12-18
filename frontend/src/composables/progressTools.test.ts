@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { ProgressCallDTO, ProgressPartDTO } from '@/api'
-import { progressExecutionSummary, uniqueProgressCalls } from './progressTools'
+import { groupProgressCallRuns, progressExecutionSummary, uniqueProgressCalls } from './progressTools'
 import { toolDisplayName } from './toolPresentation'
 
 function call(id: string, tool: string, status: string, started: boolean, extra: Partial<ProgressCallDTO> = {}): ProgressCallDTO {
@@ -45,5 +45,32 @@ describe('工具执行摘要', () => {
       call('2', 'shell_exec', 'unknown', true),
     ])])
     expect(progressExecutionSummary(result, true, true, true)).toBe('执行过程（2 次调用） · 1 项命令超时 · 1 项待核验')
+  })
+})
+
+describe('同类调用归并', () => {
+  it('相邻同名调用归并成计数行，不同工具保持原顺序', () => {
+    const result = uniqueProgressCalls([rows([
+      call('1', 'file_read', 'succeeded', true),
+      call('2', 'file_read', 'succeeded', true),
+      call('3', 'grep', 'succeeded', true),
+      call('4', 'file_read', 'succeeded', true),
+    ])])
+    const runs = groupProgressCallRuns(result)
+    expect(runs.map((run) => `${run.tool} ×${run.rows.length}`))
+      .toEqual(['file_read ×2', 'grep ×1', 'file_read ×1'])
+    expect(runs[0].key).toBe(`run:${result[0].key}`)
+    expect(runs[0].rows.map((row) => row.call.id)).toEqual(['1', '2'])
+  })
+
+  it('追加同名调用沿用首条调用的组身份', () => {
+    const first = groupProgressCallRuns(uniqueProgressCalls([rows([call('1', 'file_read', 'succeeded', true)])]))
+    const second = groupProgressCallRuns(uniqueProgressCalls([rows([
+      call('1', 'file_read', 'succeeded', true),
+      call('2', 'file_read', 'succeeded', true),
+    ])]))
+    expect(second).toHaveLength(1)
+    expect(second[0].key).toBe(first[0].key)
+    expect(second[0].rows).toHaveLength(2)
   })
 })

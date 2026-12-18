@@ -169,3 +169,23 @@ describe('执行过程摘要聚合', () => {
     expect(html).not.toContain('工具详情')
   })
 })
+
+describe('同类调用归并', () => {
+  it('相邻批次的同名调用归并成一个调用组', async () => {
+    const html = await render([
+      tools('batch-1', 1, 'file_read'),
+      tools('batch-2', 2, 'file_read'),
+    ], { status: 'streaming' })
+    expect(html.match(/工具详情/g)).toHaveLength(1)
+  })
+
+  it('思考与不同工具分隔的同类调用保持独立分组', async () => {
+    const html = await render([
+      tools('batch-1', 1, 'file_read'),
+      thinking('thinking-1', 2),
+      tools('batch-2', 3, 'file_read'),
+      tools('batch-3', 4, 'grep'),
+    ], { status: 'streaming' })
+    expect(html.match(/工具详情/g)).toHaveLength(3)
+  })
+})

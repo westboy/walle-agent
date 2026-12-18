@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { ProgressCallDTO, ProgressPartDTO } from '@/api'
 import type { ToolCallState } from '@/stores/conversation'
 import {
+  buildExecutionItems,
   buildProgressLayout,
   liveThinkingBlockId,
   progressCallIndexes,
@@ -388,5 +389,71 @@ describe('活动执行块判定', () => {
       }
       previous = blocks
     }
+  })
+})
+
+describe('执行块展示行归并', () => {
+  it('相邻批次的同类调用合成计数行，思考与不同工具保持原顺序', () => {
+    const first = toolsPart('batch-1')
+    first.calls = [callDTO('call-1', 'file_read', 0), callDTO('call-2', 'file_read', 1)]
+    const second = toolsPart('batch-2')
+    second.calls = [callDTO('call-3', 'file_read', 0), callDTO('call-4', 'grep', 0)]
+
+    const items = buildExecutionItems(executionBlock(buildProgressLayout({
+      parts: [thinkingPart('thinking-1', '先看代码', 1), first, second], status: 'streaming',
+    })))
+
+    expect(items.map((item) => item.kind)).toEqual(['thinking', 'calls', 'calls'])
+    const runs = items.flatMap((item) => item.kind === 'calls' ? [item.run] : [])
+    expect(runs.map((run) => `${run.tool} ×${run.rows.length}`)).toEqual(['file_read ×3', 'grep ×1'])
+    expect(runs[0].rows.map((row) => row.call.id)).toEqual(['call-1', 'call-2', 'call-3'])
+  })
+
+  it('思考与子任务切断同类调用归并', () => {
+    const first = toolsPart('batch-1')
+    first.calls = [callDTO('call-1', 'file_read', 0)]
+    const second = toolsPart('batch-2')
+    second.calls = [callDTO('call-2', 'file_read', 0)]
+
+    const items = buildExecutionItems(executionBlock(buildProgressLayout({
+      parts: [first, thinkingPart('thinking-1', '再看一段', 2), second], status: 'streaming',
+    })))
+
+    expect(items.map((item) => item.kind)).toEqual(['calls', 'thinking', 'calls'])
+    expect(items.flatMap((item) => item.kind === 'calls' ? [item.run.rows.length] : [])).toEqual([1, 1])
+  })
+
+  it('追加同名调用后计数行沿用首条调用的身份', () => {
+    const batch = toolsPart('batch-1')
+    batch.calls = [callDTO('call-1', 'file_read', 0)]
+    const grown = toolsPart('batch-2')
+    grown.calls = [callDTO('call-2', 'file_read', 0)]
+
+    const before = buildExecutionItems(executionBlock(buildProgressLayout({
+      parts: [batch], status: 'streaming',
+    })))
+    const after = buildExecutionItems(executionBlock(buildProgressLayout({
+      parts: [batch, grown], status: 'streaming',
+    })))
+
+    expect(after).toHaveLength(1)
+    expect(after[0].id).toBe(before[0].id)
+    const run = after[0]
+    if (run.kind !== 'calls') throw new Error('missing call run')
+    expect(run.run.rows).toHaveLength(2)
+  })
+
+  it('重复快照不重复计入计数行', () => {
+    const batch = toolsPart('batch-1')
+    batch.calls = [callDTO('call-1', 'file_read', 0), callDTO('call-2', 'file_read', 1)]
+
+    const items = buildExecutionItems(executionBlock(buildProgressLayout({
+      parts: [batch, { ...batch, revision: 2 }], status: 'streaming',
+    })))
+
+    expect(items).toHaveLength(1)
+    const run = items[0]
+    if (run.kind !== 'calls') throw new Error('missing call run')
+    expect(run.run.rows).toHaveLength(2)
   })
 })

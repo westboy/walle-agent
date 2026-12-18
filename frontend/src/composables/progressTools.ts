@@ -8,6 +8,13 @@ export interface ProgressCallRow {
   call: ProgressCallDTO
 }
 
+// 相邻同名调用归并后的一行计数；key 取首条调用的稳定标识，追加调用不会改变组身份。
+export interface ProgressCallRun {
+  key: string
+  tool: string
+  rows: ProgressCallRow[]
+}
+
 export function uniqueProgressCalls(batches: ProgressPartDTO[]): ProgressCallRow[] {
   const seen = new Set<string>()
   return batches.flatMap((batch) => [...batch.calls]
@@ -23,6 +30,20 @@ export function uniqueProgressCalls(batches: ProgressPartDTO[]): ProgressCallRow
 
 export function countUniqueProgressCalls(batches: ProgressPartDTO[]): number {
   return uniqueProgressCalls(batches).length
+}
+
+// 相邻同名调用归并成一行计数：只合并连续的同工具调用，其余调用保持原顺序与位置。
+export function groupProgressCallRuns(rows: ProgressCallRow[]): ProgressCallRun[] {
+  const runs: ProgressCallRun[] = []
+  for (const row of rows) {
+    const previous = runs.at(-1)
+    if (previous && previous.tool === row.call.tool) {
+      previous.rows.push(row)
+      continue
+    }
+    runs.push({ key: `run:${row.key}`, tool: row.call.tool, rows: [row] })
+  }
+  return runs
 }
 
 export function progressExecutionIssues(rows: ProgressCallRow[], needsReview = false): string[] {

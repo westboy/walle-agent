@@ -1,4 +1,5 @@
 import { ChatService, type AttachmentInfo } from '@/api'
+import { LONG_TEXT_CHAR_LIMIT, LONG_TEXT_LINE_LIMIT } from './longText'
 
 export type DraftAttachment = {
   key: number
@@ -30,7 +31,7 @@ export function pastedMessageContent(items: PastedText[], draft: string): string
 
 export function isLongText(text: string): boolean {
   const stats = pastedTextStats(text)
-  return stats.chars >= 800 || stats.lines >= 12
+  return stats.chars >= LONG_TEXT_CHAR_LIMIT || stats.lines >= LONG_TEXT_LINE_LIMIT
 }
 
 export function receiveFiles(event: {

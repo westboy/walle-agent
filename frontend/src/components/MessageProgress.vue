@@ -10,28 +10,27 @@
         @update:expanded="setBlockExpanded(block.id, $event)"
       >
         <template #default="{ expanded }">
-          <template v-for="event in block.events" :key="event.id">
+          <template v-for="item in displayItems.get(block.id) ?? []" :key="item.id">
             <ThinkingDisclosure
-              v-if="event.kind === 'thinking'"
-              :text="event.text"
-              :running="event.running"
+              v-if="item.kind === 'thinking'"
+              :text="item.event.text"
+              :running="item.event.running"
+            />
+            <SubagentDisclosure
+              v-else-if="item.kind === 'subagent'"
+              :subagent="item.event.subagent"
             />
             <ProgressToolGroup
-              v-else-if="event.kind === 'tools'"
-              :batches="[event.part]"
+              v-else
+              :rows="item.run.rows"
               :conversation-id="conversationId"
               :run-id="runId"
               :message-id="messageId"
               :needs-review="needsReview"
-              :show-header="false"
               :expanded="expanded"
               :tool-calls="toolCalls"
               :tool-call-indexes="toolCallIndexes"
               :allow-live-details="allowLiveDetails"
-            />
-            <SubagentDisclosure
-              v-else
-              :subagent="event.subagent"
             />
           </template>
         </template>
@@ -45,10 +44,12 @@ import { computed, ref } from 'vue'
 import type { ProgressPartDTO } from '@/api'
 import {
   activeProgressToolCall,
+  buildExecutionItems,
   buildProgressLayout,
   progressCallIndexes,
   resolveActiveExecutionBlockId,
   resolveRunningExecutionBlockId,
+  type ExecutionDisplayItem,
   type ExecutionLayoutBlock,
   type LayoutBlock,
 } from '@/composables/messageProgressLayout'
@@ -102,6 +103,15 @@ const layout = computed<LayoutBlock[]>((previous) => buildProgressLayout({
   hasThinking: props.hasThinking,
   subagents: props.subagents,
 }, previous))
+
+// 每个执行块的展示行按块 id 缓存：同类调用归并成计数行，思考与子任务保持原顺序。
+const displayItems = computed(() => {
+  const items = new Map<string, ExecutionDisplayItem[]>()
+  for (const block of layout.value) {
+    if (block.kind === 'execution') items.set(block.id, buildExecutionItems(block))
+  }
+  return items
+})
 
 const activeToolCall = computed(() => activeProgressToolCall(props.toolCalls))
 const runningBlockId = computed(() => resolveRunningExecutionBlockId(layout.value, props.toolCalls, toolCallIndexes.value))

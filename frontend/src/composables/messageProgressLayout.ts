@@ -1,5 +1,6 @@
 import type { ProgressPartDTO } from '@/api'
 import type { SubagentState, ToolCallState } from '@/stores/conversation'
+import { groupProgressCallRuns, uniqueProgressCalls, type ProgressCallRun } from './progressTools'
 
 export type ExecutionEvent =
   | { id: string; kind: 'thinking'; text: string; running: boolean }
@@ -26,6 +27,13 @@ export type ProgressLayoutInput = {
 }
 
 type ThinkingEvent = Extract<ExecutionEvent, { kind: 'thinking' }>
+type SubagentEvent = Extract<ExecutionEvent, { kind: 'subagent' }>
+
+// 执行块内的一行渲染单元：相邻同名调用已归并成计数行，思考与子任务保持原事件顺序。
+export type ExecutionDisplayItem =
+  | { id: string; kind: 'thinking'; event: ThinkingEvent }
+  | { id: string; kind: 'subagent'; event: SubagentEvent }
+  | { id: string; kind: 'calls'; run: ProgressCallRun }
 
 // 实时思考随模型输出轮次反复出现；使用固定 key 会抢占已落库思考块的身份。
 // 绑定当前最后一个持久片段：正文之后另起的实时块用它作身份，落库时由对账沿用原 key。
@@ -241,6 +249,37 @@ export function buildProgressLayout(input: ProgressLayoutInput, previous?: Layou
     }
     return block
   })
+}
+
+// 执行块内的展示行：相邻同名调用归并成计数行，思考、子任务与批次边界保持原有顺序。
+export function buildExecutionItems(block: ExecutionLayoutBlock): ExecutionDisplayItem[] {
+  const items: ExecutionDisplayItem[] = []
+  const seen = new Set<string>()
+  for (const event of block.events) {
+    if (event.kind === 'thinking') {
+      items.push({ id: event.id, kind: 'thinking', event })
+      continue
+    }
+    if (event.kind === 'subagent') {
+      items.push({ id: event.id, kind: 'subagent', event })
+      continue
+    }
+    const rows = uniqueProgressCalls([event.part]).filter((row) => {
+      if (seen.has(row.call.id)) return false
+      seen.add(row.call.id)
+      return true
+    })
+    for (const run of groupProgressCallRuns(rows)) {
+      const previous = items.at(-1)
+      // 思考与子任务会切断归并；只有相邻的同名调用合成一行计数。
+      if (previous?.kind === 'calls' && previous.run.tool === run.tool) {
+        previous.run.rows.push(...run.rows)
+        continue
+      }
+      items.push({ id: run.key, kind: 'calls', run })
+    }
+  }
+  return items
 }
 
 // 实时调用列表与落库批次没有共享标识，只能按工具名与同名序号对齐。
