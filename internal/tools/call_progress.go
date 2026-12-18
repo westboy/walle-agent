@@ -117,7 +117,7 @@ func (p *toolCallProgress) finish(ctx context.Context, effect ToolEffectMode, re
 			case ctx.Err() != nil:
 				reason = "cancelled_before_start"
 			case errors.Is(resultErr, ErrConversationProgress), errors.Is(resultErr, ErrOperationEvidence):
-				reason = "unavailable"
+				reason = storage.ProgressReasonRunFailed
 			default:
 				reason = "blocked"
 			}

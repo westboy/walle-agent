@@ -12,7 +12,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-
 	"walle-agent/internal/eventbus"
 	"walle-agent/internal/events"
 	"walle-agent/internal/gitdiff"
@@ -1172,6 +1171,7 @@ func (e *Engine) runADK(
 			func(payload events.ConversationProgressChangedPayload) {
 				publish(events.EventConversationProgressChanged, payload)
 			}, stop)
+		progress.availability = diagnostics.availability
 	}
 	type finalizationFailure struct {
 		code, notice string
@@ -1251,11 +1251,16 @@ func (e *Engine) runADK(
 				}
 			}
 			if progress != nil {
-				input.ProgressTail = progress.terminalTail()
+				if err := progress.sealTerminal(); err != nil {
+					return err
+				}
 				input.ProgressCommit = &storage.ProgressCommit{}
 			}
-			if e.workTasks != nil && managesConversationTask(options) && input.MessageStatus == storage.StatusDone {
+			if e.workTasks != nil && managesConversationTask(options) && (input.MessageStatus == storage.StatusDone || input.MessageStatus == storage.StatusError) {
 				input.CompletionCheck = e.finalCompletionCheck(bgCtx, conv.ID, runID, options)
+			}
+			if err := e.runRepo.SaveFinalization(bgCtx, input); err != nil {
+				return err
 			}
 			if err := e.runRepo.Finish(bgCtx, input); err != nil {
 				if !errors.Is(err, storage.ErrTaskCheckpointValidation) {
@@ -1266,6 +1271,9 @@ func (e *Engine) runADK(
 					return classifyErr
 				}
 				if !handled {
+					return err
+				}
+				if err := e.runRepo.SaveFinalization(bgCtx, input); err != nil {
 					return err
 				}
 				if retryErr := e.runRepo.Finish(bgCtx, input); retryErr != nil {
@@ -1296,10 +1304,17 @@ func (e *Engine) runADK(
 		if prior != "" {
 			extra = []zap.Field{zap.String("prior_failure_code", string(result.FailureCode)), zap.String("prior_observed_at", prior)}
 		}
-		result.FailureCode = storage.RunFailureInternal
-		diagnostics.finish("run.persistence_failed", "persistence_error", at, result, err, extra...)
-		const notice = "无法保存执行记录，请检查本地存储。"
-		emit(events.EventError, events.ErrorPayload{Code: "persistence_error", Message: notice, Retryable: true, FailureCode: string(result.FailureCode)})
+		failureCode, code, notice := storage.RunFailureTerminalPersistence, "terminal_persistence", "执行已结束，但终态保存失败。请重试保存结果，不会重新执行。"
+		if errors.Is(err, storage.ErrTaskConflict) {
+			failureCode, code, notice = storage.RunFailureTaskStateConflict, "task_state_conflict", "执行已结束，但任务状态保存冲突。请重试保存结果，不会重新执行。"
+		}
+		result.StopReason, result.FailureCode = storage.RunStopTemporaryFailure, failureCode
+		if e.runRepo != nil {
+			_ = e.runRepo.RecordFinalizationFailure(bgCtx, conv.ID, runID, failureCode)
+		}
+		e.publishTaskSnapshot(conv.ID, runID)
+		diagnostics.finish("run.persistence_failed", code, at, result, err, extra...)
+		emit(events.EventError, events.ErrorPayload{Code: code, Message: notice, Retryable: false, FailureCode: string(result.FailureCode)})
 		result.Status, result.Err, result.notice = storage.StatusError, err, notice
 		if options.fullAccess != nil {
 			result.Err = &runFailure{notice, err}
@@ -1362,6 +1377,21 @@ func (e *Engine) runADK(
 		case "tools_error":
 			notice = "无法准备本次执行所需的工具。"
 		}
+		if failureCode == storage.RunFailureUsagePersistence {
+			code = "usage_persistence"
+			notice = "无法保存模型请求计量，已停止执行。请检查本地存储。"
+			retryable = false
+		}
+		if failureCode == storage.RunFailureToolBatchFailed {
+			code = "tool_batch_error"
+			notice = "工具批次执行失败，已停止本轮。请查看执行诊断。"
+			retryable = false
+		}
+		if failureCode == storage.RunFailureOperationEvidence {
+			code = "operation_evidence"
+			notice = "无法保存工具操作证据，已停止本轮。请检查本地存储后查看执行诊断。"
+			retryable = false
+		}
 		switch {
 		case stopReason == storage.RunStopBudgetExhausted:
 			code, notice, retryable = string(failureCode), errGoalTokenBudget.Error(), false
@@ -1418,7 +1448,7 @@ func (e *Engine) runADK(
 	}
 	curProviderID, curModelID := providerID, modelID
 	stream := newRunStream(runStreamConfig{
-		ctx: ctx, options: options, progress: progress, flushBytes: e.flushBytes,
+		ctx: ctx, options: options, progress: progress, availability: diagnostics.availability, flushBytes: e.flushBytes,
 		emit: emit, emitDelta: emitDelta,
 		appendPart: func(part *storage.MessagePart) error {
 			part.MessageID = assistantMsg.ID
@@ -1542,6 +1572,9 @@ func (e *Engine) runADK(
 	if taskFacts != nil {
 		instruction += taskResumeSystemInstruction
 	}
+	if !options.WorkspaceBound {
+		instruction += "\n\n当前会话未绑定主工作区。请仅使用本轮实际提供的工具；需要本地文件或命令时，先请用户绑定工作区。"
+	}
 	if options.fullAccess == nil && runTools.allowedTools["file_write"] != nil && runTools.allowedTools["shell_exec"] != nil {
 		instruction += "\n\n工作区文件的创建与编辑统一使用 file_write。局部修改用 oldText 指定唯一原文、content 指定替换片段。Shell 用于构建、测试和只读检查，不要通过脚本、重定向或原地替换命令改写交付文件。"
 	}
@@ -1597,8 +1630,11 @@ func (e *Engine) runADK(
 	if streamResult.Status != storage.StatusDone {
 		return streamResult
 	}
-	if usageObserver != nil && usageObserver.failed.Load() {
-		return fail("usage_persistence", "usage.commit", provider.ErrUsagePersistence)
+	if stop := diagnostics.availability.stopReason(); stop != "" {
+		result.StopReason = stop
+	}
+	if usageObserver != nil && usageObserver.failed() {
+		return fail("usage_persistence", "usage.commit", usageObserver.persistenceError())
 	}
 	if err := finish(storage.StatusDone, "", ""); err != nil {
 		return persistenceFailure("run.finish", err, "")

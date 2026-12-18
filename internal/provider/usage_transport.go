@@ -87,7 +87,7 @@ func (t usageTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 	config := usage.config
 	if config.Store == nil || config.RunID == "" {
-		return nil, ErrUsagePersistence
+		return nil, config.persistenceFailure(nil)
 	}
 	if config.CanDispatch != nil {
 		if err := config.CanDispatch(); err != nil {
@@ -116,8 +116,7 @@ func (t usageTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		Model: t.modelID, EndpointID: requestEndpointID(req), Purpose: purpose, StartedAt: start, Context: preparation.context,
 	})
 	if err != nil {
-		config.reportPersistenceError()
-		return nil, ErrUsagePersistence
+		return nil, config.persistenceFailure(err)
 	}
 	config.announce(row)
 	receipt := &usageReceipt{config: config, id: requestID, stream: preparation.stream,
@@ -148,8 +147,8 @@ func (t usageTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 	row, err = config.Store.MarkAttemptDispatched(req.Context(), requestID, time.Now())
 	if err != nil {
-		config.reportPersistenceError()
-		return nil, errors.Join(ErrUsagePersistence, receipt.finish(storage.UsageAttemptNotSent, nil))
+		failure := config.persistenceFailure(err)
+		return nil, errors.Join(failure, receipt.finish(storage.UsageAttemptNotSent, nil))
 	}
 	config.announce(row)
 	// A durable notification may race with configuration edits or cancellation. Recheck before handing bytes off.
@@ -187,8 +186,13 @@ func (o *UsageObservation) announce(row *storage.UsageAttempt) {
 	}
 }
 
-func (o *UsageObservation) reportPersistenceError() {
-	if o.PersistenceError != nil {
-		o.PersistenceError(ErrUsagePersistence)
+func (o *UsageObservation) persistenceFailure(cause error) error {
+	failure := ErrUsagePersistence
+	if cause != nil {
+		failure = errors.Join(ErrUsagePersistence, cause)
 	}
+	if o.PersistenceError != nil {
+		o.PersistenceError(failure)
+	}
+	return failure
 }

@@ -217,6 +217,15 @@ export function ResolveTaskOperation(conversationID: string, taskID: string, ope
 }
 
 /**
+ * RetryTaskFinalization 只重试保存原 Run 的终态，不重新执行模型或工具。
+ */
+export function RetryTaskFinalization(conversationID: string, taskID: string, expectedRevision: number): $CancellablePromise<$models.ConversationTaskDTO | null> {
+    return $Call.ByID(1102471267, conversationID, taskID, expectedRevision).then(($result: any) => {
+        return $$createType7($result);
+    });
+}
+
+/**
  * RevokeFullAccess removes this Run's authority before asking it to stop.
  */
 export function RevokeFullAccess(runID: string): $CancellablePromise<void> {

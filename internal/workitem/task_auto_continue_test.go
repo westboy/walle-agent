@@ -29,6 +29,11 @@ func TestTaskAutoContinueDecision(t *testing.T) {
 		{name: "iteration limit at budget boundary", status: storage.RunFailed, stop: storage.RunStopIterationLimit, failure: storage.RunFailureIterationLimit, usage: storage.TaskBudgetUsage{Runs: 3}},
 		{name: "temporary provider failure", status: storage.RunFailed, stop: storage.RunStopTemporaryFailure, failure: storage.RunFailureProviderServer, usage: storage.TaskBudgetUsage{Runs: 1}, want: true},
 		{name: "configuration failure", status: storage.RunFailed, stop: storage.RunStopTemporaryFailure, failure: storage.RunFailureProviderAuth, usage: storage.TaskBudgetUsage{Runs: 1}},
+		{name: "tool preparation failure", status: storage.RunFailed, stop: storage.RunStopTemporaryFailure, failure: storage.RunFailureToolFailed, usage: storage.TaskBudgetUsage{Runs: 1}},
+		{name: "internal execution failure", status: storage.RunFailed, stop: storage.RunStopTemporaryFailure, failure: storage.RunFailureInternal, usage: storage.TaskBudgetUsage{Runs: 1}},
+		{name: "tool batch execution failure", status: storage.RunFailed, stop: storage.RunStopTemporaryFailure, failure: storage.RunFailureToolBatchFailed, usage: storage.TaskBudgetUsage{Runs: 1}},
+		{name: "operation evidence failure", status: storage.RunFailed, stop: storage.RunStopTemporaryFailure, failure: storage.RunFailureOperationEvidence, usage: storage.TaskBudgetUsage{Runs: 1}},
+		{name: "usage persistence failure", status: storage.RunFailed, stop: storage.RunStopTemporaryFailure, failure: storage.RunFailureUsagePersistence, usage: storage.TaskBudgetUsage{Runs: 1}},
 		{name: "user stopped", status: storage.RunCancelled, stop: storage.RunStopUserCancelled, failure: storage.RunFailureUserCancelled, usage: storage.TaskBudgetUsage{Runs: 1}},
 		{name: "interrupted", status: storage.RunInterrupted, stop: storage.RunStopInterrupted, failure: storage.RunFailureInterrupted, usage: storage.TaskBudgetUsage{Runs: 1}},
 		{name: "unknown effect", status: storage.RunFailed, stop: storage.RunStopUnknownEffect, failure: storage.RunFailureOperationUnknown, usage: storage.TaskBudgetUsage{Runs: 1}},
@@ -38,6 +43,8 @@ func TestTaskAutoContinueDecision(t *testing.T) {
 		{name: "duration budget", status: storage.RunDone, usage: storage.TaskBudgetUsage{Runs: 1, ActiveTime: time.Minute}, exhausted: true},
 		{name: "idle time between runs", status: storage.RunDone, usage: storage.TaskBudgetUsage{Runs: 2, ActiveTime: time.Second}, createdAt: now.Add(-24 * time.Hour), want: true},
 		{name: "no progress", status: storage.RunFailed, stop: storage.RunStopNoProgress, failure: storage.RunFailureNoProgress, usage: storage.TaskBudgetUsage{Runs: 1}},
+		{name: "workspace unbound", status: storage.RunDone, stop: storage.RunStopWorkspaceUnbound, usage: storage.TaskBudgetUsage{Runs: 1}},
+		{name: "capability unavailable", status: storage.RunDone, stop: storage.RunStopCapabilityUnavailable, usage: storage.TaskBudgetUsage{Runs: 1}},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {

@@ -3,17 +3,22 @@ package tools
 import (
 	"context"
 	"errors"
+	"fmt"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"walle-agent/internal/storage"
 
 	"github.com/cloudwego/eino/components/tool/utils"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 )
 
 type effectTestJournal struct {
 	beginErr, finishErr error
+	nilOperation        bool
 	steps               []string
 	input               storage.TaskOperationInput
 	result              storage.FinishTaskOperationInput
@@ -22,6 +27,9 @@ type effectTestJournal struct {
 func (j *effectTestJournal) BeginOperation(_ context.Context, input storage.TaskOperationInput) (*storage.TaskOperation, error) {
 	j.steps = append(j.steps, "begin")
 	j.input = input
+	if j.nilOperation {
+		return nil, j.beginErr
+	}
 	return &storage.TaskOperation{ID: "operation"}, j.beginErr
 }
 
@@ -32,21 +40,24 @@ func (j *effectTestJournal) FinishOperation(_ context.Context, input storage.Fin
 }
 
 func TestTaskOperationJournalGuardsBeforeEffect(t *testing.T) {
+	beginCause := errors.New("db unavailable")
 	for _, tc := range []struct {
 		name           string
 		beginErr       error
+		nilOperation   bool
 		finishErr      error
 		wantErr        error
 		wantSteps      string
 		wantSuppressed bool
 	}{
 		{name: "persist-before-effect", wantSteps: "begin,invoke,finish"},
-		{name: "persistence-failed", beginErr: errors.New("db unavailable"), wantErr: ErrOperationEvidence, wantSteps: "begin"},
+		{name: "persistence-failed", beginErr: beginCause, wantErr: ErrOperationEvidence, wantSteps: "begin"},
+		{name: "nil-operation", nilOperation: true, wantErr: ErrOperationEvidence, wantSteps: "begin"},
 		{name: "existing-effect", beginErr: storage.ErrTaskOperationDuplicate, wantSteps: "begin", wantSuppressed: true},
 		{name: "receipt-persistence-failed", finishErr: errors.New("db unavailable"), wantErr: ErrOperationOutcome, wantSteps: "begin,invoke,finish"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			journal := &effectTestJournal{beginErr: tc.beginErr, finishErr: tc.finishErr}
+			journal := &effectTestJournal{beginErr: tc.beginErr, nilOperation: tc.nilOperation, finishErr: tc.finishErr}
 			testTool, err := utils.InferTool("sample_effect", "test typed operation receipt", func(ctx context.Context, _ struct{ Arg string }) (string, error) {
 				journal.steps = append(journal.steps, "invoke")
 				ReportToolEffect(ctx, storage.TaskOperationSucceeded, EffectEvidence{Summary: "已确认结果"})
@@ -59,6 +70,9 @@ func TestTaskOperationJournalGuardsBeforeEffect(t *testing.T) {
 			out, err := ExecuteGuarded(ctx, Entry{Name: "sample_effect", Identity: "builtin:sample_effect", Risk: RiskLow, Effect: EffectReported, Tool: testTool}, `{"Arg":"private test value"}`, nil)
 			if !errors.Is(err, tc.wantErr) || strings.Join(journal.steps, ",") != tc.wantSteps {
 				t.Fatalf("outcome = %q, %v, steps %v", out, err, journal.steps)
+			}
+			if tc.beginErr != nil && tc.wantErr == ErrOperationEvidence && !errors.Is(err, tc.beginErr) {
+				t.Fatalf("operation evidence error lost its cause: %v", err)
 			}
 			if tc.wantSuppressed && !strings.Contains(out, "操作未重复执行") {
 				t.Fatalf("duplicate result = %q", out)
@@ -213,5 +227,40 @@ func TestShellOperationKeyIncludesDirectoryAndVersion(t *testing.T) {
 	entry.Version = "2"
 	if root == taskOperationKey("/workspace", entry, `{"command":"go test ./...","cwd":"."}`) {
 		t.Fatal("tool version must be part of the shell operation identity")
+	}
+}
+
+type diagnosticCodedError int
+
+func (e diagnosticCodedError) Error() string { return "database is locked" }
+func (e diagnosticCodedError) Code() int     { return int(e) }
+
+func TestOperationEvidenceDiagnosticsPreserveStageCodeAndCause(t *testing.T) {
+	cause := diagnosticCodedError(5)
+	err := NewOperationEvidenceError(OperationEvidenceRegister, "operation-1", cause)
+	if !errors.Is(err, ErrOperationEvidence) || !errors.Is(err, cause) {
+		t.Fatalf("operation evidence chain was lost: %v", err)
+	}
+	if strings.Contains(err.Error(), "database is locked") {
+		t.Fatalf("public error leaked storage text: %v", err)
+	}
+	stage, operationID, ok := OperationEvidenceDetails(fmt.Errorf("wrapped: %w", err))
+	if !ok || stage != OperationEvidenceRegister || operationID != "operation-1" {
+		t.Fatalf("details = %q, %q, %v", stage, operationID, ok)
+	}
+	core, logs := observer.New(zap.DebugLevel)
+	logToolResult(context.Background(), zap.New(core), Entry{Name: "shell_exec", Effect: EffectReported}, false, err, time.Now())
+	rows := logs.FilterMessage("tool.finished").All()
+	if len(rows) != 1 {
+		t.Fatalf("tool logs = %+v", logs.All())
+	}
+	fields := rows[0].ContextMap()
+	if fields["operation_stage"] != OperationEvidenceRegister || fields["operation_id"] != "operation-1" ||
+		fields["sqlite_code"] != int64(5) || fields["sqlite_kind"] != "sqlite_busy" ||
+		fields["cause_kind"] != "operation_evidence" || fields["root_cause_kind"] != "database_error" {
+		t.Fatalf("fields = %v", fields)
+	}
+	if !strings.Contains(fmt.Sprint(fields["error"]), "database is locked") || !strings.Contains(fmt.Sprint(fields["error_chain"]), "OperationEvidenceError") {
+		t.Fatalf("root cause diagnostics missing: %v", fields)
 	}
 }

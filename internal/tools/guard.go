@@ -260,7 +260,11 @@ func executeGuarded(ctx context.Context, e Entry, argsJSON string, preHook PreTo
 
 	if preHook != nil {
 		if err := preHook(ctx, e.Name, json.RawMessage(argsJSON)); err != nil {
-			progress.block("blocked")
+			if errors.Is(err, ErrOperationEvidence) || errors.Is(err, ErrOperationOutcome) {
+				progress.block(storage.ProgressReasonRunFailed)
+			} else {
+				progress.block("blocked")
+			}
 			if errors.Is(err, ErrOperationEvidence) || errors.Is(err, ErrOperationOutcome) {
 				return "", false, err
 			}
@@ -286,7 +290,7 @@ func executeGuarded(ctx context.Context, e Entry, argsJSON string, preHook PreTo
 		decision, err := rc.Approval.RequestWithSource(ctx, source, e.Name, json.RawMessage(argsJSON), e.Risk)
 		if err != nil {
 			if errors.Is(err, ErrOperationEvidence) || errors.Is(err, ErrConversationProgress) {
-				progress.block("unavailable")
+				progress.block(storage.ProgressReasonRunFailed)
 				return "", false, err
 			}
 			return fmt.Sprintf("[审批未完成] %v", err), false, nil
@@ -309,7 +313,7 @@ func executeGuarded(ctx context.Context, e Entry, argsJSON string, preHook PreTo
 }
 
 // InvokableRun 执行链：ExecuteGuarded（Hook→审批→执行）→ PostToolHook。
-func (g *GuardedTool) InvokableRun(ctx context.Context, argumentsInJSON string, opts ...tool.Option) (string, error) {
+func (g *GuardedTool) InvokableRun(ctx context.Context, argumentsInJSON string, _ ...tool.Option) (string, error) {
 	rc, _ := RunContextFrom(ctx)
 	if rc != nil && rc.FullAccess != nil && g.postHook != nil {
 		return "[工具调用已拒绝] 完全访问不允许运行 Hook", nil
@@ -362,10 +366,61 @@ func logToolResult(ctx context.Context, logger *zap.Logger, tool Entry, executed
 			fields = append(fields, zap.String("call_hash", fmt.Sprintf("%x", sum[:8])))
 		}
 		if err != nil {
-			fields = append(fields, zap.String("error_type", fmt.Sprintf("%T", err)))
+			fields = append(fields, toolErrorDiagnosticFields(err)...)
 		}
 		entry.Write(fields...)
 	}
+}
+
+// toolErrorDiagnosticFields 保留经敏感信息清理后的根因文本、错误链和固定诊断字段，供本地日志定位工具失败。
+func toolErrorDiagnosticFields(err error) []zap.Field {
+	fields := []zap.Field{zap.String("error_type", fmt.Sprintf("%T", err))}
+	if text := storage.DiagnosticErrorText(err); text != "" {
+		fields = append(fields, zap.String("error", text))
+	}
+	code, hasDBCode := storage.DatabaseErrorCode(err)
+	kind, rootKind := "unknown", "unknown"
+	switch {
+	case errors.Is(err, ErrOperationEvidence):
+		kind = "operation_evidence"
+	case errors.Is(err, ErrOperationOutcome):
+		kind = "operation_outcome"
+	case errors.Is(err, ErrConversationProgress):
+		kind = "conversation_progress"
+	case errors.Is(err, ErrProgressCallUnavailable):
+		kind = "progress_call_unavailable"
+	case errors.Is(err, storage.ErrTaskConflict):
+		kind = "task_state_conflict"
+	case errors.Is(err, context.Canceled):
+		kind = "cancelled"
+	case errors.Is(err, context.DeadlineExceeded):
+		kind = "deadline"
+	case hasDBCode:
+		kind = "database_error"
+	}
+	switch {
+	case errors.Is(err, storage.ErrTaskConflict):
+		rootKind = "task_state_conflict"
+	case hasDBCode:
+		rootKind = "database_error"
+	case errors.Is(err, context.Canceled):
+		rootKind = "cancelled"
+	case errors.Is(err, context.DeadlineExceeded):
+		rootKind = "deadline"
+	}
+	if stage, operationID, ok := OperationEvidenceDetails(err); ok {
+		fields = append(fields, zap.String("operation_stage", stage))
+		if operationID != "" {
+			fields = append(fields, zap.String("operation_id", operationID))
+		}
+	}
+	if expected, actual, ok := storage.TaskConflictDetails(err); ok {
+		fields = append(fields, zap.Int64("task_expected_revision", expected), zap.Int64("task_actual_revision", actual))
+	}
+	if hasDBCode {
+		fields = append(fields, zap.Int("sqlite_code", code), zap.String("sqlite_kind", storage.DatabaseErrorKind(code)))
+	}
+	return append(fields, zap.Strings("error_chain", storage.DiagnosticErrorChain(err, 6)), zap.String("cause_kind", kind), zap.String("root_cause_kind", rootKind))
 }
 
 func fatalToolError(err error) bool {

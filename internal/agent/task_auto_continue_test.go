@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"runtime"
+	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -16,6 +17,7 @@ import (
 	"walle-agent/internal/tools"
 	"walle-agent/internal/tools/builtin"
 	"walle-agent/internal/workitem"
+	"walle-agent/internal/workspace"
 
 	"github.com/cloudwego/eino/components/model"
 	"github.com/cloudwego/eino/components/tool"
@@ -57,9 +59,16 @@ type autoTaskHarness struct {
 	runRepo      *storage.RunRepo
 	bus          *eventbus.Bus
 	preset       *Preset
+	db           *storage.DB
+	registry     *tools.Registry
 }
 
 func newAutoTaskHarness(t *testing.T, factory func() func(string, string) (model.ToolCallingChatModel, error)) *autoTaskHarness {
+	t.Helper()
+	return newAutoTaskHarnessWithProgress(t, factory, false)
+}
+
+func newAutoTaskHarnessWithProgress(t *testing.T, factory func() func(string, string) (model.ToolCallingChatModel, error), conversationProgress bool) *autoTaskHarness {
 	t.Helper()
 	bus, db := newTestEnv(t)
 	conversations := storage.NewConversationRepo(db)
@@ -109,10 +118,12 @@ func newAutoTaskHarness(t *testing.T, factory func() func(string, string) (model
 	h := &autoTaskHarness{
 		conversation: conversation, taskRepo: storage.NewConversationTaskRepo(db, testTaskPolicy()), runRepo: storage.NewRunRepo(db, testTaskPolicy()), bus: bus, usage: storage.NewUsageRepo(db),
 		preset: &Preset{ID: "auto-task", Tools: []string{"TaskCreate", "TaskList", "TaskUpdate", "TaskComplete"}, PermissionMode: tools.PermAuto, MaxIterations: 3},
+		db:     db, registry: registry,
 	}
 	h.engine = NewEngine(EngineDeps{
 		Bus: bus, ConvRepo: conversations, MsgRepo: storage.NewMessageRepo(db), RunRepo: h.runRepo,
 		WorkTasks: manager, TaskRepo: h.taskRepo, ToolReg: registry, Approval: tools.NewApprovalManager(bus), ModelFactory: factory(),
+		EnableConversationProgress: conversationProgress,
 	})
 	return h
 }
@@ -671,5 +682,213 @@ func TestShellTimeoutReturnsToModelWithoutTaskReview(t *testing.T) {
 	}
 	if view.Operations[0].Status != storage.TaskOperationUnknown || view.Operations[0].ReviewRequired {
 		t.Fatalf("timeout audit = %+v", view.Operations[0])
+	}
+}
+
+func TestTaskAutoContinueStopsWhenWorkspaceToolUnavailable(t *testing.T) {
+	var factories atomic.Int32
+	m := &autoTaskModel{script: func(_ context.Context, turn int) (*schema.Message, error) {
+		switch turn {
+		case 1:
+			return autoTaskToolCall("create", "TaskCreate", `{"subject":"执行本地命令"}`), nil
+		case 2:
+			return autoTaskToolCall("shell", "shell_exec", `{}`), nil
+		default:
+			return schema.AssistantMessage("需要先绑定工作区才能执行本地命令。", nil), nil
+		}
+	}}
+	h := newAutoTaskHarness(t, func() func(string, string) (model.ToolCallingChatModel, error) {
+		return func(string, string) (model.ToolCallingChatModel, error) {
+			factories.Add(1)
+			return m, nil
+		}
+	})
+	h.engine.resolver = workspace.NewResolver(h.engine.convRepo, "")
+	h.engine.conversationProgress = true
+	shell, err := utils.InferTool("shell_exec", "workspace availability test", func(context.Context, struct{}) (string, error) {
+		return "", errors.New("unavailable shell tool was invoked")
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.engine.toolReg.Register(tools.Entry{Name: "shell_exec", Tool: shell, Risk: tools.RiskHigh, Effect: tools.EffectReported}); err != nil {
+		t.Fatal(err)
+	}
+	h.preset.Tools = append(h.preset.Tools, "shell_exec")
+
+	_, assistant, done, err := h.engine.RunWithPresetAndOptions(t.Context(), h.conversation.ID, "执行本地命令", "p::m", h.preset, RunOptions{TaskAutoContinue: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := waitAutoTaskResult(t, done)
+	if result.Err != nil || result.Status != storage.StatusDone || result.StopReason != storage.RunStopWorkspaceUnbound {
+		t.Fatalf("result = %+v", result)
+	}
+	if factories.Load() != 1 || m.turn != 3 {
+		t.Fatalf("factories=%d turns=%d", factories.Load(), m.turn)
+	}
+	runs, err := h.runRepo.ListByConversation(t.Context(), h.conversation.ID)
+	if err != nil || len(runs) != 1 || runs[0].ID != assistant.RunID {
+		t.Fatalf("runs=%+v err=%v", runs, err)
+	}
+	run, err := h.runRepo.Get(t.Context(), assistant.RunID)
+	if err != nil || run.StopReason != storage.RunStopWorkspaceUnbound {
+		t.Fatalf("run=%+v err=%v", run, err)
+	}
+	task := onlyAutoTask(t, h)
+	if task.State != storage.ConversationTaskReady || task.StopReason != storage.RunStopWorkspaceUnbound {
+		t.Fatalf("task = %+v", task)
+	}
+	view, err := h.taskRepo.GetView(t.Context(), h.conversation.ID, task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	projection := workitem.ProjectRecovery(view.Task, view.Items, view.Operations, run)
+	wantActions := []workitem.TaskAction{workitem.TaskActionBindWorkspace, workitem.TaskActionSupplement, workitem.TaskActionViewRun, workitem.TaskActionEnd}
+	if projection.Kind != workitem.RecoveryBindWorkspace || projection.PrimaryAction != workitem.TaskActionBindWorkspace || !slices.Equal(projection.AllowedActions, wantActions) {
+		t.Fatalf("projection = %+v", projection)
+	}
+	progress, err := h.engine.msgRepo.GetMessageProgress(t.Context(), h.conversation.ID, assistant.RunID, assistant.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var found bool
+	for _, part := range progress.Parts {
+		for _, call := range part.Calls {
+			if call.UpstreamID == "shell" {
+				found = true
+				if call.State != storage.ProgressCallNotExecuted || call.Reason != storage.ProgressReasonUnavailable || call.Started {
+					t.Fatalf("shell call = %+v", call)
+				}
+			}
+		}
+	}
+	if !found {
+		t.Fatal("shell call missing from progress")
+	}
+}
+
+func TestTaskAutoContinueDoesNotRetryCompletedTaskAfterFinalModelFailure(t *testing.T) {
+	var h *autoTaskHarness
+	var factories atomic.Int32
+	h = newAutoTaskHarness(t, func() func(string, string) (model.ToolCallingChatModel, error) {
+		return func(string, string) (model.ToolCallingChatModel, error) {
+			attempt := factories.Add(1)
+			return &autoTaskModel{script: func(_ context.Context, turn int) (*schema.Message, error) {
+				if attempt > 1 {
+					return schema.AssistantMessage("已完成。", nil), nil
+				}
+				switch turn {
+				case 1:
+					return autoTaskToolCall("create", "TaskCreate", `{"subject":"完成后不再重试"}`), nil
+				case 2:
+					task := onlyAutoTask(t, h)
+					view, err := h.taskRepo.GetView(context.Background(), h.conversation.ID, task.ID)
+					if err != nil || len(view.Items) != 1 {
+						t.Fatalf("items=%+v err=%v", view.Items, err)
+					}
+					return autoTaskToolCall("update", "TaskUpdate", `{"taskId":"`+view.Items[0].ID+`","status":"completed"}`), nil
+				case 3:
+					return autoTaskToolCall("complete", "TaskComplete", `{"summary":"工作已完成","evidence":"唯一工作项已完成"}`), nil
+				default:
+					return nil, errors.New("HTTP 503 Service Unavailable")
+				}
+			}}, nil
+		}
+	})
+	h.preset.MaxIterations = 5
+	_, assistant, done, err := h.engine.RunWithPresetAndOptions(t.Context(), h.conversation.ID, "完成工作", "p::m", h.preset, RunOptions{TaskAutoContinue: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := waitAutoTaskResult(t, done)
+	if result.Status != storage.StatusError || result.FailureCode != storage.RunFailureProviderServer {
+		t.Fatalf("result = %+v", result)
+	}
+	if factories.Load() != 1 {
+		t.Fatalf("completed task dispatched another model: %d", factories.Load())
+	}
+	runs, err := h.runRepo.ListByConversation(t.Context(), h.conversation.ID)
+	if err != nil || len(runs) != 1 || runs[0].ID != assistant.RunID {
+		t.Fatalf("runs=%+v err=%v", runs, err)
+	}
+	task := onlyAutoTask(t, h)
+	if task.State != storage.ConversationTaskCompleted || task.ActiveRunID != "" {
+		t.Fatalf("task after final model failure = %+v", task)
+	}
+	view, err := h.taskRepo.GetView(t.Context(), h.conversation.ID, task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := h.runRepo.Get(t.Context(), assistant.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	projection := workitem.ProjectRecovery(view.Task, view.Items, view.Operations, run)
+	if projection.Kind != workitem.RecoveryNone || projection.PrimaryAction != workitem.TaskActionViewRun {
+		t.Fatalf("completed task recovery = %+v", projection)
+	}
+}
+func TestTaskAutoContinueDoesNotRetryCompletedTaskAfterFinalToolFailure(t *testing.T) {
+	var h *autoTaskHarness
+	var factories atomic.Int32
+	h = newAutoTaskHarness(t, func() func(string, string) (model.ToolCallingChatModel, error) {
+		return func(string, string) (model.ToolCallingChatModel, error) {
+			attempt := factories.Add(1)
+			return &autoTaskModel{script: func(_ context.Context, turn int) (*schema.Message, error) {
+				if attempt > 1 {
+					return schema.AssistantMessage("已完成。", nil), nil
+				}
+				switch turn {
+				case 1:
+					return autoTaskToolCall("create", "TaskCreate", `{"subject":"完成后不再重试"}`), nil
+				case 2:
+					task := onlyAutoTask(t, h)
+					view, err := h.taskRepo.GetView(context.Background(), h.conversation.ID, task.ID)
+					if err != nil || len(view.Items) != 1 {
+						t.Fatalf("items=%+v err=%v", view.Items, err)
+					}
+					return autoTaskToolCall("update", "TaskUpdate", `{"taskId":"`+view.Items[0].ID+`","status":"completed"}`), nil
+				case 3:
+					return autoTaskToolCall("complete", "TaskComplete", `{"summary":"工作已完成","evidence":"唯一工作项已完成"}`), nil
+				case 4:
+					return autoTaskToolCall("final-failure", "missing_final_tool", `{}`), nil
+				default:
+					return nil, errors.New("compose internal error")
+				}
+			}}, nil
+		}
+	})
+	h.preset.MaxIterations = 6
+	_, assistant, done, err := h.engine.RunWithPresetAndOptions(t.Context(), h.conversation.ID, "完成工作", "p::m", h.preset, RunOptions{TaskAutoContinue: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := waitAutoTaskResult(t, done)
+	if result.Status != storage.StatusError || result.Err == nil || result.FailureCode != storage.RunFailureInternal {
+		t.Fatalf("result = %+v", result)
+	}
+	if factories.Load() != 1 {
+		t.Fatalf("completed task dispatched another model: %d", factories.Load())
+	}
+	runs, err := h.runRepo.ListByConversation(t.Context(), h.conversation.ID)
+	if err != nil || len(runs) != 1 || runs[0].ID != assistant.RunID {
+		t.Fatalf("runs=%+v err=%v", runs, err)
+	}
+	task := onlyAutoTask(t, h)
+	if task.State != storage.ConversationTaskCompleted || task.ActiveRunID != "" || task.StopReason != "" {
+		t.Fatalf("task after final tool failure = %+v", task)
+	}
+	view, err := h.taskRepo.GetView(t.Context(), h.conversation.ID, task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := h.runRepo.Get(t.Context(), assistant.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	projection := workitem.ProjectRecovery(view.Task, view.Items, view.Operations, run)
+	if projection.Kind != workitem.RecoveryNone || projection.PrimaryAction != workitem.TaskActionViewRun {
+		t.Fatalf("completed task recovery = %+v", projection)
 	}
 }

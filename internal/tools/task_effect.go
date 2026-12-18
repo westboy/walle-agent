@@ -42,6 +42,53 @@ func (e *OperationRejection) Unwrap() error { return e.Err }
 // ErrOperationEvidence stops the Run when effect evidence could not be committed.
 var ErrOperationEvidence = errors.New("无法保存操作证据，已停止本轮")
 
+// Operation evidence stages are fixed diagnostics values and never contain tool input or storage error text.
+const (
+	OperationEvidenceRegister       = "operation_register"
+	OperationEvidenceReceipt        = "operation_receipt"
+	OperationEvidenceFinish         = "operation_finish"
+	OperationEvidenceMissingReceipt = "missing_receipt"
+	OperationEvidenceFileSnapshot   = "file_snapshot"
+	OperationEvidenceFileReceipt    = "file_receipt"
+	OperationEvidenceApprovalEnter  = "approval_enter"
+	OperationEvidenceApprovalLeave  = "approval_leave"
+)
+
+// OperationEvidenceError 保留安全的公开阶段、受控操作 ID 和完整底层错误链；公开 Error 不暴露根因文本。
+type OperationEvidenceError struct {
+	stage       string
+	operationID string
+	cause       error
+}
+
+// NewOperationEvidenceError 构造可诊断的操作证据错误；公开文本只包含固定阶段和受控操作 ID，根因经错误链供本地日志清理后记录。
+func NewOperationEvidenceError(stage, operationID string, cause error) error {
+	return &OperationEvidenceError{stage: stage, operationID: operationID, cause: cause}
+}
+
+func (e *OperationEvidenceError) Error() string {
+	if e.operationID != "" {
+		return fmt.Sprintf("%v: %s（操作 %s）", ErrOperationEvidence, e.stage, e.operationID)
+	}
+	return fmt.Sprintf("%v: %s", ErrOperationEvidence, e.stage)
+}
+
+func (e *OperationEvidenceError) Unwrap() []error {
+	if e.cause == nil {
+		return []error{ErrOperationEvidence}
+	}
+	return []error{ErrOperationEvidence, e.cause}
+}
+
+// OperationEvidenceDetails 返回安全的失败阶段与操作标识，供日志关联底层存储异常。
+func OperationEvidenceDetails(err error) (stage, operationID string, ok bool) {
+	var evidence *OperationEvidenceError
+	if !errors.As(err, &evidence) {
+		return "", "", false
+	}
+	return evidence.stage, evidence.operationID, true
+}
+
 // ErrOperationOutcome means a call may have taken effect and needs a receipt before continuing.
 var ErrOperationOutcome = errors.New("操作结果待核验，已停止本轮")
 
@@ -126,7 +173,7 @@ func invokeJournaledTool(ctx context.Context, rc *RunContext, entry Entry, args 
 		}
 		out, err := entry.Tool.InvokableRun(ctx, args)
 		if entry.Effect == EffectReported && errors.Is(err, ErrToolRejected) && !receipt.notStarted {
-			return "", true, fmt.Errorf("%w: 写前拒绝缺少可信未启动回执", ErrOperationEvidence)
+			return "", true, NewOperationEvidenceError(OperationEvidenceMissingReceipt, "", err)
 		}
 		return out, true, err
 	}
@@ -215,7 +262,10 @@ func invokeRecordedEffect(ctx context.Context, rc *RunContext, entry Entry, key,
 		return "[操作未重复执行] 已存在对应操作的业务记录。请沿用已保存的结果或在任务中核验。", false, nil
 	}
 	if err != nil || operation == nil {
-		return "", false, fmt.Errorf("%w: 操作登记失败", ErrOperationEvidence)
+		if err != nil {
+			return "", false, NewOperationEvidenceError(OperationEvidenceRegister, "", err)
+		}
+		return "", false, NewOperationEvidenceError(OperationEvidenceRegister, "", nil)
 	}
 	if progress != nil {
 		progress.operationID = operation.ID
@@ -231,7 +281,7 @@ func invokeRecordedEffect(ctx context.Context, rc *RunContext, entry Entry, key,
 	}
 	evidence, err := json.Marshal(receipt.evidence)
 	if err != nil {
-		return "", true, fmt.Errorf("%w: 操作回执无效", ErrOperationEvidence)
+		return "", true, NewOperationEvidenceError(OperationEvidenceReceipt, operation.ID, err)
 	}
 	finishCtx := rc.OperationFinishContext
 	if finishCtx == nil {
@@ -249,12 +299,12 @@ func invokeRecordedEffect(ctx context.Context, rc *RunContext, entry Entry, key,
 		Status: receipt.status, Evidence: string(evidence), NotStarted: notStarted, TargetPath: targetPath,
 	}); err != nil {
 		progress.recordReceipt(storage.TaskOperationUnknown, operation.ID)
-		return "", true, fmt.Errorf("%w: 操作结果保存失败", ErrOperationOutcome)
+		return "", true, fmt.Errorf("%w: 操作结果保存失败: %w", ErrOperationOutcome, err)
 	}
 	progress.recordReceipt(receipt.status, operation.ID)
 	if errors.Is(callErr, ErrToolRejected) {
 		if entry.Effect != EffectReported || !notStarted {
-			return "", true, fmt.Errorf("%w: 写前拒绝缺少可信未启动回执", ErrOperationEvidence)
+			return "", true, NewOperationEvidenceError(OperationEvidenceMissingReceipt, operation.ID, callErr)
 		}
 		return out, true, &OperationRejection{OperationID: operation.ID, ResultRevision: revision, Err: callErr}
 	}

@@ -78,6 +78,11 @@ export const useConversationTasksStore = defineStore('conversationTasks', () => 
     const taskId = payload?.taskId
     const revision = payload?.revision
     if (!conversationId || typeof taskId !== 'string' || !taskId || !Number.isSafeInteger(revision) || revision < 1) return
+    if (payload?.finalizationPending) {
+      lastChanged.value = event
+      if (Object.hasOwn(lists.value, conversationId) || loading.value[conversationId]) void refresh(conversationId)
+      return
+    }
     let revisions = updates.get(conversationId)
     if (!revisions) updates.set(conversationId, revisions = new Map())
     const storedRevision = lists.value[conversationId]?.find((task) => task.id === taskId)?.revision ?? 0
@@ -162,9 +167,17 @@ export const useConversationTasksStore = defineStore('conversationTasks', () => 
     }
   }
 
+  async function retryFinalization(task: ConversationTaskDTO): Promise<void> {
+    try {
+      applyTask(await ChatService.RetryTaskFinalization(task.conversationId, task.id, task.revision))
+    } finally {
+      void refresh(task.conversationId)
+    }
+  }
+
   return {
     lists, selectedByConversation, loading, errors, resumeTarget, lastChanged, overviewRequest, starting,
     select, refresh, applyChanged, currentRevision, requestResume, clearResume, markStarting, clearStarting,
-    requestId, finishRequest, openOverview, resolveOperation, end, recheckWorkspace,
+    requestId, finishRequest, openOverview, resolveOperation, end, recheckWorkspace, retryFinalization,
   }
 })

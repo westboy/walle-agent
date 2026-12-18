@@ -40,17 +40,19 @@ const (
 type RunStopReason string
 
 const (
-	RunStopIterationLimit       RunStopReason = "iteration_limit"
-	RunStopNoProgress           RunStopReason = "no_progress"
-	RunStopTemporaryFailure     RunStopReason = "temporary_failure"
-	RunStopUserCancelled        RunStopReason = "user_cancelled"
-	RunStopInterrupted          RunStopReason = "interrupted"
-	RunStopScopeChanged         RunStopReason = "scope_changed"
-	RunStopWriteConflict        RunStopReason = "write_conflict"
-	RunStopUnknownEffect        RunStopReason = "unknown_effect"
-	RunStopBudgetExhausted      RunStopReason = "budget_exhausted"
-	RunStopAuthorizationExpired RunStopReason = "authorization_expired"
-	RunStopAuthorizationRevoked RunStopReason = "authorization_revoked"
+	RunStopIterationLimit        RunStopReason = "iteration_limit"
+	RunStopNoProgress            RunStopReason = "no_progress"
+	RunStopTemporaryFailure      RunStopReason = "temporary_failure"
+	RunStopWorkspaceUnbound      RunStopReason = "workspace_unbound"
+	RunStopCapabilityUnavailable RunStopReason = "capability_unavailable"
+	RunStopUserCancelled         RunStopReason = "user_cancelled"
+	RunStopInterrupted           RunStopReason = "interrupted"
+	RunStopScopeChanged          RunStopReason = "scope_changed"
+	RunStopWriteConflict         RunStopReason = "write_conflict"
+	RunStopUnknownEffect         RunStopReason = "unknown_effect"
+	RunStopBudgetExhausted       RunStopReason = "budget_exhausted"
+	RunStopAuthorizationExpired  RunStopReason = "authorization_expired"
+	RunStopAuthorizationRevoked  RunStopReason = "authorization_revoked"
 )
 
 var (
@@ -59,6 +61,18 @@ var (
 	// ErrTaskNotApplicable distinguishes existing independent or legacy Run entry points.
 	ErrTaskNotApplicable = errors.New("此执行不属于可续作对话任务")
 )
+
+// TaskConflictError 保留任务修订冲突的预期值与实际值，供本地日志定位并发写入。
+type TaskConflictError struct {
+	ExpectedRevision int64
+	ActualRevision   int64
+}
+
+func (e *TaskConflictError) Error() string {
+	return fmt.Sprintf("task revision conflict: expected %d, actual %d", e.ExpectedRevision, e.ActualRevision)
+}
+
+func (e *TaskConflictError) Unwrap() error { return ErrTaskConflict }
 
 // ConversationTask describes a durable work scope owned by one conversation.
 type ConversationTask struct {

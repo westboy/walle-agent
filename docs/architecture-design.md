@@ -146,7 +146,7 @@ walle 不是聊天客户端，也不是单纯的编程工具。它的目标是�
 | `0011–0013` | 产物及版本、对比组、旧版 Run 工作项 |
 | `0016–0018` | 项目与目录模式、计划版本、Run、验证和文件与产物引用、单轮完全访问回执 |
 | `0019`、`0023–0024` | [会话任务](m7-work-items.md)、工作项历史、检查点、操作与核验、续作请求、完成证据及自动续作预算 |
-| `0020`、`0022` | [助手消息进度](conversation-progress-design.md)、工具批次和有序思考片段 |
+| `0020`、`0022`、`0040` | [助手消息进度](conversation-progress-design.md)、工具批次、有序思考片段及 Run 收尾原因 |
 | `0021` | [模型请求尝试、Run 指标和会话计量修订](conversation-observability-design.md) |
 | `0025` | [Goal 验收标准、逐项证据与判断记录](m3-autonomy.md) |
 | `0026–0027` | 目标标准的验收方式、逐项判断、证据引用与会话查询索引 |
@@ -544,3 +544,7 @@ Phase 2 的对话页由三个区域组成。项目管理、目录绑定和右侧
 - [Claude 功能总览](https://suprmind.ai/hub/claude/features/) / [Claude Desktop Skills & MCP](https://www.verdent.ai/guides/claude-desktop-skills)
 - [Cherry Studio 功能](https://cherrystudiocn.app/features/) / [工具与知识库文档](https://cherryai.com.cn/docs/zh-cn/advanced-basic/agent-workspace/tools-knowledge-skills-mcp/)
 - [Codex DevDay 2026 更新](https://apifox.com/apiskills/codex-devday-2026-updates/) / [云端 vs 本地架构对比](https://jangwook.net/zh/blog/zh/openai-codex-api-release-vs-claude-code-comparison-may-2026/) / [客户端工作流](https://cloud.tencent.com/developer/article/2689134)
+
+## 附录 C：操作键迁移修复
+
+[0042](../internal/storage/migrations/0042_task_operation_attempt_identity.sql) 将旧库残留的 `(task_id, operation_key)` 唯一索引替换为普通索引。操作键用于关联同一逻辑操作的多次尝试；只有仍在 `pending` 的等价操作需要阻止并发重复启动，已结算结果允许模型驱动新尝试。高风险重试仍通过唯一的 `retry_of` 关联消费一次性授权。

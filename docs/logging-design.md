@@ -2,10 +2,10 @@
 
 > 2026-12-15 · P0 日志主链路、P1 模块迁移与级别控制已接入。规范见[工程契约](../.rule/engineering-contract.md) §4.3、§5.3、§7、§10。
 
-**定位一次失败**　展开“技术详情”，点击“复制诊断信息”。从“设置 → 日志与诊断 → 打开日志目录”进入系统文件管理器。用完整 `run_id` 搜索 `walle.log` 或解压后的历史归档。先看 `run.failed` 或 `run.persistence_failed`，再看 `observed_at`、`cause_kind` 和调用栈。默认使用本地时间与文本格式。旧版本未写入的日志无法追补。
+**定位一次失败**　展开“技术详情”，点击“复制诊断信息”。从“设置 → 日志与诊断 → 打开日志目录”进入系统文件管理器。用完整 `run_id` 搜索 `walle.log` 或解压后的历史归档。先看 `run.failed` 或 `run.persistence_failed`，再看 `observed_at`、`cause_kind`、脱敏后的根因错误文本和调用栈。默认使用本地时间与文本格式。旧版本未写入的日志无法追补。
 
 - [日志装配](../internal/app/logging.go)与[文件滚动](../internal/app/log_file.go)归应用实例管理。
-- [Run 诊断](../internal/agent/run_logging.go)记录错误链的类型、受控原因和接收异常处的调用栈。
+- [Run 诊断](../internal/agent/run_logging.go)记录经敏感信息清理后的根因错误文本、错误链类型、受控原因和接收异常处的调用栈。
 - [技术详情](../frontend/src/components/RunDiagnostics.vue)仅展示允许公开的错误码、阶段和诊断编号。
 
 ## 1. 一次失败要留下什么
@@ -33,7 +33,7 @@
 |---|---|---|
 | 业务记录 | 发生了什么，能否继续，花费多少 | `runs`、任务、消息、证据和请求计量由现有 Repo 管理。日志写入结果不参与事务或决策 |
 | 诊断轨迹 | 回看一次执行中已记录的事件 | [Recorder](../internal/trajectory/recorder.go) 订阅 `chat:event`，沿用 `trajectory.enabled`、`OmitDiagnostics` 与现有保留策略 |
-| 应用日志 | 在哪里失败，如何关联同一执行 | Zap 输出受限的结构化字段。直接在执行边界记录，不转存事件流，不依赖前端订阅 |
+| 应用日志 | 在哪里失败，如何关联同一执行 | Zap 输出经敏感信息清理的结构化字段。直接在执行边界记录，不转存事件流，不依赖前端订阅 |
 
 关闭轨迹后仍可记录最小运行故障信息。关闭应用文件日志、删除归档、事件丢失均不改变业务查询。完全访问场景另按 §4.3 收紧。
 
@@ -79,7 +79,7 @@ flowchart LR
 | 业务关联 | 有可靠来源才附 `conversation_task_id`、`plan_id`、`plan_version`、`goal_id`。子执行用 `parent_run_id`，续作用 `continuation_of_run_id`，两者不混用 |
 | 模型请求 | [已有计量边界](../internal/provider/usage_transport.go) 的 `logical_request_id`、`request_id`、`purpose`。重试重新派发使用新请求 ID。按程序内置模板识别 `model`，自定义值记作 `custom`，不记录端点和自定义供应商标识 |
 | 工具 | 当前 Run 下的 `call_hash`（调用 ID 的 SHA-256 前 8 字节）、受控内置工具名、`effect`、`outcome`、`elapsed_ms`。依据[工具守卫](../internal/tools/guard.go)的实际执行结果 |
-| 故障 | `failure_phase`、`failure_code`、`stop_reason` 复用最终业务值。新增日志专用 `observed_at` 表示代码观察点，`error_type`、`cause_kind`、`stack` 提供诊断。缺失字段省略 |
+| 故障 | `failure_phase`、`failure_code`、`stop_reason` 复用最终业务值。新增日志专用 `observed_at` 表示代码观察点，`error_type`、`cause_kind`、`stack` 与脱敏后的 `error` 提供诊断。操作证据失败附 `operation_stage` 与存在时的 `operation_id`；SQLite 异常附 `sqlite_code` 和固定的 `sqlite_kind`。缺失字段省略 |
 
 通过 [UsageObservation](../internal/agent/usage_observation.go) 的已提交回调关联真实请求，区分登记、派发和回执，不能将一次回调计为一次调用。Provider 无需感知会话类型。模型重试沿用 Run ID，实际派发时换请求 ID。自动续作换 Run ID，沿用会话任务 ID。
 
@@ -89,7 +89,7 @@ flowchart LR
 |---|---|---|
 | `app.started`、`app.stopping` | INFO | App 组装成功、停止接单时。初始化失败用 `app.start_failed`，ERROR |
 | `run.started` | INFO | 已认领并真正进入执行后。幂等回读不重复记录 |
-| `model.attempt`、`eino.component_error` | DEBUG | 实际请求的状态变化、可识别组件的错误观察。只保留元数据 |
+| `model.attempt`、`eino.component_error` | DEBUG | 实际请求的状态变化、可识别组件的错误观察。保留元数据与脱敏后的根因错误文本 |
 | `model.retry`、`model.failover` | WARN | 已决定重试或切换时，复用[重试](../internal/agent/model_retry.go)与[故障转移](../internal/agent/failover.go)逻辑 |
 | `tool.finished` | DEBUG / WARN | 普通完成或用户拒绝用 DEBUG，可恢复的工具错误用 WARN。致命错误由 Run 统一记录堆栈 |
 | `tool.unknown` | WARN | Eino 将未知调用作为未执行回执交给模型时记录。包含 `reason=unknown_tool`、`action=return_to_model`。可确定时附批次大小 `batch_size` 和从 1 开始的序号 `tool_index`。不记录原名和参数，完全访问模式不输出组件明细 |
@@ -106,9 +106,9 @@ flowchart LR
 ### 4.1 保留观察点和错误链
 
 1. **在发现错误的分支标记位置。** `ev.Err` 对应 `adk.event`，`MessageStream.Recv()` 非 EOF 错误对应 `model.stream.recv`。当前循环也会把进度提交和正文写入错误存入 `streamErr`，要在赋值处分别标记 `progress.commit`、`message.flush`，不能在最后一个 `if streamErr != nil` 统一认定为网络问题。
-2. **将观察点随错误传入现有失败出口。** 通过内部 `fail` 回调传递位置参数。错误对象继续传递，补充上下文用 `%w`，用 `errors.Is/As` 识别超时、取消、已有分类或底层类型。保留安全的异常类别和封装链类型，未知时标为 `unknown`，不解析 Eino 报错文本猜测节点。
+2. **将观察点随错误传入现有失败出口。** 通过内部 `fail` 回调传递位置参数。错误对象继续传递，补充上下文用 `%w`，用 `errors.Is/As` 识别超时、取消、已有分类或底层类型。保留脱敏后的根因错误文本、异常类别和封装链类型，未知时标为 `unknown`，不解析 Eino 报错文本猜测节点。
 3. **让最终业务值决定输出。** 在 `fail`、`cancelRun`、`persistenceFailure` 与成功路径共用的 Run 作用域内收集摘要，记录前完成已有的类别改写、取消分流和提交判断。若读取模型失败后写终态也失败，主事件为 `run.persistence_failed`，`observed_at=run.finish`，用 `prior_failure_code` 和 `prior_observed_at` 保留前因。原有业务错误返回及事件时序不由日志改变。
-4. **限制回调职责。** 通过 `runner.Run(runCtx, msgs, adk.WithCallbacks(handler))` 按 Run 注册。仅在 DEBUG 观察允许的组件类别与错误类型，不保存入参、出参、节点原文或原始错误。过滤 Graph、Chain 的同源包装错误，不在回调里判定终态。无需注册全局回调、复制模型输出流或额外消费 token。[Eino 的回调说明](https://github.com/cloudwego/eino/blob/v0.9.24/callbacks/doc.go)也明确了流内错误的观察限制。
+4. **限制回调职责。** 通过 `runner.Run(runCtx, msgs, adk.WithCallbacks(handler))` 按 Run 注册。仅在 DEBUG 观察允许的组件类别与错误类型，不保存入参、出参或节点原文。错误文本进入 Logger 前必须按 §4.3 清理，不得直接输出未脱敏错误。过滤 Graph、Chain 的同源包装错误，不在回调里判定终态。无需注册全局回调、复制模型输出流或额外消费 token。[Eino 的回调说明](https://github.com/cloudwego/eino/blob/v0.9.24/callbacks/doc.go)也明确了流内错误的观察限制。
 
 ### 4.2 调用位置与故障现场
 
@@ -117,12 +117,14 @@ flowchart LR
 - [Zap 的自动堆栈](https://pkg.go.dev/go.uber.org/zap#AddStacktrace)取自记录日志时的调用栈。首期关闭通用自动堆栈，避免覆盖观察点、重复输出和泄露构建机路径。当前标记 `stack_kind=observer`，仅记录接收处的帧。跨 goroutine 无法从接收端补出发送端调用栈。
 - 不添加逐函数 `recover`。已有框架捕获的 panic 按相同规则提取安全帧，禁止直接输出 panic 值、整段 `debug.Stack()` 或所有 goroutine。进程级崩溃转储另行设计。
 
-为避免只得到 `*fmt.wrapError`，按可判定的原因附加少量诊断字段。例如 `errors.Is(err, io.ErrUnexpectedEOF)` 可记 `cause_kind=unexpected_eof`，可识别的 JSON 语法错误可记 `cause_kind=json_syntax` 和字节偏移，可识别的数据库错误仅记数值码。错误链仅保留最多 6 个类型名，兼容 `errors.Join`。[provider.StatusCode](../internal/provider/errors.go) 从 Eino OpenAI 适配器的 `APIError.HTTPStatusCode` 或实现 `StatusCode()` 的错误提取状态。只有 400–599 进入错误日志，无法判定时不记录默认值。以上诊断字段均不参与业务分类。
+为避免只得到 `*fmt.wrapError`，按可判定的原因附加少量诊断字段，并记录经敏感信息清理后的底层错误文本。例如 `errors.Is(err, io.ErrUnexpectedEOF)` 可记 `cause_kind=unexpected_eof`，可识别的 JSON 语法错误可记 `cause_kind=json_syntax` 和字节偏移，可识别的数据库异常除数值码外保留脱敏后的根因文本。错误链类型仅保留最多 6 个，兼容 `errors.Join`；错误文本必须保留最接近根因的信息，不能被外层包装类型替代。[provider.StatusCode](../internal/provider/errors.go) 从 Eino OpenAI 适配器的 `APIError.HTTPStatusCode` 或实现 `StatusCode()` 的错误提取状态。只有 400–599 进入错误日志，无法判定时不记录默认值。以上诊断字段均不参与业务分类。
+
+操作证据错误额外保留固定阶段（如 `operation_register`、`operation_finish`）和受控操作 ID；SQLite 主错误码映射为 `sqlite_busy`、`sqlite_constraint` 等固定类别。这些字段与 `cause_kind` 独立提取，因此 `cause_kind=operation_evidence` 不会遮住底层 `sqlite_code`。工具结束日志与组件观察日志也记录同一组经清理的字段和根因错误文本，避免 Eino 包装后只剩 `*fmt.wrapErrors`。
 
 默认控制台的输出示例。执行事件使用短文案，异常帧独立成行。
 
 ```text
-2026-12-15 07:55:58.875 ERROR [agent] agent/engine.go:1139 执行失败 run=d2bbe058 elapsed=14ms failure_code=internal observed_at=adk.event http_status=422 error_chain=*compose.internalError -> *openai.APIError
+2026-12-15 07:55:58.875 ERROR [agent] agent/engine.go:1139 执行失败 run=d2bbe058 elapsed=14ms failure_code=internal observed_at=adk.event http_status=422 error="upstream request rejected: status 422" error_chain=*compose.internalError -> *openai.APIError
     at agent.(*Engine).runADK.func8 engine.go:1139
     at agent.(*runStream).consume run_stream.go:176
 ```
@@ -130,23 +132,23 @@ flowchart LR
 下面是启用 `WALLE_LOG_FORMAT=json` 后的一条文件记录示例，标识和行号均为演示值。
 
 ```json
-{"schema_version":1,"ts":"2026-12-14T10:39:00.132Z","level":"error","logger":"agent","event":"run.failed","caller":"agent/engine.go:1100","run_id":"r-demo-02","conversation_id":"c-demo","message_id":"m-demo-02","source":"chat","failure_phase":"run_error","failure_code":"internal","stop_reason":"temporary_failure","observed_at":"model.stream.recv","error_type":"*fmt.wrapError","cause_kind":"unknown","elapsed_ms":32018,"stack_kind":"observer","stack":["agent.(*runStream).consume agent/run_stream.go:206","agent.(*Engine).runADK agent/engine.go:1274"]}
+{"schema_version":1,"ts":"2026-12-14T10:39:00.132Z","level":"error","logger":"agent","event":"run.failed","caller":"agent/engine.go:1100","run_id":"r-demo-02","conversation_id":"c-demo","message_id":"m-demo-02","source":"chat","failure_phase":"run_error","failure_code":"internal","stop_reason":"temporary_failure","observed_at":"model.stream.recv","error":"stream read failed: unexpected EOF","error_type":"*fmt.wrapError","cause_kind":"unexpected_eof","elapsed_ms":32018,"stack_kind":"observer","stack":["agent.(*runStream).consume agent/run_stream.go:206","agent.(*Engine).runADK agent/engine.go:1274"]}
 ```
 
 ### 4.3 敏感数据与诊断开关
 
-字段在进入 Logger 之前按来源选择。文件与控制台共用同一份安全字段，DEBUG 也不能扩大数据范围。
+字段在进入 Logger 之前按来源选择。文件与控制台共用同一份经敏感信息清理的字段，DEBUG 不得绕过清理或扩大完全访问限制。
 
 | 允许 | 排除或替代 |
 |---|---|
 | 固定事件名、代码定义的枚举、布尔值、耗时、受控生成的业务 ID | 用户输入、会话标题、消息、提示词、思考内容、模型响应、附件名与正文 |
-| 已知错误类型、允许的哨兵类别、确定的 HTTP 状态码 | 原始 `err.Error()`、`zap.Error(err)`、`zap.Any` 序列化整个对象、请求头、密钥、URL 和响应体 |
-| 内置模型与工具的受控标识、受控源码位置 | 自定义模型或工具名、外部调用 ID 等自由文本默认省略或用固定类别。工作区、主目录、绝对路径、命令、参数和工具输出均排除 |
+| 已知错误类型、允许的哨兵类别、确定的 HTTP/SQLite 状态码、脱敏后的根因错误文本和错误链 | 未清理的 `err.Error()`、直接使用 `zap.Error(err)` 记录原始错误、`zap.Any` 序列化整个对象、请求头、密钥、URL 和响应体 |
+| 内置模型与工具的受控标识、受控源码位置 | 自定义模型或工具名、外部调用 ID 等自由文本默认省略或用固定类别。工作区、主目录、绝对路径、命令、参数和工具输出均排除；错误文本中包含这些内容时必须先脱敏、截断或替换为固定类别 |
 | 普通 Run 的脱敏诊断 | 单轮完全访问仅保留公共字段、Run ID、终态分类和耗时，禁用组件明细、调用栈与宿主信息。策略在创建 Run Logger 时确定并传递给所有相关出口 |
 
-`OmitDiagnostics` 是进程内轨迹标志。文件日志不订阅原始事件，也不借用 DEBUG 绕过完全访问限制。[单轮完全访问设计](full-access-design.md)中的授权回执和撤回证据仍由原路径记录。数据目录占用等错误按工程契约 §5.3 向本机用户显示实际目录，应用日志只记错误类别。
+`OmitDiagnostics` 是进程内轨迹标志。文件日志不订阅原始事件，也不借用 DEBUG 绕过完全访问限制。[单轮完全访问设计](full-access-design.md)中的授权回执和撤回证据仍由原路径记录。数据目录占用等错误按工程契约 §5.3 向本机用户显示实际目录，应用日志记录脱敏后的根因文本，但不记录实际目录。
 
-已有的 Recorder 会序列化通过筛选的事件载荷。Zap 的字段限制不会自动保护这些数据。先逐一检查 `EventError`、模型重试与工具失败的载荷，在事件生成处提供安全摘要，保留原有事件字段和业务语义。不要将日志字段、堆栈或原始错误链再塞进 `run_events`。
+已有的 Recorder 会序列化通过筛选的事件载荷。Zap 的字段限制不会自动保护这些数据。先逐一检查 `EventError`、模型重试与工具失败的载荷，在事件生成处提供安全摘要，保留原有事件字段和业务语义。不要将日志字段、堆栈或脱敏错误文本再塞进 `run_events`。
 
 ## 5. 文件输出和应用生命周期
 
@@ -165,7 +167,7 @@ flowchart LR
 
 Eino 的组件错误在发生时检查当前级别，支持长任务中途启用 DEBUG。完全访问保持原有最小记录范围。已过滤的历史事件不会补写。
 
-[文本输出](../internal/app/log_text.go)复用 [Zap ConsoleEncoder](https://github.com/uber-go/zap/blob/v1.27.0/zapcore/console_encoder.go) 处理表头，在文本分支单独格式化附加字段。控制台把 Run ID 和请求 ID 缩为前八位有效字符，不重复会话、消息和逻辑请求标识。仅在可交互终端开启 DEBUG 时着色，非空 `NO_COLOR` 或 `TERM=dumb` 可禁用。文件及重定向输出无颜色码。业务层继续使用固定事件名与安全字段。
+[文本输出](../internal/app/log_text.go)复用 [Zap ConsoleEncoder](https://github.com/uber-go/zap/blob/v1.27.0/zapcore/console_encoder.go) 处理表头，在文本分支单独格式化附加字段。控制台把 Run ID 和请求 ID 缩为前八位有效字符，不重复会话、消息和逻辑请求标识。仅在可交互终端开启 DEBUG 时着色，非空 `NO_COLOR` 或 `TERM=dumb` 可禁用。文件及重定向输出无颜色码。业务层继续使用固定事件名与经敏感信息清理的字段。
 
 切换文件格式时，写入器按既有日志首字节识别格式，非空且不同才先执行一次普通轮转。旧版逐行 JSON 在首次切到默认文本时也会归档。归档文件名仍使用 UTC，数量和保留策略不变。
 
@@ -173,7 +175,7 @@ Eino 的组件错误在发生时检查当前级别，支持长任务中途启用
 
 **启动。** [storage.Open](../internal/storage/db.go) 先取得独占锁，执行 SQLite 初始化和迁移。创建 `logs` 目录的职责已从 `openSQLite` 移到 [app.New](../internal/app/app.go) 的 `storage.Open()` 成功之后、`recoverInterrupted` 之前。之前的错误由入口接收，按现有 CLI 错误或桌面启动对话框展示。未持锁的进程不创建、轮转或清理日志文件。
 
-**运行。** 应用实例持有一个文件写入器，子 Logger 共享。首期使用同步低频写入，不在逐 token、SQLite 写事务或持有业务锁时做文件 I/O。文件不可用时保留安全的 stderr 输出，给当前进程记录一次降级状态。Zap 自身的 `ErrorOutput` 只触发固定的降级提示，避免递归记录和输出原始文件错误。日志失败不重试模型、不改变 Run 结果。同步压缩可能受慢盘影响，需通过大文件与长任务测量评估延迟。
+**运行。** 应用实例持有一个文件写入器，子 Logger 共享。首期使用同步低频写入，不在逐 token、SQLite 写事务或持有业务锁时做文件 I/O。文件不可用时保留经清理的 stderr 输出，给当前进程记录一次降级状态。Zap 自身的 `ErrorOutput` 只触发固定的降级提示，避免递归记录；文件错误进入日志前须按 §4.3 脱敏。日志失败不重试模型、不改变 Run 结果。同步压缩可能受慢盘影响，需通过大文件与长任务测量评估延迟。
 
 **停机。** 使用现有 `App.runShutdown`。先停止接单、取消并等待执行者，排空轨迹和事件桥。最后一条停机日志之后，在文件出口内串行完成停止接收、等待已进入的写入、`Sync`、`Close` 和归档收尾，再调用 `db.Close()` 关闭 SQLite 并释放目录锁。迟到的 Logger 引用不能重新打开文件。初始化中途失败也走同一关闭路径。外层 `Shutdown(ctx)` 等待超时只结束等待，资源继续归实际收尾者持有。已解锁后的错误仅走入口呈现。
 
@@ -213,7 +215,7 @@ Eino 的组件错误在发生时检查当前级别，支持长任务中途启用
 - 复用[系统文件管理器启动逻辑](../internal/services/file_service_open.go)，按平台打开资源管理器、Finder 或默认文件管理器。操作受应用停机门控约束。
 - 文件输出关闭时，已有的日志目录仍可打开。查看文件和解压历史归档由本机工具完成。应用不向前端提供日志文件内容，不改变日志保留策略。
 
-**排查顺序**　按完整 `run_id` 查找活动文件和归档中的终态记录。先看 `observed_at` 和 `cause_kind`，再看同一执行的模型切换、请求或工具事件。若为 `run.persistence_failed`，先核对终态是否已写入。没有日志时用已授权的 Run 详情与业务记录核实，不自动重放操作。
+**排查顺序**　按完整 `run_id` 查找活动文件和归档中的终态记录。先看 `observed_at`、`cause_kind` 和脱敏后的根因错误文本，再看同一执行的模型切换、请求或工具事件。若为 `run.persistence_failed`，先核对终态是否已写入。没有日志时用已授权的 Run 详情与业务记录核实，不自动重放操作。
 
 ## 7. 实施顺序与回退
 
@@ -223,7 +225,7 @@ Eino 的组件错误在发生时检查当前级别，支持长任务中途启用
 | P0.2 统一入口 | `internal/app` 装配 Zap，接入 GUI 与 CLI。把日志目录创建移出 SQLite 初始化。验证 §5.3 后再启用文件输出 | 单进程持锁，失败可降级，CLI stdout 不受污染 |
 | P0.3 Run 诊断 | 改造 `engine.go`、`run_stream.go`、模型重试和工具守卫，按 Run 接入 Eino，统一失败摘要和异常栈 | 同一失败一条终态记录，可区分来源，用户中止无噪声 |
 | P0.4 技术详情 | 消息错误安全投影、终态展示和复制诊断编号，覆盖历史会话 | 原生窗口中可由编号定位相应脱敏记录 |
-| P1 模块迁移 | 分批迁移 App、存储、任务、Goal、Plan、事件总线、轨迹、MCP、远程、RAG 等剩余日志。清理路径、标题、动态工具名和裸错误。接入本地级别控制 | 按模块核查输出，保留必要的启动及 CLI 提示。框架日志仅在能安全映射时接入 |
+| P1 模块迁移 | 分批迁移 App、存储、任务、Goal、Plan、事件总线、轨迹、MCP、远程、RAG 等剩余日志。清理路径、标题、动态工具名并脱敏裸错误。接入本地级别控制 | 按模块核查输出，保留必要的启动及 CLI 提示。框架日志仅在能安全映射时接入 |
 
 基线中 `main.go`、`cmd` 和 `internal` 的非测试 Go 文件共有 49 处 `log.Printf`，分布于 20 个文件。P1 处理了剩余 24 处直接调用和远程模块的 8 处间接调用。生产代码不再使用标准库 `log.Printf`。启动失败的本机用户提示和 CLI 命令输出保持独立，不将第三方 SDK 或框架的日志整段转存。
 
@@ -247,7 +249,7 @@ Eino 的组件错误在发生时检查当前级别，支持长任务中途启用
 
 ### 8.2 实施回归（2026-12-14）
 
-- [引擎测试](../internal/agent/run_logging_test.go)覆盖两种模型错误、用户取消、错误链、完全访问最小记录、收尾写入失败和前因保留。内部错误保留 `errors.Is` 能力，外部提示通过 `RunResult.PublicError` 转述。
+- [引擎测试](../internal/agent/run_logging_test.go)覆盖两种模型错误、用户取消、错误链与脱敏根因文本、完全访问最小记录、收尾写入失败和前因保留。内部错误保留 `errors.Is` 能力，外部提示通过 `RunResult.PublicError` 转述。
 - [文件测试](../internal/app/logging_test.go)在 Windows 验证 4 个并发写入者、跨归档逐行解压、100 条记录不重不漏、5 份备份和过期清理、拒绝迟到写入、关闭文件输出及目录不可用降级。
 - [CLI 集成测试](../cmd/walle/logging_test.go)分别在文本与 JSON 模式下调用模拟服务，验证回答正文、401、完整 Run ID 关联与敏感标记隔离。另用模拟的 HTTP 422 确认控制台能看到错误链和多行堆栈。[格式测试](../internal/app/logging_test.go)覆盖控制台精简、输出隔离、级别着色、格式切换和旧日志轮转。
 - [消息测试](../internal/services/chat_e2e_test.go)验证旧错误原文不会随会话重载返回，原库记录不改写。[前端测试](../frontend/src/components/MessageList.test.ts)覆盖无编号历史消息、暂停入口共存、复制完整编号和允许的错误码。复制操作使用模拟剪贴板。
@@ -263,7 +265,7 @@ Eino 的组件错误在发生时检查当前级别，支持长任务中途启用
 | 模型启动失败、流半途失败、正常 EOF、进度写入失败 | 前两者可按观察点区分，保留原有错误链，EOF 不报错，进度失败不归入模型网络异常 |
 | 取消、超时、重试、切换模型、未知操作结果 | 用户停止没有 ERROR 堆栈。重试后成功没有失败终态。实际请求归属可核实，工具无额外执行，核验入口不变 |
 | 收尾失败与并发 | 注入 `Finish` 失败时只有收尾失败记录。并发会话、对比、子智能体与续作不串号，重复请求不重复记录启动 |
-| 隐私 | 使用合成标记覆盖密钥、路径、请求头、提示词、模型错误、工具输出和附件。扫描控制台、库自身 stderr、活动文件、归档、轨迹与用户错误详情。完全访问和 DEBUG 组合下也无原文、无宿主细节 |
+| 隐私 | 使用合成标记覆盖密钥、路径、请求头、提示词、模型错误、工具输出和附件。扫描控制台、库自身 stderr、活动文件、归档、轨迹与用户错误详情。完全访问和 DEBUG 组合下也无未脱敏原文、无秘密和宿主细节；普通 Run 仍保留可定位的脱敏根因文本 |
 | 文件不可写、磁盘满、轮转、重启 | 日志失败不阻断可正常工作的数据库和 Run。旧进程停止写入后才释放目录锁，第二进程未持锁时无文件副作用，关闭超时、反复初始化与失败回滚均有覆盖 |
 | 诊断独立与界面 | 分别切换轨迹和文件日志。Windows 原生程序验证复制、重开、多轮错误和暂停恢复，CLI 验证 stdout 和退出码。业务用量、进度、证据和恢复资格相同 |
 | 资源与性能 | 同一模拟长流对比关闭日志、INFO、DEBUG，记录首响应、总耗时、分配量及文件增长。日志量随调用和终态增长，不随 token 数增长。验证无额外流读取和后台资源泄漏 |

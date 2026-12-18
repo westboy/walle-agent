@@ -131,7 +131,7 @@ runner := adk.NewRunner(bgCtx, adk.RunnerConfig{Agent: agent, EnableStreaming: t
 streamResult := stream.consume(runner.Run(runCtx, msgs, diagnostics.callbacks()...))
 ```
 
-[工具装配](../internal/agent/run_tools.go)只向 Eino 提供当前执行允许的工具。[引擎](../internal/agent/engine.go)通过 `ToolsNodeConfig.UnknownToolsHandler` 将未知调用关联到原请求，返回固定的“未执行”反馈供模型修正。处理器不查全局工具表，不猜测替代工具，不重新派发整个批次。其余工具仍按原顺序通过守卫、审批和操作登记。已取消的执行不继续请求模型，反复请求未知工具仍受现有迭代和预算约束。
+[工具装配](../internal/agent/run_tools.go)只向 Eino 提供当前执行允许的工具。[引擎](../internal/agent/engine.go)通过 `ToolsNodeConfig.UnknownToolsHandler` 将未知调用关联到原请求，返回固定的“未执行”反馈供模型修正。处理器只对注册元数据做安全分类，不猜测替代工具，不重新派发整个批次。未注册工具保持 `invalid_request`；已注册但被工作区、预设或权限过滤的工具记录 `unavailable`，并以 `workspace_unbound` 或 `capability_unavailable` 阻止自动续作。其余工具仍按原顺序通过守卫、审批和操作登记。ADK 在工具批次仍有未收尾调用时返回内部错误，记录为 `tool_batch_failed` 并保留底层错误链，不自动续作；操作证据登记或保存失败优先记录为 `operation_evidence`，保留底层错误链且不自动续作；计量持久化失败单独记录为 `usage_persistence`。已取消的执行不继续请求模型，反复请求未知工具仍受现有迭代和预算约束。
 
 事件翻译映射（M1 的翻译层扩展）：
 

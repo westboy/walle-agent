@@ -224,6 +224,124 @@ func TestMessageProgressFinishAtomicallySealsTailAndClassifiesOpenCalls(t *testi
 	}
 }
 
+func TestMessageProgressFinishDistinguishesUnavailableFromRunTermination(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status string
+		reason string
+	}{
+		{name: "failed", status: StatusError, reason: ProgressReasonRunFailed},
+		{name: "ended", status: StatusDone, reason: ProgressReasonRunEnded},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			f := newMessageProgressFixture(t)
+			if _, err := f.messages.RegisterProgressBatch(ctx, f.owner, RegisterProgressBatchInput{BatchID: "terminal-batch", Calls: []ProgressCallInput{
+				{ID: "unavailable-call", Name: "unknown_tool", State: ProgressCallNotExecuted, Reason: ProgressReasonUnavailable},
+				{ID: "unstarted-call", Name: "shell_exec"},
+			}}); err != nil {
+				t.Fatal(err)
+			}
+			finish := FinishRunInput{RunID: f.owner.RunID, ConversationID: f.owner.ConversationID,
+				AssistantMessageID: f.owner.MessageID, MessageStatus: tc.status}
+			if tc.status == StatusError {
+				finish.StopReason = RunStopTemporaryFailure
+				finish.FailureCode = string(RunFailureUsagePersistence)
+			}
+			if err := f.runs.Finish(ctx, finish); err != nil {
+				t.Fatal(err)
+			}
+			calls := f.snapshot(t).Parts[0].Calls
+			if len(calls) != 2 || calls[0].Reason != ProgressReasonUnavailable || calls[1].State != ProgressCallNotExecuted ||
+				calls[1].Started || calls[1].Reason != tc.reason {
+				t.Fatalf("terminal call reasons = %+v", calls)
+			}
+		})
+	}
+}
+
+func TestMessageProgressMigrationAddsTerminalReasonsWithoutLosingCalls(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	legacy, err := sql.Open("sqlite", filepath.Join(dir, "walle.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := legacy.Exec(`CREATE TABLE schema_migrations(version INTEGER PRIMARY KEY,applied_at DATETIME NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := fs.Glob(migrationsFS, "migrations/*.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		var version int
+		if _, err := fmt.Sscanf(filepath.Base(entry), "%d_", &version); err != nil {
+			t.Fatal(err)
+		}
+		if version >= 40 {
+			break
+		}
+		script, err := migrationsFS.ReadFile(entry)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := legacy.Exec(string(script)); err != nil {
+			t.Fatalf("apply legacy migration %s: %v", entry, err)
+		}
+		if _, err := legacy.Exec(`INSERT INTO schema_migrations(version,applied_at) VALUES (?,CURRENT_TIMESTAMP)`, version); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old := &DB{SQL: legacy}
+	conversation := &Conversation{Title: "迁移前工具进度"}
+	if err := NewConversationRepo(old).Create(ctx, conversation); err != nil {
+		t.Fatal(err)
+	}
+	runs := NewRunRepo(old, testTaskPolicy())
+	prepared, err := runs.Prepare(ctx, PrepareRunInput{ConversationID: conversation.ID, Content: "保留调用", ProgressVersion: ProgressVersionOrdered})
+	if err != nil {
+		t.Fatal(err)
+	}
+	messages := NewMessageRepo(old)
+	owner := ProgressOwner{ConversationID: conversation.ID, RunID: prepared.Run.ID, MessageID: prepared.AssistantMessage.ID}
+	if _, err := messages.RegisterProgressBatch(ctx, owner, RegisterProgressBatchInput{BatchID: "legacy-batch", Calls: []ProgressCallInput{
+		{ID: "legacy-call", Name: "unknown_tool", State: ProgressCallNotExecuted, Reason: ProgressReasonUnavailable},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := legacy.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("WALLE_DATA_DIR", dir)
+	upgraded, err := Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer upgraded.Close()
+	upgradedMessages := NewMessageRepo(upgraded)
+	if _, err := upgradedMessages.RegisterProgressBatch(ctx, owner, RegisterProgressBatchInput{BatchID: "terminal-batch", Calls: []ProgressCallInput{
+		{ID: "terminal-call", Name: "shell_exec"},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := NewRunRepo(upgraded, testTaskPolicy()).Finish(ctx, FinishRunInput{
+		RunID: owner.RunID, ConversationID: owner.ConversationID, AssistantMessageID: owner.MessageID,
+		MessageStatus: StatusError, StopReason: RunStopTemporaryFailure, FailureCode: string(RunFailureToolBatchFailed),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	progress, err := upgradedMessages.GetMessageProgress(ctx, owner.ConversationID, owner.RunID, owner.MessageID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(progress.Parts) != 2 || progress.Parts[0].Calls[0].Reason != ProgressReasonUnavailable ||
+		progress.Parts[1].Calls[0].Reason != ProgressReasonRunFailed {
+		t.Fatalf("migration changed progress semantics: %+v", progress)
+	}
+}
+
 func TestMessageProgressRecoversAsOneFinalSnapshotWithoutDiagnostics(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()

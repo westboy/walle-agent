@@ -33,6 +33,8 @@ const (
 	ProgressReasonFailed               = "failed"
 	ProgressReasonUnknown              = "unknown"
 	ProgressReasonUnavailable          = "unavailable"
+	ProgressReasonRunFailed            = "run_failed"
+	ProgressReasonRunEnded             = "run_ended"
 )
 
 // ErrProgressConflict means an update disagreed with the stored position or call state.
@@ -187,7 +189,8 @@ func safeProgressTraceID(value string) bool {
 func validProgressReason(value string) bool {
 	switch value {
 	case "", ProgressReasonDenied, ProgressReasonBlocked, ProgressReasonInvalidRequest, ProgressReasonCancelledBeforeStart,
-		ProgressReasonInterrupted, ProgressReasonFailed, ProgressReasonUnknown, ProgressReasonUnavailable:
+		ProgressReasonInterrupted, ProgressReasonFailed, ProgressReasonUnknown, ProgressReasonUnavailable,
+		ProgressReasonRunFailed, ProgressReasonRunEnded:
 		return true
 	default:
 		return false

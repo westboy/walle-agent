@@ -19,6 +19,7 @@ func TestClassifyErrorUsesStableRecoveryCategories(t *testing.T) {
 		{name: "network", message: "dial tcp connection reset by peer", code: ErrorNetwork, retryable: true},
 		{name: "server", message: "HTTP 503 Service Unavailable", code: ErrorServer, retryable: true},
 		{name: "invalid request", message: "HTTP 400 invalid parameter", code: ErrorInvalidRequest},
+		{name: "unprocessable entity", message: "HTTP 422 Unprocessable Entity", code: ErrorInvalidRequest},
 		{name: "missing model", message: "HTTP 404 model not found", code: ErrorModelNotFound},
 	}
 	for _, test := range tests {

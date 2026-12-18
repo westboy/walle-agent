@@ -10,32 +10,37 @@ import (
 type RecoveryKind string
 
 const (
-	RecoveryNone             RecoveryKind = "none"
-	RecoveryActive           RecoveryKind = "active"
-	RecoveryContinueWork     RecoveryKind = "continue_work"
-	RecoveryFinishResult     RecoveryKind = "finish_result"
-	RecoveryReviewOperations RecoveryKind = "review_operations"
-	RecoveryRecheckWorkspace RecoveryKind = "recheck_workspace"
-	RecoveryFixConfiguration RecoveryKind = "fix_configuration"
-	RecoveryRetryLater       RecoveryKind = "retry_later"
-	RecoveryAwaitPlan        RecoveryKind = "await_plan"
-	RecoveryAwaitAcceptance  RecoveryKind = "await_acceptance"
-	RecoveryViewGoal         RecoveryKind = "view_goal"
+	RecoveryNone              RecoveryKind = "none"
+	RecoveryActive            RecoveryKind = "active"
+	RecoveryContinueWork      RecoveryKind = "continue_work"
+	RecoveryFinishResult      RecoveryKind = "finish_result"
+	RecoveryReviewOperations  RecoveryKind = "review_operations"
+	RecoveryRecheckWorkspace  RecoveryKind = "recheck_workspace"
+	RecoveryFixConfiguration  RecoveryKind = "fix_configuration"
+	RecoveryBindWorkspace     RecoveryKind = "bind_workspace"
+	RecoveryInspectFailure    RecoveryKind = "inspect_failure"
+	RecoveryRetryFinalization RecoveryKind = "retry_finalization"
+	RecoveryRetryLater        RecoveryKind = "retry_later"
+	RecoveryAwaitPlan         RecoveryKind = "await_plan"
+	RecoveryAwaitAcceptance   RecoveryKind = "await_acceptance"
+	RecoveryViewGoal          RecoveryKind = "view_goal"
 )
 
 // TaskAction is a machine-readable action offered by the recovery projection.
 type TaskAction string
 
 const (
-	TaskActionContinue     TaskAction = "continue"
-	TaskActionSupplement   TaskAction = "supplement"
-	TaskActionReview       TaskAction = "review"
-	TaskActionRecheck      TaskAction = "recheck"
-	TaskActionViewRun      TaskAction = "view_run"
-	TaskActionViewPlan     TaskAction = "view_plan"
-	TaskActionViewGoal     TaskAction = "view_goal"
-	TaskActionOpenSettings TaskAction = "open_settings"
-	TaskActionEnd          TaskAction = "end"
+	TaskActionContinue      TaskAction = "continue"
+	TaskActionSupplement    TaskAction = "supplement"
+	TaskActionReview        TaskAction = "review"
+	TaskActionRecheck       TaskAction = "recheck"
+	TaskActionRetrySync     TaskAction = "retry_sync"
+	TaskActionBindWorkspace TaskAction = "bind_workspace"
+	TaskActionViewRun       TaskAction = "view_run"
+	TaskActionViewPlan      TaskAction = "view_plan"
+	TaskActionViewGoal      TaskAction = "view_goal"
+	TaskActionOpenSettings  TaskAction = "open_settings"
+	TaskActionEnd           TaskAction = "end"
 )
 
 // RecoveryProgress is the countable part of a task checklist.
@@ -85,6 +90,17 @@ func ProjectRecovery(task *storage.ConversationTask, items []storage.WorkItem, o
 	} else {
 		projection.ReasonCode = string(task.StopReason)
 	}
+	if lastRun != nil && lastRun.FinalizationPending {
+		code := lastRun.FinalizationFailureCode
+		if code == "" {
+			code = storage.RunFailureTerminalPersistence
+		}
+		projection.ReasonCode = string(code)
+		projection.Kind = RecoveryRetryFinalization
+		projection.PrimaryAction = TaskActionRetrySync
+		projection.AllowedActions = []TaskAction{TaskActionRetrySync, TaskActionViewRun, TaskActionEnd}
+		return projection
+	}
 	if task.ActiveRunID != "" || task.State == storage.ConversationTaskPending || task.State == storage.ConversationTaskRunning || task.State == storage.ConversationTaskWaitingApproval {
 		projection.Kind = RecoveryActive
 		projection.PrimaryAction = TaskActionViewRun
@@ -127,6 +143,20 @@ func ProjectRecovery(task *storage.ConversationTask, items []storage.WorkItem, o
 			return projection
 		}
 	}
+	if projection.ReasonCode == string(storage.RunStopWorkspaceUnbound) {
+		projection.Kind = RecoveryBindWorkspace
+		projection.PrimaryAction = TaskActionBindWorkspace
+		projection.SecondaryActions = []TaskAction{TaskActionSupplement}
+		projection.AllowedActions = []TaskAction{TaskActionBindWorkspace, TaskActionSupplement, TaskActionViewRun, TaskActionEnd}
+		return projection
+	}
+	if projection.ReasonCode == string(storage.RunStopCapabilityUnavailable) {
+		projection.Kind = RecoveryFixConfiguration
+		projection.PrimaryAction = TaskActionOpenSettings
+		projection.SecondaryActions = []TaskAction{TaskActionSupplement}
+		projection.AllowedActions = []TaskAction{TaskActionOpenSettings, TaskActionSupplement, TaskActionViewRun, TaskActionEnd}
+		return projection
+	}
 	for _, op := range operations {
 		if needsWriteDecision(op) {
 			projection.Kind = RecoveryReviewOperations
@@ -149,7 +179,7 @@ func ProjectRecovery(task *storage.ConversationTask, items []storage.WorkItem, o
 		return projection
 	}
 	switch storage.RunFailureCode(projection.ReasonCode) {
-	case storage.RunFailureProviderAuth, storage.RunFailureProviderQuota, storage.RunFailureInvalidRequest, storage.RunFailureModelNotFound:
+	case storage.RunFailureProviderAuth, storage.RunFailureProviderQuota, storage.RunFailureInvalidRequest, storage.RunFailureModelNotFound, storage.RunFailureToolFailed:
 		projection.Kind = RecoveryFixConfiguration
 		projection.PrimaryAction = TaskActionOpenSettings
 		projection.AllowedActions = []TaskAction{TaskActionOpenSettings, TaskActionViewRun, TaskActionEnd}
@@ -161,6 +191,15 @@ func ProjectRecovery(task *storage.ConversationTask, items []storage.WorkItem, o
 		switch storage.RunFailureCode(projection.ReasonCode) {
 		case storage.RunFailureProviderRateLimit, storage.RunFailureProviderTimeout, storage.RunFailureProviderNetwork, storage.RunFailureProviderServer:
 			projection.Kind = RecoveryRetryLater
+		case storage.RunFailureInternal, storage.RunFailureUsagePersistence, storage.RunFailureToolBatchFailed, storage.RunFailureOperationEvidence:
+			projection.Kind = RecoveryInspectFailure
+			projection.PrimaryAction = TaskActionViewRun
+			projection.AllowedActions = []TaskAction{TaskActionViewRun, TaskActionEnd}
+			if !hasPossibleSideEffects(operations) {
+				projection.SecondaryActions = []TaskAction{TaskActionSupplement}
+				projection.AllowedActions = []TaskAction{TaskActionViewRun, TaskActionSupplement, TaskActionEnd}
+			}
+			return projection
 		default:
 			projection.Kind = RecoveryContinueWork
 		}
@@ -169,6 +208,15 @@ func ProjectRecovery(task *storage.ConversationTask, items []storage.WorkItem, o
 	projection.SecondaryActions = []TaskAction{TaskActionSupplement}
 	projection.AllowedActions = []TaskAction{TaskActionContinue, TaskActionSupplement, TaskActionViewRun, TaskActionEnd}
 	return projection
+}
+
+func hasPossibleSideEffects(operations []storage.TaskOperation) bool {
+	for _, operation := range operations {
+		if !operation.NotStarted {
+			return true
+		}
+	}
+	return false
 }
 
 func needsWriteDecision(op storage.TaskOperation) bool {

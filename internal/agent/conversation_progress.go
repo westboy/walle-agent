@@ -62,6 +62,7 @@ type conversationProgress struct {
 	notify        func(events.ConversationProgressChangedPayload)
 	stop          context.CancelCauseFunc
 	allowed       map[string]bool
+	availability  *toolAvailability
 	texts         map[string]*progressText
 	active        *progressText
 	final         *progressText
@@ -353,14 +354,19 @@ func (p *conversationProgress) completeAssistant(ctx context.Context, message *s
 	for i, tool := range message.ToolCalls {
 		name := tool.Function.Name
 		uniqueID := tool.ID != "" && counts[tool.ID] == 1
-		valid := uniqueID && p.allowed[name] && json.Valid([]byte(tool.Function.Arguments))
-		safeName := progressToolLabel(name, p.allowed[name])
+		allowed := p.allowed[name]
+		valid := uniqueID && allowed && json.Valid([]byte(tool.Function.Arguments))
+		safeName := progressToolLabel(name, allowed)
 		call := &requestedProgressCall{name: name, batchID: batchID, id: uuid.NewString(), valid: valid}
 		if uniqueID {
 			call.index = i + 1
 		}
 		entry := storage.ProgressCallInput{ID: call.id, UpstreamID: tool.ID, Name: safeName}
-		if !valid {
+		if !uniqueID || allowed && !json.Valid([]byte(tool.Function.Arguments)) {
+			entry.State, entry.Reason = storage.ProgressCallNotExecuted, storage.ProgressReasonInvalidRequest
+		} else if !allowed && p.availability.classify(name) != "" {
+			entry.State, entry.Reason = storage.ProgressCallNotExecuted, storage.ProgressReasonUnavailable
+		} else if !allowed {
 			entry.State, entry.Reason = storage.ProgressCallNotExecuted, storage.ProgressReasonInvalidRequest
 		}
 		calls[tool.ID] = call
@@ -426,6 +432,34 @@ func (p *conversationProgress) terminalTail() *storage.ProgressTextInput {
 	if p.active != nil {
 		return pendingProgressTail(p.active, p.active.displayed.String())
 	}
+	return nil
+}
+
+// sealTerminal 先把最后一段正文提交为持久进度，再让 Run 终态事务只负责收尾状态。
+// 这样终态保存失败时，重试同步不需要在意图表中复制模型输出。
+func (p *conversationProgress) sealTerminal() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return nil
+	}
+	p.closed = true
+	p.stopTimerLocked()
+	p.stopThinkingTimerLocked()
+	var tail *storage.ProgressTextInput
+	if p.final != nil {
+		tail = pendingProgressTail(p.final, p.final.full)
+	} else if p.active != nil {
+		tail = pendingProgressTail(p.active, p.active.displayed.String())
+	}
+	if tail == nil {
+		return nil
+	}
+	commit, err := p.repo.AppendProgressText(p.finish, p.owner, *tail)
+	if err != nil {
+		return p.recordErrorLocked(err)
+	}
+	p.announce(commit, "")
 	return nil
 }
 

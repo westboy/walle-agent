@@ -283,6 +283,8 @@ function reasonLabel(reason: string): string {
     case 'cancelled_before_start': return '执行前已取消'
     case 'interrupted': return '执行已中断'
     case 'unavailable': return '工具不可用'
+    case 'run_failed': return '执行失败前未启动'
+    case 'run_ended': return '本轮结束前未启动'
     default: return ''
   }
 }

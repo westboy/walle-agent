@@ -48,7 +48,10 @@ func (r *MessageRepo) ListByConversationWithProgress(ctx context.Context, conver
 
 func listProgressConversationMessages(ctx context.Context, tx *sql.Tx, conversationID string) ([]MessageWithParts, map[string]*MessageProgress, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT m.id,m.conversation_id,m.role,m.status,m.parent_id,COALESCE(m.run_id,''),m.created_at,
-		COALESCE(p.version,0),COALESCE(p.revision,0),COALESCE(p.finalized,0),COALESCE(r.failure_code,''),
+		COALESCE(p.version,0),COALESCE(p.revision,0),COALESCE(p.finalized,0),
+		COALESCE((SELECT CASE WHEN failure_code='' THEN 'terminal_persistence' ELSE failure_code END
+			FROM run_finalizations rf WHERE rf.run_id=r.id AND rf.conversation_id=m.conversation_id),COALESCE(r.failure_code,'')),
+		EXISTS(SELECT 1 FROM run_finalizations pf WHERE pf.run_id=r.id AND pf.conversation_id=m.conversation_id),
 		COALESCE(r.source,''),COALESCE(r.plan_id,''),COALESCE(r.plan_version,0),COALESCE(r.user_message_id,''),
 		COALESCE(orun.goal_id,''),COALESCE(gr.turn,0),
 		CASE WHEN orun.source = ? AND COALESCE(gr.turn,0) > 1 THEN 1 ELSE 0 END,
@@ -79,14 +82,20 @@ func listProgressConversationMessages(ctx context.Context, tx *sql.Tx, conversat
 		var message Message
 		var failureCode, source, planID, userMessageID, goalID, goalObjective string
 		var planVersion, goalTurn int
-		var goalSystemTurn, auto bool
+		var goalSystemTurn, auto, finalizationPending bool
 		progress := &MessageProgress{Parts: []ProgressPart{}}
 		if err := rows.Scan(&message.ID, &message.ConversationID, &message.Role, &message.Status, &message.ParentID, &message.RunID,
-			&message.CreatedAt, &progress.Version, &progress.Revision, &progress.Finalized, &failureCode,
+			&message.CreatedAt, &progress.Version, &progress.Revision, &progress.Finalized, &failureCode, &finalizationPending,
 			&source, &planID, &planVersion, &userMessageID, &goalID, &goalTurn, &goalSystemTurn, &goalObjective, &auto); err != nil {
 			return nil, nil, err
 		}
 		item := MessageWithParts{Message: message, FailureCode: failureCode, GoalID: goalID, GoalTurn: goalTurn, GoalSystemTurn: goalSystemTurn, GoalObjective: goalObjective}
+		if finalizationPending {
+			item.Message.Status = StatusError
+			if item.FailureCode == "" {
+				item.FailureCode = string(RunFailureTerminalPersistence)
+			}
+		}
 		if auto {
 			autoInputs[userMessageID] = true
 		}

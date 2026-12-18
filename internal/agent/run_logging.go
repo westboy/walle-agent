@@ -12,6 +12,7 @@ import (
 
 	"walle-agent/internal/provider"
 	"walle-agent/internal/storage"
+	"walle-agent/internal/tools"
 
 	"github.com/cloudwego/eino/adk"
 	"github.com/cloudwego/eino/callbacks"
@@ -54,12 +55,14 @@ type runLog struct {
 	terminal, detail *zap.Logger
 	started          time.Time
 	restricted       bool
+	availability     *toolAvailability
 }
 
 func (e *Engine) newRunLog(runID, conversationID, messageID, source string, opts RunOptions, started time.Time) runLog {
 	l := e.logger.With(zap.String("run_id", runID))
+	availability := newToolAvailability(e.toolReg, opts.WorkspaceBound)
 	if opts.fullAccess != nil {
-		return runLog{l.WithOptions(zap.AddCallerSkip(1)), zap.NewNop(), started, true}
+		return runLog{terminal: l.WithOptions(zap.AddCallerSkip(1)), detail: zap.NewNop(), started: started, restricted: true, availability: availability}
 	}
 	fields := []zap.Field{
 		zap.String("conversation_id", conversationID), zap.String("message_id", messageID), zap.String("source", source),
@@ -84,7 +87,7 @@ func (e *Engine) newRunLog(runID, conversationID, messageID, source string, opts
 	}
 	l = l.With(fields...)
 	// 终态统一经过 finish，源码位置指向调用它的收尾分支。
-	return runLog{l.WithOptions(zap.AddCallerSkip(1)), l, started, false}
+	return runLog{terminal: l.WithOptions(zap.AddCallerSkip(1)), detail: l, started: started, availability: availability}
 }
 
 // 只观察组件级失败。Graph/Chain 会再次上报同一错误，流中断由消费方处理。
@@ -96,7 +99,8 @@ func (r runLog) callbacks() []adk.AgentRunOption {
 		if info != nil && (info.Component == components.ComponentOfChatModel || info.Component == components.ComponentOfTool) {
 			// 长任务运行期间也可以打开 DEBUG，按错误发生时的级别决定是否记录。
 			if entry := r.detail.Check(zap.DebugLevel, "eino.component_error"); entry != nil {
-				entry.Write(zap.String("component", string(info.Component)), zap.String("error_type", fmt.Sprintf("%T", err)))
+				fields := []zap.Field{zap.String("component", string(info.Component))}
+				entry.Write(append(fields, diagnosticFields(err)...)...)
 			}
 		}
 		return ctx
@@ -111,7 +115,10 @@ func (r runLog) finish(event, phase, at string, result RunResult, cause error, e
 		level = zap.ErrorLevel
 	case "run.failed":
 		level = zap.WarnLevel
-		if result.FailureCode == storage.RunFailureInternal || result.FailureCode == storage.RunFailureOperationUnknown {
+		if result.FailureCode == storage.RunFailureInternal || result.FailureCode == storage.RunFailureOperationUnknown ||
+			result.FailureCode == storage.RunFailureUsagePersistence || result.FailureCode == storage.RunFailureToolBatchFailed ||
+			result.FailureCode == storage.RunFailureOperationEvidence || result.FailureCode == storage.RunFailureTerminalPersistence ||
+			result.FailureCode == storage.RunFailureTaskStateConflict {
 			level = zap.ErrorLevel
 		}
 	}
@@ -140,33 +147,26 @@ func (r runLog) finish(event, phase, at string, result RunResult, cause error, e
 	entry.Write(fields...)
 }
 
-// 只提取类型及确定的数值。错误字符串可能包含请求体、路径或凭据。
+// 记录清理后的根因文本、错误链和确定数值；错误对象仍保留给业务分类使用。
 func diagnosticFields(err error) []zap.Field {
 	fields := []zap.Field{zap.String("error_type", fmt.Sprintf("%T", err))}
-	var chain []string
-	var visit func(error)
-	visit = func(cause error) {
-		if cause == nil || len(chain) >= 6 {
-			return
-		}
-		chain = append(chain, fmt.Sprintf("%T", cause))
-		if multi, ok := cause.(interface{ Unwrap() []error }); ok {
-			for _, child := range multi.Unwrap() {
-				if len(chain) >= 6 {
-					break
-				}
-				visit(child)
-			}
-		} else {
-			visit(errors.Unwrap(cause))
-		}
+	if text := storage.DiagnosticErrorText(err); text != "" {
+		fields = append(fields, zap.String("error", text))
 	}
-	visit(err)
-	kind := "unknown"
 	var syntax *json.SyntaxError
 	status := provider.StatusCode(err)
-	var db interface{ Code() int }
+	dbCode, hasDBCode := storage.DatabaseErrorCode(err)
+	kind := "unknown"
+	rootKind := "unknown"
 	switch {
+	case errors.Is(err, provider.ErrUsagePersistence):
+		kind = "usage_persistence"
+	case errors.Is(err, tools.ErrOperationEvidence):
+		kind = "operation_evidence"
+	case errors.Is(err, storage.ErrTaskConflict):
+		kind = "task_state_conflict"
+	case errors.Is(err, storage.ErrFinalizationConflict):
+		kind = "finalization_conflict"
 	case errors.Is(err, context.DeadlineExceeded):
 		kind = "deadline"
 	case errors.Is(err, context.Canceled):
@@ -179,11 +179,40 @@ func diagnosticFields(err error) []zap.Field {
 	case status >= 400 && status < 600:
 		kind = "http"
 		fields = append(fields, zap.Int("http_status", status))
-	case errors.As(err, &db):
-		kind = "coded_error"
-		fields = append(fields, zap.Int("error_code", db.Code()))
+	case hasDBCode:
+		kind = "database_error"
 	}
-	return append(fields, zap.Strings("error_chain", chain), zap.String("cause_kind", kind))
+	switch {
+	case errors.Is(err, storage.ErrTaskConflict):
+		rootKind = "task_state_conflict"
+	case errors.Is(err, storage.ErrFinalizationConflict):
+		rootKind = "finalization_conflict"
+	case hasDBCode:
+		rootKind = "database_error"
+	case errors.Is(err, context.DeadlineExceeded):
+		rootKind = "deadline"
+	case errors.Is(err, context.Canceled):
+		rootKind = "cancelled"
+	case errors.Is(err, io.ErrUnexpectedEOF):
+		rootKind = "unexpected_eof"
+	case errors.As(err, &syntax):
+		rootKind = "json_syntax"
+	case status >= 400 && status < 600:
+		rootKind = "http"
+	}
+	if stage, operationID, ok := tools.OperationEvidenceDetails(err); ok {
+		fields = append(fields, zap.String("operation_stage", stage))
+		if operationID != "" {
+			fields = append(fields, zap.String("operation_id", operationID))
+		}
+	}
+	if expected, actual, ok := storage.TaskConflictDetails(err); ok {
+		fields = append(fields, zap.Int64("task_expected_revision", expected), zap.Int64("task_actual_revision", actual))
+	}
+	if hasDBCode {
+		fields = append(fields, zap.Int("sqlite_code", dbCode), zap.String("sqlite_kind", storage.DatabaseErrorKind(dbCode)))
+	}
+	return append(fields, zap.Strings("error_chain", storage.DiagnosticErrorChain(err, 6)), zap.String("cause_kind", kind), zap.String("root_cause_kind", rootKind))
 }
 
 // 记录接收异常的调用栈，不能据此还原模型 SDK 其他 goroutine 的栈。

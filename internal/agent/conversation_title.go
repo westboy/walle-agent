@@ -76,8 +76,8 @@ func (e *Engine) summarizeTitle(ctx, finish context.Context, id, runID, ref, ans
 	if err != nil || response == nil {
 		return false, err
 	}
-	if obs.failed.Load() {
-		return false, provider.ErrUsagePersistence
+	if obs.failed() {
+		return false, obs.persistenceError()
 	}
 	title := storage.ConversationTitle(strings.Trim(strings.TrimSpace(response.Content), "「」“”\""))
 	if title == "" {

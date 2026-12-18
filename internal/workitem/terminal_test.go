@@ -36,6 +36,13 @@ func TestDecideTaskTerminalMatrix(t *testing.T) {
 			f.CompletionRecorded = true
 			f.CompletionEvidenceReady = true
 		}, want: storage.TaskTerminalDecision{State: storage.ConversationTaskCompleted}},
+		{name: "完成证据在后续 Run 失败后仍完成", mutate: func(f *storage.TaskTerminalFacts) {
+			f.CompletionRecorded = true
+			f.CompletionEvidenceReady = true
+		}, want: storage.TaskTerminalDecision{State: storage.ConversationTaskCompleted}},
+		{name: "后续失败使完成证据无效时保持待继续", mutate: func(f *storage.TaskTerminalFacts) {
+			f.CompletionRecorded = true
+		}, want: storage.TaskTerminalDecision{State: storage.ConversationTaskReady, StopReason: storage.RunStopTemporaryFailure}},
 		{name: "空清单成功且操作确定结束记账", mutate: func(f *storage.TaskTerminalFacts) {
 			f.RunStatus = storage.RunDone
 			f.StopReason = ""

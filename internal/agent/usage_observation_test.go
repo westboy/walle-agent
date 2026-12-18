@@ -3,10 +3,13 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -15,7 +18,10 @@ import (
 	"walle-agent/internal/secret"
 	"walle-agent/internal/storage"
 	"walle-agent/internal/tools"
+	"walle-agent/internal/tools/builtin"
+	"walle-agent/internal/workitem"
 
+	"github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/schema"
 )
 
@@ -358,5 +364,239 @@ func checkGoalJudgeUsage(t *testing.T, budget GoalBudget) {
 	if err != nil || len(rows) != 2 || rows[0].Purpose != "goal_judge" || rows[1].Purpose != "work" || rows[0].RunID != rows[1].RunID ||
 		rows[0].Tokens.Input == nil || *rows[0].Tokens.Input != 13 || rows[0].State != storage.UsageAttemptCompleted {
 		t.Fatalf("Goal judge usage did not retain its work Run: %+v, %v", rows, err)
+	}
+}
+
+func TestUsagePersistenceFailureAfterToolBatchStopsWithoutContinuation(t *testing.T) {
+	bus, db := newTestEnv(t)
+	ctx := t.Context()
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if requests.Add(1) > 1 {
+			t.Error("provider received another request after metering failed")
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		arguments := `{"subject":"计量失败后停止"}`
+		fmt.Fprintf(w, "data: "+`{"id":"fixture","object":"chat.completion.chunk","created":1,"model":"model","choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"create-task","type":"function","function":{"name":"TaskCreate","arguments":%q}}]},"finish_reason":null}]}`+"\n\n", arguments)
+		fmt.Fprint(w, "data: "+`{"id":"fixture","object":"chat.completion.chunk","created":1,"model":"model","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":10,"completion_tokens":2}}`+"\n\ndata: [DONE]\n\n")
+	}))
+	t.Cleanup(server.Close)
+	providers := storage.NewProviderRepo(db)
+	addUsageTestProvider(t, providers, server, "usage-failure", "model", 4096)
+	registry, err := provider.NewRegistry(providers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.SQL.Exec(`CREATE TRIGGER fail_second_model_usage_attempt BEFORE INSERT ON model_usage_attempts
+		WHEN (SELECT COUNT(*) FROM model_usage_attempts) >= 1
+		BEGIN SELECT RAISE(ABORT, 'injected usage ledger failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	conversations := storage.NewConversationRepo(db)
+	conversation := &storage.Conversation{Title: "计量失败回归", ModelID: MakeModelRef("usage-failure", "model"), WorkspaceMode: storage.WorkspaceUnbound}
+	if err := conversations.Create(ctx, conversation); err != nil {
+		t.Fatal(err)
+	}
+	runRepo := storage.NewRunRepo(db, testTaskPolicy())
+	taskRepo := storage.NewConversationTaskRepo(db, testTaskPolicy())
+	manager := workitem.NewManager(storage.NewWorkItemRepo(db, testTaskPolicy()), bus)
+	toolReg := tools.NewRegistry()
+	create, err := builtin.NewTaskCreate(manager)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := toolReg.Register(tools.Entry{Name: "TaskCreate", Tool: create, Risk: tools.RiskLow, Effect: tools.EffectNone}); err != nil {
+		t.Fatal(err)
+	}
+	engine := NewEngine(EngineDeps{
+		Bus: bus, Registry: registry, ConvRepo: conversations, MsgRepo: storage.NewMessageRepo(db), RunRepo: runRepo,
+		UsageRepo: storage.NewUsageRepo(db), WorkTasks: manager, TaskRepo: taskRepo, ToolReg: toolReg,
+		Approval: tools.NewApprovalManager(bus), EnableConversationProgress: true,
+	})
+	preset := &Preset{ID: "usage-failure", Tools: []string{"TaskCreate"}, PermissionMode: tools.PermAuto, MaxIterations: 3}
+	eventCh, unsubscribe := bus.Subscribe("chat:event")
+	defer unsubscribe()
+	_, assistant, done, err := engine.RunWithPresetAndOptions(ctx, conversation.ID, "创建待办后失败", conversation.ModelID, preset, RunOptions{TaskAutoContinue: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := waitAutoTaskResult(t, done)
+	if result.Status != storage.StatusError || result.FailureCode != storage.RunFailureUsagePersistence || !errors.Is(result.Err, provider.ErrUsagePersistence) {
+		t.Fatalf("result = %+v", result)
+	}
+	if requests.Load() != 1 {
+		t.Fatalf("provider requests = %d", requests.Load())
+	}
+	runs, err := runRepo.ListByConversation(ctx, conversation.ID)
+	if err != nil || len(runs) != 1 || runs[0].ID != assistant.RunID {
+		t.Fatalf("runs = %+v, err = %v", runs, err)
+	}
+	run, err := runRepo.Get(ctx, assistant.RunID)
+	if err != nil || run.FailureCode != string(storage.RunFailureUsagePersistence) || run.FailurePhase != "usage_persistence" ||
+		run.StopReason != storage.RunStopTemporaryFailure {
+		t.Fatalf("persisted run = %+v, err = %v", run, err)
+	}
+	tasks, err := taskRepo.List(ctx, conversation.ID)
+	if err != nil || len(tasks) != 1 || tasks[0].State != storage.ConversationTaskReady || tasks[0].ActiveRunID != "" {
+		t.Fatalf("tasks = %+v, err = %v", tasks, err)
+	}
+	view, err := taskRepo.GetView(ctx, conversation.ID, tasks[0].ID)
+	if err != nil || len(view.Items) != 1 || view.Items[0].Status != storage.WorkItemPending {
+		t.Fatalf("task view = %+v, err = %v", view, err)
+	}
+	projection := workitem.ProjectRecovery(view.Task, view.Items, view.Operations, run)
+	if projection.Kind != workitem.RecoveryInspectFailure || projection.PrimaryAction != workitem.TaskActionViewRun {
+		t.Fatalf("recovery = %+v", projection)
+	}
+	progress, err := engine.msgRepo.GetMessageProgress(ctx, conversation.ID, assistant.RunID, assistant.ID)
+	if err != nil || !progress.Finalized || len(progress.Parts) != 1 || len(progress.Parts[0].Calls) != 1 ||
+		progress.Parts[0].Calls[0].State != storage.ProgressCallSucceeded {
+		t.Fatalf("tool batch was not preserved before failure: %+v, err = %v", progress, err)
+	}
+	if strings.Contains(result.PublicError().Error()+run.FailureReason, "injected usage ledger failure") {
+		t.Fatal("raw storage failure leaked into public diagnostics")
+	}
+	var errorEvent events.StreamEvent
+	for len(eventCh) > 0 {
+		value := <-eventCh
+		event := value.(events.StreamEvent)
+		if event.Type == events.EventError {
+			errorEvent = event
+		}
+	}
+	payload, ok := errorEvent.Payload.(events.ErrorPayload)
+	if !ok || payload.FailureCode != string(storage.RunFailureUsagePersistence) || payload.Retryable || !strings.Contains(payload.Message, "计量") {
+		t.Fatalf("error payload = %+v", errorEvent.Payload)
+	}
+}
+
+func TestUsagePersistenceFailureAfterShellResultStopsWithoutContinuation(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		command        string
+		timeoutSeconds int
+		operation      storage.TaskOperationStatus
+	}{
+		{name: "success", command: "echo ok", timeoutSeconds: 5, operation: storage.TaskOperationSucceeded},
+		{name: "nonzero exit", command: "exit 7", timeoutSeconds: 5, operation: storage.TaskOperationFailed},
+		{name: "timeout", command: "sleep 2", timeoutSeconds: 1, operation: storage.TaskOperationUnknown},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if runtime.GOOS == "windows" {
+				switch tc.name {
+				case "timeout":
+					tc.command = "ping -n 3 127.0.0.1"
+				case "nonzero exit":
+					tc.command = "cmd /c exit 7"
+				}
+			}
+			bus, db := newTestEnv(t)
+			ctx := t.Context()
+			var requests atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				request := requests.Add(1)
+				if request > 2 {
+					t.Error("provider received another request after metering failed")
+					w.WriteHeader(http.StatusInternalServerError)
+					return
+				}
+				id, name, arguments := "create-task", "TaskCreate", `{"subject":"Shell 结果后计量失败"}`
+				if request == 2 {
+					id, name = "shell-result", "shell_exec"
+					arguments = fmt.Sprintf(`{"command":%q,"timeout":%d}`, tc.command, tc.timeoutSeconds)
+				}
+				w.Header().Set("Content-Type", "text/event-stream")
+				fmt.Fprintf(w, "data: "+`{"id":"fixture","object":"chat.completion.chunk","created":1,"model":"model","choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":%q,"type":"function","function":{"name":%q,"arguments":%q}}]},"finish_reason":null}]}`+"\n\n", id, name, arguments)
+				fmt.Fprint(w, "data: "+`{"id":"fixture","object":"chat.completion.chunk","created":1,"model":"model","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":10,"completion_tokens":2}}`+"\n\ndata: [DONE]\n\n")
+			}))
+			t.Cleanup(server.Close)
+			providers := storage.NewProviderRepo(db)
+			addUsageTestProvider(t, providers, server, "shell-usage-failure", "model", 4096)
+			registry, err := provider.NewRegistry(providers)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.SQL.Exec(`CREATE TRIGGER fail_third_model_usage_attempt BEFORE INSERT ON model_usage_attempts
+				WHEN (SELECT COUNT(*) FROM model_usage_attempts) >= 2
+				BEGIN SELECT RAISE(ABORT, 'injected shell usage ledger failure'); END`); err != nil {
+				t.Fatal(err)
+			}
+			workspace := t.TempDir()
+			conversations := storage.NewConversationRepo(db)
+			conversation := &storage.Conversation{Title: "Shell 计量失败回归", ModelID: MakeModelRef("shell-usage-failure", "model"), WorkspaceMode: storage.WorkspaceBound, WorkspacePath: workspace}
+			if err := conversations.Create(ctx, conversation); err != nil {
+				t.Fatal(err)
+			}
+			runRepo := storage.NewRunRepo(db, testTaskPolicy())
+			taskRepo := storage.NewConversationTaskRepo(db, testTaskPolicy())
+			manager := workitem.NewManager(storage.NewWorkItemRepo(db, testTaskPolicy()), bus)
+			toolReg := tools.NewRegistry()
+			create, err := builtin.NewTaskCreate(manager)
+			if err != nil {
+				t.Fatal(err)
+			}
+			shell, err := builtin.NewShellExec(workspace)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for name, implementation := range map[string]tool.InvokableTool{"TaskCreate": create, "shell_exec": shell} {
+				risk, effect := tools.RiskLow, tools.EffectNone
+				if name == "shell_exec" {
+					risk, effect = tools.RiskLow, tools.EffectReported
+				}
+				if err := toolReg.Register(tools.Entry{Name: name, Tool: implementation, Risk: risk, Effect: effect}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			engine := NewEngine(EngineDeps{
+				Bus: bus, Registry: registry, ConvRepo: conversations, MsgRepo: storage.NewMessageRepo(db), RunRepo: runRepo,
+				UsageRepo: storage.NewUsageRepo(db), WorkTasks: manager, TaskRepo: taskRepo, ToolReg: toolReg,
+				Approval: tools.NewApprovalManager(bus), EnableConversationProgress: true,
+			})
+			preset := &Preset{ID: "shell-usage-failure", Tools: []string{"TaskCreate", "shell_exec"}, PermissionMode: tools.PermAuto, MaxIterations: 4}
+			_, assistant, done, err := engine.RunWithPresetAndOptions(ctx, conversation.ID, "执行 Shell 后失败", conversation.ModelID, preset, RunOptions{TaskAutoContinue: true, Workspace: workspace})
+			if err != nil {
+				t.Fatal(err)
+			}
+			result := waitAutoTaskResult(t, done)
+			if result.Status != storage.StatusError || result.FailureCode != storage.RunFailureUsagePersistence || !errors.Is(result.Err, provider.ErrUsagePersistence) {
+				t.Fatalf("result = %+v", result)
+			}
+			if requests.Load() != 2 {
+				t.Fatalf("provider requests = %d", requests.Load())
+			}
+			runs, err := runRepo.ListByConversation(ctx, conversation.ID)
+			if err != nil || len(runs) != 1 || runs[0].ID != assistant.RunID {
+				t.Fatalf("runs = %+v, err = %v", runs, err)
+			}
+			tasks, err := taskRepo.List(ctx, conversation.ID)
+			if err != nil || len(tasks) != 1 || tasks[0].State != storage.ConversationTaskReady || tasks[0].ActiveRunID != "" {
+				t.Fatalf("tasks = %+v, err = %v", tasks, err)
+			}
+			view, err := taskRepo.GetView(ctx, conversation.ID, tasks[0].ID)
+			if err != nil || len(view.Operations) != 1 || view.Operations[0].Status != tc.operation {
+				t.Fatalf("shell operations = %+v, err = %v", view.Operations, err)
+			}
+			progress, err := engine.msgRepo.GetMessageProgress(ctx, conversation.ID, assistant.RunID, assistant.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var found bool
+			for _, part := range progress.Parts {
+				for _, call := range part.Calls {
+					if call.UpstreamID == "shell-result" {
+						found = true
+						if !call.Started || call.State == storage.ProgressCallNotExecuted || call.Reason == storage.ProgressReasonUnavailable || call.Reason == storage.ProgressReasonRunFailed {
+							t.Fatalf("shell call lost its actual result: %+v", call)
+						}
+					}
+				}
+			}
+			if !found {
+				t.Fatal("shell call missing from progress")
+			}
+		})
 	}
 }

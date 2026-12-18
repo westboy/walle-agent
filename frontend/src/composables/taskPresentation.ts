@@ -5,6 +5,8 @@ export type TaskAction =
   | 'supplement'
   | 'review'
   | 'recheck'
+  | 'retry_sync'
+  | 'bind_workspace'
   | 'view_run'
   | 'view_plan'
   | 'view_goal'
@@ -31,10 +33,13 @@ export function taskDisplayStatus(task: ConversationTaskDTO): string {
     case 'active': return '运行中'
     case 'continue_work':
     case 'finish_result':
-    case 'retry_later': return '已暂停'
+    case 'retry_later':
+    case 'inspect_failure':
+    case 'retry_finalization': return '已暂停'
     case 'review_operations':
     case 'recheck_workspace':
     case 'fix_configuration':
+    case 'bind_workspace':
     case 'await_plan':
     case 'await_acceptance':
     case 'view_goal': return '待处理'
@@ -61,7 +66,9 @@ export function taskPrimaryLabel(task: ConversationTaskDTO): string {
     case 'continue': return '继续'
     case 'review': return '核对操作结果'
     case 'recheck': return '重新核对'
-    case 'open_settings': return '检查模型配置'
+    case 'retry_sync': return '重试保存结果'
+    case 'bind_workspace': return '选择工作目录'
+    case 'open_settings': return ['capability_unavailable', 'tool_failed'].includes(task.recovery.reasonCode) ? '检查工具配置' : '检查模型配置'
     case 'view_run': return '查看执行'
     case 'view_plan': return '查看计划'
     case 'view_goal': return '查看目标'
@@ -85,7 +92,18 @@ export function taskDescription(task: ConversationTaskDTO): string {
       if (task.recovery.reasonCode === 'workspace_changed') return taskFailureDescription('workspace_changed')
       return '工作区或文件有变化，请重新核对工作区。'
     case 'fix_configuration':
+      if (task.recovery.reasonCode === 'capability_unavailable') return '本轮需要的工具未启用。请检查工作模式或工具权限后继续。'
+      if (task.recovery.reasonCode === 'tool_failed') return '本轮工具准备失败，请检查工具注册、预设或权限配置。'
       return taskFailureDescription(task.recovery.reasonCode)
+    case 'bind_workspace':
+      return '当前任务需要本地文件或命令能力，但会话尚未绑定工作区。请选择目录后继续。'
+    case 'retry_finalization':
+      return '执行已结束，但终态保存失败。重试只保存结果，不会重新运行模型或工具。'
+    case 'inspect_failure':
+      if (task.recovery.reasonCode === 'usage_persistence') return '无法保存模型请求计量，已停止自动续作。请检查本地存储后查看执行诊断。'
+      if (task.recovery.reasonCode === 'operation_evidence') return '无法保存工具操作证据，已停止自动续作。请检查本地存储后查看执行诊断。'
+      if (task.recovery.reasonCode === 'tool_batch_failed') return '工具批次执行失败，已停止自动续作。请查看执行诊断后决定是否补充新指令。'
+      return '本轮执行遇到内部错误，已停止自动续作。请查看执行诊断后决定是否补充新指令。'
     default:
       return ''
   }
@@ -111,18 +129,29 @@ export function operationReviewActions(operation: ConversationTaskDTO['operation
 }
 
 export function taskNeedsDecision(task: ConversationTaskDTO): boolean {
+  if (task.recovery.kind === 'retry_finalization') {
+    return task.recovery.allowedActions.includes('retry_sync')
+  }
   if (task.planId || task.goalId || task.activeRunId || ['completed', 'ended'].includes(task.status)) return false
-  if (!['continue_work', 'finish_result', 'retry_later', 'review_operations', 'recheck_workspace', 'fix_configuration', 'await_acceptance'].includes(task.recovery.kind)) return false
+  if (!['continue_work', 'finish_result', 'retry_later', 'review_operations', 'recheck_workspace', 'fix_configuration', 'bind_workspace', 'inspect_failure', 'retry_finalization', 'await_acceptance'].includes(task.recovery.kind)) return false
+  if (task.recovery.kind === 'inspect_failure') {
+    return task.recovery.allowedActions.some((action) => ['view_run', 'supplement'].includes(action))
+  }
   if (task.recovery.kind === 'review_operations') {
     return task.recovery.allowedActions.includes('review') &&
       (task.operations ?? []).some((operation) => operationReviewActions(operation).length > 0)
   }
-  return task.recovery.allowedActions.some((action) => ['continue', 'review', 'recheck', 'open_settings'].includes(action))
+  return task.recovery.allowedActions.some((action) => ['continue', 'review', 'recheck', 'bind_workspace', 'open_settings'].includes(action))
 }
 
 export function taskDecisionActions(task: ConversationTaskDTO): TaskAction[] {
+  if (task.recovery.kind === 'inspect_failure') {
+    return task.recovery.allowedActions.filter((action): action is TaskAction =>
+      ['view_run', 'supplement'].includes(action),
+    )
+  }
   return task.recovery.allowedActions.filter((action): action is TaskAction =>
-    ['continue', 'review', 'recheck', 'open_settings'].includes(action),
+    ['continue', 'review', 'recheck', 'retry_sync', 'bind_workspace', 'open_settings'].includes(action),
   )
 }
 
@@ -130,6 +159,8 @@ export function runPauseReason(code?: string): string {
   switch (code) {
     case 'iteration_limit': return '本轮已达到执行上限。'
     case 'no_progress': return '多次调用同一工具后结果没有变化，已暂停任务。'
+    case 'workspace_unbound': return '任务需要本地能力，但当前会话尚未绑定工作区。'
+    case 'capability_unavailable': return '任务需要的工具本轮不可用，已暂停自动执行。'
     case 'workspace_inspection_failed': return '工作区检查暂时失败，请稍后重试。'
     default: return ''
   }
@@ -167,8 +198,10 @@ export function taskFailureDescription(code: string): string {
     case 'provider_timeout': return '等待模型回复超时，请重试。'
     case 'provider_network': return '模型服务连接失败，请检查网络后重试。'
     case 'provider_server': return '模型服务暂时不可用，请稍后重试。'
-    case 'tool_failed': return '工具执行失败，请查看失败步骤后决定是否继续。'
+    case 'tool_failed': return '工具准备失败，请检查工具注册、预设或权限配置。'
     case 'workspace_changed': return '工作区身份或权限已变化，请重新核对工作区。'
+    case 'workspace_unbound': return '当前会话尚未绑定工作区，本地文件与 Shell 能力不可用。'
+    case 'capability_unavailable': return '本轮需要的工具未启用，请检查工作模式或工具权限。'
     case 'write_conflict': return '写入冲突。重试前请核对外部修改。'
     case 'workspace_inspection_failed': return '工作区检查暂时失败，请稍后重试。'
     case 'operation_unknown': return '有操作结果尚未确认，请先核验。'
@@ -176,6 +209,11 @@ export function taskFailureDescription(code: string): string {
     case 'authorization_expired': return '本轮完全访问已到期。'
     case 'authorization_revoked': return '本轮完全访问已撤回。'
     case 'user_cancelled': return '本轮执行已停止。'
+    case 'usage_persistence': return '无法保存模型请求计量，已停止执行。请检查本地存储。'
+    case 'operation_evidence': return '无法保存工具操作证据，已停止执行。请检查本地存储并查看执行诊断。'
+    case 'tool_batch_failed': return '工具批次执行失败，已停止执行。请查看执行诊断。'
+    case 'terminal_persistence': return '执行已结束，但终态保存失败。请重试保存结果，不会重新执行。'
+    case 'task_state_conflict': return '执行已结束，但任务状态保存冲突。请重试保存结果，不会重新执行。'
     case 'internal': return '本轮执行遇到内部错误。'
     default: return runPauseReason(code)
   }

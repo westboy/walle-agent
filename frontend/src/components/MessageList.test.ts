@@ -241,6 +241,51 @@ describe('对话中的任务恢复入口', () => {
     expect(html.match(/模型账户余额或可用额度不足/g)).toHaveLength(1)
     expect(html).not.toContain('继续执行')
   })
+
+  it('内部执行失败只提供诊断和补充入口，不展示继续重试', async () => {
+    const task = paused('a', '内部失败', {
+      status: 'ready', stopReason: 'temporary_failure',
+      recovery: { kind: 'inspect_failure', reasonCode: 'internal', primaryAction: 'view_run',
+        secondaryActions: ['supplement'], allowedActions: ['view_run', 'supplement', 'end'] },
+    })
+    const html = await render([
+      message('a', 'assistant', '', { status: 'error', failureCode: 'internal' }),
+    ], [], [task])
+    expect(html).toContain('查看执行')
+    expect(html).toContain('补充信息')
+    expect(html).not.toContain('继续执行')
+    expect(html).not.toContain('允许重试')
+  })
+
+  it('计量持久化失败只提供诊断和补充入口，不展示继续重试', async () => {
+    const task = paused('a', '计量失败', {
+      status: 'ready', stopReason: 'temporary_failure',
+      recovery: { kind: 'inspect_failure', reasonCode: 'usage_persistence', primaryAction: 'view_run',
+        secondaryActions: ['supplement'], allowedActions: ['view_run', 'supplement', 'end'] },
+    })
+    const html = await render([
+      message('a', 'assistant', '', { status: 'error', failureCode: 'usage_persistence' }),
+    ], [], [task])
+    expect(html).toContain('usage_persistence')
+    expect(html).toContain('查看执行')
+    expect(html).toContain('补充信息')
+    expect(html).not.toContain('继续执行')
+    expect(html).not.toContain('允许重试')
+  })
+
+  it('已完成任务最后一次执行失败时不展示继续或重试卡片', async () => {
+    const task = paused('a', '已完成', {
+      status: 'completed', stopReason: '',
+      recovery: { kind: 'none', reasonCode: 'internal', primaryAction: 'view_run',
+        secondaryActions: [], allowedActions: ['view_run'] },
+    })
+    const html = await render([
+      message('a', 'assistant', '', { status: 'error', failureCode: 'internal' }),
+    ], [], [task])
+    expect(html).not.toContain('data-task-id=')
+    expect(html).not.toContain('继续执行')
+    expect(html).not.toContain('允许重试')
+  })
 })
 
 describe('goal turns', () => {

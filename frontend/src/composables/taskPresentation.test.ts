@@ -215,3 +215,108 @@ it('上下文、累计预算和网络错误使用不同的恢复提示', () => {
   expect(taskFailureDescription('provider_quota')).toBe('模型账户余额或可用额度不足，请检查账户。')
   expect(taskFailureDescription('internal')).not.toContain('连接中断')
 })
+
+it('把未绑定工作区映射为选择目录并阻止普通继续', () => {
+  const task = makeTask({
+    stopReason: 'workspace_unbound',
+    recovery: {
+      kind: 'bind_workspace', reasonCode: 'workspace_unbound', primaryAction: 'bind_workspace',
+      secondaryActions: ['supplement'], allowedActions: ['bind_workspace', 'supplement', 'view_run', 'end'],
+    },
+  })
+  expect(taskPrimaryLabel(task)).toBe('选择工作目录')
+  expect(taskDescription(task)).toContain('尚未绑定工作区')
+  expect(taskCanContinue(task)).toBe(false)
+  expect(taskNeedsDecision(task)).toBe(true)
+  expect(taskDecisionActions(task)).toEqual(['bind_workspace'])
+})
+
+it('把工具能力缺失映射为工具配置修复', () => {
+  const task = makeTask({
+    stopReason: 'capability_unavailable',
+    recovery: {
+      kind: 'fix_configuration', reasonCode: 'capability_unavailable', primaryAction: 'open_settings',
+      secondaryActions: ['supplement'], allowedActions: ['open_settings', 'supplement', 'view_run', 'end'],
+    },
+  })
+  expect(taskPrimaryLabel(task)).toBe('检查工具配置')
+  expect(taskDescription(task)).toContain('工具未启用')
+  expect(taskDecisionActions(task)).toEqual(['open_settings'])
+})
+
+it('把工具准备失败映射为工具配置修复且不提供继续', () => {
+  const task = makeTask({
+    stopReason: 'temporary_failure',
+    recovery: {
+      kind: 'fix_configuration', reasonCode: 'tool_failed', primaryAction: 'open_settings',
+      secondaryActions: [], allowedActions: ['open_settings', 'view_run', 'end'],
+    },
+  })
+  expect(taskPrimaryLabel(task)).toBe('检查工具配置')
+  expect(taskDescription(task)).toContain('工具准备失败')
+  expect(taskCanContinue(task)).toBe(false)
+  expect(taskDecisionActions(task)).toEqual(['open_settings'])
+})
+it('把内部执行失败映射为查看诊断和补充信息，不提供重试', () => {
+  const task = makeTask({
+    stopReason: 'temporary_failure',
+    progress: { total: 3, completed: 1, inProgress: 1, pending: 1, needsReview: 0 },
+    recovery: {
+      kind: 'inspect_failure', reasonCode: 'internal', primaryAction: 'view_run',
+      secondaryActions: ['supplement'], allowedActions: ['view_run', 'supplement', 'end'],
+    },
+  })
+  expect(taskHeaderStatus(task)).toEqual({ label: '已暂停', type: 'default', active: false })
+  expect(taskPrimaryLabel(task)).toBe('查看执行')
+  expect(taskDescription(task)).toContain('内部错误')
+  expect(taskCanContinue(task)).toBe(false)
+  expect(taskNeedsDecision(task)).toBe(true)
+  expect(taskDecisionActions(task)).toEqual(['view_run', 'supplement'])
+})
+it('把工具批次失败映射为查看诊断和补充信息，不提供重试', () => {
+  const task = makeTask({
+    stopReason: 'temporary_failure',
+    progress: { total: 3, completed: 1, inProgress: 1, pending: 1, needsReview: 0 },
+    recovery: {
+      kind: 'inspect_failure', reasonCode: 'tool_batch_failed', primaryAction: 'view_run',
+      secondaryActions: ['supplement'], allowedActions: ['view_run', 'supplement', 'end'],
+    },
+  })
+  expect(taskFailureDescription('tool_batch_failed')).toContain('工具批次')
+  expect(taskDescription(task)).toContain('停止自动续作')
+  expect(taskPrimaryLabel(task)).toBe('查看执行')
+  expect(taskCanContinue(task)).toBe(false)
+  expect(taskDecisionActions(task)).toEqual(['view_run', 'supplement'])
+})
+
+it('把操作证据持久化失败映射为诊断和补充入口，不提供重试', () => {
+  const task = makeTask({
+    stopReason: 'temporary_failure',
+    progress: { total: 3, completed: 1, inProgress: 1, pending: 1, needsReview: 0 },
+    recovery: {
+      kind: 'inspect_failure', reasonCode: 'operation_evidence', primaryAction: 'view_run',
+      secondaryActions: ['supplement'], allowedActions: ['view_run', 'supplement', 'end'],
+    },
+  })
+  expect(taskFailureDescription('operation_evidence')).toContain('操作证据')
+  expect(taskDescription(task)).toContain('停止自动续作')
+  expect(taskPrimaryLabel(task)).toBe('查看执行')
+  expect(taskCanContinue(task)).toBe(false)
+  expect(taskDecisionActions(task)).toEqual(['view_run', 'supplement'])
+})
+
+it('把计量持久化失败映射为诊断和补充入口，不提供重试', () => {
+  const task = makeTask({
+    stopReason: 'temporary_failure',
+    progress: { total: 3, completed: 1, inProgress: 1, pending: 1, needsReview: 0 },
+    recovery: {
+      kind: 'inspect_failure', reasonCode: 'usage_persistence', primaryAction: 'view_run',
+      secondaryActions: ['supplement'], allowedActions: ['view_run', 'supplement', 'end'],
+    },
+  })
+  expect(taskFailureDescription('usage_persistence')).toContain('计量')
+  expect(taskDescription(task)).toContain('停止自动续作')
+  expect(taskPrimaryLabel(task)).toBe('查看执行')
+  expect(taskCanContinue(task)).toBe(false)
+  expect(taskDecisionActions(task)).toEqual(['view_run', 'supplement'])
+})

@@ -142,7 +142,7 @@ func finishTaskAttempt(policy TaskTerminalPolicy, ctx context.Context, tx *sql.T
 		TaskLinked: true, RunStatus: status, RunSource: run.Source, TaskSource: task.Source,
 		StopReason: stop, UnknownEffect: unknown, CheckpointUnavailable: checkpointUnavailable,
 	}
-	if !unknown && stop != RunStopScopeChanged && !checkpointUnavailable && status == RunDone &&
+	if !unknown && stop != RunStopScopeChanged && !checkpointUnavailable && (status == RunDone || status == RunFailed) &&
 		(task.Source == ConversationTaskSourceChat || task.Source == ConversationTaskSourceLegacy) {
 		var hasItems, hasFileWrite bool
 		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1`+taskItemJoin+`)`,

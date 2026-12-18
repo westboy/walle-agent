@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"walle-agent/internal/provider"
 	"walle-agent/internal/storage"
 	"walle-agent/internal/tools"
 
@@ -22,6 +23,11 @@ type diagnosticModel struct {
 	late  bool
 	cause error
 }
+
+type diagnosticCodedError int
+
+func (e diagnosticCodedError) Error() string { return "database is locked" }
+func (e diagnosticCodedError) Code() int     { return int(e) }
 
 func (m *diagnosticModel) WithTools([]*schema.ToolInfo) (model.ToolCallingChatModel, error) {
 	return m, nil
@@ -46,7 +52,7 @@ func TestRunDiagnosticsDistinguishEinoAndStreamFailures(t *testing.T) {
 		late bool
 	}{{"adk.event", false}, {"model.stream.recv", true}} {
 		t.Run(tc.at, func(t *testing.T) {
-			const marker = "private-probe-value"
+			const marker = "sk-private-probe-value"
 			original := errors.New(marker)
 			h := newAutoTaskHarness(t, func() func(string, string) (model.ToolCallingChatModel, error) {
 				return func(string, string) (model.ToolCallingChatModel, error) {
@@ -88,6 +94,9 @@ func TestRunDiagnosticsDistinguishEinoAndStreamFailures(t *testing.T) {
 			if fields["run_id"] != reply.RunID || fields["message_id"] != reply.ID || fields["conversation_id"] != h.conversation.ID || fields["observed_at"] != tc.at || fields["failure_code"] != "internal" || fields["stack_kind"] != "observer" || !strings.Contains(fmt.Sprint(fields["stack"]), "run_stream.go:") {
 				t.Fatalf("fields: %v", fields)
 			}
+			if strings.Contains(fmt.Sprint(fields["error"]), marker) || !strings.Contains(fmt.Sprint(fields["error"]), "[redacted]") {
+				t.Fatalf("sensitive root cause was not redacted: %v", fields["error"])
+			}
 			found := false
 			for _, p := range parts {
 				found = found || p.Type == storage.PartError
@@ -99,6 +108,69 @@ func TestRunDiagnosticsDistinguishEinoAndStreamFailures(t *testing.T) {
 				t.Fatal("missing safe message part")
 			}
 		})
+	}
+}
+
+func TestRunDiagnosticsClassifyUsagePersistenceWithRootCause(t *testing.T) {
+	core, logs := observer.New(zap.DebugLevel)
+	e := NewEngine(EngineDeps{Logger: zap.New(core)})
+	r := e.newRunLog("run-usage", "conversation", "message", "chat", RunOptions{}, time.Now())
+	cause := errors.New("database is locked")
+	err := errors.Join(provider.ErrUsagePersistence, cause)
+	r.finish("run.failed", "usage_persistence", "usage.commit", RunResult{
+		StopReason: storage.RunStopTemporaryFailure, FailureCode: storage.RunFailureUsagePersistence,
+	}, err)
+	rows := logs.FilterMessage("run.failed").All()
+	if len(rows) != 1 || rows[0].Level != zap.ErrorLevel {
+		t.Fatalf("usage persistence diagnostics = %+v", logs.All())
+	}
+	fields := rows[0].ContextMap()
+	if fields["failure_code"] != "usage_persistence" || fields["cause_kind"] != "usage_persistence" || fields["stack"] == nil {
+		t.Fatalf("fields = %v", fields)
+	}
+	if !strings.Contains(fmt.Sprint(fields["error"]), "database is locked") {
+		t.Fatalf("root cause missing: %v", fields)
+	}
+}
+
+func TestRunDiagnosticsClassifyOperationEvidenceWithRootCause(t *testing.T) {
+	core, logs := observer.New(zap.DebugLevel)
+	e := NewEngine(EngineDeps{Logger: zap.New(core)})
+	r := e.newRunLog("run-evidence", "conversation", "message", "chat", RunOptions{}, time.Now())
+	cause := diagnosticCodedError(5)
+	err := tools.NewOperationEvidenceError(tools.OperationEvidenceRegister, "operation-1", cause)
+	r.finish("run.failed", "operation_evidence", "adk.event", RunResult{
+		StopReason: storage.RunStopTemporaryFailure, FailureCode: storage.RunFailureOperationEvidence,
+	}, err)
+	rows := logs.FilterMessage("run.failed").All()
+	if len(rows) != 1 || rows[0].Level != zap.ErrorLevel {
+		t.Fatalf("operation evidence diagnostics = %+v", logs.All())
+	}
+	fields := rows[0].ContextMap()
+	if fields["failure_code"] != "operation_evidence" || fields["cause_kind"] != "operation_evidence" || fields["stack"] == nil ||
+		fields["operation_stage"] != tools.OperationEvidenceRegister || fields["operation_id"] != "operation-1" ||
+		fields["sqlite_code"] != int64(5) || fields["sqlite_kind"] != "sqlite_busy" || fields["root_cause_kind"] != "database_error" {
+		t.Fatalf("fields = %v", fields)
+	}
+	if !strings.Contains(fmt.Sprint(fields["error"]), "database is locked") {
+		t.Fatalf("root cause missing: %v", fields)
+	}
+}
+
+func TestRunDiagnosticsIncludeTaskConflictRevisions(t *testing.T) {
+	core, logs := observer.New(zap.DebugLevel)
+	e := NewEngine(EngineDeps{Logger: zap.New(core)})
+	r := e.newRunLog("run-conflict", "conversation", "message", "chat", RunOptions{}, time.Now())
+	err := &storage.TaskConflictError{ExpectedRevision: 214, ActualRevision: 210}
+	r.finish("run.failed", "operation_evidence", "adk.event", RunResult{
+		StopReason: storage.RunStopTemporaryFailure, FailureCode: storage.RunFailureOperationEvidence,
+	}, tools.NewOperationEvidenceError(tools.OperationEvidenceRegister, "", err))
+	fields := logs.FilterMessage("run.failed").All()[0].ContextMap()
+	if fields["task_expected_revision"] != int64(214) || fields["task_actual_revision"] != int64(210) || fields["root_cause_kind"] != "task_state_conflict" {
+		t.Fatalf("fields = %v", fields)
+	}
+	if !strings.Contains(fmt.Sprint(fields["error"]), "expected 214, actual 210") {
+		t.Fatalf("conflict root cause missing: %v", fields)
 	}
 }
 
@@ -145,13 +217,13 @@ func TestRunDiagnosticsSeparateCancellationAndUnexpectedEOF(t *testing.T) {
 	e := NewEngine(EngineDeps{Logger: zap.New(core)})
 	r := e.newRunLog("r", "c", "m", "chat", RunOptions{}, time.Now())
 	r.finish("run.cancelled", "", "", RunResult{StopReason: storage.RunStopUserCancelled}, nil)
-	r.finish("run.failed", "run_error", "model.stream.recv", RunResult{FailureCode: storage.RunFailureProviderNetwork}, errors.Join(errors.New("private"), io.ErrUnexpectedEOF))
+	r.finish("run.failed", "run_error", "model.stream.recv", RunResult{FailureCode: storage.RunFailureProviderNetwork}, errors.Join(errors.New("stream read failed"), io.ErrUnexpectedEOF))
 	rows := logs.All()
 	if len(rows) != 2 || rows[0].Level != zap.InfoLevel || rows[1].Level != zap.WarnLevel {
 		t.Fatal(rows)
 	}
 	fields := rows[1].ContextMap()
-	if fields["cause_kind"] != "unexpected_eof" || fields["stack"] != nil || fields["http_status"] != nil || strings.Contains(fmt.Sprint(fields), "private") {
+	if fields["cause_kind"] != "unexpected_eof" || fields["stack"] != nil || fields["http_status"] != nil || !strings.Contains(fmt.Sprint(fields["error"]), "stream read failed") {
 		t.Fatal(fields)
 	}
 }

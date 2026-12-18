@@ -66,7 +66,7 @@ func (s *ApprovalWaitState) enter(ctx context.Context) error {
 	defer s.mu.Unlock()
 	if s.waiting == 0 {
 		if err := s.setWaiting(ctx, true); err != nil {
-			return fmt.Errorf("%w: 无法登记待审批状态", ErrOperationEvidence)
+			return NewOperationEvidenceError(OperationEvidenceApprovalEnter, "", err)
 		}
 	}
 	s.waiting++
@@ -81,7 +81,7 @@ func (s *ApprovalWaitState) leave() error {
 		return nil
 	}
 	if err := s.setWaiting(s.finishContext, false); err != nil {
-		return fmt.Errorf("%w: 无法保存审批结束状态", ErrOperationEvidence)
+		return NewOperationEvidenceError(OperationEvidenceApprovalLeave, "", err)
 	}
 	return nil
 }

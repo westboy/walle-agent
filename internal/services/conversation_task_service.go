@@ -300,6 +300,24 @@ func (s *ChatService) RecheckTaskWorkspace(conversationID, taskID string, expect
 	return s.taskDTO(op.Context, task)
 }
 
+// RetryTaskFinalization 只重试保存原 Run 的终态，不重新执行模型或工具。
+func (s *ChatService) RetryTaskFinalization(conversationID, taskID string, expectedRevision int64) (*ConversationTaskDTO, error) {
+	if s.taskRepo == nil {
+		return nil, errTaskUnavailable
+	}
+	op, err := beginServiceOperation(s.lifecycle, context.Background())
+	if err != nil {
+		return nil, err
+	}
+	defer op.Done()
+	task, err := s.engine.RetryTaskFinalization(op.Context, conversationID, taskID, expectedRevision)
+	if err != nil {
+		return nil, err
+	}
+	s.publishTask(task)
+	return s.taskDTO(op.Context, task)
+}
+
 func (s *ChatService) taskDTO(ctx context.Context, task *storage.ConversationTask) (*ConversationTaskDTO, error) {
 	view, err := s.taskRepo.GetView(ctx, task.ConversationID, task.ID)
 	if err != nil {
@@ -327,6 +345,24 @@ func (s *ChatService) taskDTO(ctx context.Context, task *storage.ConversationTas
 		}
 		if errors.Is(err, storage.ErrNotFound) {
 			lastRun = nil
+		}
+		if lastRun != nil {
+			finalization, finalizationErr := s.runRepo.GetFinalization(ctx, task.ConversationID, task.LatestRunID)
+			if finalizationErr == nil {
+				projected := *lastRun
+				projected.FinalizationPending = true
+				projected.FinalizationFailureCode = finalization.FailureCode
+				if projected.FinalizationFailureCode == "" {
+					projected.FinalizationFailureCode = storage.RunFailureTerminalPersistence
+				}
+				projected.FailureCode = string(projected.FinalizationFailureCode)
+				projected.FailurePhase = "run.finish"
+				projected.FailureReason = "终态保存失败，等待重试同步"
+				projected.StopReason = storage.RunStopTemporaryFailure
+				lastRun = &projected
+			} else if !errors.Is(finalizationErr, storage.ErrNotFound) {
+				return nil, finalizationErr
+			}
 		}
 	}
 	if lastRun != nil {
@@ -427,11 +463,20 @@ func (s *ChatService) publishTask(task *storage.ConversationTask) {
 			activeMessageID = run.AssistantMessageID
 		}
 	}
+	finalizationPending := false
+	if s.runRepo != nil && activeRunID != "" {
+		_, err := s.runRepo.GetFinalization(context.Background(), task.ConversationID, activeRunID)
+		finalizationPending = err == nil
+	}
+	if finalizationPending {
+		activeRunID, activeMessageID = "", ""
+	}
 	s.taskBus.Publish("chat:event", events.StreamEvent{
 		Type: events.EventConversationTaskChanged, ConversationID: task.ConversationID, RunID: task.LatestRunID,
 		Timestamp: time.Now().UnixMilli(), OmitDiagnostics: true,
 		Payload: events.ConversationTaskChangedPayload{
 			TaskID: task.ID, Revision: task.Revision, ActiveRunID: activeRunID, ActiveMessageID: activeMessageID,
+			FinalizationPending: finalizationPending,
 		},
 	})
 }

@@ -40,6 +40,31 @@ func TestTaskCompletionRequiresExplicitEvidence(t *testing.T) {
 			t.Fatalf("task with explicit completion = %+v, %v", task, err)
 		}
 	})
+
+	t.Run("explicit completion survives a later run failure", func(t *testing.T) {
+		f := newTaskRepositoryFixture(t)
+		run := prepareTaskTestRun(t, f, f.input("完成任务"))
+		item := &WorkItem{ConversationID: f.conv.ID, RunID: run.Run.ID, Subject: "唯一工作项", Status: WorkItemCompleted}
+		if err := f.items.CreateForExecution(ctx, item); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.items.RecordCompletion(ctx, f.conv.ID, run.Run.ID, TaskCompletionInput{RequestID: "fixture-completion", ExpectedRevision: f.completionRevision(t, run.Run.ID), Summary: "已交付", Evidence: "文件存在"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.runs.Finish(ctx, FinishRunInput{RunID: run.Run.ID, ConversationID: f.conv.ID,
+			AssistantMessageID: run.AssistantMessage.ID, MessageStatus: StatusError, StopReason: RunStopTemporaryFailure,
+			FailureCode: string(RunFailureProviderServer)}); err != nil {
+			t.Fatal(err)
+		}
+		task, err := f.tasks.Get(ctx, f.conv.ID, item.TaskID)
+		if err != nil || task.State != ConversationTaskCompleted || task.ActiveRunID != "" || task.StopReason != "" {
+			t.Fatalf("task with explicit completion after failure = %+v, %v", task, err)
+		}
+		finished, err := f.runs.Get(ctx, run.Run.ID)
+		if err != nil || finished.Status != RunFailed || finished.FailureCode != string(RunFailureProviderServer) {
+			t.Fatalf("run terminal evidence = %+v, %v", finished, err)
+		}
+	})
 }
 
 func TestTaskCompletionAllowsExplicitSimpleTask(t *testing.T) {

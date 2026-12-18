@@ -4,7 +4,7 @@
 
 ## 1. 目标与范围
 
-用户在会话里交付一件工作，可以跨 Run 查看同一份待办和结果。普通任务正常收尾时，清单仍有待办、没有需要人工核验的高风险未决操作，并且本轮真实更新过工作项或产生过实际操作记录，才允许自动续作。可重试临时故障沿用独立策略。触及迭代上限或工具重复无进展时，保留检查点并暂停。
+用户在会话里交付一件工作，可以跨 Run 查看同一份待办和结果。普通任务正常收尾时，清单仍有待办、没有需要人工核验的高风险未决操作，并且本轮真实更新过工作项或产生过实际操作记录，才允许自动续作。可重试临时故障沿用独立策略。触及迭代上限、工具重复无进展或本轮能力不可用时，保留检查点并暂停。
 
 | 对象 | 归属和职责 |
 | --- | --- |
@@ -38,7 +38,7 @@
 
 Run 继续使用独立的执行终态。单轮成功只能说明本轮执行完成。任务完成需要核对剩余工作、已有承诺的验证和适用的验收条件。停止按钮取消当前尝试，任务清单和已知结果随即保留。用户明确结束整件任务是单独的业务操作。Run 的取消、自然结束和终态写入发生竞争时，按事务中的预期状态与修订号确定胜方。
 
-Run 保留机器可读的 `stopReason` 和 `failureCode`。达到 Eino 上限时记录 `iteration_limit`。普通聊天连续三个完整工具批次的工具名、参数和结果原文逐项相同时记录 `no_progress`。两种情况均在原 Run 的终态事务中保存进度，任务可恢复时进入 `ready`。如果操作结果未知或工作区需要复核，优先进入 `needs_review`。任务卡片只按服务端的允许动作显示操作。
+Run 保留机器可读的 `stopReason` 和 `failureCode`。达到 Eino 上限时记录 `iteration_limit`。普通聊天连续三个完整工具批次的工具名、参数和结果原文逐项相同时记录 `no_progress`。模型调用已注册但被当前工作区、预设或权限过滤的工具时，记录 `workspace_unbound` 或 `capability_unavailable`，工具保持未执行，不创建操作记录，也不自动续作。工具装配失败记录 `tool_failed`，属于配置问题，不自动续作，恢复投影提供工具配置修复动作。工具批次在 ADK 事件边界失败且仍有未收尾调用时记录 `tool_batch_failed`；操作证据登记或保存失败记录 `operation_evidence`，保留底层错误链供安全诊断；计量登记或派发落库失败记录 `usage_persistence`。三者与未分类的 `internal` 均不自动续作，恢复投影提供查看执行诊断，并仅在无可能副作用证据时提供补充信息。Run 终态事务保存失败记录 `terminal_persistence` 或 `task_state_conflict`，保留可重试的终态同步意图；恢复动作只重试保存原 Run 的终态，不创建新 Run，也不调用模型、工具或 Hook。这些情况均在原 Run 的终态事务中保存进度，任务可恢复时进入 `ready`。如果操作结果未知或工作区需要复核，优先进入 `needs_review`。任务卡片只按服务端的允许动作显示操作。
 
 [自动续作策略](../internal/workitem/task_auto_continue.go)对普通聊天和绑定工作区的任务使用相同保护。默认累计达到 10 个 Run 或 30 分钟活动时间时，不再自动创建新 Run。时长从每次认领到执行结束，包含轮内等待审批，排除两次 Run 之间的等待。续作只获得剩余活动时间。项目、工作项数量和操作记录均不改变上限。
 
@@ -54,8 +54,8 @@ Token 用量继续按请求、Run 和会话计量。普通续作无需查询用�
 
 - 任务查询返回 `progress`、`lastAttempt`、`checkpointSummary` 与 `recovery`。`recovery` 由 `workitem` 领域层根据任务状态、Run 终态、失败码、工作项和操作结果计算，包含恢复情境、主操作、次操作与允许动作。
 - Run 认领任务后发布 `conversation_task_changed`，事件携带任务修订以及当前 Run 和助手消息身份；前端立即刷新任务投影并接管自动轮次的流式状态。普通任务概览只读，不展示“重试 / 继续 / 停止”或 Run 详情；停止统一放在输入区，需要用户决定的恢复动作由对话决策卡片提供。[执行概览统一设计](execution-overview-design.md)
-- 恢复情境区分 `continue_work`、`finish_result`、`review_operations`、`recheck_workspace`、`fix_configuration`、`retry_later`、`active`、`await_plan`、`await_acceptance` 与 `none`。`review_operations` 只用于不可逆且无法自动核验的未知结果；已知失败直接回到 Agent 循环。前端不得用任务状态或按钮文案自行推断资格。
-- 普通聊天任务在全部工作项完成、无未决操作且提交 `TaskComplete` 证据后，于 Run 终态事务中重新核验并进入已完成。仅有非空最终文本不得提交完成。
+- 恢复情境区分 `continue_work`、`finish_result`、`review_operations`、`recheck_workspace`、`fix_configuration`、`bind_workspace`、`inspect_failure`、`retry_finalization`、`retry_later`、`active`、`await_plan`、`await_acceptance` 与 `none`。`review_operations` 只用于不可逆且无法自动核验的未知结果；已知失败直接回到 Agent 循环。`workspace_unbound` 提供绑定工作区动作，`capability_unavailable` 提供工具配置修复动作，两者都不提供普通“继续”动作。`internal`、`tool_batch_failed`、`operation_evidence` 和 `usage_persistence` 失败提供查看执行诊断；仅在不存在可能副作用的操作证据时提供补充信息，不提供自动或普通继续重试。终态保存失败提供 `retry_finalization`，只重试提交原 Run 的终态，不调用模型、工具或 Hook。前端不得用任务状态或按钮文案自行推断资格。
+- 普通聊天任务在全部工作项完成、无未决操作且提交 `TaskComplete` 证据后，于 Run 终态事务中重新核验并进入已完成。仅有非空最终文本不得提交完成。若完成证据提交后本轮最终模型调用或工具调用失败，Run 仍保留失败终态，但任务在完成证据仍有效时保持已完成，不生成继续或重试动作；证据之后出现的未解决操作、未知副作用或工作区失效仍优先阻止完成。
 - 空清单任务只有在 Run 成功、没有停因、操作已结算、没有完成候选，且没有任何成功文件写入时，才结束记账并进入 `ended`。恢复投影对这类任务返回 `none`，只提供查看执行，不展示“继续执行”。存在成功文件写入、失败或未知操作、完成候选或显式停因时，保持原有 `ready` / `needs_review` 恢复规则，避免把真实交付问题隐藏成空任务误报。
 - 普通任务中，`TaskComplete` 遇到未处理的失败命令时会返回相应操作 ID。确认已用后续成功命令替代且验证通过后，模型可在 `supersededOperationIds` 中逐项指定 ID，并在 `evidence` 提交依据。仓储要求同一任务中存在后续成功的 Shell 回执，保留原失败状态和退出码。替代标记、审计记录、完成证据与检查点在同一事务提交。仅有文件写入、成功退出码或完成文案均不会自动清除失败。结果未知仍须先核验。
 
@@ -211,3 +211,7 @@ Token 用量继续按请求、Run 和会话计量。普通续作无需查询用�
 ### 6.5 执行风险控制与续作复验
 
 2026-12-17 的目标态改造及验收证据见[任务执行风险控制与续作验收记录](superpowers/acceptance/2026-12-17-task-execution-risk-control.md)。普通 Shell 超时返回模型并保留内部 `unknown` 审计，不再进入任务级人工核验；模型驱动的新尝试、不同 `cwd`、实际操作续作、空清单中性结束、显式高风险重试和 0038→0039 升级均已覆盖。
+
+### 6.6 操作键唯一索引修复
+
+[0042](../internal/storage/migrations/0042_task_operation_attempt_identity.sql) 修复旧库残留的 `(task_id, operation_key)` 唯一索引。已成功、已知失败或普通未知结果允许模型驱动同键新尝试；仍在 `pending` 的等价操作由事务串行去重，高风险重试继续由唯一的 `retry_of` 关联消费授权。[迁移回归](../internal/storage/task_operation_attempt_migration_test.go)验证旧唯一索引升级后，同一已结算操作键可以登记第二条独立尝试。

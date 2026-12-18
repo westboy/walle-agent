@@ -125,3 +125,84 @@ func TestProjectRecoveryContinuesAfterKnownFailuresAndHandlesActiveTasks(t *test
 		t.Fatalf("active projection = %+v", projection)
 	}
 }
+
+func TestProjectRecoveryTreatsToolPreparationFailureAsConfigurationRepair(t *testing.T) {
+	task := &storage.ConversationTask{State: storage.ConversationTaskReady, Source: storage.ConversationTaskSourceChat}
+	projection := ProjectRecovery(task, []storage.WorkItem{{ID: "one", Status: storage.WorkItemPending}}, nil,
+		&storage.Run{FailureCode: string(storage.RunFailureToolFailed)})
+	if projection.Kind != RecoveryFixConfiguration || projection.PrimaryAction != TaskActionOpenSettings ||
+		!slices.Equal(projection.AllowedActions, []TaskAction{TaskActionOpenSettings, TaskActionViewRun, TaskActionEnd}) {
+		t.Fatalf("tool failure projection = %+v", projection)
+	}
+}
+
+func TestProjectRecoveryInternalFailureRequiresInspectionInsteadOfRetry(t *testing.T) {
+	task := &storage.ConversationTask{State: storage.ConversationTaskReady, Source: storage.ConversationTaskSourceChat}
+	items := []storage.WorkItem{{ID: "one", Status: storage.WorkItemInProgress}}
+	projection := ProjectRecovery(task, items, nil, &storage.Run{FailureCode: string(storage.RunFailureInternal)})
+	if projection.Kind != RecoveryInspectFailure || projection.PrimaryAction != TaskActionViewRun ||
+		!slices.Equal(projection.AllowedActions, []TaskAction{TaskActionViewRun, TaskActionSupplement, TaskActionEnd}) {
+		t.Fatalf("internal failure projection = %+v", projection)
+	}
+
+	items[0].Status = storage.WorkItemCompleted
+	projection = ProjectRecovery(task, items, nil, &storage.Run{FailureCode: string(storage.RunFailureInternal)})
+	if projection.Kind != RecoveryFinishResult || projection.PrimaryAction != TaskActionContinue {
+		t.Fatalf("completed checklist still needs explicit completion evidence: %+v", projection)
+	}
+}
+
+func TestProjectRecoveryUsagePersistenceFailureRequiresInspectionInsteadOfRetry(t *testing.T) {
+	task := &storage.ConversationTask{State: storage.ConversationTaskReady, Source: storage.ConversationTaskSourceChat}
+	items := []storage.WorkItem{{ID: "one", Status: storage.WorkItemPending}}
+	projection := ProjectRecovery(task, items, nil, &storage.Run{FailureCode: string(storage.RunFailureUsagePersistence)})
+	if projection.Kind != RecoveryInspectFailure || projection.PrimaryAction != TaskActionViewRun ||
+		!slices.Equal(projection.AllowedActions, []TaskAction{TaskActionViewRun, TaskActionSupplement, TaskActionEnd}) {
+		t.Fatalf("usage persistence projection = %+v", projection)
+	}
+}
+
+func TestProjectRecoveryToolBatchFailureRequiresInspectionInsteadOfRetry(t *testing.T) {
+	task := &storage.ConversationTask{State: storage.ConversationTaskReady, Source: storage.ConversationTaskSourceChat}
+	items := []storage.WorkItem{{ID: "one", Status: storage.WorkItemPending}}
+	projection := ProjectRecovery(task, items, nil, &storage.Run{FailureCode: string(storage.RunFailureToolBatchFailed)})
+	if projection.Kind != RecoveryInspectFailure || projection.PrimaryAction != TaskActionViewRun ||
+		!slices.Equal(projection.AllowedActions, []TaskAction{TaskActionViewRun, TaskActionSupplement, TaskActionEnd}) {
+		t.Fatalf("tool batch failure projection = %+v", projection)
+	}
+}
+
+func TestProjectRecoveryOperationEvidenceFailureRequiresInspectionInsteadOfRetry(t *testing.T) {
+	task := &storage.ConversationTask{State: storage.ConversationTaskReady, Source: storage.ConversationTaskSourceChat}
+	items := []storage.WorkItem{{ID: "one", Status: storage.WorkItemPending}}
+	projection := ProjectRecovery(task, items, nil, &storage.Run{FailureCode: string(storage.RunFailureOperationEvidence)})
+	if projection.Kind != RecoveryInspectFailure || projection.PrimaryAction != TaskActionViewRun ||
+		!slices.Equal(projection.AllowedActions, []TaskAction{TaskActionViewRun, TaskActionSupplement, TaskActionEnd}) {
+		t.Fatalf("operation evidence projection = %+v", projection)
+	}
+}
+
+func TestProjectRecoveryOffersConfigurationRepairForUnavailableCapabilities(t *testing.T) {
+	items := []storage.WorkItem{{ID: "one", Status: storage.WorkItemPending}}
+	task := &storage.ConversationTask{State: storage.ConversationTaskReady, Source: storage.ConversationTaskSourceChat}
+
+	task.StopReason = storage.RunStopWorkspaceUnbound
+	var projection RecoveryProjection = ProjectRecovery(task, items, nil, nil)
+	if projection.Kind != RecoveryBindWorkspace || projection.PrimaryAction != TaskActionBindWorkspace ||
+		!slices.Equal(projection.AllowedActions, []TaskAction{TaskActionBindWorkspace, TaskActionSupplement, TaskActionViewRun, TaskActionEnd}) {
+		t.Fatalf("workspace projection = %+v", projection)
+	}
+
+	task.StopReason = storage.RunStopCapabilityUnavailable
+	projection = ProjectRecovery(task, items, nil, nil)
+	if projection.Kind != RecoveryFixConfiguration || projection.PrimaryAction != TaskActionOpenSettings ||
+		!slices.Equal(projection.AllowedActions, []TaskAction{TaskActionOpenSettings, TaskActionSupplement, TaskActionViewRun, TaskActionEnd}) {
+		t.Fatalf("capability projection = %+v", projection)
+	}
+
+	task.State = storage.ConversationTaskCompleted
+	projection = ProjectRecovery(task, items, nil, nil)
+	if projection.Kind != RecoveryNone || projection.PrimaryAction != TaskActionViewRun {
+		t.Fatalf("completed task must not offer capability repair: %+v", projection)
+	}
+}

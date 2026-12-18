@@ -7,6 +7,8 @@ import (
 	"os"
 	"testing"
 
+	"walle-agent/internal/gitdiff"
+	"walle-agent/internal/provider"
 	"walle-agent/internal/storage"
 	"walle-agent/internal/tools"
 
@@ -23,6 +25,57 @@ func TestClassifyTaskFailureUsesEinoSentinels(t *testing.T) {
 		if stop, _ := classifyTaskFailure("run_error", errors.New(limit.Error()), false); stop == storage.RunStopIterationLimit {
 			t.Fatalf("classified by text alone: %s", limit)
 		}
+	}
+}
+
+func TestClassifyTaskFailureRecognizesWrappedUsagePersistence(t *testing.T) {
+	cause := errors.New("private sqlite cause")
+	err := fmt.Errorf("metered transport: %w", errors.Join(provider.ErrUsagePersistence, cause))
+	stop, code := classifyTaskFailure("run_error", err, false)
+	if stop != storage.RunStopTemporaryFailure || code != storage.RunFailureUsagePersistence {
+		t.Fatalf("usage persistence classification = %s/%s", stop, code)
+	}
+}
+
+func TestClassifyTaskFailureRecognizesWrappedOperationEvidence(t *testing.T) {
+	cause := errors.New("private sqlite cause")
+	err := fmt.Errorf("adk event: %w", errors.Join(errToolBatchFailed, fmt.Errorf("%w: %w", tools.ErrOperationEvidence, cause)))
+	stop, code := classifyTaskFailure("tool_batch_error", err, false)
+	if stop != storage.RunStopTemporaryFailure || code != storage.RunFailureOperationEvidence {
+		t.Fatalf("operation evidence classification = %s/%s", stop, code)
+	}
+	if !errors.Is(err, cause) {
+		t.Fatalf("operation evidence lost its cause: %v", err)
+	}
+}
+
+func TestClassifyTaskFailureRecognizesWrappedToolBatchFailure(t *testing.T) {
+	cause := errors.New("private tool node cause")
+	err := fmt.Errorf("adk event: %w", errors.Join(errToolBatchFailed, cause))
+	stop, code := classifyTaskFailure("tool_batch_error", err, false)
+	if stop != storage.RunStopTemporaryFailure || code != storage.RunFailureToolBatchFailed {
+		t.Fatalf("tool batch classification = %s/%s", stop, code)
+	}
+}
+
+func TestClassifyTaskFailurePreservesDomainStopsInsideToolBatchFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		cause error
+		stop  storage.RunStopReason
+		code  storage.RunFailureCode
+	}{
+		{name: "write conflict", cause: gitdiff.ErrWriteConflict, stop: storage.RunStopWriteConflict, code: storage.RunFailureWriteConflict},
+		{name: "unknown effect", cause: tools.ErrOperationOutcome, stop: storage.RunStopUnknownEffect, code: storage.RunFailureOperationUnknown},
+		{name: "workspace changed", cause: errTaskScopeChanged, stop: storage.RunStopScopeChanged, code: storage.RunFailureWorkspaceChanged},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := fmt.Errorf("adk event: %w", errors.Join(errToolBatchFailed, tc.cause))
+			stop, code := classifyTaskFailure("tool_batch_error", err, false)
+			if stop != tc.stop || code != tc.code {
+				t.Fatalf("classification = %s/%s, want %s/%s", stop, code, tc.stop, tc.code)
+			}
+		})
 	}
 }
 

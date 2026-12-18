@@ -118,10 +118,11 @@ type (
 	}
 	// ConversationTaskChangedPayload 标识已经提交的会话任务修订。
 	ConversationTaskChangedPayload struct {
-		TaskID          string `json:"taskId"`
-		Revision        int64  `json:"revision"`
-		ActiveRunID     string `json:"activeRunId,omitempty"`
-		ActiveMessageID string `json:"activeMessageId,omitempty"`
+		TaskID              string `json:"taskId"`
+		Revision            int64  `json:"revision"`
+		ActiveRunID         string `json:"activeRunId,omitempty"`
+		ActiveMessageID     string `json:"activeMessageId,omitempty"`
+		FinalizationPending bool   `json:"finalizationPending,omitempty"`
 	}
 	FullAccessChangedPayload struct {
 		ConversationID string `json:"conversationId"`

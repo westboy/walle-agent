@@ -67,7 +67,8 @@ func ClassifyError(err error) error {
 		code, text, retryable = ErrorRateLimit, "请求被限流，请稍后重试", true
 	case strings.Contains(message, "404") || strings.Contains(message, "model not found"):
 		code, text = ErrorModelNotFound, "模型不存在，请检查模型配置"
-	case strings.Contains(message, "400") || strings.Contains(message, "invalid request") || strings.Contains(message, "invalid parameter"):
+	case strings.Contains(message, "400") || strings.Contains(message, "invalid request") || strings.Contains(message, "invalid parameter") ||
+		strings.Contains(message, "422") || strings.Contains(message, "unprocessable"):
 		code, text = ErrorInvalidRequest, "模型请求参数无效，请检查模型配置"
 	case strings.Contains(message, "timeout") || strings.Contains(message, "timed out") || strings.Contains(message, "deadline exceeded"):
 		code, text, retryable = ErrorTimeout, "模型请求超时，请重试", true

@@ -141,7 +141,7 @@ func NewFileWriteWithRecorder(workspace string, recordFile func(context.Context,
 					return rejectFileWrite(ctx, "snapshot_limit", rejectionPath, err)
 				default:
 					tools.ReportToolEffect(ctx, storage.TaskOperationFailed, tools.EffectEvidence{Summary: "写入证据准备失败", Path: rejectionPath})
-					return "", fmt.Errorf("%w: %w", tools.ErrOperationEvidence, err)
+					return "", tools.NewOperationEvidenceError(tools.OperationEvidenceFileSnapshot, "", err)
 				}
 			}
 		}
@@ -249,7 +249,7 @@ func NewFileWriteWithRecorder(workspace string, recordFile func(context.Context,
 				DiffState: patch.State, Diff: patch.Content, Added: patch.Added, Removed: patch.Removed,
 				BeforeHash: patch.BeforeHash, AfterHash: patch.AfterHash,
 			}); err != nil {
-				return "", fmt.Errorf("%w: 文件已写入但结果证据保存失败: %w", tools.ErrOperationEvidence, err)
+				return "", tools.NewOperationEvidenceError(tools.OperationEvidenceFileReceipt, "", err)
 			}
 		}
 

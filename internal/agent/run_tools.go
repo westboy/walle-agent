@@ -14,16 +14,34 @@ import (
 	"go.uber.org/zap"
 )
 
-const unknownToolNotice = "该工具不在本轮可用列表中，未执行。请仅使用本轮提供的工具，不要重复已完成的操作。"
+const (
+	unknownToolNotice           = "该工具不在本轮可用列表中，未执行。请仅使用本轮提供的工具，不要重复已完成的操作。"
+	capabilityUnavailableNotice = "该工具已注册但本轮未启用，未执行。请仅使用本轮提供的工具；如需使用，请用户调整工作模式或工具权限后继续。"
+	workspaceUnboundNotice      = "当前会话未绑定工作区，本地文件与 Shell 工具不可用，未执行。请使用当前可用工具，或请用户绑定工作区后再继续。"
+)
 
-// 由 Eino 将固定的未执行回执关联到原调用。这里不查全局注册表，也不尝试替代执行。
+func unavailableToolNotice(reason storage.RunStopReason) string {
+	if reason == storage.RunStopWorkspaceUnbound {
+		return workspaceUnboundNotice
+	}
+	return capabilityUnavailableNotice
+}
+
+// 由 Eino 将固定的未执行回执关联到原调用。这里只对注册元数据做安全分类，不执行或替代调用。
 func (r runLog) unknownToolHandler(progress *conversationProgress) func(context.Context, string, string) (string, error) {
-	return func(ctx context.Context, _, _ string) (string, error) {
+	return func(ctx context.Context, name, _ string) (string, error) {
 		if err := ctx.Err(); err != nil {
 			return "", err
 		}
+		stop := r.availability.record(name)
+		notice := unknownToolNotice
+		reason := "unknown_tool"
+		if stop != "" {
+			notice = unavailableToolNotice(stop)
+			reason = string(stop)
+		}
 		if entry := r.detail.Check(zap.WarnLevel, "tool.unknown"); entry != nil {
-			fields := []zap.Field{zap.String("reason", "unknown_tool"), zap.String("action", "return_to_model")}
+			fields := []zap.Field{zap.String("reason", reason), zap.String("action", "return_to_model")}
 			if progress != nil {
 				index, size := progress.callPosition(compose.GetToolCallID(ctx))
 				if size > 0 {
@@ -35,7 +53,7 @@ func (r runLog) unknownToolHandler(progress *conversationProgress) func(context.
 			}
 			entry.Write(fields...)
 		}
-		return unknownToolNotice, nil
+		return notice, nil
 	}
 }
 

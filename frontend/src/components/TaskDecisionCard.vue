@@ -18,7 +18,7 @@
           secondary
           :type="action === 'continue' ? 'primary' : undefined"
           :disabled="actionDisabled(action)"
-          :loading="submitting === task.id && (action === 'recheck' || action === 'continue')"
+          :loading="submitting === task.id && (action === 'recheck' || action === 'retry_sync' || action === 'continue' || action === 'bind_workspace')"
           @click="runAction(task, action)"
         >{{ actionLabel(action) }}</n-button>
       </div>
@@ -113,8 +113,12 @@ async function endTask() {
 
 function actionLabel(action: TaskAction): string {
   if (action === 'continue') return '继续执行'
+  if (action === 'supplement') return '补充信息'
+  if (action === 'view_run') return '查看执行'
   if (action === 'recheck') return '重新核对工作区'
-  if (action === 'open_settings') return '检查模型配置'
+  if (action === 'retry_sync') return '重试保存结果'
+  if (action === 'bind_workspace') return '选择工作目录'
+  if (action === 'open_settings') return ['capability_unavailable', 'tool_failed'].includes(props.task.recovery.reasonCode) ? '检查工具配置' : '检查模型配置'
   return '查看任务'
 }
 
@@ -126,7 +130,7 @@ function ensureCurrent(task: ConversationTaskDTO): boolean {
 }
 
 function actionDisabled(action: TaskAction): boolean {
-  return !!acting.value || !!props.submitting || (action === 'continue' && conversation.busy)
+  return !!acting.value || !!props.submitting || ((action === 'continue' || action === 'bind_workspace') && conversation.busy)
 }
 
 function runAction(task: ConversationTaskDTO, action: TaskAction): void {

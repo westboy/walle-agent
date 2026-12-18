@@ -3,6 +3,7 @@ import type { SettingsCategory } from './useSettingsDialog'
 import type { ConversationTaskDTO } from '@/api'
 import { useConversationStore } from '@/stores/conversation'
 import { useConversationTasksStore, type TaskResumeTarget } from '@/stores/conversationTasks'
+import { useProjectStore } from '@/stores/project'
 import { taskCanContinue, type TaskAction } from './taskPresentation'
 
 interface TaskActionsOptions {
@@ -18,6 +19,7 @@ interface TaskActionsOptions {
 export function useTaskActions(options: TaskActionsOptions) {
   const conversationStore = useConversationStore()
   const taskStore = useConversationTasksStore()
+  const projectStore = useProjectStore()
   const submitting = ref('')
   const error = ref('')
 
@@ -32,14 +34,8 @@ export function useTaskActions(options: TaskActionsOptions) {
     }
   }
 
-  async function continueTask(task: ConversationTaskDTO): Promise<void> {
-    const conversationId = options.conversationId()
-    if (!conversationId || task.conversationId !== conversationId || !taskCanContinue(task)) {
-      throw new Error('任务状态已更新，请刷新后重试。')
-    }
-    const key = task.id
-    if (submitting.value) return
-    submitting.value = key
+  async function startTaskContinuation(task: ConversationTaskDTO): Promise<void> {
+    const conversationId = task.conversationId
     taskStore.markStarting(task)
     error.value = ''
     const content = '继续'
@@ -61,7 +57,35 @@ export function useTaskActions(options: TaskActionsOptions) {
       throw cause
     } finally {
       taskStore.clearStarting(task)
-      if (submitting.value === key) submitting.value = ''
+    }
+  }
+
+  async function continueTask(task: ConversationTaskDTO): Promise<void> {
+    const conversationId = options.conversationId()
+    if (!conversationId || task.conversationId !== conversationId || !taskCanContinue(task)) {
+      throw new Error('任务状态已更新，请刷新后重试。')
+    }
+    if (submitting.value) return
+    submitting.value = task.id
+    try {
+      await startTaskContinuation(task)
+    } finally {
+      if (submitting.value === task.id) submitting.value = ''
+    }
+  }
+
+  async function bindWorkspaceAndContinue(task: ConversationTaskDTO): Promise<void> {
+    const conversationId = options.conversationId()
+    if (!conversationId || task.conversationId !== conversationId || submitting.value) return
+    submitting.value = task.id
+    error.value = ''
+    try {
+      const bound = await projectStore.chooseAndBind(conversationId)
+      if (!bound) return
+      conversationStore.upsertConversation(bound)
+      await startTaskContinuation(task)
+    } finally {
+      if (submitting.value === task.id) submitting.value = ''
     }
   }
 
@@ -101,6 +125,9 @@ export function useTaskActions(options: TaskActionsOptions) {
       case 'continue':
         await continueTask(task)
         return
+      case 'bind_workspace':
+        await bindWorkspaceAndContinue(task)
+        return
       case 'supplement':
         taskStore.requestResume(task)
         await options.focusComposer()
@@ -124,8 +151,17 @@ export function useTaskActions(options: TaskActionsOptions) {
           if (submitting.value === task.id) submitting.value = ''
         }
         return
+      case 'retry_sync':
+        if (submitting.value) return
+        submitting.value = task.id
+        try {
+          await taskStore.retryFinalization(task)
+        } finally {
+          if (submitting.value === task.id) submitting.value = ''
+        }
+        return
       case 'open_settings':
-        options.openSettings('provider')
+        options.openSettings(['capability_unavailable', 'tool_failed'].includes(task.recovery.reasonCode) ? 'presets' : 'provider')
         return
       case 'end':
         taskStore.openOverview(task)

@@ -798,7 +798,7 @@ func (l *goalLoop) reviewPending(achieved bool, err error, obs *runUsageObservat
 	switch {
 	case errors.Is(err, errGoalTokenBudget):
 		l.finish(l.goal, storage.GoalFailed, err.Error(), l.progress)
-	case errors.Is(err, provider.ErrUsagePersistence) || obs != nil && obs.failed.Load():
+	case errors.Is(err, provider.ErrUsagePersistence) || obs != nil && obs.failed():
 		l.finish(l.goal, storage.GoalPaused, provider.ErrUsagePersistence.Error(), l.progress)
 	case l.pauseForContext(err):
 	case achieved:

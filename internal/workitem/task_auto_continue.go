@@ -72,7 +72,7 @@ func taskAttemptMayAutoContinue(run *storage.Run, items []storage.WorkItem, oper
 		}
 		switch storage.RunFailureCode(run.FailureCode) {
 		case storage.RunFailureProviderRateLimit, storage.RunFailureProviderTimeout,
-			storage.RunFailureProviderNetwork, storage.RunFailureProviderServer, storage.RunFailureToolFailed:
+			storage.RunFailureProviderNetwork, storage.RunFailureProviderServer:
 			return true
 		default:
 			return false

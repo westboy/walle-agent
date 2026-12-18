@@ -74,8 +74,8 @@ func TestUnknownToolKeepsOtherReadsAndReturnsSafeFeedback(t *testing.T) {
 		t.Fatal(err)
 	}
 	result := waitAutoTaskResult(t, done)
-	if result.Err != nil || result.Status != storage.StatusDone || m.turns != 2 || f.invocations.Load() != 4 {
-		t.Fatalf("status=%s err=%v turns=%d reads=%d", result.Status, result.Err, m.turns, f.invocations.Load())
+	if result.Err != nil || result.Status != storage.StatusDone || result.StopReason != "" || m.turns != 2 || f.invocations.Load() != 4 {
+		t.Fatalf("status=%s err=%v stop=%s turns=%d reads=%d", result.Status, result.Err, result.StopReason, m.turns, f.invocations.Load())
 	}
 	if len(m.results) != 5 || !strings.Contains(m.results["missing"], "未执行") || strings.Contains(m.results["missing"], "private-") {
 		t.Fatal("missing or unsafe unknown tool feedback")
@@ -205,16 +205,36 @@ func TestUnknownToolDoesNotFallBackToRegisteredButExcludedTool(t *testing.T) {
 			f := newProgressTestFixture(t, m)
 			f.engine.conversationProgress = ordered
 			preset := &Preset{ID: "read-only", Tools: []string{"file_read"}, PermissionMode: tools.PermAuto, MaxIterations: 3}
-			_, _, done, err := f.engine.RunWithPresetAndOptions(t.Context(), f.conversation.ID, "只读", "p::m", preset, RunOptions{})
+			_, reply, done, err := f.engine.RunWithPresetAndOptions(t.Context(), f.conversation.ID, "只读", "p::m", preset, RunOptions{})
 			if err != nil {
 				t.Fatal(err)
 			}
 			result := waitAutoTaskResult(t, done)
-			if result.Err != nil || f.invocations.Load() != 1 || m.results["excluded"] != unknownToolNotice || !strings.Contains(m.results["read"], "raw tool result sentinel") {
-				t.Fatalf("result=%v invocations=%d", result.Err, f.invocations.Load())
+			if result.Err != nil || result.StopReason != storage.RunStopCapabilityUnavailable || f.invocations.Load() != 1 || m.results["excluded"] != capabilityUnavailableNotice || !strings.Contains(m.results["read"], "raw tool result sentinel") {
+				t.Fatalf("result=%+v invocations=%d", result, f.invocations.Load())
 			}
 			if _, err := os.Stat(filepath.Join(f.workspace, "excluded.txt")); !os.IsNotExist(err) {
 				t.Fatal("excluded tool was invoked")
+			}
+			if ordered {
+				progress, err := f.messages.GetMessageProgress(t.Context(), f.conversation.ID, reply.RunID, reply.ID)
+				if err != nil || len(progress.Parts) == 0 {
+					t.Fatalf("progress=%+v err=%v", progress, err)
+				}
+				var found bool
+				for _, part := range progress.Parts {
+					for _, call := range part.Calls {
+						if call.UpstreamID == "excluded" {
+							found = true
+							if call.State != storage.ProgressCallNotExecuted || call.Reason != storage.ProgressReasonUnavailable || call.Started {
+								t.Fatalf("excluded call = %+v", call)
+							}
+						}
+					}
+				}
+				if !found {
+					t.Fatal("excluded call missing from progress")
+				}
 			}
 		})
 	}

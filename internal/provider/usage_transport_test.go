@@ -17,19 +17,21 @@ import (
 )
 
 type usageTransportTestStore struct {
-	mu         sync.Mutex
-	started    storage.BeginUsageAttemptInput
-	dispatched bool
-	receipt    storage.FinishUsageAttemptInput
-	finishes   int
-	beginError bool
+	mu          sync.Mutex
+	started     storage.BeginUsageAttemptInput
+	dispatched  bool
+	receipt     storage.FinishUsageAttemptInput
+	finishes    int
+	beginErr    error
+	dispatchErr error
+	finishErr   error
 }
 
 func (s *usageTransportTestStore) BeginAttempt(_ context.Context, input storage.BeginUsageAttemptInput) (*storage.UsageAttempt, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.beginError {
-		return nil, errors.New("storage unavailable")
+	if s.beginErr != nil {
+		return nil, s.beginErr
 	}
 	s.started = input
 	return &storage.UsageAttempt{ID: input.ID}, nil
@@ -39,6 +41,9 @@ func (s *usageTransportTestStore) MarkAttemptDispatched(_ context.Context, id st
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.dispatched = true
+	if s.dispatchErr != nil {
+		return nil, s.dispatchErr
+	}
 	return &storage.UsageAttempt{ID: id}, nil
 }
 
@@ -47,6 +52,9 @@ func (s *usageTransportTestStore) FinishAttempt(_ context.Context, input storage
 	defer s.mu.Unlock()
 	s.receipt = input
 	s.finishes++
+	if s.finishErr != nil {
+		return nil, s.finishErr
+	}
 	return &storage.UsageAttempt{ID: input.ID}, nil
 }
 
@@ -105,18 +113,18 @@ func TestMeteredTransportFailsClosedBeforeProvider(t *testing.T) {
 	}))
 	defer server.Close()
 	for _, tc := range []struct {
-		name       string
-		modelRef   string
-		window     int
-		beginError bool
-		wantErr    error
+		name     string
+		modelRef string
+		window   int
+		beginErr error
+		wantErr  error
 	}{
 		{name: "known_window", window: 32, wantErr: errOutputReservation},
 		{name: "different_authorized_model", modelRef: "p::other", window: 100, wantErr: ErrUsageRoute},
-		{name: "ledger_unavailable", window: 100, beginError: true, wantErr: ErrUsagePersistence},
+		{name: "ledger_unavailable", window: 100, beginErr: errors.New("storage unavailable"), wantErr: ErrUsagePersistence},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			store := &usageTransportTestStore{beginError: tc.beginError}
+			store := &usageTransportTestStore{beginErr: tc.beginErr}
 			ctx := WithUsageObservation(context.Background(), &UsageObservation{Store: store, RunID: "run", ExpectedModelRef: tc.modelRef})
 			client := &http.Client{Transport: usageTransport{
 				next: http.DefaultTransport, providerID: "p", modelID: "m", baseURL: server.URL,
@@ -129,8 +137,58 @@ func TestMeteredTransportFailsClosedBeforeProvider(t *testing.T) {
 			if _, err := client.Do(req); !errors.Is(err, tc.wantErr) {
 				t.Fatalf("preflight error = %v", err)
 			}
-			if dispatches.Load() != 0 || store.dispatched || !tc.beginError && store.receipt.State != storage.UsageAttemptNotSent {
+			if dispatches.Load() != 0 || store.dispatched || tc.beginErr == nil && store.receipt.State != storage.UsageAttemptNotSent {
 				t.Fatalf("preflight reached provider or returned the wrong receipt: %+v", store.receipt)
+			}
+		})
+	}
+}
+
+func TestMeteredTransportPreservesPersistenceCause(t *testing.T) {
+	var dispatches atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		dispatches.Add(1)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+	for _, stage := range []string{"begin", "dispatch", "finish"} {
+		t.Run(stage, func(t *testing.T) {
+			cause := errors.New("private-storage-" + stage)
+			store := &usageTransportTestStore{}
+			switch stage {
+			case "begin":
+				store.beginErr = cause
+			case "dispatch":
+				store.dispatchErr = cause
+			case "finish":
+				store.finishErr = cause
+			}
+			var reported error
+			ctx := WithUsageObservation(context.Background(), &UsageObservation{
+				Store: store, RunID: "run", PersistenceError: func(err error) { reported = err },
+			})
+			client := &http.Client{Transport: usageTransport{
+				next: http.DefaultTransport, providerID: "p", modelID: "m", baseURL: server.URL,
+				meta: ModelMeta{ContextWindow: 100},
+			}}
+			maxTokens := 32
+			if stage == "finish" {
+				maxTokens = 200
+			}
+			body := fmt.Sprintf(`{"model":"m","max_tokens":%d,"messages":[{"role":"user","content":"hello"}]}`, maxTokens)
+			req, err := http.NewRequestWithContext(ctx, "POST", server.URL, strings.NewReader(body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = client.Do(req)
+			if !errors.Is(err, ErrUsagePersistence) || !errors.Is(err, cause) {
+				t.Fatalf("persistence error lost its cause: %v", err)
+			}
+			if !errors.Is(reported, ErrUsagePersistence) || !errors.Is(reported, cause) {
+				t.Fatalf("observer received an incomplete error: %v", reported)
+			}
+			if dispatches.Load() != 0 {
+				t.Fatal("provider received a request after failed metering admission")
 			}
 		})
 	}

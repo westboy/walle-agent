@@ -36,11 +36,12 @@ func TestLogOutputFormats(t *testing.T) {
 			logger := logs.logger.Named("agent").With(zap.String("run_id", id), zap.String("conversation_id", "other-id"), zap.String("message_id", "msg-id"))
 			logger.Info("run.started", zap.String("model", "custom"))
 			logger.Error("run.failed", zap.Int("http_status", 422), zap.String("observed_at", "adk.event"),
+				zap.String("error", "stream read failed: unexpected EOF"),
 				zap.String("error_type", "*compose.internalError"), zap.Strings("error_chain", []string{"*compose.internalError", "*openai.APIError"}),
 				zap.Strings("stack", []string{"agent.consume run_stream.go:176", "agent.runADK engine.go:1320"}))
 			logs.close()
 			console := stderr.String()
-			for _, want := range []string{"INFO", "ERROR", "[agent]", "logging_test.go:", "run=74fe5218", "http_status=422", "observed_at=adk.event", "*openai.APIError", "\n    at agent.consume run_stream.go:176\n    at agent.runADK engine.go:1320"} {
+			for _, want := range []string{"INFO", "ERROR", "[agent]", "logging_test.go:", "run=74fe5218", "http_status=422", "observed_at=adk.event", "error=", "unexpected EOF", "*openai.APIError", "\n    at agent.consume run_stream.go:176\n    at agent.runADK engine.go:1320"} {
 				if !strings.Contains(console, want) {
 					t.Errorf("missing %q in %s", want, console)
 				}
@@ -68,7 +69,7 @@ func TestLogOutputFormats(t *testing.T) {
 				}
 				return
 			}
-			for _, want := range []string{"run_id=" + id, "conversation_id=other-id", "message_id=msg-id", "run.failed", "\n    at agent.consume"} {
+			for _, want := range []string{"run_id=" + id, "conversation_id=other-id", "message_id=msg-id", "run.failed", "error=", "unexpected EOF", "\n    at agent.consume"} {
 				if !bytes.Contains(file, []byte(want)) {
 					t.Errorf("missing %q in %s", want, file)
 				}

@@ -55,8 +55,9 @@ func testTaskPolicy() TaskPolicy {
 			}
 		} else if facts.RunSource == RunSourcePlanGeneration && facts.RunStatus == RunDone {
 			decision.State = ConversationTaskAwaitingPlan
-		} else if facts.RunStatus == RunDone && facts.CompletionRecorded && facts.CompletionEvidenceReady {
+		} else if (facts.RunStatus == RunDone || facts.RunStatus == RunFailed) && facts.CompletionRecorded && facts.CompletionEvidenceReady {
 			decision.State = ConversationTaskCompleted
+			decision.StopReason = ""
 		} else if facts.RunStatus == RunDone && facts.StopReason == "" && facts.ChecklistEmpty && facts.OperationsSettled && !facts.HasSuccessfulFileWrite && !facts.CompletionRecorded {
 			decision.State = ConversationTaskEnded
 		}

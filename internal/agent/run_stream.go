@@ -24,6 +24,7 @@ type runStreamConfig struct {
 	ctx          context.Context
 	options      RunOptions
 	progress     *conversationProgress
+	availability *toolAvailability
 	flushBytes   int
 	emit         func(events.EventType, any)
 	emitDelta    func(string, schema.RoleType, string) error
@@ -58,8 +59,12 @@ type runStream struct {
 // 在兼容事件流中直接结束这次未执行的调用，不暴露原名、参数或等待虚假的结果。
 func (s *runStream) announceTool(id, name, args string, start time.Time) {
 	if !s.allowed[name] {
+		notice := unknownToolNotice
+		if reason := s.config.availability.classify(name); reason != "" {
+			notice = unavailableToolNotice(reason)
+		}
 		s.config.emit(events.EventToolCall, toolCallPayload(id, "unknown_tool", "", "error"))
-		s.config.emit(events.EventToolResult, toolResultPayloadWithDuration(id, "unknown_tool", "", "error", unknownToolNotice, 0))
+		s.config.emit(events.EventToolResult, toolResultPayloadWithDuration(id, "unknown_tool", "", "error", notice, 0))
 		return
 	}
 	s.config.emit(events.EventToolCall, toolCallPayload(id, name, args, "running"))
@@ -184,8 +189,14 @@ func (s *runStream) consume(iter runEventIterator) RunResult {
 				cancelled = true
 				break
 			}
+			toolBatchFailed := len(s.tracker.unfinished(time.Now())) > 0
 			s.flushUnfinishedTools()
-			return s.config.fail("run_error", "adk.event", ev.Err)
+			code, cause := "run_error", ev.Err
+			if toolBatchFailed {
+				code = "tool_batch_error"
+				cause = fmt.Errorf("%w: %w", errToolBatchFailed, ev.Err)
+			}
+			return s.config.fail(code, "adk.event", cause)
 		}
 
 		if ev.Output == nil || ev.Output.MessageOutput == nil {

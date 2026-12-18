@@ -82,7 +82,11 @@ func bumpTaskRevision(ctx context.Context, tx *sql.Tx, task *ConversationTask, n
 		return err
 	}
 	if n, _ := result.RowsAffected(); n != 1 {
-		return ErrTaskConflict
+		var actual int64
+		if err := tx.QueryRowContext(ctx, `SELECT revision FROM conversation_tasks WHERE id = ?`, task.ID).Scan(&actual); err != nil {
+			return errors.Join(ErrTaskConflict, err)
+		}
+		return &TaskConflictError{ExpectedRevision: task.Revision, ActualRevision: actual}
 	}
 	task.Revision++
 	task.UpdatedAt = now

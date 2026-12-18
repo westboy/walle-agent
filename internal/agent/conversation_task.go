@@ -72,6 +72,7 @@ func managesConversationTask(options RunOptions) bool {
 var (
 	errTaskScopeChanged        = tools.ErrOperationScope
 	errTaskWorkspaceInspection = errors.New("任务工作区检查暂时失败")
+	errToolBatchFailed         = errors.New("工具批次执行失败")
 )
 
 func prepareTaskDirectory(options *RunOptions) error {
@@ -148,8 +149,60 @@ func (e *Engine) RecheckTaskWorkspace(ctx context.Context, conversationID, taskI
 	})
 }
 
+// RetryTaskFinalization 只重试提交已生成的 Run 终态，不创建新 Run，也不调用模型、工具或 Hook。
+func (e *Engine) RetryTaskFinalization(ctx context.Context, conversationID, taskID string, expectedRevision int64) (*storage.ConversationTask, error) {
+	if e.taskRepo == nil || e.runRepo == nil || e.workTasks == nil {
+		return nil, storage.ErrTaskNotApplicable
+	}
+	view, err := e.taskRepo.GetView(ctx, conversationID, taskID)
+	if err != nil {
+		return nil, err
+	}
+	task := view.Task
+	if task.Source != storage.ConversationTaskSourceChat && task.Source != storage.ConversationTaskSourceLegacy {
+		return nil, storage.ErrTaskNotApplicable
+	}
+	if task.Revision != expectedRevision || task.LatestRunID == "" || task.ActiveRunID != task.LatestRunID {
+		return nil, storage.ErrTaskConflict
+	}
+	finalization, err := e.runRepo.GetFinalization(ctx, conversationID, task.LatestRunID)
+	if errors.Is(err, storage.ErrNotFound) {
+		run, runErr := e.runRepo.Get(ctx, task.LatestRunID)
+		if runErr != nil {
+			return nil, runErr
+		}
+		if run.Status != storage.RunPending && run.Status != storage.RunRunning {
+			return task, nil
+		}
+		return nil, storage.ErrTaskConflict
+	}
+	if err != nil {
+		return nil, err
+	}
+	run, err := e.runRepo.Get(ctx, task.LatestRunID)
+	if err != nil {
+		return nil, err
+	}
+	input := finalization.Input
+	if run.ConversationID != conversationID || input.AssistantMessageID != run.AssistantMessageID {
+		return nil, storage.ErrFinalizationConflict
+	}
+	input.CompletionCheck = e.finalCompletionCheck(ctx, conversationID, task.LatestRunID, RunOptions{
+		Workspace: task.WorkspacePath, WorkspaceBound: task.WorkspaceMode == storage.WorkspaceBound, WorkspaceMode: task.WorkspaceMode,
+	})
+	if err := e.runRepo.SaveFinalization(ctx, input); err != nil {
+		return nil, err
+	}
+	if _, err := e.runRepo.RetryFinalization(ctx, conversationID, task.LatestRunID, &input); err != nil {
+		return nil, err
+	}
+	return e.taskRepo.GetByRun(ctx, conversationID, task.LatestRunID)
+}
+
 func classifyTaskFailure(code string, err error, goalBudget bool) (storage.RunStopReason, storage.RunFailureCode) {
 	switch {
+	case errors.Is(err, provider.ErrUsagePersistence):
+		return storage.RunStopTemporaryFailure, storage.RunFailureUsagePersistence
 	case errors.Is(err, adk.ErrExceedMaxIterations), errors.Is(err, compose.ErrExceedMaxSteps):
 		return storage.RunStopIterationLimit, storage.RunFailureIterationLimit
 	case errors.Is(err, errNoProgress):
@@ -171,6 +224,11 @@ func classifyTaskFailure(code string, err error, goalBudget bool) (storage.RunSt
 		return storage.RunStopWriteConflict, storage.RunFailureWriteConflict
 	case errors.Is(err, tools.ErrOperationOutcome):
 		return storage.RunStopUnknownEffect, storage.RunFailureOperationUnknown
+	case errors.Is(err, tools.ErrOperationEvidence):
+		return storage.RunStopTemporaryFailure, storage.RunFailureOperationEvidence
+	case errors.Is(err, errToolBatchFailed):
+		// 批次标记只补充通用执行失败；领域停因和结果未知必须保留原有恢复语义。
+		return storage.RunStopTemporaryFailure, storage.RunFailureToolBatchFailed
 	}
 	if code == "provider_error" || code == "run_error" || code == "agent_error" {
 		classified := provider.ClassifyError(err)

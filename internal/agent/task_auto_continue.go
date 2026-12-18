@@ -132,11 +132,21 @@ func (e *Engine) publishConversationTask(task *storage.ConversationTask, runID, 
 			messageID = run.AssistantMessageID
 		}
 	}
+	finalizationPending := false
+	if e.runRepo != nil && runID != "" {
+		_, err := e.runRepo.GetFinalization(context.Background(), task.ConversationID, runID)
+		finalizationPending = err == nil
+	}
+	payloadRunID, payloadMessageID := runID, messageID
+	if finalizationPending {
+		payloadRunID, payloadMessageID = "", ""
+	}
 	e.bus.Publish("chat:event", events.StreamEvent{
 		ConversationID: task.ConversationID, RunID: task.LatestRunID, Type: events.EventConversationTaskChanged,
 		Timestamp: time.Now().UnixMilli(), OmitDiagnostics: true,
 		Payload: events.ConversationTaskChangedPayload{
-			TaskID: task.ID, Revision: task.Revision, ActiveRunID: runID, ActiveMessageID: messageID,
+			TaskID: task.ID, Revision: task.Revision, ActiveRunID: payloadRunID, ActiveMessageID: payloadMessageID,
+			FinalizationPending: finalizationPending,
 		},
 	})
 }

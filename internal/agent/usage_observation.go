@@ -16,8 +16,30 @@ import (
 
 type runUsageObservation struct {
 	compression     atomic.Value
-	failed          atomic.Bool
 	nextCompression atomic.Pointer[string]
+	failure         atomic.Pointer[usagePersistenceFailure]
+}
+
+type usagePersistenceFailure struct{ err error }
+
+func (o *runUsageObservation) recordPersistenceError(err error) {
+	if err == nil {
+		err = provider.ErrUsagePersistence
+	}
+	o.failure.CompareAndSwap(nil, &usagePersistenceFailure{err: err})
+}
+
+func (o *runUsageObservation) failed() bool {
+	return o != nil && o.failure.Load() != nil
+}
+
+func (o *runUsageObservation) persistenceError() error {
+	if o != nil {
+		if failure := o.failure.Load(); failure != nil {
+			return failure.err
+		}
+	}
+	return provider.ErrUsagePersistence
 }
 
 type usageLogicalMiddleware struct {
@@ -51,10 +73,10 @@ func (e *Engine) beginUsageObservation(ctx, finish context.Context, runID, model
 				logger.Debug("model.attempt", zap.String("logical_request_id", attempt.LogicalRequestID), zap.String("request_id", attempt.ID), zap.String("purpose", attempt.Purpose), zap.String("state", attempt.State), zap.String("model", logModel(attempt.Model)))
 			}
 		},
-		PersistenceError: func(error) { observed.failed.Store(true) },
+		PersistenceError: observed.recordPersistenceError,
 		CanDispatch: func() error {
-			if observed.failed.Load() {
-				return provider.ErrUsagePersistence
+			if observed.failed() {
+				return observed.persistenceError()
 			}
 			return nil
 		},

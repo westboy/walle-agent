@@ -16,16 +16,19 @@ import (
 
 func TestEnginePersistsProviderFailureCodeAndRecoveryProjection(t *testing.T) {
 	tests := []struct {
-		name    string
-		message string
-		code    storage.RunFailureCode
-		kind    workitem.RecoveryKind
+		name      string
+		message   string
+		code      storage.RunFailureCode
+		kind      workitem.RecoveryKind
+		retryable bool
 	}{
 		{name: "unauthorized", message: "HTTP 401 Unauthorized", code: storage.RunFailureProviderAuth, kind: workitem.RecoveryFixConfiguration},
 		{name: "quota", message: "HTTP 402 Insufficient Balance", code: storage.RunFailureProviderQuota, kind: workitem.RecoveryFixConfiguration},
-		{name: "rate limit", message: "HTTP 429 Too Many Requests", code: storage.RunFailureProviderRateLimit, kind: workitem.RecoveryRetryLater},
-		{name: "server", message: "HTTP 503 Service Unavailable", code: storage.RunFailureProviderServer, kind: workitem.RecoveryRetryLater},
+		{name: "rate limit", message: "HTTP 429 Too Many Requests", code: storage.RunFailureProviderRateLimit, kind: workitem.RecoveryRetryLater, retryable: true},
+		{name: "server", message: "HTTP 503 Service Unavailable", code: storage.RunFailureProviderServer, kind: workitem.RecoveryRetryLater, retryable: true},
 		{name: "missing model", message: "HTTP 404 model not found", code: storage.RunFailureModelNotFound, kind: workitem.RecoveryFixConfiguration},
+		{name: "unprocessable entity", message: "HTTP 422 Unprocessable Entity", code: storage.RunFailureInvalidRequest, kind: workitem.RecoveryFixConfiguration},
+		{name: "internal", message: "compose internal error", code: storage.RunFailureInternal, kind: workitem.RecoveryInspectFailure},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -94,7 +97,7 @@ func TestEnginePersistsProviderFailureCodeAndRecoveryProjection(t *testing.T) {
 				}
 			}
 			payload, ok := errorEvent.Payload.(events.ErrorPayload)
-			if !ok || payload.FailureCode != string(test.code) || payload.Message == "" {
+			if !ok || payload.FailureCode != string(test.code) || payload.Message == "" || payload.Retryable != test.retryable {
 				t.Fatalf("error payload = %+v", errorEvent.Payload)
 			}
 		})

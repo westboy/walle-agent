@@ -47,6 +47,11 @@ const (
 	RunFailureInvalidRequest      RunFailureCode = "provider_invalid_request"
 	RunFailureModelNotFound       RunFailureCode = "model_not_found"
 	RunFailureToolFailed          RunFailureCode = "tool_failed"
+	RunFailureToolBatchFailed     RunFailureCode = "tool_batch_failed"
+	RunFailureOperationEvidence   RunFailureCode = "operation_evidence"
+	RunFailureUsagePersistence    RunFailureCode = "usage_persistence"
+	RunFailureTerminalPersistence RunFailureCode = "terminal_persistence"
+	RunFailureTaskStateConflict   RunFailureCode = "task_state_conflict"
 	RunFailureInternal            RunFailureCode = "internal"
 )
 
@@ -96,6 +101,9 @@ type Run struct {
 	AssistantMessageID     string
 	ProgressVersion        int
 	MeteringConversationID string
+	// FinalizationPending 是查询投影，不是 runs 表字段；存在待同步意图时禁止按活动执行展示。
+	FinalizationPending     bool
+	FinalizationFailureCode RunFailureCode
 }
 
 // PrepareRunInput 是共同准备事务的输入。
@@ -549,8 +557,12 @@ func (r *RunRepo) MarkInterrupted(ctx context.Context, runID, conversationID, re
 	return true, tx.Commit()
 }
 
-// Finish 原子提交 Run 终态、助手消息终态和会话更新时间。
+// Finish 原子提交 Run 终态、助手消息终态和会话更新时间；瞬时 SQLite 锁冲突有界重试。
 func (r *RunRepo) Finish(ctx context.Context, input FinishRunInput) error {
+	return r.finishWithRetry(ctx, input)
+}
+
+func (r *RunRepo) finishOnce(ctx context.Context, input FinishRunInput) error {
 	runStatus := RunDone
 	switch input.MessageStatus {
 	case StatusError:
@@ -589,6 +601,9 @@ func (r *RunRepo) Finish(ctx context.Context, input FinishRunInput) error {
 			return ErrNotFound
 		}
 		if status != RunPending && status != RunRunning {
+			if err := deleteRunFinalization(ctx, tx, input.RunID); err != nil {
+				return err
+			}
 			return tx.Commit()
 		}
 	}
@@ -620,8 +635,11 @@ func (r *RunRepo) Finish(ctx context.Context, input FinishRunInput) error {
 		finished_at = ?, revision = revision + 1 WHERE run_id = ? AND finished_at IS NULL`, runStatus, now, input.RunID); err != nil {
 		return err
 	}
-	unstarted := ProgressReasonUnavailable
-	if runStatus == RunCancelled {
+	unstarted := ProgressReasonRunEnded
+	switch runStatus {
+	case RunFailed:
+		unstarted = ProgressReasonRunFailed
+	case RunCancelled:
 		unstarted = ProgressReasonCancelledBeforeStart
 	}
 	progress, err := finalizeMessageProgress(ctx, tx, ProgressOwner{ConversationID: input.ConversationID, RunID: input.RunID,
@@ -639,6 +657,9 @@ func (r *RunRepo) Finish(ctx context.Context, input FinishRunInput) error {
 			return err
 		}
 	}
+	if err := deleteRunFinalization(ctx, tx, input.RunID); err != nil {
+		return err
+	}
 	if err := tx.Commit(); err != nil {
 		return err
 	}
@@ -653,6 +674,15 @@ func (r *RunRepo) Finish(ctx context.Context, input FinishRunInput) error {
 
 // RecoverInterrupted 将失去执行者的待启动和实施中 Run 转为中断。
 func (r *RunRepo) RecoverInterrupted(ctx context.Context) (int64, error) {
+	pending, err := r.pendingFinalizations(ctx)
+	if err != nil {
+		return 0, err
+	}
+	for _, finalization := range pending {
+		if _, err := r.RetryFinalization(ctx, finalization.ConversationID, finalization.RunID, nil); err != nil {
+			return 0, fmt.Errorf("恢复 Run 终态同步 %s: %w", finalization.RunID, err)
+		}
+	}
 	now := time.Now().UTC()
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
