@@ -135,4 +135,25 @@ describe('workspace pane state', () => {
     store.setOpen(false)
     expect(store.state.maximized).toBe(false)
   })
+
+  it('换行偏好随审阅标签按会话和根隔离', () => {
+    const store = useWorkspaceStore()
+    store.syncConversation('c', '/a')
+    store.openRunDiff('r1')
+    store.toggleDiffWrap('diff:run:r1')
+    expect(store.activeTab).toMatchObject({ kind: 'diff', wrap: true })
+
+    store.openRunDiff('r2')
+    expect(store.activeTab).toMatchObject({ kind: 'diff' })
+    expect(store.activeTab).not.toHaveProperty('wrap')
+
+    store.syncConversation('c', '/b')
+    store.syncConversation('c', '/a')
+    store.openRunDiff('r1')
+    expect(store.activeTab).toMatchObject({ kind: 'diff', wrap: true })
+
+    store.syncConversation('other', '/a')
+    store.openRunDiff('r1')
+    expect(store.activeTab).not.toHaveProperty('wrap')
+  })
 })

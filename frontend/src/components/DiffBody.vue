@@ -5,7 +5,7 @@
   <p v-else-if="loading && !diff" class="hint" aria-busy="true">正在读取差异…</p>
   <p v-else-if="diff?.message" class="hint">{{ diff.message }}</p>
   <template v-else-if="diff">
-    <div class="code" :aria-label="file.path + ' 的差异'">
+    <div class="code" :class="{ wrap }" :aria-label="file.path + ' 的差异'">
       <div v-for="(row, index) in rows" :key="index" class="line" :class="row.kind">
         <span v-if="row.kind === 'hunk' || row.kind === 'note'">{{ row.text }}</span>
         <template v-else>
@@ -26,7 +26,7 @@ import { useDiffPage } from '@/stores/gitdiff'
 import { parseDiff, type ReviewFile } from '@/composables/reviewDiff'
 import { highlightDiffLine } from '@/composables/useMarkdown'
 
-const props = defineProps<{ conversationId: string; file: ReviewFile; runId?: string }>()
+const props = defineProps<{ conversationId: string; file: ReviewFile; runId?: string; wrap?: boolean }>()
 const emit = defineEmits<{ ready: [] }>()
 const { diff, loading, error, readPage, reset } = useDiffPage(props.conversationId, props.file, props.runId)
 const rows = computed(() => parseDiff(diff.value?.content ?? '').map(row => ({
@@ -46,9 +46,13 @@ onBeforeUnmount(reset)
 .hint { padding: 12px; margin: 0; overflow-wrap: anywhere; }
 .more { display: block; margin: 8px auto; }
 .code { overflow-x: auto; font: 13px/21px var(--w-font-mono); border-bottom: 1px solid var(--w-color-border); }
+.code.wrap { overflow-x: hidden; }
 .code pre { margin: 0; padding: 8px; font: inherit; }
 .line { display: grid; grid-template-columns: 5ch 5ch 3ch auto; width: max-content; min-width: 100%; border-left: 3px solid transparent; }
+.code.wrap .line { grid-template-columns: 5ch 5ch 3ch minmax(0, 1fr); width: auto; }
 .source-line { white-space: pre; tab-size: 4; padding-right: 12px; }
+.code.wrap .source-line { min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.code.wrap pre, .code.wrap .hunk, .code.wrap .note { white-space: pre-wrap; overflow-wrap: anywhere; }
 .sign, .num { color: var(--w-color-text-3); text-align: right; user-select: none; }
 .sign { text-align: center; }
 .add { border-color: var(--w-color-success); background: color-mix(in srgb, var(--w-color-success) 12%, transparent); }

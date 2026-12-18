@@ -17,6 +17,8 @@
         </div>
         <div class="summary-actions">
           <DiffCount v-if="total" v-bind="total" />
+          <button class="icon-button" type="button" :title="wrap ? '关闭自动换行' : '开启自动换行'"
+            aria-label="自动换行" :aria-pressed="wrap" @click="workspace.toggleDiffWrap(tab.id)"><Icon name="wrap" /></button>
           <button v-if="!historical" class="icon-button" type="button" title="刷新 Git 变更" aria-label="刷新 Git 变更"
             :disabled="store.loading" @click="refresh"><Icon name="refresh" /></button>
         </div>
@@ -55,7 +57,7 @@
               {{ undoBlocker(file.undoState) }} 下方仅显示文件工具当时记录的差异。
             </p>
             <p v-if="file.notice" class="hint">{{ file.notice }}</p>
-            <DiffBody v-else :file="file" :conversation-id="conversationId" :run-id="tab.runId" @ready="restorePosition" />
+            <DiffBody v-else :file="file" :conversation-id="conversationId" :run-id="tab.runId" :wrap="wrap" @ready="restorePosition" />
           </template>
         </article>
       </template>
@@ -87,6 +89,7 @@ const rechecking = ref(false)
 const conversationId = workspace.activeConversationId ?? ''
 const scope = computed(() => tab.scope ?? 'all')
 const historical = computed(() => scope.value === 'snapshot')
+const wrap = computed(() => tab.wrap ?? false)
 const rounds = computed(() => workspace.reviewTurns.filter(round =>
   outputs.entries[conversationId + ':' + round.messageId]?.files.some(isReviewFile)))
 const entry = computed(() => {
@@ -218,6 +221,7 @@ function statusLabel(status: string) {
 .path strong { font-weight: 500; }
 .type { color: var(--w-color-link); }
 .icon-button { display: grid; place-items: center; width: 26px; height: 26px; border-radius: 5px; flex: none; }
+.icon-button[aria-pressed="true"] { color: var(--w-color-selected-text); background: var(--w-color-primary-soft); }
 .icon-button:hover, .modes button:hover { background: var(--w-color-primary-soft); }
 .hint { padding: 12px; margin: 0; overflow-wrap: anywhere; }
 </style>

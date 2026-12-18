@@ -14,7 +14,7 @@ export type WorkspaceTab =
 
 export type DiffTab = {
   id: string; kind: 'diff'; runId?: string; path?: string; category?: string
-  scope?: 'snapshot' | 'related' | 'all'; expanded?: string[]; scrollTop?: number; navigation?: number
+  scope?: 'snapshot' | 'related' | 'all'; expanded?: string[]; scrollTop?: number; navigation?: number; wrap?: boolean
 }
 
 export type ContextSection = 'context' | 'session'
@@ -256,6 +256,11 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     if (tabs.value.some((tab) => tab.id === id)) state.value.activeTabId = id
   }
 
+  function toggleDiffWrap(id: string): void {
+    const tab = tabs.value.find((entry) => entry.id === id)
+    if (tab?.kind === 'diff') tab.wrap = !(tab.wrap ?? false)
+  }
+
   function closeTab(id: string): void {
     const index = tabs.value.findIndex((tab) => tab.id === id)
     if (index < 0) return
@@ -280,6 +285,6 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     open, width, tabs, activeTab, mobilePane, reviewTurns,
     syncConversation, setSelectedRoot, removeRootState, setOpen, toggle, setWidth, setMobilePane, addTab,
     openFile, openPrimaryFile, pinTab, openArtifact, openRun, openEvidence, openDiff, openRunDiff, openContext, setActiveTab, closeTab,
-    setComposerDraft, clearComposerDraft, setMessageScrollTop,
+    toggleDiffWrap, setComposerDraft, clearComposerDraft, setMessageScrollTop,
   }
 })

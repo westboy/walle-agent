@@ -114,6 +114,7 @@ const PATHS: Record<string, (IconPath | IconCircle)[]> = {
   git: ['M6 3v12', { circle: [6, 18, 3] }, { circle: [18, 6, 3] }, 'M18 9v9', 'M15 6h6'],
   eye: ['M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z', { circle: [12, 12, 3] }],
   code: ['M7 7l-5 5 5 5', 'M17 7l5 5-5 5', 'M14 4l-4 16'],
+  wrap: ['M3 6h18', 'M3 10h18', 'M3 14h11a3 3 0 0 1 0 6h-3', 'm14 17-3 3 3 3'],
 }
 
 const props = defineProps<{ name: keyof typeof PATHS | string }>()
