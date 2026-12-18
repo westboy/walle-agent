@@ -346,10 +346,42 @@ func readTaskMessageText(ctx context.Context, q taskQueryer, conversationID, mes
 	err := q.QueryRowContext(ctx, `SELECT COALESCE((SELECT GROUP_CONCAT(content,'') FROM
 		(SELECT content FROM message_parts WHERE message_id = m.id AND type = 'text' ORDER BY seq)), '')
 		FROM messages m WHERE m.id = ? AND m.conversation_id = ? AND m.role = 'user'`, messageID, conversationID).Scan(&text)
-	if errors.Is(err, sql.ErrNoRows) || err == nil && strings.TrimSpace(text) == "" {
+	if errors.Is(err, sql.ErrNoRows) {
 		return "", ErrNotFound
 	}
-	return text, err
+	if err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(text) != "" {
+		return text, nil
+	}
+	// 纯附件消息没有文本片段，仍要建立可续作任务，避免首轮工具调用因缺少任务归属而失败。
+	names, err := readTaskMessageAttachmentNames(ctx, q, conversationID, messageID)
+	if err != nil {
+		return "", err
+	}
+	if len(names) == 0 {
+		return "", ErrNotFound
+	}
+	return "附件：" + strings.Join(names, "、"), nil
+}
+
+func readTaskMessageAttachmentNames(ctx context.Context, q taskQueryer, conversationID, messageID string) ([]string, error) {
+	rows, err := q.QueryContext(ctx, `SELECT name FROM chat_attachments
+		WHERE conversation_id = ? AND message_id = ? ORDER BY ordinal, id`, conversationID, messageID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var names []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		names = append(names, name)
+	}
+	return names, rows.Err()
 }
 
 func ensureActiveTask(ctx context.Context, tx *sql.Tx, run *Run) (*ConversationTask, error) {
