@@ -105,6 +105,27 @@ describe('对话中的任务恢复入口', () => {
     expect(history).not.toContain('执行失败')
   })
 
+  it('清单完成后使用完成收尾，不要求用户确认结果', async () => {
+    const clicks: Array<() => void> = []
+    const onTaskAction = vi.fn()
+    const task = paused('a', '整理项目', {
+      progress: { total: 3, completed: 3, inProgress: 0, pending: 0, needsReview: 0 },
+      recovery: { kind: 'finish_result', reasonCode: '', primaryAction: 'continue',
+        secondaryActions: [], allowedActions: ['continue', 'view_run', 'end'] },
+    })
+    const html = await render([message('a', 'assistant', '已整理')], [], [task], {
+      clicks, label: '完成收尾', onTaskAction,
+    })
+    expect(html).toContain('待收尾')
+    expect(html).toContain('全部工作项已完成，还需要整理最终结果。')
+    expect(html).toContain('完成收尾')
+    expect(html).not.toContain('继续执行')
+    expect(html).not.toContain('确认')
+    expect(clicks).toHaveLength(1)
+    clicks[0]()
+    expect(onTaskAction).toHaveBeenCalledWith('continue', expect.objectContaining({ id: 'task-a' }))
+  })
+
   it('复制完整诊断编号和已知错误码，不带提示词、旧错误或未知文本', async () => {
     const clicks: Array<() => void> = []
     const writeText = vi.fn().mockResolvedValue(undefined)

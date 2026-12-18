@@ -84,12 +84,12 @@
         <pre class="pasted-text-full">{{ previewPasted?.text }}</pre>
       </n-modal>
 
-      <div v-if="taskTarget" class="composer-task" aria-label="继续任务的发送目标">
+      <div v-if="taskTarget" class="composer-task" aria-label="任务续作的发送目标">
         <Icon name="list" />
         <span class="task-target-name" :title="taskTarget.title">
-          {{ taskTarget.kind === 'legacy' ? '从此轮继续' : '继续：' + taskTarget.title }}
+          {{ taskTargetLabel }}
         </span>
-        <n-button size="tiny" quaternary aria-label="清除继续任务的目标" :disabled="taskSubmitting || fullAccessWaiting" @click="continuation.clearTarget">
+        <n-button size="tiny" quaternary aria-label="清除任务续作的目标" :disabled="taskSubmitting || fullAccessWaiting" @click="continuation.clearTarget">
           <Icon name="close" />
         </n-button>
         <n-button v-if="taskTargetStale" size="tiny" secondary @click="continuation.reselectTarget">刷新任务</n-button>
@@ -186,7 +186,7 @@
           class="send-btn task-send-btn"
           :disabled="!canSend || planLocked || !sendReady || fullAccessWaiting || taskSubmitting"
           :loading="fullAccessWaiting || taskSubmitting"
-          title="继续执行（Enter）"
+          :title="taskSubmitTitle"
           @click="onSend"
         >{{ taskSubmitLabel }}</n-button>
         <n-button
@@ -231,7 +231,7 @@ import { useSettingsDialog } from '@/composables/useSettingsDialog'
 import { planNeedsAnswers } from '@/composables/planReview'
 import { planStatusPresentation, type PlanConfirmationState } from '@/composables/planPresentation'
 import { useTaskContinuation } from '@/composables/useTaskContinuation'
-import { taskCanContinue, taskPrimaryLabel, type TaskAction } from '@/composables/taskPresentation'
+import { taskCanContinue, taskContinueLabel, taskPrimaryLabel, type TaskAction } from '@/composables/taskPresentation'
 import Icon from './Icon.vue'
 import ModelPicker from './ModelPicker.vue'
 import AttachmentCard from './AttachmentCard.vue'
@@ -373,7 +373,19 @@ const taskTargetPrimaryLabel = computed(() => {
     default: return taskPrimaryLabel(targetTask.value)
   }
 })
-const taskSubmitLabel = computed(() => taskTarget.value?.kind === 'legacy' ? '从此轮继续' : '继续执行')
+const taskTargetLabel = computed(() => {
+  const target = taskTarget.value
+  if (!target) return ''
+  if (target.kind === 'legacy') return '从此轮继续'
+  const prefix = targetTask.value?.recovery.kind === 'finish_result' ? '收尾：' : '继续：'
+  return prefix + target.title
+})
+const taskSubmitLabel = computed(() => {
+  const target = taskTarget.value
+  if (target?.kind === 'legacy') return '从此轮继续'
+  return targetTask.value ? taskContinueLabel(targetTask.value) : '继续执行'
+})
+const taskSubmitTitle = computed(() => `${taskSubmitLabel.value}（Enter）`)
 const fullAccessEligible = computed(() =>
   fullAccessStore.available && !!props.conversationId && !props.activePlan &&
   !actionModeChip.value && presetId.value !== 'plan',

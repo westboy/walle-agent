@@ -2,6 +2,8 @@ import { createPinia } from 'pinia'
 import { createSSRApp, h } from 'vue'
 import { renderToString } from 'vue/server-renderer'
 import { describe, expect, it, vi } from 'vitest'
+import type { ConversationTaskDTO } from '@/api'
+import { useConversationTasksStore } from '@/stores/conversationTasks'
 import Composer from './Composer.vue'
 import * as actionModes from '@/composables/useComposerActionMode'
 
@@ -10,7 +12,7 @@ vi.mock('@/stores/conversation', () => ({ useConversationStore: () => ({}) }))
 const workspace = vi.hoisted(() => ({ state: { composerDraft: '', attachments: [], pastedTexts: [] as { id: number; text: string }[] } }))
 vi.mock('@/stores/workspace', () => ({ useWorkspaceStore: () => workspace }))
 
-async function renderComposer(status?: string, showStatus = false, pastedTexts: { id: number; text: string }[] = [], planConfirmation?: any) {
+async function renderComposer(status?: string, showStatus = false, pastedTexts: { id: number; text: string }[] = [], planConfirmation?: any, task?: ConversationTaskDTO) {
   const activePlan = status ? {
     id: 'p', status, currentVersion: 1, versions: [], runs: [], generationRunId: '',
     revision: 1, createdAt: '', updatedAt: '', conversationId: 'c', projectId: '',
@@ -21,10 +23,16 @@ async function renderComposer(status?: string, showStatus = false, pastedTexts: 
       activePlan, planConfirmation, showStatus, sending: false, stopping: false, conversationId: 'c', canSend: true,
     }, { status: () => h('span', '任务进度') }),
   })
-  app.use(createPinia())
+  const pinia = createPinia()
+  if (task) {
+    const tasks = useConversationTasksStore(pinia)
+    tasks.lists.c = [task]
+    tasks.requestResume(task)
+  }
+  app.use(pinia)
   app.component('NPopover', (_, { slots }) => h('div', [slots.trigger?.(), slots.default?.()]))
   app.component('NInput', (_, { attrs }) => h('textarea', { placeholder: attrs.placeholder }))
-  app.component('NButton', () => h('button'))
+  app.component('NButton', (_, { slots }) => h('button', slots.default?.()))
   app.component('NSelect', () => h('select'))
   app.component('NModal', () => h('div'))
   return renderToString(app)
@@ -59,6 +67,24 @@ describe('普通输入提示', () => {
     expect(html).toContain('描述你的任务，或输入 / 使用技能')
     expect(html).toContain('aria-label="添加附件"')
     expect(html).toContain('title="添加与更多操作"')
+  })
+})
+
+describe('任务续作输入', () => {
+  it('清单完成时目标与发送按钮都使用完成收尾', async () => {
+    const task = {
+      id: 'task-1', conversationId: 'c', title: '整理项目', objective: '整理项目',
+      completionCriteria: '', source: 'chat', status: 'ready', stopReason: '', revision: 1,
+      activeRunId: '', lastRunId: 'run-1', planId: '', goalId: '', checkpointSummary: '',
+      progress: { total: 3, completed: 3, inProgress: 0, pending: 0, needsReview: 0 },
+      recovery: { kind: 'finish_result', reasonCode: '', primaryAction: 'continue',
+        secondaryActions: [], allowedActions: ['continue', 'view_run', 'end'] },
+      workItems: [], operations: [],
+    } as ConversationTaskDTO
+    const html = await renderComposer(undefined, false, [], undefined, task)
+    expect(html).toContain('收尾：整理项目')
+    expect(html).toContain('完成收尾')
+    expect(html).not.toContain('继续执行')
   })
 })
 

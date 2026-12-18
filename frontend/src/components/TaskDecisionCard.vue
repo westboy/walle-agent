@@ -65,7 +65,7 @@ import { useMessage } from 'naive-ui'
 import type { ConversationTaskDTO, MessageDTO } from '@/api'
 import { useConversationStore } from '@/stores/conversation'
 import { useConversationTasksStore, type OperationResolution } from '@/stores/conversationTasks'
-import { operationReviewActions, runPauseReason, taskDecisionActions, taskDescription, taskFailureDescription, type TaskAction } from '@/composables/taskPresentation'
+import { operationReviewActions, runPauseReason, taskContinueLabel, taskDecisionActions, taskDescription, taskFailureDescription, type TaskAction } from '@/composables/taskPresentation'
 import { toolDisplayName } from '@/composables/toolPresentation'
 import TaskStatusBadge from './TaskStatusBadge.vue'
 import TaskWorkspaceNotice from './TaskWorkspaceNotice.vue'
@@ -112,7 +112,7 @@ async function endTask() {
 }
 
 function actionLabel(action: TaskAction): string {
-  if (action === 'continue') return '继续执行'
+  if (action === 'continue') return taskContinueLabel(props.task)
   if (action === 'supplement') return '补充信息'
   if (action === 'view_run') return '查看执行'
   if (action === 'recheck') return '重新核对工作区'
