@@ -1,6 +1,6 @@
 <template>
   <div class="message-progress">
-    <template v-for="block in visibleLayout" :key="block.id">
+    <template v-for="block in layout" :key="block.id">
       <ProgressText v-if="block.kind === 'text'" :text="block.text" />
       <MessageExecutionBlock
         v-else
@@ -43,6 +43,15 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import type { ProgressPartDTO } from '@/api'
+import {
+  activeProgressToolCall,
+  buildProgressLayout,
+  progressCallIndexes,
+  resolveActiveExecutionBlockId,
+  resolveRunningExecutionBlockId,
+  type ExecutionLayoutBlock,
+  type LayoutBlock,
+} from '@/composables/messageProgressLayout'
 import { countUniqueProgressCalls, progressExecutionSummary, uniqueProgressCalls } from '@/composables/progressTools'
 import { useConfigStore } from '@/stores/config'
 import type { SubagentState, ToolCallState } from '@/stores/conversation'
@@ -83,167 +92,34 @@ function setBlockExpanded(blockId: string, value: boolean): void {
   expandedOverrides.value[blockId] = value
 }
 
-const toolCallIndexes = computed<Record<string, number>>(() => {
-  const counts = new Map<string, number>()
-  const indexes: Record<string, number> = {}
-  for (const part of [...props.parts].sort((left, right) => left.ordinal - right.ordinal)) {
-    for (const call of [...part.calls].sort((left, right) => left.ordinal - right.ordinal)) {
-      indexes[`${part.id}:${call.id}`] = counts.get(call.tool) ?? 0
-      counts.set(call.tool, (counts.get(call.tool) ?? 0) + 1)
-    }
-  }
-  return indexes
+const toolCallIndexes = computed<Record<string, number>>(() => progressCallIndexes(props.parts))
+
+const layout = computed<LayoutBlock[]>((previous) => buildProgressLayout({
+  parts: props.parts,
+  status: props.status,
+  thinkingText: props.thinkingText,
+  liveThinkingText: props.liveThinkingText,
+  hasThinking: props.hasThinking,
+  subagents: props.subagents,
+}, previous))
+
+const activeToolCall = computed(() => activeProgressToolCall(props.toolCalls))
+const runningBlockId = computed(() => resolveRunningExecutionBlockId(layout.value, props.toolCalls, toolCallIndexes.value))
+// 展开目标不能落空：正文开始流式输出时布局尾块是正文，返回空会让已展开的块先折叠、下一批工具落库再展开。
+const activeExecutionBlockId = computed(() => resolveActiveExecutionBlockId(layout.value, props.toolCalls, toolCallIndexes.value))
+// 「正在思考…／正在处理…」只跟随真正在运行的步骤，不跟随展开兜底。
+const runningTitleBlockId = computed(() => {
+  if (runningBlockId.value) return runningBlockId.value
+  const tail = layout.value.at(-1)
+  return tail?.kind === 'execution' ? tail.id : undefined
 })
-
-type ExecutionEvent =
-  | { id: string; kind: 'thinking'; text: string; running: boolean }
-  | { id: string; kind: 'tools'; part: ProgressPartDTO }
-  | { id: string; kind: 'subagent'; subagent: SubagentState }
-
-type ExecutionLayoutBlock = {
-  id: string
-  kind: 'execution'
-  events: ExecutionEvent[]
-}
-type LayoutBlock =
-  | { id: string; kind: 'text'; text: string }
-  | ExecutionLayoutBlock
-
-function sameEvent(left: ExecutionEvent, right: ExecutionEvent): boolean {
-  if (left.kind !== right.kind) return false
-  if (left.kind === 'thinking' && right.kind === 'thinking') {
-    return left.id === right.id && left.text === right.text && left.running === right.running
-  }
-  if (left.kind === 'tools' && right.kind === 'tools') return left.part === right.part
-  return left.kind === 'subagent' && right.kind === 'subagent' && left.subagent === right.subagent
-}
-
-const layout = computed<LayoutBlock[]>((previous) => {
-  const blocks: LayoutBlock[] = []
-  const ensureExecutionBlock = (id: string, breakBefore = false): ExecutionLayoutBlock => {
-    const tail = blocks.at(-1)
-    if (tail?.kind === 'execution' && !breakBefore) return tail
-    const block: ExecutionLayoutBlock = { id, kind: 'execution', events: [] }
-    blocks.push(block)
-    return block
-  }
-
-  const hasOrderedThinking = props.parts.some((part) => part.kind === 'thinking' || part.kind === 'text' && !!part.thinking)
-  if (!hasOrderedThinking && props.hasThinking && props.thinkingText) {
-    ensureExecutionBlock('execution:thinking').events.push({
-      id: 'thinking:legacy', kind: 'thinking', text: props.thinkingText, running: props.status === 'streaming',
-    })
-  }
-
-  for (const part of props.parts) {
-    if (part.kind === 'thinking') {
-      ensureExecutionBlock(`execution:${part.id}`, true).events.push({
-        id: `thinking:${part.id}`, kind: 'thinking', text: part.thinking, running: false,
-      })
-    } else if (part.kind === 'text') {
-      if (part.thinking) {
-        ensureExecutionBlock(`execution:${part.id}`, true).events.push({
-          id: `thinking:${part.id}`, kind: 'thinking', text: part.thinking, running: false,
-        })
-      }
-      if (part.text) blocks.push({ id: part.id, kind: 'text', text: part.text })
-    } else if (part.kind === 'tools') {
-      ensureExecutionBlock(`execution:${part.id}`, part.breakBefore).events.push({
-        id: `tools:${part.id}`, kind: 'tools', part,
-      })
-    }
-  }
-
-  const unboundSubagents: SubagentState[] = []
-  for (const subagent of props.subagents ?? []) {
-    let placed = false
-    if (subagent.progressBatchId) {
-      for (const block of blocks) {
-        if (block.kind !== 'execution') continue
-        const index = block.events.findIndex((event) => event.kind === 'tools' && event.part.id === subagent.progressBatchId)
-        if (index < 0) continue
-        let insertAt = index + 1
-        while (insertAt < block.events.length && block.events[insertAt].kind === 'subagent') {
-          const event = block.events[insertAt]
-          if (event.kind !== 'subagent' || event.subagent.progressBatchId !== subagent.progressBatchId) break
-          insertAt++
-        }
-        block.events.splice(insertAt, 0, { id: `subagent:${subagent.childRunId}`, kind: 'subagent', subagent })
-        placed = true
-        break
-      }
-    }
-    if (!placed) unboundSubagents.push(subagent)
-  }
-  if (unboundSubagents.length) {
-    const tail = blocks.at(-1)
-    const block = tail?.kind === 'execution' && tail.events.at(-1)?.kind === 'tools'
-      ? tail
-      : ensureExecutionBlock('execution:subagents', true)
-    for (const subagent of unboundSubagents) {
-      block.events.push({ id: `subagent:${subagent.childRunId}`, kind: 'subagent', subagent })
-    }
-  }
-
-  if (hasOrderedThinking && props.liveThinkingText) {
-    const tail = blocks.at(-1)
-    const lastEvent = tail?.kind === 'execution' ? tail.events.at(-1) : undefined
-    if (tail?.kind === 'execution' && lastEvent?.kind === 'thinking') {
-      lastEvent.text += props.liveThinkingText
-      lastEvent.running = true
-    } else {
-      ensureExecutionBlock('execution:live-thinking', true).events.push({
-        id: 'thinking:live', kind: 'thinking', text: props.liveThinkingText, running: true,
-      })
-    }
-  }
-
-  const old = new Map(previous?.map((block) => [block.id, block]) ?? [])
-  return blocks.map((block) => {
-    const cached = old.get(block.id)
-    if (block.kind === 'text' && cached?.kind === 'text' && cached.text === block.text) return cached
-    if (block.kind === 'execution' && cached?.kind === 'execution' &&
-        block.events.length === cached.events.length && block.events.every((event, index) => sameEvent(event, cached.events[index]))) {
-      return cached
-    }
-    return block
-  })
-})
-
-const activeToolCall = computed(() => props.toolCalls?.find((call) => call.status === 'running') ??
-  props.toolCalls?.find((call) => call.status === 'pending'))
-const activeExecutionBlockId = computed(() => {
-  const active = activeToolCall.value
-  if (active) {
-    const index = props.toolCalls?.filter((call) => call.name === active.name).indexOf(active) ?? 0
-    for (const part of props.parts) {
-      const matched = [...part.calls].sort((left, right) => left.ordinal - right.ordinal).some((call) =>
-        call.tool === active.name && toolCallIndexes.value[`${part.id}:${call.id}`] === index,
-      )
-      if (!matched) continue
-      return layout.value.find((block): block is ExecutionLayoutBlock => block.kind === 'execution' &&
-        block.events.some((event) => event.kind === 'tools' && event.part.id === part.id))?.id
-    }
-  }
-  const runningThinking = [...layout.value].reverse().find((block): block is ExecutionLayoutBlock => block.kind === 'execution' &&
-    block.events.some((event) => event.kind === 'thinking' && event.running))
-  if (runningThinking) return runningThinking.id
-  const last = layout.value.at(-1)
-  return last?.kind === 'execution' ? last.id : undefined
-})
-const visibleLayout = computed(() => {
-  if (props.status !== 'streaming' || configStore.executionCollapseMode !== 'collapsed') return layout.value
-  const activeId = activeExecutionBlockId.value
-  return layout.value.filter((block) => block.kind === 'text' || block.id === activeId || expandedOverrides.value[block.id] === true)
-})
-
 function stepCount(block: ExecutionLayoutBlock): number {
   return block.events.reduce((total, event) =>
     total + (event.kind === 'tools' ? countUniqueProgressCalls([event.part]) : 1), 0)
 }
 
 function blockTitle(block: ExecutionLayoutBlock): string {
-  if (props.status === 'streaming' && block.id === activeExecutionBlockId.value) {
+  if (props.status === 'streaming' && block.id === runningTitleBlockId.value) {
     if (!activeToolCall.value && block.events.at(-1)?.kind === 'thinking') return '正在思考…'
     return props.runningTitle ?? '正在处理…'
   }

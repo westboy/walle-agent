@@ -1,0 +1,308 @@
+import type { ProgressPartDTO } from '@/api'
+import type { SubagentState, ToolCallState } from '@/stores/conversation'
+
+export type ExecutionEvent =
+  | { id: string; kind: 'thinking'; text: string; running: boolean }
+  | { id: string; kind: 'tools'; part: ProgressPartDTO }
+  | { id: string; kind: 'subagent'; subagent: SubagentState }
+
+export type ExecutionLayoutBlock = {
+  id: string
+  kind: 'execution'
+  events: ExecutionEvent[]
+}
+
+export type LayoutBlock =
+  | { id: string; kind: 'text'; text: string }
+  | ExecutionLayoutBlock
+
+export type ProgressLayoutInput = {
+  parts: ProgressPartDTO[]
+  status?: string
+  thinkingText?: string
+  liveThinkingText?: string
+  hasThinking?: boolean
+  subagents?: SubagentState[]
+}
+
+type ThinkingEvent = Extract<ExecutionEvent, { kind: 'thinking' }>
+
+// 实时思考随模型输出轮次反复出现；使用固定 key 会抢占已落库思考块的身份。
+// 绑定当前最后一个持久片段：正文之后另起的实时块用它作身份，落库时由对账沿用原 key。
+export function liveThinkingBlockId(parts: ProgressPartDTO[]): string {
+  return `execution:live:${parts.at(-1)?.id ?? 'thinking'}`
+}
+
+function thinkingOverlaps(previous: ThinkingEvent, next: ThinkingEvent): boolean {
+  if (previous.id === next.id) return true
+  const left = previous.text.trim()
+  const right = next.text.trim()
+  if (!left || !right) return false
+  return left.startsWith(right) || right.startsWith(left)
+}
+
+function eventMatches(previous: ExecutionEvent, next: ExecutionEvent): boolean {
+  if (previous.kind !== next.kind) return false
+  if (previous.kind === 'tools' && next.kind === 'tools') return previous.part.id === next.part.id
+  if (previous.kind === 'thinking' && next.kind === 'thinking') return thinkingOverlaps(previous, next)
+  return previous.kind === 'subagent' && next.kind === 'subagent' &&
+    previous.subagent.childRunId === next.subagent.childRunId
+}
+
+function blockMatches(previous: ExecutionLayoutBlock, next: ExecutionLayoutBlock): boolean {
+  const previousTools = previous.events.filter((event) => event.kind === 'tools')
+  const nextTools = next.events.filter((event) => event.kind === 'tools')
+  // 两个块都带工具批次时，以稳定批次身份为准；思考文本偶然相似不能跨越不同批次。
+  if (previousTools.length && nextTools.length) {
+    return nextTools.some((event) => previousTools.some((candidate) =>
+      candidate.kind === 'tools' && event.kind === 'tools' && candidate.part.id === event.part.id))
+  }
+  return next.events.some((event) => previous.events.some((candidate) => eventMatches(candidate, event)))
+}
+
+// 布局每次更新都会重新建块；按事件重叠把新块对回上一次的块与步骤身份。
+// 实时思考落库、追加工具批次时复用同一 key，避免组件重挂载导致执行块闪动。
+export function reconcileExecutionIdentity(blocks: LayoutBlock[], previous?: LayoutBlock[]): void {
+  if (!previous?.length) return
+
+  const matches = new Map<ExecutionLayoutBlock, ExecutionLayoutBlock>()
+  let cursor = 0
+  for (const block of blocks) {
+    if (block.kind === 'text') {
+      const boundary = previous.findIndex((candidate, index) => index >= cursor &&
+        candidate.kind === 'text' && candidate.id === block.id)
+      cursor = boundary < 0 ? previous.length : boundary + 1
+      continue
+    }
+    for (let index = cursor; index < previous.length; index++) {
+      const candidate = previous[index]
+      // 可见正文是硬边界，不能把正文之后的执行块对回正文之前。
+      if (candidate.kind === 'text') break
+      if (!blockMatches(candidate, block)) continue
+      matches.set(block, candidate)
+      cursor = index + 1
+      break
+    }
+  }
+  if (!matches.size) return
+
+  const usedIds = new Set<string>()
+  for (const block of blocks) {
+    if (block.kind === 'execution' && !matches.has(block)) usedIds.add(block.id)
+  }
+  for (const [block, previousBlock] of matches) {
+    if (usedIds.has(previousBlock.id)) continue
+    block.id = previousBlock.id
+    usedIds.add(previousBlock.id)
+    const usedEvents = new Set<ExecutionEvent>()
+    for (const event of block.events) {
+      const source = previousBlock.events.find((candidate) =>
+        !usedEvents.has(candidate) && eventMatches(candidate, event))
+      if (!source) continue
+      usedEvents.add(source)
+      event.id = source.id
+    }
+  }
+}
+
+const visibleProgressText = /[^\s\u200B-\u200D\uFEFF]/
+
+function hasVisibleText(part: ProgressPartDTO): boolean {
+  return part.kind === 'text' && visibleProgressText.test(part.text)
+}
+
+function sameEvent(left: ExecutionEvent, right: ExecutionEvent): boolean {
+  if (left.kind !== right.kind) return false
+  if (left.kind === 'thinking' && right.kind === 'thinking') {
+    return left.id === right.id && left.text === right.text && left.running === right.running
+  }
+  if (left.kind === 'tools' && right.kind === 'tools') return left.part === right.part
+  return left.kind === 'subagent' && right.kind === 'subagent' && left.subagent === right.subagent
+}
+
+// 思考片段不单独撑开摘要行；只有后续工具批次带有持久边界时才开启新组。
+function thinkingStartsBoundary(parts: ProgressPartDTO[], index: number): boolean {
+  for (let next = index + 1; next < parts.length; next++) {
+    const part = parts[next]
+    if (part.kind === 'thinking' || part.kind === 'text' && !hasVisibleText(part)) continue
+    return part.kind === 'tools' && part.breakBefore
+  }
+  return false
+}
+
+// 每次数据更新都重建布局；previous 是上一次的计算结果，用于身份对账和对象复用。
+export function buildProgressLayout(input: ProgressLayoutInput, previous?: LayoutBlock[]): LayoutBlock[] {
+  const blocks: LayoutBlock[] = []
+  const ensureExecutionBlock = (id: string, breakBefore = false): ExecutionLayoutBlock => {
+    const tail = blocks.at(-1)
+    if (tail?.kind === 'execution' && !breakBefore) return tail
+    const block: ExecutionLayoutBlock = { id, kind: 'execution', events: [] }
+    blocks.push(block)
+    return block
+  }
+  const boundaryAlreadyStarted = (): boolean => {
+    const tail = blocks.at(-1)
+    return tail?.kind === 'execution' && tail.events.length > 0 &&
+      tail.events.every((event) => event.kind === 'thinking')
+  }
+  const ensureThinkingBlock = (id: string, index: number): ExecutionLayoutBlock =>
+    ensureExecutionBlock(id, thinkingStartsBoundary(input.parts, index) && !boundaryAlreadyStarted())
+
+  const hasOrderedThinking = input.parts.some((part) => part.kind === 'thinking' || part.kind === 'text' && !!part.thinking)
+  if (!hasOrderedThinking && input.hasThinking && input.thinkingText) {
+    ensureExecutionBlock('execution:thinking').events.push({
+      id: 'thinking:legacy', kind: 'thinking', text: input.thinkingText, running: input.status === 'streaming',
+    })
+  }
+
+  for (const [index, part] of input.parts.entries()) {
+    if (part.kind === 'thinking') {
+      ensureThinkingBlock(`execution:${part.id}`, index).events.push({
+        id: `thinking:${part.id}`, kind: 'thinking', text: part.thinking, running: false,
+      })
+    } else if (part.kind === 'text') {
+      if (part.thinking) {
+        ensureThinkingBlock(`execution:${part.id}`, index).events.push({
+          id: `thinking:${part.id}`, kind: 'thinking', text: part.thinking, running: false,
+        })
+      }
+      if (hasVisibleText(part)) blocks.push({ id: part.id, kind: 'text', text: part.text })
+    } else if (part.kind === 'tools') {
+      ensureExecutionBlock(`execution:${part.id}`, part.breakBefore && !boundaryAlreadyStarted()).events.push({
+        id: `tools:${part.id}`, kind: 'tools', part,
+      })
+    }
+  }
+
+  const unboundSubagents: SubagentState[] = []
+  for (const subagent of input.subagents ?? []) {
+    let placed = false
+    if (subagent.progressBatchId) {
+      for (const block of blocks) {
+        if (block.kind !== 'execution') continue
+        const index = block.events.findIndex((event) => event.kind === 'tools' && event.part.id === subagent.progressBatchId)
+        if (index < 0) continue
+        let insertAt = index + 1
+        while (insertAt < block.events.length && block.events[insertAt].kind === 'subagent') {
+          const event = block.events[insertAt]
+          if (event.kind !== 'subagent' || event.subagent.progressBatchId !== subagent.progressBatchId) break
+          insertAt++
+        }
+        block.events.splice(insertAt, 0, { id: `subagent:${subagent.childRunId}`, kind: 'subagent', subagent })
+        placed = true
+        break
+      }
+    }
+    if (!placed) unboundSubagents.push(subagent)
+  }
+  if (unboundSubagents.length) {
+    const tail = blocks.at(-1)
+    const block = tail?.kind === 'execution' && tail.events.at(-1)?.kind === 'tools'
+      ? tail
+      : ensureExecutionBlock('execution:subagents', true)
+    for (const subagent of unboundSubagents) {
+      block.events.push({ id: `subagent:${subagent.childRunId}`, kind: 'subagent', subagent })
+    }
+  }
+
+  if (hasOrderedThinking && input.liveThinkingText) {
+    const tail = blocks.at(-1)
+    if (tail?.kind === 'execution') {
+      // 实时思考永远落在当前执行块尾部：思考落库后同块追加思考段，
+      // 先拆独立块会在提交瞬间整块消失，看起来就是折叠后再展开。
+      const lastEvent = tail.events.at(-1)
+      if (lastEvent?.kind === 'thinking') {
+        lastEvent.text += input.liveThinkingText
+        lastEvent.running = true
+      } else {
+        // 同一块里的多轮实时思考要用已有序的思考段数区分身份，否则跨轮复用同一个 key。
+        const round = tail.events.filter((event) => event.kind === 'thinking').length
+        tail.events.push({
+          id: `thinking:live:${tail.id}:${round}`, kind: 'thinking', text: input.liveThinkingText, running: true,
+        })
+      }
+    } else {
+      const blockId = liveThinkingBlockId(input.parts)
+      ensureExecutionBlock(blockId, true).events.push({
+        id: `thinking:live:${blockId}`, kind: 'thinking', text: input.liveThinkingText, running: true,
+      })
+    }
+  }
+
+  reconcileExecutionIdentity(blocks, previous)
+
+  const old = new Map(previous?.map((block) => [block.id, block]) ?? [])
+  return blocks.map((block) => {
+    const cached = old.get(block.id)
+    if (block.kind === 'text' && cached?.kind === 'text' && cached.text === block.text) return cached
+    if (block.kind === 'execution' && cached?.kind === 'execution' &&
+        block.events.length === cached.events.length && block.events.every((event, index) => sameEvent(event, cached.events[index]))) {
+      return cached
+    }
+    return block
+  })
+}
+
+// 实时调用列表与落库批次没有共享标识，只能按工具名与同名序号对齐。
+export function progressCallIndexes(parts: ProgressPartDTO[]): Record<string, number> {
+  const counts = new Map<string, number>()
+  const indexes: Record<string, number> = {}
+  for (const part of [...parts].sort((left, right) => left.ordinal - right.ordinal)) {
+    for (const call of [...part.calls].sort((left, right) => left.ordinal - right.ordinal)) {
+      indexes[`${part.id}:${call.id}`] = counts.get(call.tool) ?? 0
+      counts.set(call.tool, (counts.get(call.tool) ?? 0) + 1)
+    }
+  }
+  return indexes
+}
+
+export function activeProgressToolCall(toolCalls?: ToolCallState[]): ToolCallState | undefined {
+  return toolCalls?.find((call) => call.status === 'running') ?? toolCalls?.find((call) => call.status === 'pending')
+}
+
+// 已落库调用仍处于活动状态（执行中、排队、等待审批）时，它就是当前步骤。
+const activeCallStatuses = new Set(['running', 'queued', 'waiting_approval'])
+
+// 「正在思考…／正在处理…」与当前步骤只跟随真正在运行的步骤，没有时返回空。
+export function resolveRunningExecutionBlockId(
+  blocks: LayoutBlock[],
+  toolCalls: ToolCallState[] | undefined,
+  callIndexes: Record<string, number>,
+): string | undefined {
+  const active = activeProgressToolCall(toolCalls)
+  if (active) {
+    const index = toolCalls?.filter((call) => call.name === active.name).indexOf(active) ?? 0
+    for (const block of blocks) {
+      if (block.kind !== 'execution') continue
+      const matched = block.events.some((event) => event.kind === 'tools' && event.part.calls.some((call) =>
+        call.tool === active.name && callIndexes[`${event.part.id}:${call.id}`] === index))
+      if (matched) return block.id
+    }
+  }
+  const persisted = [...blocks].reverse().find((block): block is ExecutionLayoutBlock =>
+    block.kind === 'execution' && block.events.some((event) => event.kind === 'tools' &&
+      event.part.calls.some((call) => activeCallStatuses.has(call.status))))
+  if (persisted) return persisted.id
+  const running = [...blocks].reverse().find((block): block is ExecutionLayoutBlock =>
+    block.kind === 'execution' && block.events.some((event) => event.kind === 'thinking' && event.running))
+  return running?.id
+}
+
+// 「仅展开当前步骤」的展开目标不能落空：没有运行中的步骤时退到最后一个执行块。
+// 正文开始流式输出时布局尾块是正文，此处若返回空，已展开的块会先折叠、下一批工具落库再展开。
+export function lastExecutionBlockId(blocks: LayoutBlock[]): string | undefined {
+  for (let index = blocks.length - 1; index >= 0; index--) {
+    const block = blocks[index]
+    if (block?.kind === 'execution') return block.id
+  }
+  return undefined
+}
+
+// 「仅展开当前步骤」的展开目标：运行中的步骤优先，否则落在最后一个执行块。
+export function resolveActiveExecutionBlockId(
+  blocks: LayoutBlock[],
+  toolCalls: ToolCallState[] | undefined,
+  callIndexes: Record<string, number>,
+): string | undefined {
+  return resolveRunningExecutionBlockId(blocks, toolCalls, callIndexes) ?? lastExecutionBlockId(blocks)
+}
