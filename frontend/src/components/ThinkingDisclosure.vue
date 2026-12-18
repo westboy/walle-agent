@@ -13,13 +13,14 @@
     </button>
     <div v-if="expanded" :id="panelId" class="thinking-content">
       <p v-if="truncated" class="thinking-note">流式显示最新片段，执行结束后可查看完整思考记录。</p>
-      <pre tabindex="0">{{ displayText }}</pre>
+      <pre ref="contentEl" tabindex="0" @scroll="onScroll">{{ displayText }}</pre>
     </div>
   </section>
 </template>
 
 <script setup lang="ts">
-import { computed, ref, useId } from 'vue'
+import { computed, ref, useId, watch } from 'vue'
+import { createScrollTail } from '@/composables/scrollTail'
 import Icon from './Icon.vue'
 
 const props = defineProps<{
@@ -31,6 +32,31 @@ const expanded = ref(false)
 const limit = 6_000
 const truncated = computed(() => !!props.running && props.text.length > limit)
 const displayText = computed(() => truncated.value ? props.text.slice(-limit) : props.text)
+const contentEl = ref<HTMLElement>()
+const scrollTail = createScrollTail()
+
+function scrollToLatest(): void {
+  const el = contentEl.value
+  if (!el) return
+  const top = scrollTail.targetScrollTop(el.scrollHeight)
+  if (top !== undefined) el.scrollTop = top
+}
+
+function onScroll(): void {
+  const el = contentEl.value
+  if (el) scrollTail.sync(el.scrollTop, el.clientHeight, el.scrollHeight)
+}
+
+// 展开和流式思考增长时停在最新内容；用户上翻后不再拉回，滚回底部再恢复。
+watch(expanded, (value) => {
+  if (!value) return
+  scrollTail.reset()
+  scrollToLatest()
+}, { flush: 'post' })
+
+watch(displayText, () => {
+  if (expanded.value) scrollToLatest()
+}, { flush: 'post' })
 </script>
 
 <style scoped>

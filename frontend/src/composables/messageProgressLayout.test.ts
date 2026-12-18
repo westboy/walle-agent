@@ -4,6 +4,7 @@ import type { ToolCallState } from '@/stores/conversation'
 import {
   buildExecutionItems,
   buildProgressLayout,
+  executionContentRevision,
   liveThinkingBlockId,
   progressCallIndexes,
   reconcileExecutionIdentity,
@@ -455,5 +456,38 @@ describe('执行块展示行归并', () => {
     const run = items[0]
     if (run.kind !== 'calls') throw new Error('missing call run')
     expect(run.run.rows).toHaveLength(2)
+  })
+})
+
+describe('执行块内容修订', () => {
+  it('内容不变时修订保持稳定', () => {
+    const batch = toolsPart('batch-1')
+    batch.calls = [callDTO('call-1', 'file_read', 0)]
+    const input = { parts: [thinkingPart('thinking-1', '先看代码', 1), batch], status: 'streaming' }
+
+    const first = executionBlock(buildProgressLayout(input))
+    const second = executionBlock(buildProgressLayout(input))
+
+    expect(executionContentRevision(second)).toBe(executionContentRevision(first))
+  })
+
+  it('思考增长与追加工具批次会改变修订', () => {
+    const batch = toolsPart('batch-1')
+    batch.calls = [callDTO('call-1', 'file_read', 0)]
+    const base = executionContentRevision(executionBlock(buildProgressLayout({
+      parts: [thinkingPart('thinking-1', '先看代码', 1), batch], status: 'streaming',
+    })))
+
+    const grownThinking = executionContentRevision(executionBlock(buildProgressLayout({
+      parts: [thinkingPart('thinking-1', '先看代码再改', 1), batch], status: 'streaming',
+    })))
+    const nextBatch = toolsPart('batch-2')
+    nextBatch.calls = [callDTO('call-2', 'grep', 0)]
+    const appendedBatch = executionContentRevision(executionBlock(buildProgressLayout({
+      parts: [thinkingPart('thinking-1', '先看代码', 1), batch, nextBatch], status: 'streaming',
+    })))
+
+    expect(grownThinking).not.toBe(base)
+    expect(appendedBatch).not.toBe(base)
   })
 })

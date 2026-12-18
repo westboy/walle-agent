@@ -189,3 +189,17 @@ describe('同类调用归并', () => {
     expect(html.match(/工具详情/g)).toHaveLength(3)
   })
 })
+
+describe('执行块滚动区', () => {
+  it('展开的执行块正文包在内部滚动容器里，折叠时不渲染', async () => {
+    const parts = [thinking('thinking-1', 1), tools('batch-1', 2, 'file_read')]
+
+    const expanded = await render(parts, { status: 'streaming', collapseMode: 'expanded' })
+    expect(expanded.match(/class="execution-block-scroll"/g)).toHaveLength(1)
+    expect(expanded).toContain('思考详情')
+    expect(expanded).toContain('工具详情')
+
+    const collapsed = await render(parts, { status: 'done', collapseMode: 'collapsed' })
+    expect(collapsed).not.toContain('execution-block-scroll')
+  })
+})

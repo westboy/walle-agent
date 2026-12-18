@@ -7,6 +7,7 @@
         :title="blockTitle(block)"
         :rail="stepCount(block) > 1"
         :expanded="isBlockExpanded(block)"
+        :content-revision="blockRevisions.get(block.id)"
         @update:expanded="setBlockExpanded(block.id, $event)"
       >
         <template #default="{ expanded }">
@@ -46,6 +47,7 @@ import {
   activeProgressToolCall,
   buildExecutionItems,
   buildProgressLayout,
+  executionContentRevision,
   progressCallIndexes,
   resolveActiveExecutionBlockId,
   resolveRunningExecutionBlockId,
@@ -111,6 +113,15 @@ const displayItems = computed(() => {
     if (block.kind === 'execution') items.set(block.id, buildExecutionItems(block))
   }
   return items
+})
+
+// 执行块内容修订随数据变化：展开区据此跟随最新步骤，用户点开详情不会触发滚动。
+const blockRevisions = computed(() => {
+  const revisions = new Map<string, string>()
+  for (const block of layout.value) {
+    if (block.kind === 'execution') revisions.set(block.id, executionContentRevision(block))
+  }
+  return revisions
 })
 
 const activeToolCall = computed(() => activeProgressToolCall(props.toolCalls))

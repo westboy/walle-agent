@@ -14,13 +14,16 @@
       <span class="block-title">{{ title }}</span>
     </button>
     <div v-if="expanded" :id="panelId" class="execution-block-body">
-      <slot :expanded="expanded" :toggle="toggle" />
+      <div ref="scrollEl" class="execution-block-scroll" @scroll="onScroll" @click="onContentClick">
+        <slot :expanded="expanded" :toggle="toggle" />
+      </div>
     </div>
   </section>
 </template>
 
 <script setup lang="ts">
-import { computed, ref, useId, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, useId, watch } from 'vue'
+import { createScrollTail } from '@/composables/scrollTail'
 import Icon from './Icon.vue'
 
 const props = defineProps<{
@@ -28,13 +31,16 @@ const props = defineProps<{
   expanded?: boolean
   defaultExpanded?: boolean
   rail?: boolean
+  contentRevision?: string
 }>()
 const emit = defineEmits<{ (e: 'update:expanded', value: boolean): void }>()
 
 const panelId = useId()
 const headerEl = ref<HTMLButtonElement>()
+const scrollEl = ref<HTMLElement>()
 const internalExpanded = ref(props.defaultExpanded ?? false)
 const expanded = computed(() => props.expanded ?? internalExpanded.value)
+const scrollTail = createScrollTail()
 
 watch(() => props.defaultExpanded, (value) => {
   if (props.expanded === undefined) internalExpanded.value = value ?? false
@@ -55,6 +61,39 @@ function onEscape(event: KeyboardEvent): void {
   setExpanded(false)
   headerEl.value?.focus()
 }
+
+function scrollToLatest(): void {
+  const el = scrollEl.value
+  if (!el) return
+  const top = scrollTail.targetScrollTop(el.scrollHeight)
+  if (top !== undefined) el.scrollTop = top
+}
+
+function onScroll(): void {
+  const el = scrollEl.value
+  if (el) scrollTail.sync(el.scrollTop, el.clientHeight, el.scrollHeight)
+}
+
+// 点开块内详情后按更新后的真实位置重新判定跟随：内容变长就停下来，让用户看完所点的内容。
+function onContentClick(): void {
+  void nextTick(() => onScroll())
+}
+
+// 展开和执行块内容追加（新步骤、思考增长）时停在最新步骤；用户上翻后不再拉回。
+watch(expanded, (value) => {
+  if (!value) return
+  scrollTail.reset()
+  scrollToLatest()
+}, { flush: 'post' })
+
+watch(() => props.contentRevision, () => {
+  if (expanded.value) scrollToLatest()
+}, { flush: 'post' })
+
+onMounted(() => {
+  if (expanded.value) scrollTail.reset()
+  scrollToLatest()
+})
 </script>
 
 <style scoped>
@@ -86,6 +125,11 @@ function onEscape(event: KeyboardEvent): void {
 }
 .block-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--w-font-size-sm); font-weight: 600; letter-spacing: 0.01em; }
 .execution-block-body { margin-left: var(--w-space-6); }
+.execution-block-scroll {
+  max-height: min(360px, 50vh);
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+}
 .execution-block.has-rail .execution-block-body { position: relative; }
 .execution-block.has-rail .execution-block-body::before {
   content: '';

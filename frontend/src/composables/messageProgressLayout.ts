@@ -282,6 +282,17 @@ export function buildExecutionItems(block: ExecutionLayoutBlock): ExecutionDispl
   return items
 }
 
+// 执行块的内容修订：事件增删、思考文本增长、批次或子任务更新时变化。
+// 展开区据此跟随最新步骤，用户点开详情造成的高度变化不算新内容。
+export function executionContentRevision(block: ExecutionLayoutBlock): string {
+  return block.events.map((event) => {
+    if (event.kind === 'thinking') return `thinking:${event.id}:${event.text.length}:${Number(event.running)}`
+    if (event.kind === 'tools') return `tools:${event.part.id}:${event.part.revision}:${event.part.calls.length}`
+    const { childRunId, status, summary } = event.subagent
+    return `subagent:${childRunId}:${status}:${summary?.length ?? 0}`
+  }).join('|')
+}
+
 // 实时调用列表与落库批次没有共享标识，只能按工具名与同名序号对齐。
 export function progressCallIndexes(parts: ProgressPartDTO[]): Record<string, number> {
   const counts = new Map<string, number>()
