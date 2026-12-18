@@ -1,6 +1,7 @@
 package plan
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -13,6 +14,7 @@ import (
 	"path"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -95,7 +97,17 @@ func CapturePaths(ctx context.Context, workspacePath string, paths []string) (*B
 	return capturePaths(ctx, workspacePath, relevant, true)
 }
 
-func capturePaths(ctx context.Context, workspacePath string, relevant []string, taskEvidence bool) (*Baseline, error) {
+const baselineCaptureTimeout = 15 * time.Second
+
+func capturePaths(ctx context.Context, workspacePath string, relevant []string, taskEvidence bool) (_ *Baseline, err error) {
+	ctx, cancel := context.WithTimeout(ctx, baselineCaptureTimeout)
+	defer cancel()
+	defer func() {
+		if err != nil && ctx.Err() != nil {
+			err = errors.Join(ErrBaselineTemporary, err)
+		}
+	}()
+
 	root, err := openBaselineWorkspace(workspacePath)
 	if err != nil {
 		return nil, err
@@ -113,8 +125,31 @@ func capturePaths(ctx context.Context, workspacePath string, relevant []string, 
 		gitRoot = git.Root
 	}
 
+	var indexes map[string]gitIndexEntry
+	var untracked map[string]bool
+	var blobHashes map[string]gitBlobState
+	if gitRoot != "" && len(relevant) > 0 {
+		gitPaths := make([]string, 0, len(relevant))
+		for _, relative := range relevant {
+			gitPaths = append(gitPaths, path.Join(gitPrefix, relative))
+		}
+		indexes, err = captureIndexes(ctx, gitRoot, gitPaths)
+		if err != nil {
+			return nil, err
+		}
+		untracked, err = captureUntracked(ctx, gitRoot, gitPaths)
+		if err != nil {
+			return nil, err
+		}
+		blobHashes, err = hashIndexBlobs(ctx, gitRoot, indexes)
+		if err != nil {
+			return nil, err
+		}
+	}
+
 	for _, relative := range relevant {
-		file, err := captureFile(ctx, root, relative, gitRoot, gitPrefix, taskEvidence)
+		gitPath := path.Join(gitPrefix, relative)
+		file, err := captureFile(ctx, root, relative, gitPath, taskEvidence, indexes[gitPath], untracked[gitPath], blobHashes)
 		if err != nil {
 			return nil, fmt.Errorf("capture %s: %w", relative, err)
 		}
@@ -228,37 +263,30 @@ func sameGitContext(a, b *GitBaseline) bool {
 	return a.Root == b.Root && a.Branch == b.Branch && a.Head == b.Head
 }
 
-func captureFile(ctx context.Context, root *os.Root, relative, gitRoot, gitPrefix string, taskEvidence bool) (FileBaseline, error) {
-	worktree, err := captureWorktreeState(root, relative, taskEvidence)
+func captureFile(ctx context.Context, root *os.Root, relative, gitPath string, taskEvidence bool, index gitIndexEntry, untracked bool, blobHashes map[string]gitBlobState) (FileBaseline, error) {
+	worktree, err := captureWorktreeState(ctx, root, relative, taskEvidence)
 	if err != nil {
 		return FileBaseline{}, err
 	}
 	file := FileBaseline{Path: relative, Worktree: worktree}
-	if gitRoot == "" {
+	if index.mode == "" {
+		file.Untracked = untracked
 		return file, nil
 	}
-	gitPath := path.Join(gitPrefix, relative)
-	stage, err := captureIndex(ctx, gitRoot, gitPath)
+	state, err := index.fileState(blobHashes[index.object])
 	if err != nil {
 		return FileBaseline{}, err
 	}
-	file.Index = stage
-	if stage == nil && worktree.Exists {
-		untracked, err := gitRawOutput(ctx, gitRoot, "ls-files", "--others", "--exclude-standard", "-z", "--", gitPath)
-		if err != nil {
-			return FileBaseline{}, err
-		}
-		file.Untracked = len(untracked) != 0
-	}
+	file.Index = state
 	return file, nil
 }
 
 func captureWorktree(root *os.Root, relative string) (*FileState, error) {
-	return captureWorktreeState(root, relative, false)
+	return captureWorktreeState(context.Background(), root, relative, false)
 }
 
 // 只有普通任务可将文件变成目录等类型变化记录为内容漂移，计划确认仍严格要求文件。
-func captureWorktreeState(root *os.Root, relative string, taskEvidence bool) (*FileState, error) {
+func captureWorktreeState(ctx context.Context, root *os.Root, relative string, taskEvidence bool) (*FileState, error) {
 	info, err := lstatRelative(root, relative)
 	if os.IsNotExist(err) || taskEvidence && errors.Is(err, syscall.ENOTDIR) {
 		return &FileState{Type: "missing"}, nil
@@ -278,52 +306,200 @@ func captureWorktreeState(root *os.Root, relative string, taskEvidence bool) (*F
 	}
 	defer file.Close()
 	hash := sha256.New()
-	size, err := io.Copy(hash, file)
+	size, err := copyWithContext(ctx, hash, file)
 	if err != nil {
 		return nil, err
 	}
 	return &FileState{Exists: true, Type: "file", SHA256: hex.EncodeToString(hash.Sum(nil)), Size: size}, nil
 }
 
-func captureIndex(ctx context.Context, gitRoot, gitPath string) (*FileState, error) {
-	raw, err := gitRawOutput(ctx, gitRoot, "ls-files", "--stage", "-z", "--", gitPath)
-	if err != nil || len(raw) == 0 {
-		return nil, err
+func copyWithContext(ctx context.Context, dst io.Writer, src io.Reader) (int64, error) {
+	buffer := make([]byte, 64*1024)
+	var written int64
+	for {
+		if err := ctx.Err(); err != nil {
+			return written, err
+		}
+		read, readErr := src.Read(buffer)
+		if read > 0 {
+			n, writeErr := dst.Write(buffer[:read])
+			written += int64(n)
+			if writeErr != nil {
+				return written, writeErr
+			}
+			if n != read {
+				return written, io.ErrShortWrite
+			}
+		}
+		if readErr == io.EOF {
+			return written, nil
+		}
+		if readErr != nil {
+			return written, readErr
+		}
 	}
-	records := strings.Split(strings.TrimSuffix(string(raw), "\x00"), "\x00")
-	if len(records) != 1 {
-		return nil, fmt.Errorf("%w: unmerged or ambiguous index entry", ErrBaselineTemporary)
+}
+
+type gitIndexEntry struct {
+	mode   string
+	object string
+}
+
+type gitBlobState struct {
+	hash string
+	size int64
+}
+
+func (entry gitIndexEntry) fileState(blob gitBlobState) (*FileState, error) {
+	if blob.hash == "" {
+		return nil, fmt.Errorf("%w: indexed git blob is unavailable", ErrBaselineTemporary)
 	}
-	meta := records[0]
-	if index := strings.IndexByte(meta, '\t'); index >= 0 {
-		meta = meta[:index]
-	}
-	fields := strings.Fields(meta)
-	if len(fields) != 3 || fields[2] != "0" {
-		return nil, fmt.Errorf("%w: unmerged or invalid index entry", ErrBaselineTemporary)
-	}
-	switch fields[0] {
-	case "100644", "100755":
-	case "120000":
-		return nil, fmt.Errorf("%w: symbolic links are not supported in plan baselines", ErrBaselineUnsafe)
-	case "160000":
-		return nil, fmt.Errorf("%w: submodules are not supported in plan baselines", ErrBaselineUnsafe)
-	default:
-		return nil, fmt.Errorf("%w: unsupported git index mode %s", ErrBaselineTemporary, fields[0])
-	}
-	hash, size, err := hashGitBlob(ctx, gitRoot, fields[1])
+	return &FileState{Exists: true, Type: "file", SHA256: blob.hash, Size: blob.size}, nil
+}
+
+func captureIndexes(ctx context.Context, gitRoot string, paths []string) (map[string]gitIndexEntry, error) {
+	raw, err := gitRawOutputPathspecs(ctx, gitRoot, []string{"ls-files", "--stage", "-z", "--"}, paths)
 	if err != nil {
 		return nil, err
 	}
-	return &FileState{Exists: true, Type: "file", SHA256: hash, Size: size}, nil
+	entries := make(map[string]gitIndexEntry, len(paths))
+	for _, record := range splitNullRecords(raw) {
+		meta, name, ok := strings.Cut(record, "\t")
+		if !ok || name == "" {
+			return nil, fmt.Errorf("%w: invalid git index entry", ErrBaselineTemporary)
+		}
+		fields := strings.Fields(meta)
+		if len(fields) != 3 || fields[2] != "0" {
+			return nil, fmt.Errorf("%w: unmerged or invalid index entry", ErrBaselineTemporary)
+		}
+		if existing, exists := entries[name]; exists {
+			if existing.mode == fields[0] && existing.object == fields[1] {
+				continue
+			}
+			return nil, fmt.Errorf("%w: unmerged or ambiguous index entry", ErrBaselineTemporary)
+		}
+		switch fields[0] {
+		case "100644", "100755":
+		case "120000":
+			return nil, fmt.Errorf("%w: symbolic links are not supported in plan baselines", ErrBaselineUnsafe)
+		case "160000":
+			return nil, fmt.Errorf("%w: submodules are not supported in plan baselines", ErrBaselineUnsafe)
+		default:
+			return nil, fmt.Errorf("%w: unsupported git index mode %s", ErrBaselineTemporary, fields[0])
+		}
+		entries[name] = gitIndexEntry{mode: fields[0], object: fields[1]}
+	}
+	return entries, nil
+}
+
+func captureUntracked(ctx context.Context, gitRoot string, paths []string) (map[string]bool, error) {
+	raw, err := gitRawOutputPathspecs(ctx, gitRoot, []string{"ls-files", "--others", "--exclude-standard", "-z", "--"}, paths)
+	if err != nil {
+		return nil, err
+	}
+	outputs := splitNullRecords(raw)
+	untracked := make(map[string]bool, len(paths))
+	for _, requested := range paths {
+		for _, output := range outputs {
+			if output == requested || strings.HasPrefix(output, requested+"/") {
+				untracked[requested] = true
+				break
+			}
+		}
+	}
+	return untracked, nil
+}
+
+func hashIndexBlobs(ctx context.Context, gitRoot string, entries map[string]gitIndexEntry) (map[string]gitBlobState, error) {
+	objects := make([]string, 0, len(entries))
+	seen := make(map[string]struct{}, len(entries))
+	for _, entry := range entries {
+		if _, ok := seen[entry.object]; ok {
+			continue
+		}
+		seen[entry.object] = struct{}{}
+		objects = append(objects, entry.object)
+	}
+	sort.Strings(objects)
+	return hashGitBlobs(ctx, gitRoot, objects)
+}
+
+func hashGitBlobs(ctx context.Context, dir string, objects []string) (map[string]gitBlobState, error) {
+	result := make(map[string]gitBlobState, len(objects))
+	if len(objects) == 0 {
+		return result, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, baselineCaptureTimeout)
+	defer cancel()
+	cmd := gitdiff.NewReadCommand(ctx, dir, "cat-file", "--batch")
+	cmd.Stdin = strings.NewReader(strings.Join(objects, "\n") + "\n")
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	abort := func() {
+		if cmd.Process != nil {
+			_ = cmd.Process.Kill()
+		}
+		_ = cmd.Wait()
+	}
+	reader := bufio.NewReader(stdout)
+	for _, object := range objects {
+		header, err := reader.ReadString('\n')
+		if err != nil {
+			abort()
+			return nil, err
+		}
+		fields := strings.Fields(header)
+		if len(fields) == 2 && fields[1] == "missing" {
+			abort()
+			return nil, fmt.Errorf("%w: indexed git blob is unavailable", ErrBaselineTemporary)
+		}
+		if len(fields) != 3 || fields[1] != "blob" {
+			abort()
+			return nil, fmt.Errorf("%w: invalid git blob response", ErrBaselineTemporary)
+		}
+		size, err := strconv.ParseInt(fields[2], 10, 64)
+		if err != nil || size < 0 {
+			abort()
+			return nil, fmt.Errorf("%w: invalid git blob size", ErrBaselineTemporary)
+		}
+		hash := sha256.New()
+		if _, err := io.CopyN(hash, reader, size); err != nil {
+			abort()
+			return nil, err
+		}
+		delimiter, err := reader.ReadByte()
+		if err != nil || delimiter != '\n' {
+			abort()
+			return nil, fmt.Errorf("%w: invalid git blob boundary", ErrBaselineTemporary)
+		}
+		result[object] = gitBlobState{hash: hex.EncodeToString(hash.Sum(nil)), size: size}
+	}
+	if err := cmd.Wait(); err != nil {
+		return nil, fmt.Errorf("git cat-file --batch: %w", err)
+	}
+	return result, nil
+}
+
+func splitNullRecords(raw []byte) []string {
+	if len(raw) == 0 {
+		return nil
+	}
+	return strings.Split(strings.TrimSuffix(string(raw), "\x00"), "\x00")
 }
 
 func captureRenames(ctx context.Context, gitRoot, gitPrefix string, relevant []string) ([]RenameState, error) {
-	args := []string{"status", "--porcelain=v1", "-z", "--"}
+	paths := make([]string, 0, len(relevant))
 	for _, relative := range relevant {
-		args = append(args, path.Join(gitPrefix, relative))
+		paths = append(paths, path.Join(gitPrefix, relative))
 	}
-	raw, err := gitRawOutput(ctx, gitRoot, args...)
+	raw, err := gitRawOutputPathspecs(ctx, gitRoot, []string{"status", "--porcelain=v1", "-z", "--"}, paths)
 	if err != nil || len(raw) == 0 {
 		return nil, err
 	}
@@ -424,6 +600,39 @@ func gitRawOutput(ctx context.Context, dir string, args ...string) ([]byte, erro
 	return stdout.Bytes(), nil
 }
 
+const maxGitPathspecBytes = 24 * 1024
+
+// 分批只为规避 Windows 命令行长度限制；常规计划仍只启动一次 Git 查询。
+func gitRawOutputPathspecs(ctx context.Context, dir string, baseArgs, paths []string) ([]byte, error) {
+	if len(paths) == 0 {
+		return gitRawOutput(ctx, dir, baseArgs...)
+	}
+	var combined []byte
+	start := 0
+	baseSize := len(strings.Join(baseArgs, " "))
+	for start < len(paths) {
+		end := start
+		size := baseSize
+		for end < len(paths) {
+			cost := len(paths[end]) + 1
+			if end > start && size+cost > maxGitPathspecBytes {
+				break
+			}
+			size += cost
+			end++
+		}
+		args := append([]string{}, baseArgs...)
+		args = append(args, paths[start:end]...)
+		raw, err := gitRawOutput(ctx, dir, args...)
+		if err != nil {
+			return nil, err
+		}
+		combined = append(combined, raw...)
+		start = end
+	}
+	return combined, nil
+}
+
 type gitExitError struct {
 	args   []string
 	stderr string
@@ -438,29 +647,6 @@ func (e *gitExitError) Error() string {
 }
 
 func (e *gitExitError) Unwrap() error { return e.err }
-
-func hashGitBlob(ctx context.Context, dir, object string) (string, int64, error) {
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-	cmd := gitdiff.NewReadCommand(ctx, dir, "cat-file", "blob", object)
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return "", 0, err
-	}
-	if err := cmd.Start(); err != nil {
-		return "", 0, err
-	}
-	hash := sha256.New()
-	size, copyErr := io.Copy(hash, stdout)
-	waitErr := cmd.Wait()
-	if copyErr != nil {
-		return "", 0, copyErr
-	}
-	if waitErr != nil {
-		return "", 0, waitErr
-	}
-	return hex.EncodeToString(hash.Sum(nil)), size, nil
-}
 
 func lstatRelative(root *os.Root, relative string) (os.FileInfo, error) {
 	current := ""

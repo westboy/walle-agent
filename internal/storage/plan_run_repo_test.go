@@ -113,6 +113,10 @@ func TestPlanRepoConfirmClaimCancelAndRecover(t *testing.T) {
 	if err := plans.ConfirmVersion(ctx, confirm); err != nil {
 		t.Fatal(err)
 	}
+	confirmedPlan, err := plans.Get(ctx, chain.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
 	confirm.RunID = "implementation-duplicate"
 	if err := plans.ConfirmVersion(ctx, confirm); err != ErrNotFound {
 		t.Fatalf("duplicate confirm error = %v, want ErrNotFound", err)
@@ -126,6 +130,13 @@ func TestPlanRepoConfirmClaimCancelAndRecover(t *testing.T) {
 	if prepared.Run.Status != RunRunning || prepared.AssistantMessage.RunID != "implementation-1" {
 		t.Fatalf("claimed run = %+v", prepared)
 	}
+	claimedPlan, err := plans.Get(ctx, chain.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if claimedPlan.Revision != confirmedPlan.Revision+1 {
+		t.Fatalf("claim revision = %d, want %d", claimedPlan.Revision, confirmedPlan.Revision+1)
+	}
 	allMessages, err := messages.ListByConversation(ctx, conversation.ID)
 	if err != nil || len(allMessages) != 2 {
 		t.Fatalf("claimed messages = %+v, %v", allMessages, err)
@@ -136,6 +147,13 @@ func TestPlanRepoConfirmClaimCancelAndRecover(t *testing.T) {
 	}
 	if _, err := runs.ClaimPendingWithMessages(ctx, ClaimPendingInput{RunID: "implementation-1", ConversationID: conversation.ID}); err != ErrNotFound {
 		t.Fatalf("second claim error = %v, want ErrNotFound", err)
+	}
+	afterDuplicateClaim, err := plans.Get(ctx, chain.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if afterDuplicateClaim.Revision != claimedPlan.Revision {
+		t.Fatalf("duplicate claim changed revision to %d", afterDuplicateClaim.Revision)
 	}
 	if err := runs.Finish(ctx, FinishRunInput{
 		RunID: prepared.Run.ID, ConversationID: conversation.ID,
@@ -180,7 +198,7 @@ func TestPlanRepoConfirmClaimCancelAndRecover(t *testing.T) {
 		t.Fatalf("late claim failure overwrote cancellation: %v, %v", failed, err)
 	}
 	if _, err := runs.ClaimPendingWithMessages(ctx, ClaimPendingInput{RunID: "implementation-cancel", ConversationID: cancelConversation.ID}); err != ErrNotFound {
-		t.Fatalf("claim after cancel error = %v", err)
+		t.Fatalf("claim after cancel error = %v, want ErrNotFound", err)
 	}
 	gotPlan, err = plans.Get(ctx, cancelChain.ID)
 	if err != nil || gotPlan.Status != PlanCancelled {
@@ -215,11 +233,22 @@ func TestPlanRepoRecordsClaimFailureWithNoInitialMessages(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	beforeClaim, err := plans.Get(ctx, chain.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
 	// 助手消息撞上同一事务已插入的用户消息，整笔认领必须回滚。
 	if _, err := runs.ClaimPendingWithMessages(ctx, ClaimPendingInput{
 		RunID: runID, ConversationID: conversation.ID, UserMessageID: "same", AssistantMessageID: "same",
 	}); err == nil {
 		t.Fatal("claim with duplicate message ID succeeded")
+	}
+	afterFailedClaim, err := plans.Get(ctx, chain.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if afterFailedClaim.Revision != beforeClaim.Revision {
+		t.Fatalf("rolled-back claim changed revision to %d", afterFailedClaim.Revision)
 	}
 	if changed, err := plans.FailPendingImplementation(ctx, chain.ID, 1, runID, conversation.ID, "无法初始化实施记录"); err != nil || !changed {
 		t.Fatalf("record claim failure = %v, %v", changed, err)

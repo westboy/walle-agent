@@ -10,7 +10,7 @@ vi.mock('@/stores/conversation', () => ({ useConversationStore: () => ({}) }))
 const workspace = vi.hoisted(() => ({ state: { composerDraft: '', attachments: [], pastedTexts: [] as { id: number; text: string }[] } }))
 vi.mock('@/stores/workspace', () => ({ useWorkspaceStore: () => workspace }))
 
-async function renderComposer(status?: string, showStatus = false, pastedTexts: { id: number; text: string }[] = []) {
+async function renderComposer(status?: string, showStatus = false, pastedTexts: { id: number; text: string }[] = [], planConfirmation?: any) {
   const activePlan = status ? {
     id: 'p', status, currentVersion: 1, versions: [], runs: [], generationRunId: '',
     revision: 1, createdAt: '', updatedAt: '', conversationId: 'c', projectId: '',
@@ -18,7 +18,7 @@ async function renderComposer(status?: string, showStatus = false, pastedTexts: 
   workspace.state.pastedTexts = pastedTexts
   const app = createSSRApp({
     render: () => h(Composer, {
-      activePlan, showStatus, sending: false, stopping: false, conversationId: 'c', canSend: true,
+      activePlan, planConfirmation, showStatus, sending: false, stopping: false, conversationId: 'c', canSend: true,
     }, { status: () => h('span', '任务进度') }),
   })
   app.use(createPinia())
@@ -76,19 +76,29 @@ describe('长文本粘贴卡片', () => {
 })
 
 describe('计划输入提示', () => {
-  it.each(['draft', 'refining', 'confirmed'])('在 %s 时只在输入卡上方显示一次暂停提示', async status => {
+  it.each(['draft', 'refining', 'confirmed'])('在 %s 时只在输入卡上方显示紧凑计划状态卡', async status => {
     const html = await renderComposer(status)
     const [above, card] = html.split('class="composer-card"')
+    expect(above).toContain('plan-status-card')
     expect(above).toContain('role="status"')
-    expect(above).toContain('计划处理中，普通发送已暂停')
-    expect(card).not.toContain('普通发送已暂停')
+    expect(above).not.toContain('普通发送已暂停')
+    expect(above).not.toContain('确认并实施')
+    expect(card).not.toContain('plan-status-card')
   })
-  it('左侧任务入口与计划提示共用输入卡上方的状态行', async () => {
+  it('确认请求开始时立即显示确认中并禁用重复输入', async () => {
+    const html = await renderComposer('awaiting', false, [], {
+      conversationId: 'c', planId: 'p', version: 1, requestId: 1, startedAt: Date.now(),
+    })
+    expect(html).toContain('计划 v1 · 确认中')
+    expect(html).toContain('正在核对工作区与实施配置')
+    expect(html).toContain('placeholder="计划正在处理，请等待计划卡更新"')
+  })
+  it('左侧任务入口与计划状态卡共用输入卡上方的状态区域', async () => {
     const [above] = (await renderComposer('refining', true)).split('class="composer-card"')
     expect(above).toContain('任务进度')
-    expect(above).toContain('普通发送已暂停')
+    expect(above).toContain('plan-status-card')
   })
-  it('补充计划时使用同一提示位置，普通对话不留空行', async () => {
+  it('补充计划时保留原提示位置，普通对话不留空行', async () => {
     const html = await renderComposer('awaiting')
     expect(html.split('class="composer-card"')[0]).toContain('实施请从计划卡确认')
     expect(await renderComposer()).not.toContain('class="composer-status"')

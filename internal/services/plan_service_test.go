@@ -697,6 +697,74 @@ func assertPlanChangedEvent(t *testing.T, ch <-chan any, planID string) {
 	}
 }
 
+func nextPlanChangedPayload(t *testing.T, ch <-chan any, planID string) events.PlanChangedPayload {
+	t.Helper()
+	deadline := time.After(2 * time.Second)
+	for {
+		select {
+		case value := <-ch:
+			event, ok := value.(events.StreamEvent)
+			if !ok || event.Type != events.EventPlanChanged {
+				continue
+			}
+			payload, ok := event.Payload.(events.PlanChangedPayload)
+			if ok && payload.PlanID == planID {
+				return payload
+			}
+		case <-deadline:
+			t.Fatalf("plan_changed event for %s not received", planID)
+		}
+	}
+}
+
+func TestPlanServicePublishesConfirmationAndClaimRevisions(t *testing.T) {
+	blockImplementation := make(chan struct{})
+	released := false
+	defer func() {
+		if !released {
+			close(blockImplementation)
+		}
+	}()
+	model := &planServiceModel{
+		planText: validPlanJSON, blockImplementation: blockImplementation,
+		implementationStarted: make(chan struct{}),
+	}
+	fixture := newPlanServiceFixture(t, model)
+	generated, err := fixture.service.GeneratePlan(fixture.conversation.ID, "生成计划", agent.MakeModelRef("p", "m"), "standard")
+	if err != nil {
+		t.Fatal(err)
+	}
+	awaiting := waitForPlanStatus(t, fixture.service, generated.ID, storage.PlanAwaiting)
+	eventCh, unsubscribe := fixture.bus.Subscribe("chat:event")
+	defer unsubscribe()
+	if _, err := fixture.service.ConfirmPlan(generated.ID, 1); err != nil {
+		t.Fatal(err)
+	}
+	confirmation := nextPlanChangedPayload(t, eventCh, generated.ID)
+	if confirmation.Status != storage.PlanConfirmed || confirmation.Revision != awaiting.Revision+1 {
+		t.Fatalf("confirmation event = %+v, awaiting revision = %d", confirmation, awaiting.Revision)
+	}
+	select {
+	case <-model.implementationStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("implementation model did not start")
+	}
+	claim := nextPlanChangedPayload(t, eventCh, generated.ID)
+	if claim.Status != storage.PlanConfirmed || claim.Revision != confirmation.Revision+1 || claim.RunID == "" {
+		t.Fatalf("claim event = %+v, confirmation = %+v", claim, confirmation)
+	}
+	claimedPlan, err := fixture.planRepo.Get(context.Background(), generated.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if claim.Revision != claimedPlan.Revision {
+		t.Fatalf("claim event revision = %d, persisted plan revision = %d", claim.Revision, claimedPlan.Revision)
+	}
+	close(blockImplementation)
+	released = true
+	waitForPlanStatus(t, fixture.service, generated.ID, storage.PlanDone)
+}
+
 func TestPlanImplementationFinalizeFailureIsObservableAndRecoverable(t *testing.T) {
 	fixture := newPlanServiceFixture(t, &planServiceModel{planText: validPlanJSON})
 	generated, err := fixture.service.GeneratePlan(fixture.conversation.ID, "生成计划", agent.MakeModelRef("p", "m"), "standard")

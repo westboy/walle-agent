@@ -305,6 +305,7 @@ func (s *PlanService) ConfirmPlan(planID string, expectedVersion int) (*PlanDTO,
 		return nil, err
 	}
 	if _, err := s.runRepo.GetPlanImplementation(op.Context, planID, expectedVersion); err == nil {
+		s.emitPlanChanged(op.Context, planID)
 		return s.GetPlan(planID)
 	} else if !errors.Is(err, storage.ErrNotFound) {
 		return nil, err
@@ -318,6 +319,7 @@ func (s *PlanService) ConfirmPlan(planID string, expectedVersion int) (*PlanDTO,
 		return nil, err
 	}
 	if !reserved {
+		s.emitPlanChanged(op.Context, planID)
 		return s.GetPlan(planID)
 	}
 	runID := input.RunID
@@ -337,7 +339,7 @@ func (s *PlanService) prepareConfirmation(ctx context.Context, chain *storage.Pl
 	if err != nil {
 		return input, err
 	}
-	verified, err := s.verifyPlanVersion(ctx, chain, version)
+	verified, err := s.verifyPlanVersion(ctx, chain, version, "confirmation")
 	if errors.Is(err, plan.ErrUnansweredQuestions) {
 		return input, err
 	}
@@ -356,8 +358,16 @@ func (s *PlanService) prepareConfirmation(ctx context.Context, chain *storage.Pl
 
 // 确认提交结果不确定时按版本回查，只有本次预留且尚待启动的 Run 才能交给工作者。
 func (s *PlanService) reserveImplementation(op *lifecycle.Operation, input storage.ConfirmPlanInput) (bool, error) {
+	started := time.Now()
 	err := s.planRepo.ConfirmVersion(op.Context, input)
+	s.logPlanPhase("plan.confirm_transaction_completed", started, input.PlanID, input.ExpectedVersion, input.RunID, err == nil)
 	if err == nil {
+		// 事务已提交且预期修订已核对，先发布确认状态，再让工作者继续启动复核。
+		if input.ExpectedRevision > 0 {
+			s.publishPlanChanged(input.ConversationID, input.RunID, input.PlanID, input.ExpectedVersion, storage.PlanConfirmed, input.ExpectedRevision+1)
+		} else {
+			s.emitPlanChanged(op.Context, input.PlanID)
+		}
 		return true, nil
 	}
 	existing, lookupErr := s.runRepo.GetPlanImplementation(op.FinishContext, input.PlanID, input.ExpectedVersion)
@@ -388,7 +398,7 @@ func (s *PlanService) runImplementation(op *lifecycle.Operation, runCtx context.
 		s.finishPendingImplementation(op, planID, version, runID, conversationID, "无法读取已确认版本，实施未启动")
 		return
 	}
-	verified, err := s.verifyPlanVersion(runCtx, chain, planVersion)
+	verified, err := s.verifyPlanVersion(runCtx, chain, planVersion, "startup")
 	if err != nil {
 		s.finishPendingImplementation(op, planID, version, runID, conversationID, err.Error())
 		return
@@ -408,14 +418,17 @@ func (s *PlanService) runImplementation(op *lifecycle.Operation, runCtx context.
 	for _, item := range verified.structured.Validations {
 		validationCommands[item.ID] = item.Action
 	}
+	claimStarted := time.Now()
 	prepared, err := s.runRepo.ClaimPendingWithMessages(runCtx, storage.ClaimPendingInput{
 		RunID: runID, ConversationID: chain.ConversationID, Content: content, WorkspaceIdentity: workspaceIdentity,
 		ProgressVersion: s.engine.ConversationProgressVersion(storage.RunSourcePlanImplementation),
 	})
+	s.logPlanPhase("plan.claim_transaction_completed", claimStarted, planID, version, runID, err == nil)
 	if err != nil {
 		s.finishPendingImplementation(op, planID, version, runID, conversationID, "无法初始化实施记录，实施未启动")
 		return
 	}
+	s.emitPlanChanged(finishCtx, planID)
 	preset, err := s.engine.ResolvePreset(runCtx, config.PresetID, conversation.PresetID)
 	if err != nil {
 		s.failBeforeStart(finishCtx, op, runCtx, prepared, planID, version, "implementation_not_started", err.Error())
@@ -455,6 +468,7 @@ func (s *PlanService) runImplementation(op *lifecycle.Operation, runCtx context.
 		}
 		return nil
 	}
+	engineStarted := time.Now()
 	_, _, done, err := s.engine.RunPrepared(runCtx, &agent.PreparedRun{
 		RunID: runID, ModelRef: config.ModelRef, ProviderID: providerID, ModelID: modelID,
 		Conversation: conversation, UserMessage: prepared.UserMessage, AssistantMessage: prepared.AssistantMessage,
@@ -467,6 +481,7 @@ func (s *PlanService) runImplementation(op *lifecycle.Operation, runCtx context.
 			ValidationCommands: validationCommands,
 		},
 	})
+	s.logPlanPhase("plan.engine_start_completed", engineStarted, planID, version, runID, err == nil)
 	if err != nil {
 		s.failBeforeStart(finishCtx, op, runCtx, prepared, planID, version, "implementation_not_started", err.Error())
 		return
@@ -517,11 +532,24 @@ type verifiedPlanVersion struct {
 	config       plan.ConfigSnapshot
 }
 
-func (s *PlanService) verifyPlanVersion(ctx context.Context, chain *storage.Plan, version *storage.PlanVersion) (*verifiedPlanVersion, error) {
+func (s *PlanService) verifyPlanVersion(ctx context.Context, chain *storage.Plan, version *storage.PlanVersion, stage string) (_ *verifiedPlanVersion, err error) {
+	started := time.Now()
+	var workspaceDuration, baselineDuration, configDuration time.Duration
+	defer func() {
+		if s.logger == nil {
+			return
+		}
+		s.logger.Info("plan.verification_completed",
+			zap.String("stage", stage), zap.String("plan_id", chain.ID), zap.Int("version", version.Version),
+			zap.Duration("workspace_duration", workspaceDuration), zap.Duration("baseline_duration", baselineDuration),
+			zap.Duration("config_duration", configDuration), zap.Duration("total_duration", time.Since(started)),
+			zap.Bool("succeeded", err == nil))
+	}()
 	conversation, effective, err := s.planWorkspace(ctx, chain.ConversationID)
 	if err != nil {
 		return nil, err
 	}
+	workspaceDuration = time.Since(started)
 	if version.WorkspacePath != effective.Path || version.WorkspaceMode != effective.Mode {
 		return nil, fmt.Errorf("plan workspace changed")
 	}
@@ -532,10 +560,14 @@ func (s *PlanService) verifyPlanVersion(ctx context.Context, chain *storage.Plan
 	if err := structured.CheckImplementation(); err != nil {
 		return nil, err
 	}
+	baselineStarted := time.Now()
 	if err := verifyPlanBaseline(ctx, effective.Path, version.BaselineJSON, structured); err != nil {
 		return nil, err
 	}
+	baselineDuration = time.Since(baselineStarted)
+	configStarted := time.Now()
 	config, err := s.verifiedConfig(ctx, conversation, effective, version.ConfigJSON)
+	configDuration = time.Since(configStarted)
 	if err != nil {
 		return nil, err
 	}
@@ -877,6 +909,32 @@ func (s *PlanService) reportPlanPersistenceError(ctx context.Context, planID, ru
 	}
 }
 
+func (s *PlanService) logPlanPhase(event string, started time.Time, planID string, version int, runID string, succeeded bool) {
+	if s.logger == nil {
+		return
+	}
+	fields := []zap.Field{
+		zap.String("plan_id", planID), zap.Int("version", version),
+		zap.Duration("duration", time.Since(started)), zap.Bool("succeeded", succeeded),
+	}
+	if runID != "" {
+		fields = append(fields, zap.String("run_id", runID))
+	}
+	s.logger.Info(event, fields...)
+}
+
+func (s *PlanService) publishPlanChanged(conversationID, runID, planID string, version int, status string, revision int64) {
+	if s.bus == nil {
+		return
+	}
+	s.bus.Publish("chat:event", events.StreamEvent{
+		ConversationID: conversationID, RunID: runID, Type: events.EventPlanChanged,
+		Payload: events.PlanChangedPayload{ConversationID: conversationID, RunID: runID,
+			PlanID: planID, Version: version, Status: status, Revision: revision},
+		Timestamp: time.Now().UnixMilli(),
+	})
+}
+
 func (s *PlanService) emitPlanChanged(ctx context.Context, planID string) {
 	if s.bus == nil {
 		return
@@ -894,10 +952,5 @@ func (s *PlanService) emitPlanChanged(ctx context.Context, planID string) {
 			}
 		}
 	}
-	s.bus.Publish("chat:event", events.StreamEvent{
-		ConversationID: chain.ConversationID, RunID: runID, Type: events.EventPlanChanged,
-		Payload: events.PlanChangedPayload{ConversationID: chain.ConversationID, RunID: runID,
-			PlanID: chain.ID, Version: chain.CurrentVersion, Status: chain.Status, Revision: chain.Revision},
-		Timestamp: time.Now().UnixMilli(),
-	})
+	s.publishPlanChanged(chain.ConversationID, runID, chain.ID, chain.CurrentVersion, chain.Status, chain.Revision)
 }

@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { computed, ref } from 'vue'
+import { computed, onScopeDispose, ref, watch } from 'vue'
 import { PlanService, type PlanDTO } from '@/api'
 
 /* 计划 Store：当前会话的计划链、不可变版本与实施 Run。
@@ -27,6 +27,76 @@ export const usePlanStore = defineStore('plan', () => {
       : null
   })
 
+  let pendingRefreshTimer: ReturnType<typeof setInterval> | undefined
+  let pendingRefreshListening = false
+
+  function hasPendingImplementation(): boolean {
+    const plan = activePlan.value
+    return plan?.status === 'confirmed' && plan.runs.some((run) =>
+      run.source === 'plan_implementation' && run.planVersion === plan.currentVersion && run.status === 'pending',
+    )
+  }
+
+  function pageVisible(): boolean {
+    return typeof document === 'undefined' || document.visibilityState !== 'hidden'
+  }
+
+  function stopPendingRefreshTimer(): void {
+    if (pendingRefreshTimer === undefined) return
+    clearInterval(pendingRefreshTimer)
+    pendingRefreshTimer = undefined
+  }
+
+  function startPendingRefreshTimer(): void {
+    if (pendingRefreshTimer !== undefined || !pageVisible()) return
+    pendingRefreshTimer = setInterval(() => {
+      if (!loading.value && pageVisible()) void refresh().catch(() => undefined)
+    }, 1_000)
+  }
+
+  function onVisibilityChange(): void {
+    if (!hasPendingImplementation()) return
+    if (!pageVisible()) {
+      stopPendingRefreshTimer()
+      return
+    }
+    startPendingRefreshTimer()
+    if (!loading.value) void refresh().catch(() => undefined)
+  }
+
+  function syncPendingRefresh(): void {
+    if (!hasPendingImplementation() || typeof window === 'undefined') {
+      stopPendingRefreshTimer()
+      if (pendingRefreshListening) {
+        document.removeEventListener('visibilitychange', onVisibilityChange)
+        pendingRefreshListening = false
+      }
+      return
+    }
+    if (!pendingRefreshListening) {
+      document.addEventListener('visibilitychange', onVisibilityChange)
+      pendingRefreshListening = true
+    }
+    if (pageVisible()) startPendingRefreshTimer()
+    else stopPendingRefreshTimer()
+  }
+
+  watch(activePlan, syncPendingRefresh, { immediate: true, flush: 'sync' })
+  onScopeDispose(() => {
+    stopPendingRefreshTimer()
+    if (pendingRefreshListening) document.removeEventListener('visibilitychange', onVisibilityChange)
+  })
+
+  const planSnapshots = new WeakMap<PlanDTO, string>()
+
+  function planSnapshot(plan: PlanDTO): string {
+    const cached = planSnapshots.get(plan)
+    if (cached !== undefined) return cached
+    const snapshot = JSON.stringify(plan)
+    planSnapshots.set(plan, snapshot)
+    return snapshot
+  }
+
   function upsert(plan: PlanDTO): void {
     const key = floorKey(plan.conversationId, plan.id)
     const floor = Math.max(revisionFloors.get(key) ?? 0, plan.revision)
@@ -34,6 +104,8 @@ export const usePlanStore = defineStore('plan', () => {
     const list = plans.value[plan.conversationId] ?? []
     const index = list.findIndex((entry) => entry.id === plan.id)
     if (index >= 0 && (list[index].revision > plan.revision || plan.revision < floor)) return
+    // 轮询回来的同一份计划不替换对象，避免无变化时重复渲染。
+    if (index >= 0 && planSnapshot(list[index]) === planSnapshot(plan)) return
     if (index < 0) list.unshift(plan)
     else list[index] = plan
     list.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || b.revision - a.revision)

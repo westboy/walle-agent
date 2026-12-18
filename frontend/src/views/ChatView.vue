@@ -67,6 +67,8 @@
           :approval-mode="convStore.activeApprovalMode"
           :show-status="hasTaskStatus"
           :active-plan="activePlan"
+          :plan-confirmation="planConfirmation"
+          :plan-activity="planActivity"
           :workspace-bound="workspaceBound"
           :show-workspace-action="isEmpty && !workspaceOpen"
           @send="onSend"
@@ -78,6 +80,7 @@
           @goal="onGoal"
           @refine="onRefine"
           @choose-workspace="onChooseWorkspace"
+          @view-plan="onViewPlan"
           @cancel="onCancel"
         >
           <template #status>
@@ -163,6 +166,8 @@
             :goal-present="hasActiveGoal"
             :show-status="hasActiveGoal || hasTaskStatus"
             :active-plan="activePlan"
+            :plan-confirmation="planConfirmation"
+            :plan-activity="planActivity"
             :workspace-bound="workspaceBound"
             @send="onSend"
             @task-action="onTaskAction"
@@ -173,6 +178,7 @@
             @goal="onGoal"
             @refine="onRefine"
             @choose-workspace="onChooseWorkspace"
+            @view-plan="onViewPlan"
             @cancel="onCancel"
           >
             <template #status>
@@ -226,7 +232,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useMessage } from 'naive-ui'
 import MessageList from '@/components/MessageList.vue'
 import Composer from '@/components/Composer.vue'
@@ -249,6 +255,8 @@ import { useConfigStore } from '@/stores/config'
 import { fullAccessStatus, useFullAccessStore } from '@/stores/fullAccess'
 import { useGoalStore } from '@/stores/goal'
 import { planNeedsAnswers } from '@/composables/planReview'
+import type { PlanConfirmationState } from '@/composables/planPresentation'
+import { toolDisplayName } from '@/composables/toolPresentation'
 import { usePlanStore } from '@/stores/plan'
 import { useProjectStore } from '@/stores/project'
 import { MIN_WORKSPACE_WIDTH, useWorkspaceStore } from '@/stores/workspace'
@@ -261,9 +269,11 @@ import { currentConversationTask, taskHeaderStatus, type TaskAction, type TaskHe
 import { taskOverviewComposerLabel } from '@/composables/taskOverview'
 import { contextPercent, isMeasured } from '@/composables/observabilityFormat'
 import { useConversationObservabilityStore } from '@/stores/conversationObservability'
+import { useMessageProgressStore } from '@/stores/messageProgress'
 
 const convStore = useConversationStore()
 const observability = useConversationObservabilityStore()
+const progressStore = useMessageProgressStore()
 const composerModels = ref<Record<string, string>>({})
 const taskStore = useConversationTasksStore()
 const configStore = useConfigStore()
@@ -278,7 +288,11 @@ const { requestedPath: requestedFilePath, consume: consumeFilePreview } = useFil
 const { requestedMessageId, request: requestMessageJump, consume: consumeMessageJump } = useMessageJump()
 const message = useMessage()
 const adopting = ref(false)
-const planActing = ref(false)
+const planActions = reactive<Record<string, number>>({})
+const planActing = computed(() => !!activeId.value && (planActions[activeId.value] ?? 0) > 0)
+const planConfirmations = ref<Record<string, PlanConfirmationState>>({})
+const planConfirmation = computed(() => activeId.value ? planConfirmations.value[activeId.value] ?? null : null)
+let planConfirmationSequence = 0
 const goalActing = ref(false)
 const comparePanelEl = ref<HTMLElement>()
 const minimapVisible = ref(false)
@@ -362,6 +376,24 @@ const activeImplementation = computed(() => {
     run.planVersion === plan.currentVersion &&
     ['pending', 'running'].includes(run.status),
   )
+})
+const planActivity = computed(() => {
+  const run = activeImplementation.value
+  const conversationId = activeId.value
+  if (run?.status !== 'running' || !conversationId) return ''
+  const message = currentMessages.value.findLast((item) => item.role === 'assistant' && item.runId === run.id)
+  if (!message) return ''
+  const progress = progressStore.view({ conversationId, runId: run.id, messageId: message.id })
+  const parts = progress?.parts ?? message.progress?.parts ?? []
+  const call = parts
+    .filter((part) => part.kind === 'tools')
+    .flatMap((part) => part.calls)
+    .findLast((item) => ['queued', 'running', 'waiting_approval'].includes(item.status))
+  if (!call) return ''
+  const label = call.label && call.label !== call.tool ? call.label : toolDisplayName(call.tool)
+  if (call.status === 'waiting_approval') return `等待审批 · ${label}`
+  if (call.status === 'queued') return `等待执行 · ${label}`
+  return `正在${label}`
 })
 const explicitRunId = computed(() => activeImplementation.value?.id || convStore.foregroundRunId)
 const liveRunId = computed(() =>
@@ -645,17 +677,26 @@ async function onCompareSend(content: string, modelRefs: string[], presetId: str
   await convStore.sendCompare(content, modelRefs, presetId)
 }
 
+function beginPlanAction(conversationId: string): void {
+  planActions[conversationId] = (planActions[conversationId] ?? 0) + 1
+}
+
+function endPlanAction(conversationId: string): void {
+  planActions[conversationId] = Math.max(0, (planActions[conversationId] ?? 1) - 1)
+  if (planActions[conversationId] === 0) delete planActions[conversationId]
+}
+
 async function onPlan(content: string, modelRef: string, presetId: string, approvalMode: string) {
   const conversationId = activeId.value
   if (!conversationId || planActing.value) return
-  planActing.value = true
+  beginPlanAction(conversationId)
   try {
     await planStore.generate(conversationId, content, modelRef, presetId, approvalMode)
     await convStore.reloadMessages(conversationId)
   } catch (cause: unknown) {
     message.error(cause instanceof Error ? cause.message : '生成计划失败')
   } finally {
-    planActing.value = false
+    endPlanAction(conversationId)
   }
 }
 
@@ -686,41 +727,48 @@ async function onGoal(content: string, modelRef: string, presetId: string, appro
 }
 
 async function onRefine(target: { planId: string; version: number }, content: string, modelRef: string, presetId: string, approvalMode: string) {
-  if (planActing.value) return
-  planActing.value = true
+  const conversationId = activeId.value
+  if (!conversationId || planActing.value) return
+  beginPlanAction(conversationId)
   try {
     await planStore.refine(target.planId, target.version, content, modelRef, presetId, approvalMode)
-    await convStore.reloadMessages()
+    await convStore.reloadMessages(conversationId)
   } catch (cause: unknown) {
     message.error(cause instanceof Error ? cause.message : '细化计划失败')
   } finally {
-    planActing.value = false
+    endPlanAction(conversationId)
   }
 }
 
 async function onConfirmPlan(planId: string, version: number) {
-  if (planActing.value) return
-  planActing.value = true
+  const conversationId = activeId.value
+  if (!conversationId || planActing.value) return
+  const requestId = ++planConfirmationSequence
+  const confirmation: PlanConfirmationState = { conversationId, planId, version, requestId, startedAt: Date.now() }
+  planConfirmations.value[conversationId] = confirmation
+  beginPlanAction(conversationId)
   try {
     await planStore.confirm(planId, version)
-    await convStore.reloadMessages()
+    await convStore.reloadMessages(conversationId)
   } catch (cause: unknown) {
     message.error(cause instanceof Error ? cause.message : '确认计划失败')
   } finally {
-    planActing.value = false
+    if (planConfirmations.value[conversationId]?.requestId === requestId) delete planConfirmations.value[conversationId]
+    endPlanAction(conversationId)
   }
 }
 
 async function onCancelPlan(planId: string, version: number) {
-  if (planActing.value) return
-  planActing.value = true
+  const conversationId = activeId.value
+  if (!conversationId || planActing.value) return
+  beginPlanAction(conversationId)
   try {
     await planStore.cancel(planId, version)
-    await convStore.reloadMessages()
+    await convStore.reloadMessages(conversationId)
   } catch (cause: unknown) {
     message.error(cause instanceof Error ? cause.message : '取消计划失败')
   } finally {
-    planActing.value = false
+    endPlanAction(conversationId)
   }
 }
 
@@ -739,15 +787,16 @@ function onOpenGoalEvidence(evidence: GoalEvidenceDTO): void {
 }
 
 async function onCancelImplementation(runId: string) {
-  if (planActing.value) return
-  planActing.value = true
+  const conversationId = activeId.value
+  if (!conversationId || planActing.value) return
+  beginPlanAction(conversationId)
   try {
     await planStore.cancelRun(runId)
-    await convStore.reloadMessages()
+    await convStore.reloadMessages(conversationId)
   } catch (cause: unknown) {
     message.error(cause instanceof Error ? cause.message : '取消实施失败')
   } finally {
-    planActing.value = false
+    endPlanAction(conversationId)
   }
 }
 
@@ -779,6 +828,18 @@ async function onChooseWorkspace(source?: 'full-access') {
   } catch (cause: unknown) {
     message.error(cause instanceof Error ? cause.message : '选择工作目录失败')
   }
+}
+
+async function onViewPlan(): Promise<void> {
+  const plan = activePlan.value
+  if (!plan) return
+  if (narrow.value && workspaceOpen.value) workspaceStore.setMobilePane('chat')
+  await nextTick()
+  const card = chatViewEl.value?.querySelector<HTMLElement>(`[data-plan-id="${CSS.escape(plan.id)}"]`)
+  if (!card) return
+  const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  card.scrollIntoView({ behavior: reducedMotion ? 'auto' : 'smooth', block: 'center' })
+  card.focus({ preventScroll: true })
 }
 
 async function focusComposer() {

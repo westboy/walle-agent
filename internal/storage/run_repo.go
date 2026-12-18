@@ -469,6 +469,14 @@ func (r *RunRepo) ClaimPendingWithMessages(ctx context.Context, input ClaimPendi
 	if n, _ := result.RowsAffected(); n != 1 {
 		return nil, ErrNotFound
 	}
+	planResult, err := tx.ExecContext(ctx, `UPDATE plans SET revision = revision + 1, updated_at = ?
+		WHERE id = ? AND conversation_id = ? AND current_version = ? AND status = ?`, now, planID, input.ConversationID, planVersion, PlanConfirmed)
+	if err != nil {
+		return nil, err
+	}
+	if n, _ := planResult.RowsAffected(); n != 1 {
+		return nil, ErrNotFound
+	}
 	userMessage := &Message{ID: input.UserMessageID, ConversationID: input.ConversationID, Role: RoleUser, Status: StatusDone, CreatedAt: now}
 	assistantMessage := &Message{ID: input.AssistantMessageID, ConversationID: input.ConversationID, Role: RoleAssistant, Status: StatusStreaming, RunID: input.RunID, CreatedAt: now}
 	if err := insertMessage(ctx, tx, userMessage); err != nil {

@@ -2,6 +2,7 @@
 <template>
   <div class="composer" :class="{ 'is-disabled': !canSend }" @paste.capture="onPaste"
     @dragover.prevent @drop="receiveFiles($event, addFiles)">
+    <PlanStatusCard v-if="planStatus" :status="planStatus" @view="emit('view-plan')" />
     <div v-if="(showStatus && $slots.status) || planHint || fileHint" class="composer-status">
       <slot v-if="showStatus" name="status" />
       <span v-if="planHint" class="plan-hint" role="status">
@@ -228,12 +229,14 @@ import { approvalModeDescription, approvalModeLabel } from '@/composables/approv
 import { useComposerActionMode } from '@/composables/useComposerActionMode'
 import { useSettingsDialog } from '@/composables/useSettingsDialog'
 import { planNeedsAnswers } from '@/composables/planReview'
+import { planStatusPresentation, type PlanConfirmationState } from '@/composables/planPresentation'
 import { useTaskContinuation } from '@/composables/useTaskContinuation'
 import { taskCanContinue, taskPrimaryLabel, type TaskAction } from '@/composables/taskPresentation'
 import Icon from './Icon.vue'
 import ModelPicker from './ModelPicker.vue'
 import AttachmentCard from './AttachmentCard.vue'
 import ComposerMenu, { type ComposerMenuItem } from './ComposerMenu.vue'
+import PlanStatusCard from './PlanStatusCard.vue'
 
 const props = defineProps<{
   sending: boolean
@@ -247,6 +250,8 @@ const props = defineProps<{
   goalPresent?: boolean
   showStatus?: boolean
   activePlan?: PlanDTO | null
+  planConfirmation?: PlanConfirmationState | null
+  planActivity?: string
   workspaceBound?: boolean
   showWorkspaceAction?: boolean
 }>()
@@ -260,6 +265,7 @@ const emit = defineEmits<{
   (e: 'update-model', conversationId: string | null, modelRef: string): void
   (e: 'task-action', action: TaskAction, task: ConversationTaskDTO): void
   (e: 'choose-workspace', source?: 'full-access'): void
+  (e: 'view-plan'): void
   (e: 'cancel'): void
 }>()
 
@@ -331,12 +337,13 @@ const refineTarget = computed<{ planId: string; version: number } | null>(() => 
   if (!plan || !['awaiting', 'needs_update', 'interrupted'].includes(plan.status)) return null
   return { planId: plan.id, version: plan.currentVersion }
 })
+const planStatus = computed(() => planStatusPresentation(props.activePlan, props.planConfirmation, props.planActivity))
 const planLocked = computed(() => {
   const plan = props.activePlan
-  return !!plan && ['draft', 'refining', 'confirmed'].includes(plan.status)
+  return (!!plan && ['draft', 'refining', 'confirmed'].includes(plan.status)) || planStatus.value?.phase === 'confirming'
 })
 const planHint = computed(() => {
-  if (planLocked.value) return '计划处理中，普通发送已暂停'
+  if (planStatus.value) return ''
   if (!refineTarget.value) return ''
   return planNeedsAnswers(props.activePlan) ? '请回答计划中的问题，提交后重新审阅' : '补充计划 · 实施请从计划卡确认'
 })

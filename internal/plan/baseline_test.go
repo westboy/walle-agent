@@ -2,10 +2,12 @@ package plan
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -176,6 +178,108 @@ func TestGitBaselineCapturesRenameEndpoints(t *testing.T) {
 	want := []RenameState{{From: "a.txt", To: "renamed.txt"}}
 	if baseline.Git == nil || !reflect.DeepEqual(baseline.Git.Renames, want) {
 		t.Fatalf("rename baseline = %+v, want %+v", baseline.Git, want)
+	}
+}
+
+func TestGitBaselineRejectsUnmergedIndex(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git is not installed")
+	}
+	workspace := initGitRepo(t)
+	command := exec.Command("git", "-C", workspace, "symbolic-ref", "--short", "HEAD")
+	mainBranch, err := command.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, workspace, "checkout", "-q", "-b", "side")
+	if err := os.WriteFile(filepath.Join(workspace, "a.txt"), []byte("side"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, workspace, "add", "a.txt")
+	runGit(t, workspace, "commit", "-q", "-m", "side")
+	runGit(t, workspace, "checkout", "-q", strings.TrimSpace(string(mainBranch)))
+	if err := os.WriteFile(filepath.Join(workspace, "a.txt"), []byte("main"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, workspace, "add", "a.txt")
+	runGit(t, workspace, "commit", "-q", "-m", "main")
+	merge := exec.Command("git", "-C", workspace, "merge", "side")
+	if err := merge.Run(); err == nil {
+		t.Fatal("expected merge conflict")
+	}
+	structured := &StructuredPlan{
+		Goal: "test", Dependencies: []string{"a.txt"}, WritePaths: []string{"b.txt"},
+		Steps: []Step{{Title: "step"}}, Validations: []ValidationItem{{ID: "v1", Name: "test", Action: "test", Expected: "pass"}},
+	}
+	_, err = Capture(t.Context(), workspace, structured)
+	if !errors.Is(err, ErrBaselineTemporary) {
+		t.Fatalf("unmerged baseline error = %v, want ErrBaselineTemporary", err)
+	}
+}
+
+func TestGitBaselineBatchesMultipleIndexedFiles(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git is not installed")
+	}
+	workspace := initGitRepo(t)
+	if err := os.WriteFile(filepath.Join(workspace, "c.txt"), []byte("charlie"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, workspace, "add", "c.txt")
+	runGit(t, workspace, "commit", "-q", "-m", "add c")
+	structured := &StructuredPlan{
+		Goal: "test", Dependencies: []string{"a.txt", "c.txt"}, WritePaths: []string{"b.txt"},
+		Steps: []Step{{Title: "step"}}, Validations: []ValidationItem{{ID: "v1", Name: "test", Action: "test", Expected: "pass"}},
+	}
+	baseline, err := Capture(t.Context(), workspace, structured)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range baseline.Files {
+		if file.Path == "b.txt" {
+			if file.Index != nil || file.Worktree == nil || file.Worktree.Exists {
+				t.Fatalf("unexpected write-path baseline: %+v", file)
+			}
+			continue
+		}
+		if file.Index == nil || file.Worktree == nil || file.Index.SHA256 != file.Worktree.SHA256 {
+			t.Fatalf("batched baseline mismatch for %s: %+v", file.Path, file)
+		}
+	}
+	changes, err := Verify(t.Context(), workspace, structured, baseline)
+	if err != nil || len(changes) != 0 {
+		t.Fatalf("unchanged batched baseline = %+v, %v", changes, err)
+	}
+}
+
+func TestGitPathspecBatchingStaysWithinCommandLimits(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git is not installed")
+	}
+	workspace := initGitRepo(t)
+	paths := make([]string, 0, 200)
+	for i := 0; i < 200; i++ {
+		paths = append(paths, strings.Repeat("x", 150)+string(rune('a'+i%26))+".txt")
+	}
+	raw, err := gitRawOutputPathspecs(t.Context(), workspace, []string{"ls-files", "--stage", "-z", "--"}, paths)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(raw) != 0 {
+		t.Fatalf("unexpected index output for missing paths: %q", raw)
+	}
+}
+
+func TestBaselineCaptureDeadlineIsTemporary(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	structured := &StructuredPlan{
+		Goal: "test", WritePaths: []string{"a.txt"}, Steps: []Step{{Title: "step"}},
+		Validations: []ValidationItem{{ID: "v1", Name: "test", Action: "test", Expected: "pass"}},
+	}
+	_, err := Capture(ctx, t.TempDir(), structured)
+	if !errors.Is(err, ErrBaselineTemporary) {
+		t.Fatalf("canceled baseline error = %v, want ErrBaselineTemporary", err)
 	}
 }
 
