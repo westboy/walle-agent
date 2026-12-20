@@ -83,20 +83,29 @@ type ConversationTaskDTO struct {
 
 // TaskOperationDTO 展示用于判断续作资格的实际操作记录。
 type TaskOperationDTO struct {
-	ID              string   `json:"id"`
-	RunID           string   `json:"runId"`
-	Tool            string   `json:"tool"`
-	Status          string   `json:"status"`
-	Scope           string   `json:"scope"`
-	Evidence        string   `json:"evidence"`
-	RetryOf         string   `json:"retryOf"`
-	AcceptedFailure bool     `json:"acceptedFailure"`
-	Superseded      bool     `json:"superseded"`
-	EvidenceStale   bool     `json:"evidenceStale"`
-	ResultSummary   string   `json:"resultSummary,omitempty"`
-	ReviewRequired  bool     `json:"reviewRequired"`
-	ReviewActions   []string `json:"reviewActions,omitempty"`
-	ConflictVersion string   `json:"conflictVersion,omitempty"`
+	ID                   string                      `json:"id"`
+	RunID                string                      `json:"runId"`
+	Tool                 string                      `json:"tool"`
+	Status               string                      `json:"status"`
+	Scope                string                      `json:"scope"`
+	Evidence             string                      `json:"evidence"`
+	RetryOf              string                      `json:"retryOf"`
+	AcceptedFailure      bool                        `json:"acceptedFailure"`
+	Superseded           bool                        `json:"superseded"`
+	EvidenceStale        bool                        `json:"evidenceStale"`
+	ResultSummary        string                      `json:"resultSummary,omitempty"`
+	ReviewRequired       bool                        `json:"reviewRequired"`
+	ReviewActions        []string                    `json:"reviewActions,omitempty"`
+	ConflictVersion      string                      `json:"conflictVersion,omitempty"`
+	AwaitingVerification bool                        `json:"awaitingVerification"`
+	Settlement           *TaskOperationSettlementDTO `json:"settlement,omitempty"`
+}
+
+// TaskOperationSettlementDTO 仅暴露已提交替代关系的受限引用。
+type TaskOperationSettlementDTO struct {
+	ReasonCode                string `json:"reasonCode"`
+	ReplacementOperationID    string `json:"replacementOperationId"`
+	ReplacementResultRevision int64  `json:"replacementResultRevision"`
 }
 
 // TaskContinueRequest 描述用户明确选定的任务和本轮执行配置。
@@ -110,6 +119,7 @@ type TaskContinueRequest struct {
 	PresetID         string `json:"presetId"`
 	ReasoningEffort  string `json:"reasoningEffort"`
 	ApprovalMode     string `json:"approvalMode"`
+	Action           string `json:"action,omitempty"`
 }
 
 // LegacyTaskContinueRequest 从明确选中的历史执行开始续作。
@@ -190,7 +200,10 @@ func (s *ChatService) ContinueLegacyTask(input LegacyTaskContinueRequest) (*Task
 }
 
 func (s *ChatService) continueTask(input TaskContinueRequest, legacyRunID string) (*TaskContinueResult, error) {
-	continuation, err := taskContinuation(input.TaskID, legacyRunID, input.RequestID, input.ExpectedRevision)
+	if input.Action != "" && input.Action != storage.TaskContinuationActionContinue && input.Action != storage.TaskContinuationActionSupplement {
+		return nil, errTaskSelection
+	}
+	continuation, err := taskContinuation(input.TaskID, legacyRunID, input.RequestID, input.Action, input.ExpectedRevision)
 	if err != nil {
 		return nil, err
 	}
@@ -212,8 +225,8 @@ func (s *ChatService) continueTask(input TaskContinueRequest, legacyRunID string
 			return nil, errors.New("请从原计划或目标入口继续")
 		}
 	}
-	user, assistant, done, err := s.engine.RunWithOptions(context.Background(), input.ConversationID, input.Content, input.ModelRef, input.PresetID, agent.RunOptions{
-		ReasoningEffort: input.ReasoningEffort, ApprovalMode: tools.PermissionMode(input.ApprovalMode), TaskContinuation: continuation, TaskAutoContinue: s.autoContinueTasks,
+	user, assistant, done, err := s.runDesktop(context.Background(), input.ConversationID, input.Content, input.ModelRef, input.PresetID, agent.RunOptions{
+		ReasoningEffort: input.ReasoningEffort, ApprovalMode: tools.PermissionMode(input.ApprovalMode), TaskContinuation: continuation,
 	})
 	if err != nil {
 		return nil, err
@@ -232,11 +245,12 @@ func (s *ChatService) publishTaskForRun(conversationID, runID string) {
 	}
 }
 
-func taskContinuation(taskID, legacyRunID, requestID string, revision int64) (*agent.RunTaskContinuation, error) {
-	if (taskID == "") == (legacyRunID == "") || strings.TrimSpace(requestID) == "" || len(requestID) > 128 || revision < 0 {
+func taskContinuation(taskID, legacyRunID, requestID, action string, revision int64) (*agent.RunTaskContinuation, error) {
+	if (taskID == "") == (legacyRunID == "") || strings.TrimSpace(requestID) == "" || len(requestID) > 128 || revision < 0 ||
+		(action != "" && action != storage.TaskContinuationActionContinue && action != storage.TaskContinuationActionSupplement) {
 		return nil, errTaskSelection
 	}
-	return &agent.RunTaskContinuation{TaskID: taskID, LegacyRunID: legacyRunID, RequestID: requestID, ExpectedRevision: revision}, nil
+	return &agent.RunTaskContinuation{TaskID: taskID, LegacyRunID: legacyRunID, RequestID: requestID, ExpectedRevision: revision, Action: action}, nil
 }
 
 // ResolveTaskOperation 保存用户提交的确认结论，续作执行仍须单独发起。
@@ -405,7 +419,15 @@ func (s *ChatService) taskDTO(ctx context.Context, task *storage.ConversationTas
 	for _, item := range items {
 		dto.WorkItems = append(dto.WorkItems, toRunWorkItemDTO(item))
 	}
-	projection := workitem.ProjectRecovery(task, items, operations, lastRun)
+	var review *storage.TaskOperationReviewDecision
+	if task.Source == storage.ConversationTaskSourceChat || task.Source == storage.ConversationTaskSourceLegacy {
+		decision, err := s.taskRepo.ReviewOperations(ctx, task.ConversationID, task.ID)
+		if err != nil {
+			return nil, err
+		}
+		review = &decision
+	}
+	projection := workitem.ProjectRecoveryWithReview(task, items, operations, lastRun, review)
 	for _, operation := range operations {
 		var decisions []string
 		if projection.Kind == workitem.RecoveryReviewOperations {
@@ -420,12 +442,21 @@ func (s *ChatService) taskDTO(ctx context.Context, task *storage.ConversationTas
 		if json.Unmarshal([]byte(operation.Evidence), &receipt) == nil {
 			resultSummary = receipt.Summary
 		}
+		var settlement *TaskOperationSettlementDTO
+		if operation.ReplacementOperationID != "" {
+			settlement = &TaskOperationSettlementDTO{
+				ReasonCode:                operation.SupersessionReasonCode,
+				ReplacementOperationID:    operation.ReplacementOperationID,
+				ReplacementResultRevision: operation.ReplacementResultRevision,
+			}
+		}
 		dto.Operations = append(dto.Operations, TaskOperationDTO{
 			ID: operation.ID, RunID: operation.RunID, Tool: operation.ToolName, Status: string(operation.Status),
 			Scope: scope, Evidence: operation.Evidence, RetryOf: operation.RetryOf,
 			ReviewActions: decisions, ConflictVersion: operation.ConflictVersion,
 			AcceptedFailure: operation.AcceptedFailure, Superseded: operation.Superseded,
 			EvidenceStale: operation.EvidenceStale, ResultSummary: resultSummary, ReviewRequired: storage.TaskOperationRequiresReview(operation),
+			AwaitingVerification: workitem.IsUnsettledWriteRejection(operation), Settlement: settlement,
 		})
 	}
 	dto.Progress = TaskProgressDTO{

@@ -5,7 +5,7 @@ import { defineStore } from 'pinia'
 import { computed, ref, shallowReactive, shallowRef } from 'vue'
 import {
   ChatService, CompareService, Events, SkillService,
-  type ConversationDTO, type FullAccessInput, type MessageDTO, type SendResult, type StreamEvent,
+  type ConversationDTO, type FullAccessInput, type FullAccessSessionInput, type MessageDTO, type SendResult, type StreamEvent,
   type TaskContinueRequest, type TaskContinueResult,
 } from '@/api'
 import { useConfigStore } from './config'
@@ -269,6 +269,10 @@ export const useConversationStore = defineStore('conversation', () => {
       }
       return
     }
+    if (ev.type === 'full_access_session_changed') {
+      useFullAccessStore().applySessionChanged(ev)
+      return
+    }
     if (ev.type === 'full_access_changed') {
       useFullAccessStore().applyChanged(ev)
       return
@@ -344,7 +348,8 @@ export const useConversationStore = defineStore('conversation', () => {
       case 'tool_call': {
         const p = ev.payload as any
         const list = toolCalls.value[ev.messageId] ?? []
-        const existing = list.find((t) => t.toolCallId === p.toolCallId)
+        const callKey = p.internalCallId ?? p.toolCallId
+        const existing = list.find((t) => t.toolCallId === callKey)
         if (existing) {
           // 迟到/重复的 tool_call 不能把已完成或失败的结果重新变成运行中
           if (existing.status === 'done' || existing.status === 'error') break
@@ -352,7 +357,7 @@ export const useConversationStore = defineStore('conversation', () => {
           if (p.input) existing.input = p.input
         } else {
           list.push({
-            toolCallId: p.toolCallId ?? `${ev.messageId}-${list.length}`,
+            toolCallId: callKey ?? `${ev.messageId}-${list.length}`,
             name: p.name ?? 'unknown',
             input: p.input,
             status: 'running',
@@ -364,9 +369,10 @@ export const useConversationStore = defineStore('conversation', () => {
       case 'tool_result': {
         const p = ev.payload as any
         const list = toolCalls.value[ev.messageId] ?? []
+        const callKey = p.internalCallId ?? p.toolCallId
         const runningByName = list.filter((t) => t.name === p.name && t.status === 'running')
         const target =
-          list.find((t) => t.toolCallId === p.toolCallId) ??
+          list.find((t) => t.toolCallId === callKey) ??
           // 缺少 ID 时只在唯一候选的情况下按名兜底，避免并发同名工具串结果
           (runningByName.length === 1 ? runningByName[0] : undefined)
         if (target) {
@@ -757,19 +763,32 @@ export const useConversationStore = defineStore('conversation', () => {
     return startForeground(conversationId, () => ChatService.ConfirmFullAccess(preparationId), true)
   }
 
+  async function sendWithFullAccessSession(input: FullAccessSessionInput): Promise<SendResult | null> {
+    const conversationId = input.conversationId
+    if (activeId.value !== conversationId || busy.value) return null
+    return startForeground(conversationId, async (request) => {
+      const content = await expandSlashCommand(input.content)
+      if (activeId.value !== conversationId || request.stopping) return null
+      const result = await ChatService.SendWithFullAccessSession({ ...input, content })
+      if (!result) throw new Error('发送失败，未获取到运行信息')
+      return result
+    })
+  }
+
   async function continueTask(
     target: TaskResumeTarget,
-    input: Pick<TaskContinueRequest, 'requestId' | 'content' | 'modelRef' | 'presetId' | 'reasoningEffort' | 'approvalMode'>,
+    input: Pick<TaskContinueRequest, 'requestId' | 'content' | 'modelRef' | 'presetId' | 'reasoningEffort' | 'approvalMode' | 'action'>,
   ): Promise<TaskContinueResult | null> {
     const conversationId = target.conversationId
     if (activeId.value !== conversationId || busy.value) return null
     return startForeground(conversationId, async (request) => {
       const content = await expandSlashCommand(input.content)
       if (activeId.value !== conversationId || request.stopping) return null
+      const { action, ...rest } = input
       const result = target.kind === 'legacy'
-        ? await ChatService.ContinueLegacyTask({ ...input, conversationId, runId: target.runId, content, expectedRevision: 0 })
+        ? await ChatService.ContinueLegacyTask({ ...rest, conversationId, runId: target.runId, content, expectedRevision: 0 })
         : await ChatService.ContinueTask({
-            ...input, conversationId, taskId: target.taskId, expectedRevision: target.revision, content,
+            ...rest, action: action || 'continue', conversationId, taskId: target.taskId, expectedRevision: target.revision, content,
           })
       if (!result?.runId) throw new Error('未收到续作记录，请先检查运行详情。')
       return result
@@ -1013,7 +1032,7 @@ export const useConversationStore = defineStore('conversation', () => {
     busy, foregroundRunId, fullAccessConfirming, workItemsChanged, isConversationRunning,
     getRunMetrics,
     compareSlots, comparing,
-    activeApprovalMode, setApprovalMode, setConversationPreset, prepareFullAccess, confirmFullAccess,
+    activeApprovalMode, setApprovalMode, setConversationPreset, prepareFullAccess, confirmFullAccess, sendWithFullAccessSession,
     continueTask,
     deferredApprovalId, currentApproval, deferApproval, showDeferredApproval, showRunApproval,
     loadConversations, recheckWorkspace, createConversation, upsertConversation, selectConversation,

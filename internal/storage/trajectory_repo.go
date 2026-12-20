@@ -85,9 +85,10 @@ func (r *TrajectoryRepo) ListToolDetails(ctx context.Context, runID string, call
 		SELECT seq, id, type, CASE WHEN json_valid(payload_json) THEN payload_json ELSE '{}' END AS payload
 		FROM run_events WHERE run_id = ? AND type IN ('tool_call', 'tool_result')
 	), selected AS (
-		SELECT type, payload, json_extract(payload, '$.toolCallId') AS call_id,
-			ROW_NUMBER() OVER (PARTITION BY json_extract(payload, '$.toolCallId'), type ORDER BY seq DESC, id DESC) AS latest
-		FROM scoped WHERE json_extract(payload, '$.toolCallId') IN (SELECT value FROM json_each(?))
+		SELECT type, payload,
+			COALESCE(NULLIF(json_extract(payload, '$.internalCallId'), ''), json_extract(payload, '$.toolCallId')) AS call_id,
+			ROW_NUMBER() OVER (PARTITION BY COALESCE(NULLIF(json_extract(payload, '$.internalCallId'), ''), json_extract(payload, '$.toolCallId')), type ORDER BY seq DESC, id DESC) AS latest
+		FROM scoped WHERE COALESCE(NULLIF(json_extract(payload, '$.internalCallId'), ''), json_extract(payload, '$.toolCallId')) IN (SELECT value FROM json_each(?))
 	)
 	SELECT call_id, type,
 		SUBSTR(COALESCE(CAST(json_extract(payload, '$.input') AS TEXT), ''), 1, 2048),

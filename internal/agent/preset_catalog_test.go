@@ -29,9 +29,6 @@ func TestEmbeddedPresetCatalog(t *testing.T) {
 		if !preset.Builtin {
 			t.Fatalf("embedded preset %q is not builtin", preset.ID)
 		}
-		if preset.MaxIterations != 1000 {
-			t.Fatalf("embedded preset %q maxIterations = %d, want 1000", preset.ID, preset.MaxIterations)
-		}
 		if preset.Selectable && preset.Description == "" {
 			t.Fatalf("selectable preset %q has no description", preset.ID)
 		}
@@ -90,11 +87,11 @@ func TestResolvePresetPrefersEmbeddedAndSupportsLegacy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if embedded.Name != "标准" || embedded.PermissionMode != tools.PermBalanced || embedded.MaxIterations != 1000 {
+	if embedded.Name != "标准" || embedded.PermissionMode != tools.PermBalanced {
 		t.Fatalf("stored preset shadowed embedded definition: %+v", embedded)
 	}
 	auto, err := engine.ResolvePreset(context.Background(), "auto", "")
-	if err != nil || auto.MaxIterations != 1000 {
+	if err != nil {
 		t.Fatalf("auto preset = %+v, %v", auto, err)
 	}
 
@@ -102,7 +99,7 @@ func TestResolvePresetPrefersEmbeddedAndSupportsLegacy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if old.Name != legacy.Name || old.Selectable || old.Builtin || old.MaxIterations != 8 {
+	if old.Name != legacy.Name || old.Selectable || old.Builtin {
 		t.Fatalf("legacy preset resolution = %+v", old)
 	}
 }
@@ -116,7 +113,6 @@ func TestValidatePresetManifest(t *testing.T) {
 		SystemPrompt:   "测试提示词",
 		Tools:          []string{"file_read"},
 		PermissionMode: tools.PermStrict,
-		MaxIterations:  10,
 		Selectable:     true,
 	}
 	if err := validatePresetManifest(base); err != nil {
@@ -128,7 +124,6 @@ func TestValidatePresetManifest(t *testing.T) {
 		"prompt": func(p *Preset) { p.SystemPrompt = "" },
 		"tools":  func(p *Preset) { p.Tools = nil },
 		"mode":   func(p *Preset) { p.PermissionMode = "invalid" },
-		"limit":  func(p *Preset) { p.MaxIterations = 0 },
 		"desc":   func(p *Preset) { p.Description = "" },
 	} {
 		t.Run(name, func(t *testing.T) {

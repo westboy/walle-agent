@@ -31,6 +31,7 @@ const (
 	EventWorkItemsChanged                 EventType = "work_items_changed"                 // 工作项已落库，按事件的会话和 Run 重新查询。
 	EventRunMetrics                       EventType = "run_metrics"                        // 当前 Run 的实时计量快照。
 	EventFullAccessChanged                EventType = "full_access_changed"                // 一轮完全访问的业务状态变更。
+	EventFullAccessSessionChanged         EventType = "full_access_session_changed"        // 会话级完全访问授权已提交，按会话和修订回查。
 	EventConversationTaskChanged          EventType = "conversation_task_changed"          // 会话任务已落库，按归属和修订查询。
 	EventConversationTitleChanged         EventType = "conversation_title_changed"         // Title 已保存，按会话 ID 回读，不推送正文。
 	EventConversationProgressChanged      EventType = "conversation_progress_changed"      // 对话进度已落库，按消息和修订重新查询。
@@ -47,6 +48,7 @@ type StreamEvent struct {
 	ConversationID string      `json:"conversationId"`
 	MessageID      string      `json:"messageId"`
 	RunID          string      `json:"runId"`
+	RunSegmentID   string      `json:"runSegmentId,omitempty"`
 	Type           EventType   `json:"type"`
 	Seq            int64       `json:"seq"`
 	Payload        interface{} `json:"payload"`
@@ -128,9 +130,18 @@ type (
 		ConversationID string `json:"conversationId"`
 		ProjectID      string `json:"projectId,omitempty"`
 		RunID          string `json:"runId"`
+		SessionID      string `json:"sessionId,omitempty"`
 		State          string `json:"state"`
 		Reason         string `json:"reason,omitempty"`
 		Outcome        string `json:"outcome"`
 		ReceiptError   bool   `json:"receiptError,omitempty"`
+	}
+	// FullAccessSessionChangedPayload 标识会话授权修订；事件不直接授予权限。
+	FullAccessSessionChangedPayload struct {
+		ConversationID string `json:"conversationId"`
+		SessionID      string `json:"sessionId"`
+		State          string `json:"state"`
+		Reason         string `json:"reason,omitempty"`
+		Revision       int64  `json:"revision"`
 	}
 )

@@ -31,7 +31,9 @@ type fileReadNotFoundError struct {
 	err  error
 }
 
-func (e *fileReadNotFoundError) Error() string { return "文件不存在 " + e.path }
+func (e *fileReadNotFoundError) Error() string {
+	return "文件不存在 " + e.path + "。请先用 dir_list、grep 或可用搜索确认实际路径，再修改 path 重试；不要原样重复读取同一路径。若该文件不存在是预期结果，请改用其他方案或明确报告阻塞。"
+}
 func (e *fileReadNotFoundError) Unwrap() error { return e.err }
 
 // NewFileRead 创建 file_read 工具。
@@ -53,7 +55,7 @@ func NewFileRead(workspace string) (tool.InvokableTool, error) {
 		if isBinary(data) {
 			return "", fmt.Errorf("%s appears to be a binary file", in.Path)
 		}
-		if rc, ok := tools.RunContextFrom(ctx); ok && rc != nil && rc.ObserveTaskFileRead != nil && !target.IsAdditionalRoot() && !target.IsFullAccess() {
+		if rc, ok := tools.RunContextFrom(ctx); ok && rc != nil && rc.ObserveTaskFileRead != nil && !target.IsAdditionalRoot() && !target.IsHostPath() {
 			rc.ObserveTaskFileRead(target.Relative, data)
 		}
 

@@ -55,13 +55,13 @@ func NewFileWrite(workspace string) (tool.InvokableTool, error) {
 // NewFileWriteWithRecorder 创建文件写入工具，并在成功写入后登记 Run 相关文件证据。
 func NewFileWriteWithRecorder(workspace string, recordFile func(context.Context, *storage.RunFile) error, saveOriginal func(string) (string, error)) (tool.InvokableTool, error) {
 	return utils.InferTool("file_write", "创建、覆盖、追加或局部替换工作区文件。修改已有文本时优先用 oldText 和 content 做唯一局部替换，保留本轮快照。", func(ctx context.Context, in fileWriteInput) (string, error) {
-		tools.ReportToolEffect(ctx, storage.TaskOperationFailed, tools.EffectEvidence{Summary: "写入未启动"})
+		tools.ReportToolNotStarted(ctx, tools.EffectEvidence{Summary: "写入未启动"})
 		target, err := tools.OpenFileToolPath(ctx, "file_write", workspace, in.Path)
 		if err != nil {
 			if errors.Is(err, tools.ErrToolRejected) {
 				return rejectFileWrite(ctx, "path_rejected", "", err)
 			}
-			tools.ReportToolEffect(ctx, storage.TaskOperationFailed, tools.EffectEvidence{Summary: "路径解析失败"})
+			tools.ReportToolNotStarted(ctx, tools.EffectEvidence{Summary: "路径解析失败"})
 			return "", fmt.Errorf("%w: %w", tools.ErrOperationScope, err)
 		}
 		defer target.Close()
@@ -140,7 +140,7 @@ func NewFileWriteWithRecorder(workspace string, recordFile func(context.Context,
 				case errors.Is(err, gitdiff.ErrSnapshotLimit):
 					return rejectFileWrite(ctx, "snapshot_limit", rejectionPath, err)
 				default:
-					tools.ReportToolEffect(ctx, storage.TaskOperationFailed, tools.EffectEvidence{Summary: "写入证据准备失败", Path: rejectionPath})
+					tools.ReportToolNotStarted(ctx, tools.EffectEvidence{Summary: "写入证据准备失败", Path: rejectionPath})
 					return "", tools.NewOperationEvidenceError(tools.OperationEvidenceFileSnapshot, "", err)
 				}
 			}

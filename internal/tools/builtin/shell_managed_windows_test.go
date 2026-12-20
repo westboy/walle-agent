@@ -96,9 +96,10 @@ func TestFullAccessShellRevocationCancelsManagedCommand(t *testing.T) {
 		t.Fatalf("trusted Shell snapshot: %+v, %v", snapshot, err)
 	}
 	entry := snapshot[0]
+	expires := time.Now().Add(25 * time.Second)
 	grant, err := tools.NewFullAccessGrant(tools.FullAccessGrantSpec{
 		ID: "confirmed", RunID: "run", ConversationID: "conversation", Workspace: dir,
-		ExpiresAt: time.Now().Add(25 * time.Second),
+		ExpiresAt: &expires,
 		Tools: map[string]tools.ToolCeiling{
 			"shell_exec": {Identity: entry.Identity, Version: entry.Version, Revision: entry.Revision, Risk: entry.Risk},
 		},

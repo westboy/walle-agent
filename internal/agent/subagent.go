@@ -99,7 +99,8 @@ func (s *SubagentSpawner) spawn(ctx context.Context, in taskInput) (string, erro
 // 每个子任务使用独立隐藏会话与独立 run，互不占用会话互斥位。
 func (s *SubagentSpawner) spawnOne(ctx context.Context, in taskInput, opts spawnOptions) (spawnResult, error) {
 	if strings.TrimSpace(in.Brief) == "" {
-		return spawnResult{}, fmt.Errorf("子任务简报不能为空")
+		tools.ReportToolEffect(ctx, storage.TaskOperationFailed, tools.EffectEvidence{Summary: "子任务参数校验失败", Reason: "invalid_arguments"})
+		return spawnResult{}, fmt.Errorf("%w: 子任务简报不能为空", tools.ErrToolInput)
 	}
 	rc, ok := tools.RunContextFrom(ctx)
 	if !ok {

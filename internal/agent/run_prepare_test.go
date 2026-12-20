@@ -30,7 +30,7 @@ func TestEnginePreparesRunAndMessagesAtomically(t *testing.T) {
 			return &fakeChatModel{chunks: []*schema.Message{{Role: schema.Assistant, Content: "done"}}}, nil
 		},
 	})
-	preset := &Preset{ID: "prepare-test", PermissionMode: tools.PermAuto, MaxIterations: 1}
+	preset := &Preset{ID: "prepare-test", PermissionMode: tools.PermAuto}
 	userMessage, assistantMessage, done, err := engine.RunWithPresetAndOptions(context.Background(), conversation.ID, "初始正文", MakeModelRef("p", "m"), preset, RunOptions{})
 	if err != nil {
 		t.Fatal(err)
@@ -81,7 +81,7 @@ func TestEnginePreparationFailureStartsNoModel(t *testing.T) {
 			return &fakeChatModel{}, nil
 		},
 	})
-	preset := &Preset{ID: "prepare-failure", PermissionMode: tools.PermAuto, MaxIterations: 1}
+	preset := &Preset{ID: "prepare-failure", PermissionMode: tools.PermAuto}
 	_, _, _, err := engine.RunWithPresetAndOptions(context.Background(), conversation.ID, "不会执行", MakeModelRef("p", "m"), preset, RunOptions{PlanID: "missing-plan"})
 	if err == nil {
 		t.Fatal("expected preparation foreign key failure")
@@ -122,7 +122,7 @@ func TestRunPreparedUsesExistingRunWithoutCreatingMessages(t *testing.T) {
 			return &fakeChatModel{chunks: []*schema.Message{{Role: schema.Assistant, Content: "done"}}}, nil
 		},
 	})
-	preset := &Preset{ID: "prepared-test", PermissionMode: tools.PermAuto, MaxIterations: 1}
+	preset := &Preset{ID: "prepared-test", PermissionMode: tools.PermAuto}
 	_, assistantMessage, done, err := engine.RunPrepared(context.Background(), &PreparedRun{
 		RunID: prepared.Run.ID, ModelRef: MakeModelRef("p", "m"), ProviderID: "p", ModelID: "m",
 		Conversation: conversation, UserMessage: prepared.UserMessage, AssistantMessage: prepared.AssistantMessage,

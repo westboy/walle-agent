@@ -87,6 +87,11 @@ func (m *Manager) Create(ctx context.Context, conversationID, runID string, in C
 	return item, nil
 }
 
+// ReviewOperationsForRun 返回当前 Run 的操作阻塞与同键熔断决策。
+func (m *Manager) ReviewOperationsForRun(ctx context.Context, conversationID, runID string) (storage.TaskOperationReviewDecision, error) {
+	return m.repo.ReviewOperationsForRun(ctx, conversationID, runID)
+}
+
 // List 返回 Run 全部工作项。
 func (m *Manager) List(ctx context.Context, runID string) ([]storage.WorkItem, error) {
 	if strings.TrimSpace(runID) == "" {
@@ -179,6 +184,27 @@ func (m *Manager) publishTaskChange(conversationID, runID, taskID string, revisi
 }
 
 // BeginOperation records a tool's effect boundary before execution.
+func (m *Manager) ListConversationTasks(ctx context.Context, conversationID string, includeCompleted ...bool) ([]storage.ConversationTask, error) {
+	if m == nil || m.repo == nil {
+		return nil, fmt.Errorf("workitem repository is required")
+	}
+	return m.repo.ConversationTasks().List(ctx, conversationID, includeCompleted...)
+}
+
+func (m *Manager) GetConversationTaskView(ctx context.Context, conversationID, taskID string) (*storage.ConversationTaskView, error) {
+	if m == nil || m.repo == nil {
+		return nil, fmt.Errorf("workitem repository is required")
+	}
+	return m.repo.ConversationTasks().GetView(ctx, conversationID, taskID)
+}
+
+func (m *Manager) ListConversationTaskOperations(ctx context.Context, conversationID, taskID string) ([]storage.TaskOperation, error) {
+	if m == nil || m.repo == nil {
+		return nil, fmt.Errorf("workitem repository is required")
+	}
+	return m.repo.ConversationTasks().ListOperations(ctx, conversationID, taskID)
+}
+
 func (m *Manager) BeginOperation(ctx context.Context, input storage.TaskOperationInput) (*storage.TaskOperation, error) {
 	operation, err := m.repo.BeginOperation(ctx, input)
 	if err == nil {

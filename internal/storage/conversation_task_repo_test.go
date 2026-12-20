@@ -30,6 +30,43 @@ func newTaskRepositoryFixture(t *testing.T) *taskRepositoryFixture {
 	return &taskRepositoryFixture{db: db, conv: conv, runs: NewRunRepo(db, testTaskPolicy()), items: NewWorkItemRepo(db, testTaskPolicy()), tasks: NewConversationTaskRepo(db, testTaskPolicy())}
 }
 
+func testTaskOperationReview(facts TaskOperationReviewFacts) TaskOperationReviewDecision {
+	var failedShell []string
+	for _, operation := range facts.Operations {
+		if operation.Superseded || operation.AcceptedFailure {
+			continue
+		}
+		retried := false
+		for _, candidate := range facts.Operations {
+			if candidate.RetryOf == operation.ID {
+				retried = true
+				break
+			}
+		}
+		if retried {
+			continue
+		}
+		switch operation.Status {
+		case TaskOperationPending, TaskOperationUnknown:
+			if operation.ReviewRequired {
+				return TaskOperationReviewDecision{Blocker: "仍有未解决的操作，请核对结果，勿重复提交完成或重放操作"}
+			}
+		case TaskOperationRetryAuthorized, TaskOperationVerifiedNotApplied:
+			return TaskOperationReviewDecision{Blocker: "仍有未解决的操作，请核对结果，勿重复提交完成或重放操作"}
+		case TaskOperationFailed:
+			if operation.ToolName == "shell_exec" {
+				failedShell = append(failedShell, operation.ID)
+			} else {
+				return TaskOperationReviewDecision{Blocker: "仍有未解决的操作，请核对结果，勿重复提交完成或重放操作"}
+			}
+		}
+	}
+	if len(failedShell) > 0 {
+		return TaskOperationReviewDecision{Blocker: "尚有失败的命令，操作 ID 为 " + strings.Join(failedShell, ", ") + "。仅在已通过后续操作替代并验证时，重新调用 TaskComplete，在 supersededOperationIds 数组列出已替代的 ID 并在 evidence 中说明依据。否则说明阻塞并停止"}
+	}
+	return TaskOperationReviewDecision{Settled: true}
+}
+
 func testTaskPolicy() TaskPolicy {
 	return TaskPolicy{Terminal: func(facts TaskTerminalFacts) TaskTerminalDecision {
 		if !facts.TaskLinked && !facts.CanAdopt {
@@ -87,7 +124,13 @@ func testTaskPolicy() TaskPolicy {
 		}
 		decision.ResumeTask = decision.Allowed && !transition.UnknownEffect && transition.TaskStopReason != RunStopScopeChanged
 		return decision
-	}, Reconciliation: func(facts TaskWorkspaceReconciliationFacts) TaskWorkspaceReconciliationDecision {
+	}, Settlement: func(facts TaskSettlementFacts) TaskSettlementDecision {
+		// 存储单测只验证显式结算的事务与引用约束；自动替代由 workitem 领域测试和外部集成测试覆盖。
+		if facts.Request.Kind == TaskSettlementAutoSupersede || facts.Request.RejectedOperationID == "" {
+			return TaskSettlementDecision{}
+		}
+		return TaskSettlementDecision{Allowed: true}
+	}, Review: testTaskOperationReview, Reconciliation: func(facts TaskWorkspaceReconciliationFacts) TaskWorkspaceReconciliationDecision {
 		decision := TaskWorkspaceReconciliationDecision{}
 		if facts.Revision != facts.ExpectedRevision {
 			return decision

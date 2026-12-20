@@ -99,14 +99,26 @@ func (s *RunResultService) GetProgressToolDetails(conversationID, runID, message
 	const maxDetailedCalls = 128
 	ids := make([]string, 0, min(len(batch.Calls), maxDetailedCalls))
 	details := make(map[string]ProgressToolDetailDTO)
+	seenIDs := make(map[string]bool)
 	for _, call := range batch.Calls {
 		if len(ids) == maxDetailedCalls {
 			break
 		}
 		// 未知工具没有真实执行结果。旧轨迹可能还保存了模型编造的名称和原始参数。
-		if call.Name != "unknown_tool" && counts[call.UpstreamID] == 1 {
+		if call.Name == "unknown_tool" {
+			continue
+		}
+		info := ProgressToolDetailDTO{CallID: call.ID}
+		if !seenIDs[call.ID] {
+			seenIDs[call.ID] = true
+			ids = append(ids, call.ID)
+			details[call.ID] = info
+		}
+		// 旧事件没有内部调用 ID 时，只在该上游 ID 全消息唯一时回退查询。
+		if call.UpstreamID != "" && counts[call.UpstreamID] == 1 && !seenIDs[call.UpstreamID] {
+			seenIDs[call.UpstreamID] = true
 			ids = append(ids, call.UpstreamID)
-			details[call.UpstreamID] = ProgressToolDetailDTO{CallID: call.ID}
+			details[call.UpstreamID] = info
 		}
 	}
 	recorded, err := s.trajRepo.ListToolDetails(ctx, run.ID, ids)

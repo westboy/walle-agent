@@ -191,6 +191,53 @@ func (m *generatedProgressModel) Stream(context.Context, []*schema.Message, ...m
 	return nil, errors.New("expected Generate in the nonstreaming Runner")
 }
 
+func TestConversationProgressSeparatesReusedUpstreamMessageIDsAcrossSegments(t *testing.T) {
+	fixture := newProgressTestFixture(t, &progressScriptModel{})
+	ctx, stop := context.WithCancelCause(t.Context())
+	defer stop(nil)
+	prepared, err := fixture.engine.runRepo.Prepare(ctx, storage.PrepareRunInput{
+		ConversationID: fixture.conversation.ID, Content: "分段正文", ProgressVersion: storage.ProgressVersionOrdered,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner := storage.ProgressOwner{ConversationID: fixture.conversation.ID, RunID: prepared.Run.ID, MessageID: prepared.AssistantMessage.ID}
+	progress := newConversationProgressWithIdentities(fixture.messages, newRunIdentityRegistry(), owner, ctx, func(events.ConversationProgressChangedPayload) {}, stop)
+	first := schema.AssistantMessage("第一段。", nil)
+	adk.EnsureMessageID(first)
+	second := schema.AssistantMessage("第二段。", nil)
+	second.Extra = first.Extra
+	adk.EnsureMessageID(second)
+	if adk.GetMessageID(first) != adk.GetMessageID(second) {
+		t.Fatal("fixture did not reuse the upstream message ID")
+	}
+	if err := progress.completeAssistant(withRunSegment(ctx, "segment-1"), first); err != nil {
+		t.Fatal(err)
+	}
+	if err := progress.commitSegment(); err != nil {
+		t.Fatal(err)
+	}
+	if err := progress.completeAssistant(withRunSegment(ctx, "segment-2"), second); err != nil {
+		t.Fatal(err)
+	}
+	if err := progress.sealTerminal(); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := fixture.messages.GetMessageProgress(ctx, fixture.conversation.ID, prepared.Run.ID, prepared.AssistantMessage.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var textIDs []string
+	for _, part := range snapshot.Parts {
+		if part.Kind == storage.ProgressPartText {
+			textIDs = append(textIDs, part.ID)
+		}
+	}
+	if len(textIDs) != 2 || textIDs[0] == textIDs[1] {
+		t.Fatalf("reused upstream message ID collapsed text parts: %v", textIDs)
+	}
+}
+
 func TestConversationProgressUsesSameBoundaryForNonStreamingADK(t *testing.T) {
 	fixture := newProgressTestFixture(t, &progressScriptModel{})
 	ctx, stop := context.WithCancelCause(context.Background())
@@ -455,7 +502,8 @@ func TestConversationProgressFlushesThinkingBeforeText(t *testing.T) {
 		Role: schema.Assistant, Content: strings.Repeat("x", progressFlushBytes), ReasoningContent: initialReasoning + "pending reasoning",
 	}
 	adk.EnsureMessageID(message)
-	modelID := adk.GetMessageID(message)
+	segmentID := "segment-1"
+	modelID := progress.identities.outputID(segmentID, adk.GetMessageID(message))
 	if err := progress.thinking(modelID, initialReasoning); err != nil {
 		t.Fatal(err)
 	}
@@ -465,7 +513,7 @@ func TestConversationProgressFlushesThinkingBeforeText(t *testing.T) {
 	if _, err := progress.delta(modelID, message.Content); err != nil {
 		t.Fatal(err)
 	}
-	if err := progress.completeAssistant(ctx, message); err != nil {
+	if err := progress.completeAssistant(withRunSegment(ctx, segmentID), message); err != nil {
 		t.Fatalf("text commit must preserve pending thinking: %v", err)
 	}
 	if err := fixture.engine.runRepo.Finish(ctx, storage.FinishRunInput{

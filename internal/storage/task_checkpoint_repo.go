@@ -65,9 +65,11 @@ type TaskCheckpoint struct {
 
 // ConversationTaskView is a consistent read of task ownership, checklist and operations.
 type ConversationTaskView struct {
-	Task       *ConversationTask
-	Items      []WorkItem
-	Operations []TaskOperation
+	Task        *ConversationTask
+	Items       []WorkItem
+	Operations  []TaskOperation
+	Attempts    []TaskOperationAttemptFact
+	Resolutions []TaskOperationResolutionFact
 }
 
 // TaskResumeFacts is the committed business context for an admitted continuation.
@@ -77,7 +79,10 @@ type TaskResumeFacts struct {
 	Checkpoint              *TaskCheckpoint
 	Items                   []WorkItem
 	Operations              []TaskOperation
+	Attempts                []TaskOperationAttemptFact
+	Resolutions             []TaskOperationResolutionFact
 	WorkspaceReconciliation *TaskWorkspaceReconciliation
+	ChecklistCreated        bool
 }
 
 // GetView reads the task, current checklist revision and operation receipts under one SQLite snapshot.
@@ -107,7 +112,11 @@ func loadTaskView(ctx context.Context, q taskQueryer, task *ConversationTask) (*
 	if err != nil {
 		return nil, err
 	}
-	return &ConversationTaskView{Task: task, Items: items, Operations: operations}, nil
+	history, err := loadTaskSettlementFacts(ctx, q, task, TaskSettlementRequest{})
+	if err != nil {
+		return nil, err
+	}
+	return &ConversationTaskView{Task: task, Items: items, Operations: operations, Attempts: history.Attempts, Resolutions: history.Resolutions}, nil
 }
 
 // GetCheckpoint requires single-task and conversation ownership for the referenced checkpoint.
@@ -158,7 +167,12 @@ func (r *WorkItemRepo) ResumeFacts(ctx context.Context, conversationID, runID st
 	if err != nil && !errors.Is(err, ErrNotFound) {
 		return nil, err
 	}
-	return &TaskResumeFacts{Task: task, Checkpoint: checkpoint, Items: view.Items, Operations: view.Operations, WorkspaceReconciliation: reconciliation, Completion: completion}, tx.Commit()
+	var checklistCreated bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM conversation_task_items WHERE task_id = ?)`, task.ID).Scan(&checklistCreated); err != nil {
+		return nil, err
+	}
+	return &TaskResumeFacts{Task: task, Checkpoint: checkpoint, Items: view.Items, Operations: view.Operations,
+		Attempts: view.Attempts, Resolutions: view.Resolutions, WorkspaceReconciliation: reconciliation, Completion: completion, ChecklistCreated: checklistCreated}, tx.Commit()
 }
 
 func getTaskCheckpoint(ctx context.Context, q taskQueryer, taskID, checkpointID string) (*TaskCheckpoint, error) {

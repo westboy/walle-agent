@@ -27,6 +27,7 @@ const fullAccessPreparationTTL = 2 * time.Minute
 var (
 	errFullAccessUnavailable = errors.New("当前应用实例不支持完全访问")
 	errFullAccessPreparation = errors.New("完全访问确认已失效，请重新发送并确认")
+	errFullAccessSession     = errors.New("完全访问会话授权已失效，请重新确认")
 )
 
 // FullAccessInput is the exact ordinary chat request to be confirmed.
@@ -39,6 +40,22 @@ type FullAccessInput struct {
 	TaskID           string `json:"taskId,omitempty"`
 	LegacyRunID      string `json:"legacyRunId,omitempty"`
 	RequestID        string `json:"requestId,omitempty"`
+	ExpectedRevision int64  `json:"expectedRevision,omitempty"`
+	Action           string `json:"action,omitempty"`
+}
+
+// FullAccessSessionInput 描述显式使用当前会话完全访问授权的一次发送。
+type FullAccessSessionInput struct {
+	ConversationID   string `json:"conversationId"`
+	SessionID        string `json:"sessionId"`
+	RequestID        string `json:"requestId"`
+	Content          string `json:"content"`
+	ModelRef         string `json:"modelRef"`
+	PresetID         string `json:"presetId"`
+	ReasoningEffort  string `json:"reasoningEffort"`
+	TaskID           string `json:"taskId,omitempty"`
+	LegacyRunID      string `json:"legacyRunId,omitempty"`
+	Action           string `json:"action,omitempty"`
 	ExpectedRevision int64  `json:"expectedRevision,omitempty"`
 }
 
@@ -56,14 +73,30 @@ type FullAccessPreviewDTO struct {
 	PresetID          string    `json:"presetId"`
 	Tools             []string  `json:"tools"`
 	ExpiresAt         time.Time `json:"expiresAt"`
+	SessionReuse      bool      `json:"sessionReuse"`
 }
 
 // FullAccessRunDTO locates an active grant without exposing a confirmation reference.
 type FullAccessRunDTO struct {
-	RunID          string    `json:"runId"`
-	ConversationID string    `json:"conversationId"`
-	ProjectID      string    `json:"projectId"`
-	ExpiresAt      time.Time `json:"expiresAt"`
+	RunID          string     `json:"runId"`
+	ConversationID string     `json:"conversationId"`
+	ProjectID      string     `json:"projectId"`
+	SessionID      string     `json:"sessionId,omitempty"`
+	ExpiresAt      *time.Time `json:"expiresAt,omitempty"`
+}
+
+// FullAccessSessionDTO 是当前进程内可撤回的会话授权视图。
+type FullAccessSessionDTO struct {
+	ID             string     `json:"id"`
+	ConversationID string     `json:"conversationId"`
+	ProjectID      string     `json:"projectId,omitempty"`
+	FirstRunID     string     `json:"firstRunId"`
+	State          string     `json:"state"`
+	Reason         string     `json:"reason,omitempty"`
+	ConfirmedAt    time.Time  `json:"confirmedAt"`
+	FinishedAt     *time.Time `json:"finishedAt,omitempty"`
+	Revision       int64      `json:"revision"`
+	ActiveRunID    string     `json:"activeRunId,omitempty"`
 }
 
 type fullAccessEvidence struct {
@@ -95,32 +128,79 @@ type fullAccessRun struct {
 	cancel       context.CancelCauseFunc
 }
 
+type fullAccessRequestReplay struct {
+	digest string
+	result SendResult
+}
+
+type fullAccessSession struct {
+	id, conversationID, projectID, scopeDigest string
+	firstRunID                                 string
+	revision                                   int64
+	scope                                      *agent.FullAccessScope
+	requests                                   map[string]fullAccessRequestReplay
+}
+
 type fullAccessState struct {
-	mu         sync.Mutex
-	projects   *storage.ProjectRepo
-	runs       *storage.RunRepo
-	bus        *eventbus.Bus
-	confirm    func(context.Context, FullAccessPreviewDTO, string) bool
-	pending    *fullAccessPreparation
-	pendingTTL *time.Timer
-	confirming bool
-	active     map[string]*fullAccessRun
+	mu                     sync.Mutex
+	gate                   sync.Mutex
+	chat                   *ChatService
+	projects               *storage.ProjectRepo
+	runs                   *storage.RunRepo
+	bus                    *eventbus.Bus
+	confirm                func(context.Context, FullAccessPreviewDTO, string) bool
+	pending                *fullAccessPreparation
+	pendingTTL             *time.Timer
+	confirming             bool
+	active                 map[string]*fullAccessRun
+	sessions               map[string]*fullAccessSession
+	sessionsByConversation map[string]string
+	sessionReuse           bool
+	monitorStop            chan struct{}
+	monitorOnce            sync.Once
 }
 
 // ConfigureFullAccessStorage wires repository ownership without enabling native confirmation.
 func ConfigureFullAccessStorage(chat *ChatService, projects *ProjectService, projectRepo *storage.ProjectRepo, runRepo *storage.RunRepo, bus *eventbus.Bus) {
-	chat.fullAccess = &fullAccessState{projects: projectRepo, runs: runRepo, bus: bus, active: make(map[string]*fullAccessRun)}
-	projects.fullAccess = chat.fullAccess
+	state := &fullAccessState{
+		chat: chat, projects: projectRepo, runs: runRepo, bus: bus,
+		active: make(map[string]*fullAccessRun), sessions: make(map[string]*fullAccessSession),
+		sessionsByConversation: make(map[string]string), monitorStop: make(chan struct{}),
+	}
+	chat.fullAccess = state
+	projects.fullAccess = state
+	go state.monitor()
 }
 
 // EnableDesktopFullAccess enables the sole trusted confirmation callback on the native window.
-func EnableDesktopFullAccess(chat *ChatService, confirm func(context.Context, FullAccessPreviewDTO, string) bool) {
-	if chat == nil || chat.fullAccess == nil {
-		return
+func EnableDesktopFullAccess(chat *ChatService, confirm func(context.Context, FullAccessPreviewDTO, string) bool) error {
+	if chat == nil || chat.fullAccess == nil || confirm == nil {
+		return errFullAccessUnavailable
 	}
-	chat.fullAccess.mu.Lock()
-	defer chat.fullAccess.mu.Unlock()
-	chat.fullAccess.confirm = confirm
+	state := chat.fullAccess
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	if state.confirm != nil {
+		return errors.New("完全访问确认入口已绑定，不能重复装配")
+	}
+	state.confirm = confirm
+	return nil
+}
+
+// EnableDesktopFullAccessSessions 在桌面原生确认与前端闭环就绪后启用会话复用。
+// 普通聊天入口不会仅凭会话 ID 自动提权。
+func EnableDesktopFullAccessSessions(chat *ChatService) error {
+	if chat == nil || chat.fullAccess == nil {
+		return errFullAccessUnavailable
+	}
+	state := chat.fullAccess
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	if state.sessionReuse {
+		return nil
+	}
+	state.sessionReuse = true
+	return nil
 }
 
 // StopDesktopFullAccess prevents new confirmations and revokes live grants on desktop shutdown.
@@ -129,10 +209,13 @@ func StopDesktopFullAccess(chat *ChatService) error {
 		return nil
 	}
 	state := chat.fullAccess
+	state.gate.Lock()
+	defer state.gate.Unlock()
 	state.mu.Lock()
 	defer state.mu.Unlock()
 	state.confirm = nil
-	return state.stopMatching(nil, func(FullAccessRunDTO) bool { return true }, "shutdown")
+	state.monitorOnce.Do(func() { close(state.monitorStop) })
+	return state.stopMatchingLocked(nil, func(FullAccessRunDTO) bool { return true }, "shutdown")
 }
 
 // FullAccessAvailable reports whether the native desktop route has been enabled.
@@ -144,6 +227,13 @@ func (s *ChatService) FullAccessAvailable() bool {
 	state.mu.Lock()
 	defer state.mu.Unlock()
 	return state.confirm != nil
+}
+
+// RecheckFullAccessSessions 在配置或工具注册变化后立即复核活跃会话授权。
+func (s *ChatService) RecheckFullAccessSessions() {
+	if s.fullAccess != nil {
+		s.fullAccess.recheckSessions()
+	}
 }
 
 // PrepareFullAccess freezes the message and its verified execution context for confirmation.
@@ -168,7 +258,7 @@ func (s *ChatService) PrepareFullAccess(input FullAccessInput) (*FullAccessPrevi
 	var continuation *agent.RunTaskContinuation
 	var taskTitle string
 	if input.TaskID != "" || input.LegacyRunID != "" || input.RequestID != "" || input.ExpectedRevision != 0 {
-		continuation, err = taskContinuation(input.TaskID, input.LegacyRunID, input.RequestID, input.ExpectedRevision)
+		continuation, err = taskContinuation(input.TaskID, input.LegacyRunID, input.RequestID, input.Action, input.ExpectedRevision)
 		if err != nil {
 			return nil, err
 		}
@@ -189,17 +279,17 @@ func (s *ChatService) PrepareFullAccess(input FullAccessInput) (*FullAccessPrevi
 	if err != nil {
 		return nil, err
 	}
+	state := s.fullAccess
+	state.mu.Lock()
+	defer state.mu.Unlock()
 	preview := FullAccessPreviewDTO{
 		ID: uuid.NewString(), ConversationID: scope.ConversationID, ConversationTitle: conv.Title, ProjectID: scope.ProjectID, TaskTitle: taskTitle,
 		Workspace: scope.Workspace, ModelRef: scope.ModelRef, Endpoint: scope.Endpoint, PresetID: scope.PresetID,
-		Tools: append([]string(nil), scope.ToolNames...), ExpiresAt: time.Now().UTC().Add(fullAccessPreparationTTL),
+		Tools: append([]string(nil), scope.ToolNames...), ExpiresAt: time.Now().UTC().Add(fullAccessPreparationTTL), SessionReuse: state.sessionReuse,
 	}
 	if project != nil {
 		preview.ProjectName = project.Name
 	}
-	state := s.fullAccess
-	state.mu.Lock()
-	defer state.mu.Unlock()
 	if state.confirm == nil || op.Context.Err() != nil {
 		return nil, errFullAccessUnavailable
 	}
@@ -261,22 +351,30 @@ func (s *ChatService) ConfirmFullAccess(preparationID string) (*SendResult, erro
 		accepted = confirm(op.Context, pending.preview, pending.content)
 	}
 	state.mu.Lock()
-	defer state.mu.Unlock()
 	state.confirming = false
 	if state.pending != pending || state.confirm == nil {
+		state.mu.Unlock()
 		return nil, errFullAccessPreparation
 	}
 	state.clearPendingLocked()
 	if precheckErr != nil {
+		state.mu.Unlock()
 		return nil, precheckErr
 	}
 	if !accepted {
+		state.mu.Unlock()
 		return nil, nil
 	}
 	if !time.Now().Before(pending.preview.ExpiresAt) || op.Context.Err() != nil {
+		state.mu.Unlock()
 		return nil, errFullAccessPreparation
 	}
-	return s.startConfirmedFullAccess(op.Context, pending, digest)
+	sessionReuse := state.sessionReuse
+	state.mu.Unlock()
+	if sessionReuse {
+		return s.startConfirmedSessionLocked(op.Context, pending, digest)
+	}
+	return s.startConfirmedLegacyLocked(op.Context, pending, digest)
 }
 
 func (s *ChatService) validateFullAccess(ctx context.Context, prepared *fullAccessPreparation, checkDisplayedNames bool) error {
@@ -302,29 +400,40 @@ func (s *ChatService) validateFullAccess(ctx context.Context, prepared *fullAcce
 	return s.engine.ValidateFullAccess(ctx, prepared.scope)
 }
 
-func (s *ChatService) startConfirmedFullAccess(confirmCtx context.Context, pending *fullAccessPreparation, digest string) (*SendResult, error) {
-	if err := s.validateFullAccess(confirmCtx, pending, true); err != nil {
-		return nil, err
-	}
-	scope := pending.scope
+func (s *ChatService) fullAccessEvidence(scope *agent.FullAccessScope, content string, continuation *agent.RunTaskContinuation) (string, string, error) {
 	var taskDigest string
-	if pending.continuation != nil {
-		taskJSON, err := json.Marshal(pending.continuation)
+	if continuation != nil {
+		taskJSON, err := json.Marshal(continuation)
 		if err != nil {
-			return nil, err
+			return "", "", err
 		}
 		taskDigest = fullAccessDigest(string(taskJSON))
 	}
 	evidence, err := json.Marshal(fullAccessEvidence{
 		ModelRef: scope.ModelRef, Endpoint: scope.Endpoint, ModelRevision: scope.ModelRevision, PresetID: scope.PresetID,
-		Tools: scope.ToolNames, ScopeDigest: scope.EvidenceDigest(), MessageDigest: fullAccessDigest(pending.content),
+		Tools: scope.ToolNames, ScopeDigest: scope.EvidenceDigest(), MessageDigest: fullAccessDigest(content),
 		ReasoningEffort: scope.ReasoningEffort, ToolIdentities: scope.ToolIdentities(), TaskDigest: taskDigest,
 	})
+	return string(evidence), taskDigest, err
+}
+
+func (s *ChatService) startConfirmedLegacyLocked(ctx context.Context, pending *fullAccessPreparation, digest string) (*SendResult, error) {
+	state := s.fullAccess
+	state.mu.Lock()
+	confirming := state.confirm != nil
+	state.mu.Unlock()
+	if !confirming {
+		return nil, errFullAccessUnavailable
+	}
+	if err := s.validateFullAccess(ctx, pending, true); err != nil {
+		return nil, err
+	}
+	evidence, _, err := s.fullAccessEvidence(pending.scope, pending.content, pending.continuation)
 	if err != nil {
 		return nil, err
 	}
 	expires := time.Now().UTC().Add(tools.MaxFullAccessDuration)
-	auth := storage.FullAccessAuthorization{ID: uuid.NewString(), PreparationDigest: digest, SnapshotJSON: string(evidence), ExpiresAt: expires}
+	auth := storage.FullAccessAuthorization{ID: uuid.NewString(), PreparationDigest: digest, SnapshotJSON: evidence, ExpiresAt: &expires}
 	deadlineCtx, cancelDeadline := context.WithDeadlineCause(context.Background(), expires, agent.ErrFullAccessExpired)
 	runCtx, cancelCause := context.WithCancelCause(deadlineCtx)
 	cancel := func(cause error) {
@@ -336,15 +445,19 @@ func (s *ChatService) startConfirmedFullAccess(confirmCtx context.Context, pendi
 		cancel(nil)
 		return nil, err
 	}
-	state := s.fullAccess
-	run := &fullAccessRun{item: FullAccessRunDTO{ConversationID: scope.ConversationID, ProjectID: scope.ProjectID, ExpiresAt: expires}, state: "active", cancel: cancel}
+	if s.desktopRunner == nil {
+		cancel(nil)
+		operation.Done()
+		return nil, errFullAccessUnavailable
+	}
+	run := &fullAccessRun{item: FullAccessRunDTO{ConversationID: pending.scope.ConversationID, ProjectID: pending.scope.ProjectID, ExpiresAt: &expires}, state: "active", cancel: cancel}
 	onScopeChanged := func() {
 		state.mu.Lock()
 		defer state.mu.Unlock()
 		_ = state.stopRunLocked(run, "revoked", "scope_changed")
 	}
-	validate := func(ctx context.Context) error { return s.validateFullAccess(ctx, pending, false) }
-	user, assistant, done, grant, err := s.engine.RunFullAccess(operation.Context, pending.content, scope, auth, validate, onScopeChanged, pending.continuation)
+	validate := func(validateCtx context.Context) error { return s.validateFullAccess(validateCtx, pending, false) }
+	user, assistant, done, grant, err := s.desktopRunner.RunFullAccess(operation.Context, pending.content, pending.scope, auth, validate, onScopeChanged, pending.continuation)
 	if err != nil {
 		cancel(nil)
 		operation.Done()
@@ -356,10 +469,352 @@ func (s *ChatService) startConfirmedFullAccess(confirmCtx context.Context, pendi
 		return &SendResult{RunID: assistant.RunID, UserMessageID: user.ID, AssistantMessageID: assistant.ID}, nil
 	}
 	run.grant, run.item.RunID = grant, assistant.RunID
+	state.mu.Lock()
 	state.active[assistant.RunID] = run
+	state.mu.Unlock()
 	state.publish(run, "active", "pending")
 	go state.watch(run, operation, done, validate)
 	return &SendResult{RunID: assistant.RunID, UserMessageID: user.ID, AssistantMessageID: assistant.ID}, nil
+}
+
+func (s *ChatService) startConfirmedSessionLocked(ctx context.Context, pending *fullAccessPreparation, digest string) (*SendResult, error) {
+	if err := s.validateFullAccess(ctx, pending, true); err != nil {
+		return nil, err
+	}
+	evidence, _, err := s.fullAccessEvidence(pending.scope, pending.content, pending.continuation)
+	if err != nil {
+		return nil, err
+	}
+	state := s.fullAccess
+	state.gate.Lock()
+	defer state.gate.Unlock()
+	state.mu.Lock()
+	if state.confirm == nil {
+		state.mu.Unlock()
+		return nil, errFullAccessUnavailable
+	}
+	state.mu.Unlock()
+	sessionID := uuid.NewString()
+	scopeDigest := pending.scope.EvidenceDigest()
+	session := &fullAccessSession{id: sessionID, conversationID: pending.scope.ConversationID, projectID: pending.scope.ProjectID,
+		scopeDigest: scopeDigest, revision: 1, scope: pending.scope, requests: make(map[string]fullAccessRequestReplay)}
+	state.mu.Lock()
+	if existing := state.sessionsByConversation[session.conversationID]; existing != "" {
+		state.mu.Unlock()
+		return nil, errFullAccessSession
+	}
+	state.sessions[sessionID] = session
+	state.sessionsByConversation[session.conversationID] = sessionID
+	state.mu.Unlock()
+	auth := storage.FullAccessAuthorization{ID: uuid.NewString(), PreparationDigest: digest, SnapshotJSON: evidence,
+		SessionID: sessionID, ScopeDigest: scopeDigest, CreateSession: true}
+	validate := func(validateCtx context.Context) error {
+		return s.validateFullAccessSessionContextMode(validateCtx, sessionID, scopeDigest, 1, false)
+	}
+	_, assistant, result, err := s.startFullAccessSessionRun(pending.content, pending.scope, auth, validate, pending.continuation, sessionID)
+	if err != nil {
+		state.mu.Lock()
+		delete(state.sessions, sessionID)
+		delete(state.sessionsByConversation, session.conversationID)
+		state.mu.Unlock()
+		return nil, err
+	}
+	state.mu.Lock()
+	if state.sessions[sessionID] == session {
+		session.firstRunID = assistant.RunID
+	}
+	state.mu.Unlock()
+	state.publishSession(session, "active", "")
+	return result, nil
+}
+
+// SendWithFullAccessSession 显式复用当前进程内的会话授权；普通发送接口不会按会话 ID 自动提权。
+func (s *ChatService) SendWithFullAccessSession(input FullAccessSessionInput) (*SendResult, error) {
+	if s.fullAccess == nil || !s.FullAccessAvailable() || s.desktopRunner == nil {
+		return nil, errFullAccessUnavailable
+	}
+	if strings.TrimSpace(input.Content) == "" || strings.TrimSpace(input.SessionID) == "" || strings.TrimSpace(input.RequestID) == "" || len(input.RequestID) > 128 {
+		return nil, errFullAccessPreparation
+	}
+	op, err := beginServiceOperation(s.lifecycle, context.Background())
+	if err != nil {
+		return nil, err
+	}
+	defer op.Done()
+	if err := s.requireNoActivePlan(op.Context, input.ConversationID); err != nil {
+		return nil, err
+	}
+	if s.engine.IsBusy(input.ConversationID) {
+		return nil, errors.New("当前对话已有运行中的任务")
+	}
+	var continuation *agent.RunTaskContinuation
+	if input.TaskID != "" || input.LegacyRunID != "" || input.ExpectedRevision != 0 || input.Action != "" {
+		continuation, err = taskContinuation(input.TaskID, input.LegacyRunID, input.RequestID, input.Action, input.ExpectedRevision)
+		if err != nil {
+			return nil, err
+		}
+		if input.TaskID != "" {
+			if s.taskRepo == nil {
+				return nil, errTaskUnavailable
+			}
+			task, err := s.taskRepo.Get(op.Context, input.ConversationID, input.TaskID)
+			if err != nil {
+				return nil, err
+			}
+			if task.Source == storage.ConversationTaskSourcePlan || task.Source == storage.ConversationTaskSourceGoal {
+				return nil, errors.New("请从原计划或目标入口继续")
+			}
+		}
+	}
+	state := s.fullAccess
+	state.gate.Lock()
+	defer state.gate.Unlock()
+	state.mu.Lock()
+	if state.confirm == nil {
+		state.mu.Unlock()
+		return nil, errFullAccessUnavailable
+	}
+	session := state.sessions[input.SessionID]
+	if !state.sessionReuse || session == nil || session.conversationID != input.ConversationID || state.sessionsByConversation[input.ConversationID] != input.SessionID {
+		state.mu.Unlock()
+		return nil, errFullAccessSession
+	}
+	requestJSON, err := json.Marshal(input)
+	if err != nil {
+		state.mu.Unlock()
+		return nil, err
+	}
+	digest := fullAccessDigest(input.SessionID + ":" + string(requestJSON))
+	if replay, ok := session.requests[input.RequestID]; ok {
+		state.mu.Unlock()
+		if replay.digest != digest {
+			return nil, errors.New("同一请求 ID 已用于不同的完全访问发送")
+		}
+		result := replay.result
+		return &result, nil
+	}
+	state.mu.Unlock()
+	scope, err := s.engine.InspectFullAccess(op.Context, input.ConversationID, input.ModelRef, input.PresetID, input.ReasoningEffort)
+	if err != nil {
+		return nil, err
+	}
+	if scope.ProjectID != session.projectID || scope.EvidenceDigest() != session.scopeDigest {
+		return nil, errFullAccessSession
+	}
+	if err := s.validateFullAccessSessionContext(op.Context, session.id, session.scopeDigest, session.revision); err != nil {
+		return nil, err
+	}
+	evidence, _, err := s.fullAccessEvidence(scope, input.Content, continuation)
+	if err != nil {
+		return nil, err
+	}
+	auth := storage.FullAccessAuthorization{ID: uuid.NewString(), PreparationDigest: digest, SnapshotJSON: evidence,
+		SessionID: session.id, ScopeDigest: session.scopeDigest}
+	validate := func(validateCtx context.Context) error {
+		return s.validateFullAccessSessionContext(validateCtx, session.id, session.scopeDigest, session.revision)
+	}
+	_, _, result, err := s.startFullAccessSessionRun(input.Content, scope, auth, validate, continuation, session.id)
+	if err != nil {
+		return nil, err
+	}
+	state.mu.Lock()
+	session.requests[input.RequestID] = fullAccessRequestReplay{digest: digest, result: *result}
+	state.mu.Unlock()
+	return result, nil
+}
+
+func (s *ChatService) startFullAccessSessionRun(content string, scope *agent.FullAccessScope, auth storage.FullAccessAuthorization,
+	validate func(context.Context) error, continuation *agent.RunTaskContinuation, sessionID string,
+) (*storage.Message, *storage.Message, *SendResult, error) {
+	state := s.fullAccess
+	runCtx, cancelCause := context.WithCancelCause(context.Background())
+	cancel := func(cause error) { cancelCause(cause) }
+	operation, err := beginServiceOperation(s.lifecycle, runCtx)
+	if err != nil {
+		cancel(nil)
+		return nil, nil, nil, err
+	}
+	run := &fullAccessRun{item: FullAccessRunDTO{ConversationID: scope.ConversationID, ProjectID: scope.ProjectID, SessionID: sessionID}, state: "active", cancel: cancel}
+	onScopeChanged := func() {
+		go func() {
+			_ = s.RevokeFullAccessSession(scope.ConversationID, sessionID)
+		}()
+	}
+	user, assistant, done, grant, err := s.desktopRunner.RunFullAccess(operation.Context, content, scope, auth, validate, onScopeChanged, continuation)
+	if err != nil {
+		cancel(nil)
+		operation.Done()
+		return nil, nil, nil, err
+	}
+	result := &SendResult{RunID: assistant.RunID, UserMessageID: user.ID, AssistantMessageID: assistant.ID}
+	if grant == nil || done == nil {
+		cancel(nil)
+		operation.Done()
+		return user, assistant, result, nil
+	}
+	run.grant, run.item.RunID = grant, assistant.RunID
+	state.mu.Lock()
+	state.active[assistant.RunID] = run
+	state.mu.Unlock()
+	state.publish(run, "active", "pending")
+	go state.watch(run, operation, done, validate)
+	return user, assistant, result, nil
+}
+
+func (s *ChatService) validateFullAccessSessionContext(ctx context.Context, sessionID, scopeDigest string, revision int64) error {
+	return s.validateFullAccessSessionContextMode(ctx, sessionID, scopeDigest, revision, true)
+}
+
+func (s *ChatService) validateFullAccessSessionContextMode(ctx context.Context, sessionID, scopeDigest string, revision int64, checkStored bool) error {
+	state := s.fullAccess
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	session := state.sessions[sessionID]
+	if !state.sessionReuse || session == nil || session.scopeDigest != scopeDigest || session.revision != revision {
+		return errFullAccessSession
+	}
+	if checkStored {
+		stored, err := state.runs.GetFullAccessSession(ctx, session.conversationID, sessionID)
+		if err != nil || stored.State != "active" || stored.Revision != revision || stored.ScopeDigest != scopeDigest {
+			return errFullAccessSession
+		}
+	}
+	return s.engine.ValidateFullAccess(ctx, session.scope)
+}
+
+// ListFullAccessSessions 返回当前进程内仍有效的会话授权。
+func (s *ChatService) ListFullAccessSessions(conversationID string) ([]FullAccessSessionDTO, error) {
+	if s.fullAccess == nil {
+		return []FullAccessSessionDTO{}, nil
+	}
+	state := s.fullAccess
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	out := make([]FullAccessSessionDTO, 0)
+	for _, session := range state.sessions {
+		if conversationID != "" && session.conversationID != conversationID {
+			continue
+		}
+		stored, err := state.runs.GetFullAccessSession(context.Background(), session.conversationID, session.id)
+		if err != nil || stored.State != "active" {
+			continue
+		}
+		item := FullAccessSessionDTO{ID: session.id, ConversationID: session.conversationID, ProjectID: session.projectID,
+			FirstRunID: session.firstRunID, State: "active", ConfirmedAt: stored.ConfirmedAt, Revision: stored.Revision}
+		for _, run := range state.active {
+			if run.item.SessionID == session.id && run.state == "active" {
+				item.ActiveRunID = run.item.RunID
+				break
+			}
+		}
+		out = append(out, item)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out, nil
+}
+
+// RevokeFullAccessSession 先使进程内授权失效，再取消在途资源并保存历史回执。
+func (s *ChatService) RevokeFullAccessSession(conversationID, sessionID string) error {
+	if s.fullAccess == nil {
+		return errFullAccessUnavailable
+	}
+	state := s.fullAccess
+	state.gate.Lock()
+	defer state.gate.Unlock()
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	session := state.sessions[sessionID]
+	if session == nil || session.conversationID != conversationID {
+		stored, err := state.runs.GetFullAccessSession(context.Background(), conversationID, sessionID)
+		if errors.Is(err, storage.ErrNotFound) {
+			return errFullAccessSession
+		}
+		if err != nil {
+			return err
+		}
+		if stored.State != "active" {
+			return nil
+		}
+		return errors.New("会话授权内存状态已失效，请重新查询")
+	}
+	return state.revokeSessionLocked(session, "revoked", "user_revoked")
+}
+
+func (s *fullAccessState) revokeSessionLocked(session *fullAccessSession, state, reason string) error {
+	delete(s.sessions, session.id)
+	delete(s.sessionsByConversation, session.conversationID)
+	session.revision++
+	var revokeErr error
+	for _, run := range s.active {
+		if run.item.SessionID == session.id && run.state == "active" {
+			revokeErr = errors.Join(revokeErr, s.stopRunLocked(run, "revoked", reason))
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	_, err := s.runs.RevokeFullAccessSession(ctx, session.conversationID, session.id, state, reason)
+	revokeErr = errors.Join(revokeErr, err)
+	s.publishSession(session, state, reason)
+	if revokeErr != nil {
+		return fmt.Errorf("完全访问已撤回，保存回执失败: %w", revokeErr)
+	}
+	return nil
+}
+
+func (s *fullAccessState) publishSession(session *fullAccessSession, state, reason string) {
+	if s.bus == nil {
+		return
+	}
+	s.bus.Publish("chat:event", events.StreamEvent{
+		ConversationID: session.conversationID, Type: events.EventFullAccessSessionChanged,
+		Timestamp: time.Now().UnixMilli(), Payload: events.FullAccessSessionChangedPayload{
+			ConversationID: session.conversationID, SessionID: session.id, State: state, Reason: reason, Revision: session.revision,
+		},
+	})
+}
+
+func (s *fullAccessState) monitor() {
+	ticker := time.NewTicker(5 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-s.monitorStop:
+			return
+		case <-ticker.C:
+			s.recheckSessions()
+		}
+	}
+}
+
+func (s *fullAccessState) recheckSessions() {
+	s.gate.Lock()
+	defer s.gate.Unlock()
+	s.mu.Lock()
+	if !s.sessionReuse {
+		s.mu.Unlock()
+		return
+	}
+	ids := make([]string, 0, len(s.sessions))
+	for id := range s.sessions {
+		ids = append(ids, id)
+	}
+	s.mu.Unlock()
+	for _, id := range ids {
+		s.mu.Lock()
+		session := s.sessions[id]
+		s.mu.Unlock()
+		if session == nil {
+			continue
+		}
+		err := s.chat.validateFullAccessSessionContext(context.Background(), id, session.scopeDigest, session.revision)
+		if err != nil {
+			s.mu.Lock()
+			if current := s.sessions[id]; current == session {
+				_ = s.revokeSessionLocked(session, "revoked", "scope_changed")
+			}
+			s.mu.Unlock()
+		}
+	}
 }
 
 func (s *ChatService) fullAccessTaskTitle(ctx context.Context, conversationID string, continuation *agent.RunTaskContinuation) (string, error) {
@@ -424,11 +879,23 @@ func (s *ChatService) ListActiveFullAccess(conversationID string) []FullAccessRu
 	state.mu.Lock()
 	defer state.mu.Unlock()
 	for _, run := range state.active {
-		if run.state == "active" && time.Now().Before(run.item.ExpiresAt) && (conversationID == "" || run.item.ConversationID == conversationID) {
+		active := run.state == "active" && (run.item.SessionID != "" || (run.item.ExpiresAt != nil && time.Now().Before(*run.item.ExpiresAt)))
+		if active && (conversationID == "" || run.item.ConversationID == conversationID) {
 			out = append(out, run.item)
 		}
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].ExpiresAt.Before(out[j].ExpiresAt) })
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].SessionID != "" || out[j].SessionID != "" {
+			return out[i].RunID < out[j].RunID
+		}
+		if out[i].ExpiresAt == nil {
+			return false
+		}
+		if out[j].ExpiresAt == nil {
+			return true
+		}
+		return out[i].ExpiresAt.Before(*out[j].ExpiresAt)
+	})
 	return out
 }
 
@@ -442,7 +909,9 @@ func (s *fullAccessState) stopRunLocked(run *fullAccessRun, state, reason string
 	if run == nil || run.state != "active" {
 		return nil
 	}
-	run.grant.Revoke()
+	if run.grant != nil {
+		run.grant.Revoke()
+	}
 	run.state, run.reason = state, reason
 	switch {
 	case state == "expired":
@@ -464,6 +933,23 @@ func (s *fullAccessState) stopRunLocked(run *fullAccessRun, state, reason string
 }
 
 func (s *fullAccessState) stopMatching(after func() error, matches func(FullAccessRunDTO) bool, reason string) error {
+	s.gate.Lock()
+	defer s.gate.Unlock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.stopMatchingLocked(after, matches, reason)
+}
+
+func (s *fullAccessState) stopMatchingLocked(after func() error, matches func(FullAccessRunDTO) bool, reason string) error {
+	for _, session := range s.sessions {
+		if matches(FullAccessRunDTO{ConversationID: session.conversationID, ProjectID: session.projectID, SessionID: session.id}) {
+			state := "revoked"
+			if reason == "shutdown" {
+				state = "interrupted"
+			}
+			_ = s.revokeSessionLocked(session, state, reason)
+		}
+	}
 	if s.pending != nil && matches(FullAccessRunDTO{ConversationID: s.pending.scope.ConversationID, ProjectID: s.pending.scope.ProjectID}) {
 		s.clearPendingLocked()
 	}
@@ -506,6 +992,9 @@ func (s *fullAccessState) watch(run *fullAccessRun, operation *lifecycle.Operati
 		case <-tick.C:
 			if ctx.Err() == nil && validate(ctx) != nil && ctx.Err() == nil {
 				_ = s.stop(run.item.RunID, "revoked", "scope_changed")
+				if run.item.SessionID != "" {
+					_ = s.chat.RevokeFullAccessSession(run.item.ConversationID, run.item.SessionID)
+				}
 			}
 		}
 	}
@@ -514,9 +1003,6 @@ func (s *fullAccessState) watch(run *fullAccessRun, operation *lifecycle.Operati
 func (s *fullAccessState) finish(run *fullAccessRun, result agent.RunResult) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if run.state == "active" && !time.Now().Before(run.item.ExpiresAt) && result.Status == storage.StatusCancelled {
-		_ = s.stopRunLocked(run, "expired", "deadline")
-	}
 	run.cancel(nil)
 	delete(s.active, run.item.RunID)
 	if run.reason == "" {
@@ -526,8 +1012,11 @@ func (s *fullAccessState) finish(run *fullAccessRun, result agent.RunResult) {
 	defer cancel()
 	receipt, err := s.runs.GetFullAccess(ctx, run.item.ConversationID, run.item.RunID)
 	outcome := "needs_review"
-	if err == nil && receipt.FinishedAt != nil {
+	if err == nil {
 		outcome = receipt.Outcome
+		if receipt.FinishedAt == nil && receipt.State != "revoked" && receipt.State != "ended" {
+			run.receiptError = true
+		}
 	} else {
 		run.receiptError = true
 	}
@@ -539,8 +1028,8 @@ func (s *fullAccessState) publish(run *fullAccessRun, state, outcome string) {
 		s.bus.Publish("chat:event", events.StreamEvent{
 			ConversationID: run.item.ConversationID, RunID: run.item.RunID, Type: events.EventFullAccessChanged,
 			Timestamp: time.Now().UnixMilli(), Payload: events.FullAccessChangedPayload{
-				ConversationID: run.item.ConversationID, ProjectID: run.item.ProjectID, RunID: run.item.RunID, State: state,
-				Reason: run.reason, Outcome: outcome, ReceiptError: run.receiptError,
+				ConversationID: run.item.ConversationID, ProjectID: run.item.ProjectID, RunID: run.item.RunID,
+				SessionID: run.item.SessionID, State: state, Reason: run.reason, Outcome: outcome, ReceiptError: run.receiptError,
 			},
 		})
 	}

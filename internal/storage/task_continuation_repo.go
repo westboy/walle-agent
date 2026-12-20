@@ -18,11 +18,17 @@ var ErrTaskNeedsReview = errors.New("此任务有操作结果无法确认，请�
 
 func (input TaskContinuationInput) valid() bool {
 	return (input.TaskID != "") != (input.LegacyRunID != "") && strings.TrimSpace(input.RequestID) != "" && len(input.RequestID) <= 128 &&
-		(input.TaskID != "" && input.ExpectedRevision > 0 || input.LegacyRunID != "" && input.ExpectedRevision == 0)
+		(input.TaskID != "" && input.ExpectedRevision > 0 || input.LegacyRunID != "" && input.ExpectedRevision == 0) &&
+		(input.Action == "" || input.Action == TaskContinuationActionContinue || input.Action == TaskContinuationActionSupplement)
 }
 
 func taskRequestDigest(input TaskContinuationInput, content string) string {
-	data, _ := json.Marshal([]string{input.TaskID, input.LegacyRunID, content})
+	parts := []string{input.TaskID, input.LegacyRunID}
+	if input.Action != "" {
+		parts = append(parts, input.Action)
+	}
+	parts = append(parts, content)
+	data, _ := json.Marshal(parts)
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:])
 }
@@ -88,7 +94,7 @@ func taskRunMessage(ctx context.Context, q taskQueryer, conversationID, messageI
 	return &message, err
 }
 
-func prepareTaskContinuation(ctx context.Context, tx *sql.Tx, run *Run, input *TaskContinuationInput, now time.Time) (*ConversationTask, error) {
+func prepareTaskContinuation(ctx context.Context, tx *sql.Tx, run *Run, input *TaskContinuationInput, now time.Time, policy TaskPolicy) (*ConversationTask, error) {
 	if input == nil || !input.valid() || run.Source != RunSourceChat || run.ParentRunID != "" || run.Status != RunRunning ||
 		run.WorkspacePath != "" && run.WorkspaceIdentity == "" {
 		return nil, ErrTaskConflict
@@ -110,6 +116,24 @@ func prepareTaskContinuation(ctx context.Context, tx *sql.Tx, run *Run, input *T
 	}
 	if err != nil {
 		return nil, err
+	}
+	if task.Source == ConversationTaskSourceChat || task.Source == ConversationTaskSourceLegacy {
+		if policy.Review != nil {
+			facts, err := loadTaskSettlementFacts(ctx, tx, task, TaskSettlementRequest{})
+			if err != nil {
+				return nil, err
+			}
+			review := policy.Review(TaskOperationReviewFacts{
+				TaskSource: task.Source, Operations: facts.Operations, Attempts: facts.Attempts, Resolutions: facts.Resolutions,
+			})
+			if review.CircuitBreaker != "" {
+				if input.Action != TaskContinuationActionSupplement || !review.AllowSupplement {
+					return task, ErrTaskNeedsReview
+				}
+			} else if review.DispatchBlocked {
+				return task, ErrTaskNeedsReview
+			}
+		}
 	}
 	if task.State == ConversationTaskNeedsReview {
 		blocked, err := taskReviewBlocksResume(ctx, tx, task)

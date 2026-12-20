@@ -57,9 +57,9 @@ func TestTaskContinuationReconcilesGitBaselineChange(t *testing.T) {
 			}}, nil
 		},
 	})
-	preset := &Preset{ID: "scope-recheck", Tools: []string{"TaskCreate"}, PermissionMode: tools.PermAuto, MaxIterations: 1}
+	preset := &Preset{ID: "scope-recheck", Tools: []string{"TaskCreate"}, PermissionMode: tools.PermAuto}
 	modelRef := MakeModelRef("p", "m")
-	_, _, done, err := engine.RunWithPresetAndOptions(ctx, conversation.ID, "整理项目分析结论", modelRef, preset, RunOptions{})
+	_, _, done, err := engine.RunWithPresetAndOptions(ctx, conversation.ID, "整理项目分析结论", modelRef, preset, RunOptions{maxIterations: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,7 +79,6 @@ func TestTaskContinuationReconcilesGitBaselineChange(t *testing.T) {
 		t.Fatalf("initial checkpoint = %+v, err = %v", checkpoint, err)
 	}
 	oldDigest := checkpoint.BaselineDigest
-	preset.MaxIterations = 3
 
 	if err := os.WriteFile(filepath.Join(workspace, "next.txt"), []byte("next"), 0o644); err != nil {
 		t.Fatal(err)
@@ -87,7 +86,7 @@ func TestTaskContinuationReconcilesGitBaselineChange(t *testing.T) {
 	gitIn(t, workspace, "add", "next.txt")
 	gitIn(t, workspace, "commit", "-m", "advance HEAD")
 
-	drift := RunOptions{TaskContinuation: &RunTaskContinuation{TaskID: view.Task.ID, RequestID: "scope-drift", ExpectedRevision: view.Task.Revision}}
+	drift := RunOptions{TaskContinuation: &RunTaskContinuation{TaskID: view.Task.ID, RequestID: "scope-drift", ExpectedRevision: view.Task.Revision}, maxIterations: 3}
 	_, _, driftDone, err := engine.RunWithPresetAndOptions(ctx, conversation.ID, "继续", modelRef, preset, drift)
 	if err != nil {
 		t.Fatal(err)
@@ -202,9 +201,9 @@ func TestTaskScopeRecheckAdoptsCurrentGitBaseline(t *testing.T) {
 			}
 		}
 	}
-	preset := &Preset{ID: "content-recheck", Tools: []string{"TaskCreate", "TaskUpdate", "TaskComplete", "file_write", "file_read"}, PermissionMode: tools.PermAuto, MaxIterations: 1}
+	preset := &Preset{ID: "content-recheck", Tools: []string{"TaskCreate", "TaskUpdate", "TaskComplete", "file_write", "file_read"}, PermissionMode: tools.PermAuto}
 	modelRef := MakeModelRef("p", "m")
-	_, _, done, err := engine.RunWithPresetAndOptions(ctx, conversation.ID, "创建结果并保留后续核验", modelRef, preset, RunOptions{})
+	_, _, done, err := engine.RunWithPresetAndOptions(ctx, conversation.ID, "创建结果并保留后续核验", modelRef, preset, RunOptions{maxIterations: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -254,9 +253,9 @@ func TestTaskScopeRecheckAdoptsCurrentGitBaseline(t *testing.T) {
 		t.Fatalf("recheck did not stale the old receipt: %+v, err = %v", after, err)
 	}
 
-	preset.MaxIterations = 4
 	_, continued, continuedDone, err := engine.RunWithPresetAndOptions(ctx, conversation.ID, "继续剩余事项", modelRef, preset, RunOptions{
 		TaskContinuation: &RunTaskContinuation{TaskID: ready.ID, RequestID: "continue-after-content-recheck", ExpectedRevision: ready.Revision},
+		maxIterations:    4,
 	})
 	if err != nil || continuedDone == nil {
 		t.Fatalf("continuation after recheck did not start: %+v, %v", continued, err)

@@ -108,8 +108,9 @@ func TestTaskWriteConflictAndCompletionEvidence(t *testing.T) {
 				}})
 			ch, unsub := bus.Subscribe("chat:event")
 			defer unsub()
-			preset := &Preset{ID: "audit", Tools: []string{"file_write", "file_read", "TaskComplete"}, PermissionMode: tools.PermAuto, MaxIterations: 5}
+			preset := &Preset{ID: "audit", Tools: []string{"file_write", "file_read", "TaskComplete"}, PermissionMode: tools.PermAuto}
 			run := func(options RunOptions) (*storage.ConversationTask, error) {
+				options.maxIterations = 5
 				_, msg, done, err := engine.RunWithPresetAndOptions(ctx, c.ID, "交付 required.txt", c.ModelID, preset, options)
 				if err != nil {
 					return nil, err

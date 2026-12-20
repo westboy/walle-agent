@@ -264,3 +264,26 @@ func TestOperationEvidenceDiagnosticsPreserveStageCodeAndCause(t *testing.T) {
 		t.Fatalf("root cause diagnostics missing: %v", fields)
 	}
 }
+
+func TestJournaledFailureIncludesCorrectionNotice(t *testing.T) {
+	journal := &effectTestJournal{}
+	testTool, err := utils.InferTool("fail_probe", "business failure", func(ctx context.Context, _ struct{}) (string, error) {
+		ReportToolEffect(ctx, storage.TaskOperationFailed, EffectEvidence{Summary: "预期业务失败"})
+		return "failed", nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	ctx = WithRunContext(ctx, &RunContext{OperationJournal: journal})
+	output, err := ExecuteGuarded(ctx, Entry{Name: "fail_probe", Tool: testTool, Risk: RiskLow, Effect: EffectReported}, `{}`, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(output, operationFailureCorrectionNotice) {
+		t.Fatalf("output = %q, want correction notice", output)
+	}
+	if journal.result.Status != storage.TaskOperationFailed {
+		t.Fatalf("journal result = %+v", journal.result)
+	}
+}

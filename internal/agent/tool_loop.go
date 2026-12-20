@@ -13,6 +13,7 @@ import (
 var errNoProgress = errors.New("连续多次调用相同工具，结果没有变化。")
 
 // toolLoopGuard 只在一次 Run 内保留上个工具批次的摘要，调用 ID 随请求变化，不参与比较。
+// 前三次相同结果允许模型读取诊断并修正；第四次仍无变化时才作为最终兜底终止。
 type toolLoopGuard struct {
 	adk.BaseChatModelAgentMiddleware
 	last  [sha256.Size]byte
@@ -26,7 +27,7 @@ func (g *toolLoopGuard) BeforeModelRewriteState(ctx context.Context, state *adk.
 		i--
 	}
 	if i == 0 || i == len(msgs) || msgs[i-1].Role != schema.Assistant || len(msgs[i-1].ToolCalls) != len(msgs)-i {
-		g.count = 0
+		// 阶段回答、内部继续提示和上下文压缩不是新的完整工具批次，不能清零连续批次计数。
 		return ctx, state, nil
 	}
 	h := sha256.New()
@@ -40,7 +41,7 @@ func (g *toolLoopGuard) BeforeModelRewriteState(ctx context.Context, state *adk.
 		g.last, g.count = sum, 0
 	}
 	g.count++
-	if g.count >= 3 {
+	if g.count >= 4 {
 		return ctx, state, errNoProgress
 	}
 	return ctx, state, nil

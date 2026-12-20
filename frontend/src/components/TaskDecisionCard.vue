@@ -25,6 +25,13 @@
     </div>
     <p v-if="description" class="decision-copy">{{ description }}</p>
     <TaskWorkspaceNotice :task="task" />
+    <ul v-if="verificationOperations.length" class="stale-operations" aria-label="待核对写入">
+      <li v-for="operation in verificationOperations" :key="operation.id">
+        <span class="stale-label">写入未执行</span>
+        <strong>{{ toolDisplayName(operation.tool) }}</strong>
+        <code v-if="operation.scope">{{ operation.scope }}</code>
+      </li>
+    </ul>
     <ul v-if="staleOperations.length" class="stale-operations" aria-label="历史回执">
       <li v-for="operation in staleOperations" :key="operation.id">
         <span class="stale-label">相关文件已有变化</span>
@@ -85,6 +92,7 @@ const description = computed(() => {
 })
 const decisionLabels = {
   verified_applied: '已生效', verified_not_applied: '未生效', accepted_failure: '接受本次失败', retry_authorized: '允许重试',
+  no_retry_required: '无需重做',
 } satisfies Partial<Record<OperationResolution, string>>
 const blockingOperations = computed(() => (props.task.operations ?? []).map(operation => ({
   ...operation,
@@ -92,6 +100,7 @@ const blockingOperations = computed(() => (props.task.operations ?? []).map(oper
     Object.hasOwn(decisionLabels, action)),
 })).filter(operation => operation.decisions.length))
 const staleOperations = computed(() => (props.task.operations ?? []).filter(operation => operation.evidenceStale))
+const verificationOperations = computed(() => (props.task.operations ?? []).filter(operation => operation.awaitingVerification && operation.scope))
 
 function conflictLabel(version: string) {
   if (version === 'missing') return '冲突时文件不存在，重试前将再次检查。'
@@ -101,6 +110,7 @@ function conflictLabel(version: string) {
 
 async function endTask() {
   if (acting.value || !ensureCurrent(props.task)) return
+  if (typeof window !== 'undefined' && !window.confirm('结束任务后保留已有执行记录，是否继续？')) return
   acting.value = props.task.id
   try {
     await store.end(props.task)
@@ -119,6 +129,7 @@ function actionLabel(action: TaskAction): string {
   if (action === 'retry_sync') return '重试保存结果'
   if (action === 'bind_workspace') return '选择工作目录'
   if (action === 'open_settings') return ['capability_unavailable', 'tool_failed'].includes(props.task.recovery.reasonCode) ? '检查工具配置' : '检查模型配置'
+  if (action === 'end') return '结束任务'
   return '查看任务'
 }
 
@@ -154,6 +165,7 @@ function resolutionEvidence(resolution: OperationResolution): string {
   if (resolution === 'verified_applied') return '用户确认操作已生效'
   if (resolution === 'verified_not_applied') return '用户确认操作未生效'
   if (resolution === 'accepted_failure') return '用户接受本次写入失败'
+  if (resolution === 'no_retry_required') return '用户确认无需重做'
   return '用户确认允许重试'
 }
 </script>

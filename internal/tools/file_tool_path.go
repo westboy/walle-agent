@@ -135,9 +135,28 @@ func OpenFileToolPath(ctx context.Context, toolName, fallback, path string) (*Fi
 		if err != nil {
 			return nil, err
 		}
+		if primary, ok := WorkspaceFrom(ctx, fallback); ok {
+			if err := verifyOpenedWorkspaceRoot(root, primary); err != nil {
+				_ = root.Close()
+				return nil, err
+			}
+		}
 		return &FileToolPath{Root: root, Relative: rel, fullAccess: true, close: closeFileToolHandle(ctx, root, true)}, nil
 	}
 	path = filepath.Clean(path)
+	if workspace, ok := WorkspaceFrom(ctx, fallback); ok && workspace != "" {
+		if rel, err := filepath.Rel(workspace, path); err == nil && filepath.IsLocal(rel) {
+			root, relative, err := OpenWorkspacePath(ctx, fallback, path)
+			if err != nil {
+				return nil, err
+			}
+			if err := verifyOpenedWorkspaceRoot(root, workspace); err != nil {
+				_ = root.Close()
+				return nil, err
+			}
+			return &FileToolPath{Root: root, Relative: relative, fullAccess: true, close: closeFileToolHandle(ctx, root, true)}, nil
+		}
+	}
 	if !regularHostPath(path) {
 		return nil, rejectedToolPath(errors.New("只允许本地或共享文件系统的绝对路径"))
 	}
@@ -167,6 +186,21 @@ func OpenFileToolPath(ctx context.Context, toolName, fallback, path string) (*Fi
 	return &FileToolPath{Root: root, Relative: rel, fullAccess: true, hostPath: true, close: closeFileToolHandle(ctx, root, true)}, nil
 }
 
+func verifyOpenedWorkspaceRoot(root *os.Root, workspace string) error {
+	opened, err := root.Stat(".")
+	if err != nil {
+		return err
+	}
+	current, err := os.Stat(workspace)
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(opened, current) {
+		return fmt.Errorf("打开主工作区时目录身份发生变化")
+	}
+	return nil
+}
+
 // Close 收回目录句柄并解除撤回监听。
 func (p *FileToolPath) Close() { p.close() }
 
@@ -183,6 +217,9 @@ func (p *FileToolPath) DisplayPath(rel string) string {
 
 // IsAdditionalRoot 表示当前路径来自显式只读附加工作区。
 func (p *FileToolPath) IsAdditionalRoot() bool { return p.additionalRootID != "" }
+
+// IsHostPath 表示当前路径位于主工作区之外，不能作为任务交付证据。
+func (p *FileToolPath) IsHostPath() bool { return p.hostPath }
 
 // TrackHandle 在完全访问撤回或到期时关闭已打开的文件。
 func (p *FileToolPath) TrackHandle(ctx context.Context, file *os.File) func() {
@@ -209,7 +246,35 @@ func (p *FileToolPath) ReadFile(ctx context.Context, rel string) ([]byte, error)
 	if !info.Mode().IsRegular() {
 		return nil, fmt.Errorf("只支持读取普通文件")
 	}
+	if err := verifyPrimaryReadIdentity(p.Root, rel, info); err != nil {
+		return nil, err
+	}
 	return io.ReadAll(file)
+}
+
+func verifyPrimaryReadIdentity(root *os.Root, rel string, opened os.FileInfo) error {
+	current := ""
+	for _, part := range strings.Split(filepath.Clean(rel), string(filepath.Separator)) {
+		if part == "" || part == "." {
+			continue
+		}
+		current = filepath.Join(current, part)
+		info, err := root.Lstat(current)
+		if err != nil {
+			return err
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("主根读取证据不接受链接或 Junction")
+		}
+	}
+	last, err := root.Lstat(filepath.Clean(rel))
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(opened, last) {
+		return fmt.Errorf("主根读取证据的目标身份发生变化")
+	}
+	return nil
 }
 
 // EvidencePath 返回工作区相对证据或已打开宿主文件的绝对证据。

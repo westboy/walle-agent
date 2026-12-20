@@ -381,3 +381,25 @@ finished:
 		t.Fatalf("backup should never be called, calls = %d", backup.calls())
 	}
 }
+
+func TestDesktopFailoverPolicyExcludesAuthQuotaAndRateLimit(t *testing.T) {
+	for _, err := range []error{
+		errors.New("HTTP 401 Unauthorized"),
+		errors.New("HTTP 402 Payment Required"),
+		errFakeModel429,
+		errors.New("HTTP 400 invalid parameter"),
+	} {
+		if shouldDesktopFailover(context.Background(), nil, err) {
+			t.Fatalf("desktop ordinary run must not fail over for %v", err)
+		}
+	}
+	for _, err := range []error{
+		errors.New("HTTP 503 Service Unavailable"),
+		errors.New("connection reset by peer"),
+		errors.New("request timeout"),
+	} {
+		if !shouldDesktopFailover(context.Background(), nil, err) {
+			t.Fatalf("desktop ordinary run should fail over for %v", err)
+		}
+	}
+}

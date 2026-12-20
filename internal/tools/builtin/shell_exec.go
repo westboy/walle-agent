@@ -157,10 +157,16 @@ func NewShellExecWithRecorder(workspace string, recorder ShellValidationRecorder
 		// 非零退出不作为 error 返回：退出码写入输出文本，让模型看到失败并自行调整，
 		// 避免一次命令失败中断整个 Agent 运行（ADK 会把工具 error 当作运行错误）。
 		if err != nil {
-			if result == "" {
-				result = err.Error()
+			if cmd.Process == nil {
+				result = fmt.Sprintf("命令未启动，未执行任何命令：%v", err)
+				result += fmt.Sprintf("\n（命令启动失败：%v）", err)
+			} else {
+				if result == "" {
+					result = err.Error()
+				}
+				result += fmt.Sprintf("\n（命令退出码非零：%v）", err)
 			}
-			result += fmt.Sprintf("\n（命令退出码非零：%v）", err)
+			result += "\n（不要原样重试。请先检查命令、参数、工作目录和可用解释器，再修改执行方案；若失败已证明未执行且无需重试，可按 TaskComplete 契约显式接受失败。）"
 		}
 		if result == "" {
 			result = "（无输出）"

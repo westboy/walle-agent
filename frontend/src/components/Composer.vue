@@ -231,7 +231,7 @@ import { useSettingsDialog } from '@/composables/useSettingsDialog'
 import { planNeedsAnswers } from '@/composables/planReview'
 import { planStatusPresentation, type PlanConfirmationState } from '@/composables/planPresentation'
 import { useTaskContinuation } from '@/composables/useTaskContinuation'
-import { taskCanContinue, taskContinueLabel, taskPrimaryLabel, type TaskAction } from '@/composables/taskPresentation'
+import { taskContinueLabel, taskPrimaryLabel, type TaskAction } from '@/composables/taskPresentation'
 import Icon from './Icon.vue'
 import ModelPicker from './ModelPicker.vue'
 import AttachmentCard from './AttachmentCard.vue'
@@ -294,12 +294,16 @@ const {
   requestId: actionRequestId, select: selectActionMode, clear: clearActionMode,
 } = useComposerActionMode()
 const fullAccessSelected = ref(false)
+const activeFullAccessSession = computed(() => props.conversationId ? fullAccessStore.sessionFor(props.conversationId) : undefined)
+const fullAccessSessionActive = computed(() => !!activeFullAccessSession.value)
+const fullAccessMode = computed(() => fullAccessSelected.value || fullAccessSessionActive.value)
 const fullAccessPreparing = ref(false)
 const fullAccessWaiting = computed(() => fullAccessPreparing.value || conversationStore.fullAccessConfirming)
 const fullAccessError = ref('')
 const taskError = ref('')
 const taskSubmitting = ref(false)
 let fullAccessIntent = 0
+let fullAccessSessionRequest = { intent: '', id: '' }
 let mounted = true
 // 从 props 初始化：组件随空态/会话态切换会重挂载，watch 不会在挂载时补同步
 const modelRef = ref(props.activeModelRef || configStore.defaultModelRef)
@@ -323,11 +327,14 @@ const inheritedApprovalMode = computed(() => {
   return ''
 })
 const effectiveApprovalMode = computed(() => approvalMode.value || inheritedApprovalMode.value)
-const approvalLabel = computed(() =>
-  fullAccessSelected.value ? '完全访问权限 · 待确认' : approvalModeLabel(effectiveApprovalMode.value),
-)
+const approvalLabel = computed(() => {
+  if (fullAccessSessionActive.value) return '完全访问权限 · 会话已授权'
+  if (fullAccessSelected.value) return '完全访问权限 · 待确认'
+  return approvalModeLabel(effectiveApprovalMode.value)
+})
 const approvalTitle = computed(() => {
-  if (fullAccessSelected.value) return '完全访问权限 · 待确认。仅授权下一条普通消息，发送前确认，最长 30 分钟，可随时撤回。'
+  if (fullAccessSessionActive.value) return '当前会话的普通消息和手动继续可使用完全访问，无固定时限；可随时撤回。'
+  if (fullAccessSelected.value) return '完全访问权限 · 待确认。发送前确认当前会话授权，无固定时限，可随时撤回。'
   const description = approvalModeDescription(effectiveApprovalMode.value)
   return description ? `${approvalLabel.value}。${description}。` : approvalLabel.value
 })
@@ -353,13 +360,14 @@ const { target: taskTarget, targetTask, stale: taskTargetStale } = continuation
 const taskTargetSubmittable = computed(() => {
   const target = taskTarget.value
   if (!target || taskTargetStale.value) return false
-  return target.kind === 'legacy' || (!!targetTask.value && taskCanContinue(targetTask.value))
+  if (target.kind === 'legacy') return target.action === 'continue'
+  return !!targetTask.value && targetTask.value.recovery.allowedActions.includes(target.action)
 })
 const taskTargetPrimaryAction = computed<TaskAction | ''>(() => {
   const target = taskTarget.value
   if (!target || taskTargetSubmittable.value || taskTargetStale.value || !targetTask.value) return ''
   const action = targetTask.value.recovery.primaryAction
-  return action === 'view_run' ? 'review' : action as TaskAction
+  return action as TaskAction
 })
 const taskTargetPrimaryLabel = computed(() => {
   if (taskTargetStale.value) return '刷新任务'
@@ -377,12 +385,13 @@ const taskTargetLabel = computed(() => {
   const target = taskTarget.value
   if (!target) return ''
   if (target.kind === 'legacy') return '从此轮继续'
-  const prefix = targetTask.value?.recovery.kind === 'finish_result' ? '收尾：' : '继续：'
+  const prefix = targetTask.value?.recovery.kind === 'finish_result' ? '收尾：' : target.action === 'supplement' ? '补充：' : '继续：'
   return prefix + target.title
 })
 const taskSubmitLabel = computed(() => {
   const target = taskTarget.value
   if (target?.kind === 'legacy') return '从此轮继续'
+  if (target?.action === 'supplement') return '补充信息'
   return targetTask.value ? taskContinueLabel(targetTask.value) : '继续执行'
 })
 const taskSubmitTitle = computed(() => `${taskSubmitLabel.value}（Enter）`)
@@ -604,21 +613,23 @@ const approvalItems = computed<ComposerMenuItem[]>(() => [
     icon: 'key',
     label: approvalModeLabel('balanced'),
     desc: approvalModeDescription(effectiveApprovalMode.value === 'strict' ? 'strict' : 'balanced'),
-    active: !fullAccessSelected.value && ['strict', 'balanced'].includes(effectiveApprovalMode.value),
+    active: !fullAccessMode.value && ['strict', 'balanced'].includes(effectiveApprovalMode.value),
   },
   {
     key: 'auto',
     icon: 'zap',
     label: approvalModeLabel('auto'),
     desc: approvalModeDescription('auto'),
-    active: !fullAccessSelected.value && effectiveApprovalMode.value === 'auto',
+    active: !fullAccessMode.value && effectiveApprovalMode.value === 'auto',
   },
   ...(fullAccessEligible.value ? [{
     key: 'full-access',
     icon: 'key',
-    label: '完全访问权限（仅本轮）',
-    desc: props.workspaceBound ? '仅授权下一条普通消息，发送前确认，最长 30 分钟，可随时撤回' : '选择工作目录',
-    active: fullAccessSelected.value,
+    label: fullAccessSessionActive.value ? '完全访问权限（当前会话）' : '完全访问权限（首次确认）',
+    desc: fullAccessSessionActive.value
+      ? '当前会话普通消息和手动继续可用，无固定时限，可随时撤回'
+      : props.workspaceBound ? '授权当前会话普通消息和手动继续，无固定时限，可随时撤回' : '选择工作目录',
+    active: fullAccessMode.value,
   }] : []),
 ])
 
@@ -652,14 +663,22 @@ function onPlusSelect(key: string) {
   }
 }
 
-function onApprovalSelect(key: string) {
-  const cancelling = fullAccessSelected.value
+async function onApprovalSelect(key: string) {
+  const cancelling = fullAccessMode.value
+  const session = activeFullAccessSession.value
   clearFullAccessChoice()
   if (key === 'full-access') {
-    if (!fullAccessEligible.value || cancelling) return
+    if (!fullAccessEligible.value || cancelling || fullAccessSessionActive.value) return
     if (props.workspaceBound) fullAccessSelected.value = true
     else emit('choose-workspace', 'full-access')
     return
+  }
+  if (session) {
+    try {
+      await fullAccessStore.revokeSession(session.id)
+    } catch (cause: unknown) {
+      fullAccessError.value = cause instanceof Error ? cause.message : String(cause)
+    }
   }
   if (key === 'balanced') {
     if (!cancelling || effectiveApprovalMode.value === 'auto') {
@@ -696,8 +715,8 @@ function continuationInput(target: TaskResumeTarget, content: string) {
   const requestTarget = target.kind === 'task'
     ? { taskId: target.taskId, expectedRevision: target.revision }
     : { legacyRunId: target.runId }
-  const requestId = taskStore.requestId(target.conversationId, JSON.stringify({ ...requestTarget, ...input, fullAccess: fullAccessSelected.value }))
-  return { input: { ...input, requestId }, requestTarget }
+  const requestId = taskStore.requestId(target.conversationId, JSON.stringify({ ...requestTarget, ...input, action: target.action, fullAccess: fullAccessMode.value }))
+  return { input: { ...input, requestId, action: target.action }, requestTarget }
 }
 
 function consumeTaskDraft(target: TaskResumeTarget, requestId: string, draftKey: string, draft: string): void {
@@ -762,7 +781,7 @@ async function sendWithFullAccess(content: string, target: TaskResumeTarget | nu
     const preview = await conversationStore.prepareFullAccess({
       conversationId, content, modelRef: modelRef.value, presetId: presetId.value,
       reasoningEffort: effectiveReasoningEffort.value,
-      ...(continuationRequest ? { ...continuationRequest.requestTarget, requestId: continuationRequest.input.requestId } : {}),
+      ...(continuationRequest ? { ...continuationRequest.requestTarget, requestId: continuationRequest.input.requestId, action: continuationRequest.input.action } : {}),
     })
     if (!isCurrent()) return
     if (target && taskTargetStale.value) {
@@ -796,6 +815,56 @@ async function sendWithFullAccess(content: string, target: TaskResumeTarget | nu
   }
 }
 
+async function sendWithFullAccessSession(content: string, target: TaskResumeTarget | null): Promise<void> {
+  const conversationId = props.conversationId
+  const session = activeFullAccessSession.value
+  if (!conversationId || !session || !ordinary.value || !props.workspaceBound) return
+  const draft = text.value
+  const draftKey = workspaceStore.stateKey
+  const intent = ++fullAccessIntent
+  const isSource = () => mounted &&
+    conversationStore.activeId === conversationId && workspaceStore.stateKey === draftKey
+  const isCurrent = () => isSource() && intent === fullAccessIntent
+  const continuationRequest = target ? continuationInput(target, content) : null
+  const requestTarget = continuationRequest?.requestTarget ?? {}
+  const action = continuationRequest?.input.action
+  const requestIntent = JSON.stringify({
+    conversationId, sessionId: session.id, content, modelRef: modelRef.value, presetId: presetId.value,
+    reasoningEffort: effectiveReasoningEffort.value, ...requestTarget, action,
+  })
+  if (fullAccessSessionRequest.intent !== requestIntent) fullAccessSessionRequest = { intent: requestIntent, id: crypto.randomUUID() }
+  fullAccessPreparing.value = true
+  fullAccessError.value = ''
+  try {
+    if (target && taskTargetStale.value) {
+      taskError.value = '任务状态已更新，刷新后再继续。'
+      return
+    }
+    const result = await conversationStore.sendWithFullAccessSession({
+      conversationId, sessionId: session.id, requestId: fullAccessSessionRequest.id,
+      content, modelRef: modelRef.value, presetId: presetId.value, reasoningEffort: effectiveReasoningEffort.value,
+      ...requestTarget, ...(action ? { action } : {}),
+    })
+    if (!result) return
+    if (target && continuationRequest) {
+      consumeTaskDraft(target, continuationRequest.input.requestId, draftKey, draft)
+    } else {
+      const cleared = workspaceStore.clearComposerDraft(draftKey, draft)
+      if (isSource() && cleared && text.value === draft) {
+        text.value = ''
+        workspaceStore.state.pastedTexts = []
+      }
+    }
+    if (isSource()) clearFullAccessChoice()
+    void fullAccessStore.refresh()
+  } catch (cause: unknown) {
+    if (isCurrent()) fullAccessError.value = cause instanceof Error ? cause.message : String(cause)
+    if (target) void refreshTaskAfterFailure(target)
+  } finally {
+    fullAccessPreparing.value = false
+  }
+}
+
 function onSend() {
   const target = taskTarget.value
   if (target && !taskTargetSubmittable.value) {
@@ -805,11 +874,19 @@ function onSend() {
   const content = pastedMessageContent(pastedTexts.value, text.value) || (target ? '继续' : '')
   if ((!content && !files.value.length) || !sendReady.value || planLocked.value || props.sending || fullAccessWaiting.value || taskSubmitting.value) return
   if (files.value.length) {
+    if (ordinary.value && fullAccessMode.value) {
+      fullAccessError.value = '完全访问暂不支持附件，请移除附件或改用普通审批模式。'
+      return
+    }
     emit('send', content, modelRef.value, presetId.value, effectiveReasoningEffort.value, approvalMode.value, files.value.map(item => item.info!.id))
     return
   }
   if (fullAccessSelected.value) {
     void sendWithFullAccess(content, target)
+    return
+  }
+  if (ordinary.value && fullAccessSessionActive.value) {
+    void sendWithFullAccessSession(content, target)
     return
   }
   if (target) {

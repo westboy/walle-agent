@@ -32,6 +32,9 @@ const (
 	ConversationTaskSourceGoal   = "goal"
 	ConversationTaskSourceLegacy = "legacy"
 
+	TaskStatusRunning   = "running"
+	TaskStatusCompleted = "completed"
+
 	DefaultTaskMaxTurns      = 10
 	DefaultTaskMaxDurationMs = 30 * 60 * 1000
 )
@@ -83,6 +86,7 @@ type ConversationTask struct {
 	ActiveRunID, LatestRunID, CheckpointID                 string
 	State                                                  ConversationTaskState
 	StopReason                                             RunStopReason
+	Status                                                 string
 	Revision                                               int64
 	MaxTurns                                               int
 	MaxDurationMs                                          int64
@@ -93,7 +97,13 @@ type ConversationTask struct {
 type TaskContinuationInput struct {
 	TaskID, LegacyRunID, RequestID string
 	ExpectedRevision               int64
+	Action                         string
 }
+
+const (
+	TaskContinuationActionContinue   = "continue"
+	TaskContinuationActionSupplement = "supplement"
+)
 
 // ConversationTaskRepo queries and transitions durable tasks.
 type ConversationTaskRepo struct {
@@ -143,6 +153,9 @@ func scanConversationTask(row interface{ Scan(...any) error }) (*ConversationTas
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
+	if err == nil {
+		task.Status = string(task.State)
+	}
 	return &task, err
 }
 
@@ -162,7 +175,7 @@ func (r *ConversationTaskRepo) GetByRun(ctx context.Context, conversationID, run
 }
 
 // List returns current task views. Old standalone Runs are queried through the Run API.
-func (r *ConversationTaskRepo) List(ctx context.Context, conversationID string) ([]ConversationTask, error) {
+func (r *ConversationTaskRepo) List(ctx context.Context, conversationID string, includeCompleted ...bool) ([]ConversationTask, error) {
 	rows, err := r.db.QueryContext(ctx, `SELECT `+conversationTaskColumns+` FROM conversation_tasks t
 		WHERE t.conversation_id = ? ORDER BY t.updated_at DESC, t.id ASC`, conversationID)
 	if err != nil {
@@ -174,6 +187,9 @@ func (r *ConversationTaskRepo) List(ctx context.Context, conversationID string) 
 		task, err := scanConversationTask(rows)
 		if err != nil {
 			return nil, err
+		}
+		if len(includeCompleted) > 0 && !includeCompleted[0] && task.State == ConversationTaskCompleted {
+			continue
 		}
 		result = append(result, *task)
 	}

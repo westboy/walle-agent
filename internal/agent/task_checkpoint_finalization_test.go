@@ -129,7 +129,7 @@ func (f *finalizationCaptureFixture) run(t *testing.T, capture func(context.Cont
 			return &autoTaskModel{script: script}, nil
 		},
 	})
-	preset := &Preset{ID: "finalization-capture", Tools: []string{}, PermissionMode: tools.PermAuto, MaxIterations: 1}
+	preset := &Preset{ID: "finalization-capture", Tools: []string{}, PermissionMode: tools.PermAuto}
 	_, continued, done, err := engine.RunWithPresetAndOptions(f.ctx, f.conversation.ID, "继续", MakeModelRef("p", "m"), preset, RunOptions{
 		TaskContinuation: &RunTaskContinuation{TaskID: f.task.ID, RequestID: "finalization-capture", ExpectedRevision: f.task.Revision},
 	})

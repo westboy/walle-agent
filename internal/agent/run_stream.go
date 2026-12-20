@@ -24,6 +24,7 @@ type runStreamConfig struct {
 	ctx          context.Context
 	options      RunOptions
 	progress     *conversationProgress
+	identities   *runIdentityRegistry
 	availability *toolAvailability
 	flushBytes   int
 	emit         func(events.EventType, any)
@@ -43,39 +44,87 @@ type toolCallFrag struct {
 }
 
 type runStream struct {
-	config         runStreamConfig
-	allowed        map[string]bool
-	fullText       strings.Builder
-	buf            strings.Builder
-	thinkBuf       strings.Builder
-	tracker        *toolCallTracker
-	toolFrags      map[string]*toolCallFrag
-	toolFragOrder  []string
-	fragKeyByIndex map[int]string
-	lastFragKey    string
+	config          runStreamConfig
+	allowed         map[string]bool
+	fullText        strings.Builder
+	buf             strings.Builder
+	thinkBuf        strings.Builder
+	tracker         *toolCallTracker
+	toolFrags       map[string]*toolCallFrag
+	toolFragOrder   []string
+	fragKeyByIndex  map[int]string
+	lastFragKey     string
+	identities      *runIdentityRegistry
+	segmentID       string
+	outputID        string
+	upstreamOutput  string
+	attemptObserved bool
+}
+
+// runStreamAttempt 只描述一次 Eino 尝试的结果，不提交 Run 终态。
+type runStreamAttempt struct {
+	Status    string
+	Code      string
+	At        string
+	Err       error
+	Cancelled bool
+	NoEffects bool
+	Stack     []string
+}
+
+func successfulRunStreamAttempt() runStreamAttempt {
+	return runStreamAttempt{Status: storage.StatusDone}
 }
 
 // Eino 的未知工具反馈只交给模型，不会产生普通工具结果事件。
 // 在兼容事件流中直接结束这次未执行的调用，不暴露原名、参数或等待虚假的结果。
 func (s *runStream) announceTool(id, name, args string, start time.Time) {
+	internalID := id
+	if identity := s.identities.call(s.segmentID, s.upstreamOutput, id); identity != nil {
+		internalID = identity.ID
+	}
 	if !s.allowed[name] {
 		notice := unknownToolNotice
 		if reason := s.config.availability.classify(name); reason != "" {
 			notice = unavailableToolNotice(reason)
 		}
-		s.config.emit(events.EventToolCall, toolCallPayload(id, "unknown_tool", "", "error"))
-		s.config.emit(events.EventToolResult, toolResultPayloadWithDuration(id, "unknown_tool", "", "error", notice, 0))
+		s.config.emit(events.EventToolCall, toolCallPayloadWithIdentity(id, internalID, "unknown_tool", "", "error"))
+		s.config.emit(events.EventToolResult, toolResultPayloadWithIdentity(id, internalID, "unknown_tool", "", "error", notice, 0))
 		return
 	}
-	s.config.emit(events.EventToolCall, toolCallPayload(id, name, args, "running"))
-	s.tracker.started(id, name, start)
+	s.config.emit(events.EventToolCall, toolCallPayloadWithIdentity(id, internalID, name, args, "running"))
+	s.tracker.startedCall(internalID, id, name, start)
 }
 
 func newRunStream(config runStreamConfig) *runStream {
+	if config.identities == nil {
+		config.identities = newRunIdentityRegistry()
+	}
 	return &runStream{
 		config: config, tracker: newToolCallTracker(), toolFrags: make(map[string]*toolCallFrag),
-		fragKeyByIndex: make(map[int]string),
+		fragKeyByIndex: make(map[int]string), identities: config.identities,
 	}
+}
+
+// beginSegment 重置只属于当前段的流状态，保留整个 Run 的正文、计量和事件序号。
+func (s *runStream) beginSegment(segmentID string) {
+	s.segmentID = segmentID
+	s.outputID = ""
+	s.upstreamOutput = ""
+	s.buf.Reset()
+	s.thinkBuf.Reset()
+	s.tracker = newToolCallTracker()
+	s.toolFrags = make(map[string]*toolCallFrag)
+	s.toolFragOrder = nil
+	s.fragKeyByIndex = make(map[int]string)
+	s.lastFragKey = ""
+	s.attemptObserved = false
+}
+
+func (s *runStream) beginOutput(message *schema.Message) {
+	adk.EnsureMessageID(message)
+	s.upstreamOutput = adk.GetMessageID(message)
+	s.outputID = s.identities.outputID(s.segmentID, s.upstreamOutput)
 }
 
 func (s *runStream) text() string {
@@ -105,7 +154,7 @@ func (s *runStream) flush() error {
 
 func (s *runStream) flushUnfinishedTools() {
 	for _, call := range s.tracker.unfinished(time.Now()) {
-		s.config.emit(events.EventToolResult, toolResultPayloadWithDuration(call.ID, call.Name, "", "error", "运行结束，但工具未返回结果", call.DurationMs))
+		s.config.emit(events.EventToolResult, toolResultPayloadWithIdentity(call.UpstreamID, call.ID, call.Name, "", "error", "运行结束，但工具未返回结果", call.DurationMs))
 		s.tracker.finishedCall(call.ID)
 	}
 }
@@ -114,9 +163,21 @@ func (s *runStream) flushUnfinishedTools() {
 // 直接 emit 会令整个事件序列化失败被 Wails 丢弃（前端工具卡片永不渲染）；
 // 按 toolCallId 累积（无 id 的后续分片按 index 归位），流结束时补发参数完整的调用。
 func (s *runStream) flushToolFrags() {
+	if len(s.toolFragOrder) == 0 {
+		return
+	}
+	calls := make([]schema.ToolCall, 0, len(s.toolFragOrder))
 	for _, key := range s.toolFragOrder {
 		frag := s.toolFrags[key]
-		if frag.id == "" {
+		if frag == nil {
+			continue
+		}
+		calls = append(calls, schema.ToolCall{ID: frag.id, Type: "function", Function: schema.FunctionCall{Name: frag.name, Arguments: frag.args.String()}})
+	}
+	s.identities.registerCalls(s.segmentID, s.upstreamOutput, calls)
+	for _, key := range s.toolFragOrder {
+		frag := s.toolFrags[key]
+		if frag == nil || frag.id == "" {
 			continue
 		}
 		s.announceTool(frag.id, frag.name, frag.args.String(), frag.start)
@@ -133,7 +194,6 @@ func (s *runStream) appendToolFrags(calls []schema.ToolCall) {
 		if tc.Index != nil {
 			idx = *tc.Index
 		}
-		// 归位：有 id 用 id；无 id 的后续分片按 index 找同一调用（并行调用交错时靠 index）
 		key := tc.ID
 		if key == "" {
 			if k, ok := s.fragKeyByIndex[idx]; ok {
@@ -150,6 +210,9 @@ func (s *runStream) appendToolFrags(calls []schema.ToolCall) {
 			s.toolFrags[key] = frag
 			s.toolFragOrder = append(s.toolFragOrder, key)
 		}
+		if tc.ID != "" {
+			frag.id = tc.ID
+		}
 		if frag.name == "" {
 			frag.name = tc.Function.Name
 		}
@@ -158,22 +221,43 @@ func (s *runStream) appendToolFrags(calls []schema.ToolCall) {
 	}
 }
 
-func (s *runStream) failWithFlush(code string, cause error) RunResult {
+func (s *runStream) failWithFlushAttempt(code, at string, cause error) runStreamAttempt {
 	if err := s.flush(); err != nil {
 		s.flushUnfinishedTools()
-		return s.config.fail("persistence_error", "message.flush", err)
+		return runStreamAttempt{Status: storage.StatusError, Code: "persistence_error", At: "message.flush", Err: err}
 	}
 	s.flushUnfinishedTools()
-	return s.config.fail(code, "progress.commit", cause)
+	return runStreamAttempt{Status: storage.StatusError, Code: code, At: at, Err: cause}
+}
+
+func (s *runStream) failWithFlush(code string, cause error) RunResult {
+	attempt := s.failWithFlushAttempt(code, "progress.commit", cause)
+	return s.config.fail(attempt.Code, attempt.At, attempt.Err)
 }
 
 func (s *runStream) consume(iter runEventIterator) RunResult {
+	attempt := s.consumeAttempt(iter)
+	if attempt.Cancelled {
+		return s.config.cancelRun()
+	}
+	if attempt.Status != storage.StatusDone {
+		return s.config.fail(attempt.Code, attempt.At, attempt.Err)
+	}
+	return RunResult{Status: storage.StatusDone}
+}
+
+func (s *runStream) consumeAttempt(iter runEventIterator) (attempt runStreamAttempt) {
+	defer func() {
+		if attempt.Status == storage.StatusError && len(attempt.Stack) == 0 {
+			attempt.Stack = observationStack()
+		}
+	}()
 	cancelled := false
 	for {
 		ev, ok := iter.Next()
 		if s.config.progress != nil {
 			if err := s.config.progress.failure(); err != nil {
-				return s.failWithFlush("conversation_progress", err)
+				return s.failWithFlushAttempt("conversation_progress", "progress.commit", err)
 			}
 		}
 		if !ok {
@@ -183,7 +267,7 @@ func (s *runStream) consume(iter runEventIterator) RunResult {
 		if ev.Err != nil {
 			if err := s.flush(); err != nil {
 				s.flushUnfinishedTools()
-				return s.config.fail("persistence_error", "message.flush", err)
+				return runStreamAttempt{Status: storage.StatusError, Code: "persistence_error", At: "message.flush", Err: err}
 			}
 			if s.config.ctx.Err() != nil || errors.Is(ev.Err, context.Canceled) {
 				cancelled = true
@@ -196,7 +280,7 @@ func (s *runStream) consume(iter runEventIterator) RunResult {
 				code = "tool_batch_error"
 				cause = fmt.Errorf("%w: %w", errToolBatchFailed, ev.Err)
 			}
-			return s.config.fail(code, "adk.event", cause)
+			return runStreamAttempt{Status: storage.StatusError, Code: code, At: "adk.event", Err: cause, NoEffects: !s.attemptObserved && !toolBatchFailed}
 		}
 
 		if ev.Output == nil || ev.Output.MessageOutput == nil {
@@ -210,7 +294,6 @@ func (s *runStream) consume(iter runEventIterator) RunResult {
 				var streamErr error
 				observedAt := "model.stream.recv"
 				var timing textStreamTiming
-				var modelOutputID string
 				for {
 					chunk, recvErr := mo.MessageStream.Recv()
 					if recvErr != nil {
@@ -222,14 +305,15 @@ func (s *runStream) consume(iter runEventIterator) RunResult {
 					if chunk == nil {
 						continue
 					}
-					if modelOutputID == "" {
-						modelOutputID = adk.GetMessageID(chunk)
+					s.attemptObserved = true
+					if s.upstreamOutput == "" {
+						s.beginOutput(chunk)
 					}
 					timing.observe(chunk, time.Now())
 					if chunk.ReasoningContent != "" {
 						s.thinkBuf.WriteString(chunk.ReasoningContent)
 						if s.config.progress != nil {
-							if err := s.config.progress.thinking(modelOutputID, chunk.ReasoningContent); err != nil {
+							if err := s.config.progress.thinking(s.outputID, chunk.ReasoningContent); err != nil {
 								streamErr = err
 								observedAt = "progress.commit"
 								break
@@ -241,7 +325,7 @@ func (s *runStream) consume(iter runEventIterator) RunResult {
 						if s.config.progress == nil || mo.Role == schema.Assistant {
 							s.buf.WriteString(chunk.Content)
 						}
-						if err := s.config.emitDelta(modelOutputID, mo.Role, chunk.Content); err != nil {
+						if err := s.config.emitDelta(s.outputID, mo.Role, chunk.Content); err != nil {
 							streamErr = err
 							observedAt = "progress.commit"
 							break
@@ -250,7 +334,7 @@ func (s *runStream) consume(iter runEventIterator) RunResult {
 							if err := s.flush(); err != nil {
 								mo.MessageStream.Close()
 								s.flushUnfinishedTools()
-								return s.config.fail("persistence_error", "message.flush", err)
+								return runStreamAttempt{Status: storage.StatusError, Code: "persistence_error", At: "message.flush", Err: err}
 							}
 						}
 					}
@@ -264,23 +348,22 @@ func (s *runStream) consume(iter runEventIterator) RunResult {
 					providerID, modelID := s.config.currentModel()
 					s.config.recordUsage(usage, providerID, modelID, timing, mo.Role, streamErr)
 				}
-				// 模型流结束：补发累积完整的工具调用（此时参数才是合法 JSON）
 				s.flushToolFrags()
 				if streamErr != nil {
 					if err := s.flush(); err != nil {
 						s.flushUnfinishedTools()
-						return s.config.fail("persistence_error", "message.flush", err)
+						return runStreamAttempt{Status: storage.StatusError, Code: "persistence_error", At: "message.flush", Err: err}
 					}
 					s.flushUnfinishedTools()
 					if s.config.progress != nil {
 						if err := s.config.progress.failure(); err != nil {
-							return s.config.fail("conversation_progress", "progress.commit", err)
+							return runStreamAttempt{Status: storage.StatusError, Code: "conversation_progress", At: "progress.commit", Err: err}
 						}
 					}
 					if errors.Is(streamErr, tools.ErrConversationProgress) {
-						return s.config.fail("conversation_progress", "progress.commit", streamErr)
+						return runStreamAttempt{Status: storage.StatusError, Code: "conversation_progress", At: "progress.commit", Err: streamErr}
 					}
-					return s.config.fail("run_error", observedAt, streamErr)
+					return runStreamAttempt{Status: storage.StatusError, Code: "run_error", At: observedAt, Err: streamErr, NoEffects: !s.attemptObserved}
 				}
 			}
 			continue
@@ -293,13 +376,18 @@ func (s *runStream) consume(iter runEventIterator) RunResult {
 		}
 		switch mo.Role {
 		case schema.Assistant:
+			s.attemptObserved = true
+			s.beginOutput(msg)
+			if len(msg.ToolCalls) > 0 {
+				s.identities.registerCalls(s.segmentID, s.upstreamOutput, msg.ToolCalls)
+			}
 			for _, tc := range msg.ToolCalls {
 				s.announceTool(tc.ID, tc.Function.Name, tc.Function.Arguments, time.Now())
 			}
 			if msg.Content != "" {
 				s.buf.WriteString(msg.Content)
-				if err := s.config.emitDelta(adk.GetMessageID(msg), mo.Role, msg.Content); err != nil {
-					return s.failWithFlush("conversation_progress", err)
+				if err := s.config.emitDelta(s.outputID, mo.Role, msg.Content); err != nil {
+					return s.failWithFlushAttempt("conversation_progress", "progress.commit", err)
 				}
 			}
 			if rm := msg.ResponseMeta; rm != nil && rm.Usage != nil {
@@ -307,30 +395,35 @@ func (s *runStream) consume(iter runEventIterator) RunResult {
 				s.config.recordUsage(rm.Usage, providerID, modelID, textStreamTiming{}, mo.Role, nil)
 			}
 		case schema.Tool:
+			s.attemptObserved = true
 			name := mo.ToolName
+			internalID := msg.ToolCallID
+			if identity := s.identities.call(s.segmentID, s.upstreamOutput, msg.ToolCallID); identity != nil {
+				internalID = identity.ID
+			}
 			if name == "" {
-				name = s.tracker.names[msg.ToolCallID]
+				name = s.tracker.names[internalID]
 			}
 			if !s.allowed[name] {
 				continue
 			}
 			var durationMs int64
-			if start, ok := s.tracker.start[msg.ToolCallID]; ok {
+			if start, ok := s.tracker.start[internalID]; ok {
 				durationMs = time.Since(start).Milliseconds()
 			}
-			s.tracker.finishedCall(msg.ToolCallID)
-			s.config.emit(events.EventToolResult, toolResultPayloadWithDuration(msg.ToolCallID, name, msg.Content, "done", "", durationMs))
+			s.tracker.finishedCall(internalID)
+			s.config.emit(events.EventToolResult, toolResultPayloadWithIdentity(msg.ToolCallID, internalID, name, msg.Content, "done", "", durationMs))
 		}
 	}
 
 	if err := s.flush(); err != nil {
 		s.flushUnfinishedTools()
-		return s.config.fail("persistence_error", "message.flush", err)
+		return runStreamAttempt{Status: storage.StatusError, Code: "persistence_error", At: "message.flush", Err: err}
 	}
 	if cancelled || s.config.ctx.Err() != nil {
 		s.flushUnfinishedTools()
-		return s.config.cancelRun()
+		return runStreamAttempt{Status: storage.StatusCancelled, Cancelled: true, Err: s.config.ctx.Err()}
 	}
 	s.flushUnfinishedTools()
-	return RunResult{Status: storage.StatusDone}
+	return successfulRunStreamAttempt()
 }

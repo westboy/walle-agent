@@ -141,7 +141,7 @@ func (r runLog) finish(event, phase, at string, result RunResult, cause error, e
 		fields = append(fields, diagnosticFields(cause)...)
 		fields = append(fields, extra...)
 		if level == zap.ErrorLevel {
-			fields = append(fields, zap.String("stack_kind", "observer"), zap.Strings("stack", observationStack()))
+			fields = append(fields, zap.String("stack_kind", "observer"), zap.Strings("stack", observationStackForError(cause)))
 		}
 	}
 	entry.Write(fields...)
@@ -213,6 +213,23 @@ func diagnosticFields(err error) []zap.Field {
 		fields = append(fields, zap.Int("sqlite_code", dbCode), zap.String("sqlite_kind", storage.DatabaseErrorKind(dbCode)))
 	}
 	return append(fields, zap.Strings("error_chain", storage.DiagnosticErrorChain(err, 6)), zap.String("cause_kind", kind), zap.String("root_cause_kind", rootKind))
+}
+
+type observedRunFailure struct {
+	cause error
+	stack []string
+}
+
+func (f *observedRunFailure) Error() string              { return f.cause.Error() }
+func (f *observedRunFailure) Unwrap() error              { return f.cause }
+func (f *observedRunFailure) ObservationStack() []string { return f.stack }
+
+func observationStackForError(err error) []string {
+	var observed interface{ ObservationStack() []string }
+	if errors.As(err, &observed) {
+		return observed.ObservationStack()
+	}
+	return observationStack()
 }
 
 // 记录接收异常的调用栈，不能据此还原模型 SDK 其他 goroutine 的栈。

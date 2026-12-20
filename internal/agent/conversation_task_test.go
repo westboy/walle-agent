@@ -184,9 +184,9 @@ func TestTaskContinuationUsesDurableFactsAndDoesNotReplayFileWrite(t *testing.T)
 			}
 		}
 	}
-	preset := &Preset{ID: "task-tests", Tools: []string{"TaskCreate", "TaskUpdate", "TaskComplete", "file_read", "file_write"}, PermissionMode: tools.PermBalanced, MaxIterations: 1}
+	preset := &Preset{ID: "task-tests", Tools: []string{"TaskCreate", "TaskUpdate", "TaskComplete", "file_read", "file_write"}, PermissionMode: tools.PermBalanced}
 	modelRef := MakeModelRef("p", "m")
-	_, original, done, err := engine.RunWithPresetAndOptions(ctx, conversation.ID, "创建结果并逐项核验", modelRef, preset, RunOptions{TaskAutoContinue: true})
+	_, original, done, err := engine.RunWithPresetAndOptions(ctx, conversation.ID, "创建结果并逐项核验", modelRef, preset, RunOptions{maxIterations: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -230,8 +230,7 @@ func TestTaskContinuationUsesDurableFactsAndDoesNotReplayFileWrite(t *testing.T)
 	if err := os.WriteFile(path, []byte("external change"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	preset.MaxIterations = 4
-	options := RunOptions{TaskContinuation: &RunTaskContinuation{TaskID: view.Task.ID, RequestID: "continue-once", ExpectedRevision: view.Task.Revision}}
+	options := RunOptions{TaskContinuation: &RunTaskContinuation{TaskID: view.Task.ID, RequestID: "continue-once", ExpectedRevision: view.Task.Revision}, maxIterations: 4}
 	_, continued, continuedDone, err := engine.RunWithPresetAndOptions(ctx, conversation.ID, "继续剩余事项", modelRef, preset, options)
 	if err != nil || continuedDone == nil || continued.RunID == original.RunID {
 		t.Fatalf("continuation did not start a distinct run: %v, %v", continued, err)

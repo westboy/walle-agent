@@ -14,14 +14,26 @@ func TestWriteDecisionOnlyOffersApplicableResolutions(t *testing.T) {
 		op.ConflictVersion = version
 		projection := ProjectRecovery(task, nil, []storage.TaskOperation{op}, nil)
 		actions := OperationResolutions(op)
-		if projection.Kind != RecoveryReviewOperations || projection.PrimaryAction != TaskActionReview ||
-			!slices.Contains(actions, "accepted_failure") || slices.Contains(actions, "verified_applied") ||
-			slices.Contains(actions, "retry_authorized") != (version != "unverified") {
-			t.Fatalf("version=%q actions=%v projection=%+v", version, actions, projection)
+		switch version {
+		case "":
+			if projection.Kind != RecoveryVerifyWrite || projection.PrimaryAction != TaskActionContinue || len(actions) != 0 || !IsUnsettledWriteRejection(op) {
+				t.Fatalf("ordinary rejection actions=%v projection=%+v", actions, projection)
+			}
+		case "unverified":
+			if projection.Kind != RecoveryReviewOperations || !slices.Contains(actions, "accepted_failure") || slices.Contains(actions, "retry_authorized") {
+				t.Fatalf("unverified conflict actions=%v projection=%+v", actions, projection)
+			}
+		default:
+			if projection.Kind != RecoveryReviewOperations || !slices.Contains(actions, "accepted_failure") || !slices.Contains(actions, "retry_authorized") {
+				t.Fatalf("verified conflict actions=%v projection=%+v", actions, projection)
+			}
+		}
+		if slices.Contains(actions, "verified_applied") {
+			t.Fatalf("write rejection offered verification: %v", actions)
 		}
 	}
 	op.AcceptedFailure = true
-	if len(OperationResolutions(op)) != 0 || ProjectRecovery(task, nil, []storage.TaskOperation{op}, nil).PrimaryAction != TaskActionContinue {
+	if IsUnsettledWriteRejection(op) || len(OperationResolutions(op)) != 0 || ProjectRecovery(task, nil, []storage.TaskOperation{op}, nil).PrimaryAction != TaskActionContinue {
 		t.Fatal("settled rejection still blocks explicit continuation")
 	}
 }
@@ -83,8 +95,8 @@ func TestProjectRecoveryDoesNotContinueSettledEmptySuccessfulTask(t *testing.T) 
 	}
 
 	projection = ProjectRecovery(task, nil, []storage.TaskOperation{{ToolName: "shell_exec", Status: storage.TaskOperationFailed}}, run)
-	if projection.Kind != RecoveryNone || projection.PrimaryAction != TaskActionViewRun {
-		t.Fatalf("known empty-task failure must settle without a continue decision: %+v", projection)
+	if projection.Kind != RecoveryContinueWork || projection.PrimaryAction != TaskActionContinue {
+		t.Fatalf("known empty-task failure must remain recoverable: %+v", projection)
 	}
 
 	projection = ProjectRecovery(task, nil, []storage.TaskOperation{{ToolName: "file_write", Status: storage.TaskOperationSucceeded}}, run)
@@ -147,8 +159,8 @@ func TestProjectRecoveryInternalFailureRequiresInspectionInsteadOfRetry(t *testi
 
 	items[0].Status = storage.WorkItemCompleted
 	projection = ProjectRecovery(task, items, nil, &storage.Run{FailureCode: string(storage.RunFailureInternal)})
-	if projection.Kind != RecoveryFinishResult || projection.PrimaryAction != TaskActionContinue {
-		t.Fatalf("completed checklist still needs explicit completion evidence: %+v", projection)
+	if projection.Kind != RecoveryInspectFailure || projection.PrimaryAction != TaskActionViewRun {
+		t.Fatalf("completed checklist must not hide internal failure: %+v", projection)
 	}
 }
 
@@ -204,5 +216,56 @@ func TestProjectRecoveryOffersConfigurationRepairForUnavailableCapabilities(t *t
 	projection = ProjectRecovery(task, items, nil, nil)
 	if projection.Kind != RecoveryNone || projection.PrimaryAction != TaskActionViewRun {
 		t.Fatalf("completed task must not offer capability repair: %+v", projection)
+	}
+}
+
+func TestVerifiedNotAppliedOffersRetryOrNoRetryRequired(t *testing.T) {
+	op := storage.TaskOperation{Status: storage.TaskOperationVerifiedNotApplied, ReviewRequired: true}
+	actions := OperationResolutions(op)
+	if !slices.Contains(actions, string(storage.TaskOperationRetryAuthorized)) ||
+		!slices.Contains(actions, string(storage.TaskOperationNoRetryRequired)) {
+		t.Fatalf("actions = %v", actions)
+	}
+}
+
+func TestProjectRecoveryUsesSharedCircuitBreakerDecision(t *testing.T) {
+	task := &storage.ConversationTask{State: storage.ConversationTaskReady, Source: storage.ConversationTaskSourceChat}
+	op := storage.TaskOperation{ToolName: "file_write", Status: storage.TaskOperationFailed, NotStarted: true}
+	review := storage.TaskOperationReviewDecision{
+		CircuitBreaker: storage.RunFailureWriteRejectedRepeated, AllowSupplement: true,
+	}
+	projection := ProjectRecoveryWithReview(task, nil, []storage.TaskOperation{op}, nil, &review)
+	if projection.Kind != RecoveryInspectFailure || projection.ReasonCode != string(storage.RunFailureWriteRejectedRepeated) ||
+		!slices.Equal(projection.AllowedActions, []TaskAction{TaskActionViewRun, TaskActionSupplement, TaskActionEnd}) {
+		t.Fatalf("projection = %+v", projection)
+	}
+}
+
+func TestProjectTaskRecoveryGeneralCircuitAllowsExplicitSupplement(t *testing.T) {
+	task := storage.ConversationTask{
+		ID:        "task-1",
+		ProjectID: "project-1",
+		State:     storage.ConversationTaskNeedsReview,
+		Source:    storage.ConversationTaskSourceChat,
+	}
+	operations := []storage.TaskOperation{
+		{
+			ID:       "operation-1",
+			ToolName: "shell",
+			Status:   storage.TaskOperationFailed,
+			Evidence: "exit status 1",
+		},
+	}
+	review := &storage.TaskOperationReviewDecision{
+		CircuitBreaker:  storage.RunFailureOperationFailedRepeated,
+		AllowSupplement: true,
+	}
+
+	got := ProjectRecoveryWithReview(&task, nil, operations, nil, review)
+
+	for _, action := range []TaskAction{TaskActionViewRun, TaskActionSupplement, TaskActionEnd} {
+		if !slices.Contains(got.AllowedActions, action) {
+			t.Fatalf("allowed actions = %v, want %v", got.AllowedActions, action)
+		}
 	}
 }

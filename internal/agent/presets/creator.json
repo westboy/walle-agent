@@ -10,7 +10,6 @@
   "tools": ["file_read", "dir_list", "grep", "web_fetch", "create_tool", "test_tool", "register_tool"],
   "permissionMode": "balanced",
   "skills": [],
-  "maxIterations": 1000,
   "builtin": true,
   "selectable": true,
   "order": 20

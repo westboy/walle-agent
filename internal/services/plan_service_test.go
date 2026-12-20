@@ -29,7 +29,7 @@ import (
 )
 
 func testTaskPolicy() storage.TaskPolicy {
-	return storage.TaskPolicy{Terminal: workitem.DecideTaskTerminal, Operation: workitem.DecideTaskOperation, Reconciliation: workitem.DecideTaskWorkspaceReconciliation}
+	return storage.TaskPolicy{Terminal: workitem.DecideTaskTerminal, Operation: workitem.DecideTaskOperation, Settlement: workitem.DecideTaskSettlement, Review: workitem.DecideTaskOperationReview, Reconciliation: workitem.DecideTaskWorkspaceReconciliation}
 }
 
 const validPlanJSON = `{

@@ -12,7 +12,7 @@ import (
 )
 
 func testTaskPolicy() storage.TaskPolicy {
-	return storage.TaskPolicy{Terminal: workitem.DecideTaskTerminal, Operation: workitem.DecideTaskOperation}
+	return storage.TaskPolicy{Terminal: workitem.DecideTaskTerminal, Operation: workitem.DecideTaskOperation, Settlement: workitem.DecideTaskSettlement, Review: workitem.DecideTaskOperationReview}
 }
 
 func TestWorkItemToolsLifecycle(t *testing.T) {

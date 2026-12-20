@@ -42,3 +42,15 @@ func TestConfirmationLineRemovesControlCharacters(t *testing.T) {
 		t.Fatalf("confirmationLine = %q", got)
 	}
 }
+
+func TestFullAccessConfirmationDetailsDescribeSessionReuse(t *testing.T) {
+	details := fullAccessConfirmationDetails(services.FullAccessPreviewDTO{SessionReuse: true, ConversationTitle: "会话", Workspace: `C:\work`}, "继续")
+	for _, expected := range []string{"授权当前会话的普通消息和手动继续", "无固定时限", "停止生成或切换会话不会撤回权限", "可随时撤回"} {
+		if !strings.Contains(details, expected) {
+			t.Fatalf("session confirmation missing %q:\n%s", expected, details)
+		}
+	}
+	if strings.Contains(details, "最长 30 分钟") {
+		t.Fatalf("session confirmation retained legacy deadline: %s", details)
+	}
+}

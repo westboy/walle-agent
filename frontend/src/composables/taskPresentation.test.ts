@@ -187,12 +187,12 @@ describe('task presentation', () => {
     expect(taskDecisionActions(task)).toEqual([])
   })
 
-  it('exposes only conversational decisions and never Run or end actions', () => {
+  it('exposes only the review action for irreversible operation cards', () => {
     const task = makeTask({
       status: 'needs_review',
       operations: [{
         id: 'operation-1', runId: 'run-1', tool: 'shell', status: 'unknown', scope: 'workspace',
-        evidence: 'exit status unknown', retryOf: '', acceptedFailure: false, superseded: false, evidenceStale: false, reviewRequired: true,
+        evidence: 'exit status unknown', retryOf: '', acceptedFailure: false, superseded: false, evidenceStale: false, reviewRequired: true, awaitingVerification: false,
       }],
       recovery: {
         kind: 'review_operations', reasonCode: 'unknown_effect', primaryAction: 'review',
@@ -228,7 +228,7 @@ it('把未绑定工作区映射为选择目录并阻止普通继续', () => {
   expect(taskDescription(task)).toContain('尚未绑定工作区')
   expect(taskCanContinue(task)).toBe(false)
   expect(taskNeedsDecision(task)).toBe(true)
-  expect(taskDecisionActions(task)).toEqual(['bind_workspace'])
+  expect(taskDecisionActions(task)).toEqual(['bind_workspace', 'supplement', 'view_run', 'end'])
 })
 
 it('把工具能力缺失映射为工具配置修复', () => {
@@ -241,7 +241,7 @@ it('把工具能力缺失映射为工具配置修复', () => {
   })
   expect(taskPrimaryLabel(task)).toBe('检查工具配置')
   expect(taskDescription(task)).toContain('工具未启用')
-  expect(taskDecisionActions(task)).toEqual(['open_settings'])
+  expect(taskDecisionActions(task)).toEqual(['open_settings', 'supplement', 'view_run', 'end'])
 })
 
 it('把工具准备失败映射为工具配置修复且不提供继续', () => {
@@ -255,7 +255,7 @@ it('把工具准备失败映射为工具配置修复且不提供继续', () => {
   expect(taskPrimaryLabel(task)).toBe('检查工具配置')
   expect(taskDescription(task)).toContain('工具准备失败')
   expect(taskCanContinue(task)).toBe(false)
-  expect(taskDecisionActions(task)).toEqual(['open_settings'])
+  expect(taskDecisionActions(task)).toEqual(['open_settings', 'view_run', 'end'])
 })
 it('把内部执行失败映射为查看诊断和补充信息，不提供重试', () => {
   const task = makeTask({
@@ -271,7 +271,7 @@ it('把内部执行失败映射为查看诊断和补充信息，不提供重试'
   expect(taskDescription(task)).toContain('内部错误')
   expect(taskCanContinue(task)).toBe(false)
   expect(taskNeedsDecision(task)).toBe(true)
-  expect(taskDecisionActions(task)).toEqual(['view_run', 'supplement'])
+  expect(taskDecisionActions(task)).toEqual(['view_run', 'supplement', 'end'])
 })
 it('把工具批次失败映射为查看诊断和补充信息，不提供重试', () => {
   const task = makeTask({
@@ -286,7 +286,7 @@ it('把工具批次失败映射为查看诊断和补充信息，不提供重试'
   expect(taskDescription(task)).toContain('停止自动续作')
   expect(taskPrimaryLabel(task)).toBe('查看执行')
   expect(taskCanContinue(task)).toBe(false)
-  expect(taskDecisionActions(task)).toEqual(['view_run', 'supplement'])
+  expect(taskDecisionActions(task)).toEqual(['view_run', 'supplement', 'end'])
 })
 
 it('把操作证据持久化失败映射为诊断和补充入口，不提供重试', () => {
@@ -302,7 +302,7 @@ it('把操作证据持久化失败映射为诊断和补充入口，不提供重�
   expect(taskDescription(task)).toContain('停止自动续作')
   expect(taskPrimaryLabel(task)).toBe('查看执行')
   expect(taskCanContinue(task)).toBe(false)
-  expect(taskDecisionActions(task)).toEqual(['view_run', 'supplement'])
+  expect(taskDecisionActions(task)).toEqual(['view_run', 'supplement', 'end'])
 })
 
 it('把计量持久化失败映射为诊断和补充入口，不提供重试', () => {
@@ -318,5 +318,52 @@ it('把计量持久化失败映射为诊断和补充入口，不提供重试', (
   expect(taskDescription(task)).toContain('停止自动续作')
   expect(taskPrimaryLabel(task)).toBe('查看执行')
   expect(taskCanContinue(task)).toBe(false)
-  expect(taskDecisionActions(task)).toEqual(['view_run', 'supplement'])
+  expect(taskDecisionActions(task)).toEqual(['view_run', 'supplement', 'end'])
+})
+
+it('把普通写前拒绝投影为核对并继续，不提供人工结算按钮', () => {
+  const task = makeTask({
+    recovery: {
+      kind: 'verify_write', reasonCode: 'write_rejected', primaryAction: 'continue',
+      secondaryActions: ['supplement'], allowedActions: ['continue', 'supplement', 'view_run', 'end'],
+    },
+  })
+  expect(taskHeaderStatus(task)).toEqual({ label: '待处理', type: 'warning', active: false })
+  expect(taskPrimaryLabel(task)).toBe('核对并继续')
+  expect(taskDescription(task)).toContain('写入尚未执行')
+  expect(taskNeedsDecision(task)).toBe(true)
+  expect(taskDecisionActions(task)).toEqual(['continue', 'supplement', 'view_run', 'end'])
+})
+
+it('把同键熔断投影为执行中断，只保留诊断和允许的补充或结束', () => {
+  const writeTask = makeTask({
+    recovery: {
+      kind: 'inspect_failure', reasonCode: 'write_rejected_repeated', primaryAction: 'view_run',
+      secondaryActions: ['supplement'], allowedActions: ['view_run', 'supplement', 'end'],
+    },
+  })
+  expect(taskHeaderStatus(writeTask)).toEqual({ label: '执行中断', type: 'warning', active: false })
+  expect(taskDescription(writeTask)).toContain('连续三次未执行')
+  expect(taskDecisionActions(writeTask)).toEqual(['view_run', 'supplement', 'end'])
+
+  const generalTask = makeTask({
+    recovery: {
+      kind: 'inspect_failure', reasonCode: 'operation_failed_repeated', primaryAction: 'view_run',
+      secondaryActions: ['supplement'], allowedActions: ['view_run', 'supplement', 'end'],
+    },
+  })
+  expect(taskDescription(generalTask)).toContain('连续三次失败')
+  expect(taskDescription(generalTask)).toContain('显式恢复')
+  expect(taskDecisionActions(generalTask)).toEqual(['view_run', 'supplement', 'end'])
+})
+
+it('只允许结束任务时仍保留可达的决策入口', () => {
+  const task = makeTask({
+    recovery: {
+      kind: 'inspect_failure', reasonCode: 'operation_failed_repeated', primaryAction: 'view_run',
+      secondaryActions: [], allowedActions: ['end'],
+    },
+  })
+  expect(taskNeedsDecision(task)).toBe(true)
+  expect(taskDecisionActions(task)).toEqual(['end'])
 })

@@ -29,6 +29,19 @@ const (
 // ErrToolRejected 表示尚未产生副作用、模型可以修正输入后重试的工具拒绝。
 var ErrToolRejected = errors.New("工具调用已拒绝")
 
+// operationFailureCorrectionNotice 让模型在首次业务失败后立即看到可执行的修正要求。
+const operationFailureCorrectionNotice = "工具执行失败：请根据失败原因核对并修正参数后重试；若失败不可修正，请说明原因并请求用户核对，不要原样重复调用。"
+
+func appendOperationFailureCorrectionNotice(output string) string {
+	if output == "" {
+		return operationFailureCorrectionNotice
+	}
+	return output + "\n" + operationFailureCorrectionNotice
+}
+
+// ErrToolInput 表示工具在产生任何副作用前判定参数无效；即使工具效果为 opaque，也应返回模型修正。
+var ErrToolInput = errors.New("工具参数无效")
+
 // OperationRejection 保留可信写前拒绝及其任务操作 ID。
 type OperationRejection struct {
 	OperationID    string
@@ -249,6 +262,15 @@ func invokeRecordedEffect(ctx context.Context, rc *RunContext, entry Entry, key,
 	if err := ctx.Err(); err != nil {
 		return "", false, err
 	}
+	if rc.CheckOperationCircuit != nil {
+		message, blocked := rc.CheckOperationCircuit(ctx, key)
+		if blocked {
+			if progress != nil {
+				progress.block("operation_circuit_breaker")
+			}
+			return message, false, nil
+		}
+	}
 	attemptID := uuid.NewString()
 	operation, err := rc.OperationJournal.BeginOperation(ctx, storage.TaskOperationInput{
 		TargetPath:     target,
@@ -291,7 +313,7 @@ func invokeRecordedEffect(ctx context.Context, rc *RunContext, entry Entry, key,
 	if entry.Name == "file_write" && rc.FullAccess == nil {
 		targetPath = effectTargetPath(receipt.evidence.Path)
 	}
-	notStarted := errors.Is(callErr, ErrToolRejected) && receipt.notStarted
+	notStarted := receipt.notStarted && (callErr == nil || errors.Is(callErr, ErrToolRejected) || errors.Is(callErr, ErrOperationEvidence) || errors.Is(callErr, ErrOperationScope))
 	var revision int64
 	if err := rc.OperationJournal.FinishOperation(finishCtx, storage.FinishTaskOperationInput{
 		CommittedRevision: &revision, ConflictVersion: receipt.conflictVersion,
@@ -302,6 +324,10 @@ func invokeRecordedEffect(ctx context.Context, rc *RunContext, entry Entry, key,
 		return "", true, fmt.Errorf("%w: 操作结果保存失败: %w", ErrOperationOutcome, err)
 	}
 	progress.recordReceipt(receipt.status, operation.ID)
+	progress.recordNotStarted(notStarted)
+	if receipt.status == storage.TaskOperationFailed && callErr == nil {
+		out = appendOperationFailureCorrectionNotice(out)
+	}
 	if errors.Is(callErr, ErrToolRejected) {
 		if entry.Effect != EffectReported || !notStarted {
 			return "", true, NewOperationEvidenceError(OperationEvidenceMissingReceipt, operation.ID, callErr)

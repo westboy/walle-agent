@@ -96,8 +96,6 @@ func (s *ProjectService) CloseProject(projectID string) error {
 	}
 	defer op.Done()
 	if s.fullAccess != nil {
-		s.fullAccess.mu.Lock()
-		defer s.fullAccess.mu.Unlock()
 		return s.fullAccess.stopMatching(func() error { return s.manager.CloseProject(op.Context, projectID, true) },
 			func(run FullAccessRunDTO) bool { return run.ProjectID == projectID }, "project_closed")
 	}

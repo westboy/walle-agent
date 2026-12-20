@@ -42,10 +42,11 @@ type taskOperationCorrectionInput struct {
 }
 
 type taskCompleteInput struct {
-	Summary                string                         `json:"summary" jsonschema_description:"明确说明任务已经完成及最终交付结果"`
-	Evidence               string                         `json:"evidence,omitempty" jsonschema_description:"可核验的完成依据，例如验证结果、文件或产物引用"`
-	SupersededOperationIDs []string                       `json:"supersededOperationIds,omitempty" jsonschema_description:"仅列出已被后续成功操作替代的失败命令 ID，或已有同工作项同路径后续成功写入的 file_write 写前拒绝 ID。在 evidence 中说明替代和验证依据，不可忽略尚未解决的失败或未知结果"`
-	CorrectedOperations    []taskOperationCorrectionInput `json:"correctedOperations,omitempty" jsonschema_description:"显式关联同一非空工作项下的写前拒绝与更晚的成功写入；适用于纠正到不同目标路径的情况"`
+	Summary                     string                         `json:"summary" jsonschema_description:"明确说明任务已经完成及最终交付结果"`
+	Evidence                    string                         `json:"evidence,omitempty" jsonschema_description:"可核验的完成依据，例如验证结果、文件或产物引用"`
+	SupersededOperationIDs      []string                       `json:"supersededOperationIds,omitempty" jsonschema_description:"仅列出已被后续成功操作替代的失败命令 ID，或已有同工作项同路径后续成功写入的 file_write 写前拒绝 ID。在 evidence 中说明替代和验证依据，不可忽略尚未解决的失败或未知结果"`
+	CorrectedOperations         []taskOperationCorrectionInput `json:"correctedOperations,omitempty" jsonschema_description:"显式关联同一非空工作项下的写前拒绝与更晚的成功写入；适用于纠正到不同目标路径的情况"`
+	AcceptedFailureOperationIDs []string                       `json:"acceptedFailureOperationIds,omitempty" jsonschema_description:"仅列出可证明未执行且不在写冲突范围内的 file_write 写前拒绝 ID；evidence 必须说明放弃本次操作的理由"`
 }
 
 type taskToolView struct {
@@ -171,9 +172,13 @@ func NewTaskComplete(mgr *workitem.Manager) (tool.InvokableTool, error) {
 					ReplacementOperationID: correction.ReplacementOperationID, ReplacementResultRevision: correction.ReplacementResultRevision,
 				})
 			}
+			requestID := compose.GetToolCallID(ctx)
+			if identity, ok := tools.ProgressCallIdentityFromContext(ctx); ok && identity.CallID != "" {
+				requestID = identity.CallID
+			}
 			input := storage.TaskCompletionInput{
 				Summary: in.Summary, Evidence: in.Evidence, SupersededOperationIDs: in.SupersededOperationIDs,
-				CorrectedOperations: corrections, RequestID: compose.GetToolCallID(ctx),
+				CorrectedOperations: corrections, AcceptedFailureOperationIDs: in.AcceptedFailureOperationIDs, RequestID: requestID,
 			}
 			if rc, ok := tools.RunContextFrom(ctx); ok && rc != nil && rc.VerifyTaskCompletion != nil {
 				if err := rc.VerifyTaskCompletion(ctx, conversationID, runID, &input); err != nil {

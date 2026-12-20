@@ -101,9 +101,9 @@ func TestTaskContinuationReconcilesExternalFileChangeBeforeModel(t *testing.T) {
 			}
 		}
 	}
-	preset := &Preset{ID: "reconcile", Tools: []string{"TaskCreate", "TaskUpdate", "TaskComplete", "file_write"}, PermissionMode: tools.PermAuto, MaxIterations: 1}
+	preset := &Preset{ID: "reconcile", Tools: []string{"TaskCreate", "TaskUpdate", "TaskComplete", "file_write"}, PermissionMode: tools.PermAuto}
 	modelRef := MakeModelRef("p", "m")
-	_, original, done, err := engine.RunWithPresetAndOptions(ctx, conversation.ID, "创建待核对后续结果", modelRef, preset, RunOptions{TaskAutoContinue: true})
+	_, original, done, err := engine.RunWithPresetAndOptions(ctx, conversation.ID, "创建待核对后续结果", modelRef, preset, RunOptions{maxIterations: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -122,9 +122,9 @@ func TestTaskContinuationReconcilesExternalFileChangeBeforeModel(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(workspace, "receipt.txt"), []byte("external change"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	preset.MaxIterations = 3
 	_, continued, continuedDone, err := engine.RunWithPresetAndOptions(ctx, conversation.ID, "继续", modelRef, preset, RunOptions{
 		TaskContinuation: &RunTaskContinuation{TaskID: tasks[0].ID, RequestID: "reconcile-external", ExpectedRevision: tasks[0].Revision},
+		maxIterations:    3,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -204,9 +204,9 @@ func TestTaskContinuationWorkspaceIdentityChangeFailsRunBeforeModel(t *testing.T
 			}
 		}
 	}
-	preset := &Preset{ID: "identity-stop", Tools: []string{"TaskCreate", "file_write"}, PermissionMode: tools.PermAuto, MaxIterations: 1}
+	preset := &Preset{ID: "identity-stop", Tools: []string{"TaskCreate", "file_write"}, PermissionMode: tools.PermAuto}
 	modelRef := MakeModelRef("p", "m")
-	_, _, done, err := engine.RunWithPresetAndOptions(ctx, conversation.ID, "建立目录身份任务", modelRef, preset, RunOptions{})
+	_, _, done, err := engine.RunWithPresetAndOptions(ctx, conversation.ID, "建立目录身份任务", modelRef, preset, RunOptions{maxIterations: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -226,9 +226,9 @@ func TestTaskContinuationWorkspaceIdentityChangeFailsRunBeforeModel(t *testing.T
 	if err := os.Mkdir(workspace, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	preset.MaxIterations = 3
 	_, continued, continuedDone, err := engine.RunWithPresetAndOptions(ctx, conversation.ID, "继续", modelRef, preset, RunOptions{
 		TaskContinuation: &RunTaskContinuation{TaskID: original.ID, RequestID: "identity-stop", ExpectedRevision: original.Revision},
+		maxIterations:    3,
 	})
 	if err != nil {
 		t.Fatalf("identity drift was rejected before a Run could finish: %v", err)
@@ -297,9 +297,9 @@ func TestTaskContinuationInvalidRootFailsRunBeforeModel(t *testing.T) {
 					}}, nil
 				},
 			})
-			preset := &Preset{ID: "invalid-root", Tools: []string{"TaskCreate"}, PermissionMode: tools.PermAuto, MaxIterations: 1}
+			preset := &Preset{ID: "invalid-root", Tools: []string{"TaskCreate"}, PermissionMode: tools.PermAuto}
 			modelRef := MakeModelRef("p", "m")
-			_, original, done, err := engine.RunWithPresetAndOptions(ctx, conversation.ID, "建立任务", modelRef, preset, RunOptions{})
+			_, original, done, err := engine.RunWithPresetAndOptions(ctx, conversation.ID, "建立任务", modelRef, preset, RunOptions{maxIterations: 1})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -334,9 +334,9 @@ func TestTaskContinuationInvalidRootFailsRunBeforeModel(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			preset.MaxIterations = 3
 			_, continued, continuedDone, err := engine.RunWithPresetAndOptions(ctx, conversation.ID, "继续", modelRef, preset, RunOptions{
 				TaskContinuation: &RunTaskContinuation{TaskID: task.ID, RequestID: "invalid-root-" + scenario, ExpectedRevision: task.Revision},
+				maxIterations:    3,
 			})
 			if err != nil {
 				t.Fatalf("invalid root did not produce a terminal Run: %v", err)
@@ -437,7 +437,7 @@ func TestDeferredWorkspaceAdmissionRetainsIdentityValidation(t *testing.T) {
 	if err := options.ValidateWorkspace(ctx); err != nil {
 		t.Fatalf("restored original root failed validation: %v", err)
 	}
-	preset := &Preset{ID: "deferred-validation", Tools: []string{"probe"}, PermissionMode: tools.PermAuto, MaxIterations: 1}
+	preset := &Preset{ID: "deferred-validation", Tools: []string{"probe"}, PermissionMode: tools.PermAuto}
 	active, err := engine.prepareRun(ctx, "deferred-validation-run", conversation, "继续", MakeModelRef("p", "m"), "p", "m", preset, options)
 	if err != nil {
 		t.Fatal(err)
@@ -710,7 +710,10 @@ func TestTaskResumeTextDescribesWorkspaceReconciliation(t *testing.T) {
 		}},
 		Operations: []storage.TaskOperation{{ID: "operation", Status: storage.TaskOperationSucceeded, Evidence: "文件写入完成", EvidenceStale: true}},
 	}
-	text := taskResumeText(facts, nil)
+	text, err := taskResumeText(facts, nil)
+	if err != nil {
+		t.Fatalf("build resume text: %v", err)
+	}
 	for _, want := range []string{"## 工作区已重新同步", "receipt.txt：内容已变化", "Git 分支或 HEAD 已变化", "历史回执过期", "文件写入完成"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("resume text missing %q:\n%s", want, text)
@@ -909,7 +912,7 @@ func TestTaskContinuationUnmergedIndexFailsTemporarilyBeforeModel(t *testing.T) 
 			}}, nil
 		},
 	})
-	preset := &Preset{ID: "unmerged-index", Tools: []string{}, PermissionMode: tools.PermAuto, MaxIterations: 1}
+	preset := &Preset{ID: "unmerged-index", Tools: []string{}, PermissionMode: tools.PermAuto}
 	_, continued, done, err := engine.RunWithPresetAndOptions(ctx, conversation.ID, "继续", MakeModelRef("p", "m"), preset, RunOptions{
 		TaskContinuation: &RunTaskContinuation{TaskID: task.ID, RequestID: "unmerged-index", ExpectedRevision: task.Revision},
 	})

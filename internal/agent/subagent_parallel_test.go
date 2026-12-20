@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -239,22 +240,130 @@ finished:
 	}
 }
 
+type emptyBatchThenFinalModel struct {
+	mu        sync.Mutex
+	parent    int
+	corrected bool
+}
+
+func (m *emptyBatchThenFinalModel) Generate(_ context.Context, in []*schema.Message, _ ...model.Option) (*schema.Message, error) {
+	var text strings.Builder
+	for _, msg := range in {
+		text.WriteString(msg.Content)
+	}
+	if strings.Contains(text.String(), "[工具调用失败] task_batch") {
+		m.mu.Lock()
+		m.corrected = true
+		m.mu.Unlock()
+		return &schema.Message{Role: schema.Assistant, Content: "已修正空批次参数"}, nil
+	}
+	m.mu.Lock()
+	m.parent++
+	turn := m.parent
+	m.mu.Unlock()
+	if turn == 1 {
+		return &schema.Message{Role: schema.Assistant, ToolCalls: []schema.ToolCall{{
+			ID: "call-empty-batch", Type: "function",
+			Function: schema.FunctionCall{Name: "task_batch", Arguments: `{"tasks":[]}`},
+		}}}, nil
+	}
+	return &schema.Message{Role: schema.Assistant, Content: "未收到参数纠正结果"}, nil
+}
+
+func (m *emptyBatchThenFinalModel) Stream(ctx context.Context, in []*schema.Message, opts ...model.Option) (*schema.StreamReader[*schema.Message], error) {
+	msg, err := m.Generate(ctx, in, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return schema.StreamReaderFromArray([]*schema.Message{msg}), nil
+}
+
+func (m *emptyBatchThenFinalModel) WithTools([]*schema.ToolInfo) (model.ToolCallingChatModel, error) {
+	return m, nil
+}
+
+func TestTaskBatchInvalidInputReturnsToModel(t *testing.T) {
+	t.Setenv("WALLE_DATA_DIR", t.TempDir())
+	db, err := storage.Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	bus := eventbus.New(512)
+	convRepo := storage.NewConversationRepo(db)
+	msgRepo := storage.NewMessageRepo(db)
+	toolReg := tools.NewRegistry()
+	script := &emptyBatchThenFinalModel{}
+	engine := NewEngine(EngineDeps{
+		Bus: bus, ConvRepo: convRepo, MsgRepo: msgRepo, ToolReg: toolReg,
+		Approval: tools.NewApprovalManager(bus),
+		ModelFactory: func(providerID, modelID string) (model.ToolCallingChatModel, error) {
+			return script, nil
+		},
+	})
+	spawner := NewSubagentSpawner(engine, convRepo, msgRepo, bus)
+	batchTool, err := spawner.BatchTool()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := toolReg.Register(tools.Entry{Name: "task_batch", Risk: tools.RiskMedium, Effect: tools.EffectOpaque, Tool: batchTool}); err != nil {
+		t.Fatal(err)
+	}
+	conv := &storage.Conversation{Title: "t", ModelID: MakeModelRef("p", "m")}
+	if err := convRepo.Create(context.Background(), conv); err != nil {
+		t.Fatal(err)
+	}
+	preset := &Preset{ID: "batch-input-test", Tools: []string{"task_batch"}, PermissionMode: tools.PermAuto}
+	_, assistant, done, err := engine.RunWithPresetAndOptions(t.Context(), conv.ID, "调用空批次", MakeModelRef("p", "m"), preset, RunOptions{maxIterations: 5})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := <-done
+	if result.Status != storage.StatusDone {
+		t.Fatalf("run result = %+v", result)
+	}
+	script.mu.Lock()
+	corrected := script.corrected
+	script.mu.Unlock()
+	if !corrected {
+		t.Fatal("model did not receive the task_batch validation result")
+	}
+	assistant, err = msgRepo.Get(t.Context(), assistant.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parts, err := msgRepo.ListParts(t.Context(), assistant.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var finalText string
+	for _, part := range parts {
+		if part.Type == storage.PartText {
+			finalText += part.Content
+		}
+	}
+	if !strings.Contains(finalText, "已修正空批次参数") {
+		t.Fatalf("final text = %q", finalText)
+	}
+}
+
 // TestTaskBatchValidation 覆盖入参契约：空批、超量、空简报、缺 run context。
 func TestTaskBatchValidation(t *testing.T) {
 	spawner := NewSubagentSpawner(nil, nil, nil, nil)
 
-	if _, err := spawner.runBatch(context.Background(), batchInput{}); err == nil {
-		t.Fatal("expected error for empty batch")
+	if _, err := spawner.runBatch(context.Background(), batchInput{}); !errors.Is(err, tools.ErrToolInput) {
+		t.Fatalf("empty batch error = %v, want ErrToolInput", err)
 	}
 	tooMany := batchInput{Tasks: make([]batchTask, maxBatchTasks+1)}
 	for i := range tooMany.Tasks {
 		tooMany.Tasks[i].Brief = "x"
 	}
-	if _, err := spawner.runBatch(context.Background(), tooMany); err == nil {
-		t.Fatal("expected error for oversized batch")
+	if _, err := spawner.runBatch(context.Background(), tooMany); !errors.Is(err, tools.ErrToolInput) {
+		t.Fatalf("oversized batch error = %v, want ErrToolInput", err)
 	}
-	if _, err := spawner.runBatch(context.Background(), batchInput{Tasks: []batchTask{{Brief: "  "}}}); err == nil {
-		t.Fatal("expected error for blank brief")
+	if _, err := spawner.runBatch(context.Background(), batchInput{Tasks: []batchTask{{Brief: "  "}}}); !errors.Is(err, tools.ErrToolInput) {
+		t.Fatalf("blank brief error = %v, want ErrToolInput", err)
 	}
 	// 缺 run context 在参数合法之后才报（与 spawn 一致）
 	if _, err := spawner.runBatch(context.Background(), batchInput{Tasks: []batchTask{{Brief: "ok"}}}); err == nil {

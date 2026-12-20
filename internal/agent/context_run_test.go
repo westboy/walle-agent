@@ -114,9 +114,9 @@ func runContextScript(t *testing.T, m *contextScript, history int, resultSize in
 		}
 		return m, nil
 	}})
-	preset := &Preset{ID: "test", SystemPrompt: "protected-system", Tools: []string{"file_read"}, MaxIterations: 40, PermissionMode: tools.PermBalanced}
+	preset := &Preset{ID: "test", SystemPrompt: "protected-system", Tools: []string{"file_read"}, PermissionMode: tools.PermBalanced}
 	budget := &goalTokenBudget{limit: 200000}
-	_, _, done, err := engine.RunWithPresetAndOptions(ctx, conv.ID, "current-instruction", "p::local", preset, RunOptions{PinModel: true, Source: storage.RunSourceGoal, tokenBudget: budget})
+	_, _, done, err := engine.RunWithPresetAndOptions(ctx, conv.ID, "current-instruction", "p::local", preset, RunOptions{PinModel: true, Source: storage.RunSourceGoal, tokenBudget: budget, maxIterations: 40})
 	if err != nil {
 		t.Fatal(err)
 	}

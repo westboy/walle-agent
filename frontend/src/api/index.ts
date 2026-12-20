@@ -31,6 +31,7 @@ export {
   FileService,
   type ConversationDTO,
   type ConversationTaskDTO,
+  type TaskOperationSettlementDTO,
   type TaskContinueRequest,
   type LegacyTaskContinueRequest,
   type TaskContinueResult,
@@ -48,7 +49,10 @@ export {
   type PingResult,
   type SendResult,
   type FullAccessInput,
+  type FullAccessPreviewDTO,
   type FullAccessRunDTO,
+  type FullAccessSessionInput,
+  type FullAccessSessionDTO,
   type SkillDTO,
   type MemoryDTO,
   type GoalDTO,
@@ -72,6 +76,7 @@ export {
   type GitDiffDTO,
   type WorkspaceExternalAppsDTO,
   type RunDetailDTO,
+  type RunFullAccessDTO,
   type RunValidationDTO,
   type RunFileDTO,
   type RunArtifactDTO,
@@ -87,6 +92,7 @@ export type StreamEvent = {
   conversationId: string
   messageId: string
   runId: string
+  runSegmentId?: string
   type: string
   seq: number
   payload: any

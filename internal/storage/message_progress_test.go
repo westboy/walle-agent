@@ -39,8 +39,9 @@ func prepareProgressFixture(t *testing.T, db *DB, fullAccess bool) *messageProgr
 	input := PrepareRunInput{ConversationID: conversation.ID, Content: "说明工具进度", ProgressVersion: ProgressVersionOrdered,
 		WorkspaceMode: conversation.WorkspaceMode, WorkspacePath: conversation.WorkspacePath}
 	if fullAccess {
+		expires := time.Now().UTC().Add(time.Minute)
 		input.FullAccess = &FullAccessAuthorization{ID: "protected-fixture", PreparationDigest: "protected-fixture", SnapshotJSON: `{}`,
-			ExpiresAt: time.Now().UTC().Add(time.Minute)}
+			ExpiresAt: &expires}
 	}
 	prepared, err := runs.Prepare(ctx, input)
 	if err != nil {
@@ -566,5 +567,35 @@ func TestMessageProgressCreatedOnPlanClaimAndCascadeScoped(t *testing.T) {
 	}
 	if snapshot := other.snapshot(t); snapshot.Version != ProgressVersionOrdered {
 		t.Fatal("deleting one conversation damaged another's progress")
+	}
+}
+
+
+func TestMessageProgressAcceptsNotExecutedAfterRunning(t *testing.T) {
+	ctx := context.Background()
+	f := newMessageProgressFixture(t)
+	if _, err := f.messages.RegisterProgressBatch(ctx, f.owner, RegisterProgressBatchInput{BatchID: "batch-rejected",
+		Calls: []ProgressCallInput{{ID: "call-not-started", Name: "file_write"}, {ID: "call-rejected", Name: "file_write"}}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, callID := range []string{"call-not-started", "call-rejected"} {
+		if _, err := f.messages.UpdateProgressCall(ctx, f.owner, ProgressCallUpdate{BatchID: "batch-rejected", CallID: callID,
+			State: ProgressCallRunning}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := f.messages.UpdateProgressCall(ctx, f.owner, ProgressCallUpdate{BatchID: "batch-rejected", CallID: "call-not-started",
+		State: ProgressCallNotExecuted, Reason: ProgressReasonNotStarted}); err != nil {
+		t.Fatalf("rejected write call not recorded as not executed: %v", err)
+	}
+	if _, err := f.messages.UpdateProgressCall(ctx, f.owner, ProgressCallUpdate{BatchID: "batch-rejected", CallID: "call-rejected",
+		State: ProgressCallNotExecuted, Reason: ProgressReasonRejected}); err != nil {
+		t.Fatalf("rejected reason not accepted: %v", err)
+	}
+	snapshot := f.snapshot(t)
+	calls := snapshot.Parts[len(snapshot.Parts)-1].Calls
+	if len(calls) != 2 || calls[0].State != ProgressCallNotExecuted || calls[0].Reason != ProgressReasonNotStarted ||
+		calls[1].State != ProgressCallNotExecuted || calls[1].Reason != ProgressReasonRejected {
+		t.Fatalf("rejected write calls = %+v", calls)
 	}
 }

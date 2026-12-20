@@ -92,8 +92,8 @@ func TestEnginePlanModeUsesFixedReadOnlyWhitelist(t *testing.T) {
 			return capture, nil
 		},
 	})
-	preset := &Preset{ID: "custom", Tools: []string{"*"}, PermissionMode: tools.PermBalanced, MaxIterations: 1}
-	_, assistant, done, err := engine.RunWithPresetAndOptions(context.Background(), conversation.ID, "make a plan", MakeModelRef("p", "m"), preset, RunOptions{PlanMode: true, ApprovalMode: tools.PermAuto})
+	preset := &Preset{ID: "custom", Tools: []string{"*"}, PermissionMode: tools.PermBalanced}
+	_, assistant, done, err := engine.RunWithPresetAndOptions(context.Background(), conversation.ID, "make a plan", MakeModelRef("p", "m"), preset, RunOptions{PlanMode: true, ApprovalMode: tools.PermAuto, maxIterations: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,8 +131,8 @@ func TestEnginePlanModeRejectsUnboundWorkspaceBeforePreparation(t *testing.T) {
 			return &planCaptureModel{}, nil
 		},
 	})
-	preset := &Preset{ID: "custom", Tools: []string{"*"}, PermissionMode: tools.PermAuto, MaxIterations: 1}
-	if _, _, _, err := engine.RunWithPresetAndOptions(context.Background(), conversation.ID, "plan", MakeModelRef("p", "m"), preset, RunOptions{PlanMode: true}); err == nil {
+	preset := &Preset{ID: "custom", Tools: []string{"*"}, PermissionMode: tools.PermAuto}
+	if _, _, _, err := engine.RunWithPresetAndOptions(context.Background(), conversation.ID, "plan", MakeModelRef("p", "m"), preset, RunOptions{PlanMode: true, maxIterations: 1}); err == nil {
 		t.Fatal("unbound plan mode must be rejected")
 	}
 	if modelCalls.Load() != 0 {
@@ -196,8 +196,8 @@ func TestEnginePlanModeBlocksExecutableHooksBeforeModelAndHook(t *testing.T) {
 					return &planCaptureModel{}, nil
 				},
 			})
-			preset := &Preset{ID: "plan", Tools: []string{"file_read"}, PermissionMode: tools.PermStrict, MaxIterations: 1}
-			_, assistant, done, err := engine.RunWithPresetAndOptions(context.Background(), conversation.ID, "plan", MakeModelRef("p", "m"), preset, RunOptions{PlanMode: true})
+			preset := &Preset{ID: "plan", Tools: []string{"file_read"}, PermissionMode: tools.PermStrict}
+			_, assistant, done, err := engine.RunWithPresetAndOptions(context.Background(), conversation.ID, "plan", MakeModelRef("p", "m"), preset, RunOptions{PlanMode: true, maxIterations: 1})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -257,11 +257,11 @@ func TestRunPreparedCannotBypassPlanMode(t *testing.T) {
 		ToolReg: registry, Approval: tools.NewApprovalManager(bus), Workspace: workspaceDir,
 		ModelFactory: func(string, string) (model.ToolCallingChatModel, error) { return capture, nil },
 	})
-	preset := &Preset{ID: "custom", Tools: []string{"*"}, PermissionMode: tools.PermBalanced, MaxIterations: 1}
+	preset := &Preset{ID: "custom", Tools: []string{"*"}, PermissionMode: tools.PermBalanced}
 	_, _, done, err := engine.RunPrepared(context.Background(), &PreparedRun{
 		RunID: prepared.Run.ID, ModelRef: MakeModelRef("p", "m"), ProviderID: "p", ModelID: "m",
 		Conversation: conversation, UserMessage: prepared.UserMessage, AssistantMessage: prepared.AssistantMessage,
-		Preset: preset, Options: RunOptions{PlanMode: true, Workspace: workspaceDir, WorkspaceBound: true, WorkspaceMode: storage.WorkspaceBound, ApprovalMode: tools.PermAuto},
+		Preset: preset, Options: RunOptions{PlanMode: true, Workspace: workspaceDir, WorkspaceBound: true, WorkspaceMode: storage.WorkspaceBound, ApprovalMode: tools.PermAuto, maxIterations: 1},
 	})
 	if err != nil {
 		t.Fatal(err)

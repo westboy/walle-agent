@@ -204,8 +204,8 @@ func TestUnknownToolDoesNotFallBackToRegisteredButExcludedTool(t *testing.T) {
 			}}
 			f := newProgressTestFixture(t, m)
 			f.engine.conversationProgress = ordered
-			preset := &Preset{ID: "read-only", Tools: []string{"file_read"}, PermissionMode: tools.PermAuto, MaxIterations: 3}
-			_, reply, done, err := f.engine.RunWithPresetAndOptions(t.Context(), f.conversation.ID, "只读", "p::m", preset, RunOptions{})
+			preset := &Preset{ID: "read-only", Tools: []string{"file_read"}, PermissionMode: tools.PermAuto}
+			_, reply, done, err := f.engine.RunWithPresetAndOptions(t.Context(), f.conversation.ID, "只读", "p::m", preset, RunOptions{maxIterations: 3})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -246,8 +246,8 @@ func TestUnknownToolDoesNotAuthorizeDuplicateCallID(t *testing.T) {
 		mixedCall("reused", "file_write", `{"path":"duplicate.txt","content":"unsafe"}`),
 	}}
 	f := newProgressTestFixture(t, m)
-	preset := &Preset{ID: "duplicate", Tools: []string{"file_write"}, PermissionMode: tools.PermAuto, MaxIterations: 3}
-	_, reply, done, err := f.engine.RunWithPresetAndOptions(t.Context(), f.conversation.ID, "重复调用", "p::m", preset, RunOptions{})
+	preset := &Preset{ID: "duplicate", Tools: []string{"file_write"}, PermissionMode: tools.PermAuto}
+	_, reply, done, err := f.engine.RunWithPresetAndOptions(t.Context(), f.conversation.ID, "重复调用", "p::m", preset, RunOptions{maxIterations: 3})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -271,13 +271,13 @@ func TestUnknownToolRespectsIterationLimit(t *testing.T) {
 		return schema.AssistantMessage("", []schema.ToolCall{mixedCall(fmt.Sprint(turn), "not_registered", `{}`)}), nil
 	}}
 	f := newProgressTestFixture(t, m)
-	preset := &Preset{ID: "bounded", Tools: []string{"file_read"}, PermissionMode: tools.PermBalanced, MaxIterations: 2}
-	_, _, done, err := f.engine.RunWithPresetAndOptions(t.Context(), f.conversation.ID, "重复未知调用", "p::m", preset, RunOptions{})
+	preset := &Preset{ID: "bounded", Tools: []string{"file_read"}, PermissionMode: tools.PermBalanced}
+	_, _, done, err := f.engine.RunWithPresetAndOptions(t.Context(), f.conversation.ID, "重复未知调用", "p::m", preset, RunOptions{maxIterations: 2})
 	if err != nil {
 		t.Fatal(err)
 	}
 	result := waitAutoTaskResult(t, done)
-	if result.StopReason != storage.RunStopIterationLimit || m.turn != preset.MaxIterations || f.invocations.Load() != 0 {
+	if result.StopReason != storage.RunStopIterationLimit || m.turn != 2 || f.invocations.Load() != 0 {
 		t.Fatalf("stop=%s turns=%d calls=%d", result.StopReason, m.turn, f.invocations.Load())
 	}
 }

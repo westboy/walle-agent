@@ -62,6 +62,7 @@ type ConfigService struct {
 	lifecycle         *lifecycle.Manager
 	setProviderKey    func(string, string) error
 	deleteProviderKey func(string) error
+	OnChanged         func()
 }
 
 // NewConfigService 创建 ConfigService。
@@ -182,6 +183,7 @@ func (s *ConfigService) SaveProvider(in ProviderInput) (*ProviderDTO, error) {
 		s.registry.Invalidate(p.ID)
 		return nil, fmt.Errorf("刷新 Provider 缓存: %w", err)
 	}
+	s.notifyChanged()
 	return toProviderDTO(p)
 }
 
@@ -211,6 +213,7 @@ func (s *ConfigService) DeleteProvider(id string) error {
 		s.registry.Invalidate(id)
 		return fmt.Errorf("刷新 Provider 缓存: %w", err)
 	}
+	s.notifyChanged()
 	return nil
 }
 
@@ -270,7 +273,17 @@ func (s *ConfigService) SetSetting(key, value string) error {
 		return err
 	}
 	defer op.Done()
-	return s.settings.Set(op.Context, key, value)
+	if err := s.settings.Set(op.Context, key, value); err != nil {
+		return err
+	}
+	s.notifyChanged()
+	return nil
+}
+
+func (s *ConfigService) notifyChanged() {
+	if s.OnChanged != nil {
+		s.OnChanged()
+	}
 }
 
 // PresetDTO 返回给前端的运行模式摘要，不暴露工具标识、提示词或执行限制。

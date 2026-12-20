@@ -230,7 +230,7 @@ type GoalBudget struct {
 - `Start` 使用 `conversationID + requestId`；`Pause / Resume / Cancel / Confirm` 使用 `conversationID + goalID`。Service 先验证 Goal 确实属于该会话，再调用领域状态机。跨会话操作返回明确的归属错误，不得读取目标详情或修改状态。
 - 启动恢复只由数据目录持锁进程执行。遗留 `active` Goal 转为 `paused / process_interrupted`，保存累计用量和剩余活动时间；恢复过程不得发起模型或工具调用。[数据目录执行归属](architecture-design.md#421-数据目录执行归属)
 - 用户继续前复核会话归属、有效工作区、模型实际端点、预设身份与版本、工具权限和未决副作用。固定模型与预设不等于可以忽略端点或权限失效；校验失败进入 `blocked` 并说明需要用户处理的内容，不静默切换配置。
-- Goal 不取得或继承单轮完全访问。每次 Run 按自身有效审批策略执行，旧审批请求、旧授权和待确认操作不赋予续作权限。
+- Goal 不取得或继承会话级完全访问。每次 Run 按自身有效审批策略执行，旧审批请求、旧授权和待确认操作不赋予续作权限。
 - 对结果未知的副作用先进入 `blocked / unknown_effect`，按会话任务的核验契约处理。未经用户明确决定和当前准入，不得重放。
 - `goal_progress` 增加 `goalId + revision`，携带状态、停因、轮次和用量。事件只用于通知刷新，前端以持久查询为准并忽略旧修订；事件丢失或乱序不得改变 Goal 状态。
 

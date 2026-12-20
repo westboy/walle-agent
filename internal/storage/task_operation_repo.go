@@ -24,6 +24,7 @@ const (
 	TaskOperationVerifiedApplied    TaskOperationStatus = "verified_applied"
 	TaskOperationVerifiedNotApplied TaskOperationStatus = "verified_not_applied"
 	TaskOperationRetryAuthorized    TaskOperationStatus = "retry_authorized"
+	TaskOperationNoRetryRequired    TaskOperationStatus = "no_retry_required"
 	TaskOperationAcceptedFailure    TaskOperationStatus = "accepted_failure"
 	TaskOperationSuperseded         TaskOperationStatus = "superseded"
 )
@@ -46,6 +47,8 @@ type TaskOperation struct {
 	ConflictVersion, RetryVersion                             string
 	AcceptedFailure, Superseded, EvidenceStale                bool
 	NotStarted, ReviewRequired                                bool
+	SupersessionReasonCode, ReplacementOperationID            string
+	ReplacementResultRevision                                 int64
 	Evidence                                                  string
 	Status                                                    TaskOperationStatus
 	TargetPath                                                string
@@ -115,7 +118,10 @@ type ResolveTaskOperationInput struct {
 const taskOperationColumns = `o.id,t.conversation_id,o.task_id,o.run_id,o.operation_key,o.tool_name,o.tool_identity,
 	o.tool_version,o.scope,COALESCE(o.work_item_id,''),COALESCE(o.retry_of,''),o.attempt_id,o.accepted_failure,o.superseded,o.evidence_stale,o.not_started,o.evidence,o.status,o.target_path,o.key_version,o.review_required,
 	COALESCE((SELECT MAX(r.task_revision) FROM conversation_task_operation_resolutions r WHERE r.operation_id=o.id),0),
-	o.conflict_version,o.created_at,o.updated_at`
+	o.conflict_version,o.created_at,o.updated_at,
+	COALESCE((SELECT s.reason_code FROM conversation_task_operation_supersessions s WHERE s.rejected_operation_id=o.id ORDER BY s.task_revision DESC,s.rejected_result_revision DESC LIMIT 1),''),
+	COALESCE((SELECT s.replacement_operation_id FROM conversation_task_operation_supersessions s WHERE s.rejected_operation_id=o.id ORDER BY s.task_revision DESC,s.rejected_result_revision DESC LIMIT 1),''),
+	COALESCE((SELECT s.replacement_result_revision FROM conversation_task_operation_supersessions s WHERE s.rejected_operation_id=o.id ORDER BY s.task_revision DESC,s.rejected_result_revision DESC LIMIT 1),0)`
 
 const taskOperationJoin = ` FROM conversation_task_operations o JOIN conversation_tasks t ON o.task_id = t.id`
 
@@ -123,7 +129,8 @@ func scanTaskOperation(row interface{ Scan(...any) error }) (*TaskOperation, err
 	var item TaskOperation
 	err := row.Scan(&item.ID, &item.ConversationID, &item.TaskID, &item.RunID, &item.OperationKey, &item.ToolName, &item.ToolIdentity,
 		&item.ToolVersion, &item.Scope, &item.WorkItemID, &item.RetryOf, &item.AttemptID, &item.AcceptedFailure, &item.Superseded, &item.EvidenceStale, &item.NotStarted,
-		&item.Evidence, &item.Status, &item.TargetPath, &item.KeyVersion, &item.ReviewRequired, &item.ResultRevision, &item.ConflictVersion, &item.CreatedAt, &item.UpdatedAt)
+		&item.Evidence, &item.Status, &item.TargetPath, &item.KeyVersion, &item.ReviewRequired, &item.ResultRevision, &item.ConflictVersion, &item.CreatedAt, &item.UpdatedAt,
+		&item.SupersessionReasonCode, &item.ReplacementOperationID, &item.ReplacementResultRevision)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -205,20 +212,33 @@ func (r *WorkItemRepo) BeginOperation(ctx context.Context, input TaskOperationIn
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return nil, err
 		}
+		if errors.Is(err, sql.ErrNoRows) && input.TargetPath == "" {
+			var unresolved bool
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM conversation_task_operations o
+				WHERE o.task_id=? AND o.conflict_version<>'' AND o.accepted_failure=0 AND o.superseded=0
+				AND o.status IN ('failed','retry_authorized')
+				AND NOT EXISTS(SELECT 1 FROM conversation_task_operations n WHERE n.retry_of=o.id))`, task.ID).Scan(&unresolved); err != nil {
+				return nil, err
+			}
+			if unresolved {
+				// 完全访问可能无法持久化宿主目标路径；不能证明不是同一目标时禁止绕过冲突。
+				return nil, ErrTaskNeedsReview
+			}
+		}
 		if err == nil && (conflictID != input.RetryOf || path == "" || path != input.TargetPath || retryVersion == "unverified" || !taskWorkspaceMatches(task, run)) {
 			return nil, ErrTaskNeedsReview
 		}
 	}
-	var priorID, priorItemID, priorIdentity, priorVersion, priorRunID string
+	var priorID, priorIdentity, priorVersion, priorRunID string
 	var priorStatus TaskOperationStatus
 	var priorNotStarted, priorReviewRequired bool
-	err = tx.QueryRowContext(ctx, `SELECT o.id,o.status,COALESCE(o.work_item_id,''),o.tool_identity,o.tool_version,(o.not_started AND NOT o.accepted_failure AND NOT o.superseded AND o.conflict_version=''),o.run_id,o.review_required FROM conversation_task_operations o
+	err = tx.QueryRowContext(ctx, `SELECT o.id,o.status,o.tool_identity,o.tool_version,(o.not_started AND NOT o.accepted_failure AND NOT o.superseded AND o.conflict_version=''),o.run_id,o.review_required FROM conversation_task_operations o
 		WHERE o.task_id = ? AND o.operation_key = ? ORDER BY o.rowid DESC LIMIT 1`, task.ID, input.OperationKey).
-		Scan(&priorID, &priorStatus, &priorItemID, &priorIdentity, &priorVersion, &priorNotStarted, &priorRunID, &priorReviewRequired)
+		Scan(&priorID, &priorStatus, &priorIdentity, &priorVersion, &priorNotStarted, &priorRunID, &priorReviewRequired)
 	if errors.Is(err, sql.ErrNoRows) && input.LegacyOperationKey != "" && input.LegacyOperationKey != input.OperationKey {
-		err = tx.QueryRowContext(ctx, `SELECT o.id,o.status,COALESCE(o.work_item_id,''),o.tool_identity,o.tool_version,(o.not_started AND NOT o.accepted_failure AND NOT o.superseded AND o.conflict_version=''),o.run_id,o.review_required FROM conversation_task_operations o
+		err = tx.QueryRowContext(ctx, `SELECT o.id,o.status,o.tool_identity,o.tool_version,(o.not_started AND NOT o.accepted_failure AND NOT o.superseded AND o.conflict_version=''),o.run_id,o.review_required FROM conversation_task_operations o
 			WHERE o.task_id = ? AND o.operation_key = ? AND o.key_version = 0 ORDER BY o.rowid DESC LIMIT 1`, task.ID, input.LegacyOperationKey).
-			Scan(&priorID, &priorStatus, &priorItemID, &priorIdentity, &priorVersion, &priorNotStarted, &priorRunID, &priorReviewRequired)
+			Scan(&priorID, &priorStatus, &priorIdentity, &priorVersion, &priorNotStarted, &priorRunID, &priorReviewRequired)
 	}
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
@@ -240,9 +260,6 @@ func (r *WorkItemRepo) BeginOperation(ctx context.Context, input TaskOperationIn
 	}
 	if priorID == "" && input.RetryOf != "" {
 		return nil, ErrTaskOperationDuplicate
-	}
-	if input.WorkItemID == "" {
-		input.WorkItemID = priorItemID
 	}
 	if input.WorkItemID == "" {
 		var err error
@@ -274,7 +291,7 @@ func (r *WorkItemRepo) BeginOperation(ctx context.Context, input TaskOperationIn
 			return nil, ErrTaskConflict
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE conversation_task_operations
-			SET run_id=?,attempt_id=?,status='pending',evidence='',not_started=0,target_path='',review_required=?,updated_at=? WHERE id=?`, run.ID, input.AttemptID, input.ReviewRequired, now, priorID); err != nil {
+			SET run_id=?,attempt_id=?,work_item_id=?,status='pending',evidence='',not_started=0,target_path='',review_required=?,updated_at=? WHERE id=?`, run.ID, input.AttemptID, nullIfEmpty(input.WorkItemID), input.ReviewRequired, now, priorID); err != nil {
 			return nil, err
 		}
 		if err := bumpTaskRevision(ctx, tx, task, now); err != nil {
@@ -390,16 +407,30 @@ func (r *WorkItemRepo) FinishOperation(ctx context.Context, input FinishTaskOper
 		return ErrNotFound
 	}
 	now := time.Now().UTC()
+	conflictVersion := operation.ConflictVersion
 	if input.ConflictVersion != "" {
 		if operation.ToolName != "file_write" || !input.NotStarted || input.Status != TaskOperationFailed || input.TargetPath == "" {
 			return ErrTaskConflict
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE conversation_task_operations SET conflict_version=? WHERE id=?`, input.ConflictVersion, operation.ID); err != nil {
+		conflictVersion = input.ConflictVersion
+		if _, err := tx.ExecContext(ctx, `UPDATE conversation_task_operations SET conflict_version=? WHERE id=?`, conflictVersion, operation.ID); err != nil {
 			return err
 		}
+		operation.ConflictVersion = conflictVersion
 	}
 	if err := updateTaskOperation(ctx, tx, task, operation, input.Status, strings.TrimSpace(input.Evidence), input.NotStarted, input.TargetPath, now); err != nil {
 		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE conversation_task_attempts SET not_started=?,conflict_version=? WHERE id=? AND operation_id=?`,
+		input.NotStarted, conflictVersion, input.AttemptID, operation.ID); err != nil {
+		return err
+	}
+	successRevision := task.Revision
+	operation.ResultRevision = successRevision
+	if input.Status == TaskOperationSucceeded && operation.ToolName == "file_write" {
+		if _, err := settleAutomaticSupersessions(ctx, tx, r.taskPolicy, task, *operation, now); err != nil {
+			return err
+		}
 	}
 	if input.Checkpoint != nil {
 		if _, err := writeTaskCheckpoint(ctx, tx, task, input.RunID, *input.Checkpoint, now); err != nil {
@@ -410,7 +441,7 @@ func (r *WorkItemRepo) FinishOperation(ctx context.Context, input FinishTaskOper
 		return err
 	}
 	if input.CommittedRevision != nil {
-		*input.CommittedRevision = task.Revision
+		*input.CommittedRevision = successRevision
 	}
 	return nil
 }
@@ -478,15 +509,36 @@ func (r *ConversationTaskRepo) ResolveOperation(ctx context.Context, input Resol
 	if operation.AcceptedFailure || operation.Superseded || operation.ConflictVersion != "" && (status == TaskOperationSuperseded || status == TaskOperationRetryAuthorized && operation.ConflictVersion == "unverified") {
 		return nil, ErrTaskConflict
 	}
+	if status == TaskOperationNoRetryRequired {
+		var exists bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM conversation_task_operation_resolutions
+			WHERE operation_id=? AND decision=?)`, operation.ID, TaskOperationNoRetryRequired).Scan(&exists); err != nil {
+			return nil, err
+		}
+		if exists {
+			return nil, ErrTaskConflict
+		}
+	}
 	decision := r.taskPolicy.Operation(TaskOperationTransition{
 		From: operation.Status, To: status, UserResolution: true,
 		AcceptedFailure: operation.AcceptedFailure, Superseded: operation.Superseded,
+		NotStarted: operation.NotStarted, ConflictVersion: operation.ConflictVersion,
+		ReviewRequired: operation.ReviewRequired, ToolName: operation.ToolName,
 	})
 	if !decision.Allowed {
 		return nil, ErrTaskConflict
 	}
 	now := time.Now().UTC()
-	if decision.AcceptFailure || decision.Supersede {
+	if status == TaskOperationNoRetryRequired {
+		if err := bumpTaskRevision(ctx, tx, task, now); err != nil {
+			return nil, err
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO conversation_task_operation_resolutions
+			(operation_id,task_revision,decision,evidence,run_id,attempt_id,created_at) VALUES (?,?,?,?,?,?,?)`,
+			operation.ID, task.Revision, string(status), evidence, operation.RunID, operation.AttemptID, now); err != nil {
+			return nil, err
+		}
+	} else if decision.AcceptFailure || decision.Supersede {
 		column := "accepted_failure"
 		if decision.Supersede {
 			column = "superseded"
@@ -515,6 +567,8 @@ func (r *ConversationTaskRepo) ResolveOperation(ctx context.Context, input Resol
 	decision = r.taskPolicy.Operation(TaskOperationTransition{
 		From: operation.Status, To: status, UserResolution: true, AcceptedFailure: operation.AcceptedFailure,
 		Superseded: operation.Superseded, UnknownEffect: unknown, TaskStopReason: task.StopReason,
+		NotStarted: operation.NotStarted, ConflictVersion: operation.ConflictVersion,
+		ReviewRequired: operation.ReviewRequired, ToolName: operation.ToolName,
 	})
 	if !decision.Allowed {
 		return nil, ErrTaskConflict
@@ -546,6 +600,8 @@ func defaultOperationResolutionEvidence(status TaskOperationStatus) string {
 		return "用户确认操作未生效"
 	case TaskOperationRetryAuthorized:
 		return "用户确认允许重试"
+	case TaskOperationNoRetryRequired:
+		return "用户确认无需重做"
 	case TaskOperationAcceptedFailure:
 		return "用户接受失败并继续"
 	case TaskOperationSuperseded:

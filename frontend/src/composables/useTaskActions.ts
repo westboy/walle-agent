@@ -30,7 +30,7 @@ export function useTaskActions(options: TaskActionsOptions) {
   function targetForTask(task: ConversationTaskDTO): TaskResumeTarget {
     return {
       kind: 'task', conversationId: task.conversationId, taskId: task.id,
-      title: task.title, revision: task.revision,
+      title: task.title, revision: task.revision, action: 'continue',
     }
   }
 
@@ -46,7 +46,7 @@ export function useTaskActions(options: TaskActionsOptions) {
     const requestId = taskStore.requestId(conversationId, intent)
     try {
       const result = await conversationStore.continueTask(targetForTask(task), {
-        requestId, content, modelRef, presetId, reasoningEffort: '', approvalMode,
+        requestId, content, modelRef, presetId, reasoningEffort: '', approvalMode, action: 'continue',
       })
       if (!result) return
       taskStore.finishRequest(conversationId, requestId)
@@ -100,10 +100,10 @@ export function useTaskActions(options: TaskActionsOptions) {
     const approvalMode = options.approvalMode()
     const intent = JSON.stringify({ legacyRunId: runId, content, modelRef, presetId, approvalMode })
     const requestId = taskStore.requestId(conversationId, intent)
-    const target: TaskResumeTarget = { kind: 'legacy', conversationId, runId, title: `执行 ${runId.slice(0, 6)}` }
+    const target: TaskResumeTarget = { kind: 'legacy', conversationId, runId, title: `执行 ${runId.slice(0, 6)}`, action: 'continue' }
     try {
       const result = await conversationStore.continueTask(target, {
-        requestId, content, modelRef, presetId, reasoningEffort: '', approvalMode,
+        requestId, content, modelRef, presetId, reasoningEffort: '', approvalMode, action: 'continue',
       })
       if (!result) return
       taskStore.finishRequest(conversationId, requestId)
@@ -129,7 +129,7 @@ export function useTaskActions(options: TaskActionsOptions) {
         await bindWorkspaceAndContinue(task)
         return
       case 'supplement':
-        taskStore.requestResume(task)
+        taskStore.requestResume(task, 'supplement')
         await options.focusComposer()
         return
       case 'view_run':
@@ -164,7 +164,13 @@ export function useTaskActions(options: TaskActionsOptions) {
         options.openSettings(['capability_unavailable', 'tool_failed'].includes(task.recovery.reasonCode) ? 'presets' : 'provider')
         return
       case 'end':
-        taskStore.openOverview(task)
+        if (submitting.value || typeof window === 'undefined' || !window.confirm('结束任务后保留已有执行记录，是否继续？')) return
+        submitting.value = task.id
+        try {
+          await taskStore.end(task)
+        } finally {
+          if (submitting.value === task.id) submitting.value = ''
+        }
         return
     }
   }

@@ -99,7 +99,7 @@ func TestGoalContextSummaryMeteredOnPinnedModel(t *testing.T) {
 	usage := storage.NewUsageRepo(db)
 	engine := NewEngine(EngineDeps{Bus: bus, Registry: registry, RunRepo: storage.NewRunRepo(db, testTaskPolicy()), UsageRepo: usage, Settings: settings, ConvRepo: convs, MsgRepo: messages, ToolReg: tools.NewRegistry()})
 	budget := &goalTokenBudget{limit: 20000}
-	_, msg, done, err := engine.RunWithPresetAndOptions(ctx, conv.ID, "CURRENT", conv.ModelID, &Preset{ID: "work", SystemPrompt: "SYSTEM", MaxIterations: 3}, RunOptions{Source: storage.RunSourceGoal, PinModel: true, EndpointID: "context-fixture|" + server.URL + "/v1", tokenBudget: budget})
+	_, msg, done, err := engine.RunWithPresetAndOptions(ctx, conv.ID, "CURRENT", conv.ModelID, &Preset{ID: "work", SystemPrompt: "SYSTEM"}, RunOptions{Source: storage.RunSourceGoal, PinModel: true, EndpointID: "context-fixture|" + server.URL + "/v1", tokenBudget: budget, maxIterations: 3})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -415,10 +415,10 @@ func TestUsagePersistenceFailureAfterToolBatchStopsWithoutContinuation(t *testin
 		UsageRepo: storage.NewUsageRepo(db), WorkTasks: manager, TaskRepo: taskRepo, ToolReg: toolReg,
 		Approval: tools.NewApprovalManager(bus), EnableConversationProgress: true,
 	})
-	preset := &Preset{ID: "usage-failure", Tools: []string{"TaskCreate"}, PermissionMode: tools.PermAuto, MaxIterations: 3}
+	preset := &Preset{ID: "usage-failure", Tools: []string{"TaskCreate"}, PermissionMode: tools.PermAuto}
 	eventCh, unsubscribe := bus.Subscribe("chat:event")
 	defer unsubscribe()
-	_, assistant, done, err := engine.RunWithPresetAndOptions(ctx, conversation.ID, "创建待办后失败", conversation.ModelID, preset, RunOptions{TaskAutoContinue: true})
+	_, assistant, done, err := engine.RunWithPresetAndOptions(ctx, conversation.ID, "创建待办后失败", conversation.ModelID, preset, RunOptions{maxIterations: 3})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -555,8 +555,8 @@ func TestUsagePersistenceFailureAfterShellResultStopsWithoutContinuation(t *test
 				UsageRepo: storage.NewUsageRepo(db), WorkTasks: manager, TaskRepo: taskRepo, ToolReg: toolReg,
 				Approval: tools.NewApprovalManager(bus), EnableConversationProgress: true,
 			})
-			preset := &Preset{ID: "shell-usage-failure", Tools: []string{"TaskCreate", "shell_exec"}, PermissionMode: tools.PermAuto, MaxIterations: 4}
-			_, assistant, done, err := engine.RunWithPresetAndOptions(ctx, conversation.ID, "执行 Shell 后失败", conversation.ModelID, preset, RunOptions{TaskAutoContinue: true, Workspace: workspace})
+			preset := &Preset{ID: "shell-usage-failure", Tools: []string{"TaskCreate", "shell_exec"}, PermissionMode: tools.PermAuto}
+			_, assistant, done, err := engine.RunWithPresetAndOptions(ctx, conversation.ID, "执行 Shell 后失败", conversation.ModelID, preset, RunOptions{Workspace: workspace, maxIterations: 4})
 			if err != nil {
 				t.Fatal(err)
 			}

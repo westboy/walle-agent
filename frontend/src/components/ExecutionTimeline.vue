@@ -196,15 +196,17 @@ function restoreHistory(events: RunEventDTO[]): void {
   const children = new Map<string, SubagentState>()
   for (const event of events) {
     const payload = event.payload
-    if (event.type === 'tool_call' && payload?.toolCallId) {
-      calls.set(payload.toolCallId, {
-        toolCallId: payload.toolCallId,
+    if (event.type === 'tool_call' && (payload?.internalCallId || payload?.toolCallId)) {
+      const callKey = payload.internalCallId ?? payload.toolCallId
+      calls.set(callKey, {
+        toolCallId: callKey,
         name: payload.name ?? '',
         input: payload.input,
         status: payload.status === 'done' ? 'done' : 'running',
       })
-    } else if (event.type === 'tool_result' && payload?.toolCallId) {
-      const call = calls.get(payload.toolCallId)
+    } else if (event.type === 'tool_result' && (payload?.internalCallId || payload?.toolCallId)) {
+      const callKey = payload.internalCallId ?? payload.toolCallId
+      const call = calls.get(callKey)
       if (!call) continue
       call.status = payload.status === 'error' || payload.error ? 'error' : 'done'
       call.output = payload.output == null ? undefined : String(payload.output)

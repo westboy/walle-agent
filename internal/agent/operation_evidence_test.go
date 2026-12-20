@@ -65,7 +65,7 @@ func TestOperationEvidenceFailureStopsWithoutContinuation(t *testing.T) {
 	}
 	changes, unsubscribe := h.bus.Subscribe("chat:event")
 	defer unsubscribe()
-	_, assistant, done, err := h.engine.RunWithPresetAndOptions(t.Context(), h.conversation.ID, "执行 Shell", "p::m", h.preset, RunOptions{TaskAutoContinue: true, Workspace: workspace})
+	_, assistant, done, err := h.engine.RunWithPresetAndOptions(t.Context(), h.conversation.ID, "执行 Shell", "p::m", h.preset, RunOptions{Workspace: workspace})
 	if err != nil {
 		t.Fatal(err)
 	}

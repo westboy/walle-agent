@@ -2,14 +2,17 @@ import { defineStore } from 'pinia'
 import { reactive, ref } from 'vue'
 import { ChatService, type ConversationTaskDTO, type StreamEvent } from '@/api'
 
+export type TaskResumeAction = 'continue' | 'supplement'
+
 export type TaskResumeTarget =
-  | { kind: 'task'; conversationId: string; taskId: string; title: string; revision: number }
-  | { kind: 'legacy'; conversationId: string; runId: string; title: string }
+  | { kind: 'task'; conversationId: string; taskId: string; title: string; revision: number; action: TaskResumeAction }
+  | { kind: 'legacy'; conversationId: string; runId: string; title: string; action: TaskResumeAction }
 
 export type OperationResolution =
   | 'verified_applied'
   | 'verified_not_applied'
   | 'retry_authorized'
+  | 'no_retry_required'
   | 'accepted_failure'
   | 'superseded'
 
@@ -92,11 +95,11 @@ export const useConversationTasksStore = defineStore('conversationTasks', () => 
     if (Object.hasOwn(lists.value, conversationId) || loading.value[conversationId]) void refresh(conversationId)
   }
 
-  function requestResume(task: ConversationTaskDTO): void {
+  function requestResume(task: ConversationTaskDTO, action: TaskResumeAction = 'continue'): void {
     select(task.conversationId, task.id)
     resumeTarget.value = {
       kind: 'task', conversationId: task.conversationId, taskId: task.id,
-      title: task.title, revision: task.revision,
+      title: task.title, revision: task.revision, action,
     }
   }
 

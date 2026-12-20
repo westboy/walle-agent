@@ -42,6 +42,11 @@ type WorkItemRepo struct {
 	taskPolicy TaskPolicy
 }
 
+// ConversationTasks 返回与当前工作项仓储共享连接和领域政策的会话任务仓储。
+func (r *WorkItemRepo) ConversationTasks() *ConversationTaskRepo {
+	return NewConversationTaskRepo(&DB{SQL: r.db}, r.taskPolicy)
+}
+
 // WorkItemChanges 中的 nil 字段保留数据库中的当前值。
 type WorkItemChanges struct {
 	Subject     *string

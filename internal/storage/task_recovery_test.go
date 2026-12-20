@@ -137,7 +137,7 @@ func TestEmptyOperationTaskWithSuccessfulFileWriteRemainsReady(t *testing.T) {
 	}
 }
 
-func TestEmptyOperationTaskWithFailedCommandEnds(t *testing.T) {
+func TestEmptyOperationTaskWithFailedCommandRemainsRecoverable(t *testing.T) {
 	ctx := t.Context()
 	f := newTaskRepositoryFixture(t)
 	run := prepareTaskTestRun(t, f, f.input("查询当前分支"))
@@ -156,7 +156,7 @@ func TestEmptyOperationTaskWithFailedCommandEnds(t *testing.T) {
 	}
 	finishTaskTestRun(t, f, run, StatusDone, "", false)
 	task, err := f.tasks.Get(ctx, f.conv.ID, operation.TaskID)
-	if err != nil || task.State != ConversationTaskEnded || task.ActiveRunID != "" {
+	if err != nil || task.State != ConversationTaskReady || task.ActiveRunID != "" {
 		t.Fatalf("failed command task = %+v, %v", task, err)
 	}
 }
@@ -524,5 +524,46 @@ func TestEmptyOperationTaskUnknownResultStates(t *testing.T) {
 				t.Fatalf("task = %+v, err = %v", task, err)
 			}
 		})
+	}
+}
+
+func TestUnverifiableWriteTargetCannotBypassExistingConflict(t *testing.T) {
+	ctx := context.Background()
+	f := newTaskRepositoryFixture(t)
+	run := prepareTaskTestRun(t, f, f.input("写冲突目标"))
+	item := &WorkItem{ConversationID: f.conv.ID, RunID: run.Run.ID, Subject: "写入", Status: WorkItemInProgress}
+	if err := f.items.CreateForExecution(ctx, item); err != nil {
+		t.Fatal(err)
+	}
+	conflict, err := f.items.BeginOperation(ctx, TaskOperationInput{
+		ConversationID: f.conv.ID, RunID: run.Run.ID, OperationKey: "conflict-key",
+		ToolName: "file_write", ToolIdentity: "builtin:file_write", WorkItemID: item.ID,
+		Scope: f.conv.WorkspacePath, TargetPath: "a.txt",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.items.FinishOperation(ctx, FinishTaskOperationInput{
+		ConversationID: f.conv.ID, RunID: run.Run.ID, OperationID: conflict.ID, AttemptID: conflict.AttemptID,
+		Status: TaskOperationFailed, Evidence: `{"reason":"write_conflict"}`, NotStarted: true,
+		TargetPath: "a.txt", ConflictVersion: "version-1",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"conflict-key", "different-key"} {
+		if _, err := f.items.BeginOperation(ctx, TaskOperationInput{
+			ConversationID: f.conv.ID, RunID: run.Run.ID, OperationKey: key,
+			ToolName: "file_write", ToolIdentity: "builtin:file_write", WorkItemID: item.ID,
+			Scope: f.conv.WorkspacePath,
+		}); !errors.Is(err, ErrTaskNeedsReview) {
+			t.Fatalf("unverifiable target %s error = %v", key, err)
+		}
+	}
+	if _, err := f.items.BeginOperation(ctx, TaskOperationInput{
+		ConversationID: f.conv.ID, RunID: run.Run.ID, OperationKey: "different-key",
+		ToolName: "file_write", ToolIdentity: "builtin:file_write", WorkItemID: item.ID,
+		Scope: f.conv.WorkspacePath, TargetPath: "b.txt",
+	}); err != nil {
+		t.Fatalf("verified different target rejected: %v", err)
 	}
 }

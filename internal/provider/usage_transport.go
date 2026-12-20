@@ -81,9 +81,15 @@ type usageTransport struct {
 }
 
 func (t usageTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	retryMetadata := RetryMetadataFromContext(req.Context())
+	roundTrip := func() (*http.Response, error) {
+		response, err := t.next.RoundTrip(req)
+		retryMetadata.ObserveResponse(response)
+		return response, err
+	}
 	usage, _ := req.Context().Value(modelUsageContextKey{}).(modelUsageContext)
 	if usage.config == nil {
-		return t.next.RoundTrip(req)
+		return roundTrip()
 	}
 	config := usage.config
 	if config.Store == nil || config.RunID == "" {
@@ -155,7 +161,7 @@ func (t usageTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if err := check(); err != nil {
 		return nil, errors.Join(err, receipt.finish(storage.UsageAttemptNotSent, nil))
 	}
-	response, dispatchErr := t.next.RoundTrip(req)
+	response, dispatchErr := roundTrip()
 	if dispatchErr != nil {
 		state := storage.UsageAttemptUnknown
 		if req.Context().Err() != nil {

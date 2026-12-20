@@ -21,18 +21,40 @@ func DecideTaskTerminal(facts storage.TaskTerminalFacts) storage.TaskTerminalDec
 		decision.ClearBaseline = true
 	case stop == storage.RunStopWriteConflict:
 		decision.State = storage.ConversationTaskNeedsReview
+	case facts.OperationReview != nil && facts.OperationReview.CircuitBreaker != "":
+		// 原生迭代上限或成功收尾可能先于自定义钩子返回；终态必须再次读取已提交事实。
+		decision.State = storage.ConversationTaskReady
+		decision.StopReason = storage.RunStopNoProgress
+	case completionBlockingFailure(facts.FailureCode):
+		// 证据、计量、工具批次和内部错误即使已有候选，也必须先核实真实操作状态。
+		decision.State = storage.ConversationTaskReady
+		decision.StopReason = stop
 	case facts.RunSource == storage.RunSourcePlanGeneration && facts.RunStatus == storage.RunDone:
 		decision.State = storage.ConversationTaskAwaitingPlan
 	case (facts.RunStatus == storage.RunDone || facts.RunStatus == storage.RunFailed) && facts.CompletionRecorded && facts.CompletionEvidenceReady && !facts.CompletionEvidenceInvalid &&
 		(facts.TaskSource == storage.ConversationTaskSourceChat || facts.TaskSource == storage.ConversationTaskSourceLegacy):
 		decision.State = storage.ConversationTaskCompleted
 		decision.StopReason = ""
-	case facts.RunStatus == storage.RunDone && stop == "" && facts.ChecklistEmpty && facts.OperationsSettled && !facts.HasSuccessfulFileWrite && !facts.CompletionRecorded &&
+	case facts.RunStatus == storage.RunDone && stop == "" && facts.FailureCode == "" && facts.ChecklistEmpty && facts.OperationsSettled && !facts.HasSuccessfulFileWrite && !facts.CompletionRecorded &&
 		(facts.TaskSource == storage.ConversationTaskSourceChat || facts.TaskSource == storage.ConversationTaskSourceLegacy):
 		// 空清单通常只是副作用记账任务；没有显式完成证据或真实文件交付时结束记账，不把它伪装成已完成或待继续。
 		decision.State = storage.ConversationTaskEnded
 	}
 	return decision
+}
+
+func completionBlockingFailure(code storage.RunFailureCode) bool {
+	if code == "" {
+		return false
+	}
+	switch code {
+	case storage.RunFailureProviderRateLimit, storage.RunFailureProviderTimeout,
+		storage.RunFailureProviderNetwork, storage.RunFailureProviderServer:
+		// 仅在完成候选、工作项、操作和交付均通过终态复核时，才可确认最终答复失败前的工作已完成。
+		return false
+	default:
+		return true
+	}
 }
 
 func canAdoptTaskAtStop(reason storage.RunStopReason) bool {
@@ -69,14 +91,20 @@ func DecideTaskOperation(transition storage.TaskOperationTransition) storage.Tas
 	}
 	switch transition.To {
 	case storage.TaskOperationVerifiedApplied, storage.TaskOperationVerifiedNotApplied:
-		decision.Allowed = transition.From == storage.TaskOperationUnknown
+		decision.Allowed = transition.From == storage.TaskOperationUnknown && transition.ReviewRequired
 	case storage.TaskOperationRetryAuthorized:
-		decision.Allowed = transition.From == storage.TaskOperationUnknown ||
-			transition.From == storage.TaskOperationVerifiedNotApplied || transition.From == storage.TaskOperationFailed
-	case storage.TaskOperationAcceptedFailure, storage.TaskOperationSuperseded:
-		decision.Allowed = transition.From == storage.TaskOperationFailed && !transition.AcceptedFailure && !transition.Superseded
-		decision.AcceptFailure = decision.Allowed && transition.To == storage.TaskOperationAcceptedFailure
-		decision.Supersede = decision.Allowed && transition.To == storage.TaskOperationSuperseded
+		decision.Allowed = transition.From == storage.TaskOperationUnknown && transition.ReviewRequired ||
+			transition.From == storage.TaskOperationVerifiedNotApplied && transition.ReviewRequired ||
+			transition.From == storage.TaskOperationFailed && transition.NotStarted && transition.ConflictVersion != "" && transition.ConflictVersion != "unverified"
+	case storage.TaskOperationNoRetryRequired:
+		decision.Allowed = transition.From == storage.TaskOperationVerifiedNotApplied && transition.ReviewRequired
+	case storage.TaskOperationAcceptedFailure:
+		decision.Allowed = transition.From == storage.TaskOperationFailed && transition.NotStarted &&
+			transition.ConflictVersion != "" && transition.ConflictVersion != "unverified" && !transition.AcceptedFailure && !transition.Superseded
+		decision.AcceptFailure = decision.Allowed
+	case storage.TaskOperationSuperseded:
+		// 技术替代由模型证据或系统自动结算完成，用户入口不裁决普通失败。
+		decision.Allowed = false
 	}
 	decision.ResumeTask = decision.Allowed && !transition.UnknownEffect && transition.TaskStopReason != storage.RunStopScopeChanged
 	return decision

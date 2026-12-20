@@ -167,11 +167,20 @@ export function ListConversations(): $CancellablePromise<$models.ConversationDTO
 }
 
 /**
+ * ListFullAccessSessions 返回当前进程内仍有效的会话授权。
+ */
+export function ListFullAccessSessions(conversationID: string): $CancellablePromise<$models.FullAccessSessionDTO[]> {
+    return $Call.ByID(3274999314, conversationID).then(($result: any) => {
+        return $$createType19($result);
+    });
+}
+
+/**
  * ListMessages 返回会话的全部消息（含片段）。
  */
 export function ListMessages(conversationID: string): $CancellablePromise<$models.MessageDTO[]> {
     return $Call.ByID(1647682700, conversationID).then(($result: any) => {
-        return $$createType19($result);
+        return $$createType21($result);
     });
 }
 
@@ -180,8 +189,15 @@ export function ListMessages(conversationID: string): $CancellablePromise<$model
  */
 export function PrepareFullAccess(input: $models.FullAccessInput): $CancellablePromise<$models.FullAccessPreviewDTO | null> {
     return $Call.ByID(3981157376, input).then(($result: any) => {
-        return $$createType21($result);
+        return $$createType23($result);
     });
+}
+
+/**
+ * RecheckFullAccessSessions 在配置或工具注册变化后立即复核活跃会话授权。
+ */
+export function RecheckFullAccessSessions(): $CancellablePromise<void> {
+    return $Call.ByID(622168261);
 }
 
 /**
@@ -233,6 +249,13 @@ export function RevokeFullAccess(runID: string): $CancellablePromise<void> {
 }
 
 /**
+ * RevokeFullAccessSession 先使进程内授权失效，再取消在途资源并保存历史回执。
+ */
+export function RevokeFullAccessSession(conversationID: string, sessionID: string): $CancellablePromise<void> {
+    return $Call.ByID(2467861111, conversationID, sessionID);
+}
+
+/**
  * SendMessage 发送用户消息并触发流式生成。
  * 同步返回消息 ID，后续流式事件通过 chat:event 推送。
  * 未指定审批档位时沿用所选预设的默认审批规则。
@@ -262,6 +285,15 @@ export function SendWithAttachments($in: $models.AttachmentMessageInput): $Cance
 }
 
 /**
+ * SendWithFullAccessSession 显式复用当前进程内的会话授权；普通发送接口不会按会话 ID 自动提权。
+ */
+export function SendWithFullAccessSession(input: $models.FullAccessSessionInput): $CancellablePromise<$models.SendResult | null> {
+    return $Call.ByID(2047357603, input).then(($result: any) => {
+        return $$createType1($result);
+    });
+}
+
+/**
  * SetConversationPinned 置顶/取消置顶。
  */
 export function SetConversationPinned(id: string, pinned: boolean): $CancellablePromise<void> {
@@ -280,7 +312,7 @@ export function SetConversationPreset(conversationID: string, presetID: string):
  */
 export function StageAttachment(conversationID: string, name: string, encoded: string): $CancellablePromise<storage$0.AttachmentInfo> {
     return $Call.ByID(950920163, conversationID, name, encoded).then(($result: any) => {
-        return $$createType22($result);
+        return $$createType24($result);
     });
 }
 
@@ -303,8 +335,10 @@ const $$createType14 = $models.ContextEntryPageDTO.createFrom;
 const $$createType15 = $Create.Nullable($$createType14);
 const $$createType16 = $Create.Array($$createType6);
 const $$createType17 = $Create.Array($$createType4);
-const $$createType18 = $models.MessageDTO.createFrom;
+const $$createType18 = $models.FullAccessSessionDTO.createFrom;
 const $$createType19 = $Create.Array($$createType18);
-const $$createType20 = $models.FullAccessPreviewDTO.createFrom;
-const $$createType21 = $Create.Nullable($$createType20);
-const $$createType22 = storage$0.AttachmentInfo.createFrom;
+const $$createType20 = $models.MessageDTO.createFrom;
+const $$createType21 = $Create.Array($$createType20);
+const $$createType22 = $models.FullAccessPreviewDTO.createFrom;
+const $$createType23 = $Create.Nullable($$createType22);
+const $$createType24 = storage$0.AttachmentInfo.createFrom;

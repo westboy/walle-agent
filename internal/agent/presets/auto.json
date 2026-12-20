@@ -10,7 +10,6 @@
   "tools": ["*"],
   "permissionMode": "auto",
   "skills": [],
-  "maxIterations": 1000,
   "builtin": true,
   "selectable": false,
   "order": 100

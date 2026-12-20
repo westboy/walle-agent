@@ -33,7 +33,7 @@ func TestNewAssemblesDependencies(t *testing.T) {
 		t.Fatalf("New: %v", err)
 	}
 
-	if a.Engine() == nil {
+	if a.engine == nil {
 		t.Fatal("engine not assembled")
 	}
 	if a.Bus() == nil {

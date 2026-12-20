@@ -20,7 +20,8 @@ export function useTaskContinuation(
     const selection = target.value
     if (selection?.kind !== 'task') return false
     const task = targetTask.value
-    return !task || task.revision !== selection.revision || !tasks.currentRevision(task)
+    return !task || task.revision !== selection.revision || !tasks.currentRevision(task) ||
+      !task.recovery.allowedActions.includes(selection.action)
   })
 
   function clearTarget(): void {
@@ -39,7 +40,10 @@ export function useTaskContinuation(
     await tasks.refresh(selection.conversationId)
     if (target.value !== selection) return
     const task = targetTask.value
-    if (task && task.recovery.allowedActions.includes('continue')) tasks.requestResume(task)
+    if (!task) return
+    if (task.recovery.allowedActions.includes(selection.action)) tasks.requestResume(task, selection.action)
+    else if (task.recovery.allowedActions.includes('continue')) tasks.requestResume(task, 'continue')
+    else if (task.recovery.allowedActions.includes('supplement')) tasks.requestResume(task, 'supplement')
   }
 
   return { target, targetTask, stale, clearTarget, reloadTasks, reselectTarget }

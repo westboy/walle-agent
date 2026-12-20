@@ -15,6 +15,7 @@ const (
 	RecoveryContinueWork      RecoveryKind = "continue_work"
 	RecoveryFinishResult      RecoveryKind = "finish_result"
 	RecoveryReviewOperations  RecoveryKind = "review_operations"
+	RecoveryVerifyWrite       RecoveryKind = "verify_write"
 	RecoveryRecheckWorkspace  RecoveryKind = "recheck_workspace"
 	RecoveryFixConfiguration  RecoveryKind = "fix_configuration"
 	RecoveryBindWorkspace     RecoveryKind = "bind_workspace"
@@ -64,6 +65,11 @@ type RecoveryProjection struct {
 
 // ProjectRecovery derives the only recovery actions admitted by current durable facts.
 func ProjectRecovery(task *storage.ConversationTask, items []storage.WorkItem, operations []storage.TaskOperation, lastRun *storage.Run) RecoveryProjection {
+	return ProjectRecoveryWithReview(task, items, operations, lastRun, nil)
+}
+
+// ProjectRecoveryWithReview 使用仓储加载的同一操作政策，避免恢复投影另写一套熔断条件。
+func ProjectRecoveryWithReview(task *storage.ConversationTask, items []storage.WorkItem, operations []storage.TaskOperation, lastRun *storage.Run, review *storage.TaskOperationReviewDecision) RecoveryProjection {
 	progress := RecoveryProgress{Total: len(items)}
 	for _, item := range items {
 		if item.NeedsReview {
@@ -157,15 +163,30 @@ func ProjectRecovery(task *storage.ConversationTask, items []storage.WorkItem, o
 		projection.AllowedActions = []TaskAction{TaskActionOpenSettings, TaskActionSupplement, TaskActionViewRun, TaskActionEnd}
 		return projection
 	}
+	if review != nil && review.CircuitBreaker != "" {
+		projection.Kind = RecoveryInspectFailure
+		projection.PrimaryAction = TaskActionViewRun
+		projection.ReasonCode = string(review.CircuitBreaker)
+		projection.AllowedActions = []TaskAction{TaskActionViewRun, TaskActionEnd}
+		if review.AllowSupplement {
+			projection.SecondaryActions = []TaskAction{TaskActionSupplement}
+			projection.AllowedActions = []TaskAction{TaskActionViewRun, TaskActionSupplement, TaskActionEnd}
+		}
+		return projection
+	}
 	for _, op := range operations {
 		if needsWriteDecision(op) {
-			projection.Kind = RecoveryReviewOperations
-			projection.PrimaryAction = TaskActionReview
-			projection.ReasonCode = "write_rejected"
 			if op.ConflictVersion != "" {
+				projection.Kind = RecoveryReviewOperations
+				projection.PrimaryAction = TaskActionReview
 				projection.ReasonCode = string(storage.RunFailureWriteConflict)
+				projection.AllowedActions = []TaskAction{TaskActionReview, TaskActionViewRun, TaskActionEnd}
+				return projection
 			}
-			projection.AllowedActions = []TaskAction{TaskActionReview, TaskActionViewRun, TaskActionEnd}
+			projection.Kind = RecoveryVerifyWrite
+			projection.PrimaryAction = TaskActionContinue
+			projection.ReasonCode = "write_rejected"
+			projection.AllowedActions = []TaskAction{TaskActionContinue, TaskActionSupplement, TaskActionViewRun, TaskActionEnd}
 			return projection
 		}
 	}
@@ -184,6 +205,16 @@ func ProjectRecovery(task *storage.ConversationTask, items []storage.WorkItem, o
 		projection.PrimaryAction = TaskActionOpenSettings
 		projection.AllowedActions = []TaskAction{TaskActionOpenSettings, TaskActionViewRun, TaskActionEnd}
 		return projection
+	case storage.RunFailureInternal, storage.RunFailureUsagePersistence, storage.RunFailureToolBatchFailed, storage.RunFailureOperationEvidence,
+		storage.RunFailureWriteRejectedRepeated, storage.RunFailureOperationFailedRepeated:
+		projection.Kind = RecoveryInspectFailure
+		projection.PrimaryAction = TaskActionViewRun
+		projection.AllowedActions = []TaskAction{TaskActionViewRun, TaskActionEnd}
+		if !hasPossibleSideEffects(operations) {
+			projection.SecondaryActions = []TaskAction{TaskActionSupplement}
+			projection.AllowedActions = []TaskAction{TaskActionViewRun, TaskActionSupplement, TaskActionEnd}
+		}
+		return projection
 	}
 	if progress.Completed == progress.Total && progress.Total > 0 {
 		projection.Kind = RecoveryFinishResult
@@ -191,15 +222,6 @@ func ProjectRecovery(task *storage.ConversationTask, items []storage.WorkItem, o
 		switch storage.RunFailureCode(projection.ReasonCode) {
 		case storage.RunFailureProviderRateLimit, storage.RunFailureProviderTimeout, storage.RunFailureProviderNetwork, storage.RunFailureProviderServer:
 			projection.Kind = RecoveryRetryLater
-		case storage.RunFailureInternal, storage.RunFailureUsagePersistence, storage.RunFailureToolBatchFailed, storage.RunFailureOperationEvidence:
-			projection.Kind = RecoveryInspectFailure
-			projection.PrimaryAction = TaskActionViewRun
-			projection.AllowedActions = []TaskAction{TaskActionViewRun, TaskActionEnd}
-			if !hasPossibleSideEffects(operations) {
-				projection.SecondaryActions = []TaskAction{TaskActionSupplement}
-				projection.AllowedActions = []TaskAction{TaskActionViewRun, TaskActionSupplement, TaskActionEnd}
-			}
-			return projection
 		default:
 			projection.Kind = RecoveryContinueWork
 		}
@@ -212,8 +234,14 @@ func ProjectRecovery(task *storage.ConversationTask, items []storage.WorkItem, o
 
 func hasPossibleSideEffects(operations []storage.TaskOperation) bool {
 	for _, operation := range operations {
-		if !operation.NotStarted {
-			return true
+		if operation.Superseded || operation.AcceptedFailure {
+			continue
+		}
+		switch operation.Status {
+		case storage.TaskOperationFailed, storage.TaskOperationUnknown:
+			if !operation.NotStarted {
+				return true
+			}
 		}
 	}
 	return false
@@ -223,10 +251,19 @@ func needsWriteDecision(op storage.TaskOperation) bool {
 	return op.ToolName == "file_write" && op.Status == storage.TaskOperationFailed && op.NotStarted && !op.AcceptedFailure && !op.Superseded
 }
 
+// IsUnsettledWriteRejection 仅标记可由模型核对后继续的普通写前拒绝。
+// 写冲突和高风险未知使用专项人工决策，不能混入该谓词。
+func IsUnsettledWriteRejection(op storage.TaskOperation) bool {
+	return needsWriteDecision(op) && op.ConflictVersion == ""
+}
+
 // OperationResolutions 为每条待处理操作计算允许用户提交的决定。
 func OperationResolutions(op storage.TaskOperation) []string {
 	if op.Status == storage.TaskOperationUnknown && storage.TaskOperationRequiresReview(op) {
 		return []string{string(storage.TaskOperationVerifiedApplied), string(storage.TaskOperationVerifiedNotApplied), string(storage.TaskOperationRetryAuthorized)}
+	}
+	if op.Status == storage.TaskOperationVerifiedNotApplied && op.ReviewRequired {
+		return []string{string(storage.TaskOperationRetryAuthorized), string(storage.TaskOperationNoRetryRequired)}
 	}
 	if !needsWriteDecision(op) {
 		return nil
@@ -234,7 +271,10 @@ func OperationResolutions(op storage.TaskOperation) []string {
 	if op.ConflictVersion == "unverified" {
 		return []string{string(storage.TaskOperationAcceptedFailure)}
 	}
-	return []string{string(storage.TaskOperationAcceptedFailure), string(storage.TaskOperationRetryAuthorized)}
+	if op.ConflictVersion != "" {
+		return []string{string(storage.TaskOperationAcceptedFailure), string(storage.TaskOperationRetryAuthorized)}
+	}
+	return nil
 }
 
 func hasReviewRequiredUnknown(operations []storage.TaskOperation) bool {
@@ -264,6 +304,10 @@ func emptySuccessfulTaskSettled(task *storage.ConversationTask, total int, opera
 		switch operation.Status {
 		case storage.TaskOperationRetryAuthorized, storage.TaskOperationVerifiedNotApplied:
 			return false
+		case storage.TaskOperationFailed:
+			if !operation.AcceptedFailure && !operation.Superseded {
+				return false
+			}
 		case storage.TaskOperationPending, storage.TaskOperationUnknown:
 			if storage.TaskOperationRequiresReview(operation) {
 				return false

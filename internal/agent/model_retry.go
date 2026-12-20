@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"time"
 
 	"walle-agent/internal/events"
@@ -20,18 +21,24 @@ import (
 const (
 	modelMaxRetries     = 2
 	modelRetryBaseDelay = 250 * time.Millisecond
+	maxModelRetryDelay  = 30 * time.Second
 )
 
 func (e *Engine) modelRetryConfig(finish context.Context, messageID string, publish func(events.EventType, any), logger *zap.Logger) *adk.ModelRetryConfig {
 	return &adk.ModelRetryConfig{
 		MaxRetries: modelMaxRetries,
 		ShouldRetry: func(ctx context.Context, retryCtx *adk.RetryContext) *adk.RetryDecision {
+			retryAfter := provider.RetryMetadataFromContext(ctx).TakeRetryAfter()
 			if !shouldRetryModelCall(ctx, retryCtx) || retryCtx.RetryAttempt > modelMaxRetries {
 				return nil
 			}
 			classified := provider.ClassifyError(retryCtx.Err)
 			var typed *provider.ClassifiedError
 			if !errors.As(classified, &typed) {
+				return nil
+			}
+			delay, ok := modelRetryDelay(retryCtx.RetryAttempt, retryAfter)
+			if !ok {
 				return nil
 			}
 			payload := events.ModelRetryPayload{
@@ -49,10 +56,10 @@ func (e *Engine) modelRetryConfig(finish context.Context, messageID string, publ
 			}
 			logger.Warn("model.retry", zap.Int("attempt", payload.Attempt), zap.String("failure_code", payload.Code))
 			publish(events.EventModelRetry, payload)
-			return &adk.RetryDecision{Retry: true, Backoff: modelRetryBackoff(retryCtx.RetryAttempt)}
+			return &adk.RetryDecision{Retry: true, Backoff: delay}
 		},
 		BackoffFunc: func(_ context.Context, attempt int) time.Duration {
-			return modelRetryBackoff(attempt)
+			return addRetryJitter(modelRetryBackoff(attempt))
 		},
 	}
 }
@@ -83,4 +90,22 @@ func modelRetryBackoff(attempt int) time.Duration {
 		attempt = 3
 	}
 	return time.Duration(1<<(attempt-1)) * modelRetryBaseDelay
+}
+
+func modelRetryDelay(attempt int, retryAfter time.Duration) (time.Duration, bool) {
+	delay := modelRetryBackoff(attempt)
+	if retryAfter > delay {
+		delay = retryAfter
+	}
+	if delay > maxModelRetryDelay {
+		return 0, false
+	}
+	return addRetryJitter(delay), true
+}
+
+func addRetryJitter(delay time.Duration) time.Duration {
+	if delay <= 0 {
+		return 0
+	}
+	return delay + time.Duration(rand.Int64N(int64(delay/2)+1))
 }

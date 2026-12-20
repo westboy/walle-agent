@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ConversationTaskDTO } from '@/api'
 
 const mocks = vi.hoisted(() => ({
@@ -11,6 +11,8 @@ const mocks = vi.hoisted(() => ({
   refresh: vi.fn(),
   clearStarting: vi.fn(),
   requestId: vi.fn(),
+  requestResume: vi.fn(),
+  end: vi.fn(),
 }))
 
 vi.mock('@/stores/conversation', () => ({
@@ -27,6 +29,8 @@ vi.mock('@/stores/conversationTasks', () => ({
     refresh: mocks.refresh,
     clearStarting: mocks.clearStarting,
     requestId: mocks.requestId,
+    requestResume: mocks.requestResume,
+    end: mocks.end,
   }),
 }))
 vi.mock('@/stores/project', () => ({
@@ -84,5 +88,61 @@ describe('task workspace binding action', () => {
     mocks.chooseAndBind.mockResolvedValue(null)
     await actions().execute('bind_workspace', task())
     expect(mocks.continueTask).not.toHaveBeenCalled()
+  })
+})
+
+describe('task end action', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mocks.end.mockResolvedValue(undefined)
+  })
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('confirms once and submits the current revision', async () => {
+    const confirm = vi.fn(() => true)
+    vi.stubGlobal('window', { confirm })
+    const current = task()
+    await actions().execute('end', current)
+    expect(confirm).toHaveBeenCalledTimes(1)
+    expect(mocks.end).toHaveBeenCalledTimes(1)
+    expect(mocks.end).toHaveBeenCalledWith(current)
+  })
+
+  it('does not submit when confirmation is cancelled', async () => {
+    vi.stubGlobal('window', { confirm: vi.fn(() => false) })
+    await actions().execute('end', task())
+    expect(mocks.end).not.toHaveBeenCalled()
+  })
+})
+
+describe('task supplement action', () => {
+  it('keeps supplement as the explicit resume action', async () => {
+    vi.clearAllMocks()
+    const current = task()
+    current.recovery.allowedActions = ['view_run', 'supplement', 'end']
+    await actions().execute('supplement', current)
+    expect(mocks.requestResume).toHaveBeenCalledWith(current, 'supplement')
+  })
+})
+
+describe('task end action concurrency', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    vi.stubGlobal('window', { confirm: vi.fn(() => true) })
+  })
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('does not submit twice while the first end request is still pending', async () => {
+    let finish: (() => void) | undefined
+    mocks.end.mockReturnValue(new Promise<void>(resolve => { finish = resolve }))
+    const handler = actions()
+    const current = task()
+    const first = handler.execute('end', current)
+    const second = handler.execute('end', current)
+    expect(window.confirm).toHaveBeenCalledTimes(1)
+    expect(mocks.end).toHaveBeenCalledTimes(1)
+    finish?.()
+    await Promise.all([first, second])
+    expect(mocks.end).toHaveBeenCalledTimes(1)
   })
 })

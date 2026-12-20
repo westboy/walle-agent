@@ -107,9 +107,6 @@ func validatePresetManifest(preset Preset) error {
 	if preset.PermissionMode == "" {
 		return fmt.Errorf("permissionMode is required")
 	}
-	if preset.MaxIterations < 1 || preset.MaxIterations > 1000 {
-		return fmt.Errorf("maxIterations must be between 1 and 1000")
-	}
 	if preset.Selectable && strings.TrimSpace(preset.Description) == "" {
 		return fmt.Errorf("selectable presets require a description")
 	}

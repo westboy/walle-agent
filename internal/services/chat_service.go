@@ -63,19 +63,26 @@ type (
 
 // ChatService 会话与对话 API（T5）。
 type ChatService struct {
-	engine            *agent.Engine
-	convRepo          *storage.ConversationRepo
-	msgRepo           *storage.MessageRepo
-	resolver          *workspace.Resolver
-	planRepo          *storage.PlanRepo
-	lifecycle         *lifecycle.Manager
-	fullAccess        *fullAccessState
-	taskRepo          *storage.ConversationTaskRepo
-	runRepo           *storage.RunRepo
-	taskBus           *eventbus.Bus
-	usageRepo         *storage.UsageRepo
-	models            observabilityModelCatalog
-	autoContinueTasks bool
+	engine        *agent.Engine
+	convRepo      *storage.ConversationRepo
+	msgRepo       *storage.MessageRepo
+	resolver      *workspace.Resolver
+	planRepo      *storage.PlanRepo
+	lifecycle     *lifecycle.Manager
+	fullAccess    *fullAccessState
+	taskRepo      *storage.ConversationTaskRepo
+	runRepo       *storage.RunRepo
+	taskBus       *eventbus.Bus
+	usageRepo     *storage.UsageRepo
+	models        observabilityModelCatalog
+	desktopRunner *agent.DesktopChatRunner
+}
+
+// ConfigureDesktopChatRunner 仅由应用装配入口注入受信桌面执行能力。
+func ConfigureDesktopChatRunner(chat *ChatService, runner *agent.DesktopChatRunner) {
+	if chat != nil {
+		chat.desktopRunner = runner
+	}
 }
 
 // NewChatService 创建 ChatService。
@@ -84,12 +91,12 @@ func NewChatService(engine *agent.Engine, convRepo *storage.ConversationRepo, ms
 	if len(resolvers) > 0 {
 		resolver = resolvers[0]
 	}
-	return &ChatService{engine: engine, convRepo: convRepo, msgRepo: msgRepo, resolver: resolver, autoContinueTasks: true}
+	return &ChatService{engine: engine, convRepo: convRepo, msgRepo: msgRepo, resolver: resolver}
 }
 
 // NewChatServiceWithPlanGuard 创建带未结束计划保护的聊天服务。
 func NewChatServiceWithPlanGuard(engine *agent.Engine, convRepo *storage.ConversationRepo, msgRepo *storage.MessageRepo, resolver *workspace.Resolver, planRepo *storage.PlanRepo, managers ...*lifecycle.Manager) *ChatService {
-	service := &ChatService{engine: engine, convRepo: convRepo, msgRepo: msgRepo, resolver: resolver, planRepo: planRepo, autoContinueTasks: true}
+	service := &ChatService{engine: engine, convRepo: convRepo, msgRepo: msgRepo, resolver: resolver, planRepo: planRepo}
 	if len(managers) > 0 {
 		service.lifecycle = managers[0]
 	}
@@ -232,9 +239,7 @@ func (s *ChatService) DeleteConversation(id string) error {
 	}
 	defer op.Done()
 	if access := s.fullAccess; access != nil {
-		access.mu.Lock()
-		defer access.mu.Unlock()
-		if err := access.stopMatching(nil, func(run FullAccessRunDTO) bool { return run.ConversationID == id }, "cancelled"); err != nil {
+		if err := access.stopMatching(nil, func(run FullAccessRunDTO) bool { return run.ConversationID == id }, "conversation_deleted"); err != nil {
 			return err
 		}
 	}
@@ -299,6 +304,11 @@ func (s *ChatService) SendMessage(conversationID, content, modelRef, presetID, r
 
 // SendMessageWithApproval 为本轮对话选择审批档位，不修改会话或预设的默认值。
 func (s *ChatService) SendMessageWithApproval(conversationID, content, modelRef, presetID, reasoningEffort, approvalMode string) (*SendResult, error) {
+	if approvalMode != "" && s.fullAccess != nil {
+		if err := s.fullAccess.stopMatching(nil, func(run FullAccessRunDTO) bool { return run.ConversationID == conversationID }, "permission_mode_changed"); err != nil {
+			return nil, err
+		}
+	}
 	return s.sendMessage(conversationID, content, modelRef, presetID, reasoningEffort, tools.PermissionMode(approvalMode), nil)
 }
 
@@ -315,8 +325,8 @@ func (s *ChatService) sendMessage(conversationID, content, modelRef, presetID, r
 		return nil, err
 	}
 	// 准入 Operation 仅覆盖本次调用；Run 由 Engine 的生命周期独立取消。
-	userMsg, assistantMsg, _, err := s.engine.RunWithOptions(context.WithoutCancel(op.Context), conversationID, content, modelRef, presetID, agent.RunOptions{
-		ReasoningEffort: reasoningEffort, ApprovalMode: approvalMode, TaskAutoContinue: s.autoContinueTasks, AllowTitleSummary: true,
+	userMsg, assistantMsg, _, err := s.runDesktop(context.WithoutCancel(op.Context), conversationID, content, modelRef, presetID, agent.RunOptions{
+		ReasoningEffort: reasoningEffort, ApprovalMode: approvalMode, AllowTitleSummary: true,
 		AttachmentIDs: attachmentIDs,
 	})
 	if err != nil {
@@ -328,6 +338,13 @@ func (s *ChatService) sendMessage(conversationID, content, modelRef, presetID, r
 		AssistantMessageID: assistantMsg.ID,
 		RunID:              assistantMsg.RunID,
 	}, nil
+}
+
+func (s *ChatService) runDesktop(ctx context.Context, conversationID, content, modelRef, presetID string, options agent.RunOptions) (*storage.Message, *storage.Message, <-chan agent.RunResult, error) {
+	if s.desktopRunner != nil {
+		return s.desktopRunner.Run(ctx, conversationID, content, modelRef, presetID, options)
+	}
+	return s.engine.RunWithOptions(ctx, conversationID, content, modelRef, presetID, options)
 }
 
 // CancelRun 取消一次生成。

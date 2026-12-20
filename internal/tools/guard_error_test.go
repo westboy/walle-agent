@@ -39,6 +39,7 @@ func TestGuardedToolErrorPolicy(t *testing.T) {
 		{name: "只读普通错误返回工具结果", effect: EffectNone, err: errors.New("missing file")},
 		{name: "只读取消仍然停止", effect: EffectNone, err: context.Canceled, wantErr: context.Canceled},
 		{name: "副作用普通错误仍然停止", effect: EffectOpaque, err: errTestToolFailed, wantErr: errTestToolFailed},
+		{name: "Opaque 参数错误返回工具结果", effect: EffectOpaque, err: ErrToolInput},
 		{name: "未知副作用仍然停止", effect: EffectReported, err: ErrOperationOutcome, wantErr: ErrOperationOutcome},
 		{name: "可信写前拒绝返回工具结果", effect: EffectReported, err: ErrToolRejected, report: true},
 		{name: "Opaque 写前拒绝仍然停止", effect: EffectOpaque, err: ErrToolRejected, report: true, wantErr: ErrToolRejected},

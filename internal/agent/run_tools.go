@@ -149,9 +149,13 @@ func (e *Engine) configureRunContext(ctx context.Context, run *runTools, convers
 		run.context.ApprovalWaiting = tools.NewApprovalWaitState(ctx, func(waitCtx context.Context, waiting bool) error {
 			return e.workTasks.SetApprovalWaiting(waitCtx, conversationID, runID, waiting)
 		})
+		run.context.CheckOperationCircuit = func(callCtx context.Context, operationKey string) (string, bool) {
+			return e.checkOperationCircuit(callCtx, conversationID, runID, operationKey)
+		}
 	}
 	if options.fullAccess != nil {
 		run.context.FullAccess = options.fullAccess.grant
+		run.context.ValidateFullAccessSession = options.ValidateWorkspace
 		run.context.MarkFullAccessUnverified = func(callCtx context.Context) error {
 			return e.runRepo.MarkFullAccessUnverified(callCtx, runID)
 		}

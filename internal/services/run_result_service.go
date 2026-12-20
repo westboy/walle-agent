@@ -74,11 +74,12 @@ type RunFileDTO struct {
 // RunFullAccessDTO exposes approved scope and outcome without diagnostic credentials or parameters.
 type RunFullAccessDTO struct {
 	ID          string     `json:"id"`
+	SessionID   string     `json:"sessionId,omitempty"`
 	State       string     `json:"state"`
 	Reason      string     `json:"reason"`
 	Outcome     string     `json:"outcome"`
 	ConfirmedAt time.Time  `json:"confirmedAt"`
-	ExpiresAt   time.Time  `json:"expiresAt"`
+	ExpiresAt   *time.Time `json:"expiresAt,omitempty"`
 	RevokedAt   *time.Time `json:"revokedAt,omitempty"`
 	FinishedAt  *time.Time `json:"finishedAt,omitempty"`
 	Revision    int64      `json:"revision"`
@@ -345,7 +346,7 @@ func (s *RunResultService) GetRunDetail(conversationID, runID string) (*RunDetai
 			return nil, fmt.Errorf("读取完全访问回执: %w", err)
 		}
 		dto.FullAccess = &RunFullAccessDTO{
-			ID: receipt.ID, State: receipt.State, Reason: receipt.Reason, Outcome: receipt.Outcome,
+			ID: receipt.ID, SessionID: receipt.SessionID, State: receipt.State, Reason: receipt.Reason, Outcome: receipt.Outcome,
 			ConfirmedAt: receipt.ConfirmedAt, ExpiresAt: receipt.ExpiresAt, RevokedAt: receipt.RevokedAt,
 			FinishedAt: receipt.FinishedAt, Revision: receipt.Revision,
 			ModelRef: evidence.ModelRef, Endpoint: evidence.Endpoint, PresetID: evidence.PresetID, Tools: evidence.Tools,

@@ -35,13 +35,14 @@ type TaskFileEvidence struct {
 
 // TaskCompletionInput is the explicit completion candidate produced inside an admitted Run.
 type TaskCompletionInput struct {
-	Summary                string
-	Evidence               string
-	SupersededOperationIDs []string
-	CorrectedOperations    []TaskOperationCorrection
-	RequestID              string
-	ExpectedRevision       int64
-	Files                  []TaskFileEvidence
+	Summary                     string
+	Evidence                    string
+	SupersededOperationIDs      []string
+	CorrectedOperations         []TaskOperationCorrection
+	AcceptedFailureOperationIDs []string
+	RequestID                   string
+	ExpectedRevision            int64
+	Files                       []TaskFileEvidence
 }
 
 // TaskCompletion is durable evidence that the model explicitly declared the task complete.
@@ -64,7 +65,7 @@ func (r *WorkItemRepo) RecordCompletion(ctx context.Context, conversationID, run
 	evidence := strings.TrimSpace(input.Evidence)
 	requestID := strings.TrimSpace(input.RequestID)
 	if summary == "" || !validTaskEvidence(summary, 2000) || !validTaskEvidence(evidence, 4000) ||
-		requestID == "" || !validTaskEvidence(requestID, 256) || len(input.CorrectedOperations) > 100 {
+		requestID == "" || !validTaskEvidence(requestID, 256) || len(input.CorrectedOperations) > 100 || len(input.AcceptedFailureOperationIDs) > 100 {
 		return nil, ErrTaskConflict
 	}
 	input.Summary, input.Evidence, input.RequestID = summary, evidence, requestID
@@ -123,19 +124,19 @@ func (r *WorkItemRepo) RecordCompletion(ctx context.Context, conversationID, run
 		return nil, err
 	}
 	now := time.Now().UTC()
-	if len(input.SupersededOperationIDs) != 0 || len(input.CorrectedOperations) != 0 {
+	if len(input.SupersededOperationIDs) != 0 || len(input.CorrectedOperations) != 0 || len(input.AcceptedFailureOperationIDs) != 0 {
 		if evidence == "" || task.Source != ConversationTaskSourceChat && task.Source != ConversationTaskSourceLegacy {
 			return nil, fmt.Errorf("需要在 evidence 中说明本次普通任务的替代操作和验证结果: %w", ErrTaskConflict)
 		}
 	}
-	settled := make(map[string]bool, len(input.SupersededOperationIDs)+len(input.CorrectedOperations))
+	settled := make(map[string]bool, len(input.SupersededOperationIDs)+len(input.CorrectedOperations)+len(input.AcceptedFailureOperationIDs))
 	for _, id := range input.SupersededOperationIDs {
 		id = strings.TrimSpace(id)
 		if id == "" || settled[id] {
 			return nil, ErrTaskConflict
 		}
 		settled[id] = true
-		if err := supersedeFailedOperation(ctx, tx, task, runID, id, evidence, now); err != nil {
+		if err := supersedeFailedOperation(ctx, tx, r.taskPolicy, task, runID, id, evidence, now); err != nil {
 			return nil, err
 		}
 	}
@@ -151,11 +152,21 @@ func (r *WorkItemRepo) RecordCompletion(ctx context.Context, conversationID, run
 		if !ok || !proof.ConfirmedTarget || proof.ResultRevision != correction.ReplacementResultRevision {
 			return nil, fmt.Errorf("%w。替代目标缺少当前工作项的交付证据", ErrTaskConflict)
 		}
-		if err := correctFailedOperation(ctx, tx, task, runID, correction, proof, evidence, now); err != nil {
+		if err := correctFailedOperation(ctx, tx, r.taskPolicy, task, runID, correction, proof, evidence, now); err != nil {
 			return nil, err
 		}
 	}
-	blocker, err := taskCompletionBlocker(ctx, tx, task)
+	for _, id := range input.AcceptedFailureOperationIDs {
+		id = strings.TrimSpace(id)
+		if id == "" || settled[id] {
+			return nil, ErrTaskConflict
+		}
+		settled[id] = true
+		if err := acceptFailedOperation(ctx, tx, r.taskPolicy, task, runID, id, evidence, now); err != nil {
+			return nil, err
+		}
+	}
+	blocker, err := taskCompletionBlocker(ctx, tx, r.taskPolicy, task)
 	if err != nil {
 		return nil, err
 	}
@@ -238,16 +249,22 @@ func taskCompletionRequestDigest(input TaskCompletionInput) (string, error) {
 		}
 		return corrections[i].ReplacementResultRevision < corrections[j].ReplacementResultRevision
 	})
+	accepted := append([]string(nil), input.AcceptedFailureOperationIDs...)
+	for i := range accepted {
+		accepted[i] = strings.TrimSpace(accepted[i])
+	}
+	sort.Strings(accepted)
 	files := append([]TaskFileEvidence(nil), input.Files...)
 	sort.Slice(files, func(i, j int) bool { return files[i].OperationID < files[j].OperationID })
 	payload, err := json.Marshal(struct {
-		Summary                string
-		Evidence               string
-		SupersededOperationIDs []string
-		CorrectedOperations    []TaskOperationCorrection
-		ExpectedRevision       int64
-		Files                  []TaskFileEvidence
-	}{input.Summary, input.Evidence, superseded, corrections, input.ExpectedRevision, files})
+		Summary                     string
+		Evidence                    string
+		SupersededOperationIDs      []string
+		CorrectedOperations         []TaskOperationCorrection
+		AcceptedFailureOperationIDs []string
+		ExpectedRevision            int64
+		Files                       []TaskFileEvidence
+	}{input.Summary, input.Evidence, superseded, corrections, accepted, input.ExpectedRevision, files})
 	if err != nil {
 		return "", err
 	}
@@ -255,8 +272,66 @@ func taskCompletionRequestDigest(input TaskCompletionInput) (string, error) {
 	return hex.EncodeToString(sum[:]), nil
 }
 
+func validateExplicitSettlementPolicy(ctx context.Context, tx *sql.Tx, policy TaskPolicy, task *ConversationTask, request TaskSettlementRequest) error {
+	if policy.Settlement == nil {
+		return ErrTaskPolicyRequired
+	}
+	facts, err := loadTaskSettlementFacts(ctx, tx, task, request)
+	if err != nil {
+		return err
+	}
+	if decision := policy.Settlement(facts); !decision.Allowed {
+		return fmt.Errorf("%w。操作结算证据不足或与当前任务归属不一致", ErrTaskConflict)
+	}
+	return nil
+}
+
+// acceptFailedOperation 仅允许模型接受可证明未执行的 file_write 写前拒绝，并保留原失败回执。
+func acceptFailedOperation(ctx context.Context, tx *sql.Tx, policy TaskPolicy, task *ConversationTask, runID, id, evidence string, now time.Time) error {
+	if policy.Settlement == nil {
+		return ErrTaskPolicyRequired
+	}
+	facts, err := loadTaskSettlementFacts(ctx, tx, task, TaskSettlementRequest{Kind: TaskSettlementAcceptFailure, RejectedOperationID: id})
+	if err != nil {
+		return err
+	}
+	decision := policy.Settlement(facts)
+	if !decision.Allowed {
+		return fmt.Errorf("%w。只能接受可证明未执行且不在写冲突范围内的 file_write 写前拒绝", ErrTaskConflict)
+	}
+	result, err := tx.ExecContext(ctx, `UPDATE conversation_task_operations SET accepted_failure=1,updated_at=? WHERE id=? AND task_id=? AND accepted_failure=0 AND superseded=0`, now, id, task.ID)
+	if err != nil {
+		return err
+	}
+	if n, err := result.RowsAffected(); err != nil {
+		return err
+	} else if n != 1 {
+		return ErrTaskConflict
+	}
+	if err := bumpTaskRevision(ctx, tx, task, now); err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO conversation_task_operation_resolutions
+		(operation_id,task_revision,decision,evidence,run_id,attempt_id,created_at) VALUES (?,?,?,?,?,?,?)`,
+		id, task.Revision, TaskOperationAcceptedFailure, "TaskComplete: "+evidence, runID, "", now)
+	return err
+}
+
 // 只结算明确指定且已有后续成功回执的失败操作。保留原始回执，随完成证据一起提交或回滚。
-func supersedeFailedOperation(ctx context.Context, tx *sql.Tx, task *ConversationTask, runID, id, evidence string, now time.Time) error {
+func supersedeFailedOperation(ctx context.Context, tx *sql.Tx, policy TaskPolicy, task *ConversationTask, runID, id, evidence string, now time.Time) error {
+	var autoSettled bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM conversation_task_operation_supersessions s
+		JOIN conversation_task_operations rejected ON rejected.id=s.rejected_operation_id
+		JOIN conversation_task_operations replacement ON replacement.id=s.replacement_operation_id
+		WHERE s.rejected_operation_id=? AND rejected.task_id=? AND rejected.superseded=1 AND rejected.accepted_failure=0
+		AND rejected.work_item_id<>'' AND rejected.target_path<>'' AND replacement.task_id=rejected.task_id
+		AND replacement.status='succeeded' AND replacement.work_item_id=rejected.work_item_id
+		AND replacement.target_path=rejected.target_path)`, id, task.ID).Scan(&autoSettled); err != nil {
+		return err
+	}
+	if autoSettled {
+		return nil
+	}
 	var fileWrite bool
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM conversation_task_operations
 		WHERE id=? AND task_id=? AND tool_name='file_write' AND status='failed' AND not_started=1 AND target_path<>''
@@ -276,6 +351,9 @@ func supersedeFailedOperation(ctx context.Context, tx *sql.Tx, task *Conversatio
 		return err
 	}
 	if fileWrite {
+		if err := validateExplicitSettlementPolicy(ctx, tx, policy, task, TaskSettlementRequest{Kind: TaskSettlementExplicitSupersede, RejectedOperationID: id}); err != nil {
+			return err
+		}
 		res, err := tx.ExecContext(ctx, `UPDATE conversation_task_operations SET superseded=1,updated_at=?
 			WHERE id=? AND task_id=? AND tool_name='file_write' AND status='failed' AND not_started=1`, now, id, task.ID)
 		if err != nil {
@@ -291,6 +369,9 @@ func supersedeFailedOperation(ctx context.Context, tx *sql.Tx, task *Conversatio
 		_, err = tx.ExecContext(ctx, `INSERT INTO conversation_task_operation_resolutions
 			(operation_id,task_revision,decision,evidence,run_id,attempt_id,created_at) VALUES (?,?,?,?,?,?,?)`,
 			id, task.Revision+1, TaskOperationSuperseded, "TaskComplete: "+evidence, runID, "", now)
+		return err
+	}
+	if err := validateExplicitSettlementPolicy(ctx, tx, policy, task, TaskSettlementRequest{Kind: TaskSettlementExplicitSupersede, RejectedOperationID: id}); err != nil {
 		return err
 	}
 	res, err := tx.ExecContext(ctx, `UPDATE conversation_task_operations AS failed
@@ -314,7 +395,7 @@ func supersedeFailedOperation(ctx context.Context, tx *sql.Tx, task *Conversatio
 	return err
 }
 
-func correctFailedOperation(ctx context.Context, tx *sql.Tx, task *ConversationTask, runID string, correction TaskOperationCorrection, proof TaskFileEvidence, evidence string, now time.Time) error {
+func correctFailedOperation(ctx context.Context, tx *sql.Tx, policy TaskPolicy, task *ConversationTask, runID string, correction TaskOperationCorrection, proof TaskFileEvidence, evidence string, now time.Time) error {
 	load := func(id string) (*TaskOperation, error) {
 		return scanTaskOperation(tx.QueryRowContext(ctx, `SELECT `+taskOperationColumns+taskOperationJoin+`
 			WHERE t.conversation_id=? AND t.id=? AND o.id=?`, task.ConversationID, task.ID, id))
@@ -357,6 +438,12 @@ func correctFailedOperation(ctx context.Context, tx *sql.Tx, task *ConversationT
 	if newer {
 		return fmt.Errorf("%w。替代写入之后已有更新的目标结果，不能回退到旧回执", ErrTaskConflict)
 	}
+	if err := validateExplicitSettlementPolicy(ctx, tx, policy, task, TaskSettlementRequest{
+		Kind: TaskSettlementCorrect, RejectedOperationID: rejected.ID, RejectedResultRevision: correction.RejectedResultRevision,
+		ReplacementOperationID: replacement.ID, ReplacementResultRevision: correction.ReplacementResultRevision,
+	}); err != nil {
+		return err
+	}
 	if _, err := tx.ExecContext(ctx, `UPDATE conversation_task_operations SET superseded=1,updated_at=? WHERE id=? AND task_id=?`,
 		now, rejected.ID, task.ID); err != nil {
 		return err
@@ -365,6 +452,115 @@ func correctFailedOperation(ctx context.Context, tx *sql.Tx, task *ConversationT
 		(operation_id,task_revision,decision,evidence,run_id,attempt_id,created_at) VALUES (?,?,?,?,?,?,?)`,
 		rejected.ID, task.Revision+1, "corrected", "TaskComplete: "+evidence, runID, rejected.AttemptID, now)
 	return err
+}
+
+// settleAutomaticSupersessions 在成功回执事务内按统一政策结算同路径写前拒绝，批量只递增一次任务修订。
+func settleAutomaticSupersessions(ctx context.Context, tx *sql.Tx, policy TaskPolicy, task *ConversationTask, replacement TaskOperation, now time.Time) (bool, error) {
+	if policy.Settlement == nil {
+		return false, nil
+	}
+	facts, err := loadTaskSettlementFacts(ctx, tx, task, TaskSettlementRequest{})
+	if err != nil {
+		return false, err
+	}
+	var rejectedIDs []string
+	for _, candidate := range facts.Operations {
+		if candidate.ID == replacement.ID || candidate.ToolName != "file_write" || candidate.Status != TaskOperationFailed ||
+			candidate.AcceptedFailure || candidate.Superseded {
+			continue
+		}
+		decision := policy.Settlement(storageTaskSettlementFactsWithRequest(facts, TaskSettlementRequest{
+			Kind: TaskSettlementAutoSupersede, RejectedOperationID: candidate.ID, ReplacementOperationID: replacement.ID,
+		}))
+		if decision.Allowed {
+			rejectedIDs = append(rejectedIDs, candidate.ID)
+		}
+	}
+	if len(rejectedIDs) == 0 {
+		return false, nil
+	}
+	for _, id := range rejectedIDs {
+		result, err := tx.ExecContext(ctx, `UPDATE conversation_task_operations SET superseded=1,updated_at=? WHERE id=? AND task_id=? AND superseded=0 AND accepted_failure=0`, now, id, task.ID)
+		if err != nil {
+			return false, err
+		}
+		if n, err := result.RowsAffected(); err != nil {
+			return false, err
+		} else if n != 1 {
+			return false, ErrTaskConflict
+		}
+	}
+	if err := bumpTaskRevision(ctx, tx, task, now); err != nil {
+		return false, err
+	}
+	for _, id := range rejectedIDs {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO conversation_task_operation_resolutions
+			(operation_id,task_revision,decision,evidence,run_id,attempt_id,created_at) VALUES (?,?,?,?,?,?,?)`,
+			id, task.Revision, TaskOperationSuperseded, "auto_supersede: same_path_success", replacement.RunID, replacement.AttemptID, now); err != nil {
+			return false, err
+		}
+		var rejectedRevision int64
+		if err := tx.QueryRowContext(ctx, `SELECT MAX(task_revision) FROM conversation_task_operation_resolutions WHERE operation_id=? AND decision='failed'`, id).Scan(&rejectedRevision); err != nil {
+			return false, err
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO conversation_task_operation_supersessions
+			(rejected_operation_id,rejected_result_revision,replacement_operation_id,replacement_result_revision,task_revision,reason_code)
+			VALUES (?,?,?,?,?,?)`, id, rejectedRevision, replacement.ID, replacement.ResultRevision, task.Revision, "same_path_success"); err != nil {
+			return false, err
+		}
+	}
+	return true, nil
+}
+
+// reconcileAutomaticSupersessions 在启动恢复后按同一政策补结算历史成功，重复执行不产生新修订。
+func reconcileAutomaticSupersessions(ctx context.Context, tx *sql.Tx, policy TaskPolicy, now time.Time) error {
+	rows, err := tx.QueryContext(ctx, `SELECT o.id,o.task_id FROM conversation_task_operations o
+		JOIN conversation_tasks t ON t.id=o.task_id
+		WHERE o.tool_name='file_write' AND o.status='succeeded' AND o.evidence_stale=0
+		AND t.source IN ('chat','legacy')
+		AND EXISTS (SELECT 1 FROM conversation_task_operations f
+			WHERE f.task_id=o.task_id AND f.tool_name='file_write' AND f.status='failed'
+			AND f.not_started=1 AND f.accepted_failure=0 AND f.superseded=0 AND f.conflict_version=''
+			AND f.work_item_id<>'' AND f.work_item_id=o.work_item_id
+			AND f.target_path<>'' AND lower(f.target_path)=lower(o.target_path)
+			AND f.scope=o.scope)
+		ORDER BY (SELECT MAX(r.task_revision) FROM conversation_task_operation_resolutions r WHERE r.operation_id=o.id),o.id`)
+	if err != nil {
+		return err
+	}
+	var candidates []struct{ operationID, taskID string }
+	for rows.Next() {
+		var candidate struct{ operationID, taskID string }
+		if err := rows.Scan(&candidate.operationID, &candidate.taskID); err != nil {
+			rows.Close()
+			return err
+		}
+		candidates = append(candidates, candidate)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+	for _, candidate := range candidates {
+		task, err := queryTask(ctx, tx, `t.id=?`, candidate.taskID)
+		if err != nil {
+			return err
+		}
+		operation, err := scanTaskOperation(tx.QueryRowContext(ctx, `SELECT `+taskOperationColumns+taskOperationJoin+` WHERE o.id=?`, candidate.operationID))
+		if err != nil {
+			return err
+		}
+		if _, err := settleAutomaticSupersessions(ctx, tx, policy, task, *operation, now); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func storageTaskSettlementFactsWithRequest(facts TaskSettlementFacts, request TaskSettlementRequest) TaskSettlementFacts {
+	facts.Request = request
+	return facts
 }
 
 // GetCompletion returns the explicit completion candidate for one task and Run.

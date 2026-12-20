@@ -23,7 +23,7 @@ func setupWorkItemManager(t *testing.T, bus *eventbus.Bus) (*Manager, string) {
 	if err := convRepo.Create(context.Background(), conv); err != nil {
 		t.Fatal(err)
 	}
-	return NewManager(storage.NewWorkItemRepo(db, storage.TaskPolicy{Terminal: DecideTaskTerminal, Operation: DecideTaskOperation}), bus), conv.ID
+	return NewManager(storage.NewWorkItemRepo(db, storage.TaskPolicy{Terminal: DecideTaskTerminal, Operation: DecideTaskOperation, Settlement: DecideTaskSettlement, Review: DecideTaskOperationReview}), bus), conv.ID
 }
 
 func TestWorkItemLifecycle(t *testing.T) {
@@ -194,7 +194,7 @@ func TestWorkItemReopenKeepsIndependentUpdatesInOriginalRun(t *testing.T) {
 		if err := storage.NewConversationRepo(db).Create(ctx, conv); err != nil {
 			t.Fatal(err)
 		}
-		mgr := NewManager(storage.NewWorkItemRepo(db, storage.TaskPolicy{Terminal: DecideTaskTerminal, Operation: DecideTaskOperation}), nil)
+		mgr := NewManager(storage.NewWorkItemRepo(db, storage.TaskPolicy{Terminal: DecideTaskTerminal, Operation: DecideTaskOperation, Settlement: DecideTaskSettlement, Review: DecideTaskOperationReview}), nil)
 		item, err := mgr.Create(ctx, conv.ID, originalRun, CreateInput{Subject: "本轮任务"})
 		if err != nil {
 			t.Fatal(err)
@@ -225,7 +225,7 @@ func TestWorkItemReopenKeepsIndependentUpdatesInOriginalRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	mgr := NewManager(storage.NewWorkItemRepo(db, storage.TaskPolicy{Terminal: DecideTaskTerminal, Operation: DecideTaskOperation}), nil)
+	mgr := NewManager(storage.NewWorkItemRepo(db, storage.TaskPolicy{Terminal: DecideTaskTerminal, Operation: DecideTaskOperation, Settlement: DecideTaskSettlement, Review: DecideTaskOperationReview}), nil)
 	item, err := mgr.Get(ctx, originalRun, id)
 	if err != nil {
 		t.Fatal(err)

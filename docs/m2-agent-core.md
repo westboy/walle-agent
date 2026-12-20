@@ -167,7 +167,7 @@ streamResult := stream.consume(runner.Run(runCtx, msgs, diagnostics.callbacks().
 
 [迁移 0002](../internal/storage/migrations/0002_presets.sql) 创建兼容预设表和会话预设、目录字段。[迁移 0016](../internal/storage/migrations/0016_workspace_projects.sql) 补充项目与目录模式。
 
-内置运行模式清单：standard（全工具+balanced）、plan（只读工具+strict，旧版兼容）、creator（M4）、ptc（程序化编排）、minimal（shell+file+strict）、auto（旧版兼容）。清单经 `go:embed` 随程序发布，启动时校验 schemaVersion、稳定 ID、权限档、工具与迭代上限；数据库不再保存内置定义。
+内置运行模式清单：standard（全工具+balanced）、plan（只读工具+strict，旧版兼容）、creator（M4）、ptc（程序化编排）、minimal（shell+file+strict）、auto（旧版兼容）。清单经 `go:embed` 随程序发布，启动时校验 schemaVersion、稳定 ID、权限档与工具；普通预设不再承载迭代上限，数据库不再保存内置定义。
 
 系统提示组装顺序：预设 system_prompt → AGENTS.md（workspace）→ Skills 索引 → 记忆索引 → 工作目录信息。
 
@@ -199,7 +199,7 @@ streamResult := stream.consume(runner.Run(runCtx, msgs, diagnostics.callbacks().
 
 计划确认记录用户在实施前批准的方案版本。[Goal](m3-autonomy.md) 的验收用于核对执行结果。[M7](m7-work-items.md) 的工作项按会话任务维护，保留各次 Run 的来源与修订。
 
-[M7 会话任务与续作](m7-work-items.md) 按会话持久化清单与完成证据。Eino 通过 `MaxIterations` 限制单次执行，6 个内置预设统一为 1000 次。触及上限或连续三批工具调用及结果完全相同时保留检查点并暂停。普通任务正常收尾后，清单仍有待办、无高风险待核验项，且本轮真实更新工作项或产生实际操作记录时，按[续作策略](task-runtime-redesign.md#5-自动续作与显式继续)自动推进。可重试临时故障独立判断。全部完成但缺少有效回执时保留进度并暂停自动续作。计划仍需确认新版本，重启不会自动重放操作。
+[M7 会话任务与单 Run 推进](m7-work-items.md) 按会话持久化清单与完成证据。普通聊天的一次用户指令对应一个 Run，`MaxIterations` 退出预设并由引擎内部统一设置安全上限。触及上限、连续三批工具调用及结果完全相同时保留检查点并暂停。模型提前给出阶段回答但清单仍有待办时，只有本段产生可核实进展且无阻塞，才在同一 Run 内进入下一段；手动继续或补充指令创建新 Run。计划仍需确认新版本，重启不会自动重放操作。
 
 ### 3.7 记忆（T10）
 

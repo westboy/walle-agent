@@ -10,7 +10,7 @@
         <WindowChrome
           :can-create-conversation="configStore.hasProvider()"
           :pending-approval-count="convStore.pendingApprovals.length"
-          :has-full-access-runs="fullAccessStore.runs.length > 0"
+          :has-full-access-runs="fullAccessStore.hasActivity"
           :menu-actions="windowMenuActions"
         />
         <div class="app-content">

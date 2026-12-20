@@ -62,15 +62,30 @@ type Entry struct {
 // Registry 工具注册表。
 // Registry 工具注册表（并发安全）。
 type Registry struct {
-	mu           sync.RWMutex
-	entries      map[string]Entry
-	nextRevision uint64
+	mu                  sync.RWMutex
+	entries             map[string]Entry
+	nextRevision        uint64
+	fullAccessAuthority *FullAccessAuthority
 }
 
 // NewRegistry 创建空注册表。
 // NewRegistry 创建空注册表。
 func NewRegistry() *Registry {
 	return &Registry{entries: make(map[string]Entry)}
+}
+
+// BindFullAccessAuthority 将当前注册表绑定到唯一应用签发能力；不能跨实例替换或借用。
+func (r *Registry) BindFullAccessAuthority(authority *FullAccessAuthority) error {
+	if authority == nil {
+		return errors.New("full access authority is required")
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.fullAccessAuthority != nil && r.fullAccessAuthority != authority {
+		return errors.New("full access authority already bound")
+	}
+	r.fullAccessAuthority = authority
+	return nil
 }
 
 // Register 注册工具；同名覆盖，Risk 缺省 low。

@@ -10,7 +10,6 @@
   "tools": ["file_read", "dir_list", "grep"],
   "permissionMode": "strict",
   "skills": [],
-  "maxIterations": 1000,
   "builtin": true,
   "selectable": false,
   "order": 90

@@ -47,6 +47,7 @@ type RunContext struct {
 	InvokeTool                 func(context.Context, string, string) (string, error)
 	Verification               *RunVerification
 	FullAccess                 *FullAccessGrant
+	ValidateFullAccessSession  func(context.Context) error
 	OperationJournal           OperationJournal
 	OperationFinishContext     context.Context
 	AuthorizedOperationRetries map[string]string
@@ -57,6 +58,9 @@ type RunContext struct {
 	MarkFullAccessUnverified func(context.Context) error
 	VerifyTaskCompletion     func(context.Context, string, string, *storage.TaskCompletionInput) error
 	ObserveTaskFileRead      func(string, []byte)
+	// CheckOperationCircuit 在工具实际执行前核验同键失败历史。返回 blocked=true 时，
+	// 守卫必须把 message 作为工具结果交给模型，而不是终止整个 Run。
+	CheckOperationCircuit func(context.Context, string) (message string, blocked bool)
 }
 
 // RunVerification 只携带本实施 Run 已获确认的验证身份和命令。
@@ -229,7 +233,14 @@ func executeGuarded(ctx context.Context, e Entry, argsJSON string, preHook PreTo
 			return reject(err)
 		}
 	}
-	if rc.FullAccess != nil {
+	if rc.FullAccess != nil && IsRestrictedTaskToolName(e.Name) {
+		if rc.ValidateFullAccessSession == nil {
+			return reject(errFullAccessScope)
+		}
+		if err := rc.ValidateFullAccessSession(ctx); err != nil {
+			return reject(err)
+		}
+	} else if rc.FullAccess != nil {
 		if preHook != nil {
 			return reject(fmt.Errorf("完全访问不允许运行 Hook"))
 		}
@@ -329,10 +340,10 @@ func (g *GuardedTool) InvokableRun(ctx context.Context, argumentsInJSON string, 
 			return "", err
 		}
 	}
-	if err != nil && !fatalToolError(err) && g.Effect != EffectOpaque {
+	if err != nil && !fatalToolError(err) && (g.Effect != EffectOpaque || errors.Is(err, ErrToolInput)) {
 		var rejection *OperationRejection
 		if errors.As(err, &rejection) && rejection.OperationID != "" {
-			return fmt.Sprintf("[工具调用失败] %s: %v。未启动回执 rejectedOperationId=%s rejectedResultRevision=%d。同工作项改到正确路径后用 correctedOperations 关联成功回执。同路径纠正时 TaskComplete 需在 supersededOperationIds 中包含 %s", g.Name, err, rejection.OperationID, rejection.ResultRevision, rejection.OperationID), nil
+			return fmt.Sprintf("[工具调用失败] %s: %v。未启动回执 rejectedOperationId=%s rejectedResultRevision=%d。同工作项改到正确路径后用 correctedOperations 关联成功回执；若明确放弃本次未执行写入，可在 acceptedFailureOperationIds 中列出 %s 并在 evidence 说明理由。同路径纠正时 TaskComplete 需在 supersededOperationIds 中包含 %s", g.Name, err, rejection.OperationID, rejection.ResultRevision, rejection.OperationID, rejection.OperationID), nil
 		}
 		return fmt.Sprintf("[工具调用失败] %s: %v", g.Name, err), nil
 	}

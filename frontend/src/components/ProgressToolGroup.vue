@@ -273,6 +273,8 @@ function reasonLabel(reason: string): string {
     case 'unavailable': return '工具不可用'
     case 'run_failed': return '执行失败前未启动'
     case 'run_ended': return '本轮结束前未启动'
+    case 'not_started': return '调用未开始'
+    case 'rejected': return '写前被拒绝'
     default: return ''
   }
 }

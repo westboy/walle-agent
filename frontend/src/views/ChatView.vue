@@ -18,11 +18,21 @@
       :narrow="narrow"
       @toggle-workspace="toggleWorkspace"
     >
-      <template v-if="activeFullAccess" #full-access>
+      <template v-if="activeFullAccessSession || activeFullAccess" #full-access>
         <div class="full-access-status">
-          <span role="status">{{ fullAccessStatus(activeFullAccess) }}</span>
+          <span v-if="activeFullAccessSession" role="status">完全访问权限 · 会话已授权</span>
+          <span v-else role="status">{{ fullAccessStatus(activeFullAccess) }}</span>
           <n-button
-            v-if="activeFullAccess.state === 'active'"
+            v-if="activeFullAccessSession"
+            size="tiny"
+            quaternary
+            type="error"
+            aria-label="撤回当前会话的完全访问权限"
+            :loading="fullAccessStore.revokingSessions.includes(activeFullAccessSession.id)"
+            @click="onRevokeFullAccessSession(activeFullAccessSession.id)"
+          >撤回</n-button>
+          <n-button
+            v-else-if="activeFullAccess?.state === 'active'"
             size="tiny"
             quaternary
             type="error"
@@ -30,7 +40,13 @@
             :loading="fullAccessStore.revoking.includes(activeFullAccess.runId)"
             @click="onRevokeFullAccess(activeFullAccess.runId)"
           >撤回</n-button>
-          <n-button v-else-if="activeFullAccess.state === 'ended'" size="tiny" quaternary @click="onViewRun(activeFullAccess.runId)">查看运行</n-button>
+          <n-button
+            v-if="activeFullAccessSession?.activeRunId"
+            size="tiny"
+            quaternary
+            @click="onViewRun(activeFullAccessSession.activeRunId)"
+          >查看运行</n-button>
+          <n-button v-else-if="activeFullAccess?.state === 'ended'" size="tiny" quaternary @click="onViewRun(activeFullAccess.runId)">查看运行</n-button>
         </div>
       </template>
     </ChatHeader>
@@ -312,6 +328,7 @@ let workspaceDrag: { pointerId: number; startX: number; startWidth: number; hand
 
 const activeId = computed(() => convStore.activeId)
 const activeConversation = computed(() => convStore.conversations.find((entry) => entry.id === activeId.value))
+const activeFullAccessSession = computed(() => activeId.value ? fullAccessStore.sessionFor(activeId.value) : undefined)
 const activeFullAccess = computed(() => {
   const runs = fullAccessStore.runs.filter((run) => run.conversationId === activeId.value)
   return runs.find((run) => run.state !== 'ended') ?? runs[0]
@@ -797,6 +814,14 @@ async function onCancelImplementation(runId: string) {
     message.error(cause instanceof Error ? cause.message : '取消实施失败')
   } finally {
     endPlanAction(conversationId)
+  }
+}
+
+async function onRevokeFullAccessSession(sessionId: string): Promise<void> {
+  try {
+    await fullAccessStore.revokeSession(sessionId)
+  } catch (cause: unknown) {
+    message.error(cause instanceof Error ? cause.message : String(cause))
   }
 }
 

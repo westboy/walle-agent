@@ -14,6 +14,8 @@ type TaskTerminalFacts struct {
 	CanAdopt                  bool
 	RunStatus                 string
 	RunSource                 string
+	FailureCode               RunFailureCode
+	FailurePhase              string
 	TaskSource                string
 	StopReason                RunStopReason
 	UnknownEffect             bool
@@ -24,6 +26,7 @@ type TaskTerminalFacts struct {
 	ChecklistEmpty            bool
 	OperationsSettled         bool
 	HasSuccessfulFileWrite    bool
+	OperationReview           *TaskOperationReviewDecision
 }
 
 // TaskTerminalDecision 只描述领域终态，不包含 SQL 或提交行为。
@@ -44,6 +47,9 @@ type TaskOperationTransition struct {
 	AcceptedFailure, Superseded bool
 	UnknownEffect               bool
 	NotStarted                  bool
+	ConflictVersion             string
+	ReviewRequired              bool
+	ToolName                    string
 	TaskStopReason              RunStopReason
 }
 
@@ -83,6 +89,8 @@ type TaskWorkspaceReconciliationPolicy func(TaskWorkspaceReconciliationFacts) Ta
 type TaskPolicy struct {
 	Terminal       TaskTerminalPolicy
 	Operation      TaskOperationPolicy
+	Settlement     TaskSettlementPolicy
+	Review         TaskOperationReviewPolicy
 	Reconciliation TaskWorkspaceReconciliationPolicy
 }
 
@@ -103,18 +111,18 @@ type TaskCompletionCheck struct {
 	Invalid  bool
 }
 
-func finishTaskAttempt(policy TaskTerminalPolicy, ctx context.Context, tx *sql.Tx, run *Run, status string, stop RunStopReason,
-	checkpointInput *TaskCheckpointInput, now time.Time, checkpointUnavailable bool, check *TaskCompletionCheck,
+func finishTaskAttempt(policy TaskPolicy, ctx context.Context, tx *sql.Tx, run *Run, status string, stop RunStopReason,
+	failureCode RunFailureCode, failurePhase string, checkpointInput *TaskCheckpointInput, now time.Time, checkpointUnavailable bool, check *TaskCompletionCheck,
 ) error {
 	canAdopt := run.Status == RunRunning && run.UserMessageID != ""
 	if run.ConversationTaskID == "" && !canAdopt {
 		return nil
 	}
-	if policy == nil {
+	if policy.Terminal == nil {
 		return ErrTaskPolicyRequired
 	}
 	if run.ConversationTaskID == "" {
-		decision := policy(TaskTerminalFacts{CanAdopt: true, RunStatus: status, RunSource: run.Source, StopReason: stop})
+		decision := policy.Terminal(TaskTerminalFacts{CanAdopt: true, RunStatus: status, RunSource: run.Source, StopReason: stop})
 		if decision.State == "" {
 			return nil
 		}
@@ -140,10 +148,16 @@ func finishTaskAttempt(policy TaskTerminalPolicy, ctx context.Context, tx *sql.T
 	}
 	facts := TaskTerminalFacts{
 		TaskLinked: true, RunStatus: status, RunSource: run.Source, TaskSource: task.Source,
+		FailureCode: failureCode, FailurePhase: failurePhase,
 		StopReason: stop, UnknownEffect: unknown, CheckpointUnavailable: checkpointUnavailable,
 	}
 	if !unknown && stop != RunStopScopeChanged && !checkpointUnavailable && (status == RunDone || status == RunFailed) &&
 		(task.Source == ConversationTaskSourceChat || task.Source == ConversationTaskSourceLegacy) {
+		review, err := loadTaskOperationReview(ctx, tx, policy, task)
+		if err != nil {
+			return err
+		}
+		facts.OperationReview = &review
 		var hasItems, hasFileWrite bool
 		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1`+taskItemJoin+`)`,
 			task.Revision, task.ConversationID, task.ID).Scan(&hasItems); err != nil {
@@ -158,10 +172,7 @@ func finishTaskAttempt(policy TaskTerminalPolicy, ctx context.Context, tx *sql.T
 				return err
 			}
 			facts.HasSuccessfulFileWrite = hasFileWrite
-			facts.OperationsSettled, err = taskEmptyOperationsSettled(ctx, tx, task.ID)
-			if err != nil {
-				return err
-			}
+			facts.OperationsSettled = review.Settled
 		}
 		completion, err := getTaskCompletion(ctx, tx, task.ID, run.ID)
 		if err != nil && !errors.Is(err, ErrNotFound) {
@@ -169,11 +180,9 @@ func finishTaskAttempt(policy TaskTerminalPolicy, ctx context.Context, tx *sql.T
 		}
 		if err == nil && strings.TrimSpace(completion.Summary) != "" {
 			facts.CompletionRecorded = true
-			if !facts.ChecklistEmpty {
-				blocker, err = taskCompletionBlocker(ctx, tx, task)
-				if err != nil {
-					return err
-				}
+			blocker, err = taskCompletionBlocker(ctx, tx, policy, task)
+			if err != nil {
+				return err
 			}
 			facts.CompletionEvidenceReady = blocker == ""
 			if len(completion.Files) > 0 || check != nil {
@@ -182,7 +191,7 @@ func finishTaskAttempt(policy TaskTerminalPolicy, ctx context.Context, tx *sql.T
 			}
 		}
 	}
-	decision := policy(facts)
+	decision := policy.Terminal(facts)
 	if decision.State == "" {
 		return ErrTaskConflict
 	}
@@ -217,17 +226,25 @@ func finishTaskAttempt(policy TaskTerminalPolicy, ctx context.Context, tx *sql.T
 	return err
 }
 
-func taskEmptyOperationsSettled(ctx context.Context, q taskQueryer, taskID string) (bool, error) {
-	var blocked bool
-	err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM conversation_task_operations o
-		WHERE o.task_id = ? AND (
-			(o.status IN ('pending','unknown') AND o.review_required = 1)
-			OR o.status IN ('retry_authorized','verified_not_applied')
-		) AND NOT EXISTS (SELECT 1 FROM conversation_task_operations next WHERE next.retry_of = o.id))`, taskID).Scan(&blocked)
-	return !blocked, err
+func loadTaskOperationReview(ctx context.Context, q taskQueryer, policy TaskPolicy, task *ConversationTask) (TaskOperationReviewDecision, error) {
+	if policy.Review == nil {
+		return TaskOperationReviewDecision{}, ErrTaskPolicyRequired
+	}
+	facts, err := loadTaskSettlementFacts(ctx, q, task, TaskSettlementRequest{})
+	if err != nil {
+		return TaskOperationReviewDecision{}, err
+	}
+	return policy.Review(TaskOperationReviewFacts{
+		TaskSource: task.Source, Operations: facts.Operations, Attempts: facts.Attempts, Resolutions: facts.Resolutions,
+	}), nil
 }
 
-func taskCompletionBlocker(ctx context.Context, q taskQueryer, task *ConversationTask) (string, error) {
+func taskEmptyOperationsSettled(ctx context.Context, q taskQueryer, policy TaskPolicy, task *ConversationTask) (bool, error) {
+	decision, err := loadTaskOperationReview(ctx, q, policy, task)
+	return decision.Settled, err
+}
+
+func taskCompletionBlocker(ctx context.Context, q taskQueryer, policy TaskPolicy, task *ConversationTask) (string, error) {
 	items, err := listTaskItems(ctx, q, task.ConversationID, task.ID, task.Revision)
 	if err != nil {
 		return "", err
@@ -237,36 +254,15 @@ func taskCompletionBlocker(ctx context.Context, q taskQueryer, task *Conversatio
 			return "还有未完成或待核验的工作项，请先通过 TaskList 核对", nil
 		}
 	}
-	rows, err := q.QueryContext(ctx, `SELECT o.id, o.tool_name, o.status FROM conversation_task_operations o
-		WHERE o.task_id = ? AND (
-			(o.status IN ('pending','unknown') AND `+taskOperationReviewFilter+`) OR
-			o.status IN ('retry_authorized','verified_not_applied') OR
-			(o.status = 'failed' AND o.accepted_failure = 0 AND o.superseded = 0)
-		) AND NOT EXISTS (SELECT 1 FROM conversation_task_operations next WHERE next.retry_of = o.id)
-		ORDER BY o.created_at, o.id`, task.ID)
+	if policy.Review == nil {
+		return "", ErrTaskPolicyRequired
+	}
+	facts, err := loadTaskSettlementFacts(ctx, q, task, TaskSettlementRequest{})
 	if err != nil {
 		return "", err
 	}
-	defer rows.Close()
-	var failed []string
-	for rows.Next() {
-		var id, name string
-		var status TaskOperationStatus
-		if err := rows.Scan(&id, &name, &status); err != nil {
-			return "", err
-		}
-		if name != "shell_exec" || status != TaskOperationFailed {
-			return "仍有未解决的操作，请核对结果，勿重复提交完成或重放操作", nil
-		}
-		failed = append(failed, id)
-	}
-	if err := rows.Err(); err != nil {
-		return "", err
-	}
-	if len(failed) > 0 {
-		return "尚有失败的命令，操作 ID 为 " + strings.Join(failed, ", ") + "。仅在已通过后续操作替代并验证时，重新调用 TaskComplete，在 supersededOperationIds 数组列出已替代的 ID 并在 evidence 中说明依据。否则说明阻塞并停止", nil
-	}
-	return "", nil
+	decision := policy.Review(TaskOperationReviewFacts{TaskSource: task.Source, Operations: facts.Operations, Attempts: facts.Attempts, Resolutions: facts.Resolutions})
+	return decision.Blocker, nil
 }
 
 func committedOperationIDs(ctx context.Context, q taskQueryer, taskID string) ([]string, error) {
@@ -320,9 +316,16 @@ func (r *ConversationTaskRepo) RecoverInterrupted(ctx context.Context) (int64, e
 		if stop == "" {
 			stop = RunStopInterrupted
 		}
-		if err := finishTaskAttempt(r.taskPolicy.Terminal, ctx, tx, run, run.Status, stop, nil, now, false, nil); err != nil {
+		failureCode := RunFailureCode(run.FailureCode)
+		if failureCode == "" && run.Status == RunInterrupted {
+			failureCode = RunFailureInterrupted
+		}
+		if err := finishTaskAttempt(r.taskPolicy, ctx, tx, run, run.Status, stop, failureCode, run.FailurePhase, nil, now, false, nil); err != nil {
 			return 0, err
 		}
+	}
+	if err := reconcileAutomaticSupersessions(ctx, tx, r.taskPolicy, now); err != nil {
+		return 0, err
 	}
 	if err := expireConflictRetries(ctx, tx, now); err != nil {
 		return 0, err

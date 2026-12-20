@@ -24,35 +24,37 @@ const (
 type RunFailureCode string
 
 const (
-	RunFailureNone                RunFailureCode = ""
-	RunFailureIterationLimit      RunFailureCode = "iteration_limit"
-	RunFailureNoProgress          RunFailureCode = "no_progress"
-	RunFailureContextWindow       RunFailureCode = "context_window_exceeded"
-	RunFailureContextSummary      RunFailureCode = "context_compression_failed"
-	RunFailureBudgetExhausted     RunFailureCode = "budget_exhausted"
-	RunFailureUserCancelled       RunFailureCode = "user_cancelled"
-	RunFailureInterrupted         RunFailureCode = "interrupted"
-	RunFailureWorkspaceChanged    RunFailureCode = "workspace_changed"
-	RunFailureWorkspaceInspection RunFailureCode = "workspace_inspection_failed"
-	RunFailureWriteConflict       RunFailureCode = "write_conflict"
-	RunFailureOperationUnknown    RunFailureCode = "operation_unknown"
-	RunFailureAuthExpired         RunFailureCode = "authorization_expired"
-	RunFailureAuthRevoked         RunFailureCode = "authorization_revoked"
-	RunFailureProviderAuth        RunFailureCode = "provider_auth"
-	RunFailureProviderQuota       RunFailureCode = "provider_quota"
-	RunFailureProviderRateLimit   RunFailureCode = "provider_rate_limit"
-	RunFailureProviderTimeout     RunFailureCode = "provider_timeout"
-	RunFailureProviderNetwork     RunFailureCode = "provider_network"
-	RunFailureProviderServer      RunFailureCode = "provider_server"
-	RunFailureInvalidRequest      RunFailureCode = "provider_invalid_request"
-	RunFailureModelNotFound       RunFailureCode = "model_not_found"
-	RunFailureToolFailed          RunFailureCode = "tool_failed"
-	RunFailureToolBatchFailed     RunFailureCode = "tool_batch_failed"
-	RunFailureOperationEvidence   RunFailureCode = "operation_evidence"
-	RunFailureUsagePersistence    RunFailureCode = "usage_persistence"
-	RunFailureTerminalPersistence RunFailureCode = "terminal_persistence"
-	RunFailureTaskStateConflict   RunFailureCode = "task_state_conflict"
-	RunFailureInternal            RunFailureCode = "internal"
+	RunFailureNone                    RunFailureCode = ""
+	RunFailureIterationLimit          RunFailureCode = "iteration_limit"
+	RunFailureNoProgress              RunFailureCode = "no_progress"
+	RunFailureWriteRejectedRepeated   RunFailureCode = "write_rejected_repeated"
+	RunFailureOperationFailedRepeated RunFailureCode = "operation_failed_repeated"
+	RunFailureContextWindow           RunFailureCode = "context_window_exceeded"
+	RunFailureContextSummary          RunFailureCode = "context_compression_failed"
+	RunFailureBudgetExhausted         RunFailureCode = "budget_exhausted"
+	RunFailureUserCancelled           RunFailureCode = "user_cancelled"
+	RunFailureInterrupted             RunFailureCode = "interrupted"
+	RunFailureWorkspaceChanged        RunFailureCode = "workspace_changed"
+	RunFailureWorkspaceInspection     RunFailureCode = "workspace_inspection_failed"
+	RunFailureWriteConflict           RunFailureCode = "write_conflict"
+	RunFailureOperationUnknown        RunFailureCode = "operation_unknown"
+	RunFailureAuthExpired             RunFailureCode = "authorization_expired"
+	RunFailureAuthRevoked             RunFailureCode = "authorization_revoked"
+	RunFailureProviderAuth            RunFailureCode = "provider_auth"
+	RunFailureProviderQuota           RunFailureCode = "provider_quota"
+	RunFailureProviderRateLimit       RunFailureCode = "provider_rate_limit"
+	RunFailureProviderTimeout         RunFailureCode = "provider_timeout"
+	RunFailureProviderNetwork         RunFailureCode = "provider_network"
+	RunFailureProviderServer          RunFailureCode = "provider_server"
+	RunFailureInvalidRequest          RunFailureCode = "provider_invalid_request"
+	RunFailureModelNotFound           RunFailureCode = "model_not_found"
+	RunFailureToolFailed              RunFailureCode = "tool_failed"
+	RunFailureToolBatchFailed         RunFailureCode = "tool_batch_failed"
+	RunFailureOperationEvidence       RunFailureCode = "operation_evidence"
+	RunFailureUsagePersistence        RunFailureCode = "usage_persistence"
+	RunFailureTerminalPersistence     RunFailureCode = "terminal_persistence"
+	RunFailureTaskStateConflict       RunFailureCode = "task_state_conflict"
+	RunFailureInternal                RunFailureCode = "internal"
 )
 
 // Run 来源常量。
@@ -256,7 +258,7 @@ func (r *RunRepo) Prepare(ctx context.Context, input PrepareRunInput) (*Prepared
 		if !errors.Is(err, ErrNotFound) {
 			return nil, err
 		}
-		if _, err := prepareTaskContinuation(ctx, tx, run, input.TaskContinuation, now); err != nil {
+		if _, err := prepareTaskContinuation(ctx, tx, run, input.TaskContinuation, now, r.taskPolicy); err != nil {
 			if errors.Is(err, ErrTaskNeedsReview) && input.TaskContinuation.LegacyRunID != "" {
 				if commitErr := tx.Commit(); commitErr != nil {
 					return nil, commitErr
@@ -552,7 +554,7 @@ func (r *RunRepo) MarkInterrupted(ctx context.Context, runID, conversationID, re
 		return false, err
 	}
 	if run.Status == RunRunning {
-		if err := finishTaskAttempt(r.taskPolicy.Terminal, ctx, tx, run, RunInterrupted, RunStopInterrupted, nil, now, false, nil); err != nil {
+		if err := finishTaskAttempt(r.taskPolicy, ctx, tx, run, RunInterrupted, RunStopInterrupted, RunFailureInterrupted, "shutdown", nil, now, false, nil); err != nil {
 			return false, err
 		}
 	} else if run.ConversationTaskID != "" {
@@ -655,7 +657,7 @@ func (r *RunRepo) finishOnce(ctx context.Context, input FinishRunInput) error {
 	if err != nil {
 		return err
 	}
-	if err := finishTaskAttempt(r.taskPolicy.Terminal, ctx, tx, run, runStatus, input.StopReason, input.Checkpoint, now, input.TaskCheckpointUnavailable, input.CompletionCheck); err != nil {
+	if err := finishTaskAttempt(r.taskPolicy, ctx, tx, run, runStatus, input.StopReason, RunFailureCode(input.FailureCode), input.FailurePhase, input.Checkpoint, now, input.TaskCheckpointUnavailable, input.CompletionCheck); err != nil {
 		return err
 	}
 	var metricsRevision int64
@@ -715,16 +717,13 @@ func (r *RunRepo) RecoverInterrupted(ctx context.Context) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	res, err := tx.ExecContext(ctx, `UPDATE runs SET status = ?, failure_phase = 'recovery', stop_reason = 'interrupted',
+	res, err := tx.ExecContext(ctx, `UPDATE runs SET status = ?, failure_phase = 'recovery', failure_code = ?, stop_reason = 'interrupted',
 		failure_reason = '应用在上次退出时中断', finished_at = ?, updated_at = ?
-		WHERE status IN (?, ?)`, RunInterrupted, now, now, RunPending, RunRunning)
+		WHERE status IN (?, ?)`, RunInterrupted, RunFailureInterrupted, now, now, RunPending, RunRunning)
 	if err != nil {
 		return 0, err
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE run_full_access SET
-		state = CASE WHEN state = 'active' THEN 'ended' ELSE state END,
-		reason = CASE WHEN state = 'active' THEN 'interrupted' ELSE reason END,
-		outcome = 'needs_review', finished_at = ?, revision = revision + 1 WHERE finished_at IS NULL`, now); err != nil {
+	if err := recoverFullAccessSessions(ctx, tx, now); err != nil {
 		return 0, err
 	}
 	for _, run := range orphaned {
@@ -737,7 +736,7 @@ func (r *RunRepo) RecoverInterrupted(ctx context.Context) (int64, error) {
 			MessageID: run.AssistantMessageID}, nil, ProgressReasonInterrupted); err != nil {
 			return 0, err
 		}
-		if err := finishTaskAttempt(r.taskPolicy.Terminal, ctx, tx, run, RunInterrupted, RunStopInterrupted, nil, now, false, nil); err != nil {
+		if err := finishTaskAttempt(r.taskPolicy, ctx, tx, run, RunInterrupted, RunStopInterrupted, RunFailureInterrupted, "recovery", nil, now, false, nil); err != nil {
 			return 0, err
 		}
 	}

@@ -91,3 +91,48 @@ func TestConversationProgressShowsOnlyAuthorizedBatchDiagnostics(t *testing.T) {
 		t.Fatalf("non-assistant progress query returned %v", err)
 	}
 }
+
+func TestConversationProgressDetailsUseInternalCallIdentity(t *testing.T) {
+	t.Setenv("WALLE_DATA_DIR", t.TempDir())
+	db, err := storage.Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	ctx := context.Background()
+	conversations := storage.NewConversationRepo(db)
+	messages := storage.NewMessageRepo(db)
+	runs := storage.NewRunRepo(db, testTaskPolicy())
+	traces := storage.NewTrajectoryRepo(db)
+	conversation := &storage.Conversation{Title: "内部调用身份"}
+	if err := conversations.Create(ctx, conversation); err != nil {
+		t.Fatal(err)
+	}
+	record, err := runs.Prepare(ctx, storage.PrepareRunInput{ConversationID: conversation.ID, Content: "复用供应商 ID", ProgressVersion: storage.ProgressVersionOrdered})
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner := storage.ProgressOwner{ConversationID: conversation.ID, RunID: record.Run.ID, MessageID: record.AssistantMessage.ID}
+	for index, id := range []string{"internal-a", "internal-b"} {
+		if _, err := messages.RegisterProgressBatch(ctx, owner, storage.RegisterProgressBatchInput{
+			BatchID: "batch-" + id,
+			Calls:   []storage.ProgressCallInput{{ID: id, UpstreamID: "same-upstream", Name: "file_read"}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		payload, err := json.Marshal(map[string]string{"toolCallId": "same-upstream", "internalCallId": id, "output": "output-" + id})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := traces.Append(ctx, &storage.RunEvent{RunID: owner.RunID, Seq: int64(index + 1), Type: "tool_result", Payload: payload}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	results := NewRunResultService(runs, nil, nil, messages, traces, nil, nil)
+	for _, id := range []string{"internal-a", "internal-b"} {
+		details, err := results.GetProgressToolDetails(conversation.ID, owner.RunID, owner.MessageID, "batch-"+id)
+		if err != nil || len(details) != 1 || details[0].CallID != id || details[0].Output != "output-"+id {
+			t.Fatalf("details for %s = %+v, %v", id, details, err)
+		}
+	}
+}

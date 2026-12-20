@@ -33,10 +33,11 @@ type RunTaskContinuation struct {
 	LegacyRunID      string
 	RequestID        string
 	ExpectedRevision int64
+	Action           string
 }
 
 func (c RunTaskContinuation) storageInput() storage.TaskContinuationInput {
-	return storage.TaskContinuationInput{TaskID: c.TaskID, LegacyRunID: c.LegacyRunID, RequestID: c.RequestID, ExpectedRevision: c.ExpectedRevision}
+	return storage.TaskContinuationInput{TaskID: c.TaskID, LegacyRunID: c.LegacyRunID, RequestID: c.RequestID, ExpectedRevision: c.ExpectedRevision, Action: c.Action}
 }
 
 type taskRequestKey struct{ conversation, request string }
@@ -74,6 +75,16 @@ var (
 	errTaskWorkspaceInspection = errors.New("任务工作区检查暂时失败")
 	errToolBatchFailed         = errors.New("工具批次执行失败")
 )
+
+func wrapTaskScopeChanged(err error) error {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
+	return fmt.Errorf("%w: %v", errTaskScopeChanged, err)
+}
 
 func prepareTaskDirectory(options *RunOptions) error {
 	path := options.Workspace
@@ -126,7 +137,7 @@ func (e *Engine) RecheckTaskWorkspace(ctx context.Context, conversationID, taskI
 	if task.State != storage.ConversationTaskNeedsReview || task.StopReason != storage.RunStopScopeChanged || task.Revision != expectedRevision || task.ActiveRunID != "" {
 		return nil, storage.ErrTaskConflict
 	}
-	facts := &storage.TaskResumeFacts{Task: task, Items: view.Items, Operations: view.Operations}
+	facts := &storage.TaskResumeFacts{Task: task, Items: view.Items, Operations: view.Operations, Attempts: view.Attempts, Resolutions: view.Resolutions}
 	if task.CheckpointID != "" {
 		facts.Checkpoint, err = e.taskRepo.GetCheckpoint(ctx, conversationID, taskID, task.CheckpointID)
 		if err != nil {
@@ -304,9 +315,13 @@ func withTaskResumeMessage(messages []*schema.Message, text string) []*schema.Me
 	return append(messages, resume)
 }
 
-func taskResumeText(facts *storage.TaskResumeFacts, previous *storage.Run) string {
+func taskResumeText(facts *storage.TaskResumeFacts, previousRuns ...*storage.Run) (string, error) {
 	if facts == nil || facts.Task == nil {
-		return ""
+		return "", nil
+	}
+	var previous *storage.Run
+	if len(previousRuns) > 0 {
+		previous = previousRuns[0]
 	}
 	task := facts.Task
 	var text strings.Builder
@@ -356,13 +371,33 @@ func taskResumeText(facts *storage.TaskResumeFacts, previous *storage.Run) strin
 			fmt.Fprintf(&text, "- 操作 %s [%s] 已结算，无需重试\n", operation.ID, operation.Status)
 			continue
 		}
+		if operation.Status == storage.TaskOperationFailed && operation.NotStarted && operation.ConflictVersion == "" {
+			fmt.Fprintf(&text, "- 操作 %s [failed] 可证明未执行；请先分析失败原因并修改参数后重试，不要原样重复。若决定不再重试，在 TaskComplete 的 acceptedFailureOperationIds 中列出该 ID 并说明理由\n", operation.ID)
+			continue
+		}
+		if operation.Status == storage.TaskOperationFailed {
+			fmt.Fprintf(&text, "- 操作 %s [failed] 可能已有部分效果；先核验实际结果，不得自动重放。只有用户在本轮明确批准时才重试\n", operation.ID)
+			continue
+		}
+		if operation.Status == storage.TaskOperationUnknown && operation.ReviewRequired {
+			fmt.Fprintf(&text, "- 操作 %s [unknown] 属于高风险未知结果，必须先由用户核验，不得自动重放\n", operation.ID)
+			continue
+		}
+		if operation.Status == storage.TaskOperationVerifiedNotApplied && operation.ReviewRequired {
+			fmt.Fprintf(&text, "- 操作 %s [verified_not_applied] 已核实未生效，仍需用户明确允许重试一次或无需重做\n", operation.ID)
+			continue
+		}
+		if operation.Status == storage.TaskOperationRetryAuthorized {
+			fmt.Fprintf(&text, "- 操作 %s [retry_authorized] 已有一次重试授权，必须按原目标和当前准入消费，不得改作其他操作\n", operation.ID)
+			continue
+		}
 		if operation.Evidence == "" {
 			fmt.Fprintf(&text, "- 操作 %s [%s] 无确定回执\n", operation.ID, operation.Status)
 			continue
 		}
 		fmt.Fprintf(&text, "- 操作 %s [%s] %s\n", operation.ID, operation.Status, operation.Evidence)
 	}
-	return text.String()
+	return text.String(), nil
 }
 
 func taskOperationRetries(facts *storage.TaskResumeFacts) map[string]string {

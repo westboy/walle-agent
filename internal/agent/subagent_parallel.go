@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 
+	"walle-agent/internal/storage"
 	"walle-agent/internal/tools"
 
 	"github.com/cloudwego/eino/components/tool"
@@ -57,18 +58,27 @@ func clampParallel(maxParallel, taskCount int) int {
 	return maxParallel
 }
 
-// runBatch 并发执行一批子任务并按输入序聚合（M6 T4）。
-func (s *SubagentSpawner) runBatch(ctx context.Context, in batchInput) (string, error) {
+// validateBatchInput 只校验尚未派发子任务前的模型输入，不把业务参数错误升级为整轮执行失败。
+func validateBatchInput(in batchInput) error {
 	if len(in.Tasks) == 0 {
-		return "", fmt.Errorf("批量子任务不能为空")
+		return fmt.Errorf("批量子任务不能为空")
 	}
 	if len(in.Tasks) > maxBatchTasks {
-		return "", fmt.Errorf("批量子任务最多 %d 个，收到 %d 个", maxBatchTasks, len(in.Tasks))
+		return fmt.Errorf("批量子任务最多 %d 个，收到 %d 个", maxBatchTasks, len(in.Tasks))
 	}
 	for i := range in.Tasks {
 		if strings.TrimSpace(in.Tasks[i].Brief) == "" {
-			return "", fmt.Errorf("子任务 %d 简报不能为空", i+1)
+			return fmt.Errorf("子任务 %d 简报不能为空", i+1)
 		}
+	}
+	return nil
+}
+
+// runBatch 并发执行一批子任务并按输入序聚合（M6 T4）。
+func (s *SubagentSpawner) runBatch(ctx context.Context, in batchInput) (string, error) {
+	if err := validateBatchInput(in); err != nil {
+		tools.ReportToolEffect(ctx, storage.TaskOperationFailed, tools.EffectEvidence{Summary: "批量子任务参数校验失败", Reason: "invalid_arguments"})
+		return "", fmt.Errorf("%w: %v", tools.ErrToolInput, err)
 	}
 	if _, ok := tools.RunContextFrom(ctx); !ok {
 		return "", fmt.Errorf("task_batch 工具调用缺少 run context")

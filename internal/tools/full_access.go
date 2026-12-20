@@ -18,7 +18,17 @@ var (
 	errFullAccessMissing = errors.New("工具调用未取得本轮完全访问准入")
 )
 
+// FullAccessAuthority 是应用实例内不可跨实例借用的签发能力。
+// 授权对象必须绑定当前工具注册表，单独构造参数不能取得受保护工具权限。
+type FullAccessAuthority struct {
+	marker byte
+}
+
+// NewFullAccessAuthority 由应用装配创建一次；测试可创建隔离实例。
+func NewFullAccessAuthority() *FullAccessAuthority { return &FullAccessAuthority{} }
+
 // FullAccessGrantSpec 是服务端已确认的一轮宿主访问范围。
+// SessionID 非空表示会话授权；旧调用可保留 ExpiresAt 作为兼容回执。
 type FullAccessGrantSpec struct {
 	ID             string
 	RunID          string
@@ -26,7 +36,10 @@ type FullAccessGrantSpec struct {
 	ProjectID      string
 	Workspace      string
 	Tools          map[string]ToolCeiling
-	ExpiresAt      time.Time
+	ExpiresAt      *time.Time
+	SessionID      string
+	Authority      *FullAccessAuthority
+	Validate       func(context.Context) error
 }
 
 // FullAccessGrant 只在本次进程中有效。审批准入与撤回使用同一把锁。
@@ -55,14 +68,30 @@ func IsFullAccessBuiltinName(name string) bool {
 	}
 }
 
+// IsRestrictedTaskToolName 返回完全访问下单独准入的受限任务工具名。
+func IsRestrictedTaskToolName(name string) bool {
+	switch name {
+	case "TaskCreate", "TaskList", "TaskGet", "TaskUpdate", "TaskComplete":
+		return true
+	default:
+		return false
+	}
+}
+
 // NewFullAccessGrant 由完成桌面确认和准备事务的 Run 持有独立授权。
+// 会话授权还必须绑定当前应用实例的签发能力和逐次校验回调。
 func NewFullAccessGrant(spec FullAccessGrantSpec) (*FullAccessGrant, error) {
 	if strings.TrimSpace(spec.ID) == "" || strings.TrimSpace(spec.RunID) == "" || strings.TrimSpace(spec.ConversationID) == "" || !filepath.IsAbs(spec.Workspace) || len(spec.Tools) == 0 {
 		return nil, errFullAccessScope
 	}
-	now := time.Now()
-	if !spec.ExpiresAt.After(now) || spec.ExpiresAt.After(now.Add(MaxFullAccessDuration)) {
-		return nil, errFullAccessEnded
+	if spec.SessionID != "" {
+		if spec.ExpiresAt != nil || spec.Authority == nil || spec.Validate == nil {
+			return nil, errFullAccessScope
+		}
+	} else {
+		if spec.ExpiresAt == nil || !spec.ExpiresAt.After(time.Now()) || spec.ExpiresAt.After(time.Now().Add(MaxFullAccessDuration)) {
+			return nil, errFullAccessEnded
+		}
 	}
 	for name, tool := range spec.Tools {
 		if !IsFullAccessBuiltinName(name) || tool.Identity == "" || tool.Revision == 0 {
@@ -80,6 +109,9 @@ func NewFullAccessGrant(spec FullAccessGrantSpec) (*FullAccessGrant, error) {
 
 // Revoke 禁止后续准入并取消所有已准入调用，支持重复撤回。
 func (g *FullAccessGrant) Revoke() {
+	if g == nil {
+		return
+	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.revoked = true
@@ -94,24 +126,48 @@ func (g *FullAccessGrant) matches(rc *RunContext) bool {
 		rc.ProjectID == g.spec.ProjectID && rc.Workspace == g.spec.Workspace && rc.WorkspaceBound && rc.WorkspaceMode != "unbound" && rc.ValidateWorkspace != nil
 }
 
+func (g *FullAccessGrant) validateAuthority(registry *Registry) error {
+	if g.spec.SessionID == "" {
+		return nil
+	}
+	if registry == nil || registry.fullAccessAuthority == nil || registry.fullAccessAuthority != g.spec.Authority {
+		return errFullAccessScope
+	}
+	if g.spec.Validate == nil {
+		return errFullAccessScope
+	}
+	return nil
+}
+
 func (g *FullAccessGrant) admit(ctx context.Context, rc *RunContext, registry *Registry, entry Entry) (context.Context, func(), error) {
 	if !g.matches(rc) || !entry.fullAccessBuiltin || entry.Disabled {
 		return nil, nil, errFullAccessScope
 	}
+	if err := g.validateAuthority(registry); err != nil {
+		return nil, nil, err
+	}
 	ceiling := ToolCeiling{Identity: entry.Identity, Version: entry.Version, Revision: entry.Revision, Risk: entry.Risk}
 	if allowed, ok := g.spec.Tools[entry.Name]; !ok || allowed != ceiling {
 		return nil, nil, errFullAccessScope
+	}
+	if g.spec.Validate != nil {
+		if err := g.spec.Validate(ctx); err != nil {
+			return nil, nil, err
+		}
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
 	}
-	if g.revoked || !time.Now().Before(g.spec.ExpiresAt) {
+	if g.revoked || g.expired() {
 		return nil, nil, errFullAccessEnded
 	}
 	call := &fullAccessCall{grant: g, registry: registry, entry: entry}
-	callCtx, cancel := context.WithDeadline(ctx, g.spec.ExpiresAt)
+	callCtx, cancel := context.WithCancel(ctx)
+	if g.spec.ExpiresAt != nil {
+		callCtx, cancel = context.WithDeadline(ctx, *g.spec.ExpiresAt)
+	}
 	g.active[call] = cancel
 	finish := func() {
 		g.mu.Lock()
@@ -120,6 +176,10 @@ func (g *FullAccessGrant) admit(ctx context.Context, rc *RunContext, registry *R
 		cancel()
 	}
 	return context.WithValue(callCtx, fullAccessCallKey{}, call), finish, nil
+}
+
+func (g *FullAccessGrant) expired() bool {
+	return g.spec.ExpiresAt != nil && !time.Now().Before(*g.spec.ExpiresAt)
 }
 
 func fullAccessCallFrom(ctx context.Context, toolName string) (*fullAccessCall, error) {
@@ -141,7 +201,7 @@ func (call *fullAccessCall) validateLocked(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if call.grant.revoked || !time.Now().Before(call.grant.spec.ExpiresAt) {
+	if call.grant.revoked || call.grant.expired() {
 		return errFullAccessEnded
 	}
 	if _, ok := call.grant.active[call]; !ok {
@@ -159,6 +219,12 @@ func FullAccessInvocation(ctx context.Context, toolName string) (bool, error) {
 	if err := call.registry.ValidateEntry(call.entry); err != nil {
 		call.grant.Revoke()
 		return false, err
+	}
+	if call.grant.spec.Validate != nil {
+		if err := call.grant.spec.Validate(ctx); err != nil {
+			call.grant.Revoke()
+			return false, err
+		}
 	}
 	call.grant.mu.Lock()
 	defer call.grant.mu.Unlock()
@@ -180,6 +246,12 @@ func WithFullAccessLaunch(ctx context.Context, toolName string, start func() err
 	if err := call.registry.validateEntryLocked(call.entry); err != nil {
 		call.grant.Revoke()
 		return err
+	}
+	if call.grant.spec.Validate != nil {
+		if err := call.grant.spec.Validate(ctx); err != nil {
+			call.grant.Revoke()
+			return err
+		}
 	}
 	call.grant.mu.Lock()
 	defer call.grant.mu.Unlock()

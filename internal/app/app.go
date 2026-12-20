@@ -121,6 +121,7 @@ func recoverInterrupted(ctx context.Context, db *storage.DB, logger *zap.Logger)
 	}
 	taskPolicy := storage.TaskPolicy{
 		Terminal: workitem.DecideTaskTerminal, Operation: workitem.DecideTaskOperation,
+		Settlement: workitem.DecideTaskSettlement, Review: workitem.DecideTaskOperationReview,
 		Reconciliation: workitem.DecideTaskWorkspaceReconciliation,
 	}
 	if n, err := storage.NewRunRepo(db, taskPolicy).RecoverInterrupted(ctx); err != nil {
@@ -245,6 +246,7 @@ func New(opts Options) (_ *App, initErr error) {
 	msgRepo := storage.NewMessageRepo(db)
 	taskPolicy := storage.TaskPolicy{
 		Terminal: workitem.DecideTaskTerminal, Operation: workitem.DecideTaskOperation,
+		Settlement: workitem.DecideTaskSettlement, Review: workitem.DecideTaskOperationReview,
 		Reconciliation: workitem.DecideTaskWorkspaceReconciliation,
 	}
 	planRepo := storage.NewPlanRepo(db, taskPolicy)
@@ -460,6 +462,7 @@ func New(opts Options) (_ *App, initErr error) {
 	// 21. 核心服务
 	mcpService := services.NewMCPService(a.mcpManager, mcpRepo, a.lifecycle)
 	chatService := services.NewChatServiceWithPlanGuard(engine, convRepo, msgRepo, workspaceResolver, planRepo, a.lifecycle)
+	services.ConfigureDesktopChatRunner(chatService, agent.NewDesktopChatRunner(engine))
 	services.ConfigureConversationTasks(chatService, conversationTaskRepo, bus, runRepo)
 	services.ConfigureConversationObservability(chatService, usageRepo, registry)
 	projectService := services.NewProjectService(workspaceManager, workspaceResolver, a.lifecycle)
@@ -498,6 +501,7 @@ func New(opts Options) (_ *App, initErr error) {
 
 	// 24. 其余服务 + 轨迹记录器（仅构造；Start 延后到 Run）
 	configService := services.NewConfigService(providerRepoMain, settings, presetRepo, registry, a.lifecycle)
+	configService.OnChanged = chatService.RecheckFullAccessSessions
 	skillService := services.NewSkillService(skillsReg, storage.NewSettingsRepo(db), a.lifecycle)
 	if err := skillService.ApplyPersistedState(); err != nil {
 		logger.Warn("skills.restore_failed", zap.String("error_type", fmt.Sprintf("%T", err)))
@@ -505,7 +509,13 @@ func New(opts Options) (_ *App, initErr error) {
 	memoryService := services.NewMemoryService(memoryMgr, a.lifecycle)
 	fileService := services.NewFileServiceWithLifecycle(workspace, workspaceResolver, a.lifecycle)
 	pluginService := services.NewPluginService(pluginReg, storage.NewSettingsRepo(db), userPluginsDir, filepath.Join(workspace, ".agent", "plugins"), a.lifecycle)
-	pluginService.OnReload = syncPluginTools
+	pluginService.OnReload = func() error {
+		if err := syncPluginTools(); err != nil {
+			return err
+		}
+		chatService.RecheckFullAccessSessions()
+		return nil
+	}
 	if err := pluginService.ApplyPersistedState(); err != nil {
 		logger.Warn("plugins.restore_failed", zap.String("error_type", fmt.Sprintf("%T", err)))
 	}
@@ -538,9 +548,6 @@ func New(opts Options) (_ *App, initErr error) {
 	logger.Info("app.started")
 	return a, nil
 }
-
-// Engine 返回装配好的引擎（测试与 headless 复用）。
-func (a *App) Engine() *agent.Engine { return a.engine }
 
 // Bus 返回事件总线。
 func (a *App) Bus() *eventbus.Bus { return a.bus }
@@ -681,7 +688,12 @@ func (a *App) RunWithContext(ctx context.Context) (err error) {
 		})
 	}
 	if builtin.FullAccessShellAvailable() {
-		services.EnableDesktopFullAccess(a.chatService, desktopFullAccessConfirmation(window))
+		if err := services.EnableDesktopFullAccess(a.chatService, desktopFullAccessConfirmation(window)); err != nil {
+			return err
+		}
+		if err := services.EnableDesktopFullAccessSessions(a.chatService); err != nil {
+			return err
+		}
 	}
 
 	return app.Run()

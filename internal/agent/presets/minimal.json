@@ -10,7 +10,6 @@
   "tools": ["file_read", "file_write", "shell_exec"],
   "permissionMode": "strict",
   "skills": [],
-  "maxIterations": 1000,
   "builtin": true,
   "selectable": true,
   "order": 40

@@ -35,7 +35,7 @@ function taskWithOperation(evidenceStale: boolean): ConversationTaskDTO {
     operations: [{
       id: 'operation-1', runId: 'run-1', tool: 'file_write', status: 'succeeded', scope: 'receipt.txt',
       evidence: '文件写入完成', retryOf: '', acceptedFailure: false, superseded: false,
-      evidenceStale, reviewRequired: false,
+      evidenceStale, reviewRequired: false, awaitingVerification: false,
     }],
   } as ConversationTaskDTO
 }
@@ -95,5 +95,36 @@ describe('任务决策信息边界', () => {
     const html = await render(taskWithOperation(true))
     expect(html).toContain('相关文件已有变化')
     expect(html).not.toContain('历史回执已过期')
+  })
+})
+
+describe('任务恢复动作', () => {
+  it('普通写前拒绝显示核对并继续、补充、查看和结束入口', async () => {
+    const task = taskWithOperation(false)
+    Object.assign(task.recovery, {
+      kind: 'verify_write', reasonCode: 'write_rejected', primaryAction: 'continue',
+      allowedActions: ['continue', 'supplement', 'view_run', 'end'],
+    })
+    Object.assign(task.operations[0], { status: 'failed', awaitingVerification: true })
+    const html = await render(task)
+    expect(html).toContain('核对并继续')
+    expect(html).toContain('待核对写入')
+    expect(html).toContain('receipt.txt')
+    expect(html).toContain('补充信息')
+    expect(html).toContain('查看执行')
+    expect(html).toContain('结束任务')
+    expect(html).not.toContain('接受本次失败')
+  })
+
+  it('已核实未生效显示无需重做，不伪装成成功', async () => {
+    const task = taskWithOperation(false)
+    Object.assign(task.recovery, { kind: 'review_operations', primaryAction: 'review', allowedActions: ['review', 'end'] })
+    Object.assign(task.operations[0], {
+      status: 'verified_not_applied', reviewRequired: true,
+      reviewActions: ['retry_authorized', 'no_retry_required'],
+    })
+    const html = await render(task)
+    expect(html).toContain('无需重做')
+    expect(html).not.toContain('已生效')
   })
 })

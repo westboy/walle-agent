@@ -51,3 +51,31 @@ func TestToolDetailsReturnsLatestEventsForExactRunAndCalls(t *testing.T) {
 		}
 	}
 }
+
+func TestToolDetailsSeparatesReusedUpstreamIDsByInternalIdentity(t *testing.T) {
+	ctx := context.Background()
+	repo := NewTrajectoryRepo(newTestDB(t))
+	appendEvent := func(seq int64, kind string, payload map[string]any) {
+		t.Helper()
+		raw, err := json.Marshal(payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := repo.Append(ctx, &RunEvent{RunID: "run", Type: kind, Seq: seq, Payload: raw}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	appendEvent(1, "tool_result", map[string]any{"toolCallId": "same", "internalCallId": "internal-a", "output": "first"})
+	appendEvent(2, "tool_result", map[string]any{"toolCallId": "same", "internalCallId": "internal-b", "output": "second"})
+	records, err := repo.ListToolDetails(ctx, "run", []string{"internal-a", "internal-b"})
+	if err != nil || len(records) != 2 {
+		t.Fatalf("details = %+v, %v", records, err)
+	}
+	outputs := make(map[string]string)
+	for _, record := range records {
+		outputs[record.CallID] = record.Output
+	}
+	if outputs["internal-a"] != "first" || outputs["internal-b"] != "second" {
+		t.Fatalf("internal identities collapsed: %v", outputs)
+	}
+}

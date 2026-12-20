@@ -183,13 +183,12 @@ func (g *GoalEngine) planCriteria(ctx context.Context, conversationID, objective
 	}
 	preset := *execution.Preset
 	preset.ID = "goal-criteria"
-	preset.MaxIterations = 1
 	preset.PermissionMode = tools.PermStrict
 	preset.Tools = plan.ReadOnlyWhitelist(preset.Tools)
 	if !strings.Contains(preset.SystemPrompt, criterionOutputInstruction) {
 		preset.SystemPrompt += criterionOutputInstruction
 	}
-	options := RunOptions{PinModel: true, Source: storage.RunSourcePlanGeneration}
+	options := RunOptions{PinModel: true, Source: storage.RunSourcePlanGeneration, maxIterations: 1}
 	if conversation.WorkspaceMode == storage.WorkspaceBound && strings.TrimSpace(conversation.WorkspacePath) != "" {
 		options.PlanMode = true
 	} else {

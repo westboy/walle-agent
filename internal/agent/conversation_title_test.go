@@ -87,7 +87,7 @@ func TestConversationTitleUsesFirstReplyWithoutBlockingChat(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		_, msg, done, err := engine.RunWithPresetAndOptions(ctx, c.ID, text, "title-fixture::model", &Preset{ID: "work", SystemPrompt: "PRIVATE_PROMPT", MaxIterations: 3}, RunOptions{AllowTitleSummary: true})
+		_, msg, done, err := engine.RunWithPresetAndOptions(ctx, c.ID, text, "title-fixture::model", &Preset{ID: "work", SystemPrompt: "PRIVATE_PROMPT"}, RunOptions{AllowTitleSummary: true, maxIterations: 3})
 		if err != nil {
 			t.Fatal(err)
 		}

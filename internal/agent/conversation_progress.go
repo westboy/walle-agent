@@ -57,6 +57,7 @@ type conversationProgress struct {
 	adk.BaseChatModelAgentMiddleware
 	mu            sync.Mutex
 	repo          *storage.MessageRepo
+	identities    *runIdentityRegistry
 	owner         storage.ProgressOwner
 	finish        context.Context
 	notify        func(events.ConversationProgressChangedPayload)
@@ -78,7 +79,14 @@ type conversationProgress struct {
 }
 
 func newConversationProgress(repo *storage.MessageRepo, owner storage.ProgressOwner, finish context.Context, notify func(events.ConversationProgressChangedPayload), stop context.CancelCauseFunc) *conversationProgress {
-	return &conversationProgress{repo: repo, owner: owner, finish: finish, notify: notify, stop: stop, texts: make(map[string]*progressText), thinkings: make(map[string]*progressThinking)}
+	return newConversationProgressWithIdentities(repo, newRunIdentityRegistry(), owner, finish, notify, stop)
+}
+
+func newConversationProgressWithIdentities(repo *storage.MessageRepo, identities *runIdentityRegistry, owner storage.ProgressOwner, finish context.Context, notify func(events.ConversationProgressChangedPayload), stop context.CancelCauseFunc) *conversationProgress {
+	if identities == nil {
+		identities = newRunIdentityRegistry()
+	}
+	return &conversationProgress{repo: repo, identities: identities, owner: owner, finish: finish, notify: notify, stop: stop, texts: make(map[string]*progressText), thinkings: make(map[string]*progressThinking)}
 }
 
 func (p *conversationProgress) failure() error {
@@ -321,10 +329,10 @@ func (p *conversationProgress) completeAssistant(ctx context.Context, message *s
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	modelID := adk.GetMessageID(message)
-	if modelID == "" {
-		return p.recordErrorLocked(errors.New("missing completed model output identity"))
-	}
+	adk.EnsureMessageID(message)
+	segmentID := runSegmentFromContext(ctx)
+	upstreamModelID := adk.GetMessageID(message)
+	modelID := p.identities.outputID(segmentID, upstreamModelID)
 	turn := p.turn(modelID)
 	if turn.sealed || !utf8.ValidString(message.Content) || !strings.HasPrefix(message.Content, turn.displayed.String()) {
 		return p.recordErrorLocked(errors.New("inconsistent assistant model output"))
@@ -344,24 +352,21 @@ func (p *conversationProgress) completeAssistant(ctx context.Context, message *s
 	if len(message.ToolCalls) == 0 {
 		return nil
 	}
-	batchID := uuid.NewString()
-	input := storage.RegisterProgressBatchInput{BatchID: batchID, TextTail: pendingProgressTail(turn, message.Content)}
+	batch := p.identities.registerCalls(segmentID, upstreamModelID, message.ToolCalls)
+	input := storage.RegisterProgressBatchInput{BatchID: batch.BatchID, TextTail: pendingProgressTail(turn, message.Content)}
 	calls := make(map[string]*requestedProgressCall, len(message.ToolCalls))
-	counts := make(map[string]int, len(message.ToolCalls))
-	for _, tool := range message.ToolCalls {
-		counts[tool.ID]++
-	}
 	for i, tool := range message.ToolCalls {
+		identity := batch.Ordered[i]
 		name := tool.Function.Name
-		uniqueID := tool.ID != "" && counts[tool.ID] == 1
+		uniqueID := identity.Valid
 		allowed := p.allowed[name]
 		valid := uniqueID && allowed && json.Valid([]byte(tool.Function.Arguments))
 		safeName := progressToolLabel(name, allowed)
-		call := &requestedProgressCall{name: name, batchID: batchID, id: uuid.NewString(), valid: valid}
+		call := &requestedProgressCall{name: name, batchID: batch.BatchID, id: identity.ID, valid: valid}
 		if uniqueID {
 			call.index = i + 1
 		}
-		entry := storage.ProgressCallInput{ID: call.id, UpstreamID: tool.ID, Name: safeName}
+		entry := storage.ProgressCallInput{ID: identity.ID, UpstreamID: tool.ID, Name: safeName}
 		if !uniqueID || allowed && !json.Valid([]byte(tool.Function.Arguments)) {
 			entry.State, entry.Reason = storage.ProgressCallNotExecuted, storage.ProgressReasonInvalidRequest
 		} else if !allowed && p.availability.classify(name) != "" {
@@ -369,7 +374,9 @@ func (p *conversationProgress) completeAssistant(ctx context.Context, message *s
 		} else if !allowed {
 			entry.State, entry.Reason = storage.ProgressCallNotExecuted, storage.ProgressReasonInvalidRequest
 		}
-		calls[tool.ID] = call
+		if uniqueID {
+			calls[tool.ID] = call
+		}
 		input.Calls = append(input.Calls, entry)
 	}
 	commit, err := p.repo.RegisterProgressBatch(p.finish, p.owner, input)
@@ -432,6 +439,36 @@ func (p *conversationProgress) terminalTail() *storage.ProgressTextInput {
 	if p.active != nil {
 		return pendingProgressTail(p.active, p.active.displayed.String())
 	}
+	return nil
+}
+
+// commitSegment 提交当前段最后一段可见正文，但保留进度对象供下一段继续写入。
+// 它不封闭消息、不发布终态，也不改变 Run 或任务的执行状态。
+func (p *conversationProgress) commitSegment() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return nil
+	}
+	p.stopTimerLocked()
+	p.stopThinkingTimerLocked()
+	var tail *storage.ProgressTextInput
+	if p.final != nil {
+		tail = pendingProgressTail(p.final, p.final.full)
+	} else if p.active != nil {
+		tail = pendingProgressTail(p.active, p.active.displayed.String())
+	}
+	if tail != nil {
+		commit, err := p.repo.AppendProgressText(p.finish, p.owner, *tail)
+		if err != nil {
+			return p.recordErrorLocked(err)
+		}
+		p.announce(commit, "")
+	}
+	p.final = nil
+	p.active = nil
+	p.calls = nil
+	p.batchSize = 0
 	return nil
 }
 

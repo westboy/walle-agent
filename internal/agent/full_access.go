@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"path/filepath"
+	"slices"
 	"sort"
 
 	"walle-agent/internal/hooks"
@@ -32,6 +34,9 @@ type FullAccessScope struct {
 	Endpoint, ModelRevision, ReasoningEffort                 string
 	ToolNames                                                []string
 	toolCeilings                                             map[string]tools.ToolCeiling
+	taskToolNames                                            []string
+	taskToolCeilings                                         map[string]tools.ToolCeiling
+	instructionDigest                                        string
 	root                                                     os.FileInfo
 	preset                                                   *Preset
 	requestedPreset                                          string
@@ -43,17 +48,27 @@ type FullAccessScope struct {
 // EvidenceDigest binds the directory and preset to the receipt without retaining raw paths or prompts.
 func (s *FullAccessScope) EvidenceDigest() string {
 	data, _ := json.Marshal(struct {
-		Workspace string
-		Mode      uint32
-		Preset    *Preset
-		Tools     map[string]tools.ToolCeiling
-	}{s.Workspace, uint32(s.root.Mode()), s.preset, s.toolCeilings})
+		Workspace   string
+		Mode        uint32
+		Preset      *Preset
+		Tools       map[string]tools.ToolCeiling
+		TaskTools   map[string]tools.ToolCeiling
+		Instruction string
+	}{s.Workspace, uint32(s.root.Mode()), s.preset, s.toolCeilings, s.taskToolCeilings, s.instructionDigest})
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:])
 }
 
 // ToolIdentities returns the approved tool identity, risk and registration revision for each name.
 func (s *FullAccessScope) ToolIdentities() map[string]tools.ToolCeiling {
+	out := maps.Clone(s.toolCeilings)
+	for name, ceiling := range s.taskToolCeilings {
+		out[name] = ceiling
+	}
+	return out
+}
+
+func (s *FullAccessScope) hostToolIdentities() map[string]tools.ToolCeiling {
 	return maps.Clone(s.toolCeilings)
 }
 
@@ -97,10 +112,18 @@ func (e *Engine) InspectFullAccess(ctx context.Context, conversationID, modelRef
 	if err != nil {
 		return nil, err
 	}
+	taskNames, taskCeilings, err := e.fullAccessTaskTools(preset)
+	if err != nil {
+		return nil, err
+	}
+	allNames := append(append([]string(nil), names...), taskNames...)
+	sort.Strings(allNames)
+	instructionDigest := e.fullAccessInstructionDigest(ctx, preset, resolved.Path)
 	return &FullAccessScope{
 		ConversationID: conv.ID, ProjectID: resolved.ProjectID, Workspace: resolved.Path, ModelRef: modelRef, PresetID: preset.ID,
 		Endpoint: endpoint.Endpoint, ModelRevision: endpoint.Revision, ReasoningEffort: endpoint.Effort,
-		ToolNames: names, toolCeilings: ceilings, root: root, preset: preset, requestedPreset: presetID, endpoint: endpoint,
+		ToolNames: allNames, toolCeilings: ceilings, taskToolNames: taskNames, taskToolCeilings: taskCeilings,
+		instructionDigest: instructionDigest, root: root, preset: preset, requestedPreset: presetID, endpoint: endpoint,
 		usesConversationModel: usesConversationModel, conversationPrompt: conv.SystemPrompt,
 	}, nil
 }
@@ -128,6 +151,35 @@ func (e *Engine) fullAccessTools(preset *Preset) ([]string, map[string]tools.Too
 		}
 	}
 	return names, ceilings, nil
+}
+
+func (e *Engine) fullAccessTaskTools(preset *Preset) ([]string, map[string]tools.ToolCeiling, error) {
+	entries, err := e.toolReg.SnapshotWhitelist(preset.Tools)
+	if err != nil {
+		return nil, nil, err
+	}
+	names := make([]string, 0)
+	ceilings := make(map[string]tools.ToolCeiling)
+	for _, entry := range entries {
+		if !tools.IsRestrictedTaskToolName(entry.Name) {
+			continue
+		}
+		names = append(names, entry.Name)
+		ceilings[entry.Name] = tools.ToolCeiling{Identity: entry.Identity, Version: entry.Version, Revision: entry.Revision, Risk: entry.Risk}
+	}
+	sort.Strings(names)
+	return names, ceilings, nil
+}
+
+func (e *Engine) fullAccessInstructionDigest(ctx context.Context, preset *Preset, workspace string) string {
+	h := sha256.New()
+	_, _ = h.Write([]byte(e.buildWorkspaceInstruction(ctx, preset, workspace)))
+	if workspace != "" {
+		if data, err := os.ReadFile(filepath.Join(workspace, "AGENTS.md")); err == nil {
+			_, _ = h.Write(data)
+		}
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 // ValidateFullAccess rechecks the original directory identity, model revision and current tool ceiling.
@@ -161,6 +213,16 @@ func (e *Engine) ValidateFullAccess(ctx context.Context, scope *FullAccessScope)
 	if !maps.Equal(ceiling, scope.toolCeilings) {
 		return errFullAccessChanged
 	}
+	taskNames, taskCeilings, err := e.fullAccessTaskTools(preset)
+	if err != nil {
+		return errFullAccessChanged
+	}
+	if !maps.Equal(taskCeilings, scope.taskToolCeilings) || !slices.Equal(taskNames, scope.taskToolNames) {
+		return errFullAccessChanged
+	}
+	if e.fullAccessInstructionDigest(ctx, preset, scope.Workspace) != scope.instructionDigest {
+		return errFullAccessChanged
+	}
 	return e.registry.ValidateFullAccessModel(ctx, scope.endpoint)
 }
 
@@ -172,9 +234,9 @@ type fullAccessExecution struct {
 	grant          *tools.FullAccessGrant
 }
 
-// RunFullAccess starts only the prepared native desktop scope as a foreground chat.
+// runFullAccess starts only the prepared native desktop scope as a foreground chat.
 // Authority becomes available to the tools only after the shared Run transaction succeeds.
-func (e *Engine) RunFullAccess(ctx context.Context, content string, scope *FullAccessScope, authorization storage.FullAccessAuthorization,
+func (e *Engine) runFullAccess(ctx context.Context, content string, scope *FullAccessScope, authorization storage.FullAccessAuthorization,
 	validateScope func(context.Context) error, onScopeChanged func(), continuations ...*RunTaskContinuation,
 ) (*storage.Message, *storage.Message, <-chan RunResult, *tools.FullAccessGrant, error) {
 	if scope == nil || validateScope == nil || onScopeChanged == nil || e.runRepo == nil {
@@ -186,7 +248,8 @@ func (e *Engine) RunFullAccess(ctx context.Context, content string, scope *FullA
 		continuation = continuations[0]
 	}
 	user, assistant, done, err := e.run(ctx, scope.ConversationID, content, scope.ModelRef, scope.PresetID, scope.preset, RunOptions{
-		PinModel: true, ReasoningEffort: scope.ReasoningEffort, EndpointID: scope.endpoint.Revision, fullAccess: execution, TaskContinuation: continuation,
+		PinModel: true, ReasoningEffort: scope.ReasoningEffort, EndpointID: scope.endpoint.Revision,
+		fullAccess: execution, TaskContinuation: continuation, origin: originDesktop, segmentController: e.newDesktopSegmentController(),
 	}, false)
 	return user, assistant, done, execution.grant, err
 }
@@ -194,6 +257,7 @@ func (e *Engine) RunFullAccess(ctx context.Context, content string, scope *FullA
 func (e *Engine) newFullAccessGrant(runID string, access *fullAccessExecution) (*tools.FullAccessGrant, error) {
 	return tools.NewFullAccessGrant(tools.FullAccessGrantSpec{
 		ID: access.authorization.ID, RunID: runID, ConversationID: access.scope.ConversationID, ProjectID: access.scope.ProjectID,
-		Workspace: access.scope.Workspace, ExpiresAt: access.authorization.ExpiresAt, Tools: access.scope.toolCeilings,
+		Workspace: access.scope.Workspace, ExpiresAt: access.authorization.ExpiresAt, SessionID: access.authorization.SessionID,
+		Authority: e.fullAccessAuthority, Validate: access.validateScope, Tools: access.scope.hostToolIdentities(),
 	})
 }

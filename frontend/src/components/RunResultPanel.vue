@@ -37,7 +37,10 @@
           <div><dt>状态</dt><dd>{{ accessStateLabel(detail.fullAccess.state) }}<template v-if="detail.fullAccess.reason"> · {{ accessReasonLabel(detail.fullAccess.reason) }}</template></dd></div>
           <div><dt>结果</dt><dd>{{ accessOutcomeLabel(detail.fullAccess.outcome) }}</dd></div>
           <div><dt>授权时间</dt><dd>{{ accessTime(detail.fullAccess.confirmedAt) }}</dd></div>
-          <div><dt>到期时间</dt><dd>{{ accessTime(detail.fullAccess.expiresAt) }}</dd></div>
+          <template v-if="detail.fullAccess.expiresAt">
+            <div><dt>到期时间</dt><dd>{{ accessTime(detail.fullAccess.expiresAt) }}</dd></div>
+          </template>
+          <div v-else><dt>授权范围</dt><dd>会话授权</dd></div>
           <div v-if="detail.fullAccess.revokedAt"><dt>收回时间</dt><dd>{{ accessTime(detail.fullAccess.revokedAt) }}</dd></div>
           <div v-if="detail.fullAccess.finishedAt"><dt>结束时间</dt><dd>{{ accessTime(detail.fullAccess.finishedAt) }}</dd></div>
           <div><dt>模型端点</dt><dd>{{ detail.fullAccess.modelRef }} · {{ detail.fullAccess.endpoint }}</dd></div>

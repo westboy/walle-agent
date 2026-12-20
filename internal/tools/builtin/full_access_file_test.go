@@ -77,9 +77,10 @@ func TestFullAccessAuthorizesExplicitExternalFileOperations(t *testing.T) {
 		guard := wrapped.(*tools.GuardedTool)
 		byName[guard.Name] = guard
 	}
+	expires := time.Now().Add(time.Minute)
 	grant, err := tools.NewFullAccessGrant(tools.FullAccessGrantSpec{
 		ID: "grant", ConversationID: "conversation", RunID: "run", Workspace: workspace,
-		Tools: ceilings, ExpiresAt: time.Now().Add(time.Minute),
+		Tools: ceilings, ExpiresAt: &expires,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -107,6 +108,8 @@ func TestFullAccessAuthorizesExplicitExternalFileOperations(t *testing.T) {
 	if out, err := rawRead.InvokableRun(ctx, readArgs); err == nil || out != "" {
 		t.Fatalf("unguarded read reached project-external data: %q, %v", out, err)
 	}
+	observed := make(map[string]string)
+	rc.ObserveTaskFileRead = func(path string, data []byte) { observed[path] = string(data) }
 	for _, tc := range []struct {
 		name string
 		args map[string]string
@@ -120,6 +123,20 @@ func TestFullAccessAuthorizesExplicitExternalFileOperations(t *testing.T) {
 	} {
 		if out, err := byName[tc.name].InvokableRun(ctx, args(tc.args)); err != nil || !strings.Contains(out, tc.want) {
 			t.Fatalf("%s result = %q, %v", tc.name, out, err)
+		}
+	}
+	if len(observed) != 0 {
+		t.Fatalf("external full access read entered task evidence: %+v", observed)
+	}
+	if out, err := byName["file_read"].InvokableRun(ctx, args(map[string]string{"path": "inside.txt"})); err != nil || !strings.Contains(out, "inside") {
+		t.Fatalf("primary full access read = %q, %v", out, err)
+	}
+	if got := observed["inside.txt"]; got != "inside" {
+		t.Fatalf("primary read evidence = %q, all %+v", got, observed)
+	}
+	for path := range observed {
+		if path == input {
+			t.Fatalf("external read entered task evidence: %+v", observed)
 		}
 	}
 	if out, err := byName["file_read"].InvokableRun(ctx, args(map[string]string{"path": filepath.Join("..", "external", "input.txt")})); err == nil || out != "" {

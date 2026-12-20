@@ -3,9 +3,12 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
+
+	"walle-agent/internal/provider"
 
 	"github.com/cloudwego/eino/adk"
 	"github.com/cloudwego/eino/components/model"
@@ -91,8 +94,20 @@ func (e *Engine) loadFailoverSettings(ctx context.Context) FailoverSettings {
 // 未启用、链为空或链上无转移目标时返回 nil（行为与现状一致）。
 // onFailover 在每次成功选定备用模型时回调（runADK 据此切换用量归属并发 model_failover 事件）。
 func (e *Engine) buildFailoverConfig(fs FailoverSettings, currentRef string, onFailover func(fromRef, toRef string, attempt uint, reason string)) *adk.ModelFailoverConfig[*schema.Message] {
+	config, _ := e.buildFailoverConfigWithReset(fs, currentRef, onFailover)
+	return config
+}
+
+// buildFailoverConfigWithReset 返回段级游标重置能力。同一 Run 的新段从主模型重新开始，
+// 但不会通过重置游标获得新的故障重入次数。
+func (e *Engine) buildFailoverConfigWithReset(fs FailoverSettings, currentRef string, onFailover func(fromRef, toRef string, attempt uint, reason string)) (*adk.ModelFailoverConfig[*schema.Message], func()) {
+	return e.buildFailoverConfigWithPolicy(fs, currentRef, onFailover, false)
+}
+
+// buildFailoverConfigWithPolicy 允许桌面普通入口收紧 401、402、429 的端点转移。
+func (e *Engine) buildFailoverConfigWithPolicy(fs FailoverSettings, currentRef string, onFailover func(fromRef, toRef string, attempt uint, reason string), desktop bool) (*adk.ModelFailoverConfig[*schema.Message], func()) {
 	if !fs.Enabled || len(fs.Chain) == 0 {
-		return nil
+		return nil, func() {}
 	}
 	maxRetries := fs.MaxRetries
 	if maxRetries == 0 {
@@ -100,13 +115,17 @@ func (e *Engine) buildFailoverConfig(fs FailoverSettings, currentRef string, onF
 	}
 	if maxRetries == 0 {
 		// 链上只有当前模型，没有转移目标
-		return nil
+		return nil, func() {}
 	}
 	chain := fs.Chain
-	cursor := 0 // 链上推进位置（跨 attempt 保持，避免重复选中同一模型）
+	cursor := 0 // 链上推进位置（同一段内跨 attempt 保持，避免重复选中同一模型）
+	reset := func() { cursor = 0 }
 	return &adk.ModelFailoverConfig[*schema.Message]{
 		MaxRetries: maxRetries,
 		ShouldFailover: func(ctx context.Context, outputMessage *schema.Message, outputErr error) bool {
+			if desktop {
+				return shouldDesktopFailover(ctx, outputMessage, outputErr)
+			}
 			return shouldFailover(ctx, outputMessage, outputErr)
 		},
 		GetFailoverModel: func(ctx context.Context, fctx *adk.FailoverContext[*schema.Message]) (model.BaseModel[*schema.Message], []*schema.Message, error) {
@@ -130,9 +149,9 @@ func (e *Engine) buildFailoverConfig(fs FailoverSettings, currentRef string, onF
 				prepared := e.prepareFailoverHistory(ctx, providerID, modelID, fctx.InputMessages)
 				return cm, prepared, nil
 			}
-			return nil, nil, fmt.Errorf("故障转移链已耗尽（%s）", strings.Join(chain, " → "))
+			return nil, nil, fmt.Errorf("故障转移链已耗尽: %w", fctx.LastErr)
 		},
-	}
+	}, reset
 }
 
 // shouldFailover 判定错误是否值得切换到备用模型（M6 T6/D4 触发策略）：
@@ -152,6 +171,23 @@ func shouldFailover(ctx context.Context, lastOutput *schema.Message, err error) 
 		return false
 	}
 	return isTransientModelError(err)
+}
+
+func shouldDesktopFailover(ctx context.Context, lastOutput *schema.Message, err error) bool {
+	if !shouldFailover(ctx, lastOutput, err) {
+		return false
+	}
+	classified := provider.ClassifyError(err)
+	var typed *provider.ClassifiedError
+	if !errors.As(classified, &typed) {
+		return false
+	}
+	switch typed.Code {
+	case provider.ErrorTimeout, provider.ErrorNetwork, provider.ErrorServer:
+		return true
+	default:
+		return false
+	}
 }
 
 // hasPartialOutput 判断失败 attempt 是否已产出内容（流式场景的 LastOutputMessage）。

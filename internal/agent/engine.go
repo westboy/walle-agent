@@ -38,6 +38,9 @@ import (
 // ModelRefSeparator 是对话中引用模型的格式分隔符："providerID::modelID"。
 const ModelRefSeparator = "::"
 
+// defaultMaxIterations 是普通聊天 Run 的内部安全上限，不再由用户预设配置。
+const defaultMaxIterations = 1000
+
 // MakeModelRef 构造模型引用。
 // MakeModelRef 构造模型引用 "providerID::modelID"。
 func MakeModelRef(providerID, modelID string) string {
@@ -66,7 +69,6 @@ type Preset struct {
 	Tools          []string             `json:"tools"` // 白名单；["*"] 全部
 	PermissionMode tools.PermissionMode `json:"permissionMode"`
 	Skills         []string             `json:"skills"`
-	MaxIterations  int                  `json:"maxIterations"`
 	Builtin        bool                 `json:"builtin"`
 	Selectable     bool                 `json:"selectable"`
 	Order          int                  `json:"order"`
@@ -106,6 +108,7 @@ type Engine struct {
 	taskRepo             *storage.ConversationTaskRepo
 	toolReg              *tools.Registry
 	approval             *tools.ApprovalManager
+	fullAccessAuthority  *tools.FullAccessAuthority
 	hooks                *hooks.Engine
 	skills               *skills.Registry
 	plugins              *plugin.Registry
@@ -120,6 +123,8 @@ type Engine struct {
 	lifecycle            *lifecycle.Manager
 	conversationProgress bool
 	flushBytes           int
+	retrySleep           func(context.Context, time.Duration) error
+	retryJitter          func(time.Duration) time.Duration
 
 	mu     sync.Mutex
 	active map[string]string // conversationID → runID（同会话同时只允许一个活跃 Run）
@@ -131,24 +136,25 @@ type Engine struct {
 // EngineDeps 引擎依赖。
 type EngineDeps struct {
 	// Logger 由应用实例注入，未配置时不输出诊断。
-	Logger           *zap.Logger
-	Bus              *eventbus.Bus
-	Registry         *provider.Registry
-	ConvRepo         *storage.ConversationRepo
-	MsgRepo          *storage.MessageRepo
-	RunRepo          *storage.RunRepo
-	UsageRepo        *storage.UsageRepo
-	OnUsageCommitted func(*storage.UsageAttempt)
-	WorkTasks        *workitem.Manager
-	TaskRepo         *storage.ConversationTaskRepo
-	ToolReg          *tools.Registry
-	Approval         *tools.ApprovalManager
-	Hooks            *hooks.Engine
-	Skills           *skills.Registry
-	Plugins          *plugin.Registry
-	PresetRepo       *storage.PresetRepo
-	Memory           *memory.Manager
-	Workspace        string
+	Logger              *zap.Logger
+	Bus                 *eventbus.Bus
+	Registry            *provider.Registry
+	ConvRepo            *storage.ConversationRepo
+	MsgRepo             *storage.MessageRepo
+	RunRepo             *storage.RunRepo
+	UsageRepo           *storage.UsageRepo
+	OnUsageCommitted    func(*storage.UsageAttempt)
+	WorkTasks           *workitem.Manager
+	TaskRepo            *storage.ConversationTaskRepo
+	ToolReg             *tools.Registry
+	Approval            *tools.ApprovalManager
+	FullAccessAuthority *tools.FullAccessAuthority
+	Hooks               *hooks.Engine
+	Skills              *skills.Registry
+	Plugins             *plugin.Registry
+	PresetRepo          *storage.PresetRepo
+	Memory              *memory.Manager
+	Workspace           string
 	// Settings 运行期配置（M6：failover.* 故障转移链、context.* 上下文压缩）。
 	Settings *storage.SettingsRepo
 	// ModelFactory 测试注入点：非空时替代 Registry 创建模型。
@@ -175,6 +181,13 @@ func NewEngine(d EngineDeps) *Engine {
 	if d.Logger == nil {
 		d.Logger = zap.NewNop()
 	}
+	fullAccessAuthority := d.FullAccessAuthority
+	if fullAccessAuthority == nil {
+		fullAccessAuthority = tools.NewFullAccessAuthority()
+	}
+	if d.ToolReg != nil {
+		_ = d.ToolReg.BindFullAccessAuthority(fullAccessAuthority)
+	}
 	return &Engine{
 		logger:               d.Logger.Named("agent"),
 		bus:                  d.Bus,
@@ -188,6 +201,7 @@ func NewEngine(d EngineDeps) *Engine {
 		taskRepo:             d.TaskRepo,
 		toolReg:              d.ToolReg,
 		approval:             d.Approval,
+		fullAccessAuthority:  fullAccessAuthority,
 		hooks:                hooksEngine,
 		plugins:              d.Plugins,
 		skills:               d.Skills,
@@ -202,6 +216,8 @@ func NewEngine(d EngineDeps) *Engine {
 		lifecycle:            d.Lifecycle,
 		conversationProgress: d.EnableConversationProgress,
 		flushBytes:           2048,
+		retrySleep:           waitForRetry,
+		retryJitter:          addRetryJitter,
 		active:               make(map[string]string),
 	}
 }
@@ -256,7 +272,6 @@ func presetFromStorage(sp *storage.Preset) *Preset {
 		Tools:          storage.UnmarshalTools(sp.ToolsJSON),
 		PermissionMode: tools.PermissionMode(sp.PermissionMode),
 		Skills:         storage.UnmarshalTools(sp.SkillsJSON),
-		MaxIterations:  sp.MaxIterations,
 		Builtin:        false,
 		Selectable:     false,
 		Order:          1000,
@@ -322,16 +337,18 @@ type RunOptions struct {
 	ValidateWorkspace  func(context.Context) error
 	fullAccess         *fullAccessExecution
 	TaskContinuation   *RunTaskContinuation
-	TaskAutoContinue   bool
+	origin             runOrigin
+	segmentController  *runSegmentController
+	maxIterations      int  // 包内测试入口；生产普通聊天固定使用 defaultMaxIterations。
 	AllowTitleSummary  bool // 仅桌面普通发送可按用户设置概括首轮对话。
 	AttachmentIDs      []string
 	attachment         *attachmentTurn
-	taskDeadline       time.Time
 	GoalID             string
 	ScheduleTaskID     string
 	workspaceIdentity  string
 	previousTaskRunID  string
 	conversationTaskID string
+	taskAutoContinue   bool // 包内测试入口；控制 Task 模式失败后是否自动续跑。
 	progressVersion    int
 }
 
@@ -758,6 +775,14 @@ func (e *Engine) prepareRun(ctx context.Context, runID string, conv *storage.Con
 		WorkspaceIdentity: options.workspaceIdentity, GoalID: options.GoalID, ScheduleTaskID: options.ScheduleTaskID,
 		ProgressVersion: e.ConversationProgressVersion(source),
 	}
+	if recordInput.WorkspaceIdentity == "" && recordInput.WorkspacePath != "" {
+		identity, err := TaskWorkspaceIdentity(recordInput.WorkspacePath)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %v", errTaskScopeChanged, err)
+		}
+		recordInput.WorkspaceIdentity = identity
+		options.workspaceIdentity = identity
+	}
 	if options.TaskContinuation != nil {
 		continuation := options.TaskContinuation.storageInput()
 		recordInput.TaskContinuation = &continuation
@@ -772,8 +797,10 @@ func (e *Engine) prepareRun(ctx context.Context, runID string, conv *storage.Con
 	prepared.UserMessage, prepared.AssistantMessage = record.UserMessage, record.AssistantMessage
 	if prepared.Options.attachment != nil {
 		prepared.Options.attachment.messageID = record.UserMessage.ID
+
 	}
 	prepared.Options.previousTaskRunID = record.Run.ContinuationOfRunID
+
 	prepared.Options.conversationTaskID = record.Run.ConversationTaskID
 	prepared.Options.progressVersion = record.ProgressVersion
 	prepared.replayed = record.Replayed
@@ -884,6 +911,13 @@ func (e *Engine) ConversationProgressVersion(source string) int {
 	}
 }
 
+func runMaxIterations(options RunOptions) int {
+	if options.maxIterations > 0 {
+		return options.maxIterations
+	}
+	return defaultMaxIterations
+}
+
 func presetWithApprovalMode(preset *Preset, mode tools.PermissionMode) (*Preset, error) {
 	if err := tools.ValidateApprovalMode(mode); err != nil {
 		return nil, err
@@ -917,52 +951,22 @@ func (e *Engine) applyPlanMode(preset *Preset, options RunOptions) (*Preset, err
 
 func (e *Engine) startPrepared(ctx context.Context, op *lifecycle.Operation, prepared *PreparedRun, release func(), started *bool) (*storage.Message, *storage.Message, <-chan RunResult, error) {
 	done := make(chan RunResult, 1)
-	loopCtx, loopCancel := context.WithCancel(ctx)
+	runCtx, runCancel := context.WithCancel(ctx)
 	*started = true
 	go func() {
-		defer loopCancel()
+		defer runCancel()
 		defer op.Done()
-		current := prepared
-		var result RunResult
-		for {
-			runCtx, runCancel := context.WithCancel(loopCtx)
-			var deadlineCancel context.CancelFunc
-			if !current.Options.taskDeadline.IsZero() {
-				runCtx, deadlineCancel = context.WithDeadline(runCtx, current.Options.taskDeadline)
-			}
-			e.cancels.Store(current.RunID, loopCancel)
-			result = e.runADK(runCtx, op.FinishContext, current.RunID, current.Conversation, current.AssistantMessage,
-				current.ProviderID, current.ModelID, current.Preset, current.Options)
-			runCancel()
-			if deadlineCancel != nil {
-				deadlineCancel()
-			}
-			if access := current.Options.fullAccess; access != nil {
-				access.grant.Revoke()
-			}
-			if e.approval != nil {
-				e.approval.ClearRunAllow(current.Conversation.ID, current.RunID)
-			}
-			if !current.Options.TaskAutoContinue || current.Options.fullAccess != nil {
-				e.cancels.Delete(current.RunID)
-				break
-			}
-			if loopCtx.Err() != nil {
-				e.publishTaskSnapshot(current.Conversation.ID, current.RunID)
-				e.cancels.Delete(current.RunID)
-				break
-			}
-			next, err := e.prepareTaskAutoContinuation(loopCtx, current)
-			if err != nil {
-				e.logger.Warn("task.auto_continue_stopped", zap.String("run_id", current.RunID), zap.String("error_type", fmt.Sprintf("%T", err)))
-				e.publishTaskSnapshot(current.Conversation.ID, current.RunID)
-			}
-			e.cancels.Delete(current.RunID)
-			if next == nil {
-				break
-			}
-			current = next
+		e.cancels.Store(prepared.RunID, runCancel)
+		result := e.runADK(runCtx, op.FinishContext, prepared.RunID, prepared.Conversation, prepared.AssistantMessage,
+			prepared.ProviderID, prepared.ModelID, prepared.Preset, prepared.Options)
+		if access := prepared.Options.fullAccess; access != nil && access.grant != nil {
+			access.grant.Revoke()
 		}
+		if e.approval != nil {
+			e.approval.ClearRunAllow(prepared.Conversation.ID, prepared.RunID)
+		}
+		e.cancels.Delete(prepared.RunID)
+		e.publishTaskSnapshot(prepared.Conversation.ID, prepared.RunID)
 		release()
 		done <- result
 		close(done)
@@ -996,7 +1000,10 @@ func omitToolDiagnostics(eventType events.EventType, payload any, hasAdditionalR
 	if !ok {
 		return false
 	}
-	callID, _ := values["toolCallId"].(string)
+	callID, _ := values["internalCallId"].(string)
+	if callID == "" {
+		callID, _ = values["toolCallId"].(string)
+	}
 	if eventType == events.EventToolCall && callID != "" && hasAdditionalRoots {
 		name, _ := values["name"].(string)
 		if name == "file_read" || name == "dir_list" || name == "grep" || name == "file_write" {
@@ -1122,6 +1129,8 @@ func (e *Engine) runADK(
 	}
 	metrics := runMetrics{started: time.Now(), payload: events.RunMetricsPayload{Source: source}}
 	seq := &seqCounter{}
+	identities := newRunIdentityRegistry()
+	currentSegmentID := ""
 	bgCtx := finishCtx
 	diagnostics := e.newRunLog(runID, conv.ID, assistantMsg.ID, source, options, metrics.started)
 	diagnostics.detail.Info("run.started", zap.String("model", logModel(modelID)))
@@ -1138,6 +1147,7 @@ func (e *Engine) runADK(
 			ConversationID:  conv.ID,
 			MessageID:       assistantMsg.ID,
 			RunID:           runID,
+			RunSegmentID:    currentSegmentID,
 			Type:            t,
 			Seq:             seq.Next(),
 			Payload:         payload,
@@ -1167,7 +1177,7 @@ func (e *Engine) runADK(
 		var stop context.CancelCauseFunc
 		modelCtx, stop = context.WithCancelCause(ctx)
 		defer stop(nil)
-		progress = newConversationProgress(e.msgRepo, storage.ProgressOwner{ConversationID: conv.ID, RunID: runID, MessageID: assistantMsg.ID}, bgCtx,
+		progress = newConversationProgressWithIdentities(e.msgRepo, identities, storage.ProgressOwner{ConversationID: conv.ID, RunID: runID, MessageID: assistantMsg.ID}, bgCtx,
 			func(payload events.ConversationProgressChangedPayload) {
 				publish(events.EventConversationProgressChanged, payload)
 			}, stop)
@@ -1187,10 +1197,12 @@ func (e *Engine) runADK(
 			input := storage.FinishRunInput{
 				RunID: runID, ConversationID: conv.ID, AssistantMessageID: assistantMsg.ID,
 				MessageStatus: status, FailurePhase: failurePhase, FailureReason: failureReason,
+
 				FailureCode: string(result.FailureCode), StopReason: result.StopReason,
 			}
 			if writes != nil {
 				if expected := writes.WrittenHashes(); len(expected) > 0 {
+
 					dir := options.Workspace
 					if options.ValidateWorkspace != nil && options.ValidateWorkspace(bgCtx) != nil {
 						dir = ""
@@ -1331,7 +1343,7 @@ func (e *Engine) runADK(
 			result.StopReason, result.FailureCode = storage.RunStopAuthorizationExpired, storage.RunFailureAuthExpired
 		case errors.Is(context.Cause(ctx), ErrFullAccessRevoked):
 			result.StopReason, result.FailureCode = storage.RunStopAuthorizationRevoked, storage.RunFailureAuthRevoked
-		case (options.tokenBudget != nil || !options.taskDeadline.IsZero()) && errors.Is(ctx.Err(), context.DeadlineExceeded):
+		case options.tokenBudget != nil && errors.Is(ctx.Err(), context.DeadlineExceeded):
 			result.StopReason, result.FailureCode = storage.RunStopBudgetExhausted, storage.RunFailureBudgetExhausted
 		}
 		if err := finish(storage.StatusCancelled, "", ""); err != nil {
@@ -1349,7 +1361,7 @@ func (e *Engine) runADK(
 		return result
 	}
 	fail := func(code, at string, err error) RunResult {
-		stopReason, failureCode := classifyTaskFailure(code, err, taskBudgetDeadlineActive(options, ctx))
+		stopReason, failureCode := classifyTaskFailure(code, err, options.tokenBudget != nil && errors.Is(ctx.Err(), context.DeadlineExceeded))
 		if ctx.Err() != nil && stopReason != storage.RunStopUnknownEffect {
 			return cancelRun()
 		}
@@ -1448,7 +1460,7 @@ func (e *Engine) runADK(
 	}
 	curProviderID, curModelID := providerID, modelID
 	stream := newRunStream(runStreamConfig{
-		ctx: ctx, options: options, progress: progress, availability: diagnostics.availability, flushBytes: e.flushBytes,
+		ctx: ctx, options: options, progress: progress, identities: identities, availability: diagnostics.availability, flushBytes: e.flushBytes,
 		emit: emit, emitDelta: emitDelta,
 		appendPart: func(part *storage.MessagePart) error {
 			part.MessageID = assistantMsg.ID
@@ -1521,7 +1533,11 @@ func (e *Engine) runADK(
 		if err != nil {
 			return fail("task_context", "task.resume", err)
 		}
-		msgs = withTaskResumeMessage(msgs, taskResumeText(taskFacts, previous))
+		resumeText, err := taskResumeText(taskFacts, previous)
+		if err != nil {
+			return fail("task_context", "task.resume", err)
+		}
+		msgs = withTaskResumeMessage(msgs, resumeText)
 	}
 
 	// 2. ChatModel
@@ -1551,7 +1567,8 @@ func (e *Engine) runADK(
 	if options.PinModel {
 		failoverSettings.Enabled = false
 	}
-	failoverCfg := e.buildFailoverConfig(failoverSettings, MakeModelRef(providerID, modelID),
+	desktopOrdinary := options.origin == originDesktop && !options.PlanMode && source == storage.RunSourceChat
+	failoverCfg, resetFailover := e.buildFailoverConfigWithPolicy(failoverSettings, MakeModelRef(providerID, modelID),
 		func(fromRef, toRef string, attempt uint, reason string) {
 			if p, m, perr := ParseModelRef(toRef); perr == nil {
 				// 用量归属随实际模型切换（usage 事件带 providerId/model，落库不变）
@@ -1559,7 +1576,7 @@ func (e *Engine) runADK(
 			}
 			diagnostics.detail.Warn("model.failover", zap.Uint("attempt", attempt), zap.String("model", logModel(curModelID)))
 			emit(events.EventModelFailover, modelFailoverPayload{FromModel: fromRef, ToModel: toRef, Reason: reason, Attempt: attempt})
-		})
+		}, desktopOrdinary)
 
 	// 5. 创建 ADK Agent + Runner
 	instruction := preset.SystemPrompt
@@ -1580,12 +1597,18 @@ func (e *Engine) runADK(
 	}
 	handlers, err := e.contextHandlers(ctx, MakeModelRef(providerID, modelID), cm, limits, options)
 	if err != nil {
+
 		return fail("agent_error", "agent.prepare", err)
 	}
+	loopGuard := &toolLoopGuard{}
+	iterationGuard := &runIterationGuard{max: runMaxIterations(options)}
+	segmentSnapshot := &segmentSnapshotMiddleware{}
 	if (source == storage.RunSourceChat || source == storage.RunSourceGoal) && !options.PlanMode && options.fullAccess == nil {
+
 		// 在 Eino 清理旧工具结果之前观察本轮最后一个完整批次。
-		handlers = append([]adk.ChatModelAgentMiddleware{&toolLoopGuard{}}, handlers...)
+		handlers = append([]adk.ChatModelAgentMiddleware{loopGuard}, handlers...)
 	}
+	handlers = append(handlers, iterationGuard, segmentSnapshot)
 	stream.allowed = make(map[string]bool, len(runTools.allowedTools))
 	for name := range runTools.allowedTools {
 		stream.allowed[name] = true
@@ -1610,7 +1633,7 @@ func (e *Engine) runADK(
 				ExecuteSequentially: true, // 审批场景下串行更可控
 			},
 		},
-		MaxIterations:       preset.MaxIterations,
+		MaxIterations:       runMaxIterations(options),
 		ModelFailoverConfig: failoverCfg,
 		Handlers:            handlers,
 	})
@@ -1622,13 +1645,82 @@ func (e *Engine) runADK(
 	// RunContext 注入：守卫工具据此审批
 	e.configureRunContext(bgCtx, runTools, conv.ID, runID, options, taskFacts, progress)
 	runTools.context.Logger = diagnostics.detail.Named("tools")
-	runCtx := tools.WithRunContext(modelCtx, runTools.context)
+	if runTools.context.Writes == nil {
+		runTools.context.Writes = &gitdiff.WriteHistory{}
+	}
 	writes = runTools.context.Writes
 
-	// 6. 迭代事件并翻译
-	streamResult := stream.consume(runner.Run(runCtx, msgs, diagnostics.callbacks()...))
-	if streamResult.Status != storage.StatusDone {
-		return streamResult
+	// 6. 迭代事件并翻译。默认只执行一段；装配 segmentController 时在同一 Run 内串行推进。
+	segmentInput := msgs
+	beforeFacts := taskFacts
+	maxSegments := 1
+	if options.segmentController != nil && options.segmentController.MaxSegments > 0 {
+		maxSegments = options.segmentController.MaxSegments
+	}
+	for segmentIndex := 1; ; segmentIndex++ {
+		segmentRetries := 0
+		if segmentIndex > 1 && options.ValidateWorkspace != nil {
+			if err := options.ValidateWorkspace(ctx); err != nil {
+				return fail("task_context", "task.segment", err)
+			}
+		}
+		currentSegmentID = fmt.Sprintf("%s:segment-%d", runID, segmentIndex)
+		resetFailover()
+		for segmentAttempt := 1; ; segmentAttempt++ {
+			if ctx.Err() != nil {
+				return cancelRun()
+			}
+			curProviderID, curModelID = providerID, modelID
+			stream.beginSegment(currentSegmentID)
+			segmentCtx := withRunSegment(modelCtx, currentSegmentID)
+			segmentRunCtx := tools.WithRunContext(segmentCtx, runTools.context)
+			attempt := stream.consumeAttempt(runner.Run(segmentRunCtx, segmentInput, diagnostics.callbacks()...))
+			if attempt.Cancelled {
+				return cancelRun()
+			}
+			if attempt.Status == storage.StatusDone {
+				break
+			}
+			canRetry := desktopOrdinary && options.segmentController != nil && options.segmentController.RetryFirstGeneration &&
+				segmentRetries < maxSegmentRetries && attempt.NoEffects && retryableSegmentFailure(attempt.Err) && ctx.Err() == nil
+			if !canRetry {
+				cause := attempt.Err
+				if len(attempt.Stack) > 0 {
+					cause = &observedRunFailure{cause: cause, stack: attempt.Stack}
+				}
+				return fail(attempt.Code, attempt.At, cause)
+			}
+			if e.lifecycle != nil && e.lifecycle.State() != lifecycle.StateRunning {
+				return cancelRun()
+			}
+			segmentRetries++
+			if err := e.retrySleep(ctx, segmentRetryBackoff(segmentRetries, e.retryJitter)); err != nil {
+				return cancelRun()
+			}
+		}
+		snapshot := segmentSnapshot.take()
+		if len(snapshot) == 0 {
+			return fail("agent_error", "agent.snapshot", errors.New("missing segment snapshot"))
+		}
+		if segmentIndex >= maxSegments || options.segmentController == nil || options.segmentController.ShouldContinue == nil {
+			break
+		}
+		afterFacts, err := e.taskFactsForSegment(bgCtx, conv.ID, runID)
+		if err != nil {
+			return fail("task_context", "task.resume", err)
+		}
+		shouldContinue, err := options.segmentController.ShouldContinue(bgCtx, segmentDecisionInput{
+			Segment: segmentIndex, RunID: runID, ConversationID: conv.ID,
+			Before: beforeFacts, After: afterFacts, Snapshot: snapshot,
+		})
+		if err != nil {
+			return fail("task_context", "task.segment", err)
+		}
+		if !shouldContinue {
+			break
+		}
+		segmentInput = continuationMessages(snapshot, instruction, afterFacts)
+		beforeFacts = afterFacts
 	}
 	if stop := diagnostics.availability.stopReason(); stop != "" {
 		result.StopReason = stop
@@ -1646,7 +1738,7 @@ func (e *Engine) runADK(
 		return result
 	}
 	diagnostics.finish("run.finished", "", "", result, nil)
-	emit(events.EventDone, events.DonePayload{Status: "done"})
+	emit(events.EventDone, events.DonePayload{Status: string(result.Status)})
 	result.Status = storage.StatusDone
 	if options.AllowTitleSummary && usageObserver != nil && curProviderID == providerID && curModelID == modelID {
 		e.startTitleSummary(conv.ID, runID, MakeModelRef(providerID, modelID), stream.text(), cm)
@@ -1729,6 +1821,20 @@ func toolResultPayloadWithDuration(callID, name, output, status, errMsg string, 
 		"error":      errMsg,
 		"durationMs": durationMs,
 	}
+}
+
+func toolCallPayloadWithIdentity(upstreamID, internalID, name, args, status string) map[string]any {
+	payload := toolCallPayload(upstreamID, name, args, status)
+	payload["internalCallId"] = internalID
+	payload["upstreamToolCallId"] = upstreamID
+	return payload
+}
+
+func toolResultPayloadWithIdentity(upstreamID, internalID, name, output, status, errMsg string, durationMs int64) map[string]any {
+	payload := toolResultPayloadWithDuration(upstreamID, name, output, status, errMsg, durationMs)
+	payload["internalCallId"] = internalID
+	payload["upstreamToolCallId"] = upstreamID
+	return payload
 }
 
 type seqCounter struct{ n int64 }

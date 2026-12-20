@@ -133,7 +133,7 @@ func validProgressTransition(call *ProgressCall, next string) bool {
 	case ProgressCallWaitingApproval, ProgressCallRunning:
 		return true
 	case ProgressCallNotExecuted:
-		return !call.Started
+		return true
 	case ProgressCallSucceeded, ProgressCallFailed, ProgressCallStopped, ProgressCallUnknown:
 		return call.Started
 	default:
@@ -144,7 +144,8 @@ func validProgressTransition(call *ProgressCall, next string) bool {
 func progressCallBoundary(state, reason string) bool {
 	return state == ProgressCallWaitingApproval || state == ProgressCallUnknown ||
 		state == ProgressCallNotExecuted && (reason == ProgressReasonDenied || reason == ProgressReasonBlocked ||
-			reason == ProgressReasonInvalidRequest || reason == ProgressReasonUnavailable)
+			reason == ProgressReasonInvalidRequest || reason == ProgressReasonUnavailable ||
+			reason == ProgressReasonNotStarted || reason == ProgressReasonRejected)
 }
 
 func finalizeMessageProgress(ctx context.Context, tx *sql.Tx, owner ProgressOwner, tail *ProgressTextInput, unstartedReason string) (*ProgressCommit, error) {

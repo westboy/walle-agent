@@ -106,12 +106,14 @@ func TestTaskRejectedFileWriteDoesNotBlockCompletionOrRunPostHook(t *testing.T) 
 						return nil, fmt.Errorf("missing task item: %v", err)
 					}
 					itemID = items[0].ID
-					return autoTaskToolCall("rejected", "file_write", `{"path":"receipt.txt","oldText":"missing","content":"corrected"}`), nil
+					return autoTaskToolCall("start", "TaskUpdate", fmt.Sprintf(`{"taskId":%q,"status":"in_progress"}`, itemID)), nil
 				case 3:
-					return autoTaskToolCall("retry", "file_write", `{"path":"receipt.txt","oldText":"original","content":"corrected"}`), nil
+					return autoTaskToolCall("rejected", "file_write", `{"path":"receipt.txt","oldText":"missing","content":"corrected"}`), nil
 				case 4:
-					return autoTaskToolCall("update", "TaskUpdate", fmt.Sprintf(`{"taskId":%q,"status":"completed"}`, itemID)), nil
+					return autoTaskToolCall("retry", "file_write", `{"path":"receipt.txt","oldText":"original","content":"corrected"}`), nil
 				case 5:
+					return autoTaskToolCall("update", "TaskUpdate", fmt.Sprintf(`{"taskId":%q,"status":"completed"}`, itemID)), nil
+				case 6:
 					view, err := taskRepo.List(ctx, conversation.ID)
 					if err != nil || len(view) != 1 {
 						return nil, fmt.Errorf("expected one active task, got %d: %v", len(view), err)
@@ -132,10 +134,10 @@ func TestTaskRejectedFileWriteDoesNotBlockCompletionOrRunPostHook(t *testing.T) 
 			}}, nil
 		},
 	})
-	preset := &Preset{ID: "rejected-write", Tools: []string{"TaskCreate", "TaskUpdate", "TaskComplete", "file_write"}, PermissionMode: tools.PermAuto, MaxIterations: 8}
+	preset := &Preset{ID: "rejected-write", Tools: []string{"TaskCreate", "TaskUpdate", "TaskComplete", "file_write"}, PermissionMode: tools.PermAuto}
 	changes, unsubscribe := bus.Subscribe("chat:event")
 	defer unsubscribe()
-	_, _, done, err := engine.RunWithPresetAndOptions(ctx, conversation.ID, "写入并完成任务", MakeModelRef("p", "m"), preset, RunOptions{})
+	_, _, done, err := engine.RunWithPresetAndOptions(ctx, conversation.ID, "写入并完成任务", MakeModelRef("p", "m"), preset, RunOptions{maxIterations: 8})
 	if err != nil {
 		t.Fatal(err)
 	}

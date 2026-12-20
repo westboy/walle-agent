@@ -51,8 +51,8 @@ func TestEnginePersistsProviderFailureCodeAndRecoveryProjection(t *testing.T) {
 			})
 			changes, unsubscribe := bus.Subscribe("chat:event")
 			defer unsubscribe()
-			preset := &Preset{ID: "recovery-test", Tools: []string{}, PermissionMode: tools.PermBalanced, MaxIterations: 1}
-			_, assistant, done, err := engine.RunWithPresetAndOptions(ctx, conversation.ID, "执行任务", MakeModelRef("provider", "model"), preset, RunOptions{})
+			preset := &Preset{ID: "recovery-test", Tools: []string{}, PermissionMode: tools.PermBalanced}
+			_, assistant, done, err := engine.RunWithPresetAndOptions(ctx, conversation.ID, "执行任务", MakeModelRef("provider", "model"), preset, RunOptions{maxIterations: 1})
 			if err != nil {
 				t.Fatal(err)
 			}

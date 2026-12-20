@@ -192,6 +192,134 @@ func TestModelRetrySkipsNonRetryableFailure(t *testing.T) {
 	}
 }
 
+func TestModelRetryDelayUsesServerHintAsLowerBound(t *testing.T) {
+	delay, ok := modelRetryDelay(1, 10*time.Second)
+	if !ok || delay < 10*time.Second || delay >= 15*time.Second {
+		t.Fatalf("delay = %v, ok = %v", delay, ok)
+	}
+	if _, ok := modelRetryDelay(1, maxModelRetryDelay+time.Second); ok {
+		t.Fatal("overlong server wait must not be shortened into an early retry")
+	}
+}
+
+func TestDesktopSegmentRetryReentersAfterRequestRetries(t *testing.T) {
+	bus, db := newTestEnv(t)
+	conversations := storage.NewConversationRepo(db)
+	conversation := &storage.Conversation{Title: "段级重试"}
+	if err := conversations.Create(t.Context(), conversation); err != nil {
+		t.Fatal(err)
+	}
+	chatModel := &retryTestModel{failures: 4, err: errors.New("HTTP 503 Service Unavailable")}
+	engine := NewEngine(EngineDeps{
+		Bus: bus, ConvRepo: conversations, MsgRepo: storage.NewMessageRepo(db), RunRepo: storage.NewRunRepo(db, testTaskPolicy()),
+		ToolReg: tools.NewRegistry(), ModelFactory: func(string, string) (model.ToolCallingChatModel, error) { return chatModel, nil },
+	})
+	var delays []time.Duration
+	engine.retrySleep = func(_ context.Context, delay time.Duration) error {
+		delays = append(delays, delay)
+		return nil
+	}
+	engine.retryJitter = func(delay time.Duration) time.Duration { return delay }
+	preset := &Preset{ID: "segment-retry", SystemPrompt: "RETRY", Tools: []string{}, PermissionMode: tools.PermAuto}
+	_, assistant, done, err := engine.RunWithPresetAndOptions(t.Context(), conversation.ID, "重试", "p::m", preset, RunOptions{
+		origin: originDesktop, maxIterations: 5,
+		segmentController: &runSegmentController{MaxSegments: 1, RetryFirstGeneration: true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := waitAutoTaskResult(t, done)
+	if result.Status != storage.StatusDone || result.Err != nil {
+		t.Fatalf("result = %+v", result)
+	}
+	if chatModel.callCount() != 5 || len(delays) != 1 || delays[0] != 2*time.Second {
+		t.Fatalf("calls = %d, delays = %v", chatModel.callCount(), delays)
+	}
+	runs, err := engine.runRepo.ListByConversation(t.Context(), conversation.ID)
+	if err != nil || len(runs) != 1 || runs[0].ID != assistant.RunID {
+		t.Fatalf("runs = %+v, err = %v", runs, err)
+	}
+}
+
+func TestDesktopSegmentRetryBudgetResetsForEachSegment(t *testing.T) {
+	bus, db := newTestEnv(t)
+	conversations := storage.NewConversationRepo(db)
+	conversation := &storage.Conversation{Title: "分段独立重试"}
+	if err := conversations.Create(t.Context(), conversation); err != nil {
+		t.Fatal(err)
+	}
+	modelScript := &segmentScriptModel{script: func(turn int) (*schema.Message, error) {
+		if turn <= 3 || (turn >= 5 && turn <= 7) {
+			return nil, errors.New("HTTP 503 Service Unavailable")
+		}
+		if turn == 4 {
+			return schema.AssistantMessage("第一阶段完成。", nil), nil
+		}
+		return schema.AssistantMessage("第二阶段完成。", nil), nil
+	}}
+	engine := NewEngine(EngineDeps{
+		Bus: bus, ConvRepo: conversations, MsgRepo: storage.NewMessageRepo(db), RunRepo: storage.NewRunRepo(db, testTaskPolicy()),
+		ToolReg: tools.NewRegistry(), ModelFactory: func(string, string) (model.ToolCallingChatModel, error) { return modelScript, nil },
+	})
+	var delays []time.Duration
+	engine.retrySleep = func(_ context.Context, delay time.Duration) error {
+		delays = append(delays, delay)
+		return nil
+	}
+	engine.retryJitter = func(delay time.Duration) time.Duration { return delay }
+	preset := &Preset{ID: "segment-retry-reset", SystemPrompt: "RETRY", Tools: []string{}, PermissionMode: tools.PermAuto}
+	controller := &runSegmentController{MaxSegments: 2, RetryFirstGeneration: true, ShouldContinue: func(_ context.Context, input segmentDecisionInput) (bool, error) {
+		return input.Segment == 1, nil
+	}}
+	_, assistant, done, err := engine.RunWithPresetAndOptions(t.Context(), conversation.ID, "分段重试", "p::m", preset, RunOptions{
+		origin: originDesktop, maxIterations: 10, segmentController: controller,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := waitAutoTaskResult(t, done)
+	if result.Status != storage.StatusDone || result.Err != nil {
+		t.Fatalf("result = %+v", result)
+	}
+	if modelScript.calls() != 8 || len(delays) != 2 || delays[0] != 2*time.Second || delays[1] != 2*time.Second {
+		t.Fatalf("calls = %d, delays = %v", modelScript.calls(), delays)
+	}
+	runs, err := engine.runRepo.ListByConversation(t.Context(), conversation.ID)
+	if err != nil || len(runs) != 1 || runs[0].ID != assistant.RunID {
+		t.Fatalf("runs = %+v, err = %v", runs, err)
+	}
+}
+
+func TestDesktopSegmentDoesNotReenterForRateLimit(t *testing.T) {
+	bus, db := newTestEnv(t)
+	conversations := storage.NewConversationRepo(db)
+	conversation := &storage.Conversation{Title: "限流不重入"}
+	if err := conversations.Create(t.Context(), conversation); err != nil {
+		t.Fatal(err)
+	}
+	chatModel := &retryTestModel{failures: 99, err: errors.New("HTTP 429 Too Many Requests")}
+	engine := NewEngine(EngineDeps{
+		Bus: bus, ConvRepo: conversations, MsgRepo: storage.NewMessageRepo(db), RunRepo: storage.NewRunRepo(db, testTaskPolicy()),
+		ToolReg: tools.NewRegistry(), ModelFactory: func(string, string) (model.ToolCallingChatModel, error) { return chatModel, nil },
+	})
+	engine.retrySleep = func(context.Context, time.Duration) error {
+		t.Fatal("429 must not trigger segment backoff")
+		return nil
+	}
+	preset := &Preset{ID: "rate-limit", SystemPrompt: "RATE", Tools: []string{}, PermissionMode: tools.PermAuto}
+	_, _, done, err := engine.RunWithPresetAndOptions(t.Context(), conversation.ID, "限流", "p::m", preset, RunOptions{
+		origin: originDesktop, maxIterations: 5,
+		segmentController: &runSegmentController{MaxSegments: 1, RetryFirstGeneration: true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := waitAutoTaskResult(t, done)
+	if result.Status != storage.StatusError || result.FailureCode != storage.RunFailureProviderRateLimit || chatModel.callCount() != 3 {
+		t.Fatalf("result = %+v, calls = %d", result, chatModel.callCount())
+	}
+}
+
 func TestModelRetrySkipsPartialOutput(t *testing.T) {
 	bus, db := newTestEnv(t)
 	conversations := storage.NewConversationRepo(db)

@@ -34,6 +34,7 @@ type toolCallProgress struct {
 	reason      string
 	operationID string
 	receipt     storage.TaskOperationStatus
+	notStarted  bool
 }
 
 // WithoutToolCallProgress prevents an inner PTC tool from borrowing its parent model call's display identity.
@@ -106,6 +107,12 @@ func (p *toolCallProgress) recordReceipt(status storage.TaskOperationStatus, ope
 	}
 }
 
+func (p *toolCallProgress) recordNotStarted(notStarted bool) {
+	if p != nil {
+		p.notStarted = notStarted
+	}
+}
+
 func (p *toolCallProgress) finish(ctx context.Context, effect ToolEffectMode, resultErr error) error {
 	if p == nil {
 		return nil
@@ -129,7 +136,12 @@ func (p *toolCallProgress) finish(ctx context.Context, effect ToolEffectMode, re
 	case storage.TaskOperationSucceeded:
 		state, reason = storage.ProgressCallSucceeded, ""
 	case storage.TaskOperationFailed:
+		if p.notStarted {
+			return p.update(storage.ProgressCallNotExecuted, "not_started", nil)
+		}
 		state, reason = storage.ProgressCallFailed, "failed"
+	case storage.TaskOperationStatus("rejected"):
+		return p.update(storage.ProgressCallNotExecuted, "rejected", nil)
 	case "":
 		if effect == EffectNone && !errors.Is(resultErr, ErrOperationOutcome) {
 			switch {

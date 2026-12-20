@@ -64,3 +64,26 @@ func TestRunStreamClassifiesFailureWithUnfinishedToolBatch(t *testing.T) {
 		})
 	}
 }
+
+func TestRunStreamAttemptDoesNotFinalize(t *testing.T) {
+	cause := errors.New("attempt failure")
+	failCalls, cancelCalls := 0, 0
+	stream := newRunStream(runStreamConfig{
+		ctx:        context.Background(),
+		emit:       func(events.EventType, any) {},
+		emitDelta:  func(string, schema.RoleType, string) error { return nil },
+		appendPart: func(*storage.MessagePart) error { return nil },
+		fail: func(string, string, error) RunResult {
+			failCalls++
+			return RunResult{Status: storage.StatusError}
+		},
+		cancelRun: func() RunResult {
+			cancelCalls++
+			return RunResult{Status: storage.StatusCancelled}
+		},
+	})
+	attempt := stream.consumeAttempt(&singleErrorEventIterator{event: &adk.AgentEvent{Err: cause}})
+	if attempt.Status != storage.StatusError || !errors.Is(attempt.Err, cause) || failCalls != 0 || cancelCalls != 0 {
+		t.Fatalf("attempt=%+v fail=%d cancel=%d", attempt, failCalls, cancelCalls)
+	}
+}

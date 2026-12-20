@@ -103,7 +103,7 @@ func TestEngineResolvesWorkspaceAndCapabilities(t *testing.T) {
 			return capture, nil
 		},
 	})
-	preset := &Preset{ID: "workspace-test", Tools: []string{"*"}, PermissionMode: tools.PermAuto, MaxIterations: 1}
+	preset := &Preset{ID: "workspace-test", Tools: []string{"*"}, PermissionMode: tools.PermAuto}
 
 	run := func(conversationID string, options RunOptions) *workspaceCaptureModel {
 		t.Helper()
@@ -178,7 +178,7 @@ func TestEngineConcurrentWorkspaceIsolation(t *testing.T) {
 			return capture, nil
 		},
 	})
-	preset := &Preset{ID: "concurrent-workspace", PermissionMode: tools.PermAuto, MaxIterations: 1}
+	preset := &Preset{ID: "concurrent-workspace", PermissionMode: tools.PermAuto}
 	errCh := make(chan error, 2)
 	for _, conversation := range []*storage.Conversation{boundA, boundB} {
 		go func(id string) {

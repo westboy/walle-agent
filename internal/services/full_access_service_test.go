@@ -100,7 +100,7 @@ func newFullAccessFixture(t *testing.T, server http.HandlerFunc) *fullAccessFixt
 		WorkTasks: workitem.NewManager(workItems, bus), TaskRepo: taskRepo,
 	})
 	chat := NewChatServiceWithPlanGuard(engine, convRepo, msgRepo, resolver, planRepo, life)
-	chat.autoContinueTasks = false
+	ConfigureDesktopChatRunner(chat, agent.NewDesktopChatRunner(engine))
 	projects := NewProjectService(manager, resolver, life)
 	ConfigureFullAccessStorage(chat, projects, projectRepo, runRepo, bus)
 	ConfigureConversationTasks(chat, taskRepo, bus, runRepo)
@@ -169,16 +169,12 @@ func TestFullAccessDesktopOnlyCancelAndExactReplay(t *testing.T) {
 	}
 	channel, unsubscribe := f.bus.Subscribe("chat:event")
 	defer unsubscribe()
-	EnableDesktopFullAccess(f.chat, func(context.Context, FullAccessPreviewDTO, string) bool { return false })
-	denied := prepareFullAccess(t, f)
-	if send, err := f.chat.ConfirmFullAccess(denied.ID); send != nil || err != nil {
-		t.Fatalf("native cancel = %+v, %v", send, err)
-	}
-	if _, err := f.chat.ConfirmFullAccess(denied.ID); !errors.Is(err, errFullAccessPreparation) {
-		t.Fatalf("replay of cancelled native confirmation = %v", err)
-	}
-	var confirmations int
-	EnableDesktopFullAccess(f.chat, func(_ context.Context, preview FullAccessPreviewDTO, prompt string) bool {
+	accept := false
+	confirmations := 0
+	if err := EnableDesktopFullAccess(f.chat, func(_ context.Context, preview FullAccessPreviewDTO, prompt string) bool {
+		if !accept {
+			return false
+		}
 		confirmations++
 		if prompt != f.input.Content || preview.ProjectID != f.projectID || !strings.HasSuffix(preview.Endpoint, "/v1") || len(preview.Tools) != 1 || preview.Tools[0] != "file_read" {
 			t.Fatalf("wrong native preview %+v", preview)
@@ -188,7 +184,17 @@ func TestFullAccessDesktopOnlyCancelAndExactReplay(t *testing.T) {
 			t.Fatalf("Run or model request before native acceptance: %+v, %v", runs, err)
 		}
 		return true
-	})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	denied := prepareFullAccess(t, f)
+	if send, err := f.chat.ConfirmFullAccess(denied.ID); send != nil || err != nil {
+		t.Fatalf("native cancel = %+v, %v", send, err)
+	}
+	if _, err := f.chat.ConfirmFullAccess(denied.ID); !errors.Is(err, errFullAccessPreparation) {
+		t.Fatalf("replay of cancelled native confirmation = %v", err)
+	}
+	accept = true
 	preview := prepareFullAccess(t, f)
 	first, err := f.chat.ConfirmFullAccess(preview.ID)
 	if err != nil || first == nil {
@@ -217,26 +223,31 @@ func TestFullAccessRejectsDirectoryAndEndpointDriftDuringConfirmation(t *testing
 		requests.Add(1)
 		sendMockFullAccessReply(w, req)
 	})
-	EnableDesktopFullAccess(f.chat, func(context.Context, FullAccessPreviewDTO, string) bool {
-		if err := os.Rename(f.workspace, f.workspace+"-old"); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Mkdir(f.workspace, 0o755); err != nil {
-			t.Fatal(err)
+	mode := "directory"
+	if err := EnableDesktopFullAccess(f.chat, func(ctx context.Context, _ FullAccessPreviewDTO, _ string) bool {
+		switch mode {
+		case "directory":
+			if err := os.Rename(f.workspace, f.workspace+"-old"); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Mkdir(f.workspace, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		case "endpoint":
+			f.provider.BaseURL += "/changed"
+			if err := f.providers.Update(ctx, f.provider); err != nil {
+				t.Fatal(err)
+			}
 		}
 		return true
-	})
+	}); err != nil {
+		t.Fatal(err)
+	}
 	first := prepareFullAccess(t, f)
 	if send, err := f.chat.ConfirmFullAccess(first.ID); send != nil || err == nil {
 		t.Fatalf("replaced directory = %+v, %v", send, err)
 	}
-	EnableDesktopFullAccess(f.chat, func(ctx context.Context, _ FullAccessPreviewDTO, _ string) bool {
-		f.provider.BaseURL += "/changed"
-		if err := f.providers.Update(ctx, f.provider); err != nil {
-			t.Fatal(err)
-		}
-		return true
-	})
+	mode = "endpoint"
 	second := prepareFullAccess(t, f)
 	if send, err := f.chat.ConfirmFullAccess(second.ID); send != nil || err == nil {
 		t.Fatalf("changed provider = %+v, %v", send, err)
@@ -291,5 +302,236 @@ func TestFullAccessProjectCloseCancelsRequestAndPersistsRevocation(t *testing.T)
 	}
 	if _, err := f.chat.PrepareFullAccess(f.input); err == nil {
 		t.Fatal("closed project granted another confirmation")
+	}
+}
+
+func TestFullAccessSessionReuseReplayAndRevoke(t *testing.T) {
+	var requests atomic.Int32
+	f := newFullAccessFixture(t, func(w http.ResponseWriter, req *http.Request) {
+		requests.Add(1)
+		sendMockFullAccessReply(w, req)
+	})
+	if err := EnableDesktopFullAccess(f.chat, func(context.Context, FullAccessPreviewDTO, string) bool { return true }); err != nil {
+		t.Fatal(err)
+	}
+	if err := EnableDesktopFullAccessSessions(f.chat); err != nil {
+		t.Fatal(err)
+	}
+	channel, unsubscribe := f.bus.Subscribe("chat:event")
+	defer unsubscribe()
+	preview := prepareFullAccess(t, f)
+	if !preview.SessionReuse {
+		t.Fatal("session confirmation did not advertise session reuse")
+	}
+	first, err := f.chat.ConfirmFullAccess(preview.ID)
+	if err != nil || first == nil {
+		t.Fatalf("first session confirmation = %+v, %v", first, err)
+	}
+	waitFullAccessEvent(t, channel, first.RunID, "ended")
+	sessions, err := f.chat.ListFullAccessSessions(f.input.ConversationID)
+	if err != nil || len(sessions) != 1 {
+		t.Fatalf("active sessions = %+v, %v", sessions, err)
+	}
+	sessionID := sessions[0].ID
+	secondInput := FullAccessSessionInput{ConversationID: f.input.ConversationID, SessionID: sessionID,
+		RequestID: "second-send", Content: "继续整理", ModelRef: f.input.ModelRef, PresetID: f.input.PresetID}
+	second, err := f.chat.SendWithFullAccessSession(secondInput)
+	if err != nil || second == nil {
+		t.Fatalf("session send = %+v, %v", second, err)
+	}
+	waitFullAccessEvent(t, channel, second.RunID, "ended")
+	replayed, err := f.chat.SendWithFullAccessSession(secondInput)
+	if err != nil || replayed == nil || *replayed != *second || requests.Load() != 2 {
+		t.Fatalf("session replay = %+v, %v, requests %d", replayed, err, requests.Load())
+	}
+	conflict := secondInput
+	conflict.Content = "同一请求 ID 的不同内容"
+	if _, err := f.chat.SendWithFullAccessSession(conflict); err == nil {
+		t.Fatal("request ID replay accepted a different payload")
+	}
+	runs, err := f.runs.ListByConversation(context.Background(), f.input.ConversationID)
+	if err != nil || len(runs) != 2 {
+		t.Fatalf("session runs = %d, %v", len(runs), err)
+	}
+	for _, run := range runs {
+		receipt, err := f.runs.GetFullAccess(context.Background(), f.input.ConversationID, run.ID)
+		if err != nil || receipt.SessionID != sessionID || receipt.ExpiresAt != nil {
+			t.Fatalf("session receipt = %+v, %v", receipt, err)
+		}
+	}
+	if err := f.chat.RevokeFullAccessSession(f.input.ConversationID, sessionID); err != nil {
+		t.Fatal(err)
+	}
+	if sessions, err := f.chat.ListFullAccessSessions(f.input.ConversationID); err != nil || len(sessions) != 0 {
+		t.Fatalf("revoked sessions = %+v, %v", sessions, err)
+	}
+	if _, err := f.chat.SendWithFullAccessSession(secondInput); !errors.Is(err, errFullAccessSession) {
+		t.Fatalf("send after revocation = %v", err)
+	}
+}
+
+func TestFullAccessSessionRejectsScopeDriftAndRepeatedBinding(t *testing.T) {
+	f := newFullAccessFixture(t, func(w http.ResponseWriter, _ *http.Request) { sendMockFullAccessReply(w, nil) })
+	if err := EnableDesktopFullAccess(f.chat, func(context.Context, FullAccessPreviewDTO, string) bool { return true }); err != nil {
+		t.Fatal(err)
+	}
+	if err := EnableDesktopFullAccess(f.chat, func(context.Context, FullAccessPreviewDTO, string) bool { return true }); err == nil {
+		t.Fatal("desktop confirmation callback was rebound")
+	}
+	if err := EnableDesktopFullAccessSessions(f.chat); err != nil {
+		t.Fatal(err)
+	}
+	channel, unsubscribe := f.bus.Subscribe("chat:event")
+	defer unsubscribe()
+	preview := prepareFullAccess(t, f)
+	first, err := f.chat.ConfirmFullAccess(preview.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFullAccessEvent(t, channel, first.RunID, "ended")
+	sessions, err := f.chat.ListFullAccessSessions(f.input.ConversationID)
+	if err != nil || len(sessions) != 1 {
+		t.Fatalf("sessions = %+v, %v", sessions, err)
+	}
+	if err := os.WriteFile(filepath.Join(f.workspace, "AGENTS.md"), []byte("changed trusted instructions"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, err = f.chat.SendWithFullAccessSession(FullAccessSessionInput{ConversationID: f.input.ConversationID,
+		SessionID: sessions[0].ID, RequestID: "after-drift", Content: "继续", ModelRef: f.input.ModelRef, PresetID: f.input.PresetID})
+	if !errors.Is(err, errFullAccessSession) {
+		t.Fatalf("scope drift send = %v", err)
+	}
+}
+
+func TestFullAccessSessionRevokeCancelsActiveRun(t *testing.T) {
+	started, stopped := make(chan struct{}), make(chan struct{})
+	f := newFullAccessFixture(t, func(w http.ResponseWriter, req *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = fmt.Fprint(w, ": waiting\n\n")
+		w.(http.Flusher).Flush()
+		close(started)
+		<-req.Context().Done()
+		close(stopped)
+	})
+	if err := EnableDesktopFullAccess(f.chat, func(context.Context, FullAccessPreviewDTO, string) bool { return true }); err != nil {
+		t.Fatal(err)
+	}
+	if err := EnableDesktopFullAccessSessions(f.chat); err != nil {
+		t.Fatal(err)
+	}
+	channel, unsubscribe := f.bus.Subscribe("chat:event")
+	defer unsubscribe()
+	first, err := f.chat.ConfirmFullAccess(prepareFullAccess(t, f).ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("session model request did not start")
+	}
+	sessions, err := f.chat.ListFullAccessSessions(f.input.ConversationID)
+	if err != nil || len(sessions) != 1 {
+		t.Fatalf("sessions = %+v, %v", sessions, err)
+	}
+	if err := f.chat.RevokeFullAccessSession(f.input.ConversationID, sessions[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-stopped:
+	case <-time.After(5 * time.Second):
+		t.Fatal("session revocation did not cancel the model request")
+	}
+	waitFullAccessEvent(t, channel, first.RunID, "ended")
+	stored, err := f.runs.GetFullAccessSession(context.Background(), f.input.ConversationID, sessions[0].ID)
+	if err != nil || stored.State != "revoked" || stored.FinishedAt == nil {
+		t.Fatalf("revoked session receipt = %+v, %v", stored, err)
+	}
+}
+
+func TestFullAccessSessionIdleInstructionDriftRevokesWithinMonitorInterval(t *testing.T) {
+	var requests atomic.Int32
+	f := newFullAccessFixture(t, func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		sendMockFullAccessReply(w, nil)
+	})
+	if err := EnableDesktopFullAccess(f.chat, func(context.Context, FullAccessPreviewDTO, string) bool { return true }); err != nil {
+		t.Fatal(err)
+	}
+	if err := EnableDesktopFullAccessSessions(f.chat); err != nil {
+		t.Fatal(err)
+	}
+	channel, unsubscribe := f.bus.Subscribe("chat:event")
+	defer unsubscribe()
+	first, err := f.chat.ConfirmFullAccess(prepareFullAccess(t, f).ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFullAccessEvent(t, channel, first.RunID, "ended")
+	sessions, err := f.chat.ListFullAccessSessions(f.input.ConversationID)
+	if err != nil || len(sessions) != 1 {
+		t.Fatalf("sessions = %+v, %v", sessions, err)
+	}
+	sessionID := sessions[0].ID
+	if err := os.WriteFile(filepath.Join(f.workspace, "AGENTS.md"), []byte("changed trusted instructions"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(6 * time.Second)
+	for {
+		sessions, err = f.chat.ListFullAccessSessions(f.input.ConversationID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(sessions) == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("idle instruction drift did not revoke the session within the monitor interval")
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if _, err := f.chat.SendWithFullAccessSession(FullAccessSessionInput{
+		ConversationID: f.input.ConversationID, SessionID: sessionID,
+		RequestID: "after-idle-drift", Content: "继续", ModelRef: f.input.ModelRef, PresetID: f.input.PresetID,
+	}); !errors.Is(err, errFullAccessSession) {
+		t.Fatalf("send after idle drift = %v", err)
+	}
+	if requests.Load() != 1 {
+		t.Fatalf("idle drift allowed another model request: %d", requests.Load())
+	}
+}
+
+func TestFullAccessSessionCannotCrossConversation(t *testing.T) {
+	var requests atomic.Int32
+	f := newFullAccessFixture(t, func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		sendMockFullAccessReply(w, nil)
+	})
+	if err := EnableDesktopFullAccess(f.chat, func(context.Context, FullAccessPreviewDTO, string) bool { return true }); err != nil {
+		t.Fatal(err)
+	}
+	if err := EnableDesktopFullAccessSessions(f.chat); err != nil {
+		t.Fatal(err)
+	}
+	channel, unsubscribe := f.bus.Subscribe("chat:event")
+	defer unsubscribe()
+	first, err := f.chat.ConfirmFullAccess(prepareFullAccess(t, f).ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFullAccessEvent(t, channel, first.RunID, "ended")
+	sessions, err := f.chat.ListFullAccessSessions(f.input.ConversationID)
+	if err != nil || len(sessions) != 1 {
+		t.Fatalf("sessions = %+v, %v", sessions, err)
+	}
+	if _, err := f.chat.SendWithFullAccessSession(FullAccessSessionInput{
+		ConversationID: "different-conversation", SessionID: sessions[0].ID,
+		RequestID: "cross-conversation", Content: "继续", ModelRef: f.input.ModelRef, PresetID: f.input.PresetID,
+	}); !errors.Is(err, errFullAccessSession) {
+		t.Fatalf("cross-conversation send = %v", err)
+	}
+	runs, err := f.runs.ListByConversation(context.Background(), f.input.ConversationID)
+	if err != nil || len(runs) != 1 || requests.Load() != 1 {
+		t.Fatalf("cross-conversation attempt created work: runs=%+v requests=%d err=%v", runs, requests.Load(), err)
 	}
 }

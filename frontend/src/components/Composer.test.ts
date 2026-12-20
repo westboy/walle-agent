@@ -1,9 +1,10 @@
-import { createPinia } from 'pinia'
+import { createPinia, type Pinia } from 'pinia'
 import { createSSRApp, h } from 'vue'
 import { renderToString } from 'vue/server-renderer'
 import { describe, expect, it, vi } from 'vitest'
-import type { ConversationTaskDTO } from '@/api'
+import type { ConversationTaskDTO, FullAccessSessionDTO } from '@/api'
 import { useConversationTasksStore } from '@/stores/conversationTasks'
+import { useFullAccessStore } from '@/stores/fullAccess'
 import Composer from './Composer.vue'
 import * as actionModes from '@/composables/useComposerActionMode'
 
@@ -12,7 +13,7 @@ vi.mock('@/stores/conversation', () => ({ useConversationStore: () => ({}) }))
 const workspace = vi.hoisted(() => ({ state: { composerDraft: '', attachments: [], pastedTexts: [] as { id: number; text: string }[] } }))
 vi.mock('@/stores/workspace', () => ({ useWorkspaceStore: () => workspace }))
 
-async function renderComposer(status?: string, showStatus = false, pastedTexts: { id: number; text: string }[] = [], planConfirmation?: any, task?: ConversationTaskDTO) {
+async function renderComposer(status?: string, showStatus = false, pastedTexts: { id: number; text: string }[] = [], planConfirmation?: any, task?: ConversationTaskDTO, resumeAction: 'continue' | 'supplement' = 'continue', setupPinia?: (pinia: Pinia) => void) {
   const activePlan = status ? {
     id: 'p', status, currentVersion: 1, versions: [], runs: [], generationRunId: '',
     revision: 1, createdAt: '', updatedAt: '', conversationId: 'c', projectId: '',
@@ -24,10 +25,11 @@ async function renderComposer(status?: string, showStatus = false, pastedTexts: 
     }, { status: () => h('span', '任务进度') }),
   })
   const pinia = createPinia()
+  setupPinia?.(pinia)
   if (task) {
     const tasks = useConversationTasksStore(pinia)
     tasks.lists.c = [task]
-    tasks.requestResume(task)
+    tasks.requestResume(task, resumeAction)
   }
   app.use(pinia)
   app.component('NPopover', (_, { slots }) => h('div', [slots.trigger?.(), slots.default?.()]))
@@ -128,5 +130,38 @@ describe('计划输入提示', () => {
     const html = await renderComposer('awaiting')
     expect(html.split('class="composer-card"')[0]).toContain('实施请从计划卡确认')
     expect(await renderComposer()).not.toContain('class="composer-status"')
+  })
+})
+
+describe('任务补充动作', () => {
+  it('补充信息保留显式动作并允许输入', async () => {
+    const task = {
+      id: 'task-1', conversationId: 'c', title: '修复失败', objective: '修复',
+      completionCriteria: '', source: 'chat', status: 'ready', stopReason: '', revision: 1,
+      activeRunId: '', lastRunId: 'run-1', planId: '', goalId: '', checkpointSummary: '',
+      progress: { total: 1, completed: 0, inProgress: 0, pending: 1, needsReview: 0 },
+      recovery: { kind: 'inspect_failure', reasonCode: 'operation_failed_repeated', primaryAction: 'view_run',
+        secondaryActions: ['supplement'], allowedActions: ['view_run', 'supplement', 'end'] },
+      workItems: [], operations: [],
+    } as ConversationTaskDTO
+    const html = await renderComposer(undefined, false, [], undefined, task, 'supplement')
+    expect(html).toContain('补充：修复失败')
+    expect(html).toContain('补充信息')
+  })
+})
+
+describe('会话完全访问', () => {
+  it('有空闲授权时显示会话已授权而非单轮限时', async () => {
+    const session: FullAccessSessionDTO = {
+      id: 'session-1', conversationId: 'c', projectId: '', firstRunId: 'run-1', state: 'active',
+      confirmedAt: '2026-12-19T10:00:00Z', revision: 1,
+    }
+    const html = await renderComposer(undefined, false, [], undefined, undefined, 'continue', (pinia) => {
+      const access = useFullAccessStore(pinia)
+      access.available = true
+      access.sessions = [session]
+    })
+    expect(html).toContain('完全访问权限 · 会话已授权')
+    expect(html).not.toContain('最长 30 分钟')
   })
 })

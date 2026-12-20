@@ -1132,6 +1132,7 @@ export class FullAccessInput {
     "legacyRunId"?: string;
     "requestId"?: string;
     "expectedRevision"?: number;
+    "action"?: string;
 
     /** Creates a new FullAccessInput instance. */
     constructor($$source: Partial<FullAccessInput> = {}) {
@@ -1179,6 +1180,7 @@ export class FullAccessPreviewDTO {
     "presetId": string;
     "tools": string[];
     "expiresAt": string;
+    "sessionReuse": boolean;
 
     /** Creates a new FullAccessPreviewDTO instance. */
     constructor($$source: Partial<FullAccessPreviewDTO> = {}) {
@@ -1215,6 +1217,9 @@ export class FullAccessPreviewDTO {
         if (!("expiresAt" in $$source)) {
             this["expiresAt"] = "0001-01-01T00:00:00.000Z";
         }
+        if (!("sessionReuse" in $$source)) {
+            this["sessionReuse"] = false;
+        }
 
         Object.assign(this, $$source);
     }
@@ -1239,7 +1244,8 @@ export class FullAccessRunDTO {
     "runId": string;
     "conversationId": string;
     "projectId": string;
-    "expiresAt": string;
+    "sessionId"?: string;
+    "expiresAt"?: string | null;
 
     /** Creates a new FullAccessRunDTO instance. */
     constructor($$source: Partial<FullAccessRunDTO> = {}) {
@@ -1252,9 +1258,6 @@ export class FullAccessRunDTO {
         if (!("projectId" in $$source)) {
             this["projectId"] = "";
         }
-        if (!("expiresAt" in $$source)) {
-            this["expiresAt"] = "0001-01-01T00:00:00.000Z";
-        }
 
         Object.assign(this, $$source);
     }
@@ -1265,6 +1268,106 @@ export class FullAccessRunDTO {
     static createFrom($$source: any = {}): FullAccessRunDTO {
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         return new FullAccessRunDTO($$parsedSource as Partial<FullAccessRunDTO>);
+    }
+}
+
+/**
+ * FullAccessSessionDTO 是当前进程内可撤回的会话授权视图。
+ */
+export class FullAccessSessionDTO {
+    "id": string;
+    "conversationId": string;
+    "projectId"?: string;
+    "firstRunId": string;
+    "state": string;
+    "reason"?: string;
+    "confirmedAt": string;
+    "finishedAt"?: string | null;
+    "revision": number;
+    "activeRunId"?: string;
+
+    /** Creates a new FullAccessSessionDTO instance. */
+    constructor($$source: Partial<FullAccessSessionDTO> = {}) {
+        if (!("id" in $$source)) {
+            this["id"] = "";
+        }
+        if (!("conversationId" in $$source)) {
+            this["conversationId"] = "";
+        }
+        if (!("firstRunId" in $$source)) {
+            this["firstRunId"] = "";
+        }
+        if (!("state" in $$source)) {
+            this["state"] = "";
+        }
+        if (!("confirmedAt" in $$source)) {
+            this["confirmedAt"] = "0001-01-01T00:00:00.000Z";
+        }
+        if (!("revision" in $$source)) {
+            this["revision"] = 0;
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new FullAccessSessionDTO instance from a string or object.
+     */
+    static createFrom($$source: any = {}): FullAccessSessionDTO {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new FullAccessSessionDTO($$parsedSource as Partial<FullAccessSessionDTO>);
+    }
+}
+
+/**
+ * FullAccessSessionInput 描述显式使用当前会话完全访问授权的一次发送。
+ */
+export class FullAccessSessionInput {
+    "conversationId": string;
+    "sessionId": string;
+    "requestId": string;
+    "content": string;
+    "modelRef": string;
+    "presetId": string;
+    "reasoningEffort": string;
+    "taskId"?: string;
+    "legacyRunId"?: string;
+    "action"?: string;
+    "expectedRevision"?: number;
+
+    /** Creates a new FullAccessSessionInput instance. */
+    constructor($$source: Partial<FullAccessSessionInput> = {}) {
+        if (!("conversationId" in $$source)) {
+            this["conversationId"] = "";
+        }
+        if (!("sessionId" in $$source)) {
+            this["sessionId"] = "";
+        }
+        if (!("requestId" in $$source)) {
+            this["requestId"] = "";
+        }
+        if (!("content" in $$source)) {
+            this["content"] = "";
+        }
+        if (!("modelRef" in $$source)) {
+            this["modelRef"] = "";
+        }
+        if (!("presetId" in $$source)) {
+            this["presetId"] = "";
+        }
+        if (!("reasoningEffort" in $$source)) {
+            this["reasoningEffort"] = "";
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new FullAccessSessionInput instance from a string or object.
+     */
+    static createFrom($$source: any = {}): FullAccessSessionInput {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new FullAccessSessionInput($$parsedSource as Partial<FullAccessSessionInput>);
     }
 }
 
@@ -3491,11 +3594,12 @@ export class RunFileDTO {
  */
 export class RunFullAccessDTO {
     "id": string;
+    "sessionId"?: string;
     "state": string;
     "reason": string;
     "outcome": string;
     "confirmedAt": string;
-    "expiresAt": string;
+    "expiresAt"?: string | null;
     "revokedAt"?: string | null;
     "finishedAt"?: string | null;
     "revision": number;
@@ -3521,9 +3625,6 @@ export class RunFullAccessDTO {
         if (!("confirmedAt" in $$source)) {
             this["confirmedAt"] = "0001-01-01T00:00:00.000Z";
         }
-        if (!("expiresAt" in $$source)) {
-            this["expiresAt"] = "0001-01-01T00:00:00.000Z";
-        }
         if (!("revision" in $$source)) {
             this["revision"] = 0;
         }
@@ -3547,10 +3648,10 @@ export class RunFullAccessDTO {
      * Creates a new RunFullAccessDTO instance from a string or object.
      */
     static createFrom($$source: any = {}): RunFullAccessDTO {
-        const $$createField12_0 = $$createType3;
+        const $$createField13_0 = $$createType3;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("tools" in $$parsedSource) {
-            $$parsedSource["tools"] = $$createField12_0($$parsedSource["tools"]);
+            $$parsedSource["tools"] = $$createField13_0($$parsedSource["tools"]);
         }
         return new RunFullAccessDTO($$parsedSource as Partial<RunFullAccessDTO>);
     }
@@ -3998,6 +4099,7 @@ export class TaskContinueRequest {
     "presetId": string;
     "reasoningEffort": string;
     "approvalMode": string;
+    "action"?: string;
 
     /** Creates a new TaskContinueRequest instance. */
     constructor($$source: Partial<TaskContinueRequest> = {}) {
@@ -4171,6 +4273,8 @@ export class TaskOperationDTO {
     "reviewRequired": boolean;
     "reviewActions"?: string[];
     "conflictVersion"?: string;
+    "awaitingVerification": boolean;
+    "settlement"?: TaskOperationSettlementDTO | null;
 
     /** Creates a new TaskOperationDTO instance. */
     constructor($$source: Partial<TaskOperationDTO> = {}) {
@@ -4207,6 +4311,9 @@ export class TaskOperationDTO {
         if (!("reviewRequired" in $$source)) {
             this["reviewRequired"] = false;
         }
+        if (!("awaitingVerification" in $$source)) {
+            this["awaitingVerification"] = false;
+        }
 
         Object.assign(this, $$source);
     }
@@ -4216,11 +4323,47 @@ export class TaskOperationDTO {
      */
     static createFrom($$source: any = {}): TaskOperationDTO {
         const $$createField12_0 = $$createType3;
+        const $$createField15_0 = $$createType68;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("reviewActions" in $$parsedSource) {
             $$parsedSource["reviewActions"] = $$createField12_0($$parsedSource["reviewActions"]);
         }
+        if ("settlement" in $$parsedSource) {
+            $$parsedSource["settlement"] = $$createField15_0($$parsedSource["settlement"]);
+        }
         return new TaskOperationDTO($$parsedSource as Partial<TaskOperationDTO>);
+    }
+}
+
+/**
+ * TaskOperationSettlementDTO 仅暴露已提交替代关系的受限引用。
+ */
+export class TaskOperationSettlementDTO {
+    "reasonCode": string;
+    "replacementOperationId": string;
+    "replacementResultRevision": number;
+
+    /** Creates a new TaskOperationSettlementDTO instance. */
+    constructor($$source: Partial<TaskOperationSettlementDTO> = {}) {
+        if (!("reasonCode" in $$source)) {
+            this["reasonCode"] = "";
+        }
+        if (!("replacementOperationId" in $$source)) {
+            this["replacementOperationId"] = "";
+        }
+        if (!("replacementResultRevision" in $$source)) {
+            this["replacementResultRevision"] = 0;
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new TaskOperationSettlementDTO instance from a string or object.
+     */
+    static createFrom($$source: any = {}): TaskOperationSettlementDTO {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new TaskOperationSettlementDTO($$parsedSource as Partial<TaskOperationSettlementDTO>);
     }
 }
 
@@ -4364,7 +4507,7 @@ export class TaskWorkspaceNoticeDTO {
      * Creates a new TaskWorkspaceNoticeDTO instance from a string or object.
      */
     static createFrom($$source: any = {}): TaskWorkspaceNoticeDTO {
-        const $$createField2_0 = $$createType68;
+        const $$createField2_0 = $$createType70;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("changes" in $$parsedSource) {
             $$parsedSource["changes"] = $$createField2_0($$parsedSource["changes"]);
@@ -4652,9 +4795,9 @@ export class UsageSummaryDTO {
      */
     static createFrom($$source: any = {}): UsageSummaryDTO {
         const $$createField6_0 = $$createType3;
-        const $$createField7_0 = $$createType70;
-        const $$createField8_0 = $$createType72;
-        const $$createField9_0 = $$createType74;
+        const $$createField7_0 = $$createType72;
+        const $$createField8_0 = $$createType74;
+        const $$createField9_0 = $$createType76;
         const $$createField13_0 = $$createType26;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("unpricedModels" in $$parsedSource) {
@@ -4816,11 +4959,13 @@ const $$createType63 = UsageCurrencyDTO.createFrom;
 const $$createType64 = $Create.Array($$createType63);
 const $$createType65 = UsageSourceDTO.createFrom;
 const $$createType66 = $Create.Array($$createType65);
-const $$createType67 = TaskWorkspaceChangeDTO.createFrom;
-const $$createType68 = $Create.Array($$createType67);
-const $$createType69 = ModelUsageDTO.createFrom;
+const $$createType67 = TaskOperationSettlementDTO.createFrom;
+const $$createType68 = $Create.Nullable($$createType67);
+const $$createType69 = TaskWorkspaceChangeDTO.createFrom;
 const $$createType70 = $Create.Array($$createType69);
-const $$createType71 = DayUsageDTO.createFrom;
+const $$createType71 = ModelUsageDTO.createFrom;
 const $$createType72 = $Create.Array($$createType71);
-const $$createType73 = ConversationUsageDTO.createFrom;
+const $$createType73 = DayUsageDTO.createFrom;
 const $$createType74 = $Create.Array($$createType73);
+const $$createType75 = ConversationUsageDTO.createFrom;
+const $$createType76 = $Create.Array($$createType75);

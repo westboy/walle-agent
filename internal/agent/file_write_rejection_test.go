@@ -44,8 +44,34 @@ func (m *fileWriteScriptModel) Stream(ctx context.Context, input []*schema.Messa
 	return schema.StreamReaderFromArray([]*schema.Message{msg}), nil
 }
 
+func (m *fileWriteScriptModel) needsWorkItemSetup() bool {
+	switch m.mode {
+	case "wrong", "invalid_append", "ambiguous", "snapshot_limit":
+		return true
+	default:
+		return false
+	}
+}
+
 func (m *fileWriteScriptModel) Generate(ctx context.Context, input []*schema.Message, _ ...model.Option) (*schema.Message, error) {
 	m.turn++
+	if m.needsWorkItemSetup() {
+		switch m.turn {
+		case 1:
+			return autoTaskToolCall("create", "TaskCreate", `{"subject":"编辑目标文件"}`), nil
+		case 2:
+			rc, ok := tools.RunContextFrom(ctx)
+			if !ok {
+				return nil, fmt.Errorf("missing run")
+			}
+			items, err := m.manager.List(ctx, rc.RunID)
+			if err != nil || len(items) != 1 {
+				return nil, fmt.Errorf("missing item: %v", err)
+			}
+			m.itemID = items[0].ID
+			return autoTaskToolCall("start", "TaskUpdate", fmt.Sprintf(`{"taskId":%q,"status":"in_progress"}`, m.itemID)), nil
+		}
+	}
 	if m.mode == "cross" || m.mode == "unrelated" {
 		switch m.turn {
 		case 1:
@@ -80,6 +106,9 @@ func (m *fileWriteScriptModel) Generate(ctx context.Context, input []*schema.Mes
 		}
 		return schema.AssistantMessage("结束", nil), nil
 	}
+	if m.needsWorkItemSetup() && m.turn == 5 {
+		return autoTaskToolCall("finish", "TaskUpdate", fmt.Sprintf(`{"taskId":%q,"status":"completed"}`, m.itemID)), nil
+	}
 	if n := len(input); n > 0 && input[n-1].Role == schema.Tool {
 		result := input[n-1].Content
 		m.t.Logf("tool result: %q", result)
@@ -87,7 +116,11 @@ func (m *fileWriteScriptModel) Generate(ctx context.Context, input []*schema.Mes
 			m.rejectedID = strings.TrimSpace(result[strings.Index(result, marker)+len(marker):])
 		}
 	}
-	switch m.turn {
+	turn := m.turn
+	if m.needsWorkItemSetup() {
+		turn -= 2
+	}
+	switch turn {
 	case 1:
 		switch m.mode {
 		case "replay":
@@ -114,6 +147,13 @@ func (m *fileWriteScriptModel) Generate(ctx context.Context, input []*schema.Mes
 			return autoTaskToolCall("complete", "TaskComplete", fmt.Sprintf(`{"summary":"编辑完成","evidence":"已核对文件","supersededOperationIds":[%q]}`, m.rejectedID)), nil
 		}
 		return autoTaskToolCall("complete", "TaskComplete", `{"summary":"编辑完成","evidence":"已核对文件"}`), nil
+	case 4:
+		if m.needsWorkItemSetup() {
+			if m.rejectedID != "" {
+				return autoTaskToolCall("complete", "TaskComplete", fmt.Sprintf(`{"summary":"编辑完成","evidence":"已核对文件","supersededOperationIds":[%q]}`, m.rejectedID)), nil
+			}
+			return autoTaskToolCall("complete", "TaskComplete", `{"summary":"编辑完成","evidence":"已核对文件"}`), nil
+		}
 	}
 	return schema.AssistantMessage("结束", nil), nil
 }
@@ -174,7 +214,7 @@ func TestFileWriteTaskCompletion(t *testing.T) {
 				ToolReg: registry, Approval: tools.NewApprovalManager(bus), Resolver: workspacepkg.NewResolver(convs, root),
 				ModelFactory: func(string, string) (model.ToolCallingChatModel, error) { return script, nil },
 			})
-			preset := &Preset{ID: "file-write-test", Tools: []string{"file_write", "TaskComplete", "TaskCreate", "TaskUpdate"}, PermissionMode: tools.PermAuto, MaxIterations: 8}
+			preset := &Preset{ID: "file-write-test", Tools: []string{"file_write", "TaskComplete", "TaskCreate", "TaskUpdate"}, PermissionMode: tools.PermAuto}
 			changes, unsubscribe := bus.Subscribe("chat:event")
 			defer unsubscribe()
 			waitResult := func(done <-chan RunResult) RunResult {
@@ -200,7 +240,7 @@ func TestFileWriteTaskCompletion(t *testing.T) {
 			if mode == "unrelated" {
 				request = "编辑 report.txt"
 			}
-			_, reply, done, err := engine.RunWithPresetAndOptions(ctx, conversation.ID, request, "p::m", preset, RunOptions{})
+			_, reply, done, err := engine.RunWithPresetAndOptions(ctx, conversation.ID, request, "p::m", preset, RunOptions{maxIterations: 8})
 			if err != nil {
 				t.Fatal(err)
 			}

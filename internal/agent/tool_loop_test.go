@@ -24,12 +24,12 @@ func TestRepeatedToolBatchPausesTaskBeforeNextModelRequest(t *testing.T) {
 	h := newAutoTaskHarness(t, func() func(string, string) (model.ToolCallingChatModel, error) {
 		return func(string, string) (model.ToolCallingChatModel, error) { return m, nil }
 	})
-	_, reply, done, err := h.engine.RunWithOptions(t.Context(), h.conversation.ID, "核对资料", "p::m", "standard", RunOptions{TaskAutoContinue: true})
+	_, reply, done, err := h.engine.RunWithOptions(t.Context(), h.conversation.ID, "核对资料", "p::m", "standard", RunOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	result := waitAutoTaskResult(t, done)
-	if result.StopReason != storage.RunStopNoProgress || result.FailureCode != storage.RunFailureNoProgress || m.turn != 4 {
+	if result.StopReason != storage.RunStopNoProgress || result.FailureCode != storage.RunFailureNoProgress || m.turn != 5 {
 		t.Fatalf("turns = %d, result = %+v", m.turn, result)
 	}
 	task := onlyAutoTask(t, h)
@@ -64,7 +64,7 @@ func TestStandardRunContinuesPast25DistinctToolBatches(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	_, reply, done, err := f.engine.RunWithOptions(t.Context(), f.conversation.ID, "核对文件", "p::m", "standard", RunOptions{TaskAutoContinue: true})
+	_, reply, done, err := f.engine.RunWithOptions(t.Context(), f.conversation.ID, "核对文件", "p::m", "standard", RunOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}

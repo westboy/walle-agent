@@ -1,83 +1,88 @@
 package workitem
 
-import (
-	"time"
+import "walle-agent/internal/storage"
 
-	"walle-agent/internal/storage"
-)
-
-// TaskContinuationDecision 的零值表示保留当前任务，等待显式操作。
-type TaskContinuationDecision struct {
-	Continue, BudgetExhausted bool
-	RemainingTime             time.Duration
+// TaskOperationSegmentFact 是段间进展判定所需的最小操作事实。
+type TaskOperationSegmentFact struct {
+	Status          storage.TaskOperationStatus
+	AcceptedFailure bool
+	Superseded      bool
 }
 
-// TaskAutoContinueDecision 先判断本轮能否自动续作，再计算新 Run 可用的剩余预算。
-func TaskAutoContinueDecision(task *storage.ConversationTask, lastRun *storage.Run, items []storage.WorkItem, operations []storage.TaskOperation, usage storage.TaskBudgetUsage) TaskContinuationDecision {
-	if task == nil || lastRun == nil || lastRun.ConversationTaskID != task.ID || task.LatestRunID != lastRun.ID {
-		return TaskContinuationDecision{}
-	}
-	if task.Source != storage.ConversationTaskSourceChat && task.Source != storage.ConversationTaskSourceLegacy {
-		return TaskContinuationDecision{}
-	}
-	if task.State != storage.ConversationTaskReady || task.ActiveRunID != "" {
-		return TaskContinuationDecision{}
-	}
-	if lastRun.StopReason == storage.RunStopBudgetExhausted {
-		return TaskContinuationDecision{BudgetExhausted: true}
-	}
-	if !taskAttemptMayAutoContinue(lastRun, items, operations) {
-		return TaskContinuationDecision{}
-	}
-
-	maxTurns, maxDurationMs := task.MaxTurns, task.MaxDurationMs
-	if maxTurns <= 0 {
-		maxTurns = storage.DefaultTaskMaxTurns
-	}
-	if maxDurationMs <= 0 {
-		maxDurationMs = storage.DefaultTaskMaxDurationMs
-	}
-	duration := time.Duration(maxDurationMs) * time.Millisecond
-	if usage.Runs >= maxTurns || usage.ActiveTime >= duration {
-		return TaskContinuationDecision{BudgetExhausted: true}
-	}
-	return TaskContinuationDecision{Continue: true, RemainingTime: duration - usage.ActiveTime}
+// TaskSegmentFacts 是单 Run 两个段之间的持久任务快照。
+type TaskSegmentFacts struct {
+	TaskID           string
+	Revision         int64
+	ChecklistCreated bool
+	Items            map[string]string
+	Operations       map[string]TaskOperationSegmentFact
 }
 
-func taskAttemptMayAutoContinue(run *storage.Run, items []storage.WorkItem, operations []storage.TaskOperation) bool {
-	switch run.Status {
-	case storage.RunDone:
-		// ready 也可能只缺完成回执。实际工具结果与真实清单变更都算进展。
-		var remaining, advanced bool
-		for _, item := range items {
-			if item.NeedsReview {
-				return false
-			}
-			remaining = remaining || item.Status == storage.WorkItemPending || item.Status == storage.WorkItemInProgress
-			advanced = advanced || item.CreatedByRunID == run.ID || item.UpdatedByRunID == run.ID
+// TaskSegmentProgressTracker 跨段保留清单是否已经出现过，防止删除重建被再次当作首次建清单。
+type TaskSegmentProgressTracker struct {
+	checklistSeen bool
+	initialized   bool
+}
+
+// NewTaskSegmentProgressTracker 创建单 Run 的段间进展跟踪器。
+func NewTaskSegmentProgressTracker() *TaskSegmentProgressTracker {
+	return &TaskSegmentProgressTracker{}
+}
+
+// CaptureTaskSegmentFacts 从恢复视图提取段间进展判定所需的稳定事实。
+func CaptureTaskSegmentFacts(facts *storage.TaskResumeFacts) TaskSegmentFacts {
+	if facts == nil || facts.Task == nil {
+		return TaskSegmentFacts{}
+	}
+	snapshot := TaskSegmentFacts{
+		TaskID: facts.Task.ID, Revision: facts.Task.Revision, ChecklistCreated: facts.ChecklistCreated,
+		Items: make(map[string]string, len(facts.Items)), Operations: make(map[string]TaskOperationSegmentFact, len(facts.Operations)),
+	}
+	for _, item := range facts.Items {
+		snapshot.Items[item.ID] = item.Status
+	}
+	for _, operation := range facts.Operations {
+		snapshot.Operations[operation.ID] = TaskOperationSegmentFact{
+			Status: operation.Status, AcceptedFailure: operation.AcceptedFailure, Superseded: operation.Superseded,
 		}
-		for _, operation := range operations {
-			if operation.RunID != run.ID || operation.NotStarted || operation.ReviewRequired {
-				continue
-			}
-			switch operation.Status {
-			case storage.TaskOperationSucceeded, storage.TaskOperationFailed, storage.TaskOperationUnknown:
-				advanced = true
-			}
-		}
-		return run.StopReason == "" && remaining && advanced
-	case storage.RunFailed:
-		if run.StopReason != storage.RunStopTemporaryFailure {
-			return false
-		}
-		switch storage.RunFailureCode(run.FailureCode) {
-		case storage.RunFailureProviderRateLimit, storage.RunFailureProviderTimeout,
-			storage.RunFailureProviderNetwork, storage.RunFailureProviderServer:
-			return true
-		default:
-			return false
-		}
-	default:
+	}
+	return snapshot
+}
+
+// Advanced 只承认可核实的状态推进，不把重复批次或新增待办当作进展。
+func (t *TaskSegmentProgressTracker) Advanced(before, after TaskSegmentFacts) bool {
+	if t == nil {
 		return false
 	}
+	if !t.initialized {
+		t.checklistSeen = before.ChecklistCreated || len(before.Items) > 0
+		t.initialized = true
+	}
+	if !t.checklistSeen && len(after.Items) > 0 {
+		t.checklistSeen = true
+		return true
+	}
+	for id, status := range after.Items {
+		previous, existed := before.Items[id]
+		if !existed || previous == status {
+			continue
+		}
+		if status == storage.WorkItemInProgress || status == storage.WorkItemCompleted {
+			return true
+		}
+	}
+	for id, current := range after.Operations {
+		previous, existed := before.Operations[id]
+		if existed && previous.Status == current.Status && previous.AcceptedFailure == current.AcceptedFailure && previous.Superseded == current.Superseded {
+			continue
+		}
+		if current.AcceptedFailure || current.Superseded {
+			return true
+		}
+		switch current.Status {
+		case storage.TaskOperationSucceeded, storage.TaskOperationVerifiedApplied:
+			return true
+		}
+	}
+	return false
 }

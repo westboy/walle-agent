@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"time"
 )
 
@@ -115,6 +116,9 @@ func (r *RunRepo) RetryFinalization(ctx context.Context, conversationID, runID s
 		if copy.RunID != runID || copy.ConversationID != conversationID || copy.AssistantMessageID == "" {
 			return false, ErrFinalizationConflict
 		}
+		if !sameFinalizationIntent(copy, finalization.Input) {
+			return false, ErrFinalizationConflict
+		}
 		if err := r.SaveFinalization(ctx, copy); err != nil {
 			return false, err
 		}
@@ -129,6 +133,18 @@ func (r *RunRepo) RetryFinalization(ctx context.Context, conversationID, runID s
 		return true, err
 	}
 	return true, nil
+}
+
+func sameFinalizationIntent(candidate, saved FinishRunInput) bool {
+	return candidate.AssistantMessageID == saved.AssistantMessageID &&
+		candidate.MessageStatus == saved.MessageStatus &&
+		candidate.FailurePhase == saved.FailurePhase &&
+		candidate.FailureReason == saved.FailureReason &&
+		candidate.FailureCode == saved.FailureCode &&
+		candidate.StopReason == saved.StopReason &&
+		candidate.TaskCheckpointUnavailable == saved.TaskCheckpointUnavailable &&
+		reflect.DeepEqual(candidate.FileConflicts, saved.FileConflicts) &&
+		reflect.DeepEqual(candidate.Checkpoint, saved.Checkpoint)
 }
 
 func (r *RunRepo) pendingFinalizations(ctx context.Context) ([]RunFinalization, error) {
