@@ -328,14 +328,16 @@ const inheritedApprovalMode = computed(() => {
   return ''
 })
 const effectiveApprovalMode = computed(() => approvalMode.value || inheritedApprovalMode.value)
+const fullAccessDescription = computed(() => props.workspaceBound
+  ? '首次确认后，当前会话的普通消息和手动继续可持续使用，无固定时限；可随时撤回'
+  : '请选择工作目录后，在发送前确认当前会话授权')
 const approvalLabel = computed(() => {
-  if (fullAccessSessionActive.value) return '完全访问权限 · 会话已授权'
-  if (fullAccessSelected.value) return '完全访问权限 · 待确认'
+  if (fullAccessMode.value) return '完全访问'
   return approvalModeLabel(effectiveApprovalMode.value)
 })
 const approvalTitle = computed(() => {
-  if (fullAccessSessionActive.value) return '当前会话的普通消息和手动继续可使用完全访问，无固定时限；可随时撤回。'
-  if (fullAccessSelected.value) return '完全访问权限 · 待确认。发送前确认当前会话授权，无固定时限，可随时撤回。'
+  if (fullAccessSessionActive.value) return `完全访问 · 会话已授权。${fullAccessDescription.value}。`
+  if (fullAccessSelected.value) return `完全访问 · 待确认。${fullAccessDescription.value}。`
   const description = approvalModeDescription(effectiveApprovalMode.value)
   return description ? `${approvalLabel.value}。${description}。` : approvalLabel.value
 })
@@ -620,23 +622,21 @@ const approvalItems = computed<ComposerMenuItem[]>(() => [
     key: 'balanced',
     icon: 'key',
     label: approvalModeLabel('balanced'),
-    desc: approvalModeDescription(effectiveApprovalMode.value === 'strict' ? 'strict' : 'balanced'),
+    title: approvalModeDescription(effectiveApprovalMode.value === 'strict' ? 'strict' : 'balanced'),
     active: !fullAccessMode.value && ['strict', 'balanced'].includes(effectiveApprovalMode.value),
   },
   {
     key: 'auto',
     icon: 'zap',
     label: approvalModeLabel('auto'),
-    desc: approvalModeDescription('auto'),
+    title: approvalModeDescription('auto'),
     active: !fullAccessMode.value && effectiveApprovalMode.value === 'auto',
   },
   ...(fullAccessEligible.value ? [{
     key: 'full-access',
     icon: 'key',
-    label: fullAccessSessionActive.value ? '完全访问权限（当前会话）' : '完全访问权限（首次确认）',
-    desc: fullAccessSessionActive.value
-      ? '当前会话普通消息和手动继续可用，无固定时限，可随时撤回'
-      : props.workspaceBound ? '授权当前会话普通消息和手动继续，无固定时限，可随时撤回' : '选择工作目录',
+    label: '完全访问',
+    title: fullAccessDescription.value,
     active: fullAccessMode.value,
   }] : []),
 ])

@@ -13,7 +13,7 @@
 - Eino ADK 接入：M1 的裸 `ChatModel.Stream` 替换为 `adk.ChatModelAgent` + `Runner`，获得 ReAct 循环、多轮工具调用、中断恢复
 - 工具框架：统一注册表 + 风险分级 + 白名单解析（供预设使用）
 - 内置工具：只读（`file_read`/`dir_list`/`grep`/`web_fetch`）+ 写入（`file_write`/`shell_exec`）
-- 预设内部保留 `strict`、`balanced`、`auto`。输入区可选择「请求批准」和「仅高风险需批准」，符合条件的 Windows 单轮授权见[完全访问权限](full-access-design.md)。
+- 预设内部保留 `strict`、`balanced`、`auto`。输入区可选择「需批准」「自动执行」和「完全访问」，符合条件的 Windows 会话级授权见[完全访问权限](full-access-design.md)。
 - Hooks 执行器：PreToolUse 可拦截
 - Skills：`SKILL.md` 加载、`load_skill` 工具、斜杠命令
 - `AGENTS.md` 项目记忆注入 + 计划模式预设

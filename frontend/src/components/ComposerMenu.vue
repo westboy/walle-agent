@@ -1,5 +1,5 @@
 /* ComposerMenu：输入区通用弹出菜单（快捷操作和审批选择）。
- * 触发器为图标按钮（可带文字），菜单项 = 图标 + 标签 + 描述 + 右侧快捷键/选中态，
+ * 触发器为图标按钮（可带文字），菜单项 = 图标 + 标签 + 可选说明/悬停提示 + 右侧快捷键/选中态，
  * 参考成熟桌面 Agent 的单卡片输入区交互：入口收敛进菜单，底栏只留必要控件。
  * 菜单为锚点内绝对定位面板（向上展开）：点击项 emit select 后收起；
  * 点击面板外 / Esc 收起。不用 n-popover——其 clickoutside 指令无法忽略触发器，
@@ -29,6 +29,7 @@
           class="cmenu-item"
           :class="{ active: item.active, disabled: item.disabled }"
           :aria-pressed="item.active"
+          :title="item.title || item.desc"
           :disabled="item.disabled"
           @click="pick(item)"
         >
@@ -54,6 +55,7 @@ export interface ComposerMenuItem {
   icon: string
   label: string
   desc?: string
+  title?: string
   shortcut?: string
   active?: boolean
   disabled?: boolean

@@ -1,8 +1,8 @@
 export function approvalModeLabel(mode: string): string {
   switch (mode) {
     case 'strict':
-    case 'balanced': return '中高风险需批准'
-    case 'auto': return '仅高风险需批准'
+    case 'balanced': return '需批准'
+    case 'auto': return '自动执行'
     default: return '审批'
   }
 }

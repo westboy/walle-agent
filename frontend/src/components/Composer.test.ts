@@ -84,6 +84,13 @@ describe('普通输入提示', () => {
     expect(html).toContain('aria-label="添加附件"')
     expect(html).toContain('title="添加与更多操作"')
   })
+
+  it('审批入口只显示简短标签，详细说明放在悬停提示中', async () => {
+    const html = await renderComposer()
+    expect(html).toMatch(/class="trigger-label"[^>]*>需批准<\/span>/)
+    expect(html).toContain('title="需批准。低风险操作可直接执行，中高风险操作需批准。"')
+    expect(html).not.toContain('中高风险需批准')
+  })
 })
 
 describe('任务续作输入', () => {
@@ -175,7 +182,9 @@ describe('会话完全访问', () => {
       access.available = true
       access.sessions = [session]
     })
-    expect(html).toContain('完全访问权限 · 会话已授权')
+    expect(html).toMatch(/class="trigger-label"[^>]*>完全访问<\/span>/)
+    expect(html).toContain('title="完全访问 · 会话已授权。首次确认后，当前会话的普通消息和手动继续可持续使用，无固定时限；可随时撤回。"')
+    expect(html).not.toContain('完全访问权限 · 会话已授权')
     expect(html).not.toContain('最长 30 分钟')
   })
 
