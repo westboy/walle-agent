@@ -3,7 +3,23 @@
   <div class="composer" :class="{ 'is-disabled': !canSend }" @paste.capture="onPaste"
     @dragover.prevent @drop="receiveFiles($event, addFiles)">
     <PlanStatusCard v-if="planStatus" :status="planStatus" @view="emit('view-plan')" />
-    <div v-if="(showStatus && $slots.status) || planHint || fileHint" class="composer-status">
+    <div v-if="taskTarget || (showStatus && $slots.status) || planHint || fileHint" class="composer-status">
+      <div v-if="taskTarget" class="composer-task" role="group" aria-label="任务上下文">
+        <Icon name="clipboard-list" />
+        <span class="task-target-label">{{ taskTargetKindLabel }}</span>
+        <span v-if="taskTargetTitle" class="task-target-name" :title="taskTargetTitle">
+          {{ taskTargetTitle }}
+        </span>
+        <div class="composer-task-actions">
+          <n-button v-if="taskTargetStale" size="tiny" secondary @click="continuation.reselectTarget">刷新任务</n-button>
+          <n-button v-else-if="taskTargetPrimaryAction" size="tiny" secondary @click="handleTargetPrimaryAction">
+            {{ taskTargetPrimaryLabel }}
+          </n-button>
+          <n-button size="tiny" quaternary aria-label="取消任务关联" :disabled="taskSubmitting || fullAccessWaiting" @click="continuation.clearTarget">
+            <Icon name="close" />
+          </n-button>
+        </div>
+      </div>
       <slot v-if="showStatus" name="status" />
       <span v-if="planHint" class="plan-hint" role="status">
         <Icon :name="planLocked ? 'clock' : 'edit'" />
@@ -83,20 +99,6 @@
       <n-modal :show="previewPasted !== null" preset="card" title="粘贴文本" style="width: min(760px, 92vw)" @update:show="previewPasted = null">
         <pre class="pasted-text-full">{{ previewPasted?.text }}</pre>
       </n-modal>
-
-      <div v-if="taskTarget" class="composer-task" aria-label="任务续作的发送目标">
-        <Icon name="list" />
-        <span class="task-target-name" :title="taskTarget.title">
-          {{ taskTargetLabel }}
-        </span>
-        <n-button size="tiny" quaternary aria-label="清除任务续作的目标" :disabled="taskSubmitting || fullAccessWaiting" @click="continuation.clearTarget">
-          <Icon name="close" />
-        </n-button>
-        <n-button v-if="taskTargetStale" size="tiny" secondary @click="continuation.reselectTarget">刷新任务</n-button>
-        <n-button v-else-if="taskTargetPrimaryAction" size="tiny" secondary @click="handleTargetPrimaryAction">
-          {{ taskTargetPrimaryLabel }}
-        </n-button>
-      </div>
 
       <!-- 发送和停止固定在尾列，其他控件随输入卡的可用宽度排列。 -->
       <div class="composer-foot">
@@ -384,12 +386,14 @@ const taskTargetPrimaryLabel = computed(() => {
     default: return taskPrimaryLabel(targetTask.value)
   }
 })
-const taskTargetLabel = computed(() => {
+const taskTargetKindLabel = computed(() => {
   const target = taskTarget.value
   if (!target) return ''
-  if (target.kind === 'legacy') return '从此轮继续'
-  const prefix = targetTask.value?.recovery.kind === 'finish_result' ? '收尾：' : target.action === 'supplement' ? '补充：' : '继续：'
-  return prefix + target.title
+  return target.kind === 'legacy' ? '从此轮继续' : '当前任务'
+})
+const taskTargetTitle = computed(() => {
+  const target = taskTarget.value
+  return target?.kind === 'task' ? target.title : ''
 })
 const taskSubmitLabel = computed(() => {
   const target = taskTarget.value
@@ -1121,14 +1125,24 @@ watch(presetId, async (_, _previous, onCleanup) => {
 .action-mode-clear:focus-visible { outline: 1px solid var(--w-color-primary); }
 .composer-task {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  gap: var(--w-space-1);
-  margin-top: var(--w-space-1);
+  gap: var(--w-space-2);
+  flex: 1 1 360px;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 28px;
+  padding: 0 var(--w-space-2);
+  border: 1px solid var(--w-color-border);
+  border-radius: var(--w-radius-sm);
+  background: var(--w-color-surface-2);
   color: var(--w-color-text-2);
   font-size: var(--w-font-size-sm);
+  pointer-events: auto;
 }
-.task-target-name { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.composer-task > .w-icon { flex-shrink: 0; color: var(--w-color-primary); }
+.task-target-label { flex-shrink: 0; color: var(--w-color-text-3); font-size: var(--w-font-size-xs); white-space: nowrap; }
+.task-target-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.composer-task-actions { display: flex; align-items: center; gap: var(--w-space-1); flex-shrink: 0; margin-inline-start: auto; }
 .task-send-btn, .task-state-btn {
   min-height: 34px;
   padding-inline: var(--w-space-3);

@@ -94,7 +94,7 @@ describe('普通输入提示', () => {
 })
 
 describe('任务续作输入', () => {
-  it('清单完成时目标与发送按钮都使用完成收尾', async () => {
+  it('清单完成时目标在输入卡上方且发送按钮使用整理并完成', async () => {
     const task = {
       id: 'task-1', conversationId: 'c', title: '整理项目', objective: '整理项目',
       completionCriteria: '', source: 'chat', status: 'ready', stopReason: '', revision: 1,
@@ -105,8 +105,14 @@ describe('任务续作输入', () => {
       workItems: [], operations: [],
     } as ConversationTaskDTO
     const html = await renderComposer(undefined, false, [], undefined, task)
-    expect(html).toContain('收尾：整理项目')
-    expect(html).toContain('完成收尾')
+    const [above, card] = html.split('class="composer-card"')
+    expect(above).toContain('class="composer-task"')
+    expect(above).toMatch(/class="task-target-label"[^>]*>当前任务<\/span>/)
+    expect(above).toContain('整理项目')
+    expect(above).not.toContain('完成：整理项目')
+    expect(above).toContain('aria-label="取消任务关联"')
+    expect(card).not.toContain('class="composer-task"')
+    expect(html).toContain('整理并完成')
     expect(html).not.toContain('继续执行')
   })
 })
@@ -166,7 +172,9 @@ describe('任务补充动作', () => {
       workItems: [], operations: [],
     } as ConversationTaskDTO
     const html = await renderComposer(undefined, false, [], undefined, task, 'supplement')
-    expect(html).toContain('补充：修复失败')
+    expect(html).toMatch(/class="task-target-label"[^>]*>当前任务<\/span>/)
+    expect(html).toContain('修复失败')
+    expect(html).not.toContain('补充：修复失败')
     expect(html).toContain('补充信息')
   })
 })

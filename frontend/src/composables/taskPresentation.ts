@@ -33,7 +33,7 @@ export function taskDisplayStatus(task: ConversationTaskDTO): string {
       ['write_rejected_repeated', 'operation_failed_repeated'].includes(task.recovery.reasonCode)) return '执行中断'
   switch (task.recovery.kind) {
     case 'active': return '运行中'
-    case 'finish_result': return '待收尾'
+    case 'finish_result': return '待完成'
     case 'continue_work':
     case 'retry_later':
     case 'inspect_failure':
@@ -65,14 +65,14 @@ export function taskHeaderStatus(task: ConversationTaskDTO): TaskHeaderStatus {
 }
 
 export function taskContinueLabel(task: ConversationTaskDTO): string {
-  if (task.recovery.kind === 'finish_result') return '完成收尾'
+  if (task.recovery.kind === 'finish_result') return '整理并完成'
   if (task.recovery.kind === 'verify_write') return '核对并继续'
   return '继续执行'
 }
 
 export function taskPrimaryLabel(task: ConversationTaskDTO): string {
   switch (task.recovery.primaryAction) {
-    case 'continue': return task.recovery.kind === 'finish_result' ? '完成收尾' : task.recovery.kind === 'verify_write' ? '核对并继续' : '继续'
+    case 'continue': return task.recovery.kind === 'finish_result' ? '整理并完成' : task.recovery.kind === 'verify_write' ? '核对并继续' : '继续'
     case 'review': return '核对操作结果'
     case 'recheck': return '重新核对'
     case 'retry_sync': return '重试保存结果'
@@ -91,7 +91,7 @@ export function taskDescription(task: ConversationTaskDTO): string {
       return runPauseReason(task.recovery.reasonCode) ||
         (task.recovery.allowedActions.includes('continue') ? '进度已保留，可以继续执行。' : '')
     case 'finish_result':
-      return '全部工作项已完成，还需要整理最终结果。'
+      return '所有工作项已完成。walle 会核对结果并生成总结，然后完成任务。'
     case 'verify_write':
       return '写入尚未执行。请核对当前文件后继续；如不再重试，由智能体说明理由并接受失败。'
     case 'review_operations':

@@ -45,9 +45,9 @@ function makeTask(overrides: Partial<ConversationTaskDTO> = {}): ConversationTas
 describe('task presentation', () => {
   it('maps completed work to a finalization task with one finish action', () => {
     const task = makeTask()
-    expect(taskHeaderStatus(task)).toEqual({ label: '待收尾', type: 'default', active: false })
-    expect(taskPrimaryLabel(task)).toBe('完成收尾')
-    expect(taskDescription(task)).toBe('全部工作项已完成，还需要整理最终结果。')
+    expect(taskHeaderStatus(task)).toEqual({ label: '待完成', type: 'default', active: false })
+    expect(taskPrimaryLabel(task)).toBe('整理并完成')
+    expect(taskDescription(task)).toBe('所有工作项已完成。walle 会核对结果并生成总结，然后完成任务。')
     expect(taskCanContinue(task)).toBe(true)
   })
 

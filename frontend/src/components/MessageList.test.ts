@@ -105,7 +105,7 @@ describe('对话中的任务恢复入口', () => {
     expect(history).not.toContain('执行失败')
   })
 
-  it('清单完成后使用完成收尾，不要求用户确认结果', async () => {
+  it('清单完成后使用整理并完成，不要求用户确认结果', async () => {
     const clicks: Array<() => void> = []
     const onTaskAction = vi.fn()
     const task = paused('a', '整理项目', {
@@ -114,11 +114,11 @@ describe('对话中的任务恢复入口', () => {
         secondaryActions: [], allowedActions: ['continue', 'view_run', 'end'] },
     })
     const html = await render([message('a', 'assistant', '已整理')], [], [task], {
-      clicks, label: '完成收尾', onTaskAction,
+      clicks, label: '整理并完成', onTaskAction,
     })
-    expect(html).toContain('待收尾')
-    expect(html).toContain('全部工作项已完成，还需要整理最终结果。')
-    expect(html).toContain('完成收尾')
+    expect(html).toContain('待完成')
+    expect(html).toContain('所有工作项已完成。walle 会核对结果并生成总结，然后完成任务。')
+    expect(html).toContain('整理并完成')
     expect(html).not.toContain('继续执行')
     expect(html).not.toContain('确认')
     expect(clicks).toHaveLength(1)
