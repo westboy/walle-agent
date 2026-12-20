@@ -2,13 +2,16 @@ package services
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -96,7 +99,8 @@ func newFullAccessFixture(t *testing.T, server http.HandlerFunc) *fullAccessFixt
 	workItems, taskRepo := storage.NewWorkItemRepo(db, testTaskPolicy()), storage.NewConversationTaskRepo(db, testTaskPolicy())
 	engine := agent.NewEngine(agent.EngineDeps{
 		Bus: bus, Registry: registry, ConvRepo: convRepo, MsgRepo: msgRepo, RunRepo: runRepo,
-		ToolReg: toolsRegistry, Approval: tools.NewApprovalManager(bus), Resolver: resolver, Lifecycle: life,
+		UsageRepo: storage.NewUsageRepo(db),
+		ToolReg:   toolsRegistry, Approval: tools.NewApprovalManager(bus), Resolver: resolver, Lifecycle: life,
 		WorkTasks: workitem.NewManager(workItems, bus), TaskRepo: taskRepo,
 	})
 	chat := NewChatServiceWithPlanGuard(engine, convRepo, msgRepo, resolver, planRepo, life)
@@ -214,6 +218,149 @@ func TestFullAccessDesktopOnlyCancelAndExactReplay(t *testing.T) {
 	}
 	if _, err := f.result.GetRunDetail("different-conversation", first.RunID); !errors.Is(err, storage.ErrNotFound) {
 		t.Fatalf("unrelated conversation read receipt: %v", err)
+	}
+}
+
+func TestFullAccessAcceptsAttachmentsForInitialAndSessionRequests(t *testing.T) {
+	var mu sync.Mutex
+	var requests [][]byte
+	f := newFullAccessFixture(t, func(w http.ResponseWriter, req *http.Request) {
+		body, err := io.ReadAll(req.Body)
+		if err != nil {
+			http.Error(w, "read request", http.StatusBadRequest)
+			return
+		}
+		mu.Lock()
+		requests = append(requests, body)
+		mu.Unlock()
+		sendMockFullAccessReply(w, req)
+	})
+	if err := EnableDesktopFullAccess(f.chat, func(_ context.Context, _ FullAccessPreviewDTO, prompt string) bool {
+		if prompt != "（仅附件）" {
+			t.Fatalf("attachment-only confirmation prompt = %q", prompt)
+		}
+		return true
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := EnableDesktopFullAccessSessions(f.chat); err != nil {
+		t.Fatal(err)
+	}
+	channel, unsubscribe := f.bus.Subscribe("chat:event")
+	defer unsubscribe()
+	stageText := func(name, content string) string {
+		t.Helper()
+		info, err := f.chat.StageAttachment(f.input.ConversationID, name, base64.StdEncoding.EncodeToString([]byte(content)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return info.ID
+	}
+	requestBody := func(index int) string {
+		t.Helper()
+		mu.Lock()
+		defer mu.Unlock()
+		if len(requests) <= index {
+			t.Fatalf("missing model request %d", index)
+		}
+		return string(requests[index])
+	}
+
+	firstAttachment := stageText("first.txt", "FULL_ACCESS_FIRST_ATTACHMENT")
+	input := f.input
+	input.Content = ""
+	input.AttachmentIDs = []string{firstAttachment}
+	preview, err := f.chat.PrepareFullAccess(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := f.chat.ConfirmFullAccess(preview.ID)
+	if err != nil || first == nil {
+		t.Fatalf("attachment-only confirmation = %+v, %v", first, err)
+	}
+	waitFullAccessEvent(t, channel, first.RunID, "ended")
+	if body := requestBody(0); !strings.Contains(body, "FULL_ACCESS_FIRST_ATTACHMENT") {
+		t.Fatalf("initial full-access request missing attachment: %s", body)
+	}
+	rows, err := f.chat.ListMessages(f.input.ConversationID)
+	if err != nil || len(rows) != 2 || len(rows[0].Attachments) != 1 || rows[0].Attachments[0].ID != firstAttachment {
+		t.Fatalf("attachment-only message = %+v, %v", rows, err)
+	}
+	receipt, err := f.runs.GetFullAccess(context.Background(), f.input.ConversationID, first.RunID)
+	if err != nil || !strings.Contains(receipt.SnapshotJSON, firstAttachment) {
+		t.Fatalf("confirmation receipt did not bind attachment: %+v, %v", receipt, err)
+	}
+
+	sessions, err := f.chat.ListFullAccessSessions(f.input.ConversationID)
+	if err != nil || len(sessions) != 1 {
+		t.Fatalf("sessions = %+v, %v", sessions, err)
+	}
+	secondAttachment := stageText("second.md", "FULL_ACCESS_SECOND_ATTACHMENT")
+	secondInput := FullAccessSessionInput{
+		ConversationID: f.input.ConversationID, SessionID: sessions[0].ID, RequestID: "attachment-session-send",
+		Content: "继续", ModelRef: f.input.ModelRef, PresetID: f.input.PresetID, AttachmentIDs: []string{secondAttachment},
+	}
+	second, err := f.chat.SendWithFullAccessSession(secondInput)
+	if err != nil || second == nil {
+		t.Fatalf("session attachment send = %+v, %v", second, err)
+	}
+	waitFullAccessEvent(t, channel, second.RunID, "ended")
+	if body := requestBody(1); !strings.Contains(body, "FULL_ACCESS_SECOND_ATTACHMENT") {
+		t.Fatalf("session full-access request missing attachment: %s", body)
+	}
+	replayed, err := f.chat.SendWithFullAccessSession(secondInput)
+	if err != nil || replayed == nil || *replayed != *second {
+		t.Fatalf("session attachment replay = %+v, %v", replayed, err)
+	}
+	conflict := secondInput
+	conflict.AttachmentIDs = []string{firstAttachment}
+	if _, err := f.chat.SendWithFullAccessSession(conflict); err == nil {
+		t.Fatal("request ID replay accepted different attachments")
+	}
+	runs, err := f.runs.ListByConversation(context.Background(), f.input.ConversationID)
+	if err != nil || len(runs) != 2 {
+		t.Fatalf("full-access attachment runs = %d, %v", len(runs), err)
+	}
+	mu.Lock()
+	requestCount := len(requests)
+	mu.Unlock()
+	if requestCount != 2 {
+		t.Fatalf("attachment replay dispatched another model request: %d", requestCount)
+	}
+}
+
+func TestFullAccessRejectsForeignAttachmentBeforeModel(t *testing.T) {
+	var requests atomic.Int32
+	f := newFullAccessFixture(t, func(w http.ResponseWriter, req *http.Request) {
+		requests.Add(1)
+		sendMockFullAccessReply(w, req)
+	})
+	if err := EnableDesktopFullAccess(f.chat, func(context.Context, FullAccessPreviewDTO, string) bool { return true }); err != nil {
+		t.Fatal(err)
+	}
+	if err := EnableDesktopFullAccessSessions(f.chat); err != nil {
+		t.Fatal(err)
+	}
+	other, err := f.chat.CreateConversation(f.input.ModelRef, f.input.PresetID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	attachment, err := f.chat.StageAttachment(other.ID, "foreign.txt", base64.StdEncoding.EncodeToString([]byte("FOREIGN_ATTACHMENT")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := f.input
+	input.AttachmentIDs = []string{attachment.ID}
+	preview, err := f.chat.PrepareFullAccess(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.chat.ConfirmFullAccess(preview.ID); err == nil {
+		t.Fatal("full access accepted an attachment from another conversation")
+	}
+	runs, err := f.runs.ListByConversation(context.Background(), f.input.ConversationID)
+	if err != nil || len(runs) != 0 || requests.Load() != 0 {
+		t.Fatalf("foreign attachment created work: runs=%+v requests=%d err=%v", runs, requests.Load(), err)
 	}
 }
 

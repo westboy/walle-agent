@@ -280,6 +280,7 @@ const inputRef = ref<any>(null)
 const fileInput = ref<HTMLInputElement>()
 const picker = ref<InstanceType<typeof ModelPicker>>()
 const files = computed(() => workspaceStore.state.attachments ?? [])
+const attachmentRequestKey = computed(() => files.value.map(item => item.info?.id ?? `pending:${item.key}`).join('|'))
 const pastedTexts = computed(() => workspaceStore.state.pastedTexts ?? [])
 const pastedCards = computed(() => pastedTexts.value.map(item => ({
   ...item,
@@ -443,7 +444,7 @@ const effectiveReasoningEffort = computed(() => {
   return selectedModel.value?.reasoningEffort ?? ''
 })
 
-watch([text, modelRef, presetId, effectiveReasoningEffort, taskTarget], () => {
+watch([text, modelRef, presetId, effectiveReasoningEffort, taskTarget, attachmentRequestKey], () => {
   fullAccessIntent += 1
   fullAccessError.value = ''
   taskError.value = ''
@@ -468,7 +469,7 @@ const compareOptions = computed(() =>
 )
 
 // 按钮与回车共用同一发送条件，不允许特殊模式静默丢弃已添加的材料。
-const fileMode = computed(() => ordinary.value && !taskTarget.value && !fullAccessSelected.value)
+const fileMode = computed(() => ordinary.value && !taskTarget.value)
 const hasImages = computed(() => files.value.some(item => !!item.info?.width))
 const fileIssue = computed(() => attachmentIssue(files.value, selectedModel.value?.imageSupport ?? 'unknown', fileMode.value))
 const fileHint = computed(() => fileError.value || fileIssue.value)
@@ -518,6 +519,13 @@ function removeFile(item: DraftAttachment) {
     void ChatService.DiscardAttachment(id, item.info.id).catch(() => {
       if (props.conversationId === id) fileError.value = '附件副本将在下次启动时清理'
     })
+  }
+}
+
+function clearSentAttachments(attachmentIDs: string[], draft: DraftAttachment[] = files.value): void {
+  for (let index = draft.length - 1; index >= 0; index--) {
+    const id = draft[index].info?.id
+    if (id && attachmentIDs.includes(id)) draft.splice(index, 1)
   }
 }
 
@@ -765,11 +773,12 @@ async function refreshTaskAfterFailure(target: TaskResumeTarget): Promise<void> 
   taskStore.openOverview(reviewed)
 }
 
-async function sendWithFullAccess(content: string, target: TaskResumeTarget | null): Promise<void> {
+async function sendWithFullAccess(content: string, target: TaskResumeTarget | null, attachmentIDs: string[] = []): Promise<void> {
   const conversationId = props.conversationId
   if (!conversationId || !fullAccessEligible.value || !props.workspaceBound) return
   const draft = text.value
   const draftKey = workspaceStore.stateKey
+  const draftAttachments = files.value
   const intent = ++fullAccessIntent
   const isSource = () => mounted &&
     conversationStore.activeId === conversationId && workspaceStore.stateKey === draftKey
@@ -780,7 +789,7 @@ async function sendWithFullAccess(content: string, target: TaskResumeTarget | nu
   try {
     const preview = await conversationStore.prepareFullAccess({
       conversationId, content, modelRef: modelRef.value, presetId: presetId.value,
-      reasoningEffort: effectiveReasoningEffort.value,
+      reasoningEffort: effectiveReasoningEffort.value, attachmentIds: attachmentIDs,
       ...(continuationRequest ? { ...continuationRequest.requestTarget, requestId: continuationRequest.input.requestId, action: continuationRequest.input.action } : {}),
     })
     if (!isCurrent()) return
@@ -794,6 +803,7 @@ async function sendWithFullAccess(content: string, target: TaskResumeTarget | nu
       if (isSource()) clearFullAccessChoice()
       return
     }
+    clearSentAttachments(attachmentIDs, draftAttachments)
     if (target && continuationRequest) {
       consumeTaskDraft(target, continuationRequest.input.requestId, draftKey, draft)
     } else {
@@ -815,12 +825,13 @@ async function sendWithFullAccess(content: string, target: TaskResumeTarget | nu
   }
 }
 
-async function sendWithFullAccessSession(content: string, target: TaskResumeTarget | null): Promise<void> {
+async function sendWithFullAccessSession(content: string, target: TaskResumeTarget | null, attachmentIDs: string[] = []): Promise<void> {
   const conversationId = props.conversationId
   const session = activeFullAccessSession.value
   if (!conversationId || !session || !ordinary.value || !props.workspaceBound) return
   const draft = text.value
   const draftKey = workspaceStore.stateKey
+  const draftAttachments = files.value
   const intent = ++fullAccessIntent
   const isSource = () => mounted &&
     conversationStore.activeId === conversationId && workspaceStore.stateKey === draftKey
@@ -830,7 +841,7 @@ async function sendWithFullAccessSession(content: string, target: TaskResumeTarg
   const action = continuationRequest?.input.action
   const requestIntent = JSON.stringify({
     conversationId, sessionId: session.id, content, modelRef: modelRef.value, presetId: presetId.value,
-    reasoningEffort: effectiveReasoningEffort.value, ...requestTarget, action,
+    reasoningEffort: effectiveReasoningEffort.value, attachmentIds: attachmentIDs, ...requestTarget, action,
   })
   if (fullAccessSessionRequest.intent !== requestIntent) fullAccessSessionRequest = { intent: requestIntent, id: crypto.randomUUID() }
   fullAccessPreparing.value = true
@@ -843,9 +854,10 @@ async function sendWithFullAccessSession(content: string, target: TaskResumeTarg
     const result = await conversationStore.sendWithFullAccessSession({
       conversationId, sessionId: session.id, requestId: fullAccessSessionRequest.id,
       content, modelRef: modelRef.value, presetId: presetId.value, reasoningEffort: effectiveReasoningEffort.value,
-      ...requestTarget, ...(action ? { action } : {}),
+      attachmentIds: attachmentIDs, ...requestTarget, ...(action ? { action } : {}),
     })
     if (!result) return
+    clearSentAttachments(attachmentIDs, draftAttachments)
     if (target && continuationRequest) {
       consumeTaskDraft(target, continuationRequest.input.requestId, draftKey, draft)
     } else {
@@ -874,11 +886,16 @@ function onSend() {
   const content = pastedMessageContent(pastedTexts.value, text.value) || (target ? '继续' : '')
   if ((!content && !files.value.length) || !sendReady.value || planLocked.value || props.sending || fullAccessWaiting.value || taskSubmitting.value) return
   if (files.value.length) {
-    if (ordinary.value && fullAccessMode.value) {
-      fullAccessError.value = '完全访问暂不支持附件，请移除附件或改用普通审批模式。'
+    const attachmentIDs = files.value.map(item => item.info!.id)
+    if (fullAccessSelected.value) {
+      void sendWithFullAccess(content, target, attachmentIDs)
       return
     }
-    emit('send', content, modelRef.value, presetId.value, effectiveReasoningEffort.value, approvalMode.value, files.value.map(item => item.info!.id))
+    if (ordinary.value && fullAccessSessionActive.value) {
+      void sendWithFullAccessSession(content, target, attachmentIDs)
+      return
+    }
+    emit('send', content, modelRef.value, presetId.value, effectiveReasoningEffort.value, approvalMode.value, attachmentIDs)
     return
   }
   if (fullAccessSelected.value) {

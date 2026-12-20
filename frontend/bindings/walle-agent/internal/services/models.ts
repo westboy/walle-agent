@@ -1128,6 +1128,7 @@ export class FullAccessInput {
     "modelRef": string;
     "presetId": string;
     "reasoningEffort": string;
+    "attachmentIds"?: string[];
     "taskId"?: string;
     "legacyRunId"?: string;
     "requestId"?: string;
@@ -1159,7 +1160,11 @@ export class FullAccessInput {
      * Creates a new FullAccessInput instance from a string or object.
      */
     static createFrom($$source: any = {}): FullAccessInput {
+        const $$createField5_0 = $$createType3;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        if ("attachmentIds" in $$parsedSource) {
+            $$parsedSource["attachmentIds"] = $$createField5_0($$parsedSource["attachmentIds"]);
+        }
         return new FullAccessInput($$parsedSource as Partial<FullAccessInput>);
     }
 }
@@ -1330,6 +1335,7 @@ export class FullAccessSessionInput {
     "modelRef": string;
     "presetId": string;
     "reasoningEffort": string;
+    "attachmentIds"?: string[];
     "taskId"?: string;
     "legacyRunId"?: string;
     "action"?: string;
@@ -1366,7 +1372,11 @@ export class FullAccessSessionInput {
      * Creates a new FullAccessSessionInput instance from a string or object.
      */
     static createFrom($$source: any = {}): FullAccessSessionInput {
+        const $$createField7_0 = $$createType3;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        if ("attachmentIds" in $$parsedSource) {
+            $$parsedSource["attachmentIds"] = $$createField7_0($$parsedSource["attachmentIds"]);
+        }
         return new FullAccessSessionInput($$parsedSource as Partial<FullAccessSessionInput>);
     }
 }

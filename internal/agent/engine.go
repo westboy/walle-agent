@@ -458,7 +458,7 @@ func (e *Engine) run(ctx context.Context, conversationID, content, modelRef, pre
 	}
 	runID := newRunID()
 	if len(options.AttachmentIDs) > 0 {
-		if background || options.PlanMode || options.fullAccess != nil || options.TaskContinuation != nil || (options.Source != "" && options.Source != storage.RunSourceChat) {
+		if background || options.PlanMode || options.TaskContinuation != nil || (options.Source != "" && options.Source != storage.RunSourceChat) {
 			return nil, nil, nil, errors.New("附件仅支持普通对话")
 		}
 		options.attachment, err = e.prepareAttachmentTurn(ctx, conversationID, providerID, modelID, content, options.AttachmentIDs)

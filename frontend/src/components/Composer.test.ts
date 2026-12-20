@@ -6,22 +6,36 @@ import type { ConversationTaskDTO, FullAccessSessionDTO } from '@/api'
 import { useConversationTasksStore } from '@/stores/conversationTasks'
 import { useFullAccessStore } from '@/stores/fullAccess'
 import Composer from './Composer.vue'
+import type { DraftAttachment } from '@/composables/attachments'
 import * as actionModes from '@/composables/useComposerActionMode'
 
 vi.mock('@/api', () => ({ ConfigService: { ListPresets: async () => [] } }))
+vi.mock('./AttachmentCard.vue', async () => {
+  const { defineComponent, h } = await import('vue')
+  return {
+    default: defineComponent({
+      props: ['file', 'conversationId', 'draft', 'disabled'],
+      emits: ['remove'],
+      setup(props) {
+        return () => h('button', { 'aria-label': `移除 ${props.file.name}` }, props.file.name)
+      },
+    }),
+  }
+})
 vi.mock('@/stores/conversation', () => ({ useConversationStore: () => ({}) }))
-const workspace = vi.hoisted(() => ({ state: { composerDraft: '', attachments: [], pastedTexts: [] as { id: number; text: string }[] } }))
+const workspace = vi.hoisted(() => ({ state: { composerDraft: '', attachments: [] as DraftAttachment[], pastedTexts: [] as { id: number; text: string }[] } }))
 vi.mock('@/stores/workspace', () => ({ useWorkspaceStore: () => workspace }))
 
-async function renderComposer(status?: string, showStatus = false, pastedTexts: { id: number; text: string }[] = [], planConfirmation?: any, task?: ConversationTaskDTO, resumeAction: 'continue' | 'supplement' = 'continue', setupPinia?: (pinia: Pinia) => void) {
+async function renderComposer(status?: string, showStatus = false, pastedTexts: { id: number; text: string }[] = [], planConfirmation?: any, task?: ConversationTaskDTO, resumeAction: 'continue' | 'supplement' = 'continue', setupPinia?: (pinia: Pinia) => void, attachments: DraftAttachment[] = []) {
   const activePlan = status ? {
     id: 'p', status, currentVersion: 1, versions: [], runs: [], generationRunId: '',
     revision: 1, createdAt: '', updatedAt: '', conversationId: 'c', projectId: '',
   } : null
   workspace.state.pastedTexts = pastedTexts
+  workspace.state.attachments = attachments
   const app = createSSRApp({
     render: () => h(Composer, {
-      activePlan, planConfirmation, showStatus, sending: false, stopping: false, conversationId: 'c', canSend: true,
+      activePlan, planConfirmation, showStatus, sending: false, stopping: false, conversationId: 'c', canSend: true, workspaceBound: true,
     }, { status: () => h('span', '任务进度') }),
   })
   const pinia = createPinia()
@@ -34,7 +48,7 @@ async function renderComposer(status?: string, showStatus = false, pastedTexts: 
   app.use(pinia)
   app.component('NPopover', (_, { slots }) => h('div', [slots.trigger?.(), slots.default?.()]))
   app.component('NInput', (_, { attrs }) => h('textarea', { placeholder: attrs.placeholder }))
-  app.component('NButton', (_, { slots }) => h('button', slots.default?.()))
+  app.component('NButton', (_, { attrs, slots }) => h('button', attrs, slots.default?.()))
   app.component('NSelect', () => h('select'))
   app.component('NModal', () => h('div'))
   return renderToString(app)
@@ -163,5 +177,24 @@ describe('会话完全访问', () => {
     })
     expect(html).toContain('完全访问权限 · 会话已授权')
     expect(html).not.toContain('最长 30 分钟')
+  })
+
+  it('会话完全授权下附件草稿保持可用，不显示模式限制警告', async () => {
+    const session: FullAccessSessionDTO = {
+      id: 'session-1', conversationId: 'c', projectId: '', firstRunId: 'run-1', state: 'active',
+      confirmedAt: '2026-12-19T10:00:00Z', revision: 1,
+    }
+    const attachment: DraftAttachment = {
+      key: 1, name: 'notes.txt', size: 5,
+      info: { id: 'attachment-1', name: 'notes.txt', mediaType: 'text/plain', size: 5, width: 0, height: 0 },
+    }
+    const html = await renderComposer(undefined, false, [], undefined, undefined, 'continue', (pinia) => {
+      const access = useFullAccessStore(pinia)
+      access.available = true
+      access.sessions = [session]
+    }, [attachment])
+    expect(html).toContain('aria-label="移除 notes.txt"')
+    expect(html).not.toContain('附件仅用于普通对话')
+    expect(html).not.toContain('完全访问暂不支持附件')
   })
 })

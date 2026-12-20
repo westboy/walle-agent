@@ -29,7 +29,7 @@ describe('对话附件', () => {
     await expect(stageFile([large, large], 'c', large, read)).rejects.toThrow('20 MiB')
     expect(read).not.toHaveBeenCalled()
   })
-  it('已就绪的纯图片可发，能力未知、不支持、未读完和特殊模式都保留草稿', () => {
+  it('已就绪附件在普通对话（含完全访问）可发，特殊模式仍保留草稿', () => {
     expect(attachmentIssue([draft], 'supported', true)).toBe('')
     expect(attachmentIssue([draft], 'unknown', true)).toContain('未确认')
     expect(attachmentIssue([draft], 'unsupported', true)).toContain('不支持图片')

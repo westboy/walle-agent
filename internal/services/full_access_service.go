@@ -32,31 +32,33 @@ var (
 
 // FullAccessInput is the exact ordinary chat request to be confirmed.
 type FullAccessInput struct {
-	ConversationID   string `json:"conversationId"`
-	Content          string `json:"content"`
-	ModelRef         string `json:"modelRef"`
-	PresetID         string `json:"presetId"`
-	ReasoningEffort  string `json:"reasoningEffort"`
-	TaskID           string `json:"taskId,omitempty"`
-	LegacyRunID      string `json:"legacyRunId,omitempty"`
-	RequestID        string `json:"requestId,omitempty"`
-	ExpectedRevision int64  `json:"expectedRevision,omitempty"`
-	Action           string `json:"action,omitempty"`
+	ConversationID   string   `json:"conversationId"`
+	Content          string   `json:"content"`
+	ModelRef         string   `json:"modelRef"`
+	PresetID         string   `json:"presetId"`
+	ReasoningEffort  string   `json:"reasoningEffort"`
+	AttachmentIDs    []string `json:"attachmentIds,omitempty"`
+	TaskID           string   `json:"taskId,omitempty"`
+	LegacyRunID      string   `json:"legacyRunId,omitempty"`
+	RequestID        string   `json:"requestId,omitempty"`
+	ExpectedRevision int64    `json:"expectedRevision,omitempty"`
+	Action           string   `json:"action,omitempty"`
 }
 
 // FullAccessSessionInput 描述显式使用当前会话完全访问授权的一次发送。
 type FullAccessSessionInput struct {
-	ConversationID   string `json:"conversationId"`
-	SessionID        string `json:"sessionId"`
-	RequestID        string `json:"requestId"`
-	Content          string `json:"content"`
-	ModelRef         string `json:"modelRef"`
-	PresetID         string `json:"presetId"`
-	ReasoningEffort  string `json:"reasoningEffort"`
-	TaskID           string `json:"taskId,omitempty"`
-	LegacyRunID      string `json:"legacyRunId,omitempty"`
-	Action           string `json:"action,omitempty"`
-	ExpectedRevision int64  `json:"expectedRevision,omitempty"`
+	ConversationID   string   `json:"conversationId"`
+	SessionID        string   `json:"sessionId"`
+	RequestID        string   `json:"requestId"`
+	Content          string   `json:"content"`
+	ModelRef         string   `json:"modelRef"`
+	PresetID         string   `json:"presetId"`
+	ReasoningEffort  string   `json:"reasoningEffort"`
+	AttachmentIDs    []string `json:"attachmentIds,omitempty"`
+	TaskID           string   `json:"taskId,omitempty"`
+	LegacyRunID      string   `json:"legacyRunId,omitempty"`
+	Action           string   `json:"action,omitempty"`
+	ExpectedRevision int64    `json:"expectedRevision,omitempty"`
 }
 
 // FullAccessPreviewDTO is the credential-free confirmation snapshot for one request.
@@ -107,16 +109,18 @@ type fullAccessEvidence struct {
 	Tools           []string                     `json:"tools"`
 	ScopeDigest     string                       `json:"scopeDigest"`
 	MessageDigest   string                       `json:"messageDigest"`
+	AttachmentIDs   []string                     `json:"attachmentIds,omitempty"`
 	TaskDigest      string                       `json:"taskDigest,omitempty"`
 	ReasoningEffort string                       `json:"reasoningEffort,omitempty"`
 	ToolIdentities  map[string]tools.ToolCeiling `json:"toolIdentities"`
 }
 
 type fullAccessPreparation struct {
-	preview      FullAccessPreviewDTO
-	content      string
-	scope        *agent.FullAccessScope
-	continuation *agent.RunTaskContinuation
+	preview       FullAccessPreviewDTO
+	content       string
+	attachmentIDs []string
+	scope         *agent.FullAccessScope
+	continuation  *agent.RunTaskContinuation
 }
 
 type fullAccessRun struct {
@@ -241,7 +245,7 @@ func (s *ChatService) PrepareFullAccess(input FullAccessInput) (*FullAccessPrevi
 	if !s.FullAccessAvailable() {
 		return nil, errFullAccessUnavailable
 	}
-	if strings.TrimSpace(input.Content) == "" {
+	if strings.TrimSpace(input.Content) == "" && len(input.AttachmentIDs) == 0 {
 		return nil, errEmptyContent
 	}
 	op, err := beginServiceOperation(s.lifecycle, context.Background())
@@ -293,7 +297,10 @@ func (s *ChatService) PrepareFullAccess(input FullAccessInput) (*FullAccessPrevi
 	if state.confirm == nil || op.Context.Err() != nil {
 		return nil, errFullAccessUnavailable
 	}
-	pending := &fullAccessPreparation{preview: preview, content: input.Content, scope: scope, continuation: continuation}
+	pending := &fullAccessPreparation{
+		preview: preview, content: input.Content, attachmentIDs: append([]string(nil), input.AttachmentIDs...),
+		scope: scope, continuation: continuation,
+	}
 	state.clearPendingLocked()
 	state.pending = pending
 	state.pendingTTL = time.AfterFunc(time.Until(preview.ExpiresAt), func() {
@@ -348,7 +355,11 @@ func (s *ChatService) ConfirmFullAccess(preparationID string) (*SendResult, erro
 	var accepted bool
 	precheckErr := s.validateFullAccess(op.Context, pending, true)
 	if precheckErr == nil {
-		accepted = confirm(op.Context, pending.preview, pending.content)
+		confirmationContent := pending.content
+		if strings.TrimSpace(confirmationContent) == "" && len(pending.attachmentIDs) > 0 {
+			confirmationContent = "（仅附件）"
+		}
+		accepted = confirm(op.Context, pending.preview, confirmationContent)
 	}
 	state.mu.Lock()
 	state.confirming = false
@@ -400,7 +411,7 @@ func (s *ChatService) validateFullAccess(ctx context.Context, prepared *fullAcce
 	return s.engine.ValidateFullAccess(ctx, prepared.scope)
 }
 
-func (s *ChatService) fullAccessEvidence(scope *agent.FullAccessScope, content string, continuation *agent.RunTaskContinuation) (string, string, error) {
+func (s *ChatService) fullAccessEvidence(scope *agent.FullAccessScope, content string, attachmentIDs []string, continuation *agent.RunTaskContinuation) (string, string, error) {
 	var taskDigest string
 	if continuation != nil {
 		taskJSON, err := json.Marshal(continuation)
@@ -412,6 +423,7 @@ func (s *ChatService) fullAccessEvidence(scope *agent.FullAccessScope, content s
 	evidence, err := json.Marshal(fullAccessEvidence{
 		ModelRef: scope.ModelRef, Endpoint: scope.Endpoint, ModelRevision: scope.ModelRevision, PresetID: scope.PresetID,
 		Tools: scope.ToolNames, ScopeDigest: scope.EvidenceDigest(), MessageDigest: fullAccessDigest(content),
+		AttachmentIDs:   append([]string(nil), attachmentIDs...),
 		ReasoningEffort: scope.ReasoningEffort, ToolIdentities: scope.ToolIdentities(), TaskDigest: taskDigest,
 	})
 	return string(evidence), taskDigest, err
@@ -428,7 +440,7 @@ func (s *ChatService) startConfirmedLegacyLocked(ctx context.Context, pending *f
 	if err := s.validateFullAccess(ctx, pending, true); err != nil {
 		return nil, err
 	}
-	evidence, _, err := s.fullAccessEvidence(pending.scope, pending.content, pending.continuation)
+	evidence, _, err := s.fullAccessEvidence(pending.scope, pending.content, pending.attachmentIDs, pending.continuation)
 	if err != nil {
 		return nil, err
 	}
@@ -457,7 +469,7 @@ func (s *ChatService) startConfirmedLegacyLocked(ctx context.Context, pending *f
 		_ = state.stopRunLocked(run, "revoked", "scope_changed")
 	}
 	validate := func(validateCtx context.Context) error { return s.validateFullAccess(validateCtx, pending, false) }
-	user, assistant, done, grant, err := s.desktopRunner.RunFullAccess(operation.Context, pending.content, pending.scope, auth, validate, onScopeChanged, pending.continuation)
+	user, assistant, done, grant, err := s.desktopRunner.RunFullAccess(operation.Context, pending.content, pending.attachmentIDs, pending.scope, auth, validate, onScopeChanged, pending.continuation)
 	if err != nil {
 		cancel(nil)
 		operation.Done()
@@ -481,7 +493,7 @@ func (s *ChatService) startConfirmedSessionLocked(ctx context.Context, pending *
 	if err := s.validateFullAccess(ctx, pending, true); err != nil {
 		return nil, err
 	}
-	evidence, _, err := s.fullAccessEvidence(pending.scope, pending.content, pending.continuation)
+	evidence, _, err := s.fullAccessEvidence(pending.scope, pending.content, pending.attachmentIDs, pending.continuation)
 	if err != nil {
 		return nil, err
 	}
@@ -511,7 +523,7 @@ func (s *ChatService) startConfirmedSessionLocked(ctx context.Context, pending *
 	validate := func(validateCtx context.Context) error {
 		return s.validateFullAccessSessionContextMode(validateCtx, sessionID, scopeDigest, 1, false)
 	}
-	_, assistant, result, err := s.startFullAccessSessionRun(pending.content, pending.scope, auth, validate, pending.continuation, sessionID)
+	_, assistant, result, err := s.startFullAccessSessionRun(pending.content, pending.attachmentIDs, pending.scope, auth, validate, pending.continuation, sessionID)
 	if err != nil {
 		state.mu.Lock()
 		delete(state.sessions, sessionID)
@@ -533,9 +545,10 @@ func (s *ChatService) SendWithFullAccessSession(input FullAccessSessionInput) (*
 	if s.fullAccess == nil || !s.FullAccessAvailable() || s.desktopRunner == nil {
 		return nil, errFullAccessUnavailable
 	}
-	if strings.TrimSpace(input.Content) == "" || strings.TrimSpace(input.SessionID) == "" || strings.TrimSpace(input.RequestID) == "" || len(input.RequestID) > 128 {
+	if (strings.TrimSpace(input.Content) == "" && len(input.AttachmentIDs) == 0) || strings.TrimSpace(input.SessionID) == "" || strings.TrimSpace(input.RequestID) == "" || len(input.RequestID) > 128 {
 		return nil, errFullAccessPreparation
 	}
+	attachmentIDs := append([]string(nil), input.AttachmentIDs...)
 	op, err := beginServiceOperation(s.lifecycle, context.Background())
 	if err != nil {
 		return nil, err
@@ -604,7 +617,7 @@ func (s *ChatService) SendWithFullAccessSession(input FullAccessSessionInput) (*
 	if err := s.validateFullAccessSessionContext(op.Context, session.id, session.scopeDigest, session.revision); err != nil {
 		return nil, err
 	}
-	evidence, _, err := s.fullAccessEvidence(scope, input.Content, continuation)
+	evidence, _, err := s.fullAccessEvidence(scope, input.Content, attachmentIDs, continuation)
 	if err != nil {
 		return nil, err
 	}
@@ -613,7 +626,7 @@ func (s *ChatService) SendWithFullAccessSession(input FullAccessSessionInput) (*
 	validate := func(validateCtx context.Context) error {
 		return s.validateFullAccessSessionContext(validateCtx, session.id, session.scopeDigest, session.revision)
 	}
-	_, _, result, err := s.startFullAccessSessionRun(input.Content, scope, auth, validate, continuation, session.id)
+	_, _, result, err := s.startFullAccessSessionRun(input.Content, attachmentIDs, scope, auth, validate, continuation, session.id)
 	if err != nil {
 		return nil, err
 	}
@@ -623,7 +636,7 @@ func (s *ChatService) SendWithFullAccessSession(input FullAccessSessionInput) (*
 	return result, nil
 }
 
-func (s *ChatService) startFullAccessSessionRun(content string, scope *agent.FullAccessScope, auth storage.FullAccessAuthorization,
+func (s *ChatService) startFullAccessSessionRun(content string, attachmentIDs []string, scope *agent.FullAccessScope, auth storage.FullAccessAuthorization,
 	validate func(context.Context) error, continuation *agent.RunTaskContinuation, sessionID string,
 ) (*storage.Message, *storage.Message, *SendResult, error) {
 	state := s.fullAccess
@@ -640,7 +653,7 @@ func (s *ChatService) startFullAccessSessionRun(content string, scope *agent.Ful
 			_ = s.RevokeFullAccessSession(scope.ConversationID, sessionID)
 		}()
 	}
-	user, assistant, done, grant, err := s.desktopRunner.RunFullAccess(operation.Context, content, scope, auth, validate, onScopeChanged, continuation)
+	user, assistant, done, grant, err := s.desktopRunner.RunFullAccess(operation.Context, content, attachmentIDs, scope, auth, validate, onScopeChanged, continuation)
 	if err != nil {
 		cancel(nil)
 		operation.Done()

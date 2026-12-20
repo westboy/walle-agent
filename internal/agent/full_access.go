@@ -236,7 +236,7 @@ type fullAccessExecution struct {
 
 // runFullAccess starts only the prepared native desktop scope as a foreground chat.
 // Authority becomes available to the tools only after the shared Run transaction succeeds.
-func (e *Engine) runFullAccess(ctx context.Context, content string, scope *FullAccessScope, authorization storage.FullAccessAuthorization,
+func (e *Engine) runFullAccess(ctx context.Context, content string, attachmentIDs []string, scope *FullAccessScope, authorization storage.FullAccessAuthorization,
 	validateScope func(context.Context) error, onScopeChanged func(), continuations ...*RunTaskContinuation,
 ) (*storage.Message, *storage.Message, <-chan RunResult, *tools.FullAccessGrant, error) {
 	if scope == nil || validateScope == nil || onScopeChanged == nil || e.runRepo == nil {
@@ -249,7 +249,8 @@ func (e *Engine) runFullAccess(ctx context.Context, content string, scope *FullA
 	}
 	user, assistant, done, err := e.run(ctx, scope.ConversationID, content, scope.ModelRef, scope.PresetID, scope.preset, RunOptions{
 		PinModel: true, ReasoningEffort: scope.ReasoningEffort, EndpointID: scope.endpoint.Revision,
-		fullAccess: execution, TaskContinuation: continuation, origin: originDesktop, segmentController: e.newDesktopSegmentController(),
+		AttachmentIDs: attachmentIDs,
+		fullAccess:    execution, TaskContinuation: continuation, origin: originDesktop, segmentController: e.newDesktopSegmentController(),
 	}, false)
 	return user, assistant, done, execution.grant, err
 }
