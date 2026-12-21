@@ -15,6 +15,18 @@ type MessageRepo struct{ db *sql.DB }
 
 func NewMessageRepo(db *DB) *MessageRepo { return &MessageRepo{db: db.SQL} }
 
+// internalGoalCriteriaRunSQL 识别目标完成标准推导 Run；旧版本复用计划生成来源和专用预设。
+const internalGoalCriteriaRunSQL = `(r.source = 'goal_criteria' OR
+	(r.source = 'plan_generation' AND r.preset_id = 'goal-criteria' AND COALESCE(r.plan_id, '') = ''))`
+
+// visibleConversationMessageSQL 让内部推导协议退出对话展示、搜索、上下文与模型历史。
+const visibleConversationMessageSQL = `NOT EXISTS (
+	SELECT 1 FROM runs r
+	WHERE r.conversation_id = m.conversation_id
+	AND ((m.role = 'assistant' AND r.id = m.run_id) OR (m.role = 'user' AND r.user_message_id = m.id))
+	AND ` + internalGoalCriteriaRunSQL + `
+)`
+
 // Create 插入一条消息。
 // Create 插入消息；ID/时间自动填充。
 func (r *MessageRepo) Create(ctx context.Context, m *Message) error {
@@ -107,12 +119,25 @@ func insertMessagePart(ctx context.Context, db statementExecutor, p *MessagePart
 	return err
 }
 
-// ListByConversation 返回会话的全部消息（按创建时间），含有序片段。
-// ListByConversation 返回会话全部消息（按创建时间）及各自有序片段。
+// ListByConversation 返回会话可见消息（按创建时间）及各自有序片段。
 func (r *MessageRepo) ListByConversation(ctx context.Context, conversationID string) ([]MessageWithParts, error) {
-	rows, err := r.db.QueryContext(ctx, `SELECT id, conversation_id, role, status, parent_id, run_id, created_at,
+	return r.listByConversation(ctx, conversationID, false)
+}
+
+// ListByConversationWithInternal 返回包含内部目标推导协议的原始消息，仅供该 Run 自身构造输入。
+func (r *MessageRepo) ListByConversationWithInternal(ctx context.Context, conversationID string) ([]MessageWithParts, error) {
+	return r.listByConversation(ctx, conversationID, true)
+}
+
+func (r *MessageRepo) listByConversation(ctx context.Context, conversationID string, includeInternal bool) ([]MessageWithParts, error) {
+	query := `SELECT id, conversation_id, role, status, parent_id, run_id, created_at,
 		EXISTS (SELECT 1 FROM chat_attachments a WHERE a.message_id = m.id)
-		FROM messages m WHERE conversation_id = ? ORDER BY created_at, rowid`, conversationID)
+		FROM messages m WHERE conversation_id = ?`
+	if !includeInternal {
+		query += ` AND ` + visibleConversationMessageSQL
+	}
+	query += ` ORDER BY created_at, rowid`
+	rows, err := r.db.QueryContext(ctx, query, conversationID)
 	if err != nil {
 		return nil, err
 	}

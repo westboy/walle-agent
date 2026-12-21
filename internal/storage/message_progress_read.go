@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"database/sql"
+	"fmt"
 )
 
 // GetMessageProgress returns one consistent snapshot for an explicitly identified assistant message.
@@ -68,7 +69,7 @@ func listProgressConversationMessages(ctx context.Context, tx *sql.Tx, conversat
 			FROM runs WHERE source = ? AND goal_id IS NOT NULL AND goal_id != ''
 		) gr ON gr.id = orun.id
 		LEFT JOIN message_progress p ON p.message_id = m.id AND p.conversation_id = m.conversation_id AND p.run_id = m.run_id
-		WHERE m.conversation_id = ? ORDER BY m.created_at,m.rowid`, RunSourceGoal, RunSourceGoal, conversationID)
+		WHERE m.conversation_id = ? AND `+visibleConversationMessageSQL+` ORDER BY m.created_at,m.rowid`, RunSourceGoal, RunSourceGoal, conversationID)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -136,6 +137,7 @@ func loadConversationMessageParts(ctx context.Context, tx *sql.Tx, conversationI
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT p.id,p.message_id,p.seq,p.type,p.content,p.created_at
 		FROM message_parts p JOIN messages m ON p.message_id = m.id WHERE m.conversation_id = ?
+		AND `+visibleConversationMessageSQL+`
 		ORDER BY p.message_id,p.seq,p.rowid`, conversationID)
 	if err != nil {
 		return err
@@ -146,7 +148,10 @@ func loadConversationMessageParts(ctx context.Context, tx *sql.Tx, conversationI
 		if err := rows.Scan(&part.ID, &part.MessageID, &part.Seq, &part.Type, &part.Content, &part.CreatedAt); err != nil {
 			return err
 		}
-		index := positions[part.MessageID]
+		index, ok := positions[part.MessageID]
+		if !ok {
+			return fmt.Errorf("message part %s has no visible owner", part.ID)
+		}
 		items[index].Parts = append(items[index].Parts, part)
 	}
 	return rows.Err()

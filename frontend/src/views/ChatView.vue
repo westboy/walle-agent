@@ -81,6 +81,7 @@
           :active-model-ref="selectedModelRef"
           :active-preset-id="activePresetId"
           :approval-mode="convStore.activeApprovalMode"
+          :goal-starting="goalActing"
           :show-status="hasTaskStatus"
           :active-plan="activePlan"
           :plan-confirmation="planConfirmation"
@@ -112,7 +113,11 @@
 
       <!-- 会话态：消息流铺满整个 chat-body，输入卡浮动覆盖在底部 -->
       <template v-else>
+        <div v-if="goalActing && currentMessages.length === 0" class="goal-criteria-pending-wrap">
+          <GoalCriteriaPending />
+        </div>
         <MessageList
+          v-else
           :messages="currentMessages"
           :plans="activeId ? planStore.plans[activeId] ?? [] : []"
           :task-submitting="taskSubmitting"
@@ -134,7 +139,6 @@
           </template>
           <!-- 多模型对比结果随消息流滚动，不挤占滚动区高度（M5 D6） -->
           <template #footer>
-            <GoalDecisionCard v-if="hasActiveGoal" @open-evidence="onOpenGoalEvidence" />
             <section v-if="compareSlots.length" ref="comparePanelEl" class="compare-panel">
               <header class="compare-header">
                 <span class="compare-title">对比结果</span>
@@ -168,6 +172,7 @@
         </MessageList>
 
         <div ref="composerDockEl" class="composer-dock">
+          <GoalDecisionCard v-if="hasActiveGoal" docked @open-evidence="onOpenGoalEvidence" />
           <Composer
             v-if="hasProvider"
             ref="dockedComposerEl"
@@ -180,6 +185,7 @@
             :approval-mode="convStore.activeApprovalMode"
             :goal-running="hasRunningGoal"
             :goal-present="hasActiveGoal"
+            :goal-starting="goalActing"
             :show-status="hasActiveGoal || hasTaskStatus"
             :active-plan="activePlan"
             :plan-confirmation="planConfirmation"
@@ -255,6 +261,7 @@ import Composer from '@/components/Composer.vue'
 import RunMetricsBar from '@/components/RunMetricsBar.vue'
 import GoalStatusChip from '@/components/GoalStatusChip.vue'
 import GoalDecisionCard from '@/components/GoalDecisionCard.vue'
+import GoalCriteriaPending from '@/components/GoalCriteriaPending.vue'
 import PlanCard from '@/components/PlanCard.vue'
 import WorkspacePanel from '@/components/WorkspacePanel.vue'
 import FileUndoDialog from '@/components/FileUndoDialog.vue'
@@ -432,6 +439,7 @@ const headerStatus = computed<TaskHeaderStatus>(() => {
   if (activeImplementation.value?.status === 'running') return { label: '实施中', type: 'info', active: true }
   if (comparing.value) return { label: '对比中', type: 'info', active: true }
   if (activePlan.value?.status === 'draft' || activePlan.value?.status === 'refining') return { label: '计划处理中', type: 'info', active: true }
+  if (goalActing.value) return { label: '正在推导完成标准', type: 'info', active: true }
   if (hasRunningGoal.value) return { label: '运行中', type: 'info', active: true }
   if (sending.value || liveRunId.value) return { label: '运行中', type: 'info', active: true }
   const task = headerTask.value
@@ -446,7 +454,7 @@ const headerStatus = computed<TaskHeaderStatus>(() => {
   return { label: '就绪', type: 'default', active: false }
 })
 const hasActiveExecution = computed(() =>
-  sending.value || planActing.value || hasRunningGoal.value || ['draft', 'refining', 'confirmed'].includes(activePlan.value?.status ?? ''),
+  sending.value || planActing.value || goalActing.value || hasRunningGoal.value || ['draft', 'refining', 'confirmed'].includes(activePlan.value?.status ?? ''),
 )
 const composerMetrics = computed(() => {
   if (!activeId.value || comparing.value) return null
@@ -466,8 +474,8 @@ function matchesActiveSource(source: string): boolean {
   if (planActing.value) return source === 'plan_generation' || source === 'plan_implementation'
   return hasRunningGoal.value && source === 'goal'
 }
-// 目标可能先于首条消息进入澄清或暂停，决策卡统一放在可滚动的消息区。
-const isEmpty = computed(() => currentMessages.value.length === 0 && !sending.value && !hasActiveGoal.value)
+// 目标可能先于首条消息进入澄清或暂停；使用会话态让目标停靠栏与输入区保持可见。
+const isEmpty = computed(() => currentMessages.value.length === 0 && !sending.value && !goalActing.value && !hasActiveGoal.value)
 // 主会话绑定模型：切换会话 / 接力后同步给 Composer 的模型选择
 const activeModelRef = computed(() => convStore.activeConversation?.modelRef ?? '')
 const selectedModelRef = computed(() =>
@@ -970,6 +978,16 @@ onMounted(async () => {
 .chat-body { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
 /* 会话态：消息区铺满整个 chat-body，输入卡浮动覆盖，滚动条可一直到窗口底部 */
 .chat-body.has-messages .message-list-wrap { position: absolute; inset: 0; }
+.goal-criteria-pending-wrap {
+  position: absolute;
+  inset: 0 0 var(--composer-height, 0px);
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--w-space-6);
+  padding-inline: var(--w-chat-column-start) var(--w-chat-column-end);
+}
 .composer-dock {
   position: absolute; left: 0; right: var(--w-chat-scrollbar-space); bottom: 0;
   z-index: 3;

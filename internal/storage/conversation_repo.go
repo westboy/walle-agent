@@ -145,6 +145,7 @@ const conversationTitleExpression = `CASE WHEN ` + placeholderTitle + ` THEN (
 				)), m.created_at FROM messages m
 				JOIN message_parts p ON p.message_id = m.id
 				WHERE m.conversation_id = c.id AND m.role = 'user' AND p.type = 'text'
+				AND ` + visibleConversationMessageSQL + `
 				ORDER BY m.created_at, m.rowid, p.seq LIMIT 1
 			)
 		) ORDER BY created_at LIMIT 1
@@ -237,7 +238,8 @@ func (r *ConversationRepo) ListPage(ctx context.Context, filter ConversationPage
 		where += ` AND (c.title LIKE ? ESCAPE '\' OR (` + placeholderTitle + ` AND (
 			EXISTS (SELECT 1 FROM goals g WHERE g.conversation_id = c.id AND g.objective LIKE ? ESCAPE '\')
 			OR EXISTS (SELECT 1 FROM messages m JOIN message_parts p ON p.message_id = m.id
-				WHERE m.conversation_id = c.id AND m.role = 'user' AND p.type = 'text' AND p.content LIKE ? ESCAPE '\')
+				WHERE m.conversation_id = c.id AND m.role = 'user' AND p.type = 'text' AND p.content LIKE ? ESCAPE '\'
+				AND ` + visibleConversationMessageSQL + `)
 		)))`
 		args = append(args, pattern, pattern, pattern)
 	case ConversationPageRecentVisible:
@@ -404,8 +406,9 @@ func (r *ConversationRepo) TitleSummaryInput(ctx context.Context, id, runID stri
 	), '') FROM conversations c JOIN runs r ON r.conversation_id = c.id
 	WHERE c.id = ? AND r.id = ? AND r.source = ? AND r.status = ?
 	AND `+titleSummaryEnabled+` AND r.user_message_id = (
-		SELECT id FROM messages WHERE conversation_id = c.id AND role = 'user'
-		ORDER BY created_at, rowid LIMIT 1
+		SELECT m.id FROM messages m WHERE m.conversation_id = c.id AND m.role = 'user'
+		AND `+visibleConversationMessageSQL+`
+		ORDER BY m.created_at, m.rowid LIMIT 1
 	)`, id, runID, RunSourceChat, RunDone, SettingAITitle).Scan(&text)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", false, nil

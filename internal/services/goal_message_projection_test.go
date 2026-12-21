@@ -2,9 +2,13 @@ package services
 
 import (
 	"context"
+	"fmt"
+	"strings"
 	"testing"
 
 	"walle-agent/internal/storage"
+
+	"github.com/cloudwego/eino/schema"
 )
 
 func TestGoalMessageProjectionUsesPersistentRunOrder(t *testing.T) {
@@ -42,5 +46,30 @@ func TestGoalMessageProjectionUsesPersistentRunOrder(t *testing.T) {
 	}
 	if messages[1].GoalTurn != 1 || messages[3].GoalTurn != 2 {
 		t.Fatalf("assistant goal turns = %d, %d", messages[1].GoalTurn, messages[3].GoalTurn)
+	}
+}
+
+func TestGoalCriteriaRunHiddenFromMessageProjection(t *testing.T) {
+	f := newGoalServiceFixture(t)
+	f.service.goalEngine.SetCriterionPlanner(nil)
+	f.model.respond = func(_ context.Context, in []*schema.Message) (*schema.Message, error) {
+		last := in[len(in)-1].Content
+		if strings.HasPrefix(last, "请为以下目标推导") {
+			return schema.AssistantMessage(`{"source":"agent","decision":"clarify","reason":"需要补充范围","items":[{"id":"criterion-1","text":"补充目标范围","required":true,"verification":"manual"}]}`, nil), nil
+		}
+		return nil, fmt.Errorf("unexpected model input: %s", last)
+	}
+	goal := f.createGoal(f.conversation.ID, "request-hidden-criteria")
+	if goal.Status != storage.GoalBlocked || goal.StopReason != "objective_required" {
+		t.Fatalf("goal state = %s / %s", goal.Status, goal.StopReason)
+	}
+	chat := NewChatService(f.engine, storage.NewConversationRepo(f.db), f.msgRepo)
+	messages, err := chat.ListMessages(f.conversation.ID)
+	if err != nil || len(messages) != 0 {
+		t.Fatalf("internal criteria protocol leaked into messages: %+v, %v", messages, err)
+	}
+	goals, err := f.service.List(f.conversation.ID)
+	if err != nil || len(goals) != 1 || goals[0].Objective != "修复测试并验证" || len(goals[0].Criteria) != 1 {
+		t.Fatalf("goal projection lost objective or criteria: %+v, %v", goals, err)
 	}
 }

@@ -3,7 +3,11 @@
   <div class="composer" :class="{ 'is-disabled': !canSend }" @paste.capture="onPaste"
     @dragover.prevent @drop="receiveFiles($event, addFiles)">
     <PlanStatusCard v-if="planStatus" :status="planStatus" @view="emit('view-plan')" />
-    <div v-if="taskTarget || (showStatus && $slots.status) || planHint || fileHint" class="composer-status">
+    <div v-if="taskTarget || (showStatus && $slots.status) || planHint || fileHint || goalStarting" class="composer-status">
+      <span v-if="goalStarting" class="plan-hint" role="status">
+        <Icon name="clock" />
+        <span>正在推导完成标准…</span>
+      </span>
       <div v-if="taskTarget" class="composer-task" role="group" aria-label="任务上下文">
         <Icon name="clipboard-list" />
         <span class="task-target-label">{{ taskTargetKindLabel }}</span>
@@ -107,7 +111,7 @@
             <ComposerMenu
               icon="plus"
               title="添加与更多操作"
-              :disabled="!canSend"
+              :disabled="!canSend || goalStarting"
               :items="plusItems"
               @select="onPlusSelect"
             />
@@ -117,7 +121,7 @@
               icon="key"
               :label="approvalLabel"
               :title="approvalTitle"
-              :disabled="sending || planLocked || !canSend"
+              :disabled="sending || planLocked || !canSend || goalStarting"
               caret
               :trigger-class="fullAccessSelected ? 'approval-chip full-access-chip' : 'approval-chip'"
               :items="approvalItems"
@@ -157,7 +161,7 @@
             :selected="selectedModel"
             :effort="effectiveReasoningEffort"
             :allow-effort="ordinary"
-            :disabled="sending || planLocked"
+            :disabled="sending || planLocked || goalStarting"
             @select="modelRef = $event"
             @effort="reasoningEffort = $event"
           />
@@ -170,7 +174,7 @@
             size="small"
             class="model-select compare-select"
             :placeholder="`选择 1-${maxCompareModels} 个对比模型`"
-            :disabled="sending || planLocked"
+            :disabled="sending || planLocked || goalStarting"
             max-tag-count="responsive"
           />
         </div>
@@ -196,8 +200,8 @@
           type="primary"
           circle
           class="send-btn"
-          :disabled="!canSend || planLocked || (!text.trim() && !files.length && !pastedTexts.length) || !sendReady || fullAccessWaiting || taskSubmitting"
-          :loading="fullAccessWaiting || taskSubmitting"
+          :disabled="!canSend || planLocked || (!text.trim() && !files.length && !pastedTexts.length) || !sendReady || fullAccessWaiting || taskSubmitting || goalStarting"
+          :loading="fullAccessWaiting || taskSubmitting || goalStarting"
           title="发送（Enter）"
           @click="onSend"
         >
@@ -250,6 +254,7 @@ const props = defineProps<{
   approvalMode?: string
   goalRunning?: boolean
   goalPresent?: boolean
+  goalStarting?: boolean
   showStatus?: boolean
   activePlan?: PlanDTO | null
   planConfirmation?: PlanConfirmationState | null
@@ -406,7 +411,7 @@ const fullAccessEligible = computed(() =>
   fullAccessStore.available && !!props.conversationId && !props.activePlan &&
   !actionModeChip.value && presetId.value !== 'plan',
 )
-const inputDisabled = computed(() => !props.canSend || planLocked.value)
+const inputDisabled = computed(() => !props.canSend || planLocked.value || props.goalStarting)
 const placeholder = computed(() => {
   if (planLocked.value) return '计划正在处理，请等待计划卡更新'
   if (refineTarget.value) {
@@ -888,7 +893,7 @@ function onSend() {
     return
   }
   const content = pastedMessageContent(pastedTexts.value, text.value) || (target ? '继续' : '')
-  if ((!content && !files.value.length) || !sendReady.value || planLocked.value || props.sending || fullAccessWaiting.value || taskSubmitting.value) return
+  if ((!content && !files.value.length) || !sendReady.value || planLocked.value || props.sending || props.goalStarting || fullAccessWaiting.value || taskSubmitting.value) return
   if (files.value.length) {
     const attachmentIDs = files.value.map(item => item.info!.id)
     if (fullAccessSelected.value) {

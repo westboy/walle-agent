@@ -36,6 +36,37 @@ describe('目标与计划决策卡片', () => {
     expect(html).toContain('活动时长（分钟）')
     expect(html).toContain('第 2 / 10 轮 · 340 / 1000 Token')
   })
+  it('停靠时默认收起为紧凑状态栏并保留主操作', async () => {
+    const html = await render(GoalDecisionCard, { docked: true })
+    expect(html).toContain('goal-decision-card is-docked is-collapsed')
+    expect(html).toContain('aria-expanded="false"')
+    expect(html).toContain('展开')
+    expect(html).toContain('确认完成')
+    expect(html).not.toContain('排版满意')
+    expect(html).not.toContain('终止目标')
+  })
+  it('停靠展开后显示完整标准、证据和终止入口', async () => {
+    const html = await render(GoalDecisionCard, { docked: true, defaultExpanded: true })
+    expect(html).toContain('goal-decision-card is-docked')
+    expect(html).not.toContain('is-collapsed')
+    expect(html).toContain('aria-expanded="true"')
+    expect(html).toContain('aria-controls="goal-details-g"')
+    expect(html).toContain('role="region"')
+    expect(html).toContain('排版满意')
+    expect(html).toContain('终止目标')
+  })
+  it('待验收停靠栏优先提供查看验收与继续完善', async () => {
+    Object.assign(state, { status: 'awaiting_review', actions: ['review', 'resume'] })
+    try {
+      const html = await render(GoalDecisionCard, { docked: true })
+      expect(html).toContain('查看验收')
+      expect(html).toContain('继续完善')
+      expect(html).not.toContain('确认完成')
+      expect(html).not.toContain('排版满意')
+    } finally {
+      Object.assign(state, { status: 'awaiting_review', actions: ['confirm', 'resume'] })
+    }
+  })
   it('不限预算时仅展示实际用量，单独设限时只显示对应上限', async () => {
     Object.assign(state, { maxTurns: 0, maxTokens: 0, maxActiveDurationMin: 0 })
     try {

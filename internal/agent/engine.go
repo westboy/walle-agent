@@ -748,7 +748,7 @@ func (e *Engine) prepareRun(ctx context.Context, runID string, conv *storage.Con
 	}
 
 	source := options.Source
-	if options.PlanMode {
+	if options.PlanMode && source != storage.RunSourceGoalCriteria {
 		source = storage.RunSourcePlanGeneration
 	} else if source == "" {
 		source = storage.RunSourceChat
@@ -904,7 +904,7 @@ func (e *Engine) ConversationProgressVersion(source string) int {
 		return storage.ProgressVersionLegacy
 	}
 	switch source {
-	case storage.RunSourcePlanGeneration, storage.RunSourceCompare:
+	case storage.RunSourcePlanGeneration, storage.RunSourceCompare, storage.RunSourceGoalCriteria:
 		return storage.ProgressVersionLegacy
 	default:
 		return storage.ProgressVersionOrdered
@@ -1142,7 +1142,12 @@ func (e *Engine) runADK(
 	}
 
 	toolDiagnostics := e.newRunToolDiagnosticOmission(ctx, conv.ID, options)
+	internalRun := source == storage.RunSourceGoalCriteria
 	publishWithOmit := func(t events.EventType, payload any, omitDiagnostics bool) {
+		// 完成标准推导是内部协议，不向对话推送正文、工具或测速事件；用量仍通过独立计量提交。
+		if internalRun && t != events.EventConversationObservabilityChanged {
+			return
+		}
 		e.bus.Publish("chat:event", events.StreamEvent{
 			ConversationID:  conv.ID,
 			MessageID:       assistantMsg.ID,
@@ -1527,7 +1532,13 @@ func (e *Engine) runADK(
 	}
 
 	// 1. 历史 + 系统提示（M6 T8：超窗时中间历史经小模型摘要压缩）
-	msgs, err := e.messagesForTurn(ctx, conv, assistantMsg.ID, options.attachment)
+	var err error
+	var msgs []*schema.Message
+	if options.Source == storage.RunSourceGoalCriteria {
+		msgs, err = e.messagesForInternalRun(ctx, conv, runID)
+	} else {
+		msgs, err = e.messagesForTurn(ctx, conv, assistantMsg.ID, options.attachment)
+	}
 	if err != nil {
 		return fail("history_error", "history.load", err)
 	}
@@ -1802,6 +1813,56 @@ func (e *Engine) messagesForTurn(ctx context.Context, conv *storage.Conversation
 	}
 
 	return msgs, nil
+}
+
+func (e *Engine) messagesForInternalRun(ctx context.Context, conv *storage.Conversation, runID string) ([]*schema.Message, error) {
+	history, err := e.msgRepo.ListByConversationWithInternal(ctx, conv.ID)
+	if err != nil {
+		return nil, err
+	}
+	currentUserID := ""
+	if e.runRepo != nil {
+		run, err := e.runRepo.Get(ctx, runID)
+		if err != nil {
+			return nil, err
+		}
+		currentUserID = run.UserMessageID
+		if currentUserID == "" {
+			return nil, errors.New("内部执行缺少持久输入归属")
+		}
+	} else {
+		// 兼容未注入 RunRepo 的独立测试；生产入口始终使用持久归属。
+		for i := len(history) - 1; i >= 0; i-- {
+			if history[i].Message.Role == storage.RoleUser {
+				currentUserID = history[i].Message.ID
+				break
+			}
+		}
+	}
+	if currentUserID == "" {
+		return nil, errors.New("内部执行缺少当前输入")
+	}
+	msgs := make([]*schema.Message, 0, 2)
+	if conv.SystemPrompt != "" {
+		msgs = append(msgs, schema.SystemMessage(conv.SystemPrompt))
+	}
+	for _, mwp := range history {
+		if mwp.Message.ID != currentUserID {
+			continue
+		}
+		var text strings.Builder
+		for _, part := range mwp.Parts {
+			if part.Type == storage.PartText {
+				text.WriteString(part.Content)
+			}
+		}
+		if text.Len() == 0 {
+			return nil, errors.New("内部执行输入为空")
+		}
+		msgs = append(msgs, schema.UserMessage(text.String()))
+		return msgs, nil
+	}
+	return nil, errors.New("内部执行输入不存在")
 }
 
 func toolCallPayload(id, name, args, status string) map[string]any {

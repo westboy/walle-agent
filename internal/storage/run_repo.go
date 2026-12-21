@@ -61,6 +61,7 @@ const (
 const (
 	RunSourceChat               = "chat"
 	RunSourceGoal               = "goal"
+	RunSourceGoalCriteria       = "goal_criteria"
 	RunSourceTask               = "task"
 	RunSourceCompare            = "compare"
 	RunSourceSubagent           = "subagent"

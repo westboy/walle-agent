@@ -185,6 +185,32 @@ func TestUsageObservabilityGroupsOneOwnerAndKeepsComparableRunSamples(t *testing
 	}
 }
 
+func TestUsageObservabilityHidesInternalGoalCriteriaRuns(t *testing.T) {
+	db := newTestDB(t)
+	ctx := t.Context()
+	usage := NewUsageRepo(db)
+	conversation := usageFixtureConversation(t, db, Conversation{Title: "目标会话"})
+	visible := usageFixtureRun(t, db, PrepareRunInput{ConversationID: conversation.ID, Source: RunSourceChat, PresetID: "standard"})
+	start := time.Now().UTC()
+	registerUsageFixtureAttempt(t, usage, visible.ID, "visible-work", UsagePurposeWork, start, UsageTokenCounts{Input: usagePtr(int64(10)), Output: usagePtr(int64(5))}, nil)
+	internalRuns := []*Run{
+		usageFixtureRun(t, db, PrepareRunInput{ConversationID: conversation.ID, Source: RunSourceGoalCriteria, PresetID: "goal-criteria"}),
+		usageFixtureRun(t, db, PrepareRunInput{ConversationID: conversation.ID, Source: RunSourcePlanGeneration, PresetID: "goal-criteria"}),
+	}
+	for i, run := range internalRuns {
+		registerUsageFixtureAttempt(t, usage, run.ID, fmt.Sprintf("internal-work-%d", i), UsagePurposeWork, start.Add(time.Duration(i+1)*time.Second), UsageTokenCounts{Input: usagePtr(int64(20)), Output: usagePtr(int64(10))}, nil)
+	}
+	view, err := usage.GetConversationObservability(ctx, conversation.ID, "")
+	if err != nil || view.Run == nil || view.Run.RunID != visible.ID || view.Context == nil || view.Context.ID != "visible-work" || view.LatestResponse == nil || view.LatestResponse.ID != "visible-work" {
+		t.Fatalf("internal criterion run became visible metrics: %+v, %v", view, err)
+	}
+	for _, run := range internalRuns {
+		if _, err := usage.GetConversationObservability(ctx, conversation.ID, run.ID); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("explicit internal run %s was readable: %v", run.ID, err)
+		}
+	}
+}
+
 func TestUsageAttemptRecoversPreparedAndMaybeSentWithoutInventingUsage(t *testing.T) {
 	db := newTestDB(t)
 	ctx := t.Context()

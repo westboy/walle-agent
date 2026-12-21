@@ -26,7 +26,7 @@ vi.mock('@/stores/conversation', () => ({ useConversationStore: () => ({}) }))
 const workspace = vi.hoisted(() => ({ state: { composerDraft: '', attachments: [] as DraftAttachment[], pastedTexts: [] as { id: number; text: string }[] } }))
 vi.mock('@/stores/workspace', () => ({ useWorkspaceStore: () => workspace }))
 
-async function renderComposer(status?: string, showStatus = false, pastedTexts: { id: number; text: string }[] = [], planConfirmation?: any, task?: ConversationTaskDTO, resumeAction: 'continue' | 'supplement' = 'continue', setupPinia?: (pinia: Pinia) => void, attachments: DraftAttachment[] = []) {
+async function renderComposer(status?: string, showStatus = false, pastedTexts: { id: number; text: string }[] = [], planConfirmation?: any, task?: ConversationTaskDTO, resumeAction: 'continue' | 'supplement' = 'continue', setupPinia?: (pinia: Pinia) => void, attachments: DraftAttachment[] = [], goalStarting = false) {
   const activePlan = status ? {
     id: 'p', status, currentVersion: 1, versions: [], runs: [], generationRunId: '',
     revision: 1, createdAt: '', updatedAt: '', conversationId: 'c', projectId: '',
@@ -35,7 +35,7 @@ async function renderComposer(status?: string, showStatus = false, pastedTexts: 
   workspace.state.attachments = attachments
   const app = createSSRApp({
     render: () => h(Composer, {
-      activePlan, planConfirmation, showStatus, sending: false, stopping: false, conversationId: 'c', canSend: true, workspaceBound: true,
+      activePlan, planConfirmation, showStatus, sending: false, stopping: false, conversationId: 'c', canSend: true, workspaceBound: true, goalStarting,
     }, { status: () => h('span', '任务进度') }),
   })
   const pinia = createPinia()
@@ -47,7 +47,7 @@ async function renderComposer(status?: string, showStatus = false, pastedTexts: 
   }
   app.use(pinia)
   app.component('NPopover', (_, { slots }) => h('div', [slots.trigger?.(), slots.default?.()]))
-  app.component('NInput', (_, { attrs }) => h('textarea', { placeholder: attrs.placeholder }))
+  app.component('NInput', (_, { attrs }) => h('textarea', { placeholder: attrs.placeholder, disabled: attrs.disabled }))
   app.component('NButton', (_, { attrs, slots }) => h('button', attrs, slots.default?.()))
   app.component('NSelect', () => h('select'))
   app.component('NModal', () => h('div'))
@@ -83,6 +83,14 @@ describe('普通输入提示', () => {
     expect(html).toContain('描述你的任务，或输入 / 使用技能')
     expect(html).toContain('aria-label="添加附件"')
     expect(html).toContain('title="添加与更多操作"')
+  })
+
+  it('目标启动推导时显示明确状态并禁用重复发送', async () => {
+    const html = await renderComposer(undefined, false, [], undefined, undefined, 'continue', undefined, [], true)
+    expect(html).toContain('正在推导完成标准…')
+    expect(html).toContain('role="status"')
+    expect(html).toMatch(/<textarea[^>]* disabled/)
+    expect(html).not.toContain('停止生成')
   })
 
   it('审批入口只显示简短标签，详细说明放在悬停提示中', async () => {

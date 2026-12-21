@@ -87,7 +87,8 @@ func readUsageTotals(ctx context.Context, q taskQueryer, filter usageSQLFilter) 
 	return totals, rows.Err()
 }
 
-const userVisibleUsageRun = `r.source NOT IN ('compare','subagent','task') AND COALESCE(r.parent_run_id,'') = ''`
+const userVisibleUsageRun = `r.source NOT IN ('compare','subagent','task','goal_criteria') AND COALESCE(r.parent_run_id,'') = ''
+	AND NOT ` + internalGoalCriteriaRunSQL
 
 func readUsageRevision(ctx context.Context, q taskQueryer) (int64, error) {
 	var revision int64

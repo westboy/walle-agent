@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"walle-agent/internal/events"
 	"walle-agent/internal/storage"
 	"walle-agent/internal/tools"
 	"walle-agent/internal/tools/builtin"
@@ -233,6 +234,8 @@ func TestCriterionPlannerCanUseReadOnlyToolBeforeFinalPlan(t *testing.T) {
 		t.Fatal(err)
 	}
 	goalEngine := NewGoalEngine(engine, storage.NewGoalRepo(db), nil)
+	eventCh, unsubscribe := bus.Subscribe("chat:event")
+	defer unsubscribe()
 	planned, err := goalEngine.planCriteria(context.Background(), conversation.ID, "开始实施", goalExecution{
 		ModelRef: MakeModelRef("p", "m"), Preset: &Preset{ID: "standard", Tools: []string{"file_read"}, PermissionMode: tools.PermAuto},
 	})
@@ -241,5 +244,59 @@ func TestCriterionPlannerCanUseReadOnlyToolBeforeFinalPlan(t *testing.T) {
 	}
 	if planned.Decision != CriterionDecisionStart || len(planned.Items) != 1 || plannerModel.turn != 2 {
 		t.Fatalf("planned = %+v, model turns = %d", planned, plannerModel.turn)
+	}
+	for len(eventCh) > 0 {
+		event, ok := (<-eventCh).(events.StreamEvent)
+		if ok && event.Type != events.EventConversationObservabilityChanged {
+			t.Fatalf("internal criterion run leaked stream event %s", event.Type)
+		}
+	}
+	runList, err := storage.NewRunRepo(db, testTaskPolicy()).ListByConversation(context.Background(), conversation.ID)
+	if err != nil || len(runList) != 1 || runList[0].Source != storage.RunSourceGoalCriteria {
+		t.Fatalf("criterion runs = %+v, %v", runList, err)
+	}
+	messages := storage.NewMessageRepo(db)
+	visible, err := messages.ListByConversation(context.Background(), conversation.ID)
+	if err != nil || len(visible) != 0 {
+		t.Fatalf("internal criterion messages entered visible history: %+v, %v", visible, err)
+	}
+	raw, err := messages.ListByConversationWithInternal(context.Background(), conversation.ID)
+	if err != nil || len(raw) != 2 {
+		t.Fatalf("internal criterion audit messages = %+v, %v", raw, err)
+	}
+	withProgress, err := messages.ListByConversationWithProgress(context.Background(), conversation.ID)
+	if err != nil || len(withProgress) != 0 {
+		t.Fatalf("internal criterion messages entered conversation projection: %+v, %v", withProgress, err)
+	}
+	contextPage, err := messages.ListConversationContextEntries(context.Background(), conversation.ID, "", 0, 10)
+	if err != nil || contextPage.Total != 0 {
+		t.Fatalf("internal criterion messages entered context panel: %+v, %v", contextPage, err)
+	}
+}
+
+func TestInternalCriterionRunUsesItsPersistedUserMessage(t *testing.T) {
+	goalEngine, _, conversation, _ := setupCriterionGoalEngine(t)
+	ctx := context.Background()
+	prepared, err := goalEngine.engine.runRepo.Prepare(ctx, storage.PrepareRunInput{
+		ConversationID: conversation.ID, Source: storage.RunSourceGoalCriteria, PresetID: "goal-criteria",
+		Content: "当前目标推导输入",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	later := &storage.Message{ConversationID: conversation.ID, Role: storage.RoleUser, Status: storage.StatusDone}
+	if err := goalEngine.engine.msgRepo.Create(ctx, later); err != nil {
+		t.Fatal(err)
+	}
+	if err := goalEngine.engine.msgRepo.AppendPart(ctx, &storage.MessagePart{MessageID: later.ID, Type: storage.PartText, Content: "无关的后续用户输入"}); err != nil {
+		t.Fatal(err)
+	}
+	msgs, err := goalEngine.engine.messagesForInternalRun(ctx, conversation, prepared.Run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := msgs[len(msgs)-1]
+	if last.Content != "当前目标推导输入" {
+		t.Fatalf("internal run input = %q, want persisted user message", last.Content)
 	}
 }

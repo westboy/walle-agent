@@ -48,10 +48,11 @@ func (r *MessageRepo) ListConversationContextEntries(ctx context.Context, conver
 	}
 	page := &ConversationContextPage{Items: make([]ConversationContextEntry, 0, limit)}
 	if err := tx.QueryRowContext(ctx, `SELECT
-		(SELECT COUNT(*) FROM messages WHERE conversation_id=? AND role='user'),
-		(SELECT COUNT(*) FROM messages WHERE conversation_id=? AND role='assistant'),
+		(SELECT COUNT(*) FROM messages m WHERE m.conversation_id=? AND m.role='user' AND `+visibleConversationMessageSQL+`),
+		(SELECT COUNT(*) FROM messages m WHERE m.conversation_id=? AND m.role='assistant' AND `+visibleConversationMessageSQL+`),
 		(SELECT COUNT(*) FROM message_progress_calls c JOIN message_progress_parts p ON p.id=c.batch_id
-		  JOIN message_progress m ON m.message_id=p.message_id WHERE m.conversation_id=?)`,
+		  JOIN message_progress x ON x.message_id=p.message_id JOIN messages m ON m.id=x.message_id
+		  WHERE x.conversation_id=? AND `+visibleConversationMessageSQL+`)`,
 		conversationID, conversationID, conversationID).Scan(&page.Users, &page.Assistants, &page.Tools); err != nil {
 		return nil, err
 	}
@@ -70,11 +71,12 @@ func (r *MessageRepo) ListConversationContextEntries(ctx context.Context, conver
 		SELECT m.id, m.role, m.id AS message_id, COALESCE(m.run_id,'') AS run_id,
 			m.created_at, m.rowid AS message_order, 0 AS part_order, 0 AS call_order, '' AS tool
 		FROM messages m WHERE m.conversation_id=? AND m.role IN ('user','assistant') AND (?='' OR m.role=?)
+		AND `+visibleConversationMessageSQL+`
 		UNION ALL
 		SELECT c.id, 'tool', p.message_id, x.run_id, m.created_at, m.rowid, p.ordinal, c.ordinal, c.tool_name
 		FROM message_progress_calls c JOIN message_progress_parts p ON p.id=c.batch_id
 		JOIN message_progress x ON x.message_id=p.message_id JOIN messages m ON m.id=x.message_id
-		WHERE x.conversation_id=? AND (?='' OR ?='tool')
+		WHERE x.conversation_id=? AND (?='' OR ?='tool') AND `+visibleConversationMessageSQL+`
 	), page AS (
 		SELECT * FROM items ORDER BY created_at DESC, message_order DESC, part_order DESC, call_order DESC, id
 		LIMIT ? OFFSET ?
