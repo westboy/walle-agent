@@ -3,6 +3,7 @@ package gitdiff
 import (
 	"errors"
 	"os"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -112,5 +113,40 @@ func TestWriteReservationCommitIsIdempotentAndAbortPreservesHistory(t *testing.T
 	reservation.Abort()
 	if got := h.WrittenHashes()["x"]; got != first.AfterHash {
 		t.Fatalf("abort cleared committed history: %q != %q", got, first.AfterHash)
+	}
+}
+
+func TestWriteHistoryNormalizesWindowsCase(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows path casing")
+	}
+	var history WriteHistory
+	first, err := history.CaptureWrite("Foo.txt", FileVersion{Text: "old"}, "first", false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	patch := first.Commit()
+	if _, err := history.CaptureWrite("foo.txt", FileVersion{Text: "external"}, "second", false, nil); !errors.Is(err, ErrWriteConflict) {
+		t.Fatalf("case variant bypassed conflict: %v", err)
+	}
+	if got := history.WrittenHashes()["Foo.txt"]; got != patch.AfterHash {
+		t.Fatalf("display path casing changed: %q", got)
+	}
+}
+
+func TestManagedRebaseRemainsMonitored(t *testing.T) {
+	var history WriteHistory
+	first, err := history.CaptureWrite("a.txt", FileVersion{Text: "old"}, "first", false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	patch := first.Commit()
+	history.CaptureManagedRebase("a.txt", "rebased").Commit()
+	hashes := history.WrittenHashes()
+	if hashes["a.txt"] == "" || hashes["a.txt"] == patch.AfterHash {
+		t.Fatalf("rebase hash not monitored: %#v", hashes)
+	}
+	if _, err := history.CaptureWrite("a.txt", FileVersion{Text: "stale"}, "next", false, nil); !errors.Is(err, ErrWriteConflict) {
+		t.Fatalf("stale write after rebase allowed: %v", err)
 	}
 }

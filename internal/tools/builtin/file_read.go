@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"strings"
+	"unicode/utf8"
 
 	"walle-agent/internal/tools"
 
@@ -17,7 +18,8 @@ const (
 	// maxFileReadLines 单次读取的最大行数。
 	maxFileReadLines = 2000
 	// maxOutputChars 所有只读工具输出的字符上限。
-	maxOutputChars = 30000
+	maxOutputChars   = 30000
+	maxFileReadBytes = 2 << 20
 )
 
 type fileReadInput struct {
@@ -39,14 +41,17 @@ func (e *fileReadNotFoundError) Unwrap() error { return e.err }
 // NewFileRead 创建 file_read 工具。
 // NewFileRead 创建 file_read 工具（低风险）：带行号读取文本文件，支持分段，输出限长。
 func NewFileRead(workspace string) (tool.InvokableTool, error) {
-	return utils.InferTool("file_read", "读取文本文件内容，返回带行号的文本。大文件用 offset/limit 分段读取。", func(ctx context.Context, in fileReadInput) (string, error) {
+	return utils.InferTool("file_read", "读取文本文件内容，返回带行号的文本。支持 offset/limit；单文件最多读取 2 MiB，更大文件请用 grep 定位。", func(ctx context.Context, in fileReadInput) (string, error) {
 		target, err := tools.OpenFileToolPath(ctx, "file_read", workspace, in.Path)
 		if err != nil {
 			return "", err
 		}
 		defer target.Close()
-		data, err := target.ReadFile(ctx, target.Relative)
+		data, err := target.ReadFileLimited(ctx, target.Relative, maxFileReadBytes)
 		if err := tools.ObserveWorkspaceFile(ctx, target.Relative, data, err); err != nil {
+			if errors.Is(err, tools.ErrFileTooLarge) {
+				return "", fmt.Errorf("文件超过 %d MiB，请改用 grep 或更小范围读取", maxFileReadBytes>>20)
+			}
 			if errors.Is(err, fs.ErrNotExist) {
 				return "", &fileReadNotFoundError{path: target.DisplayPath(target.Relative), err: err}
 			}
@@ -116,5 +121,9 @@ func truncate(s string) string {
 	if len(s) <= maxOutputChars {
 		return s
 	}
-	return s[:maxOutputChars] + fmt.Sprintf("\n（输出超过 %d 字符已截断，请缩小范围）", maxOutputChars)
+	cut := maxOutputChars
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + fmt.Sprintf("\n（输出超过 %d 字符已截断，请缩小范围）", maxOutputChars)
 }

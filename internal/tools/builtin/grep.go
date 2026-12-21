@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"path/filepath"
 	"regexp"
@@ -22,13 +23,14 @@ type grepInput struct {
 }
 
 const (
-	maxGrepResults  = 100
-	maxGrepFailures = 8
+	maxGrepResults   = 100
+	maxGrepFailures  = 8
+	maxGrepFileBytes = 1 << 20
 )
 
 // NewGrep 创建 grep 工具（低风险）：正则搜索文件内容，返回 文件:行号:内容。
 func NewGrep(workspace string) (tool.InvokableTool, error) {
-	return utils.InferTool("grep", "用正则搜索文件内容，返回 文件:行号:内容。用于定位代码、配置、文本。", func(ctx context.Context, in grepInput) (string, error) {
+	return utils.InferTool("grep", "用正则搜索文件内容，返回 文件:行号:内容。用于定位代码、配置、文本；单文件超过 1 MiB 时跳过。", func(ctx context.Context, in grepInput) (string, error) {
 		re, err := regexp.Compile(in.Pattern)
 		if err != nil {
 			return "", fmt.Errorf("invalid pattern: %w", err)
@@ -42,9 +44,18 @@ func NewGrep(workspace string) (tool.InvokableTool, error) {
 		workspaceFS := tools.ObserveWorkspaceFS(ctx, target.Root.FS())
 		readFile := func(path string) ([]byte, error) {
 			if target.IsFullAccess() {
-				return target.ReadFile(ctx, path)
+				return target.ReadFileLimited(ctx, path, maxGrepFileBytes)
 			}
-			return fs.ReadFile(workspaceFS, path)
+			file, err := workspaceFS.Open(path)
+			if err != nil {
+				return nil, err
+			}
+			defer file.Close()
+			data, err := io.ReadAll(io.LimitReader(file, maxGrepFileBytes+1))
+			if err == nil && len(data) > maxGrepFileBytes {
+				err = tools.ErrFileTooLarge
+			}
+			return data, tools.ObserveWorkspaceFile(ctx, path, data, err)
 		}
 		return grepInFS(ctx, workspaceFS, filepath.ToSlash(target.Relative), re, in.Glob, readFile, target.DisplayPath)
 	})
@@ -121,8 +132,19 @@ func grepInFS(ctx context.Context, workspaceFS fs.FS, searchRoot string, re *reg
 		if err := ctx.Err(); err != nil {
 			return "", err
 		}
+		info, err := fs.Stat(workspaceFS, file)
+		if err != nil {
+			addFailure(file, err)
+			continue
+		}
+		if info.Size() > maxGrepFileBytes {
+			continue
+		}
 		data, err := readFile(file)
 		if err != nil {
+			if errors.Is(err, tools.ErrFileTooLarge) {
+				continue
+			}
 			addFailure(file, err)
 			continue
 		}

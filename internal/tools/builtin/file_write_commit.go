@@ -66,7 +66,7 @@ func commitExistingFile(ctx context.Context, root *os.Root, path, content, expec
 		writeErr = io.ErrShortWrite
 	}
 	if writeErr == nil {
-		writeErr = file.Chmod(expected.info.Mode().Perm())
+		writeErr = file.Chmod(expected.info.Mode() & (os.ModePerm | os.ModeSetuid | os.ModeSetgid | os.ModeSticky))
 	}
 	if writeErr == nil {
 		writeErr = file.Sync()

@@ -57,7 +57,9 @@ func NewDirList(workspace string) (tool.InvokableTool, error) {
 			base = "workspace"
 		}
 		sb.WriteString(base + "/\n")
-		walkDir(ctx, &sb, tools.ObserveWorkspaceFS(ctx, target.Root.FS()), filepath.ToSlash(target.Relative), "", depth)
+		if err := walkDir(ctx, &sb, tools.ObserveWorkspaceFS(ctx, target.Root.FS()), filepath.ToSlash(target.Relative), "", depth); err != nil {
+			return "", fmt.Errorf("读取目录失败: %w", err)
+		}
 		if err := ctx.Err(); err != nil {
 			return "", err
 		}
@@ -67,34 +69,40 @@ func NewDirList(workspace string) (tool.InvokableTool, error) {
 }
 
 // walkDir 递归列举目录，深度受限，单层超过 200 项截断。
-func walkDir(ctx context.Context, sb *strings.Builder, workspace fs.FS, dir, prefix string, depth int) {
-	if depth <= 0 || ctx.Err() != nil {
-		return
+func walkDir(ctx context.Context, sb *strings.Builder, workspace fs.FS, dir, prefix string, depth int) error {
+	if depth <= 0 {
+		return nil
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	entries, err := fs.ReadDir(workspace, dir)
 	if err != nil {
-		return
+		return err
 	}
 	count := 0
 	for _, e := range entries {
 		if ctx.Err() != nil {
-			return
+			return ctx.Err()
 		}
 		if e.IsDir() && ignoredDirs[e.Name()] {
 			continue
 		}
 		if count >= 200 {
 			sb.WriteString(prefix + "  ...（超过 200 项已截断）\n")
-			return
+			return nil
 		}
 		count++
 		if e.IsDir() {
 			sb.WriteString(prefix + "  " + e.Name() + "/\n")
-			walkDir(ctx, sb, workspace, path.Join(dir, e.Name()), prefix+"  ", depth-1)
+			if err := walkDir(ctx, sb, workspace, path.Join(dir, e.Name()), prefix+"  ", depth-1); err != nil {
+				return err
+			}
 		} else {
 			sb.WriteString(prefix + "  " + e.Name() + "\n")
 		}
 	}
+	return nil
 }
 
 // orDefault 参数缺省值填充。

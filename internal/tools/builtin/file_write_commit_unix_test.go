@@ -80,6 +80,32 @@ func TestCommitExistingFileRenameFailureKeepsTarget(t *testing.T) {
 	}
 }
 
+func TestCommitExistingFilePreservesSpecialModeBits(t *testing.T) {
+	root, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	path := filepath.Join(root.Name(), "target.txt")
+	if err := root.WriteFile("target.txt", []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0o751|os.ModeSetuid|os.ModeSetgid); err != nil {
+		t.Fatal(err)
+	}
+	outcome, err := commitExistingFile(t.Context(), root, "target.txt", "new", "", nil)
+	if err != nil || outcome != fileCommitCommitted {
+		t.Fatalf("commit = %v, %v", outcome, err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode()&(os.ModeSetuid|os.ModeSetgid) == 0 {
+		t.Fatalf("special mode bits lost: %v", info.Mode())
+	}
+}
+
 func TestFileWriteStageFailureReleasesPendingForCorrectedRetry(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root can bypass directory write permissions")

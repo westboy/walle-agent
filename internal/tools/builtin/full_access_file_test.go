@@ -31,8 +31,15 @@ func TestFullAccessAuthorizesExplicitExternalFileOperations(t *testing.T) {
 	}
 	var recorded []string
 	record := func(_ context.Context, file *storage.RunFile) error {
-		if file.RunID != "run" || file.WorkspacePath != workspace || file.Diff != "" || file.DiffState != "excluded" {
+		if file.RunID != "run" || file.WorkspacePath != workspace {
 			t.Fatalf("unexpected full access evidence: %+v", file)
+		}
+		if filepath.FromSlash(file.RelativePath) == filepath.Join(external, "new", "output.txt") {
+			if file.Diff != "" || file.DiffState != "excluded" {
+				t.Fatalf("unexpected external full access evidence: %+v", file)
+			}
+		} else if (file.DiffState != "added" && file.DiffState != "modified") || file.Diff == "" {
+			t.Fatalf("primary full access write lost managed evidence: %+v", file)
 		}
 		recorded = append(recorded, filepath.FromSlash(file.RelativePath))
 		return nil
@@ -40,14 +47,15 @@ func TestFullAccessAuthorizesExplicitExternalFileOperations(t *testing.T) {
 	registry := tools.NewRegistry()
 	var rawRead tool.InvokableTool
 	for _, entry := range []struct {
-		name string
-		risk tools.RiskLevel
-		make func(string) (tool.InvokableTool, error)
+		name   string
+		risk   tools.RiskLevel
+		effect tools.ToolEffectMode
+		make   func(string) (tool.InvokableTool, error)
 	}{
-		{"file_read", tools.RiskLow, NewFileRead},
-		{"file_write", tools.RiskHigh, func(ws string) (tool.InvokableTool, error) { return NewFileWriteWithRecorder(ws, record, nil) }},
-		{"dir_list", tools.RiskLow, NewDirList},
-		{"grep", tools.RiskLow, NewGrep},
+		{"file_read", tools.RiskLow, tools.EffectNone, NewFileRead},
+		{"file_write", tools.RiskHigh, tools.EffectReported, func(ws string) (tool.InvokableTool, error) { return NewFileWriteWithRecorder(ws, record, nil) }},
+		{"dir_list", tools.RiskLow, tools.EffectNone, NewDirList},
+		{"grep", tools.RiskLow, tools.EffectNone, NewGrep},
 	} {
 		nativeTool, err := entry.make(workspace)
 		if err != nil {
@@ -56,7 +64,7 @@ func TestFullAccessAuthorizesExplicitExternalFileOperations(t *testing.T) {
 		if entry.name == "file_read" {
 			rawRead = nativeTool
 		}
-		if err := registry.RegisterFullAccessBuiltin(tools.Entry{Name: entry.name, Risk: entry.risk, Tool: nativeTool}); err != nil {
+		if err := registry.RegisterFullAccessBuiltin(tools.Entry{Name: entry.name, Risk: entry.risk, Effect: entry.effect, Tool: nativeTool}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -100,7 +108,7 @@ func TestFullAccessAuthorizesExplicitExternalFileOperations(t *testing.T) {
 		return string(data)
 	}
 	readArgs := args(map[string]string{"path": input})
-	if out, err := byName["file_read"].InvokableRun(tools.WithRunContext(context.Background(), rc), readArgs); err == nil || out != "" {
+	if out, err := byName["file_read"].InvokableRun(tools.WithRunContext(context.Background(), rc), readArgs); err != nil || !strings.Contains(out, "工具调用失败") {
 		t.Fatalf("ordinary read reached project-external data: %q, %v", out, err)
 	}
 	rc.FullAccess = grant
@@ -119,7 +127,9 @@ func TestFullAccessAuthorizesExplicitExternalFileOperations(t *testing.T) {
 		{"dir_list", map[string]string{"path": external}, "input.txt"},
 		{"grep", map[string]string{"path": external, "pattern": "outside-marker"}, "outside-marker"},
 		{"file_write", map[string]string{"path": filepath.Join(external, "new", "output.txt"), "content": "approved"}, "已写入"},
+		{"file_write", map[string]string{"path": filepath.Join(external, "new", "output.txt"), "oldText": "approved", "content": "approved-edit"}, "已替换"},
 		{"file_write", map[string]string{"path": "inside.txt", "content": "inside"}, "已写入"},
+		{"file_write", map[string]string{"path": "inside.txt", "oldText": "inside", "content": "inside-edit"}, "已替换"},
 	} {
 		if out, err := byName[tc.name].InvokableRun(ctx, args(tc.args)); err != nil || !strings.Contains(out, tc.want) {
 			t.Fatalf("%s result = %q, %v", tc.name, out, err)
@@ -131,7 +141,7 @@ func TestFullAccessAuthorizesExplicitExternalFileOperations(t *testing.T) {
 	if out, err := byName["file_read"].InvokableRun(ctx, args(map[string]string{"path": "inside.txt"})); err != nil || !strings.Contains(out, "inside") {
 		t.Fatalf("primary full access read = %q, %v", out, err)
 	}
-	if got := observed["inside.txt"]; got != "inside" {
+	if got := observed["inside.txt"]; got != "inside-edit" {
 		t.Fatalf("primary read evidence = %q, all %+v", got, observed)
 	}
 	for path := range observed {
@@ -139,14 +149,24 @@ func TestFullAccessAuthorizesExplicitExternalFileOperations(t *testing.T) {
 			t.Fatalf("external read entered task evidence: %+v", observed)
 		}
 	}
-	if out, err := byName["file_read"].InvokableRun(ctx, args(map[string]string{"path": filepath.Join("..", "external", "input.txt")})); err == nil || out != "" {
+	if out, err := byName["file_read"].InvokableRun(ctx, args(map[string]string{"path": filepath.Join("..", "external", "input.txt")})); err != nil || !strings.Contains(out, "工具调用失败") {
 		t.Fatalf("relative external read should require an explicit absolute path: %q, %v", out, err)
 	}
 	output := filepath.Join(external, "new", "output.txt")
-	if actual, err := os.ReadFile(output); err != nil || string(actual) != "approved" {
+	if actual, err := os.ReadFile(output); err != nil || string(actual) != "approved-edit" {
 		t.Fatalf("external write = %q, %v", actual, err)
 	}
-	if len(recorded) != 2 || !strings.EqualFold(recorded[0], output) || recorded[1] != "inside.txt" {
+	if len(recorded) != 4 || !strings.EqualFold(recorded[0], output) || !strings.EqualFold(recorded[1], output) || recorded[2] != "inside.txt" || recorded[3] != "inside.txt" {
 		t.Fatalf("file evidence paths = %q", recorded)
+	}
+	inside := filepath.Join(workspace, "inside.txt")
+	if err := os.WriteFile(inside, []byte("external"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := byName["file_write"].InvokableRun(ctx, args(map[string]string{"path": "inside.txt", "content": "overwrite"})); err != nil || !strings.Contains(out, "工具调用失败") {
+		t.Fatalf("full access primary conflict = %q, %v", out, err)
+	}
+	if got, err := os.ReadFile(inside); err != nil || string(got) != "external" {
+		t.Fatalf("full access conflict overwrote external change: %q, %v", got, err)
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"walle-agent/internal/gitdiff"
 	"walle-agent/internal/storage"
@@ -472,5 +473,77 @@ func TestFileWriteEffectErrorRechecksFullAccessScope(t *testing.T) {
 	err := fileWriteAfterEffectError(ctx, errors.New("handle closed"))
 	if !errors.Is(err, tools.ErrOperationScope) || errors.Is(err, tools.ErrOperationOutcome) {
 		t.Fatalf("revocation error = %v", err)
+	}
+}
+
+func TestFileWriteRejectsNullOldText(t *testing.T) {
+	ws := setupWorkspace(t)
+	path := filepath.Join(ws, "x.txt")
+	if err := os.WriteFile(path, []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writer, err := NewFileWrite(ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := writer.InvokableRun(t.Context(), `{"path":"x.txt","oldText":null,"content":"new"}`); err == nil {
+		t.Fatal("oldText null was accepted")
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != "old" {
+		t.Fatalf("null oldText changed file: %q, %v", got, err)
+	}
+}
+
+func TestFileReadRejectsOversizedFile(t *testing.T) {
+	ws := setupWorkspace(t)
+	if err := os.WriteFile(filepath.Join(ws, "large.txt"), []byte(strings.Repeat("x", maxFileReadBytes+1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	reader, err := NewFileRead(ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reader.InvokableRun(t.Context(), `{"path":"large.txt"}`); err == nil || !strings.Contains(err.Error(), "超过") {
+		t.Fatalf("oversized read error = %v", err)
+	}
+}
+
+func TestGrepDirectOversizedFileIsSkipped(t *testing.T) {
+	ws := setupWorkspace(t)
+	if err := os.WriteFile(filepath.Join(ws, "large.txt"), []byte(strings.Repeat("x", maxGrepFileBytes+1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	grepTool, err := NewGrep(ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := grepTool.InvokableRun(t.Context(), `{"path":"large.txt","pattern":"x"}`)
+	if err != nil || !strings.Contains(out, "无匹配") {
+		t.Fatalf("oversized grep = %q, %v", out, err)
+	}
+}
+
+func TestTruncatePreservesUTF8(t *testing.T) {
+	out := truncate(strings.Repeat("a", maxOutputChars-1) + "中")
+	if !utf8.ValidString(out) || !strings.Contains(out, "已截断") {
+		t.Fatalf("truncate produced invalid UTF-8: %q", out)
+	}
+}
+
+func TestFileWriteAllowsVerifiedBinaryOverwrite(t *testing.T) {
+	ws := setupWorkspace(t)
+	path := filepath.Join(ws, "binary.dat")
+	if err := os.WriteFile(path, []byte{0, 1, 2}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writer, err := NewFileWrite(ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := writer.InvokableRun(t.Context(), `{"path":"binary.dat","content":"new"}`); err != nil {
+		t.Fatalf("verified binary overwrite failed: %v", err)
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != "new" {
+		t.Fatalf("verified binary target = %q, %v", got, err)
 	}
 }

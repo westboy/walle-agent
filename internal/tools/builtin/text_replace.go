@@ -84,6 +84,9 @@ func replacementWithLineEnding(newText, matched, whole string) string {
 	if ending == "" {
 		ending = dominantLineEnding(whole)
 	}
+	if ending == "" {
+		return newText
+	}
 	normalized := normalizeCRLF(newText)
 	if ending == "\r\n" {
 		return strings.ReplaceAll(normalized, "\n", "\r\n")

@@ -26,6 +26,7 @@ func TestReplaceUniqueText(t *testing.T) {
 		{name: "多数 CRLF 平移替换", text: "a\nb\r\nc\r\nd", old: "a\nb\r\nc\r\nd", new: "x\ny", want: "x\r\ny"},
 		{name: "平票使用首个换行", text: "a\r\nb\nc", old: "a\r\nb\nc", new: "x\ny", want: "x\r\ny"},
 		{name: "无末尾换行", text: "a\r\nb", old: "a\nb", new: "x\ny", want: "x\r\ny", wantNormalized: true},
+		{name: "无主导换行保留新文本", text: "a", old: "a", new: "x\r\ny", want: "x\r\ny"},
 		{name: "未匹配", text: "a\r\nb\r\n", old: "missing", new: "x", wantErr: errOldTextNotFound},
 		{name: "空原文", text: "a", old: "", new: "x", wantErr: errOldTextEmpty},
 	}

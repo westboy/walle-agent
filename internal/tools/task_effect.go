@@ -217,11 +217,9 @@ func invokeJournaledTool(ctx context.Context, rc *RunContext, entry Entry, args 
 			if in.OldText != nil {
 				keyVersion = 2
 			}
-			if rc.FullAccess == nil {
-				if abs, err := ResolvePath(rc.Workspace, in.Path); err == nil {
-					if rel, err := filepath.Rel(rc.Workspace, abs); err == nil {
-						target = effectTargetPath(rel)
-					}
+			if abs, err := ResolvePath(rc.Workspace, in.Path); err == nil {
+				if rel, err := filepath.Rel(rc.Workspace, abs); err == nil {
+					target = effectTargetPath(rel)
 				}
 			}
 		}

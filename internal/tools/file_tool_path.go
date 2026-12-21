@@ -26,6 +26,9 @@ type FileToolPath struct {
 
 var errToolPathOutsideWorkspace = errors.New("目标不在已授权工作区内")
 
+// ErrFileTooLarge 表示工具读取超过安全上限，避免大文件耗尽桌面应用内存。
+var ErrFileTooLarge = errors.New("文件超过可读取大小限制")
+
 func rejectedToolPath(err error) error {
 	return fmt.Errorf("%w: %w，请改用已授权工作区内的相对路径", ErrToolRejected, err)
 }
@@ -94,6 +97,12 @@ func OpenFileToolPath(ctx context.Context, toolName, fallback, path string) (*Fi
 		}
 		root, rel, primaryErr := OpenWorkspacePath(ctx, fallback, path)
 		if primaryErr == nil {
+			if primary, ok := WorkspaceFrom(ctx, fallback); ok {
+				if err := verifyOpenedWorkspaceRoot(root, primary); err != nil {
+					_ = root.Close()
+					return nil, err
+				}
+			}
 			return &FileToolPath{Root: root, Relative: rel, close: closeFileToolHandle(ctx, root, false)}, nil
 		}
 		rc, _ := RunContextFrom(ctx)
@@ -228,8 +237,25 @@ func (p *FileToolPath) TrackHandle(ctx context.Context, file *os.File) func() er
 
 // ReadFile 保留普通文件读取行为；完全访问读取额外跟踪已取得的文件句柄。
 func (p *FileToolPath) ReadFile(ctx context.Context, rel string) ([]byte, error) {
+	return p.readFile(ctx, rel, -1)
+}
+
+// ReadFileLimited 在安全字节上限内读取文件；完全访问仍跟踪句柄并复核主根身份。
+func (p *FileToolPath) ReadFileLimited(ctx context.Context, rel string, maxBytes int64) ([]byte, error) {
+	return p.readFile(ctx, rel, maxBytes)
+}
+
+func (p *FileToolPath) readFile(ctx context.Context, rel string, maxBytes int64) ([]byte, error) {
 	if !p.fullAccess {
-		return p.Root.ReadFile(rel)
+		if maxBytes < 0 {
+			return p.Root.ReadFile(rel)
+		}
+		file, err := p.Root.Open(rel)
+		if err != nil {
+			return nil, err
+		}
+		defer file.Close()
+		return readLimitedFile(file, maxBytes)
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -249,7 +275,21 @@ func (p *FileToolPath) ReadFile(ctx context.Context, rel string) ([]byte, error)
 	if err := verifyPrimaryReadIdentity(p.Root, rel, info); err != nil {
 		return nil, err
 	}
-	return io.ReadAll(file)
+	if maxBytes < 0 {
+		return io.ReadAll(file)
+	}
+	return readLimitedFile(file, maxBytes)
+}
+
+func readLimitedFile(file *os.File, maxBytes int64) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(file, maxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > maxBytes {
+		return nil, ErrFileTooLarge
+	}
+	return data, nil
 }
 
 func verifyPrimaryReadIdentity(root *os.Root, rel string, opened os.FileInfo) error {
