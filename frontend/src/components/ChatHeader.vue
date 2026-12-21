@@ -229,7 +229,18 @@ defineExpose({ focusWorkspaceToggle })
   font-size: var(--w-font-size-sm);
   white-space: nowrap;
 }
-.chat-status { padding-inline: var(--w-space-2); }
+.chat-status {
+  --status-tone: var(--w-color-text-3);
+  padding-inline: var(--w-space-2);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--status-tone) 10%, var(--w-color-surface));
+  color: color-mix(in srgb, var(--status-tone) 65%, var(--w-color-text));
+  font-weight: var(--w-font-weight-medium);
+}
+.chat-status.is-info { --status-tone: var(--w-color-info); }
+.chat-status.is-warning { --status-tone: var(--w-color-warning); }
+.chat-status.is-error { --status-tone: var(--w-color-danger); }
+.chat-status.is-success { --status-tone: var(--w-color-success); }
 .directory { padding-inline: var(--w-space-2); cursor: pointer; }
 .directory:hover:not(:disabled), .directory[aria-expanded='true'] {
   background: var(--w-color-surface-2);
@@ -262,12 +273,8 @@ defineExpose({ focusWorkspaceToggle })
   height: 6px;
   flex-shrink: 0;
   border-radius: 50%;
-  background: var(--w-color-text-3);
+  background: var(--status-tone);
 }
-.chat-status.is-info .chat-status-dot { background: var(--w-color-info); }
-.chat-status.is-warning .chat-status-dot { background: var(--w-color-warning); }
-.chat-status.is-error .chat-status-dot { background: var(--w-color-danger); }
-.chat-status.is-success .chat-status-dot { background: var(--w-color-success); }
 
 @media (prefers-reduced-motion: no-preference) {
   .chat-status.is-active .chat-status-dot { animation: chat-status-pulse 1.2s ease-in-out infinite; }

@@ -132,7 +132,7 @@
                   <Icon name="chat" class="conv-icon" aria-hidden="true" />
                   <span class="conv-title" :title="dialogueTitle(row.conversation.title)">{{ dialogueTitle(row.conversation.title) }}</span>
                   <span v-if="convStore.isConversationRunning(row.conversation.id)" class="conv-running" aria-hidden="true" title="运行中">
-                    <LoadingRing />
+                    <LoadingDot />
                   </span>
                   <Icon v-if="row.conversation.pinned" name="pin" class="conv-pin" title="已置顶" />
                 </button>
@@ -208,6 +208,7 @@ import { dialogueDisplayTitle, messageDisplayText } from '@/composables/dialogue
 import { CONVERSATION_PAGE_SIZE, groupConversationsForNavigation, sidebarConversationItems } from '@/stores/conversationNavigation'
 import { ChatService, type ConversationSummaryDTO, type MessageDTO, type ProjectDTO } from '@/api'
 import Icon from './Icon.vue'
+import LoadingDot from './LoadingDot.vue'
 import LoadingRing from './LoadingRing.vue'
 
 const convStore = useConversationStore()
@@ -841,11 +842,13 @@ onBeforeUnmount(() => {
 .conv-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .conv-running, .project-running {
   display: inline-flex;
+  align-items: center;
+  justify-content: center;
   flex: none;
   width: 12px;
   height: 12px;
-  color: var(--w-color-primary);
 }
+.project-running { color: var(--w-color-primary); }
 .conv-pin { color: var(--w-color-primary); font-size: var(--w-font-size-sm); flex-shrink: 0; }
 .more { opacity: 0; }
 .project-row .project-action { opacity: 0; pointer-events: none; }

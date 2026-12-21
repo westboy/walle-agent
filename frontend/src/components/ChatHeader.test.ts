@@ -1,0 +1,62 @@
+import { createSSRApp, h } from 'vue'
+import { renderToString } from 'vue/server-renderer'
+import { describe, expect, it, vi } from 'vitest'
+import ChatHeader from './ChatHeader.vue'
+import headerSource from './ChatHeader.vue?raw'
+
+vi.mock('naive-ui', () => ({ useMessage: () => ({ success: vi.fn(), error: vi.fn() }) }))
+vi.mock('@/api', () => ({
+  FileService: { GetWorkspaceExternalApps: vi.fn() },
+  System: { IsWindows: () => false, IsMac: () => false, IsLinux: () => true },
+}))
+vi.mock('./TaskSummaryButton.vue', () => ({ default: () => h('span', '任务摘要') }))
+vi.mock('./WorkspaceTabs.vue', () => ({ default: () => h('span', '工作区标签') }))
+
+async function renderStatus(statusLabel: string, statusType: 'info' | 'warning' | 'error' | 'success' | 'default', statusActive = false) {
+  const app = createSSRApp(ChatHeader, {
+    projectName: 'walle-agent',
+    conversationTitle: '测试对话',
+    directoryLabel: '默认工作区',
+    directoryTooltip: '/workspace',
+    directoryPath: '/workspace',
+    conversationId: 'c',
+    statusLabel,
+    statusType,
+    statusActive,
+    workspaceOpen: false,
+    workspaceVisible: false,
+    narrow: false,
+  })
+  app.component('NDropdown', (_, { slots }) => h('div', slots.default?.()))
+  app.component('NButton', (_, { slots }) => h('button', slots.default?.()))
+  return renderToString(app)
+}
+
+describe('对话页头状态徽标', () => {
+  it('已完成状态使用成功语义类并保持只读状态语义', async () => {
+    const html = await renderStatus('已完成', 'success')
+    expect(html).toMatch(/class="[^"]*\bchat-status\b[^"]*"/)
+    expect(html).toMatch(/class="[^"]*\bis-success\b[^"]*"/)
+    expect(html).toContain('role="status"')
+    expect(html).toContain('title="已完成"')
+    expect(html).toContain('chat-status-dot')
+    expect(html).not.toContain('is-active')
+  })
+
+  it('运行状态保留信息色与动态状态类', async () => {
+    const html = await renderStatus('运行中', 'info', true)
+    expect(html).toMatch(/class="[^"]*\bchat-status\b[^"]*"/)
+    expect(html).toMatch(/class="[^"]*\bis-info\b[^"]*"/)
+    expect(html).toMatch(/class="[^"]*\bis-active\b[^"]*"/)
+    expect(html).toContain('运行中')
+  })
+
+  it('状态背景、文字和圆点共用同一语义色令牌', () => {
+    expect(headerSource).toContain('--status-tone: var(--w-color-text-3);')
+    expect(headerSource).toContain('background: color-mix(in srgb, var(--status-tone) 10%, var(--w-color-surface));')
+    expect(headerSource).toContain('color: color-mix(in srgb, var(--status-tone) 65%, var(--w-color-text));')
+    expect(headerSource).toContain('border-radius: 999px;')
+    expect(headerSource).toContain('.chat-status.is-success { --status-tone: var(--w-color-success); }')
+    expect(headerSource).toContain('background: var(--status-tone);')
+  })
+})
