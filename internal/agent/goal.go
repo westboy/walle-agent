@@ -720,7 +720,7 @@ func (l *goalLoop) execute(ctx context.Context) (string, string, bool) {
 	if !l.persistUsage(ctx, "保存目标进度失败") || !l.canReview(result) {
 		return "", "", false
 	}
-	l.emitProgress(l.goal, l.progress, "running", fmt.Sprintf("第 %d 轮完成", turn))
+	l.emitProgress(l.goal, l.progress, "running", fmt.Sprintf("第 %d 轮完成，正在验收", turn))
 	return assistant.RunID, result.Text, true
 }
 
@@ -791,6 +791,7 @@ func (l *goalLoop) review(ctx, finishCtx context.Context, runID, text string) bo
 		l.finish(l.goal, storage.GoalBlocked, "连续多轮无实质进展，已暂停等待介入", l.progress)
 		return false
 	}
+	l.emitProgress(l.goal, l.progress, "running", fmt.Sprintf("准备第 %d 轮", progressInt(l.progress, "turn")+1))
 	return true
 }
 

@@ -144,6 +144,7 @@ const criterionOutputInstruction = `
   "reason": "决策理由"
 }
 verification 可选 auto（自动验证）、artifact（文件或产物）、semantic（基于证据评估内容）、manual（只能由人确认的主观标准）。将交付与人工满意度拆为不同项，纯主观标准使用 manual。至少给出一项必需标准。
+纯问答、解释、总结、写作等以最终回答为交付的目标，必需标准使用 manual，由用户核验回答；只有存在可持久化交付物或验证结果时才使用 auto、artifact 或 semantic。未指定 verification 时默认 manual。
 明确且低风险目标使用 start；需要用户确认风险或验收口径时使用 confirm；目标本身模糊时使用 clarify。
 `
 
@@ -171,7 +172,11 @@ func parseCriterionPlan(raw string) (CriterionPlan, error) {
 	items := make([]storage.GoalCriterionItem, 0, len(payload.Items))
 	for _, item := range payload.Items {
 		required := item.Required == nil || *item.Required
-		items = append(items, storage.GoalCriterionItem{ID: item.ID, Text: item.Text, Required: required, Verification: item.Verification})
+		verification := item.Verification
+		if verification == "" {
+			verification = "manual"
+		}
+		items = append(items, storage.GoalCriterionItem{ID: item.ID, Text: item.Text, Required: required, Verification: verification})
 	}
 	return normalizeCriterionPlan(CriterionPlan{Items: items, Source: payload.Source, Decision: decision, Reason: payload.Reason})
 }

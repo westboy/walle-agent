@@ -34,6 +34,34 @@ func TestReviewManualAndAutomaticCriteria(t *testing.T) {
 	}
 }
 
+func TestJudgePromotesReadyCriteriaToReview(t *testing.T) {
+	for _, test := range []struct {
+		name         string
+		verification string
+		status       string
+	}{
+		{name: "manual unknown", verification: "manual", status: "unknown"},
+		{name: "automatic satisfied", verification: "auto", status: "satisfied"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			evidence := []storage.GoalEvidence{{ID: "proof", Kind: "run_verification", RefID: "validation:passed"}}
+			judge := EvidenceJudge{
+				collector: fakeCollector{snapshot: EvidenceSnapshot{Evidence: evidence}},
+				model: fakeJudgeModel{result: JudgeResult{Decision: "continue", Items: []JudgedCriterion{{
+					ID: "criterion-1", Status: test.status, EvidenceRefs: []string{"proof"},
+				}}}},
+			}
+			got, err := judge.Judge(context.Background(), JudgeInput{
+				Criteria: []storage.GoalCriterionItem{{ID: "criterion-1", Required: true, Verification: test.verification}},
+				Evidence: EvidenceSnapshot{Evidence: evidence},
+			})
+			if err != nil || got.Decision != "awaiting_review" {
+				t.Fatalf("ready criteria kept running: %+v, %v", got, err)
+			}
+		})
+	}
+}
+
 func TestGoalDecisionAfterExecution(t *testing.T) {
 	for _, tc := range []struct {
 		status string

@@ -111,6 +111,9 @@ func (j *EvidenceJudge) Judge(ctx context.Context, input JudgeInput) (JudgeResul
 	result.Items = items
 	if !allRequiredReady {
 		result.Decision = "continue"
+	} else {
+		// 逐项结果已满足验收准入时，以领域规则收敛总体决策，避免模型返回矛盾的 continue 导致空跑。
+		result.Decision = "awaiting_review"
 	}
 	result.Reason = strings.TrimSpace(result.Reason)
 	return result, nil

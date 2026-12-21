@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -125,6 +126,20 @@ func TestParseCriterionPlanValidatesDecisionAndAssignsIDs(t *testing.T) {
 	}
 	if _, err := parseCriterionPlan(`{"items":[{"id":"criterion-1","text":"测试通过"}],"source":"agent","decision":"execute","reason":"bad"}`); err == nil {
 		t.Fatal("expected invalid decision to fail")
+	}
+}
+
+func TestCriterionPlanDefaultsMissingVerificationToManual(t *testing.T) {
+	planned, err := parseCriterionPlan(`{"source":"agent","decision":"start","items":[{"id":"response","text":"回答完整介绍目标模式","required":true}]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(planned.Items) != 1 || planned.Items[0].Verification != "manual" {
+		t.Fatalf("response-only criterion default = %+v", planned.Items)
+	}
+	if !strings.Contains(criterionOutputInstruction, "以最终回答为交付的目标") ||
+		!strings.Contains(criterionOutputInstruction, "未指定 verification 时默认 manual") {
+		t.Fatal("criterion prompt lost response-only manual review guidance")
 	}
 }
 

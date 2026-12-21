@@ -90,6 +90,55 @@ func TestGoalV2EndToEndEvidenceReview(t *testing.T) {
 	}
 }
 
+func TestGoalResponseOnlyStopsAfterFirstReplyForReview(t *testing.T) {
+	f := newGoalServiceFixture(t)
+	f.service.goalEngine.SetCriterionPlanner(nil)
+	f.service.goalEngine.SetEvidenceCollector(agent.NewStorageEvidenceCollector(f.db))
+	f.model.respond = func(_ context.Context, in []*schema.Message) (*schema.Message, error) {
+		last := in[len(in)-1].Content
+		switch {
+		case strings.HasPrefix(last, "请为以下目标推导"):
+			return schema.AssistantMessage(`{"source":"agent","decision":"start","items":[{"id":"response","text":"回答完整介绍目标模式","required":true}]}`, nil), nil
+		case strings.HasPrefix(last, "你是目标验收"):
+			return schema.AssistantMessage(`{"decision":"continue","reason":"等待用户核验","items":[{"id":"response","status":"unknown","reason":"请核对回答是否满足目标"}]}`, nil), nil
+		default:
+			return schema.AssistantMessage("目标模式支持多轮自动推进，并按完成标准等待验收。", nil), nil
+		}
+	}
+	input := f.startInput(f.conversation.ID, "request-response-only")
+	input.Objective = "介绍一下目标模式"
+	goal := f.start(input)
+	waitGoalStatus(t, f, goal.ID, storage.GoalAwaitingReview)
+	waitGoalLoopStopped(t, f, goal.ID)
+	items, err := f.service.List(f.conversation.ID)
+	if err != nil || len(items) != 1 || items[0].Turn != 1 {
+		t.Fatalf("response-only goal turns = %+v, %v", items, err)
+	}
+	runs, err := f.runRepo.ListByConversation(context.Background(), f.conversation.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	goalRuns := 0
+	for _, run := range runs {
+		if run.Source == storage.RunSourceGoal && run.GoalID == goal.ID {
+			goalRuns++
+		}
+	}
+	if goalRuns != 1 || f.model.callCount() != 3 {
+		t.Fatalf("response-only goal kept advancing: runs=%d calls=%d", goalRuns, f.model.callCount())
+	}
+	chat := NewChatService(f.engine, storage.NewConversationRepo(f.db), f.msgRepo)
+	messages, err := chat.ListMessages(f.conversation.ID)
+	if err != nil || len(messages) != 2 {
+		t.Fatalf("response-only messages = %+v, %v", messages, err)
+	}
+	for _, item := range messages {
+		if item.GoalSystemTurn {
+			t.Fatalf("response-only goal created an unnecessary progress turn: %+v", item)
+		}
+	}
+}
+
 func TestGoalV1RemainsReadableAlongsideV2(t *testing.T) {
 	ctx := context.Background()
 	fixture := newGoalServiceFixture(t)
