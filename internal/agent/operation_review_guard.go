@@ -37,5 +37,5 @@ func (e *Engine) checkOperationCircuit(ctx context.Context, conversationID, runI
 	}
 	return fmt.Sprintf(`操作已熔断（%s）：同一操作键已连续失败至少 3 次且没有推进。本次调用未执行。
 失败操作 ID：%s
-不要原样重试。请读取失败输出，修改命令、参数、路径或执行方案；如符合 TaskComplete 契约，使用 acceptedFailureOperationIds 明确接受失败，或用后续成功结果替代；结果未知或存在写冲突时，必须报告并等待显式处理。`, code, ids), true
+不要原样重试。请读取失败输出，修改命令、参数、路径或执行方案；如符合 TaskComplete 契约，使用 acceptedFailureOperationIds 明确接受失败，或用后续成功结果替代；结果未知时必须报告并等待显式处理，写冲突优先读取当前版本并局部重放，无法安全处理时在最终统一汇总。`, code, ids), true
 }

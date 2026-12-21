@@ -228,6 +228,52 @@ func TestRunDiagnosticsSeparateCancellationAndUnexpectedEOF(t *testing.T) {
 	}
 }
 
+func TestRunDiagnosticsIncludeProgressConflictDetails(t *testing.T) {
+	core, logs := observer.New(zap.DebugLevel)
+	e := NewEngine(EngineDeps{Logger: zap.New(core)})
+	r := e.newRunLog("run-progress", "conversation", "message", "chat", RunOptions{}, time.Now())
+	cause := &storage.ProgressConflictError{
+		Kind: storage.ProgressConflictContentMismatch, Stage: "text.replay", PartID: "part-1", BatchID: "batch-1", CallID: "call-1",
+		ExpectedLength: 4, ActualLength: 5, Cause: errors.New("sk-private-probe-value"),
+	}
+	err := fmt.Errorf("%w: %w", tools.ErrConversationProgress, cause)
+	r.finish("run.failed", "conversation_progress", "progress.commit", RunResult{
+		FailureCode: storage.RunFailureOperationEvidence,
+	}, err)
+	rows := logs.FilterMessage("run.failed").All()
+	if len(rows) != 1 {
+		t.Fatalf("progress diagnostics = %+v", logs.All())
+	}
+	fields := rows[0].ContextMap()
+	if fields["progress_conflict_kind"] != string(storage.ProgressConflictContentMismatch) || fields["progress_stage"] != "text.replay" ||
+		fields["progress_part_id"] != "part-1" || fields["progress_batch_id"] != "batch-1" || fields["progress_call_id"] != "call-1" ||
+		fields["progress_expected_length"] != int64(4) || fields["progress_actual_length"] != int64(5) ||
+		fields["progress_degraded"] != false || fields["root_cause_kind"] != "progress_conflict" {
+		t.Fatalf("progress fields = %v", fields)
+	}
+	if strings.Contains(fmt.Sprint(logs.All()), "sk-private-probe-value") {
+		t.Fatal("progress diagnostic leaked sensitive cause")
+	}
+}
+
+func TestRunDiagnosticsDoNotMarkStructuralDisplayWrapperDegraded(t *testing.T) {
+	core, logs := observer.New(zap.DebugLevel)
+	e := NewEngine(EngineDeps{Logger: zap.New(core)})
+	r := e.newRunLog("run-progress", "conversation", "message", "chat", RunOptions{}, time.Now())
+	err := fmt.Errorf("%w: %w", tools.ErrProgressDisplay, storage.ErrProgressConflict)
+	r.finish("run.failed", "conversation_progress", "progress.commit", RunResult{
+		FailureCode: storage.RunFailureOperationEvidence,
+	}, err)
+	rows := logs.FilterMessage("run.failed").All()
+	if len(rows) != 1 {
+		t.Fatalf("progress diagnostics = %+v", logs.All())
+	}
+	fields := rows[0].ContextMap()
+	if fields["progress_degraded"] != false || fields["root_cause_kind"] != "progress_conflict" {
+		t.Fatalf("structural display fields = %v", fields)
+	}
+}
+
 func TestTerminalWriteFailureKeepsPriorClassification(t *testing.T) {
 	bus, db := newTestEnv(t)
 	repo := storage.NewConversationRepo(db)
@@ -256,5 +302,29 @@ func TestTerminalWriteFailureKeepsPriorClassification(t *testing.T) {
 	fields := failures[0].ContextMap()
 	if fields["observed_at"] != "run.finish" || fields["prior_failure_code"] != "provider_auth" || fields["prior_observed_at"] != "model.open" || fields["stack"] == nil {
 		t.Fatal(fields)
+	}
+}
+
+func TestRunDiagnosticsClassifyProgressFailures(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		kind string
+	}{
+		{name: "conversation progress", err: tools.ErrConversationProgress, kind: "conversation_progress"},
+		{name: "progress call unavailable", err: tools.ErrProgressCallUnavailable, kind: "progress_call_unavailable"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			core, logs := observer.New(zap.DebugLevel)
+			e := NewEngine(EngineDeps{Logger: zap.New(core)})
+			r := e.newRunLog("run-progress", "conversation", "message", "chat", RunOptions{}, time.Now())
+			r.finish("run.failed", "adk.event", "adk.event", RunResult{
+				StopReason: storage.RunStopTemporaryFailure, FailureCode: storage.RunFailureOperationEvidence,
+			}, tc.err)
+			fields := logs.FilterMessage("run.failed").All()[0].ContextMap()
+			if fields["cause_kind"] != tc.kind {
+				t.Fatalf("cause_kind = %v, want %s", fields["cause_kind"], tc.kind)
+			}
+		})
 	}
 }

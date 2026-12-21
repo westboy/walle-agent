@@ -111,6 +111,8 @@ go run ./cmd/walle update [--check]             # 更新占位命令
 
 普通对话默认使用当前模型，可通过 `context.summarizeModel` 指定摘要模型。固定模型和 Goal 沿用当前模型实例及端点，摘要计入目标用量。仅显式设置 Goal 累计 Token 上限时才限制剩余额度。主执行同一 Run 至多尝试一次历史摘要。摘要失败但原请求仍可容纳时继续，否则保留进度并报告压缩失败。关闭 `context.compressEnabled`、会话级完全访问或多模型对比时不自动整理。用量与异常分类见[会话上下文处理](conversation-observability-design.md#长任务上下文处理)。
 
+历史摘要开始时发布一次 `context_compression_status`（`status=running`），助手消息临时显示「正在整理上下文…」。该事件只提示过程，不写入消息历史、不创建 Run 或工具调用，也不代表压缩结果；工具结果节选和未触发摘要时不发布。前端在 Run 终态、取消或超时后清理提示，最终结果仍以持久用量快照和 Run 状态为准。
+
 ### 3.8 自动更新（T9）
 
 > 以下为尚未实施的设计。仓库没有更新器或对应的设置服务。

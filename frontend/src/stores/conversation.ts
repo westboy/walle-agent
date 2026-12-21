@@ -108,6 +108,9 @@ interface RunMetricsEntry {
   snapshot: RunMetricsSnapshot | null
 }
 
+// 摘要请求在后端最长等待 60 秒，前端多留一点余量后清理临时提示。
+const contextCompressionTimeoutMs = 65_000
+
 export const useConversationStore = defineStore('conversation', () => {
   const projectStore = useProjectStore()
   const taskStore = useConversationTasksStore()
@@ -123,6 +126,8 @@ export const useConversationStore = defineStore('conversation', () => {
   const messages = ref<Record<string, MessageDTO[]>>({})
   const modelRetries = ref<Record<string, ModelRetryEntry[]>>({})
   const streaming = ref<Record<string, StreamingState>>({})
+  const contextCompressing = ref<Record<string, boolean>>({})
+  const contextCompressionTimers = new Map<string, number>()
   const toolCalls = ref<Record<string, ToolCallState[]>>({})
   const thinking = ref<Record<string, ThinkingState>>({})
   const subagents = ref<Record<string, SubagentState[]>>({})
@@ -220,6 +225,21 @@ export const useConversationStore = defineStore('conversation', () => {
       thinkRafId = 0
       for (const id of pendingThinking.keys()) flushThinking(id)
     })
+  }
+
+  function clearContextCompression(messageId: string): void {
+    const timer = contextCompressionTimers.get(messageId)
+    if (timer !== undefined) window.clearTimeout(timer)
+    contextCompressionTimers.delete(messageId)
+    delete contextCompressing.value[messageId]
+  }
+
+  function startContextCompression(messageId: string, runId: string): void {
+    if (!messageId || !runId || runMetrics.get(runId)?.terminal || contextCompressing.value[messageId]) return
+    contextCompressing.value[messageId] = true
+    contextCompressionTimers.set(messageId, window.setTimeout(() => {
+      clearContextCompression(messageId)
+    }, contextCompressionTimeoutMs))
   }
 
   // ---- 事件入口：StreamEvent 协议 ----
@@ -327,7 +347,7 @@ export const useConversationStore = defineStore('conversation', () => {
       }
     }
     const send = foreground.value[ev.conversationId]
-    if (send && !send.messageId && ev.messageId && (finished || ev.type === 'delta' || ev.type === 'thinking' || ev.type === 'usage')) {
+    if (send && !send.messageId && ev.messageId && (finished || ev.type === 'delta' || ev.type === 'thinking' || ev.type === 'usage' || ev.type === 'context_compression_status')) {
       send.earlyEvents.push(ev)
       return
     }
@@ -343,6 +363,10 @@ export const useConversationStore = defineStore('conversation', () => {
       }
       case 'thinking': {
         if (!runMetrics.get(ev.runId)?.terminal) queueThinking(ev.messageId, ev.payload?.text ?? '')
+        break
+      }
+      case 'context_compression_status': {
+        if (st?.status === 'streaming' && ev.payload?.status === 'running') startContextCompression(ev.messageId, ev.runId)
         break
       }
       case 'tool_call': {
@@ -503,6 +527,7 @@ export const useConversationStore = defineStore('conversation', () => {
   }
 
   function finishMessage(conversationId: string, messageId: string, status: StreamingState['status'], runId?: string, failureCode?: string) {
+    clearContextCompression(messageId)
     flushThinking(messageId)
     const st = streaming.value[messageId]
     if (st) {
@@ -696,7 +721,10 @@ export const useConversationStore = defineStore('conversation', () => {
     useConversationObservabilityStore().forget(id)
     useMessageOutputsStore().forgetConversation(id)
     useMessageProgressStore().forgetConversation(id)
-    for (const message of messages.value[id] ?? []) delete modelRetries.value[message.id]
+    for (const message of messages.value[id] ?? []) {
+      clearContextCompression(message.id)
+      delete modelRetries.value[message.id]
+    }
     delete approvalChoices.value[id]
     for (const [runId, entry] of runMetrics) {
       if (entry.conversationId === id) runMetrics.delete(runId)
@@ -832,7 +860,10 @@ export const useConversationStore = defineStore('conversation', () => {
       }
       return result
     } finally {
-      if (!request.runId && foreground.value[conversationId] === request) delete foreground.value[conversationId]
+      if (!request.runId && foreground.value[conversationId] === request) {
+        for (const event of request.earlyEvents) clearContextCompression(event.messageId)
+        delete foreground.value[conversationId]
+      }
     }
   }
 
@@ -1028,7 +1059,7 @@ export const useConversationStore = defineStore('conversation', () => {
   }
 
   return {
-    conversations, visibleConversations, activeId, messages, modelRetries, streaming, thinking, toolCalls, subagents, sending, stopping, error, pendingApprovals, notifications,
+    conversations, visibleConversations, activeId, messages, modelRetries, streaming, contextCompressing, thinking, toolCalls, subagents, sending, stopping, error, pendingApprovals, notifications,
     busy, foregroundRunId, fullAccessConfirming, workItemsChanged, isConversationRunning,
     getRunMetrics,
     compareSlots, comparing,

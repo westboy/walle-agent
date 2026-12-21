@@ -36,6 +36,7 @@ const (
 	EventConversationTitleChanged         EventType = "conversation_title_changed"         // Title 已保存，按会话 ID 回读，不推送正文。
 	EventConversationProgressChanged      EventType = "conversation_progress_changed"      // 对话进度已落库，按消息和修订重新查询。
 	EventConversationObservabilityChanged EventType = "conversation_observability_changed" // 会话计量已落库，按会话和修订重新查询。
+	EventContextCompressionStatus         EventType = "context_compression_status"         // 历史摘要开始，仅用于前端临时状态提示。
 )
 
 // StreamEvent 是后端推送前端的唯一流式事件协议。
@@ -63,6 +64,10 @@ type (
 		Text      string `json:"text"`
 		SegmentID string `json:"segmentId,omitempty"`
 		Offset    int    `json:"offset,omitempty"` // 正文增量在片段内的 UTF-8 字节位置。
+	}
+	// ContextCompressionStatusPayload 只表达摘要已开始，避免把临时 UI 提示误用为压缩结果。
+	ContextCompressionStatusPayload struct {
+		Status string `json:"status"` // running
 	}
 	// ConversationObservabilityChangedPayload 定位已提交的会话计量修订。
 	ConversationObservabilityChangedPayload struct {

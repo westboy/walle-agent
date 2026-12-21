@@ -21,7 +21,7 @@ type FileToolPath struct {
 	fullAccess       bool
 	hostPath         bool
 	additionalRootID string
-	close            func()
+	close            func() error
 }
 
 var errToolPathOutsideWorkspace = errors.New("目标不在已授权工作区内")
@@ -202,7 +202,7 @@ func verifyOpenedWorkspaceRoot(root *os.Root, workspace string) error {
 }
 
 // Close 收回目录句柄并解除撤回监听。
-func (p *FileToolPath) Close() { p.close() }
+func (p *FileToolPath) Close() { _ = p.close() }
 
 // DisplayPath 显示工具结果所使用的工作区相对路径或宿主绝对路径。
 func (p *FileToolPath) DisplayPath(rel string) string {
@@ -221,8 +221,8 @@ func (p *FileToolPath) IsAdditionalRoot() bool { return p.additionalRootID != ""
 // IsHostPath 表示当前路径位于主工作区之外，不能作为任务交付证据。
 func (p *FileToolPath) IsHostPath() bool { return p.hostPath }
 
-// TrackHandle 在完全访问撤回或到期时关闭已打开的文件。
-func (p *FileToolPath) TrackHandle(ctx context.Context, file *os.File) func() {
+// TrackHandle 在完全访问撤回或到期时关闭已打开的文件，并返回本次关闭的结果。
+func (p *FileToolPath) TrackHandle(ctx context.Context, file *os.File) func() error {
 	return closeFileToolHandle(ctx, file, p.fullAccess)
 }
 
@@ -295,15 +295,20 @@ func (p *FileToolPath) EvidencePath(file *os.File, workspace string) (string, er
 // IsFullAccess 表示此路径的句柄需要参与本轮授权的撤回和到期。
 func (p *FileToolPath) IsFullAccess() bool { return p.fullAccess }
 
-func closeFileToolHandle(ctx context.Context, closer io.Closer, fullAccess bool) func() {
+func closeFileToolHandle(ctx context.Context, closer io.Closer, fullAccess bool) func() error {
+	var closeErr error
+	closeHandle := sync.OnceFunc(func() { closeErr = closer.Close() })
 	if !fullAccess {
-		return func() { _ = closer.Close() }
+		return func() error {
+			closeHandle()
+			return closeErr
+		}
 	}
-	closeHandle := sync.OnceFunc(func() { _ = closer.Close() })
 	stop := context.AfterFunc(ctx, closeHandle)
-	return func() {
+	return func() error {
 		stop()
 		closeHandle()
+		return closeErr
 	}
 }
 

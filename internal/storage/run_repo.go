@@ -611,6 +611,21 @@ func (r *RunRepo) finishOnce(ctx context.Context, input FinishRunInput) error {
 			return ErrNotFound
 		}
 		if status != RunPending && status != RunRunning {
+			unstarted := ProgressReasonRunEnded
+			switch runStatus {
+			case RunFailed:
+				unstarted = ProgressReasonRunFailed
+			case RunCancelled:
+				unstarted = ProgressReasonCancelledBeforeStart
+			}
+			progress, err := finalizeMessageProgress(ctx, tx, ProgressOwner{ConversationID: input.ConversationID, RunID: input.RunID,
+				MessageID: input.AssistantMessageID}, input.ProgressTail, unstarted)
+			if err != nil {
+				return err
+			}
+			if input.ProgressCommit != nil && progress != nil {
+				*input.ProgressCommit = *progress
+			}
 			if err := deleteRunFinalization(ctx, tx, input.RunID); err != nil {
 				return err
 			}

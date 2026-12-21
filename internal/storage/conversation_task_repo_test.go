@@ -31,7 +31,7 @@ func newTaskRepositoryFixture(t *testing.T) *taskRepositoryFixture {
 }
 
 func testTaskOperationReview(facts TaskOperationReviewFacts) TaskOperationReviewDecision {
-	var failedShell []string
+	decision := TaskOperationReviewDecision{Settled: true}
 	for _, operation := range facts.Operations {
 		if operation.Superseded || operation.AcceptedFailure {
 			continue
@@ -54,17 +54,13 @@ func testTaskOperationReview(facts TaskOperationReviewFacts) TaskOperationReview
 		case TaskOperationRetryAuthorized, TaskOperationVerifiedNotApplied:
 			return TaskOperationReviewDecision{Blocker: "仍有未解决的操作，请核对结果，勿重复提交完成或重放操作"}
 		case TaskOperationFailed:
-			if operation.ToolName == "shell_exec" {
-				failedShell = append(failedShell, operation.ID)
-			} else {
+			if operation.ToolName != "shell_exec" {
 				return TaskOperationReviewDecision{Blocker: "仍有未解决的操作，请核对结果，勿重复提交完成或重放操作"}
 			}
+			decision.HasKnownFailures = true
 		}
 	}
-	if len(failedShell) > 0 {
-		return TaskOperationReviewDecision{Blocker: "尚有失败的命令，操作 ID 为 " + strings.Join(failedShell, ", ") + "。仅在已通过后续操作替代并验证时，重新调用 TaskComplete，在 supersededOperationIds 数组列出已替代的 ID 并在 evidence 中说明依据。否则说明阻塞并停止"}
-	}
-	return TaskOperationReviewDecision{Settled: true}
+	return decision
 }
 
 func testTaskPolicy() TaskPolicy {
@@ -95,7 +91,8 @@ func testTaskPolicy() TaskPolicy {
 		} else if (facts.RunStatus == RunDone || facts.RunStatus == RunFailed) && facts.CompletionRecorded && facts.CompletionEvidenceReady {
 			decision.State = ConversationTaskCompleted
 			decision.StopReason = ""
-		} else if facts.RunStatus == RunDone && facts.StopReason == "" && facts.ChecklistEmpty && facts.OperationsSettled && !facts.HasSuccessfulFileWrite && !facts.CompletionRecorded {
+		} else if facts.RunStatus == RunDone && facts.StopReason == "" && facts.ChecklistEmpty && facts.OperationsSettled && !facts.HasSuccessfulFileWrite && !facts.CompletionRecorded &&
+			!(facts.OperationReview != nil && facts.OperationReview.HasKnownFailures) {
 			decision.State = ConversationTaskEnded
 		}
 		return decision

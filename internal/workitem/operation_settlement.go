@@ -39,7 +39,23 @@ func DecideTaskSettlement(facts storage.TaskSettlementFacts) storage.TaskSettlem
 		return base
 	case storage.TaskSettlementAutoSupersede:
 		replacement := findSettlementOperation(facts.Operations, request.ReplacementOperationID)
-		if replacement == nil || !sameSettlementTarget(*rejected, *replacement, true) {
+		if rejected.ToolName == "shell_exec" {
+			if replacement == nil || !sameShellOperationTarget(*rejected, *replacement) {
+				return storage.TaskSettlementDecision{}
+			}
+			first := firstQualifiedShellSuccess(facts, *rejected, rejectedResolution.TaskRevision)
+			if first == nil || first.ID != replacement.ID {
+				return storage.TaskSettlementDecision{}
+			}
+			base.Allowed = true
+			base.ReplacementOperationID, base.ReplacementResultRevision = replacement.ID, replacement.ResultRevision
+			return base
+		}
+		if rejected.ConflictVersion != "" {
+			if replacement == nil || !sameRebaseTarget(*rejected, *replacement) {
+				return storage.TaskSettlementDecision{}
+			}
+		} else if replacement == nil || !sameSettlementTarget(*rejected, *replacement, true) {
 			return storage.TaskSettlementDecision{}
 		}
 		first := firstQualifiedSettlementSuccess(facts, *rejected, rejectedResolution.TaskRevision)
@@ -109,7 +125,7 @@ func canAcceptSettlementFailure(facts storage.TaskSettlementFacts, operation sto
 func sameSettlementTarget(rejected, replacement storage.TaskOperation, samePath bool) bool {
 	if rejected.ToolName != "file_write" || replacement.ToolName != "file_write" ||
 		rejected.Status != storage.TaskOperationFailed || !rejected.NotStarted || rejected.AcceptedFailure || rejected.Superseded ||
-		rejected.ConflictVersion != "" || replacement.Status != storage.TaskOperationSucceeded || replacement.EvidenceStale ||
+		rejected.ConflictVersion != "" || rejected.EvidenceStale || replacement.Status != storage.TaskOperationSucceeded || replacement.EvidenceStale ||
 		rejected.WorkItemID == "" || rejected.WorkItemID != replacement.WorkItemID ||
 		rejected.Scope == "" || rejected.Scope != replacement.Scope ||
 		!localSettlementPath(rejected.TargetPath) || !localSettlementPath(replacement.TargetPath) {
@@ -119,6 +135,21 @@ func sameSettlementTarget(rejected, replacement storage.TaskOperation, samePath 
 		return normalizeSettlementPath(rejected.TargetPath) == normalizeSettlementPath(replacement.TargetPath)
 	}
 	return normalizeSettlementPath(rejected.TargetPath) != normalizeSettlementPath(replacement.TargetPath)
+}
+
+// sameRebaseTarget only accepts a managed edit that proved a unique oldText match
+// against the current file. Full overwrites and appends cannot silently clear a conflict.
+func sameRebaseTarget(rejected, replacement storage.TaskOperation) bool {
+	if rejected.ToolName != "file_write" || replacement.ToolName != "file_write" ||
+		rejected.Status != storage.TaskOperationFailed || !rejected.NotStarted || rejected.AcceptedFailure || rejected.Superseded ||
+		rejected.ConflictVersion == "" || rejected.ConflictVersion == "unverified" || rejected.EvidenceStale ||
+		replacement.Status != storage.TaskOperationSucceeded || replacement.KeyVersion != 2 || replacement.EvidenceStale ||
+		rejected.WorkItemID == "" || rejected.WorkItemID != replacement.WorkItemID ||
+		rejected.Scope == "" || rejected.Scope != replacement.Scope ||
+		!localSettlementPath(rejected.TargetPath) || !localSettlementPath(replacement.TargetPath) {
+		return false
+	}
+	return normalizeSettlementPath(rejected.TargetPath) == normalizeSettlementPath(replacement.TargetPath)
 }
 
 func firstQualifiedSettlementSuccess(facts storage.TaskSettlementFacts, rejected storage.TaskOperation, after int64) *storage.TaskOperation {
@@ -160,16 +191,38 @@ func qualifiedSettlementSuccess(facts storage.TaskSettlementFacts, rejected, can
 		resolution.TaskRevision == candidate.ResultRevision && validSettlementAttempt(facts, candidate, *resolution)
 }
 
-func latestQualifiedShellSuccess(facts storage.TaskSettlementFacts, rejected storage.TaskOperation, after int64) *storage.TaskOperation {
-	if rejected.ToolName != "shell_exec" || rejected.Status != storage.TaskOperationFailed || rejected.AcceptedFailure || rejected.Superseded {
-		return nil
-	}
+func sameShellOperationTarget(rejected, replacement storage.TaskOperation) bool {
+	return rejected.ToolName == "shell_exec" && replacement.ToolName == "shell_exec" &&
+		rejected.Status == storage.TaskOperationFailed && !rejected.AcceptedFailure && !rejected.Superseded && !rejected.EvidenceStale &&
+		replacement.Status == storage.TaskOperationSucceeded && !replacement.EvidenceStale &&
+		strings.TrimSpace(rejected.OperationKey) != "" && rejected.OperationKey == replacement.OperationKey &&
+		rejected.WorkItemID != "" && rejected.WorkItemID == replacement.WorkItemID &&
+		rejected.Scope != "" && rejected.Scope == replacement.Scope
+}
+
+func firstQualifiedShellSuccess(facts storage.TaskSettlementFacts, rejected storage.TaskOperation, after int64) *storage.TaskOperation {
 	var selected *storage.TaskOperation
 	for _, candidate := range facts.Operations {
-		if candidate.ToolName != "shell_exec" || candidate.Status != storage.TaskOperationSucceeded || candidate.ResultRevision <= after {
+		if !sameShellOperationTarget(rejected, candidate) || candidate.ResultRevision <= after {
 			continue
 		}
-		if rejected.Scope != "" && candidate.Scope != rejected.Scope {
+		resolution := latestSettlementResolution(facts.Resolutions, candidate.ID)
+		if resolution == nil || resolution.Decision != string(storage.TaskOperationSucceeded) ||
+			resolution.TaskRevision != candidate.ResultRevision || !validSettlementAttempt(facts, candidate, *resolution) {
+			continue
+		}
+		if selected == nil || candidate.ResultRevision < selected.ResultRevision {
+			copy := candidate
+			selected = &copy
+		}
+	}
+	return selected
+}
+
+func latestQualifiedShellSuccess(facts storage.TaskSettlementFacts, rejected storage.TaskOperation, after int64) *storage.TaskOperation {
+	var selected *storage.TaskOperation
+	for _, candidate := range facts.Operations {
+		if !sameShellOperationTarget(rejected, candidate) || candidate.ResultRevision <= after {
 			continue
 		}
 		resolution := latestSettlementResolution(facts.Resolutions, candidate.ID)

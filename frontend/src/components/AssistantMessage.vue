@@ -20,12 +20,13 @@
       v-if="showOrderedStatusLine"
       :state="executionState"
       :thinking-only="thinkingOnly"
+      :running-title="contextCompressing ? '正在整理上下文…' : undefined"
       :elapsed-label="executionElapsedLabel"
     />
     <div v-if="showStreamStatus || (message.status === 'cancelled' && !ordered && !hasTimeline)" class="meta">
       <span v-if="showStreamStatus" class="status streaming">
         <LoadingRing />
-        <span>生成中…</span>
+        <span>{{ contextCompressing ? '正在整理上下文…' : '生成中…' }}</span>
       </span>
       <span v-else-if="message.status === 'cancelled' && !ordered && !hasTimeline" class="status cancelled">已取消</span>
     </div>
@@ -175,6 +176,7 @@ const outputsStore = useMessageOutputsStore()
 const fullAccessStore = useFullAccessStore()
 const messageApi = useMessage()
 const streamState = computed(() => store.streaming[props.message.id])
+const contextCompressing = computed(() => props.message.status === 'streaming' && !!store.contextCompressing[props.message.id])
 const ordered = computed(() => {
   const { conversationId, message } = props
   if (!conversationId || !message.runId) return
@@ -280,9 +282,11 @@ const showOrderedStatusLine = computed(() => !!ordered.value && props.message.st
 const thinkingOnly = computed(() => hasVisibleThinking.value && orderedToolCount.value === 0 && subagentList.value.length === 0)
 const activeToolCall = computed(() => toolList.value.find((call) => call.status === 'running') ??
   toolList.value.find((call) => call.status === 'pending'))
-const runningTitle = computed(() => activeToolCall.value
-  ? runningActivityLabel(activeToolCall.value.name, activeToolCall.value.input)
-  : liveThinkingText.value || thinkingOnly.value ? '正在思考…' : '正在处理…')
+const runningTitle = computed(() => contextCompressing.value
+  ? '正在整理上下文…'
+  : activeToolCall.value
+    ? runningActivityLabel(activeToolCall.value.name, activeToolCall.value.input)
+    : liveThinkingText.value || thinkingOnly.value ? '正在思考…' : '正在处理…')
 const allowLiveToolDetails = computed(() => !fullAccessStore.runs.some((run) => run.runId === props.message.runId))
 const showStreamStatus = computed(() => props.message.status === 'streaming' && !ordered.value && !executionVisible.value)
 const showStreamSkeleton = computed(() => props.message.status === 'streaming' && !hasText.value &&

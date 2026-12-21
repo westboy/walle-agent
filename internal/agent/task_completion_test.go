@@ -51,8 +51,22 @@ func TestTaskWriteConflictAndCompletionEvidence(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			create, err := builtin.NewTaskCreate(work)
+			if err != nil {
+				t.Fatal(err)
+			}
+			update, err := builtin.NewTaskUpdate(work)
+			if err != nil {
+				t.Fatal(err)
+			}
 			reg := tools.NewRegistry()
-			for _, entry := range []tools.Entry{{Name: "file_write", Tool: writer, Risk: tools.RiskHigh, Effect: tools.EffectReported, PostExecutionReview: tools.PostExecutionReviewRequired}, {Name: "file_read", Tool: reader, Risk: tools.RiskLow, Effect: tools.EffectNone}, {Name: "TaskComplete", Tool: complete, Risk: tools.RiskLow, Effect: tools.EffectNone}} {
+			for _, entry := range []tools.Entry{
+				{Name: "file_write", Tool: writer, Risk: tools.RiskHigh, Effect: tools.EffectReported, PostExecutionReview: tools.PostExecutionReviewRequired},
+				{Name: "file_read", Tool: reader, Risk: tools.RiskLow, Effect: tools.EffectNone},
+				{Name: "TaskCreate", Tool: create, Risk: tools.RiskLow, Effect: tools.EffectNone},
+				{Name: "TaskUpdate", Tool: update, Risk: tools.RiskLow, Effect: tools.EffectNone},
+				{Name: "TaskComplete", Tool: complete, Risk: tools.RiskLow, Effect: tools.EffectNone},
+			} {
 				if err = reg.Register(entry); err != nil {
 					t.Fatal(err)
 				}
@@ -73,34 +87,106 @@ func TestTaskWriteConflictAndCompletionEvidence(t *testing.T) {
 						write := func(s string) *schema.Message {
 							return autoTaskToolCall(fmt.Sprintf("write-%d-%d", round, turn), "file_write", fmt.Sprintf(`{"path":"required.txt","content":%q}`, s))
 						}
-						if round == 2 && turn == 1 {
-							return write("rewrite"), nil
+						managedWrite := func(oldText, content string) *schema.Message {
+							return autoTaskToolCall(fmt.Sprintf("rebase-%d-%d", round, turn), "file_write", fmt.Sprintf(`{"path":"required.txt","oldText":%q,"content":%q}`, oldText, content))
 						}
-						if round == 2 && turn == 2 {
-							return autoTaskToolCall("finish", "TaskComplete", `{"summary":"用户已确认重试","evidence":"required.txt 写入完成"}`), nil
+						read := func() *schema.Message {
+							return autoTaskToolCall(fmt.Sprintf("read-%d-%d", round, turn), "file_read", `{"path":"required.txt"}`)
 						}
-						if round == 1 {
+						complete := func() *schema.Message {
+							return autoTaskToolCall(fmt.Sprintf("finish-%d-%d", round, turn), "TaskComplete", `{"summary":"required.txt 已交付","evidence":"已读取当前版本并完成局部重放"}`)
+						}
+						updateItem := func(status string) *schema.Message {
+							rc, ok := tools.RunContextFrom(ctx)
+							if !ok {
+								return nil
+							}
+							items, err := work.List(ctx, rc.RunID)
+							if err != nil || len(items) != 1 {
+								return nil
+							}
+							return autoTaskToolCall(fmt.Sprintf("item-%d-%d", round, turn), "TaskUpdate", fmt.Sprintf(`{"taskId":%q,"status":%q}`, items[0].ID, status))
+						}
+						if strings.HasPrefix(mode, "conflict") && round == 1 {
 							if turn == 1 {
-								return write("required"), nil
+								return autoTaskToolCall("create", "TaskCreate", `{"subject":"交付 required.txt"}`), nil
 							}
 							if turn == 2 {
-								if strings.HasPrefix(mode, "conflict") {
-									if err := os.WriteFile(p, []byte("external"), 0600); err != nil {
-										return nil, err
-									}
-									return write("rewrite"), nil
-								}
-								if mode == "delete-before" {
-									if err := os.Remove(p); err != nil {
-										return nil, err
-									}
-								}
-								return autoTaskToolCall("declared", "TaskComplete", `{"summary":"required.txt 已创建","evidence":"required.txt 存在且内容符合要求"}`), nil
+								return updateItem("in_progress"), nil
 							}
-							if turn == 3 && mode == "delete-after" {
+							turn -= 2
+						}
+						if round == 2 {
+							switch turn {
+							case 1:
+								return read(), nil
+							case 2:
+								return managedWrite("external", "rewrite"), nil
+							case 3:
+								return updateItem("completed"), nil
+							case 4:
+								return complete(), nil
+							default:
+								return schema.AssistantMessage("已完成", nil), nil
+							}
+						}
+						if turn == 1 {
+							return write("required"), nil
+						}
+						if strings.HasPrefix(mode, "conflict") {
+							switch turn {
+							case 2:
+								if err := os.WriteFile(p, []byte("external"), 0600); err != nil {
+									return nil, err
+								}
+								return write("rewrite"), nil
+							case 3:
+								if mode == "conflict-restart" {
+									return schema.AssistantMessage("文件存在冲突，保留当前版本并结束本轮。", nil), nil
+								}
+								return write("rewrite"), nil
+							case 4:
+								return read(), nil
+							case 5:
+								if mode == "conflict-changed" {
+									if err := os.WriteFile(p, []byte("newer"), 0600); err != nil {
+										return nil, err
+									}
+								}
+								return managedWrite("external", "rewrite"), nil
+							case 6:
+								if mode == "conflict-changed" {
+									return read(), nil
+								}
+								return updateItem("completed"), nil
+							case 7:
+								if mode == "conflict-changed" {
+									return managedWrite("newer", "rewrite"), nil
+								}
+								return complete(), nil
+							case 8:
+								if mode == "conflict-changed" {
+									return updateItem("completed"), nil
+								}
+							case 9:
+								if mode == "conflict-changed" {
+									return complete(), nil
+								}
+							default:
+								return schema.AssistantMessage("已完成", nil), nil
+							}
+						}
+						if turn == 2 {
+							if mode == "delete-before" {
 								if err := os.Remove(p); err != nil {
 									return nil, err
 								}
+							}
+							return autoTaskToolCall("declared", "TaskComplete", `{"summary":"required.txt 已创建","evidence":"required.txt 存在且内容符合要求"}`), nil
+						}
+						if turn == 3 && mode == "delete-after" {
+							if err := os.Remove(p); err != nil {
+								return nil, err
 							}
 						}
 						return schema.AssistantMessage("结束", nil), nil
@@ -108,9 +194,9 @@ func TestTaskWriteConflictAndCompletionEvidence(t *testing.T) {
 				}})
 			ch, unsub := bus.Subscribe("chat:event")
 			defer unsub()
-			preset := &Preset{ID: "audit", Tools: []string{"file_write", "file_read", "TaskComplete"}, PermissionMode: tools.PermAuto}
+			preset := &Preset{ID: "audit", Tools: []string{"file_write", "file_read", "TaskCreate", "TaskUpdate", "TaskComplete"}, PermissionMode: tools.PermAuto}
 			run := func(options RunOptions) (*storage.ConversationTask, error) {
-				options.maxIterations = 5
+				options.maxIterations = 16
 				_, msg, done, err := engine.RunWithPresetAndOptions(ctx, c.ID, "交付 required.txt", c.ModelID, preset, options)
 				if err != nil {
 					return nil, err
@@ -172,77 +258,47 @@ func TestTaskWriteConflictAndCompletionEvidence(t *testing.T) {
 				}
 				return
 			}
-			if first.StopReason != storage.RunStopWriteConflict || first.State != storage.ConversationTaskNeedsReview {
-				t.Fatalf("unexpected stop %+v", first)
+			latest, err := runs.Get(ctx, first.LatestRunID)
+			if err != nil || latest.Status != storage.RunDone || latest.StopReason != "" {
+				t.Fatalf("write conflict interrupted the Run: %+v, %v", latest, err)
 			}
-			resume := func(rev int64, key string) (*storage.ConversationTask, error) {
-				return run(RunOptions{TaskContinuation: &RunTaskContinuation{TaskID: first.ID, ExpectedRevision: rev, RequestID: key}})
+			if mode == "conflict-restart" {
+				if first.State != storage.ConversationTaskReady {
+					t.Fatalf("unresolved conflict task = %+v", first)
+				}
+				second, err := run(RunOptions{TaskContinuation: &RunTaskContinuation{TaskID: first.ID, ExpectedRevision: first.Revision, RequestID: "rebase-after-restart"}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if second.State != storage.ConversationTaskCompleted {
+					t.Fatalf("safe rebase after restart did not complete: %+v", second)
+				}
+			} else if first.State != storage.ConversationTaskCompleted {
+				view, viewErr := tasks.GetView(ctx, c.ID, first.ID)
+				t.Fatalf("safe rebase did not complete: %+v view=%+v err=%v", first, view, viewErr)
 			}
-			if _, err = resume(first.Revision, "blocked"); !errors.Is(err, storage.ErrTaskNeedsReview) || models != 1 {
-				t.Fatalf("ordinary continue: %v models=%d", err, models)
+			b, err := os.ReadFile(p)
+			if err != nil || string(b) != "rewrite" {
+				t.Fatalf("rebased content = %q, %v", b, err)
 			}
 			ops, err := tasks.ListOperations(ctx, c.ID, first.ID)
 			if err != nil {
 				t.Fatal(err)
 			}
-			var conflict string
+			var conflicts, rebases int
 			for _, op := range ops {
-				if op.ConflictVersion != "" {
-					conflict = op.ID
+				if op.ConflictVersion != "" && op.Status == storage.TaskOperationFailed {
+					conflicts++
+					if !op.Superseded || op.SupersessionReasonCode != "same_path_rebase" {
+						t.Fatalf("conflict was not settled by safe rebase: %+v", op)
+					}
+				}
+				if op.ToolName == "file_write" && op.Status == storage.TaskOperationSucceeded && op.KeyVersion == 2 {
+					rebases++
 				}
 			}
-			if conflict == "" {
-				t.Fatal("no conflict receipt")
-			}
-			authorized, err := tasks.ResolveOperation(ctx, storage.ResolveTaskOperationInput{ConversationID: c.ID, TaskID: first.ID, OperationID: conflict, ExpectedRevision: first.Revision, Decision: "retry_authorized"})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if mode == "conflict-restart" {
-				if _, err = tasks.RecoverInterrupted(ctx); err != nil {
-					t.Fatal(err)
-				}
-				after, err := tasks.Get(ctx, c.ID, first.ID)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if _, err = resume(after.Revision, "expired"); !errors.Is(err, storage.ErrTaskNeedsReview) {
-					t.Fatalf("approval survived restart: %v", err)
-				}
-				return
-			}
-			if mode == "conflict-changed" {
-				if err = os.WriteFile(p, []byte("newer"), 0600); err != nil {
-					t.Fatal(err)
-				}
-			}
-			second, err := resume(authorized.Revision, "approved")
-			if err != nil {
-				t.Fatal(err)
-			}
-			b, err := os.ReadFile(p)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if mode == "conflict-changed" {
-				if string(b) != "newer" || second.State != storage.ConversationTaskNeedsReview {
-					t.Fatalf("overwrote changed version: %s %+v", b, second)
-				}
-			} else if string(b) != "rewrite" || second.State != storage.ConversationTaskCompleted {
-				t.Fatalf("authorized retry failed: %s %+v", b, second)
-			}
-			ops, err = tasks.ListOperations(ctx, c.ID, first.ID)
-			if err != nil {
-				t.Fatal(err)
-			}
-			count := 0
-			for _, op := range ops {
-				if op.RetryOf == conflict {
-					count++
-				}
-			}
-			if count != 1 {
-				t.Fatalf("expected one retry, got %d", count)
+			if conflicts != 1 || rebases == 0 {
+				t.Fatalf("conflict/rebase receipts = %d/%d", conflicts, rebases)
 			}
 		})
 	}

@@ -76,10 +76,14 @@ func (e *Engine) buildRunTools(conversationID, assistantMessageID, runID string,
 			Event: hooks.EventPostToolUse, Tool: name, Input: input, Output: output,
 			Workspace: options.Workspace, ConversationID: conversationID, RunID: runID,
 		}
-		return e.executeTaskHook(ctx, hooks.EventPostToolUse, hook, func(callCtx context.Context) error {
+		hookErr := e.executeTaskHook(ctx, hooks.EventPostToolUse, hook, func(callCtx context.Context) error {
 			reportTaskHookResult(callCtx, e.hooks.RunPostResult(callCtx, hook))
 			return nil
 		})
+		if hookErr == nil || tools.IsFatalToolError(hookErr) {
+			return hookErr
+		}
+		return tools.NewToolResultNotice("PostToolUse Hook 执行失败，工具业务结果已保留；请查看执行诊断。")
 	}
 	if options.fullAccess != nil {
 		preHook, postHook = nil, nil

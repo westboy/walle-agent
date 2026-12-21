@@ -133,7 +133,7 @@ func toolTokens(tools []*schema.ToolInfo) (int, error) {
 }
 
 // 每个 Run 独占中间件。先由 Eino 按调用 ID 清理旧工具批次，再处理仍超出阈值的历史。
-func (e *Engine) contextHandlers(ctx context.Context, ref string, cm model.ToolCallingChatModel, limits modelLimits, options RunOptions) ([]adk.ChatModelAgentMiddleware, error) {
+func (e *Engine) contextHandlers(ctx context.Context, ref string, cm model.ToolCallingChatModel, limits modelLimits, options RunOptions, onSummaryStarted func()) ([]adk.ChatModelAgentMiddleware, error) {
 	cfg := e.loadCompressSettings(ctx)
 	if !cfg.Enabled || options.fullAccess != nil || options.Source == storage.RunSourceCompare {
 		setUsageCompression(ctx, "disabled")
@@ -164,16 +164,17 @@ func (e *Engine) contextHandlers(ctx context.Context, ref string, cm model.ToolC
 		cm = nil
 	}
 	setUsageCompression(ctx, "not_needed")
-	return []adk.ChatModelAgentMiddleware{reduce, &historyPolicy{engine: e, cfg: cfg, model: cm, limits: limits, threshold: threshold}}, nil
+	return []adk.ChatModelAgentMiddleware{reduce, &historyPolicy{engine: e, cfg: cfg, model: cm, limits: limits, threshold: threshold, onSummaryStarted: onSummaryStarted}}, nil
 }
 
 type historyPolicy struct {
 	adk.BaseChatModelAgentMiddleware
-	engine    *Engine
-	cfg       CompressSettings
-	model     model.ToolCallingChatModel
-	limits    modelLimits
-	threshold int
+	engine           *Engine
+	cfg              CompressSettings
+	model            model.ToolCallingChatModel
+	limits           modelLimits
+	threshold        int
+	onSummaryStarted func()
 	// 同一 Run 的历史前缀只处理一次，后续轮次由 reduction 处理新增的工具结果。
 	summaryAttempted bool
 	summaryErr       error
@@ -202,6 +203,9 @@ func (p *historyPolicy) compact(ctx context.Context, msgs []*schema.Message, ext
 		start, end := historyRange(msgs, p.cfg.KeepTurns, p.threshold-extra)
 		if end > start {
 			p.summaryAttempted = true
+			if p.onSummaryStarted != nil {
+				p.onSummaryStarted()
+			}
 			msgs, p.summaryErr = p.summarize(ctx, msgs, start, end, size)
 			if p.summaryErr != nil {
 				setUsageCompression(ctx, "failed")

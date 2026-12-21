@@ -74,15 +74,16 @@ type TaskOperationReviewFacts struct {
 
 // TaskOperationReviewDecision 描述操作是否已结算以及阻塞完成的原因。
 type TaskOperationReviewDecision struct {
-	Settled         bool
-	Blocker         string
-	DispatchBlocked bool
-	AllowSupplement bool
-	RecoveryKind    string
-	ReasonCode      string
-	FailureCode     RunFailureCode
-	CircuitBreaker  RunFailureCode
-	Facts           *TaskResumeFacts
+	Settled          bool
+	Blocker          string
+	DispatchBlocked  bool
+	AllowSupplement  bool
+	HasKnownFailures bool
+	RecoveryKind     string
+	ReasonCode       string
+	FailureCode      RunFailureCode
+	CircuitBreaker   RunFailureCode
+	Facts            *TaskResumeFacts
 }
 
 // TaskOperationReviewPolicy 在事务内提供纯操作阻塞判定。

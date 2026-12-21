@@ -196,11 +196,16 @@ func (g *GuardedTool) validate(ctx context.Context) error {
 // ExecuteGuarded 执行链：PreToolHook → 审批 → 原工具。
 // GuardedTool 与 PTC 桥共用此逻辑（单一事实来源）。
 func ExecuteGuarded(ctx context.Context, e Entry, argsJSON string, preHook PreToolHook) (string, error) {
-	out, _, err := executeGuarded(ctx, e, argsJSON, preHook, nil, nil)
-	return out, err
+	out, _, resultErr, progressErr := executeGuarded(ctx, e, argsJSON, preHook, nil, nil)
+	return out, mergeToolProgressError(resultErr, progressErr)
 }
 
-func executeGuarded(ctx context.Context, e Entry, argsJSON string, preHook PreToolHook, validate func(context.Context) error, registry *Registry) (output string, executed bool, resultErr error) {
+func executeGuarded(ctx context.Context, e Entry, argsJSON string, preHook PreToolHook, validate func(context.Context) error, registry *Registry) (output string, executed bool, resultErr error, progressErr error) {
+	out, executed, resultErr := executeGuardedBusiness(ctx, e, argsJSON, preHook, validate, registry, &progressErr)
+	return out, executed, resultErr, progressErr
+}
+
+func executeGuardedBusiness(ctx context.Context, e Entry, argsJSON string, preHook PreToolHook, validate func(context.Context) error, registry *Registry, progressErr *error) (output string, executed bool, resultErr error) {
 	if err := ctx.Err(); err != nil {
 		return "", false, err
 	}
@@ -213,9 +218,7 @@ func executeGuarded(ctx context.Context, e Entry, argsJSON string, preHook PreTo
 		return "", false, err
 	}
 	defer func() {
-		if err := progress.finish(ctx, e.Effect, resultErr); err != nil {
-			resultErr = errors.Join(resultErr, err)
-		}
+		*progressErr = progress.finish(ctx, e.Effect, resultErr)
 	}()
 
 	reject := func(err error) (string, bool, error) {
@@ -323,6 +326,22 @@ func executeGuarded(ctx context.Context, e Entry, argsJSON string, preHook PreTo
 	return invokeJournaledTool(ctx, rc, e, argsJSON, validate)
 }
 
+var errToolResultNotice = errors.New("工具结果补充提示")
+
+// ToolResultNotice 追加模型可见提示，不改变已经产生的工具业务结果。
+type ToolResultNotice struct{ Message string }
+
+// NewToolResultNotice 构造非致命的工具结果补充提示。
+func NewToolResultNotice(message string) error {
+	return &ToolResultNotice{Message: message}
+}
+
+func (e *ToolResultNotice) Error() string { return e.Message }
+func (e *ToolResultNotice) Unwrap() error { return errToolResultNotice }
+
+// IsFatalToolError 暴露守卫的致命错误判定，供 Hook 等上层边界复用。
+func IsFatalToolError(err error) bool { return fatalToolError(err) }
+
 // InvokableRun 执行链：ExecuteGuarded（Hook→审批→执行）→ PostToolHook。
 func (g *GuardedTool) InvokableRun(ctx context.Context, argumentsInJSON string, _ ...tool.Option) (string, error) {
 	rc, _ := RunContextFrom(ctx)
@@ -330,24 +349,57 @@ func (g *GuardedTool) InvokableRun(ctx context.Context, argumentsInJSON string, 
 		return "[工具调用已拒绝] 完全访问不允许运行 Hook", nil
 	}
 	started := time.Now()
-	out, executed, err := executeGuarded(ctx, g.Entry, argumentsInJSON, g.preHook, g.validate, g.registry)
+	out, executed, err, progressErr := executeGuarded(ctx, g.Entry, argumentsInJSON, g.preHook, g.validate, g.registry)
+	businessErr := err
 	if rc != nil && rc.Logger != nil && rc.FullAccess == nil {
-		defer func() { logToolResult(ctx, rc.Logger, g.Entry, executed, err, started) }()
-	}
-	if executed && g.postHook != nil && ctx.Err() == nil && !errors.Is(err, ErrToolRejected) && !errors.Is(err, ErrOperationOutcome) && !errors.Is(err, ErrOperationEvidence) && !errors.Is(err, ErrConversationProgress) && g.validate(ctx) == nil {
-		if hookErr := g.postHook(ctx, g.Name, json.RawMessage(argumentsInJSON), out, err); hookErr != nil {
-			err = hookErr
-			return "", err
+		defer func() { logToolResult(ctx, rc.Logger, g.Entry, executed, businessErr, started) }()
+		if progressErr != nil {
+			logToolProgressFailure(rc.Logger, progressErr)
 		}
 	}
-	if err != nil && !fatalToolError(err) && (g.Effect != EffectOpaque || errors.Is(err, ErrToolInput)) {
+	notice := ""
+	if executed && g.postHook != nil && ctx.Err() == nil && !errors.Is(businessErr, ErrToolRejected) && !errors.Is(businessErr, ErrToolNotStarted) && !errors.Is(businessErr, ErrOperationOutcome) && !errors.Is(businessErr, ErrOperationEvidence) && !errors.Is(businessErr, ErrConversationProgress) && g.validate(ctx) == nil {
+		if hookErr := g.postHook(ctx, g.Name, json.RawMessage(argumentsInJSON), out, businessErr); hookErr != nil {
+			if !errors.Is(hookErr, errToolResultNotice) {
+				return "", mergeToolProgressError(hookErr, progressErr)
+			}
+			notice = hookErr.Error()
+		}
+	}
+	err = mergeToolProgressError(err, progressErr)
+	if err != nil && !fatalToolError(err) && (g.Effect != EffectOpaque || errors.Is(err, ErrToolInput) || errors.Is(err, ErrToolNotStarted)) {
 		var rejection *OperationRejection
 		if errors.As(err, &rejection) && rejection.OperationID != "" {
-			return fmt.Sprintf("[工具调用失败] %s: %v。未启动回执 rejectedOperationId=%s rejectedResultRevision=%d。同工作项改到正确路径后用 correctedOperations 关联成功回执；若明确放弃本次未执行写入，可在 acceptedFailureOperationIds 中列出 %s 并在 evidence 说明理由。同路径纠正时 TaskComplete 需在 supersededOperationIds 中包含 %s", g.Name, err, rejection.OperationID, rejection.ResultRevision, rejection.OperationID, rejection.OperationID), nil
+			out = fmt.Sprintf("[工具调用失败] %s: %v。未启动回执 rejectedOperationId=%s rejectedResultRevision=%d。同工作项改到正确路径后用 correctedOperations 关联成功回执；若明确放弃本次未执行写入，可在 acceptedFailureOperationIds 中列出 %s 并在 evidence 说明理由。同路径纠正时 TaskComplete 需在 supersededOperationIds 中包含 %s", g.Name, err, rejection.OperationID, rejection.ResultRevision, rejection.OperationID, rejection.OperationID)
+		} else {
+			out = fmt.Sprintf("[工具调用失败] %s: %v", g.Name, err)
 		}
-		return fmt.Sprintf("[工具调用失败] %s: %v", g.Name, err), nil
+		err = nil
+	}
+	if notice != "" {
+		if out != "" {
+			out += "\n"
+		}
+		out += notice
 	}
 	return out, err
+}
+
+func mergeToolProgressError(resultErr, progressErr error) error {
+	if progressErr == nil || degradableToolProgressError(progressErr) {
+		return resultErr
+	}
+	return errors.Join(resultErr, progressErr)
+}
+
+func degradableToolProgressError(err error) bool {
+	return errors.Is(err, ErrProgressDisplay) && !fatalToolError(err)
+}
+
+func logToolProgressFailure(logger *zap.Logger, err error) {
+	if entry := logger.Check(zap.WarnLevel, "tool.progress_failed"); entry != nil {
+		entry.Write(toolErrorDiagnosticFields(err)...)
+	}
 }
 
 // 外部调用标识和动态工具名均可能包含用户数据。
@@ -398,6 +450,8 @@ func toolErrorDiagnosticFields(err error) []zap.Field {
 		kind = "operation_outcome"
 	case errors.Is(err, ErrConversationProgress):
 		kind = "conversation_progress"
+	case errors.Is(err, ErrProgressDisplay):
+		kind = "conversation_progress_display"
 	case errors.Is(err, ErrProgressCallUnavailable):
 		kind = "progress_call_unavailable"
 	case errors.Is(err, storage.ErrTaskConflict):
@@ -412,6 +466,8 @@ func toolErrorDiagnosticFields(err error) []zap.Field {
 	switch {
 	case errors.Is(err, storage.ErrTaskConflict):
 		rootKind = "task_state_conflict"
+	case errors.Is(err, storage.ErrProgressConflict):
+		rootKind = "progress_conflict"
 	case hasDBCode:
 		rootKind = "database_error"
 	case errors.Is(err, context.Canceled):
@@ -428,6 +484,28 @@ func toolErrorDiagnosticFields(err error) []zap.Field {
 	if expected, actual, ok := storage.TaskConflictDetails(err); ok {
 		fields = append(fields, zap.Int64("task_expected_revision", expected), zap.Int64("task_actual_revision", actual))
 	}
+	if conflict, ok := storage.ProgressConflictInfo(err); ok {
+		fields = append(fields,
+			zap.String("progress_conflict_kind", string(conflict.Kind)),
+			zap.String("progress_stage", conflict.Stage),
+			zap.Int64("progress_expected_revision", conflict.ExpectedRevision),
+			zap.Int64("progress_actual_revision", conflict.ActualRevision),
+			zap.Int64("progress_expected_length", conflict.ExpectedLength),
+			zap.Int64("progress_actual_length", conflict.ActualLength),
+		)
+		if conflict.PartID != "" {
+			fields = append(fields, zap.String("progress_part_id", conflict.PartID))
+		}
+		if conflict.BatchID != "" {
+			fields = append(fields, zap.String("progress_batch_id", conflict.BatchID))
+		}
+		if conflict.CallID != "" {
+			fields = append(fields, zap.String("progress_call_id", conflict.CallID))
+		}
+	}
+	if errors.Is(err, ErrProgressDisplay) || errors.Is(err, ErrConversationProgress) {
+		fields = append(fields, zap.Bool("progress_degraded", degradableToolProgressError(err)))
+	}
 	if hasDBCode {
 		fields = append(fields, zap.Int("sqlite_code", code), zap.String("sqlite_kind", storage.DatabaseErrorKind(code)))
 	}
@@ -440,8 +518,9 @@ func fatalToolError(err error) bool {
 	}
 	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
 		errors.Is(err, ErrOperationOutcome) || errors.Is(err, ErrOperationEvidence) ||
-		errors.Is(err, ErrOperationScope) || errors.Is(err, gitdiff.ErrWriteConflict) || errors.Is(err, ErrConversationProgress) ||
-		errors.Is(err, ErrProgressCallUnavailable)
+		errors.Is(err, ErrOperationScope) || errors.Is(err, ErrConversationProgress) ||
+		errors.Is(err, ErrProgressCallUnavailable) || errors.Is(err, storage.ErrProgressConflict) ||
+		errors.Is(err, ErrProgressDisplay) && errors.Is(err, storage.ErrNotFound)
 }
 
 func toolEffectName(effect ToolEffectMode) string {

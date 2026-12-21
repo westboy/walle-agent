@@ -144,3 +144,22 @@ func TestClassifyTaskFailurePreservesDomainStops(t *testing.T) {
 		t.Fatalf("tool classification = %s/%s", stop, code)
 	}
 }
+
+func TestClassifyTaskFailureReusesProgressFailureCodes(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		code storage.RunFailureCode
+	}{
+		{name: "conversation progress", err: tools.ErrConversationProgress, code: storage.RunFailureOperationEvidence},
+		{name: "progress call unavailable", err: tools.ErrProgressCallUnavailable, code: storage.RunFailureToolBatchFailed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := fmt.Errorf("adk event: %w", errors.Join(errToolBatchFailed, tc.err))
+			stop, code := classifyTaskFailure("tool_batch_error", err, false)
+			if stop != storage.RunStopTemporaryFailure || code != tc.code {
+				t.Fatalf("classification = %s/%s, want temporary_failure/%s", stop, code, tc.code)
+			}
+		})
+	}
+}

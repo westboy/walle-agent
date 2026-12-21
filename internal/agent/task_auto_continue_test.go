@@ -346,3 +346,121 @@ func TestSegmentRetryClassificationExcludesRateLimitAndPermanentFailures(t *test
 		}
 	}
 }
+
+func TestSameKeyShellSuccessAutomaticallySettlesKnownFailure(t *testing.T) {
+	var h *autoTaskHarness
+	var shellCalls atomic.Int32
+	exitCode := 1
+	h = newAutoTaskHarness(t, func() func(string, string) (model.ToolCallingChatModel, error) {
+		return func(string, string) (model.ToolCallingChatModel, error) {
+			return &autoTaskModel{script: func(ctx context.Context, turn int) (*schema.Message, error) {
+				switch turn {
+				case 1:
+					return autoTaskToolCall("create", "TaskCreate", `{"subject":"验证命令失败后完成"}`), nil
+				case 2:
+					rc, ok := tools.RunContextFrom(ctx)
+					if !ok {
+						return nil, errors.New("missing run context")
+					}
+					items, err := h.tasks.List(ctx, rc.RunID)
+					if err != nil || len(items) != 1 {
+						return nil, fmt.Errorf("missing work item: %v", err)
+					}
+					return autoTaskToolCall("start", "TaskUpdate", fmt.Sprintf(`{"taskId":%q,"status":"in_progress"}`, items[0].ID)), nil
+				case 3, 4:
+					return autoTaskToolCall(fmt.Sprintf("shell-%d", turn), "shell_exec", `{"command":"check"}`), nil
+				case 5:
+					rc, ok := tools.RunContextFrom(ctx)
+					if !ok {
+						return nil, errors.New("missing run context")
+					}
+					items, err := h.tasks.List(ctx, rc.RunID)
+					if err != nil || len(items) != 1 {
+						return nil, fmt.Errorf("missing work item: %v", err)
+					}
+					return autoTaskToolCall("finish-item", "TaskUpdate", fmt.Sprintf(`{"taskId":%q,"status":"completed"}`, items[0].ID)), nil
+				case 6:
+					rc, ok := tools.RunContextFrom(ctx)
+					if !ok {
+						return nil, errors.New("missing run context")
+					}
+					task, err := h.taskRepo.GetByRun(ctx, rc.ConversationID, rc.RunID)
+					if err != nil {
+						return nil, err
+					}
+					view, err := h.taskRepo.GetView(ctx, rc.ConversationID, task.ID)
+					if err != nil {
+						return nil, err
+					}
+					var failedShellID string
+					for _, operation := range view.Operations {
+						if operation.ToolName == "shell_exec" && operation.Status == storage.TaskOperationFailed {
+							failedShellID = operation.ID
+							break
+						}
+					}
+					if failedShellID == "" {
+						return nil, errors.New("missing failed shell receipt")
+					}
+					return autoTaskToolCall("complete", "TaskComplete", fmt.Sprintf(`{"summary":"命令已修正并通过","evidence":"同键命令第二次成功","supersededOperationIds":[%q]}`, failedShellID)), nil
+				default:
+					return schema.AssistantMessage("已完成", nil), nil
+				}
+			}}, nil
+		}
+	})
+	workspace := t.TempDir()
+	if _, err := h.db.SQL.Exec(`UPDATE conversations SET workspace_mode=?,workspace_path=? WHERE id=?`,
+		storage.WorkspaceBound, workspace, h.conversation.ID); err != nil {
+		t.Fatal(err)
+	}
+	h.conversation.WorkspaceMode, h.conversation.WorkspacePath = storage.WorkspaceBound, workspace
+	shell, err := utils.InferTool("shell_exec", "shell settlement fixture", func(ctx context.Context, _ struct{}) (string, error) {
+		if shellCalls.Add(1) == 1 {
+			tools.ReportToolEffect(ctx, storage.TaskOperationFailed, tools.EffectEvidence{Summary: "命令非零退出", ExitCode: &exitCode})
+			return "exit 1", nil
+		}
+		tools.ReportToolEffect(ctx, storage.TaskOperationSucceeded, tools.EffectEvidence{Summary: "命令成功"})
+		return "ok", nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.registry.Register(tools.Entry{Name: "shell_exec", Identity: "builtin:shell_exec", Tool: shell, Risk: tools.RiskLow, Effect: tools.EffectReported}); err != nil {
+		t.Fatal(err)
+	}
+	h.preset.Tools = append(h.preset.Tools, "shell_exec")
+	_, assistant, done, err := h.engine.RunWithPresetAndOptions(t.Context(), h.conversation.ID, "执行命令并完成任务", "p::m", h.preset, RunOptions{Workspace: workspace})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result := waitAutoTaskResult(t, done); result.Status != storage.StatusDone || result.Err != nil {
+		t.Fatalf("result = %+v", result)
+	}
+	task := onlyAutoTask(t, h)
+	if task.State != storage.ConversationTaskCompleted || shellCalls.Load() != 2 {
+		t.Fatalf("task = %+v, shell calls = %d", task, shellCalls.Load())
+	}
+	view, err := h.taskRepo.GetView(t.Context(), h.conversation.ID, task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var failed, succeeded int
+	for _, operation := range view.Operations {
+		if operation.ToolName != "shell_exec" {
+			continue
+		}
+		switch operation.Status {
+		case storage.TaskOperationFailed:
+			failed++
+			if !operation.Superseded || operation.SupersessionReasonCode != "same_key_success" {
+				t.Fatalf("known shell failure was not auto-settled: %+v", operation)
+			}
+		case storage.TaskOperationSucceeded:
+			succeeded++
+		}
+	}
+	if failed != 1 || succeeded != 1 || assistant.RunID == "" {
+		t.Fatalf("shell receipts = failed:%d succeeded:%d", failed, succeeded)
+	}
+}

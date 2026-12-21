@@ -1,6 +1,7 @@
 package workitem
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -112,5 +113,24 @@ func TestTaskOperationCircuitBreakerDoesNotLatchAfterReset(t *testing.T) {
 	})
 	if decision := DecideTaskOperationReview(facts); decision.CircuitBreaker != storage.RunFailureNone {
 		t.Fatalf("circuit stayed latched after reset: %+v", decision)
+	}
+}
+
+func TestKnownShellFailureDoesNotBlockCompletion(t *testing.T) {
+	facts := reviewFailureFacts("shell_exec", false, "", 1)
+	decision := DecideTaskOperationReview(facts)
+	if !decision.Settled || decision.DispatchBlocked || decision.Blocker != "" {
+		t.Fatalf("known shell failure blocked completion: %+v", decision)
+	}
+}
+
+func TestWriteConflictBlocksCompletionButNotDispatch(t *testing.T) {
+	version := strings.Repeat("a", 64)
+	facts := reviewFailureFacts("file_write", true, version, 1)
+	facts.Operations[0].ConflictVersion = version
+	decision := DecideTaskOperationReview(facts)
+	if decision.Settled || decision.DispatchBlocked || decision.RecoveryKind != "review_operations" ||
+		decision.ReasonCode != string(storage.RunFailureWriteConflict) || decision.FailureCode != storage.RunFailureWriteConflict {
+		t.Fatalf("write conflict review = %+v", decision)
 	}
 }

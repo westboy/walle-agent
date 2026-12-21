@@ -67,3 +67,35 @@ func TestRetryFinalizationRejectsChangedExecutionIntent(t *testing.T) {
 		t.Fatalf("retried run = %+v, %v", run, err)
 	}
 }
+
+func TestRetryFinalizationComparesProgressTail(t *testing.T) {
+	ctx := context.Background()
+	f := newMessageProgressFixture(t)
+	input := FinishRunInput{
+		RunID: f.owner.RunID, ConversationID: f.owner.ConversationID, AssistantMessageID: f.owner.MessageID,
+		MessageStatus: StatusError, FailurePhase: "run_error", FailureCode: string(RunFailureInternal), StopReason: RunStopTemporaryFailure,
+		ProgressTail: &ProgressTextInput{PartID: "terminal-tail", Text: "保存的终态尾部"},
+	}
+	if err := f.runs.SaveFinalization(ctx, input); err != nil {
+		t.Fatal(err)
+	}
+	changed := input
+	changed.ProgressTail = &ProgressTextInput{PartID: "terminal-tail", Text: "不同的终态尾部"}
+	if _, err := f.runs.RetryFinalization(ctx, f.owner.ConversationID, f.owner.RunID, &changed); !errors.Is(err, ErrFinalizationConflict) {
+		t.Fatalf("changed tail error = %v", err)
+	}
+	stored, err := f.runs.GetFinalization(ctx, f.owner.ConversationID, f.owner.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.Input.ProgressTail == nil || stored.Input.ProgressTail.Text != input.ProgressTail.Text {
+		t.Fatalf("stored tail changed: %+v", stored.Input.ProgressTail)
+	}
+	if _, err := f.runs.RetryFinalization(ctx, f.owner.ConversationID, f.owner.RunID, &input); err != nil {
+		t.Fatal(err)
+	}
+	snapshot := f.snapshot(t)
+	if !snapshot.Finalized || len(snapshot.Parts) != 1 || snapshot.Parts[0].Text != input.ProgressTail.Text || !snapshot.Parts[0].Sealed {
+		t.Fatalf("retried tail = %+v", snapshot)
+	}
+}

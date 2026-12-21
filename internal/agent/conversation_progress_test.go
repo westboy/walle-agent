@@ -191,6 +191,25 @@ func (m *generatedProgressModel) Stream(context.Context, []*schema.Message, ...m
 	return nil, errors.New("expected Generate in the nonstreaming Runner")
 }
 
+type largeTextProgressModel struct {
+	calls int
+	text  string
+}
+
+func (m *largeTextProgressModel) WithTools([]*schema.ToolInfo) (model.ToolCallingChatModel, error) {
+	return m, nil
+}
+
+func (m *largeTextProgressModel) Generate(context.Context, []*schema.Message, ...model.Option) (*schema.Message, error) {
+	m.calls++
+	return schema.AssistantMessage(m.text, nil), nil
+}
+
+func (m *largeTextProgressModel) Stream(context.Context, []*schema.Message, ...model.Option) (*schema.StreamReader[*schema.Message], error) {
+	m.calls++
+	return schema.StreamReaderFromArray([]*schema.Message{schema.AssistantMessage(m.text, nil)}), nil
+}
+
 func TestConversationProgressSeparatesReusedUpstreamMessageIDsAcrossSegments(t *testing.T) {
 	fixture := newProgressTestFixture(t, &progressScriptModel{})
 	ctx, stop := context.WithCancelCause(t.Context())
@@ -220,7 +239,10 @@ func TestConversationProgressSeparatesReusedUpstreamMessageIDsAcrossSegments(t *
 	if err := progress.completeAssistant(withRunSegment(ctx, "segment-2"), second); err != nil {
 		t.Fatal(err)
 	}
-	if err := progress.sealTerminal(); err != nil {
+	if err := fixture.engine.runRepo.Finish(ctx, storage.FinishRunInput{
+		RunID: owner.RunID, ConversationID: owner.ConversationID, AssistantMessageID: owner.MessageID,
+		MessageStatus: storage.StatusDone, ProgressTail: progress.terminalTail(),
+	}); err != nil {
 		t.Fatal(err)
 	}
 	snapshot, err := fixture.messages.GetMessageProgress(ctx, fixture.conversation.ID, prepared.Run.ID, prepared.AssistantMessage.ID)
@@ -598,5 +620,334 @@ func TestConversationProgressFlushesWhileProviderStreamIsBlocked(t *testing.T) {
 		case <-ctx.Done():
 			t.Fatal(fmt.Errorf("no periodic commit arrived for a blocked stream: %w", ctx.Err()))
 		}
+	}
+}
+
+func TestConversationProgressDegradesLiveTextAndRetriesBoundary(t *testing.T) {
+	fixture := newProgressTestFixture(t, &progressScriptModel{})
+	ctx, stop := context.WithCancelCause(t.Context())
+	defer stop(nil)
+	prepared, err := fixture.engine.runRepo.Prepare(ctx, storage.PrepareRunInput{
+		ConversationID: fixture.conversation.ID, Content: "实时正文降级", ProgressVersion: storage.ProgressVersionOrdered,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner := storage.ProgressOwner{ConversationID: fixture.conversation.ID, RunID: prepared.Run.ID, MessageID: prepared.AssistantMessage.ID}
+	progress := newConversationProgress(fixture.messages, owner, ctx, func(events.ConversationProgressChangedPayload) {}, stop)
+	displayFailures := 0
+	progress.onDisplayFailure = func(error) { displayFailures++ }
+	if _, err := fixture.db.SQL.Exec(`CREATE TRIGGER reject_live_text BEFORE INSERT ON message_progress_parts WHEN NEW.kind = 'text'
+		BEGIN SELECT RAISE(ABORT, 'injected live text failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	turn := progress.turn("model-output")
+	if err := progress.flushLocked(turn, "hello", false); err != nil {
+		t.Fatalf("live text failure aborted execution: %v", err)
+	}
+	if !turn.degraded || progress.failure() != nil || displayFailures != 1 {
+		t.Fatalf("live text policy = degraded %v, fatal %v, warnings %d", turn.degraded, progress.failure(), displayFailures)
+	}
+	if err := progress.flushLocked(turn, "hello again", false); err != nil || displayFailures != 1 {
+		t.Fatalf("degraded text kept retrying or failed: %v, warnings %d", err, displayFailures)
+	}
+	if _, err := fixture.db.SQL.Exec(`DROP TRIGGER reject_live_text`); err != nil {
+		t.Fatal(err)
+	}
+	if err := progress.flushLocked(turn, "hello again", true); err != nil {
+		t.Fatalf("boundary retry failed: %v", err)
+	}
+	if turn.degraded || turn.committed != int64(len("hello again")) {
+		t.Fatalf("boundary retry state = %+v", turn)
+	}
+	if err := fixture.engine.runRepo.Finish(ctx, storage.FinishRunInput{
+		RunID: owner.RunID, ConversationID: owner.ConversationID, AssistantMessageID: owner.MessageID, MessageStatus: storage.StatusDone,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := fixture.messages.GetMessageProgress(ctx, owner.ConversationID, owner.RunID, owner.MessageID)
+	if err != nil || !snapshot.Finalized || len(snapshot.Parts) != 1 || snapshot.Parts[0].Text != "hello again" {
+		t.Fatalf("retried text snapshot = %+v, %v", snapshot, err)
+	}
+}
+
+func TestConversationProgressDegradesThinkingWithoutLosingText(t *testing.T) {
+	fixture := newProgressTestFixture(t, &progressScriptModel{})
+	ctx, stop := context.WithCancelCause(t.Context())
+	defer stop(nil)
+	prepared, err := fixture.engine.runRepo.Prepare(ctx, storage.PrepareRunInput{
+		ConversationID: fixture.conversation.ID, Content: "思考展示降级", ProgressVersion: storage.ProgressVersionOrdered,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner := storage.ProgressOwner{ConversationID: fixture.conversation.ID, RunID: prepared.Run.ID, MessageID: prepared.AssistantMessage.ID}
+	progress := newConversationProgress(fixture.messages, owner, ctx, func(events.ConversationProgressChangedPayload) {}, stop)
+	if _, err := fixture.db.SQL.Exec(`CREATE TRIGGER reject_thinking_text BEFORE INSERT ON message_parts WHEN NEW.type = 'thinking'
+		BEGIN SELECT RAISE(ABORT, 'injected thinking failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	message := schema.AssistantMessage("正文继续。", nil)
+	adk.EnsureMessageID(message)
+	segmentID := "segment-thinking"
+	modelID := progress.identities.outputID(segmentID, adk.GetMessageID(message))
+	if err := progress.thinking(modelID, strings.Repeat("r", progressFlushBytes)); err != nil {
+		t.Fatalf("thinking display failure aborted execution: %v", err)
+	}
+	if _, err := progress.delta(modelID, message.Content); err != nil {
+		t.Fatal(err)
+	}
+	if err := progress.completeAssistant(withRunSegment(ctx, segmentID), message); err != nil {
+		t.Fatalf("degraded thinking blocked assistant completion: %v", err)
+	}
+	if err := fixture.engine.runRepo.Finish(ctx, storage.FinishRunInput{
+		RunID: owner.RunID, ConversationID: owner.ConversationID, AssistantMessageID: owner.MessageID,
+		MessageStatus: storage.StatusDone, ProgressTail: progress.terminalTail(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := fixture.messages.GetMessageProgress(ctx, owner.ConversationID, owner.RunID, owner.MessageID)
+	if err != nil || !snapshot.Finalized || len(snapshot.Parts) != 1 || snapshot.Parts[0].Text != message.Content || snapshot.Parts[0].Thinking != "" {
+		t.Fatalf("thinking degradation damaged text: %+v, %v", snapshot, err)
+	}
+}
+
+func TestConversationProgressDelayedStructuralConflictIsFatalWithoutCancelling(t *testing.T) {
+	fixture := newProgressTestFixture(t, &progressScriptModel{})
+	ctx, stop := context.WithCancelCause(t.Context())
+	defer stop(nil)
+	prepared, err := fixture.engine.runRepo.Prepare(ctx, storage.PrepareRunInput{
+		ConversationID: fixture.conversation.ID, Content: "延迟展示冲突", ProgressVersion: storage.ProgressVersionOrdered,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner := storage.ProgressOwner{ConversationID: fixture.conversation.ID, RunID: prepared.Run.ID, MessageID: prepared.AssistantMessage.ID}
+	progress := newConversationProgress(fixture.messages, owner, ctx, func(events.ConversationProgressChangedPayload) {}, stop)
+	if _, err := fixture.messages.RegisterProgressBatch(ctx, owner, storage.RegisterProgressBatchInput{BatchID: "conflict-batch",
+		Calls: []storage.ProgressCallInput{{ID: "conflict-call", Name: "file_write"}}}); err != nil {
+		t.Fatal(err)
+	}
+	work := storage.NewWorkItemRepo(fixture.db, testTaskPolicy())
+	operation, err := work.BeginOperation(ctx, storage.TaskOperationInput{ConversationID: owner.ConversationID, RunID: owner.RunID,
+		OperationKey: "delayed-display-conflict", ToolName: "file_write", ToolIdentity: "builtin:file_write"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fixture.messages.UpdateProgressCall(ctx, owner, storage.ProgressCallUpdate{BatchID: "conflict-batch",
+		CallID: "conflict-call", State: storage.ProgressCallRunning, OperationID: operation.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if err := work.FinishOperation(ctx, storage.FinishTaskOperationInput{ConversationID: owner.ConversationID, RunID: owner.RunID,
+		OperationID: operation.ID, AttemptID: operation.AttemptID, Status: storage.TaskOperationSucceeded, Evidence: "业务已完成"}); err != nil {
+		t.Fatal(err)
+	}
+	err = progress.UpdateCall(storage.ProgressCallUpdate{BatchID: "conflict-batch", CallID: "conflict-call",
+		State: storage.ProgressCallNotExecuted, Reason: storage.ProgressReasonNotStarted, OperationID: operation.ID})
+	if !errors.Is(err, tools.ErrConversationProgress) || !errors.Is(err, storage.ErrProgressConflict) {
+		t.Fatalf("delayed structural conflict = %v", err)
+	}
+	if cause := context.Cause(ctx); cause != nil {
+		t.Fatalf("delayed conflict cancelled the context before guard completion: %v", cause)
+	}
+	if fatal := progress.failure(); !errors.Is(fatal, storage.ErrProgressConflict) {
+		t.Fatalf("fatal progress state = %v", fatal)
+	}
+}
+
+func TestConversationProgressFatalStateAllowsTrustedTerminalReconciliation(t *testing.T) {
+	fixture := newProgressTestFixture(t, &progressScriptModel{})
+	finishCtx := t.Context()
+	runCtx, stop := context.WithCancelCause(finishCtx)
+	defer stop(nil)
+	prepared, err := fixture.engine.runRepo.Prepare(runCtx, storage.PrepareRunInput{
+		ConversationID: fixture.conversation.ID, Content: "终态展示对账", ProgressVersion: storage.ProgressVersionOrdered,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner := storage.ProgressOwner{ConversationID: fixture.conversation.ID, RunID: prepared.Run.ID, MessageID: prepared.AssistantMessage.ID}
+	progress := newConversationProgress(fixture.messages, owner, finishCtx, func(events.ConversationProgressChangedPayload) {}, stop)
+	if _, err := fixture.messages.RegisterProgressBatch(finishCtx, owner, storage.RegisterProgressBatchInput{BatchID: "reconcile-batch",
+		Calls: []storage.ProgressCallInput{{ID: "reconcile-call", Name: "file_write"}}}); err != nil {
+		t.Fatal(err)
+	}
+	work := storage.NewWorkItemRepo(fixture.db, testTaskPolicy())
+	operation, err := work.BeginOperation(finishCtx, storage.TaskOperationInput{ConversationID: owner.ConversationID, RunID: owner.RunID,
+		OperationKey: "terminal-display-reconcile", ToolName: "file_write", ToolIdentity: "builtin:file_write"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := work.FinishOperation(finishCtx, storage.FinishTaskOperationInput{ConversationID: owner.ConversationID, RunID: owner.RunID,
+		OperationID: operation.ID, AttemptID: operation.AttemptID, Status: storage.TaskOperationFailed, NotStarted: true, Evidence: "未启动"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := progress.UpdateCall(storage.ProgressCallUpdate{BatchID: "reconcile-batch", CallID: "reconcile-call",
+		State: storage.ProgressCallSucceeded}); !errors.Is(err, tools.ErrConversationProgress) || !errors.Is(err, storage.ErrProgressConflict) {
+		t.Fatalf("fatal transition = %v", err)
+	}
+	if cause := context.Cause(runCtx); cause != nil {
+		t.Fatalf("delayed conflict cancelled execution before reconciliation: %v", cause)
+	}
+	if err := progress.UpdateCall(storage.ProgressCallUpdate{BatchID: "reconcile-batch", CallID: "reconcile-call",
+		State: storage.ProgressCallNotExecuted, Reason: storage.ProgressReasonNotStarted, OperationID: operation.ID}); err != nil {
+		t.Fatalf("trusted terminal reconciliation = %v", err)
+	}
+	snapshot, err := fixture.messages.GetMessageProgress(finishCtx, owner.ConversationID, owner.RunID, owner.MessageID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	call := snapshot.Parts[0].Calls[0]
+	if call.State != storage.ProgressCallNotExecuted || call.Reason != storage.ProgressReasonNotStarted || call.OperationID != operation.ID {
+		t.Fatalf("reconciled call = %+v", call)
+	}
+	if fatal := progress.failure(); !errors.Is(fatal, storage.ErrProgressConflict) {
+		t.Fatalf("reconciliation cleared fatal progress state: %v", fatal)
+	}
+}
+
+func TestRunStreamDoesNotAbortOnDegradedProgress(t *testing.T) {
+	fixture := newProgressTestFixture(t, &progressScriptModel{})
+	ctx, stop := context.WithCancelCause(t.Context())
+	defer stop(nil)
+	prepared, err := fixture.engine.runRepo.Prepare(ctx, storage.PrepareRunInput{
+		ConversationID: fixture.conversation.ID, Content: "流式展示降级", ProgressVersion: storage.ProgressVersionOrdered,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner := storage.ProgressOwner{ConversationID: fixture.conversation.ID, RunID: prepared.Run.ID, MessageID: prepared.AssistantMessage.ID}
+	progress := newConversationProgress(fixture.messages, owner, ctx, func(events.ConversationProgressChangedPayload) {}, stop)
+	if _, err := fixture.db.SQL.Exec(`CREATE TRIGGER reject_stream_live_text BEFORE INSERT ON message_progress_parts WHEN NEW.kind = 'text'
+		BEGIN SELECT RAISE(ABORT, 'injected stream display failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	message := schema.AssistantMessage("继续输出。", nil)
+	adk.EnsureMessageID(message)
+	segmentID := "segment-stream-degraded"
+	modelID := progress.identities.outputID(segmentID, adk.GetMessageID(message))
+	turn := progress.turn(modelID)
+	turn.displayed.WriteString("已展示")
+	if err := progress.flushLocked(turn, turn.displayed.String(), false); err != nil {
+		t.Fatal(err)
+	}
+	if !turn.degraded || progress.failure() != nil {
+		t.Fatalf("stream setup did not degrade display: turn=%+v fatal=%v", turn, progress.failure())
+	}
+	if _, err := fixture.db.SQL.Exec(`DROP TRIGGER reject_stream_live_text`); err != nil {
+		t.Fatal(err)
+	}
+	stream := newRunStream(runStreamConfig{
+		ctx: ctx, progress: progress, identities: progress.identities,
+		emit: func(events.EventType, any) {},
+		emitDelta: func(id string, _ schema.RoleType, text string) error {
+			if id != modelID {
+				t.Fatalf("stream output identity = %q, want %q", id, modelID)
+			}
+			_, err := progress.delta(id, text)
+			return err
+		},
+		appendPart: func(*storage.MessagePart) error { return nil },
+		fail: func(code, at string, err error) RunResult {
+			t.Fatalf("degraded display reached terminal failure: %s %s %v", code, at, err)
+			return RunResult{}
+		},
+		cancelRun: func() RunResult {
+			t.Fatal("degraded display cancelled the run")
+			return RunResult{}
+		},
+	})
+	stream.beginSegment(segmentID)
+	attempt := stream.consumeAttempt(&singleErrorEventIterator{event: &adk.AgentEvent{Output: &adk.AgentOutput{
+		MessageOutput: &adk.MessageVariant{Message: message, Role: schema.Assistant},
+	}}})
+	if attempt.Status != storage.StatusDone || attempt.Err != nil || progress.failure() != nil {
+		t.Fatalf("degraded display interrupted stream: attempt=%+v fatal=%v", attempt, progress.failure())
+	}
+	if !turn.degraded || turn.displayed.String() != "已展示继续输出。" || turn.committed != 0 {
+		t.Fatalf("degraded stream state = %+v", turn)
+	}
+}
+
+func TestConversationProgressSegmentCommitFailureRemainsFatal(t *testing.T) {
+	fixture := newProgressTestFixture(t, &progressScriptModel{})
+	ctx, stop := context.WithCancelCause(t.Context())
+	defer stop(nil)
+	prepared, err := fixture.engine.runRepo.Prepare(ctx, storage.PrepareRunInput{
+		ConversationID: fixture.conversation.ID, Content: "段边界失败", ProgressVersion: storage.ProgressVersionOrdered,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner := storage.ProgressOwner{ConversationID: fixture.conversation.ID, RunID: prepared.Run.ID, MessageID: prepared.AssistantMessage.ID}
+	progress := newConversationProgress(fixture.messages, owner, ctx, func(events.ConversationProgressChangedPayload) {}, stop)
+	if _, err := fixture.db.SQL.Exec(`CREATE TRIGGER reject_segment_text BEFORE INSERT ON message_progress_parts WHEN NEW.kind = 'text'
+		BEGIN SELECT RAISE(ABORT, 'injected segment failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	message := schema.AssistantMessage("段尾。", nil)
+	adk.EnsureMessageID(message)
+	segmentID := "segment-boundary"
+	ctx = withRunSegment(ctx, segmentID)
+	modelID := progress.identities.outputID(segmentID, adk.GetMessageID(message))
+	if _, err := progress.delta(modelID, message.Content); err != nil {
+		t.Fatal(err)
+	}
+	if err := progress.completeAssistant(ctx, message); err != nil {
+		t.Fatal(err)
+	}
+	if err := progress.commitSegment(); !errors.Is(err, tools.ErrConversationProgress) {
+		t.Fatalf("segment commit error = %v", err)
+	}
+	if cause := context.Cause(ctx); !errors.Is(cause, tools.ErrConversationProgress) {
+		t.Fatalf("segment failure did not cancel execution: %v", cause)
+	}
+}
+
+func TestConversationProgressTerminalFailureRetriesWithoutRerunningModel(t *testing.T) {
+	text := strings.Repeat("x", progressFlushBytes+128)
+	model := &largeTextProgressModel{text: text}
+	fixture := newProgressTestFixture(t, model)
+	if _, err := fixture.db.SQL.Exec(`CREATE TRIGGER reject_terminal_text BEFORE INSERT ON message_progress_parts WHEN NEW.kind = 'text'
+		BEGIN SELECT RAISE(ABORT, 'injected terminal text failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	_, assistant, done, err := fixture.engine.Run(ctx, fixture.conversation.ID, "终态重试", MakeModelRef("p", "m"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case outcome := <-done:
+		if outcome.Status != storage.StatusError || outcome.FailureCode != storage.RunFailureTerminalPersistence {
+			t.Fatalf("terminal outcome = %+v", outcome)
+		}
+	case <-ctx.Done():
+		t.Fatal("run did not reach terminal persistence failure")
+	}
+	if model.calls != 1 || fixture.invocations.Load() != 0 {
+		t.Fatalf("terminal retry reran execution: model %d, tools %d", model.calls, fixture.invocations.Load())
+	}
+	finalization, err := fixture.engine.runRepo.GetFinalization(ctx, fixture.conversation.ID, assistant.RunID)
+	if err != nil || finalization.Input.ProgressTail == nil || finalization.Input.ProgressTail.Text != text {
+		t.Fatalf("durable terminal tail = %+v, %v", finalization, err)
+	}
+	if _, err := fixture.db.SQL.Exec(`DROP TRIGGER reject_terminal_text`); err != nil {
+		t.Fatal(err)
+	}
+	retried, err := fixture.engine.runRepo.RetryFinalization(ctx, fixture.conversation.ID, assistant.RunID, nil)
+	if err != nil || !retried {
+		t.Fatalf("terminal retry = %v, %v", retried, err)
+	}
+	snapshot, err := fixture.messages.GetMessageProgress(ctx, fixture.conversation.ID, assistant.RunID, assistant.ID)
+	if err != nil || !snapshot.Finalized || len(snapshot.Parts) != 1 || snapshot.Parts[0].Text != text {
+		t.Fatalf("retried terminal snapshot = %+v, %v", snapshot, err)
+	}
+	if _, err := fixture.engine.runRepo.GetFinalization(ctx, fixture.conversation.ID, assistant.RunID); !errors.Is(err, storage.ErrNotFound) {
+		t.Fatalf("completed retry retained intent: %v", err)
+	}
+	if model.calls != 1 {
+		t.Fatalf("terminal synchronization reran model %d times", model.calls)
 	}
 }

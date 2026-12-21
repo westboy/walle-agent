@@ -143,10 +143,6 @@ func prepareTaskContinuation(ctx context.Context, tx *sql.Tx, run *Run, input *T
 		if blocked {
 			return task, ErrTaskNeedsReview
 		}
-	} else if conflict, err := taskHasWriteConflict(ctx, tx, task.ID); err != nil {
-		return nil, err
-	} else if conflict {
-		return task, ErrTaskNeedsReview
 	}
 	if task.Source != ConversationTaskSourceChat && task.Source != ConversationTaskSourceLegacy ||
 		task.State != ConversationTaskReady && task.State != ConversationTaskNeedsReview ||

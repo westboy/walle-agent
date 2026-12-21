@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"walle-agent/internal/eventbus"
+	"walle-agent/internal/events"
 	"walle-agent/internal/provider"
 	"walle-agent/internal/storage"
 	"walle-agent/internal/tools"
@@ -65,9 +67,12 @@ func (m *contextScript) Stream(_ context.Context, in []*schema.Message, opts ...
 	return schema.StreamReaderFromArray([]*schema.Message{reply}), nil
 }
 
-func runContextScript(t *testing.T, m *contextScript, history int, resultSize int, enabled bool) (RunResult, *goalTokenBudget) {
+func runContextScript(t *testing.T, m *contextScript, history int, resultSize int, enabled bool, configure ...func(*eventbus.Bus)) (RunResult, *goalTokenBudget) {
 	t.Helper()
 	bus, db := newTestEnv(t)
+	for _, apply := range configure {
+		apply(bus)
+	}
 	ctx := t.Context()
 	repo := storage.NewProviderRepo(db)
 	metadata, _ := json.Marshal([]provider.ModelMeta{{ID: "local", ContextWindow: 4096}})
@@ -128,6 +133,75 @@ func TestGoalContextAfterThirtyTools(t *testing.T) {
 	result, _ := runContextScript(t, m, 0, 900, true)
 	if result.Status != storage.StatusDone || m.executions != 30 || m.calls != 31 {
 		t.Fatalf("calls=%d executions=%d err=%v", m.calls, m.executions, result.Err)
+	}
+}
+
+func TestGoalContextCompressionStatusOnlyForHistorySummary(t *testing.T) {
+	cases := []struct {
+		name                    string
+		history, rounds, result int
+		enabled                 bool
+		wantStatuses            int
+	}{
+		{name: "history summary", history: 7, enabled: true, wantStatuses: 1},
+		{name: "tool result reduction", rounds: 1, result: 10000, enabled: true},
+		{name: "below threshold", enabled: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			eventCh := make(chan events.StreamEvent, 128)
+			m := &contextScript{t: t, rounds: tc.rounds}
+			result, _ := runContextScript(t, m, tc.history, tc.result, tc.enabled, func(bus *eventbus.Bus) {
+				ch, unsubscribe := bus.Subscribe("chat:event")
+				t.Cleanup(unsubscribe)
+				go func() {
+					for payload := range ch {
+						if ev, ok := payload.(events.StreamEvent); ok {
+							eventCh <- ev
+						}
+					}
+				}()
+			})
+			if result.Status != storage.StatusDone {
+				t.Fatalf("run failed: %+v", result)
+			}
+			var statuses []events.StreamEvent
+			var terminal events.StreamEvent
+			deadline := time.After(5 * time.Second)
+		collect:
+			for {
+				select {
+				case ev := <-eventCh:
+					if ev.Type == events.EventContextCompressionStatus {
+						statuses = append(statuses, ev)
+					}
+					if ev.Type == events.EventDone {
+						terminal = ev
+						break collect
+					}
+				case <-deadline:
+					t.Fatal("run did not emit its terminal event")
+				}
+			}
+			if len(statuses) != tc.wantStatuses {
+				t.Fatalf("compression statuses=%d, want %d", len(statuses), tc.wantStatuses)
+			}
+			if len(statuses) == 0 {
+				return
+			}
+			status := statuses[0]
+			payload, ok := status.Payload.(events.ContextCompressionStatusPayload)
+			if !ok || payload.Status != "running" {
+				t.Fatalf("unexpected compression payload: %#v", status.Payload)
+			}
+			if status.ConversationID == "" || status.MessageID == "" || status.RunID == "" ||
+				status.ConversationID != terminal.ConversationID || status.MessageID != terminal.MessageID || status.RunID != terminal.RunID {
+				t.Fatalf("compression status lost its run identity: %+v", status)
+			}
+			if status.Seq <= 0 || status.Seq >= terminal.Seq || !status.OmitDiagnostics {
+				t.Fatalf("compression status must be ordered and excluded from diagnostics: %+v", status)
+			}
+		})
 	}
 }
 

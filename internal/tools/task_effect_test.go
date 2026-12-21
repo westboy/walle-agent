@@ -2,6 +2,7 @@ package tools
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"runtime"
@@ -118,6 +119,57 @@ func TestOrdinaryErrorDoesNotPersistRejectedReceipt(t *testing.T) {
 	}
 	if journal.result.NotStarted {
 		t.Fatal("ordinary error persisted as retryable rejection")
+	}
+}
+
+func TestNotStartedErrorPersistsRetryableReceipt(t *testing.T) {
+	journal := &effectTestJournal{}
+	cause := errors.New("injected pre-write I/O failure")
+	testTool, err := utils.InferTool("sample_effect", "test trusted not-started receipt", func(ctx context.Context, _ struct{}) (string, error) {
+		ReportToolNotStarted(ctx, EffectEvidence{Summary: "写入未启动"})
+		return "", fmt.Errorf("%w: %w", ErrToolNotStarted, cause)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := WithRunContext(context.Background(), &RunContext{ConversationID: "conversation", RunID: "run", OperationJournal: journal})
+	postHooks := 0
+	guard := &GuardedTool{
+		Entry: Entry{Name: "sample_effect", Identity: "builtin:sample_effect", Effect: EffectReported, Tool: testTool},
+		postHook: func(context.Context, string, json.RawMessage, string, error) error {
+			postHooks++
+			return nil
+		},
+	}
+	out, err := guard.InvokableRun(ctx, `{}`)
+	if err != nil || !strings.Contains(out, "工具调用失败") || !strings.Contains(out, cause.Error()) {
+		t.Fatalf("not-started result = %q, %v", out, err)
+	}
+	if journal.result.Status != storage.TaskOperationFailed || !journal.result.NotStarted {
+		t.Fatalf("not-started receipt = %+v", journal.result)
+	}
+	if postHooks != 0 {
+		t.Fatalf("post hooks ran after a trusted not-started result: %d", postHooks)
+	}
+}
+
+func TestFileWriteUnknownErrorStopsRun(t *testing.T) {
+	journal := &effectTestJournal{}
+	cause := errors.New("injected write failure")
+	testTool, err := utils.InferTool("file_write", "test unknown file write boundary", func(ctx context.Context, _ struct{}) (string, error) {
+		ReportToolEffect(ctx, storage.TaskOperationUnknown, EffectEvidence{Summary: "写入结果待核验"})
+		return "", cause
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := WithRunContext(context.Background(), &RunContext{ConversationID: "conversation", RunID: "run", OperationJournal: journal})
+	_, err = ExecuteGuarded(ctx, Entry{Name: "file_write", Identity: "builtin:file_write", Risk: RiskLow, Effect: EffectReported, Tool: testTool}, `{"path":"x"}`, nil)
+	if !errors.Is(err, ErrOperationOutcome) || !errors.Is(err, cause) {
+		t.Fatalf("unknown write error = %v, want ErrOperationOutcome with cause", err)
+	}
+	if journal.result.Status != storage.TaskOperationUnknown || journal.result.NotStarted {
+		t.Fatalf("unknown write receipt = %+v", journal.result)
 	}
 }
 
@@ -285,5 +337,40 @@ func TestJournaledFailureIncludesCorrectionNotice(t *testing.T) {
 	}
 	if journal.result.Status != storage.TaskOperationFailed {
 		t.Fatalf("journal result = %+v", journal.result)
+	}
+}
+
+func TestOpaqueNotStartedRequiresTrustedReceipt(t *testing.T) {
+	journal := &effectTestJournal{}
+	implementation, err := utils.InferTool("opaque", "opaque missing receipt fixture", func(context.Context, struct{}) (string, error) {
+		return "", ErrToolNotStarted
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := WithRunContext(context.Background(), &RunContext{ConversationID: "c", RunID: "r", OperationJournal: journal})
+	guard := &GuardedTool{Entry: Entry{Name: "opaque", Tool: implementation, Effect: EffectOpaque}}
+	if _, err := guard.InvokableRun(ctx, `{}`); !errors.Is(err, ErrOperationEvidence) {
+		t.Fatalf("missing not-started receipt error = %v", err)
+	}
+}
+
+func TestOpaqueNotStartedReturnsModelResultWithTrustedReceipt(t *testing.T) {
+	journal := &effectTestJournal{}
+	implementation, err := utils.InferTool("opaque", "opaque prestart fixture", func(ctx context.Context, _ struct{}) (string, error) {
+		ReportToolNotStarted(ctx, EffectEvidence{Summary: "进程未启动"})
+		return "", fmt.Errorf("%w: process missing", ErrToolNotStarted)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := WithRunContext(context.Background(), &RunContext{ConversationID: "c", RunID: "r", OperationJournal: journal})
+	guard := &GuardedTool{Entry: Entry{Name: "opaque", Tool: implementation, Effect: EffectOpaque}}
+	out, err := guard.InvokableRun(ctx, `{}`)
+	if err != nil || !strings.Contains(out, "工具调用失败") || !strings.Contains(out, "process missing") {
+		t.Fatalf("opaque not-started result = %q, %v", out, err)
+	}
+	if journal.result.Status != storage.TaskOperationFailed || !journal.result.NotStarted {
+		t.Fatalf("opaque not-started receipt = %+v", journal.result)
 	}
 }

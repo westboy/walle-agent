@@ -10,16 +10,36 @@ import (
 )
 
 type recordingProgressObserver struct {
-	updates []storage.ProgressCallUpdate
+	updates   []storage.ProgressCallUpdate
+	bindErr   error
+	updateErr error
+	failState string
 }
 
 func (o *recordingProgressObserver) BindCall(string, string) (ProgressCallIdentity, error) {
+	if o.bindErr != nil {
+		return ProgressCallIdentity{}, o.bindErr
+	}
 	return ProgressCallIdentity{BatchID: "batch", CallID: "call"}, nil
 }
 
 func (o *recordingProgressObserver) UpdateCall(update storage.ProgressCallUpdate) error {
 	o.updates = append(o.updates, update)
+	if o.updateErr != nil && (o.failState == "" || o.failState == update.State) {
+		return o.updateErr
+	}
 	return nil
+}
+
+func TestWithoutToolCallProgressSkipsParentDisplayIdentity(t *testing.T) {
+	observer := &recordingProgressObserver{bindErr: errors.New("inner tool must not bind parent display")}
+	rc := &RunContext{Progress: observer}
+	ctx := WithRunContext(context.Background(), rc)
+	ctx = WithoutToolCallProgress(ctx)
+	_, progress, err := attachToolCallProgress(ctx, rc, Entry{Name: "file_read"})
+	if err != nil || progress != nil || progressCallFrom(ctx) != nil || len(observer.updates) != 0 {
+		t.Fatalf("inner tool borrowed parent progress: progress=%+v err=%v updates=%+v", progress, err, observer.updates)
+	}
 }
 
 func TestToolCallProgressEvidenceFailureIsRunFailure(t *testing.T) {

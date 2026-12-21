@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -126,6 +127,176 @@ func TestTaskToolPropagatesChildRunFailure(t *testing.T) {
 	})
 	if _, err := taskTool.InvokableRun(ctx, `{"brief":"fail child"}`); err == nil || !strings.Contains(err.Error(), "child model failed") {
 		t.Fatalf("child failure was not propagated: %v", err)
+	}
+}
+
+func TestSubagentDisplayDegradationDoesNotFailParentTask(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		trigger string
+	}{
+		{name: "thinking", trigger: `CREATE TRIGGER reject_child_thinking BEFORE INSERT ON message_parts
+			WHEN NEW.type = 'thinking' AND NEW.progress_part_id IS NOT NULL AND NEW.message_id IN (SELECT m.id FROM messages m JOIN conversations c ON c.id = m.conversation_id WHERE c.archived = 1)
+			BEGIN SELECT RAISE(ABORT, 'injected child thinking display failure'); END`},
+		{name: "call", trigger: `CREATE TRIGGER reject_child_call BEFORE UPDATE OF state ON message_progress_calls
+			WHEN NEW.state = 'succeeded' AND NEW.batch_id IN (SELECT p.id FROM message_progress_parts p JOIN messages m ON m.id = p.message_id
+				JOIN conversations c ON c.id = m.conversation_id WHERE c.archived = 1)
+			BEGIN SELECT RAISE(ABORT, 'injected child call display failure'); END`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bus, db := newTestEnv(t)
+			convRepo := storage.NewConversationRepo(db)
+			msgRepo := storage.NewMessageRepo(db)
+			runRepo := storage.NewRunRepo(db, testTaskPolicy())
+			registry := tools.NewRegistry()
+			invocations := new(atomic.Int32)
+			for _, name := range []string{"file_read", "file_write", "shell_exec"} {
+				implementation, err := utils.InferTool(name, name, func(_ context.Context, in struct {
+					Text string `json:"text"`
+				}) (string, error) {
+					if name == "file_read" {
+						invocations.Add(1)
+					}
+					return in.Text, nil
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				entry := tools.Entry{Name: name, Tool: implementation, Risk: tools.RiskLow, Effect: tools.EffectNone}
+				if name != "file_read" {
+					entry.Risk, entry.Effect = tools.RiskHigh, tools.EffectReported
+				}
+				if err := registry.Register(entry); err != nil {
+					t.Fatal(err)
+				}
+			}
+			childModel := &autoTaskModel{script: func(_ context.Context, turn int) (*schema.Message, error) {
+				if turn == 1 {
+					return &schema.Message{Role: schema.Assistant, Content: "子任务执行中。", ReasoningContent: "子任务思考", ToolCalls: []schema.ToolCall{{
+						ID: "child-read", Type: "function", Function: schema.FunctionCall{Name: "file_read", Arguments: `{"text":"child"}`},
+					}}}, nil
+				}
+				return schema.AssistantMessage("子任务展示降级但业务完成。", nil), nil
+			}}
+			engine := NewEngine(EngineDeps{Bus: bus, ConvRepo: convRepo, MsgRepo: msgRepo, RunRepo: runRepo,
+				ToolReg: registry, Approval: tools.NewApprovalManager(bus), EnableConversationProgress: true,
+				ModelFactory: func(string, string) (model.ToolCallingChatModel, error) { return childModel, nil }})
+			spawner := NewSubagentSpawner(engine, convRepo, msgRepo, bus)
+			taskTool, err := spawner.TaskTool()
+			if err != nil {
+				t.Fatal(err)
+			}
+			parent := &storage.Conversation{Title: "parent", ModelID: MakeModelRef("p", "m")}
+			if err := convRepo.Create(t.Context(), parent); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.SQL.Exec(tc.trigger); err != nil {
+				t.Fatal(err)
+			}
+			ctx := tools.WithRunContext(t.Context(), &tools.RunContext{ConversationID: parent.ID, RunID: "parent-run", MessageID: "parent-message",
+				Workspace: t.TempDir(), WorkspaceBound: true, PermissionMode: tools.PermAuto})
+			summary, err := taskTool.InvokableRun(ctx, `{"brief":"验证子任务展示降级"}`)
+			if err != nil || !strings.Contains(summary, "子任务展示降级但业务完成") || invocations.Load() != 1 {
+				t.Fatalf("display degradation changed child result: summary=%q err=%v calls=%d", summary, err, invocations.Load())
+			}
+			var childID string
+			if err := db.SQL.QueryRowContext(t.Context(), `SELECT id FROM conversations WHERE archived = 1 ORDER BY created_at LIMIT 1`).Scan(&childID); err != nil {
+				t.Fatalf("child conversation was not created: %v", err)
+			}
+			child, err := convRepo.Get(t.Context(), childID)
+			if err != nil || !child.Archived {
+				t.Fatalf("child conversation = %+v, err=%v", child, err)
+			}
+			runs, err := runRepo.ListByConversation(t.Context(), child.ID)
+			if err != nil || len(runs) != 1 || runs[0].Status != storage.RunDone {
+				t.Fatalf("child run did not complete: runs=%+v err=%v", runs, err)
+			}
+			progress, err := msgRepo.GetMessageProgress(t.Context(), child.ID, runs[0].ID, runs[0].AssistantMessageID)
+			if err != nil || !progress.Finalized {
+				t.Fatalf("child progress was not finalized: progress=%+v err=%v", progress, err)
+			}
+			if tc.name == "thinking" {
+				for _, part := range progress.Parts {
+					if part.Thinking != "" {
+						t.Fatalf("thinking display failure was not exercised: %+v", part)
+					}
+				}
+			}
+			if tc.name == "call" {
+				for _, part := range progress.Parts {
+					for _, call := range part.Calls {
+						if call.State == storage.ProgressCallSucceeded {
+							t.Fatalf("call display failure was not exercised: %+v", call)
+						}
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestSubagentBatchProgressFailurePropagatesToParentTask(t *testing.T) {
+	bus, db := newTestEnv(t)
+	convRepo := storage.NewConversationRepo(db)
+	msgRepo := storage.NewMessageRepo(db)
+	runRepo := storage.NewRunRepo(db, testTaskPolicy())
+	registry := tools.NewRegistry()
+	invocations := new(atomic.Int32)
+	for _, name := range []string{"file_read", "file_write", "shell_exec"} {
+		implementation, err := utils.InferTool(name, name, func(_ context.Context, in struct {
+			Text string `json:"text"`
+		}) (string, error) {
+			invocations.Add(1)
+			return in.Text, nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		entry := tools.Entry{Name: name, Tool: implementation, Risk: tools.RiskLow, Effect: tools.EffectNone}
+		if name != "file_read" {
+			entry.Risk, entry.Effect = tools.RiskHigh, tools.EffectReported
+		}
+		if err := registry.Register(entry); err != nil {
+			t.Fatal(err)
+		}
+	}
+	childModel := &autoTaskModel{script: func(_ context.Context, turn int) (*schema.Message, error) {
+		if turn == 1 {
+			return schema.AssistantMessage("准备调用工具。", []schema.ToolCall{{ID: "child-read", Type: "function",
+				Function: schema.FunctionCall{Name: "file_read", Arguments: `{"text":"child"}`}}}), nil
+		}
+		return schema.AssistantMessage("不应到达", nil), nil
+	}}
+	engine := NewEngine(EngineDeps{Bus: bus, ConvRepo: convRepo, MsgRepo: msgRepo, RunRepo: runRepo,
+		ToolReg: registry, Approval: tools.NewApprovalManager(bus), EnableConversationProgress: true,
+		ModelFactory: func(string, string) (model.ToolCallingChatModel, error) { return childModel, nil }})
+	spawner := NewSubagentSpawner(engine, convRepo, msgRepo, bus)
+	taskTool, err := spawner.TaskTool()
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent := &storage.Conversation{Title: "parent", ModelID: MakeModelRef("p", "m")}
+	if err := convRepo.Create(t.Context(), parent); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.SQL.Exec(`CREATE TRIGGER reject_child_batch BEFORE INSERT ON message_progress_parts
+		WHEN NEW.kind = 'tool_batch' AND NEW.message_id IN (SELECT m.id FROM messages m JOIN conversations c ON c.id = m.conversation_id WHERE c.archived = 1)
+		BEGIN SELECT RAISE(ABORT, 'injected child batch failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	ctx := tools.WithRunContext(t.Context(), &tools.RunContext{ConversationID: parent.ID, RunID: "parent-run", MessageID: "parent-message",
+		Workspace: t.TempDir(), WorkspaceBound: true, PermissionMode: tools.PermAuto})
+	_, err = taskTool.InvokableRun(ctx, `{"brief":"验证子任务批次失败传播"}`)
+	if err == nil || !errors.Is(err, tools.ErrConversationProgress) || invocations.Load() != 0 {
+		t.Fatalf("child batch failure was swallowed or dispatched: err=%v calls=%d", err, invocations.Load())
+	}
+	var childID string
+	if err := db.SQL.QueryRowContext(t.Context(), `SELECT id FROM conversations WHERE archived = 1 ORDER BY created_at LIMIT 1`).Scan(&childID); err != nil {
+		t.Fatal(err)
+	}
+	runs, err := runRepo.ListByConversation(t.Context(), childID)
+	if err != nil || len(runs) != 1 || runs[0].Status != storage.RunFailed {
+		t.Fatalf("child fatal progress run = %+v, err=%v", runs, err)
 	}
 }
 

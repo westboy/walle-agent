@@ -34,6 +34,7 @@ type progressText struct {
 	committed int64
 	full      string
 	sealed    bool
+	degraded  bool
 }
 
 type progressThinking struct {
@@ -41,6 +42,7 @@ type progressThinking struct {
 	displayed strings.Builder
 	offset    int64
 	sealed    bool
+	degraded  bool
 }
 
 type requestedProgressCall struct {
@@ -55,27 +57,29 @@ type requestedProgressCall struct {
 // conversationProgress is the single writer for projection ordering and the admission map during one Run.
 type conversationProgress struct {
 	adk.BaseChatModelAgentMiddleware
-	mu            sync.Mutex
-	repo          *storage.MessageRepo
-	identities    *runIdentityRegistry
-	owner         storage.ProgressOwner
-	finish        context.Context
-	notify        func(events.ConversationProgressChangedPayload)
-	stop          context.CancelCauseFunc
-	allowed       map[string]bool
-	availability  *toolAvailability
-	texts         map[string]*progressText
-	active        *progressText
-	final         *progressText
-	timer         *time.Timer
-	timerGen      uint64
-	thinkings     map[string]*progressThinking
-	thinkingTimer *time.Timer
-	thinkingGen   uint64
-	calls         map[string]*requestedProgressCall
-	batchSize     int
-	err           error
-	closed        bool
+	mu               sync.Mutex
+	repo             *storage.MessageRepo
+	identities       *runIdentityRegistry
+	owner            storage.ProgressOwner
+	finish           context.Context
+	notify           func(events.ConversationProgressChangedPayload)
+	stop             context.CancelCauseFunc
+	allowed          map[string]bool
+	availability     *toolAvailability
+	texts            map[string]*progressText
+	active           *progressText
+	final            *progressText
+	timer            *time.Timer
+	timerGen         uint64
+	thinkings        map[string]*progressThinking
+	thinkingTimer    *time.Timer
+	thinkingGen      uint64
+	calls            map[string]*requestedProgressCall
+	batchSize        int
+	err              error
+	displayErr       error
+	onDisplayFailure func(error)
+	closed           bool
 }
 
 func newConversationProgress(repo *storage.MessageRepo, owner storage.ProgressOwner, finish context.Context, notify func(events.ConversationProgressChangedPayload), stop context.CancelCauseFunc) *conversationProgress {
@@ -96,11 +100,39 @@ func (p *conversationProgress) failure() error {
 }
 
 func (p *conversationProgress) recordErrorLocked(err error) error {
+	return p.recordFatalLocked(err, true)
+}
+
+func (p *conversationProgress) recordFatalLocked(err error, cancel bool) error {
 	if p.err == nil {
 		p.err = fmt.Errorf("%w: %w", tools.ErrConversationProgress, err)
-		p.stop(p.err)
+		if cancel {
+			p.stop(p.err)
+		}
 	}
 	return p.err
+}
+
+func (p *conversationProgress) recordDisplayFailureLocked(err error) {
+	if p.displayErr != nil {
+		return
+	}
+	p.displayErr = err
+	if p.onDisplayFailure != nil {
+		p.onDisplayFailure(err)
+	}
+}
+
+func structuralProgressError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
+		errors.Is(err, storage.ErrNotFound) || errors.Is(err, storage.ErrProgressConflict) {
+		return true
+	}
+	_, typed := storage.ProgressConflictInfo(err)
+	return typed
 }
 
 func (p *conversationProgress) announce(commit *storage.ProgressCommit, callID string) {
@@ -172,6 +204,9 @@ func (p *conversationProgress) thinking(modelID, text string) error {
 		return nil
 	}
 	turn.displayed.WriteString(text)
+	if turn.degraded {
+		return nil
+	}
 	if int64(turn.displayed.Len())-turn.offset >= progressFlushBytes {
 		return p.flushThinkingLocked(turn, false)
 	}
@@ -181,6 +216,9 @@ func (p *conversationProgress) thinking(modelID, text string) error {
 
 func (p *conversationProgress) flushThinkingLocked(turn *progressThinking, seal bool) error {
 	p.stopThinkingTimerLocked()
+	if turn.degraded {
+		return nil
+	}
 	text := turn.displayed.String()
 	if int64(len(text)) == turn.offset && !seal {
 		return nil
@@ -189,7 +227,12 @@ func (p *conversationProgress) flushThinkingLocked(turn *progressThinking, seal 
 		PartID: turn.id, Text: text[turn.offset:], Offset: turn.offset, Seal: seal,
 	})
 	if err != nil {
-		return p.recordErrorLocked(err)
+		if structuralProgressError(err) {
+			return p.recordErrorLocked(err)
+		}
+		turn.degraded = true
+		p.recordDisplayFailureLocked(err)
+		return nil
 	}
 	turn.offset = int64(len(text))
 	turn.sealed = seal
@@ -262,6 +305,9 @@ func (p *conversationProgress) delta(modelID, text string) (events.DeltaPayload,
 		return events.DeltaPayload{}, err
 	}
 	turn.displayed.WriteString(text)
+	if turn.degraded {
+		return payload, nil
+	}
 	if int64(turn.displayed.Len())-turn.committed >= progressFlushBytes {
 		if err := p.flushLocked(turn, turn.displayed.String(), false); err != nil {
 			return events.DeltaPayload{}, err
@@ -289,6 +335,9 @@ func (p *conversationProgress) switchTextLocked(turn *progressText) error {
 
 func (p *conversationProgress) flushLocked(turn *progressText, text string, seal bool) error {
 	p.stopTimerLocked()
+	if turn.degraded && !seal {
+		return nil
+	}
 	if len(text) == 0 || int64(len(text)) == turn.committed && !seal {
 		return nil
 	}
@@ -301,8 +350,14 @@ func (p *conversationProgress) flushLocked(turn *progressText, text string, seal
 		PartID: turn.id, Text: text[turn.committed:], Offset: turn.committed, Seal: seal,
 	})
 	if err != nil {
-		return p.recordErrorLocked(err)
+		if seal || structuralProgressError(err) {
+			return p.recordErrorLocked(err)
+		}
+		turn.degraded = true
+		p.recordDisplayFailureLocked(err)
+		return nil
 	}
+	turn.degraded = false
 	turn.committed = int64(len(text))
 	p.announce(commit, "")
 	return nil
@@ -453,50 +508,29 @@ func (p *conversationProgress) commitSegment() error {
 	p.stopTimerLocked()
 	p.stopThinkingTimerLocked()
 	var tail *storage.ProgressTextInput
+	var turn *progressText
+	var text string
 	if p.final != nil {
-		tail = pendingProgressTail(p.final, p.final.full)
+		turn, text = p.final, p.final.full
+		tail = pendingProgressTail(turn, text)
 	} else if p.active != nil {
-		tail = pendingProgressTail(p.active, p.active.displayed.String())
+		turn, text = p.active, p.active.displayed.String()
+		tail = pendingProgressTail(turn, text)
 	}
 	if tail != nil {
 		commit, err := p.repo.AppendProgressText(p.finish, p.owner, *tail)
 		if err != nil {
 			return p.recordErrorLocked(err)
 		}
+		turn.committed = int64(len(text))
+		turn.sealed = true
+		turn.degraded = false
 		p.announce(commit, "")
 	}
 	p.final = nil
 	p.active = nil
 	p.calls = nil
 	p.batchSize = 0
-	return nil
-}
-
-// sealTerminal 先把最后一段正文提交为持久进度，再让 Run 终态事务只负责收尾状态。
-// 这样终态保存失败时，重试同步不需要在意图表中复制模型输出。
-func (p *conversationProgress) sealTerminal() error {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.closed {
-		return nil
-	}
-	p.closed = true
-	p.stopTimerLocked()
-	p.stopThinkingTimerLocked()
-	var tail *storage.ProgressTextInput
-	if p.final != nil {
-		tail = pendingProgressTail(p.final, p.final.full)
-	} else if p.active != nil {
-		tail = pendingProgressTail(p.active, p.active.displayed.String())
-	}
-	if tail == nil {
-		return nil
-	}
-	commit, err := p.repo.AppendProgressText(p.finish, p.owner, *tail)
-	if err != nil {
-		return p.recordErrorLocked(err)
-	}
-	p.announce(commit, "")
 	return nil
 }
 
@@ -517,16 +551,36 @@ func (p *conversationProgress) BindCall(upstreamID, toolName string) (tools.Prog
 func (p *conversationProgress) UpdateCall(input storage.ProgressCallUpdate) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.err != nil {
-		return p.err
-	}
 	if p.closed {
 		return tools.ErrProgressCallUnavailable
 	}
+	if p.err != nil && !delayedProgressCallState(input.State) {
+		return p.err
+	}
 	commit, err := p.repo.UpdateProgressCall(p.finish, p.owner, input)
 	if err != nil {
+		if p.err != nil {
+			return p.err
+		}
+		if delayedProgressCallState(input.State) {
+			if structuralProgressError(err) {
+				return p.recordFatalLocked(err, false)
+			}
+			p.recordDisplayFailureLocked(err)
+			return fmt.Errorf("%w: %w", tools.ErrProgressDisplay, err)
+		}
 		return p.recordErrorLocked(err)
 	}
 	p.announce(commit, input.CallID)
 	return nil
+}
+
+func delayedProgressCallState(state string) bool {
+	switch state {
+	case storage.ProgressCallNotExecuted, storage.ProgressCallSucceeded, storage.ProgressCallFailed,
+		storage.ProgressCallStopped, storage.ProgressCallUnknown:
+		return true
+	default:
+		return false
+	}
 }

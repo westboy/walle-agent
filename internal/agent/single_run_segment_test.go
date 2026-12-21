@@ -147,6 +147,51 @@ func TestSingleRunSegmentsShareRunnerAndFinalizeOnce(t *testing.T) {
 	}
 }
 
+func TestSingleRunSegmentBoundaryCommitsProgressBeforeContinuation(t *testing.T) {
+	modelScript := &segmentScriptModel{script: func(turn int) (*schema.Message, error) {
+		if turn == 1 {
+			return schema.AssistantMessage("第一段。", nil), nil
+		}
+		return schema.AssistantMessage("第二段。", nil), nil
+	}}
+	fixture := newProgressTestFixture(t, modelScript)
+	if _, err := fixture.db.SQL.Exec(`CREATE TRIGGER reject_segment_live_text BEFORE INSERT ON message_progress_parts WHEN NEW.kind = 'text'
+		BEGIN SELECT RAISE(ABORT, 'injected live text failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	preset := &Preset{ID: "segment-progress", SystemPrompt: "SEGMENT_PROGRESS", Tools: []string{}, PermissionMode: tools.PermAuto}
+	controller := &runSegmentController{MaxSegments: 2, ShouldContinue: func(context.Context, segmentDecisionInput) (bool, error) {
+		if _, err := fixture.db.SQL.Exec(`DROP TRIGGER reject_segment_live_text`); err != nil {
+			return false, err
+		}
+		return true, nil
+	}}
+	_, assistant, done, err := fixture.engine.RunWithPresetAndOptions(t.Context(), fixture.conversation.ID, "分段进度", "p::m", preset, RunOptions{segmentController: controller, maxIterations: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := waitAutoTaskResult(t, done)
+	if result.Status != storage.StatusDone || result.Err != nil || modelScript.calls() != 2 {
+		t.Fatalf("segmented progress result = %+v, model calls = %d", result, modelScript.calls())
+	}
+	snapshot, err := fixture.messages.GetMessageProgress(t.Context(), fixture.conversation.ID, assistant.RunID, assistant.ID)
+	if err != nil || !snapshot.Finalized {
+		t.Fatalf("progress = %+v, err = %v", snapshot, err)
+	}
+	var texts []string
+	for _, part := range snapshot.Parts {
+		if part.Kind == storage.ProgressPartText {
+			if !part.Sealed {
+				t.Fatalf("segment text was not sealed: %+v", part)
+			}
+			texts = append(texts, part.Text)
+		}
+	}
+	if len(texts) != 2 || texts[0] != "第一段。" || texts[1] != "第二段。" {
+		t.Fatalf("segment boundary lost or merged text: %v", texts)
+	}
+}
+
 func TestSingleRunSharesIterationLimitAcrossSegments(t *testing.T) {
 	modelScript := &segmentScriptModel{script: func(int) (*schema.Message, error) {
 		return schema.AssistantMessage("阶段答复", nil), nil

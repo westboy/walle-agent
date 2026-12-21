@@ -33,7 +33,7 @@ func TestWriteHistoryRespectsBoundaries(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		got := capture()
+		got := capture.Commit()
 		if got.State != test.state || (test.state != "added" && got.Content != "") {
 			t.Fatalf("%s: %+v", test.name, got)
 		}
@@ -51,12 +51,66 @@ func TestWriteHistoryDoesNotAttributeInterveningChanges(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	first()
+	first.Commit()
 	if err := root.WriteFile("file", []byte("external"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	last, err := h.CaptureWrite("file", ReadVersion(root, "file"), "final", false, nil)
 	if !errors.Is(err, ErrWriteConflict) || last != nil {
 		t.Fatalf("intervening edit accepted: %v", err)
+	}
+}
+
+func TestWriteReservationAbortReleasesPending(t *testing.T) {
+	root, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	if err := root.WriteFile("x", []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var h WriteHistory
+	first, err := h.CaptureWrite("x", ReadVersion(root, "x"), "new", false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first.Abort()
+	first.Abort()
+	second, err := h.CaptureWrite("x", ReadVersion(root, "x"), "new", false, nil)
+	if err != nil {
+		t.Fatalf("aborted reservation blocked retry: %v", err)
+	}
+	first.Abort()
+	if _, err := h.CaptureWrite("x", ReadVersion(root, "x"), "other", false, nil); !errors.Is(err, ErrWriteConflict) {
+		t.Fatalf("stale abort released the newer reservation: %v", err)
+	}
+	if patch := second.Commit(); patch.State != "modified" || patch.AfterHash == "" {
+		t.Fatalf("retry patch = %+v", patch)
+	}
+}
+
+func TestWriteReservationCommitIsIdempotentAndAbortPreservesHistory(t *testing.T) {
+	root, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	if err := root.WriteFile("x", []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var h WriteHistory
+	reservation, err := h.CaptureWrite("x", ReadVersion(root, "x"), "new", false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := reservation.Commit()
+	second := reservation.Commit()
+	if first != second {
+		t.Fatalf("commit is not idempotent: %+v != %+v", first, second)
+	}
+	reservation.Abort()
+	if got := h.WrittenHashes()["x"]; got != first.AfterHash {
+		t.Fatalf("abort cleared committed history: %q != %q", got, first.AfterHash)
 	}
 }

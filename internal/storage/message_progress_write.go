@@ -82,12 +82,23 @@ func (r *MessageRepo) AppendProgressText(ctx context.Context, owner ProgressOwne
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
-	return positionProgressCommit(p, progress.Revision), nil
+	commit := positionProgressCommit(p, progress.Revision)
+	commit.Replayed = !changed
+	return commit, nil
+}
+
+func readProgressText(ctx context.Context, tx *sql.Tx, partID string) (string, error) {
+	var previous string
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(GROUP_CONCAT(content,''),'') FROM (
+		SELECT content FROM message_parts WHERE progress_part_id = ? AND type = 'text' ORDER BY seq, id)`, partID).Scan(&previous); err != nil {
+		return "", err
+	}
+	return previous, nil
 }
 
 func writeProgressText(ctx context.Context, tx *sql.Tx, messageID string, revision int64, input ProgressTextInput) (*progressPosition, bool, error) {
 	if !validProgressText(input) {
-		return nil, false, ErrProgressConflict
+		return nil, false, &ProgressConflictError{Kind: ProgressConflictInvalidInput, Stage: "text.validate", PartID: safeProgressID(input.PartID)}
 	}
 	p, err := readProgressPosition(ctx, tx, messageID, input.PartID)
 	last, lastErr := lastProgressPosition(ctx, tx, messageID)
@@ -95,8 +106,8 @@ func writeProgressText(ctx context.Context, tx *sql.Tx, messageID string, revisi
 		return nil, false, lastErr
 	}
 	if errors.Is(err, ErrNotFound) {
-		if input.Offset != 0 || input.Text == "" {
-			return nil, false, ErrProgressConflict
+		if input.Offset != 0 {
+			return nil, false, &ProgressConflictError{Kind: ProgressConflictOffsetGap, Stage: "text.validate", PartID: safeProgressID(input.PartID), ExpectedLength: 0, ActualLength: input.Offset}
 		}
 		ordinal := int64(1)
 		if last != nil {
@@ -113,33 +124,57 @@ func writeProgressText(ctx context.Context, tx *sql.Tx, messageID string, revisi
 	} else if err != nil {
 		return nil, false, err
 	}
-	if p.Kind != ProgressPartText || input.Offset > p.CommittedLength {
-		return nil, false, ErrProgressConflict
+	if p.Kind != ProgressPartText {
+		return nil, false, &ProgressConflictError{Kind: ProgressConflictIdentityMismatch, Stage: "text.identity", PartID: safeProgressID(input.PartID)}
+	}
+	previous, err := readProgressText(ctx, tx, p.ID)
+	if err != nil {
+		return nil, false, err
+	}
+	if int64(len(previous)) != p.CommittedLength {
+		return nil, false, &ProgressConflictError{Kind: ProgressConflictLengthMismatch, Stage: "text.length", PartID: safeProgressID(p.ID), ExpectedLength: p.CommittedLength, ActualLength: int64(len(previous))}
+	}
+	if input.Offset > p.CommittedLength {
+		return nil, false, &ProgressConflictError{Kind: ProgressConflictOffsetGap, Stage: "text.offset", PartID: safeProgressID(p.ID), ExpectedLength: p.CommittedLength, ActualLength: input.Offset}
 	}
 	if input.Offset < p.CommittedLength {
-		return replayProgressText(ctx, tx, p, last, revision, input)
+		return replayProgressText(ctx, tx, messageID, p, last, revision, input, previous)
 	}
 	if p.Sealed || last == nil || p.ID != last.ID {
 		if input.Text == "" && input.Seal && p.Sealed {
 			return p, false, nil
 		}
-		return nil, false, ErrProgressConflict
+		kind := ProgressConflictIdentityMismatch
+		if p.Sealed {
+			kind = ProgressConflictSealedUpdate
+		}
+		return nil, false, &ProgressConflictError{Kind: kind, Stage: "text.append", PartID: safeProgressID(p.ID)}
 	}
 	return writeNewProgressRange(ctx, tx, messageID, p, revision, input)
 }
 
-func replayProgressText(ctx context.Context, tx *sql.Tx, p, last *progressPosition, revision int64, input ProgressTextInput) (*progressPosition, bool, error) {
+func replayProgressText(ctx context.Context, tx *sql.Tx, messageID string, p, last *progressPosition, revision int64, input ProgressTextInput, previous string) (*progressPosition, bool, error) {
 	end := input.Offset + int64(len(input.Text))
-	if end > p.CommittedLength || input.Seal && end != p.CommittedLength {
-		return nil, false, ErrProgressConflict
+	if end > p.CommittedLength {
+		if p.Sealed {
+			return nil, false, &ProgressConflictError{Kind: ProgressConflictSealedUpdate, Stage: "text.replay", PartID: safeProgressID(p.ID), ExpectedLength: p.CommittedLength, ActualLength: end}
+		}
+		if last == nil || last.ID != p.ID {
+			return nil, false, &ProgressConflictError{Kind: ProgressConflictIdentityMismatch, Stage: "text.replay", PartID: safeProgressID(p.ID)}
+		}
+		overlap := p.CommittedLength - input.Offset
+		if previous[input.Offset:p.CommittedLength] != input.Text[:overlap] {
+			return nil, false, &ProgressConflictError{Kind: ProgressConflictContentMismatch, Stage: "text.replay", PartID: safeProgressID(p.ID), ExpectedLength: p.CommittedLength, ActualLength: end}
+		}
+		return writeNewProgressRange(ctx, tx, messageID, p, revision, ProgressTextInput{
+			PartID: p.ID, Offset: p.CommittedLength, Text: input.Text[overlap:], Seal: input.Seal,
+		})
 	}
-	var previous string
-	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(GROUP_CONCAT(content,''),'') FROM (
-		SELECT content FROM message_parts WHERE progress_part_id = ? AND type = 'text' ORDER BY seq, id)`, p.ID).Scan(&previous); err != nil {
-		return nil, false, err
+	if input.Seal && end != p.CommittedLength {
+		return nil, false, &ProgressConflictError{Kind: ProgressConflictSealedUpdate, Stage: "text.replay", PartID: safeProgressID(p.ID), ExpectedLength: p.CommittedLength, ActualLength: end}
 	}
 	if end > int64(len(previous)) || previous[input.Offset:end] != input.Text {
-		return nil, false, ErrProgressConflict
+		return nil, false, &ProgressConflictError{Kind: ProgressConflictContentMismatch, Stage: "text.replay", PartID: safeProgressID(p.ID), ExpectedLength: end, ActualLength: int64(len(previous))}
 	}
 	if input.Seal && !p.Sealed && last != nil && last.ID == p.ID {
 		if err := sealProgressText(ctx, tx, p, revision); err != nil {
@@ -179,7 +214,7 @@ func insertProgressMessagePart(ctx context.Context, tx *sql.Tx, messageID, progr
 // AppendProgressThinking creates or appends an independent ordered thinking step for one model turn.
 func (r *MessageRepo) AppendProgressThinking(ctx context.Context, owner ProgressOwner, input ProgressThinkingInput) (*ProgressCommit, error) {
 	if !isProgressToken(input.PartID, 160) || !utf8.ValidString(input.Text) || input.Offset < 0 || input.Text == "" && !input.Seal {
-		return nil, ErrProgressConflict
+		return nil, &ProgressConflictError{Kind: ProgressConflictInvalidInput, Stage: "thinking.validate", PartID: safeProgressID(input.PartID)}
 	}
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -194,7 +229,7 @@ func (r *MessageRepo) AppendProgressThinking(ctx context.Context, owner Progress
 	p, err := readProgressPosition(ctx, tx, owner.MessageID, input.PartID)
 	if errors.Is(err, ErrNotFound) {
 		if input.Offset != 0 {
-			return nil, ErrProgressConflict
+			return nil, &ProgressConflictError{Kind: ProgressConflictOffsetGap, Stage: "thinking.validate", PartID: safeProgressID(input.PartID), ExpectedLength: 0, ActualLength: input.Offset}
 		}
 		last, lastErr := lastProgressPosition(ctx, tx, owner.MessageID)
 		if lastErr != nil {
@@ -215,7 +250,7 @@ func (r *MessageRepo) AppendProgressThinking(ctx context.Context, owner Progress
 		return nil, err
 	}
 	if !p.IsThinking {
-		return nil, ErrProgressConflict
+		return nil, &ProgressConflictError{Kind: ProgressConflictIdentityMismatch, Stage: "thinking.identity", PartID: safeProgressID(input.PartID)}
 	}
 	var existing string
 	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(GROUP_CONCAT(content,''),'') FROM (
@@ -227,20 +262,25 @@ func (r *MessageRepo) AppendProgressThinking(ctx context.Context, owner Progress
 	replayed := false
 	switch {
 	case input.Offset < int64(len(existing)):
+		if input.Seal && end != int64(len(existing)) {
+			return nil, &ProgressConflictError{Kind: ProgressConflictSealedUpdate, Stage: "thinking.replay", PartID: safeProgressID(input.PartID), ExpectedLength: int64(len(existing)), ActualLength: end}
+		}
 		if end > int64(len(existing)) || existing[input.Offset:end] != input.Text {
-			return nil, ErrProgressConflict
+			return nil, &ProgressConflictError{Kind: ProgressConflictContentMismatch, Stage: "thinking.replay", PartID: safeProgressID(input.PartID), ExpectedLength: end, ActualLength: int64(len(existing))}
 		}
 		replayed = true
 	case input.Offset > int64(len(existing)):
-		return nil, ErrProgressConflict
+		return nil, &ProgressConflictError{Kind: ProgressConflictOffsetGap, Stage: "thinking.offset", PartID: safeProgressID(input.PartID), ExpectedLength: int64(len(existing)), ActualLength: input.Offset}
 	case input.Text != "":
 		if p.Sealed {
-			return nil, ErrProgressConflict
+			return nil, &ProgressConflictError{Kind: ProgressConflictSealedUpdate, Stage: "thinking.append", PartID: safeProgressID(input.PartID)}
 		}
 		if err := insertProgressMessagePart(ctx, tx, owner.MessageID, input.PartID, PartThinking, input.Text); err != nil {
 			return nil, err
 		}
 		changed = true
+	case input.Seal && p.Sealed:
+		replayed = true
 	}
 	if input.Seal && !p.Sealed {
 		if _, err := tx.ExecContext(ctx, `UPDATE message_progress_parts SET sealed = 1, revision = ? WHERE id = ?`, revision, input.PartID); err != nil {
@@ -267,7 +307,7 @@ func (r *MessageRepo) AppendProgressThinking(ctx context.Context, owner Progress
 // A missing position is created for reasoning-only output, so no schema extension is required.
 func (r *MessageRepo) LinkProgressThinking(ctx context.Context, owner ProgressOwner, partID, text string, seal bool) (*ProgressCommit, error) {
 	if !isProgressToken(partID, 160) || !utf8.ValidString(text) || text == "" {
-		return nil, ErrProgressConflict
+		return nil, &ProgressConflictError{Kind: ProgressConflictInvalidInput, Stage: "thinking.link.validate", PartID: safeProgressID(partID)}
 	}
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -300,7 +340,7 @@ func (r *MessageRepo) LinkProgressThinking(ctx context.Context, owner ProgressOw
 		return nil, err
 	}
 	if p.Kind != ProgressPartText {
-		return nil, ErrProgressConflict
+		return nil, &ProgressConflictError{Kind: ProgressConflictIdentityMismatch, Stage: "thinking.link.identity", PartID: safeProgressID(partID)}
 	}
 	var existing string
 	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(GROUP_CONCAT(content,''),'') FROM (
@@ -315,7 +355,7 @@ func (r *MessageRepo) LinkProgressThinking(ctx context.Context, owner ProgressOw
 		}
 		changed = true
 	} else if existing != text {
-		return nil, ErrProgressConflict
+		return nil, &ProgressConflictError{Kind: ProgressConflictContentMismatch, Stage: "thinking.link.replay", PartID: safeProgressID(partID), ExpectedLength: int64(len(text)), ActualLength: int64(len(existing))}
 	} else {
 		replayed = true
 	}
@@ -366,7 +406,7 @@ func (r *MessageRepo) RegisterProgressBatch(ctx context.Context, owner ProgressO
 	}
 	if existing, err := readProgressPosition(ctx, tx, owner.MessageID, input.BatchID); err == nil {
 		if existing.Kind != ProgressPartToolBatch {
-			return nil, ErrProgressConflict
+			return nil, &ProgressConflictError{Kind: ProgressConflictIdentityMismatch, Stage: "batch.replay", BatchID: safeProgressID(input.BatchID)}
 		}
 		if err := verifyProgressBatchReplay(ctx, tx, existing.ID, calls); err != nil {
 			return nil, err
@@ -375,8 +415,11 @@ func (r *MessageRepo) RegisterProgressBatch(ctx context.Context, owner ProgressO
 			tail := *input.TextTail
 			tail.Seal = true
 			previous, changed, err := writeProgressText(ctx, tx, owner.MessageID, progress.Revision+1, tail)
-			if err != nil || changed || previous.Ordinal+1 != existing.Ordinal {
-				return nil, ErrProgressConflict
+			if err != nil {
+				return nil, err
+			}
+			if changed || previous.Ordinal+1 != existing.Ordinal {
+				return nil, &ProgressConflictError{Kind: ProgressConflictIdentityMismatch, Stage: "batch.replay", BatchID: safeProgressID(input.BatchID), PartID: safeProgressID(tail.PartID)}
 			}
 		}
 		if err := tx.Commit(); err != nil {
@@ -440,13 +483,13 @@ func (r *MessageRepo) RegisterProgressBatch(ctx context.Context, owner ProgressO
 
 func normalizeProposedCalls(input RegisterProgressBatchInput) ([]ProgressCallInput, error) {
 	if !isProgressToken(input.BatchID, 160) || len(input.Calls) == 0 || len(input.Calls) > 1024 {
-		return nil, ErrProgressConflict
+		return nil, &ProgressConflictError{Kind: ProgressConflictInvalidInput, Stage: "batch.validate", BatchID: safeProgressID(input.BatchID)}
 	}
 	seen := make(map[string]bool, len(input.Calls))
 	calls := make([]ProgressCallInput, 0, len(input.Calls))
 	for _, call := range input.Calls {
 		if !isProgressToken(call.ID, 160) || seen[call.ID] || !validProgressReason(call.Reason) {
-			return nil, ErrProgressConflict
+			return nil, &ProgressConflictError{Kind: ProgressConflictInvalidInput, Stage: "batch.validate", BatchID: safeProgressID(input.BatchID), CallID: safeProgressID(call.ID)}
 		}
 		seen[call.ID] = true
 		if !safeProgressTraceID(call.UpstreamID) {
@@ -459,7 +502,7 @@ func normalizeProposedCalls(input RegisterProgressBatchInput) ([]ProgressCallInp
 			call.State = ProgressCallQueued
 		}
 		if (call.State != ProgressCallQueued || call.Reason != "") && (call.State != ProgressCallNotExecuted || call.Reason == "") {
-			return nil, ErrProgressConflict
+			return nil, &ProgressConflictError{Kind: ProgressConflictInvalidInput, Stage: "batch.validate", BatchID: safeProgressID(input.BatchID), CallID: safeProgressID(call.ID)}
 		}
 		calls = append(calls, call)
 	}
@@ -467,19 +510,31 @@ func normalizeProposedCalls(input RegisterProgressBatchInput) ([]ProgressCallInp
 }
 
 func verifyProgressBatchReplay(ctx context.Context, tx *sql.Tx, batchID string, calls []ProgressCallInput) error {
-	rows, err := tx.QueryContext(ctx, `SELECT id,upstream_id,tool_name FROM message_progress_calls WHERE batch_id = ? ORDER BY ordinal`, batchID)
+	rows, err := tx.QueryContext(ctx, `SELECT id,upstream_id,tool_name,state,reason FROM message_progress_calls WHERE batch_id = ? ORDER BY ordinal`, batchID)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
 	index := 0
 	for rows.Next() {
-		var id, upstreamID, tool string
-		if err := rows.Scan(&id, &upstreamID, &tool); err != nil {
+		var id, upstreamID, tool, state, reason string
+		if err := rows.Scan(&id, &upstreamID, &tool, &state, &reason); err != nil {
 			return err
 		}
-		if index >= len(calls) || id != calls[index].ID || upstreamID != calls[index].UpstreamID || tool != calls[index].Name {
-			return ErrProgressConflict
+		if index >= len(calls) {
+			return &ProgressConflictError{Kind: ProgressConflictIdentityMismatch, Stage: "batch.replay", BatchID: safeProgressID(batchID), CallID: safeProgressID(id)}
+		}
+		proposed := calls[index]
+		if id != proposed.ID || upstreamID != proposed.UpstreamID || tool != proposed.Name {
+			return &ProgressConflictError{Kind: ProgressConflictIdentityMismatch, Stage: "batch.replay", BatchID: safeProgressID(batchID), CallID: safeProgressID(id)}
+		}
+		// Once execution has advanced, current state no longer proves the original reservation.
+		// Compare initial state/reason only while the stored slot is still queued, or when both
+		// the stored and proposed slot are explicitly not executed.
+		if state == ProgressCallQueued || state == ProgressCallNotExecuted {
+			if state != proposed.State || reason != proposed.Reason {
+				return &ProgressConflictError{Kind: ProgressConflictIdentityMismatch, Stage: "batch.replay", BatchID: safeProgressID(batchID), CallID: safeProgressID(id)}
+			}
 		}
 		index++
 	}
@@ -487,7 +542,7 @@ func verifyProgressBatchReplay(ctx context.Context, tx *sql.Tx, batchID string, 
 		return err
 	}
 	if index != len(calls) {
-		return ErrProgressConflict
+		return &ProgressConflictError{Kind: ProgressConflictIdentityMismatch, Stage: "batch.replay", BatchID: safeProgressID(batchID)}
 	}
 	return nil
 }

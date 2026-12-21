@@ -77,10 +77,10 @@ func TestDecideTaskSettlementRequiresFirstSuccess(t *testing.T) {
 	}
 }
 
-func TestDecideTaskSettlementAllowsLaterShellSuccessAcrossWorkItems(t *testing.T) {
+func TestDecideTaskSettlementRejectsShellSuccessAcrossWorkItems(t *testing.T) {
 	now := time.Now().UTC()
-	failed := storage.TaskOperation{ID: "failed-shell", TaskID: "task", RunID: "run-1", ToolName: "shell_exec", Scope: "/repo", WorkItemID: "item-a", Status: storage.TaskOperationFailed, AttemptID: "attempt-1", ResultRevision: 2}
-	succeeded := storage.TaskOperation{ID: "success-shell", TaskID: "task", RunID: "run-1", ToolName: "shell_exec", Scope: "/repo", WorkItemID: "item-b", Status: storage.TaskOperationSucceeded, AttemptID: "attempt-2", ResultRevision: 3}
+	failed := storage.TaskOperation{ID: "failed-shell", TaskID: "task", RunID: "run-1", ToolName: "shell_exec", OperationKey: "same-command", Scope: "/repo", WorkItemID: "item-a", Status: storage.TaskOperationFailed, AttemptID: "attempt-1", ResultRevision: 2}
+	succeeded := storage.TaskOperation{ID: "success-shell", TaskID: "task", RunID: "run-1", ToolName: "shell_exec", OperationKey: "same-command", Scope: "/repo", WorkItemID: "item-b", Status: storage.TaskOperationSucceeded, AttemptID: "attempt-2", ResultRevision: 3}
 	facts := storage.TaskSettlementFacts{
 		TaskSource: storage.ConversationTaskSourceChat, TaskWorkspacePath: "/repo", TaskWorkspaceIdentity: "root",
 		Operations: []storage.TaskOperation{failed, succeeded},
@@ -94,8 +94,31 @@ func TestDecideTaskSettlementAllowsLaterShellSuccessAcrossWorkItems(t *testing.T
 		},
 		Request: storage.TaskSettlementRequest{Kind: storage.TaskSettlementExplicitSupersede, RejectedOperationID: failed.ID},
 	}
-	if decision := DecideTaskSettlement(facts); !decision.Allowed || decision.ReplacementOperationID != succeeded.ID {
+	if decision := DecideTaskSettlement(facts); decision.Allowed {
 		t.Fatalf("cross-work-item shell settlement = %+v", decision)
+	}
+}
+
+func TestDecideTaskSettlementAllowsSameKeyShellSuccess(t *testing.T) {
+	now := time.Now().UTC()
+	failed := storage.TaskOperation{ID: "failed-shell", TaskID: "task", RunID: "run-1", ToolName: "shell_exec", OperationKey: "same-command", Scope: "/repo", WorkItemID: "item-a", Status: storage.TaskOperationFailed, AttemptID: "attempt-1", ResultRevision: 2}
+	succeeded := storage.TaskOperation{ID: "success-shell", TaskID: "task", RunID: "run-1", ToolName: "shell_exec", OperationKey: "same-command", Scope: "/repo", WorkItemID: "item-a", Status: storage.TaskOperationSucceeded, AttemptID: "attempt-2", ResultRevision: 3}
+	facts := storage.TaskSettlementFacts{
+		TaskSource: storage.ConversationTaskSourceChat, TaskWorkspacePath: "/repo", TaskWorkspaceIdentity: "root",
+		Operations: []storage.TaskOperation{failed, succeeded},
+		Attempts: []storage.TaskOperationAttemptFact{
+			{ID: "attempt-1", OperationID: failed.ID, RunID: failed.RunID, Scope: "/repo", WorkspaceIdentity: "root", TaskRevision: 1, CreatedAt: now},
+			{ID: "attempt-2", OperationID: succeeded.ID, RunID: succeeded.RunID, Scope: "/repo", WorkspaceIdentity: "root", TaskRevision: 2, CreatedAt: now},
+		},
+		Resolutions: []storage.TaskOperationResolutionFact{
+			{OperationID: failed.ID, Decision: "failed", AttemptID: "attempt-1", TaskRevision: 2, CreatedAt: now},
+			{OperationID: succeeded.ID, Decision: "succeeded", AttemptID: "attempt-2", TaskRevision: 3, CreatedAt: now},
+		},
+		Request: storage.TaskSettlementRequest{Kind: storage.TaskSettlementAutoSupersede, RejectedOperationID: failed.ID, ReplacementOperationID: succeeded.ID},
+	}
+	decision := DecideTaskSettlement(facts)
+	if !decision.Allowed || decision.ReplacementOperationID != succeeded.ID || decision.ReplacementResultRevision != 3 {
+		t.Fatalf("same-key shell settlement = %+v", decision)
 	}
 }
 

@@ -237,6 +237,10 @@ func classifyTaskFailure(code string, err error, goalBudget bool) (storage.RunSt
 		return storage.RunStopUnknownEffect, storage.RunFailureOperationUnknown
 	case errors.Is(err, tools.ErrOperationEvidence):
 		return storage.RunStopTemporaryFailure, storage.RunFailureOperationEvidence
+	case errors.Is(err, tools.ErrConversationProgress):
+		return storage.RunStopTemporaryFailure, storage.RunFailureOperationEvidence
+	case errors.Is(err, tools.ErrProgressCallUnavailable):
+		return storage.RunStopTemporaryFailure, storage.RunFailureToolBatchFailed
 	case errors.Is(err, errToolBatchFailed):
 		// 批次标记只补充通用执行失败；领域停因和结果未知必须保留原有恢复语义。
 		return storage.RunStopTemporaryFailure, storage.RunFailureToolBatchFailed
@@ -371,8 +375,16 @@ func taskResumeText(facts *storage.TaskResumeFacts, previousRuns ...*storage.Run
 			fmt.Fprintf(&text, "- 操作 %s [%s] 已结算，无需重试\n", operation.ID, operation.Status)
 			continue
 		}
+		if operation.Status == storage.TaskOperationFailed && operation.ToolName == "shell_exec" {
+			fmt.Fprintf(&text, "- 操作 %s [failed] 命令结果已知；请根据退出码、超时或启动失败输出修正后重新调用，无需用户确认。同键后续成功会自动结算本次失败；不要原样重复失败命令\n", operation.ID)
+			continue
+		}
 		if operation.Status == storage.TaskOperationFailed && operation.NotStarted && operation.ConflictVersion == "" {
 			fmt.Fprintf(&text, "- 操作 %s [failed] 可证明未执行；请先分析失败原因并修改参数后重试，不要原样重复。若决定不再重试，在 TaskComplete 的 acceptedFailureOperationIds 中列出该 ID 并说明理由\n", operation.ID)
+			continue
+		}
+		if operation.Status == storage.TaskOperationFailed && operation.ConflictVersion != "" {
+			fmt.Fprintf(&text, "- 操作 %s [write_conflict] 本次写入未执行；请读取当前版本，优先用 oldText 做唯一局部替换。安全局部重放成功后系统会自动结算原冲突；全文件覆盖、追加或版本不可核验时不要自动重写，跳过该目标并在最终统一说明\n", operation.ID)
 			continue
 		}
 		if operation.Status == storage.TaskOperationFailed {

@@ -113,8 +113,10 @@ func TestMessageProgressBatchCommitKeepsCanonicalTextAndStableCallPositions(t *t
 			t.Fatal(err)
 		}
 	}
-	if _, err := f.messages.UpdateProgressCall(ctx, f.owner, ProgressCallUpdate{BatchID: "batch-A", CallID: "first-call", State: ProgressCallRunning}); !errors.Is(err, ErrProgressConflict) {
-		t.Fatalf("stale execution revived settled call: %v", err)
+	beforeStale := f.snapshot(t).Revision
+	stale, err := f.messages.UpdateProgressCall(ctx, f.owner, ProgressCallUpdate{BatchID: "batch-A", CallID: "first-call", State: ProgressCallRunning})
+	if err != nil || !stale.Replayed || stale.Revision != beforeStale {
+		t.Fatalf("stale execution was not safely ignored: %+v, %v", stale, err)
 	}
 	snapshot = f.snapshot(t)
 	if len(snapshot.Parts) != 3 || snapshot.Parts[0].Text != first.Text+tail.Text || !snapshot.Parts[0].Sealed || snapshot.Parts[2].Text != "说明 B。" ||
@@ -162,6 +164,17 @@ func TestMessageProgressLinksThinkingToOrderedPositions(t *testing.T) {
 	replay, err := f.messages.AppendProgressThinking(ctx, f.owner, ProgressThinkingInput{PartID: "thinking-B", Text: "第二段思考", Seal: true})
 	if err != nil || !replay.Replayed || replay.Revision != second.Revision {
 		t.Fatalf("thinking replay changed history: %+v, %v", replay, err)
+	}
+	sealReplay, err := f.messages.AppendProgressThinking(ctx, f.owner, ProgressThinkingInput{PartID: "thinking-B",
+		Offset: int64(len("第二段思考")), Seal: true})
+	if err != nil || !sealReplay.Replayed || sealReplay.Revision != second.Revision {
+		t.Fatalf("empty thinking seal replay = %+v, %v", sealReplay, err)
+	}
+	if _, err := f.messages.AppendProgressThinking(ctx, f.owner, ProgressThinkingInput{PartID: "thinking-B",
+		Text: "第二", Offset: 0, Seal: true}); !errors.Is(err, ErrProgressConflict) {
+		t.Fatalf("partial thinking seal was accepted: %v", err)
+	} else if conflict, ok := ProgressConflictInfo(err); !ok || conflict.Kind != ProgressConflictSealedUpdate {
+		t.Fatalf("partial thinking seal conflict = %+v", conflict)
 	}
 	snapshot := f.snapshot(t)
 	if len(snapshot.Parts) != 4 || !snapshot.Parts[0].IsThinking || snapshot.Parts[0].Thinking != "第一段思考" ||
@@ -222,6 +235,40 @@ func TestMessageProgressFinishAtomicallySealsTailAndClassifiesOpenCalls(t *testi
 	}
 	if _, err := f.messages.UpdateProgressCall(ctx, f.owner, ProgressCallUpdate{BatchID: "batch-first", CallID: "started", State: ProgressCallSucceeded}); !errors.Is(err, ErrProgressConflict) {
 		t.Fatalf("late call rewrote terminal UI: %v", err)
+	} else if conflict, ok := ProgressConflictInfo(err); !ok || conflict.Kind != ProgressConflictFinalizedUpdate {
+		t.Fatalf("late call conflict = %+v", conflict)
+	}
+	callReplay, err := f.messages.UpdateProgressCall(ctx, f.owner, ProgressCallUpdate{BatchID: "batch-first", CallID: "started",
+		State: ProgressCallUnknown, Reason: ProgressReasonUnknown})
+	if err != nil || !callReplay.Replayed || callReplay.Revision != result.Revision {
+		t.Fatalf("exact terminal call replay = %+v, %v", callReplay, err)
+	}
+	callReplay, err = f.messages.UpdateProgressCall(ctx, f.owner, ProgressCallUpdate{BatchID: "batch-first", CallID: "started",
+		State: ProgressCallUnknown})
+	if err != nil || !callReplay.Replayed || callReplay.Revision != result.Revision {
+		t.Fatalf("exact terminal call replay with omitted fields = %+v, %v", callReplay, err)
+	}
+	for _, state := range []string{ProgressCallQueued, ProgressCallWaitingApproval, ProgressCallRunning} {
+		stale, err := f.messages.UpdateProgressCall(ctx, f.owner, ProgressCallUpdate{BatchID: "batch-first", CallID: "started", State: state})
+		if err != nil || !stale.Replayed || stale.Revision != result.Revision {
+			t.Fatalf("late %s update after finalization = %+v, %v", state, stale, err)
+		}
+	}
+	if afterStale := f.snapshot(t); afterStale.Revision != result.Revision || afterStale.Parts[0].Calls[0].State != ProgressCallUnknown {
+		t.Fatalf("late updates changed finalized history: %+v", afterStale)
+	}
+	var tailReplay ProgressCommit
+	replayInput := finish
+	replayInput.ProgressCommit = &tailReplay
+	if err := f.runs.Finish(ctx, replayInput); err != nil || !tailReplay.Replayed || tailReplay.Revision != result.Revision {
+		t.Fatalf("exact terminal tail replay = %+v, %v", tailReplay, err)
+	}
+	changedTail := finish
+	changedTail.ProgressTail = &ProgressTextInput{PartID: finish.ProgressTail.PartID, Text: "已保存的尾端", Offset: 0}
+	if err := f.runs.Finish(ctx, changedTail); !errors.Is(err, ErrProgressConflict) {
+		t.Fatalf("changed terminal tail was accepted: %v", err)
+	} else if conflict, ok := ProgressConflictInfo(err); !ok || conflict.Kind != ProgressConflictContentMismatch {
+		t.Fatalf("changed terminal tail conflict = %+v", conflict)
 	}
 }
 
@@ -523,6 +570,92 @@ func TestMessageProgressSuccessRequiresMatchingOperationReceipt(t *testing.T) {
 	}
 }
 
+func TestMessageProgressNotExecutedRequiresFailedOperationReceipt(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		status       TaskOperationStatus
+		wantConflict bool
+	}{
+		{name: "succeeded receipt conflicts", status: TaskOperationSucceeded, wantConflict: true},
+		{name: "failed receipt matches", status: TaskOperationFailed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			f := newMessageProgressFixture(t)
+			work := NewWorkItemRepo(f.db, testTaskPolicy())
+			operation, err := work.BeginOperation(ctx, TaskOperationInput{ConversationID: f.owner.ConversationID, RunID: f.owner.RunID,
+				OperationKey: "not-executed-receipt", ToolName: "file_write", ToolIdentity: "builtin:file_write"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.messages.RegisterProgressBatch(ctx, f.owner, RegisterProgressBatchInput{BatchID: "not-executed-batch",
+				Calls: []ProgressCallInput{{ID: "not-executed-call", Name: "file_write"}}}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.messages.UpdateProgressCall(ctx, f.owner, ProgressCallUpdate{BatchID: "not-executed-batch",
+				CallID: "not-executed-call", State: ProgressCallRunning, OperationID: operation.ID}); err != nil {
+				t.Fatal(err)
+			}
+			if err := work.FinishOperation(ctx, FinishTaskOperationInput{ConversationID: f.owner.ConversationID, RunID: f.owner.RunID,
+				OperationID: operation.ID, AttemptID: operation.AttemptID, Status: tc.status, Evidence: "核对回执"}); err != nil {
+				t.Fatal(err)
+			}
+			_, err = f.messages.UpdateProgressCall(ctx, f.owner, ProgressCallUpdate{BatchID: "not-executed-batch",
+				CallID: "not-executed-call", State: ProgressCallNotExecuted, Reason: ProgressReasonNotStarted, OperationID: operation.ID})
+			if tc.wantConflict {
+				if !errors.Is(err, ErrProgressConflict) {
+					t.Fatalf("not-executed update with succeeded receipt = %v", err)
+				}
+				if conflict, ok := ProgressConflictInfo(err); !ok || conflict.Kind != ProgressConflictReceiptMismatch {
+					t.Fatalf("receipt conflict = %+v", conflict)
+				}
+				if call := f.snapshot(t).Parts[0].Calls[0]; call.State != ProgressCallRunning {
+					t.Fatalf("conflicting update changed call state: %+v", call)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if call := f.snapshot(t).Parts[0].Calls[0]; call.State != ProgressCallNotExecuted || call.Reason != ProgressReasonNotStarted {
+				t.Fatalf("failed receipt did not match not-executed state: %+v", call)
+			}
+		})
+	}
+}
+
+func TestMessageProgressFinalizationPreservesNotStartedReceipt(t *testing.T) {
+	ctx := context.Background()
+	f := newMessageProgressFixture(t)
+	work := NewWorkItemRepo(f.db, testTaskPolicy())
+	operation, err := work.BeginOperation(ctx, TaskOperationInput{ConversationID: f.owner.ConversationID, RunID: f.owner.RunID,
+		OperationKey: "terminal-not-started", ToolName: "file_write", ToolIdentity: "builtin:file_write"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.messages.RegisterProgressBatch(ctx, f.owner, RegisterProgressBatchInput{BatchID: "terminal-not-started-batch",
+		Calls: []ProgressCallInput{{ID: "terminal-not-started-call", Name: "file_write"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.messages.UpdateProgressCall(ctx, f.owner, ProgressCallUpdate{BatchID: "terminal-not-started-batch",
+		CallID: "terminal-not-started-call", State: ProgressCallRunning, OperationID: operation.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if err := work.FinishOperation(ctx, FinishTaskOperationInput{ConversationID: f.owner.ConversationID, RunID: f.owner.RunID,
+		OperationID: operation.ID, AttemptID: operation.AttemptID, Status: TaskOperationFailed, NotStarted: true, Evidence: "启动前失败"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.runs.Finish(ctx, FinishRunInput{RunID: f.owner.RunID, ConversationID: f.owner.ConversationID,
+		AssistantMessageID: f.owner.MessageID, MessageStatus: StatusError, FailurePhase: "run_error",
+		FailureCode: string(RunFailureInternal), StopReason: RunStopTemporaryFailure}); err != nil {
+		t.Fatal(err)
+	}
+	call := f.snapshot(t).Parts[0].Calls[0]
+	if call.State != ProgressCallNotExecuted || call.Reason != ProgressReasonNotStarted || call.OperationID != operation.ID {
+		t.Fatalf("terminal not-started receipt = %+v", call)
+	}
+}
+
 func TestMessageProgressCreatedOnPlanClaimAndCascadeScoped(t *testing.T) {
 	ctx := context.Background()
 	f := newMessageProgressFixture(t)
@@ -570,7 +703,6 @@ func TestMessageProgressCreatedOnPlanClaimAndCascadeScoped(t *testing.T) {
 	}
 }
 
-
 func TestMessageProgressAcceptsNotExecutedAfterRunning(t *testing.T) {
 	ctx := context.Background()
 	f := newMessageProgressFixture(t)
@@ -597,5 +729,130 @@ func TestMessageProgressAcceptsNotExecutedAfterRunning(t *testing.T) {
 	if len(calls) != 2 || calls[0].State != ProgressCallNotExecuted || calls[0].Reason != ProgressReasonNotStarted ||
 		calls[1].State != ProgressCallNotExecuted || calls[1].Reason != ProgressReasonRejected {
 		t.Fatalf("rejected write calls = %+v", calls)
+	}
+}
+
+func TestMessageProgressTextReplayIsIdempotent(t *testing.T) {
+	ctx := context.Background()
+	f := newMessageProgressFixture(t)
+	first, err := f.messages.AppendProgressText(ctx, f.owner, ProgressTextInput{PartID: "text-replay", Text: "hello"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, input := range []ProgressTextInput{
+		{PartID: "text-replay", Text: "hello", Offset: 0},
+		{PartID: "text-replay", Text: "llo", Offset: 2},
+	} {
+		replay, err := f.messages.AppendProgressText(ctx, f.owner, input)
+		if err != nil || !replay.Replayed || replay.Revision != first.Revision || replay.CommittedLength != first.CommittedLength {
+			t.Fatalf("text replay = %+v, %v", replay, err)
+		}
+	}
+	sealed, err := f.messages.AppendProgressText(ctx, f.owner, ProgressTextInput{PartID: "text-replay", Offset: 5, Seal: true})
+	if err != nil || sealed.Replayed || sealed.Revision != first.Revision+1 {
+		t.Fatalf("text seal = %+v, %v", sealed, err)
+	}
+	sealReplay, err := f.messages.AppendProgressText(ctx, f.owner, ProgressTextInput{PartID: "text-replay", Offset: 5, Seal: true})
+	if err != nil || !sealReplay.Replayed || sealReplay.Revision != sealed.Revision {
+		t.Fatalf("seal replay = %+v, %v", sealReplay, err)
+	}
+	if _, err := f.messages.AppendProgressText(ctx, f.owner, ProgressTextInput{PartID: "text-replay", Text: "llo world", Offset: 2}); !errors.Is(err, ErrProgressConflict) {
+		t.Fatalf("sealed overlap append = %v", err)
+	} else if conflict, ok := ProgressConflictInfo(err); !ok || conflict.Kind != ProgressConflictSealedUpdate {
+		t.Fatalf("sealed overlap conflict = %+v", conflict)
+	}
+	snapshot := f.snapshot(t)
+	if snapshot.Revision != sealed.Revision || len(snapshot.Parts) != 1 || snapshot.Parts[0].Text != "hello" || !snapshot.Parts[0].Sealed {
+		t.Fatalf("text replay changed history: %+v", snapshot)
+	}
+}
+
+func TestMessageProgressTextReplayAppendsVerifiedOverlap(t *testing.T) {
+	ctx := context.Background()
+	f := newMessageProgressFixture(t)
+	first, err := f.messages.AppendProgressText(ctx, f.owner, ProgressTextInput{PartID: "text-overlap", Text: "hello"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	appended, err := f.messages.AppendProgressText(ctx, f.owner, ProgressTextInput{PartID: "text-overlap", Text: "llo world", Offset: 2})
+	if err != nil || appended.Replayed || appended.Revision != first.Revision+1 || appended.CommittedLength != 11 {
+		t.Fatalf("overlap append = %+v, %v", appended, err)
+	}
+	replay, err := f.messages.AppendProgressText(ctx, f.owner, ProgressTextInput{PartID: "text-overlap", Text: "llo world", Offset: 2})
+	if err != nil || !replay.Replayed || replay.Revision != appended.Revision {
+		t.Fatalf("overlap append replay = %+v, %v", replay, err)
+	}
+	if _, err := f.messages.AppendProgressText(ctx, f.owner, ProgressTextInput{PartID: "text-overlap", Text: "llo wurld", Offset: 2}); !errors.Is(err, ErrProgressConflict) {
+		t.Fatalf("mismatched overlap append = %v", err)
+	} else if conflict, ok := ProgressConflictInfo(err); !ok || conflict.Kind != ProgressConflictContentMismatch {
+		t.Fatalf("overlap conflict = %+v", conflict)
+	}
+	snapshot := f.snapshot(t)
+	if snapshot.Revision != appended.Revision || len(snapshot.Parts) != 1 || snapshot.Parts[0].Text != "hello world" {
+		t.Fatalf("overlap append changed history incorrectly: %+v", snapshot)
+	}
+}
+
+func TestMessageProgressTextStructuralConflictsAreTyped(t *testing.T) {
+	ctx := context.Background()
+	f := newMessageProgressFixture(t)
+	if _, err := f.messages.AppendProgressText(ctx, f.owner, ProgressTextInput{PartID: "text-conflict", Text: "hello"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name  string
+		input ProgressTextInput
+		kind  ProgressConflictKind
+	}{
+		{name: "content", input: ProgressTextInput{PartID: "text-conflict", Text: "jello", Offset: 0}, kind: ProgressConflictContentMismatch},
+		{name: "offset", input: ProgressTextInput{PartID: "text-conflict", Text: "!", Offset: 6}, kind: ProgressConflictOffsetGap},
+		{name: "new part offset", input: ProgressTextInput{PartID: "text-gap", Text: "!", Offset: 1}, kind: ProgressConflictOffsetGap},
+		{name: "empty append", input: ProgressTextInput{PartID: "text-conflict", Offset: 5}, kind: ProgressConflictInvalidInput},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := f.messages.AppendProgressText(ctx, f.owner, tc.input)
+			if !errors.Is(err, ErrProgressConflict) {
+				t.Fatalf("conflict = %v", err)
+			}
+			conflict, ok := ProgressConflictInfo(err)
+			if !ok || conflict.Kind != tc.kind || conflict.PartID == "" {
+				t.Fatalf("typed conflict = %+v", conflict)
+			}
+		})
+	}
+}
+
+func TestMessageProgressRejectsCorruptedCommittedLength(t *testing.T) {
+	ctx := context.Background()
+	f := newMessageProgressFixture(t)
+	if _, err := f.messages.AppendProgressText(ctx, f.owner, ProgressTextInput{PartID: "text-length", Text: "abc"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.db.SQL.Exec(`UPDATE message_progress_parts SET committed_length = 99 WHERE id = 'text-length'`); err != nil {
+		t.Fatal(err)
+	}
+	_, err := f.messages.AppendProgressText(ctx, f.owner, ProgressTextInput{PartID: "text-length", Text: "d", Offset: 3})
+	if !errors.Is(err, ErrProgressConflict) {
+		t.Fatalf("corrupted length error = %v", err)
+	}
+	conflict, ok := ProgressConflictInfo(err)
+	if !ok || conflict.Kind != ProgressConflictLengthMismatch || conflict.ExpectedLength != 99 || conflict.ActualLength != 3 {
+		t.Fatalf("length conflict = %+v", conflict)
+	}
+}
+
+func TestMessageProgressBatchReplayRejectsChangedInitialState(t *testing.T) {
+	ctx := context.Background()
+	f := newMessageProgressFixture(t)
+	batch := RegisterProgressBatchInput{BatchID: "batch-initial", Calls: []ProgressCallInput{{
+		ID: "call-initial", Name: "file_read", State: ProgressCallNotExecuted, Reason: ProgressReasonInvalidRequest,
+	}}}
+	if _, err := f.messages.RegisterProgressBatch(ctx, f.owner, batch); err != nil {
+		t.Fatal(err)
+	}
+	batch.Calls[0].State = ProgressCallQueued
+	batch.Calls[0].Reason = ""
+	if _, err := f.messages.RegisterProgressBatch(ctx, f.owner, batch); !errors.Is(err, ErrProgressConflict) {
+		t.Fatalf("changed initial batch state error = %v", err)
 	}
 }

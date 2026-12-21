@@ -2,6 +2,7 @@ package workitem
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"walle-agent/internal/storage"
@@ -35,6 +36,18 @@ func TestWriteDecisionOnlyOffersApplicableResolutions(t *testing.T) {
 	op.AcceptedFailure = true
 	if IsUnsettledWriteRejection(op) || len(OperationResolutions(op)) != 0 || ProjectRecovery(task, nil, []storage.TaskOperation{op}, nil).PrimaryAction != TaskActionContinue {
 		t.Fatal("settled rejection still blocks explicit continuation")
+	}
+}
+
+func TestProjectRecoveryPrioritizesConflictOverOrdinaryRejection(t *testing.T) {
+	task := &storage.ConversationTask{Source: storage.ConversationTaskSourceChat, State: storage.ConversationTaskReady}
+	operations := []storage.TaskOperation{
+		{ID: "ordinary", ToolName: "file_write", Status: storage.TaskOperationFailed, NotStarted: true},
+		{ID: "conflict", ToolName: "file_write", Status: storage.TaskOperationFailed, NotStarted: true, ConflictVersion: strings.Repeat("a", 64)},
+	}
+	projection := ProjectRecovery(task, nil, operations, nil)
+	if projection.Kind != RecoveryReviewOperations || projection.ReasonCode != string(storage.RunFailureWriteConflict) {
+		t.Fatalf("conflict projection = %+v", projection)
 	}
 }
 

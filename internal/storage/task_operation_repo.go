@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -39,6 +40,10 @@ func TaskOperationRequiresReview(operation TaskOperation) bool {
 // ErrTaskOperationDuplicate prevents an equivalent operation from executing twice.
 var ErrTaskOperationDuplicate = errors.New("等价操作已有记录，请核对其结果或取得明确重做授权")
 
+// ErrTaskWriteConflict blocks only the conflicted target. Safe managed edits may rebase
+// against the current file, while overwrites and appends still require an explicit decision.
+var ErrTaskWriteConflict = fmt.Errorf("%w: 目标文件存在未解决的写冲突", ErrTaskNeedsReview)
+
 // TaskOperation is the business receipt for one potentially effectful operation.
 type TaskOperation struct {
 	ID, ConversationID, TaskID, RunID, OperationKey, ToolName string
@@ -49,6 +54,7 @@ type TaskOperation struct {
 	NotStarted, ReviewRequired                                bool
 	SupersessionReasonCode, ReplacementOperationID            string
 	ReplacementResultRevision                                 int64
+	AutomaticRebase                                           bool
 	Evidence                                                  string
 	Status                                                    TaskOperationStatus
 	TargetPath                                                string
@@ -201,18 +207,67 @@ func (r *WorkItemRepo) BeginOperation(ctx context.Context, input TaskOperationIn
 		return nil, ErrTaskNeedsReview
 	}
 	var retryVersion string
+	automaticRebase := false
 	if input.ToolName == "file_write" {
-		// 防止改参数后绕过对同一文件的冲突确认。
-		var conflictID, path string
-		err := tx.QueryRowContext(ctx, `SELECT id,target_path,conflict_version FROM conversation_task_operations o
-			WHERE task_id=? AND conflict_version<>'' AND accepted_failure=0 AND superseded=0
-			AND (id=? OR target_path=? OR operation_key=?) AND status IN ('failed','retry_authorized')
+		rows, queryErr := tx.QueryContext(ctx, `SELECT o.id,o.target_path,o.conflict_version,o.status,COALESCE(o.work_item_id,'') FROM conversation_task_operations o
+			WHERE o.task_id=? AND o.conflict_version<>'' AND o.accepted_failure=0 AND o.superseded=0
+			AND (o.id=? OR o.target_path=? OR o.operation_key=?) AND o.status IN ('failed','retry_authorized')
 			AND NOT EXISTS(SELECT 1 FROM conversation_task_operations n WHERE n.retry_of=o.id)`,
-			task.ID, input.RetryOf, input.TargetPath, input.OperationKey).Scan(&conflictID, &path, &retryVersion)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			task.ID, input.RetryOf, input.TargetPath, input.OperationKey)
+		if queryErr != nil {
+			return nil, queryErr
+		}
+		type conflictReceipt struct {
+			id, path, version, status, workItemID string
+		}
+		var conflicts []conflictReceipt
+		for rows.Next() {
+			var conflict conflictReceipt
+			if err := rows.Scan(&conflict.id, &conflict.path, &conflict.version, &conflict.status, &conflict.workItemID); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			conflicts = append(conflicts, conflict)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
 			return nil, err
 		}
-		if errors.Is(err, sql.ErrNoRows) && input.TargetPath == "" {
+		rows.Close()
+
+		if input.RetryOf != "" {
+			if len(conflicts) > 0 {
+				if len(conflicts) != 1 {
+					return nil, ErrTaskNeedsReview
+				}
+				conflict := conflicts[0]
+				if conflict.id != input.RetryOf || conflict.path == "" || conflict.path != input.TargetPath ||
+					conflict.version == "unverified" || !taskWorkspaceMatches(task, run) {
+					return nil, ErrTaskNeedsReview
+				}
+				retryVersion = conflict.version
+			}
+		} else if len(conflicts) > 0 {
+			// A managed edit carries a unique oldText match against the current file. That
+			// match is the rebase proof; full overwrites and appends must not use this path.
+			if input.WorkItemID == "" {
+				input.WorkItemID, err = soleInProgressItem(ctx, tx, task)
+				if err != nil {
+					return nil, err
+				}
+			}
+			if input.WorkItemID == "" {
+				return nil, ErrTaskWriteConflict
+			}
+			for _, conflict := range conflicts {
+				if input.KeyVersion != 2 || conflict.status != string(TaskOperationFailed) ||
+					conflict.path == "" || conflict.path != input.TargetPath || conflict.workItemID != input.WorkItemID ||
+					conflict.version == "unverified" || !taskWorkspaceMatches(task, run) {
+					return nil, ErrTaskWriteConflict
+				}
+			}
+			automaticRebase = true
+		} else if input.TargetPath == "" {
 			var unresolved bool
 			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM conversation_task_operations o
 				WHERE o.task_id=? AND o.conflict_version<>'' AND o.accepted_failure=0 AND o.superseded=0
@@ -222,11 +277,8 @@ func (r *WorkItemRepo) BeginOperation(ctx context.Context, input TaskOperationIn
 			}
 			if unresolved {
 				// 完全访问可能无法持久化宿主目标路径；不能证明不是同一目标时禁止绕过冲突。
-				return nil, ErrTaskNeedsReview
+				return nil, ErrTaskWriteConflict
 			}
-		}
-		if err == nil && (conflictID != input.RetryOf || path == "" || path != input.TargetPath || retryVersion == "unverified" || !taskWorkspaceMatches(task, run)) {
-			return nil, ErrTaskNeedsReview
 		}
 	}
 	var priorID, priorIdentity, priorVersion, priorRunID string
@@ -319,7 +371,7 @@ func (r *WorkItemRepo) BeginOperation(ctx context.Context, input TaskOperationIn
 	operation := &TaskOperation{ID: uuid.NewString(), ConversationID: run.ConversationID, TaskID: task.ID, RunID: run.ID,
 		OperationKey: input.OperationKey, ToolName: input.ToolName, ToolIdentity: input.ToolIdentity, ToolVersion: input.ToolVersion,
 		Scope: input.Scope, WorkItemID: input.WorkItemID, RetryOf: input.RetryOf, AttemptID: input.AttemptID, RetryVersion: retryVersion,
-		Status: TaskOperationPending, KeyVersion: input.KeyVersion, ReviewRequired: input.ReviewRequired, CreatedAt: now, UpdatedAt: now}
+		Status: TaskOperationPending, KeyVersion: input.KeyVersion, ReviewRequired: input.ReviewRequired, AutomaticRebase: automaticRebase, CreatedAt: now, UpdatedAt: now}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO conversation_task_operations
 		(id,task_id,run_id,operation_key,tool_name,tool_identity,tool_version,scope,work_item_id,retry_of,attempt_id,status,key_version,review_required,created_at,updated_at)
 		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, operation.ID, task.ID, run.ID, operation.OperationKey, operation.ToolName,
@@ -427,7 +479,7 @@ func (r *WorkItemRepo) FinishOperation(ctx context.Context, input FinishTaskOper
 	}
 	successRevision := task.Revision
 	operation.ResultRevision = successRevision
-	if input.Status == TaskOperationSucceeded && operation.ToolName == "file_write" {
+	if input.Status == TaskOperationSucceeded && (operation.ToolName == "file_write" || operation.ToolName == "shell_exec") {
 		if _, err := settleAutomaticSupersessions(ctx, tx, r.taskPolicy, task, *operation, now); err != nil {
 			return err
 		}
@@ -621,9 +673,6 @@ func taskHasReviewRequiredEffects(ctx context.Context, q taskQueryer, taskID str
 func taskReviewBlocksResume(ctx context.Context, q taskQueryer, task *ConversationTask) (bool, error) {
 	if task.StopReason == RunStopScopeChanged {
 		return true, nil
-	}
-	if conflict, err := taskHasWriteConflict(ctx, q, task.ID); err != nil || conflict {
-		return conflict, err
 	}
 	return taskHasReviewRequiredEffects(ctx, q, task.ID)
 }

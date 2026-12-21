@@ -36,6 +36,7 @@ func DecideTaskTerminal(facts storage.TaskTerminalFacts) storage.TaskTerminalDec
 		decision.State = storage.ConversationTaskCompleted
 		decision.StopReason = ""
 	case facts.RunStatus == storage.RunDone && stop == "" && facts.FailureCode == "" && facts.ChecklistEmpty && facts.OperationsSettled && !facts.HasSuccessfulFileWrite && !facts.CompletionRecorded &&
+		!(facts.OperationReview != nil && facts.OperationReview.HasKnownFailures) &&
 		(facts.TaskSource == storage.ConversationTaskSourceChat || facts.TaskSource == storage.ConversationTaskSourceLegacy):
 		// 空清单通常只是副作用记账任务；没有显式完成证据或真实文件交付时结束记账，不把它伪装成已完成或待继续。
 		decision.State = storage.ConversationTaskEnded

@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -323,5 +324,104 @@ func TestFileWriteOperationMigrationAddsRejectionColumns(t *testing.T) {
 		if got := defaults[column]; got != want {
 			t.Fatalf("column %s default = %q, want %q", column, got, want)
 		}
+	}
+}
+
+func TestWriteConflictAllowsManagedRebaseButBlocksOverwrite(t *testing.T) {
+	ctx := t.Context()
+	f := newTaskRepositoryFixture(t)
+	run := prepareTaskTestRun(t, f, f.input("写冲突后局部重放"))
+	item := &WorkItem{ConversationID: f.conv.ID, RunID: run.Run.ID, Subject: "更新文件", Status: WorkItemInProgress}
+	if err := f.items.CreateForExecution(ctx, item); err != nil {
+		t.Fatal(err)
+	}
+	base := TaskOperationInput{
+		ConversationID: f.conv.ID, RunID: run.Run.ID, OperationKey: "write-a",
+		ToolName: "file_write", ToolIdentity: "builtin:file_write", WorkItemID: item.ID,
+		Scope: f.conv.WorkspacePath, TargetPath: "a.txt",
+	}
+	conflict, err := f.items.BeginOperation(ctx, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.items.FinishOperation(ctx, FinishTaskOperationInput{
+		ConversationID: f.conv.ID, RunID: run.Run.ID, OperationID: conflict.ID, AttemptID: conflict.AttemptID,
+		Status: TaskOperationFailed, Evidence: "写入冲突", NotStarted: true, TargetPath: "a.txt",
+		ConflictVersion: strings.Repeat("a", 64),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	overwrite := base
+	overwrite.OperationKey = "overwrite-a"
+	if _, err := f.items.BeginOperation(ctx, overwrite); !errors.Is(err, ErrTaskWriteConflict) {
+		t.Fatalf("full overwrite bypassed conflict: %v", err)
+	}
+	rebase := base
+	rebase.OperationKey = "rebase-a"
+	rebase.KeyVersion = 2
+	replacement, err := f.items.BeginOperation(ctx, rebase)
+	if err != nil || !replacement.AutomaticRebase || replacement.RetryVersion != "" {
+		t.Fatalf("managed rebase was not admitted: %+v, %v", replacement, err)
+	}
+	if err := f.items.FinishOperation(ctx, FinishTaskOperationInput{
+		ConversationID: f.conv.ID, RunID: run.Run.ID, OperationID: replacement.ID, AttemptID: replacement.AttemptID,
+		Status: TaskOperationSucceeded, Evidence: "局部重放完成", TargetPath: "a.txt",
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestUnverifiedWriteConflictCannotRebase(t *testing.T) {
+	ctx := t.Context()
+	f := newTaskRepositoryFixture(t)
+	run := prepareTaskTestRun(t, f, f.input("版本不明写冲突"))
+	item := &WorkItem{ConversationID: f.conv.ID, RunID: run.Run.ID, Subject: "更新文件", Status: WorkItemInProgress}
+	if err := f.items.CreateForExecution(ctx, item); err != nil {
+		t.Fatal(err)
+	}
+	input := TaskOperationInput{
+		ConversationID: f.conv.ID, RunID: run.Run.ID, OperationKey: "write-a",
+		ToolName: "file_write", ToolIdentity: "builtin:file_write", WorkItemID: item.ID,
+		Scope: f.conv.WorkspacePath, TargetPath: "a.txt",
+	}
+	conflict, err := f.items.BeginOperation(ctx, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.items.FinishOperation(ctx, FinishTaskOperationInput{
+		ConversationID: f.conv.ID, RunID: run.Run.ID, OperationID: conflict.ID, AttemptID: conflict.AttemptID,
+		Status: TaskOperationFailed, Evidence: "版本不可核验", NotStarted: true, TargetPath: "a.txt", ConflictVersion: "unverified",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	input.OperationKey = "rebase-a"
+	input.KeyVersion = 2
+	if _, err := f.items.BeginOperation(ctx, input); !errors.Is(err, ErrTaskWriteConflict) {
+		t.Fatalf("unverified conflict allowed rebase: %v", err)
+	}
+}
+
+func TestWriteConflictRebaseRequiresMatchingWorkItem(t *testing.T) {
+	ctx := t.Context()
+	f := newTaskRepositoryFixture(t)
+	run := prepareTaskTestRun(t, f, f.input("无工作项写冲突"))
+	input := TaskOperationInput{
+		ConversationID: f.conv.ID, RunID: run.Run.ID, OperationKey: "write-a",
+		ToolName: "file_write", ToolIdentity: "builtin:file_write", Scope: f.conv.WorkspacePath, TargetPath: "a.txt",
+	}
+	conflict, err := f.items.BeginOperation(ctx, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.items.FinishOperation(ctx, FinishTaskOperationInput{
+		ConversationID: f.conv.ID, RunID: run.Run.ID, OperationID: conflict.ID, AttemptID: conflict.AttemptID,
+		Status: TaskOperationFailed, Evidence: "写冲突", NotStarted: true, TargetPath: "a.txt", ConflictVersion: strings.Repeat("a", 64),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	input.OperationKey = "rebase-a"
+	input.KeyVersion = 2
+	if _, err := f.items.BeginOperation(ctx, input); !errors.Is(err, ErrTaskWriteConflict) {
+		t.Fatalf("rebase without work item error = %v", err)
 	}
 }

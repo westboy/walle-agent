@@ -385,3 +385,92 @@ func TestFileWriteEvidenceFailureKeepsEvidenceError(t *testing.T) {
 		t.Fatalf("post-write evidence fixture = %q", got)
 	}
 }
+
+func TestFileWriteOpenFailureRecordsNotStarted(t *testing.T) {
+	ws := t.TempDir()
+	if err := os.Mkdir(filepath.Join(ws, "target"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writer, err := NewFileWrite(ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	journal := &taskEffectReceiptJournal{}
+	ctx := tools.WithRunContext(t.Context(), &tools.RunContext{
+		PermissionMode: tools.PermAuto, RunID: "run", ConversationID: "conversation",
+		Workspace: ws, WorkspaceMode: storage.WorkspaceBound, WorkspaceBound: true,
+		OperationJournal: journal,
+	})
+	guard := &tools.GuardedTool{Entry: tools.Entry{
+		Name: "file_write", Identity: "builtin:file_write", Risk: tools.RiskLow,
+		Effect: tools.EffectReported, Tool: writer,
+	}}
+	out, err := guard.InvokableRun(ctx, `{"path":"target","content":"must not write"}`)
+	if err != nil {
+		t.Fatalf("pre-write open failure escaped the tool boundary: %v", err)
+	}
+	if !strings.Contains(out, "工具调用失败") {
+		t.Fatalf("output = %q", out)
+	}
+	if journal.result.Status != storage.TaskOperationFailed || !journal.result.NotStarted {
+		t.Fatalf("open failure receipt = %+v", journal.result)
+	}
+}
+
+func TestFileWriteReleasesPendingAfterPreWriteFailure(t *testing.T) {
+	ws := t.TempDir()
+	blocker := filepath.Join(ws, "blocker")
+	if err := os.WriteFile(blocker, []byte("not a directory"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	recorded := 0
+	writer, err := NewFileWriteWithRecorder(ws, func(context.Context, *storage.RunFile) error {
+		recorded++
+		return nil
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	journal := &taskEffectReceiptJournal{}
+	ctx := tools.WithRunContext(t.Context(), &tools.RunContext{
+		PermissionMode: tools.PermAuto, RunID: "run", ConversationID: "conversation",
+		Workspace: ws, WorkspaceMode: storage.WorkspaceBound, WorkspaceBound: true,
+		OperationJournal: journal,
+	})
+	guard := &tools.GuardedTool{Entry: tools.Entry{
+		Name: "file_write", Identity: "builtin:file_write", Risk: tools.RiskLow,
+		Effect: tools.EffectReported, Tool: writer,
+	}}
+	args := `{"path":"blocker/child.txt","content":"after correction"}`
+	if out, err := guard.InvokableRun(ctx, args); err != nil || !strings.Contains(out, "工具调用失败") {
+		t.Fatalf("first write = %q, %v", out, err)
+	}
+	if recorded != 0 {
+		t.Fatalf("failed write recorded %d times", recorded)
+	}
+	if err := os.Remove(blocker); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := guard.InvokableRun(ctx, args); err != nil || !strings.Contains(out, "已写入") {
+		t.Fatalf("corrected write = %q, %v", out, err)
+	}
+	if got, err := os.ReadFile(filepath.Join(ws, "blocker", "child.txt")); err != nil || string(got) != "after correction" {
+		t.Fatalf("corrected file = %q, %v", got, err)
+	}
+	if recorded != 1 {
+		t.Fatalf("successful write recorded %d times", recorded)
+	}
+}
+
+func TestFileWriteEffectErrorRechecksFullAccessScope(t *testing.T) {
+	ctx := tools.WithRunContext(context.Background(), &tools.RunContext{
+		FullAccess: &tools.FullAccessGrant{},
+		ValidateFullAccessSession: func(context.Context) error {
+			return errors.New("revoked")
+		},
+	})
+	err := fileWriteAfterEffectError(ctx, errors.New("handle closed"))
+	if !errors.Is(err, tools.ErrOperationScope) || errors.Is(err, tools.ErrOperationOutcome) {
+		t.Fatalf("revocation error = %v", err)
+	}
+}

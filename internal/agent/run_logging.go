@@ -161,6 +161,12 @@ func diagnosticFields(err error) []zap.Field {
 	switch {
 	case errors.Is(err, provider.ErrUsagePersistence):
 		kind = "usage_persistence"
+	case errors.Is(err, tools.ErrConversationProgress):
+		kind = "conversation_progress"
+	case errors.Is(err, tools.ErrProgressDisplay):
+		kind = "conversation_progress_display"
+	case errors.Is(err, tools.ErrProgressCallUnavailable):
+		kind = "progress_call_unavailable"
 	case errors.Is(err, tools.ErrOperationEvidence):
 		kind = "operation_evidence"
 	case errors.Is(err, storage.ErrTaskConflict):
@@ -187,6 +193,8 @@ func diagnosticFields(err error) []zap.Field {
 		rootKind = "task_state_conflict"
 	case errors.Is(err, storage.ErrFinalizationConflict):
 		rootKind = "finalization_conflict"
+	case errors.Is(err, storage.ErrProgressConflict):
+		rootKind = "progress_conflict"
 	case hasDBCode:
 		rootKind = "database_error"
 	case errors.Is(err, context.DeadlineExceeded):
@@ -208,6 +216,28 @@ func diagnosticFields(err error) []zap.Field {
 	}
 	if expected, actual, ok := storage.TaskConflictDetails(err); ok {
 		fields = append(fields, zap.Int64("task_expected_revision", expected), zap.Int64("task_actual_revision", actual))
+	}
+	if conflict, ok := storage.ProgressConflictInfo(err); ok {
+		fields = append(fields,
+			zap.String("progress_conflict_kind", string(conflict.Kind)),
+			zap.String("progress_stage", conflict.Stage),
+			zap.Int64("progress_expected_revision", conflict.ExpectedRevision),
+			zap.Int64("progress_actual_revision", conflict.ActualRevision),
+			zap.Int64("progress_expected_length", conflict.ExpectedLength),
+			zap.Int64("progress_actual_length", conflict.ActualLength),
+		)
+		if conflict.PartID != "" {
+			fields = append(fields, zap.String("progress_part_id", conflict.PartID))
+		}
+		if conflict.BatchID != "" {
+			fields = append(fields, zap.String("progress_batch_id", conflict.BatchID))
+		}
+		if conflict.CallID != "" {
+			fields = append(fields, zap.String("progress_call_id", conflict.CallID))
+		}
+	}
+	if errors.Is(err, tools.ErrProgressDisplay) || errors.Is(err, tools.ErrConversationProgress) {
+		fields = append(fields, zap.Bool("progress_degraded", errors.Is(err, tools.ErrProgressDisplay) && !structuralProgressError(err)))
 	}
 	if hasDBCode {
 		fields = append(fields, zap.Int("sqlite_code", dbCode), zap.String("sqlite_kind", storage.DatabaseErrorKind(dbCode)))

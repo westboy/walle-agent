@@ -395,6 +395,7 @@ Phase 2 的对话页由三个区域组成。项目管理、目录绑定和右侧
 | `subagent_start`、`subagent_end`、`goal_progress`、`task_notify` | 子任务、目标和后台任务通知 |
 | `plan_changed`、`work_items_changed`、`conversation_task_changed`、`full_access_changed`、`full_access_session_changed` | 刷新计划、工作项、会话任务、Run 授权回执与会话授权 |
 | `conversation_progress_changed`、`conversation_observability_changed` | 按持久修订刷新消息进度与会话指标 |
+| `context_compression_status` | 历史摘要开始时的临时「正在整理上下文…」提示，不作为压缩结果 |
 | `plugin_changed`、`rag_document_status`、`artifact_created`、`artifact_updated` | 插件、文档与产物变化 |
 | `usage`、`run_metrics`、`done`、`error` | 实时用量、执行指标和消息终态 |
 

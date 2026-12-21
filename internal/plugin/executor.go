@@ -50,16 +50,18 @@ func NewInvokableTool(p *Plugin) (tool.InvokableTool, error) {
 func execute(ctx context.Context, p *Plugin, args map[string]any) (string, error) {
 	input, err := json.Marshal(args)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("%w: %w", tools.ErrToolInput, err)
 	}
 
 	entryPath := filepath.Join(p.Path, p.Entry)
 	info, err := os.Stat(entryPath)
 	if err != nil {
-		return "", fmt.Errorf("插件入口不存在: %s", p.Entry)
+		tools.ReportToolNotStarted(ctx, tools.EffectEvidence{Summary: "插件入口不存在，插件未启动"})
+		return "", fmt.Errorf("%w: 插件入口不存在: %s", tools.ErrToolNotStarted, p.Entry)
 	}
 	if !info.Mode().IsRegular() {
-		return "", fmt.Errorf("插件入口不是普通文件: %s", p.Entry)
+		tools.ReportToolNotStarted(ctx, tools.EffectEvidence{Summary: "插件入口不是普通文件，插件未启动"})
+		return "", fmt.Errorf("%w: 插件入口不是普通文件: %s", tools.ErrToolNotStarted, p.Entry)
 	}
 
 	timeout := time.Duration(p.TimeoutMs) * time.Millisecond
@@ -76,7 +78,11 @@ func execute(ctx context.Context, p *Plugin, args map[string]any) (string, error
 
 	err = cmd.Run()
 	if err != nil && cmd.Process == nil {
-		return "", fmt.Errorf("插件启动失败（runtime=%s）: %w", p.Runtime, err)
+		if ctxErr := runCtx.Err(); ctxErr != nil {
+			return "", ctxErr
+		}
+		tools.ReportToolNotStarted(ctx, tools.EffectEvidence{Summary: "插件进程未启动"})
+		return "", fmt.Errorf("%w: 插件启动失败（runtime=%s）: %w", tools.ErrToolNotStarted, p.Runtime, err)
 	}
 	if runCtx.Err() != nil {
 		return "", fmt.Errorf("插件执行超时（%dms）: %w", p.TimeoutMs, runCtx.Err())

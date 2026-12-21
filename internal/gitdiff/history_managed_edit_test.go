@@ -103,7 +103,7 @@ func TestCaptureManagedEditPreservesUndoEvidence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	patch := capture()
+	patch := capture.Commit()
 	if patch.State != "modified" || patch.BeforeHash != "before" || patch.AfterHash == "" {
 		t.Fatalf("patch = %+v", patch)
 	}
@@ -137,7 +137,7 @@ func TestCaptureManagedEditReservesAggregateBaseline(t *testing.T) {
 			<-start
 			capture, err := h.CaptureManagedEdit(name, ReadVersion(root, name), "new", save)
 			if err == nil {
-				capture()
+				capture.Commit()
 			}
 			errs <- err
 		}()
@@ -186,7 +186,7 @@ func TestCaptureWriteRejectsConcurrentFirstWriteToSamePath(t *testing.T) {
 			<-start
 			capture, err := h.CaptureWrite("x", ReadVersion(root, "x"), "new", false, save)
 			if err == nil {
-				capture()
+				capture.Commit()
 			}
 			errs <- err
 		}()

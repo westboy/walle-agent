@@ -13,6 +13,9 @@ import (
 // ErrConversationProgress denotes a failed ordered display write without granting execution.
 var ErrConversationProgress = errors.New("无法保存对话执行进度，已停止本轮")
 
+// ErrProgressDisplay denotes a delayed display update failure after the business result is already known.
+var ErrProgressDisplay = errors.New("对话进度展示更新已降级")
+
 // ErrProgressCallUnavailable denotes a model request that cannot be associated with a committed batch.
 var ErrProgressCallUnavailable = errors.New("工具调用没有可核实的批次归属，未执行")
 
@@ -123,6 +126,8 @@ func (p *toolCallProgress) finish(ctx context.Context, effect ToolEffectMode, re
 			switch {
 			case ctx.Err() != nil:
 				reason = "cancelled_before_start"
+			case errors.Is(resultErr, ErrToolNotStarted):
+				reason = storage.ProgressReasonNotStarted
 			case errors.Is(resultErr, ErrConversationProgress), errors.Is(resultErr, ErrOperationEvidence):
 				reason = storage.ProgressReasonRunFailed
 			default:

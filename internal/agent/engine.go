@@ -1152,7 +1152,7 @@ func (e *Engine) runADK(
 			Seq:             seq.Next(),
 			Payload:         payload,
 			Timestamp:       time.Now().UnixMilli(),
-			OmitDiagnostics: omitDiagnostics || options.fullAccess != nil || t == events.EventConversationProgressChanged || t == events.EventConversationObservabilityChanged,
+			OmitDiagnostics: omitDiagnostics || options.fullAccess != nil || t == events.EventConversationProgressChanged || t == events.EventConversationObservabilityChanged || t == events.EventContextCompressionStatus,
 		})
 	}
 	publish := func(t events.EventType, payload any) { publishWithOmit(t, payload, false) }
@@ -1182,6 +1182,9 @@ func (e *Engine) runADK(
 				publish(events.EventConversationProgressChanged, payload)
 			}, stop)
 		progress.availability = diagnostics.availability
+		progress.onDisplayFailure = func(err error) {
+			diagnostics.detail.Warn("progress.display_degraded", append(diagnosticFields(err), zap.Bool("progress_degraded", true))...)
+		}
 	}
 	type finalizationFailure struct {
 		code, notice string
@@ -1263,9 +1266,7 @@ func (e *Engine) runADK(
 				}
 			}
 			if progress != nil {
-				if err := progress.sealTerminal(); err != nil {
-					return err
-				}
+				input.ProgressTail = progress.terminalTail()
 				input.ProgressCommit = &storage.ProgressCommit{}
 			}
 			if e.workTasks != nil && managesConversationTask(options) && (input.MessageStatus == storage.StatusDone || input.MessageStatus == storage.StatusError) {
@@ -1412,7 +1413,9 @@ func (e *Engine) runADK(
 		case stopReason == storage.RunStopNoProgress:
 			code, notice, retryable = string(failureCode), errNoProgress.Error(), false
 		case errors.Is(err, tools.ErrConversationProgress):
-			code, notice = "conversation_progress", tools.ErrConversationProgress.Error()
+			code, notice, retryable = "conversation_progress", tools.ErrConversationProgress.Error(), false
+		case errors.Is(err, tools.ErrProgressCallUnavailable):
+			code, notice, retryable = "progress_call_unavailable", tools.ErrProgressCallUnavailable.Error(), false
 		case options.fullAccess != nil && (code == "run_error" || code == "provider_error"):
 			notice = "完全访问 Run 无法继续，已停止本轮"
 		}
@@ -1595,7 +1598,9 @@ func (e *Engine) runADK(
 	if options.fullAccess == nil && runTools.allowedTools["file_write"] != nil && runTools.allowedTools["shell_exec"] != nil {
 		instruction += "\n\n工作区文件的创建与编辑统一使用 file_write。局部修改用 oldText 指定唯一原文、content 指定替换片段。Shell 用于构建、测试和只读检查，不要通过脚本、重定向或原地替换命令改写交付文件。"
 	}
-	handlers, err := e.contextHandlers(ctx, MakeModelRef(providerID, modelID), cm, limits, options)
+	handlers, err := e.contextHandlers(ctx, MakeModelRef(providerID, modelID), cm, limits, options, func() {
+		publish(events.EventContextCompressionStatus, events.ContextCompressionStatusPayload{Status: "running"})
+	})
 	if err != nil {
 
 		return fail("agent_error", "agent.prepare", err)
@@ -1718,6 +1723,11 @@ func (e *Engine) runADK(
 		}
 		if !shouldContinue {
 			break
+		}
+		if progress != nil {
+			if err := progress.commitSegment(); err != nil {
+				return fail("conversation_progress", "progress.segment", err)
+			}
 		}
 		segmentInput = continuationMessages(snapshot, instruction, afterFacts)
 		beforeFacts = afterFacts

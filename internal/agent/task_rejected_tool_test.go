@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"testing"
 	"time"
 
@@ -23,7 +22,7 @@ import (
 	"github.com/cloudwego/eino/schema"
 )
 
-func TestTaskRejectedFileWriteDoesNotBlockCompletionOrRunPostHook(t *testing.T) {
+func TestTaskRejectedFileWriteDoesNotBlockCompletionAndPostHookFailureIsNonFatal(t *testing.T) {
 	ctx := context.Background()
 	bus, db := newTestEnv(t)
 	workspace := t.TempDir()
@@ -69,10 +68,7 @@ func TestTaskRejectedFileWriteDoesNotBlockCompletionOrRunPostHook(t *testing.T) 
 		}
 	}
 	hookDir := t.TempDir()
-	command := "true"
-	if runtime.GOOS == "windows" {
-		command = "exit 0"
-	}
+	command := "exit 7"
 	config, err := json.Marshal(map[string]any{"hooks": []map[string]any{{"event": hooks.EventPostToolUse, "matcher": "file_write", "command": command}}})
 	if err != nil {
 		t.Fatal(err)
@@ -181,8 +177,11 @@ finished:
 			}
 		case operation.ToolName == "file_write" && operation.Status == storage.TaskOperationSucceeded:
 			succeeded++
-		case operation.ToolName == hooks.EventPostToolUse && operation.Status == storage.TaskOperationSucceeded:
+		case operation.ToolName == hooks.EventPostToolUse:
 			postHooks++
+			if operation.Status != storage.TaskOperationUnknown {
+				t.Fatalf("post hook failure was not recorded as unknown: %+v", operation)
+			}
 		}
 	}
 	if rejected != 1 || succeeded != 1 || postHooks != 1 {

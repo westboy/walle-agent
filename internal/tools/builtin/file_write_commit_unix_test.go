@@ -1,0 +1,125 @@
+//go:build unix
+
+package builtin
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"walle-agent/internal/storage"
+	"walle-agent/internal/tools"
+)
+
+func TestCommitExistingFileStageFailureKeepsTarget(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can bypass directory write permissions")
+	}
+	root, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	if err := root.WriteFile("target.txt", []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(root.Name(), 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(root.Name(), 0o700) })
+	outcome, err := commitExistingFile(t.Context(), root, "target.txt", "new", "", nil)
+	if err == nil || outcome != fileCommitNotCommitted {
+		t.Fatalf("commit = %v, %v", outcome, err)
+	}
+	if got, err := root.ReadFile("target.txt"); err != nil || string(got) != "old" {
+		t.Fatalf("target = %q, %v", got, err)
+	}
+	entries, err := os.ReadDir(root.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "target.txt" {
+		t.Fatalf("staging file was not cleaned: %+v", entries)
+	}
+}
+
+func TestCommitExistingFileRenameFailureKeepsTarget(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can bypass directory write permissions")
+	}
+	root, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	if err := root.WriteFile("target.txt", []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	outcome, err := commitExistingFile(t.Context(), root, "target.txt", "new", "", func() {
+		if err := os.Chmod(root.Name(), 0o500); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if err := os.Chmod(root.Name(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err == nil || outcome != fileCommitNotCommitted {
+		t.Fatalf("commit = %v, %v", outcome, err)
+	}
+	if got, err := root.ReadFile("target.txt"); err != nil || string(got) != "old" {
+		t.Fatalf("target = %q, %v", got, err)
+	}
+	entries, err := os.ReadDir(root.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "target.txt" {
+		t.Fatalf("staging file was not cleaned: %+v", entries)
+	}
+}
+
+func TestFileWriteStageFailureReleasesPendingForCorrectedRetry(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can bypass directory write permissions")
+	}
+	ws := t.TempDir()
+	if err := os.WriteFile(filepath.Join(ws, "target.txt"), []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writer, err := NewFileWriteWithRecorder(ws, func(context.Context, *storage.RunFile) error { return nil }, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	journal := &taskEffectReceiptJournal{}
+	ctx := tools.WithRunContext(t.Context(), &tools.RunContext{
+		PermissionMode: tools.PermAuto, RunID: "run", ConversationID: "conversation",
+		Workspace: ws, WorkspaceMode: storage.WorkspaceBound, WorkspaceBound: true,
+		OperationJournal: journal,
+	})
+	guard := &tools.GuardedTool{Entry: tools.Entry{
+		Name: "file_write", Identity: "builtin:file_write", Risk: tools.RiskLow,
+		Effect: tools.EffectReported, Tool: writer,
+	}}
+	if err := os.Chmod(ws, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	out, err := guard.InvokableRun(ctx, `{"path":"target.txt","content":"new"}`)
+	if err != nil || !strings.Contains(out, "工具调用失败") {
+		t.Fatalf("stage failure = %q, %v", out, err)
+	}
+	if journal.result.Status != storage.TaskOperationFailed || !journal.result.NotStarted {
+		t.Fatalf("stage failure receipt = %+v", journal.result)
+	}
+	if err := os.Chmod(ws, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	out, err = guard.InvokableRun(ctx, `{"path":"target.txt","content":"new"}`)
+	if err != nil || !strings.Contains(out, "已写入") {
+		t.Fatalf("corrected retry = %q, %v", out, err)
+	}
+	if got, err := os.ReadFile(filepath.Join(ws, "target.txt")); err != nil || string(got) != "new" {
+		t.Fatalf("target = %q, %v", got, err)
+	}
+}

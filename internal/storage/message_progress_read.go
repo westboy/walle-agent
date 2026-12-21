@@ -179,7 +179,7 @@ func loadMessageProgressBlocks(ctx context.Context, tx *sql.Tx, conversationID, 
 		}
 		location, exists := locations[call.BatchID]
 		if !exists {
-			return ErrProgressConflict
+			return &ProgressConflictError{Kind: ProgressConflictIdentityMismatch, Stage: "progress.read", BatchID: safeProgressID(call.BatchID), CallID: safeProgressID(call.ID)}
 		}
 		part := &location.message.Parts[location.index]
 		part.Calls = append(part.Calls, *call)
@@ -208,8 +208,11 @@ func loadProgressPositions(ctx context.Context, tx *sql.Tx, conversationID, mess
 			return nil, err
 		}
 		progress, exists := messages[ownerID]
-		if !exists || int64(len(part.Text)) != part.CommittedLength {
-			return nil, ErrProgressConflict
+		if !exists {
+			return nil, &ProgressConflictError{Kind: ProgressConflictOwnerMismatch, Stage: "progress.read", PartID: safeProgressID(part.ID)}
+		}
+		if int64(len(part.Text)) != part.CommittedLength {
+			return nil, &ProgressConflictError{Kind: ProgressConflictLengthMismatch, Stage: "progress.read.length", PartID: safeProgressID(part.ID), ExpectedLength: part.CommittedLength, ActualLength: int64(len(part.Text))}
 		}
 		if part.Kind == ProgressPartToolBatch {
 			locations[part.ID] = progressPartLocation{message: progress, index: len(progress.Parts)}

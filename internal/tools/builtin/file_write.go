@@ -32,6 +32,30 @@ func rejectFileWrite(ctx context.Context, reason, path string, err error) (strin
 	return "", fmt.Errorf("%w: %w", tools.ErrToolRejected, err)
 }
 
+func fileWriteNotStarted(err error) error {
+	return fmt.Errorf("%w: %w", tools.ErrToolNotStarted, err)
+}
+
+func fileWriteAfterUnknown(err error) error {
+	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
+		errors.Is(err, tools.ErrOperationOutcome) || errors.Is(err, tools.ErrOperationEvidence) || errors.Is(err, tools.ErrOperationScope) {
+		return err
+	}
+	return fmt.Errorf("%w: %w", tools.ErrOperationOutcome, err)
+}
+
+func fileWriteAfterEffectError(ctx context.Context, err error) error {
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return ctxErr
+	}
+	if rc, ok := tools.RunContextFrom(ctx); ok && rc != nil && rc.FullAccess != nil && rc.ValidateFullAccessSession != nil {
+		if scopeErr := rc.ValidateFullAccessSession(ctx); scopeErr != nil {
+			return fmt.Errorf("%w: %w", tools.ErrOperationScope, scopeErr)
+		}
+	}
+	return fileWriteAfterUnknown(err)
+}
+
 func writeVersion(v gitdiff.FileVersion) string {
 	if v.Missing {
 		return "missing"
@@ -66,7 +90,7 @@ func NewFileWriteWithRecorder(workspace string, recordFile func(context.Context,
 		}
 		defer target.Close()
 		if err := ctx.Err(); err != nil {
-			return "", err
+			return "", fileWriteNotStarted(err)
 		}
 		rc, _ := tools.RunContextFrom(ctx)
 		tracked := recordFile != nil && rc != nil && rc.RunID != "" && !target.IsFullAccess()
@@ -83,16 +107,26 @@ func NewFileWriteWithRecorder(workspace string, recordFile func(context.Context,
 			return rejectFileWrite(ctx, "invalid_arguments", rejectionPath, errors.New("局部替换仅支持普通工作区文件，oldText 不能为空或与 append 同用"))
 		}
 		retryVersion := tools.WriteRetryVersion(ctx)
-		if tracked || in.OldText != nil || retryVersion != "" {
+		if tracked || in.OldText != nil || retryVersion != "" || !target.IsFullAccess() {
 			version = gitdiff.ReadVersion(target.Root, target.Relative)
+		} else if _, err := target.Root.Lstat(target.Relative); err == nil {
+			version.Missing = false
+		} else if errors.Is(err, os.ErrNotExist) {
+			version.Missing = true
+		} else {
+			return "", fileWriteNotStarted(fmt.Errorf("inspect file: %w", err))
 		}
 		if retryVersion != "" && retryVersion != writeVersion(version) {
 			return rejectWriteConflict(ctx, rejectionPath, version)
 		}
 		if in.OldText != nil {
 			if version.Cause != nil {
-				tools.ReportToolRejected(ctx, "unsafe_original_path", rejectionPath)
-				return "", fmt.Errorf("%w: %w", tools.ErrOperationScope, version.Cause)
+				if errors.Is(version.Cause, gitdiff.ErrUnsafePath) {
+					tools.ReportToolRejected(ctx, "unsafe_original_path", rejectionPath)
+					return "", fmt.Errorf("%w: %w", tools.ErrOperationScope, version.Cause)
+				}
+				tools.ReportToolNotStarted(ctx, tools.EffectEvidence{Summary: "原文读取失败，写入未启动", Path: rejectionPath})
+				return "", fileWriteNotStarted(fmt.Errorf("读取原文失败: %w", version.Cause))
 			}
 			if version.Missing {
 				return rejectFileWrite(ctx, "original_missing", rejectionPath, errors.New("原文不存在，局部替换已取消"))
@@ -126,12 +160,21 @@ func NewFileWriteWithRecorder(workspace string, recordFile func(context.Context,
 		if target.IsFullAccess() {
 			flag &^= os.O_TRUNC
 		}
-		var capture func() gitdiff.FilePatch
+		useAtomicOverwrite := !in.Append && retryVersion == "" && !version.Missing && version.Unavailable == "" && !target.IsFullAccess()
+		var expectedHash string
+		if useAtomicOverwrite && version.Unavailable == "" {
+			digest := sha256.Sum256([]byte(version.Text))
+			expectedHash = hex.EncodeToString(digest[:])
+		}
+		var reservation *gitdiff.WriteReservation
 		if tracked {
-			if in.OldText != nil {
-				capture, err = rc.Writes.CaptureManagedEdit(target.Relative, version, in.Content, saveOriginal)
-			} else {
-				capture, err = rc.Writes.CaptureWrite(target.Relative, version, in.Content, in.Append, saveOriginal)
+			switch {
+			case tools.ManagedRebase(ctx):
+				reservation = rc.Writes.CaptureManagedRebase()
+			case in.OldText != nil:
+				reservation, err = rc.Writes.CaptureManagedEdit(target.Relative, version, in.Content, saveOriginal)
+			default:
+				reservation, err = rc.Writes.CaptureWrite(target.Relative, version, in.Content, in.Append, saveOriginal)
 			}
 			if err != nil {
 				switch {
@@ -145,10 +188,15 @@ func NewFileWriteWithRecorder(workspace string, recordFile func(context.Context,
 				}
 			}
 		}
+		notStarted := func(err error) (string, error) {
+			reservation.Abort()
+			return "", fileWriteNotStarted(err)
+		}
 		if retryVersion != "" {
 			// 快照保存可能耗时。写入前再次验证获准的版本，避免以旧确认覆盖后来的编辑。
 			current := gitdiff.ReadVersion(target.Root, target.Relative)
 			if retryVersion != writeVersion(current) {
+				reservation.Abort()
 				return rejectWriteConflict(ctx, rejectionPath, current)
 			}
 			if current.Missing {
@@ -159,80 +207,139 @@ func NewFileWriteWithRecorder(workspace string, recordFile func(context.Context,
 				flag |= os.O_RDWR
 			}
 		}
-		tools.ReportToolEffect(ctx, storage.TaskOperationUnknown, tools.EffectEvidence{Summary: "文件操作已发起，结果待核验", Path: target.DisplayPath(target.Relative)})
+		unknownReported := false
+		reportUnknown := func() {
+			if unknownReported {
+				return
+			}
+			tools.ReportToolEffect(ctx, storage.TaskOperationUnknown, tools.EffectEvidence{Summary: "文件操作已发起，结果待核验", Path: rejectionPath})
+			unknownReported = true
+		}
 		if retryVersion == "" || version.Missing {
 			if err := target.Root.MkdirAll(filepath.Dir(target.Relative), 0o755); err != nil {
-				return "", fmt.Errorf("create dir: %w", err)
+				return notStarted(fmt.Errorf("create dir: %w", err))
 			}
 		}
 		if err := ctx.Err(); err != nil {
-			return "", err
+			return notStarted(err)
 		}
-		f, err := target.Root.OpenFile(target.Relative, flag, 0o644)
-		if err != nil {
-			return "", fmt.Errorf("open file: %w", err)
-		}
-		defer target.TrackHandle(ctx, f)()
-		if retryVersion != "" && !version.Missing {
-			info, err := f.Stat()
-			if err != nil {
-				return "", fmt.Errorf("核对重试文件: %w", err)
-			}
-			if !info.Mode().IsRegular() {
-				return "", tools.ErrOperationScope
-			}
-			h := sha256.New()
-			if _, err := io.Copy(h, io.LimitReader(f, int64(len(version.Text))+1)); err != nil {
-				return "", fmt.Errorf("核对写入版本: %w", err)
-			}
-			actual, err := target.Root.Lstat(target.Relative)
-			if err != nil || !os.SameFile(info, actual) || hex.EncodeToString(h.Sum(nil)) != retryVersion {
-				return rejectWriteConflict(ctx, rejectionPath, gitdiff.ReadVersion(target.Root, target.Relative))
-			}
-			if err := ctx.Err(); err != nil {
-				return "", err
-			}
-			if !in.Append {
-				if _, err := f.Seek(0, io.SeekStart); err != nil {
-					return "", fmt.Errorf("定位重试文件: %w", err)
-				}
-				if err := f.Truncate(0); err != nil {
-					return "", fmt.Errorf("重试截断文件: %w", err)
-				}
-			}
-		}
+
+		var n int
 		evidencePath := filepath.ToSlash(target.Relative)
-		if target.IsFullAccess() {
-			info, err := f.Stat()
+		if useAtomicOverwrite {
+			outcome, commitErr := commitExistingFile(ctx, target.Root, target.Relative, in.Content, expectedHash, reportUnknown)
+			switch outcome {
+			case fileCommitCommitted:
+				n = len(in.Content)
+			case fileCommitNotCommitted:
+				if errors.Is(commitErr, gitdiff.ErrWriteConflict) {
+					reservation.Abort()
+					return rejectWriteConflict(ctx, rejectionPath, gitdiff.ReadVersion(target.Root, target.Relative))
+				}
+				reservation.Abort()
+				tools.ReportToolNotStarted(ctx, tools.EffectEvidence{Summary: "写入未启动", Path: rejectionPath})
+				return "", fileWriteNotStarted(commitErr)
+			default:
+				return "", fileWriteAfterUnknown(commitErr)
+			}
+		} else {
+			f, err := target.Root.OpenFile(target.Relative, flag, 0o644)
 			if err != nil {
-				return "", fmt.Errorf("inspect file: %w", err)
+				return notStarted(fmt.Errorf("open file: %w", err))
 			}
-			if !info.Mode().IsRegular() {
-				return "", fmt.Errorf("只支持写入普通文件")
+			closeHandle := target.TrackHandle(ctx, f)
+			defer func() { _ = closeHandle() }()
+			if version.Missing || (!target.IsFullAccess() && !in.Append && retryVersion == "") {
+				reportUnknown()
 			}
-			evidencePath, err = target.EvidencePath(f, rc.Workspace)
-			if err != nil {
-				return "", fmt.Errorf("核验实际写入路径: %w", err)
-			}
-			if err := ctx.Err(); err != nil {
-				return "", err
-			}
-			if !in.Append {
-				if err := f.Truncate(0); err != nil {
-					return "", fmt.Errorf("truncate: %w", err)
+			truncated := false
+			if retryVersion != "" && !version.Missing {
+				info, err := f.Stat()
+				if err != nil {
+					return notStarted(fmt.Errorf("核对重试文件: %w", err))
+				}
+				if !info.Mode().IsRegular() {
+					reservation.Abort()
+					return "", fmt.Errorf("%w: 重试目标不是普通文件", tools.ErrOperationScope)
+				}
+				h := sha256.New()
+				if _, err := io.Copy(h, io.LimitReader(f, int64(len(version.Text))+1)); err != nil {
+					return notStarted(fmt.Errorf("核对写入版本: %w", err))
+				}
+				actual, err := target.Root.Lstat(target.Relative)
+				if err != nil || !os.SameFile(info, actual) || hex.EncodeToString(h.Sum(nil)) != retryVersion {
+					reservation.Abort()
+					return rejectWriteConflict(ctx, rejectionPath, gitdiff.ReadVersion(target.Root, target.Relative))
+				}
+				if err := ctx.Err(); err != nil {
+					return notStarted(err)
+				}
+				if !in.Append {
+					if _, err := f.Seek(0, io.SeekStart); err != nil {
+						return notStarted(fmt.Errorf("定位重试文件: %w", err))
+					}
+					reportUnknown()
+					if err := f.Truncate(0); err != nil {
+						return "", fileWriteAfterEffectError(ctx, fmt.Errorf("重试截断文件: %w", err))
+					}
+					truncated = true
 				}
 			}
-		}
-		if err := ctx.Err(); err != nil {
-			return "", err
-		}
-		n, err := f.WriteString(in.Content)
-		if err != nil {
-			return "", fmt.Errorf("write: %w", err)
+			if target.IsFullAccess() {
+				info, err := f.Stat()
+				if err != nil {
+					if unknownReported {
+						return "", fileWriteAfterEffectError(ctx, fmt.Errorf("inspect file: %w", err))
+					}
+					return notStarted(fmt.Errorf("inspect file: %w", err))
+				}
+				if !info.Mode().IsRegular() {
+					if unknownReported {
+						return "", fileWriteAfterEffectError(ctx, errors.New("只支持写入普通文件"))
+					}
+					return notStarted(errors.New("只支持写入普通文件"))
+				}
+				evidencePath, err = target.EvidencePath(f, rc.Workspace)
+				if err != nil {
+					if unknownReported {
+						return "", fileWriteAfterEffectError(ctx, fmt.Errorf("核验实际写入路径: %w", err))
+					}
+					return notStarted(fmt.Errorf("核验实际写入路径: %w", err))
+				}
+				if err := ctx.Err(); err != nil {
+					if unknownReported {
+						return "", err
+					}
+					return notStarted(err)
+				}
+				if !in.Append && !truncated {
+					reportUnknown()
+					if err := f.Truncate(0); err != nil {
+						return "", fileWriteAfterEffectError(ctx, fmt.Errorf("truncate: %w", err))
+					}
+				}
+			}
+			if err := ctx.Err(); err != nil {
+				if !unknownReported {
+					return notStarted(err)
+				}
+				return "", err
+			}
+			reportUnknown()
+			n, err = f.WriteString(in.Content)
+			if err == nil && n != len(in.Content) {
+				err = io.ErrShortWrite
+			}
+			if err != nil {
+				return "", fileWriteAfterEffectError(ctx, fmt.Errorf("write: %w", err))
+			}
+			if err := closeHandle(); err != nil {
+				return "", fileWriteAfterEffectError(ctx, fmt.Errorf("close file: %w", err))
+			}
 		}
 		patch := gitdiff.FilePatch{State: "excluded"}
-		if capture != nil {
-			patch = capture()
+		if reservation != nil {
+			patch = reservation.Commit()
 		}
 		receipt := tools.EffectEvidence{Summary: "文件写入完成", Path: evidencePath, SHA256: patch.AfterHash}
 		if receipt.SHA256 == "" && !in.Append {

@@ -11,9 +11,10 @@ vi.mock('naive-ui', () => ({ useMessage: () => ({ success: vi.fn(), error: vi.fn
 vi.mock('@/api', () => ({ RunResultService: { GetRunDetail: vi.fn() } }))
 vi.mock('@/composables/useMarkdown', () => ({ renderMarkdown: (text: string) => text }))
 vi.mock('@/stores/workspace', () => ({ useWorkspaceStore: () => ({}) }))
-const conversation = vi.hoisted(() => ({ busy: false }))
+const conversation = vi.hoisted(() => ({ busy: false, contextCompressing: {} as Record<string, boolean> }))
 vi.mock('@/stores/conversation', () => ({ useConversationStore: () => ({
   get busy() { return conversation.busy },
+  contextCompressing: conversation.contextCompressing,
   streaming: {}, thinking: {}, modelRetries: {}, subagents: {}, toolCalls: {}, pendingApprovals: [], getRunMetrics: () => null,
 }) }))
 vi.mock('@/stores/messageOutputs', () => ({ useMessageOutputsStore: () => ({ entries: {}, load: vi.fn() }) }))
@@ -83,6 +84,19 @@ describe('对话中的任务恢复入口', () => {
     ])
     expect(html).toMatch(/class="auto-continuation"[^>]*>自动续作</)
     expect(html.match(/class="bubble"[^>]*>继续</g)).toHaveLength(1)
+  })
+
+  it('在助手消息中显示临时上下文压缩状态，不新增续作消息', async () => {
+    vi.stubGlobal('window', { setInterval: vi.fn(), clearInterval: vi.fn() })
+    conversation.contextCompressing.a = true
+    try {
+      const html = await render([message('a', 'assistant', '', { status: 'streaming' })])
+      expect(html).toContain('正在整理上下文…')
+      expect(html).not.toContain('自动续作')
+    } finally {
+      delete conversation.contextCompressing.a
+      vi.unstubAllGlobals()
+    }
   })
 
   it.each([

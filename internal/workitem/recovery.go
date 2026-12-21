@@ -175,14 +175,16 @@ func ProjectRecoveryWithReview(task *storage.ConversationTask, items []storage.W
 		return projection
 	}
 	for _, op := range operations {
+		if needsWriteDecision(op) && op.ConflictVersion != "" {
+			projection.Kind = RecoveryReviewOperations
+			projection.PrimaryAction = TaskActionReview
+			projection.ReasonCode = string(storage.RunFailureWriteConflict)
+			projection.AllowedActions = []TaskAction{TaskActionReview, TaskActionViewRun, TaskActionEnd}
+			return projection
+		}
+	}
+	for _, op := range operations {
 		if needsWriteDecision(op) {
-			if op.ConflictVersion != "" {
-				projection.Kind = RecoveryReviewOperations
-				projection.PrimaryAction = TaskActionReview
-				projection.ReasonCode = string(storage.RunFailureWriteConflict)
-				projection.AllowedActions = []TaskAction{TaskActionReview, TaskActionViewRun, TaskActionEnd}
-				return projection
-			}
 			projection.Kind = RecoveryVerifyWrite
 			projection.PrimaryAction = TaskActionContinue
 			projection.ReasonCode = "write_rejected"
@@ -239,6 +241,9 @@ func hasPossibleSideEffects(operations []storage.TaskOperation) bool {
 		}
 		switch operation.Status {
 		case storage.TaskOperationFailed, storage.TaskOperationUnknown:
+			if operation.ToolName == "shell_exec" && operation.Status == storage.TaskOperationFailed {
+				continue
+			}
 			if !operation.NotStarted {
 				return true
 			}

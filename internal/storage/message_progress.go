@@ -42,6 +42,68 @@ const (
 // ErrProgressConflict means an update disagreed with the stored position or call state.
 var ErrProgressConflict = errors.New("对话进度版本或状态冲突")
 
+// ProgressConflictKind is a diagnostic-only classification. It is never persisted or exposed as a recovery code.
+type ProgressConflictKind string
+
+const (
+	ProgressConflictInvalidInput      ProgressConflictKind = "invalid_input"
+	ProgressConflictOwnerMismatch     ProgressConflictKind = "owner_mismatch"
+	ProgressConflictIdentityMismatch  ProgressConflictKind = "identity_mismatch"
+	ProgressConflictOffsetGap         ProgressConflictKind = "offset_gap"
+	ProgressConflictLengthMismatch    ProgressConflictKind = "length_mismatch"
+	ProgressConflictContentMismatch   ProgressConflictKind = "content_mismatch"
+	ProgressConflictSealedUpdate      ProgressConflictKind = "sealed_update"
+	ProgressConflictInvalidTransition ProgressConflictKind = "invalid_transition"
+	ProgressConflictFinalizedUpdate   ProgressConflictKind = "finalized_update"
+	ProgressConflictRevisionMismatch  ProgressConflictKind = "revision_mismatch"
+	ProgressConflictReceiptMismatch   ProgressConflictKind = "receipt_mismatch"
+)
+
+// ProgressConflictError preserves a safe structural diagnosis and the original cause for local logs.
+// IDs are populated only after the existing progress-token validation.
+type ProgressConflictError struct {
+	Kind             ProgressConflictKind
+	Stage            string
+	PartID           string
+	BatchID          string
+	CallID           string
+	ExpectedRevision int64
+	ActualRevision   int64
+	ExpectedLength   int64
+	ActualLength     int64
+	Cause            error
+}
+
+func (e *ProgressConflictError) Error() string {
+	if e == nil {
+		return ErrProgressConflict.Error()
+	}
+	return ErrProgressConflict.Error()
+}
+
+func (e *ProgressConflictError) Unwrap() []error {
+	if e == nil || e.Cause == nil {
+		return []error{ErrProgressConflict}
+	}
+	return []error{ErrProgressConflict, e.Cause}
+}
+
+// ProgressConflictInfo returns the safe diagnostic fields of a typed progress conflict.
+func ProgressConflictInfo(err error) (ProgressConflictError, bool) {
+	var conflict *ProgressConflictError
+	if !errors.As(err, &conflict) || conflict == nil {
+		return ProgressConflictError{}, false
+	}
+	return *conflict, true
+}
+
+func safeProgressID(value string) string {
+	if isProgressToken(value, 160) {
+		return value
+	}
+	return ""
+}
+
 // ProgressOwner identifies the original assistant message. It is required on all writes.
 type ProgressOwner struct{ ConversationID, RunID, MessageID string }
 
@@ -141,20 +203,30 @@ func getWritableProgress(ctx context.Context, tx *sql.Tx, owner ProgressOwner) (
 	if err != nil {
 		return nil, err
 	}
-	if progress.Version != ProgressVersionOrdered || progress.Finalized {
-		return nil, ErrProgressConflict
+	if err := ensureProgressWritable(ctx, tx, owner, progress); err != nil {
+		return nil, err
+	}
+	return progress, nil
+}
+
+func ensureProgressWritable(ctx context.Context, tx *sql.Tx, owner ProgressOwner, progress *MessageProgress) error {
+	if progress.Version != ProgressVersionOrdered {
+		return &ProgressConflictError{Kind: ProgressConflictInvalidInput, Stage: "progress.admission"}
+	}
+	if progress.Finalized {
+		return &ProgressConflictError{Kind: ProgressConflictFinalizedUpdate, Stage: "progress.admission"}
 	}
 	var admitted bool
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM runs r JOIN messages m ON m.id = ?
 		WHERE r.id = ? AND r.conversation_id = ? AND r.status = 'running' AND m.status = 'streaming'
 		AND r.assistant_message_id = m.id AND m.run_id = r.id AND m.conversation_id = r.conversation_id)`,
 		owner.MessageID, owner.RunID, owner.ConversationID).Scan(&admitted); err != nil {
-		return nil, err
+		return err
 	}
 	if !admitted {
-		return nil, ErrProgressConflict
+		return &ProgressConflictError{Kind: ProgressConflictOwnerMismatch, Stage: "progress.admission"}
 	}
-	return progress, nil
+	return nil
 }
 
 func commitProgressRevision(ctx context.Context, tx *sql.Tx, messageID string, current int64, final bool) error {
@@ -164,7 +236,7 @@ func commitProgressRevision(ctx context.Context, tx *sql.Tx, messageID string, c
 		return err
 	}
 	if n, _ := result.RowsAffected(); n != 1 {
-		return ErrProgressConflict
+		return &ProgressConflictError{Kind: ProgressConflictRevisionMismatch, Stage: "progress.revision"}
 	}
 	return nil
 }
@@ -200,5 +272,5 @@ func validProgressReason(value string) bool {
 }
 
 func validProgressText(input ProgressTextInput) bool {
-	return isProgressToken(input.PartID, 160) && input.Offset >= 0 && utf8.ValidString(input.Text)
+	return isProgressToken(input.PartID, 160) && input.Offset >= 0 && utf8.ValidString(input.Text) && (input.Text != "" || input.Seal)
 }

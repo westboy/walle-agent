@@ -3,12 +3,15 @@ package plugin
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
+
+	"walle-agent/internal/tools"
 )
 
 func writePlugin(t *testing.T, dir, name, content string) {
@@ -195,6 +198,20 @@ print(json.dumps({"output":"x"*70000}))`), 0o644); err != nil {
 	out, err := tl.InvokableRun(context.Background(), `{}`)
 	if err == nil || !strings.Contains(err.Error(), "输出超过") {
 		t.Fatalf("truncated JSON must fail explicitly, got out=%q err=%v", out, err)
+	}
+}
+
+func TestPluginPrestartFailureIsTypedNotStarted(t *testing.T) {
+	p := &Plugin{
+		Name: "missing_entry", Description: "fixture", Parameters: json.RawMessage(`{"type":"object"}`),
+		Entry: "missing.py", Runtime: "python", RiskLevel: "low", TimeoutMs: 1000, Path: t.TempDir(),
+	}
+	tl, err := NewInvokableTool(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tl.InvokableRun(context.Background(), `{}`); !errors.Is(err, tools.ErrToolNotStarted) {
+		t.Fatalf("prestart plugin error = %v", err)
 	}
 }
 

@@ -95,7 +95,7 @@ export function taskDescription(task: ConversationTaskDTO): string {
     case 'verify_write':
       return '写入尚未执行。请核对当前文件后继续；如不再重试，由智能体说明理由并接受失败。'
     case 'review_operations':
-      if (task.recovery.reasonCode === 'write_conflict') return '文件已被修改，写入已停止。请先核对当前版本，再决定是否允许重试。'
+      if (task.recovery.reasonCode === 'write_conflict') return '运行已继续；该文件本次写入未执行。可让智能体读取当前版本并局部重放，或最后统一处理仍未解决的冲突。'
       if (task.recovery.reasonCode === 'write_rejected') return '写入尚未执行。接受失败后仍需核验交付结果。'
       return '有操作结果无法确认，需要先处理。'
     case 'recheck_workspace':
@@ -186,7 +186,7 @@ export function taskStopReasonLabel(reason: string): string {
     case 'interrupted': return '上次执行中断'
     case 'scope_changed':
     case 'workspace_changed': return '工作区状态有变化，请核对已有结果'
-    case 'write_conflict': return '文件已被修改，写入已停止'
+    case 'write_conflict': return '部分文件写入未执行'
     case 'unknown_effect':
     case 'operation_unknown': return '有操作结果无法确认'
     case 'budget_exhausted': return '上次执行预算已用尽'
@@ -213,7 +213,7 @@ export function taskFailureDescription(code: string): string {
     case 'workspace_changed': return '工作区身份或权限已变化，请重新核对工作区。'
     case 'workspace_unbound': return '当前会话尚未绑定工作区，本地文件与 Shell 能力不可用。'
     case 'capability_unavailable': return '本轮需要的工具未启用，请检查工作模式或工具权限。'
-    case 'write_conflict': return '写入冲突。重试前请核对外部修改。'
+    case 'write_conflict': return '写入冲突。智能体可读取当前版本并局部重放；无法自动处理时再统一核对。'
     case 'workspace_inspection_failed': return '工作区检查暂时失败，请稍后重试。'
     case 'operation_unknown': return '有操作结果尚未确认，请先核验。'
     case 'interrupted': return '上次执行已中断。'

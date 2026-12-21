@@ -26,8 +26,8 @@ func DecideTaskOperationReview(facts storage.TaskOperationReviewFacts) storage.T
 	}
 
 	decision := storage.TaskOperationReviewDecision{Settled: true}
-	var failedShell []string
 	hasWriteRejection := false
+	hasWriteConflict := false
 	for _, operation := range facts.Operations {
 		if operation.Superseded || operation.AcceptedFailure || hasOperationRetry(facts.Operations, operation.ID) {
 			continue
@@ -45,26 +45,31 @@ func DecideTaskOperationReview(facts storage.TaskOperationReviewFacts) storage.T
 			decision.Blocker = "已有一次重试授权尚未消费，请继续完成该次重试或重新核对"
 		case storage.TaskOperationFailed:
 			if operation.ConflictVersion != "" {
+				hasWriteConflict = true
 				continue
 			}
 			if operation.ToolName == "file_write" && operation.NotStarted {
 				hasWriteRejection = true
 			}
 			if operation.ToolName == "shell_exec" {
-				failedShell = append(failedShell, operation.ID)
+				// 非零退出、超时和启动失败是已知工具结果，作为审计事实保留；
+				// 是否完成由工作项、验证证据和同键熔断决定，不要求用户逐个结算。
+				decision.HasKnownFailures = true
 				continue
 			}
 			decision.Settled = false
 			decision.Blocker = "仍有未解决的操作，请核对结果，勿重复提交完成或重放操作"
 		}
 	}
-	if hasWriteRejection {
+	if hasWriteConflict {
+		decision.Settled = false
+		decision.RecoveryKind = "review_operations"
+		decision.ReasonCode = string(storage.RunFailureWriteConflict)
+		decision.FailureCode = storage.RunFailureWriteConflict
+		decision.Blocker = "仍有写冲突未自动结算；可读取当前版本后进行局部重放，或在不影响交付时统一接受失败"
+	} else if hasWriteRejection {
 		decision.RecoveryKind = "verify_write"
 		decision.ReasonCode = "write_rejected"
-	}
-	if len(failedShell) > 0 {
-		decision.Settled = false
-		decision.Blocker = "尚有失败的命令，操作 ID 为 " + strings.Join(failedShell, ", ") + "。仅在已通过后续操作替代并验证时，重新调用 TaskComplete，在 supersededOperationIds 数组列出已替代的 ID 并在 evidence 中说明依据。否则说明阻塞并停止"
 	}
 	return decision
 }
@@ -95,14 +100,6 @@ func taskOperationReviewBlock(facts storage.TaskOperationReviewFacts) (storage.T
 					Settled: false, DispatchBlocked: true, RecoveryKind: "review_operations",
 					ReasonCode: string(storage.RunFailureOperationUnknown), FailureCode: storage.RunFailureOperationUnknown,
 					Blocker: "高风险操作已核实未生效，请明确允许重试一次或无需重做",
-				}, true
-			}
-		case storage.TaskOperationFailed:
-			if operation.ConflictVersion != "" {
-				return storage.TaskOperationReviewDecision{
-					Settled: false, DispatchBlocked: true, RecoveryKind: "review_operations",
-					ReasonCode: string(storage.RunFailureWriteConflict), FailureCode: storage.RunFailureWriteConflict,
-					Blocker: "文件写入存在版本冲突，请核对当前文件后决定接受失败或重试一次",
 				}, true
 			}
 		}

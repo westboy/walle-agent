@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"strings"
 	"testing"
 )
 
@@ -174,7 +173,7 @@ func TestTaskCompletionRejectsUnfinishedWork(t *testing.T) {
 	}
 }
 
-func TestTaskCompletionSupersedesOnlyNamedFailuresWithEvidence(t *testing.T) {
+func TestKnownShellFailuresDoNotBlockCompletion(t *testing.T) {
 	ctx := t.Context()
 	f := newTaskRepositoryFixture(t)
 	run := prepareTaskTestRun(t, f, f.input("生成并检查文档"))
@@ -203,34 +202,16 @@ func TestTaskCompletionSupersedesOnlyNamedFailuresWithEvidence(t *testing.T) {
 		return err
 	}
 	const proof = "已改用可用的校验工具，确认本地链接有效"
+	if err := complete(proof); err != nil {
+		t.Fatalf("known shell failures blocked completion: %v", err)
+	}
 	if err := complete(proof, fail1, fail2); !errors.Is(err, ErrTaskConflict) {
-		t.Fatalf("file write alone waived failed commands: %v", err)
-	}
-	success := record("checked", "shell_exec", TaskOperationSucceeded)
-	if err := complete(proof); !errors.Is(err, ErrTaskConflict) || !strings.Contains(err.Error(), fail1) || !strings.Contains(err.Error(), fail2) ||
-		!strings.Contains(err.Error(), "supersededOperationIds") {
-		t.Fatalf("missing actionable feedback: %v", err)
-	}
-	for _, err := range []error{complete("", fail1, fail2), complete(proof, fail1), complete(proof, fail1, fail2, "foreign"), complete(proof, fail1, fail2, success)} {
-		if !errors.Is(err, ErrTaskConflict) {
-			t.Fatalf("invalid settlement accepted: %v", err)
-		}
-	}
-	view, err := f.tasks.GetView(ctx, f.conv.ID, item.TaskID)
-	if err != nil || view.Operations[0].Superseded || view.Operations[1].Superseded {
-		t.Fatalf("partial settlement leaked: %+v %v", view, err)
-	}
-	if err := complete(proof, fail1, fail2); err != nil {
-		t.Fatal(err)
-	}
-	if err := complete(proof, fail1, fail2); err != nil {
-		t.Fatal(err)
+		t.Fatalf("unrelated shell success settlement accepted: %v", err)
 	}
 	finishTaskTestRun(t, f, run, StatusDone, "", false)
-	view, err = f.tasks.GetView(ctx, f.conv.ID, item.TaskID)
-	if err != nil || view.Task.State != ConversationTaskCompleted || !view.Operations[0].Superseded ||
-		!view.Operations[1].Superseded || view.Operations[0].Status != TaskOperationFailed || view.Operations[0].Evidence != "command-unavailable" {
-		t.Fatalf("lost completion or original receipts: %+v, %v", view, err)
+	view, err := f.tasks.GetView(ctx, f.conv.ID, item.TaskID)
+	if err != nil || view.Task.State != ConversationTaskCompleted || view.Operations[0].Superseded || view.Operations[1].Superseded {
+		t.Fatalf("known shell failure audit changed completion: %+v, %v", view, err)
 	}
 }
 

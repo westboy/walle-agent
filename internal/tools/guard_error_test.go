@@ -2,10 +2,14 @@ package tools
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
+
+	"walle-agent/internal/gitdiff"
 
 	"github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/components/tool/utils"
@@ -17,31 +21,38 @@ var errTestToolFailed = errors.New("tool failed")
 
 type failingInvokable struct {
 	tool.InvokableTool
-	err    error
-	report bool
+	err      error
+	report   bool
+	conflict bool
 }
 
 func (f failingInvokable) InvokableRun(ctx context.Context, _ string, _ ...tool.Option) (string, error) {
 	if f.report {
 		ReportToolRejected(ctx, "test_rejected", "a.txt")
 	}
+	if f.conflict {
+		ReportWriteConflict(ctx, "a.txt", strings.Repeat("a", 64))
+	}
 	return "", f.err
 }
 
 func TestGuardedToolErrorPolicy(t *testing.T) {
 	tests := []struct {
-		name    string
-		effect  ToolEffectMode
-		err     error
-		report  bool
-		wantErr error
+		name     string
+		effect   ToolEffectMode
+		err      error
+		report   bool
+		conflict bool
+		wantErr  error
 	}{
 		{name: "只读普通错误返回工具结果", effect: EffectNone, err: errors.New("missing file")},
 		{name: "只读取消仍然停止", effect: EffectNone, err: context.Canceled, wantErr: context.Canceled},
 		{name: "副作用普通错误仍然停止", effect: EffectOpaque, err: errTestToolFailed, wantErr: errTestToolFailed},
 		{name: "Opaque 参数错误返回工具结果", effect: EffectOpaque, err: ErrToolInput},
+		{name: "Opaque 未启动错误返回工具结果", effect: EffectOpaque, err: ErrToolNotStarted},
 		{name: "未知副作用仍然停止", effect: EffectReported, err: ErrOperationOutcome, wantErr: ErrOperationOutcome},
 		{name: "可信写前拒绝返回工具结果", effect: EffectReported, err: ErrToolRejected, report: true},
+		{name: "写冲突返回工具结果并继续", effect: EffectReported, err: fmt.Errorf("%w: %w", ErrToolRejected, gitdiff.ErrWriteConflict), conflict: true},
 		{name: "Opaque 写前拒绝仍然停止", effect: EffectOpaque, err: ErrToolRejected, report: true, wantErr: ErrToolRejected},
 		{name: "缺少可信回执不能恢复", effect: EffectReported, err: ErrToolRejected, wantErr: ErrOperationEvidence},
 	}
@@ -54,7 +65,7 @@ func TestGuardedToolErrorPolicy(t *testing.T) {
 				t.Fatal(err)
 			}
 			registry := NewRegistry()
-			if err := registry.Register(Entry{Name: "fixture", Tool: failingInvokable{InvokableTool: base, err: tt.err, report: tt.report}, Effect: tt.effect}); err != nil {
+			if err := registry.Register(Entry{Name: "fixture", Tool: failingInvokable{InvokableTool: base, err: tt.err, report: tt.report, conflict: tt.conflict}, Effect: tt.effect}); err != nil {
 				t.Fatal(err)
 			}
 			guarded, err := registry.WrapWhitelist([]string{"fixture"}, nil, nil)
@@ -97,5 +108,44 @@ func TestLogToolResultMarksTrustedRejected(t *testing.T) {
 	entries := logs.All()
 	if len(entries) != 1 || entries[0].Level != zap.DebugLevel || entries[0].ContextMap()["outcome"] != "rejected" {
 		t.Fatalf("rejection log = %+v", entries)
+	}
+}
+
+func TestPostHookNoticePreservesBusinessResult(t *testing.T) {
+	base, err := utils.InferTool("fixture", "fixture", func(context.Context, struct{}) (string, error) {
+		return "business-ok", nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	guard := &GuardedTool{
+		Entry: Entry{Name: "fixture", Identity: "builtin:fixture", Risk: RiskLow, Effect: EffectNone, Tool: base},
+		postHook: func(context.Context, string, json.RawMessage, string, error) error {
+			return NewToolResultNotice("hook-warning")
+		},
+	}
+	ctx := WithRunContext(context.Background(), &RunContext{PermissionMode: PermAuto, WorkspaceMode: "bound", WorkspaceBound: true, Workspace: t.TempDir()})
+	out, err := guard.InvokableRun(ctx, `{}`)
+	if err != nil || !strings.Contains(out, "business-ok") || !strings.Contains(out, "hook-warning") {
+		t.Fatalf("post hook notice = %q, %v", out, err)
+	}
+}
+
+func TestPostHookFatalErrorStillStopsTool(t *testing.T) {
+	base, err := utils.InferTool("fixture", "fixture", func(context.Context, struct{}) (string, error) {
+		return "business-ok", nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	guard := &GuardedTool{
+		Entry: Entry{Name: "fixture", Identity: "builtin:fixture", Risk: RiskLow, Effect: EffectNone, Tool: base},
+		postHook: func(context.Context, string, json.RawMessage, string, error) error {
+			return ErrOperationEvidence
+		},
+	}
+	ctx := WithRunContext(context.Background(), &RunContext{PermissionMode: PermAuto, WorkspaceMode: "bound", WorkspaceBound: true, Workspace: t.TempDir()})
+	if _, err := guard.InvokableRun(ctx, `{}`); !errors.Is(err, ErrOperationEvidence) {
+		t.Fatalf("fatal post hook error = %v", err)
 	}
 }

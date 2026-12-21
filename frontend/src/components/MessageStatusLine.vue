@@ -16,10 +16,11 @@ const props = defineProps<{
   state: 'running' | 'done' | 'error' | 'cancelled'
   elapsedLabel?: string
   thinkingOnly?: boolean
+  runningTitle?: string
 }>()
 
 const title = computed(() => {
-  if (props.state === 'running') return props.thinkingOnly ? '正在思考…' : '正在处理…'
+  if (props.state === 'running') return props.runningTitle || (props.thinkingOnly ? '正在思考…' : '正在处理…')
   return { done: '已完成', error: '执行失败', cancelled: '已停止' }[props.state]
 })
 const icon = computed(() => ({

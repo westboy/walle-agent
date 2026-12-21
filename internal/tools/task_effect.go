@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 
+	"walle-agent/internal/gitdiff"
 	"walle-agent/internal/storage"
 
 	"github.com/google/uuid"
@@ -28,6 +29,9 @@ const (
 
 // ErrToolRejected 表示尚未产生副作用、模型可以修正输入后重试的工具拒绝。
 var ErrToolRejected = errors.New("工具调用已拒绝")
+
+// ErrToolNotStarted 表示工具已准入，但有可信回执证明目标副作用尚未开始。
+var ErrToolNotStarted = errors.New("工具调用未启动")
 
 // operationFailureCorrectionNotice 让模型在首次业务失败后立即看到可执行的修正要求。
 const operationFailureCorrectionNotice = "工具执行失败：请根据失败原因核对并修正参数后重试；若失败不可修正，请说明原因并请求用户核对，不要原样重复调用。"
@@ -133,6 +137,13 @@ type effectReceipt struct {
 }
 
 type effectReceiptKey struct{}
+type managedRebaseKey struct{}
+
+// ManagedRebase reports that the operation journal admitted a safe oldText rebase
+// after a prior write conflict. The file tool must not reuse the stale WriteHistory baseline.
+func ManagedRebase(ctx context.Context) bool {
+	return ctx.Value(managedRebaseKey{}) == true
+}
 
 // WriteRetryVersion 仅由本轮已登记的冲突重试携带用户核对过的版本。
 func WriteRetryVersion(ctx context.Context) string {
@@ -234,8 +245,8 @@ func invokeJournaledTool(ctx context.Context, rc *RunContext, entry Entry, args 
 			return "", err
 		}
 		if err := progress.started(); err != nil {
-			ReportToolEffect(callCtx, storage.TaskOperationFailed, EffectEvidence{Summary: "展示状态保存失败，操作未启动"})
-			return "", err
+			ReportToolNotStarted(callCtx, EffectEvidence{Summary: "展示状态保存失败，操作未启动"})
+			return "", fmt.Errorf("%w: %w", ErrToolNotStarted, err)
 		}
 		return entry.Tool.InvokableRun(callCtx, args)
 	})
@@ -283,6 +294,10 @@ func invokeRecordedEffect(ctx context.Context, rc *RunContext, entry Entry, key,
 		progress.block("blocked")
 		return "[操作未重复执行] 已存在对应操作的业务记录。请沿用已保存的结果或在任务中核验。", false, nil
 	}
+	if errors.Is(err, storage.ErrTaskWriteConflict) {
+		progress.block("blocked")
+		return "[工具调用已拒绝] 目标文件在本轮写入后已变化，本次写入未执行。请先读取当前版本；若可局部修改，使用 oldText 提交新的局部替换，成功回执会自动结算原冲突。全文件覆盖或追加需用户明确授权，或跳过该文件继续其他工作。", false, nil
+	}
 	if err != nil || operation == nil {
 		if err != nil {
 			return "", false, NewOperationEvidenceError(OperationEvidenceRegister, "", err)
@@ -299,7 +314,11 @@ func invokeRecordedEffect(ctx context.Context, rc *RunContext, entry Entry, key,
 		receipt = effectReceipt{status: storage.TaskOperationFailed, attemptID: attemptID, evidence: EffectEvidence{Summary: "在调用前取消，操作未启动"}}
 		callErr = err
 	} else {
-		out, callErr = invoke(context.WithValue(ctx, effectReceiptKey{}, &receipt))
+		callCtx := context.WithValue(ctx, effectReceiptKey{}, &receipt)
+		if operation.AutomaticRebase {
+			callCtx = context.WithValue(callCtx, managedRebaseKey{}, true)
+		}
+		out, callErr = invoke(callCtx)
 	}
 	evidence, err := json.Marshal(receipt.evidence)
 	if err != nil {
@@ -313,7 +332,7 @@ func invokeRecordedEffect(ctx context.Context, rc *RunContext, entry Entry, key,
 	if entry.Name == "file_write" && rc.FullAccess == nil {
 		targetPath = effectTargetPath(receipt.evidence.Path)
 	}
-	notStarted := receipt.notStarted && (callErr == nil || errors.Is(callErr, ErrToolRejected) || errors.Is(callErr, ErrOperationEvidence) || errors.Is(callErr, ErrOperationScope))
+	notStarted := receipt.notStarted && (callErr == nil || errors.Is(callErr, ErrToolRejected) || errors.Is(callErr, ErrToolNotStarted) || errors.Is(callErr, ErrOperationEvidence) || errors.Is(callErr, ErrOperationScope))
 	var revision int64
 	if err := rc.OperationJournal.FinishOperation(finishCtx, storage.FinishTaskOperationInput{
 		CommittedRevision: &revision, ConflictVersion: receipt.conflictVersion,
@@ -332,13 +351,24 @@ func invokeRecordedEffect(ctx context.Context, rc *RunContext, entry Entry, key,
 		if entry.Effect != EffectReported || !notStarted {
 			return "", true, NewOperationEvidenceError(OperationEvidenceMissingReceipt, operation.ID, callErr)
 		}
+		if errors.Is(callErr, gitdiff.ErrWriteConflict) {
+			return fmt.Sprintf("[工具调用已拒绝] %s: %v。本次写入未启动，未修改目标。请读取当前版本后用 oldText 重新提交局部修改；成功回执会自动结算原冲突。全文件覆盖或追加需用户明确授权，或跳过该文件并在最终说明中列出。", entry.Name, callErr), true, nil
+		}
 		return out, true, &OperationRejection{OperationID: operation.ID, ResultRevision: revision, Err: callErr}
+	}
+	if errors.Is(callErr, ErrToolNotStarted) && !notStarted {
+		return "", true, NewOperationEvidenceError(OperationEvidenceMissingReceipt, operation.ID, callErr)
 	}
 	if receipt.status == storage.TaskOperationUnknown && entry.PostExecutionReview == PostExecutionReviewRequired {
 		return "", true, ErrOperationOutcome
 	}
 	if entry.Name == "file_write" && receipt.status == storage.TaskOperationSucceeded && revision > 0 {
 		out += fmt.Sprintf("\n写入回执 replacementOperationId=%s replacementResultRevision=%d", operation.ID, revision)
+	}
+	if entry.Name == "file_write" && receipt.status == storage.TaskOperationUnknown && callErr != nil &&
+		!errors.Is(callErr, ErrOperationOutcome) && !errors.Is(callErr, ErrOperationEvidence) && !errors.Is(callErr, ErrOperationScope) &&
+		!errors.Is(callErr, context.Canceled) && !errors.Is(callErr, context.DeadlineExceeded) {
+		callErr = fmt.Errorf("%w: %w", ErrOperationOutcome, callErr)
 	}
 	return out, true, callErr
 }

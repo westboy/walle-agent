@@ -324,9 +324,7 @@ func supersedeFailedOperation(ctx context.Context, tx *sql.Tx, policy TaskPolicy
 		JOIN conversation_task_operations rejected ON rejected.id=s.rejected_operation_id
 		JOIN conversation_task_operations replacement ON replacement.id=s.replacement_operation_id
 		WHERE s.rejected_operation_id=? AND rejected.task_id=? AND rejected.superseded=1 AND rejected.accepted_failure=0
-		AND rejected.work_item_id<>'' AND rejected.target_path<>'' AND replacement.task_id=rejected.task_id
-		AND replacement.status='succeeded' AND replacement.work_item_id=rejected.work_item_id
-		AND replacement.target_path=rejected.target_path)`, id, task.ID).Scan(&autoSettled); err != nil {
+		AND replacement.task_id=rejected.task_id AND replacement.status='succeeded')`, id, task.ID).Scan(&autoSettled); err != nil {
 		return err
 	}
 	if autoSettled {
@@ -376,9 +374,7 @@ func supersedeFailedOperation(ctx context.Context, tx *sql.Tx, policy TaskPolicy
 	}
 	res, err := tx.ExecContext(ctx, `UPDATE conversation_task_operations AS failed
 		SET superseded=1, updated_at=? WHERE id=? AND task_id=? AND tool_name='shell_exec'
-		AND status='failed' AND accepted_failure=0 AND superseded=0
-		AND EXISTS (SELECT 1 FROM conversation_task_operations later WHERE later.task_id=failed.task_id
-			AND later.tool_name='shell_exec' AND later.status='succeeded' AND later.rowid>failed.rowid)`, now, id, task.ID)
+		AND status='failed' AND accepted_failure=0 AND superseded=0`, now, id, task.ID)
 	if err != nil {
 		return err
 	}
@@ -387,7 +383,7 @@ func supersedeFailedOperation(ctx context.Context, tx *sql.Tx, policy TaskPolicy
 		return fmt.Errorf("检查命令替代结果: %w", err)
 	}
 	if n != 1 {
-		return fmt.Errorf("%w。只能替代当前任务中已有后续成功命令回执的失败命令", ErrTaskConflict)
+		return fmt.Errorf("%w。只能替代当前任务中已有同键、同工作项、同范围后续成功回执的失败命令", ErrTaskConflict)
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO conversation_task_operation_resolutions
 		(operation_id,task_revision,decision,evidence,run_id,attempt_id,created_at) VALUES (?,?,?,?,?,?,?)`,
@@ -464,9 +460,10 @@ func settleAutomaticSupersessions(ctx context.Context, tx *sql.Tx, policy TaskPo
 		return false, err
 	}
 	var rejectedIDs []string
+	rejectionReasons := make(map[string]string)
 	for _, candidate := range facts.Operations {
-		if candidate.ID == replacement.ID || candidate.ToolName != "file_write" || candidate.Status != TaskOperationFailed ||
-			candidate.AcceptedFailure || candidate.Superseded {
+		if candidate.ID == replacement.ID || candidate.ToolName != "file_write" && candidate.ToolName != "shell_exec" ||
+			candidate.Status != TaskOperationFailed || candidate.AcceptedFailure || candidate.Superseded {
 			continue
 		}
 		decision := policy.Settlement(storageTaskSettlementFactsWithRequest(facts, TaskSettlementRequest{
@@ -474,6 +471,13 @@ func settleAutomaticSupersessions(ctx context.Context, tx *sql.Tx, policy TaskPo
 		}))
 		if decision.Allowed {
 			rejectedIDs = append(rejectedIDs, candidate.ID)
+			rejectionReasons[candidate.ID] = "same_path_success"
+			if candidate.ToolName == "shell_exec" {
+				rejectionReasons[candidate.ID] = "same_key_success"
+			}
+			if candidate.ConflictVersion != "" {
+				rejectionReasons[candidate.ID] = "same_path_rebase"
+			}
 		}
 	}
 	if len(rejectedIDs) == 0 {
@@ -494,9 +498,10 @@ func settleAutomaticSupersessions(ctx context.Context, tx *sql.Tx, policy TaskPo
 		return false, err
 	}
 	for _, id := range rejectedIDs {
+		reason := rejectionReasons[id]
 		if _, err := tx.ExecContext(ctx, `INSERT INTO conversation_task_operation_resolutions
 			(operation_id,task_revision,decision,evidence,run_id,attempt_id,created_at) VALUES (?,?,?,?,?,?,?)`,
-			id, task.Revision, TaskOperationSuperseded, "auto_supersede: same_path_success", replacement.RunID, replacement.AttemptID, now); err != nil {
+			id, task.Revision, TaskOperationSuperseded, "auto_supersede: "+reason, replacement.RunID, replacement.AttemptID, now); err != nil {
 			return false, err
 		}
 		var rejectedRevision int64
@@ -505,7 +510,7 @@ func settleAutomaticSupersessions(ctx context.Context, tx *sql.Tx, policy TaskPo
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO conversation_task_operation_supersessions
 			(rejected_operation_id,rejected_result_revision,replacement_operation_id,replacement_result_revision,task_revision,reason_code)
-			VALUES (?,?,?,?,?,?)`, id, rejectedRevision, replacement.ID, replacement.ResultRevision, task.Revision, "same_path_success"); err != nil {
+			VALUES (?,?,?,?,?,?)`, id, rejectedRevision, replacement.ID, replacement.ResultRevision, task.Revision, reason); err != nil {
 			return false, err
 		}
 	}

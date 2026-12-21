@@ -144,7 +144,8 @@ func sameFinalizationIntent(candidate, saved FinishRunInput) bool {
 		candidate.StopReason == saved.StopReason &&
 		candidate.TaskCheckpointUnavailable == saved.TaskCheckpointUnavailable &&
 		reflect.DeepEqual(candidate.FileConflicts, saved.FileConflicts) &&
-		reflect.DeepEqual(candidate.Checkpoint, saved.Checkpoint)
+		reflect.DeepEqual(candidate.Checkpoint, saved.Checkpoint) &&
+		reflect.DeepEqual(candidate.ProgressTail, saved.ProgressTail)
 }
 
 func (r *RunRepo) pendingFinalizations(ctx context.Context) ([]RunFinalization, error) {

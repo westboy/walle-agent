@@ -114,7 +114,7 @@ func prepareHistory(t *testing.T, e *Engine, conv *storage.Conversation) []*sche
 	if err != nil {
 		t.Fatal(err)
 	}
-	handlers, err := e.contextHandlers(ctx, conv.ModelID, cm, modelLimits{}, RunOptions{})
+	handlers, err := e.contextHandlers(ctx, conv.ModelID, cm, modelLimits{}, RunOptions{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
