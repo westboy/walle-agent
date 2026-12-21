@@ -31,7 +31,25 @@ function row(id, projectId = '', { pinned = false, day = 1, workspaceMode = 'unb
 
 function setup(rows, projects) {
   setActivePinia(createPinia())
-  api.ChatService.ListConversations = async () => rows
+  api.ChatService.ListConversationPage = async (request = {}) => {
+    const scope = request.scope || 'dialogues'
+    const query = String(request.query || '').toLowerCase()
+    const filtered = rows.filter((row) => {
+      if (scope === 'project') return row.projectId === request.projectId
+      if (scope === 'dialogues') return !row.projectId
+      if (scope === 'recent_visible') return !row.projectId || (request.projectIds || []).includes(row.projectId)
+      if (scope === 'search') return String(row.title || '').toLowerCase().includes(query)
+      return true
+    }).sort((a, b) => Number(b.pinned) - Number(a.pinned)
+      || Date.parse(b.updatedAt) - Date.parse(a.updatedAt)
+      || b.id.localeCompare(a.id))
+    const limit = request.limit || 10
+    const offset = request.cursor ? Number(request.cursor) : 0
+    const items = filtered.slice(offset, offset + limit)
+    const hasMore = offset + items.length < filtered.length
+    return { items, nextCursor: hasMore ? String(offset + items.length) : '', hasMore }
+  }
+  api.ChatService.GetConversation = async (id) => rows.find((row) => row.id === id)
   api.ChatService.ListMessages = async () => []
   api.ChatService.GetConversationTitle = async () => '新对话'
   api.ProjectService.ListProjects = async () => projects
@@ -62,6 +80,37 @@ test('running conversations expose a stable sidebar status', async () => {
   assert.equal(conversations.isConversationRunning('running'), true)
   onEvent({ type: 'done', conversationId: 'running', messageId: 'message', runId: 'run', seq: 1, payload: {}, timestamp: Date.now() })
   assert.equal(conversations.isConversationRunning('running'), false)
+  conversations.stopListening()
+})
+
+test('project running status aggregates only conversations in that project', async () => {
+  const { conversations } = setup([
+    { ...row('project-running', 'project-a'), title: '运行中的项目对话' },
+    { ...row('project-idle', 'project-a'), title: '空闲的项目对话' },
+    { ...row('other-project', 'project-b'), title: '其他项目对话' },
+  ], [{ id: 'project-a' }, { id: 'project-b' }])
+  await conversations.loadConversations()
+  await conversations.ensureConversationGroupLoaded('project:project-a')
+  await conversations.ensureConversationGroupLoaded('project:project-b')
+  await conversations.selectConversation('project-running')
+
+  const pending = Promise.withResolvers()
+  api.ChatService.SendMessage = () => pending.promise
+  let onEvent
+  api.Events.On = (_name, callback) => {
+    onEvent = callback
+    return () => {}
+  }
+  conversations.startListening()
+  const sending = conversations.send('继续执行', 'model')
+  assert.equal(conversations.isProjectRunning('project-a'), true)
+  assert.equal(conversations.isProjectRunning('project-b'), false)
+  assert.equal(conversations.isProjectRunning('missing-project'), false)
+
+  pending.resolve({ runId: 'run', assistantMessageId: 'message' })
+  await sending
+  onEvent({ type: 'done', conversationId: 'project-running', messageId: 'message', runId: 'run', seq: 1, payload: {}, timestamp: Date.now() })
+  assert.equal(conversations.isProjectRunning('project-a'), false)
   conversations.stopListening()
 })
 
@@ -209,7 +258,7 @@ test('startup waits for open projects and selects the first shared visible row',
   await loading
   assert.deepEqual(visibleIds(conversations), ['pinned', 'recent', 'old'])
   assert.equal(conversations.activeId, 'pinned')
-  assert.ok(conversations.conversations.some(({ id }) => id === 'closed'))
+  assert.equal(conversations.conversations.some(({ id }) => id === 'closed'), false)
 })
 
 test('explicit navigation while projects load keeps a hidden conversation selected', async () => {
@@ -245,12 +294,15 @@ test('closing the active project survives late refresh and deleting its active r
   assert.equal(conversations.activeId, 'active')
   assert.deepEqual(visibleIds(conversations), ['fallback'])
 
-  const staleConversationList = Promise.withResolvers()
-  api.ChatService.ListConversations = () => staleConversationList.promise
+  const staleConversationPage = Promise.withResolvers()
+  const listConversationPage = api.ChatService.ListConversationPage
+  api.ChatService.ListConversationPage = (request) => request.scope === 'project'
+    ? staleConversationPage.promise
+    : listConversationPage(request)
   api.ChatService.DeleteConversation = async () => undefined
-  const conversationRefresh = conversations.loadConversations()
+  const conversationRefresh = conversations.refreshConversationGroup('project:open-project')
   await conversations.deleteConversation('active')
-  staleConversationList.resolve(rows)
+  staleConversationPage.resolve({ items: rows.filter((row) => row.projectId === 'open-project'), nextCursor: '', hasMore: false })
   await conversationRefresh
   assert.equal(conversations.activeId, 'fallback')
   assert.ok(conversations.conversations.every(({ id }) => id !== 'active'))
@@ -292,16 +344,16 @@ test('send recency, pin and conversation upsert survive list responses', async (
     else globalThis.window = previousWindow
   }
 
-  const staleConversationList = Promise.withResolvers()
-  api.ChatService.ListConversations = () => staleConversationList.promise
+  const staleConversationPage = Promise.withResolvers()
+  api.ChatService.ListConversationPage = () => staleConversationPage.promise
   api.ChatService.SetConversationPinned = async () => undefined
-  const refresh = conversations.loadConversations()
+  const refresh = conversations.refreshConversationGroup('dialogues')
   conversations.upsertConversation(row('new'))
   conversations.upsertConversation(row('new', '', { day: 3 }))
   const pin = conversations.togglePin('recent', true)
   await Promise.resolve()
   const updatedRecent = row('recent', '', { day: 4 })
-  staleConversationList.resolve([updatedRecent, row('send')])
+  staleConversationPage.resolve({ items: [updatedRecent, row('send')], nextCursor: '', hasMore: false })
   await Promise.all([refresh, pin])
   assert.deepEqual(visibleIds(conversations), ['recent', 'send', 'new'])
   assert.equal(conversations.visibleConversations[0].updatedAt, updatedRecent.updatedAt)

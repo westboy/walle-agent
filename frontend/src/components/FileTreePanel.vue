@@ -201,9 +201,7 @@ const visible = computed({
   set: (value) => emit('update:show', value),
 })
 
-const activeConversation = computed(() =>
-  conversationStore.conversations.find((item) => item.id === conversationStore.activeId),
-)
+const activeConversation = computed(() => conversationStore.activeConversation)
 const workspaceUnbound = computed(() => activeConversation.value?.workspaceMode === 'unbound')
 const workspaceError = computed(() => activeConversation.value?.workspaceError ?? '')
 const hasRootDirectory = computed(() => fileStore.directories[''] !== undefined)

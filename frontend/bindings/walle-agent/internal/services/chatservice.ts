@@ -99,6 +99,15 @@ export function GetAttachmentData(conversationID: string, id: string): $Cancella
 }
 
 /**
+ * GetConversation 读取单个会话的完整导航与工作区详情。
+ */
+export function GetConversation(id: string): $CancellablePromise<$models.ConversationDTO | null> {
+    return $Call.ByID(3795694867, id).then(($result: any) => {
+        return $$createType5($result);
+    });
+}
+
+/**
  * GetConversationObservability 读取当前会话的一致快照，不发起模型请求。
  */
 export function GetConversationObservability(conversationID: string, runID: string, modelRef: string): $CancellablePromise<$models.ConversationObservabilityDTO | null> {
@@ -149,11 +158,29 @@ export function ListConversationContextEntries(conversationID: string, role: str
 }
 
 /**
+ * ListConversationPage 按范围读取轻量会话摘要，避免侧栏逐条解析工作区。
+ */
+export function ListConversationPage(request: $models.ConversationPageRequest): $CancellablePromise<$models.ConversationPageDTO> {
+    return $Call.ByID(2074801964, request).then(($result: any) => {
+        return $$createType16($result);
+    });
+}
+
+/**
+ * ListConversationSummaries 返回全部轻量会话摘要，不触发工作区解析。
+ */
+export function ListConversationSummaries(): $CancellablePromise<$models.ConversationSummaryDTO[]> {
+    return $Call.ByID(3892422237).then(($result: any) => {
+        return $$createType18($result);
+    });
+}
+
+/**
  * ListConversationTasks 返回当前会话的任务、清单和操作记录。
  */
 export function ListConversationTasks(conversationID: string): $CancellablePromise<$models.ConversationTaskDTO[]> {
     return $Call.ByID(2192745127, conversationID).then(($result: any) => {
-        return $$createType16($result);
+        return $$createType19($result);
     });
 }
 
@@ -162,7 +189,7 @@ export function ListConversationTasks(conversationID: string): $CancellablePromi
  */
 export function ListConversations(): $CancellablePromise<$models.ConversationDTO[]> {
     return $Call.ByID(2281092700).then(($result: any) => {
-        return $$createType17($result);
+        return $$createType20($result);
     });
 }
 
@@ -171,7 +198,7 @@ export function ListConversations(): $CancellablePromise<$models.ConversationDTO
  */
 export function ListFullAccessSessions(conversationID: string): $CancellablePromise<$models.FullAccessSessionDTO[]> {
     return $Call.ByID(3274999314, conversationID).then(($result: any) => {
-        return $$createType19($result);
+        return $$createType22($result);
     });
 }
 
@@ -180,7 +207,7 @@ export function ListFullAccessSessions(conversationID: string): $CancellableProm
  */
 export function ListMessages(conversationID: string): $CancellablePromise<$models.MessageDTO[]> {
     return $Call.ByID(1647682700, conversationID).then(($result: any) => {
-        return $$createType21($result);
+        return $$createType24($result);
     });
 }
 
@@ -189,7 +216,7 @@ export function ListMessages(conversationID: string): $CancellablePromise<$model
  */
 export function PrepareFullAccess(input: $models.FullAccessInput): $CancellablePromise<$models.FullAccessPreviewDTO | null> {
     return $Call.ByID(3981157376, input).then(($result: any) => {
-        return $$createType23($result);
+        return $$createType26($result);
     });
 }
 
@@ -312,7 +339,7 @@ export function SetConversationPreset(conversationID: string, presetID: string):
  */
 export function StageAttachment(conversationID: string, name: string, encoded: string): $CancellablePromise<storage$0.AttachmentInfo> {
     return $Call.ByID(950920163, conversationID, name, encoded).then(($result: any) => {
-        return $$createType24($result);
+        return $$createType27($result);
     });
 }
 
@@ -333,12 +360,15 @@ const $$createType12 = $models.FullAccessRunDTO.createFrom;
 const $$createType13 = $Create.Array($$createType12);
 const $$createType14 = $models.ContextEntryPageDTO.createFrom;
 const $$createType15 = $Create.Nullable($$createType14);
-const $$createType16 = $Create.Array($$createType6);
-const $$createType17 = $Create.Array($$createType4);
-const $$createType18 = $models.FullAccessSessionDTO.createFrom;
-const $$createType19 = $Create.Array($$createType18);
-const $$createType20 = $models.MessageDTO.createFrom;
-const $$createType21 = $Create.Array($$createType20);
-const $$createType22 = $models.FullAccessPreviewDTO.createFrom;
-const $$createType23 = $Create.Nullable($$createType22);
-const $$createType24 = storage$0.AttachmentInfo.createFrom;
+const $$createType16 = $models.ConversationPageDTO.createFrom;
+const $$createType17 = $models.ConversationSummaryDTO.createFrom;
+const $$createType18 = $Create.Array($$createType17);
+const $$createType19 = $Create.Array($$createType6);
+const $$createType20 = $Create.Array($$createType4);
+const $$createType21 = $models.FullAccessSessionDTO.createFrom;
+const $$createType22 = $Create.Array($$createType21);
+const $$createType23 = $models.MessageDTO.createFrom;
+const $$createType24 = $Create.Array($$createType23);
+const $$createType25 = $models.FullAccessPreviewDTO.createFrom;
+const $$createType26 = $Create.Nullable($$createType25);
+const $$createType27 = storage$0.AttachmentInfo.createFrom;

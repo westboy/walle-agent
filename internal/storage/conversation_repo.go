@@ -2,9 +2,13 @@ package storage
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -13,6 +17,54 @@ import (
 
 // ErrNotFound 表示记录不存在。
 var ErrNotFound = errors.New("record not found")
+
+var (
+	// ErrInvalidConversationPage 表示会话分页范围或参数不受支持。
+	ErrInvalidConversationPage = errors.New("invalid conversation page request")
+	// ErrInvalidConversationCursor 表示游标损坏或不属于当前查询范围。
+	ErrInvalidConversationCursor = errors.New("invalid conversation cursor")
+)
+
+const (
+	// DefaultConversationPageLimit 是侧栏默认每页条数。
+	DefaultConversationPageLimit = 10
+	// MaxConversationPageLimit 防止调用方一次读取过多会话。
+	MaxConversationPageLimit = 50
+
+	// ConversationPageDialogues 只查询未归属项目的独立对话。
+	ConversationPageDialogues = "dialogues"
+	// ConversationPageProject 只查询指定项目内的对话。
+	ConversationPageProject = "project"
+	// ConversationPageSearch 按展示标题搜索全部未归档对话。
+	ConversationPageSearch = "search"
+	// ConversationPageRecentVisible 查询当前打开项目与独立对话中的最近一条。
+	ConversationPageRecentVisible = "recent_visible"
+)
+
+// ConversationPageFilter 描述一次会话游标分页查询。
+type ConversationPageFilter struct {
+	Scope      string
+	ProjectID  string
+	ProjectIDs []string
+	Query      string
+	Cursor     string
+	Limit      int
+}
+
+// ConversationPage 是会话分页结果；NextCursor 仅在 HasMore 为真时非空。
+type ConversationPage struct {
+	Items      []Conversation
+	NextCursor string
+	HasMore    bool
+}
+
+type conversationPageCursor struct {
+	Version int       `json:"v"`
+	Filter  string    `json:"f"`
+	Pinned  bool      `json:"p"`
+	Updated time.Time `json:"u"`
+	ID      string    `json:"i"`
+}
 
 // ConversationRepo 会话数据访问。
 type ConversationRepo struct{ db *sql.DB }
@@ -75,11 +127,9 @@ func ConversationTitle(prompt string) string {
 
 const placeholderTitle = `c.title IN ('', '新会话', '新对话')`
 
-// 只为占位标题读取首条请求。目标先于自动生成的轮次指令入库，直接使用其原始目标。
-// 不回写历史，避免改变会话排序或与用户重命名竞争。
-const conversationSelect = `SELECT id, title, model_id, system_prompt, COALESCE(project_id, ''), workspace_path, workspace_mode,
-	preset_id, created_at, updated_at, pinned, archived, compare_group_id,
-	CASE WHEN ` + placeholderTitle + ` THEN (
+// 展示标题优先取手动名称；占位标题读取首个目标或首条普通用户消息。
+// 列表与搜索共用同一表达式，避免分页结果和搜索命中标题不一致。
+const conversationTitleExpression = `CASE WHEN ` + placeholderTitle + ` THEN (
 		SELECT substr(ltrim(prompt, char(9,10,13,32,12288)), 1, ?) FROM (
 			SELECT * FROM (
 				SELECT objective AS prompt, created_at FROM goals WHERE conversation_id = c.id
@@ -98,7 +148,15 @@ const conversationSelect = `SELECT id, title, model_id, system_prompt, COALESCE(
 				ORDER BY m.created_at, m.rowid, p.seq LIMIT 1
 			)
 		) ORDER BY created_at LIMIT 1
-	) END
+	) END`
+
+const conversationSelect = `SELECT id, title, model_id, system_prompt, COALESCE(project_id, ''), workspace_path, workspace_mode,
+	preset_id, created_at, updated_at, pinned, archived, compare_group_id,
+	` + conversationTitleExpression + `
+	FROM conversations c`
+
+const conversationSummarySelect = `SELECT id, c.title, ` + conversationTitleExpression + ` AS derived_title, model_id,
+	COALESCE(project_id, ''), workspace_path, workspace_mode, preset_id, updated_at, pinned
 	FROM conversations c`
 
 func scanConversation(row interface{ Scan(...any) error }) (*Conversation, error) {
@@ -128,6 +186,196 @@ func (r *ConversationRepo) List(ctx context.Context) ([]Conversation, error) {
 			return nil, err
 		}
 		out = append(out, *c)
+	}
+	return out, rows.Err()
+}
+
+func scanConversationSummary(row interface{ Scan(...any) error }) (*Conversation, error) {
+	var c Conversation
+	var derivedTitle sql.NullString
+	if err := row.Scan(&c.ID, &c.Title, &derivedTitle, &c.ModelID, &c.ProjectID, &c.WorkspacePath,
+		&c.WorkspaceMode, &c.PresetID, &c.UpdatedAt, &c.Pinned); err != nil {
+		return nil, err
+	}
+	if title := ConversationTitle(derivedTitle.String); title != "" {
+		c.Title = title
+	}
+	return &c, nil
+}
+
+// ListPage 按置顶、更新时间与 ID 的稳定游标读取会话摘要，不解析工作区。
+func (r *ConversationRepo) ListPage(ctx context.Context, filter ConversationPageFilter) (ConversationPage, error) {
+	limit := filter.Limit
+	if limit == 0 {
+		limit = DefaultConversationPageLimit
+	}
+	if limit < 1 || limit > MaxConversationPageLimit {
+		return ConversationPage{}, fmt.Errorf("%w: limit must be between 1 and %d", ErrInvalidConversationPage, MaxConversationPageLimit)
+	}
+
+	scope := strings.TrimSpace(filter.Scope)
+	projectID := strings.TrimSpace(filter.ProjectID)
+	query := strings.TrimSpace(filter.Query)
+	projectIDs := normalizeConversationProjectIDs(filter.ProjectIDs)
+	where := ` WHERE c.archived = 0`
+	args := []any{conversationTitleLimit + 1}
+
+	switch scope {
+	case ConversationPageDialogues:
+		where += ` AND c.project_id IS NULL`
+	case ConversationPageProject:
+		if projectID == "" {
+			return ConversationPage{}, fmt.Errorf("%w: project id is required", ErrInvalidConversationPage)
+		}
+		where += ` AND c.project_id = ?`
+		args = append(args, projectID)
+	case ConversationPageSearch:
+		if query == "" {
+			return ConversationPage{}, fmt.Errorf("%w: search query is required", ErrInvalidConversationPage)
+		}
+		pattern := "%" + escapeConversationLike(query) + "%"
+		where += ` AND (c.title LIKE ? ESCAPE '\' OR (` + placeholderTitle + ` AND (
+			EXISTS (SELECT 1 FROM goals g WHERE g.conversation_id = c.id AND g.objective LIKE ? ESCAPE '\')
+			OR EXISTS (SELECT 1 FROM messages m JOIN message_parts p ON p.message_id = m.id
+				WHERE m.conversation_id = c.id AND m.role = 'user' AND p.type = 'text' AND p.content LIKE ? ESCAPE '\')
+		)))`
+		args = append(args, pattern, pattern, pattern)
+	case ConversationPageRecentVisible:
+		where += ` AND (c.project_id IS NULL`
+		if len(projectIDs) > 0 {
+			where += ` OR c.project_id IN (` + conversationPlaceholders(len(projectIDs)) + `)`
+			for _, id := range projectIDs {
+				args = append(args, id)
+			}
+		}
+		where += `)`
+	default:
+		return ConversationPage{}, fmt.Errorf("%w: unsupported scope %q", ErrInvalidConversationPage, scope)
+	}
+
+	filterKey := conversationPageFilterKey(scope, projectID, query, projectIDs)
+	if strings.TrimSpace(filter.Cursor) != "" {
+		cursor, err := decodeConversationPageCursor(filter.Cursor)
+		if err != nil {
+			return ConversationPage{}, err
+		}
+		if cursor.Filter != filterKey {
+			return ConversationPage{}, fmt.Errorf("%w: cursor does not match query scope", ErrInvalidConversationCursor)
+		}
+		where += ` AND (c.pinned < ? OR (c.pinned = ? AND c.updated_at < ?)
+			OR (c.pinned = ? AND c.updated_at = ? AND c.id < ?))`
+		args = append(args, cursor.Pinned, cursor.Pinned, cursor.Updated, cursor.Pinned, cursor.Updated, cursor.ID)
+	}
+
+	querySQL := conversationSummarySelect + where + ` ORDER BY c.pinned DESC, c.updated_at DESC, c.id DESC LIMIT ?`
+	args = append(args, limit+1)
+	rows, err := r.db.QueryContext(ctx, querySQL, args...)
+	if err != nil {
+		return ConversationPage{}, fmt.Errorf("query conversation page: %w", err)
+	}
+	defer rows.Close()
+
+	items := make([]Conversation, 0, limit+1)
+	for rows.Next() {
+		conversation, err := scanConversationSummary(rows)
+		if err != nil {
+			return ConversationPage{}, err
+		}
+		items = append(items, *conversation)
+	}
+	if err := rows.Err(); err != nil {
+		return ConversationPage{}, err
+	}
+
+	page := ConversationPage{Items: items, HasMore: len(items) > limit}
+	if page.HasMore {
+		page.Items = items[:limit]
+		last := page.Items[len(page.Items)-1]
+		page.NextCursor, err = encodeConversationPageCursor(conversationPageCursor{
+			Version: 1,
+			Filter:  filterKey,
+			Pinned:  last.Pinned,
+			Updated: last.UpdatedAt,
+			ID:      last.ID,
+		})
+		if err != nil {
+			return ConversationPage{}, err
+		}
+	}
+	return page, nil
+}
+
+func normalizeConversationProjectIDs(ids []string) []string {
+	seen := make(map[string]struct{}, len(ids))
+	out := make([]string, 0, len(ids))
+	for _, id := range ids {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			continue
+		}
+		if _, exists := seen[id]; exists {
+			continue
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func conversationPlaceholders(count int) string {
+	if count <= 0 {
+		return ""
+	}
+	return strings.TrimSuffix(strings.Repeat("?,", count), ",")
+}
+
+func conversationPageFilterKey(scope, projectID, query string, projectIDs []string) string {
+	raw := strings.Join([]string{scope, projectID, query, strings.Join(projectIDs, "\x00")}, "\x1f")
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(raw)))
+}
+
+func escapeConversationLike(value string) string {
+	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(value)
+}
+
+func encodeConversationPageCursor(cursor conversationPageCursor) (string, error) {
+	payload, err := json.Marshal(cursor)
+	if err != nil {
+		return "", fmt.Errorf("encode conversation cursor: %w", err)
+	}
+	return base64.RawURLEncoding.EncodeToString(payload), nil
+}
+
+func decodeConversationPageCursor(value string) (conversationPageCursor, error) {
+	payload, err := base64.RawURLEncoding.DecodeString(strings.TrimSpace(value))
+	if err != nil {
+		return conversationPageCursor{}, fmt.Errorf("%w: %v", ErrInvalidConversationCursor, err)
+	}
+	var cursor conversationPageCursor
+	if err := json.Unmarshal(payload, &cursor); err != nil {
+		return conversationPageCursor{}, fmt.Errorf("%w: %v", ErrInvalidConversationCursor, err)
+	}
+	if cursor.Version != 1 || cursor.Filter == "" || cursor.ID == "" || cursor.Updated.IsZero() {
+		return conversationPageCursor{}, ErrInvalidConversationCursor
+	}
+	return cursor, nil
+}
+
+// ListSummaries 返回全部未归档会话的轻量摘要，仅供任务创建等显式选择场景使用。
+func (r *ConversationRepo) ListSummaries(ctx context.Context) ([]Conversation, error) {
+	rows, err := r.db.QueryContext(ctx, conversationSummarySelect+` WHERE c.archived = 0 ORDER BY c.pinned DESC, c.updated_at DESC, c.id DESC`, conversationTitleLimit+1)
+	if err != nil {
+		return nil, fmt.Errorf("query conversation summaries: %w", err)
+	}
+	defer rows.Close()
+	out := make([]Conversation, 0)
+	for rows.Next() {
+		conversation, err := scanConversationSummary(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *conversation)
 	}
 	return out, rows.Err()
 }

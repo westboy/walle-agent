@@ -26,6 +26,9 @@
         <kbd class="palette-kbd">Esc</kbd>
       </div>
 
+      <p v-if="conversationLoading" class="palette-loading">正在搜索对话…</p>
+      <p v-else-if="conversationError" class="palette-loading" role="alert">{{ conversationError }}</p>
+      <p v-else-if="conversationTruncated" class="palette-loading">{{ conversationTruncationLabel }}</p>
       <p v-if="fileLoading" class="palette-loading">正在搜索工作区文件…</p>
       <p v-else-if="fileError" class="palette-loading" role="alert">{{ fileError }}</p>
       <p v-else-if="fileTruncated" class="palette-loading">{{ fileTruncationLabel }}</p>
@@ -47,7 +50,7 @@
           </button>
         </template>
       </div>
-      <p v-else-if="!fileLoading && !fileError && !fileTruncated" class="palette-empty">没有匹配的结果</p>
+      <p v-else-if="!conversationLoading && !conversationError && !conversationTruncated && !fileLoading && !fileError && !fileTruncated" class="palette-empty">没有匹配的结果</p>
 
       <footer class="palette-foot">
         <span><kbd>↑</kbd><kbd>↓</kbd> 选择</span>
@@ -63,17 +66,23 @@ import { computed, nextTick, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import type { PaletteAction } from '@/composables/useCommandPalette'
 import { useCommandPalette } from '@/composables/useCommandPalette'
+import { useConversationSearch } from '@/composables/useConversationSearch'
 import { useFileSearch } from '@/composables/useFileSearch'
 import { useFilePreview } from '@/composables/useFilePreview'
+import { dialogueDisplayTitle } from '@/composables/dialogueLabels'
+import { useConversationStore } from '@/stores/conversation'
 import Icon from './Icon.vue'
 
 const props = defineProps<{ actions: PaletteAction[] }>()
 
 const { visible, close } = useCommandPalette()
 const router = useRouter()
+const conversationStore = useConversationStore()
 const { request: requestFilePreview } = useFilePreview()
 const query = ref('')
+const { results: conversationResults, loading: conversationLoading, truncated: conversationTruncated, error: conversationError } = useConversationSearch(query)
 const { results: fileResults, loading: fileLoading, truncated: fileTruncated, stopReason: fileStopReason, error: fileError } = useFileSearch(query)
+const conversationTruncationLabel = '结果较多，仅显示前 50 个对话。请缩小搜索范围。'
 const fileTruncationLabel = computed(() => fileStopReason.value === 'visit_limit'
   ? '搜索已达到访问上限，结果可能不完整。请缩小搜索范围。'
   : '结果较多，仅显示前 50 个文件。请缩小搜索范围。')
@@ -89,6 +98,19 @@ watch(visible, (v) => {
   }
 })
 
+const conversationActions = computed<PaletteAction[]>(() => conversationResults.value.map((conversation) => ({
+  id: `conv:${conversation.id}`,
+  label: dialogueDisplayTitle(conversation.title),
+  hint: '对话',
+  group: '对话',
+  icon: 'chat',
+  run: () => {
+    conversationStore.upsertConversation(conversation)
+    void router.push('/')
+    void conversationStore.selectConversation(conversation.id)
+  },
+})))
+
 const fileActions = computed<PaletteAction[]>(() => fileResults.value.map((file) => ({
   id: `file:${file.path}`,
   label: file.name,
@@ -102,11 +124,13 @@ const fileActions = computed<PaletteAction[]>(() => fileResults.value.map((file)
 
 const filtered = computed(() => {
   const q = query.value.trim().toLowerCase()
-  const actions = [...fileActions.value, ...props.actions]
-  if (!q) return props.actions
-  return actions.filter(a => a.label.toLowerCase().includes(q)
-    || a.hint?.toLowerCase().includes(q)
-    || a.keywords?.toLowerCase().includes(q))
+  const actions = props.actions.filter((action) => !q
+    || action.label.toLowerCase().includes(q)
+    || action.hint?.toLowerCase().includes(q)
+    || action.keywords?.toLowerCase().includes(q))
+  const files = q ? fileActions.value.filter((action) => action.label.toLowerCase().includes(q)
+    || action.hint?.toLowerCase().includes(q)) : fileActions.value
+  return [...conversationActions.value, ...files, ...actions]
 })
 
 // 保持声明顺序分组（会话在前、命令在后），空组不占位

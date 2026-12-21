@@ -38,7 +38,6 @@ import { toggleSidebar } from './composables/useSidebarVisibility'
 import { useSidebarSections } from './composables/useSidebarSections'
 import { settingsEntries, useSettingsDialog } from './composables/useSettingsDialog'
 import { useCommandPalette, type PaletteAction } from './composables/useCommandPalette'
-import { dialogueDisplayTitle } from './composables/dialogueLabels'
 import { useConversationStore } from './stores/conversation'
 import { useConfigStore } from './stores/config'
 import { useFullAccessStore } from './stores/fullAccess'
@@ -95,7 +94,7 @@ const windowMenuActions = {
   'full-access-runs': () => { showFullAccessRuns.value = true },
 }
 
-// 命令面板动作：会话切换/新建 + 设置分类 + 页面跳转 + 主题
+// 命令面板动作：会话搜索由 CommandPalette 直接查询服务端，命令动作保持本地装配。
 const settingsActions = settingsEntries.map<PaletteAction>(item => ({
   id: `cmd:settings:${item.key}`,
   label: `设置：${item.label}`,
@@ -106,52 +105,38 @@ const settingsActions = settingsEntries.map<PaletteAction>(item => ({
   run: () => openSettings(item.key),
 }))
 
-const paletteActions = computed<PaletteAction[]>(() => {
-  const convActions: PaletteAction[] = convStore.conversations.map((c) => ({
-    id: `conv:${c.id}`,
-    label: dialogueDisplayTitle(c.title),
-    hint: '对话',
-    group: '对话',
-    icon: 'chat',
-    run: () => {
-      void router.push('/')
-      convStore.selectConversation(c.id)
-    },
-  }))
-  const commandActions: PaletteAction[] = [
-    {
-      id: 'cmd:new-conv',
-      label: '新建对话',
-      hint: 'Ctrl+N',
-      group: '命令',
-      icon: 'plus',
-      run: createConversation,
-    },
-    {
-      id: 'cmd:add-project',
-      label: '添加项目',
-      group: '命令',
-      icon: 'folder',
-      run: addProject,
-    },
-    ...settingsActions,
-    {
-      id: 'cmd:tasks',
-      label: '打开自动化',
-      group: '命令',
-      icon: 'target',
-      run: openTasks,
-    },
-    {
-      id: 'cmd:theme',
-      label: '切换主题（浅色/暗色）',
-      group: '命令',
-      icon: 'sun',
-      run: () => toggleTheme(),
-    },
-  ]
-  return [...convActions, ...commandActions]
-})
+const paletteActions = computed<PaletteAction[]>(() => [
+  {
+    id: 'cmd:new-conv',
+    label: '新建对话',
+    hint: 'Ctrl+N',
+    group: '命令',
+    icon: 'plus',
+    run: createConversation,
+  },
+  {
+    id: 'cmd:add-project',
+    label: '添加项目',
+    group: '命令',
+    icon: 'folder',
+    run: addProject,
+  },
+  ...settingsActions,
+  {
+    id: 'cmd:tasks',
+    label: '打开自动化',
+    group: '命令',
+    icon: 'target',
+    run: openTasks,
+  },
+  {
+    id: 'cmd:theme',
+    label: '切换主题（浅色/暗色）',
+    group: '命令',
+    icon: 'sun',
+    run: () => toggleTheme(),
+  },
+])
 
 // 全局快捷键：Ctrl/Cmd+K 唤起命令面板，Ctrl/Cmd+B 切换侧栏。
 // 该监听由页面自行处理；输入框内同样生效，避免被编辑器或浏览器加速键截获。

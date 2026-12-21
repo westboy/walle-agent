@@ -55,9 +55,7 @@ export const useFileStore = defineStore('file', () => {
   const conversationStore = useConversationStore()
   const workspaceStore = useWorkspaceStore()
   const conversationId = computed(() => conversationStore.activeId)
-  const activeConversation = computed(() =>
-    conversationStore.conversations.find((entry) => entry.id === conversationId.value),
-  )
+  const activeConversation = computed(() => conversationStore.activeConversation)
   const roots = ref<WorkspaceRootDTO[]>([])
   const activeRootId = ref('primary')
   const rootsLoading = ref(false)

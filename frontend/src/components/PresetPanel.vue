@@ -60,7 +60,7 @@ const loadError = ref('')
 const applyingPresetId = ref('')
 
 const activePresetId = computed(() => {
-  const conversation = convStore.conversations.find((entry) => entry.id === convStore.activeId)
+  const conversation = convStore.activeConversation
   return conversation ? conversation.presetId || 'standard' : ''
 })
 const selectablePresets = computed(() => presets.value

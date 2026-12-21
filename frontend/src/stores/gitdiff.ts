@@ -6,9 +6,7 @@ import { useConversationStore } from './conversation'
 export const useGitDiffStore = defineStore('gitdiff', () => {
   const conversationStore = useConversationStore()
   const conversationId = computed(() => conversationStore.activeId)
-  const activeConversation = computed(() =>
-    conversationStore.conversations.find((entry) => entry.id === conversationId.value),
-  )
+  const activeConversation = computed(() => conversationStore.activeConversation)
   const rootKey = computed(() => activeConversation.value?.effectiveWorkspace || activeConversation.value?.workspacePath || 'unbound')
   const workspaceError = computed(() => activeConversation.value?.workspaceError ?? '')
   const snapshot = ref<GitChangesDTO | null>(null)

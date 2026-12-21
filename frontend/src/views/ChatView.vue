@@ -327,7 +327,7 @@ let viewResizeObserver: ResizeObserver | undefined
 let workspaceDrag: { pointerId: number; startX: number; startWidth: number; handle: HTMLElement } | undefined
 
 const activeId = computed(() => convStore.activeId)
-const activeConversation = computed(() => convStore.conversations.find((entry) => entry.id === activeId.value))
+const activeConversation = computed(() => convStore.activeConversation)
 const activeFullAccessSession = computed(() => activeId.value ? fullAccessStore.sessionFor(activeId.value) : undefined)
 const activeFullAccess = computed(() => {
   const runs = fullAccessStore.runs.filter((run) => run.conversationId === activeId.value)
@@ -469,9 +469,7 @@ function matchesActiveSource(source: string): boolean {
 // 目标可能先于首条消息进入澄清或暂停，决策卡统一放在可滚动的消息区。
 const isEmpty = computed(() => currentMessages.value.length === 0 && !sending.value && !hasActiveGoal.value)
 // 主会话绑定模型：切换会话 / 接力后同步给 Composer 的模型选择
-const activeModelRef = computed(
-  () => convStore.conversations.find((c) => c.id === convStore.activeId)?.modelRef ?? '',
-)
+const activeModelRef = computed(() => convStore.activeConversation?.modelRef ?? '')
 const selectedModelRef = computed(() =>
   composerModels.value[activeId.value ?? ''] || activeModelRef.value || configStore.defaultModelRef,
 )
@@ -511,9 +509,7 @@ watch([activeId, liveRunId, selectedModelRef], ([id, runId, modelRef]) => {
   observability.setScope(id, runId ?? '', modelRef)
 }, { immediate: true })
 // 主会话绑定预设（运行模式）：切换会话时同步给 Composer 的模式选择
-const activePresetId = computed(
-  () => convStore.conversations.find((c) => c.id === convStore.activeId)?.presetId ?? '',
-)
+const activePresetId = computed(() => convStore.activeConversation?.presetId ?? '')
 
 watch(activeId, (id, previousId) => {
   if (previousId && previousId !== id) taskStore.clearResume(previousId)

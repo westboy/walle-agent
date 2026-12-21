@@ -67,12 +67,16 @@
                   type="button"
                   class="project-main"
                   :title="row.project.path"
+                  :aria-label="projectLabel(row.project)"
                   :aria-expanded="projectStore.expanded.has(row.project.id)"
                   @click="projectStore.toggle(row.project.id)"
                 >
                   <Icon name="chevron-down" class="project-chevron" :class="{ collapsed: !projectStore.expanded.has(row.project.id) }" aria-hidden="true" />
                   <Icon :name="projectStore.expanded.has(row.project.id) ? 'folder-open' : 'folder'" class="project-folder" aria-hidden="true" />
                   <span class="project-name">{{ row.project.name }}</span>
+                  <span v-if="convStore.isProjectRunning(row.project.id)" class="project-running" aria-hidden="true" title="有对话运行中">
+                    <LoadingRing />
+                  </span>
                 </button>
                 <button
                   type="button"
@@ -95,6 +99,21 @@
               <p v-else-if="row.kind === 'empty-projects'" class="empty-hint">暂无项目</p>
               <p v-else-if="row.kind === 'empty-project'" class="empty-hint">暂无对话</p>
               <p v-else-if="row.kind === 'empty-dialogues'" class="empty-hint">暂无对话</p>
+              <p v-else-if="row.kind === 'loading-conversations'" class="empty-hint">正在加载对话…</p>
+              <div v-else-if="row.kind === 'conversation-load-error'" class="conv-load-error" role="alert">
+                <span>{{ row.message || '加载对话失败' }}</span>
+                <button type="button" @click="onRetryConversations(row.groupKey)">重试</button>
+              </div>
+              <button
+                v-else-if="row.kind === 'load-more-conversations'"
+                type="button"
+                class="conv-load-more"
+                :disabled="convStore.conversationGroups[row.groupKey]?.loading"
+                @click="onLoadMoreConversations(row.groupKey)"
+              >
+                {{ convStore.conversationGroups[row.groupKey]?.loading ? '正在加载…' : '加载更多' }}
+              </button>
+              <p v-else-if="row.kind === 'no-more-conversations'" class="conv-end">没有更多了</p>
 
               <div v-else-if="row.kind === 'conversation'" class="conv-item" :class="{ active: row.conversation.id === activeId, 'in-project': row.inProject }">
                 <button
@@ -112,7 +131,9 @@
                 >
                   <Icon name="chat" class="conv-icon" aria-hidden="true" />
                   <span class="conv-title" :title="dialogueTitle(row.conversation.title)">{{ dialogueTitle(row.conversation.title) }}</span>
-                  <span v-if="convStore.isConversationRunning(row.conversation.id)" class="conv-running" aria-hidden="true" title="运行中"></span>
+                  <span v-if="convStore.isConversationRunning(row.conversation.id)" class="conv-running" aria-hidden="true" title="运行中">
+                    <LoadingRing />
+                  </span>
                   <Icon v-if="row.conversation.pinned" name="pin" class="conv-pin" title="已置顶" />
                 </button>
                 <n-dropdown trigger="click" :options="menuOptions(row.conversation)" @select="(key) => onMenu(key, row.conversation)">
@@ -184,9 +205,10 @@ import { useCommandPalette } from '@/composables/useCommandPalette'
 import { useMessageJump } from '@/composables/useMessageJump'
 import { useSidebarSections } from '@/composables/useSidebarSections'
 import { dialogueDisplayTitle, messageDisplayText } from '@/composables/dialogueLabels'
-import { groupConversationsForNavigation } from '@/stores/conversationNavigation'
-import { ChatService, type ConversationDTO, type MessageDTO, type ProjectDTO } from '@/api'
+import { CONVERSATION_PAGE_SIZE, groupConversationsForNavigation, sidebarConversationItems } from '@/stores/conversationNavigation'
+import { ChatService, type ConversationSummaryDTO, type MessageDTO, type ProjectDTO } from '@/api'
 import Icon from './Icon.vue'
+import LoadingRing from './LoadingRing.vue'
 
 const convStore = useConversationStore()
 const configStore = useConfigStore()
@@ -201,8 +223,10 @@ const { projectsCollapsed, dialoguesCollapsed, toggleProjects, toggleDialogues, 
 
 type SidebarRow =
   | { kind: 'project'; project: ProjectDTO }
-  | { kind: 'conversation'; conversation: ConversationDTO; inProject: boolean }
+  | { kind: 'conversation'; conversation: ConversationSummaryDTO; inProject: boolean }
   | { kind: 'loading-projects' | 'empty-projects' | 'empty-project' | 'empty-dialogues' }
+  | { kind: 'loading-conversations' | 'load-more-conversations' | 'no-more-conversations'; groupKey: string }
+  | { kind: 'conversation-load-error'; groupKey: string; message: string }
 
 type SidebarSection = 'projects' | 'dialogues'
 type SidebarGroup = { key: SidebarSection; label: string; addLabel: string; collapsed: boolean; rows: SidebarRow[] }
@@ -227,6 +251,21 @@ function toggleAllProjects(): void {
   if (expanding) expandProjects()
 }
 
+function conversationRowsForGroup(groupKey: string, items: ConversationSummaryDTO[], inProject: boolean): SidebarRow[] {
+  const state = convStore.conversationGroups[groupKey]
+  if (!state?.loaded && items.length === 0) {
+    if (state?.error) return [{ kind: 'conversation-load-error', groupKey, message: state.error }]
+    return [{ kind: 'loading-conversations', groupKey }]
+  }
+  const rows: SidebarRow[] = items.length === 0
+    ? [{ kind: inProject ? 'empty-project' : 'empty-dialogues' }]
+    : sidebarConversationItems(items, activeId.value, items.length).map((conversation) => ({ kind: 'conversation', conversation, inProject }))
+  if (state?.hasMore) rows.push({ kind: 'load-more-conversations', groupKey })
+  else if (state?.loaded && items.length >= CONVERSATION_PAGE_SIZE) rows.push({ kind: 'no-more-conversations', groupKey })
+  if (state?.error) rows.push({ kind: 'conversation-load-error', groupKey, message: state.error })
+  return rows
+}
+
 const sidebarGroups = computed<SidebarGroup[]>(() => {
   const { projects, dialogues } = groupConversationsForNavigation(conversations.value, projectStore.openProjects)
   const rows: SidebarRow[] = []
@@ -236,21 +275,24 @@ const sidebarGroups = computed<SidebarGroup[]>(() => {
   for (const group of projects) {
     rows.push({ kind: 'project', project: group.project })
     if (!projectStore.expanded.has(group.project.id)) continue
-    if (group.items.length === 0) {
-      rows.push({ kind: 'empty-project' })
-      continue
-    }
-    for (const conversation of group.items) rows.push({ kind: 'conversation', conversation, inProject: true })
+    rows.push(...conversationRowsForGroup(`project:${group.project.id}`, group.items, true))
   }
 
-  const dialogueRows: SidebarRow[] = dialogues.length === 0
-    ? [{ kind: 'empty-dialogues' }]
-    : dialogues.map((conversation) => ({ kind: 'conversation', conversation, inProject: false }))
   return [
     { key: 'projects', label: '项目', addLabel: '添加项目', collapsed: projectsCollapsed.value, rows },
-    { key: 'dialogues', label: '对话', addLabel: '新建对话', collapsed: dialoguesCollapsed.value, rows: dialogueRows },
+    { key: 'dialogues', label: '对话', addLabel: '新建对话', collapsed: dialoguesCollapsed.value, rows: conversationRowsForGroup('dialogues', dialogues, false) },
   ]
 })
+
+function onLoadMoreConversations(groupKey: string): void {
+  void convStore.loadMoreConversationGroup(groupKey)
+}
+
+function onRetryConversations(groupKey: string): void {
+  const state = convStore.conversationGroups[groupKey]
+  if (state?.loaded) void convStore.loadMoreConversationGroup(groupKey)
+  else void convStore.ensureConversationGroupLoaded(groupKey)
+}
 
 function toggleSection(section: SidebarSection): void {
   if (section === 'projects') toggleProjects()
@@ -261,11 +303,21 @@ function sidebarRowKey(row: SidebarRow): string {
   switch (row.kind) {
     case 'project': return `project:${row.project.id}`
     case 'conversation': return `conversation:${row.conversation.id}`
+    case 'loading-conversations':
+    case 'load-more-conversations':
+    case 'no-more-conversations':
+    case 'conversation-load-error': return `${row.kind}:${row.groupKey}`
     default: return row.kind
   }
 }
 
-function conversationLabel(conversation: ConversationDTO): string {
+function projectLabel(project: ProjectDTO): string {
+  const label = [project.name]
+  if (convStore.isProjectRunning(project.id)) label.push('有对话运行中')
+  return label.join('，')
+}
+
+function conversationLabel(conversation: ConversationSummaryDTO): string {
   const label = [dialogueTitle(conversation.title)]
   if (convStore.isConversationRunning(conversation.id)) label.push('运行中')
   if (conversation.pinned) label.push('已置顶')
@@ -297,10 +349,21 @@ function hideIdleScrollbar(): void {
   conversationScrollEl.value?.removeAttribute('data-scrolling')
 }
 
+watch(() => Array.from(projectStore.expanded), (projectIds) => {
+  for (const projectId of projectIds) {
+    if (projectStore.openProjects.some((project) => project.id === projectId)) {
+      void convStore.ensureConversationGroupLoaded(`project:${projectId}`)
+    }
+  }
+}, { immediate: true })
+
 watch([activeId, activeProjectId], async ([id, projectId]) => {
   if (!id) return
   if (projectId && projectStore.openProjects.some((project) => project.id === projectId)) {
     projectStore.expanded.add(projectId)
+    expandProjects()
+  } else {
+    expandDialogues()
   }
   await scrollActiveConversationIntoView()
 }, { immediate: true })
@@ -433,7 +496,7 @@ async function onProjectMenu(key: string, project: ProjectDTO | undefined): Prom
   }
 }
 
-async function onBindWorkspace(conversation: ConversationDTO): Promise<void> {
+async function onBindWorkspace(conversation: ConversationSummaryDTO): Promise<void> {
   try {
     const updated = await projectStore.chooseAndBind(conversation.id)
     if (!updated) return
@@ -443,7 +506,7 @@ async function onBindWorkspace(conversation: ConversationDTO): Promise<void> {
   }
 }
 
-function menuOptions(conv: ConversationDTO) {
+function menuOptions(conv: ConversationSummaryDTO) {
   return [
     { label: conv.pinned ? '取消置顶' : '置顶', key: 'pin', icon: () => null },
     { label: '重命名', key: 'rename' },
@@ -452,7 +515,7 @@ function menuOptions(conv: ConversationDTO) {
   ]
 }
 
-async function onMenu(key: string, conv: ConversationDTO) {
+async function onMenu(key: string, conv: ConversationSummaryDTO) {
   if (key === 'pin') {
     await convStore.togglePin(conv.id, !conv.pinned)
   } else if (key === 'rename') {
@@ -496,7 +559,7 @@ function formatPreviewTime(value: string): string {
     : { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
 }
 
-async function showConversationPreview(conv: ConversationDTO, event: MouseEvent | FocusEvent) {
+async function showConversationPreview(conv: ConversationSummaryDTO, event: MouseEvent | FocusEvent) {
   cancelHidePreview()
   if (previewId.value === conv.id) return
   const target = event.currentTarget as HTMLElement
@@ -776,12 +839,12 @@ onBeforeUnmount(() => {
 .conv-item.active { background: var(--w-color-primary-soft); color: var(--w-color-selected-text); font-weight: var(--w-font-weight-medium); }
 .conv-icon { font-size: var(--w-icon-size); flex-shrink: 0; }
 .conv-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.conv-running {
+.conv-running, .project-running {
+  display: inline-flex;
   flex: none;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--w-color-primary);
+  width: 12px;
+  height: 12px;
+  color: var(--w-color-primary);
 }
 .conv-pin { color: var(--w-color-primary); font-size: var(--w-font-size-sm); flex-shrink: 0; }
 .more { opacity: 0; }
@@ -791,6 +854,42 @@ onBeforeUnmount(() => {
 .project-row:is(:hover, :focus-within) .project-action { opacity: 1; pointer-events: auto; }
 .project-row:is(:hover, :focus-within) .project-action:disabled { opacity: 0.4; }
 .empty-hint { color: var(--w-color-text-3); font-size: var(--w-font-size-sm); text-align: center; padding: var(--w-space-4); }
+.conv-load-more {
+  display: block;
+  width: calc(100% - var(--w-space-3));
+  margin: var(--w-space-1) auto;
+  padding: var(--w-space-2);
+  border: 0;
+  border-radius: var(--w-radius-sm);
+  background: transparent;
+  color: var(--w-color-text-3);
+  font-family: inherit;
+  font-size: var(--w-font-size-sm);
+  cursor: pointer;
+}
+.conv-load-more:hover:not(:disabled) { background: var(--w-color-surface-2); color: var(--w-color-primary); }
+.conv-load-more:disabled { cursor: default; opacity: 0.6; }
+.conv-load-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--w-space-2);
+  margin: var(--w-space-1) var(--w-space-2);
+  padding: var(--w-space-2);
+  border-radius: var(--w-radius-sm);
+  color: var(--w-color-danger-text);
+  font-size: var(--w-font-size-sm);
+}
+.conv-load-error span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.conv-load-error button {
+  flex-shrink: 0;
+  border: 0;
+  background: transparent;
+  color: var(--w-color-primary);
+  font-family: inherit;
+  cursor: pointer;
+}
+.conv-end { margin: 0; padding: var(--w-space-2) var(--w-space-4); text-align: center; color: var(--w-color-text-3); font-size: var(--w-font-size-xs); }
 
 @media (prefers-reduced-motion: reduce) {
   .section-chevron, .project-chevron { transition: none; }

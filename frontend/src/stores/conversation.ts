@@ -5,13 +5,13 @@ import { defineStore } from 'pinia'
 import { computed, ref, shallowReactive, shallowRef } from 'vue'
 import {
   ChatService, CompareService, Events, SkillService,
-  type ConversationDTO, type FullAccessInput, type FullAccessSessionInput, type MessageDTO, type SendResult, type StreamEvent,
+  type ConversationDTO, type ConversationSummaryDTO, type ConversationPageRequest, type FullAccessInput, type FullAccessSessionInput, type MessageDTO, type SendResult, type StreamEvent,
   type TaskContinueRequest, type TaskContinueResult,
 } from '@/api'
 import { useConfigStore } from './config'
 import { useConversationObservabilityStore } from './conversationObservability'
 import { useConversationTasksStore, conversationTaskActive, type TaskResumeTarget } from './conversationTasks'
-import { conversationTime, mergeListChanges, orderedVisibleConversations } from './conversationNavigation'
+import { CONVERSATION_PAGE_SIZE, conversationGroupKey, conversationTime, mergeListChanges, orderedVisibleConversations } from './conversationNavigation'
 import { dialogueDisplayTitle } from '../composables/dialogueLabels'
 import { mergeModelRetryEntries, modelRetryEntriesFromParts, parseModelRetryPayload, type ModelRetryEntry } from '../composables/modelRetry'
 import { useFullAccessStore } from './fullAccess'
@@ -19,6 +19,19 @@ import { useMessageOutputsStore } from './messageOutputs'
 import { useMessageProgressStore } from './messageProgress'
 import { useProjectStore } from './project'
 import type { RunMetricsSnapshot } from './runMetrics'
+
+export interface ConversationGroupState {
+  loaded: boolean
+  loading: boolean
+  error: string
+  hasMore: boolean
+  cursor: string
+}
+
+interface PendingConversationGroup {
+  changes: Map<string, ConversationSummaryDTO | null>
+  promise: Promise<void>
+}
 
 export interface StreamingState {
   buffer: string
@@ -114,15 +127,23 @@ const contextCompressionTimeoutMs = 65_000
 export const useConversationStore = defineStore('conversation', () => {
   const projectStore = useProjectStore()
   const taskStore = useConversationTasksStore()
-  const conversations = ref<ConversationDTO[]>([])
+  const conversations = ref<ConversationSummaryDTO[]>([])
+  const conversationOptions = ref<ConversationSummaryDTO[]>([])
+  const conversationDetails = ref<Record<string, ConversationDTO>>({})
   const activeId = ref<string | null>(null)
+  const activeConversation = computed(() => {
+    const id = activeId.value
+    if (!id) return null
+    return conversationDetails.value[id] ?? conversations.value.find((entry) => entry.id === id) ?? null
+  })
   const approvalChoices = ref<Record<string, string>>({})
   const activeApprovalMode = computed(() => activeId.value ? approvalChoices.value[activeId.value] ?? '' : '')
   const visibleConversations = computed(() => orderedVisibleConversations(
     conversations.value, new Set(projectStore.openProjects.map((project) => project.id)),
   ))
+  const conversationGroups = ref<Record<string, ConversationGroupState>>({})
+  const pendingConversationGroups = new Map<string, PendingConversationGroup>()
   const recentActivity = new Map<string, string>()
-  let pendingList: { changes: Map<string, ConversationDTO | null>; promise: Promise<void> } | null = null
   const messages = ref<Record<string, MessageDTO[]>>({})
   const modelRetries = ref<Record<string, ModelRetryEntry[]>>({})
   const streaming = ref<Record<string, StreamingState>>({})
@@ -170,6 +191,9 @@ export const useConversationStore = defineStore('conversation', () => {
     return ids
   })
   const isConversationRunning = (id: string): boolean => runningConversationIds.value.has(id)
+  const isProjectRunning = (projectId: string): boolean => conversations.value.some((conversation) =>
+    conversation.projectId === projectId && isConversationRunning(conversation.id),
+  )
   const sending = computed(() => busy.value && !fullAccessConfirming.value)
   const stopping = computed(() =>
     selectedCompare.value?.running
@@ -245,7 +269,9 @@ export const useConversationStore = defineStore('conversation', () => {
   // ---- 事件入口：StreamEvent 协议 ----
   function onStreamEvent(ev: StreamEvent) {
     if (ev.type === 'conversation_title_changed') {
-      void refreshConversationTitle(ev.conversationId, true).catch((cause: unknown) => reportError(ev.conversationId, cause))
+      void ensureConversationLoaded(ev.conversationId)
+        .then(() => refreshConversationTitle(ev.conversationId, true))
+        .catch((cause: unknown) => reportError(ev.conversationId, cause))
       return
     }
     if (ev.type === 'model_retry') {
@@ -332,6 +358,7 @@ export const useConversationStore = defineStore('conversation', () => {
       }
       if (normalized.toolCallId && !pendingApprovals.value.some((entry) => entry.toolCallId === normalized.toolCallId)) {
         pendingApprovals.value.push(normalized)
+        if (normalized.conversationId) void ensureConversationLoaded(normalized.conversationId).catch(() => undefined)
       }
       return
     }
@@ -558,15 +585,22 @@ export const useConversationStore = defineStore('conversation', () => {
   }
 
   // ---- API 动作 ----
-  function upsertConversation(conversation: ConversationDTO): void {
-    const row = withConversationActivity(conversation)
+  function mergeConversationRow(row: ConversationSummaryDTO): void {
+    const existing = conversations.value.find((current) => current.id === row.id)
+    const merged = withConversationActivity(existing ? { ...existing, ...row } : row)
     const index = conversations.value.findIndex((current) => current.id === row.id)
-    if (index < 0) conversations.value.unshift(row)
-    else conversations.value[index] = row
-    pendingList?.changes.set(row.id, row)
+    if (index < 0) conversations.value.unshift(merged)
+    else conversations.value[index] = merged
   }
 
-  function withConversationActivity(conversation: ConversationDTO): ConversationDTO {
+  function upsertConversation(conversation: ConversationSummaryDTO | ConversationDTO): void {
+    if ('systemPrompt' in conversation) conversationDetails.value[conversation.id] = conversation as ConversationDTO
+    const row = withConversationActivity(conversation)
+    mergeConversationRow(row)
+    pendingConversationGroups.get(conversationGroupKey(row))?.changes.set(row.id, row)
+  }
+
+  function withConversationActivity(conversation: ConversationSummaryDTO): ConversationSummaryDTO {
     const recent = recentActivity.get(conversation.id)
     if (recent && conversationTime(recent) > conversationTime(conversation.updatedAt)) {
       return { ...conversation, updatedAt: recent }
@@ -581,34 +615,88 @@ export const useConversationStore = defineStore('conversation', () => {
     recentActivity.set(id, row.updatedAt)
   }
 
-  function refreshConversationList(): Promise<void> {
-    if (pendingList) return pendingList.promise
-    const changes = new Map<string, ConversationDTO | null>()
-    const promise = ChatService.ListConversations()
-      .then((rows) => {
-        const remoteActivity = new Map(rows.map((row) => [row.id, row.updatedAt]))
-        for (const row of rows) {
+  function conversationGroupState(key: string): ConversationGroupState {
+    return conversationGroups.value[key] ??= { loaded: false, loading: false, error: '', hasMore: false, cursor: '' }
+  }
+
+  function requestConversationGroup(key: string, cursor = ''): Promise<void> {
+    const pending = pendingConversationGroups.get(key)
+    if (pending) return pending.promise
+    const state = conversationGroupState(key)
+    const projectID = key.startsWith('project:') ? key.slice('project:'.length) : ''
+    const request: ConversationPageRequest = { scope: projectID ? 'project' : 'dialogues', limit: CONVERSATION_PAGE_SIZE }
+    if (projectID) request.projectId = projectID
+    if (cursor) request.cursor = cursor
+    const changes = new Map<string, ConversationSummaryDTO | null>()
+    const operation: PendingConversationGroup = { changes, promise: Promise.resolve() }
+    state.loading = true
+    state.error = ''
+    operation.promise = ChatService.ListConversationPage(request)
+      .then((page) => {
+        for (const [id, row] of changes) {
+          if (row !== null) continue
+          conversations.value = conversations.value.filter((entry) => entry.id !== id)
+        }
+        for (const row of mergeListChanges(page.items, changes)) {
+          const remote = page.items.find((item) => item.id === row.id)
+          const current = remote && conversationTime(remote.updatedAt) > conversationTime(row.updatedAt)
+            ? { ...row, updatedAt: remote.updatedAt }
+            : row
+          mergeConversationRow(current)
+        }
+        for (const row of page.items) {
           const recent = recentActivity.get(row.id)
           if (recent && conversationTime(row.updatedAt) >= conversationTime(recent)) recentActivity.delete(row.id)
         }
-        conversations.value = mergeListChanges(rows, changes).map((row) => {
-          const updatedAt = remoteActivity.get(row.id)
-          const current = updatedAt && conversationTime(updatedAt) > conversationTime(row.updatedAt)
-            ? { ...row, updatedAt }
-            : row
-          return withConversationActivity(current)
-        })
+        state.cursor = page.nextCursor
+        state.hasMore = page.hasMore
+        state.loaded = true
       })
-      .finally(() => { pendingList = null })
-    pendingList = { changes, promise }
-    return promise
+      .catch((cause: unknown) => {
+        state.error = cause instanceof Error ? cause.message : String(cause)
+      })
+      .finally(() => {
+        if (pendingConversationGroups.get(key) !== operation) return
+        pendingConversationGroups.delete(key)
+        state.loading = false
+      })
+    pendingConversationGroups.set(key, operation)
+    return operation.promise
+  }
+
+  function ensureConversationGroupLoaded(key: string): Promise<void> {
+    if (conversationGroupState(key).loaded) return Promise.resolve()
+    return requestConversationGroup(key)
+  }
+
+  function loadMoreConversationGroup(key: string): Promise<void> {
+    const pending = pendingConversationGroups.get(key)
+    if (pending) return pending.promise
+    const state = conversationGroupState(key)
+    if (!state.loaded) return ensureConversationGroupLoaded(key)
+    if (!state.hasMore) return Promise.resolve()
+    return requestConversationGroup(key, state.cursor)
+  }
+
+  function refreshConversationGroup(key: string): Promise<void> {
+    return requestConversationGroup(key)
+  }
+
+  async function ensureConversationLoaded(id: string, refresh = false): Promise<ConversationDTO | undefined> {
+    if (!id) return undefined
+    const cached = conversationDetails.value[id]
+    if (cached && !refresh) return cached
+    const detail = await ChatService.GetConversation(id)
+    if (!detail) return undefined
+    conversationDetails.value[id] = detail
+    upsertConversation(detail)
+    return detail
   }
 
   async function recheckWorkspace(): Promise<ConversationDTO | undefined> {
     const id = activeId.value
     if (!id) return undefined
-    await refreshConversationList()
-    return conversations.value.find((conversation) => conversation.id === id)
+    return ensureConversationLoaded(id, true)
   }
 
   async function selectDefaultConversation() {
@@ -619,12 +707,35 @@ export const useConversationStore = defineStore('conversation', () => {
       // 项目无法加载时，导航仅能使用已知打开项目与未分组会话。
     }
     if (activeId.value) return
-    const next = visibleConversations.value[0]
-    if (next) await selectConversation(next.id)
+    await ensureConversationGroupLoaded('dialogues')
+    if (activeId.value) return
+    let next = visibleConversations.value[0]
+    try {
+      const recent = await ChatService.ListConversationPage({
+        scope: 'recent_visible',
+        projectIds: projectStore.openProjects.map((project) => project.id),
+        limit: 1,
+      })
+      if (recent.items[0]) next = recent.items[0]
+    } catch {
+      // 最近会话查询失败时仍使用已加载的可见会话完成启动。
+    }
+    if (!next) return
+    if (next.projectId && projectStore.openProjects.some((project) => project.id === next.projectId)) {
+      projectStore.expanded.add(next.projectId)
+    }
+    await ensureConversationGroupLoaded(conversationGroupKey(next))
+    await selectConversation(next.id)
+  }
+
+  async function loadConversationOptions(): Promise<ConversationSummaryDTO[]> {
+    const rows = await ChatService.ListConversationSummaries()
+    conversationOptions.value = rows
+    return rows
   }
 
   async function loadConversations() {
-    await refreshConversationList()
+    await ensureConversationGroupLoaded('dialogues')
     await selectDefaultConversation()
   }
 
@@ -639,6 +750,7 @@ export const useConversationStore = defineStore('conversation', () => {
   async function selectConversation(id: string) {
     activeId.value = id
     error.value = ''
+    await ensureConversationLoaded(id, true)
     await reloadMessages(id)
   }
 
@@ -655,6 +767,8 @@ export const useConversationStore = defineStore('conversation', () => {
     await ChatService.SetConversationPreset(id, presetId)
     const conversation = conversations.value.find((entry) => entry.id === id)
     if (conversation) upsertConversation({ ...conversation, presetId })
+    const detail = conversationDetails.value[id]
+    if (detail) conversationDetails.value[id] = { ...detail, presetId }
   }
 
   async function reloadMessages(id = activeId.value) {
@@ -695,6 +809,8 @@ export const useConversationStore = defineStore('conversation', () => {
       const current = conversations.value.find(c => c.id === id)
       if (!current || titleRequests.get(id) !== request || current.title !== row.title || title === current.title) return
       upsertConversation({ ...current, title })
+      const detail = conversationDetails.value[id]
+      if (detail) conversationDetails.value[id] = { ...detail, title }
     } finally {
       if (titleRequests.get(id) === request) titleRequests.delete(id)
     }
@@ -707,13 +823,16 @@ export const useConversationStore = defineStore('conversation', () => {
       upsertConversation({ ...conv, title })
       noteConversationActivity(id)
     }
+    const detail = conversationDetails.value[id]
+    if (detail) conversationDetails.value[id] = { ...detail, title }
   }
 
   async function togglePin(id: string, pinned: boolean) {
     await ChatService.SetConversationPinned(id, pinned)
     const conv = conversations.value.find((c) => c.id === id)
     if (conv) upsertConversation({ ...conv, pinned })
-    await loadConversations()
+    const detail = conversationDetails.value[id]
+    if (detail) conversationDetails.value[id] = { ...detail, pinned }
   }
 
   async function deleteConversation(id: string) {
@@ -729,7 +848,9 @@ export const useConversationStore = defineStore('conversation', () => {
     for (const [runId, entry] of runMetrics) {
       if (entry.conversationId === id) runMetrics.delete(runId)
     }
-    pendingList?.changes.set(id, null)
+    const removed = conversations.value.find((entry) => entry.id === id)
+    if (removed) pendingConversationGroups.get(conversationGroupKey(removed))?.changes.set(id, null)
+    delete conversationDetails.value[id]
     recentActivity.delete(id)
     conversations.value = conversations.value.filter((c) => c.id !== id)
     if (activeId.value === id) {
@@ -995,7 +1116,7 @@ export const useConversationStore = defineStore('conversation', () => {
       if (comparisons.value[convId] === state) delete comparisons.value[convId]
       await reloadMessages(convId)
       // 刷新主会话绑定模型，Composer 经 activeModelRef 同步选择
-      await loadConversations()
+      await ensureConversationLoaded(convId, true)
       return true
     } catch (cause: unknown) {
       reportError(convId, cause)
@@ -1059,14 +1180,16 @@ export const useConversationStore = defineStore('conversation', () => {
   }
 
   return {
-    conversations, visibleConversations, activeId, messages, modelRetries, streaming, contextCompressing, thinking, toolCalls, subagents, sending, stopping, error, pendingApprovals, notifications,
-    busy, foregroundRunId, fullAccessConfirming, workItemsChanged, isConversationRunning,
+    conversations, visibleConversations, activeConversation, activeId, messages, modelRetries, streaming, contextCompressing, thinking, toolCalls, subagents, sending, stopping, error, pendingApprovals, notifications,
+    conversationGroups, conversationOptions,
+    busy, foregroundRunId, fullAccessConfirming, workItemsChanged, isConversationRunning, isProjectRunning,
     getRunMetrics,
     compareSlots, comparing,
     activeApprovalMode, setApprovalMode, setConversationPreset, prepareFullAccess, confirmFullAccess, sendWithFullAccessSession,
     continueTask,
     deferredApprovalId, currentApproval, deferApproval, showDeferredApproval, showRunApproval,
-    loadConversations, recheckWorkspace, createConversation, upsertConversation, selectConversation,
+    loadConversations, loadConversationOptions, recheckWorkspace, createConversation, upsertConversation, selectConversation,
+    ensureConversationLoaded, ensureConversationGroupLoaded, loadMoreConversationGroup, refreshConversationGroup,
     renameConversation, togglePin, deleteConversation,
     send, cancelActiveRun, resolveApproval, reloadMessages,
     sendCompare, adoptCompare, cancelCompare,

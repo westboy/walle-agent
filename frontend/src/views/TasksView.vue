@@ -136,7 +136,7 @@ const creating = ref(false)
 const form = ref<{ type: string; prompt: string; cron: string; runAt: number | null; conversationId: string | null; presetId: string }>({
   type: 'cron', prompt: '', cron: '0 9 * * *', runAt: null, conversationId: null, presetId: 'standard',
 })
-const conversationOptions = computed(() => convStore.conversations.map((conv) => ({ label: conv.title || '未命名对话', value: conv.id })))
+const conversationOptions = computed(() => (convStore.conversationOptions.length ? convStore.conversationOptions : convStore.conversations).map((conv) => ({ label: conv.title || '未命名对话', value: conv.id })))
 const presetOptions = computed(() => presets.value
   .filter((preset) => preset.selectable)
   .sort((a, b) => a.order - b.order)
@@ -202,7 +202,7 @@ async function reload() {
 
 async function openCreate() {
   try {
-    const [, availablePresets] = await Promise.all([convStore.loadConversations(), ConfigService.ListPresets()])
+    const [, availablePresets] = await Promise.all([convStore.loadConversationOptions(), ConfigService.ListPresets()])
     presets.value = availablePresets
     form.value.conversationId = convStore.activeId
     showCreate.value = true

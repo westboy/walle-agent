@@ -75,9 +75,7 @@ export const useWorkspaceStore = defineStore('workspace', () => {
   const latestRoot = new Map<string, string>()
   const latestSelectedRoot = new Map<string, string>()
 
-  const activeConversation = computed(() =>
-    conversationStore.conversations.find((entry) => entry.id === activeConversationId.value),
-  )
+  const activeConversation = computed(() => conversationStore.activeConversation)
   const reviewTurns = computed(() => {
     const messages = conversationStore.messages?.[activeConversationId.value ?? ''] ?? []
     let turn = 0

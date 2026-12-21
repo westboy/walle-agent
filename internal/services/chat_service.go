@@ -32,6 +32,35 @@ type (
 		CreatedAt          time.Time `json:"createdAt"`
 		UpdatedAt          time.Time `json:"updatedAt"`
 	}
+	// ConversationSummaryDTO 只包含侧栏与导航所需字段，不触发工作区解析。
+	ConversationSummaryDTO struct {
+		ID                 string    `json:"id"`
+		Title              string    `json:"title"`
+		ModelRef           string    `json:"modelRef"`
+		ProjectID          string    `json:"projectId"`
+		WorkspacePath      string    `json:"workspacePath"`
+		WorkspaceMode      string    `json:"workspaceMode"`
+		EffectiveWorkspace string    `json:"effectiveWorkspace"`
+		WorkspaceError     string    `json:"workspaceError,omitempty"`
+		PresetID           string    `json:"presetId"`
+		Pinned             bool      `json:"pinned"`
+		UpdatedAt          time.Time `json:"updatedAt"`
+	}
+	// ConversationPageRequest 描述侧栏或搜索的一次游标分页查询。
+	ConversationPageRequest struct {
+		Scope      string   `json:"scope"`
+		ProjectID  string   `json:"projectId,omitempty"`
+		ProjectIDs []string `json:"projectIds,omitempty"`
+		Query      string   `json:"query,omitempty"`
+		Cursor     string   `json:"cursor,omitempty"`
+		Limit      int      `json:"limit,omitempty"`
+	}
+	// ConversationPageDTO 返回一页轻量会话摘要与下一页游标。
+	ConversationPageDTO struct {
+		Items      []ConversationSummaryDTO `json:"items"`
+		NextCursor string                   `json:"nextCursor"`
+		HasMore    bool                     `json:"hasMore"`
+	}
 	PartDTO struct {
 		Seq     int    `json:"seq"`
 		Type    string `json:"type"`
@@ -139,6 +168,20 @@ func toConversationDTO(ctx context.Context, c *storage.Conversation, resolver *w
 	return dto
 }
 
+func toConversationSummaryDTO(c *storage.Conversation) ConversationSummaryDTO {
+	return ConversationSummaryDTO{
+		ID:            c.ID,
+		Title:         c.Title,
+		ModelRef:      c.ModelID,
+		ProjectID:     c.ProjectID,
+		WorkspacePath: c.WorkspacePath,
+		WorkspaceMode: c.WorkspaceMode,
+		PresetID:      c.PresetID,
+		Pinned:        c.Pinned,
+		UpdatedAt:     c.UpdatedAt,
+	}
+}
+
 // ListConversations 返回会话列表（置顶优先、时间倒序）。
 func (s *ChatService) ListConversations() ([]ConversationDTO, error) {
 	op, err := beginServiceOperation(s.lifecycle, context.Background())
@@ -155,6 +198,74 @@ func (s *ChatService) ListConversations() ([]ConversationDTO, error) {
 		out = append(out, toConversationDTO(op.Context, &convs[i], s.resolver))
 	}
 	return out, nil
+}
+
+// ListConversationPage 按范围读取轻量会话摘要，避免侧栏逐条解析工作区。
+func (s *ChatService) ListConversationPage(request ConversationPageRequest) (ConversationPageDTO, error) {
+	op, err := beginServiceOperation(s.lifecycle, context.Background())
+	if err != nil {
+		return ConversationPageDTO{}, err
+	}
+	defer op.Done()
+
+	request.Scope = strings.TrimSpace(request.Scope)
+	request.ProjectID = strings.TrimSpace(request.ProjectID)
+	request.Query = strings.TrimSpace(request.Query)
+	if request.Limit == 0 {
+		request.Limit = storage.DefaultConversationPageLimit
+	}
+	if request.Limit < 1 || request.Limit > storage.MaxConversationPageLimit {
+		return ConversationPageDTO{}, fmt.Errorf("会话分页条数必须在 1 到 %d 之间", storage.MaxConversationPageLimit)
+	}
+	page, err := s.convRepo.ListPage(op.Context, storage.ConversationPageFilter{
+		Scope:      request.Scope,
+		ProjectID:  request.ProjectID,
+		ProjectIDs: request.ProjectIDs,
+		Query:      request.Query,
+		Cursor:     request.Cursor,
+		Limit:      request.Limit,
+	})
+	if err != nil {
+		return ConversationPageDTO{}, err
+	}
+	items := make([]ConversationSummaryDTO, 0, len(page.Items))
+	for i := range page.Items {
+		items = append(items, toConversationSummaryDTO(&page.Items[i]))
+	}
+	return ConversationPageDTO{Items: items, NextCursor: page.NextCursor, HasMore: page.HasMore}, nil
+}
+
+// ListConversationSummaries 返回全部轻量会话摘要，不触发工作区解析。
+func (s *ChatService) ListConversationSummaries() ([]ConversationSummaryDTO, error) {
+	op, err := beginServiceOperation(s.lifecycle, context.Background())
+	if err != nil {
+		return nil, err
+	}
+	defer op.Done()
+	conversations, err := s.convRepo.ListSummaries(op.Context)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]ConversationSummaryDTO, 0, len(conversations))
+	for i := range conversations {
+		out = append(out, toConversationSummaryDTO(&conversations[i]))
+	}
+	return out, nil
+}
+
+// GetConversation 读取单个会话的完整导航与工作区详情。
+func (s *ChatService) GetConversation(id string) (*ConversationDTO, error) {
+	op, err := beginServiceOperation(s.lifecycle, context.Background())
+	if err != nil {
+		return nil, err
+	}
+	defer op.Done()
+	conversation, err := s.convRepo.Get(op.Context, id)
+	if err != nil {
+		return nil, err
+	}
+	dto := toConversationDTO(op.Context, conversation, s.resolver)
+	return &dto, nil
 }
 
 // CreateConversation 创建会话。presetID 为空时使用标准预设。
