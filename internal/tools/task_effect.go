@@ -125,6 +125,7 @@ type EffectEvidence struct {
 	SHA256     string `json:"sha256,omitempty"`
 	ExitCode   *int   `json:"exitCode,omitempty"`
 	HTTPStatus int    `json:"httpStatus,omitempty"`
+	NoOp       bool   `json:"noOp,omitempty"`
 }
 
 type effectReceipt struct {
@@ -138,6 +139,13 @@ type effectReceipt struct {
 
 type effectReceiptKey struct{}
 type managedRebaseKey struct{}
+type writeConflictKey struct{}
+
+// WriteConflict reports that the operation journal admitted a conflicted target only
+// so the tool can prove a no-op or reject before any external effect.
+func WriteConflict(ctx context.Context) bool {
+	return ctx.Value(writeConflictKey{}) == true
+}
 
 // ManagedRebase reports that the operation journal admitted a safe oldText rebase
 // after a prior write conflict. The file tool must not reuse the stale WriteHistory baseline.
@@ -315,6 +323,9 @@ func invokeRecordedEffect(ctx context.Context, rc *RunContext, entry Entry, key,
 		callCtx := context.WithValue(ctx, effectReceiptKey{}, &receipt)
 		if operation.AutomaticRebase {
 			callCtx = context.WithValue(callCtx, managedRebaseKey{}, true)
+		}
+		if operation.WriteConflict {
+			callCtx = context.WithValue(callCtx, writeConflictKey{}, true)
 		}
 		out, callErr = invoke(callCtx)
 	}

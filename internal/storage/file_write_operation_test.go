@@ -353,8 +353,9 @@ func TestWriteConflictAllowsManagedRebaseButBlocksOverwrite(t *testing.T) {
 	}
 	overwrite := base
 	overwrite.OperationKey = "overwrite-a"
-	if _, err := f.items.BeginOperation(ctx, overwrite); !errors.Is(err, ErrTaskWriteConflict) {
-		t.Fatalf("full overwrite bypassed conflict: %v", err)
+	overwriteOperation, err := f.items.BeginOperation(ctx, overwrite)
+	if err != nil || !overwriteOperation.WriteConflict {
+		t.Fatalf("full overwrite was not admitted for safe no-op/reject check: %+v, %v", overwriteOperation, err)
 	}
 	rebase := base
 	rebase.OperationKey = "rebase-a"

@@ -577,6 +577,45 @@ func TestConversationProgressThinkingMismatchKeepsStreamedText(t *testing.T) {
 	}
 }
 
+func TestConversationProgressSealsPreviousThinkingBeforeLateFinalization(t *testing.T) {
+	fixture := newProgressTestFixture(t, &progressScriptModel{})
+	ctx, stop := context.WithCancelCause(context.Background())
+	defer stop(nil)
+	prepared, err := fixture.engine.runRepo.Prepare(ctx, storage.PrepareRunInput{
+		ConversationID: fixture.conversation.ID, Content: "思考切换", ProgressVersion: storage.ProgressVersionOrdered,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner := storage.ProgressOwner{ConversationID: fixture.conversation.ID, RunID: prepared.Run.ID, MessageID: prepared.AssistantMessage.ID}
+	progress := newConversationProgress(fixture.messages, owner, ctx, func(events.ConversationProgressChangedPayload) {}, stop)
+	if err := progress.thinking("model-1", "first reasoning"); err != nil {
+		t.Fatal(err)
+	}
+	if err := progress.thinking("model-2", "second reasoning"); err != nil {
+		t.Fatal(err)
+	}
+	if err := progress.completeThinkingLocked("model-1", "first reasoning late"); err != nil {
+		t.Fatalf("late previous thinking finalization failed: %v", err)
+	}
+	if err := progress.thinking("model-1", "late delta"); err != nil {
+		t.Fatalf("late previous thinking delta failed: %v", err)
+	}
+	if err := progress.completeThinkingLocked("model-2", "second reasoning"); err != nil {
+		t.Fatal(err)
+	}
+	if err := fixture.engine.runRepo.Finish(ctx, storage.FinishRunInput{
+		RunID: owner.RunID, ConversationID: owner.ConversationID, AssistantMessageID: owner.MessageID,
+		MessageStatus: storage.StatusDone, ProgressTail: progress.terminalTail(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := fixture.messages.GetMessageProgress(ctx, owner.ConversationID, owner.RunID, owner.MessageID)
+	if err != nil || len(snapshot.Parts) != 2 || snapshot.Parts[0].Thinking != "first reasoning" || snapshot.Parts[1].Thinking != "second reasoning" {
+		t.Fatalf("thinking snapshot = %+v, %v", snapshot, err)
+	}
+}
+
 func TestConversationProgressFlushesWhileProviderStreamIsBlocked(t *testing.T) {
 	release := make(chan struct{})
 	fixture := newProgressTestFixture(t, &progressScriptModel{finish: release})

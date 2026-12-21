@@ -188,7 +188,7 @@ func (g *GoalEngine) planCriteria(ctx context.Context, conversationID, objective
 	if !strings.Contains(preset.SystemPrompt, criterionOutputInstruction) {
 		preset.SystemPrompt += criterionOutputInstruction
 	}
-	options := RunOptions{PinModel: true, Source: storage.RunSourcePlanGeneration, maxIterations: 1}
+	options := RunOptions{PinModel: true, Source: storage.RunSourcePlanGeneration}
 	if conversation.WorkspaceMode == storage.WorkspaceBound && strings.TrimSpace(conversation.WorkspacePath) != "" {
 		options.PlanMode = true
 	} else {

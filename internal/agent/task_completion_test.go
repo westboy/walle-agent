@@ -23,6 +23,164 @@ import (
 	"github.com/cloudwego/eino/schema"
 )
 
+func TestWriteConflictAlreadyAppliedSettlesWithoutUserDecision(t *testing.T) {
+	var h *autoTaskHarness
+	h = newAutoTaskHarness(t, func() func(string, string) (model.ToolCallingChatModel, error) {
+		return func(string, string) (model.ToolCallingChatModel, error) {
+			return &autoTaskModel{script: func(ctx context.Context, turn int) (*schema.Message, error) {
+				switch turn {
+				case 1:
+					return autoTaskToolCall("create", "TaskCreate", `{"subject":"验证内容已一致的写冲突"}`), nil
+				case 2:
+					rc, _ := tools.RunContextFrom(ctx)
+					items, err := h.tasks.List(ctx, rc.RunID)
+					if err != nil || len(items) != 1 {
+						return nil, fmt.Errorf("missing work item: %v", err)
+					}
+					return autoTaskToolCall("start", "TaskUpdate", fmt.Sprintf(`{"taskId":%q,"status":"in_progress"}`, items[0].ID)), nil
+				case 3:
+					return autoTaskToolCall("first-write", "file_write", `{"path":"item.bat","content":"desired"}`), nil
+				case 4:
+					if err := os.WriteFile(filepath.Join(h.conversation.WorkspacePath, "item.bat"), []byte("external"), 0o600); err != nil {
+						return nil, err
+					}
+					return autoTaskToolCall("conflict-write", "file_write", `{"path":"item.bat","content":"desired"}`), nil
+				case 5:
+					if err := os.WriteFile(filepath.Join(h.conversation.WorkspacePath, "item.bat"), []byte("desired"), 0o600); err != nil {
+						return nil, err
+					}
+					return autoTaskToolCall("noop-write", "file_write", `{"path":"item.bat","content":"desired"}`), nil
+				case 6:
+					rc, _ := tools.RunContextFrom(ctx)
+					items, err := h.tasks.List(ctx, rc.RunID)
+					if err != nil || len(items) != 1 {
+						return nil, fmt.Errorf("missing work item: %v", err)
+					}
+					return autoTaskToolCall("finish-item", "TaskUpdate", fmt.Sprintf(`{"taskId":%q,"status":"completed"}`, items[0].ID)), nil
+				case 7:
+					return autoTaskToolCall("complete", "TaskComplete", `{"summary":"内容已一致","evidence":"目标文件已包含预期内容"}`), nil
+				default:
+					return schema.AssistantMessage("已完成", nil), nil
+				}
+			}}, nil
+		}
+	})
+	workspace := t.TempDir()
+	if _, err := h.db.SQL.Exec(`UPDATE conversations SET workspace_mode=?,workspace_path=? WHERE id=?`, storage.WorkspaceBound, workspace, h.conversation.ID); err != nil {
+		t.Fatal(err)
+	}
+	h.conversation.WorkspaceMode, h.conversation.WorkspacePath = storage.WorkspaceBound, workspace
+	writer, err := builtin.NewFileWriteWithRecorder(workspace, func(context.Context, *storage.RunFile) error { return nil }, func(string) (string, error) { return "snapshot", nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.registry.Register(tools.Entry{Name: "file_write", Identity: "builtin:file_write", Tool: writer, Risk: tools.RiskLow, Effect: tools.EffectReported}); err != nil {
+		t.Fatal(err)
+	}
+	h.preset.Tools = append(h.preset.Tools, "file_write")
+	_, _, done, err := h.engine.RunWithPresetAndOptions(t.Context(), h.conversation.ID, "验证写冲突自动结算", "p::m", h.preset, RunOptions{Workspace: workspace})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result := waitAutoTaskResult(t, done); result.Status != storage.StatusDone || result.Err != nil {
+		t.Fatalf("result = %+v", result)
+	}
+	task := onlyAutoTask(t, h)
+	if task.State != storage.ConversationTaskCompleted {
+		t.Fatalf("task = %+v", task)
+	}
+	view, err := h.taskRepo.GetView(t.Context(), h.conversation.ID, task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var conflicts, noOps int
+	for _, operation := range view.Operations {
+		if operation.ToolName != "file_write" {
+			continue
+		}
+		if operation.ConflictVersion != "" {
+			conflicts++
+			if !operation.Superseded || operation.SupersessionReasonCode != "content_already_present" {
+				t.Fatalf("conflict was not settled by no-op: %+v", operation)
+			}
+		}
+		if strings.Contains(operation.Evidence, `"noOp":true`) {
+			noOps++
+		}
+	}
+	if conflicts != 1 || noOps != 1 {
+		t.Fatalf("conflict/no-op receipts = %d/%d", conflicts, noOps)
+	}
+}
+
+func TestWriteConflictAlreadyAppliedWithoutWorkItemSettles(t *testing.T) {
+	var h *autoTaskHarness
+	h = newAutoTaskHarness(t, func() func(string, string) (model.ToolCallingChatModel, error) {
+		return func(string, string) (model.ToolCallingChatModel, error) {
+			return &autoTaskModel{script: func(_ context.Context, turn int) (*schema.Message, error) {
+				switch turn {
+				case 1:
+					return autoTaskToolCall("first-write", "file_write", `{"path":"item.bat","content":"desired"}`), nil
+				case 2:
+					if err := os.WriteFile(filepath.Join(h.conversation.WorkspacePath, "item.bat"), []byte("external"), 0o600); err != nil {
+						return nil, err
+					}
+					return autoTaskToolCall("conflict-write", "file_write", `{"path":"item.bat","content":"desired"}`), nil
+				case 3:
+					if err := os.WriteFile(filepath.Join(h.conversation.WorkspacePath, "item.bat"), []byte("desired"), 0o600); err != nil {
+						return nil, err
+					}
+					return autoTaskToolCall("noop-write", "file_write", `{"path":"item.bat","content":"desired"}`), nil
+				case 4:
+					return autoTaskToolCall("complete", "TaskComplete", `{"summary":"内容已一致","evidence":"目标文件已包含预期内容"}`), nil
+				default:
+					return schema.AssistantMessage("已完成", nil), nil
+				}
+			}}, nil
+		}
+	})
+	workspace := t.TempDir()
+	if _, err := h.db.SQL.Exec(`UPDATE conversations SET workspace_mode=?,workspace_path=? WHERE id=?`, storage.WorkspaceBound, workspace, h.conversation.ID); err != nil {
+		t.Fatal(err)
+	}
+	h.conversation.WorkspaceMode, h.conversation.WorkspacePath = storage.WorkspaceBound, workspace
+	writer, err := builtin.NewFileWriteWithRecorder(workspace, func(context.Context, *storage.RunFile) error { return nil }, func(string) (string, error) { return "snapshot", nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.registry.Register(tools.Entry{Name: "file_write", Identity: "builtin:file_write", Tool: writer, Risk: tools.RiskLow, Effect: tools.EffectReported}); err != nil {
+		t.Fatal(err)
+	}
+	h.preset.Tools = append(h.preset.Tools, "file_write")
+	_, _, done, err := h.engine.RunWithPresetAndOptions(t.Context(), h.conversation.ID, "验证无工作项写冲突自动结算", "p::m", h.preset, RunOptions{Workspace: workspace})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result := waitAutoTaskResult(t, done); result.Status != storage.StatusDone || result.Err != nil {
+		t.Fatalf("result = %+v", result)
+	}
+	task := onlyAutoTask(t, h)
+	view, err := h.taskRepo.GetView(t.Context(), h.conversation.ID, task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if task.State != storage.ConversationTaskCompleted {
+		t.Fatalf("task = %+v view = %+v", task, view)
+	}
+	var conflicts int
+	for _, operation := range view.Operations {
+		if operation.ConflictVersion != "" {
+			conflicts++
+			if operation.WorkItemID != "" || !operation.Superseded || operation.SupersessionReasonCode != "content_already_present" {
+				t.Fatalf("no-work-item conflict was not settled by no-op: %+v", operation)
+			}
+		}
+	}
+	if conflicts != 1 {
+		t.Fatalf("conflict receipts = %d", conflicts)
+	}
+}
+
 func TestTaskWriteConflictAndCompletionEvidence(t *testing.T) {
 	for _, mode := range []string{"conflict", "conflict-changed", "conflict-restart", "delete-before", "delete-after", "outside"} {
 		t.Run(mode, func(t *testing.T) {
@@ -297,7 +455,7 @@ func TestTaskWriteConflictAndCompletionEvidence(t *testing.T) {
 					rebases++
 				}
 			}
-			if conflicts != 1 || rebases == 0 {
+			if conflicts < 1 || rebases == 0 {
 				t.Fatalf("conflict/rebase receipts = %d/%d", conflicts, rebases)
 			}
 		})

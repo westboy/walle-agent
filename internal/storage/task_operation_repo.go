@@ -55,6 +55,7 @@ type TaskOperation struct {
 	SupersessionReasonCode, ReplacementOperationID            string
 	ReplacementResultRevision                                 int64
 	AutomaticRebase                                           bool
+	WriteConflict                                             bool
 	Evidence                                                  string
 	Status                                                    TaskOperationStatus
 	TargetPath                                                string
@@ -208,6 +209,7 @@ func (r *WorkItemRepo) BeginOperation(ctx context.Context, input TaskOperationIn
 	}
 	var retryVersion string
 	automaticRebase := false
+	writeConflict := false
 	if input.ToolName == "file_write" {
 		rows, queryErr := tx.QueryContext(ctx, `SELECT o.id,o.target_path,o.conflict_version,o.status,COALESCE(o.work_item_id,'') FROM conversation_task_operations o
 			WHERE o.task_id=? AND o.conflict_version<>'' AND o.accepted_failure=0 AND o.superseded=0
@@ -248,25 +250,26 @@ func (r *WorkItemRepo) BeginOperation(ctx context.Context, input TaskOperationIn
 				retryVersion = conflict.version
 			}
 		} else if len(conflicts) > 0 {
-			// A managed edit carries a unique oldText match against the current file. That
-			// match is the rebase proof; full overwrites and appends must not use this path.
+			// A managed edit carries a unique oldText match against the current file. Full
+			// overwrites are admitted only so the tool can prove a no-op or reject safely.
 			if input.WorkItemID == "" {
 				input.WorkItemID, err = soleInProgressItem(ctx, tx, task)
 				if err != nil {
 					return nil, err
 				}
 			}
-			if input.WorkItemID == "" {
+			if input.WorkItemID == "" && input.KeyVersion == 2 {
 				return nil, ErrTaskWriteConflict
 			}
 			for _, conflict := range conflicts {
-				if input.KeyVersion != 2 || conflict.status != string(TaskOperationFailed) ||
+				if conflict.status != string(TaskOperationFailed) ||
 					conflict.path == "" || conflict.path != input.TargetPath || conflict.workItemID != input.WorkItemID ||
 					conflict.version == "unverified" || !taskWorkspaceMatches(task, run) {
 					return nil, ErrTaskWriteConflict
 				}
 			}
-			automaticRebase = true
+			automaticRebase = input.KeyVersion == 2
+			writeConflict = true
 		} else if input.TargetPath == "" {
 			var unresolved bool
 			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM conversation_task_operations o
@@ -371,7 +374,7 @@ func (r *WorkItemRepo) BeginOperation(ctx context.Context, input TaskOperationIn
 	operation := &TaskOperation{ID: uuid.NewString(), ConversationID: run.ConversationID, TaskID: task.ID, RunID: run.ID,
 		OperationKey: input.OperationKey, ToolName: input.ToolName, ToolIdentity: input.ToolIdentity, ToolVersion: input.ToolVersion,
 		Scope: input.Scope, WorkItemID: input.WorkItemID, RetryOf: input.RetryOf, AttemptID: input.AttemptID, RetryVersion: retryVersion,
-		Status: TaskOperationPending, KeyVersion: input.KeyVersion, ReviewRequired: input.ReviewRequired, AutomaticRebase: automaticRebase, CreatedAt: now, UpdatedAt: now}
+		Status: TaskOperationPending, KeyVersion: input.KeyVersion, ReviewRequired: input.ReviewRequired, AutomaticRebase: automaticRebase, WriteConflict: writeConflict, CreatedAt: now, UpdatedAt: now}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO conversation_task_operations
 		(id,task_id,run_id,operation_key,tool_name,tool_identity,tool_version,scope,work_item_id,retry_of,attempt_id,status,key_version,review_required,created_at,updated_at)
 		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, operation.ID, task.ID, run.ID, operation.OperationKey, operation.ToolName,
@@ -479,6 +482,7 @@ func (r *WorkItemRepo) FinishOperation(ctx context.Context, input FinishTaskOper
 	}
 	successRevision := task.Revision
 	operation.ResultRevision = successRevision
+	operation.Evidence = strings.TrimSpace(input.Evidence)
 	if input.Status == TaskOperationSucceeded && (operation.ToolName == "file_write" || operation.ToolName == "shell_exec") {
 		if _, err := settleAutomaticSupersessions(ctx, tx, r.taskPolicy, task, *operation, now); err != nil {
 			return err

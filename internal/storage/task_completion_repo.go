@@ -450,6 +450,13 @@ func correctFailedOperation(ctx context.Context, tx *sql.Tx, policy TaskPolicy, 
 	return err
 }
 
+func operationEvidenceNoOp(operation TaskOperation) bool {
+	var evidence struct {
+		NoOp bool `json:"noOp"`
+	}
+	return json.Unmarshal([]byte(operation.Evidence), &evidence) == nil && evidence.NoOp
+}
+
 // settleAutomaticSupersessions 在成功回执事务内按统一政策结算同路径写前拒绝，批量只递增一次任务修订。
 func settleAutomaticSupersessions(ctx context.Context, tx *sql.Tx, policy TaskPolicy, task *ConversationTask, replacement TaskOperation, now time.Time) (bool, error) {
 	if policy.Settlement == nil {
@@ -477,6 +484,9 @@ func settleAutomaticSupersessions(ctx context.Context, tx *sql.Tx, policy TaskPo
 			}
 			if candidate.ConflictVersion != "" {
 				rejectionReasons[candidate.ID] = "same_path_rebase"
+				if operationEvidenceNoOp(replacement) {
+					rejectionReasons[candidate.ID] = "content_already_present"
+				}
 			}
 		}
 	}

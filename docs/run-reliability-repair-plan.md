@@ -17,7 +17,7 @@
 1. **Run 失败统计真实，但快照已变化。** 当前只读库有 571 个 Run：363 done、181 failed、24 cancelled、3 interrupted、0 running。失败率约 31.7%，未正常完成率约 36.4%。
 2. **进度冲突取消整个 Run 是已修复的真实缺陷。** 现在 `conversationProgress.err` 只保存致命错误，实时正文/思考和非结构延迟调用展示失败走内存降级；`runStream.consumeAttempt` 仍只检查致命错误。精确重放、必需边界失败和终态持久化契约见[对话进度设计 §4.3](conversation-progress-design.md#43-重放展示降级与终态顺序)。
 3. **同键 UNIQUE 是历史已修复问题。** 迁移 `0042_task_operation_attempt_identity.sql` 已把旧唯一索引改成普通索引，本地库也已应用。当前新库和已升级库不会仅因同键新尝试撞 UNIQUE；需要补的是全状态回归和启动期结构审计。
-4. **写冲突停止整个 Run 是原规则，现已改为操作级恢复。** 工程契约 §5.7 已先修订再实现：冲突只阻塞受影响目标，Run 继续；安全的 `oldText` 局部重放可自动结算，全文件覆盖、追加或版本不明仍禁止自动重写。
+4. **写冲突停止整个 Run 是原规则，现已改为操作级恢复。** 工程契约 §5.7 已先修订再实现：冲突只阻塞受影响目标，Run 继续；安全的 `oldText` 局部重放可自动结算，内容完全一致的整文件写入可按可信 no-op 成功结算；内容不同、追加或版本不明仍禁止自动重写。
 5. **TaskComplete 依赖模型手工列出失败 Shell ID 是真实结构性问题。** 当前领域层把所有未结算 `shell_exec failed` 都作为完成阻塞，并提示模型枚举 ID。普通已知失败不应普遍成为完成门槛。
 6. **不能把所有 `ErrProgressConflict` 都吞掉。** 完全重复回放、迟到但完全相同的更新可以幂等忽略；归属不一致、内容/长度不一致、无法证明的偏移、批次准入失败和终态无法可靠保存仍必须停止。
 
@@ -441,6 +441,8 @@ DisplayState string `json:"displayState"` // running | paused | needs_action | c
 
 > 写冲突只阻塞受影响目标，不停止整个 Run。模型可读取当前版本后进行安全的 `oldText` 局部重放；新尝试成功时由系统按严格修订顺序自动结算原冲突。全文件覆盖、追加、版本不可核验或无法证明同一目标时，不自动重写，跳过该目标并继续其他工作；未解决冲突在终态统一投影为核对入口并阻止完成。用户仍可接受本次失败或针对已核实版本明确允许重试一次。版本保护、审批和结果未知边界不因继续执行而放宽。
 
+> 2026-12-21 补充：若冲突目标的当前文件 SHA-256 与目标整文件写入完全一致，允许在写前证明 no-op 并自动结算（`content_already_present`），即使没有工作项；不执行实际覆盖。内容不同、追加或版本不可核验仍按原边界拒绝。
+
 同步修改 `docs/m7-work-items.md`、`docs/workspace-design.md`、`docs/ui-design-spec.md` 和写冲突 UI 文案。
 
 ### 9.2 实现方向
@@ -448,13 +450,13 @@ DisplayState string `json:"displayState"` // running | paused | needs_action | c
 - `internal/tools/guard.go`
   - 写冲突继续保留 `gitdiff.ErrWriteConflict` 错误链和操作回执。
   - 在已证明 `not_started` 的 `file_write` 拒绝场景，返回模型可见结果，不再作为致命工具错误取消整个 Run。
-  - 同目标全文件覆盖和追加仍由 `BeginOperation` 的冲突门控阻止；`key_version=2` 的 `oldText` 局部编辑允许读回当前版本后重放。
+  - 同目标全文件覆盖和追加仍由 `BeginOperation` 的冲突门控阻止实际写入；`key_version=2` 的 `oldText` 局部编辑允许读回当前版本后重放。2026-12-21 补充：整文件写入仅在当前文件 SHA-256 与目标内容完全一致时以可信 no-op 成功结算。
 - `internal/storage/task_operation_repo.go`
-  - 区分可安全局部重放的冲突与必须人工决定的全文件覆盖/追加/版本不明冲突。
+  - 区分可安全局部重放的冲突与必须人工决定的全文件覆盖/追加/版本不明冲突；内容完全一致的整文件写入可按 no-op 结算。
   - 自动重放不消费用户的一次性 `retry_of` 授权；显式授权重试仍保持单次消费和重启失效。
 - `internal/workitem/operation_settlement.go`
   - 成功局部重放按同任务、同工作项、同主根、同路径和严格结果修订顺序自动结算原冲突，关系原因使用 `same_path_rebase`。
-  - 不自动结算全文件覆盖、追加、过期回执或无法证明归属的历史冲突。
+  - 不自动结算全文件覆盖、追加、过期回执或无法证明归属的历史冲突；内容完全一致的可信 no-op 成功除外。
 - `internal/agent/engine.go`
   - 写冲突不再必然走 `fail("tool_batch_error")`。
   - Run 可结束为 done/paused，但任务完成检查仍看到未决冲突并阻止完成。
@@ -468,7 +470,7 @@ DisplayState string `json:"displayState"` // running | paused | needs_action | c
 - 冲突后目标文件不被自动覆盖；
 - 模型可以读取当前版本并继续其他独立工作；
 - 安全的 `oldText` 局部重放可自动结算原冲突；
-- 同目标全文件覆盖和追加在未授权时仍被拒绝；
+- 同目标全文件覆盖和追加在未授权时仍被拒绝；但当前内容已与目标完全一致的整文件写入可作为 no-op 成功结算；
 - 用户授权后只消费一次 `retry_of`；
 - 重启不恢复未消费授权；
 - 写冲突不再制造整 Run 失败，但仍阻止任务完成。
@@ -542,7 +544,7 @@ DisplayState string `json:"displayState"` // running | paused | needs_action | c
 - 子 Run 展示失败，父 Run 继续。
 - 数据库整体不可用，终态进入 `terminal_persistence`，重启只重试同步。
 - 同键 Shell 失败后成功，自动结算且模型无需枚举 ID。
-- 写冲突规则修订后，Run 可继续其他工作；安全 `oldText` 局部重放可自动结算，同目标全文件覆盖和追加在未授权时仍被阻止。
+- 写冲突规则修订后，Run 可继续其他工作；安全 `oldText` 局部重放可自动结算，当前内容与目标整文件写入完全一致时可按可信 no-op 结算，内容不同的同目标全文件覆盖和追加在未授权时仍被阻止。
 
 ### 11.3 Windows 真机验收
 

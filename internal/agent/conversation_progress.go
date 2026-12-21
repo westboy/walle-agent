@@ -72,6 +72,7 @@ type conversationProgress struct {
 	timer            *time.Timer
 	timerGen         uint64
 	thinkings        map[string]*progressThinking
+	activeThinking   *progressThinking
 	thinkingTimer    *time.Timer
 	thinkingGen      uint64
 	calls            map[string]*requestedProgressCall
@@ -150,13 +151,19 @@ func (p *conversationProgress) turn(modelID string) *progressText {
 	return text
 }
 
-func (p *conversationProgress) thinkingTurn(modelID string) *progressThinking {
-	turn := p.thinkings[modelID]
-	if turn == nil {
-		turn = &progressThinking{id: uuid.NewString()}
-		p.thinkings[modelID] = turn
+func (p *conversationProgress) ensureThinkingTurnLocked(modelID string) (*progressThinking, error) {
+	if turn := p.thinkings[modelID]; turn != nil {
+		return turn, nil
 	}
-	return turn
+	if p.activeThinking != nil && !p.activeThinking.sealed {
+		if err := p.flushThinkingLocked(p.activeThinking, true); err != nil {
+			return nil, err
+		}
+	}
+	turn := &progressThinking{id: uuid.NewString()}
+	p.thinkings[modelID] = turn
+	p.activeThinking = turn
+	return turn, nil
 }
 
 func (p *conversationProgress) stopThinkingTimerLocked() {
@@ -199,7 +206,10 @@ func (p *conversationProgress) thinking(modelID, text string) error {
 	if !utf8.ValidString(text) {
 		return p.recordErrorLocked(errors.New("invalid assistant thinking encoding"))
 	}
-	turn := p.thinkingTurn(modelID)
+	turn, err := p.ensureThinkingTurnLocked(modelID)
+	if err != nil {
+		return err
+	}
 	if turn.sealed {
 		return nil
 	}
@@ -216,7 +226,7 @@ func (p *conversationProgress) thinking(modelID, text string) error {
 
 func (p *conversationProgress) flushThinkingLocked(turn *progressThinking, seal bool) error {
 	p.stopThinkingTimerLocked()
-	if turn.degraded {
+	if turn.sealed || turn.degraded {
 		return nil
 	}
 	text := turn.displayed.String()
@@ -242,11 +252,18 @@ func (p *conversationProgress) flushThinkingLocked(turn *progressThinking, seal 
 
 func (p *conversationProgress) completeThinkingLocked(modelID, full string) error {
 	turn := p.thinkings[modelID]
+	if turn != nil && turn.sealed {
+		return nil
+	}
 	if turn == nil {
 		if full == "" {
 			return nil
 		}
-		turn = p.thinkingTurn(modelID)
+		var err error
+		turn, err = p.ensureThinkingTurnLocked(modelID)
+		if err != nil {
+			return err
+		}
 	}
 	if full != "" && strings.HasPrefix(full, turn.displayed.String()) {
 		turn.displayed.Reset()

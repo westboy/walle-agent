@@ -1,6 +1,7 @@
 package workitem
 
 import (
+	"encoding/json"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -55,7 +56,15 @@ func DecideTaskSettlement(facts storage.TaskSettlementFacts) storage.TaskSettlem
 			if replacement == nil || !sameRebaseTarget(*rejected, *replacement) {
 				return storage.TaskSettlementDecision{}
 			}
-		} else if replacement == nil || !sameSettlementTarget(*rejected, *replacement, true) {
+			first := firstQualifiedRebaseSuccess(facts, *rejected, rejectedResolution.TaskRevision)
+			if first == nil || first.ID != replacement.ID {
+				return storage.TaskSettlementDecision{}
+			}
+			base.Allowed = true
+			base.ReplacementOperationID, base.ReplacementResultRevision = replacement.ID, replacement.ResultRevision
+			return base
+		}
+		if replacement == nil || !sameSettlementTarget(*rejected, *replacement, true) {
 			return storage.TaskSettlementDecision{}
 		}
 		first := firstQualifiedSettlementSuccess(facts, *rejected, rejectedResolution.TaskRevision)
@@ -138,18 +147,47 @@ func sameSettlementTarget(rejected, replacement storage.TaskOperation, samePath 
 }
 
 // sameRebaseTarget only accepts a managed edit that proved a unique oldText match
-// against the current file. Full overwrites and appends cannot silently clear a conflict.
+// against the current file, or a trusted no-op whose content already matches.
+// Actual full overwrites and appends cannot silently clear a conflict.
 func sameRebaseTarget(rejected, replacement storage.TaskOperation) bool {
+	replacementNoOp := operationEvidenceNoOp(replacement)
 	if rejected.ToolName != "file_write" || replacement.ToolName != "file_write" ||
 		rejected.Status != storage.TaskOperationFailed || !rejected.NotStarted || rejected.AcceptedFailure || rejected.Superseded ||
 		rejected.ConflictVersion == "" || rejected.ConflictVersion == "unverified" || rejected.EvidenceStale ||
-		replacement.Status != storage.TaskOperationSucceeded || replacement.KeyVersion != 2 || replacement.EvidenceStale ||
-		rejected.WorkItemID == "" || rejected.WorkItemID != replacement.WorkItemID ||
+		replacement.Status != storage.TaskOperationSucceeded || (replacement.KeyVersion != 2 && !replacementNoOp) || replacement.EvidenceStale ||
+		rejected.WorkItemID != replacement.WorkItemID ||
+		(rejected.WorkItemID == "" && !replacementNoOp) ||
 		rejected.Scope == "" || rejected.Scope != replacement.Scope ||
 		!localSettlementPath(rejected.TargetPath) || !localSettlementPath(replacement.TargetPath) {
 		return false
 	}
 	return normalizeSettlementPath(rejected.TargetPath) == normalizeSettlementPath(replacement.TargetPath)
+}
+
+func operationEvidenceNoOp(operation storage.TaskOperation) bool {
+	var evidence struct {
+		NoOp bool `json:"noOp"`
+	}
+	return json.Unmarshal([]byte(operation.Evidence), &evidence) == nil && evidence.NoOp
+}
+
+func firstQualifiedRebaseSuccess(facts storage.TaskSettlementFacts, rejected storage.TaskOperation, after int64) *storage.TaskOperation {
+	var selected *storage.TaskOperation
+	for _, candidate := range facts.Operations {
+		if !sameRebaseTarget(rejected, candidate) || candidate.ResultRevision <= after {
+			continue
+		}
+		resolution := latestSettlementResolution(facts.Resolutions, candidate.ID)
+		if resolution == nil || resolution.Decision != string(storage.TaskOperationSucceeded) ||
+			resolution.TaskRevision != candidate.ResultRevision || !validSettlementAttempt(facts, candidate, *resolution) {
+			continue
+		}
+		if selected == nil || candidate.ResultRevision < selected.ResultRevision {
+			copy := candidate
+			selected = &copy
+		}
+	}
+	return selected
 }
 
 func firstQualifiedSettlementSuccess(facts storage.TaskSettlementFacts, rejected storage.TaskOperation, after int64) *storage.TaskOperation {

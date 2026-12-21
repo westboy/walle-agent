@@ -207,6 +207,19 @@ func NewFileWriteWithRecorder(workspace string, recordFile func(context.Context,
 			normalizedMatch = normalized
 			in.Content = updated
 		}
+		if tools.WriteConflict(ctx) && in.OldText == nil {
+			if in.Append || version.Missing || version.Unavailable != "" {
+				return rejectWriteConflict(ctx, rejectionPath, version)
+			}
+			currentHash := sha256.Sum256([]byte(version.Text))
+			desiredHash := sha256.Sum256([]byte(in.Content))
+			if currentHash != desiredHash {
+				return rejectWriteConflict(ctx, rejectionPath, version)
+			}
+			receipt := tools.EffectEvidence{Summary: "内容已与预期一致，无需写入", Path: rejectionPath, SHA256: hex.EncodeToString(desiredHash[:]), NoOp: true}
+			tools.ReportToolEffect(ctx, storage.TaskOperationSucceeded, receipt)
+			return "内容已与预期一致，无需写入", nil
+		}
 
 		needsDirectVersionCheck := !version.Missing && !in.Append && (target.IsHostPath() || version.Unavailable != "")
 		flag := os.O_WRONLY | os.O_CREATE | os.O_TRUNC

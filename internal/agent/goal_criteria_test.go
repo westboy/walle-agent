@@ -3,12 +3,15 @@ package agent
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"walle-agent/internal/storage"
 	"walle-agent/internal/tools"
+	"walle-agent/internal/tools/builtin"
 	"walle-agent/internal/workspace"
 
 	"github.com/cloudwego/eino/components/model"
@@ -191,5 +194,52 @@ func TestGoalStartEmptyCriterionUsesPlannerDecision(t *testing.T) {
 				t.Fatalf("derived criterion set = %+v", set)
 			}
 		})
+	}
+}
+
+func TestCriterionPlannerCanUseReadOnlyToolBeforeFinalPlan(t *testing.T) {
+	bus, db := newTestEnv(t)
+	conversations := storage.NewConversationRepo(db)
+	workspaceDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(workspaceDir, "input.txt"), []byte("objective evidence"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	registry := tools.NewRegistry()
+	reader, err := builtin.NewFileRead(workspaceDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := registry.Register(tools.Entry{Name: "file_read", Tool: reader, Risk: tools.RiskLow, Effect: tools.EffectNone}); err != nil {
+		t.Fatal(err)
+	}
+	plannerModel := &autoTaskModel{script: func(_ context.Context, turn int) (*schema.Message, error) {
+		switch turn {
+		case 1:
+			return autoTaskToolCall("read-input", "file_read", `{"path":"input.txt"}`), nil
+		default:
+			return schema.AssistantMessage(`{"source":"agent","decision":"start","items":[{"text":"已读取目标证据并给出完成标准"}]}`, nil), nil
+		}
+	}}
+	engine := NewEngine(EngineDeps{
+		Bus: bus, ConvRepo: conversations, MsgRepo: storage.NewMessageRepo(db), RunRepo: storage.NewRunRepo(db, testTaskPolicy()),
+		ToolReg: registry, Approval: tools.NewApprovalManager(bus), Resolver: workspace.NewResolver(conversations, workspaceDir),
+		ModelFactory: func(string, string) (model.ToolCallingChatModel, error) { return plannerModel, nil },
+	})
+	conversation := &storage.Conversation{
+		Title: "criteria tool", ModelID: MakeModelRef("p", "m"), PresetID: "standard",
+		WorkspaceMode: storage.WorkspaceBound, WorkspacePath: workspaceDir,
+	}
+	if err := conversations.Create(context.Background(), conversation); err != nil {
+		t.Fatal(err)
+	}
+	goalEngine := NewGoalEngine(engine, storage.NewGoalRepo(db), nil)
+	planned, err := goalEngine.planCriteria(context.Background(), conversation.ID, "开始实施", goalExecution{
+		ModelRef: MakeModelRef("p", "m"), Preset: &Preset{ID: "standard", Tools: []string{"file_read"}, PermissionMode: tools.PermAuto},
+	})
+	if err != nil {
+		t.Fatalf("criterion planner with tool failed: %v", err)
+	}
+	if planned.Decision != CriterionDecisionStart || len(planned.Items) != 1 || plannerModel.turn != 2 {
+		t.Fatalf("planned = %+v, model turns = %d", planned, plannerModel.turn)
 	}
 }
