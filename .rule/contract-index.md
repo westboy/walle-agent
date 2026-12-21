@@ -9,7 +9,7 @@
 - 代码组织与命名：工程契约 §3（Go 命名 §3.2 / 前端命名 §3.3 / 注释 §3.4）
 - 错误处理：工程契约 §4（错误链 §4.1 / 用户可见错误 §4.2 / 应用日志与故障诊断 §4.3）
 - 存储：工程契约 §5（迁移 §5.1 / 参数化 §5.2 / 数据目录执行权 §5.3 / 项目与会话工作区 §5.4 / 计划与结果证据 §5.5 / 右侧审阅 §5.6 / 会话任务、单 Run 推进与失败归属 §5.7 / 对话进度与工具批次 §5.8 / 会话用量、上下文与输出速度 §5.9）
-- 事件契约（StreamEvent 冻结 §6.1 / 绑定生成 §6.2 / 计划变更通知 §6.3 / 会话任务变更通知 §6.4 / 对话进度通知与回查 §6.5 / 会话指标通知与回查 §6.6）：工程契约 §6
+- 事件契约（StreamEvent 冻结 §6.1 / 绑定生成 §6.2 / 计划变更通知 §6.3 / 会话任务变更通知 §6.4 / 对话进度通知与回查 §6.5 / 会话指标通知与回查 §6.6 / 上下文压缩临时状态通知 §6.7）：工程契约 §6
 - Wails 应用（服务注册与领域边界 §7.1 / 启动顺序 §7.2 / 停机顺序 §7.3 / 绑定生成 §6.2）：工程契约 §6、§7
 - 测试：工程契约 §8（分层 §8.1 / 测试价值 §8.2 / 命名 §8.3 / 会话任务与单 Run 推进验收 §8.4 / 对话进度及工具批次验收 §8.5 / 会话指标验收 §8.6 / 界面改动一致性与闭环 §8.7）
 - 静态检查与完成标准：工程契约 §9
@@ -31,10 +31,11 @@
 - 绑定 / wails3 generate bindings / frontend/bindings / 禁止手改
 - Wails / main.go / 服务注册 / 启动顺序 / 崩溃恢复
 - 测试 / 单元测试 / E2E / mock OpenAI / fake 模型 / WALLE_DATA_DIR / 禁止反射 private
-- 会话任务 / 工作项 / workitem / TaskCreate / TaskList / TaskGet / TaskUpdate / 单 Run 分段 / 手动继续 / 检查点 / 待核验 / 旧清单迁移 / Windows 真机验收 / 写前拒绝 / 自动替代 / 显式纠正 / 失败归属 / 接受失败 / 同键熔断 / 不打断不等于不展示 / MaxIterations 内部化 / 请求重试 / 安全重入 / Retry-After
-- 工作区恢复 / 内容漂移 / 目录身份 / scope_changed / workspace_changed / workspace_inspection_failed / evidence_stale / 基线重建 / 过期回执
+- 会话任务 / 工作项 / workitem / TaskCreate / TaskList / TaskGet / TaskUpdate / 单 Run 分段 / 手动继续 / 检查点 / 待核验 / 旧清单迁移 / Windows 真机验收 / 写前拒绝 / 自动替代 / 显式纠正 / 失败归属 / 接受失败 / 同键熔断 / 不打断不等于不展示 / MaxIterations 内部化 / 请求重试 / 安全重入 / Retry-After / Shell 同键自动结算
+- 工作区恢复 / 内容漂移 / 目录身份 / scope_changed / workspace_changed / workspace_inspection_failed / evidence_stale / 基线重建 / 过期回执 / 写冲突操作级恢复 / 局部重放 / 终态统一核对
 - 对话进度 / 消息分段 / 工具批次 / 逻辑位置 / 修订 / 旧消息 / 关闭诊断轨迹 / 长任务与右侧工作区验收
 - 会话用量 / 上下文窗口 / 请求尝试 / TTFT / TPS / 缓存 / 计量归属 / 费用覆盖
+- 上下文压缩状态 / context_compression_status / running / earlyEvents / 临时 UI 提示
 - 计划 / plan / PlanID / plan_versions / runs / PreparedRun / 基线 / 只读 / 确认 / 认领 / 中断恢复
 - 右侧工作区 / Git diff / 当前工作区变更 / 产物版本 / 来源 Run / 跨会话归属
 - go build / go vet / go test / pnpm --dir frontend build / pnpm --dir frontend test / gofmt / scripts/build.sh / 跨平台编译
