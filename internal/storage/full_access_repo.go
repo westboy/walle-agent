@@ -24,21 +24,21 @@ type FullAccessAuthorization struct {
 // FullAccessSession 是当前进程内可复用的会话授权持久事实；重启后只保留历史，不恢复权限。
 type FullAccessSession struct {
 	ID, ConversationID, ProjectID, FirstRunID, ScopeDigest string
-	ConfirmedAt                                          time.Time
-	State, Reason                                       string
-	FinishedAt                                           *time.Time
-	Revision                                             int64
+	ConfirmedAt                                            time.Time
+	State, Reason                                          string
+	FinishedAt                                             *time.Time
+	Revision                                               int64
 }
 
 // FullAccessReceipt records authorization decisions independently of diagnostics.
 type FullAccessReceipt struct {
 	ID, RunID, ConversationID, ProjectID, SnapshotJSON string
 	UserMessageID, AssistantMessageID                  string
-	SessionID                                         string
+	SessionID                                          string
 	State, Reason, Outcome                             string
-	ConfirmedAt                                       time.Time
-	ExpiresAt                                         *time.Time
-	RevokedAt, FinishedAt                             *time.Time
+	ConfirmedAt                                        time.Time
+	ExpiresAt                                          *time.Time
+	RevokedAt, FinishedAt                              *time.Time
 	Revision                                           int64
 }
 
