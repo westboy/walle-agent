@@ -25,12 +25,16 @@ describe('会话列表运行状态', () => {
     expect(loadingDotSource).toContain('@keyframes loading-dot-pulse')
   })
 
-  it('项目行聚合运行状态并保留旋转加载圆环', () => {
-    expect(sidebarSource).toContain('v-if="convStore.isProjectRunning(row.project.id)"')
+  it('项目折叠时靠右显示运行圆环，展开后隐藏', () => {
+    expect(sidebarSource).toContain('v-if="convStore.isProjectRunning(row.project.id) && !projectStore.expanded.has(row.project.id)"')
     expect(sidebarSource).toContain('class="project-running"')
     expect(sidebarSource).toContain('title="有对话运行中"')
     expect(sidebarSource).toContain('projectLabel(row.project)')
     expect(sidebarSource).toContain("label.push('有对话运行中')")
+    const projectMain = sidebarSource.match(/class="project-main"[\s\S]*?<\/button>/)?.[0]
+    expect(projectMain).toBeDefined()
+    expect(projectMain).not.toContain('project-running')
+    expect(sidebarSource.indexOf('class="project-running"')).toBeGreaterThan(sidebarSource.indexOf('class="project-action"'))
     expect(sidebarSource.match(/<LoadingRing \/>/g)).toHaveLength(1)
     expect(loadingRingSource).toContain('animation: loading-ring-turn 0.9s linear infinite;')
     expect(loadingRingSource).toContain('@media (prefers-reduced-motion: reduce)')

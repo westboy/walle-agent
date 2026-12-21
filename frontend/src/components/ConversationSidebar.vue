@@ -74,9 +74,6 @@
                   <Icon name="chevron-down" class="project-chevron" :class="{ collapsed: !projectStore.expanded.has(row.project.id) }" aria-hidden="true" />
                   <Icon :name="projectStore.expanded.has(row.project.id) ? 'folder-open' : 'folder'" class="project-folder" aria-hidden="true" />
                   <span class="project-name">{{ row.project.name }}</span>
-                  <span v-if="convStore.isProjectRunning(row.project.id)" class="project-running" aria-hidden="true" title="有对话运行中">
-                    <LoadingRing />
-                  </span>
                 </button>
                 <button
                   type="button"
@@ -93,6 +90,14 @@
                     <template #icon><Icon name="dots" aria-hidden="true" /></template>
                   </n-button>
                 </n-dropdown>
+                <span
+                  v-if="convStore.isProjectRunning(row.project.id) && !projectStore.expanded.has(row.project.id)"
+                  class="project-running"
+                  aria-hidden="true"
+                  title="有对话运行中"
+                >
+                  <LoadingRing />
+                </span>
               </div>
 
               <p v-else-if="row.kind === 'loading-projects'" class="empty-hint">正在加载项目…</p>
@@ -848,7 +853,7 @@ onBeforeUnmount(() => {
   width: 12px;
   height: 12px;
 }
-.project-running { color: var(--w-color-primary); }
+.project-running { color: var(--w-color-primary); margin-inline-start: var(--w-space-1); }
 .conv-pin { color: var(--w-color-primary); font-size: var(--w-font-size-sm); flex-shrink: 0; }
 .more { opacity: 0; }
 .project-row .project-action { opacity: 0; pointer-events: none; }
