@@ -51,10 +51,14 @@
 **文件来源。** 文件选择、拖放和粘贴通过 WebView 的 File 对象交付本次内容。Wails 只接收会话、显示名和字节副本，拒绝包含路径分隔符的名称。聊天不按用户提供的绝对路径读取主机，不改变工作区、审批或知识库。若后续加入工作区内的路径选择，须按[工程契约 §10](../.rule/engineering-contract.md#10-安全红线契约)校验根和范围。
 
 1. 用户选取后调用 [StageAttachment](../internal/services/chat_attachments.go) 本地暂存，图片检查格式、解码尺寸和完整性。每条消息最多 4 个附件，单文件上限 8 MiB，合计 20 MiB。单张图片不超过 2000 万像素，单个文本文件不超过 128 KiB。模型输入窗口可能更小。
-2. [附件表](../internal/storage/migrations/0028_chat_attachments.sql) 在应用数据目录的 SQLite 里保存元数据与二进制副本。这样原件和消息归属可共用数据库事务。列表不下发原件，预览仅按当前会话与附件 ID 读取。退出前未发送的附件在下次打开数据库时清除。会话删除级联清理附件。
-3. 提交时使用有序附件 ID，经 [Agent](../internal/agent/attachments.go) 复核大小、端点、能力和当前输入预算，再由 [RunRepo.Prepare](../internal/storage/run_repo.go) 在既有事务中认领。完全访问首次确认与会话复用同样经过该入口，附件 ID 进入授权证据并与 Run、消息和回执原子提交。如果混入其他会话、已删除或已认领的 ID，整轮回滚。预览中的文件在本地，不自动发送。
-4. 当前请求固定模型与账号端点。多模态请求仅使用 Eino 的片段数组，纯文档走普通文本。下一轮或任务续作只保留历史文字、助手回答及附件已省略的说明。原件需要通过「再次引用」显式加入草稿。日志、进度事件与用量数据不记录附件字节。
-5. [图片预算](../internal/provider/image_budget.go) 按 512 × 512 像素分块，每块暂估 256 Token。该值仅用于本地容量规划，模型实际回执决定计量。请求检查扣除内联图片编码的文本估算，避免误报超窗。
+2. [附件表](../internal/storage/migrations/0048_attachment_object_storage.sql) 只保存归属、文件名、MIME、大小、SHA-256 和对象位置；二进制由 [AttachmentStore](../internal/storage/attachment_store.go) 写入独立存储。当前启用本地目录，默认 `<WALLE_DATA_DIR>/attachments`，可在「设置 → 附件存储」修改。对象按 `<sha256前2位>/<sha256>` 内容寻址，先写临时文件、校验大小和哈希后原子提交；相同内容自然去重。列表不下发原件，预览仅按当前会话与附件 ID 读取。
+3. 附件不设时间或轮次过期。退出前未发送的附件在下次打开数据库时清除；已发送附件在重启、切换模型和项目后仍保留。会话删除会级联删除元数据，启动时只回收没有任何引用的对象和中断上传的临时文件，不按修改时间删除历史文件。
+4. 旧版 `chat_attachments.data` 在启动时逐行迁移：先提交并校验本地对象，再在同一元数据事务中清空 BLOB、写入 provider/root/key/hash。中断后可按同一内容哈希重试。配置切换只影响新附件，历史附件继续从各自记录的原目录读取，避免旧附件突然不可用。
+5. 存储接口按 provider、root、key 隔离字节读写，为后续 S3 兼容后端预留；当前版本只开放 `local`，配置 API 明确拒绝尚未实现的 `s3`。SQLite 与附件目录都应纳入备份，不能只备份 `walle.db`。
+6. 提交时使用有序附件 ID，经 [Agent](../internal/agent/attachments.go) 复核大小、端点、能力和当前输入预算，再由 [RunRepo.Prepare](../internal/storage/run_repo.go) 在既有事务中认领。新附件认领后归属当前用户消息；历史附件只新增 [Run 引用](../internal/storage/migrations/0049_run_attachment_refs.sql)，不复制字节、不修改原消息归属。完全访问首次确认与会话复用同样经过该入口，最终附件集合进入授权证据并与 Run、消息和回执原子提交。如果混入其他会话、已删除或重复的 ID，整轮回滚。预览中的文件在本地，不自动发送。
+7. 当前请求固定模型与账号端点。新附件与显式引用始终发送；最近 2 个用户回合的直接附件可在原发送端点哈希一致时自动继承，超过窗口只是不再自动载入，附件仍然永久保留。端点为空的旧数据不自动继承；纯文本或图片能力未知的模型跳过自动图片，显式图片仍拒绝发送。自动继承受每轮 4 个、合计 20 MiB 和模型输入预算限制，跳过原因写入本轮模型输入，不删除附件。
+8. 历史消息按原位置重建多模态内容；未载入的历史附件只保留中性说明，不再要求用户重新上传。前端「再次引用」直接把附件 ID 加入草稿，不读取 Base64、不调用 `StageAttachment`。日志、进度事件与用量数据不记录附件字节。
+8. [图片预算](../internal/provider/image_budget.go) 按 512 × 512 像素分块，每块暂估 256 Token。该值仅用于本地容量规划，模型实际回执决定计量。请求检查扣除内联图片编码的文本估算，避免误报超窗。
 
 ## 5. Eino 适配器实测
 
@@ -66,6 +70,6 @@
 
 ## 6. 验收与后续
 
-- [服务集成测试](../internal/services/attachment_test.go) 通过模拟端点检查纯图片、图文、文本模型、能力不足、计量与历史隔离。[完全访问测试](../internal/services/full_access_service_test.go) 检查首次确认、会话复用、纯附件消息、附件证据绑定和跨会话拒绝。[存储测试](../internal/storage/attachment_repo_test.go) 检查认领回滚、归属、重启和删除。[前端测试](../frontend/src/composables/attachments.test.ts) 覆盖粘贴与拖放、限制、草稿和能力覆盖。
+- [服务集成测试](../internal/services/attachment_test.go) 通过模拟端点检查纯图片、图文、文本模型、能力不足、计量、历史自动继承、显式再次引用、跨端点与旧端点元数据隔离。[完全访问测试](../internal/services/full_access_service_test.go) 检查首次确认、会话复用、纯附件消息、最终附件证据绑定和跨会话拒绝。[存储测试](../internal/storage/attachment_repo_test.go) 检查认领回滚、归属、重启、删除、BLOB 迁移、共享对象回收、Run 引用来源和两回合继承窗口。[Agent 测试](../internal/agent/attachments_test.go) 与[上下文测试](../internal/agent/context_compress_test.go) 检查预算跳过不删除附件、多模态历史不进入摘要。[本地存储测试](../internal/storage/attachment_store_test.go) 检查内容寻址、持久读取、损坏检测和孤儿清理。[配置测试](../internal/services/config_service_test.go) 检查目录保存、写入测试、即时应用、失败回滚和 S3 未启用拒绝。[前端测试](../frontend/src/composables/attachments.test.ts) 覆盖粘贴与拖放、限制、草稿、能力覆盖和历史附件 ID 直引。
 - P1 评估文本类扩展名和 PDF 文本层，复用 [文档解析器](../internal/rag/parse.go) 的解析逻辑，避免导入知识库或重新打开用户源路径。
 - P2 评估原生 PDF、扫描件 OCR、Office 文档、计划和目标等模式。对比模式须明确展示每个接收方，并在发送前逐一校验。

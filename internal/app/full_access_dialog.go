@@ -36,16 +36,24 @@ func fullAccessConfirmationDetails(preview services.FullAccessPreviewDTO, conten
 	if preview.TaskTitle != "" {
 		taskDetails = "\n继续任务  " + confirmationLine(preview.TaskTitle)
 	}
+	attachmentDetails := ""
+	if len(preview.Attachments) > 0 {
+		names := make([]string, 0, len(preview.Attachments))
+		for _, attachment := range preview.Attachments {
+			names = append(names, attachment.Name)
+		}
+		attachmentDetails = "\n附件  " + confirmationLine(strings.Join(names, "、"))
+	}
 	scopeLine := "仅授权这条消息，最长 30 分钟。"
 	if preview.SessionReuse {
 		scopeLine = "授权当前会话的普通消息和手动继续使用完全访问，无固定时限。停止生成或切换会话不会撤回权限；可随时撤回，关闭会话、关闭项目或退出应用会收回权限。"
 	}
 	return fmt.Sprintf(
-		"%s walle 可以使用当前用户权限访问项目外文件、运行命令并联网。工具可能把文件内容发送到当前模型或命令连接的服务。\n\n项目  %s\n对话  %s%s\n初始目录  %s\n模型  %s\n端点  %s\nAgent  %s\n工具  %s\n消息摘要  %s",
+		"%s walle 可以使用当前用户权限访问项目外文件、运行命令并联网。工具可能把文件内容发送到当前模型或命令连接的服务。\n\n项目  %s\n对话  %s%s\n初始目录  %s\n模型  %s\n端点  %s\nAgent  %s\n工具  %s%s\n消息摘要  %s",
 		scopeLine,
 		project, confirmationLine(preview.ConversationTitle), taskDetails, confirmationLine(preview.Workspace),
 		confirmationLine(preview.ModelRef), confirmationLine(preview.Endpoint), confirmationLine(preview.PresetID),
-		confirmationLine(strings.Join(preview.Tools, "、")), summary,
+		confirmationLine(strings.Join(preview.Tools, "、")), attachmentDetails, summary,
 	)
 }
 

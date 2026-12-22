@@ -9,6 +9,8 @@ export type { CatalogModel, CatalogProvider, ModelCatalog, ModelMeta, ProviderTe
 export {
   type ProviderDTO,
   type ProviderInput,
+  type AttachmentStorageDTO,
+  type AttachmentStorageInput,
   type TestResult,
   ChatService,
   ProjectService,

@@ -111,30 +111,32 @@ type Run struct {
 
 // PrepareRunInput 是共同准备事务的输入。
 type PrepareRunInput struct {
-	AttachmentIDs      []string
-	RunID              string
-	ConversationID     string
-	ProjectID          string
-	Source             string
-	Status             string
-	Content            string
-	PlanID             string
-	PlanVersion        int
-	ParentRunID        string
-	ModelRef           string
-	EndpointID         string
-	PresetID           string
-	WorkspacePath      string
-	WorkspaceMode      string
-	ConfigJSON         string
-	UserMessageID      string
-	AssistantMessageID string
-	FullAccess         *FullAccessAuthorization
-	WorkspaceIdentity  string
-	GoalID             string
-	ScheduleTaskID     string
-	TaskContinuation   *TaskContinuationInput
-	ProgressVersion    int
+	AttachmentIDs          []string
+	AttachmentRefs         []RunAttachmentRefInput
+	AttachmentEndpointHash string
+	RunID                  string
+	ConversationID         string
+	ProjectID              string
+	Source                 string
+	Status                 string
+	Content                string
+	PlanID                 string
+	PlanVersion            int
+	ParentRunID            string
+	ModelRef               string
+	EndpointID             string
+	PresetID               string
+	WorkspacePath          string
+	WorkspaceMode          string
+	ConfigJSON             string
+	UserMessageID          string
+	AssistantMessageID     string
+	FullAccess             *FullAccessAuthorization
+	WorkspaceIdentity      string
+	GoalID                 string
+	ScheduleTaskID         string
+	TaskContinuation       *TaskContinuationInput
+	ProgressVersion        int
 }
 
 // PreparedRunRecord 是准备事务成功提交后的持久记录。
@@ -294,7 +296,7 @@ func (r *RunRepo) Prepare(ctx context.Context, input PrepareRunInput) (*Prepared
 	if err := insertMessagePart(ctx, tx, &MessagePart{MessageID: userMessage.ID, Seq: 1, Type: PartText, Content: input.Content, CreatedAt: now}); err != nil {
 		return nil, err
 	}
-	if err := claimAttachments(ctx, tx, userMessage, input.AttachmentIDs); err != nil {
+	if err := claimAttachments(ctx, tx, userMessage, run.ID, input.AttachmentIDs, input.AttachmentRefs, input.AttachmentEndpointHash); err != nil {
 		return nil, err
 	}
 	if err := insertMessage(ctx, tx, assistantMessage); err != nil {
@@ -332,6 +334,26 @@ func (r *RunRepo) Prepare(ctx context.Context, input PrepareRunInput) (*Prepared
 // Get 按 ID 查询 Run。
 func (r *RunRepo) Get(ctx context.Context, id string) (*Run, error) {
 	return scanRun(r.db.QueryRowContext(ctx, `SELECT `+runColumns+` FROM runs WHERE id = ?`, id))
+}
+
+// ListAttachmentRefs 按会话归属返回一次 Run 实际发送的附件引用。
+func (r *RunRepo) ListAttachmentRefs(ctx context.Context, conversationID, runID string) ([]RunAttachmentRef, error) {
+	rows, err := r.db.QueryContext(ctx, `SELECT a.run_id,r.conversation_id,a.attachment_id,a.source,a.ordinal,a.endpoint_hash
+		FROM run_attachment_refs a JOIN runs r ON r.id=a.run_id
+		WHERE r.conversation_id=? AND a.run_id=? ORDER BY a.ordinal ASC`, conversationID, runID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []RunAttachmentRef
+	for rows.Next() {
+		var ref RunAttachmentRef
+		if err := rows.Scan(&ref.RunID, &ref.ConversationID, &ref.AttachmentID, &ref.Source, &ref.Ordinal, &ref.EndpointHash); err != nil {
+			return nil, err
+		}
+		out = append(out, ref)
+	}
+	return out, rows.Err()
 }
 
 // GetPlanImplementation 查询该计划版本唯一的实施身份，供重复确认回读。

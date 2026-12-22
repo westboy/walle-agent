@@ -62,6 +62,7 @@ import { appVersion } from '@/composables/useHelpMenu'
 import { aboutEntry, settingsGroups, useSettingsDialog, type SettingsCategory } from '@/composables/useSettingsDialog'
 import Icon from './Icon.vue'
 import SettingsGeneral from './settings/SettingsGeneral.vue'
+import SettingsStorage from './settings/SettingsStorage.vue'
 import SettingsAbout from './settings/SettingsAbout.vue'
 import SettingsProvider from './settings/SettingsProvider.vue'
 import SettingsBehavior from './settings/SettingsBehavior.vue'
@@ -80,6 +81,7 @@ const { visible, category, close } = useSettingsDialog()
 
 const pages: Record<SettingsCategory, Component> = {
   general: SettingsGeneral,
+  storage: SettingsStorage,
   trajectory: SettingsTrajectory,
   provider: SettingsProvider,
   behavior: SettingsBehavior,

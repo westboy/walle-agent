@@ -8,10 +8,18 @@ import (
 )
 
 // SettingsRepo 键值设置存储。
-type SettingsRepo struct{ db *sql.DB }
+type SettingsRepo struct {
+	db      *sql.DB
+	dataDir string
+}
 
 // NewSettingsRepo 创建 SettingsRepo。
-func NewSettingsRepo(db *DB) *SettingsRepo { return &SettingsRepo{db: db.SQL} }
+func NewSettingsRepo(db *DB) *SettingsRepo {
+	return &SettingsRepo{db: db.SQL, dataDir: db.DataDir()}
+}
+
+// DataDir 返回设置所属的数据目录，用于解析相对附件目录。
+func (r *SettingsRepo) DataDir() string { return r.dataDir }
 
 // Get 读取设置；键不存在时返回空串而非错误。
 func (r *SettingsRepo) Get(ctx context.Context, key string) (string, error) {

@@ -274,6 +274,9 @@ func TestFullAccessAcceptsAttachmentsForInitialAndSessionRequests(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
+	if len(preview.Attachments) != 1 || preview.Attachments[0].ID != firstAttachment {
+		t.Fatalf("confirmation attachments = %+v", preview.Attachments)
+	}
 	first, err := f.chat.ConfirmFullAccess(preview.ID)
 	if err != nil || first == nil {
 		t.Fatalf("attachment-only confirmation = %+v, %v", first, err)
@@ -287,8 +290,8 @@ func TestFullAccessAcceptsAttachmentsForInitialAndSessionRequests(t *testing.T) 
 		t.Fatalf("attachment-only message = %+v, %v", rows, err)
 	}
 	receipt, err := f.runs.GetFullAccess(context.Background(), f.input.ConversationID, first.RunID)
-	if err != nil || !strings.Contains(receipt.SnapshotJSON, firstAttachment) {
-		t.Fatalf("confirmation receipt did not bind attachment: %+v, %v", receipt, err)
+	if err != nil || !strings.Contains(receipt.SnapshotJSON, firstAttachment) || !strings.Contains(receipt.SnapshotJSON, `"attachmentRefs"`) || !strings.Contains(receipt.SnapshotJSON, `"source":"new"`) {
+		t.Fatalf("confirmation receipt did not bind final attachments: %+v, %v", receipt, err)
 	}
 
 	sessions, err := f.chat.ListFullAccessSessions(f.input.ConversationID)
@@ -351,12 +354,8 @@ func TestFullAccessRejectsForeignAttachmentBeforeModel(t *testing.T) {
 	}
 	input := f.input
 	input.AttachmentIDs = []string{attachment.ID}
-	preview, err := f.chat.PrepareFullAccess(input)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.chat.ConfirmFullAccess(preview.ID); err == nil {
-		t.Fatal("full access accepted an attachment from another conversation")
+	if _, err := f.chat.PrepareFullAccess(input); err == nil {
+		t.Fatal("full access preparation accepted an attachment from another conversation")
 	}
 	runs, err := f.runs.ListByConversation(context.Background(), f.input.ConversationID)
 	if err != nil || len(runs) != 0 || requests.Load() != 0 {

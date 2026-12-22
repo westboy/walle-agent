@@ -1,5 +1,5 @@
 <template>
-  <section v-if="steps.length || archiveEntry" class="execution-timeline" aria-label="执行过程" @keydown.esc="collapseOnEscape">
+  <section v-if="steps.length || archiveEntry || forceVisible" class="execution-timeline" aria-label="执行过程" @keydown.esc="collapseOnEscape">
     <button
       ref="summaryButton"
       type="button"
@@ -45,6 +45,11 @@
               <pre ref="thinkingViewport" class="step-code thinking-code" tabindex="0" aria-label="思考记录" @scroll="onThinkingScroll">{{ shownThinking }}</pre>
             </template>
             <pre v-else-if="step.tool" class="step-code">{{ toolDetail(step.tool) }}</pre>
+            <template v-else-if="step.subagent">
+              <p v-if="step.detail" class="step-detail-text">{{ step.detail }}</p>
+              <p v-else class="step-empty">暂无详细记录</p>
+              <n-button size="tiny" secondary @click="viewSubagent(step.subagent)">查看执行详情</n-button>
+            </template>
             <pre v-else-if="step.detail" class="step-code">{{ step.detail }}</pre>
             <p v-else class="step-empty">暂无详细记录</p>
           </div>
@@ -60,7 +65,7 @@ import { computed, onBeforeUnmount, ref, useId, useTemplateRef, watch, type Comp
 import { RunResultService, type RunEventDTO } from '@/api'
 import { executionDuration } from '@/composables/observabilityFormat'
 import { toolDisplayName, toolIconName } from '@/composables/toolPresentation'
-import type { SubagentState, ToolCallState } from '@/stores/conversation'
+import { useConversationStore, type SubagentState, type ToolCallState } from '@/stores/conversation'
 import Icon from './Icon.vue'
 import LoadingRing from './LoadingRing.vue'
 
@@ -73,6 +78,9 @@ const props = defineProps<{
   thinkingText?: string
   allowHistory?: boolean
   showArchiveEntry?: boolean
+  defaultExpanded?: boolean
+  pollWhileRunning?: boolean
+  forceVisible?: boolean
   toolList: ToolCallState[]
   subagents: SubagentState[]
 }>()
@@ -88,12 +96,14 @@ type Step = {
   status?: StepState
   detail?: string
   tool?: ToolCallState
+  subagent?: SubagentState
   path?: string
 }
 
 const detailsId = useId()
 const summaryButton = ref<HTMLButtonElement>()
-const expanded = ref(false)
+const expanded = ref(props.defaultExpanded ?? false)
+const store = useConversationStore()
 const openSteps = ref(new Set<string>())
 const historicalTools = ref<ToolCallState[]>([])
 const historicalSubagents = ref<SubagentState[]>([])
@@ -114,7 +124,7 @@ let thinkingTimer: number | undefined
 let followThinkingTail = true
 
 watch([() => props.conversationId, () => props.runId], () => {
-  expanded.value = false
+  expanded.value = props.defaultExpanded ?? false
   openSteps.value.clear()
   cancelThinkingUpdate()
   historicalTools.value = []
@@ -170,23 +180,31 @@ function onThinkingScroll(event: Event): void {
 }
 
 watch(
-  [() => props.conversationId, () => props.runId, () => !!props.running, expanded, () => props.allowHistory],
-  async ([conversationId, runId, running, open, allow], _, onCleanup) => {
+  [() => props.conversationId, () => props.runId, () => !!props.running, expanded, () => props.allowHistory, () => !!props.pollWhileRunning],
+  async ([conversationId, runId, running, open, allow, poll], _, onCleanup) => {
     historyLoading.value = false
-    if (!conversationId || !runId || running || !open || allow === false ||
+    if (!conversationId || !runId || (running && !poll) || !open || allow === false ||
         (props.toolList.length && props.subagents.length)) return
 
     let current = true
-    onCleanup(() => { current = false })
-    historyLoading.value = true
-    try {
-      const events = await RunResultService.GetRunEvents(conversationId, runId)
-      if (current) restoreHistory(events)
-    } catch {
-      // 诊断轨迹可以关闭，已有实时执行记录仍显示。
-    } finally {
-      if (current) historyLoading.value = false
+    let timer: number | undefined
+    onCleanup(() => {
+      current = false
+      if (timer !== undefined) window.clearTimeout(timer)
+    })
+    const load = async () => {
+      historyLoading.value = true
+      try {
+        const events = await RunResultService.GetRunEvents(conversationId, runId)
+        if (current) restoreHistory(events)
+      } catch {
+        // 诊断轨迹可以关闭，已有实时执行记录仍显示。
+      } finally {
+        if (current) historyLoading.value = false
+      }
+      if (current && running && poll) timer = window.setTimeout(() => { void load() }, 1_000)
     }
+    await load()
   },
   { immediate: true },
 )
@@ -213,6 +231,7 @@ function restoreHistory(events: RunEventDTO[]): void {
       call.error = payload.error == null ? undefined : String(payload.error)
       call.durationMs = payload.durationMs
     } else if (event.type === 'subagent_start' && payload?.childRunId) {
+      if (children.has(payload.childRunId)) continue
       children.set(payload.childRunId, {
         childRunId: payload.childRunId,
         childConversationId: payload.childConversationId ?? '',
@@ -251,6 +270,7 @@ const childSteps = computed<Step[]>(() => subagents.value.map((child) => ({
   icon: 'git',
   status: stepState(child.status),
   detail: child.summary,
+  subagent: child,
 })))
 const steps = computed<Step[]>(() => [
   ...(hasThinking.value ? [thinkingStep] : []),
@@ -317,6 +337,10 @@ function displayPath(input: unknown): string | undefined {
   const fields = input as Record<string, unknown>
   const value = fields.path ?? fields.file_path ?? fields.filePath
   return typeof value === 'string' ? value.trim() : undefined
+}
+
+function viewSubagent(subagent: SubagentState): void {
+  if (props.conversationId) store.openSubagentDetail(props.conversationId, subagent)
 }
 
 function toggleStep(key: string): void {
@@ -395,6 +419,10 @@ function collapseOnEscape(event: KeyboardEvent): void {
 
 .execution-details {
   margin: 0 0 var(--w-space-1) var(--w-space-6);
+  max-height: min(360px, 50vh);
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+  overscroll-behavior: contain;
 }
 
 .step-list { margin: 0; padding: 0; list-style: none; }
@@ -442,6 +470,8 @@ function collapseOnEscape(event: KeyboardEvent): void {
 }
 .thinking-code { overscroll-behavior: contain; }
 .thinking-code:focus-visible { outline: 1px solid var(--w-color-primary); outline-offset: -1px; }
+.step-detail-text { margin: 0; padding: var(--w-space-2) var(--w-space-3); white-space: pre-wrap; overflow-wrap: anywhere; color: var(--w-color-text-2); font-size: var(--w-font-size-sm); line-height: 1.6; }
+.step-detail .n-button { margin: 0 var(--w-space-3) var(--w-space-2); }
 .step-empty { margin: 0; padding: var(--w-space-1) 0; color: var(--w-color-text-2); }
 
 </style>

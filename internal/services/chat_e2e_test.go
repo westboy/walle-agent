@@ -25,6 +25,7 @@ type mockOpenAIServer struct {
 	server       *httptest.Server
 	mu           sync.Mutex
 	lastRequest  map[string]any
+	requests     []map[string]any
 	chunks       []string
 	chunkDelay   time.Duration
 	assertSecond func(t *testing.T, req map[string]any)
@@ -37,6 +38,7 @@ func newMockOpenAIServer(chunks []string) *mockOpenAIServer {
 		body := map[string]any{}
 		json.NewDecoder(r.Body).Decode(&body)
 		m.lastRequest = body
+		m.requests = append(m.requests, body)
 		isStream, _ := body["stream"].(bool)
 		m.mu.Unlock()
 

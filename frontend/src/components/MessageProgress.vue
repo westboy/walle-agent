@@ -20,6 +20,7 @@
             <SubagentDisclosure
               v-else-if="item.kind === 'subagent'"
               :subagent="item.event.subagent"
+              :conversation-id="conversationId"
             />
             <ProgressToolGroup
               v-else

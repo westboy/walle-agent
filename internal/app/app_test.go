@@ -64,6 +64,53 @@ func TestNewAssemblesDependencies(t *testing.T) {
 	a.Close()
 }
 
+func TestNewMigratesLegacyAttachmentBlob(t *testing.T) {
+	t.Setenv("WALLE_DATA_DIR", t.TempDir())
+	t.Setenv("WALLE_WORKSPACE", t.TempDir())
+	db, err := storage.Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	conversations := storage.NewConversationRepo(db)
+	messages := storage.NewMessageRepo(db)
+	conversation := &storage.Conversation{Title: "迁移附件", ModelID: "p::m"}
+	if err := conversations.Create(t.Context(), conversation); err != nil {
+		t.Fatal(err)
+	}
+	message := &storage.Message{ConversationID: conversation.ID, Role: storage.RoleUser, Status: storage.StatusDone}
+	if err := messages.Create(t.Context(), message); err != nil {
+		t.Fatal(err)
+	}
+	content := []byte("legacy attachment from app startup")
+	if _, err := db.SQL.ExecContext(t.Context(), `INSERT INTO chat_attachments(
+		id,conversation_id,message_id,ordinal,name,media_type,byte_size,width,height,data,
+		storage_provider,storage_root,storage_key,sha256
+	) VALUES(?,?,?,?,?,?,?,?,?,?,'sqlite','','','')`, "legacy-app-attachment", conversation.ID, message.ID, 0,
+		"legacy.txt", "text/plain", len(content), 0, 0, content); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	app, err := New(Options{})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer app.Close()
+	attachment, err := app.MsgRepo().Attachment(t.Context(), conversation.ID, "legacy-app-attachment")
+	if err != nil || string(attachment.Data) != string(content) {
+		t.Fatalf("migrated attachment = %+v, %v", attachment, err)
+	}
+	var data []byte
+	if err := app.db.SQL.QueryRowContext(t.Context(), `SELECT data FROM chat_attachments WHERE id='legacy-app-attachment'`).Scan(&data); err != nil {
+		t.Fatal(err)
+	}
+	if data != nil {
+		t.Fatal("app startup left legacy blob in SQLite")
+	}
+}
+
 func TestFirstModelRefSkipsEmbeddingModels(t *testing.T) {
 	t.Setenv("WALLE_DATA_DIR", t.TempDir())
 	db, err := storage.Open()

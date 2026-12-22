@@ -1,4 +1,4 @@
-import type { ConversationTaskDTO, MessageDTO, RunDetailDTO, RunWorkItemDTO } from '@/api'
+import type { ConversationTaskDTO, MessageDTO, RunDetailDTO, RunEventDTO, RunWorkItemDTO } from '@/api'
 import type { SubagentState } from '@/stores/conversation'
 import type { RunMetricsSnapshot } from '@/stores/runMetrics'
 import { executionDuration, isMeasured } from './observabilityFormat'
@@ -117,4 +117,49 @@ export function taskOverviewSubagents(
     seen.add(subagent.childRunId)
     return true
   })
+}
+
+// 历史会话没有实时 subagents 缓存时，从已提交的父 Run 事件恢复同一列表。
+export function taskOverviewSubagentsFromEvents(events: RunEventDTO[]): SubagentState[] {
+  const children = new Map<string, SubagentState>()
+  for (const event of events) {
+    const payload = event.payload
+    if (event.type === 'subagent_start' && payload?.childRunId) {
+      if (children.has(payload.childRunId)) continue
+      children.set(payload.childRunId, {
+        childRunId: payload.childRunId,
+        childConversationId: payload.childConversationId ?? '',
+        brief: payload.brief ?? '',
+        status: 'running',
+      })
+    } else if (event.type === 'subagent_end' && payload?.childRunId) {
+      const child = children.get(payload.childRunId)
+      if (!child) continue
+      child.status = 'done'
+      child.summary = payload.summary
+    }
+  }
+  return [...children.values()]
+}
+
+// 详情弹窗读取子会话的持久消息；只展示当前子 Run 的最终正文与思考。
+export function subagentMessageProjection(messages: MessageDTO[], runId: string): {
+  message?: MessageDTO
+  output: string
+  thinking: string
+} {
+  const assistants = messages.filter((message) => message.role === 'assistant' && message.runId === runId)
+  let output = ''
+  let thinking = ''
+  let selected: MessageDTO | undefined
+  for (const message of assistants) {
+    const text = message.parts.filter((part) => part.type === 'text').map((part) => part.content).join('')
+    const thought = message.parts.filter((part) => part.type === 'thinking').map((part) => part.content).join('')
+    if (thought) thinking += thought
+    if (text.trim()) {
+      selected = message
+      output = text
+    }
+  }
+  return { message: selected, output, thinking }
 }

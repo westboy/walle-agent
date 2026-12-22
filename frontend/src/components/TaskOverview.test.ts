@@ -3,7 +3,11 @@ import { renderToString } from 'vue/server-renderer'
 import { describe, expect, it, vi } from 'vitest'
 import TaskOverview from './TaskOverview.vue'
 
-const state = vi.hoisted(() => ({ status: 'running', kind: 'active', elapsedMs: 29000 as number | undefined }))
+const state = vi.hoisted(() => ({ status: 'running', kind: 'active', elapsedMs: 29000 as number | undefined, openSubagentDetail: vi.fn() }))
+
+vi.mock('@/api', () => ({
+  RunResultService: { GetRunEvents: vi.fn().mockResolvedValue([]) },
+}))
 
 vi.mock('@/stores/conversationTasks', () => ({
   useConversationTasksStore: () => ({
@@ -14,7 +18,9 @@ vi.mock('@/stores/conversationTasks', () => ({
 }))
 vi.mock('@/stores/conversation', () => ({
   useConversationStore: () => ({
-    messages: {}, subagents: {},
+    messages: { c: [{ id: 'm', role: 'assistant', runId: 'run' }] },
+    subagents: { m: [{ childRunId: 'child-1', childConversationId: 'child-conversation', brief: '核对子任务', status: 'done' }] },
+    openSubagentDetail: state.openSubagentDetail,
     getRunMetrics: () => ({ running: state.kind === 'active', elapsedMs: state.elapsedMs }),
   }),
 }))
@@ -29,6 +35,15 @@ async function heading(status: string, kind: string, elapsedMs?: number) {
 }
 
 describe('任务概览标题栏', () => {
+  it('为子任务提供只读详情入口', async () => {
+    const app = createSSRApp(TaskOverview, { conversationId: 'c' })
+    app.component('NButton', () => null)
+    const html = await renderToString(app)
+    expect(html).toContain('核对子任务')
+    expect(html).toContain('查看子任务详情：核对子任务')
+    expect(html).toContain('详情')
+  })
+
   it('运行状态与计时分开朗读，计时变化不触发状态播报', async () => {
     const html = await heading('running', 'active', 29000)
     expect(html).toContain('role="status"')

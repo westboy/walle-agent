@@ -81,12 +81,16 @@ const sourceComplete = computed(() => sourceIssues.value.length === 0)
 const sourceIssueNote = computed(() => current.value?.conversationId
   ? '已暂停允许操作，仍可查看来源或拒绝。'
   : '已暂停允许操作，仍可拒绝。')
+const sourceConversation = computed(() => {
+  const id = current.value?.conversationId
+  return store.conversationDetails?.[id ?? ''] ?? store.conversations.find((item) => item.id === id)
+})
 const sourceTitle = computed(() => {
   const id = current.value?.conversationId
-  return store.conversations.find((item) => item.id === id)?.title || id || '来源未知'
+  return sourceConversation.value?.title || id || '来源未知'
 })
 const projectLabel = computed(() => {
-  const conversation = store.conversations.find((item) => item.id === current.value?.conversationId)
+  const conversation = sourceConversation.value
   const projectId = current.value?.projectId || conversation?.projectId || ''
   if (!projectId) return '未分组'
   return projects.projects.find((item) => item.id === projectId)?.name || projectId

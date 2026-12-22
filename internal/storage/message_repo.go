@@ -5,15 +5,57 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
 )
 
 // MessageRepo 消息与片段数据访问。
-type MessageRepo struct{ db *sql.DB }
+type MessageRepo struct {
+	db                *sql.DB
+	attachmentMu      sync.RWMutex
+	attachmentWriteMu sync.Mutex
+	attachmentStore   AttachmentStore
+	attachmentRoot    string
+}
 
-func NewMessageRepo(db *DB) *MessageRepo { return &MessageRepo{db: db.SQL} }
+func NewMessageRepo(db *DB) *MessageRepo {
+	root := ""
+	if dataDir := db.DataDir(); dataDir != "" {
+		root = defaultAttachmentRoot(dataDir)
+	}
+	return NewMessageRepoWithAttachmentStorage(db, NewLocalAttachmentStore(), root)
+}
+
+// NewMessageRepoWithAttachmentStorage 注入附件字节存储；旧附件仍按自身记录定位。
+func NewMessageRepoWithAttachmentStorage(db *DB, store AttachmentStore, root string) *MessageRepo {
+	if store == nil {
+		store = NewLocalAttachmentStore()
+	}
+	return &MessageRepo{db: db.SQL, attachmentStore: store, attachmentRoot: root}
+}
+
+// SetAttachmentStorage 切换新附件的默认存储，不移动或失效历史附件。
+func (r *MessageRepo) SetAttachmentStorage(store AttachmentStore, root string) error {
+	if store == nil {
+		store = NewLocalAttachmentStore()
+	}
+	if err := store.Check(context.Background(), AttachmentProviderLocal, root); err != nil {
+		return err
+	}
+	r.attachmentMu.Lock()
+	r.attachmentStore = store
+	r.attachmentRoot = root
+	r.attachmentMu.Unlock()
+	return nil
+}
+
+func (r *MessageRepo) attachmentStorage() (AttachmentStore, string) {
+	r.attachmentMu.RLock()
+	defer r.attachmentMu.RUnlock()
+	return r.attachmentStore, r.attachmentRoot
+}
 
 // internalGoalCriteriaRunSQL 识别目标完成标准推导 Run；旧版本复用计划生成来源和专用预设。
 const internalGoalCriteriaRunSQL = `(r.source = 'goal_criteria' OR
@@ -27,7 +69,6 @@ const visibleConversationMessageSQL = `NOT EXISTS (
 	AND ` + internalGoalCriteriaRunSQL + `
 )`
 
-// Create 插入一条消息。
 // Create 插入消息；ID/时间自动填充。
 func (r *MessageRepo) Create(ctx context.Context, m *Message) error {
 	return insertMessage(ctx, r.db, m)
@@ -73,7 +114,6 @@ func scanMessage(row *sql.Row) (*Message, error) {
 }
 
 // UpdateStatus 更新消息状态（streaming → done/error/cancelled）。
-// UpdateStatus 更新消息状态（streaming → done/error/cancelled）。
 func (r *MessageRepo) UpdateStatus(ctx context.Context, id, status string) error {
 	res, err := r.db.ExecContext(ctx, `UPDATE messages SET status = ? WHERE id = ?`, status, id)
 	if err != nil {
@@ -85,8 +125,7 @@ func (r *MessageRepo) UpdateStatus(ctx context.Context, id, status string) error
 	return nil
 }
 
-// AppendPart 追加消息片段，seq 自动取当前最大值 +1。
-// AppendPart 追加消息片段：Seq 取当前最大值 +1，与读取在同一事务。
+// AppendPart 追加消息片段：Seq 取当前最大值 + 1，与读取在同一事务。
 func (r *MessageRepo) AppendPart(ctx context.Context, p *MessagePart) error {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -217,7 +256,6 @@ func (r *MessageRepo) HasRunReference(ctx context.Context, conversationID, runID
 	return exists, nil
 }
 
-// MarkStreamingInterrupted 启动时把遗留的 streaming 消息标记为 error（应用崩溃恢复）。
 // MarkStreamingInterrupted 把遗留的 streaming 消息标记为 error（启动崩溃恢复），返回影响行数。
 func (r *MessageRepo) MarkStreamingInterrupted(ctx context.Context) (int64, error) {
 	// Ordered messages are finalized with their owning Run so readers cannot observe a half-closed view.

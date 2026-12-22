@@ -253,3 +253,24 @@ func TestEstimateTokens(t *testing.T) {
 		t.Fatalf("estimateTokens = %d, want 17", got)
 	}
 }
+
+func TestHistoryRangeDoesNotSummarizeMultimodalAttachments(t *testing.T) {
+	encoded := "c2VjcmV0LWltYWdlLWJ5dGVz"
+	multimodal := &schema.Message{Role: schema.User, UserInputMultiContent: []schema.MessageInputPart{
+		{Type: schema.ChatMessagePartTypeText, Text: "查看附件"},
+		{Type: schema.ChatMessagePartTypeImageURL, Image: &schema.MessageInputImage{MessagePartCommon: schema.MessagePartCommon{MIMEType: "image/png", Base64Data: &encoded}}},
+	}}
+	msgs := []*schema.Message{
+		schema.SystemMessage("system"),
+		multimodal,
+		schema.AssistantMessage("new answer", nil),
+		schema.UserMessage("continue"),
+	}
+	if plainHistory(multimodal) {
+		t.Fatal("multimodal attachment history was classified as plain text")
+	}
+	start, end := historyRange(msgs, 4, 10000)
+	if start != 1 || end != 1 {
+		t.Fatalf("summary range = [%d,%d), want empty range before multimodal history", start, end)
+	}
+}

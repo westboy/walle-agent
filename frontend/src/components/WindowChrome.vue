@@ -78,6 +78,7 @@ import {
   resolveEditableTarget,
   type EditableTarget,
 } from '../composables/useEditMenu'
+import { subscribeCodeMirrorEditState } from '../composables/codeMirrorEditBridge'
 import Icon from './Icon.vue'
 import WindowControlIcon from './WindowControlIcon.vue'
 import WalleLogo from './WalleLogo.vue'
@@ -224,6 +225,7 @@ async function close() { await Window.Close() }
 onMounted(async () => {
   document.addEventListener('focusin', rememberEditableTarget)
   document.addEventListener('selectionchange', syncEditableSelection)
+  unsubscribers.push(subscribeCodeMirrorEditState(() => { selectionVersion.value += 1 }))
   if (isMac) return
   unsubscribers.push(
     Events.On('common:WindowMaximise', () => { maximised.value = true }),

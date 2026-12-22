@@ -151,6 +151,7 @@ walle 不是聊天客户端，也不是单纯的编程工具。它的目标是�
 | `0025` | [Goal 验收标准、逐项证据与判断记录](m3-autonomy.md) |
 | `0026–0027` | 目标标准的验收方式、逐项判断、证据引用与会话查询索引 |
 | `0028` | [聊天附件](chat-attachments-design.md) |
+| `0048` | [附件对象存储](chat-attachments-design.md#4-数据边界与生命周期)，将附件字节迁出 SQLite，保存 provider、root、key 与 SHA-256 |
 | `0029` | [本轮文件差异](workspace-design.md#341-写入差异的来源与边界)，随 `run_files` 保存状态、差异正文和增删统计 |
 | `0030` | [本地文件撤销](workspace-design.md#342-本地文件快照与撤销)，保存原文和写后内容哈希及撤销状态，原文按内容去重存放于数据目录 `snapshots/` |
 | `0031` | [写入冲突](workspace-design.md#342-本地文件快照与撤销)，在 Run 收尾事务中用 `run_files.undo_blocker` 记录阻止撤销的原因，保留受管写入差异和写后哈希 |

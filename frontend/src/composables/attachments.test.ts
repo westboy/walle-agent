@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { ChatService, type AttachmentInfo } from '@/api'
-import { attachmentIssue, stageFile, receiveFiles, type DraftAttachment } from './attachments'
+import { attachmentIssue, stageFile, receiveFiles, reuseAttachment, type DraftAttachment } from './attachments'
 import * as attachmentUtils from './attachments'
 import { accountModels, draftModel, importModels } from './modelCatalog'
 import { messageDisplayText } from './dialogueLabels'
@@ -36,6 +36,14 @@ describe('对话附件', () => {
     expect(attachmentIssue([draft], 'supported', false)).toContain('普通对话')
     expect(attachmentIssue([{ ...draft, info: undefined }], 'supported', true)).toContain('处理')
     expect(attachmentIssue([{...draft,info:{...image,width:0,mediaType:'text/plain'}}], 'unsupported', true)).toBe('')
+  })
+  it('历史附件再次引用只加入 ID 草稿，不读取或暂存字节', () => {
+    const list: DraftAttachment[] = []
+    const item = reuseAttachment(list, image)
+    expect(item).toMatchObject({ info: image, historical: true })
+    expect(list).toEqual([item])
+    expect(stage).not.toHaveBeenCalled()
+    expect(() => reuseAttachment(list, image)).toThrow('已在草稿中')
   })
   it('读取期间移除时丢弃迟到的附件，保持原会话归属', async () => {
     const pending = Promise.withResolvers<AttachmentInfo>()

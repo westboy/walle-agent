@@ -391,6 +391,66 @@ test('a title notification updates the original inactive row without overriding 
   assert.equal(conversations.conversations.find(c => c.id === 'a').title, '手动保留')
 })
 
+test('event-only conversation details do not leak archived children into navigation', async () => {
+  const { conversations } = setup([{ ...row('parent'), title: '父对话' }], [])
+  api.ChatService.GetConversation = async (id) => id === 'child'
+    ? { ...row('child'), title: '[子任务] 读取文件' }
+    : { ...row('parent'), title: '父对话' }
+  await conversations.loadConversations()
+  await conversations.selectConversation('parent')
+  const emit = subscribe(conversations)
+  emit('child', 'child-run', 1, 'conversation_title_changed', {})
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(conversations.conversations.some(({ id }) => id === 'child'), false)
+  assert.deepEqual(visibleIds(conversations), ['parent'])
+  conversations.stopListening()
+})
+
+test('subagent start hides an already cached child conversation from the sidebar', async () => {
+  const { conversations } = setup([{ ...row('parent'), title: '父对话' }], [])
+  await conversations.loadConversations()
+  await conversations.selectConversation('parent')
+  conversations.upsertConversation({ ...row('child'), title: '[子任务] 读取文件' })
+  assert.equal(conversations.visibleConversations.some(({ id }) => id === 'child'), true)
+  const emit = subscribe(conversations)
+  emit('parent', 'parent-run', 1, 'subagent_start', {
+    childRunId: 'child-run', childConversationId: 'child', brief: '读取文件',
+  })
+  assert.deepEqual(visibleIds(conversations), ['parent'])
+  assert.equal(conversations.conversations.some(({ id }) => id === 'child'), false)
+  conversations.stopListening()
+})
+
+test('subagent events remain scoped when the parent conversation is not active', async () => {
+  const { conversations } = setup([{ ...row('parent'), title: '父对话' }, { ...row('other'), title: '其他对话' }], [])
+  await conversations.loadConversations()
+  await conversations.selectConversation('other')
+  conversations.upsertConversation({ ...row('child'), title: '[子任务] 读取文件' })
+  const emit = subscribe(conversations)
+  emit('parent', 'parent-run', 1, 'subagent_start', {
+    childRunId: 'child-run', childConversationId: 'child', brief: '读取文件',
+  })
+  emit('parent', 'parent-run', 2, 'subagent_end', {
+    childRunId: 'child-run', childConversationId: 'child', brief: '读取文件', summary: '完成',
+  })
+  assert.equal(conversations.visibleConversations.some(({ id }) => id === 'child'), false)
+  assert.equal(conversations.subagents['message-parent-run'][0].status, 'done')
+  conversations.stopListening()
+})
+
+test('subagent detail selection keeps the parent scope and closes without navigating', async () => {
+  const { conversations } = setup([{ ...row('parent'), title: '父对话' }], [])
+  await conversations.loadConversations()
+  const child = { childRunId: 'child-run', childConversationId: 'child', brief: '读取文件', status: 'done' }
+  conversations.openSubagentDetail('parent', child)
+  assert.equal(conversations.subagentDetail.parentConversationId, 'parent')
+  assert.equal(conversations.subagentDetail.subagent.childRunId, 'child-run')
+  assert.equal(conversations.activeId, 'parent')
+  conversations.closeSubagentDetail()
+  assert.equal(conversations.subagentDetail, null)
+  assert.equal(conversations.activeId, 'parent')
+})
+
 test('run metrics received before send acknowledgement stay scoped across conversation and message reloads', async () => {
   const { conversations } = setup([row('chat-a'), row('chat-b')], [])
   await conversations.loadConversations()

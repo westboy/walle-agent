@@ -179,6 +179,30 @@ func New(opts Options) (_ *App, initErr error) {
 		}
 	}()
 
+	// 1.1 附件对象存储：配置失效时回退默认目录，保证用户仍能进入设置页修复。
+	settings := storage.NewSettingsRepo(db)
+	attachmentConfig, attachmentConfigErr := storage.LoadAttachmentStorageConfig(context.Background(), settings, a.dataDir)
+	if attachmentConfigErr != nil {
+		logger.Warn("attachments.config_fallback", zap.String("error_type", fmt.Sprintf("%T", attachmentConfigErr)))
+		attachmentConfig = storage.DefaultAttachmentStorageConfig(a.dataDir)
+		if err := attachmentConfig.Normalize(a.dataDir); err != nil {
+			return nil, fmt.Errorf("init default attachment storage: %w", err)
+		}
+	}
+	attachmentStore := storage.NewLocalAttachmentStore()
+	msgRepo := storage.NewMessageRepoWithAttachmentStorage(db, attachmentStore, attachmentConfig.LocalRoot)
+	a.msgRepo = msgRepo
+	if migrated, err := msgRepo.MigrateAttachmentBlobs(context.Background(), attachmentConfig.LocalRoot); err != nil {
+		logger.Warn("attachments.migration_failed", zap.String("error_type", fmt.Sprintf("%T", err)))
+	} else if migrated > 0 {
+		logger.Info("attachments.migrated", zap.Int("count", migrated))
+	}
+	if removed, err := msgRepo.PruneOrphanAttachmentObjects(context.Background(), attachmentConfig.LocalRoot); err != nil {
+		logger.Warn("attachments.prune_failed", zap.String("error_type", fmt.Sprintf("%T", err)))
+	} else if removed > 0 {
+		logger.Info("attachments.pruned", zap.Int("count", removed))
+	}
+
 	// 2. 崩溃恢复仅由持锁进程执行，失败时关闭数据库并释放锁。
 	if err := recoverInterrupted(context.Background(), db, logger); err != nil {
 		return nil, err
@@ -240,10 +264,8 @@ func New(opts Options) (_ *App, initErr error) {
 	}
 
 	// 12. 运行期配置 + 审批 + 引擎
-	settings := storage.NewSettingsRepo(db)
 	approval := tools.NewApprovalManager(bus)
 	convRepo := storage.NewConversationRepo(db)
-	msgRepo := storage.NewMessageRepo(db)
 	taskPolicy := storage.TaskPolicy{
 		Terminal: workitem.DecideTaskTerminal, Operation: workitem.DecideTaskOperation,
 		Settlement: workitem.DecideTaskSettlement, Review: workitem.DecideTaskOperationReview,
@@ -501,6 +523,9 @@ func New(opts Options) (_ *App, initErr error) {
 
 	// 24. 其余服务 + 轨迹记录器（仅构造；Start 延后到 Run）
 	configService := services.NewConfigService(providerRepoMain, settings, presetRepo, registry, a.lifecycle)
+	configService.OnAttachmentStorageChanged = func(config storage.AttachmentStorageConfig) error {
+		return msgRepo.SetAttachmentStorage(attachmentStore, config.LocalRoot)
+	}
 	configService.OnChanged = chatService.RecheckFullAccessSessions
 	skillService := services.NewSkillService(skillsReg, storage.NewSettingsRepo(db), a.lifecycle)
 	if err := skillService.ApplyPersistedState(); err != nil {

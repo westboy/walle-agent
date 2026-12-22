@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"walle-agent/internal/services"
+	"walle-agent/internal/storage"
 )
 
 func TestFullAccessConfirmationDetailsStateScopeAndRisk(t *testing.T) {
@@ -15,6 +16,7 @@ func TestFullAccessConfirmationDetailsStateScopeAndRisk(t *testing.T) {
 		Endpoint:          "https://example.test/v1",
 		PresetID:          "default",
 		Tools:             []string{"file_read", "shell_exec", "web_fetch"},
+		Attachments:       []storage.AttachmentInfo{{ID: "a", Name: "需求.md", MediaType: "text/markdown", Size: 128}},
 	}, "请整理测试结果")
 	for _, expected := range []string{
 		"仅授权这条消息，最长 30 分钟",
@@ -26,6 +28,7 @@ func TestFullAccessConfirmationDetailsStateScopeAndRisk(t *testing.T) {
 		"模型  provider::model",
 		"端点  https://example.test/v1",
 		"工具  file_read、shell_exec、web_fetch",
+		"附件  需求.md",
 		"消息摘要  请整理测试结果",
 	} {
 		if !strings.Contains(details, expected) {

@@ -457,15 +457,34 @@ func (e *Engine) run(ctx context.Context, conversationID, content, modelRef, pre
 		}
 	}
 	runID := newRunID()
-	if len(options.AttachmentIDs) > 0 {
-		if background || options.PlanMode || options.TaskContinuation != nil || (options.Source != "" && options.Source != storage.RunSourceChat) {
-			return nil, nil, nil, errors.New("附件仅支持普通对话")
-		}
-		options.attachment, err = e.prepareAttachmentTurn(ctx, conversationID, providerID, modelID, content, options.AttachmentIDs)
+	ordinaryAttachmentRun := !background && !options.PlanMode && options.TaskContinuation == nil &&
+		(options.Source == "" || options.Source == storage.RunSourceChat)
+	if ordinaryAttachmentRun {
+		turn, err := e.prepareAttachmentTurn(ctx, conversationID, providerID, modelID, content, options.AttachmentIDs)
 		if err != nil {
 			return nil, nil, nil, err
 		}
-		options.PinModel = true
+		var refs []storage.RunAttachmentRefInput
+		if turn != nil {
+			options.attachment = turn
+			refs = append(refs, turn.refs...)
+			options.AttachmentIDs = make([]string, 0, len(turn.refs))
+			for _, ref := range turn.refs {
+				options.AttachmentIDs = append(options.AttachmentIDs, ref.AttachmentID)
+			}
+			if len(turn.refs) > 0 {
+				options.PinModel = true
+			}
+		}
+		if options.fullAccess != nil && options.fullAccess.finalizeAttachments != nil {
+			snapshot, err := options.fullAccess.finalizeAttachments(refs)
+			if err != nil {
+				return nil, nil, nil, err
+			}
+			options.fullAccess.authorization.SnapshotJSON = snapshot
+		}
+	} else if len(options.AttachmentIDs) > 0 {
+		return nil, nil, nil, errors.New("附件仅支持普通对话")
 	}
 	release := func() {}
 	if !background {
@@ -774,6 +793,10 @@ func (e *Engine) prepareRun(ctx context.Context, runID string, conv *storage.Con
 		ConfigJSON:        string(configJSON),
 		WorkspaceIdentity: options.workspaceIdentity, GoalID: options.GoalID, ScheduleTaskID: options.ScheduleTaskID,
 		ProgressVersion: e.ConversationProgressVersion(source),
+	}
+	if options.attachment != nil {
+		recordInput.AttachmentRefs = append([]storage.RunAttachmentRefInput(nil), options.attachment.refs...)
+		recordInput.AttachmentEndpointHash = options.attachment.endpointHash
 	}
 	if recordInput.WorkspaceIdentity == "" && recordInput.WorkspacePath != "" {
 		identity, err := TaskWorkspaceIdentity(recordInput.WorkspacePath)
@@ -1774,7 +1797,7 @@ func (e *Engine) buildMessages(ctx context.Context, conv *storage.Conversation, 
 }
 
 func (e *Engine) messagesForTurn(ctx context.Context, conv *storage.Conversation, excludeMessageID string, attachment *attachmentTurn) ([]*schema.Message, error) {
-	history, err := e.msgRepo.ListByConversation(ctx, conv.ID)
+	history, err := e.msgRepo.ListByConversationWithAttachments(ctx, conv.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -1789,7 +1812,13 @@ func (e *Engine) messagesForTurn(ctx context.Context, conv *storage.Conversation
 			continue
 		}
 		if attachment != nil && m.ID == attachment.messageID {
-			msgs = append(msgs, attachment.input)
+			if attachment.input != nil {
+				msgs = append(msgs, attachment.input)
+			}
+			continue
+		}
+		if attachment != nil && attachment.historyInputs[m.ID] != nil {
+			msgs = append(msgs, attachment.historyInputs[m.ID])
 			continue
 		}
 		var text strings.Builder
@@ -1799,7 +1828,20 @@ func (e *Engine) messagesForTurn(ctx context.Context, conv *storage.Conversation
 			}
 		}
 		if mwp.HasAttachments {
-			text.WriteString("\n【历史附件未随本轮发送。如需原件，请用户再次引用。】")
+			loaded := 0
+			if attachment != nil {
+				for _, info := range mwp.Attachments {
+					if attachment.loaded[info.ID] {
+						loaded++
+					}
+				}
+			}
+			switch {
+			case loaded == 0:
+				text.WriteString("\n【历史附件保留在会话中，本轮未载入。】")
+			case loaded < len(mwp.Attachments):
+				text.WriteString("\n【部分历史附件未载入本轮上下文。】")
+			}
 		}
 		if text.Len() == 0 {
 			continue

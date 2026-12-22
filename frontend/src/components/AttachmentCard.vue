@@ -22,7 +22,7 @@
 import { computed, ref, onMounted, onBeforeUnmount } from 'vue'
 import { useMessage } from 'naive-ui'
 import { ChatService, type AttachmentInfo } from '@/api'
-import { formatBytes, stageFile } from '@/composables/attachments'
+import { formatBytes, reuseAttachment } from '@/composables/attachments'
 import { useWorkspaceStore } from '@/stores/workspace'
 import Icon from './Icon.vue'
 
@@ -76,7 +76,7 @@ async function reuse() {
   if (workspace.activeConversationId !== props.conversationId || busy.value) return
   busy.value = true
   try {
-    await stageFile(workspace.state.attachments, props.conversationId, props.file, read)
+    reuseAttachment(workspace.state.attachments, props.file)
   } catch (err) {
     toast.warning(err instanceof Error ? err.message : '无法引用附件')
   } finally { busy.value = false }

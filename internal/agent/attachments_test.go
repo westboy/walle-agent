@@ -3,10 +3,14 @@ package agent
 import (
 	"bytes"
 	"encoding/base64"
+	"encoding/json"
 	"image"
 	"image/jpeg"
 	"strings"
 	"testing"
+
+	"walle-agent/internal/provider"
+	"walle-agent/internal/storage"
 
 	"github.com/cloudwego/eino/schema"
 )
@@ -37,5 +41,53 @@ func TestDecodeAttachmentValidatesContentAndBounds(t *testing.T) {
 	}}
 	if count := estimateTokens([]*schema.Message{input}); count != 4+2+1024 {
 		t.Fatalf("context estimate %d", count)
+	}
+}
+
+func TestAttachmentInheritanceSkipsOverBudgetWithoutDroppingFile(t *testing.T) {
+	t.Setenv("WALLE_DATA_DIR", t.TempDir())
+	ctx := t.Context()
+	db, err := storage.Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	models, err := json.Marshal([]provider.ModelMeta{{ID: "tiny", ContextWindow: 100, InputTokenLimit: 50}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	providers := storage.NewProviderRepo(db)
+	if err := providers.Create(ctx, &storage.Provider{ID: "p", Type: "openai-compatible", Name: "tiny", BaseURL: "https://example.test/v1", ModelsJSON: string(models), Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	registry, err := provider.NewRegistry(providers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conversations := storage.NewConversationRepo(db)
+	messages := storage.NewMessageRepo(db)
+	runs := storage.NewRunRepo(db)
+	conversation := &storage.Conversation{Title: "预算", ModelID: "p::tiny"}
+	if err := conversations.Create(ctx, conversation); err != nil {
+		t.Fatal(err)
+	}
+	attachment, err := messages.StageAttachment(ctx, conversation.ID, storage.AttachmentInfo{Name: "large.txt", MediaType: "text/plain"}, []byte(strings.Repeat("a", 300)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	endpoint := attachmentEndpointHash("p|https://example.test/v1")
+	if _, err := runs.Prepare(ctx, storage.PrepareRunInput{ConversationID: conversation.ID, ModelRef: conversation.ModelID, Content: "first", AttachmentIDs: []string{attachment.ID}, AttachmentEndpointHash: endpoint}); err != nil {
+		t.Fatal(err)
+	}
+	engine := NewEngine(EngineDeps{Registry: registry, MsgRepo: messages, RunRepo: runs})
+	turn, err := engine.prepareAttachmentTurn(ctx, conversation.ID, "p", "tiny", "continue", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if turn == nil || len(turn.refs) != 0 || turn.input == nil || !strings.Contains(turn.input.Content, "超过上下文预算") {
+		t.Fatalf("over-budget inheritance = %+v", turn)
+	}
+	if _, err := messages.Attachment(ctx, conversation.ID, attachment.ID); err != nil {
+		t.Fatalf("skipped attachment was removed: %v", err)
 	}
 }

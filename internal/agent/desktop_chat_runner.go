@@ -38,12 +38,13 @@ func (r *DesktopChatRunner) Run(ctx context.Context, conversationID, content, mo
 
 // RunFullAccess 执行已由桌面服务确认的会话授权 Run；通用 Engine 不暴露该入口。
 func (r *DesktopChatRunner) RunFullAccess(ctx context.Context, content string, attachmentIDs []string, scope *FullAccessScope, authorization storage.FullAccessAuthorization,
+	finalizeAttachments func([]storage.RunAttachmentRefInput) (string, error),
 	validateScope func(context.Context) error, onScopeChanged func(), continuations ...*RunTaskContinuation,
 ) (*storage.Message, *storage.Message, <-chan RunResult, *tools.FullAccessGrant, error) {
 	if r == nil || r.engine == nil {
 		return nil, nil, nil, nil, errors.New("desktop chat runner is not configured")
 	}
-	return r.engine.runFullAccess(ctx, content, attachmentIDs, scope, authorization, validateScope, onScopeChanged, continuations...)
+	return r.engine.runFullAccess(ctx, content, attachmentIDs, scope, authorization, finalizeAttachments, validateScope, onScopeChanged, continuations...)
 }
 
 // newDesktopSegmentController 只推进同一桌面 Run 中仍有可执行待办且产生真实进展的任务。

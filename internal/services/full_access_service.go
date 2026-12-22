@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -63,19 +64,20 @@ type FullAccessSessionInput struct {
 
 // FullAccessPreviewDTO is the credential-free confirmation snapshot for one request.
 type FullAccessPreviewDTO struct {
-	ID                string    `json:"id"`
-	ConversationID    string    `json:"conversationId"`
-	ConversationTitle string    `json:"conversationTitle"`
-	TaskTitle         string    `json:"taskTitle,omitempty"`
-	ProjectID         string    `json:"projectId"`
-	ProjectName       string    `json:"projectName"`
-	Workspace         string    `json:"workspace"`
-	ModelRef          string    `json:"modelRef"`
-	Endpoint          string    `json:"endpoint"`
-	PresetID          string    `json:"presetId"`
-	Tools             []string  `json:"tools"`
-	ExpiresAt         time.Time `json:"expiresAt"`
-	SessionReuse      bool      `json:"sessionReuse"`
+	ID                string                   `json:"id"`
+	ConversationID    string                   `json:"conversationId"`
+	ConversationTitle string                   `json:"conversationTitle"`
+	TaskTitle         string                   `json:"taskTitle,omitempty"`
+	ProjectID         string                   `json:"projectId"`
+	ProjectName       string                   `json:"projectName"`
+	Workspace         string                   `json:"workspace"`
+	ModelRef          string                   `json:"modelRef"`
+	Endpoint          string                   `json:"endpoint"`
+	PresetID          string                   `json:"presetId"`
+	Tools             []string                 `json:"tools"`
+	Attachments       []storage.AttachmentInfo `json:"attachments,omitempty"`
+	ExpiresAt         time.Time                `json:"expiresAt"`
+	SessionReuse      bool                     `json:"sessionReuse"`
 }
 
 // FullAccessRunDTO locates an active grant without exposing a confirmation reference.
@@ -102,25 +104,27 @@ type FullAccessSessionDTO struct {
 }
 
 type fullAccessEvidence struct {
-	ModelRef        string                       `json:"modelRef"`
-	Endpoint        string                       `json:"endpoint"`
-	ModelRevision   string                       `json:"modelRevision"`
-	PresetID        string                       `json:"presetId"`
-	Tools           []string                     `json:"tools"`
-	ScopeDigest     string                       `json:"scopeDigest"`
-	MessageDigest   string                       `json:"messageDigest"`
-	AttachmentIDs   []string                     `json:"attachmentIds,omitempty"`
-	TaskDigest      string                       `json:"taskDigest,omitempty"`
-	ReasoningEffort string                       `json:"reasoningEffort,omitempty"`
-	ToolIdentities  map[string]tools.ToolCeiling `json:"toolIdentities"`
+	ModelRef        string                          `json:"modelRef"`
+	Endpoint        string                          `json:"endpoint"`
+	ModelRevision   string                          `json:"modelRevision"`
+	PresetID        string                          `json:"presetId"`
+	Tools           []string                        `json:"tools"`
+	ScopeDigest     string                          `json:"scopeDigest"`
+	MessageDigest   string                          `json:"messageDigest"`
+	AttachmentIDs   []string                        `json:"attachmentIds,omitempty"`
+	AttachmentRefs  []storage.RunAttachmentRefInput `json:"attachmentRefs,omitempty"`
+	TaskDigest      string                          `json:"taskDigest,omitempty"`
+	ReasoningEffort string                          `json:"reasoningEffort,omitempty"`
+	ToolIdentities  map[string]tools.ToolCeiling    `json:"toolIdentities"`
 }
 
 type fullAccessPreparation struct {
-	preview       FullAccessPreviewDTO
-	content       string
-	attachmentIDs []string
-	scope         *agent.FullAccessScope
-	continuation  *agent.RunTaskContinuation
+	preview        FullAccessPreviewDTO
+	content        string
+	attachmentIDs  []string
+	attachmentRefs []storage.RunAttachmentRefInput
+	scope          *agent.FullAccessScope
+	continuation   *agent.RunTaskContinuation
 }
 
 type fullAccessRun struct {
@@ -283,13 +287,22 @@ func (s *ChatService) PrepareFullAccess(input FullAccessInput) (*FullAccessPrevi
 	if err != nil {
 		return nil, err
 	}
+	providerID, modelID, err := agent.ParseModelRef(scope.ModelRef)
+	if err != nil {
+		return nil, err
+	}
+	attachmentPlan, err := s.engine.InspectAttachments(op.Context, input.ConversationID, providerID, modelID, input.Content, input.AttachmentIDs)
+	if err != nil {
+		return nil, err
+	}
 	state := s.fullAccess
 	state.mu.Lock()
 	defer state.mu.Unlock()
 	preview := FullAccessPreviewDTO{
 		ID: uuid.NewString(), ConversationID: scope.ConversationID, ConversationTitle: conv.Title, ProjectID: scope.ProjectID, TaskTitle: taskTitle,
 		Workspace: scope.Workspace, ModelRef: scope.ModelRef, Endpoint: scope.Endpoint, PresetID: scope.PresetID,
-		Tools: append([]string(nil), scope.ToolNames...), ExpiresAt: time.Now().UTC().Add(fullAccessPreparationTTL), SessionReuse: state.sessionReuse,
+		Tools: append([]string(nil), scope.ToolNames...), Attachments: append([]storage.AttachmentInfo(nil), attachmentPlan.Attachments...),
+		ExpiresAt: time.Now().UTC().Add(fullAccessPreparationTTL), SessionReuse: state.sessionReuse,
 	}
 	if project != nil {
 		preview.ProjectName = project.Name
@@ -299,7 +312,8 @@ func (s *ChatService) PrepareFullAccess(input FullAccessInput) (*FullAccessPrevi
 	}
 	pending := &fullAccessPreparation{
 		preview: preview, content: input.Content, attachmentIDs: append([]string(nil), input.AttachmentIDs...),
-		scope: scope, continuation: continuation,
+		attachmentRefs: append([]storage.RunAttachmentRefInput(nil), attachmentPlan.Refs...),
+		scope:          scope, continuation: continuation,
 	}
 	state.clearPendingLocked()
 	state.pending = pending
@@ -411,7 +425,7 @@ func (s *ChatService) validateFullAccess(ctx context.Context, prepared *fullAcce
 	return s.engine.ValidateFullAccess(ctx, prepared.scope)
 }
 
-func (s *ChatService) fullAccessEvidence(scope *agent.FullAccessScope, content string, attachmentIDs []string, continuation *agent.RunTaskContinuation) (string, string, error) {
+func (s *ChatService) fullAccessEvidence(scope *agent.FullAccessScope, content string, attachmentIDs []string, attachmentRefs []storage.RunAttachmentRefInput, continuation *agent.RunTaskContinuation) (string, string, error) {
 	var taskDigest string
 	if continuation != nil {
 		taskJSON, err := json.Marshal(continuation)
@@ -424,6 +438,7 @@ func (s *ChatService) fullAccessEvidence(scope *agent.FullAccessScope, content s
 		ModelRef: scope.ModelRef, Endpoint: scope.Endpoint, ModelRevision: scope.ModelRevision, PresetID: scope.PresetID,
 		Tools: scope.ToolNames, ScopeDigest: scope.EvidenceDigest(), MessageDigest: fullAccessDigest(content),
 		AttachmentIDs:   append([]string(nil), attachmentIDs...),
+		AttachmentRefs:  append([]storage.RunAttachmentRefInput(nil), attachmentRefs...),
 		ReasoningEffort: scope.ReasoningEffort, ToolIdentities: scope.ToolIdentities(), TaskDigest: taskDigest,
 	})
 	return string(evidence), taskDigest, err
@@ -440,7 +455,7 @@ func (s *ChatService) startConfirmedLegacyLocked(ctx context.Context, pending *f
 	if err := s.validateFullAccess(ctx, pending, true); err != nil {
 		return nil, err
 	}
-	evidence, _, err := s.fullAccessEvidence(pending.scope, pending.content, pending.attachmentIDs, pending.continuation)
+	evidence, _, err := s.fullAccessEvidence(pending.scope, pending.content, pending.attachmentIDs, pending.attachmentRefs, pending.continuation)
 	if err != nil {
 		return nil, err
 	}
@@ -469,7 +484,14 @@ func (s *ChatService) startConfirmedLegacyLocked(ctx context.Context, pending *f
 		_ = state.stopRunLocked(run, "revoked", "scope_changed")
 	}
 	validate := func(validateCtx context.Context) error { return s.validateFullAccess(validateCtx, pending, false) }
-	user, assistant, done, grant, err := s.desktopRunner.RunFullAccess(operation.Context, pending.content, pending.attachmentIDs, pending.scope, auth, validate, onScopeChanged, pending.continuation)
+	finalizeAttachments := func(refs []storage.RunAttachmentRefInput) (string, error) {
+		if !slices.Equal(pending.attachmentRefs, refs) {
+			return "", errFullAccessPreparation
+		}
+		evidence, _, err := s.fullAccessEvidence(pending.scope, pending.content, pending.attachmentIDs, refs, pending.continuation)
+		return evidence, err
+	}
+	user, assistant, done, grant, err := s.desktopRunner.RunFullAccess(operation.Context, pending.content, pending.attachmentIDs, pending.scope, auth, finalizeAttachments, validate, onScopeChanged, pending.continuation)
 	if err != nil {
 		cancel(nil)
 		operation.Done()
@@ -493,7 +515,7 @@ func (s *ChatService) startConfirmedSessionLocked(ctx context.Context, pending *
 	if err := s.validateFullAccess(ctx, pending, true); err != nil {
 		return nil, err
 	}
-	evidence, _, err := s.fullAccessEvidence(pending.scope, pending.content, pending.attachmentIDs, pending.continuation)
+	evidence, _, err := s.fullAccessEvidence(pending.scope, pending.content, pending.attachmentIDs, pending.attachmentRefs, pending.continuation)
 	if err != nil {
 		return nil, err
 	}
@@ -523,7 +545,14 @@ func (s *ChatService) startConfirmedSessionLocked(ctx context.Context, pending *
 	validate := func(validateCtx context.Context) error {
 		return s.validateFullAccessSessionContextMode(validateCtx, sessionID, scopeDigest, 1, false)
 	}
-	_, assistant, result, err := s.startFullAccessSessionRun(pending.content, pending.attachmentIDs, pending.scope, auth, validate, pending.continuation, sessionID)
+	finalizeAttachments := func(refs []storage.RunAttachmentRefInput) (string, error) {
+		if !slices.Equal(pending.attachmentRefs, refs) {
+			return "", errFullAccessPreparation
+		}
+		evidence, _, err := s.fullAccessEvidence(pending.scope, pending.content, pending.attachmentIDs, refs, pending.continuation)
+		return evidence, err
+	}
+	_, assistant, result, err := s.startFullAccessSessionRun(pending.content, pending.attachmentIDs, pending.scope, auth, finalizeAttachments, validate, pending.continuation, sessionID)
 	if err != nil {
 		state.mu.Lock()
 		delete(state.sessions, sessionID)
@@ -617,7 +646,7 @@ func (s *ChatService) SendWithFullAccessSession(input FullAccessSessionInput) (*
 	if err := s.validateFullAccessSessionContext(op.Context, session.id, session.scopeDigest, session.revision); err != nil {
 		return nil, err
 	}
-	evidence, _, err := s.fullAccessEvidence(scope, input.Content, attachmentIDs, continuation)
+	evidence, _, err := s.fullAccessEvidence(scope, input.Content, attachmentIDs, nil, continuation)
 	if err != nil {
 		return nil, err
 	}
@@ -626,7 +655,11 @@ func (s *ChatService) SendWithFullAccessSession(input FullAccessSessionInput) (*
 	validate := func(validateCtx context.Context) error {
 		return s.validateFullAccessSessionContext(validateCtx, session.id, session.scopeDigest, session.revision)
 	}
-	_, _, result, err := s.startFullAccessSessionRun(input.Content, attachmentIDs, scope, auth, validate, continuation, session.id)
+	finalizeAttachments := func(refs []storage.RunAttachmentRefInput) (string, error) {
+		evidence, _, err := s.fullAccessEvidence(scope, input.Content, attachmentIDs, refs, continuation)
+		return evidence, err
+	}
+	_, _, result, err := s.startFullAccessSessionRun(input.Content, attachmentIDs, scope, auth, finalizeAttachments, validate, continuation, session.id)
 	if err != nil {
 		return nil, err
 	}
@@ -637,6 +670,7 @@ func (s *ChatService) SendWithFullAccessSession(input FullAccessSessionInput) (*
 }
 
 func (s *ChatService) startFullAccessSessionRun(content string, attachmentIDs []string, scope *agent.FullAccessScope, auth storage.FullAccessAuthorization,
+	finalizeAttachments func([]storage.RunAttachmentRefInput) (string, error),
 	validate func(context.Context) error, continuation *agent.RunTaskContinuation, sessionID string,
 ) (*storage.Message, *storage.Message, *SendResult, error) {
 	state := s.fullAccess
@@ -653,7 +687,7 @@ func (s *ChatService) startFullAccessSessionRun(content string, attachmentIDs []
 			_ = s.RevokeFullAccessSession(scope.ConversationID, sessionID)
 		}()
 	}
-	user, assistant, done, grant, err := s.desktopRunner.RunFullAccess(operation.Context, content, attachmentIDs, scope, auth, validate, onScopeChanged, continuation)
+	user, assistant, done, grant, err := s.desktopRunner.RunFullAccess(operation.Context, content, attachmentIDs, scope, auth, finalizeAttachments, validate, onScopeChanged, continuation)
 	if err != nil {
 		cancel(nil)
 		operation.Done()

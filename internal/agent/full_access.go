@@ -227,22 +227,24 @@ func (e *Engine) ValidateFullAccess(ctx context.Context, scope *FullAccessScope)
 }
 
 type fullAccessExecution struct {
-	scope          *FullAccessScope
-	authorization  storage.FullAccessAuthorization
-	validateScope  func(context.Context) error
-	onScopeChanged func()
-	grant          *tools.FullAccessGrant
+	scope               *FullAccessScope
+	authorization       storage.FullAccessAuthorization
+	finalizeAttachments func([]storage.RunAttachmentRefInput) (string, error)
+	validateScope       func(context.Context) error
+	onScopeChanged      func()
+	grant               *tools.FullAccessGrant
 }
 
 // runFullAccess starts only the prepared native desktop scope as a foreground chat.
 // Authority becomes available to the tools only after the shared Run transaction succeeds.
 func (e *Engine) runFullAccess(ctx context.Context, content string, attachmentIDs []string, scope *FullAccessScope, authorization storage.FullAccessAuthorization,
+	finalizeAttachments func([]storage.RunAttachmentRefInput) (string, error),
 	validateScope func(context.Context) error, onScopeChanged func(), continuations ...*RunTaskContinuation,
 ) (*storage.Message, *storage.Message, <-chan RunResult, *tools.FullAccessGrant, error) {
 	if scope == nil || validateScope == nil || onScopeChanged == nil || e.runRepo == nil {
 		return nil, nil, nil, nil, errFullAccessChanged
 	}
-	execution := &fullAccessExecution{scope: scope, authorization: authorization, validateScope: validateScope, onScopeChanged: onScopeChanged}
+	execution := &fullAccessExecution{scope: scope, authorization: authorization, finalizeAttachments: finalizeAttachments, validateScope: validateScope, onScopeChanged: onScopeChanged}
 	var continuation *RunTaskContinuation
 	if len(continuations) > 0 {
 		continuation = continuations[0]

@@ -17,6 +17,7 @@ func TestTaskOperationAdmittedForAttachmentOnlyMessage(t *testing.T) {
 	}
 	input := f.input("")
 	input.AttachmentIDs = []string{info.ID}
+	input.AttachmentEndpointHash = "endpoint-a"
 	prepared, err := f.runs.Prepare(ctx, input)
 	if err != nil {
 		t.Fatal(err)

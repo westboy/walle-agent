@@ -221,6 +221,66 @@ export class AttachmentMessageInput {
 }
 
 /**
+ * AttachmentStorageDTO 返回可视化设置页所需的非秘密配置。
+ */
+export class AttachmentStorageDTO {
+    "provider": string;
+    "localRoot": string;
+    "supportsS3": boolean;
+
+    /** Creates a new AttachmentStorageDTO instance. */
+    constructor($$source: Partial<AttachmentStorageDTO> = {}) {
+        if (!("provider" in $$source)) {
+            this["provider"] = "";
+        }
+        if (!("localRoot" in $$source)) {
+            this["localRoot"] = "";
+        }
+        if (!("supportsS3" in $$source)) {
+            this["supportsS3"] = false;
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new AttachmentStorageDTO instance from a string or object.
+     */
+    static createFrom($$source: any = {}): AttachmentStorageDTO {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new AttachmentStorageDTO($$parsedSource as Partial<AttachmentStorageDTO>);
+    }
+}
+
+/**
+ * AttachmentStorageInput 保存附件存储配置；当前版本仅接受 local。
+ */
+export class AttachmentStorageInput {
+    "provider": string;
+    "localRoot": string;
+
+    /** Creates a new AttachmentStorageInput instance. */
+    constructor($$source: Partial<AttachmentStorageInput> = {}) {
+        if (!("provider" in $$source)) {
+            this["provider"] = "";
+        }
+        if (!("localRoot" in $$source)) {
+            this["localRoot"] = "";
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new AttachmentStorageInput instance from a string or object.
+     */
+    static createFrom($$source: any = {}): AttachmentStorageInput {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new AttachmentStorageInput($$parsedSource as Partial<AttachmentStorageInput>);
+    }
+}
+
+/**
  * RAG 知识库 DTO：前后端数据结构。
  *
  * ChunkDTO 文档分块（不含向量）。
@@ -1320,6 +1380,7 @@ export class FullAccessPreviewDTO {
     "endpoint": string;
     "presetId": string;
     "tools": string[];
+    "attachments"?: storage$0.AttachmentInfo[];
     "expiresAt": string;
     "sessionReuse": boolean;
 
@@ -1370,9 +1431,13 @@ export class FullAccessPreviewDTO {
      */
     static createFrom($$source: any = {}): FullAccessPreviewDTO {
         const $$createField10_0 = $$createType3;
+        const $$createField11_0 = $$createType35;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("tools" in $$parsedSource) {
             $$parsedSource["tools"] = $$createField10_0($$parsedSource["tools"]);
+        }
+        if ("attachments" in $$parsedSource) {
+            $$parsedSource["attachments"] = $$createField11_0($$parsedSource["attachments"]);
         }
         return new FullAccessPreviewDTO($$parsedSource as Partial<FullAccessPreviewDTO>);
     }
@@ -1578,7 +1643,7 @@ export class GitChangesDTO {
      * Creates a new GitChangesDTO instance from a string or object.
      */
     static createFrom($$source: any = {}): GitChangesDTO {
-        const $$createField3_0 = $$createType35;
+        const $$createField3_0 = $$createType37;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("changes" in $$parsedSource) {
             $$parsedSource["changes"] = $$createField3_0($$parsedSource["changes"]);
@@ -1726,7 +1791,7 @@ export class GoalCriterionDTO {
      */
     static createFrom($$source: any = {}): GoalCriterionDTO {
         const $$createField0_0 = $$createType3;
-        const $$createField7_0 = $$createType37;
+        const $$createField7_0 = $$createType39;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("allowedActions" in $$parsedSource) {
             $$parsedSource["allowedActions"] = $$createField0_0($$parsedSource["allowedActions"]);
@@ -1867,7 +1932,7 @@ export class GoalDTO {
      */
     static createFrom($$source: any = {}): GoalDTO {
         const $$createField0_0 = $$createType3;
-        const $$createField5_0 = $$createType39;
+        const $$createField5_0 = $$createType41;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("allowedActions" in $$parsedSource) {
             $$parsedSource["allowedActions"] = $$createField0_0($$parsedSource["allowedActions"]);
@@ -2330,8 +2395,8 @@ export class MCPServerInput {
      */
     static createFrom($$source: any = {}): MCPServerInput {
         const $$createField4_0 = $$createType3;
-        const $$createField5_0 = $$createType40;
-        const $$createField7_0 = $$createType40;
+        const $$createField5_0 = $$createType42;
+        const $$createField7_0 = $$createType42;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("args" in $$parsedSource) {
             $$parsedSource["args"] = $$createField4_0($$parsedSource["args"]);
@@ -2494,7 +2559,7 @@ export class MessageDTO {
      * Creates a new MessageDTO instance from a string or object.
      */
     static createFrom($$source: any = {}): MessageDTO {
-        const $$createField1_0 = $$createType42;
+        const $$createField1_0 = $$createType35;
         const $$createField13_0 = $$createType44;
         const $$createField14_0 = $$createType46;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
@@ -3437,7 +3502,7 @@ export class ProviderDTO {
      * Creates a new ProviderDTO instance from a string or object.
      */
     static createFrom($$source: any = {}): ProviderDTO {
-        const $$createField0_0 = $$createType40;
+        const $$createField0_0 = $$createType42;
         const $$createField5_0 = $$createType56;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("imageSupport" in $$parsedSource) {
@@ -5072,15 +5137,15 @@ const $$createType30 = ChunkDTO.createFrom;
 const $$createType31 = $Create.Array($$createType30);
 const $$createType32 = FileEntryDTO.createFrom;
 const $$createType33 = $Create.Array($$createType32);
-const $$createType34 = GitChangeDTO.createFrom;
+const $$createType34 = storage$0.AttachmentInfo.createFrom;
 const $$createType35 = $Create.Array($$createType34);
-const $$createType36 = GoalEvidenceDTO.createFrom;
+const $$createType36 = GitChangeDTO.createFrom;
 const $$createType37 = $Create.Array($$createType36);
-const $$createType38 = GoalCriterionDTO.createFrom;
+const $$createType38 = GoalEvidenceDTO.createFrom;
 const $$createType39 = $Create.Array($$createType38);
-const $$createType40 = $Create.Map($Create.Any, $Create.Any);
-const $$createType41 = storage$0.AttachmentInfo.createFrom;
-const $$createType42 = $Create.Array($$createType41);
+const $$createType40 = GoalCriterionDTO.createFrom;
+const $$createType41 = $Create.Array($$createType40);
+const $$createType42 = $Create.Map($Create.Any, $Create.Any);
 const $$createType43 = PartDTO.createFrom;
 const $$createType44 = $Create.Array($$createType43);
 const $$createType45 = MessageProgressDTO.createFrom;

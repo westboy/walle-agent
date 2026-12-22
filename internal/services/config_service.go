@@ -39,6 +39,19 @@ type (
 		APIKey  string               `json:"apiKey"`
 	}
 
+	// AttachmentStorageInput 保存附件存储配置；当前版本仅接受 local。
+	AttachmentStorageInput struct {
+		Provider  string `json:"provider"`
+		LocalRoot string `json:"localRoot"`
+	}
+
+	// AttachmentStorageDTO 返回可视化设置页所需的非秘密配置。
+	AttachmentStorageDTO struct {
+		Provider   string `json:"provider"`
+		LocalRoot  string `json:"localRoot"`
+		SupportsS3 bool   `json:"supportsS3"`
+	}
+
 	TestResult struct {
 		OK        bool   `json:"ok"`
 		LatencyMs int64  `json:"latencyMs"`
@@ -54,15 +67,17 @@ type configProviderRegistry interface {
 
 // ConfigService Provider 与设置管理 API。
 type ConfigService struct {
-	repo              *storage.ProviderRepo
-	settings          *storage.SettingsRepo
-	presetRepo        *storage.PresetRepo
-	registry          configProviderRegistry
-	fetchCatalog      func(context.Context) (*provider.ModelCatalog, error)
-	lifecycle         *lifecycle.Manager
-	setProviderKey    func(string, string) error
-	deleteProviderKey func(string) error
-	OnChanged         func()
+	repo                       *storage.ProviderRepo
+	settings                   *storage.SettingsRepo
+	presetRepo                 *storage.PresetRepo
+	registry                   configProviderRegistry
+	fetchCatalog               func(context.Context) (*provider.ModelCatalog, error)
+	lifecycle                  *lifecycle.Manager
+	setProviderKey             func(string, string) error
+	deleteProviderKey          func(string) error
+	attachmentStore            storage.AttachmentStore
+	OnAttachmentStorageChanged func(storage.AttachmentStorageConfig) error
+	OnChanged                  func()
 }
 
 // NewConfigService 创建 ConfigService。
@@ -75,6 +90,7 @@ func NewConfigService(repo *storage.ProviderRepo, settings *storage.SettingsRepo
 		fetchCatalog: provider.FetchModelCatalog,
 		repo:         repo, settings: settings, presetRepo: presetRepo, registry: registry, lifecycle: manager,
 		setProviderKey: secret.SetProviderKey, deleteProviderKey: secret.DeleteProviderKey,
+		attachmentStore: storage.NewLocalAttachmentStore(),
 	}
 }
 
@@ -278,6 +294,83 @@ func (s *ConfigService) SetSetting(key, value string) error {
 	}
 	s.notifyChanged()
 	return nil
+}
+
+// GetAttachmentStorage 读取当前附件存储配置。
+func (s *ConfigService) GetAttachmentStorage() (*AttachmentStorageDTO, error) {
+	op, err := beginServiceOperation(s.lifecycle, context.Background())
+	if err != nil {
+		return nil, err
+	}
+	defer op.Done()
+	if s.settings == nil {
+		return nil, errors.New("设置存储未初始化")
+	}
+	config, err := storage.LoadAttachmentStorageConfig(op.Context, s.settings, s.settings.DataDir())
+	if err != nil {
+		return nil, err
+	}
+	return &AttachmentStorageDTO{Provider: config.Provider, LocalRoot: config.LocalRoot, SupportsS3: false}, nil
+}
+
+// SaveAttachmentStorage 保存本地目录并立即切换新附件的写入位置。
+func (s *ConfigService) SaveAttachmentStorage(in AttachmentStorageInput) (*AttachmentStorageDTO, error) {
+	op, err := beginServiceOperation(s.lifecycle, context.Background())
+	if err != nil {
+		return nil, err
+	}
+	defer op.Done()
+	if s.settings == nil {
+		return nil, errors.New("设置存储未初始化")
+	}
+	previous, err := s.settings.Get(op.Context, storage.AttachmentStorageSettingKey)
+	if err != nil {
+		return nil, err
+	}
+	config := storage.AttachmentStorageConfig{Provider: in.Provider, LocalRoot: in.LocalRoot}
+	if err := config.Normalize(s.settings.DataDir()); err != nil {
+		return nil, err
+	}
+	store := s.attachmentStore
+	if store == nil {
+		store = storage.NewLocalAttachmentStore()
+	}
+	if err := store.Check(op.Context, config.Provider, config.LocalRoot); err != nil {
+		return nil, err
+	}
+	raw, err := config.Marshal()
+	if err != nil {
+		return nil, err
+	}
+	if err := s.settings.Set(op.Context, storage.AttachmentStorageSettingKey, raw); err != nil {
+		return nil, err
+	}
+	if s.OnAttachmentStorageChanged != nil {
+		if err := s.OnAttachmentStorageChanged(config); err != nil {
+			restoreErr := s.settings.Set(op.Context, storage.AttachmentStorageSettingKey, previous)
+			return nil, errors.Join(fmt.Errorf("应用附件存储配置: %w", err), restoreErr)
+		}
+	}
+	s.notifyChanged()
+	return &AttachmentStorageDTO{Provider: config.Provider, LocalRoot: config.LocalRoot, SupportsS3: false}, nil
+}
+
+// TestAttachmentStorage 验证目录可写，不修改已保存配置。
+func (s *ConfigService) TestAttachmentStorage(root string) (*TestResult, error) {
+	op, err := beginServiceOperation(s.lifecycle, context.Background())
+	if err != nil {
+		return nil, err
+	}
+	defer op.Done()
+	if s.settings == nil {
+		return nil, errors.New("设置存储未初始化")
+	}
+	start := time.Now()
+	config := storage.AttachmentStorageConfig{Provider: storage.AttachmentProviderLocal, LocalRoot: root}
+	if err := config.Normalize(s.settings.DataDir()); err != nil {
+		return &TestResult{LatencyMs: time.Since(start).Milliseconds(), Error: err.Error()}, nil
+	}
+	return &TestResult{OK: true, LatencyMs: time.Since(start).Milliseconds()}, nil
 }
 
 func (s *ConfigService) notifyChanged() {

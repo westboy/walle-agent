@@ -526,7 +526,7 @@ function removeFile(item: DraftAttachment) {
   if (!id) return
   files.value.splice(files.value.indexOf(item), 1)
   fileError.value = ''
-  if (item.info) {
+  if (item.info && !item.historical) {
     void ChatService.DiscardAttachment(id, item.info.id).catch(() => {
       if (props.conversationId === id) fileError.value = '附件副本将在下次启动时清理'
     })

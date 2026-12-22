@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "plan",
   "name": "只读分析",
-  "description": "旧版只读计划模式，仅用于已有会话兼容",
+  "description": "制定计划时使用的只读预设",
   "icon": "search",
   "capabilities": ["只读分析"],
   "systemPrompt": "你是 walle 的计划模式。只读地分析问题并输出实施计划，不做任何修改。",

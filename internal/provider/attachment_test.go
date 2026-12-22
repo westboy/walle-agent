@@ -47,3 +47,19 @@ func TestImageBudgetUsesPixelsNotBase64(t *testing.T) {
 		t.Fatal(*a.context.EstimatedInput, *b.context.EstimatedInput)
 	}
 }
+
+func TestRegistryAttachmentImageSupportUsesCurrentModelMetadata(t *testing.T) {
+	registry, _ := newReasoningTestRegistry(t, []ModelMeta{
+		{ID: "vision", InputModalities: []string{"text", "image"}},
+		{ID: "text", InputModalities: []string{"text"}},
+	}, make(chan map[string]any, 1))
+	for model, want := range map[string]string{"vision": "supported", "text": "unsupported"} {
+		got, err := registry.AttachmentImageSupport("p", model)
+		if err != nil || got != want {
+			t.Fatalf("AttachmentImageSupport(%q) = %q, %v, want %q", model, got, err, want)
+		}
+	}
+	if _, err := registry.AttachmentImageSupport("p", "missing"); err == nil {
+		t.Fatal("missing model accepted")
+	}
+}

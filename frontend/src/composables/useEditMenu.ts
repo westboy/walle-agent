@@ -1,3 +1,8 @@
+import {
+  canRunCodeMirrorEditCommand,
+  findCodeMirrorEditAdapter,
+} from './codeMirrorEditBridge'
+
 export type EditCommand = 'undo' | 'redo' | 'cut' | 'copy' | 'paste' | 'delete' | 'select-all'
 
 export interface EditableTarget {
@@ -32,6 +37,8 @@ export function isEditCommand(key: string | number): key is EditCommand {
 
 export function findEditableTarget(value: unknown): EditableTarget | null {
   if (!value || typeof value !== 'object') return null
+  // 只读 CodeMirror 的 contentDOM 不是 contenteditable，仍需支持复制与全选。
+  if (findCodeMirrorEditAdapter(value)) return value as EditableTarget
   const target = value as EditableTarget
   const tagName = target.tagName?.toUpperCase()
   if (tagName === 'INPUT' || tagName === 'TEXTAREA') {
@@ -45,6 +52,8 @@ export function resolveEditableTarget(active: unknown, fallback: unknown): Edita
 }
 
 export function hasEditableSelection(target: EditableTarget): boolean {
+  const adapter = findCodeMirrorEditAdapter(target)
+  if (adapter) return adapter.hasSelection
   if (typeof target.selectionStart === 'number' && typeof target.selectionEnd === 'number') {
     return target.selectionEnd > target.selectionStart
   }
@@ -54,6 +63,8 @@ export function hasEditableSelection(target: EditableTarget): boolean {
 
 export function canRunEditCommand(command: EditCommand, target: EditableTarget | null): boolean {
   if (!target) return false
+  const adapter = findCodeMirrorEditAdapter(target)
+  if (adapter) return canRunCodeMirrorEditCommand(command, adapter)
   if (target.readOnly && command !== 'copy' && command !== 'select-all') return false
   if ((command === 'cut' || command === 'copy') && !hasEditableSelection(target)) return false
   return true
@@ -138,6 +149,13 @@ async function readClipboardText(): Promise<string> {
 export async function executeEditCommand(command: EditCommand, target: EditableTarget | null): Promise<void> {
   if (!target) throw new Error('请先聚焦输入框或可编辑区域')
   if (!canRunEditCommand(command, target)) throw new Error('当前编辑操作不可用')
+
+  const adapter = findCodeMirrorEditAdapter(target)
+  if (adapter) {
+    adapter.focus()
+    await adapter.execute(command)
+    return
+  }
 
   target.focus()
   try {

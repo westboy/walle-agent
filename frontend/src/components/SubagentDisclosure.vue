@@ -16,19 +16,25 @@
     <div v-if="expanded" :id="panelId" class="subagent-content">
       <p v-if="subagent.summary">{{ subagent.summary }}</p>
       <p v-else class="subagent-empty">这次子任务没有可查看的摘要。</p>
+      <n-button size="tiny" secondary @click="viewDetails">查看执行详情</n-button>
     </div>
   </section>
 </template>
 
 <script setup lang="ts">
 import { computed, ref, useId } from 'vue'
-import type { SubagentState } from '@/stores/conversation'
+import { useConversationStore, type SubagentState } from '@/stores/conversation'
 import Icon from './Icon.vue'
 
-const props = defineProps<{ subagent: SubagentState }>()
+const props = defineProps<{ subagent: SubagentState; conversationId: string }>()
 const panelId = useId()
 const expanded = ref(false)
+const store = useConversationStore()
 const statusLabel = computed(() => props.subagent.status === 'done' ? '已完成' : '运行中')
+
+function viewDetails(): void {
+  store.openSubagentDetail(props.conversationId, props.subagent)
+}
 </script>
 
 <style scoped>
@@ -58,5 +64,6 @@ const statusLabel = computed(() => props.subagent.status === 'done' ? '已完成
 .subagent-chevron { margin-left: auto; flex-shrink: 0; font-size: 14px; }
 .subagent-content { margin: var(--w-space-1) 0 var(--w-space-2) 24px; color: var(--w-color-text-2); font-size: var(--w-font-size-sm); line-height: 1.6; }
 .subagent-content p { margin: 0 0 var(--w-space-1); white-space: pre-wrap; overflow-wrap: anywhere; }
+.subagent-content .n-button { margin-top: var(--w-space-1); }
 .subagent-empty { color: var(--w-color-text-3); }
 </style>

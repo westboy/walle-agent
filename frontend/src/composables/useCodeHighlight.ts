@@ -1,6 +1,7 @@
 /* useCodeHighlight：统一源码语法高亮。语言按文件名或扩展名解析，
  * highlight.js 会转义原始文本；未知语言、超限与高亮失败均退化为转义文本。
- * 浏览器内再经 DOMPurify 白名单消毒，只保留语法高亮产生的 span。 */
+ * 浏览器内再经 DOMPurify 白名单消毒，只保留语法高亮产生的 span。
+ * 语言识别与大小阈值同时供 CodeMirror 复用，避免两套预览策略漂移。 */
 import DOMPurify from 'dompurify'
 import hljs from 'highlight.js/lib/core'
 import javascript from 'highlight.js/lib/languages/javascript'
@@ -75,7 +76,8 @@ export function codeLanguage(path: string): string {
   return Object.hasOwn(LANGUAGES, language) ? language : ''
 }
 
-function exceedsHighlightLimits(src: string): boolean {
+/** 预览与编辑器共用同一超限判定；编辑器超限后仍可编辑，但关闭语言解析。 */
+export function exceedsCodeHighlightLimits(src: string): boolean {
   if (src.length > CODE_HIGHLIGHT_LIMITS.maxChars) return true
   let lineStart = 0
   for (let index = 0; index <= src.length; index += 1) {
@@ -102,14 +104,14 @@ function highlightLanguage(src: string, language: string): string {
 
 export function highlightCodeLanguage(src: string, language: string): string {
   const normalized = language.trim().toLowerCase().split(/\s+/)[0]
-  if (!src || !normalized || !hljs.getLanguage(normalized) || exceedsHighlightLimits(src)) return escapeCodeHtml(src)
+  if (!src || !normalized || !hljs.getLanguage(normalized) || exceedsCodeHighlightLimits(src)) return escapeCodeHtml(src)
   return highlightLanguage(src, normalized)
 }
 
 export function highlightCodeResult(src: string, path: string): CodeHighlightResult {
   const language = codeLanguage(path)
   if (!src || !language) return { html: escapeCodeHtml(src), language, limited: false }
-  if (exceedsHighlightLimits(src)) return { html: escapeCodeHtml(src), language, limited: true }
+  if (exceedsCodeHighlightLimits(src)) return { html: escapeCodeHtml(src), language, limited: true }
   return { html: highlightLanguage(src, language), language, limited: false }
 }
 

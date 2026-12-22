@@ -39,8 +39,11 @@
         <ul v-if="subagents.length" class="subagent-list">
           <li v-for="subagent in subagents" :key="subagent.childRunId">
             <Icon name="git" />
-            <span class="subagent-brief" :title="subagent.brief">{{ subagent.brief || '子任务' }}</span>
+            <button type="button" class="subagent-brief" :title="subagent.brief" @click="openDetails(subagent)">
+              {{ subagent.brief || '子任务' }}
+            </button>
             <span class="subagent-state" :class="subagent.status">{{ subagent.status === 'done' ? '已完成' : '运行中' }}</span>
+            <button type="button" class="subagent-detail-button" :aria-label="`查看子任务详情：${subagent.brief || '子任务'}`" @click="openDetails(subagent)">详情</button>
           </li>
         </ul>
       </section>
@@ -51,10 +54,11 @@
 
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import { RunResultService } from '@/api'
 import { useConversationTasksStore } from '@/stores/conversationTasks'
-import { useConversationStore } from '@/stores/conversation'
+import { useConversationStore, type SubagentState } from '@/stores/conversation'
 import { currentConversationTask } from '@/composables/taskPresentation'
-import { taskOverviewCount, taskOverviewCurrentActivity, taskOverviewElapsedLabel, taskOverviewRunId, taskOverviewSubagents } from '@/composables/taskOverview'
+import { taskOverviewCount, taskOverviewCurrentActivity, taskOverviewElapsedLabel, taskOverviewRunId, taskOverviewSubagents, taskOverviewSubagentsFromEvents } from '@/composables/taskOverview'
 import { isMeasured } from '@/composables/observabilityFormat'
 import Icon from './Icon.vue'
 import TaskStatusBadge from './TaskStatusBadge.vue'
@@ -81,11 +85,34 @@ const runId = computed(() => taskOverviewRunId(currentTask.value))
 const metrics = computed(() => conversationStore.getRunMetrics(props.conversationId, runId.value))
 const nowMs = ref(Date.now())
 const elapsedLabel = computed(() => taskOverviewElapsedLabel(metrics.value, nowMs.value))
-const subagents = computed(() => taskOverviewSubagents(
+const liveSubagents = computed(() => taskOverviewSubagents(
   conversationStore.messages[props.conversationId ?? ''] ?? [],
   conversationStore.subagents,
   runId.value,
 ))
+const historicalSubagents = ref<SubagentState[]>([])
+const subagents = computed(() => liveSubagents.value.length ? liveSubagents.value : historicalSubagents.value)
+let subagentHistoryRequest = 0
+
+watch(
+  [() => props.conversationId, runId, () => props.active],
+  async ([conversationId, parentRunId, active], _, onCleanup) => {
+    const request = ++subagentHistoryRequest
+    historicalSubagents.value = []
+    if (!active || !conversationId || !parentRunId) return
+    let current = true
+    onCleanup(() => { current = false })
+    try {
+      const events = await RunResultService.GetRunEvents(conversationId, parentRunId)
+      if (current && request === subagentHistoryRequest && conversationId === props.conversationId && parentRunId === runId.value) {
+        historicalSubagents.value = taskOverviewSubagentsFromEvents(events)
+      }
+    } catch {
+      // 诊断轨迹可关闭；实时子任务缓存仍可用于当前运行。
+    }
+  },
+  { immediate: true },
+)
 
 watch(
   [() => props.active, runId, () => metrics.value?.running, () => metrics.value?.startedAtMs],
@@ -97,6 +124,10 @@ watch(
   },
   { immediate: true },
 )
+
+function openDetails(subagent: SubagentState): void {
+  if (props.conversationId) conversationStore.openSubagentDetail(props.conversationId, subagent)
+}
 
 function reload(): void {
   if (props.conversationId) void store.refresh(props.conversationId)
@@ -142,9 +173,12 @@ function reload(): void {
 .subagent-section { padding: var(--w-space-2) var(--w-space-3); border-top: 1px solid var(--w-color-border); }
 .subagent-section h4 { display: flex; align-items: center; justify-content: space-between; gap: var(--w-space-2); margin: 0 0 var(--w-space-1); color: var(--w-color-text-2); font-size: var(--w-font-size-sm); font-weight: 500; }
 .subagent-list { display: grid; gap: var(--w-space-1); max-height: 132px; margin: 0; padding: 0; overflow: auto; list-style: none; }
-.subagent-list li { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: var(--w-space-2); min-width: 0; color: var(--w-color-text-2); font-size: var(--w-font-size-sm); }
+.subagent-list li { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; align-items: center; gap: var(--w-space-2); min-width: 0; color: var(--w-color-text-2); font-size: var(--w-font-size-sm); }
 .subagent-list li > .w-icon { color: var(--w-color-agent); }
-.subagent-brief { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.subagent-brief { min-width: 0; padding: 0; overflow: hidden; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
+.subagent-brief:hover { color: var(--w-color-link); }
+.subagent-brief:focus-visible, .subagent-detail-button:focus-visible { outline: 1px solid var(--w-color-primary); outline-offset: 2px; }
+.subagent-detail-button { flex-shrink: 0; padding: 0 var(--w-space-1); border: 0; background: transparent; color: var(--w-color-link); font: inherit; font-size: var(--w-font-size-xs); cursor: pointer; }
 .subagent-state { flex-shrink: 0; color: var(--w-color-text-3); font-size: var(--w-font-size-xs); }
 .subagent-state.running { color: var(--w-color-info-text); }
 .subagent-state.done { color: var(--w-color-success-text); }

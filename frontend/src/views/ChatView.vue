@@ -250,6 +250,7 @@
       <n-button size="tiny" :type="mobilePane === 'chat' ? 'primary' : 'tertiary'" @click="workspaceStore.setMobilePane('chat')">对话</n-button>
       <n-button size="tiny" :type="mobilePane === 'workspace' ? 'primary' : 'tertiary'" @click="workspaceStore.setMobilePane('workspace')">工作区</n-button>
     </nav>
+    <SubagentDetailDialog />
   </section>
 </template>
 
@@ -267,6 +268,7 @@ import WorkspacePanel from '@/components/WorkspacePanel.vue'
 import FileUndoDialog from '@/components/FileUndoDialog.vue'
 import ChatHeader from '@/components/ChatHeader.vue'
 import TaskStatusChip from '@/components/TaskStatusChip.vue'
+import SubagentDetailDialog from '@/components/SubagentDetailDialog.vue'
 import WalleLogo from '@/components/WalleLogo.vue'
 import { renderMarkdown } from '@/composables/useMarkdown'
 import { dialogueDisplayTitle } from '@/composables/dialogueLabels'

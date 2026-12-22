@@ -82,3 +82,57 @@ func TestSaveProviderReloadFailureInvalidatesTarget(t *testing.T) {
 		t.Fatalf("invalidated providers = %v", registry.invalidated)
 	}
 }
+
+func TestAttachmentStorageConfigSaveTestAndApply(t *testing.T) {
+	service, _, _ := newConfigServiceForTest(t)
+	root := t.TempDir()
+	applied := ""
+	service.OnAttachmentStorageChanged = func(config storage.AttachmentStorageConfig) error {
+		applied = config.LocalRoot
+		return nil
+	}
+	dto, err := service.SaveAttachmentStorage(AttachmentStorageInput{Provider: storage.AttachmentProviderLocal, LocalRoot: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dto.Provider != storage.AttachmentProviderLocal || dto.LocalRoot != root || dto.SupportsS3 {
+		t.Fatalf("dto = %+v", dto)
+	}
+	if applied != root {
+		t.Fatalf("applied root = %q", applied)
+	}
+	loaded, err := service.GetAttachmentStorage()
+	if err != nil || loaded.LocalRoot != root {
+		t.Fatalf("loaded = %+v, %v", loaded, err)
+	}
+	result, err := service.TestAttachmentStorage(root)
+	if err != nil || !result.OK {
+		t.Fatalf("test = %+v, %v", result, err)
+	}
+}
+
+func TestAttachmentStorageConfigRollsBackWhenApplyFails(t *testing.T) {
+	service, _, _ := newConfigServiceForTest(t)
+	previous := t.TempDir()
+	if _, err := service.SaveAttachmentStorage(AttachmentStorageInput{Provider: storage.AttachmentProviderLocal, LocalRoot: previous}); err != nil {
+		t.Fatal(err)
+	}
+	service.OnAttachmentStorageChanged = func(storage.AttachmentStorageConfig) error {
+		return errors.New("injected apply failure")
+	}
+	if _, err := service.SaveAttachmentStorage(AttachmentStorageInput{Provider: storage.AttachmentProviderLocal, LocalRoot: t.TempDir()}); err == nil {
+		t.Fatal("expected apply failure")
+	}
+	loaded, err := service.GetAttachmentStorage()
+	if err != nil || loaded.LocalRoot != previous {
+		t.Fatalf("configuration was not rolled back: %+v, %v", loaded, err)
+	}
+}
+
+func TestAttachmentStorageConfigRejectsUnimplementedS3(t *testing.T) {
+	service, _, _ := newConfigServiceForTest(t)
+	_, err := service.SaveAttachmentStorage(AttachmentStorageInput{Provider: "s3", LocalRoot: t.TempDir()})
+	if !errors.Is(err, storage.ErrAttachmentStorageProvider) {
+		t.Fatalf("s3 error = %v", err)
+	}
+}

@@ -9,6 +9,7 @@ export const settingsGroups = [
     label: '应用',
     items: [
       { key: 'general', label: '通用', icon: 'gear', keywords: '主题与字号 外观与对话 浅色 暗色 对话字号 执行过程 折叠 对话标题' },
+      { key: 'storage', label: '附件存储', icon: 'database', keywords: '附件 目录 本地存储 S3 云存储 文件' },
       { key: 'trajectory', label: '日志与诊断', icon: 'activity', keywords: '运行记录与日志 数据与诊断 排查 运行轨迹 日志目录' },
     ],
   },

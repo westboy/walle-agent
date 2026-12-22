@@ -82,6 +82,11 @@ export interface SubagentState {
   progressCallId?: string
 }
 
+export interface SubagentDetailState {
+  parentConversationId: string
+  subagent: SubagentState
+}
+
 /** 对比槽位按影子会话关联事件，最终与后端结果对账。 */
 export interface CompareSlotState {
   modelRef: string
@@ -138,8 +143,10 @@ export const useConversationStore = defineStore('conversation', () => {
   })
   const approvalChoices = ref<Record<string, string>>({})
   const activeApprovalMode = computed(() => activeId.value ? approvalChoices.value[activeId.value] ?? '' : '')
+  const hiddenConversationIds = ref(new Set<string>())
   const visibleConversations = computed(() => orderedVisibleConversations(
-    conversations.value, new Set(projectStore.openProjects.map((project) => project.id)),
+    conversations.value.filter((entry) => !hiddenConversationIds.value.has(entry.id)),
+    new Set(projectStore.openProjects.map((project) => project.id)),
   ))
   const conversationGroups = ref<Record<string, ConversationGroupState>>({})
   const pendingConversationGroups = new Map<string, PendingConversationGroup>()
@@ -152,6 +159,7 @@ export const useConversationStore = defineStore('conversation', () => {
   const toolCalls = ref<Record<string, ToolCallState[]>>({})
   const thinking = ref<Record<string, ThinkingState>>({})
   const subagents = ref<Record<string, SubagentState[]>>({})
+  const subagentDetail = ref<SubagentDetailState | null>(null)
   const pendingApprovals = ref<ApprovalRequest[]>([])
   const deferredApprovalId = ref('')
   const selectedApproval = ref<ApprovalRequest>()
@@ -269,7 +277,7 @@ export const useConversationStore = defineStore('conversation', () => {
   // ---- 事件入口：StreamEvent 协议 ----
   function onStreamEvent(ev: StreamEvent) {
     if (ev.type === 'conversation_title_changed') {
-      void ensureConversationLoaded(ev.conversationId)
+      void ensureConversationLoaded(ev.conversationId, false, false)
         .then(() => refreshConversationTitle(ev.conversationId, true))
         .catch((cause: unknown) => reportError(ev.conversationId, cause))
       return
@@ -358,7 +366,7 @@ export const useConversationStore = defineStore('conversation', () => {
       }
       if (normalized.toolCallId && !pendingApprovals.value.some((entry) => entry.toolCallId === normalized.toolCallId)) {
         pendingApprovals.value.push(normalized)
-        if (normalized.conversationId) void ensureConversationLoaded(normalized.conversationId).catch(() => undefined)
+        if (normalized.conversationId) void ensureConversationLoaded(normalized.conversationId, false, false).catch(() => undefined)
       }
       return
     }
@@ -376,6 +384,34 @@ export const useConversationStore = defineStore('conversation', () => {
     const send = foreground.value[ev.conversationId]
     if (send && !send.messageId && ev.messageId && (finished || ev.type === 'delta' || ev.type === 'thinking' || ev.type === 'usage' || ev.type === 'context_compression_status')) {
       send.earlyEvents.push(ev)
+      return
+    }
+    if (ev.type === 'subagent_start' || ev.type === 'subagent_end') {
+      const p = ev.payload as any
+      const list = subagents.value[ev.messageId] ?? []
+      if (ev.type === 'subagent_start') {
+        if (p.childConversationId) {
+          hiddenConversationIds.value.add(p.childConversationId)
+          conversations.value = conversations.value.filter((entry) => entry.id !== p.childConversationId)
+        }
+        if (p.childRunId && !list.some((subagent) => subagent.childRunId === p.childRunId)) {
+          list.push({
+            childRunId: p.childRunId ?? '',
+            childConversationId: p.childConversationId ?? '',
+            brief: p.brief ?? '',
+            status: 'running',
+            progressBatchId: p.progressBatchId || undefined,
+            progressCallId: p.progressCallId || undefined,
+          })
+        }
+      } else {
+        const target = list.find((subagent) => subagent.childRunId === p.childRunId)
+        if (target) {
+          target.status = 'done'
+          target.summary = p.summary
+        }
+      }
+      subagents.value[ev.messageId] = list
       return
     }
     if (ev.conversationId !== activeId.value && send?.messageId !== ev.messageId) return
@@ -438,30 +474,6 @@ export const useConversationStore = defineStore('conversation', () => {
         const list = messages.value[ev.conversationId] ?? []
         const target = list.find((m) => m.id === ev.messageId)
         if (target) (target as any).usage = ev.payload
-        break
-      }
-      case 'subagent_start': {
-        const p = ev.payload as any
-        const list = subagents.value[ev.messageId] ?? []
-        list.push({
-          childRunId: p.childRunId ?? '',
-          childConversationId: p.childConversationId ?? '',
-          brief: p.brief ?? '',
-          status: 'running',
-          progressBatchId: p.progressBatchId || undefined,
-          progressCallId: p.progressCallId || undefined,
-        })
-        subagents.value[ev.messageId] = list
-        break
-      }
-      case 'subagent_end': {
-        const p = ev.payload as any
-        const list = subagents.value[ev.messageId] ?? []
-        const target = list.find((s) => s.childRunId === p.childRunId)
-        if (target) {
-          target.status = 'done'
-          target.summary = p.summary
-        }
         break
       }
       case 'done': {
@@ -586,6 +598,10 @@ export const useConversationStore = defineStore('conversation', () => {
 
   // ---- API 动作 ----
   function mergeConversationRow(row: ConversationSummaryDTO): void {
+    if (hiddenConversationIds.value.has(row.id)) {
+      conversations.value = conversations.value.filter((entry) => entry.id !== row.id)
+      return
+    }
     const existing = conversations.value.find((current) => current.id === row.id)
     const merged = withConversationActivity(existing ? { ...existing, ...row } : row)
     const index = conversations.value.findIndex((current) => current.id === row.id)
@@ -595,6 +611,10 @@ export const useConversationStore = defineStore('conversation', () => {
 
   function upsertConversation(conversation: ConversationSummaryDTO | ConversationDTO): void {
     if ('systemPrompt' in conversation) conversationDetails.value[conversation.id] = conversation as ConversationDTO
+    if (hiddenConversationIds.value.has(conversation.id)) {
+      conversations.value = conversations.value.filter((entry) => entry.id !== conversation.id)
+      return
+    }
     const row = withConversationActivity(conversation)
     mergeConversationRow(row)
     pendingConversationGroups.get(conversationGroupKey(row))?.changes.set(row.id, row)
@@ -682,15 +702,24 @@ export const useConversationStore = defineStore('conversation', () => {
     return requestConversationGroup(key)
   }
 
-  async function ensureConversationLoaded(id: string, refresh = false): Promise<ConversationDTO | undefined> {
+  async function ensureConversationLoaded(id: string, refresh = false, includeInNavigation = true): Promise<ConversationDTO | undefined> {
     if (!id) return undefined
     const cached = conversationDetails.value[id]
     if (cached && !refresh) return cached
     const detail = await ChatService.GetConversation(id)
     if (!detail) return undefined
     conversationDetails.value[id] = detail
-    upsertConversation(detail)
+    if (includeInNavigation) upsertConversation(detail)
     return detail
+  }
+
+  function openSubagentDetail(parentConversationId: string, subagent: SubagentState): void {
+    if (!parentConversationId || !subagent.childRunId) return
+    subagentDetail.value = { parentConversationId, subagent }
+  }
+
+  function closeSubagentDetail(): void {
+    subagentDetail.value = null
   }
 
   async function recheckWorkspace(): Promise<ConversationDTO | undefined> {
@@ -1180,8 +1209,8 @@ export const useConversationStore = defineStore('conversation', () => {
   }
 
   return {
-    conversations, visibleConversations, activeConversation, activeId, messages, modelRetries, streaming, contextCompressing, thinking, toolCalls, subagents, sending, stopping, error, pendingApprovals, notifications,
-    conversationGroups, conversationOptions,
+    conversations, visibleConversations, activeConversation, activeId, messages, modelRetries, streaming, contextCompressing, thinking, toolCalls, subagents, subagentDetail, sending, stopping, error, pendingApprovals, notifications,
+    conversationGroups, conversationOptions, conversationDetails,
     busy, foregroundRunId, fullAccessConfirming, workItemsChanged, isConversationRunning, isProjectRunning,
     getRunMetrics,
     compareSlots, comparing,
@@ -1190,6 +1219,7 @@ export const useConversationStore = defineStore('conversation', () => {
     deferredApprovalId, currentApproval, deferApproval, showDeferredApproval, showRunApproval,
     loadConversations, loadConversationOptions, recheckWorkspace, createConversation, upsertConversation, selectConversation,
     ensureConversationLoaded, ensureConversationGroupLoaded, loadMoreConversationGroup, refreshConversationGroup,
+    openSubagentDetail, closeSubagentDetail,
     renameConversation, togglePin, deleteConversation,
     send, cancelActiveRun, resolveApproval, reloadMessages,
     sendCompare, adoptCompare, cancelCompare,

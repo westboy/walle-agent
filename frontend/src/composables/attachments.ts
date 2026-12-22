@@ -6,6 +6,7 @@ export type DraftAttachment = {
   name: string
   size: number
   info?: AttachmentInfo
+  historical?: boolean
   error?: string
 }
 
@@ -72,6 +73,16 @@ export function fileBytes(file: File): Promise<string> {
 
 export function formatBytes(size: number) {
   return size < 1024 ? size + ' B' : size < 1048576 ? Math.ceil(size / 1024) + ' KB' : (size / 1048576).toFixed(1) + ' MB'
+}
+
+// 历史附件只加入草稿引用，不读取字节、不创建新附件记录。
+export function reuseAttachment(items: DraftAttachment[], file: AttachmentInfo): DraftAttachment {
+  if (items.length >= 4) throw new Error('每条消息最多添加 4 个附件')
+  if (items.some(item => item.info?.id === file.id)) throw new Error('附件已在草稿中')
+  if (items.reduce((sum, item) => sum + item.size, file.size) > 20 * 1048576) throw new Error('附件合计不能超过 20 MiB')
+  const item: DraftAttachment = { key: ++nextKey, name: file.name, size: file.size, info: file, historical: true }
+  items.push(item)
+  return item
 }
 
 // 捕获原会话的列表和 ID，切换会话、移除或重挂载都不能改变异步结果的归属。

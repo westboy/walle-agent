@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { ConversationTaskDTO, MessageDTO, RunDetailDTO } from '@/api'
+import type { ConversationTaskDTO, MessageDTO, RunDetailDTO, RunEventDTO } from '@/api'
 import type { SubagentState } from '@/stores/conversation'
 import {
   taskOverviewCount,
@@ -9,6 +9,8 @@ import {
   taskOverviewResults,
   taskOverviewRunId,
   taskOverviewSubagents,
+  taskOverviewSubagentsFromEvents,
+  subagentMessageProjection,
   workItemDescription,
 } from './taskOverview'
 
@@ -94,6 +96,33 @@ describe('task overview projection', () => {
     expect(taskOverviewSubagents(messages, subagents, 'run-active').map((item) => item.childRunId))
       .toEqual(['child-1', 'child-2'])
     expect(taskOverviewSubagents(messages, subagents, '')).toEqual([])
+  })
+
+  it('restores historical subagents without letting duplicate starts reopen finished children', () => {
+    const events = [
+      { type: 'subagent_start', payload: { childRunId: 'child-1', childConversationId: 'conversation-1', brief: '读取文件' } },
+      { type: 'subagent_start', payload: { childRunId: 'child-2', childConversationId: 'conversation-2', brief: '运行测试' } },
+      { type: 'subagent_end', payload: { childRunId: 'child-1', summary: '已读取' } },
+      { type: 'subagent_start', payload: { childRunId: 'child-1', childConversationId: 'conversation-1', brief: '读取文件' } },
+    ] as RunEventDTO[]
+    expect(taskOverviewSubagentsFromEvents(events)).toEqual([
+      { childRunId: 'child-1', childConversationId: 'conversation-1', brief: '读取文件', status: 'done', summary: '已读取' },
+      { childRunId: 'child-2', childConversationId: 'conversation-2', brief: '运行测试', status: 'running' },
+    ])
+  })
+
+  it('projects only the selected child run output and thinking', () => {
+    const messages = [
+      { ...message('other', 'child-other'), parts: [{ seq: 1, type: 'text', content: '其他输出' }] },
+      { ...message('child', 'child-1'), parts: [
+        { seq: 1, type: 'thinking', content: '思考' },
+        { seq: 2, type: 'text', content: '最终输出' },
+      ] },
+    ] as MessageDTO[]
+    expect(subagentMessageProjection(messages, 'child-1')).toEqual({
+      message: messages[1], output: '最终输出', thinking: '思考',
+    })
+    expect(subagentMessageProjection(messages, 'missing')).toEqual({ message: undefined, output: '', thinking: '' })
   })
 
   it('uses the committed active form for the current activity only while running', () => {
