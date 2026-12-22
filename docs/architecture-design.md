@@ -327,7 +327,9 @@ result = files.map(path => ({
 | 框架 | Vue 3 + TypeScript + Pinia + Vue Router |
 | UI 库 | Naive UI |
 | Markdown | markdown-it + highlight.js，dompurify 消毒（LLM 输出不可信） |
-| 样式 | UnoCSS |
+| 代码编辑与源码预览 | CodeMirror 6，用于产物代码编辑/预览和工作区只读源码；核心与语言包按需加载，[接入边界](codemirror-integration.md) |
+| 既有语法高亮 | highlight.js，继续用于 Markdown、Git diff、工具 JSON，以及工作区中 CM6 不支持或超限文件的回退 |
+| 样式 | UnoCSS + 设计令牌；CM6 基础样式由 EditorView 注入，品牌化外观引用同一令牌 |
 | 后端交互 | Wails v3 TS 绑定 + `Events.On("chat:event")` |
 
 ### 5.2 页面与交互

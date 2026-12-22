@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
-import { useWorkspaceStore } from './workspace'
+import { useWorkspaceStore, DEFAULT_WORKSPACE_WIDTH, DEFAULT_FILE_TREE_WIDTH, MIN_FILE_TREE_WIDTH } from './workspace'
 
 vi.mock('./conversation', async () => {
   const { ref } = await import('vue')
@@ -10,6 +10,34 @@ vi.mock('./conversation', async () => {
 describe('workspace pane state', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
+  })
+
+  it('右侧工作区与文件树使用更宽的默认值', () => {
+    const store = useWorkspaceStore()
+    store.syncConversation('conversation-1', '/workspace')
+
+    expect(store.width).toBe(DEFAULT_WORKSPACE_WIDTH)
+    expect(store.state.fileTreeWidth).toBe(DEFAULT_FILE_TREE_WIDTH)
+    expect(DEFAULT_WORKSPACE_WIDTH).toBe(560)
+    expect(DEFAULT_FILE_TREE_WIDTH).toBe(260)
+  })
+
+  it('文件树宽度按会话和根隔离，并限制最小宽度', () => {
+    const store = useWorkspaceStore()
+    store.syncConversation('conversation-1', '/workspace')
+    store.setFileTreeWidth(300)
+    expect(store.state.fileTreeWidth).toBe(300)
+
+    store.syncConversation('other', '/workspace')
+    expect(store.state.fileTreeWidth).toBe(DEFAULT_FILE_TREE_WIDTH)
+    store.syncConversation('conversation-1', '/workspace')
+    expect(store.state.fileTreeWidth).toBe(300)
+
+    store.syncConversation('conversation-1', '/other-workspace')
+    expect(store.state.fileTreeWidth).toBe(DEFAULT_FILE_TREE_WIDTH)
+    store.syncConversation('conversation-1', '/workspace')
+    store.setFileTreeWidth(10)
+    expect(store.state.fileTreeWidth).toBe(MIN_FILE_TREE_WIDTH)
   })
 
   it('按会话隔离并恢复长文本粘贴草稿', () => {

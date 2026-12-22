@@ -6,7 +6,12 @@
     @update:show="(value) => { if (!embedded) visible = value }"
   >
     <component :is="embedded ? 'div' : 'n-drawer-content'" v-bind="embedded ? {} : { title: '文件' }" class="file-drawer-content">
-      <div class="file-browser" :class="{ 'is-tree-collapsed': treeCollapsed }">
+      <div
+        ref="fileBrowserEl"
+        class="file-browser"
+        :class="{ 'is-tree-collapsed': treeCollapsed, 'is-resizing-tree': treeResizing }"
+        :style="fileBrowserStyle"
+      >
         <nav class="tree-pane" aria-label="工作区文件">
           <header class="pane-toolbar">
             <n-button
@@ -91,6 +96,29 @@
           </div>
         </nav>
 
+        <div
+          v-if="!treeCollapsed"
+          class="tree-resizer"
+          role="separator"
+          aria-label="调整文件树宽度"
+          aria-orientation="vertical"
+          :aria-valuemin="MIN_FILE_TREE_WIDTH"
+          :aria-valuemax="maxTreeWidth"
+          :aria-valuenow="treeWidth"
+          tabindex="0"
+          title="拖动调整文件树宽度，双击恢复默认"
+          @pointerdown="startTreeResize"
+          @pointermove="onTreeResize"
+          @pointerup="stopTreeResize"
+          @pointercancel="stopTreeResize"
+          @lostpointercapture="stopTreeResize"
+          @keydown.left.prevent="resizeTreeByKeyboard(-8)"
+          @keydown.right.prevent="resizeTreeByKeyboard(8)"
+          @keydown.home.prevent="setTreeWidth(MIN_FILE_TREE_WIDTH)"
+          @keydown.end.prevent="setTreeWidth(maxTreeWidth)"
+          @dblclick="resetTreeWidth"
+        ></div>
+
         <section class="preview-pane" aria-label="文件预览">
           <header class="preview-header">
             <div class="preview-heading" :title="currentPath ? `${currentPath} · ${fileSize}` : undefined">
@@ -105,41 +133,61 @@
             </div>
           </header>
 
-          <div :key="currentPath" class="preview-scroll">
+          <div :key="previewKey" class="preview-scroll" :class="{ 'is-code': sourcePreview.useEditor }">
             <p v-if="fileStore.fileError" class="preview-error" role="alert">{{ previewError }}</p>
 
             <template v-if="fileStore.currentAsset">
-              <div class="preview-content">
+              <div class="preview-content" :class="{ 'is-code': sourcePreview.useEditor }">
                 <SvgFilePreview v-if="isSvg && mode === 'preview'" :source="svgSource" :name="currentName" />
                 <FileMediaPreview v-else-if="isImage" :src="imageSource" :name="currentName" :content-type="fileStore.currentAsset.contentType" />
                 <template v-else>
-                  <p v-if="highlightedSource.limited" class="highlight-note">文件较大，已关闭语法高亮。</p>
-                  <pre class="code-preview"><code v-html="highlightedSource.html"></code></pre>
+                  <p v-if="sourcePreview.limited" class="highlight-note">文件较大，已关闭语法高亮。</p>
+                  <div v-if="sourcePreview.useEditor" class="file-code-wrapper">
+                    <CodeEditor
+                      :key="previewKey"
+                      :model-value="sourcePreview.content"
+                      readonly
+                      :language="sourcePreview.language"
+                      :aria-label="`${currentName} 源码预览`"
+                      class="file-code-editor"
+                    />
+                  </div>
+                  <pre v-else class="code-preview"><code v-html="highlightedSource.html"></code></pre>
                 </template>
               </div>
             </template>
             <template v-else-if="fileStore.currentFile">
-              <div class="preview-content">
+              <div class="preview-content" :class="{ 'is-code': sourcePreview.useEditor }">
                 <p v-if="fileStore.currentFile.truncated" class="truncate-note">
                   文件内容较多，当前仅显示部分文本。
                 </p>
                 <p v-if="!fileStore.currentFile.content" class="empty-file">空文件</p>
                 <template v-else>
-                  <p v-if="highlightedSource.limited" class="highlight-note">文件较大，已关闭语法高亮。</p>
+                  <p v-if="sourcePreview.limited" class="highlight-note">文件较大，已关闭语法高亮。</p>
                   <article v-if="isDocument && mode === 'preview'" ref="documentBody"
                     class="markdown-body file-markdown" aria-label="Markdown 预览"
                     @click="onDocumentClick" @auxclick.prevent v-html="renderedDocument"></article>
+                  <div v-else-if="sourcePreview.useEditor" class="file-code-wrapper">
+                    <CodeEditor
+                      :key="previewKey"
+                      :model-value="sourcePreview.content"
+                      readonly
+                      :language="sourcePreview.language"
+                      :aria-label="`${currentName} 源码预览`"
+                      class="file-code-editor"
+                    />
+                  </div>
                   <pre v-else class="code-preview"><code v-html="highlightedSource.html"></code></pre>
                 </template>
-                <div v-if="fileStore.currentFile.truncated" class="load-more-wrap">
-                  <n-button
-                    size="tiny"
-                    type="primary"
-                    secondary
-                    :loading="fileStore.loadingMore"
-                    @click="fileStore.loadMore"
-                  >加载更多</n-button>
-                </div>
+              </div>
+              <div v-if="fileStore.currentFile.truncated" class="load-more-wrap code-load-more">
+                <n-button
+                  size="tiny"
+                  type="primary"
+                  secondary
+                  :loading="fileStore.loadingMore"
+                  @click="fileStore.loadMore"
+                >加载更多</n-button>
               </div>
             </template>
             <p v-else-if="workspaceUnbound" class="state">选择工作目录后可预览文件</p>
@@ -157,23 +205,31 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, ref, useId, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
 import { useMessage } from 'naive-ui'
 import { Browser, Dialogs } from '@/api'
 import { renderMarkdown } from '@/composables/useMarkdown'
-import { highlightCodeResult } from '@/composables/useCodeHighlight'
+import { codeLanguage, exceedsCodeHighlightLimits, highlightCodeResult } from '@/composables/useCodeHighlight'
+import { isCodeMirrorLanguage } from '@/composables/codeMirrorLanguage'
 import { decodeBase64Text, fileAssetDataUrl, filePreviewKind } from '@/composables/filePreview'
 import { copyDirectoryPath } from '@/composables/directoryMenu'
 import { markdownFileLink, openWorkspaceFile } from '@/composables/useWorkspaceFile'
 import Icon from '@/components/Icon.vue'
 import FileMediaPreview from '@/components/FileMediaPreview.vue'
 import SvgFilePreview from '@/components/SvgFilePreview.vue'
+import CodeEditor from '@/components/CodeEditor.vue'
 import WorkspaceRootSelector from '@/components/WorkspaceRootSelector.vue'
 import AddWorkspaceRootDialog from '@/components/AddWorkspaceRootDialog.vue'
 import { resolveWorkspaceRootPath, type WorkspaceRootScope } from '@/composables/workspaceRootPath'
 import { useFileStore, type FileTreeRow } from '@/stores/file'
 import { useConversationStore } from '@/stores/conversation'
 import { useProjectStore } from '@/stores/project'
+import {
+  DEFAULT_FILE_TREE_WIDTH,
+  DEFAULT_WORKSPACE_WIDTH,
+  MIN_FILE_TREE_WIDTH,
+  useWorkspaceStore,
+} from '@/stores/workspace'
 
 const props = defineProps<{ show: boolean; embedded?: boolean; path?: string }>()
 const emit = defineEmits<{
@@ -184,6 +240,7 @@ const emit = defineEmits<{
 const fileStore = useFileStore()
 const conversationStore = useConversationStore()
 const projectStore = useProjectStore()
+const workspaceStore = useWorkspaceStore()
 const message = useMessage()
 const bindingWorkspace = ref(false)
 const rechecking = ref(false)
@@ -196,6 +253,13 @@ watch(() => fileStore.scopeKey, () => {
   linkScope.value = null
 })
 const treeCollapsed = ref(false)
+const fileBrowserEl = ref<HTMLElement>()
+const fileBrowserWidth = ref(DEFAULT_WORKSPACE_WIDTH)
+const treeResizerWidth = 8
+const minPreviewWidth = 240
+let treeResizeObserver: ResizeObserver | undefined
+const treeResizing = ref(false)
+let treeDrag: { pointerId: number; startX: number; startWidth: number; handle: HTMLElement } | undefined
 const visible = computed({
   get: () => props.show,
   set: (value) => emit('update:show', value),
@@ -207,6 +271,18 @@ const workspaceError = computed(() => activeConversation.value?.workspaceError ?
 const hasRootDirectory = computed(() => fileStore.directories[''] !== undefined)
 const treeLoading = computed(() => !workspaceUnbound.value && !workspaceError.value && fileStore.loading && !hasRootDirectory.value)
 const treeEmpty = computed(() => hasRootDirectory.value && fileStore.visibleRows.length === 0)
+const maxTreeWidth = computed(() => Math.max(
+  MIN_FILE_TREE_WIDTH,
+  fileBrowserWidth.value - treeResizerWidth - minPreviewWidth,
+))
+const treeWidth = computed(() => Math.max(
+  MIN_FILE_TREE_WIDTH,
+  Math.min(workspaceStore.state.fileTreeWidth || DEFAULT_FILE_TREE_WIDTH, maxTreeWidth.value),
+))
+const fileBrowserStyle = computed(() => ({
+  '--file-tree-width': `${treeWidth.value}px`,
+  '--file-tree-resizer-width': `${treeResizerWidth}px`,
+}))
 const truncatedDirectories = computed(() => Object.entries(fileStore.directoryListings ?? {})
   .filter(([, listing]) => listing.truncated)
   .map(([path]) => ({ path }))
@@ -239,16 +315,82 @@ const imageSource = computed(() => {
   const asset = fileStore.currentAsset
   return isImage.value && asset ? fileAssetDataUrl(asset.contentType, asset.data) : ''
 })
-const highlightedSource = computed(() => {
+const sourcePreview = computed(() => {
   if (isImage.value || ((isDocument.value || isSvg.value) && mode.value === 'preview')) {
-    return { html: '', language: '', limited: false }
+    return { content: '', path: '', language: '', limited: false, useEditor: false }
   }
-  if (isSvg.value) return highlightCodeResult(svgSource.value, currentPath.value)
   const file = fileStore.currentFile
-  if (!file) return { html: '', language: '', limited: false }
-  return highlightCodeResult(file.content, file.path)
+  const content = isSvg.value ? svgSource.value : file?.content ?? ''
+  const path = isSvg.value ? currentPath.value : file?.path ?? currentPath.value
+  const language = codeLanguage(path)
+  const limited = exceedsCodeHighlightLimits(content)
+  return {
+    content,
+    path,
+    language,
+    limited,
+    useEditor: !!language && isCodeMirrorLanguage(language) && !limited,
+  }
 })
+const highlightedSource = computed(() => sourcePreview.value.useEditor
+  ? { html: '', language: sourcePreview.value.language, limited: false }
+  : highlightCodeResult(sourcePreview.value.content, sourcePreview.value.path))
+const previewKey = computed(() => `${fileStore.scopeKey}:${currentPath.value}`)
 watch([() => fileStore.scopeKey, currentPath], () => { mode.value = 'preview' })
+
+function updateFileBrowserWidth(): void {
+  const width = fileBrowserEl.value?.getBoundingClientRect().width
+  if (width && Number.isFinite(width)) fileBrowserWidth.value = width
+}
+
+onMounted(() => {
+  updateFileBrowserWidth()
+  if (typeof ResizeObserver === 'undefined') return
+  treeResizeObserver = new ResizeObserver(updateFileBrowserWidth)
+  if (fileBrowserEl.value) treeResizeObserver.observe(fileBrowserEl.value)
+})
+
+onBeforeUnmount(() => {
+  treeResizeObserver?.disconnect()
+  stopTreeResize()
+})
+
+watch([treeCollapsed, () => fileStore.scopeKey], () => stopTreeResize(), { flush: 'sync' })
+
+function startTreeResize(event: PointerEvent): void {
+  if (treeCollapsed.value || event.button !== 0 || treeDrag) return
+  const handle = event.currentTarget as HTMLElement
+  handle.setPointerCapture(event.pointerId)
+  treeDrag = { pointerId: event.pointerId, startX: event.clientX, startWidth: treeWidth.value, handle }
+  treeResizing.value = true
+  event.preventDefault()
+}
+
+function onTreeResize(event: PointerEvent): void {
+  if (!treeDrag || treeDrag.pointerId !== event.pointerId) return
+  setTreeWidth(treeDrag.startWidth + event.clientX - treeDrag.startX)
+}
+
+function stopTreeResize(event?: PointerEvent): void {
+  const drag = treeDrag
+  if (!drag || (event && drag.pointerId !== event.pointerId)) return
+  treeDrag = undefined
+  treeResizing.value = false
+  if (drag.handle.hasPointerCapture(drag.pointerId)) drag.handle.releasePointerCapture(drag.pointerId)
+}
+
+function setTreeWidth(value: number): void {
+  const nextWidth = Math.max(MIN_FILE_TREE_WIDTH, Math.min(maxTreeWidth.value, Math.round(value)))
+  if (nextWidth !== treeWidth.value) workspaceStore.setFileTreeWidth(nextWidth)
+}
+
+function resizeTreeByKeyboard(delta: number): void {
+  setTreeWidth(treeWidth.value + delta)
+}
+
+function resetTreeWidth(): void {
+  setTreeWidth(DEFAULT_FILE_TREE_WIDTH)
+}
 
 async function onDocumentClick(event: MouseEvent) {
   const link = event.target instanceof Element ? event.target.closest('a') : null
@@ -456,20 +598,45 @@ function formatSize(bytes: number): string {
 .file-drawer-content :deep(.n-drawer-content-content) { flex: 1; min-height: 0; overflow: hidden; }
 .file-browser {
   display: grid;
-  grid-template-columns: minmax(0, 36%) minmax(0, 1fr);
+  grid-template-columns: var(--file-tree-width, 260px) var(--file-tree-resizer-width, 8px) minmax(0, 1fr);
   height: 100%;
   min-height: 0;
 }
 .file-browser.is-tree-collapsed { grid-template-columns: 40px minmax(0, 1fr); }
+.file-browser.is-resizing-tree { cursor: col-resize; user-select: none; }
+.tree-resizer {
+  position: relative;
+  z-index: 2;
+  min-width: 0;
+  cursor: col-resize;
+  touch-action: none;
+  user-select: none;
+}
+.tree-resizer::before {
+  content: '';
+  position: absolute;
+  inset-block: 0;
+  left: 50%;
+  border-left: 1px solid var(--w-color-border);
+}
+.tree-resizer:hover,
+.tree-resizer:active,
+.tree-resizer:focus-visible {
+  background: var(--w-color-primary-soft);
+  outline: none;
+}
+.tree-resizer:hover::before,
+.tree-resizer:active::before,
+.tree-resizer:focus-visible::before { border-color: var(--w-color-primary); }
 .tree-pane {
   display: flex;
   flex-direction: column;
   container-type: inline-size;
   min-width: 0;
   min-height: 0;
-  border-right: 1px solid var(--w-color-border);
   background: var(--w-color-surface);
 }
+.file-browser.is-tree-collapsed .tree-pane { border-right: 1px solid var(--w-color-border); }
 .pane-toolbar, .preview-header {
   display: flex;
   flex: 0 0 var(--w-page-header-height);
@@ -579,6 +746,20 @@ function formatSize(bytes: number): string {
   line-height: var(--w-line-height);
 }
 .preview-content { display: flex; flex-direction: column; gap: var(--w-space-3); min-height: 100%; }
+.preview-scroll.is-code {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  /* 外层不预留间距；滚动条通过 CM6 自身的加宽命中区避开 Windows 原生缩放边框。 */
+  padding: 0;
+}
+.preview-content.is-code { flex: 1; height: auto; min-height: 0; padding: 0; }
+.code-load-more { flex: 0 0 auto; padding: var(--w-space-2) 0 0; }
+.preview-content.is-code .highlight-note,
+.preview-content.is-code .truncate-note,
+.preview-content.is-code .load-more-wrap { flex: 0 0 auto; }
+.file-code-wrapper { flex: 1; min-height: 120px; overflow: hidden; }
+.file-code-editor { height: 100%; min-height: 0; }
 .file-markdown {
   min-width: 0;
   width: 100%;

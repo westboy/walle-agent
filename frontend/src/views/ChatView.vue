@@ -959,7 +959,7 @@ onMounted(async () => {
 @container (min-width: 680px) and (max-width: 907px) {
   .chat-view.has-minimap .chat-body { --w-chat-track-space: 40px; }
 }
-.workspace-pane { width: var(--workspace-width, 460px); margin-left: var(--workspace-resizer-width); flex-shrink: 0; min-width: 0; min-height: 0; border-left: 1px solid var(--w-color-border); }
+.workspace-pane { width: var(--workspace-width, 560px); margin-left: var(--workspace-resizer-width); flex-shrink: 0; min-width: 0; min-height: 0; border-left: 1px solid var(--w-color-border); }
 .workspace-resizer {
   position: absolute;
   inset-block: 0;

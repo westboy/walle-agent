@@ -19,7 +19,7 @@
 |---|---|---|
 | T2、T3 知识库 | [RAGService](../internal/services/rag_service.go)、[Store](../internal/rag/store.go)、[嵌入客户端](../internal/provider/embedder.go)、[检索工具](../internal/tools/builtin/knowledge_tool.go) | [KnowledgeView](../frontend/src/views/KnowledgeView.vue)、[rag store](../frontend/src/stores/rag.ts) |
 | T4、T5 对比 | [CompareService](../internal/services/compare_service.go) | [Composer](../frontend/src/components/Composer.vue)、[conversation store](../frontend/src/stores/conversation.ts) |
-| T6、T7 产物 | [产物管理器](../internal/artifact/manager.go)、[保存工具](../internal/tools/builtin/save_artifact.go)、[ArtifactService](../internal/services/artifact_service.go) | [ArtifactsPanel](../frontend/src/components/ArtifactsPanel.vue)、[useArtifactBrowser](../frontend/src/composables/useArtifactBrowser.ts) |
+| T6、T7 产物 | [产物管理器](../internal/artifact/manager.go)、[保存工具](../internal/tools/builtin/save_artifact.go)、[ArtifactService](../internal/services/artifact_service.go) | [ArtifactsPanel](../frontend/src/components/ArtifactsPanel.vue)、[useArtifactBrowser](../frontend/src/composables/useArtifactBrowser.ts)、[CodeEditor](../frontend/src/components/CodeEditor.vue) |
 | T8、T9 用量 | [UsageService](../internal/services/usage_service.go)、[费率](../internal/storage/price_repo.go) | [UsageView](../frontend/src/views/UsageView.vue)、[usage store](../frontend/src/stores/usage.ts) |
 
 工具与 Wails 服务在 [internal/app](../internal/app/app.go) 集中装配。前端经 [API 出口](../frontend/src/api/index.ts) 调用生成绑定。知识库和用量页面位于设置弹窗，产物面板由 [WorkspacePanel](../frontend/src/components/WorkspacePanel.vue) 挂载。
@@ -78,7 +78,9 @@ AdoptComparison(conversationID, shadowConversationID)
 ### 3.4 Artifacts 产物面板（T6/T7）
 
 - 注册工具名为 `save_artifact`，中风险。输入包括 `type`、`title`、`content` 和可选的 `artifactId`。未提供 ID 时创建 v1，提供 ID 时校验当前会话归属并追加版本。工具产生的版本可按来源 Run 审阅。
-- 后端支持 `markdown`、`code`、`html`、`svg`。面板对 HTML 使用沙箱 iframe，代码用等宽文本，其余走 Markdown 渲染和消毒。当前没有单独的 SVG 图形预览分支。
+- 后端支持 `markdown`、`code`、`html`、`svg`。面板对 HTML 使用沙箱 iframe，Markdown 使用 markdown-it + highlight.js 渲染并消毒；当前没有单独的 SVG 图形预览分支。
+- `code` 产物在预览与编辑模式均使用 CodeMirror 6：预览只读，编辑可修改并通过既有保存流程追加新版本。语言优先按产物标题的文件名或扩展名识别，无明确标题时只接受 shebang、完整 JSON 对象/数组和明确 HTML/XML 根特征；用户可在当前会话的产物面板中手动覆盖语言，覆盖值不持久化。
+- 产物与工作区源码共用 256 KiB 总字符数、16 KiB 单行字符数阈值。产物超限后保留 CodeMirror 的编辑/只读预览能力，只关闭语法解析并显示提示；无法识别或语言加载失败时显示无高亮源码。工作区文件的超限回退、CRLF、受控同步、撤销历史和菜单桥接见 [CodeMirror 6 接入说明](codemirror-integration.md)。
 - 面板可选历史版本，编辑后保存会生成新版本。切换版本会用所选版本内容替换编辑区，尚无未保存内容确认。取消操作只切回预览。删除产物会一并删除版本，删除会话会级联清理产物。
 
 ### 3.5 用量报表（T8/T9）
@@ -99,7 +101,7 @@ AdoptComparison(conversationID, shadowConversationID)
 |---|---|---|
 | 导入与检索 | [导入、PDF、引用与模型切换](../internal/rag/store_test.go)中的 `TestImportDocumentAndSearchCitations`、`TestImportPDFEndToEnd`、`TestStaleDocumentsAndReembed`。另有[分块](../internal/rag/chunker_test.go)、[解析](../internal/rag/parse_test.go)、[向量](../internal/rag/vector_test.go)测试。模型用途回归见 `TestValidateEmbeddingModelRef`、`TestRegistryRejectsEmbeddingModelForChat`、`TestRAGServiceRejectsInvalidEmbeddingModelBeforePersisting` | 真实嵌入服务、回答编号与命中块对应关系。点击引用跳转需要先补实现 |
 | 对比与接力 | [服务集成测试](../internal/services/compare_e2e_test.go)覆盖四路并发、单路失败、接力归属、计划预设禁用工具、运行中取消和入参校验 | 三模型并排、耗时和用量展示、接力后继续对话。准备后立即取消的重入语义尚未收敛 |
-| 产物 | [管理器](../internal/artifact/manager_test.go)、[版本与级联](../internal/storage/artifact_repo_test.go)、[前端异步加载](../frontend/src/composables/useArtifactBrowser.test.ts) | 原生窗口中切换历史版本、保存、HTML 隔离预览和未保存内容处理 |
+| 产物 | [管理器](../internal/artifact/manager_test.go)、[版本与级联](../internal/storage/artifact_repo_test.go)、[前端异步加载](../frontend/src/composables/useArtifactBrowser.test.ts)、[CodeMirror 控制器](../frontend/src/composables/useCodeMirror.test.ts)、[语言策略](../frontend/src/composables/codeMirrorLanguage.test.ts) | 原生窗口中切换历史版本、保存、语言选择、CRLF/输入法、编辑菜单、HTML 隔离预览和未保存内容处理 |
 | 用量 | `TestUsageAttemptIdempotenceNullablePriceAndDistinctAttempts`、`TestUsageSummarySharesDateScopeWithoutMixingEstimateCurrencies` 覆盖请求去重、缺失字段、时间范围和币种 | 报表交互及价格编辑后新请求计价。历史实测见[会话指标验收](conversation-observability-design.md#7-验收标准) |
 
 ## 5. 已知问题与验收边界

@@ -1,6 +1,7 @@
 import {
   canRunCodeMirrorEditCommand,
   findCodeMirrorEditAdapter,
+  getActiveCodeMirrorEditAdapter,
 } from './codeMirrorEditBridge'
 
 export type EditCommand = 'undo' | 'redo' | 'cut' | 'copy' | 'paste' | 'delete' | 'select-all'
@@ -48,7 +49,11 @@ export function findEditableTarget(value: unknown): EditableTarget | null {
 }
 
 export function resolveEditableTarget(active: unknown, fallback: unknown): EditableTarget | null {
-  return findEditableTarget(active) ?? findEditableTarget(fallback)
+  const focused = findEditableTarget(active)
+  if (focused) return focused
+  const activeEditor = getActiveCodeMirrorEditAdapter()
+  if (activeEditor) return activeEditor.contentDOM as unknown as EditableTarget
+  return findEditableTarget(fallback)
 }
 
 export function hasEditableSelection(target: EditableTarget): boolean {

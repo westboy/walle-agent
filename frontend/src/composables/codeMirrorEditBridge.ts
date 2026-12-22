@@ -14,9 +14,15 @@ export interface CodeMirrorEditAdapter {
 
 const adapters = new WeakMap<HTMLElement, CodeMirrorEditAdapter>()
 const listeners = new Set<() => void>()
+let activeAdapter: CodeMirrorEditAdapter | null = null
 
 function notifyEditStateChanged(): void {
   for (const listener of listeners) listener()
+}
+
+/** 只读编辑器可能不取得 DOM 焦点，记住最近指针或键盘交互的目标。 */
+export function getActiveCodeMirrorEditAdapter(): CodeMirrorEditAdapter | null {
+  return activeAdapter
 }
 
 /** 编辑器更新选区、历史或只读状态后调用，供应用菜单刷新可用性。 */
@@ -31,14 +37,30 @@ export function subscribeCodeMirrorEditState(listener: () => void): () => void {
 
 export function registerCodeMirrorEditAdapter(adapter: CodeMirrorEditAdapter): () => void {
   adapters.set(adapter.contentDOM, adapter)
-  const onFocus = (): void => notifyEditStateChanged()
+  const onFocus = (): void => {
+    activeAdapter = adapter
+    notifyEditStateChanged()
+  }
+  const onPointerDown = (): void => {
+    activeAdapter = adapter
+    notifyEditStateChanged()
+  }
+  const onBlur = (event: FocusEvent): void => {
+    if (activeAdapter === adapter && !adapter.contentDOM.contains(event.relatedTarget as Node | null)) {
+      activeAdapter = null
+    }
+    notifyEditStateChanged()
+  }
   adapter.contentDOM.addEventListener('focus', onFocus)
-  adapter.contentDOM.addEventListener('blur', onFocus)
+  adapter.contentDOM.addEventListener('pointerdown', onPointerDown)
+  adapter.contentDOM.addEventListener('blur', onBlur)
   notifyEditStateChanged()
   return () => {
     adapter.contentDOM.removeEventListener('focus', onFocus)
-    adapter.contentDOM.removeEventListener('blur', onFocus)
+    adapter.contentDOM.removeEventListener('pointerdown', onPointerDown)
+    adapter.contentDOM.removeEventListener('blur', onBlur)
     if (adapters.get(adapter.contentDOM) === adapter) adapters.delete(adapter.contentDOM)
+    if (activeAdapter === adapter) activeAdapter = null
     notifyEditStateChanged()
   }
 }

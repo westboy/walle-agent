@@ -4,6 +4,11 @@ import { HighlightStyle, syntaxHighlighting } from '@codemirror/language'
 import { EditorView } from '@codemirror/view'
 import { tags } from '@lezer/highlight'
 
+// Windows 无边框窗口在最右/最下保留约 8px 原生缩放命中区。滚动条若只有 8px，
+// 滑块中心会落进该区域并触发 HTLEFT/HTRIGHT，因此把命中区加宽、视觉滑块仍保持 8px。
+export const CODE_EDITOR_SCROLLBAR_HIT_SIZE = 20
+export const CODE_EDITOR_SCROLLBAR_THUMB_INSET = 6
+
 export const walleHighlightStyle = HighlightStyle.define([
   { tag: tags.comment, color: 'var(--w-hl-comment)', fontStyle: 'italic' },
   { tag: tags.keyword, color: 'var(--w-color-thinking)' },
@@ -26,25 +31,44 @@ export const walleHighlightStyle = HighlightStyle.define([
 
 export const walleEditorTheme = EditorView.theme({
   '&': {
+    height: '100%',
+    minHeight: 0,
     backgroundColor: 'var(--w-color-surface-2)',
     color: 'var(--w-color-text)',
     fontSize: 'var(--w-font-size-sm)',
-    borderRadius: 'var(--w-radius-sm)',
+    borderRadius: '0',
   },
   '&.cm-focused': {
-    outline: '1px solid var(--w-color-primary)',
-    outlineOffset: '-1px',
+    outline: 'none',
   },
   '& .cm-scroller': {
+    minHeight: 0,
     fontFamily: 'var(--w-font-mono)',
     lineHeight: 'var(--w-line-height)',
+    // 命中区必须越过 Windows 原生缩放边框；透明边框让可见滑块仍为细滚动条。
+    '&::-webkit-scrollbar': {
+      width: `${CODE_EDITOR_SCROLLBAR_HIT_SIZE}px`,
+      height: `${CODE_EDITOR_SCROLLBAR_HIT_SIZE}px`,
+    },
+    '&::-webkit-scrollbar-track': {
+      background: 'transparent',
+    },
+    '&::-webkit-scrollbar-thumb': {
+      backgroundColor: 'var(--w-color-border)',
+      backgroundClip: 'padding-box',
+      border: `${CODE_EDITOR_SCROLLBAR_THUMB_INSET}px solid transparent`,
+      borderRadius: '8px',
+    },
+    '&::-webkit-scrollbar-thumb:hover': {
+      backgroundColor: 'var(--w-color-text-3)',
+    },
   },
   '& .cm-content': {
-    padding: 'var(--w-space-3) 0',
+    padding: '0',
     caretColor: 'var(--w-color-primary)',
   },
   '& .cm-line': {
-    padding: '0 var(--w-space-3)',
+    padding: '0',
   },
   '& .cm-gutters': {
     backgroundColor: 'var(--w-color-surface-2)',
@@ -106,34 +130,131 @@ export const walleEditorTheme = EditorView.theme({
     backgroundColor: 'var(--w-color-primary-soft)',
     color: 'var(--w-color-selected-text)',
   },
-  '& .cm-panel.cm-search': {
+  // 搜索面板由 CodeMirror 直接创建，不经过 Vue 作用域样式；所有控件必须在这里
+  // 显式重置基础主题的 70%/80% 字号、渐变按钮和浅色面板默认值。
+  '& .cm-panels': {
     backgroundColor: 'var(--w-color-surface)',
     color: 'var(--w-color-text)',
-    borderBottom: '1px solid var(--w-color-border)',
-    padding: 'var(--w-space-2) var(--w-space-3)',
+    border: 0,
+    borderRadius: 0,
     fontFamily: 'var(--w-font-family)',
     fontSize: 'var(--w-font-size-sm)',
   },
+  '& .cm-panels-top': {
+    borderBottom: '1px solid var(--w-color-border)',
+  },
+  '& .cm-panels-bottom': {
+    borderTop: '1px solid var(--w-color-border)',
+  },
+  '& .cm-panel.cm-search': {
+    display: 'flex',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: 'var(--w-space-1) var(--w-space-2)',
+    padding: 'var(--w-space-2) calc(var(--w-space-8) + var(--w-space-2)) var(--w-space-2) var(--w-space-3)',
+    backgroundColor: 'var(--w-color-surface)',
+    color: 'var(--w-color-text)',
+    border: 0,
+    borderRadius: 0,
+    boxShadow: 'none',
+    fontFamily: 'var(--w-font-family)',
+    fontSize: 'var(--w-font-size-sm)',
+    lineHeight: 'var(--w-line-height)',
+  },
+  '& .cm-panel.cm-search br': {
+    display: 'none',
+  },
   '& .cm-panel.cm-search .cm-textfield': {
+    flex: '0 1 220px',
+    width: 'min(220px, 100%)',
+    maxWidth: '100%',
+    height: '26px',
+    minHeight: '26px',
+    margin: 0,
+    padding: '0 var(--w-space-2)',
     backgroundColor: 'var(--w-color-surface-2)',
     color: 'var(--w-color-text)',
     border: '1px solid var(--w-color-border)',
     borderRadius: 'var(--w-radius-sm)',
-    padding: '2px var(--w-space-1)',
+    outline: 'none',
+    fontFamily: 'var(--w-font-family)',
+    fontSize: 'var(--w-font-size-sm)',
+    lineHeight: 'normal',
+  },
+  '& .cm-panel.cm-search .cm-textfield:focus': {
+    borderColor: 'var(--w-color-primary)',
+    boxShadow: '0 0 0 2px color-mix(in srgb, var(--w-color-primary) 18%, transparent)',
+  },
+  '& .cm-panel.cm-search .cm-textfield::placeholder': {
+    color: 'var(--w-color-text-3)',
   },
   '& .cm-panel.cm-search button': {
+    flexShrink: 0,
+    height: '26px',
+    minHeight: '26px',
+    margin: 0,
+    padding: '0 var(--w-space-2)',
     backgroundColor: 'var(--w-color-surface-2)',
+    backgroundImage: 'none',
     color: 'var(--w-color-text-2)',
     border: '1px solid var(--w-color-border)',
     borderRadius: 'var(--w-radius-sm)',
-    padding: '2px var(--w-space-1)',
+    appearance: 'none',
+    fontFamily: 'var(--w-font-family)',
+    fontSize: 'var(--w-font-size-sm)',
+    fontWeight: 'var(--w-font-weight-medium)',
+    lineHeight: 'normal',
+    whiteSpace: 'nowrap',
+    cursor: 'pointer',
   },
-  '& .cm-panel.cm-search button:hover': {
+  '& .cm-panel.cm-search button:hover:not(:disabled)': {
     backgroundColor: 'var(--w-color-primary-soft)',
     color: 'var(--w-color-selected-text)',
   },
+  '& .cm-panel.cm-search button:active:not(:disabled)': {
+    backgroundColor: 'var(--w-color-selection-bg)',
+  },
+  '& .cm-panel.cm-search button:focus-visible': {
+    outline: '2px solid var(--w-color-primary)',
+    outlineOffset: '1px',
+  },
+  '& .cm-panel.cm-search button:disabled': {
+    opacity: 0.5,
+    cursor: 'default',
+  },
   '& .cm-panel.cm-search label': {
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: 'var(--w-space-1)',
+    margin: 0,
     color: 'var(--w-color-text-2)',
+    fontSize: 'var(--w-font-size-sm)',
+    lineHeight: 'var(--w-line-height)',
+    whiteSpace: 'nowrap',
+    cursor: 'pointer',
+    userSelect: 'none',
+  },
+  '& .cm-panel.cm-search input[type="checkbox"]': {
+    width: '14px',
+    height: '14px',
+    margin: 0,
+    accentColor: 'var(--w-color-primary)',
+    cursor: 'pointer',
+  },
+  '& .cm-panel.cm-search button[name="close"]': {
+    position: 'absolute',
+    top: 'var(--w-space-2)',
+    right: 'var(--w-space-2)',
+    width: '26px',
+    height: '26px',
+    padding: 0,
+    backgroundColor: 'transparent',
+    backgroundImage: 'none',
+    color: 'var(--w-color-text-3)',
+    border: 0,
+    borderRadius: 'var(--w-radius-sm)',
+    fontSize: 'var(--w-font-size-lg)',
+    lineHeight: 1,
   },
 })
 

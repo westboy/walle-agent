@@ -1,7 +1,7 @@
 /* CodeMirror 语言策略：文件名识别沿用 highlight.js 的单一事实来源，
  * 官方 LanguageSupport 与 legacy StreamLanguage 均按需加载并缓存。
  * 无法识别或加载失败时返回空扩展，由编辑器退化为纯文本。 */
-import type { LanguageSupport } from '@codemirror/language'
+import type { Language, LanguageSupport, StreamParser } from '@codemirror/language'
 import { CODE_HIGHLIGHT_LIMITS, codeLanguage, exceedsCodeHighlightLimits } from './useCodeHighlight'
 
 export type CodeMirrorLanguageOption = { label: string; value: string }
@@ -33,6 +33,16 @@ export const CODE_MIRROR_LANGUAGE_OPTIONS: CodeMirrorLanguageOption[] = [
 
 type LanguageLoader = () => Promise<LanguageSupport>
 
+/** 用结构化对象包装 legacy 语言，避免把 @codemirror/language 运行时带入入口包。 */
+function streamSupport(language: Language): LanguageSupport {
+  return { language, support: [], extension: language.extension }
+}
+
+/** simpleMode 不自动推导语言名，显式补齐以保持编辑器语言身份稳定。 */
+function namedStreamParser<S>(parser: StreamParser<S>, name: string): StreamParser<S> {
+  return { ...parser, name }
+}
+
 const LANGUAGE_LOADERS: Record<string, LanguageLoader> = {
   javascript: async () => (await import('@codemirror/lang-javascript')).javascript(),
   typescript: async () => (await import('@codemirror/lang-javascript')).javascript({ jsx: true, typescript: true }),
@@ -51,56 +61,56 @@ const LANGUAGE_LOADERS: Record<string, LanguageLoader> = {
       import('@codemirror/language'),
       import('@codemirror/legacy-modes/mode/go'),
     ])
-    return new StreamLanguage(go)
+    return streamSupport(StreamLanguage.define(go))
   },
   bash: async () => {
     const [{ StreamLanguage }, { shell }] = await Promise.all([
       import('@codemirror/language'),
       import('@codemirror/legacy-modes/mode/shell'),
     ])
-    return new StreamLanguage(shell)
+    return streamSupport(StreamLanguage.define(shell))
   },
   powershell: async () => {
-    const [{ StreamLanguage }, { powershell }] = await Promise.all([
+    const [{ StreamLanguage }, { powerShell }] = await Promise.all([
       import('@codemirror/language'),
       import('@codemirror/legacy-modes/mode/powershell'),
     ])
-    return new StreamLanguage(powershell)
+    return streamSupport(StreamLanguage.define(powerShell))
   },
   yaml: async () => {
     const [{ StreamLanguage }, { yaml }] = await Promise.all([
       import('@codemirror/language'),
       import('@codemirror/legacy-modes/mode/yaml'),
     ])
-    return new StreamLanguage(yaml)
+    return streamSupport(StreamLanguage.define(yaml))
   },
   diff: async () => {
     const [{ StreamLanguage }, { diff }] = await Promise.all([
       import('@codemirror/language'),
       import('@codemirror/legacy-modes/mode/diff'),
     ])
-    return new StreamLanguage(diff)
+    return streamSupport(StreamLanguage.define(diff))
   },
   ini: async () => {
     const [{ StreamLanguage }, { properties }] = await Promise.all([
       import('@codemirror/language'),
       import('@codemirror/legacy-modes/mode/properties'),
     ])
-    return new StreamLanguage(properties)
+    return streamSupport(StreamLanguage.define(properties))
   },
   dockerfile: async () => {
-    const [{ StreamLanguage }, { dockerfile }] = await Promise.all([
+    const [{ StreamLanguage }, { dockerFile }] = await Promise.all([
       import('@codemirror/language'),
       import('@codemirror/legacy-modes/mode/dockerfile'),
     ])
-    return new StreamLanguage(dockerfile)
+    return streamSupport(StreamLanguage.define(namedStreamParser(dockerFile, 'dockerfile')))
   },
   makefile: async () => {
     const [{ StreamLanguage }, { simpleMode }] = await Promise.all([
       import('@codemirror/language'),
       import('@codemirror/legacy-modes/mode/simple-mode'),
     ])
-    return new StreamLanguage(simpleMode({
+    return streamSupport(StreamLanguage.define(namedStreamParser(simpleMode({
       start: [
         { regex: /#.*/, token: 'comment' },
         { regex: /^\t+.*$/, token: 'string' },
@@ -110,7 +120,7 @@ const LANGUAGE_LOADERS: Record<string, LanguageLoader> = {
         { regex: /:=|\+=|\?=|=/, token: 'operator' },
         { regex: /"[^"]*"|'[^']*'/, token: 'string' },
       ],
-    }))
+    }), 'makefile')))
   },
 }
 

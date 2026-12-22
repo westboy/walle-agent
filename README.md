@@ -44,7 +44,7 @@
 | 层 | 技术 |
 |---|---|
 | 后端 | Go 1.26 · Wails v3 · Eino / Eino ADK · `modernc.org/sqlite`（纯 Go，免 CGO）· goja · `zalando/go-keyring` |
-| 前端 | Vue 3 · TypeScript · Pinia · Vue Router · Naive UI · UnoCSS · markdown-it + highlight.js |
+| 前端 | Vue 3 · TypeScript · Pinia · Vue Router · Naive UI · UnoCSS · markdown-it + highlight.js（Markdown、Git diff、工具 JSON 及文件回退）· CodeMirror 6（[产物代码编辑/预览与工作区只读源码](docs/codemirror-integration.md)，按需加载） |
 | CLI | `cmd/walle`（与 GUI 共享 `internal/app` 装配） |
 
 ---

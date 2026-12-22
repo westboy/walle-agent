@@ -32,6 +32,7 @@ interface ContextViewState {
 export interface WorkspaceViewState {
   rootKey: string
   width: number
+  fileTreeWidth: number
   maximized: boolean
   open: boolean
   mobilePane: 'chat' | 'workspace'
@@ -48,7 +49,9 @@ type WorkspaceTabInput = WithoutId<WorkspaceTab>
 type FileTab = Extract<WorkspaceTab, { kind: 'file' }>
 
 export const MIN_WORKSPACE_WIDTH = 320
-const DEFAULT_WIDTH = 460
+export const DEFAULT_WORKSPACE_WIDTH = 560
+export const MIN_FILE_TREE_WIDTH = 180
+export const DEFAULT_FILE_TREE_WIDTH = 260
 
 function normalizePath(path: string): string {
   return path.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')
@@ -91,7 +94,8 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     const key = stateKey.value
     if (!states.value[key]) {
       states.value[key] = {
-        rootKey: activeRootKey.value, width: DEFAULT_WIDTH, maximized: false, open: false, mobilePane: 'chat',
+        rootKey: activeRootKey.value, width: DEFAULT_WORKSPACE_WIDTH, fileTreeWidth: DEFAULT_FILE_TREE_WIDTH,
+        maximized: false, open: false, mobilePane: 'chat',
         tabs: [], activeTabId: null, composerDraft: '', attachments: [], pastedTexts: [], messageScrollTop: null,
       }
     }
@@ -158,6 +162,10 @@ export const useWorkspaceStore = defineStore('workspace', () => {
 
   function setWidth(value: number): void {
     if (Number.isFinite(value)) state.value.width = Math.max(MIN_WORKSPACE_WIDTH, Math.round(value))
+  }
+
+  function setFileTreeWidth(value: number): void {
+    if (Number.isFinite(value)) state.value.fileTreeWidth = Math.max(MIN_FILE_TREE_WIDTH, Math.round(value))
   }
 
   function setMobilePane(value: 'chat' | 'workspace'): void {
@@ -281,7 +289,7 @@ export const useWorkspaceStore = defineStore('workspace', () => {
   return {
     states, activeConversationId, activeRootKey, selectedRootId, activeConversation, stateKey, state, contextView,
     open, width, tabs, activeTab, mobilePane, reviewTurns,
-    syncConversation, setSelectedRoot, removeRootState, setOpen, toggle, setWidth, setMobilePane, addTab,
+    syncConversation, setSelectedRoot, removeRootState, setOpen, toggle, setWidth, setFileTreeWidth, setMobilePane, addTab,
     openFile, openPrimaryFile, pinTab, openArtifact, openRun, openEvidence, openDiff, openRunDiff, openContext, setActiveTab, closeTab,
     toggleDiffWrap, setComposerDraft, clearComposerDraft, setMessageScrollTop,
   }

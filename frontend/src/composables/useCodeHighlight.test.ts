@@ -3,6 +3,7 @@ import {
   CODE_HIGHLIGHT_LIMITS,
   codeLanguage,
   escapeCodeHtml,
+  exceedsCodeHighlightLimits,
   highlightCode,
   highlightCodeLanguage,
   highlightCodeResult,
@@ -61,6 +62,14 @@ describe('源码语法高亮', () => {
     expect(byLineSize).toMatchObject({ language: 'typescript', limited: true })
     expect(byLineSize.html).not.toContain('hljs-')
     expect(sanitize).not.toHaveBeenCalled()
+  })
+
+  it('导出的超限判断与高亮降级使用同一阈值', () => {
+    const totalAtLimit = 'x\n'.repeat(CODE_HIGHLIGHT_LIMITS.maxChars / 2)
+    expect(exceedsCodeHighlightLimits(totalAtLimit)).toBe(false)
+    expect(exceedsCodeHighlightLimits(`${totalAtLimit}x`)).toBe(true)
+    expect(exceedsCodeHighlightLimits('x'.repeat(CODE_HIGHLIGHT_LIMITS.maxLineChars))).toBe(false)
+    expect(exceedsCodeHighlightLimits('x'.repeat(CODE_HIGHLIGHT_LIMITS.maxLineChars + 1))).toBe(true)
   })
 
   it('CSS 与 SVG 源码分别走 CSS 和 XML 高亮', () => {

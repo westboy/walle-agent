@@ -52,18 +52,39 @@
               <n-radio-button value="preview">预览</n-radio-button>
               <n-radio-button value="edit">编辑</n-radio-button>
             </n-radio-group>
+            <n-select
+              v-if="detail.artifact.type === 'code'"
+              :value="effectiveLanguage"
+              :options="languageOptions"
+              size="tiny"
+              class="language-select"
+              aria-label="代码语言"
+              @update:value="onLanguageChange"
+            />
           </div>
 
           <p v-if="viewingVersion !== detail.artifact.currentVersion" class="stale-note">
             正在查看历史版本 v{{ viewingVersion }}，保存将生成新版本 v{{ detail.artifact.currentVersion + 1 }}
           </p>
 
-          <div v-if="mode === 'preview'" class="preview">
+          <div v-if="detail.artifact.type === 'code'" class="code-editor-wrap">
+            <p v-if="editorLimited" class="code-limit-note">内容较大，已关闭语法高亮。</p>
+            <CodeEditor
+              :key="codeEditorKey"
+              v-model="editorContent"
+              class="artifact-code-editor"
+              :language="effectiveLanguage"
+              :readonly="mode === 'preview'"
+              :aria-label="`${detail.artifact.title} 代码${mode === 'preview' ? '预览' : '编辑'}`"
+            />
+            <div v-if="mode === 'edit'" class="editor-actions">
+              <n-button size="tiny" quaternary @click="mode = 'preview'">取消</n-button>
+              <n-button size="tiny" type="primary" :loading="saving" @click="save">保存为新版本</n-button>
+            </div>
+          </div>
+          <div v-else-if="mode === 'preview'" class="preview">
             <div v-if="detail.artifact.type === 'html'" class="html-frame-wrap">
               <iframe class="html-frame" sandbox="allow-scripts" :srcdoc="viewingContent" />
-            </div>
-            <div v-else-if="detail.artifact.type === 'code'" class="code-view">
-              <pre><code>{{ viewingContent }}</code></pre>
             </div>
             <div v-else class="markdown-body" v-html="renderedPreview" />
           </div>
@@ -87,11 +108,14 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useMessage } from 'naive-ui'
 import { renderMarkdown } from '@/composables/useMarkdown'
+import { exceedsCodeHighlightLimits } from '@/composables/useCodeHighlight'
+import { CODE_MIRROR_LANGUAGE_OPTIONS, detectCodeLanguage } from '@/composables/codeMirrorLanguage'
 import { useArtifactBrowser, type ArtifactBrowserItem } from '@/composables/useArtifactBrowser'
 import { useWorkspaceStore } from '@/stores/workspace'
+import CodeEditor from './CodeEditor.vue'
 
 const props = defineProps<{ modelValue: boolean; conversationId: string | null; embedded?: boolean; artifactId?: string | null; version?: number }>()
 const emit = defineEmits<{
@@ -117,6 +141,33 @@ const viewingRunId = computed(() => detail.value?.versions.find((version) => ver
 const renderedPreview = computed(() =>
   detail.value?.artifact.type === 'markdown' ? renderMarkdown(viewingContent.value) : '',
 )
+const languageOptions = CODE_MIRROR_LANGUAGE_OPTIONS
+const languageOverrides = ref<Record<string, string>>({})
+watch(() => props.conversationId, () => { languageOverrides.value = {} })
+const effectiveLanguage = computed(() => {
+  const artifact = detail.value?.artifact
+  if (!artifact) return ''
+  if (Object.hasOwn(languageOverrides.value, artifact.id)) return languageOverrides.value[artifact.id]
+  return detectCodeLanguage(artifact.title, viewingContent.value)
+})
+const editorContent = computed({
+  get: () => mode.value === 'preview' ? viewingContent.value : editContent.value,
+  set: (value: string) => {
+    if (mode.value === 'edit') editContent.value = value
+  },
+})
+const editorLimited = computed(() => exceedsCodeHighlightLimits(editorContent.value))
+const codeEditorKey = computed(() => [
+  props.conversationId ?? 'none',
+  currentId.value ?? 'none',
+  viewingVersion.value,
+].join(':'))
+
+function onLanguageChange(value: string | number): void {
+  const artifact = detail.value?.artifact
+  if (!artifact) return
+  languageOverrides.value[artifact.id] = String(value)
+}
 
 function openRunSource(): void {
   if (viewingRunId.value) workspaceStore.openRun(viewingRunId.value)
@@ -148,8 +199,8 @@ async function remove(item: ArtifactBrowserItem) {
 
 <style scoped>
 .artifacts-embedded { height: 100%; min-height: 0; }
-.artifacts-panel-body { height: 100%; min-height: 0; overflow: auto; padding: var(--w-space-3); }
-.artifacts { display: flex; flex-direction: column; gap: var(--w-space-1); }
+.artifacts-panel-body { display: flex; flex-direction: column; height: 100%; min-height: 0; overflow: hidden; padding: var(--w-space-3); }
+.artifacts { display: flex; flex: 0 0 auto; flex-direction: column; gap: var(--w-space-1); max-height: 34%; overflow: auto; }
 .list-head { display: flex; justify-content: flex-end; }
 .empty { color: var(--w-color-text-3); font-size: var(--w-font-size-sm); line-height: var(--w-line-height); }
 .artifact-item { padding: var(--w-space-2) var(--w-space-3); border-radius: var(--w-radius-sm); cursor: pointer; }
@@ -158,20 +209,17 @@ async function remove(item: ArtifactBrowserItem) {
 .a-head { display: flex; align-items: center; gap: var(--w-space-2); }
 .a-title { font-weight: 600; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .a-ver { color: var(--w-color-text-3); font-size: var(--w-font-size-sm); font-family: var(--w-font-mono); }
-.detail { display: flex; flex-direction: column; gap: var(--w-space-2); }
-.detail-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--w-space-2); }
+.detail { display: flex; flex: 1; min-height: 0; flex-direction: column; gap: var(--w-space-2); }
+.detail-toolbar { display: flex; flex: 0 0 auto; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--w-space-2); }
 .version-select { width: 220px; }
-.stale-note { color: var(--w-color-warning-text); font-size: var(--w-font-size-sm); }
-.preview { max-height: calc(100vh - 220px); overflow-y: auto; }
-.artifacts-embedded .preview { max-height: none; }
-.code-view pre {
-  font-family: var(--w-font-mono); font-size: var(--w-font-size-sm);
-  white-space: pre-wrap; word-break: break-word;
-  background: var(--w-color-surface-2); padding: var(--w-space-3);
-  border-radius: var(--w-radius-sm);
-}
+.language-select { width: 150px; }
+.stale-note { flex: 0 0 auto; color: var(--w-color-warning-text); font-size: var(--w-font-size-sm); }
+.preview { flex: 1; min-height: 0; overflow: auto; }
+.code-editor-wrap { display: flex; flex: 1; min-height: 220px; flex-direction: column; gap: var(--w-space-2); }
+.artifact-code-editor { flex: 1; min-height: 180px; }
+.code-limit-note { flex: 0 0 auto; margin: 0; color: var(--w-color-text-3); font-size: var(--w-font-size-xs); line-height: var(--w-line-height); }
 .html-frame-wrap { border: 1px solid var(--w-color-border); border-radius: var(--w-radius-sm); overflow: hidden; }
 .html-frame { width: 100%; height: 320px; border: none; background: var(--w-color-surface); }
-.editor { display: flex; flex-direction: column; gap: var(--w-space-2); }
-.editor-actions { display: flex; justify-content: flex-end; gap: var(--w-space-2); }
+.editor { display: flex; flex: 1; min-height: 0; flex-direction: column; gap: var(--w-space-2); overflow: auto; }
+.editor-actions { display: flex; flex: 0 0 auto; justify-content: flex-end; gap: var(--w-space-2); }
 </style>

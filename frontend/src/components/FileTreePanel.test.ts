@@ -1,7 +1,9 @@
-import { createSSRApp, h } from 'vue'
+// @vitest-environment happy-dom
+import { createApp, createSSRApp, defineComponent, h, nextTick } from 'vue'
 import { renderToString } from 'vue/server-renderer'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import FileTreePanel from './FileTreePanel.vue'
+import fileTreePanelSource from './FileTreePanel.vue?raw'
 import type { FileTreeRow } from '@/stores/file'
 import type { FileAssetDTO } from '@/api'
 
@@ -12,6 +14,7 @@ const state = vi.hoisted(() => ({
   roots: [{ id: 'primary', kind: 'primary', displayName: '主工作区', path: '/repo', source: 'primary', status: 'active' }],
   activeRootId: 'primary', rootsLoading: false, isAdditionalRoot: false, rootError: '',
   selectRoot: vi.fn(), revokeRoot: vi.fn(), addRoot: vi.fn(),
+  workspaceWidth: 260, setFileTreeWidth: vi.fn(),
 }))
 vi.mock('@/api', () => ({ Browser: {} }))
 vi.mock('naive-ui', async () => {
@@ -28,9 +31,39 @@ vi.mock('naive-ui', async () => {
 vi.mock('@/stores/file', () => ({ useFileStore: () => state }))
 vi.mock('@/stores/project', () => ({ useProjectStore: () => ({}) }))
 vi.mock('@/stores/conversation', () => ({ useConversationStore: () => ({ activeId: 'c', conversations: [] }) }))
+vi.mock('@/stores/workspace', async () => {
+  const { reactive } = await import('vue')
+  const workspaceState = reactive({ fileTreeWidth: state.workspaceWidth })
+  state.setFileTreeWidth.mockImplementation((value: number) => { workspaceState.fileTreeWidth = value })
+  return {
+    DEFAULT_FILE_TREE_WIDTH: 260,
+    DEFAULT_WORKSPACE_WIDTH: 560,
+    MIN_FILE_TREE_WIDTH: 180,
+    useWorkspaceStore: () => ({ state: workspaceState, setFileTreeWidth: state.setFileTreeWidth }),
+  }
+})
 vi.mock('@/composables/useMarkdown', () => ({
   renderMarkdown: vi.fn(() => '<h1>示例文档</h1>'),
 }))
+
+let app: ReturnType<typeof createApp> | null = null
+let host: HTMLDivElement | null = null
+
+beforeEach(() => {
+  state.workspaceWidth = 260
+  state.setFileTreeWidth(260)
+  state.setFileTreeWidth.mockClear()
+  state.currentAsset = null
+  state.currentFile = { path: '', content: '', totalSize: 20, truncated: false }
+  state.visibleRows = []
+})
+
+afterEach(() => {
+  app?.unmount()
+  app = null
+  host?.remove()
+  host = null
+})
 
 async function render(path: string, content: string | null, truncated = false, asset: FileAssetDTO | null = null) {
   state.currentAsset = asset
@@ -42,7 +75,88 @@ async function render(path: string, content: string | null, truncated = false, a
   return renderToString(app)
 }
 
+async function mountBrowser(path = 'notes.txt', content = 'plain text', truncated = false) {
+  host = document.createElement('div')
+  document.body.append(host)
+  state.currentAsset = null
+  state.currentFile = { path, content, totalSize: 20, truncated }
+  app = createApp({ render: () => h(FileTreePanel, { show: true, embedded: true }) })
+  app.component('NButton', defineComponent({
+    setup(_, { slots }) {
+      return () => h('button', { type: 'button' }, slots.default?.())
+    },
+  }))
+  app.mount(host)
+  await nextTick()
+  const browser = host.querySelector('.file-browser') as HTMLElement | null
+  const separator = host.querySelector('.tree-resizer') as HTMLElement | null
+  if (!browser || !separator) throw new Error('文件树或宽度分隔条未渲染')
+  separator.setPointerCapture = vi.fn()
+  separator.hasPointerCapture = vi.fn(() => true)
+  separator.releasePointerCapture = vi.fn()
+  return { browser, separator }
+}
+
+function pointerEvent(type: string, clientX: number): PointerEvent {
+  const event = new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, clientX })
+  Object.defineProperty(event, 'pointerId', { value: 1 })
+  return event as PointerEvent
+}
+
 describe('工作区文件预览', () => {
+  it('文件树右侧提供可拖拽且可键盘操作的宽度分隔条', async () => {
+    const html = await render('notes.txt', 'plain text')
+    expect(html).toContain('role="separator"')
+    expect(html).toContain('aria-label="调整文件树宽度"')
+    expect(html).toContain('aria-orientation="vertical"')
+    expect(html).toContain('aria-valuenow="260"')
+    expect(html).toMatch(/--file-tree-width:\s*260px/)
+  })
+
+  it('拖动文件树分隔条更新宽度并限制在可用范围内', async () => {
+    const { separator } = await mountBrowser()
+
+    separator.dispatchEvent(pointerEvent('pointerdown', 260))
+    separator.dispatchEvent(pointerEvent('pointermove', 300))
+    await nextTick()
+    expect(state.setFileTreeWidth).toHaveBeenLastCalledWith(300)
+    expect(separator.getAttribute('aria-valuenow')).toBe('300')
+
+    separator.dispatchEvent(pointerEvent('pointermove', 999))
+    expect(state.setFileTreeWidth).toHaveBeenLastCalledWith(312)
+    separator.dispatchEvent(pointerEvent('pointermove', -999))
+    expect(state.setFileTreeWidth).toHaveBeenLastCalledWith(180)
+    separator.dispatchEvent(pointerEvent('pointerup', -999))
+    expect(separator.releasePointerCapture).toHaveBeenCalledWith(1)
+  })
+
+  it('文件树分隔条支持方向键、Home、End 和双击恢复默认', async () => {
+    const { separator } = await mountBrowser()
+
+    separator.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }))
+    expect(state.setFileTreeWidth).toHaveBeenLastCalledWith(268)
+    separator.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true }))
+    expect(state.setFileTreeWidth).toHaveBeenLastCalledWith(260)
+    separator.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true }))
+    expect(state.setFileTreeWidth).toHaveBeenLastCalledWith(312)
+    separator.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true, cancelable: true }))
+    expect(state.setFileTreeWidth).toHaveBeenLastCalledWith(180)
+
+    separator.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
+    expect(state.setFileTreeWidth).toHaveBeenLastCalledWith(260)
+  })
+
+  it('收起文件树后隐藏分隔条并让预览占满剩余空间', async () => {
+    const { browser } = await mountBrowser()
+    const toggle = host?.querySelector<HTMLButtonElement>('button[aria-label="收起文件树"]')
+    expect(toggle).not.toBeNull()
+    toggle?.click()
+    await nextTick()
+
+    expect(browser.classList.contains('is-tree-collapsed')).toBe(true)
+    expect(browser.querySelector('.tree-resizer')).toBeNull()
+  })
+
   it('根选择与添加操作保留在文件树工具栏同一行', async () => {
     const html = await render('', '')
     const toolbar = html.match(/<header class="pane-toolbar"[\s\S]*?<\/header>/)?.[0] ?? ''
@@ -71,21 +185,55 @@ describe('工作区文件预览', () => {
     expect(html).not.toContain('code-preview')
   })
 
-  it('已知源码按语言高亮，未知文件仍只保留转义源码', async () => {
-    const highlighted = await render('src/main.ts', 'const answer = 42')
-    expect(highlighted).toContain('hljs-keyword')
-    expect(highlighted).not.toContain('Markdown 预览')
-    expect(highlighted).not.toContain('role="radiogroup"')
+  it('已知源码接入只读编辑器，未知文件仍只保留转义源码', async () => {
+    const editor = await render('src/main.ts', 'const answer = 42')
+    expect(editor).toContain('code-editor')
+    expect(editor).toContain('aria-label="main.ts 源码预览"')
+    expect(editor).not.toContain('hljs-keyword')
+    expect(editor).not.toContain('Markdown 预览')
+    expect(editor).not.toContain('role="radiogroup"')
 
     const escaped = await render('notes.txt', '<script>untrusted</script>')
     expect(escaped).toContain('&lt;script&gt;untrusted&lt;/script&gt;')
+    expect(escaped).toContain('code-preview')
     expect(escaped).not.toContain('<script>untrusted</script>')
     expect(await render('empty.md', '')).toContain('空文件')
+  })
+
+  it('源码编辑器外层零边距，代码正文贴边并保留滚动条安全命中区', async () => {
+    const style = document.createElement('style')
+    style.textContent = fileTreePanelSource.match(/<style scoped>([\s\S]*?)<\/style>/)?.[1] ?? ''
+    document.head.append(style)
+    try {
+      await mountBrowser('src/main.ts', 'const answer = 42')
+      await vi.waitFor(() => expect(host?.querySelector('.cm-editor')).not.toBeNull())
+
+      const previewScroll = host?.querySelector<HTMLElement>('.preview-scroll.is-code')
+      const previewContent = host?.querySelector<HTMLElement>('.preview-content.is-code')
+      const editorWrapper = host?.querySelector<HTMLElement>('.file-code-wrapper')
+      const editor = host?.querySelector<HTMLElement>('.file-code-editor')
+      expect(previewScroll).not.toBeNull()
+      expect(previewContent).not.toBeNull()
+      expect(editorWrapper).not.toBeNull()
+      expect(editor).not.toBeNull()
+
+      // happy-dom 不解析 CSS 变量，直接检查最终样式规则，确保外层与正文均不保留间距。
+      const rules = Array.from(document.styleSheets).flatMap((sheet) => Array.from(sheet.cssRules))
+      const previewRule = rules.filter((rule) =>
+        'selectorText' in rule && String(rule.selectorText).split(',').some((item) => item.trim().endsWith('.preview-scroll.is-code')),
+      ).at(-1) as CSSStyleRule | undefined
+      expect(previewRule?.style.getPropertyValue('padding')).toBe('0px')
+      expect(getComputedStyle(previewContent!).padding).toBe('0px')
+      expect(getComputedStyle(editor!).height).toBe('100%')
+    } finally {
+      style.remove()
+    }
   })
 
   it('超长源码关闭语法高亮并显示说明', async () => {
     const html = await render('src/large.ts', 'x'.repeat(16 * 1024 + 1))
     expect(html).toContain('文件较大，已关闭语法高亮')
+    expect(html).toContain('code-preview')
     expect(html).not.toContain('hljs-keyword')
   })
 
@@ -95,10 +243,11 @@ describe('工作区文件预览', () => {
     expect(html).toContain('支持 Markdown、代码、CSS、图片与 SVG')
   })
 
-  it('CSS 文件复用源码高亮且不执行样式', async () => {
+  it('CSS 文件复用只读源码编辑器且不执行样式', async () => {
     const html = await render('styles/theme.css', '.button { color: red; }')
-    expect(html).toContain('hljs-selector-class')
-    expect(html).toContain('code-preview')
+    expect(html).toContain('code-editor')
+    expect(html).toContain('aria-label="theme.css 源码预览"')
+    expect(html).not.toContain('hljs-selector-class')
     expect(html).not.toContain('role="radiogroup"')
   })
 
