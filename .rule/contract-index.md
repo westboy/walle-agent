@@ -24,7 +24,7 @@
 - 包结构 / internal / services / agent / tools / storage / eventbus / events
 - 命名 / {Xxx}Service / {Xxx}Repo / {Xxx}DTO / {Xxx}Engine / {Xxx}Manager
 - 错误 / fmt.Errorf %w / errors.Is / 哨兵错误 / ErrorPayload
-- 应用日志 / Zap / run_id / observed_at / 根因错误文本 / 错误链 / 调用栈 / 文件滚动 / 日志降级 / 脱敏（§4.3、§10）
+- 应用日志 / Zap / run_id / observed_at / 根因错误文本 / 错误链 / 调用栈 / 完全访问终态诊断 / 文件滚动 / 日志降级 / 脱敏（§4.3、§10）
 - 迁移 / migrations / schema_migrations / 只追加
 - SQL / 参数化 / 事务 / repo
 - StreamEvent / 冻结 / 只增不改 / 向后兼容
