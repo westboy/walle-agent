@@ -54,7 +54,7 @@ export function receiveFiles(event: {
 
 export function attachmentIssue(items: DraftAttachment[], support: string, ordinary: boolean) {
   if (!items.length) return ''
-  if (!ordinary) return '附件仅用于普通对话，请退出当前模式或移除附件'
+  if (!ordinary) return '附件仅用于普通对话，请退出当前任务入口或移除附件'
   if (items.some(item => item.error)) return '请移除无法读取的附件'
   if (items.some(item => !item.info)) return '正在处理附件…'
   if (!items.some(item => item.info?.width)) return ''
