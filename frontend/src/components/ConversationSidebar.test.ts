@@ -3,7 +3,18 @@ import sidebarSource from './ConversationSidebar.vue?raw'
 import loadingDotSource from './LoadingDot.vue?raw'
 import loadingRingSource from './LoadingRing.vue?raw'
 
-describe('会话列表运行状态', () => {
+describe('会话列表展示与运行状态', () => {
+  it('项目目录使用独立字体令牌和中等字重，与常规对话标题形成层级', () => {
+    const projectMain = sidebarSource.match(/\.project-main\s*\{([\s\S]*?)\}/)?.[1]
+    const convSelect = sidebarSource.match(/\.conv-select\s*\{([\s\S]*?)\}/)?.[1]
+    expect(projectMain).toContain('font-family: var(--w-font-family-compact);')
+    expect(projectMain).toContain('font-weight: var(--w-font-weight-medium);')
+    expect(projectMain).toContain('color: var(--w-color-text);')
+    expect(projectMain).not.toContain('font-weight: var(--w-font-weight-semibold);')
+    expect(sidebarSource.match(/font-family: var\(--w-font-family-compact\);/g)).toHaveLength(1)
+    expect(convSelect).toContain('font: inherit;')
+    expect(convSelect).not.toContain('font-family: var(--w-font-family-compact);')
+  })
   it('为运行中的会话显示渐变动画圆点', () => {
     expect(sidebarSource).toContain('v-if="convStore.isConversationRunning(row.conversation.id)"')
     expect(sidebarSource).toContain('class="conv-running"')

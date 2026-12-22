@@ -1,6 +1,7 @@
 /* walle 设计令牌 —— 唯一事实来源，见 docs/ui-design-spec.md */
 :root {
   --w-font-family: system-ui, -apple-system, "Segoe UI Variable Text", "Segoe UI", "PingFang SC", "Noto Sans SC", "Noto Sans CJK SC", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+  --w-font-family-compact: "Helvetica Neue", Arial, "Noto Sans", "PingFang SC", "Noto Sans SC", "Noto Sans CJK SC", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
   --w-font-mono: "JetBrains Mono", "Cascadia Code", Consolas, "Microsoft YaHei UI", "Microsoft YaHei", monospace;
 
   --w-font-size: 14px;

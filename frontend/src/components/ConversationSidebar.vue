@@ -789,8 +789,9 @@ onBeforeUnmount(() => {
   padding-inline-start: var(--sidebar-inline-inset);
   border: 0;
   background: transparent;
-  color: var(--w-color-text-2);
+  color: var(--w-color-text);
   font: inherit;
+  font-family: var(--w-font-family-compact);
   font-weight: var(--w-font-weight-medium);
   cursor: pointer;
   text-align: left;

@@ -70,6 +70,7 @@ walle 采用紫色品牌主色，搭配中性灰阶。双镜头履带机器人�
 | 令牌 | 值 | 用途 |
 |---|---|---|
 | `--w-font-family` | `system-ui, -apple-system, "Segoe UI Variable Text", "Segoe UI", "PingFang SC", "Noto Sans SC", "Noto Sans CJK SC", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif` | 全局，按本机可用字体回退 |
+| `--w-font-family-compact` | `"Helvetica Neue", Arial, "Noto Sans", "PingFang SC", "Noto Sans SC", "Noto Sans CJK SC", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif` | 侧栏项目目录，使用更中性、方正的无衬线字形，中文沿用系统中文字体 |
 | `--w-font-mono` | `"JetBrains Mono", "Cascadia Code", Consolas, "Microsoft YaHei UI", "Microsoft YaHei", monospace` | 代码/命令/参数，中文注释回退到正文字体 |
 | `--w-font-size` | `14px` | 常规界面文字、导航、项目与会话列表 |
 | `--w-font-size-lg` | `15px` | 较大界面文字；聊天正文使用 `--w-chat-font-size` |
