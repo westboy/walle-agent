@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -313,5 +314,50 @@ func TestInternalCriterionRunUsesItsPersistedUserMessage(t *testing.T) {
 	last := msgs[len(msgs)-1]
 	if last.Content != "当前目标推导输入" {
 		t.Fatalf("internal run input = %q, want persisted user message", last.Content)
+	}
+}
+
+type blockingCriterionPlanner struct {
+	started chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (p *blockingCriterionPlanner) Plan(context.Context, string) (CriterionPlan, error) {
+	p.once.Do(func() { close(p.started) })
+	<-p.release
+	return CriterionPlan{
+		Decision: CriterionDecisionStart, Source: "agent",
+		Items: []storage.GoalCriterionItem{{ID: "criterion-1", Text: "完成", Required: true, Status: "pending"}},
+	}, nil
+}
+
+func TestGoalCreationRechecksPresetBeforePersisting(t *testing.T) {
+	goalEngine, goalRepo, conversation, _ := setupCriterionGoalEngine(t)
+	planner := &blockingCriterionPlanner{started: make(chan struct{}), release: make(chan struct{})}
+	goalEngine.SetCriterionPlanner(planner)
+	result := make(chan error, 1)
+	go func() {
+		_, err := goalEngine.StartWithOptions(context.Background(), conversation.ID, "修复测试", "", DefaultGoalBudget(), GoalOptions{RequestID: "preset-race"})
+		result <- err
+	}()
+	select {
+	case <-planner.started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("criterion planner did not start")
+	}
+	if err := goalEngine.engine.convRepo.SetPreset(context.Background(), conversation.ID, "minimal"); err != nil {
+		t.Fatal(err)
+	}
+	close(planner.release)
+	if err := <-result; err == nil || !strings.Contains(err.Error(), "能力预设已变化") {
+		t.Fatalf("StartWithOptions error = %v, want preset drift rejection", err)
+	}
+	goals, err := goalRepo.ListByConversation(context.Background(), conversation.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(goals) != 0 {
+		t.Fatalf("preset drift persisted %d goals", len(goals))
 	}
 }

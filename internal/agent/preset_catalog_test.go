@@ -13,8 +13,8 @@ func TestEmbeddedPresetCatalog(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(presets) != 6 {
-		t.Fatalf("preset count = %d, want 6", len(presets))
+	if len(presets) != 7 {
+		t.Fatalf("preset count = %d, want 7", len(presets))
 	}
 	if presets[0].ID != "standard" {
 		t.Fatalf("first preset = %q, want standard", presets[0].ID)
@@ -32,6 +32,19 @@ func TestEmbeddedPresetCatalog(t *testing.T) {
 		if preset.Selectable && preset.Description == "" {
 			t.Fatalf("selectable preset %q has no description", preset.ID)
 		}
+		if len(preset.Entries) == 0 {
+			t.Fatalf("embedded preset %q has no explicit entries", preset.ID)
+		}
+	}
+	chat, ok := FindBuiltinPreset("chat")
+	if !ok {
+		t.Fatal("chat preset not found")
+	}
+	if chat.Order != 15 || chat.Tools == nil || len(chat.Tools) != 0 || chat.Selectable != true {
+		t.Fatalf("chat preset = %+v", chat)
+	}
+	if len(chat.Entries) != 1 || chat.Entries[0] != PresetEntryCompare {
+		t.Fatalf("chat entries = %v, want [compare]", chat.Entries)
 	}
 	if DefaultPreset().ID != "standard" {
 		t.Fatalf("default preset = %q", DefaultPreset().ID)
@@ -118,6 +131,11 @@ func TestValidatePresetManifest(t *testing.T) {
 	if err := validatePresetManifest(base); err != nil {
 		t.Fatal(err)
 	}
+	toolFree := base
+	toolFree.Tools = []string{}
+	if err := validatePresetManifest(toolFree); err != nil {
+		t.Fatalf("empty tools must be valid: %v", err)
+	}
 	for name, mutate := range map[string]func(*Preset){
 		"schema": func(p *Preset) { p.SchemaVersion++ },
 		"id":     func(p *Preset) { p.ID = "" },
@@ -125,6 +143,13 @@ func TestValidatePresetManifest(t *testing.T) {
 		"tools":  func(p *Preset) { p.Tools = nil },
 		"mode":   func(p *Preset) { p.PermissionMode = "invalid" },
 		"desc":   func(p *Preset) { p.Description = "" },
+		"entries": func(p *Preset) {
+			p.Entries = []string{"invalid"}
+		},
+		"builtin entries": func(p *Preset) {
+			p.Builtin = true
+			p.Entries = nil
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			candidate := base

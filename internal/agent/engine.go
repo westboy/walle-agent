@@ -29,6 +29,7 @@ import (
 
 	"github.com/cloudwego/eino/adk"
 	"github.com/cloudwego/eino/components/model"
+	"github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/compose"
 	"github.com/cloudwego/eino/schema"
 	"github.com/google/uuid"
@@ -56,7 +57,7 @@ func ParseModelRef(ref string) (providerID, modelID string, err error) {
 	return parts[0], parts[1], nil
 }
 
-// Preset 是随程序发布的运行模式定义。
+// Preset 是随程序发布的能力预设定义。
 type Preset struct {
 	SchemaVersion  int                  `json:"schemaVersion"`
 	ID             string               `json:"id"`
@@ -66,12 +67,33 @@ type Preset struct {
 	Capabilities   []string             `json:"capabilities"`
 	SystemPrompt   string               `json:"systemPrompt"`
 	ModelRef       string               `json:"modelRef"`
-	Tools          []string             `json:"tools"` // 白名单；["*"] 全部
+	Tools          []string             `json:"tools"` // ["*"] 全部工具；空数组表示无工具；nil 仅用于旧版兼容或运行期收窄。
 	PermissionMode tools.PermissionMode `json:"permissionMode"`
 	Skills         []string             `json:"skills"`
+	Entries        []string             `json:"entries"` // 允许发起的任务入口；nil 仅用于旧版兼容，表示全部允许。
 	Builtin        bool                 `json:"builtin"`
 	Selectable     bool                 `json:"selectable"`
 	Order          int                  `json:"order"`
+}
+
+// 能力预设允许发起的任务入口。
+const (
+	PresetEntryPlan    = "plan"
+	PresetEntryGoal    = "goal"
+	PresetEntryCompare = "compare"
+)
+
+// AllowsEntry 判断预设是否允许发起指定任务入口；旧版 nil 保持全部允许。
+func (p *Preset) AllowsEntry(entry string) bool {
+	if p == nil || len(p.Entries) == 0 {
+		return true
+	}
+	for _, allowed := range p.Entries {
+		if allowed == entry {
+			return true
+		}
+	}
+	return false
 }
 
 // BuiltinPresets 返回随程序嵌入的内置预设定义。
@@ -123,6 +145,7 @@ type Engine struct {
 	lifecycle            *lifecycle.Manager
 	conversationProgress bool
 	flushBytes           int
+	configGate           *ConversationConfigGate
 	retrySleep           func(context.Context, time.Duration) error
 	retryJitter          func(time.Duration) time.Duration
 
@@ -166,6 +189,7 @@ type EngineDeps struct {
 	// Resolver 按会话持久状态解析有效根；为空时兼容应用级 workspace。
 	Resolver                   *workspacepkg.Resolver
 	EnableConversationProgress bool
+	ConversationConfigGate     *ConversationConfigGate
 }
 
 // NewEngine 创建执行引擎。
@@ -184,6 +208,10 @@ func NewEngine(d EngineDeps) *Engine {
 	fullAccessAuthority := d.FullAccessAuthority
 	if fullAccessAuthority == nil {
 		fullAccessAuthority = tools.NewFullAccessAuthority()
+	}
+	configGate := d.ConversationConfigGate
+	if configGate == nil {
+		configGate = NewConversationConfigGate()
 	}
 	if d.ToolReg != nil {
 		_ = d.ToolReg.BindFullAccessAuthority(fullAccessAuthority)
@@ -216,6 +244,7 @@ func NewEngine(d EngineDeps) *Engine {
 		lifecycle:            d.Lifecycle,
 		conversationProgress: d.EnableConversationProgress,
 		flushBytes:           2048,
+		configGate:           configGate,
 		retrySleep:           waitForRetry,
 		retryJitter:          addRetryJitter,
 		active:               make(map[string]string),
@@ -249,7 +278,7 @@ func (e *Engine) ResolvePreset(ctx context.Context, explicitID, conversationID s
 			switch tools.PermissionMode(stored.PermissionMode) {
 			case tools.PermStrict, tools.PermBalanced, tools.PermAuto:
 			default:
-				return nil, fmt.Errorf("预设 %q 的审批模式无效，请重新选择运行模式", id)
+				return nil, fmt.Errorf("预设 %q 的审批模式无效，请重新选择能力预设", id)
 			}
 			return presetFromStorage(stored), nil
 		}
@@ -257,7 +286,7 @@ func (e *Engine) ResolvePreset(ctx context.Context, explicitID, conversationID s
 			return nil, fmt.Errorf("读取预设 %q: %w", id, err)
 		}
 	}
-	return nil, fmt.Errorf("预设 %q 不存在，请重新选择运行模式", id)
+	return nil, fmt.Errorf("预设 %q 不存在，请重新选择能力预设", id)
 }
 
 // presetFromStorage 把旧版存储预设转换为引擎形态，仅用于已有会话兼容。
@@ -284,6 +313,14 @@ func (e *Engine) Approval() *tools.ApprovalManager { return e.approval }
 // BuildInstructionForTest 暴露 buildInstruction 供测试验证注入内容。
 func (e *Engine) BuildInstructionForTest(presetID string) string {
 	return e.buildInstruction(e.Preset(presetID))
+}
+
+// LockConversationConfig 为服务层提供与 Run 准备相同的会话配置门控。
+func (e *Engine) LockConversationConfig(ctx context.Context, conversationID string) (func(), error) {
+	if e == nil || e.configGate == nil {
+		return func() {}, nil
+	}
+	return e.configGate.Lock(ctx, conversationID)
 }
 
 // IsBusy 返回会话是否有活跃 Run。
@@ -486,6 +523,12 @@ func (e *Engine) run(ctx context.Context, conversationID, content, modelRef, pre
 	} else if len(options.AttachmentIDs) > 0 {
 		return nil, nil, nil, errors.New("附件仅支持普通对话")
 	}
+	releaseConfig, err := e.LockConversationConfig(ctx, conversationID)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	defer releaseConfig()
+
 	release := func() {}
 	if !background {
 		e.mu.Lock()
@@ -888,6 +931,12 @@ func (e *Engine) RunPrepared(ctx context.Context, prepared *PreparedRun) (_ *sto
 			op.Done()
 		}
 	}()
+	releaseConfig, err := e.LockConversationConfig(ctx, prepared.Conversation.ID)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	defer releaseConfig()
+
 	release := func() {}
 	e.mu.Lock()
 	_, busy := e.active[prepared.Conversation.ID]
@@ -1111,7 +1160,7 @@ func (e *Engine) buildWorkspaceInstruction(ctx context.Context, preset *Preset, 
 
 	sb += projectContextInstruction(workspace)
 
-	if e.skills != nil {
+	if len(preset.Tools) > 0 && e.skills != nil {
 		idx := e.skills.Index()
 		if len(idx) > 0 {
 			sb += "\n\n## 可用技能\n任务与某技能匹配时，用 load_skill 工具加载其完整指令后遵循：\n"
@@ -1127,7 +1176,7 @@ func (e *Engine) buildWorkspaceInstruction(ctx context.Context, preset *Preset, 
 		}
 	}
 
-	if e.plugins != nil {
+	if len(preset.Tools) > 0 && e.plugins != nil {
 		if idx := e.plugins.IndexText(); idx != "" {
 			sb += "\n\n" + idx
 		}
@@ -1414,7 +1463,7 @@ func (e *Engine) runADK(
 		case "task_context":
 			notice = "无法恢复任务上下文，请检查工作区和已保存的结果。"
 		case "plan_read_only":
-			notice = "计划模式不允许运行可执行 Hook。"
+			notice = "计划生成不允许运行可执行 Hook。"
 		case "tools_error":
 			notice = "无法准备本次执行所需的工具。"
 		}
@@ -1619,7 +1668,7 @@ func (e *Engine) runADK(
 	instruction := preset.SystemPrompt
 	if !options.OmitLocalContext {
 		instruction = e.buildWorkspaceInstruction(ctx, preset, options.Workspace)
-		if runTools.context.AdditionalRoots != nil {
+		if len(runTools.allowedTools) > 0 && runTools.context.AdditionalRoots != nil {
 			instruction += e.additionalRootsInstruction(ctx, conv.ID)
 		}
 	}
@@ -1659,6 +1708,14 @@ func (e *Engine) runADK(
 	if usageObserver != nil {
 		handlers = append(handlers, &usageLogicalMiddleware{})
 	}
+	graphTools := runTools.selectedTools
+	if len(graphTools) == 0 {
+		// ADK 的零工具快速路径会丢弃模型工具调用；占位节点保留未知工具回执，
+		// 再由前置中间件从真实模型请求中移除，确保既不授权工具也不暴露占位工具。
+		graphTools = []tool.BaseTool{toolFreePlaceholder{}}
+		handlers = append([]adk.ChatModelAgentMiddleware{&toolFreeGraphMiddleware{}}, handlers...)
+		cm = &toolFreeModel{ToolCallingChatModel: cm}
+	}
 	agent, err := adk.NewChatModelAgent(bgCtx, &adk.ChatModelAgentConfig{
 		Name:             "walle",
 		Description:      "walle 个人智能体",
@@ -1667,7 +1724,7 @@ func (e *Engine) runADK(
 		ModelRetryConfig: e.modelRetryConfig(bgCtx, assistantMsg.ID, publish, diagnostics.detail),
 		ToolsConfig: adk.ToolsConfig{
 			ToolsNodeConfig: compose.ToolsNodeConfig{
-				Tools:               runTools.selectedTools,
+				Tools:               graphTools,
 				UnknownToolsHandler: diagnostics.unknownToolHandler(progress),
 				ExecuteSequentially: true, // 审批场景下串行更可控
 			},

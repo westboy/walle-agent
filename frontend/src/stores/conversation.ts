@@ -790,6 +790,7 @@ export const useConversationStore = defineStore('conversation', () => {
     else if (mode === 'strict' || mode === 'balanced' || mode === 'auto') approvalChoices.value[id] = mode
   }
 
+  // 能力预设切换由服务层校验可选性与执行状态，成功后同步当前会话缓存。
   async function setConversationPreset(presetId: string): Promise<void> {
     const id = activeId.value
     if (!id) throw new Error('请先打开一个对话')
@@ -1063,7 +1064,7 @@ export const useConversationStore = defineStore('conversation', () => {
     const convId = activeId.value
     if (!convId || !content.trim() || busy.value) return
     if (modelRefs.length < 1 || modelRefs.length > 4) {
-      error.value = '对比模式需要选择 1-4 个模型'
+      error.value = '多模型对比需要选择 1-4 个模型'
       return
     }
 

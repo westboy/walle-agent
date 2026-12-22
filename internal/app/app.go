@@ -492,6 +492,7 @@ func New(opts Options) (_ *App, initErr error) {
 	a.chatService = chatService
 	planService := services.NewPlanService(engine, planRepo, runRepo, convRepo, workspaceResolver, toolReg, providerRepoMain, bus, a.logs.logger.Named("plan"), a.lifecycle)
 	goalRepo := storage.NewGoalRepo(db)
+	services.ConfigureChatGoalGuard(chatService, goalRepo)
 	goalEngine := agent.NewGoalEngine(engine, goalRepo, nil, a.lifecycle)
 	goalEngine.SetEvidenceCollector(agent.NewStorageEvidenceCollector(db))
 	goalService := services.NewGoalServiceWithAdmission(engine, goalEngine, goalRepo, projectRepo, convRepo, workspaceResolver, toolReg, providerRepoMain, a.lifecycle)

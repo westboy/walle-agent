@@ -26,14 +26,20 @@ func TestListPresetsUsesEmbeddedCatalog(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(presets) != 6 {
-		t.Fatalf("preset count = %d, want 6", len(presets))
+	if len(presets) != 7 {
+		t.Fatalf("preset count = %d, want 7", len(presets))
 	}
 	if presets[0].ID != "standard" || presets[0].Name != "标准" || !presets[0].Selectable {
 		t.Fatalf("first preset = %+v", presets[0])
 	}
 	if presets[0].Description == "" || len(presets[0].Capabilities) == 0 {
 		t.Fatalf("selectable preset metadata missing: %+v", presets[0])
+	}
+	if len(presets[0].Entries) != 3 {
+		t.Fatalf("standard entries = %v", presets[0].Entries)
+	}
+	if presets[1].ID != "chat" || len(presets[1].Entries) != 1 || presets[1].Entries[0] != "compare" {
+		t.Fatalf("chat preset = %+v", presets[1])
 	}
 
 	selectable := 0
@@ -45,8 +51,8 @@ func TestListPresetsUsesEmbeddedCatalog(t *testing.T) {
 			t.Fatal("legacy plan preset must not be selectable")
 		}
 	}
-	if selectable != 4 {
-		t.Fatalf("selectable preset count = %d, want 4", selectable)
+	if selectable != 5 {
+		t.Fatalf("selectable preset count = %d, want 5", selectable)
 	}
 }
 
@@ -66,8 +72,8 @@ func TestListPresetsIncludesLegacyCustomAsReadOnly(t *testing.T) {
 	}
 	for _, preset := range presets {
 		if preset.ID == legacy.ID {
-			if preset.Selectable || preset.Builtin || preset.Description == "" {
-				t.Fatalf("legacy preset must be read-only: %+v", preset)
+			if preset.Selectable || preset.Builtin || preset.Description == "" || preset.Entries != nil {
+				t.Fatalf("legacy preset must be read-only with nil entries: %+v", preset)
 			}
 			return
 		}

@@ -1,15 +1,15 @@
-/* PresetPanel：展示程序内置工作模式，用户只为当前对话选择。 */
+/* PresetPanel：展示程序内置能力预设，用户只为当前对话选择。 */
 <template>
   <div class="preset-panel">
-    <p v-if="!convStore.activeId" class="hint">打开对话后可选择工作模式。</p>
+    <p v-if="!convStore.activeId" class="hint">打开对话后可选择能力预设。</p>
     <p v-if="legacyActive" class="legacy-notice">
-      当前对话使用旧版预设「{{ legacyActive.name }}」，建议切换到内置工作模式。
+      当前对话使用旧版预设「{{ legacyActive.name }}」，建议切换到内置能力预设。
     </p>
     <div v-if="loadError" class="load-error" role="alert">
-      <span>{{ loadError }}</span>
+      <span>读取能力预设失败：{{ loadError }}</span>
       <n-button size="tiny" quaternary @click="load">重试</n-button>
     </div>
-    <p v-else-if="loading" class="loading">正在加载工作模式…</p>
+    <p v-else-if="loading" class="loading">正在加载能力预设…</p>
     <div v-else-if="selectablePresets.length" class="preset-grid">
       <article
         v-for="preset in selectablePresets"
@@ -21,7 +21,7 @@
           <span class="preset-icon"><Icon :name="preset.icon || 'layers'" /></span>
           <div class="preset-title">
             <strong>{{ preset.name }}</strong>
-            <span v-if="preset.id === activePresetId" class="current-badge">当前对话</span>
+            <span v-if="preset.id === activePresetId" class="current-badge">本对话使用中</span>
           </div>
         </div>
         <p class="preset-description">{{ preset.description }}</p>
@@ -34,61 +34,63 @@
             :type="preset.id === activePresetId ? 'tertiary' : 'primary'"
             secondary
             :loading="applyingPresetId === preset.id"
-            :disabled="!convStore.activeId || preset.id === activePresetId || applyingPresetId !== ''"
+            :disabled="!convStore.activeId || preset.id === activePresetId || applyingPresetId !== '' || !!switchReason(preset)"
+            :title="switchReason(preset) || '将“' + preset.name + '”应用到当前对话'"
             :aria-label="'将“' + preset.name + '”应用到当前对话'"
             @click="applyPreset(preset)"
-          >{{ preset.id === activePresetId ? '使用中' : '使用此模式' }}</n-button>
+          >{{ preset.id === activePresetId ? '使用中' : '使用此预设' }}</n-button>
+          <p v-if="preset.id !== activePresetId && switchReason(preset)" class="preset-unavailable">{{ switchReason(preset) }}</p>
         </div>
       </article>
     </div>
-    <p v-else class="empty">暂无可用工作模式。</p>
+    <p v-else class="empty">暂无可用能力预设。</p>
   </div>
 </template>
 
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { useMessage } from 'naive-ui'
-import { ConfigService, type PresetDTO } from '@/api'
+import type { PresetDTO } from '@/api'
 import { useConversationStore } from '@/stores/conversation'
+import { useGoalStore } from '@/stores/goal'
+import { usePlanStore } from '@/stores/plan'
+import { usePresetCatalog } from '@/composables/usePresetCatalog'
+import { presetSwitchDisabledReason } from '@/composables/usePresetAvailability'
 import Icon from './Icon.vue'
 
 const message = useMessage()
 const convStore = useConversationStore()
-const presets = ref<PresetDTO[]>([])
-const loading = ref(true)
-const loadError = ref('')
+const goalStore = useGoalStore()
+const planStore = usePlanStore()
+const { presets, selectablePresets, loading, loadError, load } = usePresetCatalog()
 const applyingPresetId = ref('')
 
 const activePresetId = computed(() => {
   const conversation = convStore.activeConversation
   return conversation ? conversation.presetId || 'standard' : ''
 })
-const selectablePresets = computed(() => presets.value
-  .filter((preset) => preset.selectable)
-  .sort((a, b) => a.order - b.order))
+const hasActiveGoal = computed(() => goalStore.goals.some((goal) =>
+  ['active', 'paused', 'blocked', 'awaiting_review'].includes(goal.status)))
+const availability = computed(() => ({
+  activeId: activePresetId.value,
+  hasActivePlan: !!planStore.activePlan,
+  hasActiveGoal: hasActiveGoal.value,
+}))
 const legacyActive = computed(() => presets.value.find((preset) =>
   preset.id === activePresetId.value && !preset.selectable))
 
-async function load() {
-  loading.value = true
-  loadError.value = ''
-  try {
-    presets.value = await ConfigService.ListPresets()
-  } catch (error) {
-    loadError.value = `读取工作模式失败：${error instanceof Error ? error.message : String(error)}`
-  } finally {
-    loading.value = false
-  }
+function switchReason(preset: PresetDTO): string {
+  return presetSwitchDisabledReason(preset, availability.value)
 }
 
 async function applyPreset(preset: PresetDTO) {
-  if (applyingPresetId.value || !convStore.activeId || !preset.selectable || preset.id === activePresetId.value) return
+  const reason = switchReason(preset)
+  if (reason || applyingPresetId.value || !convStore.activeId || !preset.selectable || preset.id === activePresetId.value) return
   applyingPresetId.value = preset.id
   try {
     await convStore.setConversationPreset(preset.id)
-    message.success(`已应用「${preset.name}」`)
   } catch (error) {
-    message.error(`应用工作模式失败：${error instanceof Error ? error.message : String(error)}`)
+    message.error(`应用能力预设失败：${error instanceof Error ? error.message : String(error)}`)
   } finally {
     applyingPresetId.value = ''
   }
@@ -146,7 +148,8 @@ onMounted(load)
   font-size: var(--w-font-size-sm);
   line-height: 1.8;
 }
-.preset-card-actions { display: flex; justify-content: flex-end; margin-top: auto; }
+.preset-card-actions { display: flex; flex-direction: column; align-items: flex-end; gap: var(--w-space-1); margin-top: auto; }
+.preset-unavailable { margin: 0; color: var(--w-color-text-3); font-size: var(--w-font-size-xs); text-align: right; }
 @media (max-width: 720px) {
   .preset-grid { grid-template-columns: 1fr; }
 }

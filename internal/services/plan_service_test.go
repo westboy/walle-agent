@@ -825,3 +825,46 @@ func TestPlanImplementationFinalizeFailureIsObservableAndRecoverable(t *testing.
 	}
 	waitForPlanStatus(t, fixture.service, generated.ID, storage.PlanDone)
 }
+
+func TestPlanServiceRejectsDisabledEntryBeforeCreatingChain(t *testing.T) {
+	model := &planServiceModel{planText: validPlanJSON}
+	fixture := newPlanServiceFixture(t, model)
+	if err := fixture.service.convRepo.SetPreset(context.Background(), fixture.conversation.ID, "chat"); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := fixture.service.GeneratePlan(fixture.conversation.ID, "生成计划", fixture.conversation.ModelID, ""); !errors.Is(err, ErrPlanEntryDisabled) {
+		t.Fatalf("GeneratePlan error = %v, want ErrPlanEntryDisabled", err)
+	}
+	chains, err := fixture.planRepo.ListByConversation(context.Background(), fixture.conversation.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(chains) != 0 || model.callCount() != 0 {
+		t.Fatalf("disabled entry created %d plans and made %d model calls", len(chains), model.callCount())
+	}
+}
+
+func TestPlanServiceRefineRejectsDisabledEntryBeforeTransition(t *testing.T) {
+	model := &planServiceModel{planText: validPlanJSON}
+	fixture := newPlanServiceFixture(t, model)
+	generated, err := fixture.service.GeneratePlan(fixture.conversation.ID, "生成计划", fixture.conversation.ModelID, "standard")
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitForPlanStatus(t, fixture.service, generated.ID, storage.PlanAwaiting)
+	if err := fixture.service.convRepo.SetPreset(context.Background(), fixture.conversation.ID, "chat"); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := fixture.service.RefinePlan(generated.ID, 1, "补充条件", fixture.conversation.ModelID, ""); !errors.Is(err, ErrPlanEntryDisabled) {
+		t.Fatalf("RefinePlan error = %v, want ErrPlanEntryDisabled", err)
+	}
+	current, err := fixture.service.GetPlan(generated.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if current.Status != storage.PlanAwaiting || current.CurrentVersion != 1 || len(current.Versions) != 1 {
+		t.Fatalf("disabled refine changed plan state: %+v", current)
+	}
+}

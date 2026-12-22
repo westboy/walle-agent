@@ -15,8 +15,10 @@ import (
 	"walle-agent/internal/storage"
 )
 
-// MaxCompareModels 对比模式单次并行的模型上限（设计文档 M5 D6：影子会话上限 4 路）。
+// MaxCompareModels 多模型对比单次并行的模型上限（设计文档 M5 D6：影子会话上限 4 路）。
 const MaxCompareModels = 4
+
+var errCompareEntryDisabled = errors.New("当前能力预设不允许多模型对比")
 
 // 对比 DTO：前后端数据结构。
 type (
@@ -131,6 +133,9 @@ func (s *CompareService) StartComparison(ctx context.Context, conversationID, pr
 	preset, err := s.engine.ResolvePreset(ctx, presetID, conv.PresetID)
 	if err != nil {
 		return nil, err
+	}
+	if !preset.AllowsEntry(agent.PresetEntryCompare) {
+		return nil, errCompareEntryDisabled
 	}
 
 	// 保留选中预设的回答风格与规划语义，收紧工具白名单以免并行比较产生副作用。

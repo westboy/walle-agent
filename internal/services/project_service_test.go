@@ -31,6 +31,12 @@ func TestProjectServiceLifecycle(t *testing.T) {
 	if err := service.RenameProject(project.ID, "新名称"); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := service.CreateProjectConversation(project.ID, "p::m", "plan"); err == nil {
+		t.Fatal("project conversation accepted non-selectable plan preset")
+	}
+	if _, err := service.CreateProjectConversation(project.ID, "p::m", "missing-preset"); err == nil {
+		t.Fatal("project conversation accepted unknown preset")
+	}
 	conversation, err := service.CreateProjectConversation(project.ID, "p::m", "standard")
 	if err != nil {
 		t.Fatal(err)

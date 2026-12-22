@@ -52,7 +52,7 @@ export function GetSetting(key: string): $CancellablePromise<string> {
 }
 
 /**
- * ListPresets 返回内嵌运行模式；旧版自定义预设仅作为不可选中的兼容项返回。
+ * ListPresets 返回内嵌能力预设；旧版自定义预设仅作为不可选的兼容项返回。
  */
 export function ListPresets(): $CancellablePromise<$models.PresetDTO[]> {
     return $Call.ByID(2541361440).then(($result: any) => {

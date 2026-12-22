@@ -379,7 +379,7 @@ func (s *ConfigService) notifyChanged() {
 	}
 }
 
-// PresetDTO 返回给前端的运行模式摘要，不暴露工具标识、提示词或执行限制。
+// PresetDTO 返回给前端的能力预设摘要，不暴露工具标识、提示词或执行限制。
 type PresetDTO struct {
 	ID             string   `json:"id"`
 	Name           string   `json:"name"`
@@ -387,12 +387,13 @@ type PresetDTO struct {
 	Icon           string   `json:"icon"`
 	Capabilities   []string `json:"capabilities"`
 	PermissionMode string   `json:"permissionMode"`
+	Entries        []string `json:"entries"`
 	Builtin        bool     `json:"builtin"`
 	Selectable     bool     `json:"selectable"`
 	Order          int      `json:"order"`
 }
 
-// ListPresets 返回内嵌运行模式；旧版自定义预设仅作为不可选中的兼容项返回。
+// ListPresets 返回内嵌能力预设；旧版自定义预设仅作为不可选的兼容项返回。
 func (s *ConfigService) ListPresets() ([]PresetDTO, error) {
 	op, err := beginServiceOperation(s.lifecycle, context.Background())
 	if err != nil {
@@ -425,6 +426,7 @@ func (s *ConfigService) ListPresets() ([]PresetDTO, error) {
 			Description:    "旧版预设，仅用于已有会话兼容",
 			Capabilities:   []string{"旧版"},
 			PermissionMode: legacy[i].PermissionMode,
+			Entries:        nil,
 			Selectable:     false,
 			Order:          1000,
 		})
@@ -440,6 +442,7 @@ func toPresetDTO(preset *agent.Preset) PresetDTO {
 		Icon:           preset.Icon,
 		Capabilities:   append([]string(nil), preset.Capabilities...),
 		PermissionMode: string(preset.PermissionMode),
+		Entries:        append([]string(nil), preset.Entries...),
 		Builtin:        preset.Builtin,
 		Selectable:     preset.Selectable,
 		Order:          preset.Order,

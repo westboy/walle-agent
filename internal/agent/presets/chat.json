@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "id": "chat",
+  "name": "纯对话",
+  "description": "只回复文字，不调用文件、命令、网络或其他工具",
+  "icon": "message",
+  "capabilities": ["文字回答"],
+  "systemPrompt": "你是 walle 的纯对话预设：直接回答用户问题，不调用文件、命令、网络或其他工具，不创建任务。",
+  "modelRef": "",
+  "tools": [],
+  "permissionMode": "strict",
+  "skills": [],
+  "entries": ["compare"],
+  "builtin": true,
+  "selectable": true,
+  "order": 15
+}

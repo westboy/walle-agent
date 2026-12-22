@@ -26,7 +26,7 @@ vi.mock('@/stores/conversation', () => ({ useConversationStore: () => ({}) }))
 const workspace = vi.hoisted(() => ({ state: { composerDraft: '', attachments: [] as DraftAttachment[], pastedTexts: [] as { id: number; text: string }[] } }))
 vi.mock('@/stores/workspace', () => ({ useWorkspaceStore: () => workspace }))
 
-async function renderComposer(status?: string, showStatus = false, pastedTexts: { id: number; text: string }[] = [], planConfirmation?: any, task?: ConversationTaskDTO, resumeAction: 'continue' | 'supplement' = 'continue', setupPinia?: (pinia: Pinia) => void, attachments: DraftAttachment[] = [], goalStarting = false) {
+async function renderComposer(status?: string, showStatus = false, pastedTexts: { id: number; text: string }[] = [], planConfirmation?: any, task?: ConversationTaskDTO, resumeAction: 'continue' | 'supplement' = 'continue', setupPinia?: (pinia: Pinia) => void, attachments: DraftAttachment[] = [], goalStarting = false, activePresetId = 'standard') {
   const activePlan = status ? {
     id: 'p', status, currentVersion: 1, versions: [], runs: [], generationRunId: '',
     revision: 1, createdAt: '', updatedAt: '', conversationId: 'c', projectId: '',
@@ -35,7 +35,7 @@ async function renderComposer(status?: string, showStatus = false, pastedTexts: 
   workspace.state.attachments = attachments
   const app = createSSRApp({
     render: () => h(Composer, {
-      activePlan, planConfirmation, showStatus, sending: false, stopping: false, conversationId: 'c', canSend: true, workspaceBound: true, goalStarting,
+      activePlan, planConfirmation, showStatus, sending: false, stopping: false, conversationId: 'c', canSend: true, workspaceBound: true, goalStarting, activePresetId,
     }, { status: () => h('span', '任务进度') }),
   })
   const pinia = createPinia()
@@ -54,7 +54,7 @@ async function renderComposer(status?: string, showStatus = false, pastedTexts: 
   return renderToString(app)
 }
 
-describe('对比模式标签', () => {
+describe('多模型对比标签', () => {
   it.each([0, 1, 2, 4])('选择 %i 个模型时，计数只在可关闭的模式标签内显示', async count => {
     const mode = actionModes.useComposerActionMode()
     mode.select('compare')
@@ -83,6 +83,19 @@ describe('普通输入提示', () => {
     expect(html).toContain('描述你的任务，或输入 / 使用技能')
     expect(html).toContain('aria-label="添加附件"')
     expect(html).toContain('title="添加与更多操作"')
+  })
+
+  it('标准预设也显示常显能力预设入口', async () => {
+    const html = await renderComposer()
+    expect(html).toContain('title="能力预设 · 标准"')
+    expect(html).toContain('>标准</span>')
+  })
+
+  it('纯对话隐藏审批入口并使用纯对话占位符', async () => {
+    const html = await renderComposer(undefined, false, [], undefined, undefined, 'continue', undefined, [], false, 'chat')
+    expect(html).toContain('title="能力预设 · 纯对话"')
+    expect(html).toContain('placeholder="直接描述你的问题"')
+    expect(html).not.toContain('title="需批准。')
   })
 
   it('目标启动推导时显示明确状态并禁用重复发送', async () => {

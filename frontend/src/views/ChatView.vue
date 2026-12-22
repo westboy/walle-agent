@@ -518,7 +518,7 @@ function rememberComposerModel(conversationId: string | null, modelRef: string):
 watch([activeId, liveRunId, selectedModelRef], ([id, runId, modelRef]) => {
   observability.setScope(id, runId ?? '', modelRef)
 }, { immediate: true })
-// 主会话绑定预设（运行模式）：切换会话时同步给 Composer 的模式选择
+// 主会话绑定能力预设：切换会话时同步给 Composer 的预设选择
 const activePresetId = computed(() => convStore.activeConversation?.presetId ?? '')
 
 watch(activeId, (id, previousId) => {

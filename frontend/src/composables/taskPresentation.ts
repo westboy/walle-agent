@@ -102,7 +102,7 @@ export function taskDescription(task: ConversationTaskDTO): string {
       if (task.recovery.reasonCode === 'workspace_changed') return taskFailureDescription('workspace_changed')
       return '工作区或文件有变化，请重新核对工作区。'
     case 'fix_configuration':
-      if (task.recovery.reasonCode === 'capability_unavailable') return '本轮需要的工具未启用。请检查工作模式或工具权限后继续。'
+      if (task.recovery.reasonCode === 'capability_unavailable') return '本轮需要的工具未启用。请检查能力预设或工具权限后继续。'
       if (task.recovery.reasonCode === 'tool_failed') return '本轮工具准备失败，请检查工具注册、预设或权限配置。'
       return taskFailureDescription(task.recovery.reasonCode)
     case 'bind_workspace':
@@ -212,7 +212,7 @@ export function taskFailureDescription(code: string): string {
     case 'tool_failed': return '工具准备失败，请检查工具注册、预设或权限配置。'
     case 'workspace_changed': return '工作区身份或权限已变化，请重新核对工作区。'
     case 'workspace_unbound': return '当前会话尚未绑定工作区，本地文件与 Shell 能力不可用。'
-    case 'capability_unavailable': return '本轮需要的工具未启用，请检查工作模式或工具权限。'
+    case 'capability_unavailable': return '本轮需要的工具未启用，请检查能力预设或工具权限。'
     case 'write_conflict': return '写入冲突。智能体可读取当前版本并局部重放；无法自动处理时再统一核对。'
     case 'workspace_inspection_failed': return '工作区检查暂时失败，请稍后重试。'
     case 'operation_unknown': return '有操作结果尚未确认，请先核验。'

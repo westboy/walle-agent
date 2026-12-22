@@ -38,7 +38,7 @@ func NewRuntime() *Runtime {
 
 // programDesc 是 run_program 工具的说明（引导模型写同步编排代码）。
 const programDesc = `编写 JavaScript 程序编排多个工具调用，适合"多文件读取→提取→汇总"类任务。
-可用：callTool(name, paramsObject) 同步调用当前运行模式允许的工具，返回其结果字符串。
+可用：callTool(name, paramsObject) 同步调用当前能力预设允许的工具，返回其结果字符串。
 要求：
 - 程序是普通同步 JS（不要用 async/await/Promise）
 - 把最终结果赋值给全局变量 result（字符串或可 JSON 序列化的值）

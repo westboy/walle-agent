@@ -16,7 +16,7 @@ import (
 
 const (
 	unknownToolNotice           = "该工具不在本轮可用列表中，未执行。请仅使用本轮提供的工具，不要重复已完成的操作。"
-	capabilityUnavailableNotice = "该工具已注册但本轮未启用，未执行。请仅使用本轮提供的工具；如需使用，请用户调整工作模式或工具权限后继续。"
+	capabilityUnavailableNotice = "该工具已注册但本轮未启用，未执行。请仅使用本轮提供的工具；如需使用，请用户调整能力预设或工具权限后继续。"
 	workspaceUnboundNotice      = "当前会话未绑定工作区，本地文件与 Shell 工具不可用，未执行。请使用当前可用工具，或请用户绑定工作区后再继续。"
 )
 
@@ -107,7 +107,7 @@ func (e *Engine) buildRunTools(conversationID, assistantMessageID, runID string,
 	invokeTool := func(ctx context.Context, name, args string) (string, error) {
 		guard := allowedTools[name]
 		if guard == nil {
-			return "", fmt.Errorf("当前运行模式未启用工具 %q", name)
+			return "", fmt.Errorf("当前能力预设未启用工具 %q", name)
 		}
 		return guard.InvokableRun(tools.WithoutToolCallProgress(ctx), args)
 	}

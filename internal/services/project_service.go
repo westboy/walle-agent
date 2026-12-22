@@ -112,6 +112,9 @@ func (s *ProjectService) CreateProjectConversation(projectID, modelRef, presetID
 	if presetID == "" {
 		presetID = "standard"
 	}
+	if err := validateSelectablePresetID(presetID); err != nil {
+		return nil, err
+	}
 	conversation := &storage.Conversation{Title: "新对话", ModelID: modelRef, PresetID: presetID}
 	if err := s.manager.CreateProjectConversation(op.Context, projectID, conversation); err != nil {
 		return nil, err

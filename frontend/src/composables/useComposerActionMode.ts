@@ -1,9 +1,9 @@
 import { computed, ref } from 'vue'
 
 const chips = {
-  plan: { key: 'plan', label: '制定计划', exitLabel: '退出计划模式', icon: 'file-text',
+  plan: { key: 'plan', label: '制定计划', exitLabel: '退出计划', icon: 'file-text',
     title: '下一条消息先出计划，确认后实施', placeholder: '你想完成什么？我会先制定计划' },
-  goal: { key: 'goal', label: '目标模式', exitLabel: '退出目标模式', icon: 'target',
+  goal: { key: 'goal', label: '目标', exitLabel: '退出目标', icon: 'target',
     title: '提交后可能立即执行多轮，需要你决定时会提示你', placeholder: '描述目标和完成标准，按 Enter 提交' },
   compare: { key: 'compare', label: '多模型对比', exitLabel: '退出多模型对比', icon: 'columns',
     title: '同时比较多个模型的回答，不调用工具', placeholder: '输入问题，对比所选模型的回答' },

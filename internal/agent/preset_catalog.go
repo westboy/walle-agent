@@ -98,14 +98,24 @@ func validatePresetManifest(preset Preset) error {
 	if strings.TrimSpace(preset.SystemPrompt) == "" {
 		return fmt.Errorf("systemPrompt is required")
 	}
-	if len(preset.Tools) == 0 {
-		return fmt.Errorf("tools must not be empty")
+	if preset.Tools == nil {
+		return fmt.Errorf("tools must not be nil; use an empty array for a tool-free preset")
 	}
 	if err := tools.ValidateApprovalMode(preset.PermissionMode); err != nil {
 		return err
 	}
 	if preset.PermissionMode == "" {
 		return fmt.Errorf("permissionMode is required")
+	}
+	if preset.Builtin && len(preset.Entries) == 0 {
+		return fmt.Errorf("builtin presets require explicit entries")
+	}
+	for _, entry := range preset.Entries {
+		switch entry {
+		case PresetEntryPlan, PresetEntryGoal, PresetEntryCompare:
+		default:
+			return fmt.Errorf("invalid preset entry %q", entry)
+		}
 	}
 	if preset.Selectable && strings.TrimSpace(preset.Description) == "" {
 		return fmt.Errorf("selectable presets require a description")
@@ -117,9 +127,19 @@ func clonePresets(presets []Preset) []Preset {
 	out := make([]Preset, len(presets))
 	for i := range presets {
 		out[i] = presets[i]
-		out[i].Tools = append([]string(nil), presets[i].Tools...)
-		out[i].Skills = append([]string(nil), presets[i].Skills...)
-		out[i].Capabilities = append([]string(nil), presets[i].Capabilities...)
+		out[i].Tools = cloneStrings(presets[i].Tools)
+		out[i].Skills = cloneStrings(presets[i].Skills)
+		out[i].Capabilities = cloneStrings(presets[i].Capabilities)
+		out[i].Entries = cloneStrings(presets[i].Entries)
 	}
+	return out
+}
+
+func cloneStrings(values []string) []string {
+	if values == nil {
+		return nil
+	}
+	out := make([]string, len(values))
+	copy(out, values)
 	return out
 }

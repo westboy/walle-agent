@@ -48,7 +48,7 @@
       <EmptyState v-if="!plugins.length" icon="package" title="暂无插件">
         <p>
           在 <code>~/.walle/plugins/&lt;name&gt;/</code> 放置 plugin.json + 脚本，
-          或切换到「创造」工作模式，让 walle 帮你生成插件。
+          或切换到「创造」能力预设，让 walle 帮你生成插件。
         </p>
       </EmptyState>
     </div>

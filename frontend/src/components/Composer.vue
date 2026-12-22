@@ -116,7 +116,7 @@
               @select="onPlusSelect"
             />
             <ComposerMenu
-              v-if="!compareMode"
+              v-if="!compareMode && !toolFreePreset"
               class="composer-mode-control"
               icon="key"
               :label="approvalLabel"
@@ -141,17 +141,18 @@
             </div>
           </div>
 
-          <button
-            v-if="presetId !== 'standard'"
-            type="button"
-            class="composer-agent"
-            :title="`当前运行模式 · ${agentName}`"
-            :aria-label="`当前运行模式 · ${agentName}，打开运行模式`"
-            @click="openSettings('presets')"
-          >
-            <Icon name="layers" />
-            <span class="agent-name">{{ agentName }}</span>
-          </button>
+          <ComposerMenu
+            v-if="!compareMode"
+            class="composer-mode-control composer-preset-control"
+            icon="layers"
+            :label="agentName"
+            :title="`能力预设 · ${agentName}`"
+            :disabled="!props.conversationId"
+            caret
+            trigger-class="composer-agent"
+            :items="presetItems"
+            @select="onPresetSelect"
+          />
 
           <ModelPicker
             v-if="!compareMode"
@@ -211,6 +212,7 @@
           <template #icon><Icon name="square" /></template>
         </n-button>
 
+        <span v-if="presetError" class="composer-hint full-access-error" role="alert">{{ presetError }}</span>
         <span v-if="taskError || taskTargetStale" class="composer-hint full-access-error" role="alert">
           {{ taskError || '任务状态已更新，刷新后再继续。' }}
         </span>
@@ -224,7 +226,7 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
-import { ChatService, ConfigService, SkillService, type ConversationTaskDTO, type PlanDTO, type PresetDTO } from '@/api'
+import { ChatService, SkillService, type ConversationTaskDTO, type PlanDTO, type PresetDTO } from '@/api'
 import { acceptAttachments, attachmentIssue, fileBytes, pastedMessageContent, pastedTextStats, receiveFiles, stageFile, type DraftAttachment, type PastedText } from '@/composables/attachments'
 import { useConfigStore } from '@/stores/config'
 import { useConversationStore } from '@/stores/conversation'
@@ -233,6 +235,8 @@ import { useFullAccessStore } from '@/stores/fullAccess'
 import { useWorkspaceStore } from '@/stores/workspace'
 import { approvalModeDescription, approvalModeLabel } from '@/composables/approvalLabels'
 import { useComposerActionMode } from '@/composables/useComposerActionMode'
+import { presetAllowsEntry, presetEntryDisabledReason, presetSwitchDisabledReason } from '@/composables/usePresetAvailability'
+import { usePresetCatalog } from '@/composables/usePresetCatalog'
 import { useSettingsDialog } from '@/composables/useSettingsDialog'
 import { planNeedsAnswers } from '@/composables/planReview'
 import { planStatusPresentation, type PlanConfirmationState } from '@/composables/planPresentation'
@@ -318,13 +322,45 @@ const modelRef = ref(props.activeModelRef || configStore.defaultModelRef)
 const reasoningEffort = ref('')
 
 const presetId = computed(() => props.activePresetId || 'standard')
-const presets = ref<PresetDTO[]>([])
-const selectedPreset = computed(() => presets.value.find((preset) => preset.id === presetId.value))
+const { selectablePresets, find: findPreset, load: loadPresets } = usePresetCatalog()
+const selectedPreset = computed(() => findPreset(presetId.value))
+const entryPreset = computed<PresetDTO | undefined>(() => {
+  if (selectedPreset.value) return selectedPreset.value
+  if (presetId.value === 'chat' || presetId.value === 'plan') {
+    return { id: presetId.value, entries: ['compare'] } as PresetDTO
+  }
+  return undefined
+})
+const toolFreePreset = computed(() => presetId.value === 'chat' || selectedPreset.value?.id === 'chat')
 const agentName = computed(() => {
   if (presetId.value === 'plan') return '只读分析（旧版）'
   if (presetId.value === 'auto') return '自动（旧版）'
-  return selectedPreset.value?.name || (presetId.value === 'standard' ? '标准' : '运行模式')
+  if (presetId.value === 'chat') return '纯对话'
+  return selectedPreset.value?.name || (presetId.value === 'standard' ? '标准' : '能力预设')
 })
+const applyingPresetId = ref('')
+const presetError = ref('')
+const hasActivePlan = computed(() => !!props.activePlan && !['done', 'cancelled'].includes(props.activePlan.status))
+const presetItems = computed<ComposerMenuItem[]>(() => selectablePresets.value.map((preset) => ({
+  key: preset.id,
+  icon: preset.icon || 'layers',
+  label: preset.name,
+  desc: presetSwitchDisabledReason(preset, {
+    activeId: presetId.value,
+    sending: props.sending,
+    goalStarting: props.goalStarting,
+    hasActivePlan: hasActivePlan.value,
+    hasActiveGoal: props.goalPresent,
+  }) || preset.description,
+  active: preset.id === presetId.value,
+  disabled: preset.id !== presetId.value && !!presetSwitchDisabledReason(preset, {
+    activeId: presetId.value,
+    sending: props.sending,
+    goalStarting: props.goalStarting,
+    hasActivePlan: hasActivePlan.value,
+    hasActiveGoal: props.goalPresent,
+  }),
+})))
 
 const approvalMode = computed(() => props.approvalMode ?? '')
 const inheritedApprovalMode = computed(() => {
@@ -409,7 +445,7 @@ const taskSubmitLabel = computed(() => {
 const taskSubmitTitle = computed(() => `${taskSubmitLabel.value}（Enter）`)
 const fullAccessEligible = computed(() =>
   fullAccessStore.available && !!props.conversationId && !props.activePlan &&
-  !actionModeChip.value && presetId.value !== 'plan',
+  !actionModeChip.value && !toolFreePreset && presetId.value !== 'plan',
 )
 const inputDisabled = computed(() => !props.canSend || planLocked.value || props.goalStarting)
 const placeholder = computed(() => {
@@ -422,6 +458,7 @@ const placeholder = computed(() => {
   if (actionModeChip.value) return actionModeChip.value.placeholder
   if (files.value.length) return '直接发送附件，或补充你的问题'
   if (pastedTexts.value.length) return '补充你的问题，或直接发送长文本'
+  if (toolFreePreset.value) return '直接描述你的问题'
   return '描述你的任务，或输入 / 使用技能'
 })
 watch([() => props.conversationId, () => workspaceStore.stateKey], () => {
@@ -554,7 +591,7 @@ const slashQuery = ref('')
 const slashSkills = ref<{ name: string; description: string }[]>([])
 
 watch(text, (v) => {
-  if (v.startsWith('/') && !v.includes(' ')) {
+  if (!toolFreePreset.value && v.startsWith('/') && !v.includes(' ')) {
     slashQuery.value = v.slice(1)
     if (slashSkills.value.length === 0) {
       SkillService.ListSkills()
@@ -582,43 +619,57 @@ function pickSlashSkill(name: string) {
 
 // 「+」快捷菜单：添加本轮材料、发起动作与打开工作区。
 // 轨迹、产物属查看面板，不放此处——移入 ChatView 页头图标按钮
+const planDisabledReason = computed(() => {
+  if (compareMode.value) return '退出多模型对比后可制定计划'
+  if (props.activePlan) return '请在计划卡中补充要求或确认实施'
+  return presetEntryDisabledReason(entryPreset.value, 'plan')
+})
+
 const goalDisabledReason = computed(() => {
   if (compareMode.value) return '退出多模型对比后可设定目标'
   if (refineTarget.value || props.activePlan) return '请先完成或取消当前计划'
-  if (presetId.value === 'plan') return '当前运行模式为只读分析，无法启动目标'
+  const entryReason = presetEntryDisabledReason(entryPreset.value, 'goal')
+  if (entryReason) return entryReason
   if (props.goalPresent) return '请先完成或终止当前目标'
   if (!modelRef.value) return '请先选择模型'
   return ''
 })
 
+const compareDisabledReason = computed(() => {
+  if (planAction.value || goalAction.value) return '请先退出当前任务入口'
+  if (refineTarget.value || props.activePlan) return '请先完成或取消当前计划'
+  return presetEntryDisabledReason(entryPreset.value, 'compare')
+})
+
 const plusItems = computed<ComposerMenuItem[]>(() => [
-  { key: 'attach', icon: 'file-image', label: '添加附件', desc: '支持 PNG、JPEG、WebP、TXT 和 Markdown，最多 4 个',
+  { key: 'attach', section: '本轮材料', icon: 'file-image', label: '添加附件', desc: '支持 PNG、JPEG、WebP、TXT 和 Markdown，最多 4 个',
     disabled: props.sending || inputDisabled.value || !fileMode.value || files.value.length >= 4 },
   {
     key: 'plan',
+    section: '任务入口',
     icon: 'file-text',
     label: '制定计划',
     desc: props.activePlan
       ? '请在计划卡中补充要求或确认实施'
-      : presetId.value === 'plan'
-        ? '请先切换到可写入的运行模式'
-        : !props.workspaceBound
-          ? '选择工作目录'
-          : '先生成只读计划，等你确认后再实施',
+      : planDisabledReason.value || (!props.workspaceBound
+        ? '选择工作目录'
+        : '先生成只读计划，等你确认后再实施'),
     active: planAction.value,
-    disabled: !!props.activePlan || compareMode.value || presetId.value === 'plan',
+    disabled: !!planDisabledReason.value,
   },
   {
     key: 'goal',
+    section: '任务入口',
     icon: 'target',
-    label: '目标模式',
+    label: '设定目标',
     desc: goalDisabledReason.value || '提交后可能立即执行多轮，需要你决定时会提示你',
     active: goalAction.value,
     disabled: !!goalDisabledReason.value,
   },
-  { key: 'compare', icon: 'columns', label: '多模型对比', desc: '同时向所选模型提问，不调用工具', active: compareMode.value, disabled: planAction.value || goalAction.value || !!refineTarget.value || !!props.activePlan },
+  { key: 'compare', section: '任务入口', icon: 'columns', label: '多模型对比', desc: compareDisabledReason.value || '同时向所选模型提问，不调用工具', active: compareMode.value, disabled: !!compareDisabledReason.value },
   ...(props.showWorkspaceAction ? [{
     key: 'workspace',
+    section: '工作区',
     icon: 'columns',
     label: '工作区',
     desc: workspaceStore.open ? '收起右侧工作区' : '打开右侧工作区',
@@ -654,7 +705,7 @@ function onPlusSelect(key: string) {
   if (key === 'attach') {
     fileInput.value?.click()
   } else if (key === 'plan') {
-    if (props.activePlan || compareMode.value || presetId.value === 'plan') return
+    if (planDisabledReason.value) return
     if (!props.workspaceBound) {
       emit('choose-workspace')
       return
@@ -671,12 +722,42 @@ function onPlusSelect(key: string) {
   } else if (key === 'compare') {
     if (compareMode.value) clearActionMode()
     else {
+      if (compareDisabledReason.value) return
       continuation.clearTarget()
       selectActionMode('compare', selectedModel.value?.ref)
     }
     nextTick(() => inputRef.value?.focus())
   } else if (key === 'workspace') {
     workspaceStore.toggle()
+  }
+}
+
+async function onPresetSelect(id: string): Promise<void> {
+  const preset = findPreset(id)
+  if (!preset || applyingPresetId.value || id === presetId.value) return
+  const reason = presetSwitchDisabledReason(preset, {
+    activeId: presetId.value,
+    sending: props.sending,
+    goalStarting: props.goalStarting,
+    hasActivePlan: hasActivePlan.value,
+    hasActiveGoal: props.goalPresent,
+  })
+  if (reason) {
+    presetError.value = reason
+    return
+  }
+  applyingPresetId.value = id
+  presetError.value = ''
+  try {
+    await conversationStore.setConversationPreset(id)
+    // 当前预设已在入口标签显示，成功切换不再追加重复提示。
+    if (planAction.value && !presetAllowsEntry(preset, 'plan')) clearActionMode()
+    else if (goalAction.value && !presetAllowsEntry(preset, 'goal')) clearActionMode()
+    if (preset.id === 'chat') clearFullAccessChoice()
+  } catch (error) {
+    presetError.value = error instanceof Error ? error.message : String(error)
+  } finally {
+    applyingPresetId.value = ''
   }
 }
 
@@ -953,16 +1034,14 @@ function onCancel() {
   emit('cancel')
 }
 
-watch(presetId, async (_, _previous, onCleanup) => {
-  let current = true
-  onCleanup(() => { current = false })
-  try {
-    const list = await ConfigService.ListPresets()
-    if (current) presets.value = list
-  } catch {
-    // 保留当前运行模式，设置页仍可复核。
-  }
-}, { immediate: true })
+watch([presetId, entryPreset], ([, preset]) => {
+  if (!preset || compareMode.value) return
+  if (planAction.value && !presetAllowsEntry(preset, 'plan')) clearActionMode()
+  else if (goalAction.value && !presetAllowsEntry(preset, 'goal')) clearActionMode()
+  if (preset.id === 'chat') clearFullAccessChoice()
+})
+
+void loadPresets()
 </script>
 
 <style scoped>

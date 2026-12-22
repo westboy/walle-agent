@@ -681,3 +681,18 @@ func TestFullAccessSessionCannotCrossConversation(t *testing.T) {
 		t.Fatalf("cross-conversation attempt created work: runs=%+v requests=%d err=%v", runs, requests.Load(), err)
 	}
 }
+
+func TestFullAccessRejectsToolFreePreset(t *testing.T) {
+	fixture := newFullAccessFixture(t, sendMockFullAccessReply)
+	if err := EnableDesktopFullAccess(fixture.chat, func(context.Context, FullAccessPreviewDTO, string) bool { return true }); err != nil {
+		t.Fatal(err)
+	}
+	if err := fixture.chat.convRepo.SetPreset(context.Background(), fixture.input.ConversationID, "chat"); err != nil {
+		t.Fatal(err)
+	}
+	input := fixture.input
+	input.PresetID = "chat"
+	if _, err := fixture.chat.PrepareFullAccess(input); err == nil || !strings.Contains(err.Error(), "没有启用可授权的内置工具") {
+		t.Fatalf("PrepareFullAccess error = %v, want tool-free rejection", err)
+	}
+}

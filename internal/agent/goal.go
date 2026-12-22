@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -57,8 +58,8 @@ func DefaultGoalBudget() GoalBudget {
 	return GoalBudget{}
 }
 
-// errGoalInPlanMode 目标模式与只读计划预设互斥。
-var errGoalInPlanMode = errors.New("计划模式为只读，不能启动目标；请先切换到标准或自动模式")
+// errGoalEntryDisabled 当前能力预设不允许发起目标。
+var errGoalEntryDisabled = errors.New("当前能力预设不允许设定目标")
 
 // GoalProgress 是 goal_progress 事件的负载。
 type GoalProgress struct {
@@ -138,6 +139,15 @@ func (g *GoalEngine) Start(ctx context.Context, conversationID, objective, crite
 func (g *GoalEngine) StartWithOptions(ctx context.Context, conversationID, objective, criterion string, budget GoalBudget, options GoalOptions) (*storage.Goal, error) {
 	if strings.TrimSpace(objective) == "" {
 		return nil, fmt.Errorf("目标不能为空")
+	}
+	var releaseConfig func()
+	if options.RequestID == "" {
+		locked, lockErr := g.engine.LockConversationConfig(ctx, conversationID)
+		if lockErr != nil {
+			return nil, lockErr
+		}
+		releaseConfig = locked
+		defer releaseConfig()
 	}
 	execution, err := g.resolveExecution(ctx, conversationID, options)
 	if err != nil {
@@ -225,6 +235,21 @@ func (g *GoalEngine) StartWithOptions(ctx context.Context, conversationID, objec
 	set := storage.GoalCriterionSet{
 		Revision: 1, Source: planned.Source, ConfirmedByUser: planned.Source == "user", Items: planned.Items,
 	}
+	releaseConfig, err = g.engine.LockConversationConfig(ctx, conversationID)
+	if err != nil {
+		return nil, err
+	}
+	defer releaseConfig()
+	currentExecution, err := g.resolveExecution(ctx, conversationID, options)
+	if err != nil {
+		return nil, err
+	}
+	if currentExecution.PresetID != execution.PresetID || currentExecution.ModelRef != execution.ModelRef ||
+		currentExecution.PermissionMode != execution.PermissionMode || !bytes.Equal(currentExecution.ToolsJSON, execution.ToolsJSON) ||
+		currentExecution.EndpointID != execution.EndpointID {
+		return nil, fmt.Errorf("目标创建期间能力预设已变化，请重试")
+	}
+	execution = currentExecution
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if err := g.ensureNoUnfinishedGoal(ctx, conversationID); err != nil {
@@ -282,8 +307,8 @@ func (g *GoalEngine) resolveExecution(ctx context.Context, conversationID string
 	if err != nil {
 		return goalExecution{}, err
 	}
-	if preset.ID == "plan" {
-		return goalExecution{}, errGoalInPlanMode
+	if !preset.AllowsEntry(PresetEntryGoal) {
+		return goalExecution{}, errGoalEntryDisabled
 	}
 	preset, err = presetWithApprovalMode(preset, options.ApprovalMode)
 	if err != nil {

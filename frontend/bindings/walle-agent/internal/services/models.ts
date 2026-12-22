@@ -3206,7 +3206,7 @@ export class PluginDTO {
 }
 
 /**
- * PresetDTO 返回给前端的运行模式摘要，不暴露工具标识、提示词或执行限制。
+ * PresetDTO 返回给前端的能力预设摘要，不暴露工具标识、提示词或执行限制。
  */
 export class PresetDTO {
     "id": string;
@@ -3215,6 +3215,7 @@ export class PresetDTO {
     "icon": string;
     "capabilities": string[];
     "permissionMode": string;
+    "entries": string[];
     "builtin": boolean;
     "selectable": boolean;
     "order": number;
@@ -3239,6 +3240,9 @@ export class PresetDTO {
         if (!("permissionMode" in $$source)) {
             this["permissionMode"] = "";
         }
+        if (!("entries" in $$source)) {
+            this["entries"] = [];
+        }
         if (!("builtin" in $$source)) {
             this["builtin"] = false;
         }
@@ -3257,9 +3261,13 @@ export class PresetDTO {
      */
     static createFrom($$source: any = {}): PresetDTO {
         const $$createField4_0 = $$createType3;
+        const $$createField6_0 = $$createType3;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("capabilities" in $$parsedSource) {
             $$parsedSource["capabilities"] = $$createField4_0($$parsedSource["capabilities"]);
+        }
+        if ("entries" in $$parsedSource) {
+            $$parsedSource["entries"] = $$createField6_0($$parsedSource["entries"]);
         }
         return new PresetDTO($$parsedSource as Partial<PresetDTO>);
     }

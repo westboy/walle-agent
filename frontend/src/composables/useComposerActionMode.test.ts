@@ -21,7 +21,7 @@ describe('composer action mode', () => {
     mode?.select('plan')
     mode?.select('goal')
 
-    expect(mode?.chip.value).toMatchObject({ key: 'goal', label: '目标模式', icon: 'target', placeholder: '描述目标和完成标准，按 Enter 提交' })
+    expect(mode?.chip.value).toMatchObject({ key: 'goal', label: '目标', icon: 'target', placeholder: '描述目标和完成标准，按 Enter 提交' })
     expect(mode?.planAction.value).toBe(false)
     expect(mode?.goalAction.value).toBe(true)
   })

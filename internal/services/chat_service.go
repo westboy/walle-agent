@@ -97,6 +97,7 @@ type ChatService struct {
 	msgRepo       *storage.MessageRepo
 	resolver      *workspace.Resolver
 	planRepo      *storage.PlanRepo
+	goalRepo      *storage.GoalRepo
 	lifecycle     *lifecycle.Manager
 	fullAccess    *fullAccessState
 	taskRepo      *storage.ConversationTaskRepo
@@ -111,6 +112,13 @@ type ChatService struct {
 func ConfigureDesktopChatRunner(chat *ChatService, runner *agent.DesktopChatRunner) {
 	if chat != nil {
 		chat.desktopRunner = runner
+	}
+}
+
+// ConfigureChatGoalGuard 注入目标存储，供预设切换守卫复核未结束目标。
+func ConfigureChatGoalGuard(chat *ChatService, goalRepo *storage.GoalRepo) {
+	if chat != nil {
+		chat.goalRepo = goalRepo
 	}
 }
 
@@ -130,6 +138,16 @@ func NewChatServiceWithPlanGuard(engine *agent.Engine, convRepo *storage.Convers
 		service.lifecycle = managers[0]
 	}
 	return service
+}
+
+var errPresetNotSelectable = errors.New("该预设不可直接选择，请从能力预设列表选择")
+
+func validateSelectablePresetID(presetID string) error {
+	preset, ok := agent.FindBuiltinPreset(presetID)
+	if !ok || !preset.Selectable {
+		return errPresetNotSelectable
+	}
+	return nil
 }
 
 // ActivePlanError 表示普通发送被会话内未结束计划阻止。
@@ -278,6 +296,9 @@ func (s *ChatService) CreateConversation(modelRef, presetID string) (*Conversati
 	if presetID == "" {
 		presetID = "standard"
 	}
+	if err := validateSelectablePresetID(presetID); err != nil {
+		return nil, err
+	}
 	c := &storage.Conversation{
 		Title:         "新对话",
 		ModelID:       modelRef,
@@ -315,21 +336,37 @@ func (s *ChatService) RenameConversation(id, title string) error {
 	return s.convRepo.Rename(op.Context, id, title)
 }
 
-// SetConversationPreset 保存会话默认执行预设，单次审批选择仍只作用于 Run。
+// SetConversationPreset 保存会话默认能力预设，单次审批选择仍只作用于 Run。
 func (s *ChatService) SetConversationPreset(conversationID, presetID string) error {
 	if strings.TrimSpace(presetID) == "" {
-		return errors.New("请选择对话的执行预设")
+		return errors.New("请选择对话的能力预设")
+	}
+	if err := validateSelectablePresetID(presetID); err != nil {
+		return err
 	}
 	op, err := beginServiceOperation(s.lifecycle, context.Background())
 	if err != nil {
 		return err
 	}
 	defer op.Done()
-	preset, err := s.engine.ResolvePreset(op.Context, presetID, "")
+	releaseConfig, err := s.engine.LockConversationConfig(op.Context, conversationID)
 	if err != nil {
 		return err
 	}
-	return s.convRepo.SetPreset(op.Context, conversationID, preset.ID)
+	defer releaseConfig()
+	if _, err := s.convRepo.Get(op.Context, conversationID); err != nil {
+		return err
+	}
+	if s.engine.IsBusy(conversationID) {
+		return errors.New("本轮执行结束后再切换能力预设")
+	}
+	if err := s.requireNoActivePlan(op.Context, conversationID); err != nil {
+		return err
+	}
+	if err := s.requireNoUnfinishedGoal(op.Context, conversationID); err != nil {
+		return err
+	}
+	return s.convRepo.SetPreset(op.Context, conversationID, presetID)
 }
 
 // SetConversationPinned 置顶/取消置顶。
@@ -486,6 +523,23 @@ func (s *ChatService) requireNoActivePlan(ctx context.Context, conversationID st
 		return nil
 	}
 	return err
+}
+
+func (s *ChatService) requireNoUnfinishedGoal(ctx context.Context, conversationID string) error {
+	if s.goalRepo == nil {
+		return nil
+	}
+	goals, err := s.goalRepo.ListByConversation(ctx, conversationID)
+	if err != nil {
+		return err
+	}
+	for _, goal := range goals {
+		switch goal.Status {
+		case storage.GoalActive, storage.GoalPaused, storage.GoalBlocked, storage.GoalAwaitingReview:
+			return errors.New("请先完成或终止当前目标")
+		}
+	}
+	return nil
 }
 
 // ResolveApproval 前端提交工具审批决策（T6 审批流入口）。

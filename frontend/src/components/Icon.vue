@@ -44,6 +44,7 @@ function circleData(value: IconCircle): [number, number, number] {
 const PATHS: Record<string, (IconPath | IconCircle)[]> = {
   plus: ['M12 5v14', 'M5 12h14'],
   chat: ['M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z', 'M8 9h8', 'M8 13h5'],
+  message: ['M4 4h16v12H8l-4 4z', 'M8 8h8', 'M8 12h5'],
   'chat-plus': ['M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z', 'M12 7v6', 'M9 10h6'],
   target: [{ circle: [12, 12, 9] }, { circle: [12, 12, 5] }, { circle: [12, 12, 1] }],
   zap: ['M13 2L3 14h9l-1 8 10-12h-9l1-8z'],

@@ -75,8 +75,8 @@
         <n-form-item label="目标对话">
           <n-select v-model:value="form.conversationId" :options="conversationOptions" placeholder="选择对话" />
         </n-form-item>
-        <n-form-item label="工作模式">
-          <n-select v-model:value="form.presetId" :options="presetOptions" placeholder="选择工作模式" />
+        <n-form-item label="能力预设">
+          <n-select v-model:value="form.presetId" :options="presetOptions" placeholder="选择能力预设" />
         </n-form-item>
         <n-form-item label="类型">
           <div class="type-field">

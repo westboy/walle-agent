@@ -23,8 +23,9 @@ import (
 )
 
 var (
-	ErrPlanConflict = errors.New("plan version or status conflict")
-	ErrPlanActive   = errors.New("conversation already has an active plan")
+	ErrPlanConflict      = errors.New("plan version or status conflict")
+	ErrPlanActive        = errors.New("conversation already has an active plan")
+	ErrPlanEntryDisabled = errors.New("当前能力预设不允许制定计划")
 )
 
 // PlanDTO 是计划卡与恢复查询使用的持久状态。
@@ -120,6 +121,16 @@ func (s *PlanService) generatePlan(conversationID, content, modelRef, presetID s
 			op.Done()
 		}
 	}()
+	releaseConfig, err := s.engine.LockConversationConfig(op.Context, conversationID)
+	if err != nil {
+		return nil, err
+	}
+	configLocked := true
+	defer func() {
+		if configLocked {
+			releaseConfig()
+		}
+	}()
 	conversation, effective, err := s.planWorkspace(op.Context, conversationID)
 	if err != nil {
 		return nil, err
@@ -137,6 +148,8 @@ func (s *PlanService) generatePlan(conversationID, content, modelRef, presetID s
 	if err := s.planRepo.Create(op.Context, chain); err != nil {
 		return nil, err
 	}
+	releaseConfig()
+	configLocked = false
 	started, err = s.startGeneration(op, chain, 0, storage.PlanDraft, content, modelRef, config, effective)
 	if err != nil {
 		return nil, err
@@ -180,6 +193,16 @@ func (s *PlanService) refinePlan(planID string, expectedVersion int, content, mo
 	if err != nil {
 		return nil, err
 	}
+	releaseConfig, err := s.engine.LockConversationConfig(op.Context, chain.ConversationID)
+	if err != nil {
+		return nil, err
+	}
+	configLocked := true
+	defer func() {
+		if configLocked {
+			releaseConfig()
+		}
+	}()
 	if chain.CurrentVersion != expectedVersion {
 		return nil, ErrPlanConflict
 	}
@@ -210,6 +233,8 @@ func (s *PlanService) refinePlan(planID string, expectedVersion int, content, mo
 	if err := s.transition(op.Context, planID, chain.Status, storage.PlanRefining, expectedVersion, ""); err != nil {
 		return nil, err
 	}
+	releaseConfig()
+	configLocked = false
 	started, err = s.startGeneration(op, chain, expectedVersion, storage.PlanRefining, content, modelRef, config, effective)
 	if err != nil {
 		return nil, err
@@ -831,6 +856,9 @@ func (s *PlanService) configSnapshot(ctx context.Context, conversation *storage.
 	preset, err := s.engine.ResolvePreset(ctx, presetID, conversation.PresetID)
 	if err != nil {
 		return nil, err
+	}
+	if !preset.AllowsEntry(agent.PresetEntryPlan) {
+		return nil, ErrPlanEntryDisabled
 	}
 	providerID, modelID, err := agent.ParseModelRef(modelRef)
 	if err != nil {
