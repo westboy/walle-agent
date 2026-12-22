@@ -21,6 +21,12 @@ func WithWorkspaceObserver(ctx context.Context, observer WorkspaceObserver) cont
 	return context.WithValue(ctx, workspaceObserverKey{}, observer)
 }
 
+// HasWorkspaceObserver 判断当前调用是否需要把实际读取交给规划基线观察者。
+func HasWorkspaceObserver(ctx context.Context) bool {
+	observer, _ := ctx.Value(workspaceObserverKey{}).(WorkspaceObserver)
+	return observer != nil
+}
+
 // ObserveWorkspaceFile 将读取到的同一份数据（或不存在状态）交给观察者。
 func ObserveWorkspaceFile(ctx context.Context, relative string, data []byte, readErr error) error {
 	observer, _ := ctx.Value(workspaceObserverKey{}).(WorkspaceObserver)

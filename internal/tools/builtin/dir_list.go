@@ -50,6 +50,15 @@ func NewDirList(workspace string) (tool.InvokableTool, error) {
 		if depth > 5 {
 			depth = 5
 		}
+		if canUseExternalSearch(ctx, target) {
+			if executable := resolveSearchExecutable("WALLE_FD_PATH", "fd", "fd.exe", "fdfind", "fdfind.exe"); executable != "" {
+				if output, handled, err := runFDList(ctx, executable, target, depth); handled {
+					return output, err
+				} else if err != nil {
+					return "", err
+				}
+			}
+		}
 
 		var sb strings.Builder
 		base := filepath.Base(filepath.Join(target.Root.Name(), target.Relative))

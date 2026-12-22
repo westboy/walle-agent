@@ -85,6 +85,8 @@ bash scripts/build.sh                     # 交叉编译 GUI 和 CLI
 
 [构建脚本](scripts/build.sh) 为 Windows amd64、macOS amd64/arm64、Linux amd64 分别生成 GUI 和 CLI，共 8 个二进制文件。安装包、签名、公证和自动发布仍待接入。
 
+构建脚本默认按便携包分发：下载并校验固定版本的 ripgrep 与 fd，将它们放到 `bin/search-tools/<os>-<arch>/`；`grep` 和 `dir_list` 会自动发现并优先使用它们，并在不可用时回退到内置实现。后续安装包可使用 `WALLE_PACKAGE_MODE=installer`，默认不携带旁路工具，改由安装器声明系统依赖；需要离线携带时设置 `WALLE_BUNDLE_SEARCH_TOOLS=1`，工具会按平台资源布局放置。详见 [rg / fd 集成与分发](docs/search-tools.md)。
+
 Windows 的 GUI 构建会自动链接对应架构的 `walle_gui_windows_*.syso`。更新 [应用图标](internal/app/appicon.png) 后，在 PowerShell 中用与 `go.mod` 对应的 `wails3` 版本运行 `./scripts/generate-windows-icon.ps1`，并随图标提交重新生成的资源。
 
 **运行**
@@ -151,6 +153,7 @@ walle-agent/
 ├── .rule/                      # 工程规则
 ├── docs/                       # 设计文档
 └── scripts/build.sh            # 三平台打包
+    └── fetch-search-tools.sh   # 下载并校验 rg/fd 旁路工具
 ```
 
 ---

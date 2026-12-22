@@ -41,6 +41,18 @@ func NewGrep(workspace string) (tool.InvokableTool, error) {
 		}
 
 		defer target.Close()
+		if info, err := target.Root.Stat(target.Relative); err == nil && !info.IsDir() && info.Size() > maxGrepFileBytes {
+			return "（无匹配）", nil
+		}
+		if canUseExternalSearch(ctx, target) {
+			if executable := resolveSearchExecutable("WALLE_RG_PATH", "rg", "rg.exe"); executable != "" {
+				if output, handled, err := runRipgrep(ctx, executable, target, in.Pattern, in.Glob); handled {
+					return output, err
+				} else if err != nil {
+					return "", err
+				}
+			}
+		}
 		workspaceFS := tools.ObserveWorkspaceFS(ctx, target.Root.FS())
 		readFile := func(path string) ([]byte, error) {
 			if target.IsFullAccess() {
