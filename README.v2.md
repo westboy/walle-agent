@@ -251,7 +251,7 @@ wails3 generate bindings -ts -d frontend/bindings ./...
 2. 打开 **设置 → 日志与诊断 → 打开日志目录**。
 3. 使用完整 `run_id` 搜索 `walle.log` 或解压后的历史归档。
 
-默认日志目录为 `~/.walle/logs/`；设置 `WALLE_DATA_DIR` 后使用该目录下的 `logs/`。默认记录 INFO 及以上级别，可通过 `WALLE_LOG_LEVEL=debug` 排查启动问题；`WALLE_LOG_FILE=0` 可关闭文件输出。需要机器采集时设置 `WALLE_LOG_FORMAT=json`。
+默认日志目录为 `~/.walle/logs/`；设置 `WALLE_DATA_DIR` 后使用该目录下的 `logs/`。默认记录 DEBUG 及以上级别，可通过 `WALLE_LOG_LEVEL=info` 降低日志量；`WALLE_LOG_FILE=0` 可关闭文件输出。需要机器采集时设置 `WALLE_LOG_FORMAT=json`。
 
 详见[应用日志与执行故障诊断](docs/logging-design.md)。
 

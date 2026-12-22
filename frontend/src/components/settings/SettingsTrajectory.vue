@@ -20,7 +20,7 @@
         <div class="list-row log-level-row">
           <div class="list-row-main">
             <div id="log-level-label" class="list-row-title">应用日志级别</div>
-            <div id="log-level-info" class="list-row-sub">即时生效，仅限本次运行。排查问题时可选 DEBUG。</div>
+            <div id="log-level-info" class="list-row-sub">默认 DEBUG，即时生效，仅限本次运行。可降低级别减少日志量。</div>
             <div v-if="error" class="level-error" role="alert">{{ error }}</div>
           </div>
           <n-button v-if="!level && error" size="small" @click="load">重试</n-button>

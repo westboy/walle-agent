@@ -60,6 +60,21 @@ func TestDiagnosticErrorTextRedactsProviderPayload(t *testing.T) {
 	}
 }
 
+func TestDiagnosticErrorTextRedactsRelativePathsAndToolOutput(t *testing.T) {
+	err := errors.New(`read frontend/src/private.go failed: stdout="private-output" stderr='private-error'`)
+	got := DiagnosticErrorText(err)
+	for _, unwanted := range []string{"frontend/src/private.go", "private-output", "private-error"} {
+		if strings.Contains(got, unwanted) {
+			t.Fatalf("sensitive value %q leaked: %q", unwanted, got)
+		}
+	}
+	for _, want := range []string{"[path]", "[redacted]"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("missing redaction marker %q: %q", want, got)
+		}
+	}
+}
+
 func TestDiagnosticErrorTextRedactsCommandsAndSQL(t *testing.T) {
 	for _, tc := range []struct {
 		name string

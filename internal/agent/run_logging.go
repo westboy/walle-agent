@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
+	"os"
 	"runtime"
 	"strings"
 	"time"
@@ -50,7 +52,7 @@ func (e *Engine) logPrepareFailure(err error, runID string) {
 }
 
 // 每轮独立构造，不在异步回调中从“当前会话”反查身份。
-// 完全访问只保留最小终态；下游拿到的 detail 不具备记录能力。
+// 完全访问终态保留脱敏诊断；下游 detail 不具备记录能力，避免组件和工具明细旁路。
 type runLog struct {
 	terminal, detail *zap.Logger
 	started          time.Time
@@ -136,28 +138,24 @@ func (r runLog) finish(event, phase, at string, result RunResult, cause error, e
 	if phase != "" {
 		fields = append(fields, zap.String("failure_phase", phase))
 	}
-	if !r.restricted && cause != nil {
+	if cause != nil {
 		fields = append(fields, zap.String("observed_at", at))
 		fields = append(fields, diagnosticFields(cause)...)
-		fields = append(fields, extra...)
 		if level == zap.ErrorLevel {
 			fields = append(fields, zap.String("stack_kind", "observer"), zap.Strings("stack", observationStackForError(cause)))
 		}
 	}
+	fields = append(fields, extra...)
 	entry.Write(fields...)
 }
 
-// 记录清理后的根因文本、错误链和确定数值；错误对象仍保留给业务分类使用。
-func diagnosticFields(err error) []zap.Field {
-	fields := []zap.Field{zap.String("error_type", fmt.Sprintf("%T", err))}
-	if text := storage.DiagnosticErrorText(err); text != "" {
-		fields = append(fields, zap.String("error", text))
-	}
-	var syntax *json.SyntaxError
+// diagnosticKinds 分离外层执行停因与底层根因，避免工具批次包装遮住网络、文件或数据库异常。
+func diagnosticKinds(err error) (kind, rootKind string) {
+	kind, rootKind = "unknown", "unknown"
 	status := provider.StatusCode(err)
-	dbCode, hasDBCode := storage.DatabaseErrorCode(err)
-	kind := "unknown"
-	rootKind := "unknown"
+	_, hasDBCode := storage.DatabaseErrorCode(err)
+	var syntax *json.SyntaxError
+	var network net.Error
 	switch {
 	case errors.Is(err, provider.ErrUsagePersistence):
 		kind = "usage_persistence"
@@ -173,6 +171,10 @@ func diagnosticFields(err error) []zap.Field {
 		kind = "task_state_conflict"
 	case errors.Is(err, storage.ErrFinalizationConflict):
 		kind = "finalization_conflict"
+	case errors.Is(err, tools.ErrOperationOutcome):
+		kind = "operation_outcome"
+	case errors.Is(err, errToolBatchFailed):
+		kind = "tool_batch_failed"
 	case errors.Is(err, context.DeadlineExceeded):
 		kind = "deadline"
 	case errors.Is(err, context.Canceled):
@@ -181,12 +183,16 @@ func diagnosticFields(err error) []zap.Field {
 		kind = "unexpected_eof"
 	case errors.As(err, &syntax):
 		kind = "json_syntax"
-		fields = append(fields, zap.Int64("offset", syntax.Offset))
 	case status >= 400 && status < 600:
 		kind = "http"
-		fields = append(fields, zap.Int("http_status", status))
 	case hasDBCode:
 		kind = "database_error"
+	case errors.Is(err, os.ErrNotExist):
+		kind = "not_found"
+	case errors.Is(err, os.ErrPermission):
+		kind = "permission"
+	case errors.As(err, &network):
+		kind = "network"
 	}
 	switch {
 	case errors.Is(err, storage.ErrTaskConflict):
@@ -207,6 +213,43 @@ func diagnosticFields(err error) []zap.Field {
 		rootKind = "json_syntax"
 	case status >= 400 && status < 600:
 		rootKind = "http"
+	case errors.Is(err, os.ErrNotExist):
+		rootKind = "not_found"
+	case errors.Is(err, os.ErrPermission):
+		rootKind = "permission"
+	case errors.As(err, &network):
+		rootKind = "network"
+	case errors.Is(err, tools.ErrOperationOutcome):
+		rootKind = "operation_outcome"
+	}
+	return kind, rootKind
+}
+
+// 记录清理后的根因文本、错误链和确定数值；错误对象仍保留给业务分类使用。
+func diagnosticFields(err error) []zap.Field {
+	fields := []zap.Field{zap.String("error_type", fmt.Sprintf("%T", err))}
+	if text := storage.DiagnosticErrorText(err); text != "" {
+		fields = append(fields, zap.String("error", text))
+	}
+	var syntax *json.SyntaxError
+	status := provider.StatusCode(err)
+	dbCode, hasDBCode := storage.DatabaseErrorCode(err)
+	kind, rootKind := diagnosticKinds(err)
+	if errors.As(err, &syntax) {
+		fields = append(fields, zap.Int64("offset", syntax.Offset))
+	}
+	if status >= 400 && status < 600 {
+		fields = append(fields, zap.Int("http_status", status))
+	}
+	var batch interface {
+		UnfinishedToolNames() []string
+		UnfinishedToolCount() int
+	}
+	if errors.As(err, &batch) {
+		fields = append(fields, zap.Int("unfinished_tool_count", batch.UnfinishedToolCount()))
+		if names := batch.UnfinishedToolNames(); len(names) > 0 {
+			fields = append(fields, zap.Strings("unfinished_tools", names))
+		}
 	}
 	if stage, operationID, ok := tools.OperationEvidenceDetails(err); ok {
 		fields = append(fields, zap.String("operation_stage", stage))

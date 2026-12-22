@@ -90,7 +90,7 @@
 - **终态原子顺序。** `engine.finish` 先以 `progress.terminalTail()` 构造最后正文尾部并执行 `SaveFinalization`，再由 `Finish` 在同一事务中提交 Run、助手消息、任务、进度、检查点和用量并删除意图。`SaveFinalization` 失败时不预写尾部；`Finish` 失败时意图保存精确尾部，重试只同步终态，不重跑模型、工具或 Hook。旧 `ProgressTail=nil` 意图继续按保存值重试，新意图不能替换为不同尾部。
 - **子 Run。** 子 Run 复用同一进度/守卫契约。业务成功但思考或调用展示降级时正常返回摘要；批次、文本结构、操作证据、未知效果、取消或终态失败仍沿原路径传播给父 Run，`task_batch` 的部分失败聚合不变。
 
-类型化 `ProgressConflictError` 的 `Kind`、`Stage`、受控 Part/Batch/Call ID 和预期/实际修订或长度只用于安全诊断。日志不得记录正文、模型输入输出、工具参数/结果、URL、凭据或宿主路径；完全访问模式仍不输出细节诊断。
+类型化 `ProgressConflictError` 的 `Kind`、`Stage`、受控 Part/Batch/Call ID 和预期/实际修订或长度只用于安全诊断。日志不得记录正文、模型输入输出、工具参数/结果、URL、凭据或宿主路径；完全访问终态按日志契约保留脱敏根因、错误链、观察点和调用栈，不输出组件明细。
 
 ## 5. 旧消息兼容与升级
 

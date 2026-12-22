@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -99,6 +101,27 @@ func TestLogToolResultPrioritizesFatalErrors(t *testing.T) {
 	entries := logs.All()
 	if len(entries) != 1 || entries[0].Level != zap.WarnLevel || entries[0].ContextMap()["outcome"] != "failed" {
 		t.Fatalf("fatal rejection log = %+v", entries)
+	}
+}
+
+func TestLogToolResultClassifiesRootCause(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		kind string
+	}{
+		{name: "not found", err: &os.PathError{Op: "open", Path: "private.go", Err: os.ErrNotExist}, kind: "not_found"},
+		{name: "permission", err: &os.PathError{Op: "open", Path: "private.go", Err: os.ErrPermission}, kind: "permission"},
+		{name: "network", err: &net.OpError{Op: "read", Net: "tcp", Err: os.ErrDeadlineExceeded}, kind: "network"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			core, logs := observer.New(zap.DebugLevel)
+			logToolResult(context.Background(), zap.New(core), Entry{Name: "file_read", Effect: EffectNone}, true, tc.err, time.Now())
+			fields := logs.FilterMessage("tool.finished").All()[0].ContextMap()
+			if fields["cause_kind"] != tc.kind || fields["root_cause_kind"] != tc.kind {
+				t.Fatalf("tool cause classification = %v", fields)
+			}
+		})
 	}
 }
 

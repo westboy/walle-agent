@@ -1,8 +1,8 @@
 # walle 应用日志与执行故障诊断设计
 
-> 2026-12-15 · P0 日志主链路、P1 模块迁移与级别控制已接入。规范见[工程契约](../.rule/engineering-contract.md) §4.3、§5.3、§7、§10。
+> 2026-12-22 · P0 日志主链路、P1 模块迁移与级别控制已接入。规范见[工程契约](../.rule/engineering-contract.md) §4.3、§5.3、§7、§10。
 
-**定位一次失败**　展开“技术详情”，点击“复制诊断信息”。从“设置 → 日志与诊断 → 打开日志目录”进入系统文件管理器。用完整 `run_id` 搜索 `walle.log` 或解压后的历史归档。先看 `run.failed` 或 `run.persistence_failed`，再看 `observed_at`、`cause_kind`、脱敏后的根因错误文本和调用栈。默认使用本地时间与文本格式。旧版本未写入的日志无法追补。
+**定位一次失败**　展开“技术详情”，点击“复制诊断信息”。从“设置 → 日志与诊断 → 打开日志目录”进入系统文件管理器。用完整 `run_id` 搜索 `walle.log` 或解压后的历史归档。先看 `run.failed` 或 `run.persistence_failed`，再看 `observed_at`、`cause_kind`、脱敏后的根因错误文本和调用栈。默认使用本地时间与文本格式。完全访问的终态日志也保留这些脱敏诊断，不记录组件明细、原始工具参数与结果或未脱敏宿主信息。旧版本未写入的日志无法追补。
 
 - [日志装配](../internal/app/logging.go)与[文件滚动](../internal/app/log_file.go)归应用实例管理。
 - [Run 诊断](../internal/agent/run_logging.go)记录经敏感信息清理后的根因错误文本、错误链类型、受控原因和接收异常处的调用栈。
@@ -35,7 +35,7 @@
 | 诊断轨迹 | 回看一次执行中已记录的事件 | [Recorder](../internal/trajectory/recorder.go) 订阅 `chat:event`，沿用 `trajectory.enabled`、`OmitDiagnostics` 与现有保留策略 |
 | 应用日志 | 在哪里失败，如何关联同一执行 | Zap 输出经敏感信息清理的结构化字段。直接在执行边界记录，不转存事件流，不依赖前端订阅 |
 
-关闭轨迹后仍可记录最小运行故障信息。关闭应用文件日志、删除归档、事件丢失均不改变业务查询。完全访问场景另按 §4.3 收紧。
+关闭轨迹后仍可记录最小运行故障信息。关闭应用文件日志、删除归档、事件丢失均不改变业务查询。完全访问场景按 §4.3 保留脱敏终态诊断，不记录组件明细。
 
 ## 2. 技术选择与落点
 
@@ -78,7 +78,7 @@ flowchart LR
 | Run | `run_id`、`conversation_id`、`message_id`、`source` 与实际执行一致。全长 `run_id` 即诊断编号。启动和准入前错误无 Run 时省略 |
 | 业务关联 | 有可靠来源才附 `conversation_task_id`、`plan_id`、`plan_version`、`goal_id`。子执行用 `parent_run_id`，续作用 `continuation_of_run_id`，两者不混用 |
 | 模型请求 | [已有计量边界](../internal/provider/usage_transport.go) 的 `logical_request_id`、`request_id`、`purpose`。重试重新派发使用新请求 ID。按程序内置模板识别 `model`，自定义值记作 `custom`，不记录端点和自定义供应商标识 |
-| 工具 | 当前 Run 下的 `call_hash`（调用 ID 的 SHA-256 前 8 字节）、受控内置工具名、`effect`、`outcome`、`elapsed_ms`。依据[工具守卫](../internal/tools/guard.go)的实际执行结果 |
+| 工具 | 当前 Run 下的 `call_hash`（调用 ID 的 SHA-256 前 8 字节）、受控内置工具名、`effect`、`outcome`、`elapsed_ms`。依据[工具守卫](../internal/tools/guard.go)的实际执行结果；未完成批次附 `unfinished_tool_count` 与白名单内的 `unfinished_tools` |
 | 故障 | `failure_phase`、`failure_code`、`stop_reason` 复用最终业务值。新增日志专用 `observed_at` 表示代码观察点，`error_type`、`cause_kind`、`stack` 与脱敏后的 `error` 提供诊断。操作证据失败附 `operation_stage` 与存在时的 `operation_id`；SQLite 异常附 `sqlite_code` 和固定的 `sqlite_kind`。缺失字段省略 |
 
 通过 [UsageObservation](../internal/agent/usage_observation.go) 的已提交回调关联真实请求，区分登记、派发和回执，不能将一次回调计为一次调用。Provider 无需感知会话类型。模型重试沿用 Run ID，实际派发时换请求 ID。自动续作换 Run ID，沿用会话任务 ID。
@@ -137,16 +137,16 @@ flowchart LR
 
 ### 4.3 敏感数据与诊断开关
 
-字段在进入 Logger 之前按来源选择。文件与控制台共用同一份经敏感信息清理的字段，DEBUG 不得绕过清理或扩大完全访问限制。
+字段在进入 Logger 之前按来源选择。文件与控制台共用同一份经敏感信息清理的字段，DEBUG 不得绕过清理或扩大完全访问的组件与工具明细。
 
 | 允许 | 排除或替代 |
 |---|---|
 | 固定事件名、代码定义的枚举、布尔值、耗时、受控生成的业务 ID | 用户输入、会话标题、消息、提示词、思考内容、模型响应、附件名与正文 |
 | 已知错误类型、允许的哨兵类别、确定的 HTTP/SQLite 状态码、脱敏后的根因错误文本和错误链 | 未清理的 `err.Error()`、直接使用 `zap.Error(err)` 记录原始错误、`zap.Any` 序列化整个对象、请求头、密钥、URL 和响应体 |
-| 内置模型与工具的受控标识、受控源码位置 | 自定义模型或工具名、外部调用 ID 等自由文本默认省略或用固定类别。工作区、主目录、绝对路径、命令、参数和工具输出均排除；错误文本中包含这些内容时必须先脱敏、截断或替换为固定类别 |
-| 普通 Run 的脱敏诊断 | 会话级完全访问仅保留公共字段、Run ID、终态分类和耗时，禁用组件明细、调用栈与宿主信息。策略在创建 Run Logger 时确定并传递给所有相关出口 |
+| 内置模型与工具的受控标识、受控源码位置 | 自定义模型或工具名、外部调用 ID 等自由文本默认省略或用固定类别。工作区、主目录、绝对/相对路径、命令、参数和工具输出均排除；错误文本中包含这些内容时必须先脱敏、截断或替换为固定类别 |
+| 普通 Run 的脱敏诊断 | 完全访问终态也保留脱敏根因文本、错误链、观察点、原因类别和调用栈；不记录组件明细、原始参数/结果或未脱敏宿主信息 |
 
-`OmitDiagnostics` 是进程内轨迹标志。文件日志不订阅原始事件，也不借用 DEBUG 绕过完全访问限制。[会话级完全访问设计](full-access-design.md)中的授权回执和撤回证据仍由原路径记录。数据目录占用等错误按工程契约 §5.3 向本机用户显示实际目录，应用日志记录脱敏后的根因文本，但不记录实际目录。
+`OmitDiagnostics` 是进程内轨迹标志。文件日志不订阅原始事件，也不借用 DEBUG 扩大完全访问的工具明细。完全访问终态仍输出脱敏根因、错误链、观察点和调用栈，供本机排障；组件回调与工具明细继续保持最小记录。[会话级完全访问设计](full-access-design.md)中的授权回执和撤回证据仍由原路径记录。数据目录占用等错误按工程契约 §5.3 向本机用户显示实际目录，应用日志记录脱敏后的根因文本，但不记录实际目录。
 
 已有的 Recorder 会序列化通过筛选的事件载荷。Zap 的字段限制不会自动保护这些数据。先逐一检查 `EventError`、模型重试与工具失败的载荷，在事件生成处提供安全摘要，保留原有事件字段和业务语义。不要将日志字段、堆栈或脱敏错误文本再塞进 `run_events`。
 
@@ -158,14 +158,14 @@ flowchart LR
 |---|---|
 | 目录 | `db.DataDir()/logs/walle.log`。新目录和文件请求 0700 与 0600 权限，Windows 沿用数据目录的继承权限，不接受前端任意路径 |
 | 文件格式 | 启动时读取 `WALLE_LOG_FORMAT`。默认 `text`，本地时间、固定事件名、完整关联标识和 `key=value` 字段，堆栈逐行输出。`json` 保持每条一行、UTC 时间与结构化数组。其他值回退到文本并发出一次 WARN |
-| 级别 | 正式环境 INFO，开发时显式设为 DEBUG。`WALLE_LOG_LEVEL` 支持 debug/info/warn/error，非法值回退 INFO，启动时只告警一次 |
+| 级别 | 默认 DEBUG，便于本机直接定位异常。`WALLE_LOG_LEVEL` 支持 debug/info/warn/error，非法值回退 INFO，启动时只告警一次 |
 | 目标 | 文件默认启用，`WALLE_LOG_FILE=0` 关闭。开发控制台和 CLI 诊断走 stderr。`walle run` 的 stdout 仅保留回答正文 |
 | 滚动 | 单文件 20 MiB，最多 5 份备份，最长 7 天，gzip。按大小滚动，在轮换或重新打开时清理，未运行时不保证按时删除。容量估算不当作严格磁盘配额 |
 | 运行时切换 | 设置 → 日志与诊断 → 应用日志级别。使用实例级 `zap.AtomicLevel`，仅影响当前进程后续输出，不开放 HTTP 管理端口 |
 
-[设置页](../frontend/src/components/settings/SettingsTrajectory.vue)通过生成的 [TrajectoryService](../internal/services/trajectory_service.go) 绑定读写当前级别。打开设置时读取当前值，后端确认后再切换选项，失败时保持先前级别。应用重启时重新读环境变量，未指定时恢复 INFO。界面只调整日志阈值，不能开启已关闭的文件写入，也不影响“运行轨迹记录”开关。
+[设置页](../frontend/src/components/settings/SettingsTrajectory.vue)通过生成的 [TrajectoryService](../internal/services/trajectory_service.go) 绑定读写当前级别。打开设置时读取当前值，后端确认后再切换选项，失败时保持先前级别。应用重启时重新读环境变量，未指定时恢复 DEBUG。界面只调整日志阈值，不能开启已关闭的文件写入，也不影响“运行轨迹记录”开关。
 
-Eino 的组件错误在发生时检查当前级别，支持长任务中途启用 DEBUG。完全访问保持原有最小记录范围。已过滤的历史事件不会补写。
+Eino 的组件错误在发生时检查当前级别，支持长任务中途启用 DEBUG。完全访问终态保留脱敏诊断，组件明细仍不记录。已过滤的历史事件不会补写。
 
 [文本输出](../internal/app/log_text.go)复用 [Zap ConsoleEncoder](https://github.com/uber-go/zap/blob/v1.27.0/zapcore/console_encoder.go) 处理表头，在文本分支单独格式化附加字段。控制台把 Run ID 和请求 ID 缩为前八位有效字符，不重复会话、消息和逻辑请求标识。仅在可交互终端开启 DEBUG 时着色，非空 `NO_COLOR` 或 `TERM=dumb` 可禁用。文件及重定向输出无颜色码。业务层继续使用固定事件名与经敏感信息清理的字段。
 
@@ -249,7 +249,7 @@ Eino 的组件错误在发生时检查当前级别，支持长任务中途启用
 
 ### 8.2 实施回归（2026-12-14）
 
-- [引擎测试](../internal/agent/run_logging_test.go)覆盖两种模型错误、用户取消、错误链与脱敏根因文本、完全访问最小记录、收尾写入失败和前因保留。内部错误保留 `errors.Is` 能力，外部提示通过 `RunResult.PublicError` 转述。
+- [引擎测试](../internal/agent/run_logging_test.go)覆盖两种模型错误、用户取消、错误链与脱敏根因文本、完全访问脱敏终态诊断、收尾写入失败和前因保留。内部错误保留 `errors.Is` 能力，外部提示通过 `RunResult.PublicError` 转述。
 - [文件测试](../internal/app/logging_test.go)在 Windows 验证 4 个并发写入者、跨归档逐行解压、100 条记录不重不漏、5 份备份和过期清理、拒绝迟到写入、关闭文件输出及目录不可用降级。
 - [CLI 集成测试](../cmd/walle/logging_test.go)分别在文本与 JSON 模式下调用模拟服务，验证回答正文、401、完整 Run ID 关联与敏感标记隔离。另用模拟的 HTTP 422 确认控制台能看到错误链和多行堆栈。[格式测试](../internal/app/logging_test.go)覆盖控制台精简、输出隔离、级别着色、格式切换和旧日志轮转。
 - [消息测试](../internal/services/chat_e2e_test.go)验证旧错误原文不会随会话重载返回，原库记录不改写。[前端测试](../frontend/src/components/MessageList.test.ts)覆盖无编号历史消息、暂停入口共存、复制完整编号和允许的错误码。复制操作使用模拟剪贴板。
@@ -265,7 +265,7 @@ Eino 的组件错误在发生时检查当前级别，支持长任务中途启用
 | 模型启动失败、流半途失败、正常 EOF、进度写入失败 | 前两者可按观察点区分，保留原有错误链，EOF 不报错，进度失败不归入模型网络异常 |
 | 取消、超时、重试、切换模型、未知操作结果 | 用户停止没有 ERROR 堆栈。重试后成功没有失败终态。实际请求归属可核实，工具无额外执行，核验入口不变 |
 | 收尾失败与并发 | 注入 `Finish` 失败时只有收尾失败记录。并发会话、对比、子智能体与续作不串号，重复请求不重复记录启动 |
-| 隐私 | 使用合成标记覆盖密钥、路径、请求头、提示词、模型错误、工具输出和附件。扫描控制台、库自身 stderr、活动文件、归档、轨迹与用户错误详情。完全访问和 DEBUG 组合下也无未脱敏原文、无秘密和宿主细节；普通 Run 仍保留可定位的脱敏根因文本 |
+| 隐私 | 使用合成标记覆盖密钥、路径、请求头、提示词、模型错误、工具输出和附件。扫描控制台、库自身 stderr、活动文件、归档、轨迹与用户错误详情。完全访问和 DEBUG 组合下也无未脱敏原文、无秘密和宿主细节；所有 Run 均保留可定位的脱敏根因文本 |
 | 文件不可写、磁盘满、轮转、重启 | 日志失败不阻断可正常工作的数据库和 Run。旧进程停止写入后才释放目录锁，第二进程未持锁时无文件副作用，关闭超时、反复初始化与失败回滚均有覆盖 |
 | 诊断独立与界面 | 分别切换轨迹和文件日志。Windows 原生程序验证复制、重开、多轮错误和暂停恢复，CLI 验证 stdout 和退出码。业务用量、进度、证据和恢复资格相同 |
 | 资源与性能 | 同一模拟长流对比关闭日志、INFO、DEBUG，记录首响应、总耗时、分配量及文件增长。日志量随调用和终态增长，不随 token 数增长。验证无额外流读取和后台资源泄漏 |

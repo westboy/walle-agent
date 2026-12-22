@@ -61,6 +61,15 @@ func TestRunStreamClassifiesFailureWithUnfinishedToolBatch(t *testing.T) {
 			if errors.Is(gotErr, errToolBatchFailed) != tc.wantBatch {
 				t.Fatalf("tool batch marker = %v, want %v", errors.Is(gotErr, errToolBatchFailed), tc.wantBatch)
 			}
+			var batch interface {
+				UnfinishedToolNames() []string
+				UnfinishedToolCount() int
+			}
+			if tc.wantBatch {
+				if !errors.As(gotErr, &batch) || batch.UnfinishedToolCount() != 1 || len(batch.UnfinishedToolNames()) != 1 || batch.UnfinishedToolNames()[0] != "shell_exec" {
+					t.Fatalf("tool batch diagnostics = %v", gotErr)
+				}
+			}
 		})
 	}
 }

@@ -81,6 +81,32 @@ func TestLogOutputFormats(t *testing.T) {
 	}
 }
 
+func TestDefaultLogLevelIsDebug(t *testing.T) {
+	t.Setenv("WALLE_LOG_LEVEL", "")
+	t.Setenv("WALLE_LOG_FILE", "0")
+	var stderr bytes.Buffer
+	logs := newAppLogs(t.TempDir(), &stderr)
+	defer logs.close()
+	if logs.level.String() != "debug" {
+		t.Fatalf("default level = %s", logs.level.String())
+	}
+	logs.logger.Debug("test.default_debug")
+	if !strings.Contains(stderr.String(), "test.default_debug") {
+		t.Fatalf("default DEBUG output missing: %s", stderr.String())
+	}
+}
+
+func TestInvalidLogLevelFallsBackToInfo(t *testing.T) {
+	t.Setenv("WALLE_LOG_LEVEL", "invalid")
+	t.Setenv("WALLE_LOG_FILE", "0")
+	var stderr bytes.Buffer
+	logs := newAppLogs(t.TempDir(), &stderr)
+	defer logs.close()
+	if logs.level.String() != "info" || strings.Count(stderr.String(), "log.invalid_level") != 1 {
+		t.Fatalf("invalid level fallback = %s, output = %s", logs.level.String(), stderr.String())
+	}
+}
+
 func TestConsoleColorAndContextIsolation(t *testing.T) {
 	var out bytes.Buffer
 	level := zap.NewAtomicLevelAt(zap.InfoLevel)

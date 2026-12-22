@@ -36,7 +36,7 @@ func (w *logWarning) Write(raw []byte) (int, error) {
 func newAppLogs(dir string, stderr io.Writer) *appLogs {
 	raw := strings.TrimSpace(os.Getenv("WALLE_LOG_LEVEL"))
 	if raw == "" {
-		raw = "info"
+		raw = "debug"
 	}
 	initial, levelErr := services.ParseLogLevel(raw)
 	level := zap.NewAtomicLevelAt(initial)

@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -174,18 +176,59 @@ func TestRunDiagnosticsIncludeTaskConflictRevisions(t *testing.T) {
 	}
 }
 
-func TestRestrictedRunSuppressesDetailsEvenAtDebug(t *testing.T) {
+func TestRestrictedRunLogsRedactedDetailsEvenAtDebug(t *testing.T) {
 	core, logs := observer.New(zap.DebugLevel)
 	e := NewEngine(EngineDeps{Logger: zap.New(core)})
 	r := e.newRunLog("run-private", "private-conv", "private-message", "chat", RunOptions{fullAccess: &fullAccessExecution{}}, time.Now())
 	r.detail.Error("tool.finished", zap.String("tool", "private-name"))
-	r.finish("run.failed", "run_error", "adk.event", RunResult{FailureCode: storage.RunFailureInternal}, errors.New("private-cause"))
+	cause := errors.New(`upstream failed sk-123456789abcdef C:\Users\alice\secret.txt frontend/src/private.go`)
+	r.finish("run.failed", "run_error", "adk.event", RunResult{FailureCode: storage.RunFailureInternal}, cause)
 	if logs.Len() != 1 || len(r.callbacks()) != 0 {
-		t.Fatal("unexpected details")
+		t.Fatal("unexpected component details")
 	}
 	fields := logs.All()[0].ContextMap()
-	if fields["run_id"] != "run-private" || fields["failure_code"] != "internal" || len(fields) != 4 {
+	if fields["run_id"] != "run-private" || fields["observed_at"] != "adk.event" || fields["cause_kind"] != "unknown" || fields["root_cause_kind"] != "unknown" {
 		t.Fatal(fields)
+	}
+	if fields["error"] == nil || fields["error_chain"] == nil || fields["stack"] == nil || fields["stack_kind"] != "observer" {
+		t.Fatalf("restricted terminal diagnostics missing: %v", fields)
+	}
+	for _, key := range []string{"conversation_id", "message_id", "source"} {
+		if _, ok := fields[key]; ok {
+			t.Fatalf("restricted log exposed %s: %v", key, fields)
+		}
+	}
+	text := fmt.Sprint(fields)
+	for _, unwanted := range []string{"sk-123456789abcdef", `C:\Users\alice`, "secret.txt", "frontend/src/private.go", "private-conv", "private-message"} {
+		if strings.Contains(text, unwanted) {
+			t.Fatalf("restricted log leaked %q: %v", unwanted, fields)
+		}
+	}
+	if !strings.Contains(text, "[redacted]") || !strings.Contains(text, "[path]") {
+		t.Fatalf("redaction markers missing: %v", fields)
+	}
+}
+
+func TestRestrictedRunLogsDetailedOperationOutcomeCause(t *testing.T) {
+	core, logs := observer.New(zap.DebugLevel)
+	e := NewEngine(EngineDeps{Logger: zap.New(core)})
+	r := e.newRunLog("run-private", "private-conv", "private-message", "chat", RunOptions{fullAccess: &fullAccessExecution{}}, time.Now())
+	cause := &toolBatchFailure{cause: tools.ErrOperationOutcome, toolNames: []string{"file_write"}, total: 1}
+	r.finish("run.failed", "tool_batch_error", "adk.event", RunResult{FailureCode: storage.RunFailureOperationUnknown}, cause)
+	fields := logs.FilterMessage("run.failed").All()[0].ContextMap()
+	if fields["observed_at"] != "adk.event" || fields["cause_kind"] != "operation_outcome" || fields["root_cause_kind"] != "operation_outcome" {
+		t.Fatalf("cause missing: %v", fields)
+	}
+	if fields["unfinished_tool_count"] != int64(1) || !strings.Contains(fmt.Sprint(fields["unfinished_tools"]), "file_write") {
+		t.Fatalf("unfinished tool identity missing: %v", fields)
+	}
+	if fields["error"] == nil || fields["error_chain"] == nil || fields["stack"] == nil {
+		t.Fatalf("detailed diagnostics missing: %v", fields)
+	}
+	for _, key := range []string{"conversation_id", "message_id", "source"} {
+		if _, ok := fields[key]; ok {
+			t.Fatalf("restricted log exposed %s: %v", key, fields)
+		}
 	}
 }
 
@@ -209,6 +252,32 @@ func TestLogLevelSwitchDuringModelCallEnablesComponentDiagnostics(t *testing.T) 
 	rows := logs.FilterMessage("eino.component_error").All()
 	if len(rows) != 1 || rows[0].ContextMap()["run_id"] != reply.RunID || logs.FilterMessage("run.failed").Len() != 1 {
 		t.Fatalf("in-flight component events = %d", len(rows))
+	}
+}
+
+func TestRunDiagnosticsClassifyRootCauses(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		cause     error
+		kind      string
+		rootCause string
+	}{
+		{name: "network", cause: &net.OpError{Op: "read", Net: "tcp", Err: os.ErrDeadlineExceeded}, kind: "network", rootCause: "network"},
+		{name: "not found", cause: &os.PathError{Op: "open", Path: "private.go", Err: os.ErrNotExist}, kind: "not_found", rootCause: "not_found"},
+		{name: "permission", cause: &os.PathError{Op: "open", Path: "private.go", Err: os.ErrPermission}, kind: "permission", rootCause: "permission"},
+		{name: "tool batch network", cause: fmt.Errorf("%w: %w", errToolBatchFailed, &net.OpError{Op: "read", Net: "tcp", Err: os.ErrDeadlineExceeded}), kind: "tool_batch_failed", rootCause: "network"},
+		{name: "operation outcome", cause: fmt.Errorf("%w: %w", errToolBatchFailed, tools.ErrOperationOutcome), kind: "operation_outcome", rootCause: "operation_outcome"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			core, logs := observer.New(zap.DebugLevel)
+			e := NewEngine(EngineDeps{Logger: zap.New(core)})
+			r := e.newRunLog("run-cause", "conversation", "message", "chat", RunOptions{}, time.Now())
+			r.finish("run.failed", "run_error", "adk.event", RunResult{FailureCode: storage.RunFailureInternal}, tc.cause)
+			fields := logs.FilterMessage("run.failed").All()[0].ContextMap()
+			if fields["cause_kind"] != tc.kind || fields["root_cause_kind"] != tc.rootCause {
+				t.Fatalf("cause classification = %v", fields)
+			}
+		})
 	}
 }
 

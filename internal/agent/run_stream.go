@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"sort"
 	"strings"
 	"time"
 
@@ -70,6 +71,36 @@ type runStreamAttempt struct {
 	Cancelled bool
 	NoEffects bool
 	Stack     []string
+}
+
+// toolBatchFailure 保留未完成批次的安全身份，供终态日志定位具体内置工具。
+type toolBatchFailure struct {
+	cause     error
+	toolNames []string
+	total     int
+}
+
+func (f *toolBatchFailure) Error() string { return fmt.Sprintf("%v: %v", errToolBatchFailed, f.cause) }
+func (f *toolBatchFailure) Unwrap() []error {
+	return []error{errToolBatchFailed, f.cause}
+}
+func (f *toolBatchFailure) UnfinishedToolNames() []string {
+	return append([]string(nil), f.toolNames...)
+}
+func (f *toolBatchFailure) UnfinishedToolCount() int { return f.total }
+
+func diagnosticToolNames(calls []unfinishedToolCall) []string {
+	seen := make(map[string]bool)
+	names := make([]string, 0, len(calls))
+	for _, call := range calls {
+		if !tools.IsFullAccessBuiltinName(call.Name) || seen[call.Name] {
+			continue
+		}
+		seen[call.Name] = true
+		names = append(names, call.Name)
+	}
+	sort.Strings(names)
+	return names
 }
 
 func successfulRunStreamAttempt() runStreamAttempt {
@@ -273,12 +304,13 @@ func (s *runStream) consumeAttempt(iter runEventIterator) (attempt runStreamAtte
 				cancelled = true
 				break
 			}
-			toolBatchFailed := len(s.tracker.unfinished(time.Now())) > 0
+			unfinishedTools := s.tracker.unfinished(time.Now())
+			toolBatchFailed := len(unfinishedTools) > 0
 			s.flushUnfinishedTools()
 			code, cause := "run_error", ev.Err
 			if toolBatchFailed {
 				code = "tool_batch_error"
-				cause = fmt.Errorf("%w: %w", errToolBatchFailed, ev.Err)
+				cause = &toolBatchFailure{cause: ev.Err, toolNames: diagnosticToolNames(unfinishedTools), total: len(unfinishedTools)}
 			}
 			return runStreamAttempt{Status: storage.StatusError, Code: code, At: "adk.event", Err: cause, NoEffects: !s.attemptObserved && !toolBatchFailed}
 		}

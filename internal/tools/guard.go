@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"strings"
 	"time"
@@ -443,6 +444,7 @@ func toolErrorDiagnosticFields(err error) []zap.Field {
 	}
 	code, hasDBCode := storage.DatabaseErrorCode(err)
 	kind, rootKind := "unknown", "unknown"
+	var network net.Error
 	switch {
 	case errors.Is(err, ErrOperationEvidence):
 		kind = "operation_evidence"
@@ -462,6 +464,12 @@ func toolErrorDiagnosticFields(err error) []zap.Field {
 		kind = "deadline"
 	case hasDBCode:
 		kind = "database_error"
+	case errors.Is(err, os.ErrNotExist):
+		kind = "not_found"
+	case errors.Is(err, os.ErrPermission):
+		kind = "permission"
+	case errors.As(err, &network):
+		kind = "network"
 	}
 	switch {
 	case errors.Is(err, storage.ErrTaskConflict):
@@ -474,6 +482,14 @@ func toolErrorDiagnosticFields(err error) []zap.Field {
 		rootKind = "cancelled"
 	case errors.Is(err, context.DeadlineExceeded):
 		rootKind = "deadline"
+	case errors.Is(err, os.ErrNotExist):
+		rootKind = "not_found"
+	case errors.Is(err, os.ErrPermission):
+		rootKind = "permission"
+	case errors.As(err, &network):
+		rootKind = "network"
+	case errors.Is(err, ErrOperationOutcome):
+		rootKind = "operation_outcome"
 	}
 	if stage, operationID, ok := OperationEvidenceDetails(err); ok {
 		fields = append(fields, zap.String("operation_stage", stage))
