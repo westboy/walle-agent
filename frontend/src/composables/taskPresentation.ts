@@ -91,7 +91,9 @@ export function taskDescription(task: ConversationTaskDTO): string {
       return runPauseReason(task.recovery.reasonCode) ||
         (task.recovery.allowedActions.includes('continue') ? '进度已保留，可以继续执行。' : '')
     case 'finish_result':
-      return '所有工作项已完成。walle 会核对结果并生成总结，然后完成任务。'
+      return task.progress.total > 0
+        ? '所有工作项已完成。walle 会核对结果并生成总结，然后完成任务。'
+        : '执行已结束，但尚未提交任务完成证据。walle 会核对操作结果并生成总结，然后完成任务。'
     case 'verify_write':
       return '写入尚未执行。请核对当前文件后继续；如不再重试，由智能体说明理由并接受失败。'
     case 'review_operations':

@@ -51,6 +51,19 @@ describe('task presentation', () => {
     expect(taskCanContinue(task)).toBe(true)
   })
 
+  it('shows completion evidence requirement for a delivery without work items', () => {
+    const task = makeTask({
+      progress: { total: 0, completed: 0, inProgress: 0, pending: 0, needsReview: 0 },
+      recovery: {
+        kind: 'finish_result', reasonCode: '', primaryAction: 'continue',
+        secondaryActions: [], allowedActions: ['continue', 'view_run', 'end'],
+      },
+    })
+    expect(taskHeaderStatus(task)).toEqual({ label: '待完成', type: 'default', active: false })
+    expect(taskPrimaryLabel(task)).toBe('整理并完成')
+    expect(taskDescription(task)).toContain('尚未提交任务完成证据')
+  })
+
   it('maps remaining work to a paused task', () => {
     const task = makeTask({
       progress: { total: 3, completed: 1, inProgress: 1, pending: 1, needsReview: 0 },

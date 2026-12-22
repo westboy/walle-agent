@@ -2,6 +2,8 @@
 
 2026-12-22 · 已确认，阶段 1–5 已完成 · 配套[界面文案设计](ui-copywriting.md)、[架构设计](architecture-design.md)、[UI 设计规范](ui-design-spec.md)
 
+2026-12-22 收尾修复：`creator` 与 `minimal` 补齐受限任务工具，避免产生交付后无法提交完成证据；空清单且 Run 成功、存在成功文件写入时，恢复投影改为 `finish_result`，界面显示「待完成」而不是「已暂停」。
+
 本提案只调整能力预设的**命名、分组、入口位置、内置清单与切换边界**，并补上任务入口的前后端准入；不改变执行内核、工具守卫、审批链，以及 Goal / 计划快照的语义。第 8 节是可选后续：把能力声明改写成技能形式，权限边界仍归 Go。规则以 `.rule/` 为准，设计与 `.rule/` 冲突时以 `.rule/` 为准并先修规则。
 
 ## 1. 现状
@@ -11,9 +13,9 @@
 | order | id | 名称 | 工具 | 默认审批 | 可选 |
 | ---: | --- | --- | --- | --- | --- |
 | 10 | `standard` | 标准 | `*` | balanced | 是 |
-| 20 | `creator` | 创造 | file_read、dir_list、grep、web_fetch、create_tool、test_tool、register_tool | balanced | 是 |
+| 20 | `creator` | 创造 | file_read、dir_list、grep、web_fetch、create_tool、test_tool、register_tool、TaskCreate、TaskList、TaskGet、TaskUpdate、TaskComplete | balanced | 是 |
 | 30 | `ptc` | 编排 | `*` | balanced | 是 |
-| 40 | `minimal` | 极简 | file_read、file_write、shell_exec | strict | 是 |
+| 40 | `minimal` | 极简 | file_read、file_write、shell_exec、TaskCreate、TaskList、TaskGet、TaskUpdate、TaskComplete | strict | 是 |
 | 90 | `plan` | 只读分析 | file_read、dir_list、grep | strict | 否（计划生成 + 旧会话兼容） |
 | 100 | `auto` | 自动 | `*` | auto | 否（旧版兼容） |
 
@@ -138,13 +140,13 @@
 | --- | --- |
 | `standard` | 全部工具 |
 | `chat` | 文字回答 |
-| `creator` | 读取文件、联网、插件开发 |
+| `creator` | 读取文件、联网、插件开发、任务进度 |
 | `ptc` | 全部工具 |
-| `minimal` | 文件读写、命令 |
+| `minimal` | 文件读写、命令、任务进度 |
 | `plan` | 文件读取、目录、搜索 |
 | `auto` | 全部工具 |
 
-`creator`、`ptc` 的名称保持，只在 description 中补足是否联网、是否写文件的准确信息。新增预设顺序：标准（10）→ 纯对话（15）→ 创造（20）→ 编排（30）→ 极简（40）。
+`creator`、`ptc` 的名称保持，只在 description 中补足是否联网、是否写文件的准确信息。`creator` 与 `minimal` 额外开放受限任务工具，确保产生交付或插件副作用后能够建立工作项并提交完成证据；`chat` 与 `plan` 不开放任务工具。新增预设顺序：标准（10）→ 纯对话（15）→ 创造（20）→ 编排（30）→ 极简（40）。
 
 ### 4.2 界面词表与当前文档
 

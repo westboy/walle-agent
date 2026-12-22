@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"slices"
 	"testing"
 
 	"walle-agent/internal/storage"
@@ -48,6 +49,39 @@ func TestEmbeddedPresetCatalog(t *testing.T) {
 	}
 	if DefaultPreset().ID != "standard" {
 		t.Fatalf("default preset = %q", DefaultPreset().ID)
+	}
+}
+
+func TestEmbeddedTaskPresetsExposeRestrictedTaskTools(t *testing.T) {
+	taskTools := []string{"TaskCreate", "TaskList", "TaskGet", "TaskUpdate", "TaskComplete"}
+	for _, id := range []string{"minimal", "creator"} {
+		preset, ok := FindBuiltinPreset(id)
+		if !ok {
+			t.Fatalf("preset %q not found", id)
+		}
+		for _, name := range taskTools {
+			if !slices.Contains(preset.Tools, name) {
+				t.Fatalf("preset %q does not expose task tool %q: %v", id, name, preset.Tools)
+			}
+		}
+		if id == "creator" {
+			for _, name := range []string{"file_write", "shell_exec"} {
+				if slices.Contains(preset.Tools, name) {
+					t.Fatalf("creator preset unexpectedly exposes mutable host tool %q", name)
+				}
+			}
+		}
+	}
+	for _, id := range []string{"chat", "plan"} {
+		preset, ok := FindBuiltinPreset(id)
+		if !ok {
+			t.Fatalf("preset %q not found", id)
+		}
+		for _, name := range taskTools {
+			if slices.Contains(preset.Tools, name) {
+				t.Fatalf("tool-free/read-only preset %q unexpectedly exposes %q", id, name)
+			}
+		}
 	}
 }
 

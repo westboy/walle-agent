@@ -287,19 +287,34 @@ func (s *SubagentSpawner) lastAssistantText(ctx context.Context, conversationID 
 
 // filterSubagentTools 先按注册表语义展开白名单，再排除递归派生和跨 Run 工作项工具。
 func filterSubagentTools(reg *tools.Registry, requested []string) ([]string, error) {
-	entries, err := reg.SnapshotWhitelist(requested)
+	// 工作项工具会在下一步被排除；显式名称不必先注册，避免子智能体预设因宿主未装配任务工具而失败。
+	filteredRequest := make([]string, 0, len(requested))
+	for _, name := range requested {
+		if !isSubagentExcludedTool(name) {
+			filteredRequest = append(filteredRequest, name)
+		}
+	}
+	entries, err := reg.SnapshotWhitelist(filteredRequest)
 	if err != nil {
 		return nil, err
 	}
 	out := make([]string, 0, len(entries))
 	for _, entry := range entries {
-		switch entry.Name {
-		case "task", "task_batch", "TaskCreate", "TaskList", "TaskGet", "TaskUpdate", "TaskComplete":
+		if isSubagentExcludedTool(entry.Name) {
 			continue
 		}
 		out = append(out, entry.Name)
 	}
 	return out, nil
+}
+
+func isSubagentExcludedTool(name string) bool {
+	switch name {
+	case "task", "task_batch", "TaskCreate", "TaskList", "TaskGet", "TaskUpdate", "TaskComplete":
+		return true
+	default:
+		return false
+	}
 }
 
 func truncateForSummary(s string) string {

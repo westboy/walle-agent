@@ -113,8 +113,8 @@ func TestProjectRecoveryDoesNotContinueSettledEmptySuccessfulTask(t *testing.T) 
 	}
 
 	projection = ProjectRecovery(task, nil, []storage.TaskOperation{{ToolName: "file_write", Status: storage.TaskOperationSucceeded}}, run)
-	if projection.Kind != RecoveryContinueWork || projection.PrimaryAction != TaskActionContinue {
-		t.Fatalf("successful file write must remain continuable without completion evidence: %+v", projection)
+	if projection.Kind != RecoveryFinishResult || projection.PrimaryAction != TaskActionContinue {
+		t.Fatalf("successful file write without completion evidence must remain finalizable: %+v", projection)
 	}
 
 	projection = ProjectRecovery(task, nil, []storage.TaskOperation{{ToolName: "file_read", Status: storage.TaskOperationUnknown}}, run)
@@ -123,9 +123,22 @@ func TestProjectRecoveryDoesNotContinueSettledEmptySuccessfulTask(t *testing.T) 
 	}
 
 	task.StopReason = storage.RunStopTemporaryFailure
-	projection = ProjectRecovery(task, nil, nil, run)
+	projection = ProjectRecovery(task, nil, []storage.TaskOperation{{ToolName: "file_write", Status: storage.TaskOperationSucceeded}}, run)
 	if projection.Kind != RecoveryContinueWork {
 		t.Fatalf("explicit task stop reason was hidden: %+v", projection)
+	}
+}
+
+func TestProjectRecoveryDoesNotFinishFileDeliveryWhenWorkItemsRemain(t *testing.T) {
+	task := &storage.ConversationTask{
+		ID: "task-open", State: storage.ConversationTaskReady, Source: storage.ConversationTaskSourceChat, LatestRunID: "run-open",
+	}
+	run := &storage.Run{ID: "run-open", ConversationTaskID: task.ID, Status: storage.RunDone}
+	items := []storage.WorkItem{{ID: "one", Status: storage.WorkItemPending}}
+	operations := []storage.TaskOperation{{ToolName: "file_write", Status: storage.TaskOperationSucceeded}}
+	projection := ProjectRecovery(task, items, operations, run)
+	if projection.Kind != RecoveryContinueWork || projection.PrimaryAction != TaskActionContinue {
+		t.Fatalf("pending work must remain continuable after a file write: %+v", projection)
 	}
 }
 

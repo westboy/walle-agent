@@ -201,6 +201,13 @@ func ProjectRecoveryWithReview(task *storage.ConversationTask, items []storage.W
 		projection.AllowedActions = []TaskAction{TaskActionViewRun}
 		return projection
 	}
+	if progress.Total == 0 && successfulFileWriteNeedsCompletion(task, operations, lastRun) {
+		projection.Kind = RecoveryFinishResult
+		projection.PrimaryAction = TaskActionContinue
+		projection.SecondaryActions = []TaskAction{TaskActionSupplement}
+		projection.AllowedActions = []TaskAction{TaskActionContinue, TaskActionSupplement, TaskActionViewRun, TaskActionEnd}
+		return projection
+	}
 	switch storage.RunFailureCode(projection.ReasonCode) {
 	case storage.RunFailureProviderAuth, storage.RunFailureProviderQuota, storage.RunFailureInvalidRequest, storage.RunFailureModelNotFound, storage.RunFailureToolFailed:
 		projection.Kind = RecoveryFixConfiguration
@@ -286,6 +293,23 @@ func hasReviewRequiredUnknown(operations []storage.TaskOperation) bool {
 	for _, operation := range operations {
 		if (operation.Status == storage.TaskOperationUnknown || operation.Status == storage.TaskOperationPending) &&
 			storage.TaskOperationRequiresReview(operation) {
+			return true
+		}
+	}
+	return false
+}
+
+func successfulFileWriteNeedsCompletion(task *storage.ConversationTask, operations []storage.TaskOperation, lastRun *storage.Run) bool {
+	if task.State != storage.ConversationTaskReady || task.StopReason != "" || task.LatestRunID == "" ||
+		lastRun == nil || lastRun.ID != task.LatestRunID || lastRun.ConversationTaskID != task.ID ||
+		lastRun.Status != storage.RunDone || lastRun.StopReason != "" || strings.TrimSpace(lastRun.FailureCode) != "" {
+		return false
+	}
+	for _, operation := range operations {
+		if operation.Superseded || operation.ToolName != "file_write" {
+			continue
+		}
+		if operation.Status == storage.TaskOperationSucceeded || operation.Status == storage.TaskOperationVerifiedApplied {
 			return true
 		}
 	}

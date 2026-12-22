@@ -475,6 +475,24 @@ func TestFilterSubagentTools(t *testing.T) {
 	}
 }
 
+func TestFilterSubagentToolsIgnoresUnregisteredWorkItemTools(t *testing.T) {
+	registry := tools.NewRegistry()
+	echo, err := newEchoToolForTest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := registry.Register(tools.Entry{Name: "file_read", Tool: echo}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := filterSubagentTools(registry, []string{"file_read", "TaskCreate", "TaskList", "TaskGet", "TaskUpdate", "TaskComplete"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(got, ",") != "file_read" {
+		t.Fatalf("filtered tools = %v, want [file_read]", got)
+	}
+}
+
 func TestFilterSubagentToolsRejectsUnknown(t *testing.T) {
 	registry := tools.NewRegistry()
 	if _, err := filterSubagentTools(registry, []string{"missing"}); err == nil {
