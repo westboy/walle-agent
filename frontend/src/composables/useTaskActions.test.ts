@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => ({
   requestId: vi.fn(),
   requestResume: vi.fn(),
   end: vi.fn(),
+  fullAccessSessionFor: vi.fn(),
 }))
 
 vi.mock('@/stores/conversation', () => ({
@@ -35,6 +36,9 @@ vi.mock('@/stores/conversationTasks', () => ({
 }))
 vi.mock('@/stores/project', () => ({
   useProjectStore: () => ({ chooseAndBind: mocks.chooseAndBind }),
+}))
+vi.mock('@/stores/fullAccess', () => ({
+  useFullAccessStore: () => ({ sessionFor: mocks.fullAccessSessionFor }),
 }))
 
 import { useTaskActions } from './useTaskActions'
@@ -71,6 +75,7 @@ describe('task workspace binding action', () => {
     mocks.requestId.mockReturnValue('request-1')
     mocks.refresh.mockResolvedValue(undefined)
     mocks.continueTask.mockResolvedValue({ runId: 'run-2' })
+    mocks.fullAccessSessionFor.mockReturnValue(undefined)
   })
 
   it('binds a workspace and immediately continues the task', async () => {

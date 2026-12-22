@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, disposePinia, setActivePinia, type Pinia } from 'pinia'
 import { ChatService, type SendResult, type StreamEvent } from '@/api'
 import { useConversationStore } from './conversation'
+import { useFullAccessStore } from './fullAccess'
 
 const runtime = vi.hoisted(() => ({
   listener: undefined as ((event: unknown) => void) | undefined,
@@ -11,6 +12,9 @@ const runtime = vi.hoisted(() => ({
 vi.mock('@/api', () => ({
   ChatService: {
     SendMessage: vi.fn(),
+    SendWithFullAccessSession: vi.fn(),
+    ContinueTask: vi.fn(),
+    ContinueLegacyTask: vi.fn(),
     ListMessages: vi.fn(),
     IsGenerating: vi.fn(),
   },
@@ -43,6 +47,7 @@ describe('conversation context compression status', () => {
       return vi.fn()
     })
     vi.mocked(ChatService.ListMessages).mockResolvedValue([])
+    vi.mocked(ChatService.IsGenerating).mockResolvedValue(true)
   })
 
   afterEach(() => {
@@ -105,5 +110,59 @@ describe('conversation context compression status', () => {
     resolveSend({ userMessageId: 'u', assistantMessageId: 'm', runId: 'r' })
     await sending
     expect(store.contextCompressing.m).toBe(true)
+  })
+
+  it('reuses the active full-access session for task continuation', async () => {
+    useFullAccessStore().sessions = [{
+      id: 'session-1', conversationId: 'c', firstRunId: 'run-1', state: 'active', confirmedAt: '2026-12-22T10:00:00Z', revision: 1,
+    }]
+    vi.mocked(ChatService.SendWithFullAccessSession).mockResolvedValue({ runId: 'r-full', userMessageId: 'u-full', assistantMessageId: 'm-full' })
+    const store = useConversationStore()
+    store.activeId = 'c'
+
+    const result = await store.continueTask(
+      { kind: 'task', conversationId: 'c', taskId: 'task-1', title: '任务', revision: 7, action: 'continue' },
+      { requestId: 'request-1', content: '继续', modelRef: 'p::m', presetId: 'standard', reasoningEffort: '', approvalMode: 'balanced', action: 'continue' },
+    )
+
+    expect(ChatService.SendWithFullAccessSession).toHaveBeenCalledWith(expect.objectContaining({
+      conversationId: 'c', sessionId: 'session-1', requestId: 'request-1', taskId: 'task-1', expectedRevision: 7, action: 'continue',
+    }))
+    expect(ChatService.ContinueTask).not.toHaveBeenCalled()
+    expect(result).toEqual({ runId: 'r-full', userMessageId: 'u-full', assistantMessageId: 'm-full', existing: false })
+  })
+
+  it('reuses the active full-access session for legacy continuation', async () => {
+    useFullAccessStore().sessions = [{
+      id: 'session-1', conversationId: 'c', firstRunId: 'run-1', state: 'active', confirmedAt: '2026-12-22T10:00:00Z', revision: 1,
+    }]
+    vi.mocked(ChatService.SendWithFullAccessSession).mockResolvedValue({ runId: 'r-full', userMessageId: 'u-full', assistantMessageId: 'm-full' })
+    const store = useConversationStore()
+    store.activeId = 'c'
+
+    await store.continueTask(
+      { kind: 'legacy', conversationId: 'c', runId: 'run-old', title: '历史执行', action: 'continue' },
+      { requestId: 'request-2', content: '继续', modelRef: 'p::m', presetId: 'standard', reasoningEffort: '', approvalMode: 'balanced', action: 'continue' },
+    )
+
+    expect(ChatService.SendWithFullAccessSession).toHaveBeenCalledWith(expect.objectContaining({
+      conversationId: 'c', sessionId: 'session-1', requestId: 'request-2', legacyRunId: 'run-old', expectedRevision: 0, action: 'continue',
+    }))
+    expect(ChatService.ContinueLegacyTask).not.toHaveBeenCalled()
+  })
+
+  it('keeps ordinary continuation when no full-access session is active', async () => {
+    vi.mocked(ChatService.ContinueTask).mockResolvedValue({ runId: 'r-normal', userMessageId: 'u-normal', assistantMessageId: 'm-normal', existing: false })
+    const store = useConversationStore()
+    store.activeId = 'c'
+
+    const result = await store.continueTask(
+      { kind: 'task', conversationId: 'c', taskId: 'task-1', title: '任务', revision: 7, action: 'continue' },
+      { requestId: 'request-3', content: '继续', modelRef: 'p::m', presetId: 'standard', reasoningEffort: '', approvalMode: 'balanced', action: 'continue' },
+    )
+
+    expect(ChatService.SendWithFullAccessSession).not.toHaveBeenCalled()
+    expect(ChatService.ContinueTask).toHaveBeenCalledOnce()
+    expect(result?.runId).toBe('r-normal')
   })
 })

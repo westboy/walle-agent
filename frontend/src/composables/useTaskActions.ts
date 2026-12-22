@@ -3,6 +3,7 @@ import type { SettingsCategory } from './useSettingsDialog'
 import type { ConversationTaskDTO } from '@/api'
 import { useConversationStore } from '@/stores/conversation'
 import { useConversationTasksStore, type TaskResumeTarget } from '@/stores/conversationTasks'
+import { useFullAccessStore } from '@/stores/fullAccess'
 import { useProjectStore } from '@/stores/project'
 import { taskCanContinue, type TaskAction } from './taskPresentation'
 
@@ -42,7 +43,8 @@ export function useTaskActions(options: TaskActionsOptions) {
     const modelRef = options.modelRef()
     const presetId = options.presetId()
     const approvalMode = options.approvalMode()
-    const intent = JSON.stringify({ taskId: task.id, expectedRevision: task.revision, content, modelRef, presetId, approvalMode })
+    const fullAccessSessionId = useFullAccessStore().sessionFor(conversationId)?.id ?? ''
+    const intent = JSON.stringify({ taskId: task.id, expectedRevision: task.revision, content, modelRef, presetId, approvalMode, fullAccessSessionId })
     const requestId = taskStore.requestId(conversationId, intent)
     try {
       const result = await conversationStore.continueTask(targetForTask(task), {
@@ -98,7 +100,8 @@ export function useTaskActions(options: TaskActionsOptions) {
     const modelRef = options.modelRef()
     const presetId = options.presetId()
     const approvalMode = options.approvalMode()
-    const intent = JSON.stringify({ legacyRunId: runId, content, modelRef, presetId, approvalMode })
+    const fullAccessSessionId = useFullAccessStore().sessionFor(conversationId)?.id ?? ''
+    const intent = JSON.stringify({ legacyRunId: runId, content, modelRef, presetId, approvalMode, fullAccessSessionId })
     const requestId = taskStore.requestId(conversationId, intent)
     const target: TaskResumeTarget = { kind: 'legacy', conversationId, runId, title: `执行 ${runId.slice(0, 6)}`, action: 'continue' }
     try {

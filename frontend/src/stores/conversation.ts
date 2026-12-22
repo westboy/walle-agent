@@ -964,11 +964,21 @@ export const useConversationStore = defineStore('conversation', () => {
       const content = await expandSlashCommand(input.content)
       if (activeId.value !== conversationId || request.stopping) return null
       const { action, ...rest } = input
-      const result = target.kind === 'legacy'
-        ? await ChatService.ContinueLegacyTask({ ...rest, conversationId, runId: target.runId, content, expectedRevision: 0 })
-        : await ChatService.ContinueTask({
-            ...rest, action: action || 'continue', conversationId, taskId: target.taskId, expectedRevision: target.revision, content,
-          })
+      const session = useFullAccessStore().sessionFor(conversationId)
+      const result = session
+        ? await ChatService.SendWithFullAccessSession({
+            conversationId, sessionId: session.id, requestId: input.requestId, content,
+            modelRef: input.modelRef, presetId: input.presetId, reasoningEffort: input.reasoningEffort,
+            ...(target.kind === 'legacy'
+              ? { legacyRunId: target.runId, expectedRevision: 0 }
+              : { taskId: target.taskId, expectedRevision: target.revision }),
+            ...(action ? { action } : {}),
+          }).then((sent) => sent ? { ...sent, existing: false } : null)
+        : target.kind === 'legacy'
+          ? await ChatService.ContinueLegacyTask({ ...rest, conversationId, runId: target.runId, content, expectedRevision: 0 })
+          : await ChatService.ContinueTask({
+              ...rest, action: action || 'continue', conversationId, taskId: target.taskId, expectedRevision: target.revision, content,
+            })
       if (!result?.runId) throw new Error('未收到续作记录，请先检查运行详情。')
       return result
     })
