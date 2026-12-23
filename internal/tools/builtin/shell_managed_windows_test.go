@@ -20,6 +20,26 @@ import (
 
 const managedChildCommand = `powershell.exe -NoProfile -NonInteractive -Command "Set-Content -LiteralPath ready.txt -Value 'child running'; Start-Sleep -Seconds 60; Set-Content -LiteralPath late.txt -Value 'child was not stopped'"`
 
+func TestFullAccessShellAvailabilityReportsActionableReason(t *testing.T) {
+	status := InspectFullAccessShell()
+	ordinary, tokenErr := ordinaryWindowsToken()
+	if tokenErr != nil {
+		if status.Available || status.ReasonCode != "token_inspection_failed" || !status.Retryable {
+			t.Fatalf("token inspection failure = %+v", status)
+		}
+		return
+	}
+	if !ordinary {
+		if status.Available || status.ReasonCode != "elevated_token" || status.Retryable {
+			t.Fatalf("elevated availability = %+v", status)
+		}
+		return
+	}
+	if !status.Available && (status.ReasonCode == "" || status.Message == "" || !status.Retryable) {
+		t.Fatalf("shell failure lacks retry guidance: %+v", status)
+	}
+}
+
 func TestWindowsShellPreservesQuotedCommandPaths(t *testing.T) {
 	dir := t.TempDir()
 	marker := filepath.Join(dir, "marker with spaces.txt")
@@ -41,7 +61,7 @@ func TestWindowsShellPreservesQuotedCommandPaths(t *testing.T) {
 }
 
 func TestWindowsShellJobWaitsForLaunchAndStopsDescendants(t *testing.T) {
-	if !ordinaryWindowsToken() {
+	if ordinary, err := ordinaryWindowsToken(); err != nil || !ordinary {
 		t.Skip("managed Shell requires an ordinary Windows token")
 	}
 	workDir := t.TempDir()
@@ -79,7 +99,7 @@ func TestWindowsShellJobWaitsForLaunchAndStopsDescendants(t *testing.T) {
 }
 
 func TestFullAccessShellRevocationCancelsManagedCommand(t *testing.T) {
-	if !ordinaryWindowsToken() {
+	if ordinary, err := ordinaryWindowsToken(); err != nil || !ordinary {
 		t.Skip("managed Shell requires an ordinary Windows token")
 	}
 	dir := t.TempDir()

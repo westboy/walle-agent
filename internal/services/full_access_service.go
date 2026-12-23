@@ -89,6 +89,15 @@ type FullAccessRunDTO struct {
 	ExpiresAt      *time.Time `json:"expiresAt,omitempty"`
 }
 
+// FullAccessAvailabilityDTO 是供界面展示的安全能力状态，不包含底层系统错误或宿主路径。
+type FullAccessAvailabilityDTO struct {
+	Available  bool      `json:"available"`
+	ReasonCode string    `json:"reasonCode,omitempty"`
+	Message    string    `json:"message,omitempty"`
+	Retryable  bool      `json:"retryable"`
+	CheckedAt  time.Time `json:"checkedAt"`
+}
+
 // FullAccessSessionDTO 是当前进程内可撤回的会话授权视图。
 type FullAccessSessionDTO struct {
 	ID             string     `json:"id"`
@@ -157,6 +166,8 @@ type fullAccessState struct {
 	runs                   *storage.RunRepo
 	bus                    *eventbus.Bus
 	confirm                func(context.Context, FullAccessPreviewDTO, string) bool
+	shellProbe             func() (reasonCode, message string, retryable bool, err error)
+	stopping               bool
 	pending                *fullAccessPreparation
 	pendingTTL             *time.Timer
 	confirming             bool
@@ -180,6 +191,21 @@ func ConfigureFullAccessStorage(chat *ChatService, projects *ProjectService, pro
 	go state.monitor()
 }
 
+// ConfigureFullAccessShellProbe 装配平台安全探测；确认路由启用后不可替换，避免运行时绕过边界。
+func ConfigureFullAccessShellProbe(chat *ChatService, probe func() (reasonCode, message string, retryable bool, err error)) error {
+	if chat == nil || chat.fullAccess == nil || probe == nil {
+		return errFullAccessUnavailable
+	}
+	state := chat.fullAccess
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	if state.confirm != nil || state.shellProbe != nil || state.stopping {
+		return errors.New("完全访问安全探测已装配，不能替换")
+	}
+	state.shellProbe = probe
+	return nil
+}
+
 // EnableDesktopFullAccess enables the sole trusted confirmation callback on the native window.
 func EnableDesktopFullAccess(chat *ChatService, confirm func(context.Context, FullAccessPreviewDTO, string) bool) error {
 	if chat == nil || chat.fullAccess == nil || confirm == nil {
@@ -188,6 +214,12 @@ func EnableDesktopFullAccess(chat *ChatService, confirm func(context.Context, Fu
 	state := chat.fullAccess
 	state.mu.Lock()
 	defer state.mu.Unlock()
+	if state.stopping {
+		return errFullAccessUnavailable
+	}
+	if state.shellProbe == nil {
+		return errors.New("完全访问安全探测尚未装配")
+	}
 	if state.confirm != nil {
 		return errors.New("完全访问确认入口已绑定，不能重复装配")
 	}
@@ -204,6 +236,9 @@ func EnableDesktopFullAccessSessions(chat *ChatService) error {
 	state := chat.fullAccess
 	state.mu.Lock()
 	defer state.mu.Unlock()
+	if state.stopping {
+		return errFullAccessUnavailable
+	}
 	if state.sessionReuse {
 		return nil
 	}
@@ -221,20 +256,55 @@ func StopDesktopFullAccess(chat *ChatService) error {
 	defer state.gate.Unlock()
 	state.mu.Lock()
 	defer state.mu.Unlock()
+	state.stopping = true
 	state.confirm = nil
 	state.monitorOnce.Do(func() { close(state.monitorStop) })
 	return state.stopMatchingLocked(nil, func(FullAccessRunDTO) bool { return true }, "shutdown")
 }
 
-// FullAccessAvailable reports whether the native desktop route has been enabled.
+// FullAccessAvailable 判断原生确认路由与受管 Shell 边界当前是否同时可用。
 func (s *ChatService) FullAccessAvailable() bool {
-	state := s.fullAccess
-	if state == nil {
-		return false
+	return s.GetFullAccessAvailability().Available
+}
+
+// GetFullAccessAvailability 返回可公开的安全能力状态；底层错误仅由装配层记录到本机日志。
+func (s *ChatService) GetFullAccessAvailability() FullAccessAvailabilityDTO {
+	checkedAt := time.Now().UTC()
+	unavailable := func(reasonCode, message string, retryable bool) FullAccessAvailabilityDTO {
+		return FullAccessAvailabilityDTO{ReasonCode: reasonCode, Message: message, Retryable: retryable, CheckedAt: checkedAt}
 	}
+	if s == nil || s.fullAccess == nil {
+		return unavailable("not_configured", "完全访问尚未装配", false)
+	}
+	state := s.fullAccess
+	state.mu.Lock()
+	if state.stopping {
+		state.mu.Unlock()
+		return unavailable("shutting_down", "应用正在关闭", false)
+	}
+	probe := state.shellProbe
+	state.mu.Unlock()
+	if probe == nil {
+		return unavailable("shell_probe_unbound", "完全访问安全探测尚未装配", false)
+	}
+
+	reasonCode, message, retryable, err := probe()
+	if reasonCode != "" || err != nil {
+		if reasonCode == "" {
+			reasonCode, message, retryable = "shell_probe_failed", "受管命令探测失败，请重试", true
+		}
+		return unavailable(reasonCode, message, retryable)
+	}
+
 	state.mu.Lock()
 	defer state.mu.Unlock()
-	return state.confirm != nil
+	if state.stopping {
+		return unavailable("shutting_down", "应用正在关闭", false)
+	}
+	if state.confirm == nil {
+		return unavailable("desktop_route_unbound", "当前应用实例未启用完全访问", false)
+	}
+	return FullAccessAvailabilityDTO{Available: true, CheckedAt: checkedAt}
 }
 
 // RecheckFullAccessSessions 在配置或工具注册变化后立即复核活跃会话授权。

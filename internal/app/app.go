@@ -612,6 +612,22 @@ func (a *App) FirstModelRef(ctx context.Context) (string, error) {
 	return "", errors.New("没有可用的模型：请先在设置中配置并启用 Provider")
 }
 
+// desktopFullAccessShellProbe 将平台探测结果适配为 Service 状态，并只把脱敏根因写入本机日志。
+func desktopFullAccessShellProbe(logger *zap.Logger) func() (reasonCode, message string, retryable bool, err error) {
+	return func() (reasonCode, message string, retryable bool, err error) {
+		status := builtin.InspectFullAccessShell()
+		if !status.Available && status.Err != nil {
+			logger.Warn("full_access.shell_unavailable",
+				zap.String("reason_code", status.ReasonCode),
+				zap.String("cause_kind", "full_access_shell"),
+				zap.String("error", storage.DiagnosticErrorText(status.Err)),
+				zap.Strings("error_chain", storage.DiagnosticErrorChain(status.Err, 6)),
+			)
+		}
+		return status.ReasonCode, status.Message, status.Retryable, status.Err
+	}
+}
+
 // Run 启动后台服务并运行 Wails GUI 窗口（阻塞至窗口关闭）。资产取自 Options.Assets。
 func (a *App) Run() error { return a.RunWithContext(context.Background()) }
 
@@ -713,7 +729,11 @@ func (a *App) RunWithContext(ctx context.Context) (err error) {
 			window.Show()
 		})
 	}
-	if builtin.FullAccessShellAvailable() {
+	if err := services.ConfigureFullAccessShellProbe(a.chatService, desktopFullAccessShellProbe(a.logs.logger.Named("app"))); err != nil {
+		return err
+	}
+	if runtime.GOOS == "windows" {
+		// 先绑定可信桌面路由，再由每次可用性查询动态探测 Shell；瞬时失败不会永久关闭入口。
 		if err := services.EnableDesktopFullAccess(a.chatService, desktopFullAccessConfirmation(window)); err != nil {
 			return err
 		}
@@ -721,6 +741,8 @@ func (a *App) RunWithContext(ctx context.Context) (err error) {
 			return err
 		}
 	}
+	// 启动时记录一次不可用根因；失败结果不会被缓存，前端仍可在打开菜单时重试。
+	_ = a.chatService.GetFullAccessAvailability()
 
 	return app.Run()
 }

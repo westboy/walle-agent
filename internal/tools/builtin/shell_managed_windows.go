@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 	"unicode/utf16"
@@ -28,31 +27,44 @@ const (
 	jobStopTimeout = 4 * time.Second
 )
 
-var probeFullAccessShell = sync.OnceValue(func() bool {
-	if !ordinaryWindowsToken() {
-		return false
+var fullAccessShellProbe = newFullAccessShellProbeCache(probeWindowsFullAccessShell)
+
+func probeWindowsFullAccessShell() error {
+	ordinary, err := ordinaryWindowsToken()
+	if err != nil {
+		return newFullAccessShellFailure("token_inspection_failed", "无法确认当前 Windows 进程权限，请重试", true, err)
+	}
+	if !ordinary {
+		return newFullAccessShellFailure("elevated_token", "请以普通用户权限启动 walle", false, nil)
 	}
 	job, err := newShellJob()
 	if err != nil {
-		return false
+		return newFullAccessShellFailure("job_object_failed", "无法创建受管命令进程组，请重试", true, err)
 	}
 	defer windows.CloseHandle(job)
 	null, err := os.OpenFile(os.DevNull, os.O_RDWR, 0)
 	if err != nil {
-		return false
+		return newFullAccessShellFailure("shell_io_failed", "无法准备受管命令输入输出，请重试", true, err)
 	}
 	defer null.Close()
 	proc, err := startSuspendedShell(job, os.TempDir(), "exit /b 0", null, null)
 	if err != nil {
-		return false
+		return newFullAccessShellFailure("shell_start_failed", "无法启动受管命令进程，请重试", true, err)
 	}
 	defer windows.CloseHandle(proc.Process)
 	defer windows.CloseHandle(proc.Thread)
-	return stopShellJob(job) == nil
-})
+	if err := stopShellJob(job); err != nil {
+		return newFullAccessShellFailure("job_stop_failed", "无法确认受管命令进程组已停止，请重试", true, err)
+	}
+	return nil
+}
 
-// FullAccessShellAvailable 检查普通用户令牌及命令进程能否在启动前加入可终止的 Job。
-func FullAccessShellAvailable() bool { return probeFullAccessShell() }
+// InspectFullAccessShell 检查普通用户令牌及命令进程能否在启动前加入可终止的 Job。
+// 成功结果缓存于当前进程；失败结果不缓存，允许下次查询重新探测。
+func InspectFullAccessShell() FullAccessShellStatus { return fullAccessShellProbe.inspect() }
+
+// FullAccessShellAvailable 保留布尔判定入口，供执行边界快速复用。
+func FullAccessShellAvailable() bool { return InspectFullAccessShell().Available }
 
 func windowsShellProgram() (string, error) {
 	systemDir, err := windows.GetSystemDirectory()
@@ -78,15 +90,28 @@ func newShellCommand(ctx context.Context, command string) (*exec.Cmd, error) {
 	return cmd, nil
 }
 
-func ordinaryWindowsToken() bool {
+func ordinaryWindowsToken() (bool, error) {
 	var elevated, size uint32
 	err := windows.GetTokenInformation(windows.GetCurrentProcessToken(), windows.TokenElevation,
 		(*byte)(unsafe.Pointer(&elevated)), uint32(unsafe.Sizeof(elevated)), &size)
-	return err == nil && size == uint32(unsafe.Sizeof(elevated)) && elevated == 0
+	if err != nil {
+		return false, fmt.Errorf("读取当前进程令牌: %w", err)
+	}
+	if size != uint32(unsafe.Sizeof(elevated)) {
+		return false, errors.New("当前进程令牌信息长度异常")
+	}
+	return elevated == 0, nil
 }
 
 func runFullAccessShell(ctx context.Context, dir, command string) (string, uint32, error) {
-	if !FullAccessShellAvailable() || !ordinaryWindowsToken() {
+	if !FullAccessShellAvailable() {
+		return "", 0, errors.New("当前 Windows 进程无法安全启动可撤回的命令")
+	}
+	ordinary, err := ordinaryWindowsToken()
+	if err != nil {
+		return "", 0, fmt.Errorf("确认当前 Windows 进程权限: %w", err)
+	}
+	if !ordinary {
 		return "", 0, errors.New("当前 Windows 进程无法安全启动可撤回的命令")
 	}
 	if strings.HasPrefix(filepath.VolumeName(dir), `\\`) {

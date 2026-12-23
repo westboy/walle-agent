@@ -107,6 +107,10 @@ func newFullAccessFixture(t *testing.T, server http.HandlerFunc) *fullAccessFixt
 	ConfigureDesktopChatRunner(chat, agent.NewDesktopChatRunner(engine))
 	projects := NewProjectService(manager, resolver, life)
 	ConfigureFullAccessStorage(chat, projects, projectRepo, runRepo, bus)
+	shellProbe := func() (reasonCode, message string, retryable bool, err error) { return "", "", false, nil }
+	if err := ConfigureFullAccessShellProbe(chat, shellProbe); err != nil {
+		t.Fatal(err)
+	}
 	ConfigureConversationTasks(chat, taskRepo, bus, runRepo)
 	t.Cleanup(func() {
 		_ = StopDesktopFullAccess(chat)
@@ -156,6 +160,67 @@ func waitFullAccessEvent(t *testing.T, ch <-chan any, runID, state string) event
 		case <-timeout.C:
 			t.Fatalf("run %s did not emit %s", runID, state)
 		}
+	}
+}
+
+func TestFullAccessAvailabilityReportsReasonAndRecovers(t *testing.T) {
+	chat := &ChatService{fullAccess: &fullAccessState{}}
+	calls := 0
+	if err := ConfigureFullAccessShellProbe(chat, func() (reasonCode, message string, retryable bool, err error) {
+		calls++
+		if calls <= 2 {
+			return "shell_start_failed", "无法启动受管命令进程，请重试", true, errors.New("temporary")
+		}
+		return "", "", false, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := EnableDesktopFullAccess(chat, func(context.Context, FullAccessPreviewDTO, string) bool { return true }); err != nil {
+		t.Fatal(err)
+	}
+
+	first := chat.GetFullAccessAvailability()
+	if first.Available || first.ReasonCode != "shell_start_failed" || first.Message != "无法启动受管命令进程，请重试" || !first.Retryable {
+		t.Fatalf("first availability = %+v", first)
+	}
+	if chat.FullAccessAvailable() {
+		t.Fatal("failed shell probe enabled full access")
+	}
+	second := chat.GetFullAccessAvailability()
+	if !second.Available || second.ReasonCode != "" || calls != 3 {
+		t.Fatalf("recovered availability = %+v, calls=%d", second, calls)
+	}
+}
+
+func TestFullAccessAvailabilityRequiresBoundaryProbe(t *testing.T) {
+	chat := &ChatService{fullAccess: &fullAccessState{}}
+	if err := EnableDesktopFullAccess(chat, func(context.Context, FullAccessPreviewDTO, string) bool { return true }); err == nil {
+		t.Fatal("desktop route enabled without a shell boundary probe")
+	}
+	status := chat.GetFullAccessAvailability()
+	if status.Available || status.ReasonCode != "shell_probe_unbound" {
+		t.Fatalf("availability = %+v", status)
+	}
+}
+
+func TestFullAccessAvailabilityStopsProbingAfterShutdown(t *testing.T) {
+	chat := &ChatService{fullAccess: &fullAccessState{monitorStop: make(chan struct{})}}
+	probeCalls := 0
+	if err := ConfigureFullAccessShellProbe(chat, func() (reasonCode, message string, retryable bool, err error) {
+		probeCalls++
+		return "", "", false, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := EnableDesktopFullAccess(chat, func(context.Context, FullAccessPreviewDTO, string) bool { return true }); err != nil {
+		t.Fatal(err)
+	}
+	if err := StopDesktopFullAccess(chat); err != nil {
+		t.Fatal(err)
+	}
+	status := chat.GetFullAccessAvailability()
+	if status.Available || status.ReasonCode != "shutting_down" || status.Retryable || probeCalls != 0 {
+		t.Fatalf("shutdown availability = %+v, probeCalls=%d", status, probeCalls)
 	}
 }
 
