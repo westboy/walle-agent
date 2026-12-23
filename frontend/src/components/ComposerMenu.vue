@@ -15,7 +15,7 @@
       :title="title"
       :aria-label="title"
       :aria-expanded="show"
-      @click="show = !show"
+      @click="toggle"
     >
       <Icon :name="icon" class="trigger-icon" />
       <span v-if="label" class="trigger-label">{{ label }}</span>
@@ -74,6 +74,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{
   (e: 'select', key: string): void
+  (e: 'open'): void
 }>()
 
 const show = ref(false)
@@ -106,6 +107,12 @@ function onDocKeydown(e: KeyboardEvent) {
   if (e.key !== 'Escape') return
   if (rootEl.value?.contains(e.target as Node)) triggerEl.value?.focus()
   show.value = false
+}
+
+function toggle() {
+  const next = !show.value
+  show.value = next
+  if (next) emit('open')
 }
 
 function pick(item: ComposerMenuItem) {

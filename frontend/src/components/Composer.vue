@@ -125,6 +125,7 @@
               caret
               :trigger-class="fullAccessSelected ? 'approval-chip full-access-chip' : 'approval-chip'"
               :items="approvalItems"
+              @open="onApprovalMenuOpen"
               @select="onApprovalSelect"
             />
             <div
@@ -374,6 +375,17 @@ const effectiveApprovalMode = computed(() => approvalMode.value || inheritedAppr
 const fullAccessDescription = computed(() => props.workspaceBound
   ? '首次确认后，当前会话的普通消息和手动继续可持续使用，无固定时限；可随时撤回'
   : '请选择工作目录后，在发送前确认当前会话授权')
+const fullAccessUnavailableReason = computed(() => {
+  if (!fullAccessStore.available) {
+    if (fullAccessStore.checking) return '正在检查完全访问…'
+    return fullAccessStore.availability?.message || '完全访问当前不可用，打开菜单可重试'
+  }
+  if (!props.conversationId) return '请先选择会话'
+  if (props.activePlan) return '计划模式下不可用'
+  if (actionModeChip.value) return '当前任务入口不可用'
+  if (toolFreePreset.value || presetId.value === 'plan') return '当前预设不支持完全访问'
+  return ''
+})
 const approvalLabel = computed(() => {
   if (fullAccessMode.value) return '完全访问'
   return approvalModeLabel(effectiveApprovalMode.value)
@@ -692,13 +704,15 @@ const approvalItems = computed<ComposerMenuItem[]>(() => [
     title: approvalModeDescription('auto'),
     active: !fullAccessMode.value && effectiveApprovalMode.value === 'auto',
   },
-  ...(fullAccessEligible.value ? [{
+  {
     key: 'full-access',
     icon: 'key',
     label: '完全访问',
-    title: fullAccessDescription.value,
+    title: fullAccessUnavailableReason.value || fullAccessDescription.value,
+    desc: fullAccessUnavailableReason.value || undefined,
     active: fullAccessMode.value,
-  }] : []),
+    disabled: !fullAccessEligible.value,
+  },
 ])
 
 function onPlusSelect(key: string) {
@@ -759,6 +773,10 @@ async function onPresetSelect(id: string): Promise<void> {
   } finally {
     applyingPresetId.value = ''
   }
+}
+
+function onApprovalMenuOpen(): void {
+  void fullAccessStore.refreshAvailability()
 }
 
 async function onApprovalSelect(key: string) {

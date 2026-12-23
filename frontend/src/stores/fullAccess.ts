@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia'
 import { computed, ref, shallowRef } from 'vue'
-import { ChatService, type FullAccessRunDTO, type FullAccessSessionDTO, type StreamEvent } from '@/api'
+import { ChatService, type FullAccessAvailabilityDTO, type FullAccessRunDTO, type FullAccessSessionDTO, type StreamEvent } from '@/api'
 
 type FullAccessState = 'active' | 'revoked' | 'expired' | 'ended'
 export type FullAccessRun = Pick<FullAccessRunDTO, 'runId' | 'conversationId' | 'projectId' | 'sessionId' | 'expiresAt'> & {
@@ -20,6 +20,9 @@ export function fullAccessStatus(run: FullAccessRun): string {
 
 export const useFullAccessStore = defineStore('fullAccess', () => {
   const available = ref(false)
+  const availability = ref<FullAccessAvailabilityDTO | null>(null)
+  const checking = ref(false)
+  const availabilityError = ref('')
   const sessions = ref<FullAccessSession[]>([])
   const runs = ref<FullAccessRun[]>([])
   const revoking = ref<string[]>([])
@@ -32,15 +35,47 @@ export const useFullAccessStore = defineStore('fullAccess', () => {
   const hasActivity = computed(() => sessions.value.length > 0 || runs.value.length > 0)
   let listRequest = 0
   let sessionListRequest = 0
+  let availabilityRequest = 0
+  let availabilityPending: Promise<void> | null = null
+
+  function refreshAvailability(force = false): Promise<void> {
+    // 已确认可用或明确不可重试时保持现状；其余状态在菜单打开或窗口聚焦时重新探测。
+    if (!force && availability.value && !availability.value.retryable) return Promise.resolve()
+    if (availabilityPending) return availabilityPending
+    const request = ++availabilityRequest
+    checking.value = true
+    availabilityError.value = ''
+    const pending = (async () => {
+      try {
+        const status = await ChatService.GetFullAccessAvailability()
+        if (request !== availabilityRequest) return
+        availability.value = status
+        available.value = status.available
+        if (status.available) await refresh()
+      } catch (error) {
+        if (request !== availabilityRequest) return
+        availability.value = {
+          available: false,
+          reasonCode: 'availability_check_failed',
+          message: '无法检查完全访问状态，请重试',
+          retryable: true,
+          checkedAt: new Date().toISOString(),
+        }
+        available.value = false
+        availabilityError.value = error instanceof Error ? error.message : String(error)
+      } finally {
+        if (request === availabilityRequest) checking.value = false
+      }
+    })()
+    availabilityPending = pending
+    void pending.finally(() => {
+      if (availabilityPending === pending) availabilityPending = null
+    })
+    return pending
+  }
 
   async function initialize(): Promise<void> {
-    // 边界未验证、旧后端或 IPC 不可用时保持入口关闭。
-    try {
-      available.value = await ChatService.FullAccessAvailable()
-      if (available.value) await refresh()
-    } catch {
-      available.value = false
-    }
+    await refreshAvailability(true)
   }
 
   async function refreshRuns(): Promise<void> {
@@ -209,7 +244,8 @@ export const useFullAccessStore = defineStore('fullAccess', () => {
   }
 
   return {
-    available, sessions, runs, revoking, revokingSessions, lastChanged, lastSessionChanged, hasActivity,
-    initialize, refresh, sessionFor, applyChanged, applySessionChanged, revoke, revokeSession, dismissResult,
+    available, availability, checking, availabilityError,
+    sessions, runs, revoking, revokingSessions, lastChanged, lastSessionChanged, hasActivity,
+    initialize, refreshAvailability, refresh, sessionFor, applyChanged, applySessionChanged, revoke, revokeSession, dismissResult,
   }
 })

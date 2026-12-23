@@ -54,6 +54,7 @@ export {
   type PingResult,
   type SendResult,
   type FullAccessInput,
+  type FullAccessAvailabilityDTO,
   type FullAccessPreviewDTO,
   type FullAccessRunDTO,
   type FullAccessSessionInput,

@@ -1,17 +1,21 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, disposePinia, setActivePinia, type Pinia } from 'pinia'
-import { ChatService, type FullAccessRunDTO, type FullAccessSessionDTO, type StreamEvent } from '@/api'
+import { ChatService, type FullAccessAvailabilityDTO, type FullAccessRunDTO, type FullAccessSessionDTO, type StreamEvent } from '@/api'
 import { useFullAccessStore } from './fullAccess'
 
 vi.mock('@/api', () => ({
   ChatService: {
-    FullAccessAvailable: vi.fn(),
+    GetFullAccessAvailability: vi.fn(),
     ListActiveFullAccess: vi.fn(),
     ListFullAccessSessions: vi.fn(),
     RevokeFullAccess: vi.fn(),
     RevokeFullAccessSession: vi.fn(),
   },
 }))
+
+function availableStatus(): FullAccessAvailabilityDTO {
+  return { available: true, retryable: false, checkedAt: '2026-12-23T03:00:00Z' }
+}
 
 function session(revision = 1): FullAccessSessionDTO {
   return {
@@ -35,13 +39,70 @@ describe('full access store session authorization', () => {
     pinia = createPinia()
     setActivePinia(pinia)
     vi.clearAllMocks()
-    vi.mocked(ChatService.FullAccessAvailable).mockResolvedValue(true)
+    vi.mocked(ChatService.GetFullAccessAvailability).mockResolvedValue(availableStatus())
     vi.mocked(ChatService.ListActiveFullAccess).mockResolvedValue([])
     vi.mocked(ChatService.ListFullAccessSessions).mockResolvedValue([])
     vi.mocked(ChatService.RevokeFullAccessSession).mockResolvedValue(undefined)
   })
 
   afterEach(() => disposePinia(pinia))
+
+  it('keeps the entry closed with a reason when the boundary probe fails', async () => {
+    vi.mocked(ChatService.GetFullAccessAvailability).mockResolvedValue({
+      available: false,
+      reasonCode: 'shell_start_failed',
+      message: '无法启动受管命令进程，请重试',
+      retryable: true,
+      checkedAt: '2026-12-23T03:00:00Z',
+    })
+    const store = useFullAccessStore()
+    await store.initialize()
+    expect(store.available).toBe(false)
+    expect(store.availability?.reasonCode).toBe('shell_start_failed')
+    expect(store.availability?.message).toContain('请重试')
+  })
+
+  it('retries a transient availability failure and restores the entry', async () => {
+    vi.mocked(ChatService.GetFullAccessAvailability)
+      .mockRejectedValueOnce(new Error('ipc unavailable'))
+      .mockResolvedValueOnce(availableStatus())
+    const store = useFullAccessStore()
+    await store.initialize()
+    expect(store.available).toBe(false)
+    expect(store.availability?.reasonCode).toBe('availability_check_failed')
+
+    await store.refreshAvailability()
+    expect(store.available).toBe(true)
+    expect(store.availability?.available).toBe(true)
+    expect(ChatService.GetFullAccessAvailability).toHaveBeenCalledTimes(2)
+  })
+
+  it('merges concurrent availability checks', async () => {
+    let resolve!: (status: FullAccessAvailabilityDTO) => void
+    vi.mocked(ChatService.GetFullAccessAvailability).mockReturnValue(new Promise((done) => { resolve = done }) as ReturnType<typeof ChatService.GetFullAccessAvailability>)
+    const store = useFullAccessStore()
+    const first = store.initialize()
+    const second = store.refreshAvailability(true)
+    expect(store.checking).toBe(true)
+    resolve(availableStatus())
+    await Promise.all([first, second])
+    expect(ChatService.GetFullAccessAvailability).toHaveBeenCalledTimes(1)
+    expect(store.checking).toBe(false)
+  })
+
+  it('does not repeatedly retry a non-retryable unavailable state', async () => {
+    vi.mocked(ChatService.GetFullAccessAvailability).mockResolvedValue({
+      available: false,
+      reasonCode: 'elevated_token',
+      message: '请以普通用户权限启动 walle',
+      retryable: false,
+      checkedAt: '2026-12-23T03:00:00Z',
+    })
+    const store = useFullAccessStore()
+    await store.initialize()
+    await store.refreshAvailability()
+    expect(ChatService.GetFullAccessAvailability).toHaveBeenCalledTimes(1)
+  })
 
   it('loads idle session authorizations independently from active runs', async () => {
     vi.mocked(ChatService.ListFullAccessSessions).mockResolvedValue([session()])

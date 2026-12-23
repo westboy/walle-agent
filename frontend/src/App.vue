@@ -149,14 +149,19 @@ function onKeydown(e: KeyboardEvent) {
     toggleSidebar()
   }
 }
+function onWindowFocus() {
+  if (!fullAccessStore.available) void fullAccessStore.refreshAvailability()
+}
 onMounted(() => {
   convStore.startListening()
   void fullAccessStore.initialize()
   window.addEventListener('keydown', onKeydown)
+  window.addEventListener('focus', onWindowFocus)
 })
 onUnmounted(() => {
   convStore.stopListening()
   window.removeEventListener('keydown', onKeydown)
+  window.removeEventListener('focus', onWindowFocus)
 })
 </script>
 

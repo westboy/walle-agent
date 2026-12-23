@@ -6,6 +6,13 @@ import Composer from './Composer.vue'
 const mocks = vi.hoisted(() => ({
   listPresets: vi.fn(),
   setConversationPreset: vi.fn(),
+  refreshAvailability: vi.fn(),
+  fullAccess: {
+    available: false,
+    checking: false,
+    availability: null as { message?: string } | null,
+    sessionFor: () => undefined,
+  },
 }))
 
 vi.mock('@/api', () => ({
@@ -25,7 +32,10 @@ vi.mock('@/stores/conversation', () => ({
 }))
 vi.mock('@/stores/conversationTasks', () => ({ useConversationTasksStore: () => ({}) }))
 vi.mock('@/stores/fullAccess', () => ({
-  useFullAccessStore: () => ({ available: false, sessionFor: () => undefined }),
+  useFullAccessStore: () => ({
+    ...mocks.fullAccess,
+    refreshAvailability: mocks.refreshAvailability,
+  }),
 }))
 vi.mock('@/stores/workspace', () => ({
   useWorkspaceStore: () => ({
@@ -54,14 +64,17 @@ vi.mock('./ComposerMenu.vue', async () => {
   return {
     default: defineComponent({
       props: { items: { type: Array, default: () => [] }, title: String },
-      emits: ['select'],
+      emits: ['select', 'open'],
       setup(props, { emit }) {
-        return () => h('div', (props.items as Array<{ key: string; label: string; disabled?: boolean }>).map((item) =>
-          h('button', {
-            'data-key': item.key,
-            disabled: item.disabled,
-            onClick: () => emit('select', item.key),
-          }, item.label)))
+        return () => h('div', { 'data-menu-title': props.title }, [
+          ...(props.items as Array<{ key: string; label: string; desc?: string; disabled?: boolean }>).map((item) =>
+            h('button', {
+              'data-key': item.key,
+              disabled: item.disabled,
+              onClick: () => emit('select', item.key),
+            }, item.desc ? `${item.label}：${item.desc}` : item.label)),
+          h('button', { 'data-open': true, onClick: () => emit('open') }, 'open'),
+        ])
       },
     }),
   }
@@ -114,6 +127,10 @@ async function selectPreset(id: string): Promise<void> {
 beforeEach(() => {
   mocks.listPresets.mockResolvedValue(presets)
   mocks.setConversationPreset.mockResolvedValue(undefined)
+  mocks.refreshAvailability.mockResolvedValue(undefined)
+  mocks.fullAccess.available = false
+  mocks.fullAccess.checking = false
+  mocks.fullAccess.availability = null
   host = document.createElement('div')
   document.body.append(host)
 })
@@ -123,6 +140,35 @@ afterEach(() => {
   app = undefined
   host.remove()
   vi.clearAllMocks()
+})
+
+describe('完全访问可用性反馈', () => {
+  it('不可用时显示禁用项和原因，而不是隐藏入口', async () => {
+    mocks.fullAccess.availability = { message: '请以普通用户权限启动 walle' }
+    await mountComposer()
+    const item = host.querySelector<HTMLButtonElement>('[data-key="full-access"]')
+    expect(item).not.toBeNull()
+    expect(item?.disabled).toBe(true)
+    expect(item?.textContent).toContain('请以普通用户权限启动 walle')
+  })
+
+  it('能力可用但当前预设不支持时显示模式原因', async () => {
+    mocks.fullAccess.available = true
+    mocks.fullAccess.availability = { message: '' }
+    await mountComposer()
+    await selectPreset('chat')
+
+    const item = host.querySelector<HTMLButtonElement>('[data-key="full-access"]')
+    expect(item?.disabled).toBe(true)
+    expect(item?.textContent).toContain('当前预设不支持完全访问')
+  })
+
+  it('打开审批菜单时主动重试可用性探测', async () => {
+    await mountComposer()
+    host.querySelector<HTMLButtonElement>('[data-menu-title^="需批准"] [data-open]')?.click()
+    await flush()
+    expect(mocks.refreshAvailability).toHaveBeenCalledTimes(1)
+  })
 })
 
 describe('能力预设切换反馈', () => {
