@@ -1316,6 +1316,40 @@ export class FileUndoIssueDTO {
 }
 
 /**
+ * FullAccessAvailabilityDTO 是供界面展示的安全能力状态，不包含底层系统错误或宿主路径。
+ */
+export class FullAccessAvailabilityDTO {
+    "available": boolean;
+    "reasonCode"?: string;
+    "message"?: string;
+    "retryable": boolean;
+    "checkedAt": string;
+
+    /** Creates a new FullAccessAvailabilityDTO instance. */
+    constructor($$source: Partial<FullAccessAvailabilityDTO> = {}) {
+        if (!("available" in $$source)) {
+            this["available"] = false;
+        }
+        if (!("retryable" in $$source)) {
+            this["retryable"] = false;
+        }
+        if (!("checkedAt" in $$source)) {
+            this["checkedAt"] = "0001-01-01T00:00:00.000Z";
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new FullAccessAvailabilityDTO instance from a string or object.
+     */
+    static createFrom($$source: any = {}): FullAccessAvailabilityDTO {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new FullAccessAvailabilityDTO($$parsedSource as Partial<FullAccessAvailabilityDTO>);
+    }
+}
+
+/**
  * FullAccessInput is the exact ordinary chat request to be confirmed.
  */
 export class FullAccessInput {

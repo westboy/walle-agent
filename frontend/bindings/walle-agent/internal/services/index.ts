@@ -71,6 +71,7 @@ export {
     FileListResultDTO,
     FileSearchResultDTO,
     FileUndoIssueDTO,
+    FullAccessAvailabilityDTO,
     FullAccessInput,
     FullAccessPreviewDTO,
     FullAccessRunDTO,
