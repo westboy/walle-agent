@@ -288,7 +288,7 @@ const runningTitle = computed(() => contextCompressing.value
   : activeToolCall.value
     ? runningActivityLabel(activeToolCall.value.name, activeToolCall.value.input)
     : liveThinkingText.value || thinkingOnly.value ? '正在思考…' : '正在处理…')
-const allowLiveToolDetails = computed(() => !fullAccessStore.runs.some((run) => run.runId === props.message.runId))
+const allowLiveToolDetails = computed(() => !fullAccessStore.isFullAccessRun(props.message.runId))
 const showStreamStatus = computed(() => props.message.status === 'streaming' && !ordered.value && !executionVisible.value)
 const showStreamSkeleton = computed(() => props.message.status === 'streaming' && !hasText.value &&
   !hasVisibleThinking.value && orderedToolCount.value === 0 && subagentList.value.length === 0 && !executionVisible.value)

@@ -18,12 +18,10 @@
       :narrow="narrow"
       @toggle-workspace="toggleWorkspace"
     >
-      <template v-if="activeFullAccessSession || activeFullAccess" #full-access>
+      <template v-if="activeFullAccessSession" #full-access>
         <div class="full-access-status">
-          <span v-if="activeFullAccessSession" role="status">完全访问权限 · 会话已授权</span>
-          <span v-else role="status">{{ fullAccessStatus(activeFullAccess) }}</span>
+          <span role="status">完全访问 · 已授权</span>
           <n-button
-            v-if="activeFullAccessSession"
             size="tiny"
             quaternary
             type="error"
@@ -31,22 +29,6 @@
             :loading="fullAccessStore.revokingSessions.includes(activeFullAccessSession.id)"
             @click="onRevokeFullAccessSession(activeFullAccessSession.id)"
           >撤回</n-button>
-          <n-button
-            v-else-if="activeFullAccess?.state === 'active'"
-            size="tiny"
-            quaternary
-            type="error"
-            aria-label="撤回本轮完全访问权限"
-            :loading="fullAccessStore.revoking.includes(activeFullAccess.runId)"
-            @click="onRevokeFullAccess(activeFullAccess.runId)"
-          >撤回</n-button>
-          <n-button
-            v-if="activeFullAccessSession?.activeRunId"
-            size="tiny"
-            quaternary
-            @click="onViewRun(activeFullAccessSession.activeRunId)"
-          >查看运行</n-button>
-          <n-button v-else-if="activeFullAccess?.state === 'ended'" size="tiny" quaternary @click="onViewRun(activeFullAccess.runId)">查看运行</n-button>
         </div>
       </template>
     </ChatHeader>
@@ -277,7 +259,7 @@ import { useConversationStore, type CompareSlotState } from '@/stores/conversati
 import { useConversationTasksStore } from '@/stores/conversationTasks'
 import type { ConversationTaskDTO, GoalEvidenceDTO } from '@/api'
 import { useConfigStore } from '@/stores/config'
-import { fullAccessStatus, useFullAccessStore } from '@/stores/fullAccess'
+import { useFullAccessStore } from '@/stores/fullAccess'
 import { useGoalStore } from '@/stores/goal'
 import { planNeedsAnswers } from '@/composables/planReview'
 import type { PlanConfirmationState } from '@/composables/planPresentation'
@@ -338,10 +320,6 @@ let workspaceDrag: { pointerId: number; startX: number; startWidth: number; hand
 const activeId = computed(() => convStore.activeId)
 const activeConversation = computed(() => convStore.activeConversation)
 const activeFullAccessSession = computed(() => activeId.value ? fullAccessStore.sessionFor(activeId.value) : undefined)
-const activeFullAccess = computed(() => {
-  const runs = fullAccessStore.runs.filter((run) => run.conversationId === activeId.value)
-  return runs.find((run) => run.state !== 'ended') ?? runs[0]
-})
 const activeTitle = computed(() => dialogueDisplayTitle(activeConversation.value?.title))
 const currentMessages = computed(() =>
   activeId.value ? convStore.messages[activeId.value] ?? [] : [],
@@ -795,10 +773,6 @@ async function onCancelPlan(planId: string, version: number) {
   }
 }
 
-function onViewRun(runId: string): void {
-  workspaceStore.openRun(runId)
-}
-
 function onOpenGoalEvidence(evidence: GoalEvidenceDTO): void {
   if (evidence.kind === 'file') {
     workspaceStore.openPrimaryFile(evidence.summary)
@@ -826,14 +800,6 @@ async function onCancelImplementation(runId: string) {
 async function onRevokeFullAccessSession(sessionId: string): Promise<void> {
   try {
     await fullAccessStore.revokeSession(sessionId)
-  } catch (cause: unknown) {
-    message.error(cause instanceof Error ? cause.message : String(cause))
-  }
-}
-
-async function onRevokeFullAccess(runId: string): Promise<void> {
-  try {
-    await fullAccessStore.revoke(runId)
   } catch (cause: unknown) {
     message.error(cause instanceof Error ? cause.message : String(cause))
   }

@@ -1,14 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, disposePinia, setActivePinia, type Pinia } from 'pinia'
-import { ChatService, type FullAccessAvailabilityDTO, type FullAccessRunDTO, type FullAccessSessionDTO, type StreamEvent } from '@/api'
+import { ChatService, type FullAccessAvailabilityDTO, type FullAccessSessionDTO, type StreamEvent } from '@/api'
 import { useFullAccessStore } from './fullAccess'
 
 vi.mock('@/api', () => ({
   ChatService: {
     GetFullAccessAvailability: vi.fn(),
-    ListActiveFullAccess: vi.fn(),
     ListFullAccessSessions: vi.fn(),
-    RevokeFullAccess: vi.fn(),
     RevokeFullAccessSession: vi.fn(),
   },
 }))
@@ -24,10 +22,6 @@ function session(revision = 1): FullAccessSessionDTO {
   }
 }
 
-function run(sessionId = 'session-1'): FullAccessRunDTO {
-  return { runId: 'run-1', conversationId: 'conversation-1', projectId: 'project-1', sessionId }
-}
-
 function event(type: string, payload: Record<string, unknown>, runId = ''): StreamEvent {
   return { type, conversationId: 'conversation-1', messageId: '', runId, seq: 1, payload, timestamp: 1 }
 }
@@ -40,7 +34,6 @@ describe('full access store session authorization', () => {
     setActivePinia(pinia)
     vi.clearAllMocks()
     vi.mocked(ChatService.GetFullAccessAvailability).mockResolvedValue(availableStatus())
-    vi.mocked(ChatService.ListActiveFullAccess).mockResolvedValue([])
     vi.mocked(ChatService.ListFullAccessSessions).mockResolvedValue([])
     vi.mocked(ChatService.RevokeFullAccessSession).mockResolvedValue(undefined)
   })
@@ -51,7 +44,7 @@ describe('full access store session authorization', () => {
     vi.mocked(ChatService.GetFullAccessAvailability).mockResolvedValue({
       available: false,
       reasonCode: 'shell_start_failed',
-      message: '无法启动受管命令进程，请重试',
+      message: '完全访问暂不可用，请稍后重试',
       retryable: true,
       checkedAt: '2026-12-23T03:00:00Z',
     })
@@ -59,7 +52,7 @@ describe('full access store session authorization', () => {
     await store.initialize()
     expect(store.available).toBe(false)
     expect(store.availability?.reasonCode).toBe('shell_start_failed')
-    expect(store.availability?.message).toContain('请重试')
+    expect(store.availability?.message).toContain('请稍后重试')
   })
 
   it('retries a transient availability failure and restores the entry', async () => {
@@ -104,13 +97,12 @@ describe('full access store session authorization', () => {
     expect(ChatService.GetFullAccessAvailability).toHaveBeenCalledTimes(1)
   })
 
-  it('loads idle session authorizations independently from active runs', async () => {
+  it('loads idle session authorizations without run receipts', async () => {
     vi.mocked(ChatService.ListFullAccessSessions).mockResolvedValue([session()])
     const store = useFullAccessStore()
     await store.initialize()
     expect(store.sessions.map((entry) => entry.id)).toEqual(['session-1'])
-    expect(store.runs).toEqual([])
-    expect(store.hasActivity).toBe(true)
+    expect(store.hasAuthorization).toBe(true)
   })
 
   it('handles a session event without runId and refreshes durable state', async () => {
@@ -120,7 +112,6 @@ describe('full access store session authorization', () => {
       conversationId: 'conversation-1', sessionId: 'session-1', state: 'active', revision: 2,
     }))
     await vi.waitFor(() => expect(store.sessions[0]?.revision).toBe(2))
-    expect(store.lastSessionChanged?.type).toBe('full_access_session_changed')
   })
 
   it('does not let a stale active list restore a revoked session', async () => {
@@ -134,37 +125,48 @@ describe('full access store session authorization', () => {
     expect(store.sessions).toEqual([])
   })
 
-  it('keeps the session authorization when its run ends', async () => {
+  it('keeps the session authorization when its run ends and clears the privacy marker', async () => {
     const store = useFullAccessStore()
     vi.mocked(ChatService.ListFullAccessSessions).mockResolvedValue([session()])
-    vi.mocked(ChatService.ListActiveFullAccess).mockResolvedValue([run()])
     await store.refresh()
     store.applyChanged(event('full_access_changed', {
-      conversationId: 'conversation-1', projectId: 'project-1', sessionId: 'session-1',
-      state: 'ended', outcome: 'checked',
+      conversationId: 'conversation-1', projectId: 'project-1', sessionId: 'session-1', state: 'active',
     }, 'run-1'))
-    expect(store.runs).toEqual([])
+    expect(store.isFullAccessRun('run-1')).toBe(true)
+    store.applyChanged(event('full_access_changed', {
+      conversationId: 'conversation-1', projectId: 'project-1', sessionId: 'session-1', state: 'ended', outcome: 'checked',
+    }, 'run-1'))
+    expect(store.isFullAccessRun('run-1')).toBe(false)
     expect(store.sessions.map((entry) => entry.id)).toEqual(['session-1'])
   })
 
-  it('revokes by session id and stops associated runs', async () => {
+  it('revokes by session id', async () => {
     const store = useFullAccessStore()
     vi.mocked(ChatService.ListFullAccessSessions).mockResolvedValue([session()])
-    vi.mocked(ChatService.ListActiveFullAccess).mockResolvedValue([run()])
     await store.refresh()
     await store.revokeSession('session-1')
     expect(ChatService.RevokeFullAccessSession).toHaveBeenCalledWith('conversation-1', 'session-1')
     expect(store.sessions).toEqual([])
-    expect(store.runs[0]?.state).toBe('revoked')
   })
 
-  it('keeps authorization revoked locally when receipt persistence fails', async () => {
+  it('confirms revocation after an IPC error when the server no longer lists the session', async () => {
     const store = useFullAccessStore()
     vi.mocked(ChatService.ListFullAccessSessions).mockResolvedValue([session()])
     await store.refresh()
-    vi.mocked(ChatService.RevokeFullAccessSession).mockRejectedValue(new Error('保存回执失败'))
-    await expect(store.revokeSession('session-1')).rejects.toThrow('保存回执失败')
+    vi.mocked(ChatService.RevokeFullAccessSession).mockRejectedValue(new Error('ipc unavailable'))
+    vi.mocked(ChatService.ListFullAccessSessions).mockResolvedValue([])
+    await expect(store.revokeSession('session-1')).resolves.toBeUndefined()
     expect(store.sessions).toEqual([])
+  })
+
+  it('keeps the revocation entry when the result cannot be confirmed', async () => {
+    const store = useFullAccessStore()
+    vi.mocked(ChatService.ListFullAccessSessions).mockResolvedValue([session()])
+    await store.refresh()
+    vi.mocked(ChatService.RevokeFullAccessSession).mockRejectedValue(new Error('ipc unavailable'))
+    vi.mocked(ChatService.ListFullAccessSessions).mockRejectedValue(new Error('ipc unavailable'))
+    await expect(store.revokeSession('session-1')).rejects.toThrow('撤回结果未确认，请重试')
+    expect(store.sessions.map((entry) => entry.id)).toEqual(['session-1'])
   })
 
   it('ignores late older session events', async () => {
@@ -176,6 +178,5 @@ describe('full access store session authorization', () => {
       conversationId: 'conversation-1', sessionId: 'session-1', state: 'active', revision: 2,
     }))
     expect(store.sessions).toEqual([])
-    expect(store.lastSessionChanged?.payload?.revision).toBe(3)
   })
 })

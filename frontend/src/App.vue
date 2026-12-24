@@ -10,14 +10,12 @@
         <WindowChrome
           :can-create-conversation="configStore.hasProvider()"
           :pending-approval-count="convStore.pendingApprovals.length"
-          :has-full-access-runs="fullAccessStore.hasActivity"
           :menu-actions="windowMenuActions"
         />
         <div class="app-content">
           <router-view />
           <SettingsDialog />
           <ApprovalModal />
-          <FullAccessRunsDialog v-model:show="showFullAccessRuns" />
           <n-notification-provider placement="bottom-right">
             <TaskNotifications />
           </n-notification-provider>
@@ -29,7 +27,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { dateZhCN, zhCN } from 'naive-ui'
 import { useNaiveTheme } from './theme/naive'
@@ -44,7 +42,6 @@ import { useFullAccessStore } from './stores/fullAccess'
 import { useProjectStore } from './stores/project'
 import SettingsDialog from './components/SettingsDialog.vue'
 import ApprovalModal from './components/ApprovalModal.vue'
-import FullAccessRunsDialog from './components/FullAccessRunsDialog.vue'
 import TaskNotifications from './components/TaskNotifications.vue'
 import CommandPalette from './components/CommandPalette.vue'
 import WindowChrome from './components/WindowChrome.vue'
@@ -61,7 +58,6 @@ const convStore = useConversationStore()
 const configStore = useConfigStore()
 const fullAccessStore = useFullAccessStore()
 const projectStore = useProjectStore()
-const showFullAccessRuns = ref(false)
 
 const openChat = () => router.push({ name: 'chat' })
 const openTasks = () => router.push({ name: 'tasks' })
@@ -91,7 +87,6 @@ const windowMenuActions = {
   tasks: openTasks,
   settings: () => openSettings('general'),
   'pending-approvals': convStore.showDeferredApproval,
-  'full-access-runs': () => { showFullAccessRuns.value = true },
 }
 
 // 命令面板动作：会话搜索由 CommandPalette 直接查询服务端，命令动作保持本地装配。
@@ -149,19 +144,14 @@ function onKeydown(e: KeyboardEvent) {
     toggleSidebar()
   }
 }
-function onWindowFocus() {
-  if (!fullAccessStore.available) void fullAccessStore.refreshAvailability()
-}
 onMounted(() => {
   convStore.startListening()
   void fullAccessStore.initialize()
   window.addEventListener('keydown', onKeydown)
-  window.addEventListener('focus', onWindowFocus)
 })
 onUnmounted(() => {
   convStore.stopListening()
   window.removeEventListener('keydown', onKeydown)
-  window.removeEventListener('focus', onWindowFocus)
 })
 </script>
 

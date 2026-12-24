@@ -995,7 +995,7 @@ export const useConversationStore = defineStore('conversation', () => {
     try {
       const result = await start(request)
       if (!result) return null
-      if (awaitingAuthorization && !result.runId) throw new Error('未收到运行回执，请先检查运行记录。')
+      if (awaitingAuthorization && !result.runId) throw new Error('授权未完成，请重试')
       noteConversationActivity(conversationId)
       request.runId = result.runId
       request.messageId = result.assistantMessageId

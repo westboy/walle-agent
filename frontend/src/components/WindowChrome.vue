@@ -91,11 +91,10 @@ const menuThemeOverrides: DropdownThemeOverrides = {
 }
 
 type MenuId = 'file' | 'edit' | 'view' | 'help'
-type MenuAction = 'new-conversation' | 'add-project' | 'search' | 'chat' | 'tasks' | 'settings' | 'pending-approvals' | 'full-access-runs'
+type MenuAction = 'new-conversation' | 'add-project' | 'search' | 'chat' | 'tasks' | 'settings' | 'pending-approvals'
 const props = defineProps<{
   canCreateConversation: boolean
   pendingApprovalCount: number
-  hasFullAccessRuns: boolean
   menuActions: Record<MenuAction, () => unknown>
 }>()
 
@@ -129,7 +128,6 @@ const menus = computed(() => {
         { key: 'tasks', label: '自动化' },
         { key: 'settings', label: '设置' },
         ...(props.pendingApprovalCount ? [{ key: 'pending-approvals', label: '待审批（' + props.pendingApprovalCount + '）' }] : []),
-        ...(props.hasFullAccessRuns ? [{ key: 'full-access-runs', label: '完全访问权限' }] : []),
       ],
     },
     {
