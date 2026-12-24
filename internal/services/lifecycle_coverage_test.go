@@ -33,6 +33,11 @@ func TestServicesRejectWhenStopping(t *testing.T) {
 		}},
 		{name: "memory delete", call: func() error { return (&MemoryService{lifecycle: manager}).DeleteMemory("m") }},
 		{name: "skill enable", call: func() error { return (&SkillService{lifecycle: manager}).SetEnabled("s", true) }},
+		{name: "skill import", call: func() error {
+			_, err := (&SkillService{lifecycle: manager}).ImportSkill("SKILL.md", "")
+			return err
+		}},
+		{name: "skill delete", call: func() error { return (&SkillService{lifecycle: manager}).DeleteSkill("s") }},
 		{name: "plugin enable", call: func() error { return (&PluginService{lifecycle: manager}).SetPluginEnabled("p", true) }},
 		{name: "file list", call: func() error { _, err := (&FileService{lifecycle: manager}).ListDirectory("c", "."); return err }},
 		{name: "file external apps", call: func() error { _, err := (&FileService{lifecycle: manager}).GetWorkspaceExternalApps("c"); return err }},
