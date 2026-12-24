@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"walle-agent/internal/eventbus"
+	"walle-agent/internal/gitdiff"
 	"walle-agent/internal/storage"
 
 	"github.com/cloudwego/eino/components/tool/utils"
@@ -190,6 +192,58 @@ func TestFullAccessDoesNotPersistHostTargetPath(t *testing.T) {
 	}
 	if journal.result.TargetPath != "" {
 		t.Fatalf("host target path persisted: %q", journal.result.TargetPath)
+	}
+}
+
+func TestFullAccessWriteConflictKeepsOnlySafeRelativeTargetPath(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		path string
+		want string
+	}{
+		{name: "primary workspace", path: "docs/a.md", want: "docs/a.md"},
+		{name: "host absolute", path: filepath.Join(t.TempDir(), "outside.txt"), want: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			journal := &effectTestJournal{}
+			implementation, err := utils.InferTool("file_write", "test full access write conflict", func(ctx context.Context, _ struct{}) (string, error) {
+				ReportWriteConflict(ctx, tc.path, "version-1")
+				return "", fmt.Errorf("%w: %w", ErrToolRejected, gitdiff.ErrWriteConflict)
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			registry := NewRegistry()
+			if err := registry.RegisterFullAccessBuiltin(Entry{Name: "file_write", Identity: "builtin:file_write", Risk: RiskHigh, Effect: EffectReported, Tool: implementation}); err != nil {
+				t.Fatal(err)
+			}
+			entry, _ := registry.Get("file_write")
+			expires := time.Now().Add(time.Minute)
+			grant, err := NewFullAccessGrant(FullAccessGrantSpec{ID: "grant", RunID: "run", ConversationID: "conversation",
+				Workspace: t.TempDir(), ExpiresAt: &expires,
+				Tools: map[string]ToolCeiling{entry.Name: {Identity: entry.Identity, Version: entry.Version, Revision: entry.Revision, Risk: entry.Risk}},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer grant.Revoke()
+			rc := &RunContext{ConversationID: "conversation", RunID: "run", Workspace: grant.spec.Workspace,
+				WorkspaceBound: true, WorkspaceMode: "bound", FullAccess: grant, OperationJournal: journal,
+				Approval: NewApprovalManager(eventbus.New(8)), ValidateWorkspace: func(context.Context) error { return nil },
+			}
+			guarded, err := registry.WrapWhitelist([]string{"file_write"}, nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			out, err := guarded[0].(*GuardedTool).InvokableRun(WithRunContext(context.Background(), rc), `{}`)
+			if err != nil || !strings.Contains(out, "写入未启动") {
+				t.Fatalf("write conflict result = %q, %v", out, err)
+			}
+			if journal.result.TargetPath != tc.want || journal.result.ConflictVersion != "version-1" ||
+				journal.result.Status != storage.TaskOperationFailed || !journal.result.NotStarted {
+				t.Fatalf("conflict receipt = %+v, want target %q", journal.result, tc.want)
+			}
+		})
 	}
 }
 

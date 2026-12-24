@@ -343,8 +343,12 @@ func invokeRecordedEffect(ctx context.Context, rc *RunContext, entry Entry, key,
 		finishCtx = context.WithoutCancel(ctx)
 	}
 	targetPath := ""
-	if (entry.Name == "file_write" || entry.Name == "document_render") && rc.FullAccess == nil {
-		targetPath = effectTargetPath(receipt.evidence.Path)
+	if entry.Name == "file_write" || entry.Name == "document_render" {
+		candidate := effectTargetPath(receipt.evidence.Path)
+		// 完全访问只隐藏宿主绝对路径；主工作区相对路径仍是冲突结算和交付证据所需的安全身份。
+		if rc.FullAccess == nil || filepath.IsLocal(filepath.FromSlash(candidate)) {
+			targetPath = candidate
+		}
 	}
 	notStarted := receipt.notStarted && (callErr == nil || errors.Is(callErr, ErrToolRejected) || errors.Is(callErr, ErrToolNotStarted) || errors.Is(callErr, ErrOperationEvidence) || errors.Is(callErr, ErrOperationScope))
 	var revision int64
