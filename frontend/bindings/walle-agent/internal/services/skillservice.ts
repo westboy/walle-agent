@@ -22,10 +22,26 @@ export function ApplyPersistedState(): $CancellablePromise<void> {
 }
 
 /**
+ * DeleteSkill 删除用户级或项目级技能（含其资源目录）；内置技能不可删除。
+ */
+export function DeleteSkill(name: string): $CancellablePromise<void> {
+    return $Call.ByID(1443918623, name);
+}
+
+/**
  * GetSkill 返回技能全文（管理页预览）。
  */
 export function GetSkill(name: string): $CancellablePromise<$models.SkillDTO | null> {
     return $Call.ByID(3919959184, name).then(($result: any) => {
+        return $$createType1($result);
+    });
+}
+
+/**
+ * ImportSkill 导入标准 Claude 技能包（.zip）或单个 SKILL.md 到用户级技能目录；encoded 为文件原始字节的 Base64。
+ */
+export function ImportSkill(filename: string, encoded: string): $CancellablePromise<$models.SkillDTO | null> {
+    return $Call.ByID(926354005, filename, encoded).then(($result: any) => {
         return $$createType1($result);
     });
 }

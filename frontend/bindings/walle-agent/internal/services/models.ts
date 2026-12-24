@@ -4198,6 +4198,7 @@ export class SkillDTO {
     "enabled": boolean;
     "path": string;
     "content"?: string;
+    "resources"?: string[];
 
     /** Creates a new SkillDTO instance. */
     constructor($$source: Partial<SkillDTO> = {}) {
@@ -4228,9 +4229,13 @@ export class SkillDTO {
      */
     static createFrom($$source: any = {}): SkillDTO {
         const $$createField2_0 = $$createType3;
+        const $$createField7_0 = $$createType3;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("triggers" in $$parsedSource) {
             $$parsedSource["triggers"] = $$createField2_0($$parsedSource["triggers"]);
+        }
+        if ("resources" in $$parsedSource) {
+            $$parsedSource["resources"] = $$createField7_0($$parsedSource["resources"]);
         }
         return new SkillDTO($$parsedSource as Partial<SkillDTO>);
     }
