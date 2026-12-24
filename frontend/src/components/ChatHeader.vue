@@ -1,5 +1,5 @@
 <template>
-  <header class="chat-header" :class="{ 'has-workspace': workspaceVisible, 'is-narrow': narrow }">
+  <header class="chat-header" :class="{ 'has-workspace': workspaceVisible, 'is-narrow': narrow, 'has-full-access': !!$slots['full-access'] }">
     <div class="chat-context">
       <div class="chat-breadcrumb" aria-label="对话所属项目">
         <span class="project-name" :title="projectName">{{ projectName }}</span>
@@ -18,6 +18,7 @@
           <span class="chat-status-dot" aria-hidden="true"></span>
           <span class="chat-status-label">{{ statusLabel || '就绪' }}</span>
         </span>
+        <slot name="full-access" />
         <n-dropdown
           trigger="click"
           placement="bottom-end"
@@ -62,9 +63,6 @@
       class="workspace-controls"
       @close="emit('toggle-workspace')"
     />
-    <div v-if="$slots['full-access']" class="full-access-context">
-      <slot name="full-access" />
-    </div>
   </header>
 </template>
 
@@ -291,10 +289,54 @@ defineExpose({ focusWorkspaceToggle })
 .is-narrow .chat-breadcrumb { gap: var(--w-space-1); }
 
 .workspace-controls { border-left: 1px solid var(--w-color-border); }
-.full-access-context {
-  grid-column: 1 / -1;
-  min-width: 0;
-  padding: var(--w-space-1) var(--w-space-4);
-  border-top: 1px solid var(--w-color-border);
+.chat-header.has-full-access.is-narrow .chat-controls { gap: var(--w-space-1); }
+.chat-header.has-workspace.is-narrow.has-full-access .chat-controls > .chat-status:not(.full-access-status) { display: none; }
+.chat-header.has-workspace.is-narrow.has-full-access :deep(.full-access-label-full) { display: none; }
+.chat-header.has-workspace.is-narrow.has-full-access :deep(.full-access-label-short) { display: inline; }
+
+.chat-controls :deep(.full-access-status) {
+  --status-tone: var(--w-color-warning);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--w-space-1);
+  min-height: 26px;
+  padding: 0 var(--w-space-1) 0 var(--w-space-2);
+  border: 1px solid color-mix(in srgb, var(--status-tone) 26%, var(--w-color-surface));
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--status-tone) 10%, var(--w-color-surface));
+  color: var(--w-color-warning-text);
+  font-size: var(--w-font-size-sm);
+  font-weight: var(--w-font-weight-medium);
+  white-space: nowrap;
+}
+.chat-controls :deep(.full-access-icon) {
+  color: var(--w-color-warning);
+  font-size: 13px;
+}
+.chat-controls :deep(.full-access-revoke) {
+  min-height: 22px;
+  padding: 0 var(--w-space-1);
+  border: 0;
+  border-left: 1px solid color-mix(in srgb, var(--status-tone) 24%, var(--w-color-surface));
+  border-radius: 0;
+  background: transparent;
+  color: var(--w-color-text-3);
+  font: inherit;
+  font-size: var(--w-font-size-xs);
+  cursor: pointer;
+  transition: color 0.15s ease, background-color 0.15s ease;
+}
+.chat-controls :deep(.full-access-revoke:hover:not(:disabled)) {
+  border-radius: var(--w-radius-sm);
+  background: color-mix(in srgb, var(--w-color-danger) 10%, transparent);
+  color: var(--w-color-danger-text);
+}
+.chat-controls :deep(.full-access-revoke:focus-visible) {
+  outline: 1px solid var(--w-color-primary);
+  outline-offset: 1px;
+}
+.chat-controls :deep(.full-access-revoke:disabled) {
+  cursor: wait;
+  opacity: 0.55;
 }
 </style>

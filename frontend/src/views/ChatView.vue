@@ -19,17 +19,21 @@
       @toggle-workspace="toggleWorkspace"
     >
       <template v-if="activeFullAccessSession" #full-access>
-        <div class="full-access-status">
-          <span role="status">完全访问 · 已授权</span>
-          <n-button
-            size="tiny"
-            quaternary
-            type="error"
+        <span class="full-access-status" title="当前会话已授权完全访问，可随时撤回">
+          <Icon name="key" class="full-access-icon" aria-hidden="true" />
+          <span role="status">
+            <span class="full-access-label-full">完全访问 · 已授权</span>
+            <span class="full-access-label-short">已授权</span>
+          </span>
+          <button
+            type="button"
+            class="full-access-revoke"
             aria-label="撤回当前会话的完全访问权限"
-            :loading="fullAccessStore.revokingSessions.includes(activeFullAccessSession.id)"
+            :aria-busy="fullAccessStore.revokingSessions.includes(activeFullAccessSession.id)"
+            :disabled="fullAccessStore.revokingSessions.includes(activeFullAccessSession.id)"
             @click="onRevokeFullAccessSession(activeFullAccessSession.id)"
-          >撤回</n-button>
-        </div>
+          >撤回</button>
+        </span>
       </template>
     </ChatHeader>
 
@@ -905,14 +909,7 @@ onMounted(async () => {
 </script>
 
 <style scoped>
-.full-access-status {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--w-space-1) var(--w-space-2);
-  color: var(--w-color-danger-text);
-  font-size: var(--w-font-size-sm);
-}
+.full-access-label-short { display: none; }
 .chat-view {
   --w-chat-track-space: 0px;
   --w-chat-column-outer-width: calc(var(--w-chat-content-width) + var(--w-chat-gutter) + var(--w-chat-gutter) + var(--w-chat-track-space));

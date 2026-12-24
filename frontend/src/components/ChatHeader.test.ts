@@ -60,3 +60,34 @@ describe('对话页头状态徽标', () => {
     expect(headerSource).toContain('background: var(--status-tone);')
   })
 })
+
+describe('完全访问页头状态', () => {
+  it('复用现有控制区且不创建专用整行容器', async () => {
+    const app = createSSRApp({
+      render: () => h(ChatHeader, {
+        projectName: 'walle-agent',
+        conversationTitle: '测试对话',
+        directoryLabel: '默认工作区',
+        directoryTooltip: '/workspace',
+        directoryPath: '/workspace',
+        conversationId: 'c',
+        statusLabel: '就绪',
+        statusType: 'default',
+        workspaceOpen: true,
+        workspaceVisible: true,
+        narrow: true,
+      }, {
+        'full-access': () => h('span', { class: 'full-access-status' }, '完全访问 · 已授权'),
+      }),
+    })
+    app.component('NDropdown', (_, { slots }) => h('div', slots.default?.()))
+    app.component('NButton', (_, { slots }) => h('button', slots.default?.()))
+
+    const html = await renderToString(app)
+    expect(html).toContain('has-full-access')
+    expect(html.indexOf('class="chat-controls"')).toBeLessThan(html.indexOf('full-access-status'))
+    expect(html.indexOf('full-access-status')).toBeLessThan(html.indexOf('class="directory"'))
+    expect(html).not.toContain('full-access-context')
+    expect(headerSource).not.toContain('full-access-context')
+  })
+})
