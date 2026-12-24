@@ -32,29 +32,29 @@ var fullAccessShellProbe = newFullAccessShellProbeCache(probeWindowsFullAccessSh
 func probeWindowsFullAccessShell() error {
 	ordinary, err := ordinaryWindowsToken()
 	if err != nil {
-		return newFullAccessShellFailure("token_inspection_failed", "无法确认当前 Windows 进程权限，请重试", true, err)
+		return newFullAccessShellFailure("token_inspection_failed", "暂时无法确认完全访问状态，请稍后重试", true, err)
 	}
 	if !ordinary {
 		return newFullAccessShellFailure("elevated_token", "请以普通用户权限启动 walle", false, nil)
 	}
 	job, err := newShellJob()
 	if err != nil {
-		return newFullAccessShellFailure("job_object_failed", "无法创建受管命令进程组，请重试", true, err)
+		return newFullAccessShellFailure("job_object_failed", "完全访问暂不可用，请稍后重试", true, err)
 	}
 	defer windows.CloseHandle(job)
 	null, err := os.OpenFile(os.DevNull, os.O_RDWR, 0)
 	if err != nil {
-		return newFullAccessShellFailure("shell_io_failed", "无法准备受管命令输入输出，请重试", true, err)
+		return newFullAccessShellFailure("shell_io_failed", "完全访问暂不可用，请稍后重试", true, err)
 	}
 	defer null.Close()
 	proc, err := startSuspendedShell(job, os.TempDir(), "exit /b 0", null, null)
 	if err != nil {
-		return newFullAccessShellFailure("shell_start_failed", "无法启动受管命令进程，请重试", true, err)
+		return newFullAccessShellFailure("shell_start_failed", "完全访问暂不可用，请稍后重试", true, err)
 	}
 	defer windows.CloseHandle(proc.Process)
 	defer windows.CloseHandle(proc.Thread)
 	if err := stopShellJob(job); err != nil {
-		return newFullAccessShellFailure("job_stop_failed", "无法确认受管命令进程组已停止，请重试", true, err)
+		return newFullAccessShellFailure("job_stop_failed", "完全访问暂不可用，请稍后重试", true, err)
 	}
 	return nil
 }

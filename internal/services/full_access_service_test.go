@@ -169,7 +169,7 @@ func TestFullAccessAvailabilityReportsReasonAndRecovers(t *testing.T) {
 	if err := ConfigureFullAccessShellProbe(chat, func() (reasonCode, message string, retryable bool, err error) {
 		calls++
 		if calls <= 2 {
-			return "shell_start_failed", "无法启动受管命令进程，请重试", true, errors.New("temporary")
+			return "shell_start_failed", "完全访问暂不可用，请稍后重试", true, errors.New("temporary")
 		}
 		return "", "", false, nil
 	}); err != nil {
@@ -180,7 +180,7 @@ func TestFullAccessAvailabilityReportsReasonAndRecovers(t *testing.T) {
 	}
 
 	first := chat.GetFullAccessAvailability()
-	if first.Available || first.ReasonCode != "shell_start_failed" || first.Message != "无法启动受管命令进程，请重试" || !first.Retryable {
+	if first.Available || first.ReasonCode != "shell_start_failed" || first.Message != "完全访问暂不可用，请稍后重试" || !first.Retryable {
 		t.Fatalf("first availability = %+v", first)
 	}
 	if chat.FullAccessAvailable() {
@@ -204,7 +204,7 @@ func TestFullAccessAvailabilityRequiresBoundaryProbe(t *testing.T) {
 }
 
 func TestFullAccessAvailabilityStopsProbingAfterShutdown(t *testing.T) {
-	chat := &ChatService{fullAccess: &fullAccessState{monitorStop: make(chan struct{})}}
+	chat := &ChatService{fullAccess: &fullAccessState{}}
 	probeCalls := 0
 	if err := ConfigureFullAccessShellProbe(chat, func() (reasonCode, message string, retryable bool, err error) {
 		probeCalls++
@@ -673,7 +673,7 @@ func TestFullAccessSessionRevokeCancelsActiveRun(t *testing.T) {
 	}
 }
 
-func TestFullAccessSessionIdleInstructionDriftRevokesWithinMonitorInterval(t *testing.T) {
+func TestFullAccessSessionRejectsIdleInstructionDriftBeforeDispatch(t *testing.T) {
 	var requests atomic.Int32
 	f := newFullAccessFixture(t, func(w http.ResponseWriter, _ *http.Request) {
 		requests.Add(1)
@@ -700,25 +700,17 @@ func TestFullAccessSessionIdleInstructionDriftRevokesWithinMonitorInterval(t *te
 	if err := os.WriteFile(filepath.Join(f.workspace, "AGENTS.md"), []byte("changed trusted instructions"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	deadline := time.Now().Add(6 * time.Second)
-	for {
-		sessions, err = f.chat.ListFullAccessSessions(f.input.ConversationID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(sessions) == 0 {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("idle instruction drift did not revoke the session within the monitor interval")
-		}
-		time.Sleep(100 * time.Millisecond)
+	if sessions, err := f.chat.ListFullAccessSessions(f.input.ConversationID); err != nil || len(sessions) != 1 {
+		t.Fatalf("idle authorization should remain until the next admission check: sessions=%+v err=%v", sessions, err)
 	}
 	if _, err := f.chat.SendWithFullAccessSession(FullAccessSessionInput{
 		ConversationID: f.input.ConversationID, SessionID: sessionID,
 		RequestID: "after-idle-drift", Content: "继续", ModelRef: f.input.ModelRef, PresetID: f.input.PresetID,
 	}); !errors.Is(err, errFullAccessSession) {
 		t.Fatalf("send after idle drift = %v", err)
+	}
+	if sessions, err := f.chat.ListFullAccessSessions(f.input.ConversationID); err != nil || len(sessions) != 0 {
+		t.Fatalf("drifted session was not revoked: sessions=%+v err=%v", sessions, err)
 	}
 	if requests.Load() != 1 {
 		t.Fatalf("idle drift allowed another model request: %d", requests.Load())

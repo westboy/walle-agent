@@ -63,7 +63,7 @@ func (c *fullAccessShellProbeCache) inspect() FullAccessShellStatus {
 		}
 		return FullAccessShellStatus{
 			ReasonCode: "shell_probe_failed",
-			Message:    "受管命令探测失败，请重试",
+			Message:    "完全访问暂不可用，请稍后重试",
 			Retryable:  true,
 			CheckedAt:  checkedAt,
 			Err:        err,

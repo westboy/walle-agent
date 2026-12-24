@@ -175,8 +175,6 @@ type fullAccessState struct {
 	sessions               map[string]*fullAccessSession
 	sessionsByConversation map[string]string
 	sessionReuse           bool
-	monitorStop            chan struct{}
-	monitorOnce            sync.Once
 }
 
 // ConfigureFullAccessStorage wires repository ownership without enabling native confirmation.
@@ -184,11 +182,10 @@ func ConfigureFullAccessStorage(chat *ChatService, projects *ProjectService, pro
 	state := &fullAccessState{
 		chat: chat, projects: projectRepo, runs: runRepo, bus: bus,
 		active: make(map[string]*fullAccessRun), sessions: make(map[string]*fullAccessSession),
-		sessionsByConversation: make(map[string]string), monitorStop: make(chan struct{}),
+		sessionsByConversation: make(map[string]string),
 	}
 	chat.fullAccess = state
 	projects.fullAccess = state
-	go state.monitor()
 }
 
 // ConfigureFullAccessShellProbe 装配平台安全探测；确认路由启用后不可替换，避免运行时绕过边界。
@@ -258,7 +255,6 @@ func StopDesktopFullAccess(chat *ChatService) error {
 	defer state.mu.Unlock()
 	state.stopping = true
 	state.confirm = nil
-	state.monitorOnce.Do(func() { close(state.monitorStop) })
 	return state.stopMatchingLocked(nil, func(FullAccessRunDTO) bool { return true }, "shutdown")
 }
 
@@ -291,7 +287,7 @@ func (s *ChatService) GetFullAccessAvailability() FullAccessAvailabilityDTO {
 	reasonCode, message, retryable, err := probe()
 	if reasonCode != "" || err != nil {
 		if reasonCode == "" {
-			reasonCode, message, retryable = "shell_probe_failed", "受管命令探测失败，请重试", true
+			reasonCode, message, retryable = "shell_probe_failed", "完全访问暂不可用，请稍后重试", true
 		}
 		return unavailable(reasonCode, message, retryable)
 	}
@@ -577,7 +573,7 @@ func (s *ChatService) startConfirmedLegacyLocked(ctx context.Context, pending *f
 	state.active[assistant.RunID] = run
 	state.mu.Unlock()
 	state.publish(run, "active", "pending")
-	go state.watch(run, operation, done, validate)
+	go state.watch(run, operation, done)
 	return &SendResult{RunID: assistant.RunID, UserMessageID: user.ID, AssistantMessageID: assistant.ID}, nil
 }
 
@@ -711,9 +707,11 @@ func (s *ChatService) SendWithFullAccessSession(input FullAccessSessionInput) (*
 		return nil, err
 	}
 	if scope.ProjectID != session.projectID || scope.EvidenceDigest() != session.scopeDigest {
+		s.revokeDriftedFullAccessSession(session)
 		return nil, errFullAccessSession
 	}
 	if err := s.validateFullAccessSessionContext(op.Context, session.id, session.scopeDigest, session.revision); err != nil {
+		s.revokeDriftedFullAccessSession(session)
 		return nil, err
 	}
 	evidence, _, err := s.fullAccessEvidence(scope, input.Content, attachmentIDs, nil, continuation)
@@ -737,6 +735,15 @@ func (s *ChatService) SendWithFullAccessSession(input FullAccessSessionInput) (*
 	session.requests[input.RequestID] = fullAccessRequestReplay{digest: digest, result: *result}
 	state.mu.Unlock()
 	return result, nil
+}
+
+func (s *ChatService) revokeDriftedFullAccessSession(session *fullAccessSession) {
+	state := s.fullAccess
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	if current := state.sessions[session.id]; current == session {
+		_ = state.revokeSessionLocked(session, "revoked", "scope_changed")
+	}
 }
 
 func (s *ChatService) startFullAccessSessionRun(content string, attachmentIDs []string, scope *agent.FullAccessScope, auth storage.FullAccessAuthorization,
@@ -774,7 +781,7 @@ func (s *ChatService) startFullAccessSessionRun(content string, attachmentIDs []
 	state.active[assistant.RunID] = run
 	state.mu.Unlock()
 	state.publish(run, "active", "pending")
-	go state.watch(run, operation, done, validate)
+	go state.watch(run, operation, done)
 	return user, assistant, result, nil
 }
 
@@ -888,19 +895,6 @@ func (s *fullAccessState) publishSession(session *fullAccessSession, state, reas
 			ConversationID: session.conversationID, SessionID: session.id, State: state, Reason: reason, Revision: session.revision,
 		},
 	})
-}
-
-func (s *fullAccessState) monitor() {
-	ticker := time.NewTicker(5 * time.Second)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-s.monitorStop:
-			return
-		case <-ticker.C:
-			s.recheckSessions()
-		}
-	}
 }
 
 func (s *fullAccessState) recheckSessions() {
@@ -1090,11 +1084,9 @@ func (s *fullAccessState) clearPendingLocked() {
 	}
 }
 
-func (s *fullAccessState) watch(run *fullAccessRun, operation *lifecycle.Operation, done <-chan agent.RunResult, validate func(context.Context) error) {
+func (s *fullAccessState) watch(run *fullAccessRun, operation *lifecycle.Operation, done <-chan agent.RunResult) {
 	defer operation.Done()
 	ctx := operation.Context
-	tick := time.NewTicker(time.Second)
-	defer tick.Stop()
 	for {
 		select {
 		case result := <-done:
@@ -1106,13 +1098,6 @@ func (s *fullAccessState) watch(run *fullAccessRun, operation *lifecycle.Operati
 			}
 			s.finish(run, <-done)
 			return
-		case <-tick.C:
-			if ctx.Err() == nil && validate(ctx) != nil && ctx.Err() == nil {
-				_ = s.stop(run.item.RunID, "revoked", "scope_changed")
-				if run.item.SessionID != "" {
-					_ = s.chat.RevokeFullAccessSession(run.item.ConversationID, run.item.SessionID)
-				}
-			}
 		}
 	}
 }
