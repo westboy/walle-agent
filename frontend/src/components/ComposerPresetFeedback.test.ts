@@ -151,13 +151,16 @@ afterEach(() => {
 })
 
 describe('完全访问可用性反馈', () => {
-  it('不可用时显示禁用项和原因，而不是隐藏入口', async () => {
+  it('不可用时保留入口，点击后显示简短原因', async () => {
     mocks.fullAccess.availability = { message: '请以普通用户权限启动 walle' }
     await mountComposer()
     const item = host.querySelector<HTMLButtonElement>('[data-key="full-access"]')
     expect(item).not.toBeNull()
-    expect(item?.disabled).toBe(true)
+    expect(item?.disabled).toBe(false)
     expect(item?.textContent).toContain('请以普通用户权限启动 walle')
+    item!.click()
+    await flush()
+    expect(host.textContent).toContain('请以普通用户权限启动 walle')
   })
 
   it('计划模式不可用时显示入口原因', async () => {

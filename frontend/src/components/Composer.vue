@@ -123,7 +123,7 @@
               :title="approvalTitle"
               :disabled="sending || planLocked || !canSend || goalStarting"
               caret
-              :trigger-class="fullAccessSelected ? 'approval-chip full-access-chip' : 'approval-chip'"
+              :trigger-class="fullAccessMode ? 'approval-chip full-access-chip' : 'approval-chip'"
               :items="approvalItems"
               @open="onApprovalMenuOpen"
               @select="onApprovalSelect"
@@ -218,7 +218,7 @@
           {{ taskError || '任务状态已更新，刷新后再继续。' }}
         </span>
         <span v-else-if="fullAccessError" class="composer-hint full-access-error" role="alert">{{ fullAccessError }}</span>
-        <span v-else-if="fullAccessPreparing && !conversationStore.fullAccessConfirming" class="composer-hint" role="status">正在核对授权范围</span>
+        <span v-else-if="fullAccessPreparing && !conversationStore.fullAccessConfirming" class="composer-hint" role="status">正在准备…</span>
         <span v-else-if="!canSend" class="composer-hint"><Icon name="alert" class="hint-icon" />请先创建对话</span>
       </div>
     </div>
@@ -373,12 +373,12 @@ const inheritedApprovalMode = computed(() => {
 })
 const effectiveApprovalMode = computed(() => approvalMode.value || inheritedApprovalMode.value)
 const fullAccessDescription = computed(() => props.workspaceBound
-  ? '首次确认后，当前会话的普通消息和手动继续可持续使用，无固定时限；可随时撤回'
-  : '请选择工作目录后，在发送前确认当前会话授权')
+  ? '首次发送时确认，当前会话持续有效，可随时撤回'
+  : '请选择工作目录后，在首次发送时确认')
 const fullAccessUnavailableReason = computed(() => {
   if (!fullAccessStore.available) {
-    if (fullAccessStore.checking) return '正在检查完全访问…'
-    return fullAccessStore.availability?.message || '完全访问当前不可用，打开菜单可重试'
+    if (fullAccessStore.checking) return ''
+    return fullAccessStore.availability?.message || '完全访问暂不可用，请稍后重试'
   }
   if (!props.conversationId) return '请先选择会话'
   if (props.activePlan) return '计划模式下不可用'
@@ -456,8 +456,8 @@ const taskSubmitLabel = computed(() => {
 })
 const taskSubmitTitle = computed(() => `${taskSubmitLabel.value}（Enter）`)
 const fullAccessEligible = computed(() =>
-  fullAccessStore.available && !!props.conversationId && !props.activePlan &&
-  !actionModeChip.value && !toolFreePreset && presetId.value !== 'plan',
+  !!props.conversationId && !props.activePlan &&
+  !actionModeChip.value && !toolFreePreset.value && presetId.value !== 'plan',
 )
 const inputDisabled = computed(() => !props.canSend || planLocked.value || props.goalStarting)
 const placeholder = computed(() => {
@@ -785,6 +785,10 @@ async function onApprovalSelect(key: string) {
   clearFullAccessChoice()
   if (key === 'full-access') {
     if (!fullAccessEligible.value || cancelling || fullAccessSessionActive.value) return
+    if (!fullAccessStore.available) {
+      fullAccessError.value = fullAccessStore.availability?.message || '完全访问暂不可用，请稍后重试'
+      return
+    }
     if (props.workspaceBound) fullAccessSelected.value = true
     else emit('choose-workspace', 'full-access')
     return
@@ -794,6 +798,7 @@ async function onApprovalSelect(key: string) {
       await fullAccessStore.revokeSession(session.id)
     } catch (cause: unknown) {
       fullAccessError.value = cause instanceof Error ? cause.message : String(cause)
+      return
     }
   }
   if (key === 'balanced') {
@@ -965,6 +970,7 @@ async function sendWithFullAccessSession(content: string, target: TaskResumeTarg
       attachmentIds: attachmentIDs, ...requestTarget, ...(action ? { action } : {}),
     })
     if (!result) return
+    fullAccessSessionRequest = { intent: '', id: '' }
     clearSentAttachments(attachmentIDs, draftAttachments)
     if (target && continuationRequest) {
       consumeTaskDraft(target, continuationRequest.input.requestId, draftKey, draft)

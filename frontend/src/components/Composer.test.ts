@@ -212,7 +212,7 @@ describe('会话完全访问', () => {
       access.sessions = [session]
     })
     expect(html).toMatch(/class="trigger-label"[^>]*>完全访问<\/span>/)
-    expect(html).toContain('title="完全访问 · 会话已授权。首次确认后，当前会话的普通消息和手动继续可持续使用，无固定时限；可随时撤回。"')
+    expect(html).toContain('title="完全访问 · 会话已授权。首次发送时确认，当前会话持续有效，可随时撤回。"')
     expect(html).not.toContain('完全访问权限 · 会话已授权')
     expect(html).not.toContain('最长 30 分钟')
   })
