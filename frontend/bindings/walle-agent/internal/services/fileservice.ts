@@ -15,6 +15,13 @@ import { Call as $Call, CancellablePromise as $CancellablePromise, Create as $Cr
 import * as $models from "./models.js";
 
 /**
+ * ExportWorkspaceFile 将主工作区内已核验的普通文件流式复制到用户选择的绝对目标路径。
+ */
+export function ExportWorkspaceFile(conversationID: string, path: string, targetPath: string): $CancellablePromise<void> {
+    return $Call.ByID(91015449, conversationID, path, targetPath);
+}
+
+/**
  * GetWorkspaceExternalApps 返回当前系统注册的默认文本编辑器和终端名称。
  */
 export function GetWorkspaceExternalApps(conversationID: string): $CancellablePromise<$models.WorkspaceExternalAppsDTO | null> {
@@ -48,6 +55,13 @@ export function ListDirectoryAtRoot(conversationID: string, rootID: string, path
     return $Call.ByID(1281486666, conversationID, rootID, path).then(($result: any) => {
         return $$createType3($result);
     });
+}
+
+/**
+ * OpenWorkspaceFile 用系统默认关联程序打开主工作区内受支持格式的普通文件。
+ */
+export function OpenWorkspaceFile(conversationID: string, path: string): $CancellablePromise<void> {
+    return $Call.ByID(247947251, conversationID, path);
 }
 
 /**
@@ -100,6 +114,13 @@ export function ReadFileAtRoot(conversationID: string, rootID: string, path: str
     return $Call.ByID(2579596443, conversationID, rootID, path, offset, limit).then(($result: any) => {
         return $$createType5($result);
     });
+}
+
+/**
+ * RevealWorkspaceFile 在系统文件管理器中定位主工作区内的普通文件，不受默认打开格式白名单限制。
+ */
+export function RevealWorkspaceFile(conversationID: string, path: string): $CancellablePromise<void> {
+    return $Call.ByID(3061798784, conversationID, path);
 }
 
 /**

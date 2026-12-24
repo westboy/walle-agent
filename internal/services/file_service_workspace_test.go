@@ -138,6 +138,36 @@ func TestFileServiceConcurrentConversationIsolation(t *testing.T) {
 	}
 }
 
+func TestFileServiceRejectsReplacedPrimaryWorkspace(t *testing.T) {
+	t.Setenv("WALLE_DATA_DIR", t.TempDir())
+	db, err := storage.Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	conversations := storage.NewConversationRepo(db)
+	root := newFileTestWorkspace(t)
+	writeFileTestFile(t, filepath.Join(root, "a.txt"), "original")
+	conversation := &storage.Conversation{Title: "固定目录", WorkspaceMode: storage.WorkspaceBound, WorkspacePath: root}
+	if err := conversations.Create(context.Background(), conversation); err != nil {
+		t.Fatal(err)
+	}
+	service := NewFileService(root, workspace.NewResolver(conversations, root))
+	if _, err := service.ReadFile(conversation.ID, "a.txt", 1, 10); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(root, root+"-old"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFileTestFile(t, filepath.Join(root, "a.txt"), "replacement")
+	if _, err := service.ReadFile(conversation.ID, "a.txt", 1, 10); !errors.Is(err, workspace.ErrWorkspaceIdentityInvalid) {
+		t.Fatalf("replaced workspace error = %v", err)
+	}
+}
+
 func TestFileServiceFixedRootRequiresConversationID(t *testing.T) {
 	root := newFileTestWorkspace(t)
 	writeFileTestFile(t, filepath.Join(root, "a.txt"), "a")

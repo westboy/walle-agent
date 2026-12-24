@@ -1,8 +1,10 @@
 package skills
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -38,9 +40,12 @@ func TestBuiltinLoaded(t *testing.T) {
 	if _, err := r.Load("code-structure"); err != nil {
 		t.Fatalf("builtin skill should load: %v", err)
 	}
+	if _, err := r.Load("document-authoring"); err != nil {
+		t.Fatalf("document-authoring builtin skill should load: %v", err)
+	}
 	idx := r.Index()
-	if len(idx) != 2 { // 内置技能：code-structure + plugin-dev
-		t.Fatalf("expected 2 builtin skills, got %d: %+v", len(idx), idx)
+	if len(idx) != 3 { // 内置技能：code-structure + plugin-dev + document-authoring
+		t.Fatalf("expected 3 builtin skills, got %d: %+v", len(idx), idx)
 	}
 	for _, s := range idx {
 		if s.Scope != ScopeBuiltin {
@@ -86,8 +91,8 @@ func TestDisableAndIndex(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(r.Index()) != 3 { // builtin 2 + user 1
-		t.Fatalf("expected 3 skills, got %d", len(r.Index()))
+	if len(r.Index()) != 4 { // builtin 3 + user 1
+		t.Fatalf("expected 4 skills, got %d", len(r.Index()))
 	}
 	r.SetEnabled("db-migration", false)
 	for _, s := range r.Index() {
@@ -115,6 +120,75 @@ func TestLoadEmptyListsSkills(t *testing.T) {
 	}
 	if !strings.Contains(out, "code-structure") {
 		t.Fatalf("empty name should list skills: %q", out)
+	}
+}
+
+func TestRequiredToolsAreParsedAndRetainedInIndex(t *testing.T) {
+	userDir := t.TempDir()
+	writeSkill(t, userDir, "document-user", `---
+name: document-user
+description: 用户文档技能
+required_tools:
+  - document_render
+  - file_read
+---
+正文
+`)
+	r, err := New(userDir, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	list := r.List()
+	for _, skill := range list {
+		if skill.Name == "document-user" && !reflect.DeepEqual(skill.RequiredTools, []string{"document_render", "file_read"}) {
+			t.Fatalf("loaded required tools = %v", skill.RequiredTools)
+		}
+	}
+	for _, summary := range r.Index() {
+		if summary.Name == "document-user" && !reflect.DeepEqual(summary.RequiredTools, []string{"document_render", "file_read"}) {
+			t.Fatalf("indexed required tools = %v", summary.RequiredTools)
+		}
+	}
+}
+
+func TestDocumentAuthoringRequiresDocumentRender(t *testing.T) {
+	r, err := New("", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, summary := range r.Index() {
+		if summary.Name != "document-authoring" {
+			continue
+		}
+		if !reflect.DeepEqual(summary.RequiredTools, []string{"document_render"}) {
+			t.Fatalf("required tools = %v", summary.RequiredTools)
+		}
+		content, err := r.Load("document-authoring")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, marker := range []string{"DocumentIR", "WorkbookIR", "overwrite=true", "fallbackFormat"} {
+			if !strings.Contains(content, marker) {
+				t.Fatalf("document-authoring content missing %q", marker)
+			}
+		}
+		return
+	}
+	t.Fatal("document-authoring missing from builtin index")
+}
+
+func TestRequiredToolsStayOutOfJSON(t *testing.T) {
+	for _, value := range []any{
+		Skill{Name: "internal", RequiredTools: []string{"document_render"}},
+		Summary{Name: "internal", RequiredTools: []string{"document_render"}},
+	} {
+		data, err := json.Marshal(value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(data), "required_tools") || strings.Contains(string(data), "RequiredTools") || strings.Contains(string(data), "document_render") {
+			t.Fatalf("internal tool dependency leaked to JSON: %s", data)
+		}
 	}
 }
 

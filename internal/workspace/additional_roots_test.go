@@ -145,7 +145,7 @@ func TestAdditionalRootRejectsClosedProject(t *testing.T) {
 	db, conversations := newWorkspaceTestDB(t)
 	projects := storage.NewProjectRepo(db)
 	primary := t.TempDir()
-	project, err := projects.Open(context.Background(), primary, "project-key", "project")
+	project, err := projects.Open(context.Background(), primary, "project-key", "project", "project-identity")
 	if err != nil {
 		t.Fatal(err)
 	}

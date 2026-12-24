@@ -124,6 +124,37 @@ func TestKnownShellFailureDoesNotBlockCompletion(t *testing.T) {
 	}
 }
 
+func TestKnownDocumentRenderFailureDoesNotBlockCompletion(t *testing.T) {
+	for _, notStarted := range []bool{false, true} {
+		facts := reviewFailureFacts("document_render", notStarted, "", 1)
+		decision := DecideTaskOperationReview(facts)
+		if !decision.Settled || !decision.HasKnownFailures || decision.DispatchBlocked || decision.Blocker != "" || decision.RecoveryKind != "" {
+			t.Fatalf("known document failure blocked completion (notStarted=%v): %+v", notStarted, decision)
+		}
+	}
+}
+
+func TestDocumentRenderFailuresTriggerGeneralCircuitBreaker(t *testing.T) {
+	decision := DecideTaskOperationReview(reviewFailureFacts("document_render", false, "", 3))
+	if decision.CircuitBreaker != storage.RunFailureOperationFailedRepeated || !decision.DispatchBlocked || !decision.AllowSupplement || decision.RecoveryKind != "inspect_failure" {
+		t.Fatalf("document circuit decision = %+v", decision)
+	}
+}
+
+func TestDocumentRenderUnknownStillBlocksWhenReviewRequired(t *testing.T) {
+	facts := storage.TaskOperationReviewFacts{
+		TaskSource: storage.ConversationTaskSourceChat,
+		Operations: []storage.TaskOperation{{
+			ID: "document", OperationKey: "document-key", ToolName: "document_render",
+			Status: storage.TaskOperationUnknown, ReviewRequired: true,
+		}},
+	}
+	decision := DecideTaskOperationReview(facts)
+	if !decision.DispatchBlocked || decision.Settled || decision.FailureCode != storage.RunFailureOperationUnknown || decision.RecoveryKind != "review_operations" {
+		t.Fatalf("unknown document review = %+v", decision)
+	}
+}
+
 func TestWriteConflictBlocksCompletionButNotDispatch(t *testing.T) {
 	version := strings.Repeat("a", 64)
 	facts := reviewFailureFacts("file_write", true, version, 1)

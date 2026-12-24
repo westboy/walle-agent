@@ -38,6 +38,7 @@
 - 上下文压缩状态 / context_compression_status / running / earlyEvents / 临时 UI 提示
 - 计划 / plan / PlanID / plan_versions / runs / PreparedRun / 基线 / 只读 / 确认 / 认领 / 中断恢复
 - 右侧工作区 / Git diff / 当前工作区变更 / 产物版本 / 来源 Run / 跨会话归属
+- 文档生成 / docgen / document_render / DocumentIR / WorkbookIR / LibreOffice / GUI 另存导出
 - go build / go vet / go test / pnpm --dir frontend build / pnpm --dir frontend test / gofmt / scripts/build.sh / 跨平台编译
 - 项目工具链 / packageManager / lockfile / cwd / shell_exec / 命令前置校验 / 验证证据
 - 界面一致性 / 整体复核 / 多轮迭代 / 已验证基线 / 不变约束 / 根因修正 / 真实环境验收 / 禁止局部打补丁 / 禁止反复切换

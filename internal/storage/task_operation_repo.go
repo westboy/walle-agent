@@ -68,7 +68,7 @@ type TaskOperation struct {
 func LatestTaskWrites(ops []TaskOperation) map[string]TaskOperation {
 	latest := make(map[string]TaskOperation)
 	for _, op := range ops {
-		if op.ToolName != "file_write" || op.Status != TaskOperationSucceeded {
+		if (op.ToolName != "file_write" && op.ToolName != "document_render") || op.Status != TaskOperationSucceeded {
 			continue
 		}
 		path := op.TargetPath
@@ -100,8 +100,10 @@ type TaskOperationInput struct {
 	LegacyOperationKey                                                                                   string
 	AttemptID                                                                                            string
 	TargetPath                                                                                           string
-	KeyVersion                                                                                           int
-	ReviewRequired                                                                                       bool
+	// ConflictTargetPaths 仅用于 document_render 的未决写冲突准入，不持久化。
+	ConflictTargetPaths []string
+	KeyVersion          int
+	ReviewRequired      bool
 }
 
 // FinishTaskOperationInput records a trusted tool receipt and optionally advances its checkpoint.
@@ -282,6 +284,25 @@ func (r *WorkItemRepo) BeginOperation(ctx context.Context, input TaskOperationIn
 				// 完全访问可能无法持久化宿主目标路径；不能证明不是同一目标时禁止绕过冲突。
 				return nil, ErrTaskWriteConflict
 			}
+		}
+	}
+	if input.ToolName == "document_render" {
+		if len(input.ConflictTargetPaths) > 2 {
+			return nil, ErrTaskConflict
+		}
+		targets := [2]string{"", ""}
+		copy(targets[:], input.ConflictTargetPaths)
+		var unresolved bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM conversation_task_operations o
+			WHERE o.task_id=? AND o.conflict_version<>'' AND o.accepted_failure=0 AND o.superseded=0
+			AND o.status IN ('failed','retry_authorized')
+			AND (o.target_path='' OR o.target_path IN (?, ?))
+			AND NOT EXISTS(SELECT 1 FROM conversation_task_operations n WHERE n.retry_of=o.id))`,
+			task.ID, targets[0], targets[1]).Scan(&unresolved); err != nil {
+			return nil, err
+		}
+		if unresolved {
+			return nil, ErrTaskWriteConflict
 		}
 	}
 	var priorID, priorIdentity, priorVersion, priorRunID string

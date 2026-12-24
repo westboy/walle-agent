@@ -373,3 +373,35 @@ func findGitBashWindows() (string, error) {
 	}
 	return "", fmt.Errorf("未找到 Git Bash，请先安装 Git for Windows")
 }
+
+// openLocalFileDefaultApp 使用 ShellExecute 的默认 verb，避免命令 shell 对特殊路径进行二次解释。
+func openLocalFileDefaultApp(workspace, absPath string) error {
+	filePtr, err := windows.UTF16PtrFromString(absPath)
+	if err != nil {
+		return fmt.Errorf("路径无效: %w", err)
+	}
+	if err := windows.ShellExecute(0, nil, filePtr, nil, nil, 1); err != nil {
+		return fmt.Errorf("无法调用系统默认程序打开文件（可能未安装对应的 Office/WPS/PDF 阅读器）: %w", err)
+	}
+	return nil
+}
+
+// revealLocalFile 将文件路径作为 /select, 的单一参数传给 Explorer，不经过 shell。
+func revealLocalFile(workspace, absPath string) error {
+	command := exec.Command("explorer.exe", "/select,"+absPath)
+	command.Dir = workspace
+	return startDetachedProcess(command)
+}
+
+// holdWorkspaceFileHandle 额外持有不含 FILE_SHARE_DELETE 的句柄，确保核验后到启动或复制完成前不能被改名或替换。
+func holdWorkspaceFileHandle(absPath string) (*os.File, error) {
+	pathPtr, err := windows.UTF16PtrFromString(absPath)
+	if err != nil {
+		return nil, err
+	}
+	handle, err := windows.CreateFile(pathPtr, windows.GENERIC_READ, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, nil, windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL, 0)
+	if err != nil {
+		return nil, err
+	}
+	return os.NewFile(uintptr(handle), absPath), nil
+}

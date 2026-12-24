@@ -1,3 +1,4 @@
+import { Dialogs, FileService } from '@/api'
 import type { RunArtifactDTO, RunFileDTO } from '@/api'
 
 export interface DocumentPresentation {
@@ -89,7 +90,7 @@ export function outputTimeLabel(value: string): string {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
 }
 
-// 工作区文本变更只出现一次。导出文件和固定版本产物继续使用独立预览入口。
+// 工作区文本变更只出现一次。document_render 交付物和固定版本产物继续使用独立卡片入口。
 export function isReviewFile(file: RunFileDTO): boolean {
   return !file.outsideWorkspace && file.source === 'file_write' &&
     !/\.(pdf|docx?|odt|xlsx?|xlsm|ods|csv|tsv|pptx?|odp|png|jpe?g|webp|gif|bmp|ico|avif|zip|rar|7z|tar|gz|mp[34]|wav|mov|webm)$/i.test(file.relativePath)
@@ -159,4 +160,115 @@ export function messageOutputItems(files: RunFileDTO[], artifacts: RunArtifactDT
     })
   }
   return items.sort((left, right) => left.createdAt.localeCompare(right.createdAt))
+}
+
+const SYSTEM_OPEN_EXT_RE = /\.(docx|xlsx|pdf|pptx|odt|ods|odp)$/i
+const SESSION_NOT_READY = '会话尚未就绪'
+const OPEN_FAILED = '无法打开文件：请确认已安装对应文档程序，或在右侧文件树中定位后手动打开。'
+const REVEAL_FAILED = '打开所在文件夹失败：请确认文件未被移动或删除。'
+const EXPORT_FAILED = '导出失败：请检查目标目录权限、磁盘空间或文件是否被占用。'
+const EXPORT_FILTERS: Record<string, { DisplayName: string; Pattern: string }> = {
+  docx: { DisplayName: 'Word 文档', Pattern: '*.docx' },
+  xlsx: { DisplayName: 'Excel 工作簿', Pattern: '*.xlsx' },
+  pdf: { DisplayName: 'PDF 文件', Pattern: '*.pdf' },
+}
+
+export type FileOutputItem = Extract<MessageOutputItem, { kind: 'file' }>
+
+export interface DeliverableActionDeps {
+  conversationId: string
+  openFile?: (conversationId: string, path: string) => Promise<void>
+  revealFile?: (conversationId: string, path: string) => Promise<void>
+  // 另存为与定位两个动作都注入；取消对话框由 saveFileDialog 返回空串表示。
+  saveFileDialog?: (options: { Title?: string; Filename?: string; Filters?: Array<{ DisplayName?: string; Pattern?: string }> }) => Promise<string>
+  exportFile?: (conversationId: string, path: string, targetPath: string) => Promise<void>
+}
+
+/** 二进制 Office/PDF 不在右侧文本预览里打开，改由系统默认程序打开。 */
+export function usesExternalOpen(file: Pick<RunFileDTO, 'relativePath' | 'outsideWorkspace'>): boolean {
+  return !file.outsideWorkspace && SYSTEM_OPEN_EXT_RE.test(file.relativePath)
+}
+
+/** 二进制交付物及 document_render 文件都提供取出途径，产物版本与项目外文件不适用。 */
+export function canShowOutputSideAction(item: MessageOutputItem): boolean {
+  return item.kind === 'file' && !item.outsideWorkspace &&
+    (usesExternalOpen(item.file) || item.file.source === 'document_render')
+}
+
+function defaultOpenFile(conversationId: string, path: string): Promise<void> {
+  return FileService.OpenWorkspaceFile(conversationId, path)
+}
+
+function defaultRevealFile(conversationId: string, path: string): Promise<void> {
+  return FileService.RevealWorkspaceFile(conversationId, path)
+}
+
+function defaultSaveFileDialog(options: { Title?: string; Filename?: string; Filters?: Array<{ DisplayName?: string; Pattern?: string }> }): Promise<string> {
+  return Dialogs.SaveFile(options)
+}
+
+function defaultExportFile(conversationId: string, path: string, targetPath: string): Promise<void> {
+  return FileService.ExportWorkspaceFile(conversationId, path, targetPath)
+}
+
+/** 返回 null 表示成功；非 null 表示需要展示给用户的简短中文错误。 */
+export async function openMessageOutputFile(
+  item: FileOutputItem,
+  deps: DeliverableActionDeps,
+  fallbackOpen: (path: string) => void,
+): Promise<string | null> {
+  const conversationId = deps.conversationId
+  if (!conversationId) return SESSION_NOT_READY
+  if (!usesExternalOpen(item.file)) {
+    fallbackOpen(item.path)
+    return null
+  }
+  try {
+    await (deps.openFile ?? defaultOpenFile)(conversationId, item.path)
+    return null
+  } catch {
+    return OPEN_FAILED
+  }
+}
+
+/** 在系统文件管理器中显示文件（与“另存为”并列的次动作）。 */
+export async function revealMessageOutputFile(item: FileOutputItem, deps: DeliverableActionDeps): Promise<string | null> {
+  const conversationId = deps.conversationId
+  if (!conversationId) return SESSION_NOT_READY
+  try {
+    await (deps.revealFile ?? defaultRevealFile)(conversationId, item.path)
+    return null
+  } catch {
+    return REVEAL_FAILED
+  }
+}
+
+/** 经 Dialogs.SaveFile 原生对话框导出。用户取消对话框返回 { exported: false, error: null }。 */
+export async function exportMessageOutputFile(
+  item: FileOutputItem,
+  deps: DeliverableActionDeps,
+): Promise<{ exported: boolean; error: string | null }> {
+  // 原生对话框可能等待较久，会话与源路径必须固定为点击时的快照。
+  const conversationId = deps.conversationId
+  const sourcePath = item.path
+  const fileName = sourcePath.split('/').pop() || item.title
+  if (!conversationId) return { exported: false, error: SESSION_NOT_READY }
+  const filter = EXPORT_FILTERS[extensionOf(sourcePath)]
+  let target: string
+  try {
+    target = await (deps.saveFileDialog ?? defaultSaveFileDialog)({
+      Title: '导出文件',
+      Filename: fileName,
+      Filters: filter ? [filter] : [],
+    })
+  } catch {
+    return { exported: false, error: EXPORT_FAILED }
+  }
+  if (!target) return { exported: false, error: null }
+  try {
+    await (deps.exportFile ?? defaultExportFile)(conversationId, sourcePath, target)
+    return { exported: true, error: null }
+  } catch {
+    return { exported: false, error: EXPORT_FAILED }
+  }
 }

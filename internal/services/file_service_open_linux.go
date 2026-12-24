@@ -240,3 +240,19 @@ func firstNonEmpty(values ...string) string {
 	}
 	return ""
 }
+
+// openLocalFileDefaultApp 通过 xdg-open 使用当前桌面环境登记的默认关联程序。
+// openLocalFileDefaultApp 在 Linux 上默认拒绝：xdg-open 会重新解析路径，无法用零 CGO 方式传递已验证句柄。
+func openLocalFileDefaultApp(workspace, absPath string) error {
+	return errWorkspaceFileOpenUnsafe
+}
+
+// revealLocalFile 在 Linux 上默认拒绝，避免文件管理器重新解析路径时跟随并发替换的符号链接。
+func revealLocalFile(workspace, absPath string) error {
+	return errWorkspaceFileRevealUnsafe
+}
+
+// holdWorkspaceFileHandle 在 Linux 上由已打开的根内文件句柄维持导出读取稳定性。
+func holdWorkspaceFileHandle(absPath string) (*os.File, error) {
+	return nil, nil
+}

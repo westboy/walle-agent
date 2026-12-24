@@ -166,6 +166,7 @@ func TestGoalV2MigrationBackfillsLegacyGoal(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	applyWorkspaceIdentityMigrationForTest(t, legacy)
 	old := &DB{SQL: legacy}
 	conversation := &Conversation{Title: "upgrade-conversation"}
 	if err := NewConversationRepo(old).Create(ctx, conversation); err != nil {

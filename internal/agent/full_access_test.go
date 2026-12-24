@@ -4,9 +4,11 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/cloudwego/eino/components/tool/utils"
+	"walle-agent/internal/skills"
 	"walle-agent/internal/tools"
 )
 
@@ -43,12 +45,38 @@ func TestFullAccessInstructionDigestTracksAgentsFile(t *testing.T) {
 	}
 	engine := NewEngine(EngineDeps{})
 	preset := &Preset{ID: "test", SystemPrompt: "base"}
-	first := engine.fullAccessInstructionDigest(context.Background(), preset, workspace)
+	first := engine.fullAccessInstructionDigest(context.Background(), preset, workspace, nil)
 	if err := os.WriteFile(filepath.Join(workspace, "AGENTS.md"), []byte("second"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	second := engine.fullAccessInstructionDigest(context.Background(), preset, workspace)
+	second := engine.fullAccessInstructionDigest(context.Background(), preset, workspace, nil)
 	if first == second {
 		t.Fatal("AGENTS.md change did not invalidate the trusted instruction digest")
+	}
+}
+
+func TestFullAccessInstructionDigestFiltersSkillsByScopeToolNames(t *testing.T) {
+	skillRegistry, err := skills.New("", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine := NewEngine(EngineDeps{Skills: skillRegistry})
+	preset := DefaultPreset()
+	workspace := t.TempDir()
+	hostTools := []string{"file_read", "file_write", "shell_exec", "load_skill"}
+	withDocumentRender := append(append([]string(nil), hostTools...), documentRenderToolName)
+
+	hostInstruction := engine.buildWorkspaceInstructionForTools(context.Background(), preset, workspace, hostTools)
+	if strings.Contains(hostInstruction, "document-authoring") {
+		t.Fatalf("full-access instruction exposed document-authoring: %q", hostInstruction)
+	}
+	documentInstruction := engine.buildWorkspaceInstructionForTools(context.Background(), preset, workspace, withDocumentRender)
+	if !strings.Contains(documentInstruction, "document-authoring") {
+		t.Fatal("document_render scope did not expose document-authoring")
+	}
+	hostDigest := engine.fullAccessInstructionDigest(context.Background(), preset, workspace, hostTools)
+	documentDigest := engine.fullAccessInstructionDigest(context.Background(), preset, workspace, withDocumentRender)
+	if hostDigest == documentDigest {
+		t.Fatal("full-access digest did not bind the filtered skill index to scope.ToolNames")
 	}
 }

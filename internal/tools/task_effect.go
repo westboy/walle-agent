@@ -232,6 +232,7 @@ func invokeJournaledTool(ctx context.Context, rc *RunContext, entry Entry, args 
 			}
 		}
 	}
+	conflictTargetPaths := documentRenderConflictTargetPaths(entry.Name, args)
 	if binding := recordedValidationScope(rc.Verification, entry, args); binding != "" {
 		key = effectKey(key, binding)
 	}
@@ -239,7 +240,7 @@ func invokeJournaledTool(ctx context.Context, rc *RunContext, entry Entry, args 
 	if retryOf == "" {
 		retryOf = rc.AuthorizedOperationRetries[legacyKey]
 	}
-	return invokeRecordedEffect(ctx, rc, entry, key, legacyKey, keyVersion, retryOf, target, progress, func(callCtx context.Context) (string, error) {
+	return invokeRecordedEffect(ctx, rc, entry, key, legacyKey, keyVersion, retryOf, target, conflictTargetPaths, progress, func(callCtx context.Context) (string, error) {
 		if validate != nil {
 			if err := validate(callCtx); err != nil {
 				ReportToolEffect(callCtx, storage.TaskOperationFailed, EffectEvidence{Summary: "执行范围已变更，操作未启动"})
@@ -266,7 +267,7 @@ func ExecuteRecordedHook(ctx context.Context, event, toolName, input, hookSignat
 	}
 	entry := Entry{Name: event, Identity: "hook:" + event + ":" + toolName, Effect: EffectReported}
 	key := effectKey(rc.Workspace, entry.Identity, hookSignature, input)
-	out, executed, err := invokeRecordedEffect(ctx, rc, entry, key, "", 0, "", "", nil, func(callCtx context.Context) (string, error) {
+	out, executed, err := invokeRecordedEffect(ctx, rc, entry, key, "", 0, "", "", nil, nil, func(callCtx context.Context) (string, error) {
 		return "", invoke(callCtx)
 	})
 	if !executed && err == nil {
@@ -275,7 +276,7 @@ func ExecuteRecordedHook(ctx context.Context, event, toolName, input, hookSignat
 	return err
 }
 
-func invokeRecordedEffect(ctx context.Context, rc *RunContext, entry Entry, key, legacyKey string, keyVersion int, retryOf, target string, progress *toolCallProgress, invoke func(context.Context) (string, error)) (string, bool, error) {
+func invokeRecordedEffect(ctx context.Context, rc *RunContext, entry Entry, key, legacyKey string, keyVersion int, retryOf, target string, conflictTargetPaths []string, progress *toolCallProgress, invoke func(context.Context) (string, error)) (string, bool, error) {
 	if err := ctx.Err(); err != nil {
 		return "", false, err
 	}
@@ -290,8 +291,9 @@ func invokeRecordedEffect(ctx context.Context, rc *RunContext, entry Entry, key,
 	}
 	attemptID := uuid.NewString()
 	operation, err := rc.OperationJournal.BeginOperation(ctx, storage.TaskOperationInput{
-		TargetPath:     target,
-		ConversationID: rc.ConversationID, RunID: rc.RunID, OperationKey: key,
+		TargetPath:          target,
+		ConflictTargetPaths: conflictTargetPaths,
+		ConversationID:      rc.ConversationID, RunID: rc.RunID, OperationKey: key,
 		ToolName: entry.Name, ToolIdentity: entry.Identity, ToolVersion: entry.Version, Scope: rc.Workspace,
 		RetryOf: retryOf, LegacyOperationKey: legacyKey, AttemptID: attemptID, KeyVersion: keyVersion,
 		ReviewRequired: entry.PostExecutionReview == PostExecutionReviewRequired,
@@ -302,6 +304,9 @@ func invokeRecordedEffect(ctx context.Context, rc *RunContext, entry Entry, key,
 	}
 	if errors.Is(err, storage.ErrTaskWriteConflict) {
 		progress.block("blocked")
+		if entry.Name == "document_render" {
+			return "[工具调用已拒绝] 目标文件存在未解决的写冲突，请先读取当前版本并完成原 file_write 冲突恢复或接受失败，再重新生成。", false, nil
+		}
 		return "[工具调用已拒绝] 目标文件在本轮写入后已变化，本次写入未执行。请先读取当前版本；若可局部修改，使用 oldText 提交新的局部替换，成功回执会自动结算原冲突。全文件覆盖或追加需用户明确授权，或跳过该文件继续其他工作。", false, nil
 	}
 	if err != nil || operation == nil {
@@ -338,7 +343,7 @@ func invokeRecordedEffect(ctx context.Context, rc *RunContext, entry Entry, key,
 		finishCtx = context.WithoutCancel(ctx)
 	}
 	targetPath := ""
-	if entry.Name == "file_write" && rc.FullAccess == nil {
+	if (entry.Name == "file_write" || entry.Name == "document_render") && rc.FullAccess == nil {
 		targetPath = effectTargetPath(receipt.evidence.Path)
 	}
 	notStarted := receipt.notStarted && (callErr == nil || errors.Is(callErr, ErrToolRejected) || errors.Is(callErr, ErrToolNotStarted) || errors.Is(callErr, ErrOperationEvidence) || errors.Is(callErr, ErrOperationScope))
@@ -443,6 +448,31 @@ func fileOperationKey(workspace string, entry Entry, args string, legacy bool) s
 		}
 	}
 	return effectKey(workspace, entry.Identity, args)
+}
+
+// documentRenderConflictTargetPaths 只从原始参数计算写冲突候选；PDF 降级也必须覆盖实际 .docx 目标。
+func documentRenderConflictTargetPaths(toolName, args string) []string {
+	if toolName != "document_render" {
+		return nil
+	}
+	var in struct {
+		Path, Format, FallbackFormat string
+	}
+	if json.Unmarshal([]byte(args), &in) != nil || in.Path == "" {
+		return nil
+	}
+	path := filepath.Clean(filepath.FromSlash(in.Path))
+	if !filepath.IsLocal(path) || filepath.IsAbs(path) || path == "." {
+		return nil
+	}
+	paths := []string{effectTargetPath(path)}
+	if strings.EqualFold(in.Format, "pdf") && strings.EqualFold(in.FallbackFormat, "docx") && strings.EqualFold(filepath.Ext(path), ".pdf") {
+		fallback := effectTargetPath(strings.TrimSuffix(path, filepath.Ext(path)) + ".docx")
+		if fallback != paths[0] {
+			paths = append(paths, fallback)
+		}
+	}
+	return paths
 }
 
 func normalizeEffectLineEndings(text string) string {

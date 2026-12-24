@@ -188,6 +188,7 @@ func TestFullAccessSessionMigrationPreservesLegacyReceipt(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	applyWorkspaceIdentityMigrationForTest(t, legacyDB)
 	legacy := &DB{SQL: legacyDB}
 	conversation := &Conversation{Title: "旧完全访问", WorkspaceMode: WorkspaceBound, WorkspacePath: t.TempDir()}
 	if err := NewConversationRepo(legacy).Create(context.Background(), conversation); err != nil {

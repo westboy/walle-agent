@@ -429,44 +429,57 @@ func TestFullAccessRejectsForeignAttachmentBeforeModel(t *testing.T) {
 }
 
 func TestFullAccessRejectsDirectoryAndEndpointDriftDuringConfirmation(t *testing.T) {
-	var requests atomic.Int32
-	f := newFullAccessFixture(t, func(w http.ResponseWriter, req *http.Request) {
-		requests.Add(1)
-		sendMockFullAccessReply(w, req)
-	})
-	mode := "directory"
-	if err := EnableDesktopFullAccess(f.chat, func(ctx context.Context, _ FullAccessPreviewDTO, _ string) bool {
-		switch mode {
-		case "directory":
+	t.Run("directory identity drift", func(t *testing.T) {
+		var requests atomic.Int32
+		f := newFullAccessFixture(t, func(w http.ResponseWriter, req *http.Request) {
+			requests.Add(1)
+			sendMockFullAccessReply(w, req)
+		})
+		if err := EnableDesktopFullAccess(f.chat, func(ctx context.Context, _ FullAccessPreviewDTO, _ string) bool {
 			if err := os.Rename(f.workspace, f.workspace+"-old"); err != nil {
 				t.Fatal(err)
 			}
 			if err := os.Mkdir(f.workspace, 0o755); err != nil {
 				t.Fatal(err)
 			}
-		case "endpoint":
+			return true
+		}); err != nil {
+			t.Fatal(err)
+		}
+		first := prepareFullAccess(t, f)
+		if send, err := f.chat.ConfirmFullAccess(first.ID); send != nil || err == nil {
+			t.Fatalf("replaced directory = %+v, %v", send, err)
+		}
+		runs, err := f.runs.ListByConversation(context.Background(), f.input.ConversationID)
+		if err != nil || len(runs) != 0 || requests.Load() != 0 {
+			t.Fatalf("stale confirmation admitted Run or request: %+v, %v, requests %d", runs, err, requests.Load())
+		}
+	})
+
+	t.Run("endpoint drift", func(t *testing.T) {
+		var requests atomic.Int32
+		f := newFullAccessFixture(t, func(w http.ResponseWriter, req *http.Request) {
+			requests.Add(1)
+			sendMockFullAccessReply(w, req)
+		})
+		if err := EnableDesktopFullAccess(f.chat, func(ctx context.Context, _ FullAccessPreviewDTO, _ string) bool {
 			f.provider.BaseURL += "/changed"
 			if err := f.providers.Update(ctx, f.provider); err != nil {
 				t.Fatal(err)
 			}
+			return true
+		}); err != nil {
+			t.Fatal(err)
 		}
-		return true
-	}); err != nil {
-		t.Fatal(err)
-	}
-	first := prepareFullAccess(t, f)
-	if send, err := f.chat.ConfirmFullAccess(first.ID); send != nil || err == nil {
-		t.Fatalf("replaced directory = %+v, %v", send, err)
-	}
-	mode = "endpoint"
-	second := prepareFullAccess(t, f)
-	if send, err := f.chat.ConfirmFullAccess(second.ID); send != nil || err == nil {
-		t.Fatalf("changed provider = %+v, %v", send, err)
-	}
-	runs, err := f.runs.ListByConversation(context.Background(), f.input.ConversationID)
-	if err != nil || len(runs) != 0 || requests.Load() != 0 {
-		t.Fatalf("stale confirmation admitted Run or request: %+v, %v, requests %d", runs, err, requests.Load())
-	}
+		first := prepareFullAccess(t, f)
+		if send, err := f.chat.ConfirmFullAccess(first.ID); send != nil || err == nil {
+			t.Fatalf("changed provider = %+v, %v", send, err)
+		}
+		runs, err := f.runs.ListByConversation(context.Background(), f.input.ConversationID)
+		if err != nil || len(runs) != 0 || requests.Load() != 0 {
+			t.Fatalf("stale confirmation admitted Run or request: %+v, %v, requests %d", runs, err, requests.Load())
+		}
+	})
 }
 
 func TestFullAccessProjectCloseCancelsRequestAndPersistsRevocation(t *testing.T) {

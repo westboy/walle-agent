@@ -611,6 +611,7 @@ func TestConversationTaskMigrationKeepsPreRunTableChecklist(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	applyWorkspaceIdentityMigrationForTest(t, legacy)
 	old := &DB{SQL: legacy}
 	conversations, messages := NewConversationRepo(old), NewMessageRepo(old)
 	conv := &Conversation{Title: "旧会话"}
@@ -740,7 +741,7 @@ func TestConversationTaskFirstBindingRequiresExplicitPersistedConversationScope(
 	if _, err := f.runs.Prepare(ctx, resume); !errors.Is(err, ErrTaskConflict) {
 		t.Fatalf("request override bound the task without conversation binding: %v", err)
 	}
-	if err := NewProjectRepo(f.db).BindWorkspace(ctx, unbound.ID, root); err != nil {
+	if err := NewProjectRepo(f.db).BindWorkspace(ctx, unbound.ID, root, "native-identity-verified-by-engine"); err != nil {
 		t.Fatal(err)
 	}
 	override := resume

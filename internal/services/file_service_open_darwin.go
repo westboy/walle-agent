@@ -72,3 +72,18 @@ func defaultDarwinApp(contentType string) (string, string, error) {
 	}
 	return bundleID, label, nil
 }
+
+// openLocalFileDefaultApp 在 macOS 上默认拒绝：外部启动器会重新解析路径，无法用零 CGO 方式传递已验证句柄。
+func openLocalFileDefaultApp(workspace, absPath string) error {
+	return errWorkspaceFileOpenUnsafe
+}
+
+// revealLocalFile 在 macOS 上默认拒绝，避免 Finder 重新解析路径时跟随并发替换的符号链接。
+func revealLocalFile(workspace, absPath string) error {
+	return errWorkspaceFileRevealUnsafe
+}
+
+// holdWorkspaceFileHandle 在 macOS 上由已打开的根内文件句柄维持导出读取稳定性。
+func holdWorkspaceFileHandle(absPath string) (*os.File, error) {
+	return nil, nil
+}

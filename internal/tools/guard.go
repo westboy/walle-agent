@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -264,12 +265,21 @@ func executeGuardedBusiness(ctx context.Context, e Entry, argsJSON string, preHo
 		return invokeJournaledTool(callCtx, rc, e, argsJSON, validate)
 	}
 
-	if e.Name == "file_write" {
+	if e.Name == "file_write" || e.Name == "document_render" {
 		var in struct{ Path string }
 		if json.Unmarshal([]byte(argsJSON), &in) == nil {
+			if e.Name == "document_render" && filepath.IsAbs(in.Path) {
+				return reject(errors.New("document_render 的 path 必须是工作区内相对路径，不支持绝对路径"))
+			}
 			if err := ValidateFileWriteTarget(ctx, rc.Workspace, in.Path); err != nil {
 				return reject(err)
 			}
+		}
+	}
+
+	if e.ValidateInput != nil {
+		if err := e.ValidateInput(ctx, argsJSON); err != nil {
+			return reject(err)
 		}
 	}
 
@@ -531,6 +541,10 @@ func toolErrorDiagnosticFields(err error) []zap.Field {
 func fatalToolError(err error) bool {
 	if _, ok := compose.IsInterruptRerunError(err); ok {
 		return true
+	}
+	var nonFatalTimeout interface{ NonFatalTimeout() bool }
+	if errors.As(err, &nonFatalTimeout) && nonFatalTimeout.NonFatalTimeout() {
+		return false
 	}
 	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
 		errors.Is(err, ErrOperationOutcome) || errors.Is(err, ErrOperationEvidence) ||

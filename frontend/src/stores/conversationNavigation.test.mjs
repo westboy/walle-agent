@@ -6,7 +6,7 @@ import { createPinia, setActivePinia } from 'pinia'
 
 const api = { ChatService: {}, ProjectService: {}, Events: {} }
 const mockApi = `export const { ChatService, ProjectService, Events } = globalThis[Symbol.for('walle.navigation.tests')];
-  export const CompareService = {}, SkillService = {}, Dialogs = {}, ConfigService = {};`
+  export const CompareService = {}, SkillService = {}, Dialogs = {}, FileService = {}, ConfigService = {};`
 globalThis[Symbol.for('walle.navigation.tests')] = api
 const hooks = registerHooks({
   resolve(specifier, context, next) {

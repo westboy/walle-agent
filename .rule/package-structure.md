@@ -40,6 +40,7 @@ walle-agent/
     ├── mcp/                     # MCP 客户端连接、工具注册与移除
     ├── rag/                     # 文档解析、分块、嵌入编排和向量检索
     ├── artifact/                # 产物领域：长文档/代码/HTML 版本化存储与事件
+    ├── docgen/                  # 统一文档 IR 校验与 DOCX/XLSX/MD/HTML/TXT 渲染、可选 PDF/PPTX 后端编排
     ├── app/                     # 应用装配：依赖创建、生命周期、GUI/Headless 入口
     ├── lifecycle/               # 应用 Operation 登记、取消与停机等待
     ├── workspace/               # 项目持久化编排、目录规范化、项目工具链识别与会话有效根解析
@@ -79,6 +80,7 @@ walle-agent/
 | `mcp` | 管理 MCP 连接与外部工具的登记、移除和关闭 | 绕过工具守卫、直接 SQL |
 | `rag` | 文档导入与重嵌入、向量索引、检索与文档状态通知 | 直接 SQL、绕过事件总线 |
 | `artifact` | 产物领域：长文档/代码/HTML 的版本化存储与 artifact_* 事件 | 执行产物内容、直接 SQL（经 storage.ArtifactRepo） |
+| `docgen` | 文档中间表示（IR）与限制校验、内置主题与用户模板处理、DOCX/XLSX/MD/HTML/TXT 纯 Go 渲染、可选 LibreOffice/ReportLab PDF 与 python-pptx 后端编排、渲染自验 | 直接 SQL、写 Wails DTO、自行打开工作区路径或发起网络请求、import `tools`/`services`/`agent`/`storage`/`artifact`/`eventbus`、引入 CGO/AGPL 依赖 |
 | `services` | Wails Service：参数校验、DTO 转换、调用领域包 | 直接 SQL、直接调模型、写领域规则 |
 | `agent` | Run 生命周期、ReAct 循环、预设、Goal/子智能体、续作上下文与执行检查点 | import `services`、直接 SQL |
 | `workitem` | 会话任务与工作项状态、归属校验和旧清单兼容；续作按工程契约 §5.7 实施 | 直接 SQL、绕过任务归属跨 Run 读写 |

@@ -25,6 +25,8 @@ var (
 	ErrWorkspaceRootRevoked = errors.New("附加工作区已撤销")
 	// ErrWorkspaceRootInvalid 表示附加根目录身份已失效。
 	ErrWorkspaceRootInvalid = errors.New("附加工作区目录已失效")
+	// ErrWorkspaceIdentityInvalid 表示主工作区目录身份已变化或被替换。
+	ErrWorkspaceIdentityInvalid = errors.New("主工作区目录身份已变化，请重新选择项目目录")
 	// ErrWorkspaceRootReadOnly 表示附加根不允许写入。
 	ErrWorkspaceRootReadOnly = errors.New("附加工作区为只读")
 	// ErrWorkspaceRootSourceDenied 表示当前执行来源不能使用附加根。
@@ -39,6 +41,7 @@ type EffectiveWorkspace struct {
 	ProjectID      string
 	Mode           string
 	Path           string
+	Identity       string
 }
 
 // RootKind 区分会话主工作区与显式只读附加工作区。
@@ -52,6 +55,7 @@ const (
 // ResolvedRoot 是已通过目录身份复核的当前会话根。
 type ResolvedRoot struct {
 	ID, ConversationID, ProjectID, Path, DisplayName, Source string
+	Identity                                                 string
 	Kind                                                     RootKind
 }
 
@@ -68,42 +72,53 @@ func NewManager(projects *storage.ProjectRepo, conversations *storage.Conversati
 
 // CanonicalizeDirectory 校验目录存在、为目录且可访问，并返回规范路径与平台等价 key。
 func CanonicalizeDirectory(path string) (string, string, error) {
+	canonical, key, _, err := CanonicalizeDirectoryWithIdentity(path)
+	return canonical, key, err
+}
+
+// CanonicalizeDirectoryWithIdentity 在同一个根句柄上核验路径与目录身份，避免检查期间路径被替换。
+func CanonicalizeDirectoryWithIdentity(path string) (string, string, string, error) {
 	if strings.TrimSpace(path) == "" {
-		return "", "", fmt.Errorf("workspace path is required")
+		return "", "", "", fmt.Errorf("workspace path is required")
 	}
 	abs, err := filepath.Abs(path)
 	if err != nil {
-		return "", "", fmt.Errorf("resolve workspace path: %w", err)
+		return "", "", "", fmt.Errorf("resolve workspace path: %w", err)
 	}
 	canonical, err := resolveFinalPath(abs)
 	if err != nil {
-		return "", "", fmt.Errorf("resolve workspace symlinks: %w", err)
+		return "", "", "", fmt.Errorf("resolve workspace symlinks: %w", err)
 	}
 	info, err := os.Stat(canonical)
 	if err != nil {
-		return "", "", fmt.Errorf("stat workspace: %w", err)
+		return "", "", "", fmt.Errorf("stat workspace: %w", err)
 	}
 	if !info.IsDir() {
-		return "", "", fmt.Errorf("workspace path %q is not a directory", canonical)
+		return "", "", "", fmt.Errorf("workspace path %q is not a directory", canonical)
 	}
 	root, err := os.OpenRoot(canonical)
 	if err != nil {
-		return "", "", fmt.Errorf("open workspace: %w", err)
+		return "", "", "", fmt.Errorf("open workspace: %w", err)
 	}
-	if err := root.Close(); err != nil {
-		return "", "", fmt.Errorf("close workspace: %w", err)
+	identity, identityErr := directoryIdentityFromRoot(root)
+	closeErr := root.Close()
+	if identityErr != nil {
+		return "", "", "", fmt.Errorf("inspect workspace identity: %w", identityErr)
+	}
+	if closeErr != nil {
+		return "", "", "", fmt.Errorf("close workspace: %w", closeErr)
 	}
 
 	key := filepath.ToSlash(filepath.Clean(canonical))
 	if runtime.GOOS == "windows" {
 		key = strings.ToLower(key)
 	}
-	return canonical, key, nil
+	return canonical, key, identity, nil
 }
 
 // OpenProject 创建或重开项目；同目录并发调用由 path_key 唯一约束收口。
 func (m *Manager) OpenProject(ctx context.Context, path, name string) (*storage.Project, error) {
-	canonical, key, err := CanonicalizeDirectory(path)
+	canonical, key, identity, err := CanonicalizeDirectoryWithIdentity(path)
 	if err != nil {
 		return nil, err
 	}
@@ -117,7 +132,11 @@ func (m *Manager) OpenProject(ctx context.Context, path, name string) (*storage.
 	if name == "" {
 		return nil, ErrEmptyProjectName
 	}
-	return m.projects.Open(ctx, canonical, key, name)
+	project, err := m.projects.Open(ctx, canonical, key, name, identity)
+	if errors.Is(err, storage.ErrProjectWorkspaceChanged) {
+		return nil, fmt.Errorf("%w: %w", ErrWorkspaceIdentityInvalid, err)
+	}
+	return project, err
 }
 
 // ListProjects 返回项目列表。
@@ -149,16 +168,32 @@ func (m *Manager) CreateProjectConversation(ctx context.Context, projectID strin
 	if conversation == nil {
 		return fmt.Errorf("conversation is required")
 	}
+	project, err := m.projects.Get(ctx, projectID)
+	if err != nil {
+		return err
+	}
+	if project.Identity == "" {
+		_, key, identity, err := CanonicalizeDirectoryWithIdentity(project.Path)
+		if err != nil || key != project.PathKey {
+			return ErrWorkspaceIdentityInvalid
+		}
+		if err := m.projects.EnsureIdentity(ctx, projectID, identity); err != nil {
+			if errors.Is(err, storage.ErrProjectWorkspaceChanged) {
+				return fmt.Errorf("%w: %w", ErrWorkspaceIdentityInvalid, err)
+			}
+			return err
+		}
+	}
 	return m.projects.CreateConversationForProject(ctx, projectID, conversation)
 }
 
 // BindConversationWorkspace 为未绑定会话显式选择固定目录并返回更新后的会话。
 func (m *Manager) BindConversationWorkspace(ctx context.Context, conversationID, path string) (*storage.Conversation, error) {
-	canonical, _, err := CanonicalizeDirectory(path)
+	canonical, _, identity, err := CanonicalizeDirectoryWithIdentity(path)
 	if err != nil {
 		return nil, err
 	}
-	if err := m.projects.BindWorkspace(ctx, conversationID, canonical); err != nil {
+	if err := m.projects.BindWorkspace(ctx, conversationID, canonical, identity); err != nil {
 		return nil, err
 	}
 	return m.conversations.Get(ctx, conversationID)
@@ -186,7 +221,7 @@ func NewResolverWithProjects(conversations *storage.ConversationRepo, projects *
 	return &Resolver{conversations: conversations, projects: projects, defaultRoot: defaultRoot, roots: roots}
 }
 
-// Resolve 返回会话有效根；未绑定会话返回空 Path，失效目录不会回退。
+// Resolve 返回会话有效根；未绑定会话返回空 Path，目录身份变化时不会回退。
 func (r *Resolver) Resolve(ctx context.Context, conversationID string) (EffectiveWorkspace, error) {
 	conversation, err := r.conversations.Get(ctx, conversationID)
 	if err != nil {
@@ -197,18 +232,40 @@ func (r *Resolver) Resolve(ctx context.Context, conversationID string) (Effectiv
 	case storage.WorkspaceUnbound:
 		return result, nil
 	case storage.WorkspaceBound:
-		canonical, _, err := CanonicalizeDirectory(conversation.WorkspacePath)
+		canonical, _, identity, err := CanonicalizeDirectoryWithIdentity(conversation.WorkspacePath)
 		if err != nil {
 			return EffectiveWorkspace{}, err
 		}
+		if conversation.WorkspaceIdentity == "" {
+			if err := r.conversations.SetWorkspaceIdentity(ctx, conversation.ID, conversation.WorkspaceMode, conversation.WorkspacePath, identity); err != nil {
+				if errors.Is(err, storage.ErrTaskConflict) {
+					return EffectiveWorkspace{}, ErrWorkspaceIdentityInvalid
+				}
+				return EffectiveWorkspace{}, err
+			}
+		} else if conversation.WorkspaceIdentity != identity {
+			return EffectiveWorkspace{}, ErrWorkspaceIdentityInvalid
+		}
 		result.Path = canonical
+		result.Identity = identity
 		return result, nil
 	case storage.WorkspaceLegacy:
-		canonical, _, err := CanonicalizeDirectory(r.defaultRoot)
+		canonical, _, identity, err := CanonicalizeDirectoryWithIdentity(r.defaultRoot)
 		if err != nil {
 			return EffectiveWorkspace{}, err
 		}
+		if conversation.WorkspaceIdentity == "" {
+			if err := r.conversations.SetWorkspaceIdentity(ctx, conversation.ID, conversation.WorkspaceMode, conversation.WorkspacePath, identity); err != nil {
+				if errors.Is(err, storage.ErrTaskConflict) {
+					return EffectiveWorkspace{}, ErrWorkspaceIdentityInvalid
+				}
+				return EffectiveWorkspace{}, err
+			}
+		} else if conversation.WorkspaceIdentity != identity {
+			return EffectiveWorkspace{}, ErrWorkspaceIdentityInvalid
+		}
 		result.Path = canonical
+		result.Identity = identity
 		return result, nil
 	default:
 		return EffectiveWorkspace{}, fmt.Errorf("%w: %q", ErrInvalidWorkspaceMode, conversation.WorkspaceMode)
@@ -241,10 +298,15 @@ func (r *Resolver) OpenRoot(ctx context.Context, conversationID, rootID string) 
 		info, err := root.Stat(".")
 		if err != nil || !info.IsDir() {
 			_ = root.Close()
-			return nil, ResolvedRoot{}, ErrWorkspaceRootInvalid
+			return nil, ResolvedRoot{}, ErrWorkspaceIdentityInvalid
+		}
+		identity, err := directoryIdentityFromRoot(root)
+		if err != nil || identity != primary.Identity {
+			_ = root.Close()
+			return nil, ResolvedRoot{}, ErrWorkspaceIdentityInvalid
 		}
 		return root, ResolvedRoot{ID: string(RootPrimary), ConversationID: primary.ConversationID, ProjectID: primary.ProjectID,
-			Path: primary.Path, DisplayName: "主工作区", Source: "primary", Kind: RootPrimary}, nil
+			Path: primary.Path, Identity: primary.Identity, DisplayName: "主工作区", Source: "primary", Kind: RootPrimary}, nil
 	}
 	if r.roots == nil {
 		return nil, ResolvedRoot{}, ErrWorkspaceRootNotFound
@@ -289,7 +351,7 @@ func (r *Resolver) OpenRoot(ctx context.Context, conversationID, rootID string) 
 		return nil, ResolvedRoot{}, ErrWorkspaceRootInvalid
 	}
 	return root, ResolvedRoot{ID: stored.ID, ConversationID: stored.ConversationID, ProjectID: primary.ProjectID,
-		Path: canonical, DisplayName: stored.DisplayName, Source: stored.Source, Kind: RootAdditional}, nil
+		Path: canonical, Identity: stored.Identity, DisplayName: stored.DisplayName, Source: stored.Source, Kind: RootAdditional}, nil
 }
 
 // ResolveAbsolutePath 在显式附加根中定位绝对路径并返回根内相对路径。
@@ -367,18 +429,9 @@ func (r *Resolver) AddRoot(ctx context.Context, conversationID, path, source str
 	if r.roots == nil {
 		return nil, ErrWorkspaceRootNotFound
 	}
-	canonical, key, err := CanonicalizeDirectory(path)
+	canonical, key, identity, err := CanonicalizeDirectoryWithIdentity(path)
 	if err != nil {
 		return nil, err
-	}
-	handle, err := os.OpenRoot(canonical)
-	if err != nil {
-		return nil, err
-	}
-	identity, identityErr := directoryIdentityFromRoot(handle)
-	_ = handle.Close()
-	if identityErr != nil {
-		return nil, identityErr
 	}
 	displayName := filepath.Base(canonical)
 	if displayName == "." || displayName == string(filepath.Separator) || displayName == "" {

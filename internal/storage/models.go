@@ -36,19 +36,20 @@ const (
 
 // Conversation 一次会话，绑定默认模型、运行模式预设与项目工作区。
 type Conversation struct {
-	ID             string    // 主键（UUID）
-	Title          string    // 标题（默认取首条用户消息前 30 字，可重命名）
-	ModelID        string    // 模型引用，格式 "providerID::modelID"
-	SystemPrompt   string    // 会话级系统提示（叠加在预设提示词之前由 Agent 组装）
-	ProjectID      string    // 项目归属；空表示未分组
-	WorkspacePath  string    // 会话绑定目录；legacy 可为空并使用应用默认根
-	WorkspaceMode  string    // unbound / bound / legacy
-	PresetID       string    // 运行模式预设 ID（standard / plan / minimal…）
-	CreatedAt      time.Time // 创建时间（UTC）
-	UpdatedAt      time.Time // 更新时间（每次生成结束 Touch）
-	Pinned         bool      // 置顶（列表排序优先）
-	Archived       bool      // 归档（列表过滤）
-	CompareGroupID string    // 多模型对比影子会话组 ID（M5：archived=1 的影子会话同组，主会话为空）
+	ID                string    // 主键（UUID）
+	Title             string    // 标题（默认取首条用户消息前 30 字，可重命名）
+	ModelID           string    // 模型引用，格式 "providerID::modelID"
+	SystemPrompt      string    // 会话级系统提示（叠加在预设提示词之前由 Agent 组装）
+	ProjectID         string    // 项目归属；空表示未分组
+	WorkspacePath     string    // 会话绑定目录；legacy 可为空并使用应用默认根
+	WorkspaceMode     string    // unbound / bound / legacy
+	WorkspaceIdentity string    // 主工作区目录身份；旧数据为空时由 Resolver 首次打开回填
+	PresetID          string    // 运行模式预设 ID（standard / plan / minimal…）
+	CreatedAt         time.Time // 创建时间（UTC）
+	UpdatedAt         time.Time // 更新时间（每次生成结束 Touch）
+	Pinned            bool      // 置顶（列表排序优先）
+	Archived          bool      // 归档（列表过滤）
+	CompareGroupID    string    // 多模型对比影子会话组 ID（M5：archived=1 的影子会话同组，主会话为空）
 }
 
 // Message 一条消息。ParentID 预留给消息分支（M1 建列，UI 未用）。

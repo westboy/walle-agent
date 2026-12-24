@@ -341,6 +341,7 @@ func TestMessageProgressMigrationAddsTerminalReasonsWithoutLosingCalls(t *testin
 			t.Fatal(err)
 		}
 	}
+	applyWorkspaceIdentityMigrationForTest(t, legacy)
 	old := &DB{SQL: legacy}
 	conversation := &Conversation{Title: "迁移前工具进度"}
 	if err := NewConversationRepo(old).Create(ctx, conversation); err != nil {
@@ -468,6 +469,7 @@ func TestMessageProgressMigrationRetainsLegacyMessageAndParts(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	applyWorkspaceIdentityMigrationForTest(t, legacy)
 	old := &DB{SQL: legacy}
 	conversation := &Conversation{Title: "旧消息"}
 	if err := NewConversationRepo(old).Create(ctx, conversation); err != nil {

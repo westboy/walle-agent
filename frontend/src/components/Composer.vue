@@ -531,7 +531,7 @@ const compareOptions = computed(() =>
 // 按钮与回车共用同一发送条件，不允许特殊模式静默丢弃已添加的材料。
 const fileMode = computed(() => ordinary.value && !taskTarget.value)
 const hasImages = computed(() => files.value.some(item => !!item.info?.width))
-const fileIssue = computed(() => attachmentIssue(files.value, selectedModel.value?.imageSupport ?? 'unknown', fileMode.value))
+const fileIssue = computed(() => attachmentIssue(files.value, selectedModel.value?.imageSupport ?? 'unknown', fileMode.value, props.workspaceBound ?? true))
 const fileHint = computed(() => fileError.value || fileIssue.value)
 const switchForImage = computed(() => fileMode.value && hasImages.value && selectedModel.value?.imageSupport !== 'supported')
 const sendReady = computed(() => !fileHint.value && (compareMode.value ? compareModels.value.length > 0 : !!selectedModel.value))
@@ -654,7 +654,7 @@ const compareDisabledReason = computed(() => {
 })
 
 const plusItems = computed<ComposerMenuItem[]>(() => [
-  { key: 'attach', section: '本轮材料', icon: 'file-image', label: '添加附件', desc: '支持 PNG、JPEG、WebP、TXT 和 Markdown，最多 4 个',
+  { key: 'attach', section: '本轮材料', icon: 'file', label: '添加附件', desc: '支持图片、Office、PDF 及任意文件，最多 4 个',
     disabled: props.sending || inputDisabled.value || !fileMode.value || files.value.length >= 4 },
   {
     key: 'plan',

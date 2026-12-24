@@ -12,11 +12,11 @@ func TestProjectRepoOpenReusesAndReopens(t *testing.T) {
 	db := newTestDB(t)
 	repo := NewProjectRepo(db)
 	dir := t.TempDir()
-	project, err := repo.Open(context.Background(), dir, filepath.ToSlash(dir), "项目")
+	project, err := repo.Open(context.Background(), dir, filepath.ToSlash(dir), "项目", "identity")
 	if err != nil {
 		t.Fatal(err)
 	}
-	again, err := repo.Open(context.Background(), dir, filepath.ToSlash(dir), "重复")
+	again, err := repo.Open(context.Background(), dir, filepath.ToSlash(dir), "重复", "identity")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -33,7 +33,7 @@ func TestProjectRepoOpenReusesAndReopens(t *testing.T) {
 	if len(visible) != 0 {
 		t.Fatalf("closed project visible: %+v", visible)
 	}
-	reopened, err := repo.Open(context.Background(), dir, filepath.ToSlash(dir), "重开")
+	reopened, err := repo.Open(context.Background(), dir, filepath.ToSlash(dir), "重开", "identity")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,7 +55,7 @@ func TestProjectRepoConcurrentOpenReturnsSingleID(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			project, err := repo.Open(context.Background(), dir, key, "并发")
+			project, err := repo.Open(context.Background(), dir, key, "并发", "identity")
 			if err != nil {
 				errs <- err
 				return
@@ -89,7 +89,7 @@ func TestProjectRepoCreatesBoundConversationAndRejectsClosedProject(t *testing.T
 	projectRepo := NewProjectRepo(db)
 	convRepo := NewConversationRepo(db)
 	dir := t.TempDir()
-	project, err := projectRepo.Open(context.Background(), dir, filepath.ToSlash(dir), "项目")
+	project, err := projectRepo.Open(context.Background(), dir, filepath.ToSlash(dir), "项目", "identity")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,7 +97,7 @@ func TestProjectRepoCreatesBoundConversationAndRejectsClosedProject(t *testing.T
 	if err := projectRepo.CreateConversationForProject(context.Background(), project.ID, conversation); err != nil {
 		t.Fatal(err)
 	}
-	if conversation.ProjectID != project.ID || conversation.WorkspaceMode != WorkspaceBound || conversation.WorkspacePath != dir {
+	if conversation.ProjectID != project.ID || conversation.WorkspaceMode != WorkspaceBound || conversation.WorkspacePath != dir || conversation.WorkspaceIdentity != project.Identity {
 		t.Fatalf("project conversation = %+v", conversation)
 	}
 	if err := projectRepo.SetClosed(context.Background(), project.ID, true); err != nil {
@@ -111,6 +111,30 @@ func TestProjectRepoCreatesBoundConversationAndRejectsClosedProject(t *testing.T
 	}
 }
 
+func TestProjectRepoRejectsIdentityChangeAndBackfillsLegacy(t *testing.T) {
+	db := newTestDB(t)
+	repo := NewProjectRepo(db)
+	dir := t.TempDir()
+	key := filepath.ToSlash(dir)
+	project, err := repo.Open(context.Background(), dir, key, "项目", "identity-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.Open(context.Background(), dir, key, "替换", "identity-b"); !errors.Is(err, ErrProjectWorkspaceChanged) {
+		t.Fatalf("identity mismatch = %v", err)
+	}
+	if _, err := repo.Open(context.Background(), dir, key, "缺少身份", ""); !errors.Is(err, ErrWorkspaceIdentityRequired) {
+		t.Fatalf("missing identity = %v", err)
+	}
+	if _, err := db.SQL.Exec(`UPDATE projects SET identity = '' WHERE id = ?`, project.ID); err != nil {
+		t.Fatal(err)
+	}
+	backfilled, err := repo.Open(context.Background(), dir, key, "回填", "identity-b")
+	if err != nil || backfilled.Identity != "identity-b" {
+		t.Fatalf("backfilled project = %+v, %v", backfilled, err)
+	}
+}
+
 func TestProjectRepoBindWorkspaceOnlyOnce(t *testing.T) {
 	db := newTestDB(t)
 	projectRepo := NewProjectRepo(db)
@@ -120,20 +144,20 @@ func TestProjectRepoBindWorkspaceOnlyOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
-	if err := projectRepo.BindWorkspace(context.Background(), conversation.ID, dir); err != nil {
+	if err := projectRepo.BindWorkspace(context.Background(), conversation.ID, dir, "identity"); err != nil {
 		t.Fatal(err)
 	}
 	got, err := convRepo.Get(context.Background(), conversation.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.WorkspaceMode != WorkspaceBound || got.WorkspacePath != dir {
+	if got.WorkspaceMode != WorkspaceBound || got.WorkspacePath != dir || got.WorkspaceIdentity != "identity" {
 		t.Fatalf("bound conversation = %+v", got)
 	}
-	if err := projectRepo.BindWorkspace(context.Background(), conversation.ID, t.TempDir()); !errors.Is(err, ErrWorkspaceBound) {
+	if err := projectRepo.BindWorkspace(context.Background(), conversation.ID, t.TempDir(), "identity"); !errors.Is(err, ErrWorkspaceBound) {
 		t.Fatalf("second bind = %v, want ErrWorkspaceBound", err)
 	}
-	if err := projectRepo.BindWorkspace(context.Background(), "missing-conversation", dir); !errors.Is(err, ErrNotFound) {
+	if err := projectRepo.BindWorkspace(context.Background(), "missing-conversation", dir, "identity"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("missing bind = %v, want ErrNotFound", err)
 	}
 }

@@ -280,6 +280,7 @@ func TestUsageMigrationRetainsLegacyCoverageAndDoesNotGuessAmbiguousOwners(t *te
 			t.Fatal(err)
 		}
 	}
+	applyWorkspaceIdentityMigrationForTest(t, legacy)
 	previous := &DB{SQL: legacy}
 	one := usageFixtureConversation(t, previous, Conversation{Title: "已知来源"})
 	two := usageFixtureConversation(t, previous, Conversation{Title: "另一个引用"})

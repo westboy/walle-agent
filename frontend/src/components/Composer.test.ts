@@ -224,7 +224,7 @@ describe('会话完全访问', () => {
     }
     const attachment: DraftAttachment = {
       key: 1, name: 'notes.txt', size: 5,
-      info: { id: 'attachment-1', name: 'notes.txt', mediaType: 'text/plain', size: 5, width: 0, height: 0 },
+      info: { id: 'attachment-1', name: 'notes.txt', mediaType: 'text/plain', size: 5, width: 0, height: 0, delivery: 'inline' },
     }
     const html = await renderComposer(undefined, false, [], undefined, undefined, 'continue', (pinia) => {
       const access = useFullAccessStore(pinia)

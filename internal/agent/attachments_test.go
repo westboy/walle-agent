@@ -19,7 +19,7 @@ func TestDecodeAttachmentValidatesContentAndBounds(t *testing.T) {
 	encode := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
 	for _, c := range []struct{ name, data string }{
 		{"bad.png", encode("not an image")}, {"bad.txt", encode("a\x00b")}, {"blank.md", encode("   ")},
-		{"..\\path.txt", encode("sample")}, {"empty.txt", ""}, {"fake.pdf", encode("pdf")},
+		{"..\\path.txt", encode("sample")}, {"empty.txt", ""}, {"bad.json", encode("a\x00b")},
 		{"large.txt", encode(strings.Repeat("a", maxTextBytes+1))},
 	} {
 		if _, _, err := DecodeAttachment(c.name, c.data); err == nil {
@@ -80,7 +80,7 @@ func TestAttachmentInheritanceSkipsOverBudgetWithoutDroppingFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	engine := NewEngine(EngineDeps{Registry: registry, MsgRepo: messages, RunRepo: runs})
-	turn, err := engine.prepareAttachmentTurn(ctx, conversation.ID, "p", "tiny", "continue", nil)
+	turn, err := engine.prepareAttachmentTurn(ctx, conversation.ID, "p", "tiny", "continue", nil, true)
 	if err != nil {
 		t.Fatal(err)
 	}

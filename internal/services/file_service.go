@@ -109,11 +109,14 @@ type GitDiffDTO struct {
 
 // FileService 提供限定在会话有效工作区内的目录浏览、文本与图片预览及 Git 差异能力。
 type FileService struct {
-	workspace    string
-	resolver     *workspacepkg.Resolver
-	lifecycle    *lifecycle.Manager
-	openTarget   func(workspace, target string) error
-	externalApps func() WorkspaceExternalAppsDTO
+	workspace          string
+	resolver           *workspacepkg.Resolver
+	lifecycle          *lifecycle.Manager
+	openTarget         func(workspace, target string) error
+	externalApps       func() WorkspaceExternalAppsDTO
+	openFileDefaultApp func(workspace, absPath string) error
+	revealFile         func(workspace, absPath string) error
+	holdFileHandle     func(absPath string) (*os.File, error)
 }
 
 // NewFileService 创建文件浏览服务。传入 Resolver 时按会话解析根；未传入时仅用于兼容旧测试与固定根调用方。

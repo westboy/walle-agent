@@ -24,7 +24,14 @@ type AttachmentInfo struct {
 	Size      int    `json:"size"`
 	Width     int    `json:"width"`
 	Height    int    `json:"height"`
+	Delivery  string `json:"delivery"`
 }
+
+// 附件交付方式：内容直接内联进模型上下文，或原件交付到工作区由工具读取。
+const (
+	AttachmentDeliveryInline    = "inline"
+	AttachmentDeliveryWorkspace = "workspace"
+)
 
 // Attachment 是按会话读取的单个文件，不能用作消息列表 DTO。
 type Attachment struct {
@@ -79,6 +86,12 @@ func (r *MessageRepo) StageAttachment(ctx context.Context, conversationID string
 	}
 	info.ID = uuid.NewString()
 	info.Size = len(data)
+	if info.Delivery == "" {
+		info.Delivery = AttachmentDeliveryInline
+	}
+	if info.Delivery != AttachmentDeliveryInline && info.Delivery != AttachmentDeliveryWorkspace {
+		return info, errors.New("附件交付方式无效")
+	}
 	store, root := r.attachmentStorage()
 	if store == nil || root == "" {
 		return info, errors.New("附件存储未初始化")
@@ -89,9 +102,9 @@ func (r *MessageRepo) StageAttachment(ctx context.Context, conversationID string
 	}
 	_, err = r.db.ExecContext(ctx, `INSERT INTO chat_attachments(
 		id,conversation_id,name,media_type,byte_size,width,height,data,
-		storage_provider,storage_root,storage_key,sha256
-	) VALUES(?,?,?,?,?,?,?,NULL,?,?,?,?)`, info.ID, conversationID, info.Name, info.MediaType, info.Size, info.Width, info.Height,
-		AttachmentProviderLocal, root, object.Key, object.SHA256)
+		storage_provider,storage_root,storage_key,sha256,delivery
+	) VALUES(?,?,?,?,?,?,?,NULL,?,?,?,?,?)`, info.ID, conversationID, info.Name, info.MediaType, info.Size, info.Width, info.Height,
+		AttachmentProviderLocal, root, object.Key, object.SHA256, info.Delivery)
 	if err != nil {
 		cleanupErr := r.deleteObjectIfUnreferenced(ctx, store, AttachmentProviderLocal, root, object.Key)
 		return info, errors.Join(fmt.Errorf("登记附件元数据: %w", err), cleanupErr)
@@ -139,9 +152,9 @@ func (r *MessageRepo) Attachment(ctx context.Context, conversationID, id string)
 	var data []byte
 	var provider, root, key, expectedHash string
 	err := r.db.QueryRowContext(ctx, `SELECT id,name,media_type,byte_size,width,height,data,
-		storage_provider,storage_root,storage_key,sha256,COALESCE(message_id,''),COALESCE(endpoint_hash,'')
+		storage_provider,storage_root,storage_key,sha256,COALESCE(message_id,''),COALESCE(endpoint_hash,''),delivery
 		FROM chat_attachments WHERE conversation_id=? AND id=?`, conversationID, id).
-		Scan(&a.ID, &a.Name, &a.MediaType, &a.Size, &a.Width, &a.Height, &data, &provider, &root, &key, &expectedHash, &a.MessageID, &a.EndpointHash)
+		Scan(&a.ID, &a.Name, &a.MediaType, &a.Size, &a.Width, &a.Height, &data, &provider, &root, &key, &expectedHash, &a.MessageID, &a.EndpointHash, &a.Delivery)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -200,7 +213,7 @@ func (r *MessageRepo) RecentAttachmentCandidates(ctx context.Context, conversati
 		ORDER BY m.created_at DESC,m.rowid DESC
 		LIMIT ?
 	)
-	SELECT a.id,a.name,a.media_type,a.byte_size,a.width,a.height,a.message_id,COALESCE(a.endpoint_hash,'')
+	SELECT a.id,a.name,a.media_type,a.byte_size,a.width,a.height,a.message_id,COALESCE(a.endpoint_hash,''),a.delivery
 	FROM recent r JOIN chat_attachments a ON a.message_id=r.id
 	ORDER BY r.created_at DESC,r.message_rowid DESC,a.ordinal ASC`
 	rows, err := r.db.QueryContext(ctx, query, conversationID, userTurns)
@@ -211,7 +224,7 @@ func (r *MessageRepo) RecentAttachmentCandidates(ctx context.Context, conversati
 	var out []AttachmentCandidate
 	for rows.Next() {
 		var item AttachmentCandidate
-		if err := rows.Scan(&item.ID, &item.Name, &item.MediaType, &item.Size, &item.Width, &item.Height, &item.MessageID, &item.EndpointHash); err != nil {
+		if err := rows.Scan(&item.ID, &item.Name, &item.MediaType, &item.Size, &item.Width, &item.Height, &item.MessageID, &item.EndpointHash, &item.Delivery); err != nil {
 			return nil, err
 		}
 		out = append(out, item)
@@ -229,7 +242,7 @@ func (r *MessageRepo) ListByConversationWithAttachments(ctx context.Context, con
 	for index := range items {
 		positions[items[index].Message.ID] = index
 	}
-	rows, err := r.db.QueryContext(ctx, `SELECT message_id,id,name,media_type,byte_size,width,height FROM chat_attachments
+	rows, err := r.db.QueryContext(ctx, `SELECT message_id,id,name,media_type,byte_size,width,height,delivery FROM chat_attachments
 		WHERE conversation_id=? AND message_id IS NOT NULL ORDER BY message_id,ordinal`, conversationID)
 	if err != nil {
 		return nil, err
@@ -238,7 +251,7 @@ func (r *MessageRepo) ListByConversationWithAttachments(ctx context.Context, con
 	for rows.Next() {
 		var messageID string
 		var item AttachmentInfo
-		if err := rows.Scan(&messageID, &item.ID, &item.Name, &item.MediaType, &item.Size, &item.Width, &item.Height); err != nil {
+		if err := rows.Scan(&messageID, &item.ID, &item.Name, &item.MediaType, &item.Size, &item.Width, &item.Height, &item.Delivery); err != nil {
 			return nil, err
 		}
 		if index, ok := positions[messageID]; ok {
@@ -487,7 +500,7 @@ func claimAttachments(ctx context.Context, tx *sql.Tx, msg *Message, runID strin
 }
 
 func loadAttachmentInfo(ctx context.Context, tx *sql.Tx, id string, items []MessageWithParts, positions map[string]int) error {
-	rows, err := tx.QueryContext(ctx, `SELECT message_id,id,name,media_type,byte_size,width,height FROM chat_attachments
+	rows, err := tx.QueryContext(ctx, `SELECT message_id,id,name,media_type,byte_size,width,height,delivery FROM chat_attachments
 	 WHERE conversation_id=? AND message_id IS NOT NULL ORDER BY message_id,ordinal`, id)
 	if err != nil {
 		return err
@@ -496,7 +509,7 @@ func loadAttachmentInfo(ctx context.Context, tx *sql.Tx, id string, items []Mess
 	for rows.Next() {
 		var msg string
 		var a AttachmentInfo
-		if err := rows.Scan(&msg, &a.ID, &a.Name, &a.MediaType, &a.Size, &a.Width, &a.Height); err != nil {
+		if err := rows.Scan(&msg, &a.ID, &a.Name, &a.MediaType, &a.Size, &a.Width, &a.Height, &a.Delivery); err != nil {
 			return err
 		}
 		if index, ok := positions[msg]; ok {

@@ -83,6 +83,74 @@ func TestResolverModes(t *testing.T) {
 	}
 }
 
+func replaceWorkspaceDirectory(t *testing.T, path string) {
+	t.Helper()
+	if err := os.Rename(path, path+"-old"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path, 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestResolverPersistsAndRejectsReplacedBoundDirectory(t *testing.T) {
+	_, conversations := newWorkspaceTestDB(t)
+	root := t.TempDir()
+	conversation := &storage.Conversation{Title: "绑定目录", ModelID: "p::m", WorkspaceMode: storage.WorkspaceBound, WorkspacePath: root}
+	if err := conversations.Create(context.Background(), conversation); err != nil {
+		t.Fatal(err)
+	}
+	resolver := NewResolver(conversations, t.TempDir())
+	resolved, err := resolver.Resolve(context.Background(), conversation.ID)
+	if err != nil || resolved.Identity == "" {
+		t.Fatalf("first resolve = %+v, %v", resolved, err)
+	}
+	stored, err := conversations.Get(context.Background(), conversation.ID)
+	if err != nil || stored.WorkspaceIdentity != resolved.Identity {
+		t.Fatalf("stored identity = %+v, %v; want %q", stored, err, resolved.Identity)
+	}
+	replaceWorkspaceDirectory(t, root)
+	if _, err := resolver.Resolve(context.Background(), conversation.ID); !errors.Is(err, ErrWorkspaceIdentityInvalid) {
+		t.Fatalf("replaced directory error = %v, want ErrWorkspaceIdentityInvalid", err)
+	}
+}
+
+func TestResolverLegacyIdentityBackfillRejectsReplacement(t *testing.T) {
+	_, conversations := newWorkspaceTestDB(t)
+	defaultRoot := t.TempDir()
+	conversation := &storage.Conversation{Title: "旧会话", ModelID: "p::m", WorkspaceMode: storage.WorkspaceLegacy}
+	if err := conversations.Create(context.Background(), conversation); err != nil {
+		t.Fatal(err)
+	}
+	resolver := NewResolver(conversations, defaultRoot)
+	resolved, err := resolver.Resolve(context.Background(), conversation.ID)
+	if err != nil || resolved.Identity == "" {
+		t.Fatalf("legacy resolve = %+v, %v", resolved, err)
+	}
+	stored, err := conversations.Get(context.Background(), conversation.ID)
+	if err != nil || stored.WorkspaceIdentity != resolved.Identity {
+		t.Fatalf("legacy identity = %+v, %v", stored, err)
+	}
+	replaceWorkspaceDirectory(t, defaultRoot)
+	if _, err := resolver.Resolve(context.Background(), conversation.ID); !errors.Is(err, ErrWorkspaceIdentityInvalid) {
+		t.Fatalf("replaced legacy root error = %v", err)
+	}
+}
+
+func TestManagerOpenProjectRejectsReplacedDirectory(t *testing.T) {
+	db, conversations := newWorkspaceTestDB(t)
+	manager := NewManager(storage.NewProjectRepo(db), conversations)
+	root := t.TempDir()
+	project, err := manager.OpenProject(context.Background(), root, "")
+	if err != nil || project.Identity == "" {
+		t.Fatalf("open project = %+v, %v", project, err)
+	}
+	replaceWorkspaceDirectory(t, root)
+	if _, err := manager.OpenProject(context.Background(), root, ""); !errors.Is(err, ErrWorkspaceIdentityInvalid) {
+		t.Fatalf("replaced project error = %v", err)
+	}
+}
+
 func TestManagerOpenAndBindConversation(t *testing.T) {
 	db, conversations := newWorkspaceTestDB(t)
 	manager := NewManager(storage.NewProjectRepo(db), conversations)
@@ -106,7 +174,7 @@ func TestManagerOpenAndBindConversation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if bound.WorkspaceMode != storage.WorkspaceBound || bound.WorkspacePath != project.Path {
+	if bound.WorkspaceMode != storage.WorkspaceBound || bound.WorkspacePath != project.Path || bound.WorkspaceIdentity != project.Identity {
 		t.Fatalf("bound conversation = %+v", bound)
 	}
 	if _, err := manager.BindConversationWorkspace(context.Background(), conversation.ID, t.TempDir()); !errors.Is(err, storage.ErrWorkspaceBound) {

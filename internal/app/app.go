@@ -24,6 +24,7 @@ import (
 
 	"walle-agent/internal/agent"
 	"walle-agent/internal/artifact"
+	"walle-agent/internal/docgen"
 	"walle-agent/internal/eventbus"
 	"walle-agent/internal/events"
 	"walle-agent/internal/hooks"
@@ -469,6 +470,43 @@ func New(opts Options) (_ *App, initErr error) {
 	artifactService := services.NewArtifactServiceWithLifecycle(artifactMgr, msgRepo, a.lifecycle)
 	runResultService := services.NewRunResultServiceWithLifecycle(runRepo, runResultRepo, storage.NewArtifactRepo(db), msgRepo, storage.NewTrajectoryRepo(db), planRepo, workItemRepo, conversationTaskRepo, a.lifecycle, workspaceResolver, logger.Named("snapshots"))
 
+	// 20.55 文档生成：领域引擎与工具注册后置到 artifactMgr 可用之后。
+	libreOfficePath, err := settings.Get(context.Background(), "docgen.libreoffice_path")
+	if err != nil {
+		return nil, fmt.Errorf("读取 LibreOffice 路径配置: %w", err)
+	}
+	pythonPath, err := settings.Get(context.Background(), "docgen.python_path")
+	if err != nil {
+		return nil, fmt.Errorf("读取 Python 路径配置: %w", err)
+	}
+	docgenEngine := docgen.NewEngine(docgen.Config{LibreOfficePath: libreOfficePath, PythonPath: pythonPath, Runner: managedCommandRunner{}})
+	createArtifact := func(ctx context.Context, conversationID, runID, artifactType, title, content string) (string, error) {
+		created, err := artifactMgr.Create(ctx, conversationID, runID, artifactType, title, content)
+		if err != nil {
+			return "", err
+		}
+		if created == nil {
+			return "", fmt.Errorf("创建产物失败：空产物")
+		}
+		return created.ID, nil
+	}
+	documentRenderTool, err := builtin.NewDocumentRender(workspace, docgenEngine, runResultRepo.AddFile, createArtifact)
+	if err != nil {
+		return nil, fmt.Errorf("创建 document_render 工具: %w", err)
+	}
+	if err := toolReg.Register(tools.Entry{
+		Name: "document_render", Identity: "document_render", Version: "1", Risk: tools.RiskMedium,
+		Effect: tools.EffectReported, PostExecutionReview: tools.PostExecutionReviewNever,
+		Tool: documentRenderTool, ValidateInput: builtin.NewDocumentRenderValidator(workspace, docgenEngine).ValidateInput,
+	}); err != nil {
+		return nil, fmt.Errorf("注册 document_render 工具: %w", err)
+	}
+	if enabled, err := settings.Get(context.Background(), "tool.document_render.enabled"); err != nil {
+		return nil, fmt.Errorf("读取 document_render 开关: %w", err)
+	} else if enabled == "false" {
+		toolReg.SetEnabled("document_render", false)
+	}
+
 	// 20.6 多模型对比（M5）：影子会话 fan-out + 接力
 	compareService := services.NewCompareService(engine, convRepo, msgRepo, a.lifecycle)
 
@@ -812,11 +850,12 @@ func (a *App) RunOnceWithWorkspace(ctx context.Context, prompt, modelRef, preset
 		WorkspaceMode: storage.WorkspaceUnbound,
 	}
 	if strings.TrimSpace(workspace) != "" {
-		canonical, _, err := workspacepkg.CanonicalizeDirectory(workspace)
+		canonical, _, identity, err := workspacepkg.CanonicalizeDirectoryWithIdentity(workspace)
 		if err != nil {
 			return "", fmt.Errorf("无效的工作目录: %w", err)
 		}
 		conv.WorkspacePath = canonical
+		conv.WorkspaceIdentity = identity
 		conv.WorkspaceMode = storage.WorkspaceBound
 	}
 	if conv.PresetID == "" {

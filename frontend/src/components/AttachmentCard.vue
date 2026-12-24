@@ -1,9 +1,9 @@
 <template>
   <div ref="root" class="attachment" :class="{ photo: isImage, history: !draft }">
-    <button type="button" class="open" :title="file.name + ' · ' + formatBytes(file.size)" :aria-label="'预览 ' + file.name" @click="preview">
+    <button type="button" class="open" :title="buttonTitle" :aria-label="'预览 ' + file.name" @click="preview">
       <img v-if="isImage && src" :src="src" :alt="file.name" />
-      <Icon v-else :name="isImage ? 'file-image' : 'file-text'" />
-      <span v-if="!isImage" class="detail"><strong>{{ file.name }}</strong><small>文本 · {{ formatBytes(file.size) }}</small></span>
+      <Icon v-else :name="isImage ? 'file-image' : isWorkspace ? 'file' : 'file-text'" />
+      <span v-if="!isImage" class="detail"><strong>{{ file.name }}</strong><small>{{ kindLabel }} · {{ formatBytes(file.size) }}</small></span>
     </button>
     <button v-if="draft" type="button" class="action" :disabled="disabled" :aria-label="'移除 ' + file.name" title="移除附件" @click="emit('remove')">
       <Icon name="close" />
@@ -13,7 +13,8 @@
     </button>
     <n-modal v-if="show" v-model:show="show" preset="card" style="width: min(840px, 92vw)" :title="file.name">
       <img v-if="isImage" class="preview" :src="src" :alt="file.name" />
-      <pre v-else>{{ text }}</pre>
+      <pre v-else-if="previewable">{{ text }}</pre>
+      <p v-else class="workspace-note">此附件会在发送时写入会话工作区 .walle/attachments/，由模型通过工具读取，当前不支持直接预览。</p>
     </n-modal>
   </div>
 </template>
@@ -22,7 +23,7 @@
 import { computed, ref, onMounted, onBeforeUnmount } from 'vue'
 import { useMessage } from 'naive-ui'
 import { ChatService, type AttachmentInfo } from '@/api'
-import { formatBytes, reuseAttachment } from '@/composables/attachments'
+import { attachmentKindLabel, formatBytes, reuseAttachment } from '@/composables/attachments'
 import { useWorkspaceStore } from '@/stores/workspace'
 import Icon from './Icon.vue'
 
@@ -34,6 +35,12 @@ const root = ref<HTMLElement>()
 const show = ref(false)
 const text = ref('')
 const isImage = computed(() => props.file.width > 0)
+const isWorkspace = computed(() => props.file.delivery === 'workspace')
+const kindLabel = computed(() => attachmentKindLabel(props.file))
+const previewable = computed(() => !isWorkspace.value || props.file.mediaType.startsWith('text/'))
+const buttonTitle = computed(() => isWorkspace.value
+  ? props.file.name + ' · 发送时交付到工作区供工具读取'
+  : props.file.name + ' · ' + formatBytes(props.file.size))
 const src = ref('')
 const busy = ref(false)
 let observer: IntersectionObserver | undefined
@@ -62,6 +69,10 @@ onMounted(() => {
 onBeforeUnmount(() => observer?.disconnect())
 
 async function preview() {
+  if (isWorkspace.value && !previewable.value) {
+    show.value = true
+    return
+  }
   try {
     const encoded = await read()
     if (isImage.value) setImage(encoded)
@@ -98,4 +109,5 @@ small { font-size: var(--w-font-size-xs); color: var(--w-color-text-3); }
 .action { position: absolute; top: 4px; right: 4px; border-radius: 50%; width: 22px; height: 22px; display: grid; place-items: center; padding: 0; background: var(--w-color-surface); }
 .preview { display: block; max-width: 100%; max-height: 72vh; margin: auto; object-fit: contain; }
 pre { max-height: 65vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: var(--w-font-size-sm)/1.6 var(--w-font-mono); }
+.workspace-note { color: var(--w-color-text-2); line-height: 1.6; }
 </style>

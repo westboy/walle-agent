@@ -1,13 +1,13 @@
 import { describe, expect, it, vi } from 'vitest'
 import { ChatService, type AttachmentInfo } from '@/api'
-import { attachmentIssue, stageFile, receiveFiles, reuseAttachment, type DraftAttachment } from './attachments'
+import { acceptAttachments, attachmentIssue, attachmentKindLabel, stageFile, receiveFiles, reuseAttachment, type DraftAttachment } from './attachments'
 import * as attachmentUtils from './attachments'
 import { accountModels, draftModel, importModels } from './modelCatalog'
 import { messageDisplayText } from './dialogueLabels'
 
 const stage = vi.hoisted(() => vi.fn())
 vi.mock('@/api', () => ({ ChatService: { StageAttachment: stage, DiscardAttachment: vi.fn() } }))
-const image: AttachmentInfo = { id: 'file', name: '图.png', width: 640, height: 480, mediaType: 'image/png', size: 128 }
+const image: AttachmentInfo = { id: 'file', name: '图.png', width: 640, height: 480, mediaType: 'image/png', size: 128, delivery: 'inline' }
 const draft: DraftAttachment = { key: 1, name: image.name, size: image.size, info: image }
 
 describe('对话附件', () => {
@@ -36,6 +36,21 @@ describe('对话附件', () => {
     expect(attachmentIssue([draft], 'supported', false)).toContain('普通对话')
     expect(attachmentIssue([{ ...draft, info: undefined }], 'supported', true)).toContain('处理')
     expect(attachmentIssue([{...draft,info:{...image,width:0,mediaType:'text/plain'}}], 'unsupported', true)).toBe('')
+  })
+  it('不再限制文件选择后缀，工作区交付附件要求绑定工作区且不受图片能力限制', () => {
+    expect(acceptAttachments).toBe('')
+    const pdf: AttachmentInfo = { id: 'pdf', name: '简历.pdf', width: 0, height: 0, mediaType: 'application/pdf', size: 2048, delivery: 'workspace' }
+    const docx: AttachmentInfo = { id: 'docx', name: '简历.docx', width: 0, height: 0, mediaType: 'text/plain', size: 900, delivery: 'inline' }
+    const pdfDraft: DraftAttachment = { key: 2, name: pdf.name, size: pdf.size, info: pdf }
+    const docxDraft: DraftAttachment = { key: 3, name: docx.name, size: docx.size, info: docx }
+
+    expect(attachmentIssue([pdfDraft], 'unsupported', true, false)).toContain('绑定会话工作区')
+    expect(attachmentIssue([pdfDraft], 'unsupported', true, true)).toBe('')
+    expect(attachmentIssue([pdfDraft], 'supported', false, true)).toContain('普通对话')
+    expect(attachmentIssue([docxDraft], 'unknown', true, false)).toBe('')
+    expect(attachmentKindLabel(pdf)).toBe('文件 · 存工作区')
+    expect(attachmentKindLabel(docx)).toBe('文档')
+    expect(attachmentKindLabel(image)).toBe('图片')
   })
   it('历史附件再次引用只加入 ID 草稿，不读取或暂存字节', () => {
     const list: DraftAttachment[] = []

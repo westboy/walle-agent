@@ -171,7 +171,7 @@ walle 不是聊天客户端，也不是单纯的编程工具。它的目标是�
 
 ### 4.1 模块结构
 
-完整目录及职责见[包结构](../.rule/package-structure.md)。[应用装配](../internal/app/app.go)集中创建领域对象、注册工具和服务，管理窗口及组件生命周期。
+完整目录及职责见[包结构](../.rule/package-structure.md)。[应用装配](../internal/app/app.go)集中创建领域对象、注册工具和服务，管理窗口及组件生命周期。文档生成领域位于 [internal/docgen](../internal/docgen)，负责统一 IR 校验、DOCX/XLSX/MD/HTML/TXT 渲染、可选 LibreOffice/ReportLab PDF 转换、可选 python-pptx 演示文稿渲染与产物自验；工具写入、交付证据和 GUI 文件操作分别由工具层与 FileService 承担。
 
 | 入口 | 运行方式 |
 |---|---|
@@ -419,7 +419,7 @@ Phase 2 的对话页由三个区域组成。项目管理、目录绑定和右侧
 | PluginService | 插件列表、详情、启停与重新扫描。创建、测试、固化走受控工具 |
 | SkillService | 技能列表/启停/内容读取 |
 | MemoryService | 列表、删除和启停。记忆写入与召回走工具 |
-| FileService | 按会话列目录、搜索、读取文件、`GitChanges`、`ReadDiff` 及打开外部应用 |
+| FileService | 按会话列目录、搜索、读取文件、`GitChanges`、`ReadDiff`、打开工作区；在主工作区内打开交付文档、在系统文件管理器中定位，以及经原生保存对话框确认的另存导出 |
 | MCPService | Server 配置/状态/发现目录 |
 | RAGService | 导入、列表、详情、删除、嵌入模型设置与重新嵌入。问答检索由 `knowledge_search` 工具执行 |
 | ArtifactService | 产物列表/版本/内容读写 |
@@ -439,7 +439,7 @@ Phase 2 的对话页由三个区域组成。项目管理、目录绑定和右侧
 | 级别 | 工具 | 默认策略 |
 |---|---|---|
 | 低 | file_read、dir_list、grep、knowledge_search | 常用预设直接放行 |
-| 中 | task、task_batch、run_program、web_fetch、save_artifact | 标准预设请求审批 |
+| 中 | task、task_batch、run_program、web_fetch、save_artifact、document_render | 标准预设请求审批；`document_render` 生成工作区相对路径 Office/PDF/PPTX 文档并纳入交付指纹核验 |
 | 高 | file_write、shell_exec、插件试运行和固化 | 标准预设请求审批 |
 
 权限模式按当前工具风险确定审批需求。`strict` 和 `balanced` 对中高风险工具走审批链。`auto` 放行中低风险工具，写文件、执行 Shell 等高风险工具仍走审批链。各档位都经过 Hook、工具白名单和工作目录校验。命令行单次运行无法请求人工批准，需要新授权的操作会被拒绝。
@@ -447,6 +447,8 @@ Phase 2 的对话页由三个区域组成。项目管理、目录绑定和右侧
 全局审批以发起请求的会话、Run、项目及有效目录为准。Phase 2 审批界面须展示这些信息，便于定位后台任务和独立 Worktree。「本会话总是允许」绑定请求会话。来源无法确认时提供定位和拒绝操作，暂停允许。 [审批界面规范](ui-design-spec.md#33-工具审批)
 
 文件工具和右侧文件服务应在打开时约束工作区边界。Shell 设置会话的有效目录为初始目录，进程仍具宿主权限，工作区校验、审批与 Hook 仍适用。需要系统级隔离的命令场景应单独验收，Plan 阶段仅开放可落实只读约束的执行链。 [工作区工具边界](workspace-design.md#32-工具根目录传递)
+
+Office/PDF/PPTX 文档生成由 `document_render` 承担，统一产出二进制文件并纳入任务交付指纹核验；文本变更仍使用 `file_write`，二进制文档不进入文本 diff 与快照撤销链。
 
 会话级完全访问的宿主范围、审批、撤回和验收见 [完全访问权限设计](full-access-design.md)。
 

@@ -274,6 +274,7 @@ func TestAttachmentObjectStorageMigrationPreservesLegacyRows(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	applyWorkspaceIdentityMigrationForTest(t, legacy)
 	old := &DB{SQL: legacy}
 	conversation := &Conversation{Title: "旧库附件", ModelID: "p::m"}
 	if err := NewConversationRepo(old).Create(t.Context(), conversation); err != nil {

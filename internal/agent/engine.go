@@ -42,6 +42,12 @@ const ModelRefSeparator = "::"
 // defaultMaxIterations 是普通聊天 Run 的内部安全上限，不再由用户预设配置。
 const defaultMaxIterations = 1000
 
+const (
+	documentRenderToolName  = "document_render"
+	legacyFileInstruction   = "工作区文件的创建与编辑统一使用 file_write。局部修改用 oldText 指定唯一原文、content 指定替换片段。Shell 用于构建、测试和只读检查，不要通过脚本、重定向或原地替换命令改写交付文件。"
+	documentFileInstruction = "文本工作区文件的创建与编辑统一使用 file_write；生成 Word（.docx）、Excel（.xlsx）、PDF、PowerPoint（.pptx）或结构化 HTML 文档时使用 `document_render`，传入符合内置 `document-authoring` 技能约定的结构化 JSON，不要通过 shell 脚本、Python 临时脚本或 base64 重定向拼造 Office 文件。Shell 用于构建、测试和只读检查，不要通过脚本、重定向或原地替换命令改写交付文件。生成的二进制文档不支持快照撤销与文本 diff，覆盖前请确认路径或使用 overwrite=true。"
+)
+
 // MakeModelRef 构造模型引用。
 // MakeModelRef 构造模型引用 "providerID::modelID"。
 func MakeModelRef(providerID, modelID string) string {
@@ -497,7 +503,7 @@ func (e *Engine) run(ctx context.Context, conversationID, content, modelRef, pre
 	ordinaryAttachmentRun := !background && !options.PlanMode && options.TaskContinuation == nil &&
 		(options.Source == "" || options.Source == storage.RunSourceChat)
 	if ordinaryAttachmentRun {
-		turn, err := e.prepareAttachmentTurn(ctx, conversationID, providerID, modelID, content, options.AttachmentIDs)
+		turn, err := e.prepareAttachmentTurn(ctx, conversationID, providerID, modelID, content, options.AttachmentIDs, e.attachmentWorkspaceBound(ctx, conversationID, &options))
 		if err != nil {
 			return nil, nil, nil, err
 		}
@@ -715,6 +721,7 @@ func (e *Engine) run(ctx context.Context, conversationID, content, modelRef, pre
 			return nil
 		}
 	}
+	preset = e.presetWithDocumentRenderScope(preset, options)
 
 	prepared, err := e.prepareRun(ctx, runID, conv, content, modelRef, providerID, modelID, preset, options)
 	if err != nil {
@@ -959,7 +966,7 @@ func (e *Engine) RunPrepared(ctx context.Context, prepared *PreparedRun) (_ *sto
 	}()
 	if prepared.Options.ValidateWorkspace != nil {
 		if err := prepared.Options.ValidateWorkspace(ctx); err != nil {
-			return nil, nil, nil, err
+			return nil, nil, nil, errors.Join(err, e.failUnstartedPreparedRun(prepared, "会话工作区校验失败，请重新核对工作区后重试"))
 		}
 	}
 	if e.workTasks != nil && managesConversationTask(prepared.Options) {
@@ -1021,7 +1028,59 @@ func (e *Engine) applyPlanMode(preset *Preset, options RunOptions) (*Preset, err
 	return &effective, nil
 }
 
+// presetWithDocumentRenderScope 在工具装配前收窄来源权限，确保快照与实际工具集一致。
+func (e *Engine) presetWithDocumentRenderScope(preset *Preset, options RunOptions) *Preset {
+	if managesConversationTask(options) {
+		return preset
+	}
+	effective := *preset
+	if e.toolReg == nil {
+		effective.Tools = make([]string, 0, len(preset.Tools))
+		for _, name := range preset.Tools {
+			if name != documentRenderToolName {
+				effective.Tools = append(effective.Tools, name)
+			}
+		}
+		return &effective
+	}
+	entries, err := e.toolReg.SnapshotWhitelist(preset.Tools)
+	if err != nil {
+		// 保留原始白名单，让 buildRunTools 统一返回既有的注册/停用错误。
+		return preset
+	}
+	effective.Tools = make([]string, 0, len(entries))
+	for _, entry := range entries {
+		if entry.Name != documentRenderToolName {
+			effective.Tools = append(effective.Tools, entry.Name)
+		}
+	}
+	return &effective
+}
+
 func (e *Engine) startPrepared(ctx context.Context, op *lifecycle.Operation, prepared *PreparedRun, release func(), started *bool) (*storage.Message, *storage.Message, <-chan RunResult, error) {
+	if prepared.Options.attachment != nil {
+		if prepared.Options.ValidateWorkspace != nil {
+			if err := prepared.Options.ValidateWorkspace(ctx); err != nil {
+				return nil, nil, nil, errors.Join(err, e.failUnstartedPreparedRun(prepared, "会话工作区校验失败，请重新核对工作区后重试"))
+			}
+		}
+		if err := deliverWorkspaceAttachments(ctx, prepared.Options.Workspace, prepared.Options.attachment); err != nil {
+			if access := prepared.Options.fullAccess; access != nil && access.grant != nil {
+				access.grant.Revoke()
+				access.grant = nil
+			}
+			notice := "附件交付到工作区失败"
+			switch {
+			case errors.Is(err, errWorkspaceDeliveryNoWorkspace):
+				notice = errWorkspaceDeliveryNoWorkspace.Error()
+			case errors.Is(err, errWorkspaceDeliveryWrite):
+				notice = errWorkspaceDeliveryWrite.Error()
+			case errors.Is(err, context.Canceled):
+				notice = "本次发送已取消"
+			}
+			return nil, nil, nil, errors.Join(err, e.failUnstartedPreparedRun(prepared, notice))
+		}
+	}
 	done := make(chan RunResult, 1)
 	runCtx, runCancel := context.WithCancel(ctx)
 	*started = true
@@ -1138,6 +1197,19 @@ func (e *Engine) additionalRootsInstruction(ctx context.Context, conversationID 
 }
 
 func (e *Engine) buildWorkspaceInstruction(ctx context.Context, preset *Preset, workspace string) string {
+	toolNames := preset.Tools
+	if e.toolReg != nil {
+		if entries, err := e.toolReg.SnapshotWhitelist(preset.Tools); err == nil {
+			toolNames = make([]string, 0, len(entries))
+			for _, entry := range entries {
+				toolNames = append(toolNames, entry.Name)
+			}
+		}
+	}
+	return e.buildWorkspaceInstructionForTools(ctx, preset, workspace, toolNames)
+}
+
+func (e *Engine) buildWorkspaceInstructionForTools(ctx context.Context, preset *Preset, workspace string, availableToolNames []string) string {
 	sb := preset.SystemPrompt
 
 	// AGENTS.md 项目记忆（工作区根目录）
@@ -1161,7 +1233,7 @@ func (e *Engine) buildWorkspaceInstruction(ctx context.Context, preset *Preset, 
 	sb += projectContextInstruction(workspace)
 
 	if len(preset.Tools) > 0 && e.skills != nil {
-		idx := e.skills.Index()
+		idx := e.skillIndexForTools(availableToolNames)
 		if len(idx) > 0 {
 			sb += "\n\n## 可用技能\n任务与某技能匹配时，用 load_skill 工具加载其完整指令后遵循：\n"
 			for _, s := range idx {
@@ -1182,6 +1254,34 @@ func (e *Engine) buildWorkspaceInstruction(ctx context.Context, preset *Preset, 
 		}
 	}
 	return sb
+}
+
+// skillIndexForTools 只暴露本轮实际工具集可满足的技能，避免内部依赖元数据泄漏到不可用预设。
+func (e *Engine) skillIndexForTools(availableToolNames []string) []skills.Summary {
+	if e.skills == nil {
+		return nil
+	}
+	available := make(map[string]bool, len(availableToolNames))
+	wildcard := false
+	for _, name := range availableToolNames {
+		available[name] = true
+		wildcard = wildcard || name == "*"
+	}
+	index := e.skills.Index()
+	out := make([]skills.Summary, 0, len(index))
+	for _, summary := range index {
+		matches := true
+		for _, required := range summary.RequiredTools {
+			if !wildcard && !available[required] {
+				matches = false
+				break
+			}
+		}
+		if matches {
+			out = append(out, summary)
+		}
+	}
+	return out
 }
 
 // runADK 是 ADK 驱动的单轮执行主流程（后台执行），返回 Run 终态摘要。
@@ -1667,7 +1767,11 @@ func (e *Engine) runADK(
 	// 5. 创建 ADK Agent + Runner
 	instruction := preset.SystemPrompt
 	if !options.OmitLocalContext {
-		instruction = e.buildWorkspaceInstruction(ctx, preset, options.Workspace)
+		availableToolNames := make([]string, 0, len(runTools.allowedTools))
+		for name := range runTools.allowedTools {
+			availableToolNames = append(availableToolNames, name)
+		}
+		instruction = e.buildWorkspaceInstructionForTools(ctx, preset, options.Workspace, availableToolNames)
 		if len(runTools.allowedTools) > 0 && runTools.context.AdditionalRoots != nil {
 			instruction += e.additionalRootsInstruction(ctx, conv.ID)
 		}
@@ -1679,7 +1783,11 @@ func (e *Engine) runADK(
 		instruction += "\n\n当前会话未绑定主工作区。请仅使用本轮实际提供的工具；需要本地文件或命令时，先请用户绑定工作区。"
 	}
 	if options.fullAccess == nil && runTools.allowedTools["file_write"] != nil && runTools.allowedTools["shell_exec"] != nil {
-		instruction += "\n\n工作区文件的创建与编辑统一使用 file_write。局部修改用 oldText 指定唯一原文、content 指定替换片段。Shell 用于构建、测试和只读检查，不要通过脚本、重定向或原地替换命令改写交付文件。"
+		fileInstruction := legacyFileInstruction
+		if runTools.allowedTools[documentRenderToolName] != nil {
+			fileInstruction = documentFileInstruction
+		}
+		instruction += "\n\n" + fileInstruction
 	}
 	handlers, err := e.contextHandlers(ctx, MakeModelRef(providerID, modelID), cm, limits, options, func() {
 		publish(events.EventContextCompressionStatus, events.ContextCompressionStatusPayload{Status: "running"})

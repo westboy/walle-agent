@@ -98,11 +98,11 @@ func TestConversationRepoPageScopesProjectsAndRejectsForeignCursor(t *testing.T)
 	convRepo := NewConversationRepo(db)
 	projectRepo := NewProjectRepo(db)
 	ctx := context.Background()
-	projectA, err := projectRepo.Open(ctx, t.TempDir(), "project-a", "项目 A")
+	projectA, err := projectRepo.Open(ctx, t.TempDir(), "project-a", "项目 A", "identity-a")
 	if err != nil {
 		t.Fatal(err)
 	}
-	projectB, err := projectRepo.Open(ctx, t.TempDir(), "project-b", "项目 B")
+	projectB, err := projectRepo.Open(ctx, t.TempDir(), "project-b", "项目 B", "identity-b")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -174,15 +174,15 @@ func TestConversationRepoRecentVisibleFiltersClosedProjects(t *testing.T) {
 	convRepo := NewConversationRepo(db)
 	projectRepo := NewProjectRepo(db)
 	ctx := context.Background()
-	open, err := projectRepo.Open(ctx, t.TempDir(), "open", "打开项目")
+	open, err := projectRepo.Open(ctx, t.TempDir(), "open", "打开项目", "identity-open")
 	if err != nil {
 		t.Fatal(err)
 	}
-	closed, err := projectRepo.Open(ctx, t.TempDir(), "closed", "关闭项目")
+	closed, err := projectRepo.Open(ctx, t.TempDir(), "closed", "关闭项目", "identity-closed")
 	if err != nil {
 		t.Fatal(err)
 	}
-	hidden, err := projectRepo.Open(ctx, t.TempDir(), "hidden", "未授权项目")
+	hidden, err := projectRepo.Open(ctx, t.TempDir(), "hidden", "未授权项目", "identity-hidden")
 	if err != nil {
 		t.Fatal(err)
 	}

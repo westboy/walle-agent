@@ -15,6 +15,7 @@ export class AttachmentInfo {
     "size": number;
     "width": number;
     "height": number;
+    "delivery": string;
 
     /** Creates a new AttachmentInfo instance. */
     constructor($$source: Partial<AttachmentInfo> = {}) {
@@ -35,6 +36,9 @@ export class AttachmentInfo {
         }
         if (!("height" in $$source)) {
             this["height"] = 0;
+        }
+        if (!("delivery" in $$source)) {
+            this["delivery"] = "";
         }
 
         Object.assign(this, $$source);

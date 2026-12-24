@@ -28,20 +28,22 @@ const (
 
 // Skill 是一个已加载的技能。
 type Skill struct {
-	Name        string   `yaml:"name" json:"name"`
-	Description string   `yaml:"description" json:"description"`
-	Triggers    []string `yaml:"triggers" json:"triggers"`
-	Scope       string   `json:"scope"`
-	Path        string   `json:"path"` // builtin 为嵌入路径
-	Content     string   `json:"content"`
-	Enabled     bool     `json:"enabled"`
+	Name          string   `yaml:"name" json:"name"`
+	Description   string   `yaml:"description" json:"description"`
+	Triggers      []string `yaml:"triggers" json:"triggers"`
+	RequiredTools []string `yaml:"required_tools" json:"-"` // 内部工具依赖仅用于提示组装，不进入 Wails DTO。
+	Scope         string   `json:"scope"`
+	Path          string   `json:"path"` // builtin 为嵌入路径
+	Content       string   `json:"content"`
+	Enabled       bool     `json:"enabled"`
 }
 
 // Summary 是注入系统提示的索引项。
 type Summary struct {
-	Name        string `json:"name"`
-	Description string `json:"description"`
-	Scope       string `json:"scope"`
+	Name          string   `json:"name"`
+	Description   string   `json:"description"`
+	RequiredTools []string `yaml:"required_tools" json:"-"`
+	Scope         string   `json:"scope"`
 }
 
 // Registry 技能注册表。
@@ -189,7 +191,7 @@ func (r *Registry) Index() []Summary {
 		if r.disabled[name] {
 			continue
 		}
-		out = append(out, Summary{Name: s.Name, Description: s.Description, Scope: s.Scope})
+		out = append(out, Summary{Name: s.Name, Description: s.Description, RequiredTools: append([]string(nil), s.RequiredTools...), Scope: s.Scope})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out

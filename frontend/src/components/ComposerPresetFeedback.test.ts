@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createApp, h, nextTick, type App } from 'vue'
+import { createApp, h, nextTick, ref, type App } from 'vue'
 import Composer from './Composer.vue'
 
 const mocks = vi.hoisted(() => ({
@@ -86,6 +86,10 @@ const presets = [
     permissionMode: 'balanced', entries: ['plan', 'goal', 'compare'], builtin: true, selectable: true, order: 1,
   },
   {
+    id: 'plan', name: '计划', description: '只读规划', icon: 'clipboard-list', capabilities: [],
+    permissionMode: 'strict', entries: [], builtin: true, selectable: true, order: 3,
+  },
+  {
     id: 'chat', name: '纯对话', description: '仅文字回答', icon: 'message', capabilities: [],
     permissionMode: 'strict', entries: ['compare'], builtin: true, selectable: true, order: 2,
   },
@@ -102,10 +106,14 @@ async function flush(): Promise<void> {
 }
 
 async function mountComposer(): Promise<void> {
+  const activePresetId = ref('standard')
+  mocks.setConversationPreset.mockImplementation(async (id: string) => {
+    activePresetId.value = id
+  })
   app = createApp({
     render: () => h(Composer, {
       sending: false, stopping: false, canSend: true, conversationId: 'c', workspaceBound: true,
-      activePresetId: 'standard',
+      activePresetId: activePresetId.value,
     }),
   })
   app.component('NPopover', (_, { slots }) => h('div', [slots.trigger?.(), slots.default?.()]))
@@ -152,15 +160,26 @@ describe('完全访问可用性反馈', () => {
     expect(item?.textContent).toContain('请以普通用户权限启动 walle')
   })
 
-  it('能力可用但当前预设不支持时显示模式原因', async () => {
+  it('计划模式不可用时显示入口原因', async () => {
+    mocks.fullAccess.available = true
+    mocks.fullAccess.availability = { message: '' }
+    await mountComposer()
+    await selectPreset('plan')
+
+    const item = host.querySelector<HTMLButtonElement>('[data-key="full-access"]')
+    expect(item?.disabled).toBe(true)
+    expect(item?.textContent).toContain('当前任务入口不可用')
+  })
+
+  it('纯对话预设隐藏审批与完全访问入口', async () => {
     mocks.fullAccess.available = true
     mocks.fullAccess.availability = { message: '' }
     await mountComposer()
     await selectPreset('chat')
 
-    const item = host.querySelector<HTMLButtonElement>('[data-key="full-access"]')
-    expect(item?.disabled).toBe(true)
-    expect(item?.textContent).toContain('当前预设不支持完全访问')
+    expect(host.querySelector('[data-key="full-access"]')).toBeNull()
+    expect(host.querySelector('[data-key="balanced"]')).toBeNull()
+    expect(host.querySelector('[data-key="auto"]')).toBeNull()
   })
 
   it('打开审批菜单时主动重试可用性探测', async () => {

@@ -51,7 +51,7 @@ func DecideTaskOperationReview(facts storage.TaskOperationReviewFacts) storage.T
 			if operation.ToolName == "file_write" && operation.NotStarted {
 				hasWriteRejection = true
 			}
-			if operation.ToolName == "shell_exec" {
+			if operation.ToolName == "shell_exec" || operation.ToolName == "document_render" {
 				// 非零退出、超时和启动失败是已知工具结果，作为审计事实保留；
 				// 是否完成由工作项、验证证据和同键熔断决定，不要求用户逐个结算。
 				decision.HasKnownFailures = true

@@ -167,8 +167,8 @@ func finishTaskAttempt(policy TaskPolicy, ctx context.Context, tx *sql.Tx, run *
 		facts.ChecklistEmpty = !hasItems
 		if facts.ChecklistEmpty {
 			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM conversation_task_operations
-				WHERE task_id = ? AND tool_name = 'file_write' AND status IN ('succeeded','verified_applied') AND superseded = 0)`,
-				task.ID).Scan(&hasFileWrite); err != nil {
+				WHERE task_id = ? AND tool_name IN (?, ?) AND status IN ('succeeded','verified_applied') AND superseded = 0)`,
+				task.ID, "file_write", "document_render").Scan(&hasFileWrite); err != nil {
 				return err
 			}
 			facts.HasSuccessfulFileWrite = hasFileWrite

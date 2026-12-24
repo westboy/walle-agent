@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
@@ -337,6 +339,81 @@ func TestJournaledFailureIncludesCorrectionNotice(t *testing.T) {
 	}
 	if journal.result.Status != storage.TaskOperationFailed {
 		t.Fatalf("journal result = %+v", journal.result)
+	}
+}
+
+func TestDocumentRenderConflictTargetPaths(t *testing.T) {
+	absolute := filepath.Join(t.TempDir(), "report.pdf")
+	for _, tc := range []struct {
+		name, tool, args string
+		want             []string
+	}{
+		{name: "pdf fallback", tool: "document_render", args: `{"path":"Out/Report.PDF","format":"pdf","fallbackFormat":"docx"}`, want: []string{"out/report.pdf", "out/report.docx"}},
+		{name: "pdf without fallback", tool: "document_render", args: `{"path":"out/report.pdf","format":"pdf"}`, want: []string{"out/report.pdf"}},
+		{name: "fallback only applies to pdf", tool: "document_render", args: `{"path":"out/report.docx","format":"docx","fallbackFormat":"docx"}`, want: []string{"out/report.docx"}},
+		{name: "escaping path", tool: "document_render", args: `{"path":"../report.pdf","format":"pdf","fallbackFormat":"docx"}`},
+		{name: "absolute path", tool: "document_render", args: fmt.Sprintf(`{"path":%q,"format":"pdf","fallbackFormat":"docx"}`, absolute)},
+		{name: "other tool", tool: "file_write", args: `{"path":"out/report.pdf"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			want := tc.want
+			if runtime.GOOS == "windows" {
+				for i := range want {
+					want[i] = strings.ToLower(want[i])
+				}
+			}
+			if got := documentRenderConflictTargetPaths(tc.tool, tc.args); !reflect.DeepEqual(got, want) {
+				t.Fatalf("candidate paths = %#v, want %#v", got, want)
+			}
+		})
+	}
+}
+
+func TestDocumentRenderPassesFallbackConflictTargetsAndReceiptPath(t *testing.T) {
+	journal := &effectTestJournal{}
+	implementation, err := utils.InferTool("document_render", "document conflict target test", func(ctx context.Context, _ struct{}) (string, error) {
+		ReportToolEffect(ctx, storage.TaskOperationSucceeded, EffectEvidence{Summary: "已生成", Path: "output/report.docx"})
+		return "generated", nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rc := &RunContext{ConversationID: "conversation", RunID: "run", OperationJournal: journal}
+	ctx := WithRunContext(context.Background(), rc)
+	out, executed, err := invokeJournaledTool(ctx, rc,
+		Entry{Name: "document_render", Identity: "document_render", Effect: EffectReported, Tool: implementation},
+		`{"path":"output/report.pdf","format":"pdf","fallbackFormat":"docx"}`, nil)
+	if err != nil || !executed || out != "generated" {
+		t.Fatalf("render = %q, executed=%v, err=%v", out, executed, err)
+	}
+	if !reflect.DeepEqual(journal.input.ConflictTargetPaths, documentRenderConflictTargetPaths("document_render", `{"path":"output/report.pdf","format":"pdf","fallbackFormat":"docx"}`)) {
+		t.Fatalf("journal conflict targets = %#v", journal.input.ConflictTargetPaths)
+	}
+	if journal.input.TargetPath != "" {
+		t.Fatalf("document request target must remain in memory only: %q", journal.input.TargetPath)
+	}
+	if journal.result.TargetPath != effectTargetPath("output/report.docx") {
+		t.Fatalf("receipt target = %q", journal.result.TargetPath)
+	}
+}
+
+func TestDocumentRenderWriteConflictReturnsFixedGuidance(t *testing.T) {
+	journal := &effectTestJournal{beginErr: storage.ErrTaskWriteConflict}
+	invoked := false
+	implementation, err := utils.InferTool("document_render", "document conflict guidance test", func(context.Context, struct{}) (string, error) {
+		invoked = true
+		return "unexpected", nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rc := &RunContext{ConversationID: "conversation", RunID: "run", OperationJournal: journal}
+	ctx := WithRunContext(context.Background(), rc)
+	out, executed, err := invokeJournaledTool(ctx, rc, Entry{Name: "document_render", Identity: "document_render", Effect: EffectReported, Tool: implementation},
+		`{"path":"output/report.pdf","format":"pdf","fallbackFormat":"docx"}`, nil)
+	want := "[工具调用已拒绝] 目标文件存在未解决的写冲突，请先读取当前版本并完成原 file_write 冲突恢复或接受失败，再重新生成。"
+	if err != nil || executed || invoked || out != want || strings.Join(journal.steps, ",") != "begin" {
+		t.Fatalf("conflict = %q, executed=%v, invoked=%v, err=%v, steps=%v", out, executed, invoked, err, journal.steps)
 	}
 }
 

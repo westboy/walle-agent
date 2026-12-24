@@ -10,6 +10,7 @@ import (
 	"walle-agent/internal/events"
 	"walle-agent/internal/storage"
 	"walle-agent/internal/tools"
+	workspacepkg "walle-agent/internal/workspace"
 
 	"github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/components/tool/utils"
@@ -151,17 +152,23 @@ func (s *SubagentSpawner) spawnOne(ctx context.Context, in taskInput, opts spawn
 		title = string(runes[:40]) + "…"
 	}
 	childWorkspaceMode := storage.WorkspaceUnbound
+	var childWorkspaceIdentity string
 	if workspace != "" {
 		childWorkspaceMode = storage.WorkspaceBound
+		_, _, childWorkspaceIdentity, err = workspacepkg.CanonicalizeDirectoryWithIdentity(workspace)
+		if err != nil {
+			return spawnResult{}, fmt.Errorf("无法核验子任务工作区身份: %w", err)
+		}
 	}
 	childConv := &storage.Conversation{
-		Title:         "[子任务] " + title,
-		ModelID:       parentConv.ModelID,
-		PresetID:      presetID,
-		ProjectID:     parentConv.ProjectID,
-		WorkspacePath: workspace,
-		WorkspaceMode: childWorkspaceMode,
-		Archived:      true,
+		Title:             "[子任务] " + title,
+		ModelID:           parentConv.ModelID,
+		PresetID:          presetID,
+		ProjectID:         parentConv.ProjectID,
+		WorkspacePath:     workspace,
+		WorkspaceMode:     childWorkspaceMode,
+		WorkspaceIdentity: childWorkspaceIdentity,
+		Archived:          true,
 	}
 	if err := s.convRepo.Create(ctx, childConv); err != nil {
 		return spawnResult{}, err

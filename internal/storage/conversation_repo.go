@@ -77,6 +77,33 @@ func (r *ConversationRepo) Create(ctx context.Context, c *Conversation) error {
 	return insertConversation(ctx, r.db, c)
 }
 
+// SetWorkspaceIdentity 为升级前身份为空的会话回填主根身份；并发或绑定变化时拒绝静默覆盖。
+func (r *ConversationRepo) SetWorkspaceIdentity(ctx context.Context, conversationID, mode, path, identity string) error {
+	if identity == "" {
+		return ErrWorkspaceIdentityRequired
+	}
+	result, err := r.db.ExecContext(ctx, `UPDATE conversations
+		SET workspace_identity = ?
+		WHERE id = ? AND workspace_mode = ? AND workspace_path = ? AND workspace_identity = ''`,
+		identity, conversationID, mode, path)
+	if err != nil {
+		return err
+	}
+	if n, err := result.RowsAffected(); err != nil {
+		return err
+	} else if n == 1 {
+		return nil
+	}
+	conversation, err := r.Get(ctx, conversationID)
+	if err != nil {
+		return err
+	}
+	if conversation.WorkspaceMode != mode || conversation.WorkspacePath != path || conversation.WorkspaceIdentity != identity {
+		return ErrTaskConflict
+	}
+	return nil
+}
+
 func insertConversation(ctx context.Context, db statementExecutor, c *Conversation) error {
 	if c.ID == "" {
 		c.ID = uuid.NewString()
@@ -93,9 +120,9 @@ func insertConversation(ctx context.Context, db statementExecutor, c *Conversati
 		c.WorkspaceMode = WorkspaceUnbound
 	}
 	_, err := db.ExecContext(ctx, `INSERT INTO conversations
-		(id, title, model_id, system_prompt, project_id, workspace_path, workspace_mode, preset_id, created_at, updated_at, pinned, archived, compare_group_id)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		c.ID, c.Title, c.ModelID, c.SystemPrompt, nullIfEmpty(c.ProjectID), c.WorkspacePath, c.WorkspaceMode, c.PresetID, c.CreatedAt, c.UpdatedAt, c.Pinned, c.Archived, c.CompareGroupID)
+		(id, title, model_id, system_prompt, project_id, workspace_path, workspace_mode, workspace_identity, preset_id, created_at, updated_at, pinned, archived, compare_group_id)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		c.ID, c.Title, c.ModelID, c.SystemPrompt, nullIfEmpty(c.ProjectID), c.WorkspacePath, c.WorkspaceMode, c.WorkspaceIdentity, c.PresetID, c.CreatedAt, c.UpdatedAt, c.Pinned, c.Archived, c.CompareGroupID)
 	if err != nil {
 		return fmt.Errorf("insert conversation: %w", err)
 	}
@@ -151,20 +178,20 @@ const conversationTitleExpression = `CASE WHEN ` + placeholderTitle + ` THEN (
 		) ORDER BY created_at LIMIT 1
 	) END`
 
-const conversationSelect = `SELECT id, title, model_id, system_prompt, COALESCE(project_id, ''), workspace_path, workspace_mode,
+const conversationSelect = `SELECT id, title, model_id, system_prompt, COALESCE(project_id, ''), workspace_path, workspace_mode, workspace_identity,
 	preset_id, created_at, updated_at, pinned, archived, compare_group_id,
 	` + conversationTitleExpression + `
 	FROM conversations c`
 
 const conversationSummarySelect = `SELECT id, c.title, ` + conversationTitleExpression + ` AS derived_title, model_id,
-	COALESCE(project_id, ''), workspace_path, workspace_mode, preset_id, updated_at, pinned
+	COALESCE(project_id, ''), workspace_path, workspace_mode, workspace_identity, preset_id, updated_at, pinned
 	FROM conversations c`
 
 func scanConversation(row interface{ Scan(...any) error }) (*Conversation, error) {
 	var c Conversation
 	var prompt sql.NullString
 	if err := row.Scan(&c.ID, &c.Title, &c.ModelID, &c.SystemPrompt, &c.ProjectID, &c.WorkspacePath,
-		&c.WorkspaceMode, &c.PresetID, &c.CreatedAt, &c.UpdatedAt, &c.Pinned, &c.Archived, &c.CompareGroupID, &prompt); err != nil {
+		&c.WorkspaceMode, &c.WorkspaceIdentity, &c.PresetID, &c.CreatedAt, &c.UpdatedAt, &c.Pinned, &c.Archived, &c.CompareGroupID, &prompt); err != nil {
 		return nil, err
 	}
 	if title := ConversationTitle(prompt.String); title != "" {
@@ -195,7 +222,7 @@ func scanConversationSummary(row interface{ Scan(...any) error }) (*Conversation
 	var c Conversation
 	var derivedTitle sql.NullString
 	if err := row.Scan(&c.ID, &c.Title, &derivedTitle, &c.ModelID, &c.ProjectID, &c.WorkspacePath,
-		&c.WorkspaceMode, &c.PresetID, &c.UpdatedAt, &c.Pinned); err != nil {
+		&c.WorkspaceMode, &c.WorkspaceIdentity, &c.PresetID, &c.UpdatedAt, &c.Pinned); err != nil {
 		return nil, err
 	}
 	if title := ConversationTitle(derivedTitle.String); title != "" {

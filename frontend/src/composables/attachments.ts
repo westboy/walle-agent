@@ -15,7 +15,8 @@ export type PastedText = {
   text: string
 }
 
-export const acceptAttachments = '.png,.jpg,.jpeg,.webp,.txt,.md,.markdown'
+// 不限制文件选择器后缀：类型与大小由后端统一校验并决定内联或工作区交付。
+export const acceptAttachments = ''
 let nextKey = 0
 
 type FileTransfer = { files: ArrayLike<File>; getData?: (type: string) => string }
@@ -52,14 +53,24 @@ export function receiveFiles(event: {
   addPasted(text)
 }
 
-export function attachmentIssue(items: DraftAttachment[], support: string, ordinary: boolean) {
+export function attachmentIssue(items: DraftAttachment[], support: string, ordinary: boolean, workspaceBound = true) {
   if (!items.length) return ''
   if (!ordinary) return '附件仅用于普通对话，请退出当前任务入口或移除附件'
   if (items.some(item => item.error)) return '请移除无法读取的附件'
   if (items.some(item => !item.info)) return '正在处理附件…'
+  if (!workspaceBound && items.some(item => item.info?.delivery === 'workspace')) {
+    return '部分附件需交付到工作区由工具读取，请先绑定会话工作区'
+  }
   if (!items.some(item => item.info?.width)) return ''
   if (support === 'unsupported') return '当前模型不支持图片'
   return support === 'supported' ? '' : '当前模型的图片能力未确认'
+}
+
+export function attachmentKindLabel(file: AttachmentInfo): string {
+  if (file.width > 0) return '图片'
+  if (file.delivery === 'workspace') return '文件 · 存工作区'
+  const ext = file.name.toLowerCase().split('.').pop() ?? ''
+  return ext === 'txt' || ext === 'md' || ext === 'markdown' ? '文本' : '文档'
 }
 
 export function fileBytes(file: File): Promise<string> {

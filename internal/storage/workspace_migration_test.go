@@ -10,6 +10,20 @@ import (
 	"time"
 )
 
+func applyWorkspaceIdentityMigrationForTest(t *testing.T, db *sql.DB) {
+	t.Helper()
+	content, err := migrationsFS.ReadFile("migrations/0050_workspace_identity.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(string(content)); err != nil {
+		t.Fatalf("apply workspace identity migration: %v", err)
+	}
+	if _, err := db.Exec(`INSERT INTO schema_migrations(version,applied_at) VALUES(50,CURRENT_TIMESTAMP)`); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestWorkspaceMigrationBackfillsModes(t *testing.T) {
 	dir := t.TempDir()
 	legacyDB, err := sql.Open("sqlite", filepath.Join(dir, "walle.db"))
@@ -73,20 +87,26 @@ func TestWorkspaceMigrationBackfillsModes(t *testing.T) {
 		t.Fatalf("upgrade: %v", err)
 	}
 	defer db.Close()
+	for _, column := range []struct{ table, name string }{{"projects", "identity"}, {"conversations", "workspace_identity"}} {
+		var count int
+		if err := db.SQL.QueryRow(`SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = ? AND "notnull" = 1`, column.table, column.name).Scan(&count); err != nil || count != 1 {
+			t.Fatalf("migration column %s.%s = %d, %v", column.table, column.name, count, err)
+		}
+	}
 	repo := NewConversationRepo(db)
 	legacy, err := repo.Get(context.Background(), "conv-legacy")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if legacy.WorkspaceMode != WorkspaceLegacy {
-		t.Fatalf("legacy mode = %q, want legacy", legacy.WorkspaceMode)
+	if legacy.WorkspaceMode != WorkspaceLegacy || legacy.WorkspaceIdentity != "" {
+		t.Fatalf("legacy mode/identity = %q/%q", legacy.WorkspaceMode, legacy.WorkspaceIdentity)
 	}
 	bound, err := repo.Get(context.Background(), "conv-bound")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if bound.WorkspaceMode != WorkspaceBound {
-		t.Fatalf("bound mode = %q, want bound", bound.WorkspaceMode)
+	if bound.WorkspaceMode != WorkspaceBound || bound.WorkspaceIdentity != "" {
+		t.Fatalf("bound mode/identity = %q/%q", bound.WorkspaceMode, bound.WorkspaceIdentity)
 	}
 	if _, err := NewMessageRepo(db).Get(context.Background(), "message-old"); err != nil {
 		t.Fatalf("message history lost: %v", err)

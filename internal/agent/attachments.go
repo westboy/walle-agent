@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"walle-agent/internal/provider"
+	"walle-agent/internal/rag"
 	"walle-agent/internal/storage"
 
 	"github.com/cloudwego/eino/schema"
@@ -43,8 +44,9 @@ func DecodeAttachment(name, encoded string) (storage.AttachmentInfo, []byte, err
 	if err != nil || len(data) == 0 || len(data) > maxFileBytes {
 		return info, nil, errors.New("附件为空、过大或无法读取")
 	}
-	switch strings.ToLower(filepath.Ext(name)) {
-	case ".md", ".markdown", ".txt":
+	switch ext := strings.ToLower(filepath.Ext(name)); {
+	case rag.IsTextExtension(ext):
+		info.Delivery = storage.AttachmentDeliveryInline
 		if len(data) > maxTextBytes {
 			return info, nil, errors.New("文本附件不能超过 128 KiB")
 		}
@@ -52,10 +54,34 @@ func DecodeAttachment(name, encoded string) (storage.AttachmentInfo, []byte, err
 			return info, nil, errors.New("请选择有正文的 UTF-8 文本文件")
 		}
 		info.MediaType = "text/plain"
-		if strings.ToLower(filepath.Ext(name)) != ".txt" {
+		if ext == ".md" || ext == ".markdown" {
 			info.MediaType = "text/markdown"
 		}
-	case ".jpg", ".jpeg", ".png", ".webp":
+	case ext == ".pdf":
+		// 有文本层的 PDF 直接抽取正文内联，纯文本模型也可用；扫描件或损坏 PDF 回退工作区交付。
+		if text, truncated, err := rag.ParsePDFBytes(data, maxTextBytes); err == nil {
+			if cleaned := sanitizeExtractedText(text); cleaned != "" {
+				if truncated {
+					cleaned = strings.TrimSpace(cleaned) + attachmentTruncateNote
+				}
+				info.Delivery = storage.AttachmentDeliveryInline
+				info.MediaType = "text/plain"
+				return info, []byte(truncateAttachmentText(cleaned)), nil
+			}
+		}
+		info.Delivery = storage.AttachmentDeliveryWorkspace
+		info.MediaType = workspaceAttachmentMediaType(name)
+	case ext == ".docx" || ext == ".xlsx" || ext == ".pptx":
+		if text, ok := extractDocumentText(ext, data); ok {
+			info.Delivery = storage.AttachmentDeliveryInline
+			info.MediaType = "text/plain"
+			return info, []byte(text), nil
+		}
+		// 抽取失败（如文档结构损坏或无正文）不拦截用户，回退为工作区文件交付。
+		info.Delivery = storage.AttachmentDeliveryWorkspace
+		info.MediaType = workspaceAttachmentMediaType(name)
+	case ext == ".jpg" || ext == ".jpeg" || ext == ".png" || ext == ".webp":
+		info.Delivery = storage.AttachmentDeliveryInline
 		cfg, format, err := image.DecodeConfig(bytes.NewReader(data))
 		if err != nil || (format != "jpeg" && format != "png" && format != "webp") {
 			return info, nil, errors.New("请使用有效的 PNG、JPEG 或 WebP 图片")
@@ -68,9 +94,27 @@ func DecodeAttachment(name, encoded string) (storage.AttachmentInfo, []byte, err
 		}
 		info.Width, info.Height, info.MediaType = cfg.Width, cfg.Height, "image/"+format
 	default:
-		return info, nil, errors.New("暂支持 PNG、JPEG、WebP、TXT 和 Markdown")
+		info.Delivery = storage.AttachmentDeliveryWorkspace
+		info.MediaType = workspaceAttachmentMediaType(name)
 	}
 	return info, data, nil
+}
+
+func workspaceAttachmentMediaType(name string) string {
+	switch strings.ToLower(filepath.Ext(name)) {
+	case ".pdf":
+		return "application/pdf"
+	case ".zip":
+		return "application/zip"
+	case ".docx":
+		return "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+	case ".xlsx":
+		return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+	case ".pptx":
+		return "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+	default:
+		return "application/octet-stream"
+	}
 }
 
 // AttachmentPlan 是确认界面与授权证据使用的无路径附件清单。
@@ -100,7 +144,7 @@ type selectedAttachment struct {
 
 // InspectAttachments 在不创建消息或 Run 的前提下解析最终附件集合，供完全访问确认展示。
 func (e *Engine) InspectAttachments(ctx context.Context, conversationID, providerID, modelID, text string, ids []string) (AttachmentPlan, error) {
-	turn, err := e.prepareAttachmentTurn(ctx, conversationID, providerID, modelID, text, ids)
+	turn, err := e.prepareAttachmentTurn(ctx, conversationID, providerID, modelID, text, ids, e.attachmentWorkspaceBound(ctx, conversationID, nil))
 	if err != nil {
 		return AttachmentPlan{}, err
 	}
@@ -133,7 +177,7 @@ func attachmentInfos(files []*storage.Attachment) []storage.AttachmentInfo {
 	return out
 }
 
-func (e *Engine) prepareAttachmentTurn(ctx context.Context, conversationID, providerID, modelID, text string, ids []string) (*attachmentTurn, error) {
+func (e *Engine) prepareAttachmentTurn(ctx context.Context, conversationID, providerID, modelID, text string, ids []string, workspaceBound bool) (*attachmentTurn, error) {
 	if len(ids) > maxAttachments {
 		return nil, errors.New("每条消息最多添加 4 个附件")
 	}
@@ -229,6 +273,11 @@ func (e *Engine) prepareAttachmentTurn(ctx context.Context, conversationID, prov
 		}
 		if candidate.Size <= 0 {
 			skip("附件大小无效")
+			continue
+		}
+		// 自动继承的附件不能因为当前会话解绑工作区而阻断纯文本消息；显式选择的附件仍走明确报错。
+		if candidate.Delivery == storage.AttachmentDeliveryWorkspace && !workspaceBound {
+			skip("会话未绑定工作区")
 			continue
 		}
 		if candidate.Width > 0 && imageSupport != "supported" {
@@ -357,6 +406,10 @@ func attachmentPart(file *storage.Attachment) (schema.MessageInputPart, int, err
 		return schema.MessageInputPart{Type: schema.ChatMessagePartTypeImageURL, Image: &schema.MessageInputImage{
 			MessagePartCommon: schema.MessagePartCommon{MIMEType: file.MediaType, Base64Data: &encoded},
 		}}, provider.EstimateImageTokens(encoded), nil
+	}
+	if file.Delivery == storage.AttachmentDeliveryWorkspace {
+		text := attachmentWorkspaceNotice(file)
+		return schema.MessageInputPart{Type: schema.ChatMessagePartTypeText, Text: text}, provider.EstimateTextTokens(text), nil
 	}
 	text := attachmentText(file)
 	return schema.MessageInputPart{Type: schema.ChatMessagePartTypeText, Text: text}, provider.EstimateTextTokens(text), nil

@@ -118,7 +118,7 @@ func (e *Engine) InspectFullAccess(ctx context.Context, conversationID, modelRef
 	}
 	allNames := append(append([]string(nil), names...), taskNames...)
 	sort.Strings(allNames)
-	instructionDigest := e.fullAccessInstructionDigest(ctx, preset, resolved.Path)
+	instructionDigest := e.fullAccessInstructionDigest(ctx, preset, resolved.Path, allNames)
 	return &FullAccessScope{
 		ConversationID: conv.ID, ProjectID: resolved.ProjectID, Workspace: resolved.Path, ModelRef: modelRef, PresetID: preset.ID,
 		Endpoint: endpoint.Endpoint, ModelRevision: endpoint.Revision, ReasoningEffort: endpoint.Effort,
@@ -171,9 +171,9 @@ func (e *Engine) fullAccessTaskTools(preset *Preset) ([]string, map[string]tools
 	return names, ceilings, nil
 }
 
-func (e *Engine) fullAccessInstructionDigest(ctx context.Context, preset *Preset, workspace string) string {
+func (e *Engine) fullAccessInstructionDigest(ctx context.Context, preset *Preset, workspace string, toolNames []string) string {
 	h := sha256.New()
-	_, _ = h.Write([]byte(e.buildWorkspaceInstruction(ctx, preset, workspace)))
+	_, _ = h.Write([]byte(e.buildWorkspaceInstructionForTools(ctx, preset, workspace, toolNames)))
 	if workspace != "" {
 		if data, err := os.ReadFile(filepath.Join(workspace, "AGENTS.md")); err == nil {
 			_, _ = h.Write(data)
@@ -220,7 +220,7 @@ func (e *Engine) ValidateFullAccess(ctx context.Context, scope *FullAccessScope)
 	if !maps.Equal(taskCeilings, scope.taskToolCeilings) || !slices.Equal(taskNames, scope.taskToolNames) {
 		return errFullAccessChanged
 	}
-	if e.fullAccessInstructionDigest(ctx, preset, scope.Workspace) != scope.instructionDigest {
+	if e.fullAccessInstructionDigest(ctx, preset, scope.Workspace, scope.ToolNames) != scope.instructionDigest {
 		return errFullAccessChanged
 	}
 	return e.registry.ValidateFullAccessModel(ctx, scope.endpoint)
