@@ -23,7 +23,7 @@
 - 禁止重复实现 / eventbus / InferTool / provider.Registry
 - 包结构 / internal / services / agent / tools / storage / eventbus / events
 - 命名 / {Xxx}Service / {Xxx}Repo / {Xxx}DTO / {Xxx}Engine / {Xxx}Manager
-- 错误 / fmt.Errorf %w / errors.Is / 哨兵错误 / ErrorPayload
+- 错误 / fmt.Errorf %w / errors.Is / 哨兵错误 / ErrorPayload / 分类链与诊断链分离 / DiagnosticCause / 禁止多哨兵 Unwrap 合并
 - 应用日志 / Zap / run_id / observed_at / 根因错误文本 / 错误链 / 调用栈 / 完全访问终态诊断 / 文件滚动 / 日志降级 / 脱敏（§4.3、§10）
 - 迁移 / migrations / schema_migrations / 只追加
 - SQL / 参数化 / 事务 / repo
@@ -31,9 +31,9 @@
 - 绑定 / wails3 generate bindings / frontend/bindings / 禁止手改
 - Wails / main.go / 服务注册 / 启动顺序 / 崩溃恢复
 - 测试 / 单元测试 / E2E / mock OpenAI / fake 模型 / WALLE_DATA_DIR / 禁止反射 private
-- 会话任务 / 工作项 / workitem / TaskCreate / TaskList / TaskGet / TaskUpdate / 单 Run 分段 / 手动继续 / 检查点 / 待核验 / 旧清单迁移 / Windows 真机验收 / 写前拒绝 / 自动替代 / 显式纠正 / 失败归属 / 接受失败 / 同键熔断 / 不打断不等于不展示 / MaxIterations 内部化 / 请求重试 / 安全重入 / Retry-After / Shell 同键自动结算
-- 工作区恢复 / 内容漂移 / 目录身份 / scope_changed / workspace_changed / workspace_inspection_failed / evidence_stale / 基线重建 / 过期回执 / 写冲突操作级恢复 / 局部重放 / 终态统一核对
-- 对话进度 / 消息分段 / 工具批次 / 逻辑位置 / 修订 / 旧消息 / 关闭诊断轨迹 / 长任务与右侧工作区验收
+- 会话任务 / 工作项 / workitem / TaskCreate / TaskList / TaskGet / TaskUpdate / 单 Run 分段 / 手动继续 / 检查点 / 待核验 / 旧清单迁移 / Windows 真机验收 / 写前拒绝 / 自动替代 / 显式纠正 / 失败归属 / 接受失败 / 同键熔断 / 不打断不等于不展示 / MaxIterations 内部化 / 请求重试 / 安全重入 / Retry-After / Shell 同键自动结算 / 无进展熔断 / 熔断进展复位 / 最新 Run 熔断窗口 / 收尾失败码白名单 / 领域准入拒绝 / operation_evidence 分类与四必要证据边界 / operation_finish / ErrTaskInvalidInput / 非冲突写前拒绝不阻塞完成 / 子代理与 Hook 回执隔离 / provider_timeout 仅限模型超时
+- 工作区恢复 / 内容漂移 / 目录身份 / scope_changed / workspace_changed / workspace_inspection_failed / evidence_stale / 基线重建 / 过期回执 / 写冲突操作级恢复 / 局部重放 / 终态统一核对 / retry_authorized / 写冲突授权重试 / RetryOf 单次消费
+- 对话进度 / 消息分段 / 工具批次 / 逻辑位置 / 修订 / 旧消息 / 关闭诊断轨迹 / 长任务与右侧工作区验收 / 展示降级不取消执行 / ProgressConflict 降级 / 参数 JSON 前置校验 / 批次归属未核实不执行交模型
 - 会话用量 / 上下文窗口 / 请求尝试 / TTFT / TPS / 缓存 / 计量归属 / 费用覆盖
 - 上下文压缩状态 / context_compression_status / running / earlyEvents / 临时 UI 提示
 - 计划 / plan / PlanID / plan_versions / runs / PreparedRun / 基线 / 只读 / 确认 / 认领 / 中断恢复
