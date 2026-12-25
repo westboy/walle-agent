@@ -29,8 +29,6 @@ export function taskStatusLabel(status: string): string {
 }
 
 export function taskDisplayStatus(task: ConversationTaskDTO): string {
-  if (task.recovery.kind === 'inspect_failure' &&
-      ['write_rejected_repeated', 'operation_failed_repeated'].includes(task.recovery.reasonCode)) return '执行中断'
   switch (task.recovery.kind) {
     case 'active': return '运行中'
     case 'finish_result': return '待完成'
@@ -59,7 +57,7 @@ export type TaskHeaderStatus = {
 export function taskHeaderStatus(task: ConversationTaskDTO): TaskHeaderStatus {
   const label = taskDisplayStatus(task)
   if (task.recovery.kind === 'active') return { label, type: 'info', active: true }
-  if (label === '待处理' || label === '执行中断') return { label, type: 'warning', active: false }
+  if (label === '待处理') return { label, type: 'warning', active: false }
   if (task.status === 'completed') return { label, type: 'success', active: false }
   return { label, type: 'default', active: false }
 }
@@ -89,7 +87,10 @@ export function taskDescription(task: ConversationTaskDTO): string {
   switch (task.recovery.kind) {
     case 'continue_work':
       return runPauseReason(task.recovery.reasonCode) ||
+        taskFailureDescription(task.recovery.reasonCode) ||
         (task.recovery.allowedActions.includes('continue') ? '进度已保留，可以继续执行。' : '')
+    case 'retry_later':
+      return taskFailureDescription(task.recovery.reasonCode) || '服务暂时繁忙或响应超时，请稍后重试。'
     case 'finish_result':
       return task.progress.total > 0
         ? '所有工作项已完成。walle 会核对结果并生成总结，然后完成任务。'
@@ -111,16 +112,47 @@ export function taskDescription(task: ConversationTaskDTO): string {
       return '当前任务需要本地文件或命令能力，但会话尚未绑定工作区。请选择目录后继续。'
     case 'retry_finalization':
       return '执行已结束，但终态保存失败。重试只保存结果，不会重新运行模型或工具。'
-    case 'inspect_failure':
-      if (task.recovery.reasonCode === 'write_rejected_repeated') return '同一写入连续三次未执行，已停止自动推进。请查看执行诊断；可补充新信息，但不会清除失败历史。'
-      if (task.recovery.reasonCode === 'operation_failed_repeated') return '同一操作连续三次失败，已停止自动推进。可查看诊断，或补充新指令显式恢复；失败历史不会自动清零，不要原样重放。'
+    case 'inspect_failure': {
+      const canSupplement = task.recovery.allowedActions.includes('supplement')
+      if (task.recovery.reasonCode === 'write_rejected_repeated') {
+        return canSupplement
+          ? '同一写入连续三次未执行，已暂停自动推进。可查看执行详情，或补充新信息后重试。'
+          : '同一写入连续三次未执行，已暂停自动推进。可查看执行详情核对现场。'
+      }
+      if (task.recovery.reasonCode === 'operation_failed_repeated') {
+        return canSupplement
+          ? '同一操作连续三次失败，已暂停自动推进。可查看执行详情，或补充新指令后继续。'
+          : '同一操作连续三次失败，已暂停自动推进。可查看执行详情核对现场。'
+      }
       if (task.recovery.reasonCode === 'usage_persistence') return '无法保存模型请求计量，已停止自动续作。请检查本地存储后查看执行诊断。'
       if (task.recovery.reasonCode === 'operation_evidence') return '无法保存工具操作证据，已停止自动续作。请检查本地存储后查看执行诊断。'
-      if (task.recovery.reasonCode === 'tool_batch_failed') return '工具批次执行失败，已停止自动续作。请查看执行诊断后决定是否补充新指令。'
-      return '本轮执行遇到内部错误，已停止自动续作。请查看执行诊断后决定是否补充新指令。'
+      if (task.recovery.reasonCode === 'tool_batch_failed') {
+        return canSupplement
+          ? '工具批次执行失败，已停止自动续作。请查看执行诊断后决定是否补充新指令。'
+          : '工具批次执行失败，已停止自动续作。请查看执行诊断核对现场。'
+      }
+      return canSupplement
+        ? '本轮执行遇到内部错误，已停止自动续作。请查看执行诊断后决定是否补充新指令。'
+        : '本轮执行遇到内部错误，已停止自动续作。请查看执行诊断核对现场。'
+    }
     default:
       return ''
   }
+}
+
+export function isTaskCircuitPause(task: ConversationTaskDTO): boolean {
+  return task.recovery.kind === 'inspect_failure' &&
+    (task.recovery.reasonCode === 'write_rejected_repeated' ||
+      task.recovery.reasonCode === 'operation_failed_repeated')
+}
+
+export function taskCompactDescription(task: ConversationTaskDTO): string {
+  if (isTaskCircuitPause(task)) {
+    return task.recovery.reasonCode === 'write_rejected_repeated'
+      ? '同一写入连续三次未执行，已暂停自动推进。'
+      : '同一操作连续三次失败，已暂停自动推进。'
+  }
+  return taskDescription(task)
 }
 
 export function taskCanContinue(task: ConversationTaskDTO): boolean {
@@ -175,6 +207,7 @@ export function runPauseReason(code?: string): string {
     case 'workspace_unbound': return '任务需要本地能力，但当前会话尚未绑定工作区。'
     case 'capability_unavailable': return '任务需要的工具本轮不可用，已暂停自动执行。'
     case 'workspace_inspection_failed': return '工作区检查暂时失败，请稍后重试。'
+    case 'operation_unknown': return '有操作结果尚未确认，请先核验。'
     default: return ''
   }
 }

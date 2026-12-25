@@ -3,12 +3,16 @@ import type { ConversationTaskDTO } from '@/api'
 import {
   currentConversationTask,
   taskCanContinue,
+  taskCompactDescription,
   taskDecisionActions,
   taskDescription,
+  taskDisplayStatus,
+  isTaskCircuitPause,
   taskHeaderStatus,
   taskFailureDescription,
   taskNeedsDecision,
   taskPrimaryLabel,
+  runPauseReason,
   taskStopReasonLabel,
 } from './taskPresentation'
 
@@ -348,15 +352,19 @@ it('把普通写前拒绝投影为核对并继续，不提供人工结算按钮'
   expect(taskDecisionActions(task)).toEqual(['continue', 'supplement', 'view_run', 'end'])
 })
 
-it('把同键熔断投影为执行中断，只保留诊断和允许的补充或结束', () => {
+it('把同键熔断投影为已暂停，只保留诊断和允许的补充或结束', () => {
   const writeTask = makeTask({
     recovery: {
       kind: 'inspect_failure', reasonCode: 'write_rejected_repeated', primaryAction: 'view_run',
       secondaryActions: ['supplement'], allowedActions: ['view_run', 'supplement', 'end'],
     },
   })
-  expect(taskHeaderStatus(writeTask)).toEqual({ label: '执行中断', type: 'warning', active: false })
-  expect(taskDescription(writeTask)).toContain('连续三次未执行')
+  expect(isTaskCircuitPause(writeTask)).toBe(true)
+  expect(taskDisplayStatus(writeTask)).toBe('已暂停')
+  expect(taskHeaderStatus(writeTask)).toEqual({ label: '已暂停', type: 'default', active: false })
+  expect(taskCompactDescription(writeTask)).toBe('同一写入连续三次未执行，已暂停自动推进。')
+  expect(taskDescription(writeTask)).toContain('可查看执行详情，或补充新信息后重试。')
+  expect(taskDescription(writeTask)).not.toContain('失败历史不会自动清零')
   expect(taskDecisionActions(writeTask)).toEqual(['view_run', 'supplement', 'end'])
 
   const generalTask = makeTask({
@@ -365,9 +373,71 @@ it('把同键熔断投影为执行中断，只保留诊断和允许的补充或�
       secondaryActions: ['supplement'], allowedActions: ['view_run', 'supplement', 'end'],
     },
   })
+  expect(isTaskCircuitPause(generalTask)).toBe(true)
+  expect(taskDisplayStatus(generalTask)).toBe('已暂停')
   expect(taskDescription(generalTask)).toContain('连续三次失败')
-  expect(taskDescription(generalTask)).toContain('显式恢复')
+  expect(taskCompactDescription(generalTask)).toBe('同一操作连续三次失败，已暂停自动推进。')
+  expect(taskDescription(generalTask)).not.toContain('失败历史不会自动清零')
+  expect(taskDescription(generalTask)).not.toContain('显式恢复')
   expect(taskDecisionActions(generalTask)).toEqual(['view_run', 'supplement', 'end'])
+})
+
+it('非熔断的 inspect_failure 系统错误不使用紧凑展示而保留完整诊断说明', () => {
+  for (const code of ['usage_persistence', 'operation_evidence', 'tool_batch_failed', 'internal']) {
+    const task = makeTask({
+      recovery: {
+        kind: 'inspect_failure', reasonCode: code, primaryAction: 'view_run',
+        secondaryActions: ['supplement'], allowedActions: ['view_run', 'supplement', 'end'],
+      },
+    })
+    expect(isTaskCircuitPause(task)).toBe(false)
+    expect(taskCompactDescription(task)).toBe(taskDescription(task))
+    expect(taskCompactDescription(task)).toContain('停止自动')
+    expect(taskDecisionActions(task)).toEqual(['view_run', 'supplement', 'end'])
+  }
+})
+
+it('为 retry_later 与 operation_unknown 提供明确可理解的暂停原因文案', () => {
+  expect(taskDescription(makeTask({
+    recovery: {
+      kind: 'retry_later', reasonCode: 'provider_rate_limit', primaryAction: 'continue',
+      secondaryActions: ['supplement'], allowedActions: ['continue', 'supplement', 'view_run', 'end'],
+    },
+  }))).toContain('频繁')
+  expect(taskDescription(makeTask({
+    recovery: {
+      kind: 'retry_later', reasonCode: 'provider_timeout', primaryAction: 'continue',
+      secondaryActions: [], allowedActions: ['continue', 'view_run', 'end'],
+    },
+  }))).toContain('超时')
+  expect(taskDescription(makeTask({
+    recovery: {
+      kind: 'retry_later', reasonCode: '', primaryAction: 'continue',
+      secondaryActions: [], allowedActions: ['continue', 'view_run', 'end'],
+    },
+  }))).toContain('稍后重试')
+  expect(runPauseReason('operation_unknown')).toContain('核验')
+  expect(taskDescription(makeTask({
+    recovery: {
+      kind: 'continue_work', reasonCode: 'operation_unknown', primaryAction: 'continue',
+      secondaryActions: [], allowedActions: ['continue', 'view_run', 'end'],
+    },
+  }))).toContain('核验')
+})
+
+it('inspect_failure 在不允许 supplement 时不诱导补充新指令', () => {
+  for (const code of ['internal', 'tool_batch_failed', 'operation_failed_repeated', 'write_rejected_repeated']) {
+    const task = makeTask({
+      recovery: {
+        kind: 'inspect_failure', reasonCode: code, primaryAction: 'view_run',
+        secondaryActions: [], allowedActions: ['view_run', 'end'],
+      },
+    })
+    expect(taskDescription(task)).not.toContain('补充新指令')
+    expect(taskDescription(task)).not.toContain('补充新信息')
+    expect(taskDescription(task)).toContain('查看执行')
+    expect(taskDecisionActions(task)).toEqual(['view_run', 'end'])
+  }
 })
 
 it('只允许结束任务时仍保留可达的决策入口', () => {
