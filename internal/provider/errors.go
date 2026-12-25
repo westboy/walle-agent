@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"strings"
 
+	"walle-agent/internal/storage"
+
 	"github.com/cloudwego/eino-ext/components/model/openai"
 )
 
@@ -84,11 +86,11 @@ func ClassifyError(err error) error {
 // StatusCode 从错误链提取 HTTP 状态。兼容旧调用方，未知时返回 200，诊断只采纳明确的错误码。
 func StatusCode(err error) int {
 	var apiErr *openai.APIError
-	if errors.As(err, &apiErr) && apiErr.HTTPStatusCode > 0 {
+	if storage.DiagnosticErrorAs(err, &apiErr) && apiErr.HTTPStatusCode > 0 {
 		return apiErr.HTTPStatusCode
 	}
 	var status interface{ StatusCode() int }
-	if errors.As(err, &status) {
+	if storage.DiagnosticErrorAs(err, &status) {
 		return status.StatusCode()
 	}
 	return http.StatusOK
