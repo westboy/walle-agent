@@ -277,7 +277,7 @@ describe('对话中的任务恢复入口', () => {
     expect(html).not.toContain('继续执行')
   })
 
-  it('内部执行失败只提供诊断和补充入口，不展示继续重试', async () => {
+  it('非熔断内部执行失败恢复完整错误诊断，同时只提供诊断和补充入口', async () => {
     const task = paused('a', '内部失败', {
       status: 'ready', stopReason: 'temporary_failure',
       recovery: { kind: 'inspect_failure', reasonCode: 'internal', primaryAction: 'view_run',
@@ -288,11 +288,15 @@ describe('对话中的任务恢复入口', () => {
     ], [], [task])
     expect(html).toContain('查看执行')
     expect(html).toContain('补充信息')
+    expect(html).toContain('执行失败')
+    expect(html).toContain('error-box')
+    expect(html).toContain('本轮执行遇到内部错误。')
+    expect(html).toContain('技术详情')
     expect(html).not.toContain('继续执行')
     expect(html).not.toContain('允许重试')
   })
 
-  it('计量持久化失败只提供诊断和补充入口，不展示继续重试', async () => {
+  it('非熔断计量持久化失败恢复完整错误摘要与诊断代码', async () => {
     const task = paused('a', '计量失败', {
       status: 'ready', stopReason: 'temporary_failure',
       recovery: { kind: 'inspect_failure', reasonCode: 'usage_persistence', primaryAction: 'view_run',
@@ -302,10 +306,44 @@ describe('对话中的任务恢复入口', () => {
       message('a', 'assistant', '', { status: 'error', failureCode: 'usage_persistence' }),
     ], [], [task])
     expect(html).toContain('usage_persistence')
+    expect(html).toContain('无法保存模型请求计量')
+    expect(html).toContain('error-box')
+    expect(html).toContain('技术详情')
     expect(html).toContain('查看执行')
     expect(html).toContain('补充信息')
     expect(html).not.toContain('继续执行')
     expect(html).not.toContain('允许重试')
+  })
+
+  it('真熔断只显示一条轻量暂停提示，任务推进到新 Run 后旧回复不再重复挂载任务卡', async () => {
+    const task = paused('a', '熔断任务', {
+      status: 'ready', stopReason: 'no_progress',
+      recovery: { kind: 'inspect_failure', reasonCode: 'operation_failed_repeated', primaryAction: 'view_run',
+        secondaryActions: ['supplement'], allowedActions: ['view_run', 'supplement', 'end'] },
+    })
+    const messages = [
+      message('a', 'assistant', '', { status: 'done', failureCode: '' }),
+      message('b', 'assistant', '第二轮回复', { status: 'done' }),
+    ]
+    const firstHtml = await render(messages, [], [task])
+    expect(firstHtml).toContain('同一操作连续三次失败，已暂停自动推进。')
+    expect(firstHtml).not.toContain('执行失败')
+    expect(firstHtml).not.toContain('error-box')
+    expect(firstHtml.match(/data-task-id="task-a"/g)).toHaveLength(1)
+
+    // 同一任务同一 lastRunId 的响应式刷新不增加卡片数。
+    const refreshed = { ...task, revision: task.revision + 1 }
+    const refreshedHtml = await render(messages, [], [refreshed])
+    expect(refreshedHtml.match(/data-task-id="task-a"/g)).toHaveLength(1)
+
+    // 推进到新 Run 后，旧回复不再挂当前卡，底部 unlinked 也不重复出现同一任务 ID。
+    const advanced = {
+      ...task, lastRunId: 'b', status: 'ready', activeRunId: '',
+      recovery: { kind: 'continue_work', reasonCode: '', primaryAction: 'continue', secondaryActions: [], allowedActions: ['continue', 'view_run', 'end'] },
+    } as ConversationTaskDTO
+    const advancedHtml = await render(messages, [], [advanced])
+    expect(advancedHtml.match(/data-task-id="task-a"/g)).toHaveLength(1)
+    expect(advancedHtml.indexOf('data-task-id="task-a"')).toBeGreaterThan(advancedHtml.indexOf('第二轮回复'))
   })
 
   it('已完成任务最后一次执行失败时不展示继续或重试卡片', async () => {

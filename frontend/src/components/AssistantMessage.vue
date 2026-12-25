@@ -77,8 +77,8 @@
     </div>
 
     <div v-if="pauseReason && !messageTask" class="meta" role="status">{{ pauseReason }}</div>
-    <div v-if="showFailure || messageTask" :class="{ 'error-box': showFailure }">
-      <div v-if="showFailure" role="alert">
+    <div v-if="showFailure || messageTask" :class="{ 'error-box': showFailure && !circuitPauseTask }">
+      <div v-if="showFailure && !circuitPauseTask" role="alert">
         <div class="error-heading">
           <span class="error-icon"><Icon name="alert" /></span>
           <strong>执行失败</strong>
@@ -86,7 +86,7 @@
         <p class="error-message">{{ errorSummary }}</p>
       </div>
       <RunDiagnostics
-        v-if="showFailure" :key="message.runId" :conversation-id="conversationId"
+        v-if="showFailure && !circuitPauseTask" :key="message.runId" :conversation-id="conversationId"
         :run-id="message.runId" :failure-code="message.failureCode"
       />
       <TaskDecisionCard
@@ -143,7 +143,7 @@ import { countUniqueProgressCalls } from '@/composables/progressTools'
 import { messageOutputItems } from '@/composables/messageOutputs'
 import { mergeModelRetryEntries, modelRetryEntriesFromParts } from '@/composables/modelRetry'
 import { renderMarkdown } from '@/composables/useMarkdown'
-import { runPauseReason, taskFailureDescription, type TaskAction } from '@/composables/taskPresentation'
+import { isTaskCircuitPause, runPauseReason, taskFailureDescription, type TaskAction } from '@/composables/taskPresentation'
 import { runningActivityLabel } from '@/composables/toolPresentation'
 import { useConversationObservabilityStore } from '@/stores/conversationObservability'
 import ExecutionTimeline from './ExecutionTimeline.vue'
@@ -303,6 +303,7 @@ const unmatchedApprovals = computed(() => !ordered.value ? [] : store.pendingApp
 ))
 
 const pauseReason = computed(() => runPauseReason(props.message.failureCode))
+const circuitPauseTask = computed(() => props.messageTask ? isTaskCircuitPause(props.messageTask) : false)
 const showFailure = computed(() => props.message.status === 'error' && !pauseReason.value)
 const errorSummary = computed(() => taskFailureDescription(props.message.failureCode ?? '') || '本轮执行失败。')
 

@@ -2,6 +2,7 @@ import { createSSRApp, defineComponent, h } from 'vue'
 import { renderToString } from 'vue/server-renderer'
 import { describe, expect, it, vi } from 'vitest'
 import type { ConversationTaskDTO } from '@/api'
+import { taskDescription } from '@/composables/taskPresentation'
 import TaskDecisionCard from './TaskDecisionCard.vue'
 
 vi.mock('naive-ui', () => ({ useMessage: () => ({ error: vi.fn() }) }))
@@ -63,10 +64,10 @@ describe('任务决策卡历史回执', () => {
     task.operations[0].reviewActions = ['accepted_failure']
     expect(await render(task)).not.toContain('重试一次')
   })
-  it('明确标记相关文件已有变化', async () => {
+  it('历史过期回执不在决策卡中逐条展示', async () => {
     const html = await render(taskWithOperation(true))
-    expect(html).toContain('相关文件已有变化')
-    expect(html).toContain('receipt.txt')
+    expect(html).not.toContain('相关文件已有变化')
+    expect(html).not.toContain('receipt.txt')
   })
 
   it('不过期时不显示历史回执标签', async () => {
@@ -91,10 +92,16 @@ describe('任务决策信息边界', () => {
     expect(html).not.toContain('{"summary"')
   })
 
-  it('历史变化使用用户向说明', async () => {
-    const html = await render(taskWithOperation(true))
-    expect(html).toContain('相关文件已有变化')
-    expect(html).not.toContain('历史回执已过期')
+  it('历史文件变化由工作区通知承载，不重复占用决策卡', async () => {
+    const task = taskWithOperation(true)
+    task.workspaceNotice = {
+      summary: '检测到文件变化', reconciledAt: '2026-12-25T00:00:00Z',
+      changes: [{ kind: 'file_modified', path: 'receipt.txt' }],
+    }
+    const html = await render(task)
+    expect(html).toContain('工作区已同步')
+    expect(html).toContain('receipt.txt')
+    expect(html).not.toContain('相关文件已有变化')
   })
 })
 
@@ -126,5 +133,53 @@ describe('任务恢复动作', () => {
     const html = await render(task)
     expect(html).toContain('无需重做')
     expect(html).not.toContain('已生效')
+  })
+
+  it('诊断类恢复默认收起为轻量状态条，展开后仍保留允许动作', async () => {
+    const task = taskWithOperation(false)
+    Object.assign(task.recovery, {
+      kind: 'inspect_failure', reasonCode: 'operation_failed_repeated', primaryAction: 'view_run',
+      secondaryActions: ['supplement'], allowedActions: ['view_run', 'supplement', 'end'],
+    })
+    const html = await render(task)
+    expect(html).toContain('is-inspect-failure')
+    expect(html).toContain('aria-expanded="false"')
+    expect(html).toContain('display:none')
+    expect(html).toContain('同一操作连续三次失败，已暂停自动推进。')
+    expect(html).toContain('查看详情')
+    expect(html).not.toContain('执行中断')
+    expect(html).toContain('查看执行')
+    expect(html).toContain('补充信息')
+    expect(html).toContain('结束任务')
+  })
+
+  it('两类同键熔断都使用收起轻量提示', async () => {
+    const task = taskWithOperation(false)
+    Object.assign(task.recovery, {
+      kind: 'inspect_failure', reasonCode: 'write_rejected_repeated', primaryAction: 'view_run',
+      secondaryActions: ['supplement'], allowedActions: ['view_run', 'supplement', 'end'],
+    })
+    const html = await render(task)
+    expect(html).toContain('is-inspect-failure')
+    expect(html).toContain('aria-expanded="false"')
+    expect(html).toContain('同一写入连续三次未执行，已暂停自动推进。')
+  })
+
+  it('非熔断的 inspect_failure 系统错误保持完整展开卡而不隐藏诊断', async () => {
+    for (const reasonCode of ['usage_persistence', 'internal', 'operation_evidence', 'tool_batch_failed']) {
+      const task = taskWithOperation(false)
+      Object.assign(task.recovery, {
+        kind: 'inspect_failure', reasonCode, primaryAction: 'view_run',
+        secondaryActions: ['supplement'], allowedActions: ['view_run', 'supplement', 'end'],
+      })
+      const html = await render(task)
+      expect(html).not.toContain('is-inspect-failure')
+      expect(html).not.toContain('display:none')
+      expect(html).not.toContain('查看详情')
+      expect(html).toContain(taskDescription(task))
+      expect(html).toContain('查看执行')
+      expect(html).toContain('补充信息')
+      expect(html).toContain('结束任务')
+    }
   })
 })
