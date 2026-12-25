@@ -10,16 +10,18 @@ import (
 
 // TaskTerminalFacts 是一次执行收尾时已由仓储核实的事务内事实。
 type TaskTerminalFacts struct {
-	TaskLinked                bool
-	CanAdopt                  bool
-	RunStatus                 string
-	RunSource                 string
-	FailureCode               RunFailureCode
-	FailurePhase              string
-	TaskSource                string
-	StopReason                RunStopReason
-	UnknownEffect             bool
-	CheckpointUnavailable     bool
+	TaskLinked            bool
+	CanAdopt              bool
+	RunStatus             string
+	RunSource             string
+	FailureCode           RunFailureCode
+	FailurePhase          string
+	TaskSource            string
+	StopReason            RunStopReason
+	UnknownEffect         bool
+	CheckpointUnavailable bool
+	// CheckpointScopeChanged 表示 Run 终态与停因保持不变，仅终态检查发现主工作区身份真实变化需任务复核。
+	CheckpointScopeChanged    bool
 	CompletionRecorded        bool
 	CompletionEvidenceReady   bool
 	CompletionEvidenceInvalid bool
@@ -112,7 +114,7 @@ type TaskCompletionCheck struct {
 }
 
 func finishTaskAttempt(policy TaskPolicy, ctx context.Context, tx *sql.Tx, run *Run, status string, stop RunStopReason,
-	failureCode RunFailureCode, failurePhase string, checkpointInput *TaskCheckpointInput, now time.Time, checkpointUnavailable bool, check *TaskCompletionCheck,
+	failureCode RunFailureCode, failurePhase string, checkpointInput *TaskCheckpointInput, now time.Time, checkpointUnavailable bool, check *TaskCompletionCheck, taskScopeChanged ...bool,
 ) error {
 	canAdopt := run.Status == RunRunning && run.UserMessageID != ""
 	if run.ConversationTaskID == "" && !canAdopt {
@@ -150,6 +152,7 @@ func finishTaskAttempt(policy TaskPolicy, ctx context.Context, tx *sql.Tx, run *
 		TaskLinked: true, RunStatus: status, RunSource: run.Source, TaskSource: task.Source,
 		FailureCode: failureCode, FailurePhase: failurePhase,
 		StopReason: stop, UnknownEffect: unknown, CheckpointUnavailable: checkpointUnavailable,
+		CheckpointScopeChanged: len(taskScopeChanged) > 0 && taskScopeChanged[0],
 	}
 	if !unknown && stop != RunStopScopeChanged && !checkpointUnavailable && (status == RunDone || status == RunFailed) &&
 		(task.Source == ConversationTaskSourceChat || task.Source == ConversationTaskSourceLegacy) {
@@ -227,16 +230,7 @@ func finishTaskAttempt(policy TaskPolicy, ctx context.Context, tx *sql.Tx, run *
 }
 
 func loadTaskOperationReview(ctx context.Context, q taskQueryer, policy TaskPolicy, task *ConversationTask) (TaskOperationReviewDecision, error) {
-	if policy.Review == nil {
-		return TaskOperationReviewDecision{}, ErrTaskPolicyRequired
-	}
-	facts, err := loadTaskSettlementFacts(ctx, q, task, TaskSettlementRequest{})
-	if err != nil {
-		return TaskOperationReviewDecision{}, err
-	}
-	return policy.Review(TaskOperationReviewFacts{
-		TaskSource: task.Source, Operations: facts.Operations, Attempts: facts.Attempts, Resolutions: facts.Resolutions,
-	}), nil
+	return reviewTaskOperations(ctx, q, policy, task)
 }
 
 func taskEmptyOperationsSettled(ctx context.Context, q taskQueryer, policy TaskPolicy, task *ConversationTask) (bool, error) {
@@ -254,14 +248,10 @@ func taskCompletionBlocker(ctx context.Context, q taskQueryer, policy TaskPolicy
 			return "还有未完成或待核验的工作项，请先通过 TaskList 核对", nil
 		}
 	}
-	if policy.Review == nil {
-		return "", ErrTaskPolicyRequired
-	}
-	facts, err := loadTaskSettlementFacts(ctx, q, task, TaskSettlementRequest{})
+	decision, err := reviewTaskOperations(ctx, q, policy, task)
 	if err != nil {
 		return "", err
 	}
-	decision := policy.Review(TaskOperationReviewFacts{TaskSource: task.Source, Operations: facts.Operations, Attempts: facts.Attempts, Resolutions: facts.Resolutions})
 	return decision.Blocker, nil
 }
 

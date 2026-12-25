@@ -162,9 +162,11 @@ func (r *DocumentRender) render(ctx context.Context, in documentRenderInput) (st
 		}
 		return "", ctxErr
 	}
-	if errors.Is(commitErr, tools.ErrOperationScope) {
-		tools.ReportToolNotStarted(ctx, tools.EffectEvidence{Summary: "执行范围已变更，文档未写入", Path: evidencePath, Reason: "scope_changed"})
-		return "", fmt.Errorf("%w: %w", tools.ErrOperationScope, commitErr)
+	if errors.Is(commitErr, tools.ErrWorkspaceIdentity) {
+		if outcome == fileCommitNotCommitted {
+			tools.ReportToolNotStarted(ctx, tools.EffectEvidence{Summary: "工作区目录身份已变化，文档未写入", Path: evidencePath, Reason: "workspace_identity_changed"})
+		}
+		return "", commitErr
 	}
 	if outcome == fileCommitUnknown {
 		logDocumentDiagnostic(rc, "commit_outcome_unknown", commitErr)
@@ -203,7 +205,11 @@ func (r *DocumentRender) finishCommitted(ctx context.Context, rc *tools.RunConte
 			RunID: rc.RunID, WorkspacePath: rc.Workspace, RelativePath: evidencePath,
 			Source: "document_render", DiffState: "excluded", BeforeHash: baseHash, AfterHash: afterHash,
 		}); err != nil {
-			return "", tools.NewOperationEvidenceError(tools.OperationEvidenceFileReceipt, "", err)
+			// run_files 仅为变更面板展示记录；文档已成功落盘且已上报 Succeeded 回执，记录失败只降级不反杀 Run。
+			logDocumentDiagnostic(rc, "record_file_degraded", err)
+			output.Report.Warnings = append(output.Report.Warnings, docgen.Issue{
+				Path: "recordFile", Code: "record_file_degraded", Message: "文件已生成成功，但变更记录同步暂不可用，可直接打开工作区文件",
+			})
 		}
 	}
 

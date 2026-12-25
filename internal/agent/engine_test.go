@@ -249,6 +249,9 @@ func TestLegacyTextPersistenceFailureDoesNotReportDone(t *testing.T) {
 	if run.Status != storage.RunFailed {
 		t.Fatalf("run status = %q, want failed", run.Status)
 	}
+	if run.FailureCode != string(storage.RunFailureTerminalPersistence) || run.FailurePhase != "message.flush" {
+		t.Fatalf("run failure classification = %s/%s", run.FailureCode, run.FailurePhase)
+	}
 	foundError := false
 	deadline := time.After(time.Second)
 	for !foundError {
@@ -257,7 +260,7 @@ func TestLegacyTextPersistenceFailureDoesNotReportDone(t *testing.T) {
 			event := value.(events.StreamEvent)
 			if event.Type == events.EventError {
 				payload := event.Payload.(events.ErrorPayload)
-				foundError = payload.Code == "persistence_error"
+				foundError = payload.Code == string(storage.RunFailureTerminalPersistence) && payload.FailureCode == string(storage.RunFailureTerminalPersistence)
 			}
 		case <-deadline:
 			t.Fatal("persistence error event not received")

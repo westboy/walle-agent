@@ -118,8 +118,9 @@ func DecideTaskSettlement(facts storage.TaskSettlementFacts) storage.TaskSettlem
 }
 
 func canAcceptSettlementFailure(facts storage.TaskSettlementFacts, operation storage.TaskOperation) bool {
+	// 按唯一 operation_id 显式接受单行失败允许 work_item_id 为空；自动/替代配对仍要求非空 work_item_id（见 sameSettlementTarget）。
 	if operation.ToolName != "file_write" || operation.Status != storage.TaskOperationFailed || !operation.NotStarted ||
-		operation.AcceptedFailure || operation.Superseded || operation.ConflictVersion != "" || operation.WorkItemID == "" ||
+		operation.AcceptedFailure || operation.Superseded || operation.ConflictVersion != "" ||
 		operation.Scope == "" || operation.TargetPath == "" {
 		return false
 	}

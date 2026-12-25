@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -73,45 +74,64 @@ type subagentEvent struct {
 // TaskTool 创建 task 工具（中风险：balanced 模式下首次审批）。
 func (s *SubagentSpawner) TaskTool() (tool.InvokableTool, error) {
 	return utils.InferTool("task", "把一项独立子任务委派给子智能体：子任务在独立会话中执行，返回结果摘要。适合可并行/独立的子问题，不适合需要主上下文的连续推理。", func(ctx context.Context, in taskInput) (string, error) {
-		res, err := s.spawnOne(ctx, in, spawnOptions{})
-		if err != nil {
-			return "", err
-		}
-		if res.err != nil {
-			return "", res.err
-		}
-		return res.summary, nil
+		return s.spawn(ctx, in)
 	})
 }
 
 // spawn 执行一次子任务派生（阻塞直到子任务完成）。
+// 子 Run 启动后的任何终态（含失败、取消、预算/迭代上限）都以摘要文本 + nil 返回父模型，绝不透传子错误链杀死父 Run（§5.7）；
+// 仅启动前预检查/启动失败返回 ErrToolInput/ErrToolNotStarted，由守卫转非致命文本交模型修正。
 func (s *SubagentSpawner) spawn(ctx context.Context, in taskInput) (string, error) {
 	res, err := s.spawnOne(ctx, in, spawnOptions{})
 	if err != nil {
-		return "", err
+		return "", subagentPreStartError(ctx, err)
 	}
-	if res.err != nil {
-		return "", res.err
+	if strings.TrimSpace(res.summary) == "" {
+		res.summary = "子任务已结束，未产生文本摘要。"
 	}
+	summary := subagentDelegationReceiptSummary(res.err)
+	tools.ReportToolEffect(ctx, storage.TaskOperationSucceeded, tools.EffectEvidence{Summary: summary})
 	return res.summary, nil
+}
+
+func subagentDelegationReceiptSummary(childErr error) string {
+	if childErr != nil {
+		return "子任务已结束（子 Run 未成功），结果与失败说明摘要已返回模型"
+	}
+	return "子任务已结束，结果摘要已返回模型"
+}
+
+// subagentPreStartError 把子任务启动前错误收敛为非致命工具输入/未启动错误，不回显未脱敏宿主路径或原始内部错误。
+func subagentPreStartError(ctx context.Context, err error) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if errors.Is(err, tools.ErrToolInput) || errors.Is(err, tools.ErrToolNotStarted) {
+		return err
+	}
+	return fmt.Errorf("%w: %s", tools.ErrToolNotStarted, storage.DiagnosticErrorText(err))
 }
 
 // spawnOne 执行一次子任务派生（阻塞直到子任务完成），可被 task_batch 并发调用。
 // 每个子任务使用独立隐藏会话与独立 run，互不占用会话互斥位。
 func (s *SubagentSpawner) spawnOne(ctx context.Context, in taskInput, opts spawnOptions) (spawnResult, error) {
+	notStarted := func(reason, summary string, cause error) (spawnResult, error) {
+		tools.ReportToolNotStarted(ctx, tools.EffectEvidence{Summary: summary, Reason: reason})
+		return spawnResult{}, cause
+	}
 	if strings.TrimSpace(in.Brief) == "" {
-		tools.ReportToolEffect(ctx, storage.TaskOperationFailed, tools.EffectEvidence{Summary: "子任务参数校验失败", Reason: "invalid_arguments"})
-		return spawnResult{}, fmt.Errorf("%w: 子任务简报不能为空", tools.ErrToolInput)
+		return notStarted("invalid_arguments", "子任务简报为空，未启动子任务", fmt.Errorf("%w: 子任务简报不能为空", tools.ErrToolInput))
 	}
 	rc, ok := tools.RunContextFrom(ctx)
 	if !ok {
-		return spawnResult{}, fmt.Errorf("task 工具调用缺少 run context")
+		return notStarted("missing_run_context", "缺少运行上下文，未启动子任务", fmt.Errorf("%w: task 工具调用缺少 run context", tools.ErrToolInput))
 	}
 
 	// 1. 父会话信息（子会话沿用其模型）
 	parentConv, err := s.convRepo.Get(ctx, rc.ConversationID)
 	if err != nil {
-		return spawnResult{}, fmt.Errorf("父对话不存在: %w", err)
+		return notStarted("parent_conversation_unavailable", "读取父会话失败，未启动子任务",
+			fmt.Errorf("%w: 无法读取父会话信息，未启动子任务: %s", tools.ErrToolNotStarted, storage.DiagnosticErrorText(err)))
 	}
 
 	// 2. Git Worktree 隔离（M6 T5）：仅 git 工作区支持显式隔离请求。
@@ -120,15 +140,18 @@ func (s *SubagentSpawner) spawnOne(ctx context.Context, in taskInput, opts spawn
 	var wt *storage.Worktree
 	if opts.worktree {
 		if s.worktrees == nil {
-			return spawnResult{}, fmt.Errorf("当前工作区未启用 Git worktree，未启动隔离子任务")
+			return notStarted("worktree_unavailable", "当前未启用 Git worktree，未启动子任务",
+				fmt.Errorf("%w: 当前工作区未启用 Git worktree，未启动隔离子任务", tools.ErrToolNotStarted))
 		}
 		if !s.worktrees.SupportsWorkspace(rc.Workspace) {
-			return spawnResult{}, fmt.Errorf("当前 Worktree 管理器不支持对话工作区 %q，未启动隔离子任务", rc.Workspace)
+			return notStarted("worktree_unsupported", "当前工作区不支持 Git worktree，未启动子任务",
+				fmt.Errorf("%w: 当前 Worktree 管理器不支持对话工作区，未启动隔离子任务", tools.ErrToolNotStarted))
 		}
 		taskID := fmt.Sprintf("subtask-%d", time.Now().UnixNano())
 		created, err := s.worktrees.create(ctx, taskID, true)
 		if err != nil {
-			return spawnResult{}, fmt.Errorf("无法建立请求的 Git worktree，未启动子任务: %w", err)
+			return notStarted("worktree_create_failed", "创建 Git worktree 失败，未启动子任务",
+				fmt.Errorf("%w: 无法建立请求的 Git worktree，未启动子任务: %s", tools.ErrToolNotStarted, storage.DiagnosticErrorText(err)))
 		}
 		wt = created
 		defer s.worktrees.release(wt.ID)
@@ -143,7 +166,8 @@ func (s *SubagentSpawner) spawnOne(ctx context.Context, in taskInput, opts spawn
 	}
 	childPreset, err := s.engine.ResolvePreset(ctx, presetID, "")
 	if err != nil {
-		return spawnResult{}, fmt.Errorf("子任务预设无效: %w", err)
+		return notStarted("invalid_preset", "子任务预设无效，未启动子任务",
+			fmt.Errorf("%w: 子任务预设无效: %s", tools.ErrToolInput, storage.DiagnosticErrorText(err)))
 	}
 
 	// 4. 创建隐藏子会话（archived=1，不出现在会话列表）
@@ -157,7 +181,8 @@ func (s *SubagentSpawner) spawnOne(ctx context.Context, in taskInput, opts spawn
 		childWorkspaceMode = storage.WorkspaceBound
 		_, _, childWorkspaceIdentity, err = workspacepkg.CanonicalizeDirectoryWithIdentity(workspace)
 		if err != nil {
-			return spawnResult{}, fmt.Errorf("无法核验子任务工作区身份: %w", err)
+			return notStarted("workspace_unavailable", "无法核验子任务工作区，未启动子任务",
+				fmt.Errorf("%w: 无法核验子任务工作区状态，未启动子任务", tools.ErrToolNotStarted))
 		}
 	}
 	childConv := &storage.Conversation{
@@ -171,25 +196,28 @@ func (s *SubagentSpawner) spawnOne(ctx context.Context, in taskInput, opts spawn
 		Archived:          true,
 	}
 	if err := s.convRepo.Create(ctx, childConv); err != nil {
-		return spawnResult{}, err
+		return notStarted("create_conversation_failed", "创建子任务会话失败，未启动子任务",
+			fmt.Errorf("%w: 创建子任务会话失败，未启动子任务", tools.ErrToolNotStarted))
 	}
 
 	// 5. 子预设先展开所有通配形式，再按精确名称阻断递归和跨 Run 工作项。
 	safePreset := *childPreset
 	safePreset.Tools, err = filterSubagentTools(s.engine.toolReg, safePreset.Tools)
 	if err != nil {
-		return spawnResult{}, fmt.Errorf("子任务工具白名单无效: %w", err)
+		return notStarted("invalid_tool_whitelist", "子任务工具白名单无效，未启动子任务",
+			fmt.Errorf("%w: 子任务工具白名单无效: %s", tools.ErrToolInput, storage.DiagnosticErrorText(err)))
 	}
 	if rc.ToolCeilings != nil {
 		safePreset.Tools, err = s.engine.toolReg.WhitelistForCeilings(safePreset.Tools, rc.ToolCeilings)
 		if err != nil {
-			return spawnResult{}, err
+			return notStarted("invalid_tool_ceiling", "子任务工具权限范围无效，未启动子任务",
+				fmt.Errorf("%w: 子任务工具权限范围无效", tools.ErrToolInput))
 		}
 	}
 	safePreset.PermissionMode = tools.StricterPermissionMode(safePreset.PermissionMode, rc.PermissionMode)
 
-	// 5. 启动子 Run 并通知前端
-	_, assistantMsg, done, err := s.engine.RunWithPresetAndOptions(ctx, childConv.ID, brief, childConv.ModelID, &safePreset, RunOptions{
+	// 5. 启动子 Run 并通知前端。剥离父工具回执与展示槽，避免子 Run 内 Hook/工具覆写父 task 的回执或借用父进度身份。
+	_, assistantMsg, done, err := s.engine.RunWithPresetAndOptions(tools.DetachToolInvocationScope(ctx), childConv.ID, brief, childConv.ModelID, &safePreset, RunOptions{
 		Workspace:         workspace,
 		ToolCeilings:      rc.ToolCeilings,
 		PermissionCeiling: rc.PermissionMode,
@@ -197,7 +225,7 @@ func (s *SubagentSpawner) spawnOne(ctx context.Context, in taskInput, opts spawn
 		ParentRunID:       rc.RunID,
 	})
 	if err != nil {
-		return spawnResult{}, err
+		return notStarted("child_run_start_failed", "子 Run 未能启动", subagentPreStartError(ctx, err))
 	}
 	if wt != nil {
 		// 回填失败不阻断执行
@@ -217,17 +245,30 @@ func (s *SubagentSpawner) spawnOne(ctx context.Context, in taskInput, opts spawn
 
 	result := <-done
 
-	// 6. 摘要回收
-	summary, err := s.lastAssistantText(ctx, childConv.ID)
-	if err != nil {
-		return spawnResult{}, fmt.Errorf("读取子任务结果: %w", err)
+	// 6. 摘要回收（读取历史失败不杀死父 Run：退化为子 Run 内存累计文本 result.Text）。
+	summary, textErr := s.lastAssistantText(ctx, childConv.ID)
+	if textErr != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return spawnResult{}, ctxErr
+		}
+		summary = ""
 	}
 	if summary == "" {
-		if result.Err != nil {
-			summary = fmt.Sprintf("子任务失败: %v", result.PublicError())
-		} else {
-			summary = "子任务未产生输出"
+		summary = result.Text
+	}
+	if result.Err != nil {
+		reason := "子任务未正常完成"
+		if publicErr := result.PublicError(); publicErr != nil {
+			reason = publicErr.Error()
 		}
+		notice := fmt.Sprintf("[子任务未正常完成：%s；以上为该子任务已产生的文本与执行记录，请核对后继续，不要盲目原样重放]", reason)
+		if strings.TrimSpace(summary) == "" {
+			summary = notice
+		} else {
+			summary += "\n\n" + notice
+		}
+	} else if strings.TrimSpace(summary) == "" {
+		summary = "子任务未产生输出"
 	}
 
 	// 7. Worktree diff 摘要并入子任务结果（M6 T5：文件清单 + 增删行数回传主 Agent）

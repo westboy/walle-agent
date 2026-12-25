@@ -89,7 +89,10 @@ func captureDelivery(ctx context.Context, opts RunOptions, facts *storage.TaskRe
 	}
 	root, err := os.OpenRoot(opts.Workspace)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %w", errTaskScopeChanged, err)
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
+		return nil, workspaceScopeOrInspectionError(err)
 	}
 	defer root.Close()
 	var files []storage.TaskFileEvidence

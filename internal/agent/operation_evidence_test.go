@@ -95,7 +95,7 @@ func TestOperationEvidenceFailureStopsWithoutContinuation(t *testing.T) {
 		t.Fatalf("runs = %+v, err = %v", runs, err)
 	}
 	run := runs[0]
-	if run.FailureCode != string(storage.RunFailureOperationEvidence) || run.FailurePhase != "operation_evidence" || run.StopReason != storage.RunStopTemporaryFailure {
+	if run.FailureCode != string(storage.RunFailureOperationEvidence) || run.FailurePhase != "adk.event" || run.StopReason != storage.RunStopTemporaryFailure {
 		t.Fatalf("persisted run = %+v", run)
 	}
 	if strings.Contains(run.FailureReason+result.PublicError().Error(), "injected operation evidence failure") {
@@ -125,7 +125,8 @@ func TestOperationEvidenceFailureStopsWithoutContinuation(t *testing.T) {
 		for _, call := range part.Calls {
 			if call.UpstreamID == "shell-evidence" {
 				found = true
-				if call.Started || call.State != storage.ProgressCallNotExecuted || call.Reason != storage.ProgressReasonRunFailed {
+				// operation_register 在工具启动前失败：展示必须停在 not_executed/blocked（未启动、未执行），而非 failed/unknown。
+				if call.Started || call.State != storage.ProgressCallNotExecuted || call.Reason != "blocked" {
 					t.Fatalf("operation evidence call = %+v", call)
 				}
 			}
@@ -150,7 +151,7 @@ func TestOperationEvidenceFailureStopsWithoutContinuation(t *testing.T) {
 		}
 	}
 	payload, ok := errorEvent.Payload.(events.ErrorPayload)
-	if !ok || payload.Code != "operation_evidence" || payload.FailureCode != string(storage.RunFailureOperationEvidence) || payload.Retryable || !strings.Contains(payload.Message, "操作证据") {
+	if !ok || payload.Code != "operation_evidence" || payload.FailureCode != string(storage.RunFailureOperationEvidence) || payload.Retryable || !strings.Contains(payload.Message, "本次未执行") {
 		t.Fatalf("error payload = %+v", errorEvent.Payload)
 	}
 }

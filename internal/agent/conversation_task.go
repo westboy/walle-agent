@@ -8,11 +8,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
+	"net/url"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 
 	"walle-agent/internal/gitdiff"
@@ -21,6 +25,7 @@ import (
 	"walle-agent/internal/provider"
 	"walle-agent/internal/storage"
 	"walle-agent/internal/tools"
+	workspacepkg "walle-agent/internal/workspace"
 
 	"github.com/cloudwego/eino/adk"
 	"github.com/cloudwego/eino/compose"
@@ -71,9 +76,12 @@ func managesConversationTask(options RunOptions) bool {
 }
 
 var (
-	errTaskScopeChanged        = tools.ErrOperationScope
+	// errTaskScopeChanged 仅表示主工作区目录身份、项目归属、有效根或当前权限真实失效（§5.7），
+	// 与 tools.ErrWorkspaceIdentity 共用同一哨兵，绝不因路径越界/单文件权限/临时 I/O 触发。
+	errTaskScopeChanged        = tools.ErrWorkspaceIdentity
 	errTaskWorkspaceInspection = errors.New("任务工作区检查暂时失败")
-	errToolBatchFailed         = errors.New("工具批次执行失败")
+	// errToolBatchFailed 仅作历史日志/旧测试兼容标记；新执行不再用它把工具错误升级为终止 Run 的批次失败。
+	errToolBatchFailed = errors.New("工具批次执行失败")
 )
 
 func wrapTaskScopeChanged(err error) error {
@@ -83,7 +91,29 @@ func wrapTaskScopeChanged(err error) error {
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return err
 	}
-	return fmt.Errorf("%w: %v", errTaskScopeChanged, err)
+	// 只用单 %w 挂接身份哨兵，内层 cause 经脱敏文本保留诊断，避免 errors.Is 穿透命中内层 DeadlineExceeded/NotFound（§4.1）。
+	return fmt.Errorf("%w: %s", errTaskScopeChanged, storage.DiagnosticErrorText(err))
+}
+
+// workspaceScopeOrInspectionError 区分主工作区真实身份/有效根/权限失效与暂时性检查失败（§5.7）。
+func workspaceScopeOrInspectionError(err error) error {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, errTaskScopeChanged) {
+		return wrapTaskScopeChanged(err)
+	}
+	switch {
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		// 内部检查超时（非外层 Run ctx）属于临时检查失败，不得冒充 workspace_changed 或 provider_timeout。
+		return fmt.Errorf("%w: %s", errTaskWorkspaceInspection, storage.DiagnosticErrorText(err))
+	case errors.Is(err, workspacepkg.ErrWorkspaceIdentityInvalid), errors.Is(err, workspacepkg.ErrWorkspaceNotDirectory),
+		errors.Is(err, os.ErrNotExist), errors.Is(err, os.ErrPermission), errors.Is(err, syscall.ENOTDIR), errors.Is(err, storage.ErrNotFound):
+		// 主工作区根目录不存在、根权限被拒绝或会话/归属已不存在，属于有效根或权限失效。
+		return fmt.Errorf("%w: %s", errTaskScopeChanged, storage.DiagnosticErrorText(err))
+	default:
+		return fmt.Errorf("%w: %s", errTaskWorkspaceInspection, storage.DiagnosticErrorText(err))
+	}
 }
 
 func prepareTaskDirectory(options *RunOptions) error {
@@ -93,18 +123,33 @@ func prepareTaskDirectory(options *RunOptions) error {
 	}
 	identity, err := taskDirectoryIdentity(path)
 	if err != nil {
-		return fmt.Errorf("读取对话任务目录身份: %w", err)
+		return workspaceScopeOrInspectionError(err)
 	}
 	options.workspaceIdentity = identity
 	validate := options.ValidateWorkspace
 	options.ValidateWorkspace = func(ctx context.Context) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if validate != nil {
 			if err := validate(ctx); err != nil {
-				return fmt.Errorf("%w: %v", errTaskScopeChanged, err)
+				if ctxErr := ctx.Err(); ctxErr != nil {
+					return ctxErr
+				}
+				if errors.Is(err, errTaskScopeChanged) || errors.Is(err, errTaskWorkspaceInspection) {
+					return err
+				}
+				return workspaceScopeOrInspectionError(err)
 			}
 		}
 		current, err := taskDirectoryIdentity(path)
-		if err != nil || current != identity {
+		if err != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return ctxErr
+			}
+			return workspaceScopeOrInspectionError(err)
+		}
+		if current != identity {
 			return errTaskScopeChanged
 		}
 		return nil
@@ -211,6 +256,16 @@ func (e *Engine) RetryTaskFinalization(ctx context.Context, conversationID, task
 }
 
 func classifyTaskFailure(code string, err error, goalBudget bool) (storage.RunStopReason, storage.RunFailureCode) {
+	return classifyTaskFailureAt(code, "", err, goalBudget)
+}
+
+// classifyTaskFailureAt 按固定错误类型/领域哨兵优先分类执行失败（§4.2、§5.7）：
+//   - 展示降级、单次工具参数/路径拒绝、普通 unknown、非外层取消的本地超时绝不进入 provider_timeout/operation_evidence/tool_batch_failed；
+//   - provider.ClassifyError 的字符串模糊匹配只允许用于明确来自模型供应商/模型流的错误，绝不扫工具业务错误文本。
+func classifyTaskFailureAt(code, at string, err error, goalBudget bool) (storage.RunStopReason, storage.RunFailureCode) {
+	if err == nil {
+		return storage.RunStopTemporaryFailure, storage.RunFailureInternal
+	}
 	switch {
 	case errors.Is(err, provider.ErrUsagePersistence):
 		return storage.RunStopTemporaryFailure, storage.RunFailureUsagePersistence
@@ -227,9 +282,7 @@ func classifyTaskFailure(code string, err error, goalBudget bool) (storage.RunSt
 		return storage.RunStopBudgetExhausted, storage.RunFailureBudgetExhausted
 	case errors.Is(err, errTaskWorkspaceInspection):
 		return storage.RunStopTemporaryFailure, storage.RunFailureWorkspaceInspection
-	case errors.Is(err, context.DeadlineExceeded):
-		return storage.RunStopTemporaryFailure, storage.RunFailureProviderTimeout
-	case errors.Is(err, errTaskScopeChanged):
+	case errors.Is(err, errTaskScopeChanged), errors.Is(err, tools.ErrWorkspaceIdentity):
 		return storage.RunStopScopeChanged, storage.RunFailureWorkspaceChanged
 	case errors.Is(err, gitdiff.ErrWriteConflict):
 		return storage.RunStopWriteConflict, storage.RunFailureWriteConflict
@@ -237,25 +290,91 @@ func classifyTaskFailure(code string, err error, goalBudget bool) (storage.RunSt
 		return storage.RunStopUnknownEffect, storage.RunFailureOperationUnknown
 	case errors.Is(err, tools.ErrOperationEvidence):
 		return storage.RunStopTemporaryFailure, storage.RunFailureOperationEvidence
+	case errors.Is(err, storage.ErrTaskConflict), errors.Is(err, storage.ErrFinalizationConflict):
+		return storage.RunStopTemporaryFailure, storage.RunFailureTaskStateConflict
 	case errors.Is(err, tools.ErrConversationProgress):
-		return storage.RunStopTemporaryFailure, storage.RunFailureOperationEvidence
-	case errors.Is(err, tools.ErrProgressCallUnavailable):
-		return storage.RunStopTemporaryFailure, storage.RunFailureToolBatchFailed
-	case errors.Is(err, errToolBatchFailed):
-		// 批次标记只补充通用执行失败；领域停因和结果未知必须保留原有恢复语义。
-		return storage.RunStopTemporaryFailure, storage.RunFailureToolBatchFailed
+		// 防御兜底：历史展示哨兵即使误入分类器也不得映射为 operation_evidence。
+		return storage.RunStopTemporaryFailure, storage.RunFailureInternal
+	case errors.Is(err, tools.ErrProgressCallUnavailable), errors.Is(err, tools.ErrToolInput),
+		errors.Is(err, tools.ErrToolRejected), errors.Is(err, tools.ErrToolNotStarted):
+		// 防御兜底：单次工具参数/归属/拒绝问题绝不洗成 tool_batch_failed 或 operation_evidence。
+		return storage.RunStopTemporaryFailure, storage.RunFailureToolFailed
 	}
-	if code == "provider_error" || code == "run_error" || code == "agent_error" {
+
+	if code == "persistence_error" {
+		// legacy 正文或消息终态持久化失败（非展示降级路径）：归 terminal_persistence，绝不伪装成 internal/provider 错误。
+		return storage.RunStopTemporaryFailure, storage.RunFailureTerminalPersistence
+	}
+	if code == "provider_error" {
 		classified := provider.ClassifyError(err)
 		var typed *provider.ClassifiedError
 		if errors.As(classified, &typed) {
 			return storage.RunStopTemporaryFailure, providerFailureCode(typed.Code)
 		}
 	}
-	if code == "tools_error" {
+
+	if errors.Is(err, context.DeadlineExceeded) {
+		// provider_timeout 仅限模型请求派发与模型流读取超时（§5.7）：
+		// 模型流读取（model.stream.recv）、模型打开（model.open/provider_error），或带明确网络传输标识的超时才算模型超时；
+		// 本地存储/中间件裸 context.DeadlineExceeded 一律归 internal（外层 Run ctx 超时已在 fail() 前由 cancelRun 处理）。
+		if at == "model.stream.recv" || at == "model.open" {
+			return storage.RunStopTemporaryFailure, storage.RunFailureProviderTimeout
+		}
+		if isNetworkTransportError(err) {
+			return storage.RunStopTemporaryFailure, storage.RunFailureProviderTimeout
+		}
+		return storage.RunStopTemporaryFailure, storage.RunFailureInternal
+	}
+
+	if isProviderOriginError(err) || at == "model.stream.recv" || isModelNodeRunError(err) {
+		classified := provider.ClassifyError(err)
+		var typed *provider.ClassifiedError
+		if errors.As(classified, &typed) {
+			return storage.RunStopTemporaryFailure, providerFailureCode(typed.Code)
+		}
+	}
+
+	switch {
+	case code == "tools_error":
+		return storage.RunStopTemporaryFailure, storage.RunFailureToolFailed
+	case errors.Is(err, errToolBatchFailed), code == "tool_batch_error":
+		// 历史兼容：未被领域哨兵接住的工具执行失败归 tool_failed，不再使用 tool_batch_failed 杀任务恢复。
 		return storage.RunStopTemporaryFailure, storage.RunFailureToolFailed
 	}
 	return storage.RunStopTemporaryFailure, storage.RunFailureInternal
+}
+
+// isNetworkTransportError 判断错误链是否含真实网络传输层超时/连接错误（如 *url.Error、*net.OpError），排除裸 DB ctx 超时。
+func isNetworkTransportError(err error) bool {
+	var urlErr *url.Error
+	if storage.DiagnosticErrorAs(err, &urlErr) {
+		return true
+	}
+	var opErr *net.OpError
+	return storage.DiagnosticErrorAs(err, &opErr)
+}
+
+// isModelNodeRunError 识别 Eino 模型节点（ChatModel）运行错误包装（如首包前限流/鉴权失败被包成 NodeRunError），
+// 精确限定 node path 含 ChatModel，绝不把 ToolsNode 或本地存储中间件错误送入 provider 关键词模糊匹配。
+func isModelNodeRunError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, "[NodeRunError]") {
+		return false
+	}
+	idx := strings.LastIndex(msg, "node path: [")
+	return idx >= 0 && strings.Contains(msg[idx:], "ChatModel")
+}
+
+// isProviderOriginError 识别有明确供应商/HTTP/网络类型的模型错误，避免对普通工具错误文本做模糊关键词匹配。
+func isProviderOriginError(err error) bool {
+	var classified *provider.ClassifiedError
+	if errors.As(err, &classified) {
+		return true
+	}
+	return provider.StatusCode(err) >= 400 || isNetworkTransportError(err)
 }
 
 func providerFailureCode(code provider.ErrorCode) storage.RunFailureCode {
@@ -380,7 +499,11 @@ func taskResumeText(facts *storage.TaskResumeFacts, previousRuns ...*storage.Run
 			continue
 		}
 		if operation.Status == storage.TaskOperationFailed && operation.NotStarted && operation.ConflictVersion == "" {
-			fmt.Fprintf(&text, "- 操作 %s [failed] 可证明未执行；请先分析失败原因并修改参数后重试，不要原样重复。若决定不再重试，在 TaskComplete 的 acceptedFailureOperationIds 中列出该 ID 并说明理由\n", operation.ID)
+			if operation.ToolName == "file_write" {
+				fmt.Fprintf(&text, "- 操作 %s [failed] 可证明未执行（普通写前拒绝/参数问题，不阻塞 TaskComplete）；请先分析原因并修正参数或路径后重试。若决定不再重试，可在 TaskComplete 的 acceptedFailureOperationIds 中可选关联该 ID（非必填），或直接在最终说明中告知\n", operation.ID)
+			} else {
+				fmt.Fprintf(&text, "- 操作 %s [failed] 可证明未执行（不阻塞 TaskComplete）；请先分析失败原因并修改参数后重试，不要原样重复，也可跳过该步骤继续其它工作\n", operation.ID)
+			}
 			continue
 		}
 		if operation.Status == storage.TaskOperationFailed && operation.ConflictVersion != "" {
@@ -433,19 +556,20 @@ func taskOperationRetries(facts *storage.TaskResumeFacts) map[string]string {
 
 func (e *Engine) executeTaskPreHook(ctx context.Context, event string, input hooks.HookContext) error {
 	return e.executeTaskHook(ctx, event, input, func(callCtx context.Context) error {
-		err := e.hooks.RunPre(callCtx, input)
-		reportTaskHookResult(callCtx, err)
-		return err
+		return e.hooks.RunPre(callCtx, input)
 	})
 }
 
 func reportTaskHookResult(ctx context.Context, err error) {
+	if ctx.Err() != nil {
+		return
+	}
 	if err == nil {
 		tools.ReportToolEffect(ctx, storage.TaskOperationSucceeded, tools.EffectEvidence{Summary: "Hook 进程链已完成"})
 		return
 	}
 	var exited *exec.ExitError
-	if ctx.Err() == nil && errors.As(err, &exited) && exited.ExitCode() >= 0 {
+	if errors.As(err, &exited) && exited.ExitCode() >= 0 {
 		code := exited.ExitCode()
 		tools.ReportToolEffect(ctx, storage.TaskOperationUnknown, tools.EffectEvidence{Summary: "Hook 进程非零退出，可能已有部分效果", ExitCode: &code})
 	}
@@ -454,10 +578,16 @@ func reportTaskHookResult(ctx context.Context, err error) {
 func (e *Engine) executeTaskHook(ctx context.Context, event string, input hooks.HookContext, invoke func(context.Context) error) error {
 	matches := e.hooks.Matching(event, []string{input.Tool})
 	if len(matches) == 0 {
+		// 无匹配 Hook 不进账本、不创建独立回执，也绝不调用 reportTaskHookResult 污染外层业务工具（如 task）的回执。
 		return invoke(ctx)
 	}
 	signature, _ := json.Marshal(matches)
-	return tools.ExecuteRecordedHook(ctx, event, input.Tool, string(input.Input), string(signature), invoke)
+	// reportTaskHookResult 只在 ExecuteRecordedHook 提供独立回执槽的回调内执行，双保险隔离外层 effectReceipt。
+	return tools.ExecuteRecordedHook(ctx, event, input.Tool, string(input.Input), string(signature), func(callCtx context.Context) error {
+		err := invoke(callCtx)
+		reportTaskHookResult(callCtx, err)
+		return err
+	})
 }
 
 func taskEvidencePathKey(path string) string {
@@ -501,18 +631,13 @@ func (e *Engine) buildTaskCheckpoint(ctx context.Context, workspace, conversatio
 	return checkpoint, err
 }
 
-func (e *Engine) preservedTaskCheckpointInput(ctx context.Context, conversationID, runID string) (*storage.TaskCheckpointInput, error) {
-	facts, err := e.workTasks.ResumeFacts(ctx, conversationID, runID)
-	if err != nil {
+func (e *Engine) preservedTaskCheckpointInput(ctx context.Context, _ string, _ string) (*storage.TaskCheckpointInput, error) {
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if facts.Checkpoint != nil {
-		return &storage.TaskCheckpointInput{
-			Step: "attempt_finished", Summary: "工作区检查失败，保留已验证检查点",
-			OperationIDs: facts.Checkpoint.OperationIDs, BaselineDigest: facts.Checkpoint.BaselineDigest, BaselineJSON: facts.Checkpoint.BaselineJSON,
-		}, nil
-	}
-	return &storage.TaskCheckpointInput{Step: "attempt_finished", Summary: "工作区检查失败，保留已提交结果"}, nil
+	// BaselineDigest 留空让 writeTaskCheckpoint 在终态事务内继承上次已验证检查点的基线摘要、JSON 与操作 ID，
+	// 避免把历史检查点中后来变为 retry_authorized/pending 的 ID 当作新基线校验而触发 ErrTaskNeedsReview 回滚。
+	return &storage.TaskCheckpointInput{Step: "attempt_finished", Summary: "终态工作区检查未完成，保留上次已验证检查点"}, nil
 }
 
 func (e *Engine) captureTaskBaseline(ctx context.Context, workspace string, operationIDs []string, operations []storage.TaskOperation) (*plan.Baseline, string, string, error) {

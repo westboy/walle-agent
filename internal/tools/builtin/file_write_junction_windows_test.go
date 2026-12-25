@@ -31,8 +31,9 @@ func TestFileWriteJunctionRejectsOutsideTarget(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = writer.InvokableRun(t.Context(), `{"path":"_hlc/x","oldText":"outside","content":"changed"}`)
-	if !errors.Is(err, tools.ErrOperationScope) {
-		t.Fatalf("junction rejection = %v, want ErrOperationScope", err)
+	// Junction 逃逸仍拒绝访问该路径本身且绝不回退，但属于单次 ErrToolRejected，不伪装主工作区身份失效（§5.7）。
+	if !errors.Is(err, tools.ErrToolRejected) || errors.Is(err, tools.ErrOperationScope) || errors.Is(err, tools.ErrWorkspaceIdentity) {
+		t.Fatalf("junction rejection = %v, want non-fatal ErrToolRejected", err)
 	}
 	if got, readErr := os.ReadFile(target); readErr != nil || string(got) != "outside" {
 		t.Fatalf("outside file changed: %q, %v", got, readErr)

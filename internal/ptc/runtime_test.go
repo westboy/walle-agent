@@ -35,7 +35,7 @@ func TestRunProgramToolUsesCurrentRunPolicy(t *testing.T) {
 
 func TestRunProgramStopsBeforeNextToolAfterOperationBoundaryError(t *testing.T) {
 	const program = `callTool("first", {}); result = callTool("second", {});`
-	for _, boundary := range []error{tools.ErrOperationOutcome, tools.ErrOperationEvidence, tools.ErrOperationScope} {
+	for _, boundary := range []error{tools.ErrOperationOutcome, tools.ErrOperationEvidence, tools.ErrWorkspaceIdentity} {
 		t.Run(boundary.Error(), func(t *testing.T) {
 			var calls []string
 			_, err := NewRuntime().Run(context.Background(), program, func(_ context.Context, name string, _ map[string]any) (string, error) {

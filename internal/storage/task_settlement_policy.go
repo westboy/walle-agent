@@ -64,15 +64,27 @@ type TaskSettlementDecision struct {
 // TaskSettlementPolicy 在事务内提供纯操作结算决策。
 type TaskSettlementPolicy func(TaskSettlementFacts) TaskSettlementDecision
 
+// TaskItemProgressFact 只投影判断工作项状态推进所需的最小元数据，不读取主题或正文。
+type TaskItemProgressFact struct {
+	ItemID   string
+	Status   string
+	Revision int64
+	Deleted  bool
+}
+
 // TaskOperationReviewFacts 是终态和恢复投影共用的事实视图。
 type TaskOperationReviewFacts struct {
-	TaskSource  string
-	Operations  []TaskOperation
-	Attempts    []TaskOperationAttemptFact
-	Resolutions []TaskOperationResolutionFact
+	TaskSource    string
+	CurrentRunID  string
+	ItemRevisions []TaskItemProgressFact
+	Operations    []TaskOperation
+	Attempts      []TaskOperationAttemptFact
+	Resolutions   []TaskOperationResolutionFact
 }
 
 // TaskOperationReviewDecision 描述操作是否已结算以及阻塞完成的原因。
+// CircuitBreaker 非空时必须同时满足 Settled=false、DispatchBlocked=true、Blocker 非空、
+// AllowSupplement=true、RecoveryKind="inspect_failure"、ReasonCode=string(CircuitBreaker)。
 type TaskOperationReviewDecision struct {
 	Settled          bool
 	Blocker          string
@@ -83,7 +95,6 @@ type TaskOperationReviewDecision struct {
 	ReasonCode       string
 	FailureCode      RunFailureCode
 	CircuitBreaker   RunFailureCode
-	Facts            *TaskResumeFacts
 }
 
 // TaskOperationReviewPolicy 在事务内提供纯操作阻塞判定。
@@ -141,6 +152,52 @@ func loadTaskSettlementFacts(ctx context.Context, q taskQueryer, task *Conversat
 	return facts, rows.Err()
 }
 
+func loadTaskItemProgressFacts(ctx context.Context, q taskQueryer, taskID string) ([]TaskItemProgressFact, error) {
+	rows, err := q.QueryContext(ctx, `SELECT v.item_id, v.status, v.revision, v.deleted
+		FROM conversation_task_item_revisions v
+		JOIN conversation_task_items i ON i.id = v.item_id
+		WHERE i.task_id = ?
+		ORDER BY v.revision ASC, v.item_id ASC`, taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []TaskItemProgressFact
+	for rows.Next() {
+		var item TaskItemProgressFact
+		if err := rows.Scan(&item.ItemID, &item.Status, &item.Revision, &item.Deleted); err != nil {
+			return nil, err
+		}
+		items = append(items, item)
+	}
+	return items, rows.Err()
+}
+
+func reviewTaskOperationsWithFacts(policy TaskPolicy, task *ConversationTask, facts TaskSettlementFacts, items []TaskItemProgressFact) (TaskOperationReviewDecision, error) {
+	if policy.Review == nil {
+		return TaskOperationReviewDecision{}, ErrTaskPolicyRequired
+	}
+	return policy.Review(TaskOperationReviewFacts{
+		TaskSource: task.Source, CurrentRunID: task.LatestRunID, ItemRevisions: items,
+		Operations: facts.Operations, Attempts: facts.Attempts, Resolutions: facts.Resolutions,
+	}), nil
+}
+
+func reviewTaskOperations(ctx context.Context, q taskQueryer, policy TaskPolicy, task *ConversationTask) (TaskOperationReviewDecision, error) {
+	if policy.Review == nil {
+		return TaskOperationReviewDecision{}, ErrTaskPolicyRequired
+	}
+	facts, err := loadTaskSettlementFacts(ctx, q, task, TaskSettlementRequest{})
+	if err != nil {
+		return TaskOperationReviewDecision{}, err
+	}
+	items, err := loadTaskItemProgressFacts(ctx, q, task.ID)
+	if err != nil {
+		return TaskOperationReviewDecision{}, err
+	}
+	return reviewTaskOperationsWithFacts(policy, task, facts, items)
+}
+
 // ReviewOperations 返回任务当前的操作阻塞与同键熔断决策，供恢复投影和显式续作共用。
 func (r *ConversationTaskRepo) ReviewOperations(ctx context.Context, conversationID, taskID string) (TaskOperationReviewDecision, error) {
 	if r.taskPolicy.Review == nil {
@@ -155,28 +212,51 @@ func (r *ConversationTaskRepo) ReviewOperations(ctx context.Context, conversatio
 	if err != nil {
 		return TaskOperationReviewDecision{}, err
 	}
-	facts, err := loadTaskSettlementFacts(ctx, tx, task, TaskSettlementRequest{})
+	decision, err := reviewTaskOperations(ctx, tx, r.taskPolicy, task)
 	if err != nil {
 		return TaskOperationReviewDecision{}, err
 	}
-	return r.taskPolicy.Review(TaskOperationReviewFacts{
-		TaskSource: task.Source, Operations: facts.Operations, Attempts: facts.Attempts, Resolutions: facts.Resolutions,
-	}), tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return TaskOperationReviewDecision{}, err
+	}
+	return decision, nil
 }
 
-// ReviewOperationsForRun 返回当前认领 Run 的操作政策；首次执行尚未建立任务时不阻塞。
+// ReviewOperationsForRun 返回关联任务当前最新 Run 的操作政策；首次执行尚未建立任务时不阻塞。
 func (r *WorkItemRepo) ReviewOperationsForRun(ctx context.Context, conversationID, runID string) (TaskOperationReviewDecision, error) {
 	if r.taskPolicy.Review == nil {
 		return TaskOperationReviewDecision{}, ErrTaskPolicyRequired
 	}
-	facts, err := r.ResumeFacts(ctx, conversationID, runID)
+	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return TaskOperationReviewDecision{}, err
+	}
+	defer tx.Rollback()
+	run, err := getRunIn(ctx, tx, conversationID, runID)
 	if errors.Is(err, ErrNotFound) {
 		return TaskOperationReviewDecision{}, nil
 	}
 	if err != nil {
 		return TaskOperationReviewDecision{}, err
 	}
-	return r.taskPolicy.Review(TaskOperationReviewFacts{
-		TaskSource: facts.Task.Source, Operations: facts.Operations, Attempts: facts.Attempts, Resolutions: facts.Resolutions,
-	}), nil
+	var task *ConversationTask
+	if run.ConversationTaskID != "" {
+		task, err = queryTask(ctx, tx, `t.conversation_id = ? AND t.id = ?`, conversationID, run.ConversationTaskID)
+	} else {
+		task, err = queryTask(ctx, tx, `t.conversation_id = ? AND t.active_run_id = ?`, conversationID, runID)
+	}
+	if errors.Is(err, ErrNotFound) {
+		return TaskOperationReviewDecision{}, nil
+	}
+	if err != nil {
+		return TaskOperationReviewDecision{}, err
+	}
+	decision, err := reviewTaskOperations(ctx, tx, r.taskPolicy, task)
+	if err != nil {
+		return TaskOperationReviewDecision{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return TaskOperationReviewDecision{}, err
+	}
+	return decision, nil
 }

@@ -81,17 +81,23 @@ func (e *ProgressConflictError) Error() string {
 	return ErrProgressConflict.Error()
 }
 
-func (e *ProgressConflictError) Unwrap() []error {
-	if e == nil || e.Cause == nil {
-		return []error{ErrProgressConflict}
+// Is 只匹配进度冲突分类哨兵，避免底层 Cause（如 ErrNotFound 或超时）被上层 errors.Is 误分类为其它业务错误。
+func (e *ProgressConflictError) Is(target error) bool {
+	return target == ErrProgressConflict
+}
+
+// DiagnosticCause 暴露底层原因供日志诊断链遍历，不进入业务分类链。
+func (e *ProgressConflictError) DiagnosticCause() error {
+	if e == nil {
+		return nil
 	}
-	return []error{ErrProgressConflict, e.Cause}
+	return e.Cause
 }
 
 // ProgressConflictInfo returns the safe diagnostic fields of a typed progress conflict.
 func ProgressConflictInfo(err error) (ProgressConflictError, bool) {
 	var conflict *ProgressConflictError
-	if !errors.As(err, &conflict) || conflict == nil {
+	if !DiagnosticErrorAs(err, &conflict) || conflict == nil {
 		return ProgressConflictError{}, false
 	}
 	return *conflict, true

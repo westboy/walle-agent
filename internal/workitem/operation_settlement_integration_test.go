@@ -237,9 +237,10 @@ func TestReusedWriteOperationCircuitBreakerUsesPersistedAttemptResults(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	decision := DecideTaskOperationReview(storage.TaskOperationReviewFacts{
-		TaskSource: view.Task.Source, Operations: view.Operations, Attempts: view.Attempts, Resolutions: view.Resolutions,
-	})
+	decision, err := f.tasks.ReviewOperations(context.Background(), view.Task.ConversationID, view.Task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if decision.CircuitBreaker != storage.RunFailureWriteRejectedRepeated {
 		t.Fatalf("circuit = %+v, operations = %+v, attempts = %+v", decision, view.Operations, view.Attempts)
 	}
@@ -271,8 +272,8 @@ func TestWriteCircuitBreakerAllowsOnlyExplicitSupplement(t *testing.T) {
 	runs := storage.NewRunRepo(f.db, f.policy)
 	if err := runs.Finish(context.Background(), storage.FinishRunInput{
 		RunID: f.run.Run.ID, ConversationID: f.conv.ID, AssistantMessageID: f.run.AssistantMessage.ID,
-		MessageStatus: storage.StatusError, FailurePhase: "agent.run", FailureCode: string(storage.RunFailureWriteRejectedRepeated),
-		StopReason: storage.RunStopNoProgress,
+		MessageStatus: storage.StatusDone, FailurePhase: "", FailureCode: "",
+		StopReason: "",
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -280,9 +281,12 @@ func TestWriteCircuitBreakerAllowsOnlyExplicitSupplement(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	prepare := func(action, requestID string) error {
+	if task.State != storage.ConversationTaskReady || task.StopReason != storage.RunStopNoProgress {
+		t.Fatalf("real circuit terminal task = %+v, want ready/no_progress", task)
+	}
+	prepare := func(action, content, requestID string) error {
 		_, err := runs.Prepare(context.Background(), storage.PrepareRunInput{
-			ConversationID: f.conv.ID, Content: "补充信息", WorkspacePath: f.conv.WorkspacePath,
+			ConversationID: f.conv.ID, Content: content, WorkspacePath: f.conv.WorkspacePath,
 			WorkspaceMode: storage.WorkspaceBound, WorkspaceIdentity: "integration-root", ModelRef: "fixture::local", PresetID: "standard",
 			TaskContinuation: &storage.TaskContinuationInput{
 				TaskID: task.ID, ExpectedRevision: task.Revision, RequestID: requestID, Action: action,
@@ -290,10 +294,15 @@ func TestWriteCircuitBreakerAllowsOnlyExplicitSupplement(t *testing.T) {
 		})
 		return err
 	}
-	if err := prepare(storage.TaskContinuationActionContinue, "circuit-continue"); !errors.Is(err, storage.ErrTaskNeedsReview) {
+	if err := prepare(storage.TaskContinuationActionContinue, "普通继续", "circuit-continue"); !errors.Is(err, storage.ErrTaskNeedsReview) {
 		t.Fatalf("ordinary continue error = %v", err)
 	}
-	if err := prepare(storage.TaskContinuationActionSupplement, "circuit-supplement"); err != nil {
+	for _, blank := range []string{"", "   \n\t "} {
+		if err := prepare(storage.TaskContinuationActionSupplement, blank, "circuit-blank-supplement"); !errors.Is(err, storage.ErrTaskConflict) {
+			t.Fatalf("blank supplement (%q) error = %v", blank, err)
+		}
+	}
+	if err := prepare(storage.TaskContinuationActionSupplement, "补充信息", "circuit-supplement"); err != nil {
 		t.Fatalf("supplement rejected: %v", err)
 	}
 }

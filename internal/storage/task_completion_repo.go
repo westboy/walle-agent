@@ -462,6 +462,19 @@ func settleAutomaticSupersessions(ctx context.Context, tx *sql.Tx, policy TaskPo
 	if policy.Settlement == nil {
 		return false, nil
 	}
+	if task.Source != ConversationTaskSourceChat && task.Source != ConversationTaskSourceLegacy {
+		return false, nil
+	}
+	// 写锁内先做精确候选存在性预检：过滤条件与下方遍历完全一致，无候选失败时跳过三次全任务事实加载，缩短写锁持有时间。
+	var hasCandidates bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM conversation_task_operations
+		WHERE task_id=? AND id<>? AND tool_name IN ('file_write','shell_exec') AND status='failed'
+		AND accepted_failure=0 AND superseded=0)`, task.ID, replacement.ID).Scan(&hasCandidates); err != nil {
+		return false, err
+	}
+	if !hasCandidates {
+		return false, nil
+	}
 	facts, err := loadTaskSettlementFacts(ctx, tx, task, TaskSettlementRequest{})
 	if err != nil {
 		return false, err

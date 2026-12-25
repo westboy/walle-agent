@@ -16,6 +16,7 @@ import (
 	"github.com/cloudwego/eino/components/tool/utils"
 	"github.com/cloudwego/eino/compose"
 	"github.com/google/uuid"
+	"go.uber.org/zap"
 )
 
 type shellExecInput struct {
@@ -46,9 +47,9 @@ func NewShellExec(workspace string) (tool.InvokableTool, error) {
 // NewShellExecWithRecorder 为匹配已确认验证项的命令保存执行证据。
 func NewShellExecWithRecorder(workspace string, recorder ShellValidationRecorder) (tool.InvokableTool, error) {
 	return utils.InferTool("shell_exec", "在 workspace 或 cwd 指定的已授权子目录执行构建、测试和检查命令，返回合并的 stdout/stderr。进入子项目时设置 cwd；包管理器命令必须遵循项目检测到的 packageManager 或锁文件。编辑文件请使用 file_write，不要用脚本或重定向改写文件。", func(ctx context.Context, in shellExecInput) (string, error) {
-		tools.ReportToolEffect(ctx, storage.TaskOperationFailed, tools.EffectEvidence{Summary: "命令未启动"})
+		tools.ReportToolNotStarted(ctx, tools.EffectEvidence{Summary: "命令未启动"})
 		if strings.TrimSpace(in.Command) == "" {
-			return "", fmt.Errorf("command is required")
+			return "", fmt.Errorf("%w: 命令不能为空", tools.ErrToolInput)
 		}
 
 		timeout := in.Timeout
@@ -64,7 +65,7 @@ func NewShellExecWithRecorder(workspace string, recorder ShellValidationRecorder
 
 		workspaceDir, ok := tools.WorkspaceFrom(ctx, workspace)
 		if !ok || workspaceDir == "" {
-			return "", fmt.Errorf("conversation workspace is not bound")
+			return "", errors.New("当前对话未绑定工作区，命令未执行")
 		}
 		fullAccess, err := tools.FullAccessInvocation(ctx, "shell_exec")
 		if err != nil {
@@ -90,6 +91,9 @@ func NewShellExecWithRecorder(workspace string, recorder ShellValidationRecorder
 			}
 			tools.ReportToolEffect(ctx, storage.TaskOperationUnknown, tools.EffectEvidence{Summary: "受管命令结果待核验"})
 			output, exitCode, err := runFullAccessShell(runCtx, commandDir, in.Command)
+			if err != nil && ctx.Err() != nil {
+				return output, ctx.Err()
+			}
 			if errors.Is(err, context.DeadlineExceeded) {
 				return shellTimeoutResult(output, timeout), nil
 			}
@@ -108,19 +112,19 @@ func NewShellExecWithRecorder(workspace string, recorder ShellValidationRecorder
 
 		cmd, err := newShellCommand(runCtx, in.Command)
 		if err != nil {
-			return "", err
+			return "", fmt.Errorf("%w: %w", tools.ErrToolNotStarted, err)
 		}
 		cmd.Dir = commandDir
 		validation, finishCtx, err := shellValidation(ctx, in)
 		if err != nil {
-			return "", err
+			return "", fmt.Errorf("%w: %w", tools.ErrToolInput, err)
 		}
 		if validation != nil {
 			if recorder == nil {
 				return "", errors.New("验证结果存储不可用，命令未执行")
 			}
-			if err := recorder.StartValidation(runCtx, validation); err != nil {
-				return "", fmt.Errorf("登记验证失败，命令未执行: %w", err)
+			if err := recorder.StartValidation(ctx, validation); err != nil {
+				return "", fmt.Errorf("%w: 登记验证失败，命令未执行: %w", tools.ErrToolNotStarted, err)
 			}
 		}
 
@@ -130,7 +134,7 @@ func NewShellExecWithRecorder(workspace string, recorder ShellValidationRecorder
 		cmd.Stderr = output
 		err = cmd.Run()
 		if cmd.Process == nil {
-			tools.ReportToolEffect(ctx, storage.TaskOperationFailed, tools.EffectEvidence{Summary: "命令未启动"})
+			tools.ReportToolNotStarted(ctx, tools.EffectEvidence{Summary: "命令进程未能启动", Reason: "process_start_failed"})
 		} else if runCtx.Err() == nil && cmd.ProcessState != nil && cmd.ProcessState.ExitCode() >= 0 {
 			reportShellExit(ctx, cmd.ProcessState.ExitCode())
 		}
@@ -141,18 +145,31 @@ func NewShellExecWithRecorder(workspace string, recorder ShellValidationRecorder
 		if validation != nil {
 			status, exitCode, summary := shellValidationOutcome(runCtx, cmd, err)
 			writeCtx, stop := context.WithTimeout(finishCtx, validationFinishTimeout)
-			defer stop()
-			if recordErr := recorder.FinishValidation(writeCtx, validation.ID, status, exitCode, summary); recordErr != nil {
-				return "", fmt.Errorf("无法保存命令验证结果，请查看待核验记录: %w", recordErr)
+			recordErr := recorder.FinishValidation(writeCtx, validation.ID, status, exitCode, summary)
+			stop()
+			if recordErr != nil {
+				// 验证归档失败只影响验证面板展示，不丢弃已经产生的真实 stdout/stderr，也不抹掉已上报的命令退出回执。
+				if rc, ok := tools.RunContextFrom(ctx); ok && rc != nil && rc.Logger != nil {
+					rc.Logger.Warn("shell_exec.finish_validation_degraded",
+						zap.String("error", storage.DiagnosticErrorText(recordErr)),
+						zap.Strings("error_chain", storage.DiagnosticErrorChain(recordErr, 6)),
+					)
+				}
+				result += "\n（提示：验证结果归档暂不可用，但上方命令输出为真实执行结果，不影响本次判断。）"
 			}
 		}
 
-		if runCtx.Err() == context.DeadlineExceeded {
+		if runCtx.Err() == context.DeadlineExceeded && ctx.Err() == nil {
 			tools.ReportToolEffect(ctx, storage.TaskOperationUnknown, tools.EffectEvidence{Summary: "命令执行超时，外部效果无法完全确认"})
 			return shellTimeoutResult(result, timeout), nil
 		}
-		if err != nil && errors.Is(runCtx.Err(), context.Canceled) {
-			return result, context.Canceled
+		if err != nil && ctx.Err() != nil {
+			// 仅外层 Run 上下文取消时才向守卫返回 ctx.Err()，由上层按真实用户停止处理。
+			return result, ctx.Err()
+		}
+		if err != nil && runCtx.Err() == context.Canceled {
+			tools.ReportToolEffect(ctx, storage.TaskOperationUnknown, tools.EffectEvidence{Summary: "命令被局部中断，外部效果无法完全确认"})
+			return result + "\n（命令被局部中断终止，外层任务未取消。外部效果可能未完全确认，请先核对现场再决定是否重试。）", nil
 		}
 		// 非零退出不作为 error 返回：退出码写入输出文本，让模型看到失败并自行调整，
 		// 避免一次命令失败中断整个 Agent 运行（ADK 会把工具 error 当作运行错误）。
@@ -166,7 +183,7 @@ func NewShellExecWithRecorder(workspace string, recorder ShellValidationRecorder
 				}
 				result += fmt.Sprintf("\n（命令退出码非零：%v）", err)
 			}
-			result += "\n（不要原样重试。请先检查命令、参数、工作目录和可用解释器，再修改执行方案；若失败已证明未执行且无需重试，可按 TaskComplete 契约显式接受失败。）"
+			result += "\n（不要原样重复失败命令。请先检查命令、参数、工作目录和可用解释器，再调整执行方案；同一命令后续执行成功会自动结算此前的失败记录。普通命令失败不要求逐个手动裁决，但在连续失败未解决前不要重复提交 TaskComplete。）"
 		}
 		if result == "" {
 			result = "（无输出）"

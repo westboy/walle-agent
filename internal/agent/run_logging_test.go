@@ -76,7 +76,7 @@ func TestRunDiagnosticsDistinguishEinoAndStreamFailures(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if run.FailureCode != "internal" || run.FailurePhase != "run_error" {
+			if run.FailureCode != "internal" || run.FailurePhase != tc.at {
 				t.Fatalf("failure classification: %s %s", run.FailureCode, run.FailurePhase)
 			}
 			parts, err := h.engine.msgRepo.ListParts(ctx, reply.ID)
@@ -141,7 +141,7 @@ func TestRunDiagnosticsClassifyOperationEvidenceWithRootCause(t *testing.T) {
 	r := e.newRunLog("run-evidence", "conversation", "message", "chat", RunOptions{}, time.Now())
 	cause := diagnosticCodedError(5)
 	err := tools.NewOperationEvidenceError(tools.OperationEvidenceRegister, "operation-1", cause)
-	r.finish("run.failed", "operation_evidence", "adk.event", RunResult{
+	r.finish("run.failed", "adk.event", "adk.event", RunResult{
 		StopReason: storage.RunStopTemporaryFailure, FailureCode: storage.RunFailureOperationEvidence,
 	}, err)
 	rows := logs.FilterMessage("run.failed").All()
@@ -149,7 +149,7 @@ func TestRunDiagnosticsClassifyOperationEvidenceWithRootCause(t *testing.T) {
 		t.Fatalf("operation evidence diagnostics = %+v", logs.All())
 	}
 	fields := rows[0].ContextMap()
-	if fields["failure_code"] != "operation_evidence" || fields["cause_kind"] != "operation_evidence" || fields["stack"] == nil ||
+	if fields["failure_code"] != "operation_evidence" || fields["code"] != "operation_evidence" || fields["failure_phase"] != "adk.event" || fields["cause_kind"] != "operation_evidence" || fields["stack"] == nil ||
 		fields["operation_stage"] != tools.OperationEvidenceRegister || fields["operation_id"] != "operation-1" ||
 		fields["sqlite_code"] != int64(5) || fields["sqlite_kind"] != "sqlite_busy" || fields["root_cause_kind"] != "database_error" {
 		t.Fatalf("fields = %v", fields)
@@ -164,7 +164,7 @@ func TestRunDiagnosticsIncludeTaskConflictRevisions(t *testing.T) {
 	e := NewEngine(EngineDeps{Logger: zap.New(core)})
 	r := e.newRunLog("run-conflict", "conversation", "message", "chat", RunOptions{}, time.Now())
 	err := &storage.TaskConflictError{ExpectedRevision: 214, ActualRevision: 210}
-	r.finish("run.failed", "operation_evidence", "adk.event", RunResult{
+	r.finish("run.failed", "adk.event", "adk.event", RunResult{
 		StopReason: storage.RunStopTemporaryFailure, FailureCode: storage.RunFailureOperationEvidence,
 	}, tools.NewOperationEvidenceError(tools.OperationEvidenceRegister, "", err))
 	fields := logs.FilterMessage("run.failed").All()[0].ContextMap()
@@ -182,12 +182,12 @@ func TestRestrictedRunLogsRedactedDetailsEvenAtDebug(t *testing.T) {
 	r := e.newRunLog("run-private", "private-conv", "private-message", "chat", RunOptions{fullAccess: &fullAccessExecution{}}, time.Now())
 	r.detail.Error("tool.finished", zap.String("tool", "private-name"))
 	cause := errors.New(`upstream failed sk-123456789abcdef C:\Users\alice\secret.txt frontend/src/private.go`)
-	r.finish("run.failed", "run_error", "adk.event", RunResult{FailureCode: storage.RunFailureInternal}, cause)
+	r.finish("run.failed", "adk.event", "adk.event", RunResult{FailureCode: storage.RunFailureInternal}, cause)
 	if logs.Len() != 1 || len(r.callbacks()) != 0 {
 		t.Fatal("unexpected component details")
 	}
 	fields := logs.All()[0].ContextMap()
-	if fields["run_id"] != "run-private" || fields["observed_at"] != "adk.event" || fields["cause_kind"] != "unknown" || fields["root_cause_kind"] != "unknown" {
+	if fields["run_id"] != "run-private" || fields["observed_at"] != "adk.event" || fields["failure_phase"] != "adk.event" || fields["cause_kind"] != "unknown" || fields["root_cause_kind"] != "unknown" {
 		t.Fatal(fields)
 	}
 	if fields["error"] == nil || fields["error_chain"] == nil || fields["stack"] == nil || fields["stack_kind"] != "observer" {

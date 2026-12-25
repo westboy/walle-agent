@@ -367,7 +367,7 @@ func TestFileWritePathErrorsAreRejected(t *testing.T) {
 	}
 }
 
-func TestFileWriteEvidenceFailureKeepsEvidenceError(t *testing.T) {
+func TestFileWriteRunFilesRecordFailureDegradesAfterSuccess(t *testing.T) {
 	ws := setupWorkspace(t)
 	if err := os.WriteFile(filepath.Join(ws, "x"), []byte("a\r\nb\r\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -378,9 +378,10 @@ func TestFileWriteEvidenceFailureKeepsEvidenceError(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := tools.WithRunContext(t.Context(), &tools.RunContext{RunID: "test", Workspace: ws})
-	_, err = writer.InvokableRun(ctx, `{"path":"x","oldText":"a\nb","content":"c\nd"}`)
-	if !errors.Is(err, tools.ErrOperationEvidence) || !errors.Is(err, evidenceErr) {
-		t.Fatalf("evidence failure = %v", err)
+	out, err := writer.InvokableRun(ctx, `{"path":"x","oldText":"a\nb","content":"c\nd"}`)
+	// run_files 只是变更面板展示记录：写入已成功且已报 Succeeded，记录失败只降级为说明文本，不包 operation_evidence（§5.7）。
+	if err != nil || !strings.Contains(out, "变更面板记录暂不可用") {
+		t.Fatalf("run_files record failure must degrade to success notice: out=%q err=%v", out, err)
 	}
 	if got, _ := os.ReadFile(filepath.Join(ws, "x")); string(got) != "c\r\nd\r\n" {
 		t.Fatalf("post-write evidence fixture = %q", got)
@@ -410,7 +411,7 @@ func TestFileWriteOpenFailureRecordsNotStarted(t *testing.T) {
 	if err != nil {
 		t.Fatalf("pre-write open failure escaped the tool boundary: %v", err)
 	}
-	if !strings.Contains(out, "工具调用失败") {
+	if !strings.Contains(out, "工具调用未执行") {
 		t.Fatalf("output = %q", out)
 	}
 	if journal.result.Status != storage.TaskOperationFailed || !journal.result.NotStarted {
@@ -443,7 +444,7 @@ func TestFileWriteReleasesPendingAfterPreWriteFailure(t *testing.T) {
 		Effect: tools.EffectReported, Tool: writer,
 	}}
 	args := `{"path":"blocker/child.txt","content":"after correction"}`
-	if out, err := guard.InvokableRun(ctx, args); err != nil || !strings.Contains(out, "工具调用失败") {
+	if out, err := guard.InvokableRun(ctx, args); err != nil || !strings.Contains(out, "工具调用未执行") {
 		t.Fatalf("first write = %q, %v", out, err)
 	}
 	if recorded != 0 {
@@ -471,7 +472,11 @@ func TestFileWriteEffectErrorRechecksFullAccessScope(t *testing.T) {
 		},
 	})
 	err := fileWriteAfterEffectError(ctx, errors.New("handle closed"))
-	if !errors.Is(err, tools.ErrOperationScope) || errors.Is(err, tools.ErrOperationOutcome) {
+	// 写后效果未确认时撤权：保留 unknown 普通错误供回执审计与现场核对，不谎称未执行、不冒充工作区身份失效或 operation_evidence。
+	if err == nil || !strings.Contains(err.Error(), "完全访问授权校验未通过") ||
+		errors.Is(err, tools.ErrToolRejected) || errors.Is(err, tools.ErrToolNotStarted) ||
+		errors.Is(err, tools.ErrOperationScope) || errors.Is(err, tools.ErrWorkspaceIdentity) ||
+		errors.Is(err, tools.ErrOperationEvidence) || errors.Is(err, tools.ErrOperationOutcome) {
 		t.Fatalf("revocation error = %v", err)
 	}
 }

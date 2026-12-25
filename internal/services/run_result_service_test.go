@@ -315,10 +315,14 @@ func TestRunResultServiceReadsActualShellEvidenceWithoutTrajectory(t *testing.T)
 	invocationCtx, cancelInvocation := context.WithTimeout(ctx, 10*time.Second)
 	defer cancelInvocation()
 	invocation := tools.WithRunContext(invocationCtx, runContext)
-	validationErr := make(chan error, 1)
+	type shellOutcome struct {
+		out string
+		err error
+	}
+	validationResult := make(chan shellOutcome, 1)
 	go func() {
-		_, err := shell.InvokableRun(invocation, `{"command":"echo mismatched > rejected-marker.txt","validationItemId":"success"}`)
-		validationErr <- err
+		out, err := shell.InvokableRun(invocation, `{"command":"echo mismatched > rejected-marker.txt","validationItemId":"success"}`)
+		validationResult <- shellOutcome{out: out, err: err}
 	}()
 	select {
 	case value := <-approvalEvents:
@@ -333,8 +337,9 @@ func TestRunResultServiceReadsActualShellEvidenceWithoutTrajectory(t *testing.T)
 	case <-invocationCtx.Done():
 		t.Fatal("high-risk shell did not request approval")
 	}
-	if err := <-validationErr; err == nil {
-		t.Fatal("shell accepted a different command for the confirmed item")
+	mismatch := <-validationResult
+	if mismatch.err != nil || !strings.Contains(mismatch.out, "本次调用未执行") {
+		t.Fatalf("mismatched validation command must return non-fatal unexecuted feedback, out=%q err=%v", mismatch.out, mismatch.err)
 	}
 	if _, err := shell.InvokableRun(invocation, `{"command":"echo evidence-fixture","validationItemId":"success"}`); err != nil {
 		t.Fatal(err)
@@ -349,8 +354,9 @@ func TestRunResultServiceReadsActualShellEvidenceWithoutTrajectory(t *testing.T)
 		t.Fatalf("cancelled command error = %v", err)
 	}
 	unknownShell := runEvidenceShell(t, workspace, evidenceRecorder{RunResultRepo: resultRepo, finishErr: errors.New("write unavailable")})
-	if _, err := unknownShell.InvokableRun(invocation, `{"command":"echo finished","validationItemId":"unknown"}`); err == nil {
-		t.Fatal("execution should surface failure to persist validation evidence")
+	archiveOut, archiveErr := unknownShell.InvokableRun(invocation, `{"command":"echo finished","validationItemId":"unknown"}`)
+	if archiveErr != nil || !strings.Contains(archiveOut, "验证结果归档暂不可用") || !strings.Contains(archiveOut, "finished") {
+		t.Fatalf("validation archive failure must degrade without losing real output, out=%q err=%v", archiveOut, archiveErr)
 	}
 	for _, name := range []string{"rejected-marker.txt", "cancelled-marker.txt"} {
 		if _, err := os.Stat(filepath.Join(workspace, name)); !os.IsNotExist(err) {

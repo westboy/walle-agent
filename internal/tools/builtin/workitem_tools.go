@@ -44,7 +44,7 @@ type taskOperationCorrectionInput struct {
 type taskCompleteInput struct {
 	Summary                     string                         `json:"summary" jsonschema_description:"明确说明任务已经完成及最终交付结果"`
 	Evidence                    string                         `json:"evidence,omitempty" jsonschema_description:"可核验的完成依据，例如验证结果、文件或产物引用"`
-	SupersededOperationIDs      []string                       `json:"supersededOperationIds,omitempty" jsonschema_description:"仅列出已被后续成功操作替代的失败命令 ID，或已有同工作项同路径后续成功写入的 file_write 写前拒绝 ID。在 evidence 中说明替代和验证依据，不可忽略尚未解决的失败或未知结果"`
+	SupersededOperationIDs      []string                       `json:"supersededOperationIds,omitempty" jsonschema_description:"可选：仅填写工具回执中已经明确提供过 ID 的失败操作（如文件写前拒绝的 rejectedOperationId），且须满足同路径或既有替代契约。普通 Shell 已知失败不单独阻止完成，同命令成功已由系统自动替代，无需重复填写；不要猜测或编造操作 ID"`
 	CorrectedOperations         []taskOperationCorrectionInput `json:"correctedOperations,omitempty" jsonschema_description:"显式关联同一非空工作项下的写前拒绝与更晚的成功写入；适用于纠正到不同目标路径的情况"`
 	AcceptedFailureOperationIDs []string                       `json:"acceptedFailureOperationIds,omitempty" jsonschema_description:"仅列出可证明未执行且不在写冲突范围内的 file_write 写前拒绝 ID；evidence 必须说明放弃本次操作的理由"`
 }
@@ -159,7 +159,7 @@ func NewTaskUpdate(mgr *workitem.Manager) (tool.InvokableTool, error) {
 // NewTaskComplete creates the explicit task completion tool.
 func NewTaskComplete(mgr *workitem.Manager) (tool.InvokableTool, error) {
 	return utils.InferTool("TaskComplete",
-		"当当前会话任务的全部工作项、操作结果和完成条件都已满足时，明确提交任务完成证据。未完成、待核验或仅完成部分步骤时不要调用。",
+		"当当前会话任务的全部工作项、操作结果和完成条件都已满足时，明确提交任务完成证据。未完成、待核验、存在未解除熔断或仅完成部分步骤时不要调用；若因条件未满足被拒绝，先根据返回原因推进工作或向用户说明现状，不要用相同参数反复重试。",
 		func(ctx context.Context, in taskCompleteInput) (string, error) {
 			conversationID, runID, ok := workItemContext(ctx)
 			if !ok {

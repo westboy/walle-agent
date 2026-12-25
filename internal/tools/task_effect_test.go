@@ -59,7 +59,7 @@ func TestTaskOperationJournalGuardsBeforeEffect(t *testing.T) {
 		{name: "persistence-failed", beginErr: beginCause, wantErr: ErrOperationEvidence, wantSteps: "begin"},
 		{name: "nil-operation", nilOperation: true, wantErr: ErrOperationEvidence, wantSteps: "begin"},
 		{name: "existing-effect", beginErr: storage.ErrTaskOperationDuplicate, wantSteps: "begin", wantSuppressed: true},
-		{name: "receipt-persistence-failed", finishErr: errors.New("db unavailable"), wantErr: ErrOperationOutcome, wantSteps: "begin,invoke,finish"},
+		{name: "receipt-persistence-failed", finishErr: errors.New("db unavailable"), wantErr: ErrOperationEvidence, wantSteps: "begin,invoke,finish"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			journal := &effectTestJournal{beginErr: tc.beginErr, nilOperation: tc.nilOperation, finishErr: tc.finishErr}
@@ -76,10 +76,13 @@ func TestTaskOperationJournalGuardsBeforeEffect(t *testing.T) {
 			if !errors.Is(err, tc.wantErr) || strings.Join(journal.steps, ",") != tc.wantSteps {
 				t.Fatalf("outcome = %q, %v, steps %v", out, err, journal.steps)
 			}
-			if tc.beginErr != nil && tc.wantErr == ErrOperationEvidence && !errors.Is(err, tc.beginErr) {
-				t.Fatalf("operation evidence error lost its cause: %v", err)
+			if tc.beginErr != nil && tc.wantErr == ErrOperationEvidence {
+				// §4.1：分类链不穿透内层 cause（避免底层超时/DB 哨兵被外层误分类），诊断链必须能读到根因文本。
+				if errors.Is(err, tc.beginErr) || !strings.Contains(storage.DiagnosticErrorText(err), tc.beginErr.Error()) {
+					t.Fatalf("operation evidence classification/diagnostic separation broken: %v", err)
+				}
 			}
-			if tc.wantSuppressed && !strings.Contains(out, "操作未重复执行") {
+			if tc.wantSuppressed && (!strings.Contains(out, "本次未执行") || !strings.Contains(out, "请勿假定此前操作已成功")) {
 				t.Fatalf("duplicate result = %q", out)
 			}
 			if strings.Contains(journal.input.OperationKey, "private") || journal.input.RunID != "run" || journal.input.ConversationID != "conversation" {
@@ -92,7 +95,7 @@ func TestTaskOperationJournalGuardsBeforeEffect(t *testing.T) {
 	}
 }
 
-func TestJournaledRejectionRequiresTrustedReceipt(t *testing.T) {
+func TestJournaledRejectionWithoutTrustedReceiptIsNonFatalAndNotMarkedNotStarted(t *testing.T) {
 	journal := &effectTestJournal{}
 	testTool, err := utils.InferTool("sample_effect", "test missing rejection receipt", func(context.Context, struct{}) (string, error) {
 		return "", ErrToolRejected
@@ -101,9 +104,12 @@ func TestJournaledRejectionRequiresTrustedReceipt(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := WithRunContext(context.Background(), &RunContext{ConversationID: "conversation", RunID: "run", OperationJournal: journal})
-	_, err = ExecuteGuarded(ctx, Entry{Name: "sample_effect", Identity: "builtin:sample_effect", Effect: EffectReported, Tool: testTool}, `{}`, nil)
-	if !errors.Is(err, ErrOperationEvidence) || errors.Is(err, ErrOperationOutcome) {
-		t.Fatalf("missing receipt error = %v, want ErrOperationEvidence", err)
+	out, err := ExecuteGuarded(ctx, Entry{Name: "sample_effect", Identity: "builtin:sample_effect", Effect: EffectReported, Tool: testTool}, `{}`, nil)
+	if err != nil || !strings.Contains(out, "工具回执待核对") || !strings.Contains(out, "未提供可信的未执行回执") {
+		t.Fatalf("missing receipt result = %q, err = %v, want non-fatal guidance", out, err)
+	}
+	if journal.result.NotStarted || journal.result.Status != storage.TaskOperationUnknown {
+		t.Fatalf("untrusted rejection must not persist not_started=true: %+v", journal.result)
 	}
 }
 
@@ -146,7 +152,7 @@ func TestNotStartedErrorPersistsRetryableReceipt(t *testing.T) {
 		},
 	}
 	out, err := guard.InvokableRun(ctx, `{}`)
-	if err != nil || !strings.Contains(out, "工具调用失败") || !strings.Contains(out, cause.Error()) {
+	if err != nil || !strings.Contains(out, "工具调用未执行") || !strings.Contains(out, cause.Error()) {
 		t.Fatalf("not-started result = %q, %v", out, err)
 	}
 	if journal.result.Status != storage.TaskOperationFailed || !journal.result.NotStarted {
@@ -157,7 +163,7 @@ func TestNotStartedErrorPersistsRetryableReceipt(t *testing.T) {
 	}
 }
 
-func TestFileWriteUnknownErrorStopsRun(t *testing.T) {
+func TestFileWriteOrdinaryUnknownErrorReturnsToModelWithAudit(t *testing.T) {
 	journal := &effectTestJournal{}
 	cause := errors.New("injected write failure")
 	testTool, err := utils.InferTool("file_write", "test unknown file write boundary", func(ctx context.Context, _ struct{}) (string, error) {
@@ -168,9 +174,10 @@ func TestFileWriteUnknownErrorStopsRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := WithRunContext(context.Background(), &RunContext{ConversationID: "conversation", RunID: "run", OperationJournal: journal})
-	_, err = ExecuteGuarded(ctx, Entry{Name: "file_write", Identity: "builtin:file_write", Risk: RiskLow, Effect: EffectReported, Tool: testTool}, `{"path":"x"}`, nil)
-	if !errors.Is(err, ErrOperationOutcome) || !errors.Is(err, cause) {
-		t.Fatalf("unknown write error = %v, want ErrOperationOutcome with cause", err)
+	out, err := ExecuteGuarded(ctx, Entry{Name: "file_write", Identity: "builtin:file_write", Risk: RiskLow, Effect: EffectReported, Tool: testTool}, `{"path":"x"}`, nil)
+	// 非高风险核验的 file_write 普通 unknown 只记审计并交模型核对现场，不包 ErrOperationOutcome 停轮（§5.7）。
+	if err != nil || !strings.Contains(out, "未完全确认") || !strings.Contains(out, cause.Error()) {
+		t.Fatalf("ordinary unknown write result = %q, err = %v, want non-fatal audit notice", out, err)
 	}
 	if journal.result.Status != storage.TaskOperationUnknown || journal.result.NotStarted {
 		t.Fatalf("unknown write receipt = %+v", journal.result)
@@ -197,12 +204,14 @@ func TestFullAccessDoesNotPersistHostTargetPath(t *testing.T) {
 
 func TestFullAccessWriteConflictKeepsOnlySafeRelativeTargetPath(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		path string
-		want string
+		name         string
+		path         string
+		want         string
+		wantConflict string
 	}{
-		{name: "primary workspace", path: "docs/a.md", want: "docs/a.md"},
-		{name: "host absolute", path: filepath.Join(t.TempDir(), "outside.txt"), want: ""},
+		{name: "primary workspace", path: "docs/a.md", want: "docs/a.md", wantConflict: "version-1"},
+		// 宿主绝对路径不允许落 target_path 列；存储约束要求 conflict_version 仅绑定非空相对 target_path，故一并留空且只记 Evidence。
+		{name: "host absolute", path: filepath.Join(t.TempDir(), "outside.txt"), want: "", wantConflict: ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			journal := &effectTestJournal{}
@@ -239,9 +248,16 @@ func TestFullAccessWriteConflictKeepsOnlySafeRelativeTargetPath(t *testing.T) {
 			if err != nil || !strings.Contains(out, "写入未启动") {
 				t.Fatalf("write conflict result = %q, %v", out, err)
 			}
-			if journal.result.TargetPath != tc.want || journal.result.ConflictVersion != "version-1" ||
+			if journal.result.TargetPath != tc.want || journal.result.ConflictVersion != tc.wantConflict ||
 				journal.result.Status != storage.TaskOperationFailed || !journal.result.NotStarted {
 				t.Fatalf("conflict receipt = %+v, want target %q", journal.result, tc.want)
+			}
+			// §4.3/§10.1：evidence JSON 列同样不得持久化宿主绝对路径（不只清空 target_path 列）。
+			if tc.want != "" && !strings.Contains(journal.result.Evidence, tc.want) {
+				t.Fatalf("workspace-relative path missing from evidence JSON: %s", journal.result.Evidence)
+			}
+			if tc.want == "" && (strings.Contains(journal.result.Evidence, "outside.txt") || strings.Contains(journal.result.Evidence, tc.path)) {
+				t.Fatalf("host absolute path leaked into evidence JSON: %s", journal.result.Evidence)
 			}
 		})
 	}
@@ -315,7 +331,7 @@ func TestUnknownEffectOnlyStopsExplicitReviewOperation(t *testing.T) {
 			if tc.wantErr && !errors.Is(err, ErrOperationOutcome) {
 				t.Fatalf("error = %v", err)
 			}
-			if !tc.wantErr && (err != nil || !strings.Contains(out, "工具调用失败") || !strings.Contains(out, "injected I/O failure")) {
+			if !tc.wantErr && (err != nil || !strings.Contains(out, "未完全确认") || !strings.Contains(out, "injected I/O failure")) {
 				t.Fatalf("out = %q, err = %v", out, err)
 			}
 			if journal.input.ReviewRequired != tc.wantErr {
@@ -346,8 +362,15 @@ func (e diagnosticCodedError) Code() int     { return int(e) }
 func TestOperationEvidenceDiagnosticsPreserveStageCodeAndCause(t *testing.T) {
 	cause := diagnosticCodedError(5)
 	err := NewOperationEvidenceError(OperationEvidenceRegister, "operation-1", cause)
-	if !errors.Is(err, ErrOperationEvidence) || !errors.Is(err, cause) {
-		t.Fatalf("operation evidence chain was lost: %v", err)
+	if !errors.Is(err, ErrOperationEvidence) {
+		t.Fatalf("operation evidence sentinel was lost: %v", err)
+	}
+	if errors.Is(err, cause) {
+		t.Fatalf("operation evidence classification chain must not unwrap to inner cause: %v", err)
+	}
+	var causeCarrier interface{ DiagnosticCause() error }
+	if !errors.As(err, &causeCarrier) || !errors.Is(causeCarrier.DiagnosticCause(), cause) {
+		t.Fatalf("operation evidence diagnostic cause chain was lost: %v", err)
 	}
 	if strings.Contains(err.Error(), "database is locked") {
 		t.Fatalf("public error leaked storage text: %v", err)
@@ -471,7 +494,7 @@ func TestDocumentRenderWriteConflictReturnsFixedGuidance(t *testing.T) {
 	}
 }
 
-func TestOpaqueNotStartedRequiresTrustedReceipt(t *testing.T) {
+func TestOpaqueNotStartedWithoutReceiptReturnsModelResultAndUnknownAudit(t *testing.T) {
 	journal := &effectTestJournal{}
 	implementation, err := utils.InferTool("opaque", "opaque missing receipt fixture", func(context.Context, struct{}) (string, error) {
 		return "", ErrToolNotStarted
@@ -481,8 +504,13 @@ func TestOpaqueNotStartedRequiresTrustedReceipt(t *testing.T) {
 	}
 	ctx := WithRunContext(context.Background(), &RunContext{ConversationID: "c", RunID: "r", OperationJournal: journal})
 	guard := &GuardedTool{Entry: Entry{Name: "opaque", Tool: implementation, Effect: EffectOpaque}}
-	if _, err := guard.InvokableRun(ctx, `{}`); !errors.Is(err, ErrOperationEvidence) {
-		t.Fatalf("missing not-started receipt error = %v", err)
+	out, err := guard.InvokableRun(ctx, `{}`)
+	if err != nil || !strings.Contains(out, "工具调用未执行") {
+		t.Fatalf("opaque not-started result = %q, err = %v, want non-fatal model feedback", out, err)
+	}
+	// EffectOpaque 未提供可信未启动回执时账本如实保留 unknown 审计，既不伪造 not_started=true，也不包 operation_evidence 停轮。
+	if journal.result.Status != storage.TaskOperationUnknown || journal.result.NotStarted {
+		t.Fatalf("opaque untrusted not-started receipt = %+v, want unknown audit", journal.result)
 	}
 }
 
@@ -498,10 +526,48 @@ func TestOpaqueNotStartedReturnsModelResultWithTrustedReceipt(t *testing.T) {
 	ctx := WithRunContext(context.Background(), &RunContext{ConversationID: "c", RunID: "r", OperationJournal: journal})
 	guard := &GuardedTool{Entry: Entry{Name: "opaque", Tool: implementation, Effect: EffectOpaque}}
 	out, err := guard.InvokableRun(ctx, `{}`)
-	if err != nil || !strings.Contains(out, "工具调用失败") || !strings.Contains(out, "process missing") {
+	if err != nil || !strings.Contains(out, "工具调用未执行") || !strings.Contains(out, "process missing") {
 		t.Fatalf("opaque not-started result = %q, %v", out, err)
 	}
 	if journal.result.Status != storage.TaskOperationFailed || !journal.result.NotStarted {
 		t.Fatalf("opaque not-started receipt = %+v", journal.result)
+	}
+}
+
+func TestTaskOperationAdmissionRejectionDoesNotBecomeEvidenceFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		beginErr error
+		want     string
+	}{
+		{name: "needs review", beginErr: fmt.Errorf("wrapped: %w", storage.ErrTaskNeedsReview), want: "待核验的高风险未知结果"},
+		{name: "task conflict", beginErr: storage.ErrTaskConflict, want: "任务状态或执行归属已变化"},
+		{name: "write conflict", beginErr: storage.ErrTaskWriteConflict, want: "目标文件在本轮写入后已变化"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			journal := &effectTestJournal{beginErr: tc.beginErr}
+			invoked := false
+			implementation, err := utils.InferTool("file_write", "task admission rejection fixture", func(context.Context, struct {
+				Path    string `json:"path"`
+				Content string `json:"content"`
+			}) (string, error) {
+				invoked = true
+				return "unexpected execution", nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			rc := &RunContext{ConversationID: "conversation", RunID: "run", OperationJournal: journal}
+			ctx := WithRunContext(context.Background(), rc)
+			out, executed, err := invokeJournaledTool(ctx, rc,
+				Entry{Name: "file_write", Identity: "builtin:file_write", Effect: EffectReported, Tool: implementation},
+				`{"path":"a.txt","content":"next"}`, nil)
+			if err != nil || executed || invoked || !strings.Contains(out, tc.want) || strings.Join(journal.steps, ",") != "begin" {
+				t.Fatalf("admission rejection = %q, executed=%v, invoked=%v, err=%v, steps=%v", out, executed, invoked, err, journal.steps)
+			}
+			if errors.Is(err, ErrOperationEvidence) || errors.Is(err, ErrOperationOutcome) {
+				t.Fatalf("domain admission rejection became a fatal evidence error: %v", err)
+			}
+		})
 	}
 }

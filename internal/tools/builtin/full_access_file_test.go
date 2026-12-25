@@ -108,7 +108,7 @@ func TestFullAccessAuthorizesExplicitExternalFileOperations(t *testing.T) {
 		return string(data)
 	}
 	readArgs := args(map[string]string{"path": input})
-	if out, err := byName["file_read"].InvokableRun(tools.WithRunContext(context.Background(), rc), readArgs); err != nil || !strings.Contains(out, "工具调用失败") {
+	if out, err := byName["file_read"].InvokableRun(tools.WithRunContext(context.Background(), rc), readArgs); err != nil || !strings.Contains(out, "已拒绝") || strings.Contains(out, "outside-marker") {
 		t.Fatalf("ordinary read reached project-external data: %q, %v", out, err)
 	}
 	rc.FullAccess = grant
@@ -149,7 +149,7 @@ func TestFullAccessAuthorizesExplicitExternalFileOperations(t *testing.T) {
 			t.Fatalf("external read entered task evidence: %+v", observed)
 		}
 	}
-	if out, err := byName["file_read"].InvokableRun(ctx, args(map[string]string{"path": filepath.Join("..", "external", "input.txt")})); err != nil || !strings.Contains(out, "工具调用失败") {
+	if out, err := byName["file_read"].InvokableRun(ctx, args(map[string]string{"path": filepath.Join("..", "external", "input.txt")})); err != nil || !strings.Contains(out, "已拒绝") || strings.Contains(out, "outside-marker") {
 		t.Fatalf("relative external read should require an explicit absolute path: %q, %v", out, err)
 	}
 	output := filepath.Join(external, "new", "output.txt")
@@ -163,7 +163,7 @@ func TestFullAccessAuthorizesExplicitExternalFileOperations(t *testing.T) {
 	if err := os.WriteFile(inside, []byte("external"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := byName["file_write"].InvokableRun(ctx, args(map[string]string{"path": "inside.txt", "content": "overwrite"})); err != nil || !strings.Contains(out, "工具调用失败") {
+	if out, err := byName["file_write"].InvokableRun(ctx, args(map[string]string{"path": "inside.txt", "content": "overwrite"})); err != nil || !strings.Contains(out, "已拒绝") || !strings.Contains(out, "已变化") {
 		t.Fatalf("full access primary conflict = %q, %v", out, err)
 	}
 	if got, err := os.ReadFile(inside); err != nil || string(got) != "external" {

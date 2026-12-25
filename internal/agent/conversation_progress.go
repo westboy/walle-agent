@@ -35,6 +35,9 @@ type progressText struct {
 	full      string
 	sealed    bool
 	degraded  bool
+	// noTerminalTail 标记数据库位置与内存 committed 已发生确定性冲突（ErrProgressConflict/ErrNotFound）。
+	// 这类尾片若送入 RunRepo.Finish 的 ProgressTail 会确定性回滚整个 Run 终态，故跳过补写、仅保留正文于消息正文链路。
+	noTerminalTail bool
 }
 
 type progressThinking struct {
@@ -95,23 +98,18 @@ func newConversationProgressWithIdentities(repo *storage.MessageRepo, identities
 }
 
 func (p *conversationProgress) failure() error {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.err
+	// 展示进度永不产生终止 Run 的致命错误（§5.8）；保留方法兼容既有调用点。
+	return nil
 }
 
 func (p *conversationProgress) recordErrorLocked(err error) error {
-	return p.recordFatalLocked(err, true)
+	p.recordDisplayFailureLocked(err)
+	return nil
 }
 
-func (p *conversationProgress) recordFatalLocked(err error, cancel bool) error {
-	if p.err == nil {
-		p.err = fmt.Errorf("%w: %w", tools.ErrConversationProgress, err)
-		if cancel {
-			p.stop(p.err)
-		}
-	}
-	return p.err
+func (p *conversationProgress) recordFatalLocked(err error, _ bool) error {
+	p.recordDisplayFailureLocked(err)
+	return nil
 }
 
 func (p *conversationProgress) recordDisplayFailureLocked(err error) {
@@ -137,7 +135,7 @@ func structuralProgressError(err error) bool {
 }
 
 func (p *conversationProgress) announce(commit *storage.ProgressCommit, callID string) {
-	if commit != nil && commit.Revision > 0 {
+	if p.notify != nil && commit != nil && commit.Revision > 0 {
 		p.notify(events.ConversationProgressChangedPayload{Revision: commit.Revision, PartID: commit.PartID, CallID: callID})
 	}
 }
@@ -182,7 +180,7 @@ func (p *conversationProgress) scheduleThinkingLocked() {
 	p.thinkingTimer = time.AfterFunc(progressFlushDelay, func() {
 		p.mu.Lock()
 		defer p.mu.Unlock()
-		if p.closed || p.err != nil || gen != p.thinkingGen {
+		if p.closed || gen != p.thinkingGen {
 			return
 		}
 		p.thinkingTimer = nil
@@ -197,18 +195,18 @@ func (p *conversationProgress) scheduleThinkingLocked() {
 func (p *conversationProgress) thinking(modelID, text string) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.err != nil {
-		return p.err
+	if p.closed {
+		return nil
 	}
 	if modelID == "" {
-		return p.recordErrorLocked(errors.New("missing assistant model output identity"))
+		return p.recordDisplayFailureLockedRetNil(errors.New("missing assistant model output identity"))
 	}
+	turn, _ := p.ensureThinkingTurnLocked(modelID)
 	if !utf8.ValidString(text) {
-		return p.recordErrorLocked(errors.New("invalid assistant thinking encoding"))
-	}
-	turn, err := p.ensureThinkingTurnLocked(modelID)
-	if err != nil {
-		return err
+		// 非 UTF-8 增量只跳过持久化，不中断模型输出；仍记录到内存视图以便终态参考。
+		turn.degraded = true
+		p.recordDisplayFailureLocked(errors.New("invalid assistant thinking encoding"))
+		text = strings.ToValidUTF8(text, "")
 	}
 	if turn.sealed {
 		return nil
@@ -224,9 +222,20 @@ func (p *conversationProgress) thinking(modelID, text string) error {
 	return nil
 }
 
+func (p *conversationProgress) recordDisplayFailureLockedRetNil(err error) error {
+	p.recordDisplayFailureLocked(err)
+	return nil
+}
+
 func (p *conversationProgress) flushThinkingLocked(turn *progressThinking, seal bool) error {
 	p.stopThinkingTimerLocked()
-	if turn.sealed || turn.degraded {
+	if turn.sealed {
+		return nil
+	}
+	if turn.degraded {
+		if seal {
+			turn.sealed = true
+		}
 		return nil
 	}
 	text := turn.displayed.String()
@@ -237,10 +246,11 @@ func (p *conversationProgress) flushThinkingLocked(turn *progressThinking, seal 
 		PartID: turn.id, Text: text[turn.offset:], Offset: turn.offset, Seal: seal,
 	})
 	if err != nil {
-		if structuralProgressError(err) {
-			return p.recordErrorLocked(err)
-		}
+		// 思考展示写失败（含冲突、超时、取消）一律降级：不停止本轮、不取消 modelCtx。
 		turn.degraded = true
+		if seal {
+			turn.sealed = true
+		}
 		p.recordDisplayFailureLocked(err)
 		return nil
 	}
@@ -290,7 +300,7 @@ func (p *conversationProgress) scheduleLocked() {
 	p.timer = time.AfterFunc(progressFlushDelay, func() {
 		p.mu.Lock()
 		defer p.mu.Unlock()
-		if p.closed || p.err != nil || gen != p.timerGen {
+		if p.closed || gen != p.timerGen {
 			return
 		}
 		p.timer = nil
@@ -303,32 +313,29 @@ func (p *conversationProgress) scheduleLocked() {
 func (p *conversationProgress) delta(modelID, text string) (events.DeltaPayload, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.err != nil {
-		return events.DeltaPayload{}, p.err
-	}
 	if modelID == "" {
-		return events.DeltaPayload{}, p.recordErrorLocked(errors.New("missing assistant model output identity"))
-	}
-	if !utf8.ValidString(text) {
-		return events.DeltaPayload{}, p.recordErrorLocked(errors.New("invalid assistant text encoding"))
+		// 缺少模型输出标识仅降级展示，仍把正文实时推给前端且返回 nil 错误，不打断模型流。
+		p.recordDisplayFailureLocked(errors.New("missing assistant model output identity"))
+		return events.DeltaPayload{Text: text}, nil
 	}
 	turn := p.turn(modelID)
+	if !utf8.ValidString(text) {
+		text = strings.ToValidUTF8(text, "")
+		turn.degraded = true
+		p.recordDisplayFailureLocked(errors.New("invalid assistant text encoding"))
+	}
 	payload := events.DeltaPayload{Text: text, SegmentID: turn.id, Offset: int(turn.offset)}
 	turn.offset += int64(len(text))
 	if turn.sealed {
 		return payload, nil
 	}
-	if err := p.switchTextLocked(turn); err != nil {
-		return events.DeltaPayload{}, err
-	}
+	_ = p.switchTextLocked(turn)
 	turn.displayed.WriteString(text)
 	if turn.degraded {
 		return payload, nil
 	}
 	if int64(turn.displayed.Len())-turn.committed >= progressFlushBytes {
-		if err := p.flushLocked(turn, turn.displayed.String(), false); err != nil {
-			return events.DeltaPayload{}, err
-		}
+		_ = p.flushLocked(turn, turn.displayed.String(), false)
 	} else {
 		p.scheduleLocked()
 	}
@@ -367,10 +374,9 @@ func (p *conversationProgress) flushLocked(turn *progressText, text string, seal
 		PartID: turn.id, Text: text[turn.committed:], Offset: turn.committed, Seal: seal,
 	})
 	if err != nil {
-		if seal || structuralProgressError(err) {
-			return p.recordErrorLocked(err)
-		}
+		// 任何展示正文持久化失败（含 seal 阶段、偏移冲突、存储未找到）都只降级；保留未提交尾部长度供终态兜底。
 		turn.degraded = true
+		p.noteProgressTailSafetyLocked(turn, err)
 		p.recordDisplayFailureLocked(err)
 		return nil
 	}
@@ -395,26 +401,29 @@ func (p *conversationProgress) AfterModelRewriteState(ctx context.Context, state
 func (p *conversationProgress) completeAssistant(ctx context.Context, message *schema.Message) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.err != nil {
-		return p.err
-	}
 	if err := ctx.Err(); err != nil {
+		// 仅外层真实取消直接交回 ADK 收尾；不由展示层制造取消。
 		return err
+	}
+	if message == nil {
+		return nil
 	}
 	adk.EnsureMessageID(message)
 	segmentID := runSegmentFromContext(ctx)
 	upstreamModelID := adk.GetMessageID(message)
 	modelID := p.identities.outputID(segmentID, upstreamModelID)
 	turn := p.turn(modelID)
-	if turn.sealed || !utf8.ValidString(message.Content) || !strings.HasPrefix(message.Content, turn.displayed.String()) {
-		return p.recordErrorLocked(errors.New("inconsistent assistant model output"))
+	if turn.sealed {
+		// 同一段重复封闭只保留已有终态字段，不报错也不重复登记批次。
+		return nil
 	}
-	if err := p.switchTextLocked(turn); err != nil {
-		return err
+	if !utf8.ValidString(message.Content) || !strings.HasPrefix(message.Content, turn.displayed.String()) {
+		// 流式增量与聚合结果不一致时，以聚合后的完整正文为准并标记展示降级，绝不阻断工具执行。
+		turn.degraded = true
+		p.recordDisplayFailureLocked(errors.New("inconsistent assistant model output"))
 	}
-	if err := p.completeThinkingLocked(modelID, message.ReasoningContent); err != nil {
-		return err
-	}
+	_ = p.switchTextLocked(turn)
+	_ = p.completeThinkingLocked(modelID, message.ReasoningContent)
 	p.stopTimerLocked()
 	turn.sealed = true
 	turn.full = message.Content
@@ -432,18 +441,20 @@ func (p *conversationProgress) completeAssistant(ctx context.Context, message *s
 		name := tool.Function.Name
 		uniqueID := identity.Valid
 		allowed := p.allowed[name]
-		valid := uniqueID && allowed && json.Valid([]byte(tool.Function.Arguments))
+		validArgs := json.Valid([]byte(tool.Function.Arguments))
+		valid := uniqueID && allowed && validArgs
 		safeName := progressToolLabel(name, allowed)
 		call := &requestedProgressCall{name: name, batchID: batch.BatchID, id: identity.ID, valid: valid}
 		if uniqueID {
 			call.index = i + 1
 		}
 		entry := storage.ProgressCallInput{ID: identity.ID, UpstreamID: tool.ID, Name: safeName}
-		if !uniqueID || allowed && !json.Valid([]byte(tool.Function.Arguments)) {
+		switch {
+		case !uniqueID || allowed && !validArgs:
 			entry.State, entry.Reason = storage.ProgressCallNotExecuted, storage.ProgressReasonInvalidRequest
-		} else if !allowed && p.availability.classify(name) != "" {
+		case !allowed && p.availability != nil && p.availability.classify(name) != "":
 			entry.State, entry.Reason = storage.ProgressCallNotExecuted, storage.ProgressReasonUnavailable
-		} else if !allowed {
+		case !allowed:
 			entry.State, entry.Reason = storage.ProgressCallNotExecuted, storage.ProgressReasonInvalidRequest
 		}
 		if uniqueID {
@@ -453,14 +464,18 @@ func (p *conversationProgress) completeAssistant(ctx context.Context, message *s
 	}
 	commit, err := p.repo.RegisterProgressBatch(p.finish, p.owner, input)
 	if err != nil {
-		return p.recordErrorLocked(err)
+		// 批次展示落库失败只降级展示；保留 p.final/turn.full 供 terminalTail 在终态事务补写完整正文，
+		// 同时内存批次/调用映射照常交给 BindCall，工具执行绝不受阻（§5.8）。
+		p.noteProgressTailSafetyLocked(turn, err)
+		p.recordDisplayFailureLocked(err)
+	} else {
+		turn.committed = int64(len(message.Content))
+		turn.full = ""
+		p.final = nil
+		p.announce(commit, "")
 	}
-	turn.committed = int64(len(message.Content))
-	turn.full = ""
-	p.final = nil
 	p.calls = calls
 	p.batchSize = len(message.ToolCalls)
-	p.announce(commit, "")
 	return nil
 }
 
@@ -493,10 +508,20 @@ func progressToolLabel(name string, allowed bool) string {
 }
 
 func pendingProgressTail(turn *progressText, text string) *storage.ProgressTextInput {
-	if turn == nil || len(text) == 0 || !utf8.ValidString(text) {
+	if turn == nil || turn.noTerminalTail || len(text) == 0 || !utf8.ValidString(text) {
 		return nil
 	}
 	return &storage.ProgressTextInput{PartID: turn.id, Offset: turn.committed, Text: text[turn.committed:], Seal: true}
+}
+
+// noteProgressTailSafetyLocked 标记冲突型展示写入错误，防止终态事务携带确定性失败的 ProgressTail 而反复回滚。
+func (p *conversationProgress) noteProgressTailSafetyLocked(turn *progressText, err error) {
+	if turn == nil {
+		return
+	}
+	if errors.Is(err, storage.ErrProgressConflict) || errors.Is(err, storage.ErrNotFound) {
+		turn.noTerminalTail = true
+	}
 }
 
 func (p *conversationProgress) terminalTail() *storage.ProgressTextInput {
@@ -534,15 +559,19 @@ func (p *conversationProgress) commitSegment() error {
 		turn, text = p.active, p.active.displayed.String()
 		tail = pendingProgressTail(turn, text)
 	}
-	if tail != nil {
+	if tail != nil && !turn.noTerminalTail {
 		commit, err := p.repo.AppendProgressText(p.finish, p.owner, *tail)
 		if err != nil {
-			return p.recordErrorLocked(err)
+			// 段尾正文展示提交失败只降级，不阻断段间安全推进（§5.8、§5.7 段级重入规则）。
+			turn.degraded = true
+			p.noteProgressTailSafetyLocked(turn, err)
+			p.recordDisplayFailureLocked(err)
+		} else {
+			turn.committed = int64(len(text))
+			turn.sealed = true
+			turn.degraded = false
+			p.announce(commit, "")
 		}
-		turn.committed = int64(len(text))
-		turn.sealed = true
-		turn.degraded = false
-		p.announce(commit, "")
 	}
 	p.final = nil
 	p.active = nil
@@ -554,12 +583,13 @@ func (p *conversationProgress) commitSegment() error {
 func (p *conversationProgress) BindCall(upstreamID, toolName string) (tools.ProgressCallIdentity, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.err != nil {
-		return tools.ProgressCallIdentity{}, p.err
-	}
 	call := p.calls[upstreamID]
-	if call == nil || call.name != toolName || call.bound || !call.valid || p.closed {
+	if call == nil || call.name != toolName || call.bound || p.closed {
+		// 仅用于区分“模型参数 JSON 非法”与“批次归属未核实”：均不执行当前单次调用，但由守卫交回模型而不杀批次。
 		return tools.ProgressCallIdentity{}, tools.ErrProgressCallUnavailable
+	}
+	if !call.valid {
+		return tools.ProgressCallIdentity{}, fmt.Errorf("%w: 参数 JSON 无效或工具不在本轮白名单", tools.ErrToolInput)
 	}
 	call.bound = true
 	return tools.ProgressCallIdentity{BatchID: call.batchID, CallID: call.id}, nil
@@ -569,24 +599,13 @@ func (p *conversationProgress) UpdateCall(input storage.ProgressCallUpdate) erro
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.closed {
-		return tools.ErrProgressCallUnavailable
-	}
-	if p.err != nil && !delayedProgressCallState(input.State) {
-		return p.err
+		return nil
 	}
 	commit, err := p.repo.UpdateProgressCall(p.finish, p.owner, input)
 	if err != nil {
-		if p.err != nil {
-			return p.err
-		}
-		if delayedProgressCallState(input.State) {
-			if structuralProgressError(err) {
-				return p.recordFatalLocked(err, false)
-			}
-			p.recordDisplayFailureLocked(err)
-			return fmt.Errorf("%w: %w", tools.ErrProgressDisplay, err)
-		}
-		return p.recordErrorLocked(err)
+		// 展示回执写失败（含进度冲突、终态后迟到回写）一律降级返回 nil，不冒充业务执行失败或取消原因。
+		p.recordDisplayFailureLocked(err)
+		return nil
 	}
 	p.announce(commit, input.CallID)
 	return nil

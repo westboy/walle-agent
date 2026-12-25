@@ -85,7 +85,7 @@ func (m *failingSubagentModel) Stream(context.Context, []*schema.Message, ...mod
 	return nil, errors.New("child model failed")
 }
 
-func TestTaskToolPropagatesChildRunFailure(t *testing.T) {
+func TestTaskToolReturnsChildFailureSummaryWithoutAbortingParent(t *testing.T) {
 	t.Setenv("WALLE_DATA_DIR", t.TempDir())
 	db, err := storage.Open()
 	if err != nil {
@@ -125,8 +125,9 @@ func TestTaskToolPropagatesChildRunFailure(t *testing.T) {
 		ConversationID: parent.ID, RunID: "parent-run", MessageID: "parent-message",
 		Workspace: t.TempDir(), WorkspaceBound: true, PermissionMode: tools.PermAuto,
 	})
-	if _, err := taskTool.InvokableRun(ctx, `{"brief":"fail child"}`); err == nil || !strings.Contains(err.Error(), "child model failed") {
-		t.Fatalf("child failure was not propagated: %v", err)
+	out, err := taskTool.InvokableRun(ctx, `{"brief":"fail child"}`)
+	if err != nil || !strings.Contains(out, "子任务未正常完成") {
+		t.Fatalf("child failure must return non-fatal summary text to parent model, out=%q err=%v", out, err)
 	}
 }
 
@@ -235,7 +236,7 @@ func TestSubagentDisplayDegradationDoesNotFailParentTask(t *testing.T) {
 	}
 }
 
-func TestSubagentBatchProgressFailurePropagatesToParentTask(t *testing.T) {
+func TestSubagentBatchProgressFailureDegradesAndCompletesChildRun(t *testing.T) {
 	bus, db := newTestEnv(t)
 	convRepo := storage.NewConversationRepo(db)
 	msgRepo := storage.NewMessageRepo(db)
@@ -286,17 +287,17 @@ func TestSubagentBatchProgressFailurePropagatesToParentTask(t *testing.T) {
 	}
 	ctx := tools.WithRunContext(t.Context(), &tools.RunContext{ConversationID: parent.ID, RunID: "parent-run", MessageID: "parent-message",
 		Workspace: t.TempDir(), WorkspaceBound: true, PermissionMode: tools.PermAuto})
-	_, err = taskTool.InvokableRun(ctx, `{"brief":"验证子任务批次失败传播"}`)
-	if err == nil || !errors.Is(err, tools.ErrConversationProgress) || invocations.Load() != 0 {
-		t.Fatalf("child batch failure was swallowed or dispatched: err=%v calls=%d", err, invocations.Load())
+	out, err := taskTool.InvokableRun(ctx, `{"brief":"验证子任务批次失败降级"}`)
+	if err != nil || strings.TrimSpace(out) == "" || invocations.Load() != 1 {
+		t.Fatalf("child batch display failure must degrade without blocking dispatch: out=%q err=%v calls=%d", out, err, invocations.Load())
 	}
 	var childID string
 	if err := db.SQL.QueryRowContext(t.Context(), `SELECT id FROM conversations WHERE archived = 1 ORDER BY created_at LIMIT 1`).Scan(&childID); err != nil {
 		t.Fatal(err)
 	}
 	runs, err := runRepo.ListByConversation(t.Context(), childID)
-	if err != nil || len(runs) != 1 || runs[0].Status != storage.RunFailed {
-		t.Fatalf("child fatal progress run = %+v, err=%v", runs, err)
+	if err != nil || len(runs) != 1 || runs[0].Status != storage.RunDone {
+		t.Fatalf("child run must complete done despite tool_batch display failure: %+v, err=%v", runs, err)
 	}
 }
 

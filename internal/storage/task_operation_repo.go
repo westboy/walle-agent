@@ -40,6 +40,15 @@ func TaskOperationRequiresReview(operation TaskOperation) bool {
 // ErrTaskOperationDuplicate prevents an equivalent operation from executing twice.
 var ErrTaskOperationDuplicate = errors.New("等价操作已有记录，请核对其结果或取得明确重做授权")
 
+// ErrTaskOperationInFlight 表示同键最新操作仍处于 pending 在途状态；保留 ErrTaskOperationDuplicate 归类以便旧调用方判重。
+var ErrTaskOperationInFlight = fmt.Errorf("%w: 相同操作正在执行中", ErrTaskOperationDuplicate)
+
+// ErrTaskInvalidInput 表示操作账本输入字段本身不合法（长度、格式或不存在的目标工作项），与任务状态冲突分离。
+var ErrTaskInvalidInput = errors.New("操作登记参数校验未通过")
+
+// ErrTaskRetryInvalid 表示未消费的写冲突授权在版本、路径、键或工作区前提上已不再匹配本次调用，不冒用任务待核验。
+var ErrTaskRetryInvalid = errors.New("重试授权前提已变化或授权已失效")
+
 // ErrTaskWriteConflict blocks only the conflicted target. Safe managed edits may rebase
 // against the current file, while overwrites and appends still require an explicit decision.
 var ErrTaskWriteConflict = fmt.Errorf("%w: 目标文件存在未解决的写冲突", ErrTaskNeedsReview)
@@ -180,7 +189,7 @@ func (r *WorkItemRepo) BeginOperation(ctx context.Context, input TaskOperationIn
 		!validTaskEvidence(input.ToolIdentity, 256) || !validTaskEvidence(input.ToolVersion, 128) || !validTaskEvidence(input.Scope, 600) ||
 		input.AttemptID != "" && !validTaskEvidence(input.AttemptID, 128) ||
 		input.LegacyOperationKey != "" && !validTaskEvidence(input.LegacyOperationKey, 200) || input.KeyVersion < 0 {
-		return nil, ErrTaskConflict
+		return nil, ErrTaskInvalidInput
 	}
 	if input.AttemptID == "" {
 		input.AttemptID = uuid.NewString()
@@ -192,6 +201,9 @@ func (r *WorkItemRepo) BeginOperation(ctx context.Context, input TaskOperationIn
 	defer tx.Rollback()
 	run, err := getRunIn(ctx, tx, input.ConversationID, input.RunID)
 	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return nil, fmt.Errorf("%w: 运行记录不存在或会话归属已变化", ErrTaskConflict)
+		}
 		return nil, err
 	}
 	if run.Source == RunSourcePlanGeneration {
@@ -199,6 +211,9 @@ func (r *WorkItemRepo) BeginOperation(ctx context.Context, input TaskOperationIn
 	}
 	task, err := ensureActiveTask(ctx, tx, run)
 	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return nil, fmt.Errorf("%w: 任务归属已变化或已被新的执行接管", ErrTaskConflict)
+		}
 		return nil, err
 	}
 	var blocked bool
@@ -209,11 +224,27 @@ func (r *WorkItemRepo) BeginOperation(ctx context.Context, input TaskOperationIn
 	if blocked {
 		return nil, ErrTaskNeedsReview
 	}
+	// Run 启动后才授权的写冲突重试（非 review_required 且带 conflict_version）在快照 map 未覆盖、调用未显式传 RetryOf 时，
+	// 允许在事务内按同键最新行自动绑定并复核消费；高风险 review_required 授权仍要求显式 RetryOf，禁止隐式消费用户授权。
+	if input.RetryOf == "" {
+		var candidateID string
+		var candidateStatus TaskOperationStatus
+		candidateErr := tx.QueryRowContext(ctx, `SELECT o.id,o.status FROM conversation_task_operations o
+			WHERE o.task_id = ? AND o.operation_key = ? AND o.review_required = 0 AND o.conflict_version <> ''
+			ORDER BY o.rowid DESC LIMIT 1`, task.ID, input.OperationKey).
+			Scan(&candidateID, &candidateStatus)
+		if candidateErr == nil && candidateStatus == TaskOperationRetryAuthorized {
+			input.RetryOf = candidateID
+		} else if candidateErr != nil && !errors.Is(candidateErr, sql.ErrNoRows) {
+			return nil, candidateErr
+		}
+	}
 	var retryVersion string
+	writeConflictRetry := false
 	automaticRebase := false
 	writeConflict := false
 	if input.ToolName == "file_write" {
-		rows, queryErr := tx.QueryContext(ctx, `SELECT o.id,o.target_path,o.conflict_version,o.status,COALESCE(o.work_item_id,'') FROM conversation_task_operations o
+		rows, queryErr := tx.QueryContext(ctx, `SELECT o.id,o.target_path,o.conflict_version,o.status,COALESCE(o.work_item_id,''),o.operation_key,o.tool_identity,o.tool_version,o.review_required FROM conversation_task_operations o
 			WHERE o.task_id=? AND o.conflict_version<>'' AND o.accepted_failure=0 AND o.superseded=0
 			AND (o.id=? OR o.target_path=? OR o.operation_key=?) AND o.status IN ('failed','retry_authorized')
 			AND NOT EXISTS(SELECT 1 FROM conversation_task_operations n WHERE n.retry_of=o.id)`,
@@ -222,12 +253,14 @@ func (r *WorkItemRepo) BeginOperation(ctx context.Context, input TaskOperationIn
 			return nil, queryErr
 		}
 		type conflictReceipt struct {
-			id, path, version, status, workItemID string
+			id, path, version, status, workItemID, operationKey, toolIdentity, toolVersion string
+			reviewRequired                                                                 bool
 		}
 		var conflicts []conflictReceipt
 		for rows.Next() {
 			var conflict conflictReceipt
-			if err := rows.Scan(&conflict.id, &conflict.path, &conflict.version, &conflict.status, &conflict.workItemID); err != nil {
+			if err := rows.Scan(&conflict.id, &conflict.path, &conflict.version, &conflict.status, &conflict.workItemID,
+				&conflict.operationKey, &conflict.toolIdentity, &conflict.toolVersion, &conflict.reviewRequired); err != nil {
 				rows.Close()
 				return nil, err
 			}
@@ -239,19 +272,33 @@ func (r *WorkItemRepo) BeginOperation(ctx context.Context, input TaskOperationIn
 		}
 		rows.Close()
 
-		if input.RetryOf != "" {
-			if len(conflicts) > 0 {
-				if len(conflicts) != 1 {
-					return nil, ErrTaskNeedsReview
+		if input.RetryOf != "" && !input.ReviewRequired {
+			// 只以被授权的 retry_of 目标行为准核对写冲突重试前提；已消费/不存在的授权仍按契约归幂等重复 ErrTaskOperationDuplicate，
+			// 仅未消费授权的前提漂移返回 ErrTaskRetryInvalid，便于上层向模型说明「前提已变」而非谎称「沿用已保存结果」。
+			var retryConflict *conflictReceipt
+			for i := range conflicts {
+				if conflicts[i].id == input.RetryOf {
+					retryConflict = &conflicts[i]
+					break
 				}
-				conflict := conflicts[0]
-				if conflict.id != input.RetryOf || conflict.path == "" || conflict.path != input.TargetPath ||
-					conflict.version == "unverified" || !taskWorkspaceMatches(task, run) {
-					return nil, ErrTaskNeedsReview
-				}
-				retryVersion = conflict.version
 			}
-		} else if len(conflicts) > 0 {
+			if retryConflict == nil {
+				return nil, ErrTaskOperationDuplicate
+			}
+			conflict := *retryConflict
+			keyMatches := conflict.operationKey == input.OperationKey ||
+				(input.LegacyOperationKey != "" && conflict.operationKey == input.LegacyOperationKey)
+			if conflict.status != string(TaskOperationRetryAuthorized) ||
+				conflict.reviewRequired || input.ReviewRequired ||
+				conflict.path == "" || conflict.path != input.TargetPath ||
+				conflict.version == "" || conflict.version == "unverified" || !keyMatches ||
+				conflict.toolIdentity != input.ToolIdentity || conflict.toolVersion != input.ToolVersion ||
+				!taskWorkspaceMatches(task, run) {
+				return nil, ErrTaskRetryInvalid
+			}
+			retryVersion = conflict.version
+			writeConflictRetry = true
+		} else if input.RetryOf == "" && len(conflicts) > 0 {
 			// A managed edit carries a unique oldText match against the current file. Full
 			// overwrites are admitted only so the tool can prove a no-op or reject safely.
 			if input.WorkItemID == "" {
@@ -288,7 +335,7 @@ func (r *WorkItemRepo) BeginOperation(ctx context.Context, input TaskOperationIn
 	}
 	if input.ToolName == "document_render" {
 		if len(input.ConflictTargetPaths) > 2 {
-			return nil, ErrTaskConflict
+			return nil, ErrTaskInvalidInput
 		}
 		targets := [2]string{"", ""}
 		copy(targets[:], input.ConflictTargetPaths)
@@ -320,14 +367,15 @@ func (r *WorkItemRepo) BeginOperation(ctx context.Context, input TaskOperationIn
 		return nil, err
 	}
 	if priorID != "" && priorStatus == TaskOperationPending {
-		return nil, ErrTaskOperationDuplicate
+		return nil, ErrTaskOperationInFlight
 	}
 	retryRejected := priorID != "" && priorStatus == TaskOperationFailed && priorNotStarted && input.RetryOf == "" &&
 		input.ToolIdentity == priorIdentity && input.ToolVersion == priorVersion
 	if priorID != "" && !retryRejected {
 		if input.RetryOf != "" {
-			if !priorReviewRequired || priorStatus != TaskOperationRetryAuthorized || input.RetryOf != priorID ||
-				input.ToolIdentity != priorIdentity || input.ToolVersion != priorVersion || !input.ReviewRequired {
+			highRiskRetry := priorReviewRequired && input.ReviewRequired
+			if (!writeConflictRetry && !highRiskRetry) || priorStatus != TaskOperationRetryAuthorized || input.RetryOf != priorID ||
+				input.ToolIdentity != priorIdentity || input.ToolVersion != priorVersion {
 				return nil, ErrTaskOperationDuplicate
 			}
 		} else if priorStatus == TaskOperationRetryAuthorized || priorStatus == TaskOperationUnknown && priorReviewRequired {
@@ -348,6 +396,9 @@ func (r *WorkItemRepo) BeginOperation(ctx context.Context, input TaskOperationIn
 	if input.WorkItemID != "" {
 		item, err = getTaskItem(ctx, tx, task, input.WorkItemID)
 		if err != nil {
+			if errors.Is(err, ErrNotFound) {
+				return nil, fmt.Errorf("%w: 指定的工作项不存在或不属于当前任务", ErrTaskInvalidInput)
+			}
 			return nil, err
 		}
 	}
@@ -400,6 +451,10 @@ func (r *WorkItemRepo) BeginOperation(ctx context.Context, input TaskOperationIn
 		(id,task_id,run_id,operation_key,tool_name,tool_identity,tool_version,scope,work_item_id,retry_of,attempt_id,status,key_version,review_required,created_at,updated_at)
 		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, operation.ID, task.ID, run.ID, operation.OperationKey, operation.ToolName,
 		operation.ToolIdentity, operation.ToolVersion, operation.Scope, nullIfEmpty(operation.WorkItemID), nullIfEmpty(operation.RetryOf), operation.AttemptID, operation.Status, operation.KeyVersion, operation.ReviewRequired, now, now); err != nil {
+		// 并发下重复消费同一 retry_of 触发部分唯一索引：归一化为领域幂等冲突而非裸驱动错误，禁止被包成 operation_evidence。
+		if code, ok := DatabaseErrorCode(err); ok && (code == 2067 || (code&0xff) == 19 && strings.Contains(err.Error(), "idx_task_operation_retry")) {
+			return nil, ErrTaskOperationDuplicate
+		}
 		return nil, err
 	}
 	if err := bumpTaskRevision(ctx, tx, task, now); err != nil {
@@ -445,7 +500,7 @@ func (r *WorkItemRepo) FinishOperation(ctx context.Context, input FinishTaskOper
 		return ErrTaskPolicyRequired
 	}
 	if !validTaskEvidence(input.Evidence, 2000) || input.TargetPath != "" && !validTaskEvidence(input.TargetPath, 600) {
-		return ErrTaskConflict
+		return ErrTaskInvalidInput
 	}
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {

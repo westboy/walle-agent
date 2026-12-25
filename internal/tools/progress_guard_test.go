@@ -80,7 +80,7 @@ func TestGuardedToolDisplayFailurePreservesBusinessErrorForPostHook(t *testing.T
 	}
 }
 
-func TestGuardedToolFatalDisplayConflictRunsPostHookBeforePropagation(t *testing.T) {
+func TestGuardedToolDisplayConflictStillRunsPostHookWithoutBlocking(t *testing.T) {
 	observer := &recordingProgressObserver{
 		failState: storage.ProgressCallSucceeded,
 		updateErr: fmt.Errorf("%w: %w", ErrConversationProgress, storage.ErrProgressConflict),
@@ -103,13 +103,13 @@ func TestGuardedToolFatalDisplayConflictRunsPostHookBeforePropagation(t *testing
 	ctx := WithRunContext(context.Background(), &RunContext{
 		PermissionMode: PermAuto, WorkspaceMode: "bound", WorkspaceBound: true, Workspace: t.TempDir(), Progress: observer,
 	})
-	_, err = guard.InvokableRun(ctx, `{}`)
-	if !errors.Is(err, ErrConversationProgress) || calls != 1 || postHooks != 1 {
-		t.Fatalf("fatal display conflict = %v, calls %d, hooks %d", err, calls, postHooks)
+	out, err := guard.InvokableRun(ctx, `{}`)
+	if err != nil || out != "ok" || calls != 1 || postHooks != 1 {
+		t.Fatalf("degraded display conflict changed result: out=%q err=%v calls=%d hooks=%d", out, err, calls, postHooks)
 	}
 }
 
-func TestGuardedToolDoesNotDegradeStructuralProgressConflict(t *testing.T) {
+func TestGuardedToolDegradesStructuralProgressConflict(t *testing.T) {
 	observer := &recordingProgressObserver{
 		failState: storage.ProgressCallSucceeded,
 		updateErr: fmt.Errorf("%w: %w", ErrProgressDisplay, storage.ErrProgressConflict),
@@ -132,27 +132,32 @@ func TestGuardedToolDoesNotDegradeStructuralProgressConflict(t *testing.T) {
 	ctx := WithRunContext(context.Background(), &RunContext{
 		PermissionMode: PermAuto, WorkspaceMode: "bound", WorkspaceBound: true, Workspace: t.TempDir(), Progress: observer,
 	})
-	_, err = guard.InvokableRun(ctx, `{}`)
-	if !errors.Is(err, storage.ErrProgressConflict) || calls != 1 || postHooks != 1 {
-		t.Fatalf("structural progress conflict was degraded: err=%v calls=%d hooks=%d", err, calls, postHooks)
+	out, err := guard.InvokableRun(ctx, `{}`)
+	if err != nil || out != "ok" || calls != 1 || postHooks != 1 {
+		t.Fatalf("structural progress conflict must degrade without blocking: err=%v calls=%d hooks=%d", err, calls, postHooks)
 	}
 }
 
-func TestGuardedToolPrestartProgressFailuresPreventDispatch(t *testing.T) {
+func TestGuardedToolPrestartDisplayFailuresFollowDegradationRules(t *testing.T) {
 	for _, tc := range []struct {
-		name    string
-		bindErr error
-		state   string
+		name     string
+		bindErr  error
+		state    string
+		wantOut  string
+		wantCall int
+		wantHook int
 	}{
-		{name: "bind", bindErr: ErrProgressCallUnavailable},
-		{name: "running", state: storage.ProgressCallRunning},
+		// 批次归属无法核实的单次调用不执行，但以非致命文本交模型重发（§5.8）。
+		{name: "bind", bindErr: ErrProgressCallUnavailable, wantOut: "未通过批次归属核验", wantCall: 0, wantHook: 0},
+		// running 展示更新失败仅降级，绝不阻止工具正常派发执行。
+		{name: "running", state: storage.ProgressCallRunning, wantOut: "ok", wantCall: 1, wantHook: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			observer := &recordingProgressObserver{bindErr: tc.bindErr, failState: tc.state, updateErr: ErrConversationProgress}
 			calls, postHooks := 0, 0
 			base, err := utils.InferTool("fixture", "fixture", func(context.Context, struct{}) (string, error) {
 				calls++
-				return "unexpected", nil
+				return "ok", nil
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -167,21 +172,22 @@ func TestGuardedToolPrestartProgressFailuresPreventDispatch(t *testing.T) {
 			ctx := WithRunContext(context.Background(), &RunContext{
 				PermissionMode: PermAuto, WorkspaceMode: "bound", WorkspaceBound: true, Workspace: t.TempDir(), Progress: observer,
 			})
-			_, err = guard.InvokableRun(ctx, `{}`)
-			if err == nil || calls != 0 || postHooks != 0 {
-				t.Fatalf("prestart failure dispatched tool: err %v, calls %d, hooks %d", err, calls, postHooks)
+			out, err := guard.InvokableRun(ctx, `{}`)
+			if err != nil || !strings.Contains(out, tc.wantOut) || calls != tc.wantCall || postHooks != tc.wantHook {
+				t.Fatalf("prestart display outcome: out=%q err=%v calls=%d hooks=%d", out, err, calls, postHooks)
 			}
 		})
 	}
 }
 
-func TestJournaledPrestartProgressFailurePersistsNotStarted(t *testing.T) {
+func TestJournaledRunningDisplayFailureStillExecutesTool(t *testing.T) {
 	journal := &effectTestJournal{}
 	observer := &recordingProgressObserver{failState: storage.ProgressCallRunning, updateErr: ErrConversationProgress}
 	calls := 0
-	base, err := utils.InferTool("sample_effect", "fixture", func(context.Context, struct{}) (string, error) {
+	base, err := utils.InferTool("sample_effect", "fixture", func(ctx context.Context, _ struct{}) (string, error) {
 		calls++
-		return "unexpected", nil
+		ReportToolEffect(ctx, storage.TaskOperationSucceeded, EffectEvidence{Summary: "已执行"})
+		return "ok", nil
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -190,22 +196,15 @@ func TestJournaledPrestartProgressFailurePersistsNotStarted(t *testing.T) {
 		ConversationID: "conversation", RunID: "run", OperationJournal: journal, Progress: observer,
 		PermissionMode: PermAuto, WorkspaceMode: "bound", WorkspaceBound: true, Workspace: t.TempDir(),
 	})
-	_, err = ExecuteGuarded(ctx, Entry{Name: "sample_effect", Identity: "builtin:sample_effect", Risk: RiskLow, Effect: EffectReported, Tool: base}, `{}`, nil)
-	if !errors.Is(err, ErrToolNotStarted) || !errors.Is(err, ErrConversationProgress) {
-		t.Fatalf("prestart progress error = %v", err)
+	out, err := ExecuteGuarded(ctx, Entry{Name: "sample_effect", Identity: "builtin:sample_effect", Risk: RiskLow, Effect: EffectReported, Tool: base}, `{}`, nil)
+	if err != nil || out != "ok" {
+		t.Fatalf("running display failure result = %q, %v", out, err)
 	}
-	if calls != 0 || strings.Join(journal.steps, ",") != "begin,finish" {
-		t.Fatalf("prestart progress dispatched tool: calls %d, steps %v", calls, journal.steps)
+	if calls != 1 || strings.Join(journal.steps, ",") != "begin,finish" {
+		t.Fatalf("display failure blocked tool dispatch: calls %d, steps %v", calls, journal.steps)
 	}
-	if journal.result.Status != storage.TaskOperationFailed || !journal.result.NotStarted {
-		t.Fatalf("prestart receipt = %+v", journal.result)
-	}
-	if len(observer.updates) == 0 {
-		t.Fatal("prestart progress failure omitted display update")
-	}
-	last := observer.updates[len(observer.updates)-1]
-	if last.State != storage.ProgressCallNotExecuted || last.Reason != storage.ProgressReasonNotStarted {
-		t.Fatalf("prestart display update = %+v", last)
+	if journal.result.Status != storage.TaskOperationSucceeded || journal.result.NotStarted {
+		t.Fatalf("receipt = %+v", journal.result)
 	}
 }
 
@@ -218,7 +217,7 @@ func TestToolDisplayFailureDiagnosticsMarkDegraded(t *testing.T) {
 	}
 }
 
-func TestToolStructuralDisplayFailureDiagnosticsAreNotDegraded(t *testing.T) {
+func TestToolStructuralDisplayFailureDiagnosticsAreMarkedDegraded(t *testing.T) {
 	core, logs := observer.New(zap.DebugLevel)
 	logToolProgressFailure(zap.New(core), fmt.Errorf("%w: %w", ErrProgressDisplay, storage.ErrProgressConflict))
 	rows := logs.FilterMessage("tool.progress_failed").All()
@@ -226,7 +225,7 @@ func TestToolStructuralDisplayFailureDiagnosticsAreNotDegraded(t *testing.T) {
 		t.Fatalf("progress diagnostic = %+v", logs.All())
 	}
 	fields := rows[0].ContextMap()
-	if fields["progress_degraded"] != false || fields["root_cause_kind"] != "progress_conflict" {
+	if fields["progress_degraded"] != true || fields["root_cause_kind"] != "progress_conflict" {
 		t.Fatalf("structural display diagnostic = %v", fields)
 	}
 }
@@ -243,7 +242,7 @@ func TestToolProgressFailureDiagnosticsIncludeSafeConflictDetails(t *testing.T) 
 		t.Fatalf("progress diagnostic = %+v", logs.All())
 	}
 	fields := rows[0].ContextMap()
-	if fields["progress_degraded"] != false || fields["progress_conflict_kind"] != string(storage.ProgressConflictContentMismatch) ||
+	if fields["progress_degraded"] != true || fields["progress_conflict_kind"] != string(storage.ProgressConflictContentMismatch) ||
 		fields["progress_stage"] != "text.replay" || fields["progress_part_id"] != "part-1" ||
 		fields["progress_batch_id"] != "batch-1" || fields["progress_call_id"] != "call-1" {
 		t.Fatalf("progress fields = %v", fields)

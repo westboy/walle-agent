@@ -22,19 +22,20 @@ type runEventIterator interface {
 }
 
 type runStreamConfig struct {
-	ctx          context.Context
-	options      RunOptions
-	progress     *conversationProgress
-	identities   *runIdentityRegistry
-	availability *toolAvailability
-	flushBytes   int
-	emit         func(events.EventType, any)
-	emitDelta    func(string, schema.RoleType, string) error
-	appendPart   func(*storage.MessagePart) error
-	recordUsage  func(*schema.TokenUsage, string, string, textStreamTiming, schema.RoleType, error)
-	currentModel func() (string, string)
-	fail         func(string, string, error) RunResult
-	cancelRun    func() RunResult
+	ctx              context.Context
+	options          RunOptions
+	progress         *conversationProgress
+	identities       *runIdentityRegistry
+	availability     *toolAvailability
+	flushBytes       int
+	emit             func(events.EventType, any)
+	emitDelta        func(string, schema.RoleType, string) error
+	appendPart       func(*storage.MessagePart) error
+	recordUsage      func(*schema.TokenUsage, string, string, textStreamTiming, schema.RoleType, error)
+	currentModel     func() (string, string)
+	fail             func(string, string, error) RunResult
+	cancelRun        func() RunResult
+	onDisplayFailure func(error)
 }
 
 type toolCallFrag struct {
@@ -74,16 +75,15 @@ type runStreamAttempt struct {
 }
 
 // toolBatchFailure 保留未完成批次的安全身份，供终态日志定位具体内置工具。
+// 分类链只解包原始 cause，绝不向 errors.Is 暴露历史批次哨兵导致整批洗码（§4.1）。
 type toolBatchFailure struct {
 	cause     error
 	toolNames []string
 	total     int
 }
 
-func (f *toolBatchFailure) Error() string { return fmt.Sprintf("%v: %v", errToolBatchFailed, f.cause) }
-func (f *toolBatchFailure) Unwrap() []error {
-	return []error{errToolBatchFailed, f.cause}
-}
+func (f *toolBatchFailure) Error() string { return f.cause.Error() }
+func (f *toolBatchFailure) Unwrap() error { return f.cause }
 func (f *toolBatchFailure) UnfinishedToolNames() []string {
 	return append([]string(nil), f.toolNames...)
 }
@@ -176,7 +176,10 @@ func (s *runStream) flush() error {
 	if s.thinkBuf.Len() > 0 {
 		content := s.thinkBuf.String()
 		if err := s.config.appendPart(&storage.MessagePart{Type: storage.PartThinking, Content: content}); err != nil {
-			return fmt.Errorf("append assistant thinking: %w", err)
+			// 思考片段属于展示内容：写失败只降级记日志，绝不中断模型输出或 Run（§5.8）。
+			if s.config.onDisplayFailure != nil {
+				s.config.onDisplayFailure(err)
+			}
 		}
 		s.thinkBuf.Reset()
 	}
@@ -262,7 +265,7 @@ func (s *runStream) failWithFlushAttempt(code, at string, cause error) runStream
 }
 
 func (s *runStream) failWithFlush(code string, cause error) RunResult {
-	attempt := s.failWithFlushAttempt(code, "progress.commit", cause)
+	attempt := s.failWithFlushAttempt(code, "adk.event", cause)
 	return s.config.fail(attempt.Code, attempt.At, attempt.Err)
 }
 
@@ -286,11 +289,6 @@ func (s *runStream) consumeAttempt(iter runEventIterator) (attempt runStreamAtte
 	cancelled := false
 	for {
 		ev, ok := iter.Next()
-		if s.config.progress != nil {
-			if err := s.config.progress.failure(); err != nil {
-				return s.failWithFlushAttempt("conversation_progress", "progress.commit", err)
-			}
-		}
 		if !ok {
 			break
 		}
@@ -300,7 +298,8 @@ func (s *runStream) consumeAttempt(iter runEventIterator) (attempt runStreamAtte
 				s.flushUnfinishedTools()
 				return runStreamAttempt{Status: storage.StatusError, Code: "persistence_error", At: "message.flush", Err: err}
 			}
-			if s.config.ctx.Err() != nil || errors.Is(ev.Err, context.Canceled) {
+			// user_cancelled 仅限外层 Run 上下文真实结束；子上下文单独 context.Canceled 不洗成取消（§5.7）。
+			if s.config.ctx.Err() != nil {
 				cancelled = true
 				break
 			}
@@ -309,7 +308,7 @@ func (s *runStream) consumeAttempt(iter runEventIterator) (attempt runStreamAtte
 			s.flushUnfinishedTools()
 			code, cause := "run_error", ev.Err
 			if toolBatchFailed {
-				code = "tool_batch_error"
+				// 仍保留未完成工具名诊断，但分类码维持 run_error，由领域哨兵/原因决定真实 failure_code。
 				cause = &toolBatchFailure{cause: ev.Err, toolNames: diagnosticToolNames(unfinishedTools), total: len(unfinishedTools)}
 			}
 			return runStreamAttempt{Status: storage.StatusError, Code: code, At: "adk.event", Err: cause, NoEffects: !s.attemptObserved && !toolBatchFailed}
@@ -347,7 +346,6 @@ func (s *runStream) consumeAttempt(iter runEventIterator) (attempt runStreamAtte
 						if s.config.progress != nil {
 							if err := s.config.progress.thinking(s.outputID, chunk.ReasoningContent); err != nil {
 								streamErr = err
-								observedAt = "progress.commit"
 								break
 							}
 						}
@@ -359,7 +357,6 @@ func (s *runStream) consumeAttempt(iter runEventIterator) (attempt runStreamAtte
 						}
 						if err := s.config.emitDelta(s.outputID, mo.Role, chunk.Content); err != nil {
 							streamErr = err
-							observedAt = "progress.commit"
 							break
 						}
 						if s.buf.Len() >= s.config.flushBytes {
@@ -387,14 +384,6 @@ func (s *runStream) consumeAttempt(iter runEventIterator) (attempt runStreamAtte
 						return runStreamAttempt{Status: storage.StatusError, Code: "persistence_error", At: "message.flush", Err: err}
 					}
 					s.flushUnfinishedTools()
-					if s.config.progress != nil {
-						if err := s.config.progress.failure(); err != nil {
-							return runStreamAttempt{Status: storage.StatusError, Code: "conversation_progress", At: "progress.commit", Err: err}
-						}
-					}
-					if errors.Is(streamErr, tools.ErrConversationProgress) {
-						return runStreamAttempt{Status: storage.StatusError, Code: "conversation_progress", At: "progress.commit", Err: streamErr}
-					}
 					return runStreamAttempt{Status: storage.StatusError, Code: "run_error", At: observedAt, Err: streamErr, NoEffects: !s.attemptObserved}
 				}
 			}
@@ -419,7 +408,7 @@ func (s *runStream) consumeAttempt(iter runEventIterator) (attempt runStreamAtte
 			if msg.Content != "" {
 				s.buf.WriteString(msg.Content)
 				if err := s.config.emitDelta(s.outputID, mo.Role, msg.Content); err != nil {
-					return s.failWithFlushAttempt("conversation_progress", "progress.commit", err)
+					return s.failWithFlushAttempt("run_error", "adk.event", err)
 				}
 			}
 			if rm := msg.ResponseMeta; rm != nil && rm.Usage != nil {

@@ -195,7 +195,7 @@ func TestFileReadOutsidePathReturnsCorrectableToolResult(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ordinary read rejection escaped the tool boundary: %v", err)
 		}
-		if !strings.Contains(out, "工具调用失败") || strings.Contains(out, "outside-secret") || strings.Contains(out, outside) || strings.Contains(out, workspace) {
+		if !strings.Contains(out, "工具调用已拒绝") || strings.Contains(out, "outside-secret") || strings.Contains(out, outside) || strings.Contains(out, workspace) {
 			t.Fatalf("unsafe read rejection result: %q", out)
 		}
 	}

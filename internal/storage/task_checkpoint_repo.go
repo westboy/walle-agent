@@ -119,6 +119,41 @@ func loadTaskView(ctx context.Context, q taskQueryer, task *ConversationTask) (*
 	return &ConversationTaskView{Task: task, Items: items, Operations: operations, Attempts: history.Attempts, Resolutions: history.Resolutions}, nil
 }
 
+// GetViewWithReview 在同一事务快照内返回任务视图与当前操作政策判定。
+func (r *ConversationTaskRepo) GetViewWithReview(ctx context.Context, conversationID, taskID string) (*ConversationTaskView, *TaskOperationReviewDecision, error) {
+	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, nil, err
+	}
+	defer tx.Rollback()
+	task, err := queryTask(ctx, tx, `t.conversation_id = ? AND t.id = ?`, conversationID, taskID)
+	if err != nil {
+		return nil, nil, err
+	}
+	items, err := listTaskItems(ctx, tx, task.ConversationID, task.ID, task.Revision)
+	if err != nil {
+		return nil, nil, err
+	}
+	facts, err := loadTaskSettlementFacts(ctx, tx, task, TaskSettlementRequest{})
+	if err != nil {
+		return nil, nil, err
+	}
+	view := &ConversationTaskView{Task: task, Items: items, Operations: facts.Operations, Attempts: facts.Attempts, Resolutions: facts.Resolutions}
+	var review *TaskOperationReviewDecision
+	if (task.Source == ConversationTaskSourceChat || task.Source == ConversationTaskSourceLegacy) && r.taskPolicy.Review != nil {
+		itemFacts, err := loadTaskItemProgressFacts(ctx, tx, task.ID)
+		if err != nil {
+			return nil, nil, err
+		}
+		decision, err := reviewTaskOperationsWithFacts(r.taskPolicy, task, facts, itemFacts)
+		if err != nil {
+			return nil, nil, err
+		}
+		review = &decision
+	}
+	return view, review, tx.Commit()
+}
+
 // GetCheckpoint requires single-task and conversation ownership for the referenced checkpoint.
 func (r *ConversationTaskRepo) GetCheckpoint(ctx context.Context, conversationID, taskID, checkpointID string) (*TaskCheckpoint, error) {
 	if _, err := r.Get(ctx, conversationID, taskID); err != nil {

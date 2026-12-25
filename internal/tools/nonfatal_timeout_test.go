@@ -30,7 +30,7 @@ func (e *fakeFatalTimeout) NonFatalTimeout() bool {
 	return false
 }
 
-func TestFatalToolErrorRecognizesOnlyMarkedNonFatalTimeouts(t *testing.T) {
+func TestFatalToolErrorUsesStrictWhitelistExcludingBareTimeouts(t *testing.T) {
 	marked := &fakeNonFatalTimeout{cause: context.DeadlineExceeded}
 	for _, tc := range []struct {
 		name string
@@ -39,10 +39,13 @@ func TestFatalToolErrorRecognizesOnlyMarkedNonFatalTimeouts(t *testing.T) {
 	}{
 		{name: "标记非致命超时", err: marked, want: false},
 		{name: "包装后的标记超时", err: fmt.Errorf("render: %w", marked), want: false},
-		{name: "标记为false的超时", err: &fakeFatalTimeout{cause: context.DeadlineExceeded}, want: true},
-		{name: "普通DeadlineExceeded", err: context.DeadlineExceeded, want: true},
-		{name: "包装后的普通DeadlineExceeded", err: fmt.Errorf("render: %w", context.DeadlineExceeded), want: true},
-		{name: "普通Canceled", err: context.Canceled, want: true},
+		{name: "标记为false的超时", err: &fakeFatalTimeout{cause: context.DeadlineExceeded}, want: false},
+		{name: "普通DeadlineExceeded", err: context.DeadlineExceeded, want: false},
+		{name: "包装后的普通DeadlineExceeded", err: fmt.Errorf("render: %w", context.DeadlineExceeded), want: false},
+		{name: "普通Canceled", err: context.Canceled, want: false},
+		{name: "证据持久化失败仍致命", err: NewOperationEvidenceError(OperationEvidenceRegister, "", context.DeadlineExceeded), want: true},
+		{name: "高风险结果未知仍致命", err: fmt.Errorf("wrap: %w", ErrOperationOutcome), want: true},
+		{name: "工作区身份失效仍致命", err: fmt.Errorf("wrap: %w", ErrWorkspaceIdentity), want: true},
 		{name: "无错误", err: nil, want: false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -60,9 +63,9 @@ func TestGuardedToolReturnsMarkedTimeoutAsToolResult(t *testing.T) {
 		wantErr  error
 		wantText string
 	}{
-		{name: "非致命领域超时", err: &fakeNonFatalTimeout{cause: context.DeadlineExceeded}, wantText: "fake domain timeout"},
-		{name: "普通超时", err: context.DeadlineExceeded, wantErr: context.DeadlineExceeded},
-		{name: "用户取消", err: context.Canceled, wantErr: context.Canceled},
+		{name: "非致命领域超时", err: &fakeNonFatalTimeout{cause: context.DeadlineExceeded}, wantText: "工具执行超时"},
+		{name: "普通局部超时", err: context.DeadlineExceeded, wantText: "工具执行超时"},
+		{name: "局部子步骤取消", err: context.Canceled, wantText: "工具执行中断"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			implementation, err := utils.InferTool("timeout_fixture", "timeout fixture", func(context.Context, struct{}) (string, error) {

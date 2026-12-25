@@ -133,7 +133,7 @@ func (r runLog) finish(event, phase, at string, result RunResult, cause error, e
 		fields = append(fields, zap.String("stop_reason", string(result.StopReason)))
 	}
 	if result.FailureCode != "" {
-		fields = append(fields, zap.String("failure_code", string(result.FailureCode)))
+		fields = append(fields, zap.String("failure_code", string(result.FailureCode)), zap.String("code", string(result.FailureCode)))
 	}
 	if phase != "" {
 		fields = append(fields, zap.String("failure_phase", phase))
@@ -181,7 +181,7 @@ func diagnosticKinds(err error) (kind, rootKind string) {
 		kind = "cancelled"
 	case errors.Is(err, io.ErrUnexpectedEOF):
 		kind = "unexpected_eof"
-	case errors.As(err, &syntax):
+	case storage.DiagnosticErrorAs(err, &syntax):
 		kind = "json_syntax"
 	case status >= 400 && status < 600:
 		kind = "http"
@@ -191,35 +191,35 @@ func diagnosticKinds(err error) (kind, rootKind string) {
 		kind = "not_found"
 	case errors.Is(err, os.ErrPermission):
 		kind = "permission"
-	case errors.As(err, &network):
+	case storage.DiagnosticErrorAs(err, &network):
 		kind = "network"
 	}
 	switch {
-	case errors.Is(err, storage.ErrTaskConflict):
+	case storage.DiagnosticErrorIs(err, storage.ErrTaskConflict):
 		rootKind = "task_state_conflict"
-	case errors.Is(err, storage.ErrFinalizationConflict):
+	case storage.DiagnosticErrorIs(err, storage.ErrFinalizationConflict):
 		rootKind = "finalization_conflict"
-	case errors.Is(err, storage.ErrProgressConflict):
+	case storage.DiagnosticErrorIs(err, storage.ErrProgressConflict):
 		rootKind = "progress_conflict"
 	case hasDBCode:
 		rootKind = "database_error"
-	case errors.Is(err, context.DeadlineExceeded):
+	case storage.DiagnosticErrorIs(err, context.DeadlineExceeded):
 		rootKind = "deadline"
-	case errors.Is(err, context.Canceled):
+	case storage.DiagnosticErrorIs(err, context.Canceled):
 		rootKind = "cancelled"
-	case errors.Is(err, io.ErrUnexpectedEOF):
+	case storage.DiagnosticErrorIs(err, io.ErrUnexpectedEOF):
 		rootKind = "unexpected_eof"
-	case errors.As(err, &syntax):
+	case storage.DiagnosticErrorAs(err, &syntax):
 		rootKind = "json_syntax"
 	case status >= 400 && status < 600:
 		rootKind = "http"
-	case errors.Is(err, os.ErrNotExist):
+	case storage.DiagnosticErrorIs(err, os.ErrNotExist):
 		rootKind = "not_found"
-	case errors.Is(err, os.ErrPermission):
+	case storage.DiagnosticErrorIs(err, os.ErrPermission):
 		rootKind = "permission"
-	case errors.As(err, &network):
+	case storage.DiagnosticErrorAs(err, &network):
 		rootKind = "network"
-	case errors.Is(err, tools.ErrOperationOutcome):
+	case storage.DiagnosticErrorIs(err, tools.ErrOperationOutcome):
 		rootKind = "operation_outcome"
 	}
 	return kind, rootKind
@@ -235,7 +235,7 @@ func diagnosticFields(err error) []zap.Field {
 	status := provider.StatusCode(err)
 	dbCode, hasDBCode := storage.DatabaseErrorCode(err)
 	kind, rootKind := diagnosticKinds(err)
-	if errors.As(err, &syntax) {
+	if storage.DiagnosticErrorAs(err, &syntax) {
 		fields = append(fields, zap.Int64("offset", syntax.Offset))
 	}
 	if status >= 400 && status < 600 {

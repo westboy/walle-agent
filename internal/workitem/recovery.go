@@ -163,6 +163,15 @@ func ProjectRecoveryWithReview(task *storage.ConversationTask, items []storage.W
 		projection.AllowedActions = []TaskAction{TaskActionOpenSettings, TaskActionSupplement, TaskActionViewRun, TaskActionEnd}
 		return projection
 	}
+	for _, op := range operations {
+		if needsWriteDecision(op) && op.ConflictVersion != "" {
+			projection.Kind = RecoveryReviewOperations
+			projection.PrimaryAction = TaskActionReview
+			projection.ReasonCode = string(storage.RunFailureWriteConflict)
+			projection.AllowedActions = []TaskAction{TaskActionReview, TaskActionViewRun, TaskActionEnd}
+			return projection
+		}
+	}
 	if review != nil && review.CircuitBreaker != "" {
 		projection.Kind = RecoveryInspectFailure
 		projection.PrimaryAction = TaskActionViewRun
@@ -173,24 +182,6 @@ func ProjectRecoveryWithReview(task *storage.ConversationTask, items []storage.W
 			projection.AllowedActions = []TaskAction{TaskActionViewRun, TaskActionSupplement, TaskActionEnd}
 		}
 		return projection
-	}
-	for _, op := range operations {
-		if needsWriteDecision(op) && op.ConflictVersion != "" {
-			projection.Kind = RecoveryReviewOperations
-			projection.PrimaryAction = TaskActionReview
-			projection.ReasonCode = string(storage.RunFailureWriteConflict)
-			projection.AllowedActions = []TaskAction{TaskActionReview, TaskActionViewRun, TaskActionEnd}
-			return projection
-		}
-	}
-	for _, op := range operations {
-		if needsWriteDecision(op) {
-			projection.Kind = RecoveryVerifyWrite
-			projection.PrimaryAction = TaskActionContinue
-			projection.ReasonCode = "write_rejected"
-			projection.AllowedActions = []TaskAction{TaskActionContinue, TaskActionSupplement, TaskActionViewRun, TaskActionEnd}
-			return projection
-		}
 	}
 	if projection.ReasonCode == string(storage.RunFailureWriteConflict) {
 		projection.ReasonCode = ""
@@ -209,7 +200,7 @@ func ProjectRecoveryWithReview(task *storage.ConversationTask, items []storage.W
 		return projection
 	}
 	switch storage.RunFailureCode(projection.ReasonCode) {
-	case storage.RunFailureProviderAuth, storage.RunFailureProviderQuota, storage.RunFailureInvalidRequest, storage.RunFailureModelNotFound, storage.RunFailureToolFailed:
+	case storage.RunFailureProviderAuth, storage.RunFailureProviderQuota, storage.RunFailureInvalidRequest, storage.RunFailureModelNotFound:
 		projection.Kind = RecoveryFixConfiguration
 		projection.PrimaryAction = TaskActionOpenSettings
 		projection.AllowedActions = []TaskAction{TaskActionOpenSettings, TaskActionViewRun, TaskActionEnd}
@@ -243,7 +234,8 @@ func ProjectRecoveryWithReview(task *storage.ConversationTask, items []storage.W
 
 func hasPossibleSideEffects(operations []storage.TaskOperation) bool {
 	for _, operation := range operations {
-		if operation.Superseded || operation.AcceptedFailure {
+		if operation.Superseded || operation.AcceptedFailure || operation.ToolName == "PreToolUse" || operation.ToolName == "PostToolUse" {
+			// Hook 执行回执不代表业务目标已被改动，不能让 Hook 失败把恢复卡在只能查看诊断。
 			continue
 		}
 		switch operation.Status {
@@ -263,8 +255,8 @@ func needsWriteDecision(op storage.TaskOperation) bool {
 	return op.ToolName == "file_write" && op.Status == storage.TaskOperationFailed && op.NotStarted && !op.AcceptedFailure && !op.Superseded
 }
 
-// IsUnsettledWriteRejection 仅标记可由模型核对后继续的普通写前拒绝。
-// 写冲突和高风险未知使用专项人工决策，不能混入该谓词。
+// IsUnsettledWriteRejection 仅标记用于展示「写入未执行」说明的非冲突写前拒绝。
+// 它是展示元数据，不参与完成阻塞，也不再把恢复投影劫持为 verify_write。
 func IsUnsettledWriteRejection(op storage.TaskOperation) bool {
 	return needsWriteDecision(op) && op.ConflictVersion == ""
 }
@@ -334,7 +326,8 @@ func emptySuccessfulTaskSettled(task *storage.ConversationTask, total int, opera
 		case storage.TaskOperationRetryAuthorized, storage.TaskOperationVerifiedNotApplied:
 			return false
 		case storage.TaskOperationFailed:
-			if !operation.AcceptedFailure && !operation.Superseded {
+			if operation.ConflictVersion != "" || !operation.NotStarted {
+				// 写冲突与已实际尝试执行的失败仍保留 continue 恢复入口；纯 NotStarted 写前拒绝不劫持已 done 空任务投影。
 				return false
 			}
 		case storage.TaskOperationPending, storage.TaskOperationUnknown:

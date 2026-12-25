@@ -94,7 +94,7 @@ func taskRunMessage(ctx context.Context, q taskQueryer, conversationID, messageI
 	return &message, err
 }
 
-func prepareTaskContinuation(ctx context.Context, tx *sql.Tx, run *Run, input *TaskContinuationInput, now time.Time, policy TaskPolicy) (*ConversationTask, error) {
+func prepareTaskContinuation(ctx context.Context, tx *sql.Tx, run *Run, input *TaskContinuationInput, content string, now time.Time, policy TaskPolicy) (*ConversationTask, error) {
 	if input == nil || !input.valid() || run.Source != RunSourceChat || run.ParentRunID != "" || run.Status != RunRunning ||
 		run.WorkspacePath != "" && run.WorkspaceIdentity == "" {
 		return nil, ErrTaskConflict
@@ -117,15 +117,15 @@ func prepareTaskContinuation(ctx context.Context, tx *sql.Tx, run *Run, input *T
 	if err != nil {
 		return nil, err
 	}
+	if input.Action == TaskContinuationActionSupplement && strings.TrimSpace(content) == "" {
+		return task, ErrTaskConflict
+	}
 	if task.Source == ConversationTaskSourceChat || task.Source == ConversationTaskSourceLegacy {
 		if policy.Review != nil {
-			facts, err := loadTaskSettlementFacts(ctx, tx, task, TaskSettlementRequest{})
+			review, err := reviewTaskOperations(ctx, tx, policy, task)
 			if err != nil {
 				return nil, err
 			}
-			review := policy.Review(TaskOperationReviewFacts{
-				TaskSource: task.Source, Operations: facts.Operations, Attempts: facts.Attempts, Resolutions: facts.Resolutions,
-			})
 			if review.CircuitBreaker != "" {
 				if input.Action != TaskContinuationActionSupplement || !review.AllowSupplement {
 					return task, ErrTaskNeedsReview

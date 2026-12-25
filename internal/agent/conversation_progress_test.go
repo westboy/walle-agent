@@ -345,13 +345,13 @@ func TestReadOnlyToolErrorDoesNotAbortRun(t *testing.T) {
 	}
 }
 
-func TestConversationProgressBatchPersistenceFailurePreventsDispatch(t *testing.T) {
+func TestConversationProgressBatchPersistenceFailureDegradesAndContinues(t *testing.T) {
 	fixture := newProgressTestFixture(t, &progressScriptModel{})
 	if _, err := fixture.db.SQL.Exec(`CREATE TRIGGER reject_progress_batch BEFORE INSERT ON message_progress_calls
 		BEGIN SELECT RAISE(ABORT, 'isolated progress batch failpoint'); END`); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	eventsCh, unsubscribe := fixture.bus.Subscribe("chat:event")
 	defer unsubscribe()
@@ -359,37 +359,52 @@ func TestConversationProgressBatchPersistenceFailurePreventsDispatch(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
+	owner := storage.ProgressOwner{ConversationID: fixture.conversation.ID, RunID: assistant.RunID, MessageID: assistant.ID}
+	sawToolResult, sawDelta := false, false
 	for {
 		select {
 		case value := <-eventsCh:
 			event := value.(events.StreamEvent)
 			switch event.Type {
+			case events.EventDelta:
+				sawDelta = true
 			case events.EventInterrupt:
-				t.Fatalf("rejected batch reached approval: %+v", event)
+				request := event.Payload.(tools.ApprovalRequest)
+				if err := fixture.engine.Approval().Resolve(request.ToolCallID, tools.ApprovalDecision{Allow: false}); err != nil {
+					t.Fatal(err)
+				}
 			case events.EventToolResult:
-				// The legacy stream closes announced calls when a run aborts before dispatch.
-				payload, ok := event.Payload.(map[string]any)
-				if !ok || payload["status"] != "error" || payload["error"] != "运行结束，但工具未返回结果" {
-					t.Fatalf("rejected batch reported a tool result: %+v", event)
-				}
+				sawToolResult = true
 			case events.EventError:
+				t.Fatalf("display batch failure must not fail the run: %+v", event.Payload)
+			case events.EventDone:
 				outcome := <-done
-				if !errors.Is(outcome.Err, tools.ErrConversationProgress) {
-					t.Fatalf("unexpected terminal result: %+v", outcome)
+				if outcome.Err != nil || outcome.Status != storage.StatusDone {
+					t.Fatalf("run outcome after display degradation = %+v", outcome)
 				}
-				if count := fixture.invocations.Load(); count != 0 {
-					t.Fatalf("rejected batch invoked %d tools", count)
+				if !sawToolResult || !sawDelta || fixture.invocations.Load() != 1 {
+					t.Fatalf("degraded display blocked execution or delta: toolResult=%v delta=%v calls=%d", sawToolResult, sawDelta, fixture.invocations.Load())
 				}
-				snapshot, err := fixture.messages.GetMessageProgress(ctx, fixture.conversation.ID, assistant.RunID, assistant.ID)
-				if err != nil || !snapshot.Finalized || len(snapshot.Parts) != 2 ||
-					!snapshot.Parts[0].IsThinking || snapshot.Parts[0].Thinking != "first reasoning sentinel" ||
-					snapshot.Parts[1].Text != "先读取并尝试写入。" {
-					t.Fatalf("final progress after rejected batch = %+v, %v", snapshot, err)
+				for _, name := range []string{"denied.txt", "allowed.txt"} {
+					if _, err := os.Stat(filepath.Join(fixture.workspace, name)); !os.IsNotExist(err) {
+						t.Fatalf("rejected write touched workspace (%s): %v", name, err)
+					}
+				}
+				snapshot, err := fixture.messages.GetMessageProgress(context.Background(), owner.ConversationID, owner.RunID, owner.MessageID)
+				if err != nil || !snapshot.Finalized {
+					t.Fatalf("final progress snapshot = %+v, %v", snapshot, err)
+				}
+				var text strings.Builder
+				for _, part := range snapshot.Parts {
+					text.WriteString(part.Text)
+				}
+				if !strings.Contains(text.String(), "完成。") {
+					t.Fatalf("terminal tail lost final reply text: %+v", snapshot.Parts)
 				}
 				return
 			}
 		case <-ctx.Done():
-			t.Fatal("run did not stop after the batch-write error")
+			t.Fatalf("run did not finish after batch display degradation: %v", ctx.Err())
 		}
 	}
 }
@@ -751,7 +766,7 @@ func TestConversationProgressDegradesThinkingWithoutLosingText(t *testing.T) {
 	}
 }
 
-func TestConversationProgressDelayedStructuralConflictIsFatalWithoutCancelling(t *testing.T) {
+func TestConversationProgressDelayedConflictDegradesWithoutCancelling(t *testing.T) {
 	fixture := newProgressTestFixture(t, &progressScriptModel{})
 	ctx, stop := context.WithCancelCause(t.Context())
 	defer stop(nil)
@@ -783,18 +798,18 @@ func TestConversationProgressDelayedStructuralConflictIsFatalWithoutCancelling(t
 	}
 	err = progress.UpdateCall(storage.ProgressCallUpdate{BatchID: "conflict-batch", CallID: "conflict-call",
 		State: storage.ProgressCallNotExecuted, Reason: storage.ProgressReasonNotStarted, OperationID: operation.ID})
-	if !errors.Is(err, tools.ErrConversationProgress) || !errors.Is(err, storage.ErrProgressConflict) {
-		t.Fatalf("delayed structural conflict = %v", err)
+	if err != nil {
+		t.Fatalf("delayed structural conflict must degrade instead of failing execution: %v", err)
 	}
 	if cause := context.Cause(ctx); cause != nil {
-		t.Fatalf("delayed conflict cancelled the context before guard completion: %v", cause)
+		t.Fatalf("delayed conflict cancelled the context: %v", cause)
 	}
-	if fatal := progress.failure(); !errors.Is(fatal, storage.ErrProgressConflict) {
-		t.Fatalf("fatal progress state = %v", fatal)
+	if fatal := progress.failure(); fatal != nil || progress.displayErr == nil {
+		t.Fatalf("display failure must stay degraded in memory, fatal=%v displayErr=%v", fatal, progress.displayErr)
 	}
 }
 
-func TestConversationProgressFatalStateAllowsTrustedTerminalReconciliation(t *testing.T) {
+func TestConversationProgressConflictDegradesAndAllowsLaterReconciliation(t *testing.T) {
 	fixture := newProgressTestFixture(t, &progressScriptModel{})
 	finishCtx := t.Context()
 	runCtx, stop := context.WithCancelCause(finishCtx)
@@ -822,8 +837,8 @@ func TestConversationProgressFatalStateAllowsTrustedTerminalReconciliation(t *te
 		t.Fatal(err)
 	}
 	if err := progress.UpdateCall(storage.ProgressCallUpdate{BatchID: "reconcile-batch", CallID: "reconcile-call",
-		State: storage.ProgressCallSucceeded}); !errors.Is(err, tools.ErrConversationProgress) || !errors.Is(err, storage.ErrProgressConflict) {
-		t.Fatalf("fatal transition = %v", err)
+		State: storage.ProgressCallSucceeded}); err != nil {
+		t.Fatalf("conflicting display transition must degrade non-fatally: %v", err)
 	}
 	if cause := context.Cause(runCtx); cause != nil {
 		t.Fatalf("delayed conflict cancelled execution before reconciliation: %v", cause)
@@ -840,8 +855,8 @@ func TestConversationProgressFatalStateAllowsTrustedTerminalReconciliation(t *te
 	if call.State != storage.ProgressCallNotExecuted || call.Reason != storage.ProgressReasonNotStarted || call.OperationID != operation.ID {
 		t.Fatalf("reconciled call = %+v", call)
 	}
-	if fatal := progress.failure(); !errors.Is(fatal, storage.ErrProgressConflict) {
-		t.Fatalf("reconciliation cleared fatal progress state: %v", fatal)
+	if fatal := progress.failure(); fatal != nil || progress.displayErr == nil {
+		t.Fatalf("display conflict must remain non-fatal while keeping diagnostic record, fatal=%v displayErr=%v", fatal, progress.displayErr)
 	}
 }
 
@@ -908,7 +923,7 @@ func TestRunStreamDoesNotAbortOnDegradedProgress(t *testing.T) {
 	}
 }
 
-func TestConversationProgressSegmentCommitFailureRemainsFatal(t *testing.T) {
+func TestConversationProgressSegmentCommitFailureDegradesWithoutCancelling(t *testing.T) {
 	fixture := newProgressTestFixture(t, &progressScriptModel{})
 	ctx, stop := context.WithCancelCause(t.Context())
 	defer stop(nil)
@@ -935,11 +950,14 @@ func TestConversationProgressSegmentCommitFailureRemainsFatal(t *testing.T) {
 	if err := progress.completeAssistant(ctx, message); err != nil {
 		t.Fatal(err)
 	}
-	if err := progress.commitSegment(); !errors.Is(err, tools.ErrConversationProgress) {
-		t.Fatalf("segment commit error = %v", err)
+	if err := progress.commitSegment(); err != nil {
+		t.Fatalf("segment commit display failure must degrade: %v", err)
 	}
-	if cause := context.Cause(ctx); !errors.Is(cause, tools.ErrConversationProgress) {
-		t.Fatalf("segment failure did not cancel execution: %v", cause)
+	if cause := context.Cause(ctx); cause != nil {
+		t.Fatalf("segment failure must not cancel execution: %v", cause)
+	}
+	if progress.failure() != nil || progress.displayErr == nil {
+		t.Fatalf("segment failure diagnostic state = fatal:%v displayErr:%v", progress.failure(), progress.displayErr)
 	}
 }
 

@@ -34,7 +34,10 @@ func (e *Engine) inspectTaskWorkspace(ctx context.Context, conversationID, works
 	if e.resolver != nil {
 		current, err := e.resolver.Resolve(ctx, conversationID)
 		if err != nil {
-			return result, fmt.Errorf("%w: %w", errTaskScopeChanged, err)
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return result, ctxErr
+			}
+			return result, workspaceScopeOrInspectionError(err)
 		}
 		if current.ProjectID != facts.Task.ProjectID || current.Mode != facts.Task.WorkspaceMode || current.Path != facts.Task.WorkspacePath || current.Path != workspace {
 			return result, errTaskScopeChanged
@@ -42,7 +45,10 @@ func (e *Engine) inspectTaskWorkspace(ctx context.Context, conversationID, works
 	}
 	identity, err := TaskWorkspaceIdentity(workspace)
 	if err != nil {
-		return result, fmt.Errorf("%w: %w", errTaskScopeChanged, err)
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return result, ctxErr
+		}
+		return result, workspaceScopeOrInspectionError(err)
 	}
 	if identity != facts.Task.WorkspaceIdentity {
 		return result, errTaskScopeChanged
@@ -61,7 +67,10 @@ func (e *Engine) inspectTaskWorkspace(ctx context.Context, conversationID, works
 	}
 	root, err := os.OpenRoot(workspace)
 	if err != nil {
-		return result, fmt.Errorf("%w: %w", errTaskScopeChanged, err)
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return result, ctxErr
+		}
+		return result, workspaceScopeOrInspectionError(err)
 	}
 	defer root.Close()
 	latest := make(map[string]storage.TaskOperation)
@@ -316,16 +325,15 @@ func taskFileLookupChange(path string, err error) (storage.TaskWorkspaceChange, 
 	case errors.Is(err, syscall.ENOTDIR):
 		return storage.TaskWorkspaceChange{Kind: "file_type_changed", Path: path}, false, nil
 	case errors.Is(err, os.ErrPermission):
-		return storage.TaskWorkspaceChange{}, false, fmt.Errorf("%w: %w", errTaskScopeChanged, err)
+		// 单个证据文件的权限拒绝只属文件级 I/O 检查失败，不代表主工作区根目录权限失效（§5.7）。
+		return storage.TaskWorkspaceChange{}, false, fmt.Errorf("%w: %w", errTaskWorkspaceInspection, err)
 	default:
 		return storage.TaskWorkspaceChange{}, false, fmt.Errorf("%w: %w", errTaskWorkspaceInspection, err)
 	}
 }
 
 func taskFileIOError(err error) error {
-	if errors.Is(err, os.ErrPermission) {
-		return fmt.Errorf("%w: %w", errTaskScopeChanged, err)
-	}
+	// 单文件读取权限/IO 失败归临时检查失败，保留基线并允许重试；只有主根身份失效才归 workspace_changed。
 	return fmt.Errorf("%w: %w", errTaskWorkspaceInspection, err)
 }
 
@@ -333,10 +341,11 @@ func taskBaselineCaptureError(ctx context.Context, err error) error {
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return ctxErr
 	}
-	if errors.Is(err, os.ErrPermission) || errors.Is(err, plan.ErrBaselineUnsafe) {
-		return fmt.Errorf("%w: %w", errTaskScopeChanged, err)
+	if errors.Is(err, errTaskScopeChanged) || errors.Is(err, tools.ErrWorkspaceIdentity) {
+		return wrapTaskScopeChanged(err)
 	}
-	return fmt.Errorf("%w: %w", errTaskWorkspaceInspection, err)
+	// 基线捕获超时、Git 未合并索引、权限/特殊文件或暂时 I/O 失败均归 workspace_inspection_failed，保留基线（§5.7）。
+	return fmt.Errorf("%w: %s", errTaskWorkspaceInspection, storage.DiagnosticErrorText(err))
 }
 
 func taskBaselineChanges(changes []plan.Change) []storage.TaskWorkspaceChange {

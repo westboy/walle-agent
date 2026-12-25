@@ -151,7 +151,7 @@ func TestDocumentRenderInvalidAssetFailsBeforeTargetWrite(t *testing.T) {
 	}
 }
 
-func TestDocumentRenderRecordFailureRemainsFatalEvidenceError(t *testing.T) {
+func TestDocumentRenderRecordFailureDegradesWithoutBlockingDelivery(t *testing.T) {
 	workspace := t.TempDir()
 	engine := docgen.NewEngine(docgen.Config{})
 	recordCause := errors.New("record database unavailable")
@@ -161,9 +161,10 @@ func TestDocumentRenderRecordFailureRemainsFatalEvidenceError(t *testing.T) {
 	}
 	journal := &taskEffectReceiptJournal{}
 	document := json.RawMessage(`{"schemaVersion":1,"blocks":[{"type":"paragraph","text":"正文"}]}`)
-	_, err = executeDocumentRender(t, workspace, engine, renderTool, journal, documentArgs(t, "out/report.md", "md", document, "", ""), true)
-	if !errors.Is(err, tools.ErrOperationEvidence) || !errors.Is(err, recordCause) {
-		t.Fatalf("record failure = %v, want operation evidence cause", err)
+	out, err := executeDocumentRender(t, workspace, engine, renderTool, journal, documentArgs(t, "out/report.md", "md", document, "", ""), true)
+	// run_files 变更清单只是展示记录：写失败只降级为警告，不回 operation_evidence 反杀已生成的文档（§5.7）。
+	if err != nil || !strings.Contains(out, "变更记录同步暂不可用") || journal.result.Status != storage.TaskOperationSucceeded {
+		t.Fatalf("record failure must degrade: out=%s err=%v receipt=%+v", out, err, journal.result)
 	}
 	if _, err := os.Stat(filepath.Join(workspace, "out", "report.md")); err != nil {
 		t.Fatalf("file should already be committed before record failure: %v", err)

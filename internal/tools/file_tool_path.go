@@ -33,6 +33,18 @@ func rejectedToolPath(err error) error {
 	return fmt.Errorf("%w: %w，请改用已授权工作区内的相对路径", ErrToolRejected, err)
 }
 
+// safePathResolveReason 把可能携带宿主绝对路径的底层解析错误收敛为固定安全原因，避免拒绝文本或回执泄露宿主目录布局。
+func safePathResolveReason(err error) error {
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return errors.New("目标文件或目录不存在")
+	case errors.Is(err, os.ErrPermission):
+		return errors.New("目标路径无访问权限")
+	default:
+		return errors.New("目标路径无法在工作区内安全解析（可能存在符号链接/Junction 越界、非普通路径或目录不可读）")
+	}
+}
+
 // ValidateFileWriteTarget 在写入操作登记前识别普通路径拒绝，避免为不会执行的调用留下待结算记录。
 func ValidateFileWriteTarget(ctx context.Context, fallback, path string) error {
 	if !filepath.IsAbs(path) {
@@ -57,9 +69,9 @@ func ValidateFileWriteTarget(ctx context.Context, fallback, path string) error {
 		case errors.Is(err, workspacepkg.ErrWorkspaceRootNotFound):
 			return rejectedToolPath(err)
 		case errors.Is(err, workspacepkg.ErrWorkspaceRootRevoked), errors.Is(err, workspacepkg.ErrWorkspaceRootInvalid):
-			return fmt.Errorf("%w: %w", ErrOperationScope, err)
+			return errors.New("目标附加工作区根已撤销或失效，本次拒绝访问且不回退；请改用主工作区内或仍有效的路径")
 		default:
-			return err
+			return rejectedToolPath(safePathResolveReason(err))
 		}
 	}
 	if rc != nil && rc.Source != "" && rc.Source != storage.RunSourceChat {
@@ -100,7 +112,7 @@ func OpenFileToolPath(ctx context.Context, toolName, fallback, path string) (*Fi
 			if primary, ok := WorkspaceFrom(ctx, fallback); ok {
 				if err := verifyOpenedWorkspaceRoot(root, primary); err != nil {
 					_ = root.Close()
-					return nil, err
+					return nil, fmt.Errorf("%w: %w", ErrWorkspaceIdentity, err)
 				}
 			}
 			return &FileToolPath{Root: root, Relative: rel, close: closeFileToolHandle(ctx, root, false)}, nil
@@ -113,17 +125,17 @@ func OpenFileToolPath(ctx context.Context, toolName, fallback, path string) (*Fi
 				case errors.Is(resolveErr, workspacepkg.ErrWorkspaceRootNotFound):
 					return nil, rejectedToolPath(resolveErr)
 				case errors.Is(resolveErr, workspacepkg.ErrWorkspaceRootRevoked), errors.Is(resolveErr, workspacepkg.ErrWorkspaceRootInvalid):
-					return nil, fmt.Errorf("%w: %w", ErrOperationScope, resolveErr)
+					return nil, rejectedToolPath(errors.New("目标附加工作区根已撤销或失效，拒绝访问"))
 				default:
-					return nil, resolveErr
+					return nil, rejectedToolPath(resolveErr)
 				}
 			}
 			additionalRoot, opened, err := rc.AdditionalRoots.OpenRoot(ctx, rc.ConversationID, resolved.ID)
 			if err != nil {
 				if errors.Is(err, workspacepkg.ErrWorkspaceRootRevoked) || errors.Is(err, workspacepkg.ErrWorkspaceRootInvalid) {
-					return nil, fmt.Errorf("%w: %w", ErrOperationScope, err)
+					return nil, rejectedToolPath(errors.New("附加工作区根已失效或被撤销，拒绝访问"))
 				}
-				return nil, fmt.Errorf("打开附加工作区: %w", err)
+				return nil, rejectedToolPath(safePathResolveReason(err))
 			}
 			return &FileToolPath{Root: additionalRoot, Relative: relative, additionalRootID: opened.ID,
 				close: closeFileToolHandle(ctx, additionalRoot, false)}, nil
@@ -134,7 +146,7 @@ func OpenFileToolPath(ctx context.Context, toolName, fallback, path string) (*Fi
 		if absolutePathOutsideWorkspace(ctx, fallback, path) {
 			return nil, rejectedToolPath(errToolPathOutsideWorkspace)
 		}
-		return nil, primaryErr
+		return nil, rejectedToolPath(safePathResolveReason(primaryErr))
 	}
 	if !filepath.IsAbs(path) {
 		if !filepath.IsLocal(path) {
@@ -142,12 +154,12 @@ func OpenFileToolPath(ctx context.Context, toolName, fallback, path string) (*Fi
 		}
 		root, rel, err := OpenWorkspacePath(ctx, fallback, path)
 		if err != nil {
-			return nil, err
+			return nil, rejectedToolPath(safePathResolveReason(err))
 		}
 		if primary, ok := WorkspaceFrom(ctx, fallback); ok {
 			if err := verifyOpenedWorkspaceRoot(root, primary); err != nil {
 				_ = root.Close()
-				return nil, err
+				return nil, fmt.Errorf("%w: %w", ErrWorkspaceIdentity, err)
 			}
 		}
 		return &FileToolPath{Root: root, Relative: rel, fullAccess: true, close: closeFileToolHandle(ctx, root, true)}, nil
@@ -157,11 +169,11 @@ func OpenFileToolPath(ctx context.Context, toolName, fallback, path string) (*Fi
 		if rel, err := filepath.Rel(workspace, path); err == nil && filepath.IsLocal(rel) {
 			root, relative, err := OpenWorkspacePath(ctx, fallback, path)
 			if err != nil {
-				return nil, err
+				return nil, rejectedToolPath(safePathResolveReason(err))
 			}
 			if err := verifyOpenedWorkspaceRoot(root, workspace); err != nil {
 				_ = root.Close()
-				return nil, err
+				return nil, fmt.Errorf("%w: %w", ErrWorkspaceIdentity, err)
 			}
 			return &FileToolPath{Root: root, Relative: relative, fullAccess: true, close: closeFileToolHandle(ctx, root, true)}, nil
 		}

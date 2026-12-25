@@ -77,8 +77,7 @@ func (e *Engine) buildRunTools(conversationID, assistantMessageID, runID string,
 			Workspace: options.Workspace, ConversationID: conversationID, RunID: runID,
 		}
 		hookErr := e.executeTaskHook(ctx, hooks.EventPostToolUse, hook, func(callCtx context.Context) error {
-			reportTaskHookResult(callCtx, e.hooks.RunPostResult(callCtx, hook))
-			return nil
+			return e.hooks.RunPostResult(callCtx, hook)
 		})
 		if hookErr == nil || tools.IsFatalToolError(hookErr) {
 			return hookErr
@@ -153,9 +152,6 @@ func (e *Engine) configureRunContext(ctx context.Context, run *runTools, convers
 		run.context.ApprovalWaiting = tools.NewApprovalWaitState(ctx, func(waitCtx context.Context, waiting bool) error {
 			return e.workTasks.SetApprovalWaiting(waitCtx, conversationID, runID, waiting)
 		})
-		run.context.CheckOperationCircuit = func(callCtx context.Context, operationKey string) (string, bool) {
-			return e.checkOperationCircuit(callCtx, conversationID, runID, operationKey)
-		}
 	}
 	if options.fullAccess != nil {
 		run.context.FullAccess = options.fullAccess.grant

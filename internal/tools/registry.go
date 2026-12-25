@@ -56,7 +56,7 @@ type Entry struct {
 
 	// ValidateInput 在审批和工具副作用前对原始参数做无副作用纯校验，失败时拒绝调用且不触发 Hook、审批或操作日志。
 	// 不得写文件、访问网络、启动进程或修改数据库；允许只读检查工作区文件，执行时仍须复核 TOCTOU。
-	// 不得返回或包装 ErrOperationScope 等致命错误哨兵，应返回普通中文原因供模型修正参数。
+	// 不得返回或包装 ErrWorkspaceIdentity 等致命错误哨兵，应返回普通中文原因供模型修正参数。
 	ValidateInput func(context.Context, string) error
 
 	PostExecutionReview PostExecutionReviewPolicy

@@ -20,6 +20,7 @@ import (
 
 	"github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/components/tool/utils"
+	"go.uber.org/zap"
 )
 
 type fileWriteInput struct {
@@ -57,10 +58,11 @@ func fileWriteNotStarted(err error) error {
 
 func fileWriteAfterUnknown(err error) error {
 	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
-		errors.Is(err, tools.ErrOperationOutcome) || errors.Is(err, tools.ErrOperationEvidence) || errors.Is(err, tools.ErrOperationScope) {
+		errors.Is(err, tools.ErrOperationOutcome) || errors.Is(err, tools.ErrOperationEvidence) || errors.Is(err, tools.ErrWorkspaceIdentity) {
 		return err
 	}
-	return fmt.Errorf("%w: %w", tools.ErrOperationOutcome, err)
+	// 普通写后未确认只如实记入回执并交模型核对现场，不升级为停轮哨兵 ErrOperationOutcome。
+	return fmt.Errorf("写入结果未完全确认: %w", err)
 }
 
 func fileWriteAfterEffectError(ctx context.Context, err error) error {
@@ -69,7 +71,9 @@ func fileWriteAfterEffectError(ctx context.Context, err error) error {
 	}
 	if rc, ok := tools.RunContextFrom(ctx); ok && rc != nil && rc.FullAccess != nil && rc.ValidateFullAccessSession != nil {
 		if scopeErr := rc.ValidateFullAccessSession(ctx); scopeErr != nil {
-			return fmt.Errorf("%w: %w", tools.ErrOperationScope, scopeErr)
+			// 完全访问会话校验失败仅中止后续写入动作并如实保留 unknown 回执，不伪装工作区目录身份失效；
+			// 错误文本经脱敏清理，不向模型回显宿主路径或原始凭证。
+			return fmt.Errorf("完全访问授权校验未通过，写入结果未完全确认: %s", storage.DiagnosticErrorText(scopeErr))
 		}
 	}
 	return fileWriteAfterUnknown(err)
@@ -118,6 +122,9 @@ func hashWrittenFile(root *os.Root, path string, expected os.FileInfo) (string, 
 	return hex.EncodeToString(hash.Sum(nil)), nil
 }
 
+// hashWrittenFileAfterAppend 指向追加后的回执哈希计算，供测试确定性注入 file_receipt 失败（生产恒为 hashWrittenFile）。
+var hashWrittenFileAfterAppend = hashWrittenFile
+
 // NewFileWrite 创建 file_write 工具（高风险）：覆盖或追加写文件，自动创建父目录。
 func NewFileWrite(workspace string) (tool.InvokableTool, error) {
 	return NewFileWriteWithRecorder(workspace, nil, nil)
@@ -129,11 +136,14 @@ func NewFileWriteWithRecorder(workspace string, recordFile func(context.Context,
 		tools.ReportToolNotStarted(ctx, tools.EffectEvidence{Summary: "写入未启动"})
 		target, err := tools.OpenFileToolPath(ctx, "file_write", workspace, in.Path)
 		if err != nil {
+			if errors.Is(err, tools.ErrWorkspaceIdentity) {
+				return "", err
+			}
 			if errors.Is(err, tools.ErrToolRejected) {
 				return rejectFileWrite(ctx, "path_rejected", "", err)
 			}
-			tools.ReportToolNotStarted(ctx, tools.EffectEvidence{Summary: "路径解析失败"})
-			return "", fmt.Errorf("%w: %w", tools.ErrOperationScope, err)
+			// 路径越界、符号链接/Junction、目录解析失败等仅拒绝本次写入（仍不访问该路径），不升级为 scope 停轮。
+			return rejectFileWrite(ctx, "path_resolve_failed", "", errors.New("目标路径无法在工作区内安全解析，请改用工作区内普通相对路径"))
 		}
 		defer target.Close()
 		if err := ctx.Err(); err != nil {
@@ -168,8 +178,7 @@ func NewFileWriteWithRecorder(workspace string, recordFile func(context.Context,
 		}
 		if in.OldText == nil && !version.Missing && version.Unavailable != "" && !target.IsHostPath() {
 			if errors.Is(version.Cause, gitdiff.ErrUnsafePath) {
-				tools.ReportToolRejected(ctx, "unsafe_target", rejectionPath)
-				return "", fmt.Errorf("%w: 目标路径逃逸出工作区", tools.ErrOperationScope)
+				return rejectFileWrite(ctx, "unsafe_target", rejectionPath, errors.New("目标路径逃逸出工作区"))
 			}
 			if version.Unavailable == "unavailable" {
 				return rejectFileWrite(ctx, "unsafe_target", rejectionPath, errors.New("目标不是可安全覆盖的普通文件"))
@@ -178,8 +187,7 @@ func NewFileWriteWithRecorder(workspace string, recordFile func(context.Context,
 		if in.OldText != nil {
 			if version.Cause != nil {
 				if errors.Is(version.Cause, gitdiff.ErrUnsafePath) {
-					tools.ReportToolRejected(ctx, "unsafe_original_path", rejectionPath)
-					return "", fmt.Errorf("%w: %w", tools.ErrOperationScope, version.Cause)
+					return rejectFileWrite(ctx, "unsafe_original_path", rejectionPath, errors.New("原文目标路径逃逸出工作区"))
 				}
 				tools.ReportToolNotStarted(ctx, tools.EffectEvidence{Summary: "原文读取失败，写入未启动", Path: rejectionPath})
 				return "", fileWriteNotStarted(fmt.Errorf("读取原文失败: %w", version.Cause))
@@ -202,7 +210,7 @@ func NewFileWriteWithRecorder(workspace string, recordFile func(context.Context,
 			case errors.Is(err, errOldTextAmbiguous):
 				return rejectFileWrite(ctx, "old_text_ambiguous", rejectionPath, fmt.Errorf("%w，请扩大 oldText 的上下文", err))
 			case err != nil:
-				return "", fmt.Errorf("局部替换失败: %w", err)
+				return "", fileWriteNotStarted(fmt.Errorf("局部替换失败: %w", err))
 			}
 			normalizedMatch = normalized
 			in.Content = updated
@@ -363,7 +371,7 @@ func NewFileWriteWithRecorder(workspace string, recordFile func(context.Context,
 				}
 				if !info.Mode().IsRegular() {
 					reservation.Abort()
-					return "", fmt.Errorf("%w: 重试目标不是普通文件", tools.ErrOperationScope)
+					return rejectFileWrite(ctx, "retry_target_not_regular", rejectionPath, errors.New("重试目标不是普通文件"))
 				}
 				h := sha256.New()
 				if _, err := io.Copy(h, io.LimitReader(f, int64(len(version.Text))+1)); err != nil {
@@ -454,7 +462,7 @@ func NewFileWriteWithRecorder(workspace string, recordFile func(context.Context,
 		receipt := tools.EffectEvidence{Summary: "文件写入完成", Path: evidencePath, SHA256: patch.AfterHash}
 		if receipt.SHA256 == "" {
 			if in.Append {
-				hash, hashErr := hashWrittenFile(target.Root, target.Relative, writtenInfo)
+				hash, hashErr := hashWrittenFileAfterAppend(target.Root, target.Relative, writtenInfo)
 				if hashErr != nil {
 					tools.ReportToolEffect(ctx, storage.TaskOperationUnknown, tools.EffectEvidence{Summary: "追加已执行但回执哈希计算失败", Path: evidencePath})
 					return "", tools.NewOperationEvidenceError(tools.OperationEvidenceFileReceipt, "", hashErr)
@@ -475,7 +483,14 @@ func NewFileWriteWithRecorder(workspace string, recordFile func(context.Context,
 				DiffState: patch.State, Diff: patch.Content, Added: patch.Added, Removed: patch.Removed,
 				BeforeHash: patch.BeforeHash, AfterHash: patch.AfterHash,
 			}); err != nil {
-				return "", tools.NewOperationEvidenceError(tools.OperationEvidenceFileReceipt, "", err)
+				// run_files 只是变更面板展示记录；写入本身已成功且回执已报 Succeeded，不得反杀 Run 伪装 file_receipt 失败。
+				if rc.Logger != nil {
+					rc.Logger.Warn("file_write.record_file_degraded",
+						zap.String("error", storage.DiagnosticErrorText(err)),
+						zap.Strings("error_chain", storage.DiagnosticErrorChain(err, 6)),
+					)
+				}
+				return fmt.Sprintf("文件写入已完成（%d 字节），但变更面板记录暂不可用（不影响已写入的文件内容）。", len(in.Content)), nil
 			}
 		}
 

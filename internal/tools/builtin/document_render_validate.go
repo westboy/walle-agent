@@ -24,7 +24,7 @@ func NewDocumentRenderValidator(workspace string, engine *docgen.Engine) *Docume
 	return &DocumentRenderValidator{workspace: workspace, engine: engine}
 }
 
-// ValidateInput 返回普通可修正错误，绝不包装 tools.ErrOperationScope，以便守卫按零操作行拒绝。
+// ValidateInput 返回普通可修正错误，绝不包装 tools.ErrWorkspaceIdentity，以便守卫按零操作行拒绝。
 func (v *DocumentRenderValidator) ValidateInput(ctx context.Context, argsJSON string) error {
 	in, err := decodeDocumentRenderInput(argsJSON)
 	if err != nil {

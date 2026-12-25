@@ -162,11 +162,14 @@ type FinishRunInput struct {
 	StopReason                RunStopReason
 	Checkpoint                *TaskCheckpointInput
 	TaskCheckpointUnavailable bool
-	CompletionCheck           *TaskCompletionCheck
-	ProgressTail              *ProgressTextInput
-	ProgressCommit            *ProgressCommit // Set only after the terminal transaction succeeds.
-	UsageMetrics              *RunUsageMetricsInput
-	UsageMetricsRevision      *int64 // Set only after the terminal transaction succeeds.
+	// TaskScopeChanged 仅用于终态检查点阶段发现主目录身份真实变化：不改变 Run 的 status/stop_reason/failure_code，
+	// 只让任务终态策略把任务导向 needs_review/scope_changed（Run 终态与任务状态分别建模，§5.7）。
+	TaskScopeChanged     bool
+	CompletionCheck      *TaskCompletionCheck
+	ProgressTail         *ProgressTextInput
+	ProgressCommit       *ProgressCommit // Set only after the terminal transaction succeeds.
+	UsageMetrics         *RunUsageMetricsInput
+	UsageMetricsRevision *int64 // Set only after the terminal transaction succeeds.
 }
 
 // RunRepo 提供 Run 准备、认领、终态和恢复数据访问。
@@ -261,7 +264,7 @@ func (r *RunRepo) Prepare(ctx context.Context, input PrepareRunInput) (*Prepared
 		if !errors.Is(err, ErrNotFound) {
 			return nil, err
 		}
-		if _, err := prepareTaskContinuation(ctx, tx, run, input.TaskContinuation, now, r.taskPolicy); err != nil {
+		if _, err := prepareTaskContinuation(ctx, tx, run, input.TaskContinuation, input.Content, now, r.taskPolicy); err != nil {
 			if errors.Is(err, ErrTaskNeedsReview) && input.TaskContinuation.LegacyRunID != "" {
 				if commitErr := tx.Commit(); commitErr != nil {
 					return nil, commitErr
@@ -695,7 +698,7 @@ func (r *RunRepo) finishOnce(ctx context.Context, input FinishRunInput) error {
 	if err != nil {
 		return err
 	}
-	if err := finishTaskAttempt(r.taskPolicy, ctx, tx, run, runStatus, input.StopReason, RunFailureCode(input.FailureCode), input.FailurePhase, input.Checkpoint, now, input.TaskCheckpointUnavailable, input.CompletionCheck); err != nil {
+	if err := finishTaskAttempt(r.taskPolicy, ctx, tx, run, runStatus, input.StopReason, RunFailureCode(input.FailureCode), input.FailurePhase, input.Checkpoint, now, input.TaskCheckpointUnavailable, input.CompletionCheck, input.TaskScopeChanged); err != nil {
 		return err
 	}
 	var metricsRevision int64
@@ -721,6 +724,7 @@ func (r *RunRepo) finishOnce(ctx context.Context, input FinishRunInput) error {
 }
 
 // RecoverInterrupted 将失去执行者的待启动和实施中 Run 转为中断。
+// 单条终态意图重放失败不得中断其余恢复：仍留在 pending/running 的遗留 Run 在后续事务里落 interrupted 并清理无法兑现的 run_finalizations。
 func (r *RunRepo) RecoverInterrupted(ctx context.Context) (int64, error) {
 	pending, err := r.pendingFinalizations(ctx)
 	if err != nil {
@@ -728,7 +732,10 @@ func (r *RunRepo) RecoverInterrupted(ctx context.Context) (int64, error) {
 	}
 	for _, finalization := range pending {
 		if _, err := r.RetryFinalization(ctx, finalization.ConversationID, finalization.RunID, nil); err != nil {
-			return 0, fmt.Errorf("恢复 Run 终态同步 %s: %w", finalization.RunID, err)
+			if ctx.Err() != nil {
+				return 0, ctx.Err()
+			}
+			continue
 		}
 	}
 	now := time.Now().UTC()
@@ -765,6 +772,10 @@ func (r *RunRepo) RecoverInterrupted(ctx context.Context) (int64, error) {
 		return 0, err
 	}
 	for _, run := range orphaned {
+		// 清理未能成功重放的终态意图暂存，避免消息/任务永久被投影为 retry_finalization。
+		if err := deleteRunFinalization(ctx, tx, run.ID); err != nil {
+			return 0, err
+		}
 		if _, err := tx.ExecContext(ctx, `UPDATE messages SET status = ?
 			WHERE run_id = ? AND conversation_id = ? AND role = ? AND status = ?`,
 			StatusError, run.ID, run.ConversationID, RoleAssistant, StatusStreaming); err != nil {
@@ -775,6 +786,10 @@ func (r *RunRepo) RecoverInterrupted(ctx context.Context) (int64, error) {
 			return 0, err
 		}
 		if err := finishTaskAttempt(r.taskPolicy, ctx, tx, run, RunInterrupted, RunStopInterrupted, RunFailureInterrupted, "recovery", nil, now, false, nil); err != nil {
+			// 该孤儿 Run 的原任务可能已被新执行接管或已结束：其关联收尾交由任务恢复处理，不阻断其它 Run 落 interrupted。
+			if errors.Is(err, ErrNotFound) || errors.Is(err, ErrTaskConflict) {
+				continue
+			}
 			return 0, err
 		}
 	}

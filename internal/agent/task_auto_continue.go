@@ -32,8 +32,9 @@ func (e *Engine) publishConversationTask(task *storage.ConversationTask, runID, 
 	}
 	finalizationPending := false
 	if e.runRepo != nil && runID != "" {
-		_, err := e.runRepo.GetFinalization(context.Background(), task.ConversationID, runID)
-		finalizationPending = err == nil
+		if finalization, err := e.runRepo.GetFinalization(context.Background(), task.ConversationID, runID); err == nil {
+			finalizationPending = finalization.FailureCode != ""
+		}
 	}
 	payloadRunID, payloadMessageID := runID, messageID
 	if finalizationPending {

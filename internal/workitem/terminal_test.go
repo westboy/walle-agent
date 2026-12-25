@@ -6,6 +6,81 @@ import (
 	"walle-agent/internal/storage"
 )
 
+func TestTaskTerminalExhaustiveCompletionWhitelist(t *testing.T) {
+	whitelist := []storage.RunFailureCode{
+		storage.RunFailureProviderRateLimit, storage.RunFailureProviderTimeout,
+		storage.RunFailureProviderNetwork, storage.RunFailureProviderServer,
+		storage.RunFailureContextWindow, storage.RunFailureContextSummary,
+		storage.RunFailureIterationLimit, storage.RunFailureNoProgress,
+	}
+	hardBlocks := []storage.RunFailureCode{
+		storage.RunFailureInternal, storage.RunFailureOperationEvidence,
+		storage.RunFailureUsagePersistence, storage.RunFailureToolBatchFailed,
+		storage.RunFailureProviderAuth, storage.RunFailureProviderQuota,
+		storage.RunFailureInvalidRequest, storage.RunFailureModelNotFound,
+	}
+	base := func(code storage.RunFailureCode, status string) storage.TaskTerminalFacts {
+		return storage.TaskTerminalFacts{
+			TaskLinked: true, RunStatus: status, RunSource: storage.RunSourceChat,
+			TaskSource: storage.ConversationTaskSourceChat, FailureCode: code,
+			CompletionRecorded: true, CompletionEvidenceReady: true, CompletionEvidenceInvalid: false,
+		}
+	}
+	for _, code := range whitelist {
+		for _, status := range []string{storage.RunDone, storage.RunFailed} {
+			got := DecideTaskTerminal(base(code, status))
+			if got.State != storage.ConversationTaskCompleted || got.StopReason != "" {
+				t.Fatalf("whitelist code %s status %s blocked valid completion: %+v", code, status, got)
+			}
+		}
+		// 附带条件不满足时不得放行。
+		notReady := base(code, storage.RunFailed)
+		notReady.CompletionEvidenceReady = false
+		if got := DecideTaskTerminal(notReady); got.State == storage.ConversationTaskCompleted {
+			t.Fatalf("%s completed with unready evidence", code)
+		}
+		invalid := base(code, storage.RunFailed)
+		invalid.CompletionEvidenceInvalid = true
+		if got := DecideTaskTerminal(invalid); got.State == storage.ConversationTaskCompleted {
+			t.Fatalf("%s completed with invalid evidence", code)
+		}
+		unknown := base(code, storage.RunFailed)
+		unknown.UnknownEffect = true
+		if got := DecideTaskTerminal(unknown); got.State != storage.ConversationTaskNeedsReview {
+			t.Fatalf("%s bypassed unknown effect: %+v", code, got)
+		}
+		conflict := base(code, storage.RunFailed)
+		conflict.StopReason = storage.RunStopWriteConflict
+		if got := DecideTaskTerminal(conflict); got.State != storage.ConversationTaskNeedsReview {
+			t.Fatalf("%s bypassed write conflict stop: %+v", code, got)
+		}
+		circuit := base(code, storage.RunFailed)
+		review := storage.TaskOperationReviewDecision{CircuitBreaker: storage.RunFailureOperationFailedRepeated}
+		circuit.OperationReview = &review
+		if got := DecideTaskTerminal(circuit); got.State != storage.ConversationTaskReady || got.StopReason != storage.RunStopNoProgress {
+			t.Fatalf("%s bypassed unresolved circuit: %+v", code, got)
+		}
+		for _, runStatus := range []string{storage.RunCancelled, storage.RunInterrupted, storage.RunRunning} {
+			cancelled := base(code, runStatus)
+			if got := DecideTaskTerminal(cancelled); got.State == storage.ConversationTaskCompleted {
+				t.Fatalf("%s completed non-done/failed run status %s", code, runStatus)
+			}
+		}
+		goal := base(code, storage.RunFailed)
+		goal.TaskSource = storage.ConversationTaskSourceGoal
+		if got := DecideTaskTerminal(goal); got.State == storage.ConversationTaskCompleted {
+			t.Fatalf("%s completed goal task via chat whitelist", code)
+		}
+	}
+	for _, code := range hardBlocks {
+		for _, status := range []string{storage.RunDone, storage.RunFailed} {
+			if got := DecideTaskTerminal(base(code, status)); got.State == storage.ConversationTaskCompleted {
+				t.Fatalf("hard failure code %s (status %s) allowed completion", code, status)
+			}
+		}
+	}
+}
+
 func TestDecideTaskTerminalMatrix(t *testing.T) {
 	base := storage.TaskTerminalFacts{
 		TaskLinked: true,
@@ -119,9 +194,14 @@ func TestDecideTaskTerminalMatrix(t *testing.T) {
 			f.StopReason = storage.RunStopScopeChanged
 			f.UnknownEffect = true
 		}, want: storage.TaskTerminalDecision{State: storage.ConversationTaskNeedsReview, StopReason: storage.RunStopScopeChanged, ClearBaseline: true}},
-		{name: "检查点不可用要求核对目录", mutate: func(f *storage.TaskTerminalFacts) {
+		{name: "检查点不可用保留原停因与基线且不完成", mutate: func(f *storage.TaskTerminalFacts) {
 			f.CheckpointUnavailable = true
-		}, want: storage.TaskTerminalDecision{State: storage.ConversationTaskNeedsReview, StopReason: storage.RunStopScopeChanged, ClearBaseline: true}},
+		}, want: storage.TaskTerminalDecision{State: storage.ConversationTaskReady, StopReason: storage.RunStopTemporaryFailure, ClearBaseline: false}},
+		{name: "已完成Run终态发现目录身份变化仅任务复核", mutate: func(f *storage.TaskTerminalFacts) {
+			f.RunStatus = storage.RunDone
+			f.StopReason = ""
+			f.CheckpointScopeChanged = true
+		}, want: storage.TaskTerminalDecision{State: storage.ConversationTaskNeedsReview, StopReason: storage.RunStopScopeChanged, ClearBaseline: false}},
 		{name: "计划生成等待确认", mutate: func(f *storage.TaskTerminalFacts) {
 			f.RunStatus = storage.RunDone
 			f.RunSource = storage.RunSourcePlanGeneration

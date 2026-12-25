@@ -45,18 +45,21 @@ func TestGuardedToolErrorPolicy(t *testing.T) {
 		err      error
 		report   bool
 		conflict bool
+		outerCtx bool
 		wantErr  error
+		wantOut  string
 	}{
-		{name: "只读普通错误返回工具结果", effect: EffectNone, err: errors.New("missing file")},
-		{name: "只读取消仍然停止", effect: EffectNone, err: context.Canceled, wantErr: context.Canceled},
-		{name: "副作用普通错误仍然停止", effect: EffectOpaque, err: errTestToolFailed, wantErr: errTestToolFailed},
-		{name: "Opaque 参数错误返回工具结果", effect: EffectOpaque, err: ErrToolInput},
-		{name: "Opaque 未启动错误返回工具结果", effect: EffectOpaque, err: ErrToolNotStarted},
-		{name: "未知副作用仍然停止", effect: EffectReported, err: ErrOperationOutcome, wantErr: ErrOperationOutcome},
-		{name: "可信写前拒绝返回工具结果", effect: EffectReported, err: ErrToolRejected, report: true},
-		{name: "写冲突返回工具结果并继续", effect: EffectReported, err: fmt.Errorf("%w: %w", ErrToolRejected, gitdiff.ErrWriteConflict), conflict: true},
-		{name: "Opaque 写前拒绝仍然停止", effect: EffectOpaque, err: ErrToolRejected, report: true, wantErr: ErrToolRejected},
-		{name: "缺少可信回执不能恢复", effect: EffectReported, err: ErrToolRejected, wantErr: ErrOperationEvidence},
+		{name: "只读普通错误返回工具结果", effect: EffectNone, err: errors.New("missing file"), wantOut: "工具调用失败"},
+		{name: "局部取消非致命交模型", effect: EffectNone, err: context.Canceled, wantOut: "工具执行中断"},
+		{name: "外层Run取消仍然上抛", effect: EffectNone, err: context.Canceled, outerCtx: true, wantErr: context.Canceled},
+		{name: "副作用普通错误非致命交模型", effect: EffectOpaque, err: errTestToolFailed, wantOut: "工具调用失败"},
+		{name: "Opaque 参数错误返回工具结果", effect: EffectOpaque, err: ErrToolInput, wantOut: "工具参数无效"},
+		{name: "Opaque 未启动错误返回工具结果", effect: EffectOpaque, err: ErrToolNotStarted, wantOut: "工具调用未执行"},
+		{name: "未知副作用高风险核验仍然停止", effect: EffectReported, err: ErrOperationOutcome, wantErr: ErrOperationOutcome},
+		{name: "可信写前拒绝返回工具结果", effect: EffectReported, err: ErrToolRejected, report: true, wantOut: "工具调用已拒绝"},
+		{name: "写冲突返回工具结果并继续", effect: EffectReported, err: fmt.Errorf("%w: %w", ErrToolRejected, gitdiff.ErrWriteConflict), conflict: true, wantOut: "工具调用已拒绝"},
+		{name: "Opaque 写前拒绝非致命交模型", effect: EffectOpaque, err: ErrToolRejected, report: true, wantOut: "工具调用已拒绝"},
+		{name: "无账本拒绝回执缺失不杀轮", effect: EffectReported, err: ErrToolRejected, wantOut: "工具调用已拒绝"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -74,9 +77,15 @@ func TestGuardedToolErrorPolicy(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			ctx := WithRunContext(context.Background(), &RunContext{
+			baseCtx := WithRunContext(context.Background(), &RunContext{
 				PermissionMode: PermAuto, WorkspaceMode: "bound", WorkspaceBound: true, Workspace: t.TempDir(),
 			})
+			ctx := baseCtx
+			if tt.outerCtx {
+				cancelCtx, cancel := context.WithCancel(baseCtx)
+				cancel()
+				ctx = cancelCtx
+			}
 			out, err := guarded[0].(*GuardedTool).InvokableRun(ctx, `{}`)
 			if tt.wantErr != nil {
 				if !errors.Is(err, tt.wantErr) {
@@ -87,8 +96,8 @@ func TestGuardedToolErrorPolicy(t *testing.T) {
 			if err != nil {
 				t.Fatalf("error escaped the tool boundary: %v", err)
 			}
-			if !strings.Contains(out, "[工具调用失败] fixture") || !strings.Contains(out, tt.err.Error()) {
-				t.Fatalf("unexpected tool result: %q", out)
+			if !strings.Contains(out, tt.wantOut) {
+				t.Fatalf("unexpected tool result %q, want substring %q", out, tt.wantOut)
 			}
 		})
 	}
@@ -96,11 +105,20 @@ func TestGuardedToolErrorPolicy(t *testing.T) {
 
 func TestLogToolResultPrioritizesFatalErrors(t *testing.T) {
 	core, logs := observer.New(zap.DebugLevel)
-	logToolResult(context.Background(), zap.New(core), Entry{Name: "file_write", Effect: EffectReported}, true,
+	logger := zap.New(core)
+	logToolResult(context.Background(), logger, Entry{Name: "file_write", Effect: EffectReported}, true,
+		errors.Join(ErrToolRejected, ErrOperationEvidence), time.Now())
+	logToolResult(context.Background(), logger, Entry{Name: "file_write", Effect: EffectReported}, false,
 		errors.Join(ErrToolRejected, ErrConversationProgress), time.Now())
 	entries := logs.All()
-	if len(entries) != 1 || entries[0].Level != zap.WarnLevel || entries[0].ContextMap()["outcome"] != "failed" {
-		t.Fatalf("fatal rejection log = %+v", entries)
+	if len(entries) != 2 {
+		t.Fatalf("log count = %d, want 2", len(entries))
+	}
+	if entries[0].Level != zap.WarnLevel || entries[0].ContextMap()["outcome"] != "failed" {
+		t.Fatalf("fatal evidence log must win over rejection = %+v", entries[0])
+	}
+	if entries[1].Level != zap.DebugLevel || entries[1].ContextMap()["outcome"] != "rejected" {
+		t.Fatalf("display degradation must not escalate trusted rejection = %+v", entries[1])
 	}
 }
 

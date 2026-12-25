@@ -625,36 +625,48 @@ func (e *Engine) run(ctx context.Context, conversationID, content, modelRef, pre
 		}
 	} else {
 		options.ValidateWorkspace = func(validateCtx context.Context) error {
+			if err := validateCtx.Err(); err != nil {
+				return err
+			}
 			if workspaceExplicit {
 				if !options.WorkspaceBound {
 					return nil
 				}
 				canonical, _, err := workspacepkg.CanonicalizeDirectory(options.Workspace)
 				if err != nil {
-					return err
+					if ctxErr := validateCtx.Err(); ctxErr != nil {
+						return ctxErr
+					}
+					return workspaceScopeOrInspectionError(err)
 				}
 				if canonical != options.Workspace {
-					return fmt.Errorf("workspace changed during run")
+					return wrapTaskScopeChanged(errors.New("主工作区路径或符号链接解析结果已变化"))
 				}
 				return nil
 			}
 			if e.resolver != nil {
 				effective, err := e.resolver.Resolve(validateCtx, conversationID)
 				if err != nil {
-					return err
+					if ctxErr := validateCtx.Err(); ctxErr != nil {
+						return ctxErr
+					}
+					return workspaceScopeOrInspectionError(err)
 				}
 				if effective.Mode != options.WorkspaceMode || effective.Path != options.Workspace {
-					return fmt.Errorf("conversation workspace changed during run")
+					return wrapTaskScopeChanged(errors.New("会话工作区绑定在运行期间已变化"))
 				}
 				return nil
 			}
 			if options.WorkspaceBound {
 				canonical, _, err := workspacepkg.CanonicalizeDirectory(options.Workspace)
 				if err != nil {
-					return err
+					if ctxErr := validateCtx.Err(); ctxErr != nil {
+						return ctxErr
+					}
+					return workspaceScopeOrInspectionError(err)
 				}
 				if canonical != options.Workspace {
-					return fmt.Errorf("workspace changed during run")
+					return wrapTaskScopeChanged(errors.New("主工作区路径或符号链接解析结果已变化"))
 				}
 			}
 			return nil
@@ -760,10 +772,16 @@ func (e *Engine) deferWorkspaceAdmission(ctx context.Context, conversationID str
 	savedProjectID, savedMode := task.ProjectID, task.WorkspaceMode
 	savedPath, savedIdentity := task.WorkspacePath, task.WorkspaceIdentity
 	options.ValidateWorkspace = func(validateCtx context.Context) error {
+		if err := validateCtx.Err(); err != nil {
+			return err
+		}
 		if e.resolver != nil {
 			current, err := e.resolver.Resolve(validateCtx, conversationID)
 			if err != nil {
-				return fmt.Errorf("%w: %v", errTaskScopeChanged, err)
+				if ctxErr := validateCtx.Err(); ctxErr != nil {
+					return ctxErr
+				}
+				return workspaceScopeOrInspectionError(err)
 			}
 			if current.ProjectID != savedProjectID || current.Mode != savedMode || current.Path != savedPath {
 				return errTaskScopeChanged
@@ -786,7 +804,7 @@ func validateSavedTaskWorkspace(ctx context.Context, path, identity string) erro
 	}
 	current, err := TaskWorkspaceIdentity(path)
 	if err != nil {
-		return fmt.Errorf("%w: %v", errTaskScopeChanged, err)
+		return workspaceScopeOrInspectionError(err)
 	}
 	if current != identity {
 		return errTaskScopeChanged
@@ -851,7 +869,7 @@ func (e *Engine) prepareRun(ctx context.Context, runID string, conv *storage.Con
 	if recordInput.WorkspaceIdentity == "" && recordInput.WorkspacePath != "" {
 		identity, err := TaskWorkspaceIdentity(recordInput.WorkspacePath)
 		if err != nil {
-			return nil, fmt.Errorf("%w: %v", errTaskScopeChanged, err)
+			return nil, workspaceScopeOrInspectionError(err)
 		}
 		recordInput.WorkspaceIdentity = identity
 		options.workspaceIdentity = identity
@@ -1363,12 +1381,6 @@ func (e *Engine) runADK(
 			diagnostics.detail.Warn("progress.display_degraded", append(diagnosticFields(err), zap.Bool("progress_degraded", true))...)
 		}
 	}
-	type finalizationFailure struct {
-		code, notice string
-		err          error
-		retryable    bool
-	}
-	var checkpointFailure *finalizationFailure
 	finish := func(status, failurePhase, failureReason string) error {
 		if access := options.fullAccess; access != nil {
 			access.grant.Revoke()
@@ -1377,7 +1389,6 @@ func (e *Engine) runADK(
 			input := storage.FinishRunInput{
 				RunID: runID, ConversationID: conv.ID, AssistantMessageID: assistantMsg.ID,
 				MessageStatus: status, FailurePhase: failurePhase, FailureReason: failureReason,
-
 				FailureCode: string(result.FailureCode), StopReason: result.StopReason,
 			}
 			if writes != nil {
@@ -1394,48 +1405,48 @@ func (e *Engine) runADK(
 				input.UsageMetrics = runUsageMetrics(metrics.started, metrics.payload.FirstReplyMs)
 				input.UsageMetricsRevision = new(int64)
 			}
-			applyCheckpointFailure := func(err error) (bool, error) {
-				classified := taskBaselineCaptureError(bgCtx, err)
-				if !errors.Is(classified, errTaskWorkspaceInspection) && !errors.Is(classified, errTaskScopeChanged) {
-					return false, nil
+			applyCheckpointFailure := func(err error) error {
+				if bgCtx.Err() != nil {
+					return bgCtx.Err()
 				}
-				stopReason, failureCode := classifyTaskFailure("task_context", classified, false)
-				result.StopReason, result.FailureCode = stopReason, failureCode
-				status = storage.StatusError
-				failurePhase = "task.checkpoint"
-				checkpointFailure = &finalizationFailure{code: "task_context", err: classified, retryable: stopReason == storage.RunStopTemporaryFailure}
-				if stopReason == storage.RunStopTemporaryFailure {
-					failureReason = "工作区检查暂时失败，无法保存本轮检查点，请稍后重试。"
-				} else {
-					failureReason = "工作区身份或权限已变化，无法保存本轮检查点，请重新核对工作区。"
-					input.TaskCheckpointUnavailable = true
-				}
-				checkpointFailure.notice = failureReason
+				// 终态检查点失败一律降级为 TaskCheckpointUnavailable（§5.7）：
+				// 绝不改写 Run 的 status、failure_code、stop_reason、failure_phase 或 message status，也不清空已验证基线。
 				preserved, preserveErr := e.preservedTaskCheckpointInput(bgCtx, conv.ID, runID)
 				if preserveErr != nil {
-					return true, preserveErr
+					diagnostics.detail.Warn("task.checkpoint_preserve_degraded", zap.String("error", storage.DiagnosticErrorText(preserveErr)))
+					input.Checkpoint = &storage.TaskCheckpointInput{Step: "attempt_finished", Summary: "终态工作区检查未完成，保留已提交结果"}
+				} else {
+					input.Checkpoint = preserved
 				}
-				input.Checkpoint = preserved
-				input.MessageStatus = status
-				input.FailurePhase = failurePhase
-				input.FailureReason = failureReason
-				input.StopReason = result.StopReason
-				input.FailureCode = string(result.FailureCode)
-				return true, nil
+				input.TaskCheckpointUnavailable = true
+				input.TaskScopeChanged = errors.Is(err, errTaskScopeChanged) || errors.Is(err, tools.ErrWorkspaceIdentity)
+				input.CompletionCheck = nil
+				diagnostics.detail.Warn("task.checkpoint_degraded", zap.Bool("scope_changed", input.TaskScopeChanged),
+					zap.String("error", storage.DiagnosticErrorText(err)))
+				return nil
 			}
 			if e.workTasks != nil && managesConversationTask(options) {
 				if input.StopReason != storage.RunStopScopeChanged && input.StopReason != storage.RunStopUnknownEffect && result.FailureCode != storage.RunFailureWorkspaceInspection {
-					checkpoint, err := e.buildTaskCheckpoint(bgCtx, options.Workspace, conv.ID, runID)
-					if err == nil && checkpoint != nil {
-						err = storage.ValidateTaskCheckpointInput(*checkpoint)
+					var checkpoint *storage.TaskCheckpointInput
+					var err error
+					if options.Workspace != "" && options.workspaceIdentity != "" {
+						currentIdentity, idErr := TaskWorkspaceIdentity(options.Workspace)
+						switch {
+						case idErr != nil:
+							err = workspaceScopeOrInspectionError(idErr)
+						case currentIdentity != options.workspaceIdentity:
+							err = wrapTaskScopeChanged(errors.New("终态检查发现主工作区目录身份已变化"))
+						}
+					}
+					if err == nil {
+						checkpoint, err = e.buildTaskCheckpoint(bgCtx, options.Workspace, conv.ID, runID)
+						if err == nil && checkpoint != nil {
+							err = storage.ValidateTaskCheckpointInput(*checkpoint)
+						}
 					}
 					if err != nil {
-						handled, classifyErr := applyCheckpointFailure(err)
-						if classifyErr != nil {
+						if classifyErr := applyCheckpointFailure(err); classifyErr != nil {
 							return classifyErr
-						}
-						if !handled {
-							input.TaskCheckpointUnavailable = true
 						}
 					} else {
 						input.Checkpoint = checkpoint
@@ -1453,15 +1464,12 @@ func (e *Engine) runADK(
 				return err
 			}
 			if err := e.runRepo.Finish(bgCtx, input); err != nil {
-				if !errors.Is(err, storage.ErrTaskCheckpointValidation) {
+				if !errors.Is(err, storage.ErrTaskCheckpointValidation) && !errors.Is(err, storage.ErrTaskNeedsReview) {
 					return err
 				}
-				handled, classifyErr := applyCheckpointFailure(err)
-				if classifyErr != nil {
+				// 检查点校验或操作状态竞态变化只降级检查点，不阻断 Run 终态提交。
+				if classifyErr := applyCheckpointFailure(err); classifyErr != nil {
 					return classifyErr
-				}
-				if !handled {
-					return err
 				}
 				if err := e.runRepo.SaveFinalization(bgCtx, input); err != nil {
 					return err
@@ -1494,16 +1502,17 @@ func (e *Engine) runADK(
 		if prior != "" {
 			extra = []zap.Field{zap.String("prior_failure_code", string(result.FailureCode)), zap.String("prior_observed_at", prior)}
 		}
-		failureCode, code, notice := storage.RunFailureTerminalPersistence, "terminal_persistence", "执行已结束，但终态保存失败。请重试保存结果，不会重新执行。"
+		failureCode, notice := storage.RunFailureTerminalPersistence, "执行已结束，但终态保存失败。请重试保存结果，不会重新执行。"
 		if errors.Is(err, storage.ErrTaskConflict) {
-			failureCode, code, notice = storage.RunFailureTaskStateConflict, "task_state_conflict", "执行已结束，但任务状态保存冲突。请重试保存结果，不会重新执行。"
+			failureCode, notice = storage.RunFailureTaskStateConflict, "执行已结束，但任务状态保存冲突。请重试保存结果，不会重新执行。"
 		}
+		code := string(failureCode)
 		result.StopReason, result.FailureCode = storage.RunStopTemporaryFailure, failureCode
 		if e.runRepo != nil {
 			_ = e.runRepo.RecordFinalizationFailure(bgCtx, conv.ID, runID, failureCode)
 		}
 		e.publishTaskSnapshot(conv.ID, runID)
-		diagnostics.finish("run.persistence_failed", code, at, result, err, extra...)
+		diagnostics.finish("run.persistence_failed", at, at, result, err, extra...)
 		emit(events.EventError, events.ErrorPayload{Code: code, Message: notice, Retryable: false, FailureCode: string(result.FailureCode)})
 		result.Status, result.Err, result.notice = storage.StatusError, err, notice
 		if options.fullAccess != nil {
@@ -1527,88 +1536,95 @@ func (e *Engine) runADK(
 		if err := finish(storage.StatusCancelled, "", ""); err != nil {
 			return persistenceFailure("run.finish", err, "")
 		}
-		if checkpointFailure != nil {
-			diagnostics.finish("run.failed", checkpointFailure.code, "task.checkpoint", result, checkpointFailure.err)
-			emit(events.EventError, events.ErrorPayload{Code: checkpointFailure.code, Message: checkpointFailure.notice, Retryable: checkpointFailure.retryable, FailureCode: string(result.FailureCode)})
-			result.Status, result.Err, result.notice = storage.StatusError, checkpointFailure.err, checkpointFailure.notice
-			return result
-		}
 		diagnostics.finish("run.cancelled", "", "", result, nil)
 		emit(events.EventDone, events.DonePayload{Status: "cancelled"})
 		result.Status, result.Err = storage.StatusCancelled, ctx.Err()
 		return result
 	}
 	fail := func(code, at string, err error) RunResult {
-		stopReason, failureCode := classifyTaskFailure(code, err, options.tokenBudget != nil && errors.Is(ctx.Err(), context.DeadlineExceeded))
-		if ctx.Err() != nil && stopReason != storage.RunStopUnknownEffect {
+		stopReason, failureCode := classifyTaskFailureAt(code, at, err, options.tokenBudget != nil && errors.Is(ctx.Err(), context.DeadlineExceeded))
+		if ctx.Err() != nil {
+			// 外层 Run 上下文已结束一律按取消/停机/撤权边界收尾，不被工具批次或高风险回执改判。
 			return cancelRun()
 		}
 		result.StopReason, result.FailureCode = stopReason, failureCode
 		notice := "本轮执行失败，请根据诊断编号排查。"
 		retryable := stopReason == storage.RunStopTemporaryFailure
-		switch code {
-		case "provider_error", "run_error", "agent_error":
-			var typed *provider.ClassifiedError
-			if errors.As(provider.ClassifyError(err), &typed) {
-				notice, retryable = typed.Message, typed.Retryable
-				if typed.Code == provider.ErrorContextWindow || typed.Code == provider.ErrorContextSummary {
-					code = string(typed.Code)
-					err = typed
+		switch failureCode {
+		case storage.RunFailureUsagePersistence:
+			notice, retryable = "无法保存模型请求计量，已停止执行。请检查本地存储。", false
+		case storage.RunFailureOperationEvidence:
+			notice, retryable = "无法保存工具操作证据，已停止本轮。请检查本地存储后查看执行诊断。", false
+			if stage, _, ok := tools.OperationEvidenceDetails(err); ok {
+				switch stage {
+				case tools.OperationEvidenceFileSnapshot:
+					notice = "无法保存写入前文件快照证据，已停止本轮。请核对目标文件状态与本地存储后重试。"
+				case tools.OperationEvidenceFileReceipt:
+					notice = "无法生成写入后文件哈希回执证据，已停止本轮。请核对目标文件状态。"
+				case tools.OperationEvidenceRegister:
+					notice = "无法登记工具操作身份，本次未执行且已停止本轮。请检查本地存储后重试。"
+				case tools.OperationEvidenceFinish:
+					notice = "无法保存工具操作回执，已停止本轮。请先核对现场实际状态再决定是否继续。"
 				}
 			}
-		case "persistence_error", "usage_persistence":
-			notice = "无法保存执行记录，请检查本地存储。"
-		case "history_error":
-			notice = "无法读取会话历史。"
-		case "task_context":
-			notice = "无法恢复任务上下文，请检查工作区和已保存的结果。"
-		case "plan_read_only":
-			notice = "计划生成不允许运行可执行 Hook。"
-		case "tools_error":
-			notice = "无法准备本次执行所需的工具。"
+		case storage.RunFailureOperationUnknown:
+			notice, retryable = "高风险操作执行结果未完全确认，已暂停本轮等待核验。请先核对现场实际状态。", false
+		case storage.RunFailureWorkspaceChanged:
+			notice, retryable = "主工作区目录身份、绑定或权限已变化，已停止本轮。请核对工作区后继续。", false
+		case storage.RunFailureWorkspaceInspection:
+			notice, retryable = "工作区现场检查暂时失败，已暂停本轮；已验证的检查点已保留，可稍后继续。", true
+		case storage.RunFailureTaskStateConflict:
+			notice, retryable = "任务状态或执行归属在保存时已变化，已停止本轮。可基于当前任务状态继续。", true
+		case storage.RunFailureToolFailed:
+			notice, retryable = "工具调用未能完成，已停止本轮。可查看执行详情后继续推进。", true
+			if code == "tools_error" {
+				notice = "无法准备本次执行所需的工具。"
+			}
+		case storage.RunFailureTerminalPersistence:
+			notice, retryable = "无法保存助手正文或执行记录，请检查本地存储。", false
+		case storage.RunFailureInternal:
+			switch code {
+			case "persistence_error":
+				notice, retryable = "无法保存执行记录，请检查本地存储。", false
+			case "history_error":
+				notice = "无法读取会话历史。"
+			case "task_context":
+				notice = "无法恢复任务上下文，请检查工作区和已保存的结果。"
+			}
 		}
-		if failureCode == storage.RunFailureUsagePersistence {
-			code = "usage_persistence"
-			notice = "无法保存模型请求计量，已停止执行。请检查本地存储。"
-			retryable = false
+		if code == "plan_read_only" {
+			notice, retryable = "计划生成不允许运行可执行 Hook。", false
 		}
-		if failureCode == storage.RunFailureToolBatchFailed {
-			code = "tool_batch_error"
-			notice = "工具批次执行失败，已停止本轮。请查看执行诊断。"
-			retryable = false
-		}
-		if failureCode == storage.RunFailureOperationEvidence {
-			code = "operation_evidence"
-			notice = "无法保存工具操作证据，已停止本轮。请检查本地存储后查看执行诊断。"
-			retryable = false
+		// 只对明确来自供应商或模型流/模型节点（或有真实 HTTP/网络类型）的错误采用 provider 文案，避免工具错误被模糊匹配误导。
+		if code == "provider_error" || at == "model.stream.recv" || isProviderOriginError(err) || isModelNodeRunError(err) {
+			var typed *provider.ClassifiedError
+			if errors.As(provider.ClassifyError(err), &typed) && (code == "provider_error" || providerFailureCode(typed.Code) == failureCode) {
+				notice, retryable = typed.Message, typed.Retryable
+			}
 		}
 		switch {
 		case stopReason == storage.RunStopBudgetExhausted:
-			code, notice, retryable = string(failureCode), errGoalTokenBudget.Error(), false
+			notice, retryable = errGoalTokenBudget.Error(), false
 		case stopReason == storage.RunStopIterationLimit:
-			code, notice, retryable = string(failureCode), iterationLimitMessage, false
+			notice, retryable = iterationLimitMessage, false
 		case stopReason == storage.RunStopNoProgress:
-			code, notice, retryable = string(failureCode), errNoProgress.Error(), false
-		case errors.Is(err, tools.ErrConversationProgress):
-			code, notice, retryable = "conversation_progress", tools.ErrConversationProgress.Error(), false
-		case errors.Is(err, tools.ErrProgressCallUnavailable):
-			code, notice, retryable = "progress_call_unavailable", tools.ErrProgressCallUnavailable.Error(), false
+			notice, retryable = errNoProgress.Error(), false
 		case options.fullAccess != nil && (code == "run_error" || code == "provider_error"):
 			notice = "完全访问 Run 无法继续，已停止本轮"
 		}
+		// §4.2：ErrorPayload.code、日志 code 与落库 failure_code 同一分类值；failure_phase 固定写阶段标识 at。
+		code = string(result.FailureCode)
 		// 两种流错误路径共用安全提示，保留底层错误给执行者处理。
 		if options.fullAccess == nil && (at == "adk.event" || at == "model.stream.recv") {
 			if partErr := e.msgRepo.AppendPart(bgCtx, &storage.MessagePart{MessageID: assistantMsg.ID, Type: storage.PartError, Content: notice}); partErr != nil {
-				return persistenceFailure("message.error", partErr, at)
+				// 错误提示片段属于展示附加信息，写失败只降级记录日志，绝不把原始失败升级为 terminal_persistence。
+				diagnostics.detail.Warn("run.error_part_degraded", zap.String("error", storage.DiagnosticErrorText(partErr)))
 			}
 		}
-		if finishErr := finish(storage.StatusError, code, notice); finishErr != nil {
+		if finishErr := finish(storage.StatusError, at, notice); finishErr != nil {
 			return persistenceFailure("run.finish", finishErr, at)
 		}
-		if checkpointFailure != nil {
-			code, notice, err, retryable = checkpointFailure.code, checkpointFailure.notice, checkpointFailure.err, checkpointFailure.retryable
-		}
-		diagnostics.finish("run.failed", code, at, result, err)
+		diagnostics.finish("run.failed", at, at, result, err)
 		emit(events.EventError, events.ErrorPayload{Code: code, Message: notice, Retryable: retryable, FailureCode: string(result.FailureCode)})
 		result.Status, result.Err, result.notice = storage.StatusError, err, notice
 		if options.fullAccess != nil {
@@ -1658,6 +1674,9 @@ func (e *Engine) runADK(
 		currentModel: func() (string, string) { return curProviderID, curModelID },
 		fail:         fail,
 		cancelRun:    cancelRun,
+		onDisplayFailure: func(err error) {
+			diagnostics.detail.Warn("progress.display_degraded", append(diagnosticFields(err), zap.Bool("progress_degraded", true))...)
+		},
 	})
 	defer func() { result.Text = stream.text() }()
 	if ctx.Err() != nil {
@@ -1672,7 +1691,7 @@ func (e *Engine) runADK(
 		taskFacts = facts
 		if options.TaskContinuation != nil {
 			if facts == nil || facts.Task == nil {
-				return fail("task_context", "task.resume", errTaskScopeChanged)
+				return fail("task_context", "task.resume", fmt.Errorf("%w: 续作任务记录不存在", storage.ErrTaskConflict))
 			}
 			inspection, err := e.inspectTaskWorkspace(ctx, conv.ID, options.Workspace, facts)
 			if err != nil {
@@ -1924,9 +1943,7 @@ func (e *Engine) runADK(
 			break
 		}
 		if progress != nil {
-			if err := progress.commitSegment(); err != nil {
-				return fail("conversation_progress", "progress.segment", err)
-			}
+			_ = progress.commitSegment()
 		}
 		segmentInput = continuationMessages(snapshot, instruction, afterFacts)
 		beforeFacts = afterFacts
@@ -1939,12 +1956,6 @@ func (e *Engine) runADK(
 	}
 	if err := finish(storage.StatusDone, "", ""); err != nil {
 		return persistenceFailure("run.finish", err, "")
-	}
-	if checkpointFailure != nil {
-		diagnostics.finish("run.failed", checkpointFailure.code, "task.checkpoint", result, checkpointFailure.err)
-		emit(events.EventError, events.ErrorPayload{Code: checkpointFailure.code, Message: checkpointFailure.notice, Retryable: checkpointFailure.retryable, FailureCode: string(result.FailureCode)})
-		result.Status, result.Err, result.notice = storage.StatusError, checkpointFailure.err, checkpointFailure.notice
-		return result
 	}
 	diagnostics.finish("run.finished", "", "", result, nil)
 	emit(events.EventDone, events.DonePayload{Status: string(result.Status)})

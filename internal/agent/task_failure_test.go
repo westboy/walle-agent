@@ -49,12 +49,12 @@ func TestClassifyTaskFailureRecognizesWrappedOperationEvidence(t *testing.T) {
 	}
 }
 
-func TestClassifyTaskFailureRecognizesWrappedToolBatchFailure(t *testing.T) {
+func TestClassifyTaskFailureClassifiesLegacyToolBatchMarkerAsToolFailed(t *testing.T) {
 	cause := errors.New("private tool node cause")
 	err := fmt.Errorf("adk event: %w", errors.Join(errToolBatchFailed, cause))
 	stop, code := classifyTaskFailure("tool_batch_error", err, false)
-	if stop != storage.RunStopTemporaryFailure || code != storage.RunFailureToolBatchFailed {
-		t.Fatalf("tool batch classification = %s/%s", stop, code)
+	if stop != storage.RunStopTemporaryFailure || code != storage.RunFailureToolFailed {
+		t.Fatalf("legacy tool batch classification = %s/%s, want temporary_failure/tool_failed", stop, code)
 	}
 }
 
@@ -120,13 +120,17 @@ func TestClassifyTaskFailureTreatsWorkspaceInspectionTimeoutAsTemporary(t *testi
 	}
 }
 
-func TestTaskBaselineCaptureErrorSeparatesPermissionFromTransientFailures(t *testing.T) {
+func TestTaskBaselineCaptureErrorKeepsPermissionAndTimeoutAsInspection(t *testing.T) {
 	ctx := context.Background()
-	if err := taskBaselineCaptureError(ctx, os.ErrPermission); !errors.Is(err, errTaskScopeChanged) {
-		t.Fatalf("permission capture error = %v", err)
+	permission := taskBaselineCaptureError(ctx, os.ErrPermission)
+	if !errors.Is(permission, errTaskWorkspaceInspection) || errors.Is(permission, errTaskScopeChanged) {
+		t.Fatalf("permission capture error must be inspection failure without scope change: %v", permission)
 	}
 	if err := taskBaselineCaptureError(ctx, context.DeadlineExceeded); !errors.Is(err, errTaskWorkspaceInspection) {
 		t.Fatalf("timeout capture error = %v", err)
+	}
+	if err := taskBaselineCaptureError(ctx, errTaskScopeChanged); !errors.Is(err, errTaskScopeChanged) {
+		t.Fatalf("real scope change lost: %v", err)
 	}
 }
 
@@ -145,20 +149,23 @@ func TestClassifyTaskFailurePreservesDomainStops(t *testing.T) {
 	}
 }
 
-func TestClassifyTaskFailureReusesProgressFailureCodes(t *testing.T) {
+func TestClassifyTaskFailureNeverMapsDisplayOrProgressToEvidenceOrToolBatch(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		err  error
-		code storage.RunFailureCode
+		name     string
+		err      error
+		wantCode storage.RunFailureCode
+		forbid   storage.RunFailureCode
 	}{
-		{name: "conversation progress", err: tools.ErrConversationProgress, code: storage.RunFailureOperationEvidence},
-		{name: "progress call unavailable", err: tools.ErrProgressCallUnavailable, code: storage.RunFailureToolBatchFailed},
+		{name: "conversation progress direct", err: tools.ErrConversationProgress, wantCode: storage.RunFailureInternal, forbid: storage.RunFailureOperationEvidence},
+		{name: "conversation progress joined", err: errors.Join(errToolBatchFailed, tools.ErrConversationProgress), wantCode: storage.RunFailureInternal, forbid: storage.RunFailureOperationEvidence},
+		{name: "progress call unavailable", err: tools.ErrProgressCallUnavailable, wantCode: storage.RunFailureToolFailed, forbid: storage.RunFailureToolBatchFailed},
+		{name: "progress call unavailable joined", err: fmt.Errorf("adk event: %w", errors.Join(errToolBatchFailed, tools.ErrProgressCallUnavailable)), wantCode: storage.RunFailureToolFailed, forbid: storage.RunFailureToolBatchFailed},
+		{name: "tool input invalid joined", err: fmt.Errorf("adk event: %w", errors.Join(errToolBatchFailed, tools.ErrToolInput)), wantCode: storage.RunFailureToolFailed, forbid: storage.RunFailureToolBatchFailed},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			err := fmt.Errorf("adk event: %w", errors.Join(errToolBatchFailed, tc.err))
-			stop, code := classifyTaskFailure("tool_batch_error", err, false)
-			if stop != storage.RunStopTemporaryFailure || code != tc.code {
-				t.Fatalf("classification = %s/%s, want temporary_failure/%s", stop, code, tc.code)
+			stop, code := classifyTaskFailure("tool_batch_error", tc.err, false)
+			if stop != storage.RunStopTemporaryFailure || code != tc.wantCode || code == tc.forbid {
+				t.Fatalf("classification = %s/%s, want temporary_failure/%s (never %s)", stop, code, tc.wantCode, tc.forbid)
 			}
 		})
 	}

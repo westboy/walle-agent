@@ -50,9 +50,9 @@ func (r *MessageRepo) ListByConversationWithProgress(ctx context.Context, conver
 func listProgressConversationMessages(ctx context.Context, tx *sql.Tx, conversationID string) ([]MessageWithParts, map[string]*MessageProgress, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT m.id,m.conversation_id,m.role,m.status,m.parent_id,COALESCE(m.run_id,''),m.created_at,
 		COALESCE(p.version,0),COALESCE(p.revision,0),COALESCE(p.finalized,0),
-		COALESCE((SELECT CASE WHEN failure_code='' THEN 'terminal_persistence' ELSE failure_code END
+		COALESCE((SELECT NULLIF(rf.failure_code,'')
 			FROM run_finalizations rf WHERE rf.run_id=r.id AND rf.conversation_id=m.conversation_id),COALESCE(r.failure_code,'')),
-		EXISTS(SELECT 1 FROM run_finalizations pf WHERE pf.run_id=r.id AND pf.conversation_id=m.conversation_id),
+		EXISTS(SELECT 1 FROM run_finalizations pf WHERE pf.run_id=r.id AND pf.conversation_id=m.conversation_id AND pf.failure_code <> ''),
 		COALESCE(r.source,''),COALESCE(r.plan_id,''),COALESCE(r.plan_version,0),COALESCE(r.user_message_id,''),
 		COALESCE(orun.goal_id,''),COALESCE(gr.turn,0),
 		CASE WHEN orun.source = ? AND COALESCE(gr.turn,0) > 1 THEN 1 ELSE 0 END,

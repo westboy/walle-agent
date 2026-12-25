@@ -154,21 +154,25 @@ func (f *finalizationCaptureFixture) run(t *testing.T, capture func(context.Cont
 
 func assertTemporaryFinalization(t *testing.T, fixture *finalizationCaptureFixture, result RunResult, run *storage.Run, task *storage.ConversationTask, checkpoint *storage.TaskCheckpoint) {
 	t.Helper()
-	if result.Status != storage.StatusError || result.StopReason != storage.RunStopTemporaryFailure || result.FailureCode != storage.RunFailureWorkspaceInspection {
-		t.Fatalf("finalization result = %+v", result)
+	// 终态检查点捕获临时失败只降级检查点（TaskCheckpointUnavailable）：Run 保持 done，任务不借旧候选完成且保留已验证基线（§5.7）。
+	if result.Status != storage.StatusDone || result.Err != nil || result.FailureCode != "" {
+		t.Fatalf("finalization result must stay done without failure: %+v", result)
 	}
-	if run.Status != storage.RunFailed || run.StopReason != storage.RunStopTemporaryFailure || run.FailureCode != string(storage.RunFailureWorkspaceInspection) {
-		t.Fatalf("persisted finalization Run = %+v", run)
+	if run.Status != storage.RunDone || run.StopReason != "" || run.FailureCode != "" {
+		t.Fatalf("persisted finalization Run must keep done and original stop/failure fields: %+v", run)
 	}
-	if task.State != storage.ConversationTaskReady || task.StopReason != storage.RunStopTemporaryFailure {
-		t.Fatalf("finalization task = %+v", task)
+	if task.State != storage.ConversationTaskReady || task.StopReason != run.StopReason {
+		t.Fatalf("finalization task must stay ready with original stop reason: %+v", task)
+	}
+	if task.CheckpointID != checkpoint.ID {
+		t.Fatalf("task checkpoint id not advanced: task=%s checkpoint=%s", task.CheckpointID, checkpoint.ID)
 	}
 	if checkpoint.BaselineDigest != fixture.baselineDigest || checkpoint.BaselineJSON != fixture.baselineJSON {
 		t.Fatalf("verified baseline was not preserved: digest=%s json=%s", checkpoint.BaselineDigest, checkpoint.BaselineJSON)
 	}
 }
 
-func TestTaskFinalizationCaptureTimeoutPreservesTemporaryClassification(t *testing.T) {
+func TestTaskFinalizationCaptureTimeoutKeepsRunDoneAndBaseline(t *testing.T) {
 	fixture := newFinalizationCaptureFixture(t)
 	var failCapture atomic.Bool
 	result, run, task, checkpoint := fixture.run(t,
@@ -186,7 +190,7 @@ func TestTaskFinalizationCaptureTimeoutPreservesTemporaryClassification(t *testi
 	assertTemporaryFinalization(t, fixture, result, run, task, checkpoint)
 }
 
-func TestTaskFinalizationOversizedBaselinePreservesTemporaryClassification(t *testing.T) {
+func TestTaskFinalizationOversizedBaselineKeepsRunDoneAndBaseline(t *testing.T) {
 	fixture := newFinalizationCaptureFixture(t)
 	var oversized atomic.Bool
 	result, run, task, checkpoint := fixture.run(t,

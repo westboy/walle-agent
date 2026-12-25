@@ -107,45 +107,38 @@ type App struct {
 const defaultShutdownTimeout = 10 * time.Second
 
 func recoverInterrupted(ctx context.Context, db *storage.DB, logger *zap.Logger) error {
-	if n, err := storage.NewMessageRepo(db).MarkStreamingInterrupted(ctx); err != nil {
-		return fmt.Errorf("mark interrupted messages: %w", err)
-	} else if n > 0 {
-		logger.Info("app.recovered", zap.String("kind", "messages"), zap.Int64("count", n))
+	if logger == nil {
+		logger = zap.NewNop()
 	}
-	if err := storage.NewTaskRepo(db).RecoverInterrupted(ctx); err != nil {
-		return fmt.Errorf("recover interrupted tasks: %w", err)
+	// 各恢复子步骤彼此独立：单步失败只记脱敏诊断日志，绝不中断其余恢复或阻断应用启动（§5.7）。
+	report := func(kind string, n int64, err error) {
+		if err != nil {
+			logger.Error("app.recover_failed", zap.String("kind", kind), zap.String("error", storage.DiagnosticErrorText(err)))
+			return
+		}
+		if n > 0 {
+			logger.Info("app.recovered", zap.String("kind", kind), zap.Int64("count", n))
+		}
 	}
-	if n, err := storage.NewGoalRepo(db).RecoverInterrupted(ctx); err != nil {
-		return fmt.Errorf("recover interrupted goals: %w", err)
-	} else if n > 0 {
-		logger.Info("app.recovered", zap.String("kind", "goals"), zap.Int64("count", n))
-	}
+	n, err := storage.NewMessageRepo(db).MarkStreamingInterrupted(ctx)
+	report("messages", n, err)
+	report("task_queue", 0, storage.NewTaskRepo(db).RecoverInterrupted(ctx))
+	n, err = storage.NewGoalRepo(db).RecoverInterrupted(ctx)
+	report("goals", n, err)
 	taskPolicy := storage.TaskPolicy{
 		Terminal: workitem.DecideTaskTerminal, Operation: workitem.DecideTaskOperation,
 		Settlement: workitem.DecideTaskSettlement, Review: workitem.DecideTaskOperationReview,
 		Reconciliation: workitem.DecideTaskWorkspaceReconciliation,
 	}
-	if n, err := storage.NewRunRepo(db, taskPolicy).RecoverInterrupted(ctx); err != nil {
-		return fmt.Errorf("recover interrupted runs: %w", err)
-	} else if n > 0 {
-		logger.Info("app.recovered", zap.String("kind", "runs"), zap.Int64("count", n))
-	}
+	n, err = storage.NewRunRepo(db, taskPolicy).RecoverInterrupted(ctx)
+	report("runs", n, err)
 	planRepo := storage.NewPlanRepo(db, taskPolicy)
-	if n, err := planRepo.RecoverInterrupted(ctx); err != nil {
-		return fmt.Errorf("recover interrupted plans: %w", err)
-	} else if n > 0 {
-		logger.Info("app.recovered", zap.String("kind", "plan_generations"), zap.Int64("count", n))
-	}
-	if n, err := planRepo.RecoverConfirmedFromRuns(ctx); err != nil {
-		return fmt.Errorf("recover confirmed plans: %w", err)
-	} else if n > 0 {
-		logger.Info("app.recovered", zap.String("kind", "plans"), zap.Int64("count", n))
-	}
-	if n, err := storage.NewConversationTaskRepo(db, taskPolicy).RecoverInterrupted(ctx); err != nil {
-		return fmt.Errorf("recover interrupted conversation tasks: %w", err)
-	} else if n > 0 {
-		logger.Info("app.recovered", zap.String("kind", "tasks"), zap.Int64("count", n))
-	}
+	n, err = planRepo.RecoverInterrupted(ctx)
+	report("plan_generations", n, err)
+	n, err = planRepo.RecoverConfirmedFromRuns(ctx)
+	report("plans", n, err)
+	n, err = storage.NewConversationTaskRepo(db, taskPolicy).RecoverInterrupted(ctx)
+	report("tasks", n, err)
 	return nil
 }
 

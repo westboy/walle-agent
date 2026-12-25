@@ -12,21 +12,15 @@ import (
 const taskOperationFailureThreshold = 3
 const taskOperationCorrected = storage.TaskOperationStatus("corrected")
 
+const taskOperationCircuitBlocker = "当前执行中同一操作连续三次失败且之后没有可核实进展，已停止自动推进。请根据已有诊断调整后续方案；后续验证或工作推进成功会自动解除该暂停，未解除前请勿重复提交 TaskComplete。"
+
 // DecideTaskOperationReview 统一判定未决操作是否阻塞完成、恢复或下一次模型派发。
 func DecideTaskOperationReview(facts storage.TaskOperationReviewFacts) storage.TaskOperationReviewDecision {
 	if decision, blocked := taskOperationReviewBlock(facts); blocked {
 		return decision
 	}
-	if code, allowSupplement, blocked := taskOperationCircuitBreaker(facts); blocked {
-		return storage.TaskOperationReviewDecision{
-			Settled: false, DispatchBlocked: true, AllowSupplement: allowSupplement,
-			RecoveryKind: "inspect_failure", ReasonCode: string(code), FailureCode: code, CircuitBreaker: code,
-			Blocker: "同一操作连续三次失败，已停止自动执行。请查看执行诊断，不要重复提交完成或重放操作",
-		}
-	}
 
 	decision := storage.TaskOperationReviewDecision{Settled: true}
-	hasWriteRejection := false
 	hasWriteConflict := false
 	for _, operation := range facts.Operations {
 		if operation.Superseded || operation.AcceptedFailure || hasOperationRetry(facts.Operations, operation.ID) {
@@ -48,17 +42,9 @@ func DecideTaskOperationReview(facts storage.TaskOperationReviewFacts) storage.T
 				hasWriteConflict = true
 				continue
 			}
-			if operation.ToolName == "file_write" && operation.NotStarted {
-				hasWriteRejection = true
-			}
-			if operation.ToolName == "shell_exec" || operation.ToolName == "document_render" {
-				// 非零退出、超时和启动失败是已知工具结果，作为审计事实保留；
-				// 是否完成由工作项、验证证据和同键熔断决定，不要求用户逐个结算。
-				decision.HasKnownFailures = true
-				continue
-			}
-			decision.Settled = false
-			decision.Blocker = "仍有未解决的操作，请核对结果，勿重复提交完成或重放操作"
+			// 非写冲突已知失败（含 file_write 写前拒绝、Shell 非零退出、普通工具失败）已作为工具结果交模型处理，
+			// 只保留审计事实（HasKnownFailures），不设置完成 Blocker，也不单独把 Settled 置为 false。
+			decision.HasKnownFailures = true
 		}
 	}
 	if hasWriteConflict {
@@ -67,9 +53,14 @@ func DecideTaskOperationReview(facts storage.TaskOperationReviewFacts) storage.T
 		decision.ReasonCode = string(storage.RunFailureWriteConflict)
 		decision.FailureCode = storage.RunFailureWriteConflict
 		decision.Blocker = "仍有写冲突未自动结算；可读取当前版本后进行局部重放，或在不影响交付时统一接受失败"
-	} else if hasWriteRejection {
-		decision.RecoveryKind = "verify_write"
-		decision.ReasonCode = "write_rejected"
+	}
+
+	if code, allowSupplement, blocked := taskOperationCircuitBreaker(facts); blocked {
+		return storage.TaskOperationReviewDecision{
+			Settled: false, Blocker: taskOperationCircuitBlocker, DispatchBlocked: true, AllowSupplement: allowSupplement,
+			HasKnownFailures: decision.HasKnownFailures,
+			RecoveryKind:     "inspect_failure", ReasonCode: string(code), FailureCode: code, CircuitBreaker: code,
+		}
 	}
 	return decision
 }
@@ -107,170 +98,206 @@ func taskOperationReviewBlock(facts storage.TaskOperationReviewFacts) (storage.T
 	return storage.TaskOperationReviewDecision{}, false
 }
 
-type taskOperationReviewEvent struct {
-	OperationID     string
-	Decision        string
-	AttemptID       string
-	Revision        int64
-	CreatedAt       time.Time
-	Operation       storage.TaskOperation
-	ConflictVersion string
-	NotStarted      bool
+type circuitEventKind uint8
+
+const (
+	circuitFailure circuitEventKind = iota
+	circuitProgress
+	circuitKeySettled
+)
+
+type circuitEvent struct {
+	kind           circuitEventKind
+	key            string
+	runID          string
+	writeRejection bool
+	revision       int64
+	createdAt      time.Time
+	operationID    string
+	decision       string
+}
+
+func normalizeCircuitKey(key string) string {
+	return strings.ToLower(strings.TrimSpace(key))
 }
 
 func taskOperationCircuitBreaker(facts storage.TaskOperationReviewFacts) (storage.RunFailureCode, bool, bool) {
-	result := taskOperationCircuitBreakerForOperation(facts, "")
-	return result.Code, result.AllowSupplement, result.Blocked
-}
-
-// CheckTaskOperationCircuit 只判断指定规范化操作键是否已进入同键熔断。
-// 返回值中的操作 ID 用于给模型提供显式结算/替代入口，不代表本次调用已执行。
-func CheckTaskOperationCircuit(facts storage.TaskOperationReviewFacts, operationKey string) (storage.RunFailureCode, []string) {
-	result := taskOperationCircuitBreakerForOperation(facts, operationKey)
-	if !result.Blocked {
-		return storage.RunFailureNone, nil
+	if facts.CurrentRunID == "" {
+		return storage.RunFailureNone, false, false
 	}
-	return result.Code, result.OperationIDs
-}
-
-type taskOperationCircuitResult struct {
-	Code            storage.RunFailureCode
-	AllowSupplement bool
-	Blocked         bool
-	OperationIDs    []string
-}
-
-func taskOperationCircuitBreakerForOperation(facts storage.TaskOperationReviewFacts, onlyOperationKey string) taskOperationCircuitResult {
-	operations := make(map[string]storage.TaskOperation, len(facts.Operations))
+	operationsByID := make(map[string]storage.TaskOperation, len(facts.Operations))
 	for _, operation := range facts.Operations {
-		operations[operation.ID] = operation
+		operationsByID[operation.ID] = operation
 	}
-	attempts := make(map[string]storage.TaskOperationAttemptFact, len(facts.Attempts))
+	attemptsByID := make(map[string]storage.TaskOperationAttemptFact, len(facts.Attempts))
 	for _, attempt := range facts.Attempts {
-		attempts[attempt.ID] = attempt
+		attemptsByID[attempt.ID] = attempt
 	}
-	events := make([]taskOperationReviewEvent, 0, len(facts.Resolutions))
+
+	events := make([]circuitEvent, 0, len(facts.Resolutions))
 	seen := make(map[string]bool, len(facts.Resolutions))
 	for _, resolution := range facts.Resolutions {
-		operation, ok := operations[resolution.OperationID]
-		if !ok || strings.TrimSpace(operation.OperationKey) == "" {
-			continue
-		}
 		switch storage.TaskOperationStatus(resolution.Decision) {
-		case storage.TaskOperationFailed, storage.TaskOperationSucceeded, storage.TaskOperationVerifiedApplied,
-			storage.TaskOperationAcceptedFailure, storage.TaskOperationSuperseded, taskOperationCorrected:
+		case storage.TaskOperationFailed, storage.TaskOperationSucceeded, storage.TaskOperationVerifiedApplied:
 		default:
 			continue
 		}
-
-		attemptID := resolution.AttemptID
-		if attemptID == "" && resolution.TaskRevision == operation.ResultRevision &&
-			(resolution.Decision == string(storage.TaskOperationFailed) || resolution.Decision == string(storage.TaskOperationSucceeded)) {
-			attemptID = operation.AttemptID
-		}
-		event := taskOperationReviewEvent{
-			OperationID: operation.ID, Decision: resolution.Decision, AttemptID: attemptID,
-			Revision: resolution.TaskRevision, CreatedAt: resolution.CreatedAt, Operation: operation,
-			ConflictVersion: operation.ConflictVersion, NotStarted: operation.NotStarted,
-		}
-		if attemptID != "" {
-			attempt, ok := attempts[attemptID]
-			if !ok || attempt.OperationID != operation.ID {
-				continue
-			}
-			event.ConflictVersion = attempt.ConflictVersion
-			event.NotStarted = attempt.NotStarted
-		} else if resolution.Decision == string(storage.TaskOperationFailed) || resolution.Decision == string(storage.TaskOperationSucceeded) {
-			// 旧数据没有 attempt 关联时，不能用当前行状态推测历史结果。
+		operation, ok := operationsByID[resolution.OperationID]
+		if !ok {
 			continue
 		}
-
-		identity := attemptID + "\x00" + resolution.Decision
-		if identity == "\x00" {
-			identity = operation.ID + "\x00" + strconv.FormatInt(resolution.TaskRevision, 10) + "\x00" + resolution.Decision
+		var attempt *storage.TaskOperationAttemptFact
+		if resolution.AttemptID != "" {
+			if found, ok := attemptsByID[resolution.AttemptID]; ok && found.OperationID == resolution.OperationID {
+				attempt = &found
+			}
+		} else if resolution.TaskRevision == operation.ResultRevision {
+			if found, ok := attemptsByID[operation.AttemptID]; ok && found.OperationID == resolution.OperationID && found.TaskRevision < resolution.TaskRevision {
+				attempt = &found
+			}
 		}
+		if attempt == nil {
+			continue
+		}
+		identity := "outcome\x00" + attempt.ID + "\x00" + resolution.Decision
 		if seen[identity] {
 			continue
 		}
 		seen[identity] = true
-		events = append(events, event)
+		key := normalizeCircuitKey(operation.OperationKey)
+		if resolution.Decision == string(storage.TaskOperationFailed) {
+			events = append(events, circuitEvent{
+				kind: circuitFailure, key: key, runID: attempt.RunID,
+				writeRejection: operation.ToolName == "file_write" && attempt.NotStarted && attempt.ConflictVersion == "",
+				revision:       resolution.TaskRevision, createdAt: resolution.CreatedAt,
+				operationID: operation.ID, decision: resolution.Decision,
+			})
+		} else {
+			events = append(events, circuitEvent{
+				kind: circuitProgress, key: key, revision: resolution.TaskRevision, createdAt: resolution.CreatedAt,
+				operationID: operation.ID, decision: resolution.Decision,
+			})
+		}
 	}
+
+	for _, resolution := range facts.Resolutions {
+		switch storage.TaskOperationStatus(resolution.Decision) {
+		case storage.TaskOperationAcceptedFailure, storage.TaskOperationSuperseded, taskOperationCorrected:
+		default:
+			continue
+		}
+		operation, ok := operationsByID[resolution.OperationID]
+		if !ok {
+			continue
+		}
+		key := normalizeCircuitKey(operation.OperationKey)
+		if key == "" {
+			continue
+		}
+		identity := "settle\x00" + resolution.OperationID + "\x00" + strconv.FormatInt(resolution.TaskRevision, 10) + "\x00" + resolution.Decision
+		if seen[identity] {
+			continue
+		}
+		seen[identity] = true
+		events = append(events, circuitEvent{
+			kind: circuitKeySettled, key: key, revision: resolution.TaskRevision, createdAt: resolution.CreatedAt,
+			operationID: resolution.OperationID, decision: resolution.Decision,
+		})
+	}
+
+	itemRevisions := append([]storage.TaskItemProgressFact(nil), facts.ItemRevisions...)
+	sort.SliceStable(itemRevisions, func(i, j int) bool {
+		if itemRevisions[i].Revision != itemRevisions[j].Revision {
+			return itemRevisions[i].Revision < itemRevisions[j].Revision
+		}
+		return itemRevisions[i].ItemID < itemRevisions[j].ItemID
+	})
+	checklistSeen := false
+	lastStatus := make(map[string]string, len(itemRevisions))
+	for _, row := range itemRevisions {
+		if !checklistSeen && !row.Deleted {
+			checklistSeen = true
+			events = append(events, circuitEvent{
+				kind: circuitProgress, revision: row.Revision, operationID: row.ItemID, decision: "item_checklist_created",
+			})
+		}
+		if row.Deleted {
+			delete(lastStatus, row.ItemID)
+			continue
+		}
+		previous, existed := lastStatus[row.ItemID]
+		// completed → in_progress 属于状态回退，不算可核实进展，不能清零同键失败计数。
+		movedForward := (row.Status == string(storage.WorkItemInProgress) && previous != string(storage.WorkItemCompleted)) ||
+			row.Status == string(storage.WorkItemCompleted)
+		if existed && previous != row.Status && movedForward {
+			events = append(events, circuitEvent{
+				kind: circuitProgress, revision: row.Revision, operationID: row.ItemID, decision: "item_status",
+			})
+		}
+		lastStatus[row.ItemID] = row.Status
+	}
+
 	sort.SliceStable(events, func(i, j int) bool {
-		if events[i].Revision != events[j].Revision {
-			return events[i].Revision < events[j].Revision
+		if events[i].revision != events[j].revision {
+			return events[i].revision < events[j].revision
 		}
-		if !events[i].CreatedAt.Equal(events[j].CreatedAt) {
-			return events[i].CreatedAt.Before(events[j].CreatedAt)
+		if !events[i].createdAt.Equal(events[j].createdAt) {
+			return events[i].createdAt.Before(events[j].createdAt)
 		}
-		if events[i].OperationID != events[j].OperationID {
-			return events[i].OperationID < events[j].OperationID
+		if events[i].kind != events[j].kind {
+			return events[i].kind < events[j].kind
 		}
-		return events[i].Decision < events[j].Decision
+		if events[i].operationID != events[j].operationID {
+			return events[i].operationID < events[j].operationID
+		}
+		return events[i].decision < events[j].decision
 	})
 
 	type streak struct {
-		Failures     int
-		AllWrite     bool
-		OperationIDs []string
+		failures int
+		allWrite bool
 	}
-	streaks := make(map[string]*streak)
+	streaks := make(map[string]streak)
 	for _, event := range events {
-		key := strings.ToLower(strings.TrimSpace(event.Operation.OperationKey))
-		if onlyOperationKey != "" && key != strings.ToLower(strings.TrimSpace(onlyOperationKey)) {
-			continue
-		}
-		current := streaks[key]
-		if current == nil {
-			current = &streak{AllWrite: true}
-			streaks[key] = current
-		}
-		switch storage.TaskOperationStatus(event.Decision) {
-		case storage.TaskOperationFailed:
-			current.Failures++
-			current.AllWrite = current.AllWrite && event.Operation.ToolName == "file_write" && event.NotStarted && event.ConflictVersion == ""
-			if len(current.OperationIDs) == 0 || current.OperationIDs[len(current.OperationIDs)-1] != event.OperationID {
-				current.OperationIDs = append(current.OperationIDs, event.OperationID)
+		switch event.kind {
+		case circuitProgress:
+			for key := range streaks {
+				delete(streaks, key)
 			}
-		case storage.TaskOperationSucceeded, storage.TaskOperationVerifiedApplied,
-			storage.TaskOperationAcceptedFailure, storage.TaskOperationSuperseded, taskOperationCorrected:
-			current.Failures = 0
-			current.AllWrite = true
-			current.OperationIDs = nil
+		case circuitKeySettled:
+			delete(streaks, event.key)
+		case circuitFailure:
+			if event.runID != facts.CurrentRunID {
+				continue
+			}
+			current, exists := streaks[event.key]
+			if !exists {
+				current.allWrite = true
+			}
+			current.failures++
+			current.allWrite = current.allWrite && event.writeRejection
+			streaks[event.key] = current
 		}
 	}
 
-	keys := make([]string, 0, len(streaks))
-	for key := range streaks {
-		keys = append(keys, key)
-	}
-	sort.Strings(keys)
 	generalHit, writeHit := false, false
-	var operationIDs []string
-	for _, key := range keys {
-		current := streaks[key]
-		if current.Failures < taskOperationFailureThreshold {
+	for _, current := range streaks {
+		if current.failures < taskOperationFailureThreshold {
 			continue
 		}
-		if current.AllWrite {
+		if current.allWrite {
 			writeHit = true
 		} else {
 			generalHit = true
 		}
-		operationIDs = append(operationIDs, current.OperationIDs...)
 	}
 	if generalHit {
-		return taskOperationCircuitResult{
-			Code: storage.RunFailureOperationFailedRepeated, AllowSupplement: true,
-			Blocked: true, OperationIDs: operationIDs,
-		}
+		return storage.RunFailureOperationFailedRepeated, true, true
 	}
 	if writeHit {
-		return taskOperationCircuitResult{
-			Code: storage.RunFailureWriteRejectedRepeated, AllowSupplement: true,
-			Blocked: true, OperationIDs: operationIDs,
-		}
+		return storage.RunFailureWriteRejectedRepeated, true, true
 	}
-	return taskOperationCircuitResult{}
+	return storage.RunFailureNone, false, false
 }
 
 func hasNoRetryRequiredResolution(resolutions []storage.TaskOperationResolutionFact, operationID string) bool {

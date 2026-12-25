@@ -10,8 +10,8 @@ import (
 	"github.com/cloudwego/eino/compose"
 )
 
-// ErrConversationProgress denotes a failed ordered display write without granting execution.
-var ErrConversationProgress = errors.New("无法保存对话执行进度，已停止本轮")
+// ErrConversationProgress 仅保留为历史兼容哨兵；按 §5.8 展示进度失败一律降级，绝不携带“停止本轮”语义。
+var ErrConversationProgress = errors.New("对话执行进度展示保存已降级")
 
 // ErrProgressDisplay denotes a delayed display update failure after the business result is already known.
 var ErrProgressDisplay = errors.New("对话进度展示更新已降级")
@@ -75,15 +75,15 @@ func ProgressCallIdentityFromContext(ctx context.Context) (ProgressCallIdentity,
 }
 
 func (p *toolCallProgress) update(state, reason string, duration *int64) error {
-	if p == nil {
+	if p == nil || p.observer == nil {
 		return nil
 	}
-	if err := p.observer.UpdateCall(storage.ProgressCallUpdate{
+	// 工具过程展示（running/waiting/终态回执）只影响界面呈现；写失败由上层进度对象自行降级记日志，
+	// 绝不向工具守卫冒泡错误而阻断或杀掉工具执行（§5.8）。
+	_ = p.observer.UpdateCall(storage.ProgressCallUpdate{
 		BatchID: p.identity.BatchID, CallID: p.identity.CallID, State: state, Reason: reason,
 		OperationID: p.operationID, DurationMS: duration,
-	}); err != nil {
-		return err
-	}
+	})
 	return nil
 }
 
@@ -97,11 +97,9 @@ func (p *toolCallProgress) started() error {
 	if p == nil {
 		return nil
 	}
-	if err := p.update(storage.ProgressCallRunning, "", nil); err != nil {
-		return err
-	}
+	// 先记录本地起点时间，保证后续回执与耗时统计不受展示写失败影响。
 	p.start = time.Now()
-	return nil
+	return p.update(storage.ProgressCallRunning, "", nil)
 }
 
 func (p *toolCallProgress) recordReceipt(status storage.TaskOperationStatus, operationID string) {
@@ -152,6 +150,10 @@ func (p *toolCallProgress) finish(ctx context.Context, effect ToolEffectMode, re
 			switch {
 			case resultErr == nil:
 				state, reason = storage.ProgressCallSucceeded, ""
+			case errors.Is(resultErr, ErrToolRejected):
+				state, reason = storage.ProgressCallNotExecuted, "rejected"
+			case errors.Is(resultErr, ErrToolNotStarted), errors.Is(resultErr, ErrToolInput):
+				state, reason = storage.ProgressCallNotExecuted, storage.ProgressReasonNotStarted
 			case errors.Is(resultErr, context.Canceled), errors.Is(resultErr, context.DeadlineExceeded):
 				state, reason = storage.ProgressCallStopped, "interrupted"
 			default:

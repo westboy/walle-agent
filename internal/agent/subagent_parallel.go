@@ -77,11 +77,12 @@ func validateBatchInput(in batchInput) error {
 // runBatch 并发执行一批子任务并按输入序聚合（M6 T4）。
 func (s *SubagentSpawner) runBatch(ctx context.Context, in batchInput) (string, error) {
 	if err := validateBatchInput(in); err != nil {
-		tools.ReportToolEffect(ctx, storage.TaskOperationFailed, tools.EffectEvidence{Summary: "批量子任务参数校验失败", Reason: "invalid_arguments"})
+		tools.ReportToolNotStarted(ctx, tools.EffectEvidence{Summary: "批量子任务参数校验失败，未启动子任务", Reason: "invalid_arguments"})
 		return "", fmt.Errorf("%w: %v", tools.ErrToolInput, err)
 	}
 	if _, ok := tools.RunContextFrom(ctx); !ok {
-		return "", fmt.Errorf("task_batch 工具调用缺少 run context")
+		tools.ReportToolNotStarted(ctx, tools.EffectEvidence{Summary: "缺少运行上下文，未启动子任务", Reason: "missing_run_context"})
+		return "", fmt.Errorf("%w: task_batch 工具调用缺少 run context", tools.ErrToolInput)
 	}
 
 	parallel := clampParallel(in.MaxParallel, len(in.Tasks))
@@ -90,6 +91,8 @@ func (s *SubagentSpawner) runBatch(ctx context.Context, in batchInput) (string, 
 	sem := make(chan struct{}, parallel)
 	results := make([]spawnResult, len(in.Tasks))
 	errs := make([]error, len(in.Tasks))
+	// 并发子任务剥离父工具回执/展示槽，避免预检查失败时多个 goroutine 并发写同一 effectReceipt。
+	childScopeCtx := tools.DetachToolInvocationScope(ctx)
 	var wg sync.WaitGroup
 	for i := range in.Tasks {
 		wg.Add(1)
@@ -97,7 +100,7 @@ func (s *SubagentSpawner) runBatch(ctx context.Context, in batchInput) (string, 
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			res, err := s.spawnOne(ctx, taskInput{Brief: in.Tasks[i].Brief, PresetID: in.Tasks[i].PresetID}, spawnOptions{worktree: in.Tasks[i].Worktree})
+			res, err := s.spawnOne(childScopeCtx, taskInput{Brief: in.Tasks[i].Brief, PresetID: in.Tasks[i].PresetID}, spawnOptions{worktree: in.Tasks[i].Worktree})
 			if err != nil {
 				errs[i] = err
 				return
@@ -121,14 +124,16 @@ func (s *SubagentSpawner) runBatch(ctx context.Context, in batchInput) (string, 
 			head = string(runes[:20])
 		}
 		if errs[i] != nil {
-			fmt.Fprintf(&sb, "[%d] %s: 失败：%v\n", i+1, head, errs[i])
+			fmt.Fprintf(&sb, "[%d] %s: 未启动（%s）\n", i+1, head, storage.DiagnosticErrorText(errs[i]))
 			continue
 		}
 		if results[i].err != nil {
-			fmt.Fprintf(&sb, "[%d] %s: 失败：%v\n", i+1, head, results[i].err)
+			// 子 Run 失败只作为该子项摘要事实返回父模型，不透传原始内部错误链。
+			fmt.Fprintf(&sb, "[%d] %s: 未完成\n%s\n", i+1, head, results[i].summary)
 			continue
 		}
 		fmt.Fprintf(&sb, "[%d] %s: %s\n", i+1, head, results[i].summary)
 	}
+	tools.ReportToolEffect(ctx, storage.TaskOperationSucceeded, tools.EffectEvidence{Summary: "并行子任务批次已结束并返回聚合摘要"})
 	return truncateForSummary(sb.String()), nil
 }

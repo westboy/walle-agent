@@ -1,6 +1,8 @@
 # M7 会话任务与单 Run 推进
 
 > 当前语义以[工程契约 §5.7](../.rule/engineering-contract.md)为准：一次桌面用户指令对应一个 Run，自动推进是同一 Run 内的新段；手动继续或补充指令创建新 Run。历史 Windows 记录保留在 §6.2–§6.5，其中旧版跨 Run 自动续作结论不代表当前实现。
+>
+> 实施状态（2026-12-25）：契约 §5.7 / §5.8 / §8.4 的最新 Run 熔断窗口、非相邻无进展累计与进展复位、穷尽收尾白名单与测试条款，以及对应后端实现（含执行前同键守卫移除）和前端紧凑谓词收窄已落地并通过自动测试（Go build/vet/test 与前端 build/test）。原生 Windows EXE 真机验收尚待用户手动执行；下文 §6.2–§6.5 的既有历史验收记录不代表本次新口径已通过真机验收。
 
 ## 1. 目标与范围
 
@@ -31,16 +33,16 @@
 | 执行中 | 认领成功，或审批通过后恢复执行 | 等待审批、待确认计划、待继续、待核验、待验收、已完成、已结束。 |
 | 等待审批 | 当前 Run 已登记在途工具审批 | 审批结果交回当前 Run。若用户停止或审批异常导致本轮退出，按已保存的操作状态进入待继续或待核验。 |
 | 待确认计划 | 计划已保存一个待确认版本 | 按计划契约细化、取消或确认。确认成功预留新的实施 Run，进入待启动。 |
-| 待继续 | 迭代上限、重复工具批次、临时故障、手动停止、进程中断、待完成或有剩余工作 | `ready` 只说明允许恢复。正常结束时先检查清单与本轮进展。空清单、全部完成、仅查询无进展时不自动发起下一轮。失败或缺失的收尾回执不能代替有效完成证据。 |
+| 待继续 | 迭代上限、重复工具批次、同键无进展熔断暂停、临时故障、手动停止、进程中断、待完成或有剩余工作 | `ready` 只说明允许恢复。正常结束时先检查清单与本轮进展。空清单、全部完成、仅查询无进展时不自动发起下一轮。失败或缺失的收尾回执不能代替有效完成证据。 |
 | 待核验 | 某项操作可能已生效，或当前工作区变化使已有证据不足 | 允许查询或发起受当前权限约束的只读核验。确认实际结果后更新检查点，回到待继续。确需重做时，由用户确认具体操作后回到待继续，在新执行中重新走当前审批链并关联原操作记录。用户也可明确结束并保留未知结果。 |
 | 待验收 | Goal 或要求用户验收的任务已提交候选结果 | 用户验收后已完成。需要补做时回到待继续。用户可明确结束。 |
 | 已完成 / 已结束 | 达到适用的完成条件并提交结果，或用户明确结束任务 | 终态。历史可查，后续新增工作从新任务发起。 |
 
 Run 继续使用独立的执行终态。单次段成功只能说明该段执行完成。任务完成需要核对剩余工作、已有承诺的验证和适用的验收条件。停止按钮取消当前 Run，任务清单和已知结果随即保留。用户明确结束整件任务是单独的业务操作。Run 的取消、自然结束和终态写入发生竞争时，按事务中的预期状态与修订号确定胜方。
 
-Run 保留机器可读的 `stopReason` 和 `failureCode`。达到 Run 内共享迭代安全上限时记录 `iteration_limit`。普通聊天连续三个完整工具批次的工具名、参数和结果原文逐项相同时记录 `no_progress`；同一操作键在未推进的情况下连续三次失败时，按 `write_rejected_repeated` 或 `operation_failed_repeated` 记录细分熔断。模型调用已注册但被当前工作区、预设或权限过滤的工具时，记录 `workspace_unbound` 或 `capability_unavailable`，工具保持未执行，不创建操作记录，也不自动推进。工具装配失败记录 `tool_failed`，属于配置问题。工具批次在 ADK 事件边界失败且仍有未收尾调用时记录 `tool_batch_failed`；操作证据登记或保存失败记录 `operation_evidence`；计量登记或派发落库失败记录 `usage_persistence`。这些错误与未分类的 `internal` 均停止自动推进，恢复投影提供查看执行诊断，并仅在无可能副作用证据时提供补充信息。Run 终态事务保存失败记录 `terminal_persistence` 或 `task_state_conflict`，保留可重试的终态同步意图；恢复动作只重试保存原 Run 的终态，不创建新 Run，也不调用模型、工具或 Hook。业务终态在原 Run 的终态事务中保存进度，任务可恢复时进入 `ready`。如果操作结果未知或工作区需要复核，优先进入 `needs_review`。任务卡片只按服务端的允许动作显示操作。
+Run 保留机器可读的 `stopReason` 和 `failureCode`。达到 Run 内共享迭代安全上限时记录 `iteration_limit`。普通聊天前 3 个完整工具批次的工具名、参数和结果原文逐项相同时允许模型修正，连续第 4 个仍相同的完整批次触发无进展保护并记录 Run `failure_code=no_progress`；同一操作键在当前最新 Run 内、相邻可核实进展或同键有效结算之间累计三次失败（不要求三次紧挨，其他键失败不打断该键计数）时，按 `write_rejected_repeated`（所有触发键失败全部为无写冲突的 `file_write` 写前拒绝）或 `operation_failed_repeated`（其余情形，多键同时命中优先此类）写入操作政策 `CircuitBreaker` 与恢复投影 `reasonCode`。段末仅因该熔断停止自动推进时，Run 按真实执行结果落库（`status=done`、`failure_code` 为空、`stop_reason` 为空），任务落 `ready` / `stop_reason=no_progress`。模型调用已注册但被当前工作区、预设或权限过滤的工具时，记录 `workspace_unbound` 或 `capability_unavailable`，工具保持未执行，不创建操作记录，也不自动推进。工具装配失败（`tools_error`）与历史工具批次失败标记归 `tool_failed`，恢复投影为可继续推进的 `continue_work`（不当作配置问题引导 `open_settings`）。ADK 事件边界失败时未完成工具名仅作为诊断字段 `unfinished_tools` 记录，分类码保持 `run_error`、`failure_code` 按真实根因（领域哨兵或 `internal`）落库，不再新产生 `tool_batch_failed` 停轮码（该码仅兼容历史数据）。只有必要操作证据真实持久化失败（`operation_register`/`operation_finish` 非领域存储失败、`file_snapshot`、`file_receipt` 哈希失败）记录 `operation_evidence`；计量登记或派发落库失败记录 `usage_persistence`。其中 `internal`、`usage_persistence`、`operation_evidence`（及历史 `tool_batch_failed`）停止自动推进，恢复投影提供查看执行诊断，并仅在无可能副作用证据时提供补充信息；`tool_failed` 保留 `continue` 入口继续推进。Run 终态事务保存失败记录 `terminal_persistence` 或 `task_state_conflict`，保留可重试的终态同步意图；恢复动作只重试保存原 Run 的终态，不创建新 Run，也不调用模型、工具或 Hook。业务终态在原 Run 的终态事务中保存进度，任务可恢复时进入 `ready`。如果操作结果未知或工作区需要复核，优先进入 `needs_review`。任务卡片只按服务端的允许动作显示操作。
 
-普通任务不设总时长或总 Run 次数预算。旧 `max_turns`、`max_duration_ms` 列仅保留历史兼容，不决定普通任务能否继续。自动执行只受单次调用超时、Run 内共享迭代安全上限、无进展检测、同键熔断和用户停止约束。`MaxIterations` 退出普通预设，由引擎内部统一设置安全上限；Goal、计划等独立入口的显式限制不受影响。
+普通任务不设总时长或总 Run 次数预算。旧 `max_turns`、`max_duration_ms` 列仅保留历史兼容，不决定普通任务能否继续。自动执行只受单次调用超时、Run 内共享迭代安全上限、无进展检测、当前最新 Run 内的同键无进展熔断（相邻可核实进展或同键结算后重计，不做事前同键封键）和用户停止约束。`MaxIterations` 退出普通预设，由引擎内部统一设置安全上限；Goal、计划等独立入口的显式限制不受影响。
 
 Token 用量继续按请求、Run 和会话计量。普通任务不因累计用量结束，累计用量不影响下一段输出参数。[Goal](m3-autonomy.md) 的三项预算独立可选，默认均不限。
 
@@ -54,10 +56,10 @@ Token 用量继续按请求、Run 和会话计量。普通任务不因累计用�
 
 - 任务查询返回 `progress`、`lastAttempt`、`checkpointSummary` 与 `recovery`。`recovery` 由 `workitem` 领域层根据任务状态、Run 终态、失败码、工作项和操作结果计算，包含恢复情境、主操作、次操作与允许动作。
 - Run 认领任务后发布 `conversation_task_changed`，事件携带任务修订以及当前 Run 和助手消息身份；前端立即刷新任务投影并接管自动轮次的流式状态。普通任务概览只读，不展示“重试 / 继续 / 停止”或 Run 详情；停止统一放在输入区，需要用户决定的恢复动作由对话决策卡片提供。[执行概览统一设计](execution-overview-design.md)
-- 恢复情境区分 `continue_work`、`finish_result`、`review_operations`、`verify_write`、`recheck_workspace`、`fix_configuration`、`bind_workspace`、`inspect_failure`、`retry_finalization`、`retry_later`、`active`、`await_plan`、`await_acceptance` 与 `none`。`review_operations` 只用于真实写冲突与显式高风险、不可逆且无法自动核验的未知结果；普通已知失败直接回到模型。`verify_write` 表示存在普通、未执行的写前拒绝，提供「核对并继续」。`workspace_unbound` 提供绑定工作区动作，`capability_unavailable` 提供工具配置修复动作，两者都不提供普通“继续”动作。`internal`、`tool_batch_failed`、`operation_evidence`、`usage_persistence` 和两类同键熔断提供查看执行诊断；仅在不存在可能副作用的操作证据时提供补充信息，不提供自动或普通继续重试。终态保存失败提供 `retry_finalization`，只重试提交原 Run 的终态，不调用模型、工具或 Hook。前端不得用任务状态或按钮文案自行推断资格。
-- 普通聊天任务在全部工作项完成、无未决操作且提交 `TaskComplete` 证据后，于 Run 终态事务中重新核验并进入已完成。仅有非空最终文本不得提交完成。若完成证据提交后本轮最终模型调用或工具调用失败，Run 仍保留失败终态，但任务在完成证据仍有效时保持已完成，不生成继续或重试动作；证据之后出现的未解决操作、未知副作用或工作区失效仍优先阻止完成。
+- 恢复情境区分 `continue_work`、`finish_result`、`review_operations`、`verify_write`、`recheck_workspace`、`fix_configuration`、`bind_workspace`、`inspect_failure`、`retry_finalization`、`retry_later`、`active`、`await_plan`、`await_acceptance` 与 `none`。`review_operations` 只用于真实写冲突与显式高风险、不可逆且无法自动核验的未知结果；普通已知失败直接回到模型。`verify_write` 常量仅为历史兼容保留，恢复投影不再产生：普通非冲突写前拒绝（含 `work_item_id` 为空）只作审计事实与展示元数据（`IsUnsettledWriteRejection`），不单独阻塞 `TaskComplete`，也不把恢复投影覆盖为 `verify_write` 而掩盖 `provider_auth`、`internal` 等真实停因。`workspace_unbound` 提供绑定工作区动作，`capability_unavailable` 提供工具配置修复动作，两者都不提供普通“继续”动作。`internal`、`tool_batch_failed`、`operation_evidence`、`usage_persistence` 提供查看执行诊断，仅在不存在可能副作用的操作证据时提供补充信息，不提供自动或普通继续重试。两类同键熔断在政策决策上的 `RecoveryKind` 为 `inspect_failure`；最终恢复投影在写冲突逐项核对（`review_operations`）、终态同步重试、活动态、Goal/计划专属入口、工作区或配置专项入口等更高优先级分支未命中时投影为 `inspect_failure`（`reasonCode` 为细分熔断码，`allowedActions` 含查看执行、结束，并在 `allowSupplement=true` 时含补充信息，不含普通 `continue`；未解除时普通 `continue` 由后端拒绝），目标前端按 `reasonCode` 默认收起为一行轻量状态条，其他 `inspect_failure` 保持完整诊断卡。任何分支下都不得因当前熔断给出普通 `continue`。所有补充指令正文必须非空，原始失败历史保留审计。工具执行前的 `ErrTaskNeedsReview`、`ErrTaskWriteConflict`、`ErrTaskConflict` 与等价重复属于领域准入拒绝，必须作为本次工具未执行的结果返回模型，不得包装为 `operation_evidence`；实际证据登记或回执持久化失败仍按 `operation_evidence` 安全停止。决策卡只展示当前需要用户处理的操作，历史过期回执由工作区同步通知和执行详情承载，不逐条重复提示。终态保存失败提供 `retry_finalization`，只重试提交原 Run 的终态，不调用模型、工具或 Hook。前端不得用任务状态或按钮文案自行推断资格。
+- 普通聊天任务在全部工作项完成、无未决操作且提交 `TaskComplete` 证据后，于 Run 终态事务中重新核验并进入已完成。仅有非空最终文本不得提交完成。若完成证据提交后本轮最终模型调用或工具调用失败，Run 仍保留失败终态，但任务在完成证据仍有效时保持已完成，不生成继续或重试动作；证据之后出现的未解决操作、未解除的当前熔断、未知副作用、写冲突、工作区失效或交付证据失效仍优先阻止完成。完成候选可在 Run 正常完成，或 Run 状态为 `done`/`failed` 且 `failure_code` 属于穷尽式收尾白名单（`provider_rate_limit`、`provider_timeout`、`provider_network`、`provider_server`、`context_window_exceeded`、`context_compression_failed`、`iteration_limit`、`no_progress`）时按上述终态条件确认完成；白名单外的非空 `failure_code` 仍阻止完成，Goal/计划任务仍按各自验收条款完成。
 - 空清单任务只有在 Run 成功、没有停因、操作已结算、没有完成候选，且没有任何成功文件写入时，才结束记账并进入 `ended`。恢复投影对这类任务返回 `none`，只提供查看执行，不展示“继续执行”。存在成功文件写入、失败或未知操作、完成候选或显式停因时，保持原有 `ready` / `needs_review` 恢复规则，避免把真实交付问题隐藏成空任务误报。Run 成功、无停因且存在成功文件写入但尚未提交完成证据时，恢复投影返回 `finish_result`，界面显示「待完成」和「整理并完成」，不显示「已暂停」。
-- 普通任务中，`TaskComplete` 遇到未处理的失败命令时会返回相应操作 ID。确认已用后续成功命令替代且验证通过后，模型可在 `supersededOperationIds` 中逐项指定 ID，并在 `evidence` 提交依据。仓储要求同一任务中存在后续成功的 Shell 回执，保留原失败状态和退出码。替代标记、审计记录、完成证据与检查点在同一事务提交。仅有文件写入、成功退出码或完成文案均不会自动清除失败。结果未知仍须先核验。
+- 普通 Shell 与 `document_render` 已知失败作为审计事实返回模型，不单独阻塞 `TaskComplete`，也不要求模型为它们提供操作 ID 或填写 `acceptedFailureOperationIds`。同键后续首个合格成功由系统自动结算；不同命令或跨范围的成功只作为可核实进展解除无进展熔断，不伪标为 `superseded`。显式结算严格按服务端规则校验：`supersededOperationIds` 对 `file_write` 要求同工作项、同范围、同规范化路径（内容不同导致 `operation_key` 不同也可）的后续成功回执，对 `shell_exec` 要求同键、同工作项、同范围的后续成功回执（普通 Shell 不强制要求填写）；`correctedOperations` 关联同工作项、同范围下不同路径的写前拒绝与更晚成功写入；`acceptedFailureOperationIds` 只接受可证明未执行且无写冲突的 `file_write` 写前拒绝。存在未解除的当前熔断、其他 `Blocker` 非空的操作阻塞、工作项未全部完成或交付证据失效时，`TaskComplete` 拒绝提交；模型应依据稳定错误文本调整动作，不得用相同参数反复盲重 `TaskComplete`。
 - 操作 DTO 按单条记录返回 `awaitingVerification` 和可选 `settlement`。`awaitingVerification` 由服务端复用 `workitem.IsUnsettledWriteRejection` 计算；前端只展示被标记的可公开路径，不自行拼接 `status / acceptedFailure / superseded / conflictVersion` 判定。`settlement` 仅包含已提交替代关系的受限引用，不暴露原始证据、命令或宿主路径。
 
 ## 3. 单 Run 推进与显式继续
@@ -93,7 +95,7 @@ Token 用量继续按请求、Run 和会话计量。普通任务不因累计用�
 | 场景 | 模型结果 | 任务行为 |
 | --- | --- | --- |
 | Shell 零退出 | 成功及输出 | 当前 Agent 循环继续 |
-| Shell 非零退出 | 已知失败及退出码 | 当前 Agent 循环继续；显式完成提交仍须结算失败 |
+| Shell 非零退出 | 已知失败及退出码 | 当前 Agent 循环继续；作为已知失败不单独阻塞 `TaskComplete`，当前最新 Run 未解除的同键熔断除外 |
 | Shell 启动失败 | 未启动及原因 | 当前 Agent 循环继续 |
 | 普通 Shell 超时 | 超时、部分输出、进程树收尾事实 | 当前 Agent 循环继续，保留 `unknown` 审计，不进入待核验 |
 | 显式不可逆操作结果未知 | 结果无法确认及业务证据 | 进入人工决策，禁止自动重放 |
@@ -119,7 +121,7 @@ Token 用量继续按请求、Run 和会话计量。普通任务不因累计用�
 - [0043](../internal/storage/migrations/0043_task_operation_supersessions.sql) 建立严格修订顺序的自动同路径替代关系，并为尝试记录增加未启动与冲突版本元数据。[0044](../internal/storage/migrations/0044_task_supersession_multiple_rejections.sql) 移除错误的替代唯一约束，允许一次成功按严格顺序替代多个历史拒绝。[0045](../internal/storage/migrations/0045_full_access_sessions.sql) 建立进程内会话授权与 Run 回执，保留旧回执的实际到期日期。
 - `file_write` 登记前的普通路径拒绝返回模型纠正，不产生未结算写入。已登记的可信写前拒绝保留 `not_started`。同键重试可复用操作行，每次尝试独立登记。满足同任务、同非空工作项、同主根、同非空规范路径和严格结果修订顺序时，系统以后续首个合格成功自动结算；`supersededOperationIds` 保留为显式同路径替代与兼容兜底，跨路径使用 `correctedOperations` 明确关联两次操作的 ID 及结果修订。只有当前持有任务执行权的 Run 可以结算。无工作项、归属不明或目标缺少明确依据时，按服务端投影处理已知失败。旧操作键只兼容 `key_version=0` 的历史记录。
 - `write_conflict` 只阻塞受影响目标，不停止整个 Run。模型可读取当前版本后，用唯一 `oldText` 局部匹配进行安全重放；新尝试成功时由系统按严格修订顺序自动结算原冲突。若当前文件 SHA-256 与目标整文件写入完全一致，可按可信 no-op 成功结算，即使没有工作项也不得要求用户接受失败；内容不同、追加、版本不可核验或无法证明同一目标时，不自动重写，跳过该目标并继续其他工作。未解决冲突在终态统一投影为核对入口并阻止完成。用户仍可接受本次失败或针对已核实版本明确允许重试一次，授权不代替常规审批，重启不沿用未消费的冲突授权。结果未知时先核验，禁止自动重放。
-- Shell 非零退出和启动失败是已知失败，作为审计事实保留，不单独阻塞任务完成，也不要求用户逐个确认。超时作为 `unknown` 审计事实返回模型，同样不单独阻塞完成，但不自动结算。模型可修正后重新调用；已知失败的同任务、同工作项、同范围、同规范化操作键后续首个成功由系统自动结算。跨工作项、跨范围或不同命令的后续成功不得自动替代，同键连续三次失败仍按熔断规则停止自动推进。
+- Shell 非零退出和启动失败是已知失败，作为审计事实保留，不单独阻塞任务完成，也不要求用户逐个确认。超时作为 `unknown` 审计事实返回模型，同样不单独阻塞完成，但不自动结算。模型可修正后重新调用；已知失败的同任务、同工作项、同范围、同规范化操作键后续首个成功由系统自动结算。跨工作项、跨范围或不同命令的后续成功不得自动替代，同键在无进展窗口内累计三次失败仍按熔断规则停止自动推进；熔断以当前最新 `latest_run_id` 为窗口、在相邻可核实进展或同键有效结算之间累计（不要求三次紧挨），真实进展或该键有效结算解除当前熔断，新 Run 认领后不继承旧 Run 熔断，不做工具执行前封键。
 - [0036](../internal/storage/migrations/0036_task_operation_attempts_and_completion_requests.sql) 和 [0037](../internal/storage/migrations/0037_task_evidence_and_conflicts.sql) 保存尝试来源、完成请求摘要、交付文件版本、纠正关系及冲突版本。模型声明和终态收尾分别复核文件，候选本身不能证明任务完成。
 - [0035](../internal/storage/migrations/0035_task_workspace_reconciliation.sql) 增加任务基线、回执过期标记和工作区同步记录。曾使用工作区恢复分支的数据库若已将该结构登记在 0032，升级时在 0035 事务中补齐主线写前拒绝字段。
 - 保留 `0013_work_items.sql` 的历史数据、工作项 ID 和 Run 归属。旧执行详情按原有记录查询。部分旧清单早于 Run 表，旧 Run ID 可能只有消息和清单记录。按旧会话和来源标识查询，关联不足时仍可审阅已有数据。
@@ -150,7 +152,7 @@ Token 用量继续按请求、Run 和会话计量。普通任务不因累计用�
 | W7 | 从真实旧版格式的测试库升级，检查旧 Run 清单、验证及产物。关闭诊断记录，显式采用一条旧 Run 并续作，重启后再查。 | 旧 ID 和历史清单可读，重复采用返回同一任务，无法证明的旧结果保留来源和不确定性。诊断关闭时任务、检查点、各次 Run 和业务证据仍可查。 |
 | W8 | 建立三个工作项并全部完成，让最终模型响应失败。 | Harness 根据已提交工作与证据确认收尾，不创建自动续作 Run；任务面板不出现“重试 / 继续”。只使用原 Run 的完成候选与终态事务，不使用“继续任务”歧义文案。 |
 | W9 | 分别注入 401、402、429、5xx 与模型不存在。 | 分别显示检查 Key、检查额度、稍后重试、稍后重试和检查模型配置；永久错误不提供盲目重试。429 只做原端点请求级重试并遵守 `Retry-After`，不进行段级重入或端点转移。 |
-| W10 | 验证命令失败替代、写前拒绝自动/显式替代、跨路径纠正、外部写冲突、无工作项处置、跨轮结算和换行等价重放。 | 同路径自动替代取拒绝之后首个合格成功，Shell 仅自动结算同键、同工作项、同范围的后续首个成功；显式替代与跨路径纠正分别验证目标及结果版本。无关成功、过期结果和迟到请求不能结算；结算时已过期不结算，结算后才过期保留历史关系。失败时整组回滚。普通 Shell 已知失败不单独阻塞完成。写冲突不中断 Run；安全 `oldText` 局部重放自动结算，当前文件 SHA-256 与目标整文件写入完全一致时可按可信 no-op 成功结算（含无工作项），内容不同/追加/版本不明仍须明确决定和本轮准入，重复请求只写一次。 |
+| W10 | 验证命令失败替代、写前拒绝自动/显式替代、跨路径纠正、外部写冲突、无工作项处置、跨轮结算和换行等价重放。 | 同路径自动替代取拒绝之后首个合格成功，Shell 仅自动结算同键、同工作项、同范围的后续首个成功；显式替代与跨路径纠正分别验证目标及结果版本。无关成功、过期结果和迟到请求不能结算；结算时已过期不结算，结算后才过期保留历史关系。失败时整组回滚。普通 Shell 已知失败不单独阻塞完成。写冲突不中断 Run；安全 `oldText` 局部重放自动结算，当前文件 SHA-256 与目标整文件写入完全一致时可按可信 no-op 成功结算（含无工作项），内容不同/追加/版本不明仍须明确决定和本轮准入，重复请求只写一次。真实写冲突的 `retry_authorized` 独立于 `review_required`（两者均为 `false`），消费时核对原操作键、目标路径、持久冲突版本、工具身份与版本、工作区身份并由 `retry_of` 子记录单次原子消费；参数篡改、版本再次漂移或非 `retry_authorized` 原记录不得按原授权写入，重启后未消费写冲突授权退回 `failed` 重新核对。 |
 | W11 | 在活动、过期、计划和 Goal 状态下打开输入区。 | 发送按钮不承担跳转或刷新；分别显示查看当前执行、刷新任务、查看计划和查看目标。 |
 | W12 | 在无任务选择时输入普通消息「继续」。 | 按普通消息发送，不自动绑定任务；用户停止后可在输入区显式发送「继续」恢复原任务。 |
 

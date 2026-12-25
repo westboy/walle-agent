@@ -434,7 +434,7 @@ func TestUsagePersistenceFailureAfterToolBatchStopsWithoutContinuation(t *testin
 		t.Fatalf("runs = %+v, err = %v", runs, err)
 	}
 	run, err := runRepo.Get(ctx, assistant.RunID)
-	if err != nil || run.FailureCode != string(storage.RunFailureUsagePersistence) || run.FailurePhase != "usage_persistence" ||
+	if err != nil || run.FailureCode != string(storage.RunFailureUsagePersistence) || run.FailurePhase != "adk.event" ||
 		run.StopReason != storage.RunStopTemporaryFailure {
 		t.Fatalf("persisted run = %+v, err = %v", run, err)
 	}

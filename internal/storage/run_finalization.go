@@ -143,6 +143,7 @@ func sameFinalizationIntent(candidate, saved FinishRunInput) bool {
 		candidate.FailureCode == saved.FailureCode &&
 		candidate.StopReason == saved.StopReason &&
 		candidate.TaskCheckpointUnavailable == saved.TaskCheckpointUnavailable &&
+		candidate.TaskScopeChanged == saved.TaskScopeChanged &&
 		reflect.DeepEqual(candidate.FileConflicts, saved.FileConflicts) &&
 		reflect.DeepEqual(candidate.Checkpoint, saved.Checkpoint) &&
 		reflect.DeepEqual(candidate.ProgressTail, saved.ProgressTail)

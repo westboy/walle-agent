@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"time"
 
+	"walle-agent/internal/storage"
 	"walle-agent/internal/tools"
 
 	"github.com/dop251/goja"
@@ -81,8 +82,9 @@ func NewRunProgramTool(rt *Runtime) (toolInvokable, error) {
 // Run 在沙箱中执行程序并返回 result。
 func (r *Runtime) Run(ctx context.Context, program string, bridge ToolBridge) (string, error) {
 	if program == "" {
-		return "", fmt.Errorf("程序不能为空")
+		return "", fmt.Errorf("%w: 程序不能为空", tools.ErrToolInput)
 	}
+	outerCtx := ctx
 
 	vm := goja.New()
 
@@ -124,7 +126,8 @@ func (r *Runtime) Run(ctx context.Context, program string, bridge ToolBridge) (s
 		}
 		out, err := bridge(ctx, name, params)
 		if err != nil {
-			if errors.Is(err, tools.ErrOperationOutcome) || errors.Is(err, tools.ErrOperationEvidence) || errors.Is(err, tools.ErrOperationScope) {
+			if errors.Is(err, tools.ErrOperationOutcome) || errors.Is(err, tools.ErrOperationEvidence) || errors.Is(err, tools.ErrWorkspaceIdentity) ||
+				(outerCtx.Err() != nil && errors.Is(err, outerCtx.Err())) {
 				operationFailure = err
 				vm.Interrupt(err)
 				return goja.Undefined()
@@ -141,13 +144,17 @@ func (r *Runtime) Run(ctx context.Context, program string, bridge ToolBridge) (s
 		if operationFailure != nil {
 			return "", operationFailure
 		}
-		return "", fmt.Errorf("程序执行错误: %w", err)
+		if outerErr := outerCtx.Err(); outerErr != nil {
+			return "", outerErr
+		}
+		// 沙箱本地超时/死循环/脚本异常不包装 context.DeadlineExceeded 上抛，避免被误判为 provider_timeout 停轮。
+		return "", fmt.Errorf("PTC 沙箱程序未完成（沙箱本地限制，非模型服务超时；已完成的 callTool 子调用仍然有效）: %s", storage.DiagnosticErrorText(err))
 	}
 
 	// 读取 result
 	resultVal := vm.Get("result")
 	if resultVal == nil || goja.IsUndefined(resultVal) {
-		return "", fmt.Errorf("程序未设置 result 变量")
+		return "", fmt.Errorf("程序未设置 result 变量（已完成的 callTool 子调用仍然有效；请给全局 result 赋值后重试）")
 	}
 	exported := resultVal.Export()
 	switch v := exported.(type) {

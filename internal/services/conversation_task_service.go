@@ -332,8 +332,15 @@ func (s *ChatService) RetryTaskFinalization(conversationID, taskID string, expec
 	return s.taskDTO(op.Context, task)
 }
 
+func projectConversationTaskRecovery(task *storage.ConversationTask, items []storage.WorkItem, operations []storage.TaskOperation, lastRun *storage.Run, review *storage.TaskOperationReviewDecision) workitem.RecoveryProjection {
+	if review != nil && (lastRun == nil || lastRun.ID != task.LatestRunID) {
+		review = nil
+	}
+	return workitem.ProjectRecoveryWithReview(task, items, operations, lastRun, review)
+}
+
 func (s *ChatService) taskDTO(ctx context.Context, task *storage.ConversationTask) (*ConversationTaskDTO, error) {
-	view, err := s.taskRepo.GetView(ctx, task.ConversationID, task.ID)
+	view, review, err := s.taskRepo.GetViewWithReview(ctx, task.ConversationID, task.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -362,13 +369,12 @@ func (s *ChatService) taskDTO(ctx context.Context, task *storage.ConversationTas
 		}
 		if lastRun != nil {
 			finalization, finalizationErr := s.runRepo.GetFinalization(ctx, task.ConversationID, task.LatestRunID)
-			if finalizationErr == nil {
+			// 仅真正发生过同步失败（failure_code 非空）的暂存意图才投影 retry_finalization；
+			// 正常 SaveFinalization→Finish 窗口（failure_code=''）不冒充终态保存失败。
+			if finalizationErr == nil && finalization.FailureCode != "" {
 				projected := *lastRun
 				projected.FinalizationPending = true
 				projected.FinalizationFailureCode = finalization.FailureCode
-				if projected.FinalizationFailureCode == "" {
-					projected.FinalizationFailureCode = storage.RunFailureTerminalPersistence
-				}
 				projected.FailureCode = string(projected.FinalizationFailureCode)
 				projected.FailurePhase = "run.finish"
 				projected.FailureReason = "终态保存失败，等待重试同步"
@@ -419,15 +425,7 @@ func (s *ChatService) taskDTO(ctx context.Context, task *storage.ConversationTas
 	for _, item := range items {
 		dto.WorkItems = append(dto.WorkItems, toRunWorkItemDTO(item))
 	}
-	var review *storage.TaskOperationReviewDecision
-	if task.Source == storage.ConversationTaskSourceChat || task.Source == storage.ConversationTaskSourceLegacy {
-		decision, err := s.taskRepo.ReviewOperations(ctx, task.ConversationID, task.ID)
-		if err != nil {
-			return nil, err
-		}
-		review = &decision
-	}
-	projection := workitem.ProjectRecoveryWithReview(task, items, operations, lastRun, review)
+	projection := projectConversationTaskRecovery(task, items, operations, lastRun, review)
 	for _, operation := range operations {
 		var decisions []string
 		if projection.Kind == workitem.RecoveryReviewOperations {
@@ -496,8 +494,9 @@ func (s *ChatService) publishTask(task *storage.ConversationTask) {
 	}
 	finalizationPending := false
 	if s.runRepo != nil && activeRunID != "" {
-		_, err := s.runRepo.GetFinalization(context.Background(), task.ConversationID, activeRunID)
-		finalizationPending = err == nil
+		if finalization, err := s.runRepo.GetFinalization(context.Background(), task.ConversationID, activeRunID); err == nil {
+			finalizationPending = finalization.FailureCode != ""
+		}
 	}
 	if finalizationPending {
 		activeRunID, activeMessageID = "", ""

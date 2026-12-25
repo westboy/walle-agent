@@ -17,7 +17,8 @@ func TestWriteDecisionOnlyOffersApplicableResolutions(t *testing.T) {
 		actions := OperationResolutions(op)
 		switch version {
 		case "":
-			if projection.Kind != RecoveryVerifyWrite || projection.PrimaryAction != TaskActionContinue || len(actions) != 0 || !IsUnsettledWriteRejection(op) {
+			// 非冲突写前拒绝是已知未执行审计事实：恢复按真实停因/ReasonCode 走 continue_work，不再劫持为 verify_write。
+			if projection.Kind != RecoveryContinueWork || projection.PrimaryAction != TaskActionContinue || len(actions) != 0 || !IsUnsettledWriteRejection(op) {
 				t.Fatalf("ordinary rejection actions=%v projection=%+v", actions, projection)
 			}
 		case "unverified":
@@ -164,12 +165,13 @@ func TestProjectRecoveryContinuesAfterKnownFailuresAndHandlesActiveTasks(t *test
 	}
 }
 
-func TestProjectRecoveryTreatsToolPreparationFailureAsConfigurationRepair(t *testing.T) {
+func TestProjectRecoveryTreatsToolFailureAsContinueWork(t *testing.T) {
 	task := &storage.ConversationTask{State: storage.ConversationTaskReady, Source: storage.ConversationTaskSourceChat}
 	projection := ProjectRecovery(task, []storage.WorkItem{{ID: "one", Status: storage.WorkItemPending}}, nil,
 		&storage.Run{FailureCode: string(storage.RunFailureToolFailed)})
-	if projection.Kind != RecoveryFixConfiguration || projection.PrimaryAction != TaskActionOpenSettings ||
-		!slices.Equal(projection.AllowedActions, []TaskAction{TaskActionOpenSettings, TaskActionViewRun, TaskActionEnd}) {
+	if projection.Kind != RecoveryContinueWork || projection.PrimaryAction != TaskActionContinue ||
+		projection.ReasonCode != string(storage.RunFailureToolFailed) ||
+		!slices.Equal(projection.AllowedActions, []TaskAction{TaskActionContinue, TaskActionSupplement, TaskActionViewRun, TaskActionEnd}) {
 		t.Fatalf("tool failure projection = %+v", projection)
 	}
 }
@@ -251,6 +253,43 @@ func TestVerifiedNotAppliedOffersRetryOrNoRetryRequired(t *testing.T) {
 	if !slices.Contains(actions, string(storage.TaskOperationRetryAuthorized)) ||
 		!slices.Contains(actions, string(storage.TaskOperationNoRetryRequired)) {
 		t.Fatalf("actions = %v", actions)
+	}
+}
+
+func TestProjectRecoveryPrioritizesWriteConflictOverCircuit(t *testing.T) {
+	task := &storage.ConversationTask{State: storage.ConversationTaskReady, Source: storage.ConversationTaskSourceChat}
+	operations := []storage.TaskOperation{{
+		ID: "conflict-op", ToolName: "file_write", Status: storage.TaskOperationFailed,
+		NotStarted: true, ConflictVersion: "conflict-version",
+	}}
+	review := &storage.TaskOperationReviewDecision{
+		CircuitBreaker: storage.RunFailureOperationFailedRepeated, AllowSupplement: true,
+	}
+	projection := ProjectRecoveryWithReview(task, nil, operations, nil, review)
+	if projection.Kind != RecoveryReviewOperations || projection.PrimaryAction != TaskActionReview ||
+		projection.ReasonCode != string(storage.RunFailureWriteConflict) || !slices.Contains(projection.AllowedActions, TaskActionReview) {
+		t.Fatalf("write conflict projection hidden by circuit: %+v", projection)
+	}
+}
+
+func TestProjectRecoveryNonCircuitInspectFailureKeepsSystemActions(t *testing.T) {
+	task := &storage.ConversationTask{
+		State: storage.ConversationTaskReady, Source: storage.ConversationTaskSourceChat,
+		StopReason: storage.RunStopTemporaryFailure,
+	}
+	for _, code := range []storage.RunFailureCode{
+		storage.RunFailureInternal, storage.RunFailureUsagePersistence,
+		storage.RunFailureOperationEvidence, storage.RunFailureToolBatchFailed,
+	} {
+		projection := ProjectRecovery(task, nil, nil, &storage.Run{FailureCode: string(code), Status: storage.RunFailed})
+		if projection.Kind != RecoveryInspectFailure || projection.ReasonCode != string(code) {
+			t.Fatalf("system failure %s projection = %+v", code, projection)
+		}
+		for _, action := range projection.AllowedActions {
+			if action == TaskActionContinue {
+				t.Fatalf("inspect_failure %s offered continue: %+v", code, projection)
+			}
+		}
 	}
 }
 

@@ -101,7 +101,7 @@ func TestShellExecPackageManagerRejectionReachesModelAsToolResult(t *testing.T) 
 	if err != nil {
 		t.Fatalf("rejection should be a model-visible tool result: %v", err)
 	}
-	if !strings.Contains(output, "工具调用失败") || !strings.Contains(output, "pnpm") {
+	if !strings.Contains(output, "工具调用已拒绝") || !strings.Contains(output, "pnpm") {
 		t.Fatalf("unexpected rejection output: %q", output)
 	}
 }

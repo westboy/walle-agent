@@ -132,8 +132,9 @@ func TestFullAccessRevokeRejectsLaunchAndNewCalls(t *testing.T) {
 	rc.FullAccess.Revoke()
 	select {
 	case err := <-result:
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("revoked launch returned %v", err)
+		// 撤权取消的是已准入调用的派生上下文，守卫交模型非致命结果；撤权后恢复启动必须被阻断。
+		if err != nil {
+			t.Fatalf("revoked launch escaped guard as fatal error: %v", err)
 		}
 	case <-ctx.Done():
 		t.Fatal("revocation did not cancel the admitted call")

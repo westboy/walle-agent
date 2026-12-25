@@ -3,7 +3,6 @@ package builtin
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -141,23 +140,29 @@ func TestFullAccessShellRevocationCancelsManagedCommand(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	finished := make(chan error, 1)
+	type shellResult struct {
+		out string
+		err error
+	}
+	finished := make(chan shellResult, 1)
 	go func() {
-		_, callErr := guarded[0].(tool.InvokableTool).InvokableRun(ctx, string(args))
-		finished <- callErr
+		out, callErr := guarded[0].(tool.InvokableTool).InvokableRun(ctx, string(args))
+		finished <- shellResult{out: out, err: callErr}
 	}()
 	waitForShellMarker(t, filepath.Join(dir, "ready.txt"))
 	grant.Revoke()
+	var res shellResult
 	select {
-	case err := <-finished:
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("revoked Shell should return cancellation: %v", err)
-		}
+	case res = <-finished:
 	case <-time.After(5 * time.Second):
 		t.Fatal("revoked managed Shell remained active")
 	}
 	if _, err := os.Stat(filepath.Join(dir, "late.txt")); !os.IsNotExist(err) {
 		t.Fatalf("revoked descendant produced the delayed marker: %v", err)
+	}
+	// 撤权取消的是授权子上下文而非外层 Run：守卫给模型非致命的中断结果文本，绝不伪装 user_cancelled 杀整轮（§5.7）。
+	if res.err != nil || (!strings.Contains(res.out, "工具执行中断") && !strings.Contains(res.out, "已撤回")) {
+		t.Fatalf("revoked Shell tool result = %q, err=%v", res.out, res.err)
 	}
 }
 

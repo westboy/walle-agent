@@ -266,27 +266,52 @@ func TestApprovalWaitProjectionSpansConcurrentRequests(t *testing.T) {
 	}
 }
 
-func TestApprovalWaitPersistenceFailurePreventsRegistration(t *testing.T) {
+func TestApprovalWaitPersistenceFailureDegradesAndStillApproves(t *testing.T) {
 	bus := eventbus.New(8)
 	manager := NewApprovalManager(bus)
 	eventCh, unsubscribe := bus.Subscribe("chat:event")
 	defer unsubscribe()
+	waitingCalls := 0
 	ctx := WithRunContext(context.Background(), &RunContext{
 		ConversationID: "conversation", RunID: "run",
 		ApprovalWaiting: NewApprovalWaitState(context.Background(), func(context.Context, bool) error {
+			waitingCalls++
 			return errors.New("database unavailable")
 		}),
 	})
-	decision, err := manager.Request(ctx, "conversation", "run", "message", "file_write", json.RawMessage(`{}`), RiskHigh)
-	if decision.Allow || !errors.Is(err, ErrOperationEvidence) {
-		t.Fatalf("request without saved waiting state = %+v, %v", decision, err)
+	type requestResult struct {
+		decision ApprovalDecision
+		err      error
 	}
-	if len(manager.pending) != 0 {
-		t.Fatal("approval was registered despite the failed wait transition")
-	}
+	resultCh := make(chan requestResult, 1)
+	go func() {
+		decision, err := manager.Request(ctx, "conversation", "run", "message", "file_write", json.RawMessage(`{}`), RiskHigh)
+		resultCh <- requestResult{decision: decision, err: err}
+	}()
+	// 展示态 SetApprovalWaiting 失败只降级（§5.7）：审批弹窗照常发出并注册，用户仍可批准。
+	var toolCallID string
 	select {
 	case value := <-eventCh:
-		t.Fatalf("unexpected event for an unregistered approval: %+v", value)
-	default:
+		event, ok := value.(events.StreamEvent)
+		if !ok || event.Type != events.EventInterrupt {
+			t.Fatalf("expected approval interrupt event, got %+v", value)
+		}
+		toolCallID = event.Payload.(ApprovalRequest).ToolCallID
+	case <-time.After(2 * time.Second):
+		t.Fatal("approval interrupt was not emitted after display wait failure")
+	}
+	if err := manager.Resolve(toolCallID, ApprovalDecision{Allow: true}); err != nil {
+		t.Fatalf("resolve degraded approval: %v", err)
+	}
+	select {
+	case result := <-resultCh:
+		if result.err != nil || !result.decision.Allow {
+			t.Fatalf("degraded approval result = %+v, %v", result.decision, result.err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("degraded approval did not return after user decision")
+	}
+	if len(manager.pending) != 0 || waitingCalls != 2 {
+		t.Fatalf("pending = %d, waiting calls = %d", len(manager.pending), waitingCalls)
 	}
 }

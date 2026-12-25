@@ -11,6 +11,8 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"time"
+	"unicode/utf8"
 
 	"walle-agent/internal/gitdiff"
 	"walle-agent/internal/storage"
@@ -71,14 +73,16 @@ const (
 	OperationEvidenceApprovalLeave  = "approval_leave"
 )
 
-// OperationEvidenceError 保留安全的公开阶段、受控操作 ID 和完整底层错误链；公开 Error 不暴露根因文本。
+// OperationEvidenceError 保留安全的公开阶段、受控操作 ID 与独立诊断 cause。
+// 业务分类链只认 ErrOperationEvidence（Is），不通过 Unwrap 暴露 cause，避免底层超时/取消被外层误分类；
+// 日志根因链经 DiagnosticCause() 由 storage.DiagnosticError* 双通道遍历完整提取（§4.1、§4.3）。
 type OperationEvidenceError struct {
 	stage       string
 	operationID string
 	cause       error
 }
 
-// NewOperationEvidenceError 构造可诊断的操作证据错误；公开文本只包含固定阶段和受控操作 ID，根因经错误链供本地日志清理后记录。
+// NewOperationEvidenceError 构造可诊断的操作证据错误；公开文本只包含固定阶段和受控操作 ID，根因经 DiagnosticCause 供本地日志清理后记录。
 func NewOperationEvidenceError(stage, operationID string, cause error) error {
 	return &OperationEvidenceError{stage: stage, operationID: operationID, cause: cause}
 }
@@ -90,11 +94,17 @@ func (e *OperationEvidenceError) Error() string {
 	return fmt.Sprintf("%v: %s", ErrOperationEvidence, e.stage)
 }
 
-func (e *OperationEvidenceError) Unwrap() []error {
-	if e.cause == nil {
-		return []error{ErrOperationEvidence}
+// Is 精确匹配证据持久化哨兵，禁止 errors.Is 穿透到内层超时、取消或数据库哨兵。
+func (e *OperationEvidenceError) Is(target error) bool {
+	return target == ErrOperationEvidence
+}
+
+// DiagnosticCause 返回底层原始错误，仅供诊断日志与 sqlite_code 等安全字段提取使用。
+func (e *OperationEvidenceError) DiagnosticCause() error {
+	if e == nil {
+		return nil
 	}
-	return []error{ErrOperationEvidence, e.cause}
+	return e.cause
 }
 
 // OperationEvidenceDetails 返回安全的失败阶段与操作标识，供日志关联底层存储异常。
@@ -109,8 +119,11 @@ func OperationEvidenceDetails(err error) (stage, operationID string, ok bool) {
 // ErrOperationOutcome means a call may have taken effect and needs a receipt before continuing.
 var ErrOperationOutcome = errors.New("操作结果待核验，已停止本轮")
 
-// ErrOperationScope means the workspace or current permission boundary no longer admits this attempt.
+// ErrOperationScope 历史遗留执行范围哨兵（逐步退役）；新的真工作区身份/权限失效统一使用 ErrWorkspaceIdentity。
 var ErrOperationScope = errors.New("对话任务的执行范围已失效，请重新核对后继续")
+
+// ErrWorkspaceIdentity 仅表示主工作区目录身份、有效根或当前权限边界真实失效（工具路径越界/链接拒绝不使用此哨兵）。
+var ErrWorkspaceIdentity = errors.New("工作区目录身份或执行权限已变化")
 
 type OperationJournal interface {
 	BeginOperation(context.Context, storage.TaskOperationInput) (*storage.TaskOperation, error)
@@ -140,6 +153,22 @@ type effectReceipt struct {
 type effectReceiptKey struct{}
 type managedRebaseKey struct{}
 type writeConflictKey struct{}
+
+type detachedToolScopeContext struct{ context.Context }
+
+// Value 屏蔽父工具的回执记录器、重放标记与展示槽绑定，避免子 Run / Hook 覆写外层业务工具的 receipt 或展示状态。
+func (c detachedToolScopeContext) Value(key any) any {
+	switch key.(type) {
+	case effectReceiptKey, managedRebaseKey, writeConflictKey, progressCallKey, nestedProgressKey, fullAccessCallKey, noApprovalPromptsKey:
+		return nil
+	}
+	return c.Context.Value(key)
+}
+
+// DetachToolInvocationScope 派生剥离了当前工具回执与展示槽的上下文，供子代理启动独立子 Run 前调用。
+func DetachToolInvocationScope(ctx context.Context) context.Context {
+	return detachedToolScopeContext{Context: ctx}
+}
 
 // WriteConflict reports that the operation journal admitted a conflicted target only
 // so the tool can prove a no-op or reject before any external effect.
@@ -192,22 +221,31 @@ func ReportToolNotStarted(ctx context.Context, evidence EffectEvidence) {
 	}
 }
 
+func invokeUnrecordedTool(ctx context.Context, entry Entry, args string, progress *toolCallProgress) (string, bool, error) {
+	_ = progress.started()
+	receipt := &effectReceipt{status: storage.TaskOperationUnknown}
+	ctx = context.WithValue(ctx, effectReceiptKey{}, receipt)
+	if progress != nil {
+		defer func() {
+			// EffectNone 工具不主动上报回执时保持 receipt 为空，由 progress.finish 按 resultErr 如实推导 succeeded/failed，
+			// 不能用默认占位值 Unknown 覆盖成展示 unknown。
+			if receipt.status != storage.TaskOperationUnknown {
+				progress.recordReceipt(receipt.status, "")
+			}
+		}()
+	}
+	out, err := entry.Tool.InvokableRun(ctx, args)
+	if entry.Effect == EffectReported && errors.Is(err, ErrToolRejected) && !receipt.notStarted {
+		// 未记账环境下拒绝回执不完整时不杀 Run，直接交模型修正。
+		return fmt.Sprintf("[工具调用已拒绝] %s: %v。本次未执行，请修正参数后重试。", entry.Name, err), true, nil
+	}
+	return out, true, err
+}
+
 func invokeJournaledTool(ctx context.Context, rc *RunContext, entry Entry, args string, validate func(context.Context) error) (string, bool, error) {
 	progress := progressCallFrom(ctx)
 	if rc.OperationJournal == nil || entry.Effect == EffectNone {
-		if err := progress.started(); err != nil {
-			return "", false, err
-		}
-		receipt := &effectReceipt{}
-		ctx = context.WithValue(ctx, effectReceiptKey{}, receipt)
-		if progress != nil {
-			defer func() { progress.recordReceipt(receipt.status, "") }()
-		}
-		out, err := entry.Tool.InvokableRun(ctx, args)
-		if entry.Effect == EffectReported && errors.Is(err, ErrToolRejected) && !receipt.notStarted {
-			return "", true, NewOperationEvidenceError(OperationEvidenceMissingReceipt, "", err)
-		}
-		return out, true, err
+		return invokeUnrecordedTool(ctx, entry, args, progress)
 	}
 	key := taskOperationKey(rc.Workspace, entry, args)
 	legacyKey, keyVersion := "", 0
@@ -243,18 +281,23 @@ func invokeJournaledTool(ctx context.Context, rc *RunContext, entry Entry, args 
 	return invokeRecordedEffect(ctx, rc, entry, key, legacyKey, keyVersion, retryOf, target, conflictTargetPaths, progress, func(callCtx context.Context) (string, error) {
 		if validate != nil {
 			if err := validate(callCtx); err != nil {
-				ReportToolEffect(callCtx, storage.TaskOperationFailed, EffectEvidence{Summary: "执行范围已变更，操作未启动"})
-				return "", fmt.Errorf("%w: %v", ErrOperationScope, err)
+				ReportToolNotStarted(callCtx, EffectEvidence{Summary: "执行前检查未通过，工具未启动"})
+				if ctxErr := callCtx.Err(); ctxErr != nil {
+					return "", ctxErr
+				}
+				if errors.Is(err, ErrWorkspaceIdentity) {
+					return "", fmt.Errorf("%w: %w", ErrWorkspaceIdentity, err)
+				}
+				// 临时校验/权限/环境检查未通过属于单次未执行结果，交模型调整，不伪装工作区身份失效。
+				return "", fmt.Errorf("%w: 执行环境或权限检查暂时未通过，本次工具未执行，请稍后重试或调整目标", ErrToolNotStarted)
 			}
 		}
 		if err := callCtx.Err(); err != nil {
-			ReportToolEffect(callCtx, storage.TaskOperationFailed, EffectEvidence{Summary: "操作在启动前已取消"})
+			ReportToolNotStarted(callCtx, EffectEvidence{Summary: "操作在启动前已取消"})
 			return "", err
 		}
-		if err := progress.started(); err != nil {
-			ReportToolNotStarted(callCtx, EffectEvidence{Summary: "展示状态保存失败，操作未启动"})
-			return "", fmt.Errorf("%w: %w", ErrToolNotStarted, err)
-		}
+		// 展示进度由工具收尾或终态 ProgressTail 补齐，starting 展示写失败不得阻止工具启动。
+		_ = progress.started()
 		return entry.Tool.InvokableRun(callCtx, args)
 	})
 }
@@ -263,31 +306,34 @@ func invokeJournaledTool(ctx context.Context, rc *RunContext, entry Entry, args 
 func ExecuteRecordedHook(ctx context.Context, event, toolName, input, hookSignature string, invoke func(context.Context) error) error {
 	rc, _ := RunContextFrom(ctx)
 	if rc == nil || rc.OperationJournal == nil {
-		return invoke(ctx)
+		// 无账本时也使用独立回执槽，绝不复用外层业务工具的 effectReceipt。
+		hookReceipt := &effectReceipt{status: storage.TaskOperationUnknown}
+		return invoke(context.WithValue(ctx, effectReceiptKey{}, hookReceipt))
 	}
 	entry := Entry{Name: event, Identity: "hook:" + event + ":" + toolName, Effect: EffectReported}
 	key := effectKey(rc.Workspace, entry.Identity, hookSignature, input)
+	var hookErr error
 	out, executed, err := invokeRecordedEffect(ctx, rc, entry, key, "", 0, "", "", nil, nil, func(callCtx context.Context) (string, error) {
-		return "", invoke(callCtx)
+		hookErr = invoke(callCtx)
+		return "", hookErr
 	})
-	if !executed && err == nil {
+	if err != nil {
+		return err
+	}
+	// Hook 脚本自身的非零退出/拦截必须交还调用方（preHook 据此拦截单次工具调用），
+	// 不能被 invokeRecordedEffect 的普通 unknown 非致命转换吞成 err=nil。
+	if hookErr != nil {
+		return hookErr
+	}
+	if !executed {
 		return errors.New(out)
 	}
-	return err
+	return nil
 }
 
 func invokeRecordedEffect(ctx context.Context, rc *RunContext, entry Entry, key, legacyKey string, keyVersion int, retryOf, target string, conflictTargetPaths []string, progress *toolCallProgress, invoke func(context.Context) (string, error)) (string, bool, error) {
 	if err := ctx.Err(); err != nil {
 		return "", false, err
-	}
-	if rc.CheckOperationCircuit != nil {
-		message, blocked := rc.CheckOperationCircuit(ctx, key)
-		if blocked {
-			if progress != nil {
-				progress.block("operation_circuit_breaker")
-			}
-			return message, false, nil
-		}
 	}
 	attemptID := uuid.NewString()
 	operation, err := rc.OperationJournal.BeginOperation(ctx, storage.TaskOperationInput{
@@ -298,22 +344,48 @@ func invokeRecordedEffect(ctx context.Context, rc *RunContext, entry Entry, key,
 		RetryOf: retryOf, LegacyOperationKey: legacyKey, AttemptID: attemptID, KeyVersion: keyVersion,
 		ReviewRequired: entry.PostExecutionReview == PostExecutionReviewRequired,
 	})
-	if errors.Is(err, storage.ErrTaskOperationDuplicate) {
-		progress.block("blocked")
-		return "[操作未重复执行] 已存在对应操作的业务记录。请沿用已保存的结果或在任务中核验。", false, nil
+	if err == nil && operation == nil {
+		return "", false, NewOperationEvidenceError(OperationEvidenceRegister, "", errors.New("操作登记未返回记录"))
 	}
-	if errors.Is(err, storage.ErrTaskWriteConflict) {
-		progress.block("blocked")
-		if entry.Name == "document_render" {
-			return "[工具调用已拒绝] 目标文件存在未解决的写冲突，请先读取当前版本并完成原 file_write 冲突恢复或接受失败，再重新生成。", false, nil
+	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return "", false, ctxErr
 		}
-		return "[工具调用已拒绝] 目标文件在本轮写入后已变化，本次写入未执行。请先读取当前版本；若可局部修改，使用 oldText 提交新的局部替换，成功回执会自动结算原冲突。全文件覆盖或追加需用户明确授权，或跳过该文件继续其他工作。", false, nil
-	}
-	if err != nil || operation == nil {
-		if err != nil {
+		if errors.Is(err, storage.ErrTaskNotApplicable) {
+			// 当前消息不适用操作账本（如无文本纯附件之外不满足建任务条件的来源）：不记账直接执行工具，不算错误。
+			_ = progress.started()
+			r := &effectReceipt{status: storage.TaskOperationUnknown}
+			out, callErr := invoke(context.WithValue(ctx, effectReceiptKey{}, r))
+			if r.status != storage.TaskOperationUnknown {
+				progress.recordReceipt(r.status, "")
+			}
+			return out, true, callErr
+		}
+		progress.block("blocked")
+		switch {
+		case errors.Is(err, storage.ErrTaskOperationInFlight):
+			return "[操作未执行] 相同操作正在执行中，请勿并发重复提交相同调用。请等待其完成或先做其它工作，稍后再核对结果。", false, nil
+		case errors.Is(err, storage.ErrTaskOperationDuplicate):
+			return "[操作未执行] 本次调用与已有登记或重试授权状态冲突（可能是重复提交，或所携带的重试授权已被消费/失效），本次未执行且未改变任何文件。请勿假定此前操作已成功；请先核对当前任务与文件状态，再决定是否发起新调用。", false, nil
+		case errors.Is(err, storage.ErrTaskWriteConflict):
+			if entry.Name == "document_render" {
+				return "[工具调用已拒绝] 目标文件存在未解决的写冲突，请先读取当前版本并完成原 file_write 冲突恢复或接受失败，再重新生成。", false, nil
+			}
+			return "[工具调用已拒绝] 目标文件在本轮写入后已变化，本次写入未执行。请先读取当前版本；若可局部修改，使用 oldText 提交新的局部替换，成功回执会自动结算原冲突。全文件覆盖或追加需用户明确授权，或跳过该文件继续其他工作。", false, nil
+		case errors.Is(err, storage.ErrTaskRetryInvalid):
+			return "[工具调用未执行] 写冲突重试前提已变化（目标文件版本、路径、键或工作区已不同），本次未执行。请重新读取目标文件当前内容，基于最新版本重新提交修改。", false, nil
+		case errors.Is(err, storage.ErrTaskNeedsReview):
+			return "[工具调用已拒绝] 当前任务存在待核验的高风险未知结果或处于待核验状态，本次工具未执行。请核对任务中的待核验项，或继续其它不受影响的工作。", false, nil
+		case errors.Is(err, storage.ErrTaskInvalidInput):
+			return "[工具调用未执行] 操作参数校验未通过（如指定的工作项不存在、标识过长或格式无效），本次未执行。请检查参数后重试。", false, nil
+		case errors.Is(err, storage.ErrTaskConflict), errors.Is(err, storage.ErrNotFound):
+			return "[工具调用已拒绝] 任务状态或执行归属已变化，本次工具未执行。请读取当前任务状态并调整后续动作，不要原样重复。", false, nil
+		case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+			// 外层 ctx 未取消时的本地存储等待超时/取消：不伪装 operation_evidence，交守卫按非致命本地失败处理。
+			return "", false, err
+		default:
 			return "", false, NewOperationEvidenceError(OperationEvidenceRegister, "", err)
 		}
-		return "", false, NewOperationEvidenceError(OperationEvidenceRegister, "", nil)
 	}
 	if progress != nil {
 		progress.operationID = operation.ID
@@ -322,7 +394,7 @@ func invokeRecordedEffect(ctx context.Context, rc *RunContext, entry Entry, key,
 	var out string
 	var callErr error
 	if err := ctx.Err(); err != nil {
-		receipt = effectReceipt{status: storage.TaskOperationFailed, attemptID: attemptID, evidence: EffectEvidence{Summary: "在调用前取消，操作未启动"}}
+		receipt = effectReceipt{status: storage.TaskOperationFailed, notStarted: true, attemptID: attemptID, evidence: EffectEvidence{Summary: "在调用前取消，操作未启动"}}
 		callErr = err
 	} else {
 		callCtx := context.WithValue(ctx, effectReceiptKey{}, &receipt)
@@ -334,48 +406,88 @@ func invokeRecordedEffect(ctx context.Context, rc *RunContext, entry Entry, key,
 		}
 		out, callErr = invoke(callCtx)
 	}
-	evidence, err := json.Marshal(receipt.evidence)
+	rawEvidence := receipt.evidence
+	if rc.FullAccess != nil {
+		// 完全访问下 evidence JSON 与 target_path 列同样不得持久化宿主绝对路径；仅保留工作区内安全相对路径。
+		if normalized := effectTargetPath(rawEvidence.Path); filepath.IsLocal(filepath.FromSlash(normalized)) {
+			rawEvidence.Path = normalized
+		} else {
+			rawEvidence.Path = ""
+		}
+	}
+	safeEvidence := boundedEffectEvidence(rawEvidence)
+	evidence, err := json.Marshal(safeEvidence)
 	if err != nil {
-		return "", true, NewOperationEvidenceError(OperationEvidenceReceipt, operation.ID, err)
+		return "", true, NewOperationEvidenceError(OperationEvidenceFinish, operation.ID, err)
 	}
-	finishCtx := rc.OperationFinishContext
-	if finishCtx == nil {
-		finishCtx = context.WithoutCancel(ctx)
+	baseFinishCtx := rc.OperationFinishContext
+	if baseFinishCtx == nil {
+		baseFinishCtx = ctx
 	}
+	// 工具调用结束后的回执提交独立于已可能取消的工具 ctx，但保留有界超时，避免卡死停机流程。
+	finishCtx, cancelFinish := context.WithTimeout(context.WithoutCancel(baseFinishCtx), 15*time.Second)
+	defer cancelFinish()
 	targetPath := ""
 	if entry.Name == "file_write" || entry.Name == "document_render" {
-		candidate := effectTargetPath(receipt.evidence.Path)
+		candidate := effectTargetPath(rawEvidence.Path)
 		// 完全访问只隐藏宿主绝对路径；主工作区相对路径仍是冲突结算和交付证据所需的安全身份。
 		if rc.FullAccess == nil || filepath.IsLocal(filepath.FromSlash(candidate)) {
 			targetPath = candidate
 		}
 	}
-	notStarted := receipt.notStarted && (callErr == nil || errors.Is(callErr, ErrToolRejected) || errors.Is(callErr, ErrToolNotStarted) || errors.Is(callErr, ErrOperationEvidence) || errors.Is(callErr, ErrOperationScope))
+	conflictVersion := receipt.conflictVersion
+	if utf8.RuneCountInString(targetPath) > 590 {
+		targetPath = ""
+	}
+	if targetPath == "" {
+		// FinishOperation 仅在 target_path 非空时接受 conflict_version。
+		conflictVersion = ""
+	}
+	// notStarted 允许两种一致信号：显式 ReportToolNotStarted 后正常返回未执行说明文本（callErr==nil，如 document_render 预检失败），
+	// 或返回未执行类哨兵错误；若显式上报后又返回普通业务错误（信号冲突），不标记 not_started，避免把结果未知的调用伪装成写前拒绝。
+	notStarted := receipt.notStarted && receipt.status != storage.TaskOperationSucceeded &&
+		(callErr == nil || errors.Is(callErr, ErrToolNotStarted) || errors.Is(callErr, ErrToolRejected) || errors.Is(callErr, ErrToolInput))
 	var revision int64
 	if err := rc.OperationJournal.FinishOperation(finishCtx, storage.FinishTaskOperationInput{
-		CommittedRevision: &revision, ConflictVersion: receipt.conflictVersion,
+		CommittedRevision: &revision, ConflictVersion: conflictVersion,
 		ConversationID: rc.ConversationID, RunID: rc.RunID, OperationID: operation.ID, AttemptID: receipt.attemptID,
 		Status: receipt.status, Evidence: string(evidence), NotStarted: notStarted, TargetPath: targetPath,
 	}); err != nil {
-		progress.recordReceipt(storage.TaskOperationUnknown, operation.ID)
-		return "", true, fmt.Errorf("%w: 操作结果保存失败: %w", ErrOperationOutcome, err)
+		// 展示侧按已知回执如实收尾（工具已执行则展示已知状态，未执行则展示未执行）。
+		progress.recordReceipt(receipt.status, operation.ID)
+		progress.recordNotStarted(notStarted)
+		if errors.Is(err, storage.ErrTaskConflict) || errors.Is(err, storage.ErrNotFound) || errors.Is(err, storage.ErrTaskPolicyRequired) {
+			// 任务归属/状态冲突归 task_state_conflict（不冒充 operation_unknown 或 operation_evidence），保留底层 cause 供诊断。
+			return "", true, &operationConflictError{cause: err}
+		}
+		if errors.Is(err, storage.ErrTaskInvalidInput) {
+			// 回执行未更新（终态将按 unknown 审计收尾），但工具已执行：把业务输出与未完全确认提示交模型，不杀 Run。
+			return withUnconfirmedReceiptNotice(out, fmt.Errorf("%w", err)), true, nil
+		}
+		return "", true, NewOperationEvidenceError(OperationEvidenceFinish, operation.ID, err)
 	}
 	progress.recordReceipt(receipt.status, operation.ID)
 	progress.recordNotStarted(notStarted)
-	if receipt.status == storage.TaskOperationFailed && callErr == nil {
+	// 外层 Run 上下文已取消/超时时优先上抛原始 ctx.Err()，保证用户停止立即生效，不被吞成非致命工具结果文本。
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return out, true, ctxErr
+	}
+	if receipt.status == storage.TaskOperationFailed && callErr == nil && !notStarted {
+		// 已自带「未执行+修正指引」文本的前置失败（notStarted）不重复追加通用修正后缀；业务执行失败（fail_probe 等）正常追加。
 		out = appendOperationFailureCorrectionNotice(out)
 	}
-	if errors.Is(callErr, ErrToolRejected) {
-		if entry.Effect != EffectReported || !notStarted {
-			return "", true, NewOperationEvidenceError(OperationEvidenceMissingReceipt, operation.ID, callErr)
+	if errors.Is(callErr, ErrToolRejected) && entry.Effect == EffectReported {
+		if !notStarted {
+			// 未提供可信未执行回执的拒绝：回执在库中保持原样（不伪造 not_started），作为非致命核对提示交模型（§5.7）。
+			return incompletePreStartReceiptNotice(out, "拒绝"), true, nil
 		}
 		if errors.Is(callErr, gitdiff.ErrWriteConflict) {
 			return fmt.Sprintf("[工具调用已拒绝] %s: %v。本次写入未启动，未修改目标。请读取当前版本后用 oldText 重新提交局部修改；成功回执会自动结算原冲突。全文件覆盖或追加需用户明确授权，或跳过该文件并在最终说明中列出。", entry.Name, callErr), true, nil
 		}
 		return out, true, &OperationRejection{OperationID: operation.ID, ResultRevision: revision, Err: callErr}
 	}
-	if errors.Is(callErr, ErrToolNotStarted) && !notStarted {
-		return "", true, NewOperationEvidenceError(OperationEvidenceMissingReceipt, operation.ID, callErr)
+	if errors.Is(callErr, ErrToolNotStarted) && !notStarted && entry.Effect == EffectReported {
+		return incompletePreStartReceiptNotice(out, "未启动"), true, nil
 	}
 	if receipt.status == storage.TaskOperationUnknown && entry.PostExecutionReview == PostExecutionReviewRequired {
 		return "", true, ErrOperationOutcome
@@ -383,12 +495,62 @@ func invokeRecordedEffect(ctx context.Context, rc *RunContext, entry Entry, key,
 	if entry.Name == "file_write" && receipt.status == storage.TaskOperationSucceeded && revision > 0 {
 		out += fmt.Sprintf("\n写入回执 replacementOperationId=%s replacementResultRevision=%d", operation.ID, revision)
 	}
-	if entry.Name == "file_write" && receipt.status == storage.TaskOperationUnknown && callErr != nil &&
-		!errors.Is(callErr, ErrOperationOutcome) && !errors.Is(callErr, ErrOperationEvidence) && !errors.Is(callErr, ErrOperationScope) &&
-		!errors.Is(callErr, context.Canceled) && !errors.Is(callErr, context.DeadlineExceeded) {
-		callErr = fmt.Errorf("%w: %w", ErrOperationOutcome, callErr)
+	// 普通工具（含 file_write）非高风险 unknown 仅为审计事实：不包 ErrOperationOutcome 停轮，连同「先核对现场」提示交模型。
+	if receipt.status == storage.TaskOperationUnknown && callErr != nil && !isReceiptBoundaryError(callErr) &&
+		!errors.Is(callErr, ErrToolInput) && !errors.Is(callErr, ErrToolRejected) && !errors.Is(callErr, ErrToolNotStarted) {
+		return withUnconfirmedReceiptNotice(out, callErr), true, nil
 	}
 	return out, true, callErr
+}
+
+// operationConflictError 归一为 task_state_conflict 分类链（不暴露内层 ErrNotFound 给 errors.Is），同时经 DiagnosticCause 保留根因。
+type operationConflictError struct{ cause error }
+
+func (e *operationConflictError) Error() string {
+	return fmt.Sprintf("%v: %v", storage.ErrTaskConflict, e.cause)
+}
+
+func (e *operationConflictError) Is(target error) bool { return target == storage.ErrTaskConflict }
+
+func (e *operationConflictError) DiagnosticCause() error { return e.cause }
+
+func isReceiptBoundaryError(err error) bool {
+	return errors.Is(err, ErrOperationEvidence) || errors.Is(err, ErrOperationOutcome) || errors.Is(err, ErrWorkspaceIdentity)
+}
+
+// incompletePreStartReceiptNotice 处理工具声称拒绝/未启动却缺少可信未执行回执的情况：不冒充 operation_evidence 停轮，也不伪造已执行。
+func incompletePreStartReceiptNotice(out, kind string) string {
+	notice := fmt.Sprintf("[工具回执待核对] 本次调用报告了%s结果，但未提供可信的未执行回执，系统未将其标记为已确认的未启动（按审计事实记录，不阻塞任务完成）。请先核对目标现场实际状态，再决定是否重试；切勿盲目假定已执行或未执行。", kind)
+	if strings.TrimSpace(out) == "" {
+		return notice
+	}
+	return out + "\n" + notice
+}
+
+func withUnconfirmedReceiptNotice(out string, cause error) string {
+	notice := fmt.Sprintf("[执行结果未完全确认] %s：本次操作已执行但未能完全确认最终效果（审计已记录，不阻塞任务核验）。请先读取目标文件或核对现场实际状态，再决定是否重试；切勿在未核对前盲目原样重放。", cause)
+	if strings.TrimSpace(out) == "" {
+		return notice
+	}
+	return out + "\n" + notice
+}
+
+func boundedEffectEvidence(in EffectEvidence) EffectEvidence {
+	out := in
+	out.Summary = truncateUTF8Runes(out.Summary, 600)
+	out.Reason = truncateUTF8Runes(out.Reason, 120)
+	out.Path = truncateUTF8Runes(out.Path, 900)
+	out.SHA256 = truncateUTF8Runes(out.SHA256, 128)
+	return out
+}
+
+func truncateUTF8Runes(value string, maxRunes int) string {
+	value = strings.ToValidUTF8(value, "")
+	if utf8.RuneCountInString(value) <= maxRunes {
+		return value
+	}
+	runes := []rune(value)
+	return string(runes[:maxRunes])
 }
 
 func taskOperationKey(workspace string, entry Entry, args string) string {

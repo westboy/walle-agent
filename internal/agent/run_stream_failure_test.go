@@ -28,12 +28,12 @@ func (i *singleErrorEventIterator) Next() (*adk.AgentEvent, bool) {
 
 func TestRunStreamClassifiesFailureWithUnfinishedToolBatch(t *testing.T) {
 	for _, tc := range []struct {
-		name       string
-		unfinished bool
-		wantCode   string
-		wantBatch  bool
+		name           string
+		unfinished     bool
+		wantCode       string
+		wantBatchNames bool
 	}{
-		{name: "tool batch", unfinished: true, wantCode: "tool_batch_error", wantBatch: true},
+		{name: "tool batch", unfinished: true, wantCode: "run_error", wantBatchNames: true},
 		{name: "model event", wantCode: "run_error"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -58,17 +58,23 @@ func TestRunStreamClassifiesFailureWithUnfinishedToolBatch(t *testing.T) {
 			if result.Status != storage.StatusError || gotCode != tc.wantCode || !errors.Is(gotErr, cause) {
 				t.Fatalf("result=%+v code=%q err=%v", result, gotCode, gotErr)
 			}
-			if errors.Is(gotErr, errToolBatchFailed) != tc.wantBatch {
-				t.Fatalf("tool batch marker = %v, want %v", errors.Is(gotErr, errToolBatchFailed), tc.wantBatch)
+			// 分类链只暴露根因：未完成工具批次绝不洗成 tool_batch_failed / operation_evidence。
+			if errors.Is(gotErr, errToolBatchFailed) {
+				t.Fatalf("tool batch marker must not be exposed in classification chain: %v", gotErr)
+			}
+			if _, failureCode := classifyTaskFailure(gotCode, gotErr, false); failureCode != storage.RunFailureInternal {
+				t.Fatalf("unfinished batch misclassified: %s", failureCode)
 			}
 			var batch interface {
 				UnfinishedToolNames() []string
 				UnfinishedToolCount() int
 			}
-			if tc.wantBatch {
+			if tc.wantBatchNames {
 				if !errors.As(gotErr, &batch) || batch.UnfinishedToolCount() != 1 || len(batch.UnfinishedToolNames()) != 1 || batch.UnfinishedToolNames()[0] != "shell_exec" {
 					t.Fatalf("tool batch diagnostics = %v", gotErr)
 				}
+			} else if errors.As(gotErr, &batch) {
+				t.Fatalf("unexpected tool batch diagnostics: %v", gotErr)
 			}
 		})
 	}

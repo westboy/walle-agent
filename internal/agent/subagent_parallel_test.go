@@ -200,7 +200,8 @@ finished:
 	// 2. 聚合按输入序：A 成功、B 失败、C 成功
 	for _, want := range []string{
 		"[1] 子任务A：分析目录 a: 结果A-ok",
-		"[2] 子任务B：分析目录 b: 失败：",
+		"[2] 子任务B：分析目录 b: 未完成",
+		"子任务未正常完成",
 		"[3] 子任务C：分析目录 c: 结果C-ok",
 	} {
 		if !strings.Contains(toolOutput, want) {
@@ -251,7 +252,7 @@ func (m *emptyBatchThenFinalModel) Generate(_ context.Context, in []*schema.Mess
 	for _, msg := range in {
 		text.WriteString(msg.Content)
 	}
-	if strings.Contains(text.String(), "[工具调用失败] task_batch") {
+	if strings.Contains(text.String(), "批量子任务不能为空") && strings.Contains(text.String(), "task_batch") {
 		m.mu.Lock()
 		m.corrected = true
 		m.mu.Unlock()

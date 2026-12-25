@@ -64,24 +64,38 @@ func NewApprovalWaitState(finishContext context.Context, setWaiting func(context
 func (s *ApprovalWaitState) enter(ctx context.Context) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.waiting == 0 {
-		if err := s.setWaiting(ctx, true); err != nil {
-			return NewOperationEvidenceError(OperationEvidenceApprovalEnter, "", err)
-		}
-	}
+	first := s.waiting == 0
 	s.waiting++
+	if !first {
+		return nil
+	}
+	if s.setWaiting == nil {
+		return nil
+	}
+	if err := s.setWaiting(ctx, true); err != nil {
+		// 审批等待阶段字段仅是任务展示投影；返回普通错误供调用方降级忽略，禁止包装为 operation_evidence。
+		return fmt.Errorf("更新审批等待展示状态失败: %w", err)
+	}
 	return nil
 }
 
 func (s *ApprovalWaitState) leave() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.waiting--
-	if s.waiting != 0 {
+	if s.waiting <= 0 {
+		s.waiting = 0
 		return nil
 	}
-	if err := s.setWaiting(s.finishContext, false); err != nil {
-		return NewOperationEvidenceError(OperationEvidenceApprovalLeave, "", err)
+	s.waiting--
+	if s.waiting != 0 || s.setWaiting == nil {
+		return nil
+	}
+	finishCtx := s.finishContext
+	if finishCtx == nil {
+		finishCtx = context.Background()
+	}
+	if err := s.setWaiting(finishCtx, false); err != nil {
+		return fmt.Errorf("清除审批等待展示状态失败: %w", err)
 	}
 	return nil
 }
@@ -212,9 +226,8 @@ func (m *ApprovalManager) RequestWithSource(ctx context.Context, source Approval
 		waiting = rc.ApprovalWaiting
 	}
 	if waiting != nil {
-		if err := waiting.enter(ctx); err != nil {
-			return ApprovalDecision{}, err
-		}
+		// 展示态字段写失败降级忽略：审批弹窗与等待逻辑照常进行。
+		_ = waiting.enter(ctx)
 	}
 
 	ch := make(chan ApprovalDecision, 1)
@@ -229,12 +242,7 @@ func (m *ApprovalManager) RequestWithSource(ctx context.Context, source Approval
 	progress := progressCallFrom(ctx)
 	var progressBatchID, progressCallID string
 	if progress != nil {
-		if err := progress.update(storage.ProgressCallWaitingApproval, "", nil); err != nil {
-			if waiting != nil {
-				err = errors.Join(err, waiting.leave())
-			}
-			return ApprovalDecision{}, err
-		}
+		_ = progress.update(storage.ProgressCallWaitingApproval, "", nil)
 		progressBatchID, progressCallID = progress.identity.BatchID, progress.identity.CallID
 	}
 
@@ -267,14 +275,11 @@ func (m *ApprovalManager) RequestWithSource(ctx context.Context, source Approval
 		waitErr = fmt.Errorf("approval timed out")
 	}
 	if waiting != nil {
-		if err := waiting.leave(); err != nil {
-			return ApprovalDecision{}, errors.Join(waitErr, err)
-		}
+		// 离开审批等待的字段清理失败只降级记内存计数，绝不丢弃已到达的用户 decision。
+		_ = waiting.leave()
 	}
 	if progress != nil && !progress.start.IsZero() && decision.Allow {
-		if err := progress.update(storage.ProgressCallRunning, "", nil); err != nil {
-			return ApprovalDecision{}, err
-		}
+		_ = progress.update(storage.ProgressCallRunning, "", nil)
 	}
 	if decision.Allow && decision.Remember {
 		m.remember(source.ConversationID, allowKey)
