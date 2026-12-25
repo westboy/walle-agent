@@ -11,7 +11,10 @@
       :readonly="readonly"
       :line-wrapping="lineWrapping"
       :aria-label="ariaLabel"
+      :allow-add-to-chat="allowAddToChat"
+      :chat-context="chatContext"
       @update:model-value="(value) => emit('update:modelValue', value)"
+      @add-to-chat="(selection) => emit('add-to-chat', selection)"
       @ready="clientReady = true"
     />
     <pre v-if="!clientReady && readonly" class="code-editor-fallback" :aria-label="ariaLabel"><code>{{ modelValue }}</code></pre>
@@ -28,6 +31,7 @@
 
 <script setup lang="ts">
 import { defineAsyncComponent, onMounted, ref } from 'vue'
+import type { CodeEditorSelection } from '@/composables/codeEditorSelection'
 
 const CodeEditorClient = defineAsyncComponent(() => import('./CodeEditorClient.vue'))
 
@@ -37,11 +41,15 @@ const props = withDefaults(defineProps<{
   readonly?: boolean
   lineWrapping?: boolean
   ariaLabel?: string
+  allowAddToChat?: boolean
+  chatContext?: string
 }>(), {
   lineWrapping: true,
+  allowAddToChat: false,
 })
 const emit = defineEmits<{
   (e: 'update:modelValue', value: string): void
+  (e: 'add-to-chat', selection: CodeEditorSelection): void
 }>()
 
 const mounted = ref(false)

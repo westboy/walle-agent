@@ -185,3 +185,48 @@ describe('workspace pane state', () => {
     expect(store.activeTab).not.toHaveProperty('wrap')
   })
 })
+
+describe('workspace composer code selections', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+  })
+
+  it('将带来源的选区追加到当前会话草稿并请求聚焦', () => {
+    const store = useWorkspaceStore()
+    store.syncConversation('c', '/repo')
+    store.setComposerDraft('请解释')
+
+    expect(store.addCodeSelectionToComposer({
+      source: 'src/main.ts', language: 'typescript', startLine: 2, endLine: 3, text: 'const answer = 42',
+    })).toBe(true)
+    expect(store.state.composerDraft).toContain('请解释\n\n来源：src/main.ts:2-3')
+    expect(store.state.composerDraft).toContain('```typescript\nconst answer = 42\n```')
+    expect(store.composerFocusRequest).toBe(1)
+  })
+
+  it('选区草稿按会话隔离且重复添加不产生副本', () => {
+    const store = useWorkspaceStore()
+    store.syncConversation('c', '/repo')
+    const selection = { source: 'a.go', startLine: 1, endLine: 1, text: 'package main' }
+    store.addCodeSelectionToComposer(selection)
+    const draft = store.state.composerDraft
+
+    expect(store.addCodeSelectionToComposer(selection)).toBe(false)
+    expect(store.state.composerDraft).toBe(draft)
+    expect(store.composerFocusRequest).toBe(1)
+
+    store.syncConversation('other', '/repo')
+    expect(store.state.composerDraft).toBe('')
+    store.syncConversation('c', '/repo')
+    expect(store.state.composerDraft).toBe(draft)
+  })
+
+  it('没有活跃会话或空选区时不修改草稿', () => {
+    const store = useWorkspaceStore()
+    expect(store.addCodeSelectionToComposer({ source: 'a.go', text: 'package main' })).toBe(false)
+    store.syncConversation('c', '/repo')
+    expect(store.addCodeSelectionToComposer({ source: 'a.go', text: '' })).toBe(false)
+    expect(store.state.composerDraft).toBe('')
+    expect(store.composerFocusRequest).toBe(0)
+  })
+})

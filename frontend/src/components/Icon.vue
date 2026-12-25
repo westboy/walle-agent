@@ -60,6 +60,7 @@ const PATHS: Record<string, (IconPath | IconCircle)[]> = {
   layers: ['M12 2L2 7l10 5 10-5z', 'M2 12l10 5 10-5', 'M2 17l10 5 10-5'],
   activity: ['M22 12h-4l-3 9L9 3l-3 9H2'],
   copy: ['M9 9h11v11H9z', 'M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1'],
+  'select-all': ['M4 9V4h5', 'M15 4h5v5', 'M20 15v5h-5', 'M9 20H4v-5', 'M8 8h8v8H8z'],
   'thumb-up': ['M7 10v11H3V10z', 'M7 19h10a2 2 0 0 0 2-1.6l1-7A2 2 0 0 0 18 8h-5l1-4a2 2 0 0 0-2-2.4L7 10v9z'],
   'thumb-down': ['M7 14V3H3v11z', 'M7 5h10a2 2 0 0 1 2 1.6l1 7A2 2 0 0 1 18 16h-5l1 4a2 2 0 0 1-2 2.4L7 14z'],
   dots: [{ circle: [5, 12, 1] }, { circle: [12, 12, 1] }, { circle: [19, 12, 1] }],

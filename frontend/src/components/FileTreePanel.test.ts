@@ -6,6 +6,7 @@ import FileTreePanel from './FileTreePanel.vue'
 import fileTreePanelSource from './FileTreePanel.vue?raw'
 import type { FileTreeRow } from '@/stores/file'
 import type { FileAssetDTO } from '@/api'
+import { EditorView } from '@codemirror/view'
 
 const state = vi.hoisted(() => ({
   currentFile: { path: '', content: '', totalSize: 20, truncated: false },
@@ -14,7 +15,7 @@ const state = vi.hoisted(() => ({
   roots: [{ id: 'primary', kind: 'primary', displayName: '主工作区', path: '/repo', source: 'primary', status: 'active' }],
   activeRootId: 'primary', rootsLoading: false, isAdditionalRoot: false, rootError: '',
   selectRoot: vi.fn(), revokeRoot: vi.fn(), addRoot: vi.fn(),
-  workspaceWidth: 260, setFileTreeWidth: vi.fn(),
+  workspaceWidth: 260, setFileTreeWidth: vi.fn(), addCodeSelection: vi.fn(),
 }))
 vi.mock('@/api', () => ({ Browser: {} }))
 vi.mock('naive-ui', async () => {
@@ -39,7 +40,7 @@ vi.mock('@/stores/workspace', async () => {
     DEFAULT_FILE_TREE_WIDTH: 260,
     DEFAULT_WORKSPACE_WIDTH: 560,
     MIN_FILE_TREE_WIDTH: 180,
-    useWorkspaceStore: () => ({ state: workspaceState, setFileTreeWidth: state.setFileTreeWidth }),
+    useWorkspaceStore: () => ({ state: workspaceState, setFileTreeWidth: state.setFileTreeWidth, addCodeSelectionToComposer: state.addCodeSelection }),
   }
 })
 vi.mock('@/composables/useMarkdown', () => ({
@@ -53,6 +54,7 @@ beforeEach(() => {
   state.workspaceWidth = 260
   state.setFileTreeWidth(260)
   state.setFileTreeWidth.mockClear()
+  state.addCodeSelection.mockClear()
   state.currentAsset = null
   state.currentFile = { path: '', content: '', totalSize: 20, truncated: false }
   state.visibleRows = []
@@ -228,6 +230,25 @@ describe('工作区文件预览', () => {
     } finally {
       style.remove()
     }
+  })
+
+  it('文件源码右键将主选区与路径加入会话草稿', async () => {
+    await mountBrowser('src/main.ts', 'const answer = 42')
+    await vi.waitFor(() => expect(host?.querySelector('.cm-editor')).not.toBeNull())
+    const content = host?.querySelector('.cm-content') as HTMLElement
+    const view = EditorView.findFromDOM(content)
+    if (!view) throw new Error('CodeMirror view 未注册')
+    view.dispatch({ selection: { anchor: 6, head: 12 } })
+    content.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))
+    await nextTick()
+    const add = Array.from(document.querySelectorAll<HTMLButtonElement>('[role="menu"] button'))
+      .find(item => item.textContent?.includes('添加到对话'))
+    add?.click()
+    await nextTick()
+
+    expect(state.addCodeSelection).toHaveBeenCalledExactlyOnceWith({
+      text: 'answer', startLine: 1, endLine: 1, source: 'src/main.ts', language: 'typescript',
+    })
   })
 
   it('超长源码关闭语法高亮并显示说明', async () => {

@@ -149,6 +149,9 @@
                       readonly
                       :language="sourcePreview.language"
                       :aria-label="`${currentName} 源码预览`"
+                      :allow-add-to-chat="!!currentPath"
+                      :chat-context="currentPath"
+                      @add-to-chat="onAddToChat"
                       class="file-code-editor"
                     />
                   </div>
@@ -174,6 +177,9 @@
                       readonly
                       :language="sourcePreview.language"
                       :aria-label="`${currentName} 源码预览`"
+                      :allow-add-to-chat="!!currentPath"
+                      :chat-context="currentPath"
+                      @add-to-chat="onAddToChat"
                       class="file-code-editor"
                     />
                   </div>
@@ -214,6 +220,7 @@ import { isCodeMirrorLanguage } from '@/composables/codeMirrorLanguage'
 import { decodeBase64Text, fileAssetDataUrl, filePreviewKind } from '@/composables/filePreview'
 import { copyDirectoryPath } from '@/composables/directoryMenu'
 import { markdownFileLink, openWorkspaceFile } from '@/composables/useWorkspaceFile'
+import type { CodeEditorSelection } from '@/composables/codeEditorSelection'
 import Icon from '@/components/Icon.vue'
 import FileMediaPreview from '@/components/FileMediaPreview.vue'
 import SvgFilePreview from '@/components/SvgFilePreview.vue'
@@ -540,6 +547,13 @@ function entryIcon(row: FileTreeRow): string {
 
 function isCurrent(path: string): boolean {
   return currentPath.value === path
+}
+
+function onAddToChat(selection: CodeEditorSelection): void {
+  workspaceStore.addCodeSelectionToComposer({
+    ...selection,
+    source: selection.source || currentPath.value,
+  })
 }
 
 async function onEntryClick(entry: FileTreeRow['entry']): Promise<void> {

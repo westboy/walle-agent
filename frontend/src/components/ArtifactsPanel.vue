@@ -76,6 +76,9 @@
               :language="effectiveLanguage"
               :readonly="mode === 'preview'"
               :aria-label="`${detail.artifact.title} 代码${mode === 'preview' ? '预览' : '编辑'}`"
+              :allow-add-to-chat="!!props.conversationId"
+              :chat-context="artifactChatContext"
+              @add-to-chat="onAddToChat"
             />
             <div v-if="mode === 'edit'" class="editor-actions">
               <n-button size="tiny" quaternary @click="mode = 'preview'">取消</n-button>
@@ -114,6 +117,7 @@ import { renderMarkdown } from '@/composables/useMarkdown'
 import { exceedsCodeHighlightLimits } from '@/composables/useCodeHighlight'
 import { CODE_MIRROR_LANGUAGE_OPTIONS, detectCodeLanguage } from '@/composables/codeMirrorLanguage'
 import { useArtifactBrowser, type ArtifactBrowserItem } from '@/composables/useArtifactBrowser'
+import type { CodeEditorSelection } from '@/composables/codeEditorSelection'
 import { useWorkspaceStore } from '@/stores/workspace'
 import CodeEditor from './CodeEditor.vue'
 
@@ -157,6 +161,12 @@ const editorContent = computed({
   },
 })
 const editorLimited = computed(() => exceedsCodeHighlightLimits(editorContent.value))
+const artifactChatContext = computed(() => {
+  const artifact = detail.value?.artifact
+  if (!artifact) return ''
+  const title = artifact.title || `产物 ${artifact.id}`
+  return viewingVersion.value > 0 ? `${title} · v${viewingVersion.value}` : title
+})
 const codeEditorKey = computed(() => [
   props.conversationId ?? 'none',
   currentId.value ?? 'none',
@@ -167,6 +177,10 @@ function onLanguageChange(value: string | number): void {
   const artifact = detail.value?.artifact
   if (!artifact) return
   languageOverrides.value[artifact.id] = String(value)
+}
+
+function onAddToChat(selection: CodeEditorSelection): void {
+  workspaceStore.addCodeSelectionToComposer(selection)
 }
 
 function openRunSource(): void {

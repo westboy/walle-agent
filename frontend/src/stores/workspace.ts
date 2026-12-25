@@ -2,6 +2,7 @@ import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import type { GoalEvidenceDTO } from '@/api'
 import type { DraftAttachment, PastedText } from '@/composables/attachments'
+import { appendComposerCodeSelection, type ComposerCodeSelection } from '../composables/composerCodeSelection'
 import { useConversationStore } from './conversation'
 
 export type WorkspaceTab =
@@ -74,6 +75,7 @@ export const useWorkspaceStore = defineStore('workspace', () => {
   const activeConversationId = ref<string | null>(null)
   const activeRootKey = ref('unbound')
   const selectedRootId = ref('primary')
+  const composerFocusRequest = ref(0)
   const contextStates = ref<Record<string, ContextViewState>>({})
   const latestRoot = new Map<string, string>()
   const latestSelectedRoot = new Map<string, string>()
@@ -278,6 +280,14 @@ export const useWorkspaceStore = defineStore('workspace', () => {
   }
 
   function setComposerDraft(value: string): void { state.value.composerDraft = value }
+  function addCodeSelectionToComposer(selection: ComposerCodeSelection): boolean {
+    if (!activeConversationId.value) return false
+    const next = appendComposerCodeSelection(state.value.composerDraft, selection)
+    if (next === state.value.composerDraft) return false
+    state.value.composerDraft = next
+    composerFocusRequest.value += 1
+    return true
+  }
   function clearComposerDraft(key: string, expected: string): boolean {
     const draftState = states.value[key]
     if (!draftState || draftState.composerDraft !== expected) return false
@@ -287,10 +297,10 @@ export const useWorkspaceStore = defineStore('workspace', () => {
   function setMessageScrollTop(value: number): void { state.value.messageScrollTop = Math.max(0, value) }
 
   return {
-    states, activeConversationId, activeRootKey, selectedRootId, activeConversation, stateKey, state, contextView,
+    states, activeConversationId, activeRootKey, selectedRootId, composerFocusRequest, activeConversation, stateKey, state, contextView,
     open, width, tabs, activeTab, mobilePane, reviewTurns,
     syncConversation, setSelectedRoot, removeRootState, setOpen, toggle, setWidth, setFileTreeWidth, setMobilePane, addTab,
     openFile, openPrimaryFile, pinTab, openArtifact, openRun, openEvidence, openDiff, openRunDiff, openContext, setActiveTab, closeTab,
-    toggleDiffWrap, setComposerDraft, clearComposerDraft, setMessageScrollTop,
+    toggleDiffWrap, setComposerDraft, addCodeSelectionToComposer, clearComposerDraft, setMessageScrollTop,
   }
 })

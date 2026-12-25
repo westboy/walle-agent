@@ -534,6 +534,12 @@ watch(
   { immediate: true },
 )
 
+watch(() => workspaceStore.composerFocusRequest, async () => {
+  if (workspaceStore.state.maximized) workspaceStore.state.maximized = false
+  if (narrow.value && workspaceOpen.value) workspaceStore.setMobilePane('chat')
+  await focusComposer()
+})
+
 watch(requestedMessageId, async (messageId) => {
   if (!messageId) return
   await nextTick()

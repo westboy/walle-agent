@@ -20,17 +20,21 @@ afterEach(() => {
   host = null
 })
 
-async function mountEditor(initial: string, readOnly = false, lineWrapping?: boolean) {
+async function mountEditor(initial: string, readOnly = false, lineWrapping?: boolean, options: { allowAddToChat?: boolean; chatContext?: string } = {}) {
   host = document.createElement('div')
   document.body.append(host)
   const value = ref(initial)
+  const added: Array<{ text: string; startLine: number; endLine: number; source?: string; language?: string }> = []
   app = createApp({
     render: () => h(CodeEditor, {
       modelValue: value.value,
       readonly: readOnly,
       lineWrapping,
       language: 'typescript',
+      allowAddToChat: options.allowAddToChat,
+      chatContext: options.chatContext,
       'onUpdate:modelValue': (next: string) => { value.value = next },
+      'onAddToChat': (selection: typeof added[number]) => { added.push(selection) },
     }),
   })
   app.mount(host)
@@ -38,7 +42,7 @@ async function mountEditor(initial: string, readOnly = false, lineWrapping?: boo
   const content = host.querySelector('.cm-content') as HTMLElement
   const view = EditorView.findFromDOM(content)
   if (!view) throw new Error('CodeMirror view 未注册')
-  return { value, view, content }
+  return { value, view, content, added }
 }
 
 describe('CodeEditor', () => {
@@ -174,6 +178,60 @@ describe('CodeEditor', () => {
     )
     const bindings = flatten(view.state.facet(keymap))
     expect(bindings.some((binding) => (binding as { key?: string }).key === 'Mod-f')).toBe(true)
+  })
+
+  it('有选区右键提供添加到对话，并携带文件路径、语言和行号', async () => {
+    const { view, content, added } = await mountEditor('first\nsecond\nthird', true, undefined, {
+      allowAddToChat: true,
+      chatContext: 'src/main.ts',
+    })
+    view.dispatch({ selection: { anchor: 6, head: 12 } })
+    const event = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 40, clientY: 50 })
+    content.dispatchEvent(event)
+    await nextTick()
+
+    expect(event.defaultPrevented).toBe(true)
+    const menu = document.querySelector('[role="menu"]')
+    expect(menu?.textContent).toContain('添加到对话')
+    const add = Array.from(menu?.querySelectorAll('button') ?? []).find(item => item.textContent?.includes('添加到对话'))
+    add?.click()
+    await nextTick()
+
+    expect(added).toEqual([{ text: 'second', startLine: 2, endLine: 2, source: 'src/main.ts', language: 'typescript' }])
+    expect(document.querySelector('[role="menu"]')).toBeNull()
+  })
+
+  it('无选区或未启用该入口时保留 WebView 原生右键行为', async () => {
+    const first = await mountEditor('first\nsecond', true, undefined, { allowAddToChat: true })
+    const emptyEvent = new MouseEvent('contextmenu', { bubbles: true, cancelable: true })
+    first.content.dispatchEvent(emptyEvent)
+    expect(emptyEvent.defaultPrevented).toBe(false)
+    expect(document.querySelector('[role="menu"]')).toBeNull()
+    app?.unmount()
+    app = null
+    host?.remove()
+    host = null
+
+    const second = await mountEditor('selected', true, undefined, { allowAddToChat: false })
+    second.view.dispatch({ selection: { anchor: 0, head: 8 } })
+    const disabledEvent = new MouseEvent('contextmenu', { bubbles: true, cancelable: true })
+    second.content.dispatchEvent(disabledEvent)
+    expect(disabledEvent.defaultPrevented).toBe(false)
+    expect(document.querySelector('[role="menu"]')).toBeNull()
+  })
+
+  it('右键菜单支持 Escape 关闭，卸载后移除浮层', async () => {
+    const { view, content } = await mountEditor('first\nsecond', true, undefined, { allowAddToChat: true })
+    view.dispatch({ selection: { anchor: 0, head: 5 } })
+    content.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))
+    await nextTick()
+    expect(document.querySelector('[role="menu"]')).not.toBeNull()
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    await nextTick()
+    expect(document.querySelector('[role="menu"]')).toBeNull()
+    app?.unmount()
+    app = null
+    expect(document.querySelector('[role="menu"]')).toBeNull()
   })
 
   it('CRLF 与中文输入法组合输入回写不丢字符', async () => {
