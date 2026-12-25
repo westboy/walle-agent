@@ -32,7 +32,10 @@ CM6 **不替换**以下既有路径：
 | 文件 | 职责 |
 |---|---|
 | [CodeEditor.vue](../frontend/src/components/CodeEditor.vue) | 轻量外壳。挂载后才异步加载客户端；SSR 和 chunk 加载期间分别提供转义 `<pre><code>` 或原生 `<textarea>` 回退 |
-| [CodeEditorClient.vue](../frontend/src/components/CodeEditorClient.vue) | CM6 客户端。创建控制器、监听 props、补注册 `searchKeymap`、注册编辑菜单适配器并发出 `ready` |
+| [CodeEditorClient.vue](../frontend/src/components/CodeEditorClient.vue) | CM6 客户端。创建控制器、监听 props、补注册 `searchKeymap`、注册编辑菜单适配器、处理选区右键菜单并发出 `ready` |
+| [CodeEditorContextMenu.vue](../frontend/src/components/CodeEditorContextMenu.vue) | 编辑器选区右键浮层。提供添加到对话、复制与全选，支持 Esc、方向键和点击外部关闭 |
+| [codeEditorSelection.ts](../frontend/src/composables/codeEditorSelection.ts) | 从 CM6 主选区读取正文与准确起止行号，处理选区结束于下一行行首的边界 |
+| [composerCodeSelection.ts](../frontend/src/composables/composerCodeSelection.ts) | 将来源、语言、行号和选区格式化为 Markdown 代码块，并追加到会话草稿 |
 | [useCodeMirror.ts](../frontend/src/composables/useCodeMirror.ts) | 控制器与 EditorView 装配：受控文档、语言竞态、只读、换行、历史、搜索、快捷键和销毁 |
 | [codeMirrorLanguage.ts](../frontend/src/composables/codeMirrorLanguage.ts) | 语言选项、官方 `LanguageSupport` 与 legacy `StreamLanguage` 按需加载、缓存、标题识别和保守内容识别 |
 | [codeMirrorEditBridge.ts](../frontend/src/composables/codeMirrorEditBridge.ts) | 不导入 CM6 运行时的结构化编辑菜单桥；维护活动适配器、可用状态和命令转发 |
@@ -40,7 +43,7 @@ CM6 **不替换**以下既有路径：
 | [codemirror.ts](../frontend/src/theme/codemirror.ts) | CM6 品牌化主题与 Lezer 语法样式，只引用 walle 设计令牌 |
 | [useCodeHighlight.ts](../frontend/src/composables/useCodeHighlight.ts) | 继续承载 highlight.js、文件名语言识别和共享大小阈值 |
 
-数据流：`ArtifactsPanel` / `FileTreePanel` → `CodeEditor` → 异步 `CodeEditorClient` → `useCodeMirror` → 按需 `codeMirrorLanguage`。编辑菜单则经 `codeMirrorEditBridge` 直接调用同一个 `EditorView`。
+数据流：`ArtifactsPanel` / `FileTreePanel` → `CodeEditor` → 异步 `CodeEditorClient` → `useCodeMirror` → 按需 `codeMirrorLanguage`。编辑菜单则经 `codeMirrorEditBridge` 直接调用同一个 `EditorView`。选区右键经 `codeEditorSelection` 读取主选区，由 `composerCodeSelection` 格式化后写入 `workspace` store 的当前会话草稿，并请求 `ChatView` 聚焦输入框。
 
 ## 4. 按需加载与样式来源
 
@@ -120,6 +123,8 @@ CM6 **不替换**以下既有路径：
 
 产物在编辑中跨越阈值时会重新计算语言：超过阈值立即关闭解析，回到阈值内后重新请求所需语言。工作区分页追加保留只读编辑器与滚动位置；一旦合并后的内容超限，则按文件回退规则显示纯文本。
 
+工作区代码、CSS 与纯文本文件在 `256 KiB` 以内时，由文件 store 自动续页至 `truncated=false`，不再显示手动「加载更多」。Markdown、图片、SVG 与超过阈值的文本文件保持既有分页或资源读取边界；自动续页继续校验会话、有效根和请求代次，避免旧回包覆盖新文件。
+
 ## 8. 受控同步、CRLF、只读与撤销历史
 
 - 编辑器是受控组件。本地输入通过 `update:modelValue` 回写父组件；相同文档的外部回写为 no-op，不重复触发变更。
@@ -145,6 +150,16 @@ CM6 **不替换**以下既有路径：
 - 组件卸载时注销监听、移除适配器并销毁 EditorView，避免旧编辑器继续响应菜单。
 
 编辑器在 `Prec.highest` 中让 `Mod-k` 和 `Mod-b` 返回 `false`，不吞掉事件，因此应用级 `Ctrl/Cmd+K` 命令面板和 `Ctrl/Cmd+B` 侧栏切换继续生效。CM6 自身搜索等默认快捷键仍由编辑器处理。
+
+### 9.1 选区右键添加到对话
+
+工作区源码与产物代码在存在非空主选区时拦截编辑器正文的 `contextmenu`，显示 walle 自定义菜单：
+
+- **添加到对话**：把选区正文、文件相对路径或产物标题与版本、语言、起止行号格式化为 Markdown 代码块，追加到当前会话草稿，不直接发送；已有草稿保留，同一次选区重复添加不产生副本。
+- **复制 / 全选**：复用既有 `executeCodeMirrorCommand`，仍走同一个 `EditorView` 事务与 Clipboard API。
+- 菜单支持 Esc、方向键、Home/End 和点击外部关闭；组件卸载时移除监听与浮层。
+- 无选区或入口未启用时不拦截事件，继续使用 WebView 原生右键菜单，避免缩小复制、打印等既有能力。
+- 添加后 `ChatView` 请求聚焦当前输入框；窄窗从工作区切回对话，最大化工作区先还原。草稿按 `conversationId + rootId` 隔离，不写入文件、产物或后端存储。
 
 ## 10. 主题令牌
 
@@ -181,11 +196,15 @@ Naive UI 继续负责工具栏、选择器、按钮和消息提示；CM6 只负�
 
 CM6 相关回归重点包括：
 
-- [CodeEditor.test.ts](../frontend/src/components/CodeEditor.test.ts)：SSR 转义回退、异步挂载、受控输入、只读 DOM、CRLF/中文输入、源码不执行、卸载清理、父容器高度与默认换行、搜索面板主题隔离；
+- [CodeEditor.test.ts](../frontend/src/components/CodeEditor.test.ts)：SSR 转义回退、异步挂载、受控输入、只读 DOM、CRLF/中文输入、源码不执行、卸载清理、父容器高度与默认换行、搜索面板主题隔离、选区右键载荷与原生菜单回退；
+- [codeEditorSelection.test.ts](../frontend/src/composables/codeEditorSelection.test.ts)：主选区、行号边界与折叠选区；
+- [composerCodeSelection.test.ts](../frontend/src/composables/composerCodeSelection.test.ts)：来源与语言格式化、Markdown 围栏、草稿追加与重复添加；
+- [workspace.test.ts](../frontend/src/stores/workspace.test.ts)：代码选区草稿的会话隔离、重复添加与聚焦请求；
 - [useCodeMirror.test.ts](../frontend/src/composables/useCodeMirror.test.ts)：外部同步不进历史、光标与滚动保留、只读菜单约束、CRLF、语言竞态、超限不请求语言包、销毁和菜单事务；
 - [codeMirrorLanguage.test.ts](../frontend/src/composables/codeMirrorLanguage.test.ts)：标题与完整文件名识别、保守内容识别、全部语言按需加载与 Promise 缓存、阈值行为；
 - [codeMirrorEditBridge.test.ts](../frontend/src/composables/codeMirrorEditBridge.test.ts)：活动目标、菜单状态刷新、命令转发、只读限制和注销；
-- [ArtifactsPanel.test.ts](../frontend/src/components/ArtifactsPanel.test.ts) 与 [FileTreePanel.test.ts](../frontend/src/components/FileTreePanel.test.ts)：产物源码转义回退、工作区已知/未知语言分流、超限说明、CSS 源码不执行，以及源码编辑器外层零边距、代码正文贴边和滚动条安全命中区布局。
+- [filePreview.test.ts](../frontend/src/composables/filePreview.test.ts) 与 [file.test.ts](../frontend/src/stores/file.test.ts)：小体积代码/纯文本自动完整加载、Markdown 与大文件分页边界，以及自动续页期间切换文件的旧回包隔离；
+- [ArtifactsPanel.test.ts](../frontend/src/components/ArtifactsPanel.test.ts) 与 [FileTreePanel.test.ts](../frontend/src/components/FileTreePanel.test.ts)：产物源码转义回退、工作区已知/未知语言分流、超限说明、CSS 源码不执行，以及源码编辑器外层零边距、代码正文贴边、滚动条安全命中区布局和文件/产物选区右键接入会话草稿。
 
 本轮另已通过 `go build ./...`、`go vet ./...`、`go test ./...` 和 `WALLE_SKIP_SEARCH_TOOLS=1 scripts/build.sh`，生成 Windows/macOS/Linux 共 8 个 GUI/CLI 产物，并同步 `bin/walle.exe`。上述结果仍**不代表** Windows/macOS/Linux 原生窗口验收已经通过；CM6 的真实 WebView 交互、输入法、DPI、主题切换和菜单焦点仍需单独原生验收。
 
@@ -209,3 +228,4 @@ CM6 相关回归重点包括：
 - 不得把 CM6 运行时重新静态导入 `CodeEditor.vue` 或应用入口，也不得为 CM6 增加包外 CSS 依赖。
 - 修改阈值时必须同时核对产物编辑与工作区文件两种降级，不能只保留一种路径。
 - 新增源码类型仍只按文本处理；任何执行、消毒或沙箱语义都必须单独设计，不能由语法高亮推断安全。
+- 修改选区右键时必须同时核对工作区文件与产物代码两个入口，并保持无选区时的 WebView 原生菜单回退；不得把添加动作改为自动发送或写入文件。
