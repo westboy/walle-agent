@@ -59,7 +59,7 @@
       :tool-calls="toolList"
       :allow-live-details="allowLiveToolDetails"
     />
-    <div v-else-if="!ordered && hasText" class="content markdown-body" v-html="rendered"></div>
+    <MarkdownContent v-else-if="!ordered && hasText" :source="rawText" class="content" />
     <div v-else-if="showStreamSkeleton" class="content-skeleton" aria-label="正在生成回答">
       <span></span><span></span><span></span>
     </div>
@@ -142,7 +142,6 @@ import { executionDuration, isMeasured } from '@/composables/observabilityFormat
 import { countUniqueProgressCalls } from '@/composables/progressTools'
 import { messageOutputItems } from '@/composables/messageOutputs'
 import { mergeModelRetryEntries, modelRetryEntriesFromParts } from '@/composables/modelRetry'
-import { renderMarkdown } from '@/composables/useMarkdown'
 import { isTaskCircuitPause, runPauseReason, taskFailureDescription, type TaskAction } from '@/composables/taskPresentation'
 import { runningActivityLabel } from '@/composables/toolPresentation'
 import { useConversationObservabilityStore } from '@/stores/conversationObservability'
@@ -153,6 +152,7 @@ import MessageOutputs from './MessageOutputs.vue'
 import MessageProgress from './MessageProgress.vue'
 import MessageStatusLine from './MessageStatusLine.vue'
 import ModelRetryNotice from './ModelRetryNotice.vue'
+import MarkdownContent from './MarkdownContent.vue'
 import { useConversationStore } from '@/stores/conversation'
 import TaskDecisionCard from './TaskDecisionCard.vue'
 import RunDiagnostics from './RunDiagnostics.vue'
@@ -251,7 +251,6 @@ const rawText = computed(() => {
   }
   return props.message.parts.filter((p) => p.type === 'text').map((p) => p.content).join('')
 })
-const rendered = computed(() => renderMarkdown(rawText.value))
 // 零宽字符不算可见内容，避免空消息渲染出空白卡片
 const visibleText = /[^\s\u200B-\u200D\uFEFF]/
 const hasText = computed(() => ordered.value

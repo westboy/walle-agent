@@ -34,6 +34,7 @@
     "dompurify": "^3.5.0",
     "highlight.js": "^11.12.0",
     "markdown-it": "^15.0.3",
+    "mermaid": "^13.0.0",
     "naive-ui": "^2.45.3",
     "pinia": "^4.1.0",
     "unocss": "^66.13.0",

@@ -11,7 +11,7 @@ CM6 只承担两类前端代码视图：
 
 CM6 **不替换**以下既有路径：
 
-- 聊天消息、Markdown 文档和文件 Markdown 排版仍由 `markdown-it + highlight.js` 渲染。
+- 聊天消息、Markdown 文档和文件 Markdown 排版仍由 `markdown-it + highlight.js` 渲染；`mermaid` 代码块由统一 `MarkdownContent` 异步渲染为消毒后的 SVG，失败保留源码。
 - Git diff、工具 JSON 与其他既有语法高亮继续使用 `highlight.js`。
 - 工作区文件中 CM6 不支持的语言或超限内容按既有策略回退；语言加载失败时保留 CM6 无高亮源码，超限文件回退为转义纯文本。
 - HTML 产物仍使用 `sandbox="allow-scripts"` 的 iframe 预览，Markdown 仍经 DOMPurify 消毒，SVG 文件仍走独立安全预览。

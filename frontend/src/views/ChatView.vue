@@ -140,7 +140,7 @@
                     <span v-if="slot.durationMs">{{ (slot.durationMs / 1000).toFixed(1) }}s</span>
                     <span v-if="slot.inputTokens + slot.outputTokens">{{ slot.inputTokens + slot.outputTokens }} tokens</span>
                   </div>
-                  <div class="col-body markdown-body" v-html="renderMarkdown(slot.answer)"></div>
+                  <MarkdownContent :source="slot.answer" class="col-body" />
                   <p v-if="slot.status === 'error'" class="col-error">{{ slot.error || '该模型调用失败' }}</p>
                   <footer class="col-footer">
                     <n-button
@@ -256,7 +256,7 @@ import ChatHeader from '@/components/ChatHeader.vue'
 import TaskStatusChip from '@/components/TaskStatusChip.vue'
 import SubagentDetailDialog from '@/components/SubagentDetailDialog.vue'
 import WalleLogo from '@/components/WalleLogo.vue'
-import { renderMarkdown } from '@/composables/useMarkdown'
+import MarkdownContent from '@/components/MarkdownContent.vue'
 import { dialogueDisplayTitle } from '@/composables/dialogueLabels'
 import { useSettingsDialog } from '@/composables/useSettingsDialog'
 import { useConversationStore, type CompareSlotState } from '@/stores/conversation'

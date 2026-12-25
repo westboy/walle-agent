@@ -74,8 +74,22 @@ const md = new MarkdownIt({
   },
 })
 
+// Mermaid 必须异步渲染；Markdown 阶段只输出带源码回退的占位容器。
+const renderFence = md.renderer.rules.fence!.bind(md.renderer)
+md.renderer.rules.fence = (tokens, idx, options, env, self) => {
+  const token = tokens[idx]
+  const language = (token.info ?? '').trim().toLowerCase().split(/\s+/)[0]
+  if (language !== 'mermaid') return renderFence(tokens, idx, options, env, self)
+  return `<div class="w-mermaid w-mermaid-pending">` +
+    `<pre class="w-mermaid-fallback"><code class="language-mermaid">${escapeHtml(token.content)}</code></pre>` +
+    `<p class="w-mermaid-status" role="status">正在渲染图表…</p>` +
+    `<p class="w-mermaid-error" role="alert">图表渲染失败，已显示源码。</p>` +
+    `</div>`
+}
+
 // 工作区文档使用标准软换行。打开不可信文件时不向外部地址发起图片请求。
 const fileMarkdown = new MarkdownIt({ ...md.options, breaks: false, html: true })
+fileMarkdown.renderer.rules.fence = md.renderer.rules.fence
 
 function renderDocument(src: string): string {
   // README 常混用 Markdown 和 HTML。只保留文档排版，禁止 src、事件、样式、表单和嵌入内容。
@@ -103,6 +117,7 @@ function renderDocument(src: string): string {
 function decorateCodeBlocks(html: string): string {
   const doc = new DOMParser().parseFromString(html, 'text/html')
   doc.querySelectorAll('pre').forEach((pre) => {
+    if (pre.closest('.w-mermaid')) return
     const code = pre.querySelector('code')
     const lang = code?.className.match(/language-([\w+-]+)/)?.[1] ?? ''
     const wrapper = doc.createElement('div')

@@ -89,7 +89,7 @@
             <div v-if="detail.artifact.type === 'html'" class="html-frame-wrap">
               <iframe class="html-frame" sandbox="allow-scripts" :srcdoc="viewingContent" />
             </div>
-            <div v-else class="markdown-body" v-html="renderedPreview" />
+            <MarkdownContent v-else :source="viewingContent" />
           </div>
           <div v-else class="editor">
             <n-input
@@ -113,13 +113,13 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { useMessage } from 'naive-ui'
-import { renderMarkdown } from '@/composables/useMarkdown'
 import { exceedsCodeHighlightLimits } from '@/composables/useCodeHighlight'
 import { CODE_MIRROR_LANGUAGE_OPTIONS, detectCodeLanguage } from '@/composables/codeMirrorLanguage'
 import { useArtifactBrowser, type ArtifactBrowserItem } from '@/composables/useArtifactBrowser'
 import type { CodeEditorSelection } from '@/composables/codeEditorSelection'
 import { useWorkspaceStore } from '@/stores/workspace'
 import CodeEditor from './CodeEditor.vue'
+import MarkdownContent from './MarkdownContent.vue'
 
 const props = defineProps<{ modelValue: boolean; conversationId: string | null; embedded?: boolean; artifactId?: string | null; version?: number }>()
 const emit = defineEmits<{
@@ -142,9 +142,6 @@ const {
 })
 
 const viewingRunId = computed(() => detail.value?.versions.find((version) => version.version === viewingVersion.value)?.runId ?? '')
-const renderedPreview = computed(() =>
-  detail.value?.artifact.type === 'markdown' ? renderMarkdown(viewingContent.value) : '',
-)
 const languageOptions = CODE_MIRROR_LANGUAGE_OPTIONS
 const languageOverrides = ref<Record<string, string>>({})
 watch(() => props.conversationId, () => { languageOverrides.value = {} })

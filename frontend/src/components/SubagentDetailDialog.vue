@@ -25,7 +25,7 @@
       <div class="detail-scroll">
         <section v-if="output || selected.subagent.summary" class="detail-section" aria-label="执行结果">
           <h4>执行结果</h4>
-          <div v-if="output" class="markdown-body detail-output" v-html="renderedOutput"></div>
+          <MarkdownContent v-if="output" :source="output" class="detail-output" />
           <p v-else class="detail-summary">{{ selected.subagent.summary }}</p>
         </section>
         <p v-else-if="loading" class="detail-state">正在读取子任务记录…</p>
@@ -55,9 +55,9 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { ChatService, type MessageDTO } from '@/api'
 import { subagentMessageProjection } from '@/composables/taskOverview'
-import { renderMarkdown } from '@/composables/useMarkdown'
 import { useConversationStore } from '@/stores/conversation'
 import ExecutionTimeline from './ExecutionTimeline.vue'
+import MarkdownContent from './MarkdownContent.vue'
 
 const store = useConversationStore()
 const selected = computed(() => store.subagentDetail)
@@ -74,7 +74,6 @@ let pollTimer: number | undefined
 const childRunId = computed(() => selected.value?.subagent.childRunId ?? '')
 const projection = computed(() => subagentMessageProjection(messages.value, childRunId.value))
 const output = computed(() => projection.value.output)
-const renderedOutput = computed(() => renderMarkdown(output.value))
 const running = computed(() => selected.value?.subagent.status === 'running' || projection.value.message?.status === 'streaming')
 const statusLabel = computed(() => {
   if (running.value) return '运行中'

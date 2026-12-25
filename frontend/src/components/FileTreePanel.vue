@@ -167,9 +167,10 @@
                 <p v-if="!fileStore.currentFile.content" class="empty-file">空文件</p>
                 <template v-else>
                   <p v-if="sourcePreview.limited" class="highlight-note">文件较大，已关闭语法高亮。</p>
-                  <article v-if="isDocument && mode === 'preview'" ref="documentBody"
-                    class="markdown-body file-markdown" aria-label="Markdown 预览"
-                    @click="onDocumentClick" @auxclick.prevent v-html="renderedDocument"></article>
+                  <MarkdownContent v-if="isDocument && mode === 'preview'" ref="markdownContent"
+                    as="article" :source="fileStore.currentFile.content" source-type="file"
+                    class="file-markdown" aria-label="Markdown 预览"
+                    @click="onDocumentClick" @auxclick.prevent />
                   <div v-else-if="sourcePreview.useEditor" class="file-code-wrapper">
                     <CodeEditor
                       :key="previewKey"
@@ -214,7 +215,6 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
 import { useMessage } from 'naive-ui'
 import { Browser, Dialogs } from '@/api'
-import { renderMarkdown } from '@/composables/useMarkdown'
 import { codeLanguage, exceedsCodeHighlightLimits, highlightCodeResult } from '@/composables/useCodeHighlight'
 import { isCodeMirrorLanguage } from '@/composables/codeMirrorLanguage'
 import { decodeBase64Text, fileAssetDataUrl, filePreviewKind } from '@/composables/filePreview'
@@ -225,6 +225,7 @@ import Icon from '@/components/Icon.vue'
 import FileMediaPreview from '@/components/FileMediaPreview.vue'
 import SvgFilePreview from '@/components/SvgFilePreview.vue'
 import CodeEditor from '@/components/CodeEditor.vue'
+import MarkdownContent from '@/components/MarkdownContent.vue'
 import WorkspaceRootSelector from '@/components/WorkspaceRootSelector.vue'
 import AddWorkspaceRootDialog from '@/components/AddWorkspaceRootDialog.vue'
 import { resolveWorkspaceRootPath, type WorkspaceRootScope } from '@/composables/workspaceRootPath'
@@ -307,13 +308,11 @@ const modes = [
 ] as const
 const modeGroup = useId()
 const mode = ref<'preview' | 'source'>('preview')
-const documentBody = ref<HTMLElement>()
+const markdownContent = ref<InstanceType<typeof MarkdownContent> | null>(null)
+const documentBody = computed(() => markdownContent.value?.body ?? null)
 const isDocument = computed(() => previewKind.value === 'markdown')
 const isImage = computed(() => previewKind.value === 'image')
 const isSvg = computed(() => previewKind.value === 'svg')
-const renderedDocument = computed(() => isDocument.value && mode.value === 'preview'
-  ? renderMarkdown(fileStore.currentFile?.content ?? '', 'file')
-  : '')
 const svgSource = computed(() => {
   const asset = fileStore.currentAsset
   return isSvg.value && asset ? decodeBase64Text(asset.data) : ''
