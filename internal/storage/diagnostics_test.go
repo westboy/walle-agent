@@ -1,9 +1,11 @@
 package storage
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 	"testing"
 )
@@ -115,5 +117,28 @@ func TestTaskConflictDetailsPreserveSafeRevisions(t *testing.T) {
 	}
 	if _, _, ok := TaskConflictDetails(errors.New("task conflict")); ok {
 		t.Fatal("unclassified error exposed task revisions")
+	}
+}
+
+type diagnosticCauseOnlyWrapper struct{ cause error }
+
+func (e *diagnosticCauseOnlyWrapper) Error() string          { return "classified outer failure" }
+func (e *diagnosticCauseOnlyWrapper) DiagnosticCause() error { return e.cause }
+
+func TestDiagnosticErrorIsWalksDiagnosticCauseWithoutChangingClassification(t *testing.T) {
+	root := errors.New("private sqlite root cause")
+	wrapped := &diagnosticCauseOnlyWrapper{cause: fmt.Errorf("save backup: %w", context.DeadlineExceeded)}
+	if errors.Is(wrapped, context.DeadlineExceeded) {
+		t.Fatal("classification chain must not leak inner context.DeadlineExceeded")
+	}
+	if !DiagnosticErrorIs(wrapped, context.DeadlineExceeded) {
+		t.Fatal("diagnostic chain lost inner context.DeadlineExceeded")
+	}
+	if DiagnosticErrorIs(wrapped, root) || DiagnosticErrorIs(wrapped, os.ErrPermission) {
+		t.Fatal("unrelated sentinel matched in diagnostic chain")
+	}
+	multi := errors.Join(&diagnosticCauseOnlyWrapper{cause: root}, io.ErrUnexpectedEOF)
+	if !DiagnosticErrorIs(multi, root) || !DiagnosticErrorIs(multi, io.ErrUnexpectedEOF) {
+		t.Fatal("DiagnosticErrorIs failed on joined diagnostic branches")
 	}
 }

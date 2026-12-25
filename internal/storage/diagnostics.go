@@ -30,9 +30,10 @@ var diagnosticErrorRedactions = []struct {
 }
 
 // DatabaseErrorCode 提取 SQLite 驱动暴露的数值错误码；调用方可在清理后保留底层错误文本。
+// 遍历业务分类链与 DiagnosticCause 诊断链两条通道，避免分类包装隔离 cause 后丢失 sqlite_code。
 func DatabaseErrorCode(err error) (int, bool) {
 	var coded interface{ Code() int }
-	if !errors.As(err, &coded) {
+	if !DiagnosticErrorAs(err, &coded) {
 		return 0, false
 	}
 	return coded.Code(), true
@@ -131,40 +132,89 @@ func DiagnosticErrorText(err error) string {
 	return truncateDiagnosticErrorText(strings.Join(parts, " | "))
 }
 
-// DiagnosticErrorChain 返回错误链的类型名，兼容 errors.Join 并限制日志长度。
+// DiagnosticErrorChain 返回错误链的类型名（含 DiagnosticCause 诊断链），兼容 errors.Join 并限制日志长度。
 func DiagnosticErrorChain(err error, limit int) []string {
 	if err == nil || limit <= 0 {
 		return nil
 	}
 	chain := make([]string, 0, limit)
-	var visit func(error, int)
-	visit = func(cause error, depth int) {
-		if cause == nil || len(chain) >= limit || depth > 16 {
-			return
-		}
-		chain = append(chain, fmt.Sprintf("%T", cause))
-		if multi, ok := cause.(interface{ Unwrap() []error }); ok {
-			for _, child := range multi.Unwrap() {
-				if len(chain) >= limit {
-					break
-				}
-				visit(child, depth+1)
-			}
-			return
-		}
-		visit(errors.Unwrap(cause), depth+1)
+	for _, node := range diagnosticErrorNodes(err, limit) {
+		chain = append(chain, fmt.Sprintf("%T", node))
 	}
-	visit(err, 0)
 	return chain
 }
 
 // TaskConflictDetails 提取任务修订冲突的安全数值，不暴露查询语句或宿主路径。
 func TaskConflictDetails(err error) (expected, actual int64, ok bool) {
 	var conflict *TaskConflictError
-	if !errors.As(err, &conflict) {
+	if !DiagnosticErrorAs(err, &conflict) {
 		return 0, 0, false
 	}
 	return conflict.ExpectedRevision, conflict.ActualRevision, true
+}
+
+// DiagnosticErrorAs 沿标准错误链与 DiagnosticCause 诊断链查找目标类型。
+// 供日志与诊断字段提取内层 typed 错误（如 *openai.Error、net.Error、*TaskConflictError），不参与业务 errors.Is 分类。
+func DiagnosticErrorAs(err error, target any) bool {
+	if err == nil || target == nil {
+		return false
+	}
+	for _, node := range diagnosticErrorNodes(err, 64) {
+		if errors.As(node, target) {
+			return true
+		}
+	}
+	return false
+}
+
+// DiagnosticErrorIs 沿标准错误链与 DiagnosticCause 诊断链匹配哨兵错误。
+// 分类包装（如 OperationEvidenceError）通过隔离 Unwrap 避免内层超时/冲突污染业务分类，
+// 诊断字段仍必须识别内层根因类别，否则会与 error_chain 自相矛盾（§4.1、§4.2）。
+func DiagnosticErrorIs(err error, target error) bool {
+	if err == nil || target == nil {
+		return false
+	}
+	for _, node := range diagnosticErrorNodes(err, 64) {
+		if errors.Is(node, target) {
+			return true
+		}
+	}
+	return false
+}
+
+// diagnosticCauseOf 读取分类包装通过 DiagnosticCause() 单独暴露的底层原因。
+func diagnosticCauseOf(err error) error {
+	if withCause, ok := err.(interface{ DiagnosticCause() error }); ok {
+		return withCause.DiagnosticCause()
+	}
+	return nil
+}
+
+func diagnosticErrorNodes(err error, limit int) []error {
+	if err == nil || limit <= 0 {
+		return nil
+	}
+	nodes := make([]error, 0, min(limit, 16))
+	var visit func(error, int)
+	visit = func(current error, depth int) {
+		if current == nil || len(nodes) >= limit || depth > 16 {
+			return
+		}
+		nodes = append(nodes, current)
+		if multi, ok := current.(interface{ Unwrap() []error }); ok {
+			for _, child := range multi.Unwrap() {
+				visit(child, depth+1)
+			}
+		} else {
+			visit(errors.Unwrap(current), depth+1)
+		}
+		// 诊断 cause 单独作为子分支遍历，避免分类包装因 Unwrap 隔离 cause 后丢失底层根因。
+		if cause := diagnosticCauseOf(current); cause != nil {
+			visit(cause, depth+1)
+		}
+	}
+	visit(err, 0)
+	return nodes
 }
 
 func collectDiagnosticErrorMessages(err error, depth int, messages []string) []string {
@@ -179,9 +229,13 @@ func collectDiagnosticErrorMessages(err error, depth int, messages []string) []s
 			}
 			messages = collectDiagnosticErrorMessages(child, depth+1, messages)
 		}
-		return messages
+	} else {
+		messages = collectDiagnosticErrorMessages(errors.Unwrap(err), depth+1, messages)
 	}
-	return collectDiagnosticErrorMessages(errors.Unwrap(err), depth+1, messages)
+	if cause := diagnosticCauseOf(err); cause != nil && len(messages) < 8 {
+		messages = collectDiagnosticErrorMessages(cause, depth+1, messages)
+	}
+	return messages
 }
 
 func sanitizeDiagnosticErrorText(text string) string {
