@@ -50,7 +50,7 @@
       <button type="button" class="window-button window-maximize" :title="maximised ? '还原' : '最大化'" :aria-label="maximised ? '还原' : '最大化'" @click="toggleMaximise">
         <WindowControlIcon :name="maximised ? 'restore' : 'maximize'" />
       </button>
-      <button type="button" class="window-button window-close" title="关闭" aria-label="关闭" @click="close">
+      <button type="button" class="window-button window-close" title="关闭到托盘" aria-label="关闭到托盘" @click="close">
         <WindowControlIcon name="close" />
       </button>
     </div>
@@ -91,7 +91,7 @@ const menuThemeOverrides: DropdownThemeOverrides = {
 }
 
 type MenuId = 'file' | 'edit' | 'view' | 'help'
-type MenuAction = 'new-conversation' | 'add-project' | 'search' | 'chat' | 'tasks' | 'settings' | 'pending-approvals'
+type MenuAction = 'new-conversation' | 'add-project' | 'search' | 'chat' | 'tasks' | 'settings' | 'pending-approvals' | 'quit'
 const props = defineProps<{
   canCreateConversation: boolean
   pendingApprovalCount: number
@@ -112,6 +112,7 @@ const menus = computed(() => {
       items: [
         { key: 'new-conversation', label: '新建对话', disabled: !props.canCreateConversation },
         { key: 'add-project', label: '添加项目' },
+        { key: 'quit', label: '退出 walle' },
       ],
     },
   {

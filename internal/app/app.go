@@ -659,6 +659,23 @@ func desktopFullAccessShellProbe(logger *zap.Logger) func() (reasonCode, message
 	}
 }
 
+// desktopApplicationOptions 保留 macOS Dock 与跨平台托盘生命周期：隐藏主窗口不等于退出应用。
+func (a *App) desktopApplicationOptions() application.Options {
+	return application.Options{
+		Name:        "walle",
+		Description: "本地优先的个人智能体工作台",
+		Icon:        appIcon,
+		Services:    a.services,
+		Assets:      application.AssetOptions{Handler: assetHandler(a.assets)},
+		Mac: application.MacOptions{
+			ActivationPolicy: application.ActivationPolicyRegular,
+			ApplicationShouldTerminateAfterLastWindowClosed: false,
+		},
+		Windows: application.WindowsOptions{DisableQuitOnLastWindowClosed: true},
+		Linux:   application.LinuxOptions{DisableQuitOnLastWindowClosed: true},
+	}
+}
+
 // Run 启动后台服务并运行 Wails GUI 窗口（阻塞至窗口关闭）。资产取自 Options.Assets。
 func (a *App) Run() error { return a.RunWithContext(context.Background()) }
 
@@ -692,16 +709,7 @@ func (a *App) RunWithContext(ctx context.Context) (err error) {
 	if a.assets == nil {
 		a.logs.logger.Named("app").Warn("app.assets_missing")
 	}
-	app := application.New(application.Options{
-		Name:        "walle",
-		Description: "本地优先的个人智能体工作台",
-		Icon:        appIcon,
-		Services:    a.services,
-		Assets:      application.AssetOptions{Handler: assetHandler(a.assets)},
-		Mac: application.MacOptions{
-			ApplicationShouldTerminateAfterLastWindowClosed: true,
-		},
-	})
+	app := application.New(a.desktopApplicationOptions())
 
 	// 事件桥：chat:event → 前端（断言 events.StreamEvent 后 Emit）
 	eventsCh, unsub := a.bus.Subscribe("chat:event")
@@ -775,6 +783,7 @@ func (a *App) RunWithContext(ctx context.Context) (err error) {
 	// 启动时记录一次不可用根因；失败结果不会被缓存，前端仍可在打开菜单时重试。
 	_ = a.chatService.GetFullAccessAvailability()
 
+	attachSystemTray(app, window)
 	return app.Run()
 }
 

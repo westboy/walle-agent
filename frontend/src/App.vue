@@ -30,6 +30,7 @@
 import { computed, onMounted, onUnmounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { dateZhCN, zhCN } from 'naive-ui'
+import { Application } from './api'
 import { useNaiveTheme } from './theme/naive'
 import { useTheme } from './composables/useTheme'
 import { toggleSidebar } from './composables/useSidebarVisibility'
@@ -87,6 +88,7 @@ const windowMenuActions = {
   tasks: openTasks,
   settings: () => openSettings('general'),
   'pending-approvals': convStore.showDeferredApproval,
+  quit: () => Application.Quit(),
 }
 
 // 命令面板动作：会话搜索由 CommandPalette 直接查询服务端，命令动作保持本地装配。

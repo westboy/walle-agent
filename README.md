@@ -34,8 +34,9 @@
 | **右侧工作区** | 消息文件清单、历史写入差异、实时 Git 变更和产物审阅。支持[本地文件撤销](docs/workspace-design.md#342-本地文件快照与撤销)，无需 Git，可按单文件或整轮操作，默认保留 30 天 |
 | **远程** | 飞书长连接接收指令，飞书和企业微信群机器人 Webhook 推送结果 |
 | **双形态** | GUI（Wails v3）+ CLI（`serve` 打开 GUI，`run` 单次无窗口执行） |
+| **桌面托盘** | 关闭主窗口后继续运行 · 单击托盘恢复 · 右键菜单打开或退出 · macOS 同时保留 Dock |
 
-消息分支和自动更新仍为预留入口。系统通知与闲时检测目前只在 Windows 实现。各模块的实现范围及验收记录见[开发路线图](docs/architecture-design.md#8-开发路线图)。
+消息分支和自动更新仍为预留入口。系统托盘支持 Windows、macOS 和 Linux；系统通知与闲时检测目前只在 Windows 实现。各模块的实现范围及验收记录见[开发路线图](docs/architecture-design.md#8-开发路线图)，托盘行为见[桌面系统托盘设计](docs/system-tray-design.md)。
 
 ---
 
