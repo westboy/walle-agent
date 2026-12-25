@@ -61,6 +61,63 @@ describe('file store workspace scope', () => {
     expect(files.currentFile).toBeNull()
   })
 
+  it('小体积代码文件自动续页至完整，不再要求手动加载更多', async () => {
+    const firstPage = Array.from({ length: 500 }, (_, index) => `line ${index + 1}`).join('\n')
+    vi.mocked(FileService.ReadFile)
+      .mockResolvedValueOnce({ path: 'src/main.ts', content: firstPage, truncated: true, totalSize: 39 * 1024 } as FileContentDTO)
+      .mockResolvedValueOnce({ path: 'src/main.ts', content: 'line 501', truncated: false, totalSize: 39 * 1024 } as FileContentDTO)
+    const conversations = useConversationStore()
+    conversations.conversations = [conversation('c1', '/repo')]
+    conversations.activeId = 'c1'
+    const files = useFileStore()
+
+    await files.openFile('src/main.ts')
+
+    expect(FileService.ReadFile).toHaveBeenNthCalledWith(1, 'c1', 'src/main.ts', 1, 500)
+    expect(FileService.ReadFile).toHaveBeenNthCalledWith(2, 'c1', 'src/main.ts', 501, 2000)
+    expect(files.currentFile?.content).toBe(`${firstPage}\nline 501`)
+    expect(files.currentFile?.truncated).toBe(false)
+    expect(files.loadingMore).toBe(false)
+  })
+
+  it('大体积代码文件保留手动分页，Markdown 小文件也不自动读完', async () => {
+    vi.mocked(FileService.ReadFile)
+      .mockResolvedValueOnce({ path: 'src/large.go', content: 'package main', truncated: true, totalSize: 256 * 1024 + 1 } as FileContentDTO)
+      .mockResolvedValueOnce({ path: 'docs/guide.md', content: '# 标题', truncated: true, totalSize: 1024 } as FileContentDTO)
+    const conversations = useConversationStore()
+    conversations.conversations = [conversation('c1', '/repo')]
+    conversations.activeId = 'c1'
+    const files = useFileStore()
+
+    await files.openFile('src/large.go')
+    expect(files.currentFile?.truncated).toBe(true)
+    await files.openFile('docs/guide.md')
+    expect(files.currentFile?.truncated).toBe(true)
+    expect(FileService.ReadFile).toHaveBeenCalledTimes(2)
+  })
+
+  it('自动续页期间切换文件时拒绝旧回包，且不会清除新文件的加载状态', async () => {
+    const pending = deferred<FileContentDTO>()
+    vi.mocked(FileService.ReadFile)
+      .mockResolvedValueOnce({ path: 'src/old.ts', content: 'old first', truncated: true, totalSize: 1024 } as FileContentDTO)
+      .mockReturnValueOnce(pending.promise as ReturnType<typeof FileService.ReadFile>)
+      .mockResolvedValueOnce({ path: 'src/new.ts', content: 'new', truncated: false, totalSize: 3 } as FileContentDTO)
+    const conversations = useConversationStore()
+    conversations.conversations = [conversation('c1', '/repo')]
+    conversations.activeId = 'c1'
+    const files = useFileStore()
+
+    const openingOld = files.openFile('src/old.ts')
+    await vi.waitFor(() => expect(FileService.ReadFile).toHaveBeenCalledTimes(2))
+    await files.openFile('src/new.ts')
+    pending.resolve({ path: 'src/old.ts', content: 'old second', truncated: false, totalSize: 1024 })
+    await openingOld
+
+    expect(files.currentFile?.path).toBe('src/new.ts')
+    expect(files.currentFile?.content).toBe('new')
+    expect(files.loadingMore).toBe(false)
+  })
+
   it('将回复中的裸文件名定位到工作区内唯一文件并打开完整路径', async () => {
     const nested = 'internal/agent/goal_criteria.go'
     vi.mocked(FileService.SearchFiles).mockResolvedValueOnce({

@@ -2,6 +2,9 @@ export type FilePreviewKind = 'markdown' | 'image' | 'svg' | 'css' | 'text'
 
 const IMAGE_EXTENSIONS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp'])
 
+/** 小体积代码/纯文本可自动读完；与既有语法高亮阈值保持一致，避免大文件阻塞预览。 */
+export const TEXT_PREVIEW_FULL_LOAD_MAX_BYTES = 256 * 1024
+
 function extension(path: string): string {
   const name = path.replaceAll('\\', '/').split('/').pop()?.toLowerCase() ?? ''
   const dot = name.lastIndexOf('.')
@@ -16,6 +19,15 @@ export function filePreviewKind(path: string): FilePreviewKind {
   if (IMAGE_EXTENSIONS.has(ext)) return 'image'
   if (ext === 'css') return 'css'
   return 'text'
+}
+
+/** Markdown 文档与资源保持既有加载边界；小体积代码/纯文本自动续页至完整。 */
+export function shouldAutoLoadTextFile(path: string, totalSize: number): boolean {
+  const kind = filePreviewKind(path)
+  return (kind === 'text' || kind === 'css') &&
+    Number.isFinite(totalSize) &&
+    totalSize > 0 &&
+    totalSize <= TEXT_PREVIEW_FULL_LOAD_MAX_BYTES
 }
 
 export function decodeBase64Bytes(encoded: string): Uint8Array {

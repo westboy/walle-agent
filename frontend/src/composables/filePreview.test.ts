@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { decodeBase64Text, fileAssetDataUrl, filePreviewKind, normalizeFileReference } from './filePreview'
+import { decodeBase64Bytes, decodeBase64Text, fileAssetDataUrl, filePreviewKind, normalizeFileReference, shouldAutoLoadTextFile, TEXT_PREVIEW_FULL_LOAD_MAX_BYTES } from './filePreview'
 
 describe('file preview kinds', () => {
   it('按扩展名区分 Markdown、图片、SVG、CSS 与普通文本', () => {
@@ -12,9 +12,20 @@ describe('file preview kinds', () => {
     expect(filePreviewKind('folder.svg/code.txt')).toBe('text')
   })
 
+  it('小体积代码与纯文本自动完整加载，Markdown、资源与大文件保持分页边界', () => {
+    expect(shouldAutoLoadTextFile('src/main.ts', 39 * 1024)).toBe(true)
+    expect(shouldAutoLoadTextFile('styles/theme.css', 1024)).toBe(true)
+    expect(shouldAutoLoadTextFile('notes.txt', TEXT_PREVIEW_FULL_LOAD_MAX_BYTES)).toBe(true)
+    expect(shouldAutoLoadTextFile('src/large.go', TEXT_PREVIEW_FULL_LOAD_MAX_BYTES + 1)).toBe(false)
+    expect(shouldAutoLoadTextFile('docs/guide.md', 1024)).toBe(false)
+    expect(shouldAutoLoadTextFile('assets/logo.png', 1024)).toBe(false)
+    expect(shouldAutoLoadTextFile('assets/vector.svg', 1024)).toBe(false)
+  })
+
   it('完整解码资源字节并构造受限 data URL', () => {
     expect(decodeBase64Text('5L2g5aW9')).toBe('你好')
     expect(fileAssetDataUrl('image/png', 'cG5n')).toBe('data:image/png;base64,cG5n')
+    expect(decodeBase64Bytes('AAEC')).toEqual(new Uint8Array([0, 1, 2]))
   })
 })
 

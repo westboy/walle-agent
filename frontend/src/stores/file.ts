@@ -6,7 +6,10 @@ import { FileService, ProjectService, type FileAssetDTO, type FileContentDTO, ty
 import { useConversationStore } from './conversation'
 import { useWorkspaceStore } from './workspace'
 import type { WorkspaceRootScope } from '@/composables/workspaceRootPath'
-import { filePreviewKind, normalizeFileReference } from '@/composables/filePreview'
+import { filePreviewKind, normalizeFileReference, shouldAutoLoadTextFile } from '@/composables/filePreview'
+
+const FILE_PAGE_LIMIT = 500
+const AUTO_LOAD_PAGE_LIMIT = 2000
 
 /** 目录树中的一行可见数据，depth 用于组件按层级缩进。 */
 export type FileTreeRow = { entry: FileEntryDTO; depth: number }
@@ -254,6 +257,7 @@ export const useFileStore = defineStore('file', () => {
     const generation = conversationGeneration
     const rootID = activeRootId.value
     const requestId = ++fileRequestId
+    loadingMore.value = false
     requestedPath.value = normalizePath(path)
     pendingOperations.value += 1
     fileError.value = null
@@ -271,10 +275,11 @@ export const useFileStore = defineStore('file', () => {
         return
       }
       const file = rootID === 'primary'
-        ? await FileService.ReadFile(id, normalized, 1, 500)
-        : await FileService.ReadFileAtRoot(id, rootID, normalized, 1, 500)
+        ? await FileService.ReadFile(id, normalized, 1, FILE_PAGE_LIMIT)
+        : await FileService.ReadFileAtRoot(id, rootID, normalized, 1, FILE_PAGE_LIMIT)
       if (requestId !== fileRequestId || generation !== conversationGeneration || id !== conversationId.value || rootID !== activeRootId.value) return
       currentFile.value = file
+      if (file.truncated && shouldAutoLoadTextFile(file.path, file.totalSize)) await loadMore()
     } catch (cause) {
       if (requestId === fileRequestId && generation === conversationGeneration && id === conversationId.value && rootID === activeRootId.value) {
         fileError.value = errorMessage(cause)
@@ -312,6 +317,7 @@ export const useFileStore = defineStore('file', () => {
     const rootID = activeRootId.value
     const normalized = normalizePath(path)
     const requestId = ++fileRequestId
+    loadingMore.value = false
     requestedPath.value = normalized
     currentFile.value = null
     currentAsset.value = null
@@ -328,32 +334,36 @@ export const useFileStore = defineStore('file', () => {
     if (requestId === fileRequestId && generation === conversationGeneration && id === conversationId.value && rootID === activeRootId.value) await openFile(normalized)
   }
 
-  /** 追加下一页；offset 严格累加已返回行数。 */
+  /** 追加下一页；小体积代码/纯文本自动续页至完整，大文件仍由用户手动加载。 */
   async function loadMore(): Promise<void> {
-    const file = currentFile.value
-    if (!file || !file.truncated || loadingMore.value) return
+    const initial = currentFile.value
+    if (!initial || !initial.truncated || loadingMore.value) return
 
     const id = requireConversationId()
     const generation = conversationGeneration
     const rootID = activeRootId.value
     const requestId = fileRequestId
-    const offset = countLines(file.content) + 1
+    let file = initial
     loadingMore.value = true
     fileError.value = null
     try {
-      const next = rootID === 'primary'
-        ? await FileService.ReadFile(id, file.path, offset, 500)
-        : await FileService.ReadFileAtRoot(id, rootID, file.path, offset, 500)
-      if (requestId !== fileRequestId || generation !== conversationGeneration || id !== conversationId.value || rootID !== activeRootId.value || currentFile.value?.path !== file.path) return
-      const separator = file.content && !file.content.endsWith('\n') && next.content ? '\n' : ''
-      currentFile.value = {
-        ...next,
-        content: file.content + separator + next.content,
-      }
+      do {
+        const offset = countLines(file.content) + 1
+        const limit = shouldAutoLoadTextFile(file.path, file.totalSize) ? AUTO_LOAD_PAGE_LIMIT : FILE_PAGE_LIMIT
+        const next = rootID === 'primary'
+          ? await FileService.ReadFile(id, file.path, offset, limit)
+          : await FileService.ReadFileAtRoot(id, rootID, file.path, offset, limit)
+        if (requestId !== fileRequestId || generation !== conversationGeneration || id !== conversationId.value || rootID !== activeRootId.value || currentFile.value?.path !== initial.path) return
+        const separator = file.content && !file.content.endsWith('\n') && next.content ? '\n' : ''
+        const content = file.content + separator + next.content
+        if (content === file.content) break
+        file = { ...next, content }
+        currentFile.value = file
+      } while (file.truncated && shouldAutoLoadTextFile(file.path, file.totalSize))
     } catch (cause) {
       if (requestId === fileRequestId && generation === conversationGeneration && id === conversationId.value && rootID === activeRootId.value) fileError.value = errorMessage(cause)
     } finally {
-      if (generation === conversationGeneration) loadingMore.value = false
+      if (requestId === fileRequestId && generation === conversationGeneration) loadingMore.value = false
     }
   }
 
