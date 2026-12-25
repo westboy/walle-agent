@@ -27,6 +27,8 @@ var (
 	ErrWorkspaceRootInvalid = errors.New("附加工作区目录已失效")
 	// ErrWorkspaceIdentityInvalid 表示主工作区目录身份已变化或被替换。
 	ErrWorkspaceIdentityInvalid = errors.New("主工作区目录身份已变化，请重新选择项目目录")
+	// ErrWorkspaceNotDirectory 表示主工作区有效根路径已被普通文件等非目录对象替代（区别于暂时 I/O 错误，供上层判定身份失效）。
+	ErrWorkspaceNotDirectory = errors.New("主工作区路径不是目录")
 	// ErrWorkspaceRootReadOnly 表示附加根不允许写入。
 	ErrWorkspaceRootReadOnly = errors.New("附加工作区为只读")
 	// ErrWorkspaceRootSourceDenied 表示当前执行来源不能使用附加根。
@@ -94,7 +96,7 @@ func CanonicalizeDirectoryWithIdentity(path string) (string, string, string, err
 		return "", "", "", fmt.Errorf("stat workspace: %w", err)
 	}
 	if !info.IsDir() {
-		return "", "", "", fmt.Errorf("workspace path %q is not a directory", canonical)
+		return "", "", "", fmt.Errorf("workspace path %q is not a directory: %w", canonical, ErrWorkspaceNotDirectory)
 	}
 	root, err := os.OpenRoot(canonical)
 	if err != nil {

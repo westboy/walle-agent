@@ -24,7 +24,10 @@ func directoryIdentityFromFile(file *os.File) (string, error) {
 		return "", err
 	}
 	stat, ok := info.Sys().(*syscall.Stat_t)
-	if !ok || !info.IsDir() {
+	if !info.IsDir() {
+		return "", fmt.Errorf("路径不是目录: %w", ErrWorkspaceNotDirectory)
+	}
+	if !ok {
 		return "", fmt.Errorf("无法核验目录身份")
 	}
 	return fmt.Sprintf("unix:%x:%x", stat.Dev, stat.Ino), nil
