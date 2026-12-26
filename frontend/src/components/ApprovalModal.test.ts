@@ -149,6 +149,36 @@ describe('审批工具名称与参数正文展示', () => {
     expect(html).toContain('class="args-raw"')
   })
 
+  it('file_write 超长原文与新内容默认折叠，摘要显示行数和字符数', async () => {
+    const oldText = Array.from({ length: 20 }, (_, index) => `原文第 ${index + 1} 行`).join('\n')
+    const content = Array.from({ length: 20 }, (_, index) => `新内容第 ${index + 1} 行`).join('\n')
+    state.current = request({ input: { path: '.rule/project-charter.md', oldText, content } })
+
+    const html = await render()
+    const disclosures = [...html.matchAll(/<details[^>]*class="args-field args-field-long"[^>]*>([\s\S]*?)<\/details>/g)]
+    expect(disclosures).toHaveLength(2)
+    expect(disclosures[0][1]).toContain('原文')
+    expect(disclosures[0][1]).toContain('20 行')
+    expect(disclosures[0][1]).toContain(`${Array.from(oldText).length} 字符`)
+    expect(disclosures[1][1]).toContain('新内容')
+    expect(disclosures[1][1]).toContain('20 行')
+    expect(disclosures[1][1]).toContain(`${Array.from(content).length} 字符`)
+    expect(html).not.toMatch(/<details[^>]*args-field-long[^>]*\bopen/)
+    expect(html).toContain('完整参数 JSON')
+  })
+
+  it('通用超长单行参数按字符数折叠，不依赖换行', async () => {
+    const command = `echo ${'长'.repeat(900)}`
+    state.current = request({ toolName: 'shell_exec', input: { command } })
+
+    const html = await render()
+    const disclosure = html.match(/<details[^>]*class="args-field args-field-long"[^>]*>([\s\S]*?)<\/details>/)
+    expect(disclosure).not.toBeNull()
+    expect(disclosure?.[1]).toContain('命令')
+    expect(disclosure?.[1]).toContain(`${Array.from(command).length} 字符`)
+    expect(disclosure?.[1]).not.toContain(' 行 · ')
+  })
+
   it.each([
     ['追加', { path: 'a.txt', content: '新增内容', append: true }, '追加到文件末尾'],
     ['局部替换', { path: 'a.txt', oldText: '甲', content: '乙' }, '替换指定原文'],

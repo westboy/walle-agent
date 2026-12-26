@@ -1,4 +1,4 @@
-/* ApprovalModal：高风险工具审批弹层。风险标签 + 中文工具名 + 结构化参数预览（可展开完整 JSON）+
+/* ApprovalModal：高风险工具审批弹层。风险标签 + 中文工具名 + 结构化参数预览（长文本默认折叠，可展开完整 JSON）+
  * 拒绝 / 允许一次 / 本对话总是允许。 */
 <template>
   <n-modal
@@ -39,10 +39,22 @@
         <p v-for="field in structuredArgs.shortFields" :key="field.key" class="args-field-line">
           <span class="args-field-label">{{ field.label }}：</span><span class="args-field-value">{{ field.value }}</span>
         </p>
-        <div v-for="field in structuredArgs.textFields" :key="field.key" class="args-field">
-          <span class="args-field-label">{{ field.label }}</span>
-          <pre class="args-content">{{ field.value }}</pre>
-        </div>
+        <template v-for="field in structuredArgs.textFields" :key="field.key">
+          <details v-if="field.long" class="args-field args-field-long">
+            <summary>
+              <Icon name="chevron-right" class="args-field-chevron" />
+              <span class="args-field-label">{{ field.label }}</span>
+              <span class="args-field-meta">{{ field.meta }}</span>
+              <span class="args-field-more">展开</span>
+              <span class="args-field-less">收起</span>
+            </summary>
+            <pre class="args-content">{{ field.value }}</pre>
+          </details>
+          <div v-else class="args-field">
+            <span class="args-field-label">{{ field.label }}</span>
+            <pre class="args-content">{{ field.value }}</pre>
+          </div>
+        </template>
       </div>
       <pre v-else class="args">{{ formattedInput }}</pre>
       <details class="args-raw">
@@ -72,10 +84,12 @@
 import { computed, ref } from 'vue'
 import { useMessage } from 'naive-ui'
 import { approvalSourceIssues } from '@/composables/approvalLabels'
+import { longTextPreview } from '@/composables/longText'
 import { toolDisplayName } from '@/composables/toolPresentation'
 import { useTaskSource } from '@/composables/useTaskSource'
 import { useConversationStore } from '@/stores/conversation'
 import { useProjectStore } from '@/stores/project'
+import Icon from './Icon.vue'
 
 const store = useConversationStore()
 const message = useMessage()
@@ -158,6 +172,14 @@ const ARGS_FIELD_LABELS: Record<string, string> = {
   pattern: '匹配模式',
 }
 
+interface ApprovalTextField {
+  key: string
+  label: string
+  value: string
+  long: boolean
+  meta: string
+}
+
 // 多行或长文本字段（尤其 file_write 的路径/原文/新内容）按真实换行展示，避免 JSON 转义成 \n 单行。
 const structuredArgs = computed(() => {
   const input = parsedInput.value
@@ -170,7 +192,7 @@ const structuredArgs = computed(() => {
       return typeof value === 'string' && (value.includes('\n') || value.length > 120)
     })
   const shortFields: Array<{ key: string; label: string; value: string }> = []
-  const textFields: Array<{ key: string; label: string; value: string }> = []
+  const textFields: ApprovalTextField[] = []
   if (isFileWrite) {
     const mode = input.append === true
       ? '追加到文件末尾'
@@ -184,7 +206,16 @@ const structuredArgs = computed(() => {
     if (typeof value !== 'string' || !value) continue
     const label = ARGS_FIELD_LABELS[key] ?? key
     if (key === 'path' && !value.includes('\n')) shortFields.push({ key, label, value })
-    else textFields.push({ key, label, value })
+    else {
+      const preview = longTextPreview(value)
+      textFields.push({
+        key,
+        label,
+        value,
+        long: preview.truncated,
+        meta: preview.lines > 1 ? `${preview.lines} 行 · ${preview.chars} 字符` : `${preview.chars} 字符`,
+      })
+    }
   }
   return shortFields.length || textFields.length ? { shortFields, textFields } : null
 })
@@ -270,6 +301,23 @@ async function decide(allow: boolean, remember: boolean) {
   overflow: auto;
   white-space: pre-wrap;
   word-break: break-word;
+}
+.args-field-long { display: block; overflow: hidden; border: 1px solid var(--w-color-border); border-radius: var(--w-radius-sm); background: var(--w-color-surface-2); }
+.args-field-long summary { display: flex; align-items: center; gap: var(--w-space-2); min-height: 34px; padding: var(--w-space-2) var(--w-space-3); color: var(--w-color-text-2); cursor: pointer; list-style: none; }
+.args-field-long summary::-webkit-details-marker { display: none; }
+.args-field-long summary:hover { background: color-mix(in srgb, var(--w-color-text) 4%, transparent); }
+.args-field-long summary:focus-visible { outline: 1px solid var(--w-color-primary); outline-offset: -2px; }
+.args-field-long .args-field-label { color: var(--w-color-text-2); font-size: var(--w-font-size-sm); }
+.args-field-chevron { flex-shrink: 0; color: var(--w-color-text-3); font-size: 12px; transition: transform 120ms ease-out; }
+.args-field-long[open] .args-field-chevron { transform: rotate(90deg); }
+.args-field-meta { margin-left: auto; color: var(--w-color-text-3); font-size: var(--w-font-size-xs); font-variant-numeric: tabular-nums; }
+.args-field-more, .args-field-less { flex-shrink: 0; color: var(--w-color-link); font-size: var(--w-font-size-xs); }
+.args-field-less { display: none; }
+.args-field-long[open] .args-field-more { display: none; }
+.args-field-long[open] .args-field-less { display: inline; }
+.args-field-long .args-content { max-height: 320px; border: 0; border-top: 1px solid var(--w-color-border); border-radius: 0; }
+@media (prefers-reduced-motion: reduce) {
+  .args-field-chevron { transition: none; }
 }
 .args-raw summary { cursor: pointer; color: var(--w-color-text-3); font-size: var(--w-font-size-xs); }
 .args-raw[open] summary { margin-bottom: var(--w-space-2); }
