@@ -95,6 +95,7 @@ Phase 2 采用以下过渡策略：
 - 历史快照和当前 Git 差异共用只读差异组件。文件独立展开，代码按文件类型高亮。每个差异块根据 `@@` 头恢复旧、新行号。首屏按文件读取 500 行，加载后续页时核对版本。二进制、超限和不可读取的文件保留原因，缺失的行数不计为零。只有各项统计均可用时才展示总增删数。
 - 执行过程中，`file_write` 与 `document_render` 在真实提交并尝试登记 `run_files` 后发布 `run_file_changed`。事件只含相对路径、来源、差异状态、增删行数、登记结果和批次/调用身份，用于即时刷新卡片；Diff 正文仍按需通过 `ReadRunDiff` 读取。事件可丢失、重复或乱序，前端按消息序号去重并以 `GetRunOutputs` 终态对账。登记失败显示降级警告，不影响已写入文件；项目外宿主路径不进行行内展示。详见[执行过程文件变更展示](file-change-display-design.md)。
 - 实时 Git 通过固定参数读取 `--numstat -z`，禁用外部 diff 和 textconv。未跟踪文件按新增内容展示。列表最多检查 64 个未跟踪文件，总读取预算为 2 MiB，超限时可单独打开。仓库子目录严格限定在当前会话根。
+- 输入区上方的 Git 分支标签使用 `FileService.GitContext(conversationID)` 读取最小仓库元信息，只返回仓库根、分支、HEAD 与游离状态，不扫描变更或读取 Diff。查询仍经 `workspace.Resolver` 校验会话有效根，使用固定只读 Git 参数；非 Git 目录返回 `available=false`，未绑定或目录失效返回错误。前端在输入区可见时加载，并在 Shell 执行结束、Run 收尾和窗口重新聚焦时刷新。
 - 非 Git 目录仍可浏览本轮快照、当前文件和已保存产物版本。实时视图说明 Git 状态，独立 Worktree 沿用[已有提交审阅与审批](m6-advanced.md)。
 
 #### 3.4.1 写入差异的来源与边界
@@ -183,7 +184,7 @@ Phase 2 采用以下过渡策略：
 |---|---|
 | [ProjectService](../internal/services/project_service.go) | `OpenProject`、`ListProjects`、`RenameProject`、`CloseProject` 管理项目。`CreateProjectConversation(projectID, modelRef, presetID)` 创建项目会话，`BindConversationWorkspace(conversationID, path)` 为已有会话绑定目录 |
 | [ChatService](../internal/services/chat_service.go) | `CreateConversation` 创建普通会话，`ListConversations` 查询列表。会话 DTO 提供 `projectId`、`workspacePath`、`workspaceMode` |
-| [FileService](../internal/services/file_service.go) | `ListDirectory`、`SearchFiles`、`ReadFile` 均先传会话 ID。`ReadFileAsset` / `ReadFileAssetAtRoot` 按同一有效根读取受支持的完整图片资源。`GitChanges(conversationID)` 返回 `GitChangesDTO`，`ReadDiff(conversationID, category, path, offset, limit)` 返回 `GitDiffDTO` |
+| [FileService](../internal/services/file_service.go) | `ListDirectory`、`SearchFiles`、`ReadFile` 均先传会话 ID。`ReadFileAsset` / `ReadFileAssetAtRoot` 按同一有效根读取受支持的完整图片资源。`GitContext(conversationID)` 返回最小 Git 分支元信息；`GitChanges(conversationID)` 返回 `GitChangesDTO`，`ReadDiff(conversationID, category, path, offset, limit)` 返回 `GitDiffDTO` |
 | [目录菜单](../internal/services/file_service_open.go) | `FileService.GetWorkspaceExternalApps` 查询可用应用，`OpenWorkspaceTarget` 按会话目录和目标打开 |
 | [PlanService](../internal/services/plan_service.go) | 生成、细化、确认、取消和查询计划，细化与确认均携带预期版本 |
 | [RunResultService](../internal/services/run_result_service.go) | `GetRunOutputs` 和 `GetRunDetail` 返回复核后的撤销状态。`ReadRunDiff` 分页读取已保存差异。`UndoRunFiles(conversationID, runID, paths)` 只接受已确认的非空路径清单。成功返回空值，预期冲突返回含 `code` 和 `message` 的 `FileUndoIssueDTO`（`conflict`、`missing`、`unverified`、`busy`、`unavailable`）。其他错误仍通过绑定返回。 |
