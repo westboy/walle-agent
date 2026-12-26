@@ -184,6 +184,7 @@ func (e *Engine) failUnstartedPreparedRun(prepared *PreparedRun, notice string) 
 		RunID: prepared.RunID, ConversationID: prepared.Conversation.ID,
 		AssistantMessageID: prepared.AssistantMessage.ID, MessageStatus: storage.StatusError,
 		FailurePhase: "prepare", FailureReason: notice,
+		FailureCode: string(storage.RunFailureRunPrepareFailed), StopReason: storage.RunStopTemporaryFailure,
 	}); err != nil {
 		e.logPrepareFailure(err, prepared.RunID)
 		return fmt.Errorf("收尾未启动的 Run 失败: %w", err)
@@ -193,7 +194,10 @@ func (e *Engine) failUnstartedPreparedRun(prepared *PreparedRun, notice string) 
 			ConversationID: prepared.Conversation.ID, MessageID: prepared.AssistantMessage.ID,
 			RunID: prepared.RunID, Type: events.EventError, Seq: (&seqCounter{}).Next(),
 			Timestamp: time.Now().UnixMilli(), OmitDiagnostics: true,
-			Payload: events.ErrorPayload{Code: "run_prepare_failed", Message: notice, Retryable: false},
+			Payload: events.ErrorPayload{
+				Code: string(storage.RunFailureRunPrepareFailed), Message: notice, Retryable: false,
+				FailureCode: string(storage.RunFailureRunPrepareFailed),
+			},
 		})
 	}
 	return nil

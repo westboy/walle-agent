@@ -18,6 +18,7 @@ import (
 	"github.com/cloudwego/eino/schema"
 
 	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 )
 
 // slowModel 后台任务模型：直接返回结果（多轮由调用方驱动）。
@@ -286,5 +287,53 @@ func TestAssistantTextReturnsReadError(t *testing.T) {
 	}
 	if _, err := manager.assistantText(context.Background(), "message"); err == nil {
 		t.Fatal("message read failure must be returned")
+	}
+}
+
+func TestTaskResultReadFailureUsesSafeSummaryAndSanitizedLog(t *testing.T) {
+	mgr, taskRepo, _, _, conv, _ := setupTaskMgr(t, &slowModel{})
+
+	// 用独立的临时数据目录打开另一个库再关闭：只让 mgr.msgRepo 读取失败，不影响 engine 与 taskRepo 所在主库。
+	mainDir := t.TempDir()
+	t.Setenv("WALLE_DATA_DIR", mainDir)
+	brokenDB, err := storage.Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := brokenDB.Close(); err != nil {
+		t.Fatal(err)
+	}
+	mgr.msgRepo = storage.NewMessageRepo(brokenDB)
+
+	core, logs := observer.New(zap.DebugLevel)
+	mgr.logger = zap.New(core)
+
+	ctx := context.Background()
+	task := &storage.Task{
+		Type: storage.TaskBackground, Status: storage.TaskRunning,
+		ConversationID: conv.ID, PresetID: "standard", Prompt: "触发结果读取失败",
+	}
+	if err := taskRepo.Create(ctx, task); err != nil {
+		t.Fatal(err)
+	}
+	mgr.runTaskWithOperation(&lifecycle.Operation{Context: ctx, FinishContext: context.WithoutCancel(ctx)}, task.ID, agent.MakeModelRef("p", "m"), nil)
+
+	final, err := taskRepo.Get(ctx, task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if final.Status != storage.TaskError || final.ResultSummary != "任务结果读取失败，请打开任务来源查看详情。" {
+		t.Fatalf("task summary after read failure = %+v", final)
+	}
+	if strings.Contains(final.ResultSummary, "读取任务结果") || strings.Contains(final.ResultSummary, "closed") {
+		t.Fatalf("raw DB error leaked into summary: %q", final.ResultSummary)
+	}
+	warns := logs.FilterMessage("task.result_read_failed").All()
+	if len(warns) != 1 {
+		t.Fatalf("expected one task.result_read_failed warning log, got %d (%v)", len(warns), logs.All())
+	}
+	fields := warns[0].ContextMap()
+	if fields["task_id"] != task.ID || fields["error"] == "" {
+		t.Fatalf("warning log missing diagnostic fields: %+v", fields)
 	}
 }

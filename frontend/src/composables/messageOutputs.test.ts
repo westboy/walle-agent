@@ -4,12 +4,15 @@ import {
   canShowOutputSideAction,
   documentPresentation,
   exportMessageOutputFile,
+  fileChangeLabel,
+  fileChangeNotice,
   isReviewFile,
   messageOutputItems,
   openMessageOutputFile,
   outputTimeLabel,
   revealMessageOutputFile,
   usesExternalOpen,
+  type FileChangeSummary,
   type FileOutputItem,
 } from './messageOutputs'
 
@@ -117,6 +120,35 @@ describe('message output presentation', () => {
     expect(outputTimeLabel('2026-12-09 07:25')).toBe('2026-12-09 07:25')
     expect(outputTimeLabel('')).toBe('')
     expect(outputTimeLabel('unknown')).toBe('unknown')
+  })
+})
+
+describe('file change summary copy', () => {
+  function summary(overrides: Partial<FileChangeSummary>): FileChangeSummary {
+    return {
+      relativePath: 'src/a.ts', source: 'file_write', diffState: 'modified', added: 1, removed: 0,
+      recorded: true, outsideWorkspace: false, ...overrides,
+    }
+  }
+
+  it('标题已表达的状态不再追加逐字重复的副标题说明', () => {
+    expect(fileChangeNotice(summary({ diffState: 'unchanged' }))).toBe('')
+    expect(fileChangeNotice(summary({ diffState: 'binary' }))).toBe('')
+    expect(fileChangeNotice(summary({ diffState: 'too_large' }))).toBe('')
+    expect(fileChangeNotice(summary({ diffState: 'excluded' }))).toBe('')
+    expect(fileChangeNotice(summary({ diffState: 'modified' }))).toBe('')
+    expect(fileChangeLabel(summary({ diffState: 'unchanged' }))).toBe('内容未变化')
+  })
+
+  it('未登记行内只给状态标签，解释交给底部唯一降级汇总', () => {
+    const unrecorded = summary({ diffState: 'unrecorded', recorded: false })
+    expect(fileChangeLabel(unrecorded)).toContain('变更记录暂不可用')
+    expect(fileChangeNotice(unrecorded)).toBe('')
+  })
+
+  it('保留未保存差异原因这类标题没有表达的信息', () => {
+    expect(fileChangeNotice(summary({ diffState: 'diverged' }))).toContain('无法合并为本轮差异')
+    expect(fileChangeNotice(summary({ diffState: '' }))).toBe('本轮未保存该文件的差异快照。')
   })
 })
 

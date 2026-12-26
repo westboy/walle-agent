@@ -250,12 +250,16 @@ func TestPlanRepoRecordsClaimFailureWithNoInitialMessages(t *testing.T) {
 	if afterFailedClaim.Revision != beforeClaim.Revision {
 		t.Fatalf("rolled-back claim changed revision to %d", afterFailedClaim.Revision)
 	}
-	if changed, err := plans.FailPendingImplementation(ctx, chain.ID, 1, runID, conversation.ID, "无法初始化实施记录"); err != nil || !changed {
+	if changed, err := plans.FailPendingImplementation(ctx, chain.ID, 1, runID, conversation.ID, "无法初始化实施记录，实施未启动，请检查本地存储后重试。"); err != nil || !changed {
 		t.Fatalf("record claim failure = %v, %v", changed, err)
 	}
 	run, err := runs.GetPlanImplementation(ctx, chain.ID, 1)
 	if err != nil || run.ID != runID || run.Status != RunFailed || run.FailurePhase != "implementation_not_started" || run.ClaimedAt != nil || run.FinishedAt == nil {
 		t.Fatalf("claim failure receipt: %+v, %v", run, err)
+	}
+	if run.StopReason != RunStopTemporaryFailure || run.FailureCode != string(RunFailureRunPrepareFailed) ||
+		run.FailureReason != "无法初始化实施记录，实施未启动，请检查本地存储后重试。" {
+		t.Fatalf("claim failure attribution: stop=%q code=%q reason=%q", run.StopReason, run.FailureCode, run.FailureReason)
 	}
 	gotPlan, err := plans.Get(ctx, chain.ID)
 	if err != nil || gotPlan.Status != PlanNeedsUpdate || gotPlan.CurrentVersion != 1 {
@@ -264,6 +268,67 @@ func TestPlanRepoRecordsClaimFailureWithNoInitialMessages(t *testing.T) {
 	gotMessages, err := messages.ListByConversation(ctx, conversation.ID)
 	if err != nil || len(gotMessages) != 0 {
 		t.Fatalf("claim left initial messages: %+v, %v", gotMessages, err)
+	}
+}
+
+func TestFailPendingImplementationStopReasonAttribution(t *testing.T) {
+	ctx := context.Background()
+	db := newTestDB(t)
+	conversations := NewConversationRepo(db)
+	plans := NewPlanRepo(db, testTaskPolicy())
+	runs := NewRunRepo(db, testTaskPolicy())
+
+	newPending := func(title, runID string) (*Plan, *Conversation) {
+		conversation := &Conversation{Title: title}
+		if err := conversations.Create(ctx, conversation); err != nil {
+			t.Fatal(err)
+		}
+		chain := &Plan{ConversationID: conversation.ID, Status: PlanDraft}
+		if err := plans.Create(ctx, chain); err != nil {
+			t.Fatal(err)
+		}
+		if err := plans.PublishVersion(ctx, PublishVersionInput{
+			PlanID: chain.ID, ExpectedVersion: 0, FromStatus: PlanDraft, ToStatus: PlanAwaiting,
+			Version: PlanVersion{PlanID: chain.ID, Version: 1, Body: "确认版本"},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		chain, _ = plans.Get(ctx, chain.ID)
+		if err := plans.ConfirmVersion(ctx, ConfirmPlanInput{
+			PlanID: chain.ID, ExpectedVersion: 1, ExpectedRevision: chain.Revision, RunID: runID, ConversationID: conversation.ID,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return chain, conversation
+	}
+
+	scopeChain, scopeConv := newPending("显式工作区变化", "implementation-scope")
+	if changed, err := plans.FailPendingImplementation(ctx, scopeChain.ID, 1, "implementation-scope", scopeConv.ID, "计划基线工作区已变化，请更新计划并重新确认。", RunStopScopeChanged); err != nil || !changed {
+		t.Fatalf("explicit scope failure = %v, %v", changed, err)
+	}
+	scopeRun, err := runs.Get(ctx, "implementation-scope")
+	if err != nil || scopeRun.StopReason != RunStopScopeChanged || scopeRun.FailureCode != string(RunFailureRunPrepareFailed) ||
+		scopeRun.FailureReason != "计划基线工作区已变化，请更新计划并重新确认。" {
+		t.Fatalf("scope run = %+v, %v", scopeRun, err)
+	}
+
+	interruptChain, interruptConv := newPending("停机未启动", "implementation-stop")
+	if changed, err := plans.InterruptPendingImplementation(ctx, interruptChain.ID, 1, "implementation-stop", interruptConv.ID, "应用停止，实施尚未启动。"); err != nil || !changed {
+		t.Fatalf("interrupt pending = %v, %v", changed, err)
+	}
+	interruptRun, err := runs.Get(ctx, "implementation-stop")
+	if err != nil || interruptRun.Status != RunInterrupted || interruptRun.StopReason != RunStopInterrupted ||
+		interruptRun.FailureReason != "应用停止，实施尚未启动。" {
+		t.Fatalf("interrupt run = %+v, %v", interruptRun, err)
+	}
+
+	cancelChain, cancelConv := newPending("用户取消", "implementation-user-cancel")
+	if changed, err := plans.CancelPendingImplementation(ctx, cancelChain.ID, 1, "implementation-user-cancel", cancelConv.ID); err != nil || !changed {
+		t.Fatalf("cancel pending = %v, %v", changed, err)
+	}
+	cancelRun, err := runs.Get(ctx, "implementation-user-cancel")
+	if err != nil || cancelRun.Status != RunCancelled || cancelRun.StopReason != RunStopUserCancelled {
+		t.Fatalf("cancel run = %+v, %v", cancelRun, err)
 	}
 }
 

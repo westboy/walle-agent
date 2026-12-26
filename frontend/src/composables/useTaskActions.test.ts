@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
   requestResume: vi.fn(),
   end: vi.fn(),
   fullAccessSessionFor: vi.fn(),
+  openRun: vi.fn(),
 }))
 
 vi.mock('@/stores/conversation', () => ({
@@ -39,6 +40,9 @@ vi.mock('@/stores/project', () => ({
 }))
 vi.mock('@/stores/fullAccess', () => ({
   useFullAccessStore: () => ({ sessionFor: mocks.fullAccessSessionFor }),
+}))
+vi.mock('@/stores/workspace', () => ({
+  useWorkspaceStore: () => ({ openRun: mocks.openRun }),
 }))
 
 import { useTaskActions } from './useTaskActions'
@@ -127,6 +131,44 @@ describe('task supplement action', () => {
     current.recovery.allowedActions = ['view_run', 'supplement', 'end']
     await actions().execute('supplement', current)
     expect(mocks.requestResume).toHaveBeenCalledWith(current, 'supplement')
+  })
+})
+
+describe('task view_run action', () => {
+  beforeEach(() => vi.clearAllMocks())
+
+  it('opens the run detail panel directly when lastRunId exists', async () => {
+    const locateSource = vi.fn()
+    const handler = useTaskActions({
+      conversationId: () => 'conversation-1',
+      modelRef: () => 'p::m',
+      presetId: () => 'standard',
+      approvalMode: () => 'balanced',
+      focusComposer: vi.fn(),
+      locateSource,
+      openSettings: vi.fn(),
+    })
+    await handler.execute('view_run', task())
+    expect(mocks.openRun).toHaveBeenCalledWith('run-1')
+    expect(locateSource).not.toHaveBeenCalled()
+  })
+
+  it('falls back to locating the source message when lastRunId is empty', async () => {
+    const locateSource = vi.fn()
+    const handler = useTaskActions({
+      conversationId: () => 'conversation-1',
+      modelRef: () => 'p::m',
+      presetId: () => 'standard',
+      approvalMode: () => 'balanced',
+      focusComposer: vi.fn(),
+      locateSource,
+      openSettings: vi.fn(),
+    })
+    const current = task()
+    current.lastRunId = ''
+    await handler.execute('view_run', current)
+    expect(mocks.openRun).not.toHaveBeenCalled()
+    expect(locateSource).toHaveBeenCalledWith(current)
   })
 })
 

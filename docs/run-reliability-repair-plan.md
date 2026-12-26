@@ -443,6 +443,8 @@ DisplayState string `json:"displayState"` // running | paused | needs_action | c
 
 > 2026-12-21 补充：若冲突目标的当前文件 SHA-256 与目标整文件写入完全一致，允许在写前证明 no-op 并自动结算（`content_already_present`），即使没有工作项；不执行实际覆盖。内容不同、追加或版本不可核验仍按原边界拒绝。
 
+> 2026-12-25 修订（详见 [外部格式化漂移与写冲突误阻断修复方案](write-conflict-drift-fix-plan.md)）：写冲突的同路径局部重放与自动结算属于目标文件内容级处理，不再要求 `work_item_id` 非空或相等（`key_version=2` 局部成功原因码 `same_path_rebase`，可信 no-op 原因码 `content_already_present`）；`oldText` 局部替换准入不要求存在 `in_progress` 工作项（用户已授权但未消费的 `retry_authorized` 仍须按原键绑定消费，不得改参绕过）。同一 Run 内 `file_write` 写入后文件被外部进程（如 Spotless）格式化漂移时，基于当前磁盘文本完成唯一 `oldText` 匹配的局部替换直接执行并按 rebase 排除出本 Run 净 diff 归因，不落冲突行；全量覆盖与追加仍判冲突并保留写前保护。交付指纹核验承认本 Run 最后一次真实写入之后的 `file_read` 当前磁盘指纹（写入回执 `SHA256` 不回写），未写后读取、读后又写或声明后磁盘再变仍拒绝完成。
+
 同步修改 `docs/m7-work-items.md`、`docs/workspace-design.md`、`docs/ui-design-spec.md` 和写冲突 UI 文案。
 
 ### 9.2 实现方向
@@ -452,11 +454,11 @@ DisplayState string `json:"displayState"` // running | paused | needs_action | c
   - 在已证明 `not_started` 的 `file_write` 拒绝场景，返回模型可见结果，不再作为致命工具错误取消整个 Run。
   - 同目标全文件覆盖和追加仍由 `BeginOperation` 的冲突门控阻止实际写入；`key_version=2` 的 `oldText` 局部编辑允许读回当前版本后重放。2026-12-21 补充：整文件写入仅在当前文件 SHA-256 与目标内容完全一致时以可信 no-op 成功结算。
 - `internal/storage/task_operation_repo.go`
-  - 区分可安全局部重放的冲突与必须人工决定的全文件覆盖/追加/版本不明冲突；内容完全一致的整文件写入可按 no-op 结算。
+  - 同目标全量覆盖/追加准入时设置 `WriteConflict` 交工具证明 no-op 或在写前拒绝；`key_version=2` 的 `oldText` 局部编辑（`file_write` 且有安全相对路径）在无未消费 `retry_authorized` 行时直接放行，由工具按当前磁盘文本唯一匹配自证安全，不再要求 `work_item_id` 非空或归属相等。2026-12-25 修订更新（替代原「无工作项仅 no-op / 版本不明拒绝准入」口径）；未消费的 `retry_authorized` 仍不得被未绑定授权的改参调用绕过。
   - 自动重放不消费用户的一次性 `retry_of` 授权；显式授权重试仍保持单次消费和重启失效。
 - `internal/workitem/operation_settlement.go`
-  - 成功局部重放按同任务、同工作项、同主根、同路径和严格结果修订顺序自动结算原冲突，关系原因使用 `same_path_rebase`。
-  - 不自动结算全文件覆盖、追加、过期回执或无法证明归属的历史冲突；内容完全一致的可信 no-op 成功除外。
+  - 写冲突的同路径局部重放成功（`key_version=2`）按同任务、同规范化目标路径、同非空相等 `scope`、同已验证主根与严格结果修订顺序自动结算原冲突（不要求 `work_item_id` 非空或相等），关系原因使用 `same_path_rebase`。2026-12-25 修订去掉了原「同工作项」条件。
+  - 不自动结算全文件覆盖、追加、过期回执、`unverified` 冲突或无法证明目标的历史冲突；内容完全一致的可信 no-op 成功除外（`content_already_present`）。
 - `internal/agent/engine.go`
   - 写冲突不再必然走 `fail("tool_batch_error")`。
   - Run 可结束为 done/paused，但任务完成检查仍看到未决冲突并阻止完成。
@@ -474,6 +476,7 @@ DisplayState string `json:"displayState"` // running | paused | needs_action | c
 - 用户授权后只消费一次 `retry_of`；
 - 重启不恢复未消费授权；
 - 写冲突不再制造整 Run 失败，但仍阻止任务完成。
+- 2026-12-25 补充验收：工作项全部完成后外部格式化漂移不拦截基于当前文本的 `oldText` 局部修改且不产生冲突行；无工作项或跨工作项的写冲突可经同路径 `oldText` 成功一次结算；格式化后只读 `file_read` 写后核验可通过 `TaskComplete`（未读取、读后再写、读后磁盘再变仍拒绝）。
 
 ## 10. 实施顺序与交付物
 

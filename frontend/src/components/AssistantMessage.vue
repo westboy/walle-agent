@@ -1,7 +1,6 @@
 /* AssistantMessage：正文独占会话列，执行过程按需展开。 */
 <template>
   <div v-show="message.status === 'streaming' || hasBody || $slots.plan" class="msg assistant" :class="{ error: showFailure }" :data-run-id="message.runId">
-    <ModelRetryNotice v-if="retryEntries.length" :entries="retryEntries" />
     <ExecutionTimeline
       v-if="hasTimeline"
       :thinking-text="hasVisibleThinking ? thinkingText : ''"
@@ -31,14 +30,14 @@
       <span v-else-if="message.status === 'cancelled' && !ordered && !hasTimeline" class="status cancelled">已取消</span>
     </div>
 
-    <div v-if="unmatchedApprovals.length" class="message-conditions">
+    <div v-if="messageApprovals.length" class="message-conditions">
       <n-button
-        v-for="approval in unmatchedApprovals"
+        v-for="approval in messageApprovals"
         :key="approval.toolCallId"
         size="tiny"
         secondary
         @click="showApproval(approval.toolCallId)"
-      >查看审批 · {{ approval.toolName }}</n-button>
+      >查看审批 · {{ toolDisplayName(approval.toolName) }}</n-button>
     </div>
     <slot v-if="message.planGenerationId" name="plan">
       <p v-if="planVersion">已生成计划 v{{ planVersion.version }}</p>
@@ -58,6 +57,8 @@
       :running-title="runningTitle"
       :tool-calls="toolList"
       :allow-live-details="allowLiveToolDetails"
+      :file-changes="liveFileChanges"
+      @undo="path => outputEntry && outputsStore.requestUndo(outputEntry, path)"
     />
     <MarkdownContent v-else-if="!ordered && hasText" :source="rawText" class="content" />
     <div v-else-if="showStreamSkeleton" class="content-skeleton" aria-label="正在生成回答">
@@ -77,30 +78,38 @@
     </div>
 
     <div v-if="pauseReason && !messageTask" class="meta" role="status">{{ pauseReason }}</div>
-    <div v-if="showFailure || messageTask" :class="{ 'error-box': showFailure && !circuitPauseTask }">
-      <div v-if="showFailure && !circuitPauseTask" role="alert">
+    <div
+      v-if="showFailure || messageTask"
+      :class="{ 'error-box': showFailure && !circuitPauseTask }"
+      :role="showFailure && !circuitPauseTask && messageTask ? 'alert' : undefined"
+    >
+      <div v-if="showFailure && !circuitPauseTask && !messageTask" role="alert">
         <div class="error-heading">
           <span class="error-icon"><Icon name="alert" /></span>
           <strong>执行失败</strong>
         </div>
         <p class="error-message">{{ errorSummary }}</p>
       </div>
-      <RunDiagnostics
-        v-if="showFailure && !circuitPauseTask" :key="message.runId" :conversation-id="conversationId"
-        :run-id="message.runId" :failure-code="message.failureCode"
-      />
       <TaskDecisionCard
         v-if="messageTask" :key="messageTask.id" :task="messageTask" :source="message"
         :submitting="taskSubmitting" @task-action="(action, task) => emit('task-action', action, task)"
       />
+      <RunDiagnostics
+        v-if="showFailure && !circuitPauseTask" :key="message.runId" :conversation-id="conversationId"
+        :run-id="message.runId" :failure-code="message.failureCode"
+      />
     </div>
 
+    <ModelRetryNotice v-if="retryEntries.length" :entries="retryEntries" />
+
     <MessageOutputs
-      v-if="outputItems.length || outputEntry?.error"
+      v-if="outputItems.length || outputEntry?.error || unrecordedChanges.length"
       :items="outputItems"
       :run-id="message.runId"
       :conversation-id="conversationId"
       :error="outputEntry?.error"
+      :running="message.status === 'streaming'"
+      :unrecorded="unrecordedChanges"
       @undo="path => outputEntry && outputsStore.requestUndo(outputEntry, path)"
       @retry="retryOutputs"
     />
@@ -139,11 +148,11 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useMessage } from 'naive-ui'
 import { executionDuration, isMeasured } from '@/composables/observabilityFormat'
-import { countUniqueProgressCalls } from '@/composables/progressTools'
-import { messageOutputItems } from '@/composables/messageOutputs'
+import { countUniqueProgressCalls, successfulFileWriteCallSignature } from '@/composables/progressTools'
+import { fileChangeKey, messageOutputItems, type FileChangeSummary } from '@/composables/messageOutputs'
 import { mergeModelRetryEntries, modelRetryEntriesFromParts } from '@/composables/modelRetry'
 import { isTaskCircuitPause, runPauseReason, taskFailureDescription, type TaskAction } from '@/composables/taskPresentation'
-import { runningActivityLabel } from '@/composables/toolPresentation'
+import { runningActivityLabel, toolDisplayName } from '@/composables/toolPresentation'
 import { useConversationObservabilityStore } from '@/stores/conversationObservability'
 import ExecutionTimeline from './ExecutionTimeline.vue'
 import Icon from './Icon.vue'
@@ -184,11 +193,50 @@ const ordered = computed(() => {
   return progressStore.view({ conversationId, messageId: message.id, runId: message.runId })
 })
 const orderedToolCount = computed(() => countUniqueProgressCalls(ordered.value?.parts ?? []))
+const successfulWriteCalls = computed(() => props.message.status === 'streaming'
+  ? successfulFileWriteCallSignature(ordered.value?.parts ?? [])
+  : '')
+watch(successfulWriteCalls, (current, previous) => {
+  if (!current || current === previous || !props.conversationId || !props.message.runId) return
+  outputsStore.scheduleRefresh(props.conversationId, props.message.runId, props.message.id)
+})
 const outputKey = computed(() => props.conversationId && props.message.runId
   ? `${props.conversationId}:${props.message.id}`
   : '')
 const outputEntry = computed(() => outputKey.value ? outputsStore.entries[outputKey.value] : undefined)
-const outputItems = computed(() => messageOutputItems(outputEntry.value?.files ?? [], outputEntry.value?.artifacts ?? []))
+const outputItems = computed(() => {
+  const entry = outputEntry.value
+  if (!entry) return []
+  const files = [...entry.files]
+  const known = new Set(files.map(fileChangeKey))
+  for (const live of Object.values(entry.liveFiles)) {
+    if (!live.recorded || known.has(fileChangeKey(live)) || !(entry.running || entry.loading || !entry.loaded)) continue
+    known.add(fileChangeKey(live))
+    files.push({
+      relativePath: live.relativePath, source: live.source, diffState: live.diffState,
+      added: live.added, removed: live.removed, outsideWorkspace: false, workspacePath: '', createdAt: live.createdAt ?? '',
+    })
+  }
+  return messageOutputItems(files, entry.artifacts ?? [])
+})
+const liveFileChanges = computed<FileChangeSummary[]>(() => {
+  const entry = outputEntry.value
+  if (!entry) return []
+  const persistent = new Map(entry.files.map(file => [fileChangeKey(file), file]))
+  return Object.values(entry.liveFiles).flatMap(live => {
+    const saved = persistent.get(fileChangeKey(live))
+    if (!entry.running && !entry.loading && entry.loaded && live.recorded && !saved) return []
+    return [{
+      ...live,
+      diffState: saved?.diffState ?? live.diffState,
+      added: saved?.added ?? live.added,
+      removed: saved?.removed ?? live.removed,
+      undoState: saved?.undoState,
+      createdAt: saved?.createdAt ?? live.createdAt,
+    }]
+  })
+})
+const unrecordedChanges = computed(() => Object.values(outputEntry.value?.unrecorded ?? {}))
 const retryEntries = computed(() => mergeModelRetryEntries(
   store.modelRetries[props.message.id] ?? [],
   modelRetryEntriesFromParts(props.message.parts),
@@ -218,9 +266,14 @@ onBeforeUnmount(stopElapsedTimer)
 
 watch(
   [() => props.conversationId, () => props.message.runId, () => props.message.status],
-  ([conversationId, runId, status]) => {
-    if (conversationId && runId && status !== 'streaming') {
-      outputsStore.load(conversationId, runId, props.message.id)
+  ([conversationId, runId, status], previous) => {
+    if (!conversationId || !runId) return
+    if (status === 'streaming') {
+      void outputsStore.load(conversationId, runId, props.message.id, false, true)
+    } else if (previous?.[2] === 'streaming') {
+      void outputsStore.reconcile(conversationId, runId, props.message.id)
+    } else {
+      void outputsStore.load(conversationId, runId, props.message.id, false, false)
     }
   },
   { immediate: true },
@@ -295,10 +348,8 @@ const hasTimeline = computed(() => !ordered.value && (hasVisibleThinking.value |
   toolList.value.length > 0 || !!props.message.runId),
 )
 
-const unmatchedApprovals = computed(() => !ordered.value ? [] : store.pendingApprovals.filter((approval) =>
-  approval.conversationId === props.conversationId && approval.runId === props.message.runId &&
-  !ordered.value?.parts.some((part) => part.id === approval.progressBatchId &&
-    part.calls.some((call) => call.id === approval.progressCallId)),
+const messageApprovals = computed(() => (store.pendingApprovals ?? []).filter((approval) =>
+  approval.conversationId === props.conversationId && !!props.message.runId && approval.runId === props.message.runId,
 ))
 
 const pauseReason = computed(() => runPauseReason(props.message.failureCode))
@@ -468,6 +519,8 @@ async function copyText() {
   border-radius: var(--w-radius-md);
   background: var(--w-color-danger-soft);
 }
+.error-box :deep(.diagnostics) { margin: var(--w-space-2) 0 0; }
+.error-box :deep(.task-decision-card) { margin-top: 0; }
 .error-heading {
   display: flex;
   align-items: center;

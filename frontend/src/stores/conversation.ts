@@ -13,6 +13,7 @@ import { useConversationObservabilityStore } from './conversationObservability'
 import { useConversationTasksStore, conversationTaskActive, type TaskResumeTarget } from './conversationTasks'
 import { CONVERSATION_PAGE_SIZE, conversationGroupKey, conversationTime, mergeListChanges, orderedVisibleConversations } from './conversationNavigation'
 import { dialogueDisplayTitle } from '../composables/dialogueLabels'
+import { cleanUserFacingError, taskFailureDescription } from '../composables/taskPresentation'
 import { mergeModelRetryEntries, modelRetryEntriesFromParts, parseModelRetryPayload, type ModelRetryEntry } from '../composables/modelRetry'
 import { useFullAccessStore } from './fullAccess'
 import { useMessageOutputsStore } from './messageOutputs'
@@ -76,8 +77,9 @@ export interface SubagentState {
   childRunId: string
   childConversationId: string
   brief: string
-  status: 'running' | 'done'
+  status: 'running' | 'done' | 'failed'
   summary?: string
+  failureCode?: string
   progressBatchId?: string
   progressCallId?: string
 }
@@ -279,7 +281,7 @@ export const useConversationStore = defineStore('conversation', () => {
     if (ev.type === 'conversation_title_changed') {
       void ensureConversationLoaded(ev.conversationId, false, false)
         .then(() => refreshConversationTitle(ev.conversationId, true))
-        .catch((cause: unknown) => reportError(ev.conversationId, cause))
+        .catch(() => undefined)
       return
     }
     if (ev.type === 'model_retry') {
@@ -333,6 +335,10 @@ export const useConversationStore = defineStore('conversation', () => {
     }
     if (ev.type === 'run_metrics') {
       recordRunMetrics(ev)
+      return
+    }
+    if (ev.type === 'run_file_changed') {
+      useMessageOutputsStore().applyLiveChange(ev)
       return
     }
     if (ev.type === 'work_items_changed') {
@@ -407,8 +413,9 @@ export const useConversationStore = defineStore('conversation', () => {
       } else {
         const target = list.find((subagent) => subagent.childRunId === p.childRunId)
         if (target) {
-          target.status = 'done'
+          target.status = p.status === 'failed' || p.status === 'cancelled' || p.status === 'error' || p.failed === true ? 'failed' : 'done'
           target.summary = p.summary
+          target.failureCode = p.failureCode || undefined
         }
       }
       subagents.value[ev.messageId] = list
@@ -556,7 +563,8 @@ export const useConversationStore = defineStore('conversation', () => {
       }
       case 'error': {
         slot.status = 'error'
-        slot.error = (ev.payload as any)?.message ?? '生成失败'
+        slot.error = taskFailureDescription((ev.payload as any)?.failureCode || '') ||
+          cleanUserFacingError((ev.payload as any)?.message, '该模型调用未能完成，请检查模型配置或网络后重试。')
         slot.durationMs = Date.now() - startedAt
         break
       }
@@ -593,7 +601,7 @@ export const useConversationStore = defineStore('conversation', () => {
     if (foreground.value[conversationId]?.messageId === messageId) {
       delete foreground.value[conversationId]
     }
-    void reloadMessages(conversationId).catch((cause: unknown) => reportError(conversationId, cause))
+    void reloadMessages(conversationId).catch(() => undefined)
   }
 
   // ---- API 动作 ----
@@ -825,7 +833,7 @@ export const useConversationStore = defineStore('conversation', () => {
           modelRetries.value[message.id] = mergeModelRetryEntries(modelRetries.value[message.id] ?? [], restored)
         }
       }
-      await refreshConversationTitle(id).catch((cause: unknown) => reportError(id, cause))
+      await refreshConversationTitle(id).catch(() => undefined)
     }
   }
 
@@ -927,7 +935,7 @@ export const useConversationStore = defineStore('conversation', () => {
         const { usePlanStore } = await import('./plan')
         await usePlanStore().refresh(conversationId).catch(() => undefined)
       }
-      reportError(conversationId, cause)
+      reportError(conversationId, cause, '消息发送失败，请检查网络或模型配置后重试。')
       return null
     }
   }
@@ -1009,13 +1017,13 @@ export const useConversationStore = defineStore('conversation', () => {
         if (event.messageId === result.assistantMessageId) onStreamEvent(event)
       }
       request.earlyEvents = []
-      void reloadMessages(conversationId).catch((cause: unknown) => reportError(conversationId, cause))
+      void reloadMessages(conversationId).catch(() => undefined)
       if (foreground.value[conversationId] === request) {
         reconcileRun(conversationId, request)
         if (request.stopping) {
           await ChatService.CancelRun(result.runId).catch((cause: unknown) => {
             request.stopping = false
-            reportError(conversationId, cause)
+            reportError(conversationId, cause, '停止请求未能完成，请重试。')
           })
         }
       }
@@ -1061,12 +1069,12 @@ export const useConversationStore = defineStore('conversation', () => {
       await ChatService.CancelRun(runId)
     } catch (cause: unknown) {
       if (request) request.stopping = false
-      reportError(conversationId, cause)
+      reportError(conversationId, cause, '停止请求未能完成，请重试。')
     }
   }
 
-  function reportError(conversationId: string, cause: unknown) {
-    if (activeId.value === conversationId) error.value = cause instanceof Error ? cause.message : String(cause)
+  function reportError(conversationId: string, cause: unknown, fallback = '操作未能完成，请稍后重试。') {
+    if (activeId.value === conversationId) error.value = cleanUserFacingError(cause, fallback)
   }
 
   // 先建立影子会话的事件映射，再启动实际模型调用。
@@ -1116,7 +1124,7 @@ export const useConversationStore = defineStore('conversation', () => {
         status: 'pending',
         lastSeq: 0,
       }))
-      void reloadMessages(convId).catch((cause: unknown) => reportError(convId, cause))
+      void reloadMessages(convId).catch(() => undefined)
       if (state.stopping) {
         await CompareService.CancelComparison(state.groupId)
         for (const slot of state.slots) slot.status = 'cancelled'
@@ -1127,6 +1135,7 @@ export const useConversationStore = defineStore('conversation', () => {
       state.slots = finalSlots.map((slot) => ({
         ...slot,
         status: slot.status === 'done' || slot.status === 'cancelled' ? slot.status : 'error',
+        error: slot.status === 'done' || slot.status === 'cancelled' ? '' : cleanUserFacingError(slot.error, '该模型调用未能完成，请检查模型配置或网络后重试。'),
         lastSeq: 0,
       }))
     } catch (cause: unknown) {
@@ -1136,10 +1145,10 @@ export const useConversationStore = defineStore('conversation', () => {
       for (const slot of state.slots) {
         if (slot.status === 'pending' || slot.status === 'streaming') {
           slot.status = 'error'
-          slot.error = '对比调用失败'
+          slot.error = '该模型调用未能完成，请检查模型配置后重试。'
         }
       }
-      reportError(convId, cause)
+      reportError(convId, cause, '多模型对比未能完成，请检查模型配置后重试。')
     } finally {
       state.running = false
       state.stopping = false
@@ -1159,7 +1168,7 @@ export const useConversationStore = defineStore('conversation', () => {
       await ensureConversationLoaded(convId, true)
       return true
     } catch (cause: unknown) {
-      reportError(convId, cause)
+      reportError(convId, cause, '选用该回答失败，请重试。')
       return false
     }
   }
@@ -1174,7 +1183,7 @@ export const useConversationStore = defineStore('conversation', () => {
       await CompareService.CancelComparison(state.groupId)
     } catch (cause: unknown) {
       state.stopping = false
-      reportError(convId, cause)
+      reportError(convId, cause, '停止对比未能完成，请重试。')
     }
   }
 

@@ -53,9 +53,7 @@
               :aria-label="'打开当前文件 ' + file.path" @click="workspace.openPrimaryFile(file.path)"><Icon name="file" /></button>
           </div>
           <template v-if="isOpen(file)">
-            <p v-if="historical && undoBlocker(file.undoState)" class="hint">
-              {{ undoBlocker(file.undoState) }} 下方仅显示文件工具当时记录的差异。
-            </p>
+            <p v-if="historical && undoBlocker(file.undoState)" class="hint">{{ undoBlocker(file.undoState) }}下方为当时记录的差异。</p>
             <p v-if="file.notice" class="hint">{{ file.notice }}</p>
             <DiffBody v-else :file="file" :conversation-id="conversationId" :run-id="tab.runId" :wrap="wrap" @ready="restorePosition" />
           </template>

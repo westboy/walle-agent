@@ -18,7 +18,7 @@
       </span>
       <span v-if="elapsedTime" class="summary-time">{{ elapsedTime }}</span>
       <span v-if="summaryCounts" class="summary-count">{{ summaryCounts }}</span>
-      <span v-if="failedCount" class="summary-failure">{{ failedCount }} 项失败</span>
+      <span v-if="failedCount" :class="summaryState === 'error' ? 'summary-failure' : 'summary-note'">{{ summaryState === 'error' ? `${failedCount} 项失败` : `过程中 ${failedCount} 项未成功` }}</span>
     </button>
 
     <div v-if="expanded" :id="detailsId" class="execution-details">
@@ -44,7 +44,11 @@
               <p v-if="running && liveThinkingTruncated" class="thinking-note">流式显示最新片段，执行结束后可查看完整记录。</p>
               <pre ref="thinkingViewport" class="step-code thinking-code" tabindex="0" aria-label="思考记录" @scroll="onThinkingScroll">{{ shownThinking }}</pre>
             </template>
-            <pre v-else-if="step.tool" class="step-code">{{ toolDetail(step.tool) }}</pre>
+            <template v-else-if="step.tool">
+              <DiffBody v-if="fileDiffFor(step.tool)" :file="fileDiffFor(step.tool)!" :conversation-id="conversationId ?? ''" :run-id="runId" />
+              <p v-else-if="isSuccessfulFileWrite(step.tool)" class="step-empty">未能读取文件差异。</p>
+              <pre v-else class="step-code">{{ toolDetail(step.tool) }}</pre>
+            </template>
             <template v-else-if="step.subagent">
               <p v-if="step.detail" class="step-detail-text">{{ step.detail }}</p>
               <p v-else class="step-empty">暂无详细记录</p>
@@ -64,8 +68,11 @@
 import { computed, onBeforeUnmount, ref, useId, useTemplateRef, watch, type ComputedRef } from 'vue'
 import { RunResultService, type RunEventDTO } from '@/api'
 import { executionDuration } from '@/composables/observabilityFormat'
-import { toolDisplayName, toolIconName } from '@/composables/toolPresentation'
+import type { ReviewFile } from '@/composables/reviewDiff'
+import { toolDisplayName, toolIconName, toolInputTarget } from '@/composables/toolPresentation'
+import { cleanSubagentDisplaySummary } from '@/composables/taskOverview'
 import { useConversationStore, type SubagentState, type ToolCallState } from '@/stores/conversation'
+import DiffBody from './DiffBody.vue'
 import Icon from './Icon.vue'
 import LoadingRing from './LoadingRing.vue'
 
@@ -88,7 +95,7 @@ const emit = defineEmits<{
   (e: 'visibility-change', visible: boolean): void
 }>()
 
-type StepState = ToolCallState['status'] | 'unknown'
+type StepState = ToolCallState['status'] | 'unknown' | 'incomplete'
 type Step = {
   key: string
   title: string
@@ -241,8 +248,8 @@ function restoreHistory(events: RunEventDTO[]): void {
     } else if (event.type === 'subagent_end' && payload?.childRunId) {
       const child = children.get(payload.childRunId)
       if (child) {
-        child.status = 'done'
-        child.summary = payload.summary
+        child.status = payload.status === 'failed' || payload.status === 'cancelled' || payload.status === 'error' ? 'failed' : 'done'
+        child.summary = payload.summary == null ? undefined : cleanSubagentDisplaySummary(String(payload.summary))
       }
     }
   }
@@ -269,7 +276,7 @@ const childSteps = computed<Step[]>(() => subagents.value.map((child) => ({
   title: child.brief || '子任务',
   icon: 'git',
   status: stepState(child.status),
-  detail: child.summary,
+  detail: child.summary ? cleanSubagentDisplaySummary(child.summary) : undefined,
   subagent: child,
 })))
 const steps = computed<Step[]>(() => [
@@ -284,11 +291,11 @@ const summaryCounts = computed(() => [
   tools.value.length ? `${tools.value.length} 次工具调用` : '',
   subagents.value.length ? `${subagents.value.length} 个子任务` : '',
 ].filter(Boolean).join(' · ') || (hasThinking.value ? '思考记录' : ''))
-const failedCount = computed(() => steps.value.filter((step) => step.status === 'error').length)
+const failedCount = computed(() => steps.value.filter((step) => step.status === 'error' || step.status === 'incomplete').length)
 const summaryState = computed(() => {
   if (props.running) return 'running'
   if (props.messageStatus === 'stopped') return 'cancelled'
-  if (props.messageStatus === 'error' || failedCount.value > 0) return 'error'
+  if (props.messageStatus === 'error') return 'error'
   if (props.messageStatus === 'cancelled') return 'cancelled'
   return 'done'
 })
@@ -307,12 +314,13 @@ const elapsedTime = computed(() => {
 })
 
 function stepState(status: ToolCallState['status'] | SubagentState['status']): StepState {
+  if (status === 'failed') return 'incomplete'
   if (!props.running && (status === 'pending' || status === 'running')) return 'unknown'
   return status
 }
 
 function statusLabel(status: StepState): string {
-  return { pending: '等待中', running: '运行中', done: '已完成', error: '失败', unknown: '记录不完整' }[status]
+  return { pending: '等待中', running: '运行中', done: '已完成', error: '失败', unknown: '记录不完整', incomplete: '未完成' }[status]
 }
 
 const formattedTools = new WeakMap<ToolCallState, ComputedRef<string>>()
@@ -330,6 +338,16 @@ function toolDetail(call: ToolCallState): string {
     formattedTools.set(call, detail)
   }
   return detail.value
+}
+
+function isSuccessfulFileWrite(call: ToolCallState): boolean {
+  return call.status === 'done' && fileWritingTools.has(call.name)
+}
+
+function fileDiffFor(call: ToolCallState): ReviewFile | undefined {
+  if (!isSuccessfulFileWrite(call) || !props.conversationId || !props.runId) return undefined
+  const path = toolInputTarget(call.input)
+  return path ? { path, category: 'snapshot', status: 'M' } : undefined
 }
 
 function displayPath(input: unknown): string | undefined {
@@ -414,6 +432,8 @@ function collapseOnEscape(event: KeyboardEvent): void {
 .summary-status.cancelled { color: var(--w-color-text-2); }
 .summary-status-icon { font-size: 14px; }
 .summary-failure, .step-state.error { color: var(--w-color-danger-text); }
+.summary-note { color: var(--w-color-text-3); }
+.step-state.incomplete { color: var(--w-color-warning-text); }
 .summary-time { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .disclosure-icon { font-size: 14px; flex-shrink: 0; }
 
@@ -472,6 +492,7 @@ function collapseOnEscape(event: KeyboardEvent): void {
 .thinking-code:focus-visible { outline: 1px solid var(--w-color-primary); outline-offset: -1px; }
 .step-detail-text { margin: 0; padding: var(--w-space-2) var(--w-space-3); white-space: pre-wrap; overflow-wrap: anywhere; color: var(--w-color-text-2); font-size: var(--w-font-size-sm); line-height: 1.6; }
 .step-detail .n-button { margin: 0 var(--w-space-3) var(--w-space-2); }
+.step-detail :deep(.code) { max-height: 240px; overflow: auto; }
 .step-empty { margin: 0; padding: var(--w-space-1) 0; color: var(--w-color-text-2); }
 
 </style>

@@ -542,7 +542,7 @@ func TestTaskOperationAdmissionRejectionDoesNotBecomeEvidenceFailure(t *testing.
 	}{
 		{name: "needs review", beginErr: fmt.Errorf("wrapped: %w", storage.ErrTaskNeedsReview), want: "待核验的高风险未知结果"},
 		{name: "task conflict", beginErr: storage.ErrTaskConflict, want: "任务状态或执行归属已变化"},
-		{name: "write conflict", beginErr: storage.ErrTaskWriteConflict, want: "目标文件在本轮写入后已变化"},
+		{name: "write conflict", beginErr: storage.ErrTaskWriteConflict, want: "目标文件存在未解决的写冲突"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			journal := &effectTestJournal{beginErr: tc.beginErr}

@@ -216,7 +216,7 @@ func TestEnginePlanModeBlocksExecutableHooksBeforeModelAndHook(t *testing.T) {
 				t.Fatalf("hook process ran despite plan boundary: %v", err)
 			}
 			run, err := runs.Get(context.Background(), assistant.RunID)
-			if err != nil || run.Status != storage.RunFailed || run.FailurePhase != "plan.check" || run.FailureCode != string(storage.RunFailureInternal) {
+			if err != nil || run.Status != storage.RunFailed || run.FailurePhase != "plan.check" || run.FailureCode != string(storage.RunFailurePlanReadOnly) {
 				t.Fatalf("blocked run = %+v, %v", run, err)
 			}
 		})

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { ProgressCallDTO, ProgressPartDTO } from '@/api'
-import { groupProgressCallRuns, progressExecutionSummary, uniqueProgressCalls } from './progressTools'
+import { groupProgressCallRuns, progressExecutionIssues, progressExecutionSummary, successfulFileWriteCallSignature, uniqueProgressCalls } from './progressTools'
 import { toolDisplayName } from './toolPresentation'
 
 function call(id: string, tool: string, status: string, started: boolean, extra: Partial<ProgressCallDTO> = {}): ProgressCallDTO {
@@ -25,9 +25,37 @@ describe('工具执行摘要', () => {
   it('未启动的请求和真实执行失败区分统计', () => {
     const calls = [call('1', 'unknown_tool', 'not_executed', false), call('2', 'file_write', 'waiting_approval', false)]
     const result = uniqueProgressCalls([rows(calls)])
-    expect(progressExecutionSummary(result)).toBe('1 项未执行')
+    expect(progressExecutionSummary(result)).toBe('1 项未执行 · 1 项等待审批')
     result[1].call = call('2', 'file_write', 'failed', true)
     expect(progressExecutionSummary(result)).toBe('修改文件 · 1 次调用 · 1 项未执行 · 1 项失败')
+  })
+
+  it('有可靠中文名的单一工具显示名称，未收录工具回退执行过程而不裸显英文 key', () => {
+    expect(progressExecutionSummary(uniqueProgressCalls([rows([
+      call('1', 'document_render', 'succeeded', true),
+    ])]))).toBe('生成文档 · 1 次调用')
+    const summary = progressExecutionSummary(uniqueProgressCalls([rows([
+      call('1', 'my_plugin_tool', 'succeeded', true),
+    ])]))
+    expect(summary).toBe('执行过程（1 次调用）')
+    expect(summary).not.toContain('my_plugin_tool')
+  })
+
+  it('折叠摘要优先露出等待审批数量，混合已执行或失败时也不遗漏', () => {
+    const waitingOnly = uniqueProgressCalls([rows([
+      call('1', 'file_write', 'waiting_approval', false),
+      call('2', 'shell_exec', 'waiting_approval', false),
+    ])])
+    expect(progressExecutionSummary(waitingOnly)).toContain('2 项等待审批')
+    expect(progressExecutionSummary(waitingOnly)).not.toBe('执行过程')
+
+    const mixed = uniqueProgressCalls([rows([
+      call('1', 'file_read', 'succeeded', true),
+      call('2', 'file_write', 'waiting_approval', false),
+      call('3', 'grep', 'failed', true),
+    ])])
+    expect(progressExecutionSummary(mixed)).toBe('执行过程（2 次调用） · 1 项等待审批 · 1 项失败')
+    expect(progressExecutionIssues(mixed)).toEqual(['1 项等待审批', '1 项失败'])
   })
 
   it('异构批次使用执行过程，并保留失败与结果未知计数', () => {
@@ -72,5 +100,17 @@ describe('同类调用归并', () => {
     expect(second).toHaveLength(1)
     expect(second[0].key).toBe(first[0].key)
     expect(second[0].rows).toHaveLength(2)
+  })
+})
+
+describe('文件变更回查签名', () => {
+  it('只包含已成功的文件写入调用，供丢失事件后的输出回查', () => {
+    const part = rows([
+      call('1', 'file_write', 'succeeded', true),
+      call('2', 'file_write', 'failed', true),
+      call('3', 'document_render', 'succeeded', true),
+      call('4', 'shell_exec', 'succeeded', true),
+    ])
+    expect(successfulFileWriteCallSignature([part, part])).toBe('batch:1|batch:3')
   })
 })

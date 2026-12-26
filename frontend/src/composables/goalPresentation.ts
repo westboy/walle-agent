@@ -17,7 +17,7 @@ export function goalStatusLabel(status: string): string {
     case 'completed': return '已达成'
     case 'cancelled': return '已终止'
     case 'failed': return '执行失败'
-    default: return status
+    default: return '状态未知'
   }
 }
 

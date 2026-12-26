@@ -147,17 +147,15 @@ func sameSettlementTarget(rejected, replacement storage.TaskOperation, samePath 
 	return normalizeSettlementPath(rejected.TargetPath) != normalizeSettlementPath(replacement.TargetPath)
 }
 
-// sameRebaseTarget only accepts a managed edit that proved a unique oldText match
-// against the current file, or a trusted no-op whose content already matches.
-// Actual full overwrites and appends cannot silently clear a conflict.
+// sameRebaseTarget 只接受对已漂移目标完成唯一 oldText 局部替换的成功回执（或内容已一致的可信 no-op）。
+// 写冲突重放证明的是同一文件目标的当前内容缺口已被处理，因此按同任务、同规范化目标路径与同 scope 配对，
+// 不要求 work_item_id 非空或相等，避免跨工作项或工作项完成后无法结算；仍禁止全量覆盖和追加清除冲突。
 func sameRebaseTarget(rejected, replacement storage.TaskOperation) bool {
 	replacementNoOp := operationEvidenceNoOp(replacement)
 	if rejected.ToolName != "file_write" || replacement.ToolName != "file_write" ||
 		rejected.Status != storage.TaskOperationFailed || !rejected.NotStarted || rejected.AcceptedFailure || rejected.Superseded ||
 		rejected.ConflictVersion == "" || rejected.ConflictVersion == "unverified" || rejected.EvidenceStale ||
 		replacement.Status != storage.TaskOperationSucceeded || (replacement.KeyVersion != 2 && !replacementNoOp) || replacement.EvidenceStale ||
-		rejected.WorkItemID != replacement.WorkItemID ||
-		(rejected.WorkItemID == "" && !replacementNoOp) ||
 		rejected.Scope == "" || rejected.Scope != replacement.Scope ||
 		!localSettlementPath(rejected.TargetPath) || !localSettlementPath(replacement.TargetPath) {
 		return false

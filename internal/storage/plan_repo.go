@@ -283,20 +283,25 @@ func (r *PlanRepo) ConfirmVersion(ctx context.Context, input ConfirmPlanInput) e
 
 // CancelPendingImplementation 原子取消待启动实施 Run 与对应计划。
 func (r *PlanRepo) CancelPendingImplementation(ctx context.Context, planID string, version int, runID, conversationID string) (bool, error) {
-	return r.finishPendingImplementation(ctx, planID, version, runID, conversationID, RunCancelled, PlanCancelled, "", "")
+	return r.finishPendingImplementation(ctx, planID, version, runID, conversationID, RunCancelled, PlanCancelled, "", "", RunStopUserCancelled)
 }
 
 // FailPendingImplementation 原子记录实施未启动，保留原确认和 Run ID。
-func (r *PlanRepo) FailPendingImplementation(ctx context.Context, planID string, version int, runID, conversationID, reason string) (bool, error) {
-	return r.finishPendingImplementation(ctx, planID, version, runID, conversationID, RunFailed, PlanNeedsUpdate, "implementation_not_started", reason)
+// RunFailed 停因默认 temporary_failure；仅工作区/基线身份真实变化时由调用方显式传入 scope_changed。
+func (r *PlanRepo) FailPendingImplementation(ctx context.Context, planID string, version int, runID, conversationID, reason string, stopReasons ...RunStopReason) (bool, error) {
+	stop := RunStopTemporaryFailure
+	if len(stopReasons) > 0 && stopReasons[0] != "" {
+		stop = stopReasons[0]
+	}
+	return r.finishPendingImplementation(ctx, planID, version, runID, conversationID, RunFailed, PlanNeedsUpdate, "implementation_not_started", reason, stop)
 }
 
 // InterruptPendingImplementation 原子记录停机时尚未认领的实施。
 func (r *PlanRepo) InterruptPendingImplementation(ctx context.Context, planID string, version int, runID, conversationID, reason string) (bool, error) {
-	return r.finishPendingImplementation(ctx, planID, version, runID, conversationID, RunInterrupted, PlanInterrupted, "shutdown", reason)
+	return r.finishPendingImplementation(ctx, planID, version, runID, conversationID, RunInterrupted, PlanInterrupted, "shutdown", reason, RunStopInterrupted)
 }
 
-func (r *PlanRepo) finishPendingImplementation(ctx context.Context, planID string, version int, runID, conversationID, runStatus, planStatus, phase, reason string) (bool, error) {
+func (r *PlanRepo) finishPendingImplementation(ctx context.Context, planID string, version int, runID, conversationID, runStatus, planStatus, phase, reason string, stop RunStopReason) (bool, error) {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return false, err
@@ -310,16 +315,22 @@ func (r *PlanRepo) finishPendingImplementation(ctx context.Context, planID strin
 	if err != nil {
 		return false, err
 	}
-	stop := RunStopScopeChanged
+	failureCode := RunFailureNone
 	switch runStatus {
 	case RunCancelled:
 		stop = RunStopUserCancelled
 	case RunInterrupted:
 		stop = RunStopInterrupted
+		failureCode = RunFailureInterrupted
+	case RunFailed:
+		if stop == "" {
+			stop = RunStopTemporaryFailure
+		}
+		failureCode = RunFailureRunPrepareFailed
 	}
-	result, err := tx.ExecContext(ctx, `UPDATE runs SET status = ?, failure_phase = ?, failure_reason = ?, stop_reason = ?, finished_at = ?, updated_at = ?
+	result, err := tx.ExecContext(ctx, `UPDATE runs SET status = ?, failure_phase = ?, failure_reason = ?, failure_code = ?, stop_reason = ?, finished_at = ?, updated_at = ?
 		WHERE id = ? AND conversation_id = ? AND plan_id = ? AND plan_version = ? AND source = ? AND status = ?`,
-		runStatus, phase, reason, stop, now, now, runID, conversationID, planID, version, RunSourcePlanImplementation, RunPending)
+		runStatus, phase, reason, string(failureCode), stop, now, now, runID, conversationID, planID, version, RunSourcePlanImplementation, RunPending)
 	if err != nil {
 		return false, fmt.Errorf("finish pending implementation: %w", err)
 	}
@@ -339,7 +350,7 @@ func (r *PlanRepo) finishPendingImplementation(ctx context.Context, planID strin
 	if n != 1 {
 		return false, nil
 	}
-	if err := finishTaskAttempt(r.taskPolicy, ctx, tx, run, runStatus, stop, RunFailureNone, phase, nil, now, false, nil); err != nil {
+	if err := finishTaskAttempt(r.taskPolicy, ctx, tx, run, runStatus, stop, failureCode, phase, nil, now, false, nil); err != nil {
 		return false, err
 	}
 	if err := tx.Commit(); err != nil {

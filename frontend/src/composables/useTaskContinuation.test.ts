@@ -50,7 +50,7 @@ describe('task continuation stale target', () => {
     expect(continuation.stale.value).toBe(false)
   })
 
-  it('falls back to continue only when the original action is no longer allowed', async () => {
+  it('never silently falls back to continue when the original action is no longer allowed', async () => {
     const store = useConversationTasksStore()
     const original = task(1)
     store.lists['conversation-1'] = [original]
@@ -58,7 +58,21 @@ describe('task continuation stale target', () => {
     const continuation = useTaskContinuation(() => 'conversation-1', () => true)
     const updated = task(2, ['continue'])
     vi.mocked(ChatService.ListConversationTasks).mockResolvedValue([updated])
-    await continuation.reselectTarget()
-    expect(store.resumeTarget).toMatchObject({ taskId: 'task-1', revision: 2, action: 'continue' })
+    const result = await continuation.reselectTarget()
+    expect(result).toEqual({ clearedReason: 'action_unavailable' })
+    expect(store.resumeTarget).toBeNull()
+  })
+
+  it('clears the stale target when the task no longer exists after refresh', async () => {
+    const store = useConversationTasksStore()
+    const original = task(1)
+    store.lists['conversation-1'] = [original]
+    store.requestResume(original, 'continue')
+    const continuation = useTaskContinuation(() => 'conversation-1', () => true)
+    vi.mocked(ChatService.ListConversationTasks).mockResolvedValue([])
+    const result = await continuation.reselectTarget()
+    expect(result).toEqual({ clearedReason: 'task_missing' })
+    expect(store.resumeTarget).toBeNull()
+    expect(continuation.target.value).toBeNull()
   })
 })

@@ -113,6 +113,7 @@ import { RunResultService, type PlanDTO } from '@/api'
 import { validationStatusPresentation } from '@/composables/taskOverview'
 import { planChanges, planNeedsAnswers, planReview, planSummary, usePlanChecks } from '@/composables/planReview'
 import { approvalModeLabel } from '@/composables/approvalLabels'
+import { planFailureReasonLabel } from '@/composables/planPresentation'
 import Icon from './Icon.vue'
 
 const props = defineProps<{ plan: PlanDTO; busy?: boolean }>()
@@ -188,16 +189,16 @@ const statusMessage = computed(() => {
     case 'refining':
       return generationRun.value?.status === 'failed' ? '计划生成失败，请补充信息后重试。' : '正在只读分析工作区并生成计划，请稍候。'
     case 'confirmed':
-      if (run?.status === 'failed') return `实施未启动：${run.failureReason || '启动复核失败'}`
+      if (run?.status === 'failed') return planFailureReasonLabel(run.failureReason)
       if (run?.status === 'interrupted') return '实施已中断，已有结果保留。'
       if (run?.status === 'cancelled') return '实施已取消。'
       if (run?.status === 'done') return '实施流程已完成，可在右侧工作区查看变更与结果。'
       return run?.status === 'pending' ? '版本已确认，等待工作者认领。' : '正在按已确认的计划实施。'
     case 'needs_update':
       if (run?.failurePhase === 'implementation_not_started') {
-        return `实施未启动：${run.failureReason || '启动复核失败'}`
+        return planFailureReasonLabel(run?.failureReason)
       }
-      return run?.failureReason || '工作区基线或实施配置已变化，请更新计划后重新确认。'
+      return planFailureReasonLabel(run?.failureReason, '工作区基线或实施配置已变化，请更新计划后重新确认。')
     case 'interrupted':
       return generationRun.value?.status === 'interrupted' ? '计划生成被中断，请基于当前工作区重新规划。' : '实施被中断，请基于当前工作区重新规划。'
     case 'done':

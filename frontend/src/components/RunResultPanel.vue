@@ -10,12 +10,12 @@
     <p v-if="error" class="run-error" role="alert">{{ error }}</p>
     <p v-if="loading" class="run-state">正在读取 Run 结果…</p>
     <template v-else-if="detail">
-      <p v-if="stopReason || detail.failureReason" class="run-failure">{{ stopReason || detail.failureReason }}</p>
+      <p v-if="bannerText" :class="isFailureBanner ? 'run-failure' : 'run-stop-note'">{{ bannerText }}</p>
       <div class="run-meta">
         <span>来源：{{ runSourceLabel(detail.source) }}</span>
         <span v-if="modelLabel" :title="detail.modelRef">模型：{{ modelLabel }}</span>
         <span v-if="detail.createdAt">开始：{{ outputTimeLabel(detail.createdAt) }}</span>
-        <span v-if="detail.planId">计划：{{ detail.planId }} · v{{ detail.planVersion }}</span>
+        <span v-if="detail.planId" :title="detail.planId">计划 v{{ detail.planVersion }}</span>
         <span v-if="detail.finishedAt">结束：{{ outputTimeLabel(detail.finishedAt) }}</span>
         <button v-if="detail.continuationOfRunId" type="button" class="run-link" @click="workspaceStore.openRun(detail.continuationOfRunId)">上次执行</button>
         <button v-if="laterRunId" type="button" class="run-link" @click="workspaceStore.openRun(laterRunId)">最近执行</button>
@@ -23,7 +23,7 @@
 
       <section v-if="workItems.length || workItemsError" class="run-section">
         <h3>本次工作项</h3>
-        <p v-if="detail.taskId" class="run-task-source">来源任务 {{ linkedTask?.title || detail.taskId }}</p>
+        <p v-if="detail.taskId" class="run-task-source" :title="detail.taskId">{{ linkedTask?.title ? `来源任务 ${linkedTask.title}` : '来源任务：未找到任务摘要' }}</p>
         <p v-if="workItemsError" class="run-error" role="alert">
           {{ workItemsError }}
           <n-button quaternary size="tiny" @click="load(true)">重试</n-button>
@@ -44,16 +44,16 @@
           <div v-if="detail.fullAccess.revokedAt"><dt>收回时间</dt><dd>{{ accessTime(detail.fullAccess.revokedAt) }}</dd></div>
           <div v-if="detail.fullAccess.finishedAt"><dt>结束时间</dt><dd>{{ accessTime(detail.fullAccess.finishedAt) }}</dd></div>
           <div><dt>模型端点</dt><dd>{{ detail.fullAccess.modelRef }} · {{ detail.fullAccess.endpoint }}</dd></div>
-          <div><dt>获准工具</dt><dd>{{ detail.fullAccess.tools.join('、') }}</dd></div>
+          <div><dt>获准工具</dt><dd>{{ detail.fullAccess.tools.map(toolDisplayName).join('、') }}</dd></div>
         </dl>
       </section>
 
       <section v-if="detail.validations.length" class="run-section">
         <h3>执行验证</h3>
         <ul class="validation-list">
-          <li v-for="item in detail.validations" :key="item.id">
+          <li v-for="(item, index) in detail.validations" :key="item.id">
             <div class="validation-head">
-              <strong>{{ item.itemId }}</strong>
+              <strong :title="item.itemId || undefined">验证项 {{ index + 1 }}</strong>
               <n-tag size="tiny" :bordered="false" :type="validationType(item.status)">{{ validationLabel(item.status) }}</n-tag>
             </div>
             <p class="validation-action">{{ item.action }}</p>
@@ -112,6 +112,7 @@ import { RunResultService, type RunDetailDTO, type RunWorkItemDTO } from '@/api'
 import { fullAccessStopReason } from '@/composables/approvalLabels'
 import { outputTimeLabel } from '@/composables/messageOutputs'
 import { runModelLabel, runSourceLabel } from '@/composables/runPresentation'
+import { toolDisplayName } from '@/composables/toolPresentation'
 import { useConfigStore } from '@/stores/config'
 import {
   runPauseReason,
@@ -137,11 +138,24 @@ const loading = ref(false)
 const error = ref('')
 const showTrajectory = ref(false)
 let requestId = 0
-const stopReason = computed(() =>
-  fullAccessStopReason(detail.value?.stopReason) ||
-  taskFailureDescription(detail.value?.failureCode ?? '') ||
-  taskStopReasonLabel(detail.value?.stopReason ?? ''),
+const stopReason = computed(() => {
+  const current = detail.value
+  if (!current) return ''
+  return fullAccessStopReason(current.stopReason) ||
+    taskFailureDescription(current.failureCode ?? '') ||
+    (current.stopReason ? taskStopReasonLabel(current.stopReason) : '')
+})
+const isFailureBanner = computed(() =>
+  !!detail.value && detail.value.status === 'failed' && !runPauseReason(detail.value.failureCode),
 )
+const bannerText = computed(() => {
+  const current = detail.value
+  if (!current) return ''
+  const reason = stopReason.value
+  if (reason && (isFailureBanner.value || /[\u3400-\u9fff]/.test(reason))) return reason
+  if (current.status === 'failed') return current.failureReason || '执行失败'
+  return ''
+})
 const linkedTask = computed(() =>
   taskStore.lists[props.conversationId ?? '']?.find((task) => task.id === detail.value?.taskId),
 )
@@ -237,7 +251,7 @@ function accessStateLabel(state: string): string {
     case 'revoked': return '已收回'
     case 'expired': return '已到期'
     case 'ended': return '已结束'
-    default: return state
+    default: return '状态未知'
   }
 }
 function accessOutcomeLabel(outcome: string): string {
@@ -245,7 +259,7 @@ function accessOutcomeLabel(outcome: string): string {
     case 'pending': return '等待运行结束'
     case 'checked': return '运行结果已记录'
     case 'needs_review': return '待确认'
-    default: return outcome
+    default: return '结果未知'
   }
 }
 function accessReasonLabel(reason: string): string {
@@ -258,7 +272,7 @@ function accessReasonLabel(reason: string): string {
     case 'cancelled': return '运行取消'
     case 'run_finished': return '运行结束'
     case 'interrupted': return '运行中断'
-    default: return reason
+    default: return '未知原因'
   }
 }
 function accessTime(value: string): string {
@@ -286,6 +300,7 @@ function validationLabel(status: string): string {
 .run-header > div { display: flex; flex-direction: column; min-width: 0; }
 .run-id { color: var(--w-color-text-3); font-family: var(--w-font-mono); font-size: var(--w-font-size-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .run-error, .run-failure { margin: var(--w-space-2) 0; padding: var(--w-space-2); border-radius: var(--w-radius-sm); background: var(--w-color-surface-2); color: var(--w-color-danger-text); font-size: var(--w-font-size-sm); }
+.run-stop-note { margin: var(--w-space-2) 0; padding: var(--w-space-2); border-radius: var(--w-radius-sm); background: var(--w-color-surface-2); color: var(--w-color-text-2); font-size: var(--w-font-size-sm); }
 .run-state, .run-empty { color: var(--w-color-text-3); font-size: var(--w-font-size-sm); }
 .run-meta { display: flex; flex-wrap: wrap; gap: var(--w-space-1) var(--w-space-3); margin-top: var(--w-space-2); color: var(--w-color-text-3); font-size: var(--w-font-size-sm); }
 .run-link { padding: 0; border: 0; background: transparent; color: var(--w-color-link); font: inherit; cursor: pointer; }

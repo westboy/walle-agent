@@ -3,6 +3,7 @@ import { createPinia, disposePinia, setActivePinia, type Pinia } from 'pinia'
 import { ChatService, type SendResult, type StreamEvent } from '@/api'
 import { useConversationStore } from './conversation'
 import { useFullAccessStore } from './fullAccess'
+import { useMessageOutputsStore } from './messageOutputs'
 
 const runtime = vi.hoisted(() => ({
   listener: undefined as ((event: unknown) => void) | undefined,
@@ -18,7 +19,12 @@ vi.mock('@/api', () => ({
     ListMessages: vi.fn(),
     IsGenerating: vi.fn(),
   },
-  CompareService: {},
+  CompareService: {
+    StartComparison: vi.fn(),
+    RunComparison: vi.fn(),
+    CancelComparison: vi.fn(),
+    AdoptComparison: vi.fn(),
+  },
   ConfigService: {},
   Dialogs: {},
   Events: { On: runtime.on },
@@ -112,6 +118,23 @@ describe('conversation context compression status', () => {
     expect(store.contextCompressing.m).toBe(true)
   })
 
+  it('routes file change events into the message outputs store', () => {
+    vi.useFakeTimers()
+    vi.stubGlobal('window', { setTimeout, clearTimeout })
+    const store = useConversationStore()
+    store.activeId = 'c'
+    store.streaming.m = { buffer: '', status: 'streaming', lastSeq: 0 }
+    store.startListening()
+
+    emit(event('run_file_changed', 1, {
+      path: 'src/a.ts', source: 'file_write', state: 'added', added: 1, removed: 0, recorded: true,
+      batchId: 'batch-1', callId: 'call-1',
+    }))
+
+    const entry = useMessageOutputsStore().entries['c:m']
+    expect(entry?.liveFiles['file_write:src/a.ts']).toMatchObject({ added: 1, removed: 0, recorded: true })
+  })
+
   it('reuses the active full-access session for task continuation', async () => {
     useFullAccessStore().sessions = [{
       id: 'session-1', conversationId: 'c', firstRunId: 'run-1', state: 'active', confirmedAt: '2026-12-22T10:00:00Z', revision: 1,
@@ -164,5 +187,85 @@ describe('conversation context compression status', () => {
     expect(ChatService.SendWithFullAccessSession).not.toHaveBeenCalled()
     expect(ChatService.ContinueTask).toHaveBeenCalledOnce()
     expect(result?.runId).toBe('r-normal')
+  })
+})
+
+describe('噪音与错误展示治理', () => {
+  let pinia: Pinia
+
+  beforeEach(() => {
+    pinia = createPinia()
+    setActivePinia(pinia)
+    vi.clearAllMocks()
+    vi.stubGlobal('window', { setTimeout, clearTimeout })
+    runtime.on.mockImplementation((_name: string, listener: (event: unknown) => void) => {
+      runtime.listener = listener
+      return vi.fn()
+    })
+    vi.mocked(ChatService.ListMessages).mockResolvedValue([])
+    vi.mocked(ChatService.IsGenerating).mockResolvedValue(true)
+  })
+
+  afterEach(() => {
+    vi.clearAllTimers()
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+    disposePinia(pinia)
+  })
+
+  it('subagent_end 按后端 status 标记失败并透传 failureCode，不再一律视为已完成', () => {
+    const store = useConversationStore()
+    store.activeId = 'c'
+    store.startListening()
+
+    emit(event('subagent_start', 1, { childRunId: 'child-1', childConversationId: 'cc-1', brief: '检索' }))
+    expect(store.subagents.m[0].status).toBe('running')
+
+    emit(event('subagent_end', 2, { childRunId: 'child-1', status: 'failed', failureCode: 'provider_timeout', summary: '子任务未完成：等待模型回复超时，请重试。' }))
+    expect(store.subagents.m[0].status).toBe('failed')
+    expect(store.subagents.m[0].failureCode).toBe('provider_timeout')
+    expect(store.subagents.m[0].summary).toContain('子任务未完成')
+  })
+
+  it('对比槽流式错误优先按 failureCode 给中文，未知英文原文回退固定中文', async () => {
+    const store = useConversationStore()
+    store.activeId = 'c'
+    store.startListening()
+    const slots = [
+      { modelRef: 'p::a', modelName: 'A', conversationId: 'cmp-a', assistantMessageId: 'ma', runId: 'ra', status: 'pending', answer: '', error: '', durationMs: 0, inputTokens: 0, outputTokens: 0 },
+      { modelRef: 'p::b', modelName: 'B', conversationId: 'cmp-b', assistantMessageId: 'mb', runId: 'rb', status: 'pending', answer: '', error: '', durationMs: 0, inputTokens: 0, outputTokens: 0 },
+    ]
+    const { CompareService } = await import('@/api')
+    vi.mocked(CompareService.StartComparison).mockResolvedValue({ groupId: 'g1', slots } as any)
+    vi.mocked(CompareService.RunComparison).mockReturnValue(
+      Object.assign(new Promise(() => {}), { cancel: () => {}, cancelOn: () => {} }) as unknown as ReturnType<typeof CompareService.RunComparison>,
+    )
+
+    void store.sendCompare('对比测试', ['p::a', 'p::b'], 'standard')
+    await Promise.resolve()
+    await Promise.resolve()
+    await Promise.resolve()
+
+    emit({ ...event('error', 1, { failureCode: 'provider_tls', message: 'x509: certificate signed by unknown authority' }), conversationId: 'cmp-a' })
+    emit({ ...event('error', 1, { message: 'dial tcp 10.0.0.1:443: connectex: An attempt failed' }), conversationId: 'cmp-b' })
+
+    expect(store.compareSlots[0].error).toBe('模型接口证书校验失败，请检查证书配置或系统时间。')
+    expect(store.compareSlots[1].error).toBe('该模型调用未能完成，请检查模型配置或网络后重试。')
+    expect(store.error).toBe('')
+  })
+
+  it('终态后的后台消息重载失败不写入常驻错误横幅', async () => {
+    vi.mocked(ChatService.ListMessages).mockRejectedValue(new Error('sql: database is locked'))
+    const store = useConversationStore()
+    store.activeId = 'c'
+    store.messages.c = [{ id: 'm', role: 'assistant', runId: 'r', createdAt: '', status: 'streaming', parts: [] }] as any
+    store.streaming.m = { buffer: '', status: 'streaming', lastSeq: 0 }
+    store.startListening()
+
+    emit(event('done', 1, { status: 'done' }))
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(store.error).toBe('')
   })
 })

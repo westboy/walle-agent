@@ -18,15 +18,21 @@
         </dl>
       </header>
 
-      <p v-if="loadError" class="detail-error" role="alert">
-        {{ loadError }}
-        <n-button size="tiny" quaternary @click="load">重试</n-button>
-      </p>
+      <div v-if="loadFailed" class="detail-error" role="alert">
+        <div class="detail-error-row">
+          <span>子任务执行记录加载失败，请重试。</span>
+          <n-button size="tiny" quaternary @click="load">重试</n-button>
+        </div>
+        <details v-if="loadError" class="detail-error-raw">
+          <summary>技术详情</summary>
+          <p>{{ loadError }}</p>
+        </details>
+      </div>
       <div class="detail-scroll">
-        <section v-if="output || selected.subagent.summary" class="detail-section" aria-label="执行结果">
+        <section v-if="output || cleanedSummary" class="detail-section" aria-label="执行结果">
           <h4>执行结果</h4>
           <MarkdownContent v-if="output" :source="output" class="detail-output" />
-          <p v-else class="detail-summary">{{ selected.subagent.summary }}</p>
+          <p v-else class="detail-summary">{{ cleanedSummary }}</p>
         </section>
         <p v-else-if="loading" class="detail-state">正在读取子任务记录…</p>
 
@@ -54,7 +60,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { ChatService, type MessageDTO } from '@/api'
-import { subagentMessageProjection } from '@/composables/taskOverview'
+import { cleanSubagentDisplaySummary, subagentMessageProjection } from '@/composables/taskOverview'
 import { useConversationStore } from '@/stores/conversation'
 import ExecutionTimeline from './ExecutionTimeline.vue'
 import MarkdownContent from './MarkdownContent.vue'
@@ -67,6 +73,7 @@ const show = computed({
 })
 const messages = ref<MessageDTO[]>([])
 const loading = ref(false)
+const loadFailed = ref(false)
 const loadError = ref('')
 let requestId = 0
 let pollTimer: number | undefined
@@ -74,16 +81,17 @@ let pollTimer: number | undefined
 const childRunId = computed(() => selected.value?.subagent.childRunId ?? '')
 const projection = computed(() => subagentMessageProjection(messages.value, childRunId.value))
 const output = computed(() => projection.value.output)
+const cleanedSummary = computed(() => selected.value?.subagent.summary ? cleanSubagentDisplaySummary(selected.value.subagent.summary) : '')
 const running = computed(() => selected.value?.subagent.status === 'running' || projection.value.message?.status === 'streaming')
 const statusLabel = computed(() => {
   if (running.value) return '运行中'
-  if (projection.value.message?.status === 'error') return '执行失败'
+  if (selected.value?.subagent.status === 'failed' || projection.value.message?.status === 'error') return '未完成'
   if (projection.value.message?.status === 'cancelled') return '已取消'
   return selected.value?.subagent.status === 'done' ? '已完成' : '运行中'
 })
 const statusTone = computed(() => {
   if (running.value) return 'running'
-  if (projection.value.message?.status === 'error') return 'error'
+  if (selected.value?.subagent.status === 'failed' || projection.value.message?.status === 'error') return 'failed'
   if (projection.value.message?.status === 'cancelled') return 'cancelled'
   return 'done'
 })
@@ -99,6 +107,7 @@ async function load(): Promise<void> {
   const runId = detail?.subagent.childRunId ?? ''
   const conversationId = detail?.subagent.childConversationId ?? ''
   const request = ++requestId
+  loadFailed.value = false
   loadError.value = ''
   if (!detail || !runId || !conversationId) return
   if (!messages.value.length) loading.value = true
@@ -108,7 +117,8 @@ async function load(): Promise<void> {
     messages.value = data
   } catch (cause: unknown) {
     if (request === requestId && childRunId.value === runId) {
-      loadError.value = cause instanceof Error ? cause.message : String(cause)
+      loadFailed.value = true
+      loadError.value = cause instanceof Error ? cause.message : String(cause ?? '')
     }
   } finally {
     if (request === requestId) loading.value = false
@@ -123,6 +133,7 @@ watch([show, childRunId], ([open]) => {
   ++requestId
   clearPoll()
   messages.value = []
+  loadFailed.value = false
   loadError.value = ''
   loading.value = false
   if (open && childRunId.value) void load()
@@ -149,11 +160,15 @@ onBeforeUnmount(() => {
 .detail-status { flex-shrink: 0; padding: 2px var(--w-space-2); border-radius: var(--w-radius-sm); background: var(--w-color-surface-2); color: var(--w-color-text-2); font-size: var(--w-font-size-xs); }
 .detail-status.running { color: var(--w-color-info-text); }
 .detail-status.done { color: var(--w-color-success-text); }
-.detail-status.error { color: var(--w-color-danger-text); }
+.detail-status.failed { color: var(--w-color-warning-text); }
 .detail-meta { display: flex; align-items: baseline; gap: var(--w-space-2); min-width: 0; margin: 0; font-size: var(--w-font-size-xs); }
 .detail-meta dt { flex-shrink: 0; color: var(--w-color-text-3); }
 .detail-meta dd { min-width: 0; margin: 0; overflow: hidden; color: var(--w-color-text-2); font-family: var(--w-font-mono); text-overflow: ellipsis; white-space: nowrap; }
-.detail-error { display: flex; align-items: center; justify-content: space-between; gap: var(--w-space-2); margin: var(--w-space-2) 0 0; color: var(--w-color-danger-text); font-size: var(--w-font-size-sm); }
+.detail-error { display: flex; flex-direction: column; gap: var(--w-space-1); margin: var(--w-space-2) 0 0; color: var(--w-color-danger-text); font-size: var(--w-font-size-sm); }
+.detail-error-row { display: flex; align-items: center; justify-content: space-between; gap: var(--w-space-2); }
+.detail-error-raw { color: var(--w-color-text-3); font-size: var(--w-font-size-xs); }
+.detail-error-raw summary { cursor: pointer; }
+.detail-error-raw p { margin: var(--w-space-1) 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .detail-scroll { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
 .detail-section { padding-top: var(--w-space-4); }
 .detail-section h4 { margin: 0 0 var(--w-space-2); color: var(--w-color-text-2); font-size: var(--w-font-size-sm); font-weight: 500; }

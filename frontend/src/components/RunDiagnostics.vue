@@ -28,6 +28,11 @@ const code = computed(() => taskFailureDescription(props.failureCode ?? '') ? pr
 const shortID = computed(() => props.runId.length <= 22 ? props.runId : props.runId.slice(0, 12) + '…' + props.runId.slice(-8))
 const phase = ref('')
 const labels = new Map([
+  ['model.open', '模型准备'], ['tools.prepare', '工具准备'], ['agent.prepare', '智能体准备'],
+  ['agent.snapshot', '执行快照'], ['agent.run', '智能体执行'], ['adk.event', '智能体执行'],
+  ['task.resume', '任务恢复'], ['task.segment', '任务推进'], ['history.load', '会话历史'],
+  ['plan.check', '计划模式检查'], ['usage.commit', '用量记录'], ['message.flush', '消息保存'],
+  ['prepare', '启动准备'],
   ['run_error', '智能体执行'], ['provider_error', '模型准备'], ['agent_error', '智能体准备'],
   ['tools_error', '工具准备'], ['history_error', '会话历史'], ['task_context', '任务恢复'],
   ['persistence_error', '保存记录'], ['usage_persistence', '用量记录'], ['conversation_progress', '执行进度'],

@@ -1,6 +1,7 @@
 # 会话任务中断降噪与无进展熔断修复开发方案（最小状态变更版）
 
 > 状态：已实施（阶段 1–3 规则、后端与前端代码及自动测试已于 2026-12-25 落盘工作区并通过全量自动校验；待用户手动原生 EXE 验收，本方案已替代原“双轨熔断 / 执行前拦截 / NoticeID”版本）
+> 2026-12-25 交叉引用注记：无工作项 `oldText` 局部重放准入与自动结算、外部格式化漂移 rebase 处理及写后 `file_read` 交付核验口径已由 [外部格式化漂移与写冲突误阻断修复方案](write-conflict-drift-fix-plan.md) 修订（同步契约 §5.7 第 155、158 行及写后读取核验条目）；本文其余熔断、降噪与历史实证记录保留不变。
 > 首次编写：2026-12-24；最小方案重写：2026-12-25；规则落盘与审计同步：2026-12-25
 > 适用基线：当前 walle 工作区（含未提交的系统托盘改动、未提交的前端 `inspect_failure` 降噪改动；行号引用以审计时工作区为准，实施时以符号名为准）
 > 规则依据：[工程契约 §4](../.rule/engineering-contract.md#4-错误处理契约)、[§5.7](../.rule/engineering-contract.md#57-会话任务单-run-推进与失败归属must)、[§5.8](../.rule/engineering-contract.md#58-对话进度与工具批次must)、[§6](../.rule/engineering-contract.md#6-事件契约前后端宪法)、[§8](../.rule/engineering-contract.md#8-测试契约)、[§9](../.rule/engineering-contract.md#9-静态检查与完成标准)、[§10](../.rule/engineering-contract.md#10-安全红线契约)、[§11](../.rule/engineering-contract.md#11-git-代码提交规范契约)
@@ -125,7 +126,7 @@ Run 2：模型换成命令 B，成功 17 次，甚至完成工作项并调用 Ta
 | I2 | 硬阻塞（未收尾 pending、`review_required` 的 unknown、`review_required` 且未做 `no_retry_required` 的 `verified_not_applied`）优先级最高：返回 `CircuitBreaker == ""`、`DispatchBlocked == true`、`Settled == false`、`AllowSupplement == false`、`RecoveryKind == "review_operations"`、`ReasonCode == "operation_unknown"`。 |
 | I3 | 写冲突无当前熔断时保持现状：`Settled == false`、`DispatchBlocked == false`（不单独停止 Run 其他工作）、`Blocker != ""`；UI 投影 `review_operations` 且 `allowedActions` 含 `review`，逐项操作显示裁决按钮。写冲突与当前熔断同时存在时，UI 也不得把写冲突藏进紧凑条。 |
 | I4 | 未消费 `retry_authorized` 的既有字段语义不变：`Settled=false`、`Blocker != ""`、`DispatchBlocked=false`；不得顺手把它并入 `DispatchBlocked` 而禁止自动/手动推进。 |
-| I5 | 普通已知失败（`shell_exec` / `document_render` 的 `failed`）维持 `HasKnownFailures=true`、`Settled=true`、`Blocker=""`（无其他阻塞时）；非冲突 `file_write` 写前拒绝维持现有 `hasWriteRejection` / `verify_write` 逻辑。历史已知失败不单独阻塞完成。 |
+| I5 | 普通已知失败（`shell_exec` / `document_render` 的 `failed`）维持 `HasKnownFailures=true`、`Settled=true`、`Blocker=""`（无其他阻塞时）；非冲突 `file_write` 写前拒绝保留 `IsUnsettledWriteRejection`/`hasWriteRejection` 审计与展示元数据（不投影 `verify_write`、不生成逐条路径裁决卡）。历史已知失败不单独阻塞完成。 |
 | I6 | **未解除的当前熔断仍然阻止 `TaskComplete` 和终态自动完成。** 不通过调整 `DecideTaskTerminal` 分支顺序绕过它；只允许“已被进展/结算解除”或“不属于当前 `latest_run_id`”的熔断不参与阻止。 |
 | I7 | 所有生产政策入口的 `CurrentRunID` 一律取自**同一事务内读取的 `task.LatestRunID`**，不得由调用方传入任意 `runID` 或留空。唯一特殊窗口是 `prepareTaskContinuation` 在 `claimConversationTask` **之前**检查来源任务（此时 `task.LatestRunID` 就是来源 Run）。 |
 | I8 | 熔断纯函数只依赖**追加式事实**（Attempt、Resolution、ItemRevision）做计数与顺序判断，不依赖 `operation.status`、`operation.superseded`、`operation.accepted_failure`、`operation.evidence_stale` 等可变当前行标志来回溯改写历史事件；`OperationKey` / `ToolName` 仅在确认行复用不变量后读取。 |

@@ -92,7 +92,7 @@ func TestEmbeddingClientUnauthorizedNoRetry(t *testing.T) {
 
 	c := NewEmbeddingClient(srv.URL, "bad", "m")
 	_, err := c.EmbedStrings(context.Background(), []string{"x"})
-	if err == nil || !strings.Contains(err.Error(), "API Key") {
+	if err == nil || !strings.Contains(err.Error(), "无法验证 API 密钥") {
 		t.Fatalf("expected classified 401 error, got %v", err)
 	}
 	if attempts != 1 {

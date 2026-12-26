@@ -31,6 +31,9 @@ type TaskFileEvidence struct {
 	Path            string
 	SHA256          string
 	ConfirmedTarget bool
+	// ReadVerified 表示该交付指纹是在最后一次写入之后经 file_read 观察并与磁盘核实所得，
+	// 仅由服务端 captureDelivery 写入并持久化在 files JSON 中，模型参数无法指定。
+	ReadVerified bool
 }
 
 // TaskCompletionInput is the explicit completion candidate produced inside an admitted Run.
@@ -215,7 +218,7 @@ func validateCompletionFiles(ctx context.Context, tx *sql.Tx, task *Conversation
 			continue
 		}
 		if !ok || proof.Path != path || proof.ResultRevision != op.ResultRevision ||
-			(!op.EvidenceStale && receipt.SHA256 != "" && receipt.SHA256 != proof.SHA256) {
+			(!op.EvidenceStale && receipt.SHA256 != "" && receipt.SHA256 != proof.SHA256 && !proof.ReadVerified) {
 			return ErrTaskConflict
 		}
 		matched++

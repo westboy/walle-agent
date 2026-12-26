@@ -22,18 +22,39 @@
               :subagent="item.event.subagent"
               :conversation-id="conversationId"
             />
-            <ProgressToolGroup
-              v-else
-              :rows="item.run.rows"
-              :conversation-id="conversationId"
-              :run-id="runId"
-              :message-id="messageId"
-              :needs-review="needsReview"
-              :expanded="expanded"
-              :tool-calls="toolCalls"
-              :tool-call-indexes="toolCallIndexes"
-              :allow-live-details="allowLiveDetails"
-            />
+            <template v-else>
+              <ProgressToolGroup
+                v-if="toolRows(item).length"
+                :rows="toolRows(item)"
+                :conversation-id="conversationId"
+                :run-id="runId"
+                :message-id="messageId"
+                :needs-review="needsReview"
+                :expanded="expanded"
+                :tool-calls="toolCalls"
+                :tool-call-indexes="toolCallIndexes"
+                :allow-live-details="allowLiveDetails"
+              />
+              <FileChangeGroup
+                v-if="changesForItem(item).length > 1"
+                :files="changesForItem(item)"
+                :conversation-id="conversationId"
+                :run-id="runId"
+                :running="status === 'streaming'"
+                @undo="path => emit('undo', path)"
+              />
+              <template v-else>
+                <FileChangeCard
+                  v-for="change in changesForItem(item)"
+                  :key="change.source + ':' + change.relativePath"
+                  :conversation-id="conversationId"
+                  :run-id="runId"
+                  :file="change"
+                  :running="status === 'streaming'"
+                  @undo="path => emit('undo', path)"
+                />
+              </template>
+            </template>
           </template>
         </template>
       </MessageExecutionBlock>
@@ -56,10 +77,18 @@ import {
   type ExecutionLayoutBlock,
   type LayoutBlock,
 } from '@/composables/messageProgressLayout'
-import { countUniqueProgressCalls, progressExecutionSummary, uniqueProgressCalls } from '@/composables/progressTools'
+import {
+  countUniqueProgressCalls,
+  progressExecutionSummary,
+  uniqueProgressCalls,
+  type ProgressCallRow,
+} from '@/composables/progressTools'
+import { fileChangeKey, type FileChangeSummary } from '@/composables/messageOutputs'
 import { useConfigStore } from '@/stores/config'
 import type { SubagentState, ToolCallState } from '@/stores/conversation'
 import MessageExecutionBlock from './MessageExecutionBlock.vue'
+import FileChangeCard from './FileChangeCard.vue'
+import FileChangeGroup from './FileChangeGroup.vue'
 import ProgressText from './ProgressText.vue'
 import ProgressToolGroup from './ProgressToolGroup.vue'
 import SubagentDisclosure from './SubagentDisclosure.vue'
@@ -79,8 +108,10 @@ const props = defineProps<{
   runningTitle?: string
   toolCalls?: ToolCallState[]
   allowLiveDetails?: boolean
+  fileChanges?: FileChangeSummary[]
 }>()
 const configStore = useConfigStore()
+const emit = defineEmits<{ (e: 'undo', path: string): void }>()
 const expandedOverrides = ref<Record<string, boolean>>({})
 
 function isBlockExpanded(block: ExecutionLayoutBlock): boolean {
@@ -115,6 +146,56 @@ const displayItems = computed(() => {
   }
   return items
 })
+
+const changesByItem = computed(() => {
+  const result = new Map<string, FileChangeSummary[]>()
+  const placed = new Set<string>()
+  for (const block of layout.value) {
+    if (block.kind !== 'execution') continue
+    for (const item of displayItems.value.get(block.id) ?? []) {
+      if (item.kind !== 'calls') continue
+      const matches = (props.fileChanges ?? []).filter(change => {
+        const key = fileChangeKey(change)
+        if (placed.has(key)) return false
+        const callKeys = changeCallKeys(change)
+        return item.run.rows.some(row => callKeys.has(`${row.batchId}:${row.call.id}`))
+      })
+      if (!matches.length) continue
+      result.set(item.id, matches)
+      for (const change of matches) placed.add(fileChangeKey(change))
+    }
+  }
+  return result
+})
+
+function changeCallKeys(change: FileChangeSummary): Set<string> {
+  const refs = change.callRefs?.length
+    ? change.callRefs
+    : change.batchId && change.callId ? [{ batchId: change.batchId, callId: change.callId }] : []
+  return new Set(refs.map(ref => `${ref.batchId}:${ref.callId}`))
+}
+
+// 同一路径的重复写入只保留一张累计变更卡；对应工具行在全球范围去重，避免跨批次重复。
+const coveredCallKeys = computed(() => {
+  const keys = new Set<string>()
+  for (const changes of changesByItem.value.values()) {
+    for (const change of changes) {
+      for (const key of changeCallKeys(change)) keys.add(key)
+    }
+  }
+  return keys
+})
+
+function changesForItem(item: ExecutionDisplayItem): FileChangeSummary[] {
+  return item.kind === 'calls' ? changesByItem.value.get(item.id) ?? [] : []
+}
+
+function toolRows(item: ExecutionDisplayItem): ProgressCallRow[] {
+  if (item.kind !== 'calls') return []
+  const covered = coveredCallKeys.value
+  if (!covered.size) return item.run.rows
+  return item.run.rows.filter(row => !covered.has(`${row.batchId}:${row.call.id}`))
+}
 
 // 执行块内容修订随数据变化：展开区据此跟随最新步骤，用户点开详情不会触发滚动。
 const blockRevisions = computed(() => {

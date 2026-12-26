@@ -42,7 +42,7 @@
             <button type="button" class="subagent-brief" :title="subagent.brief" @click="openDetails(subagent)">
               {{ subagent.brief || '子任务' }}
             </button>
-            <span class="subagent-state" :class="subagent.status">{{ subagent.status === 'done' ? '已完成' : '运行中' }}</span>
+            <span class="subagent-state" :class="subagent.status">{{ subagentStatusLabel(subagent.status) }}</span>
             <button type="button" class="subagent-detail-button" :aria-label="`查看子任务详情：${subagent.brief || '子任务'}`" @click="openDetails(subagent)">详情</button>
           </li>
         </ul>
@@ -58,7 +58,7 @@ import { RunResultService } from '@/api'
 import { useConversationTasksStore } from '@/stores/conversationTasks'
 import { useConversationStore, type SubagentState } from '@/stores/conversation'
 import { currentConversationTask } from '@/composables/taskPresentation'
-import { taskOverviewCount, taskOverviewCurrentActivity, taskOverviewElapsedLabel, taskOverviewRunId, taskOverviewSubagents, taskOverviewSubagentsFromEvents } from '@/composables/taskOverview'
+import { taskOverviewCount, taskOverviewCurrentActivity, taskOverviewElapsedLabel, taskOverviewRunId, taskOverviewSubagents, taskOverviewSubagentsFromEvents, subagentStatusLabel } from '@/composables/taskOverview'
 import { isMeasured } from '@/composables/observabilityFormat'
 import Icon from './Icon.vue'
 import TaskStatusBadge from './TaskStatusBadge.vue'
@@ -182,4 +182,5 @@ function reload(): void {
 .subagent-state { flex-shrink: 0; color: var(--w-color-text-3); font-size: var(--w-font-size-xs); }
 .subagent-state.running { color: var(--w-color-info-text); }
 .subagent-state.done { color: var(--w-color-success-text); }
+.subagent-state.failed { color: var(--w-color-warning-text); }
 </style>

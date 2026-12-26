@@ -3,7 +3,7 @@ import { renderToString } from 'vue/server-renderer'
 import { describe, expect, it, vi } from 'vitest'
 import TaskOverview from './TaskOverview.vue'
 
-const state = vi.hoisted(() => ({ status: 'running', kind: 'active', elapsedMs: 29000 as number | undefined, openSubagentDetail: vi.fn() }))
+const state = vi.hoisted(() => ({ status: 'running', kind: 'active', elapsedMs: 29000 as number | undefined, openSubagentDetail: vi.fn(), subagentStatus: 'done' }))
 
 vi.mock('@/api', () => ({
   RunResultService: { GetRunEvents: vi.fn().mockResolvedValue([]) },
@@ -19,7 +19,7 @@ vi.mock('@/stores/conversationTasks', () => ({
 vi.mock('@/stores/conversation', () => ({
   useConversationStore: () => ({
     messages: { c: [{ id: 'm', role: 'assistant', runId: 'run' }] },
-    subagents: { m: [{ childRunId: 'child-1', childConversationId: 'child-conversation', brief: '核对子任务', status: 'done' }] },
+    subagents: { m: [{ childRunId: 'child-1', childConversationId: 'child-conversation', brief: '核对子任务', get status() { return state.subagentStatus } }] },
     openSubagentDetail: state.openSubagentDetail,
     getRunMetrics: () => ({ running: state.kind === 'active', elapsedMs: state.elapsedMs }),
   }),
@@ -42,6 +42,20 @@ describe('任务概览标题栏', () => {
     expect(html).toContain('核对子任务')
     expect(html).toContain('查看子任务详情：核对子任务')
     expect(html).toContain('详情')
+  })
+
+  it('失败的子智能体显示「未完成」和 failed 类而非绿色已完成', async () => {
+    state.subagentStatus = 'failed'
+    try {
+      const app = createSSRApp(TaskOverview, { conversationId: 'c' })
+      app.component('NButton', () => null)
+      const html = await renderToString(app)
+      expect(html).toContain('未完成')
+      expect(html).toMatch(/class="[^"]*subagent-state[^"]*failed[^"]*"|class="[^"]*failed[^"]*subagent-state[^"]*"/)
+      expect(html).not.toMatch(/class="[^"]*subagent-state[^"]*done/)
+    } finally {
+      state.subagentStatus = 'done'
+    }
   })
 
   it('运行状态与计时分开朗读，计时变化不触发状态播报', async () => {

@@ -16,10 +16,11 @@ const { openTaskSource } = useTaskSource()
 watch(() => conversations.notifications.length, () => {
   for (const item of conversations.notifications.splice(0)) {
     const { title, body, taskId, conversationId, runId } = item
-    const notice = notifications.info({
+    const failed = title.includes('失败')
+    const options = {
       title,
       content: body,
-      duration: 8000,
+      duration: failed ? 8000 : 6000,
       keepAliveOnHover: true,
       action: conversationId || taskId ? () => h(NButton, {
         size: 'tiny',
@@ -32,7 +33,12 @@ watch(() => conversations.notifications.length, () => {
           }
         },
       }, { default: () => conversationId ? '查看来源' : '查看任务' }) : undefined,
-    })
+    }
+    const notice = failed
+      ? notifications.warning(options)
+      : title.includes('完成')
+        ? notifications.success(options)
+        : notifications.info(options)
   }
 }, { immediate: true })
 </script>

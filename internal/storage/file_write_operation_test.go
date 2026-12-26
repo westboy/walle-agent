@@ -361,8 +361,8 @@ func TestWriteConflictAllowsManagedRebaseButBlocksOverwrite(t *testing.T) {
 	rebase.OperationKey = "rebase-a"
 	rebase.KeyVersion = 2
 	replacement, err := f.items.BeginOperation(ctx, rebase)
-	if err != nil || !replacement.AutomaticRebase || replacement.RetryVersion != "" {
-		t.Fatalf("managed rebase was not admitted: %+v, %v", replacement, err)
+	if err != nil || replacement.WriteConflict || replacement.RetryVersion != "" {
+		t.Fatalf("managed rebase was not admitted without conflict flag: %+v, %v", replacement, err)
 	}
 	if err := f.items.FinishOperation(ctx, FinishTaskOperationInput{
 		ConversationID: f.conv.ID, RunID: run.Run.ID, OperationID: replacement.ID, AttemptID: replacement.AttemptID,
@@ -372,7 +372,7 @@ func TestWriteConflictAllowsManagedRebaseButBlocksOverwrite(t *testing.T) {
 	}
 }
 
-func TestUnverifiedWriteConflictCannotRebase(t *testing.T) {
+func TestUnverifiedWriteConflictLocalReplayAdmittedByJournal(t *testing.T) {
 	ctx := t.Context()
 	f := newTaskRepositoryFixture(t)
 	run := prepareTaskTestRun(t, f, f.input("版本不明写冲突"))
@@ -395,14 +395,20 @@ func TestUnverifiedWriteConflictCannotRebase(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	// 登记层不再按 work_item_id 或旧冲突版本猜局部重放可行性，放行给 file_write 按当前磁盘可读性与唯一匹配自证。
+	overwrite, err := f.items.BeginOperation(ctx, input)
+	if err != nil || !overwrite.WriteConflict {
+		t.Fatalf("full overwrite on unresolved conflict must keep conflict guard: %+v, %v", overwrite, err)
+	}
 	input.OperationKey = "rebase-a"
 	input.KeyVersion = 2
-	if _, err := f.items.BeginOperation(ctx, input); !errors.Is(err, ErrTaskWriteConflict) {
-		t.Fatalf("unverified conflict allowed rebase: %v", err)
+	replacement, err := f.items.BeginOperation(ctx, input)
+	if err != nil || replacement.WriteConflict {
+		t.Fatalf("local replay admission = %+v, err = %v", replacement, err)
 	}
 }
 
-func TestWriteConflictRebaseRequiresMatchingWorkItem(t *testing.T) {
+func TestWriteConflictRebaseWithoutWorkItemIsAdmitted(t *testing.T) {
 	ctx := t.Context()
 	f := newTaskRepositoryFixture(t)
 	run := prepareTaskTestRun(t, f, f.input("无工作项写冲突"))
@@ -422,7 +428,117 @@ func TestWriteConflictRebaseRequiresMatchingWorkItem(t *testing.T) {
 	}
 	input.OperationKey = "rebase-a"
 	input.KeyVersion = 2
-	if _, err := f.items.BeginOperation(ctx, input); !errors.Is(err, ErrTaskWriteConflict) {
-		t.Fatalf("rebase without work item error = %v", err)
+	replacement, err := f.items.BeginOperation(ctx, input)
+	if err != nil || replacement.WriteConflict || replacement.WorkItemID != "" {
+		t.Fatalf("rebase without work item must be admitted: %+v, err = %v", replacement, err)
+	}
+}
+
+func TestBeginOperationConflictGuardKeepsNonFileWriteAndMissingTargetRejected(t *testing.T) {
+	ctx := t.Context()
+	f := newTaskRepositoryFixture(t)
+	run := prepareTaskTestRun(t, f, f.input("非局部重放冲突守卫"))
+	base := TaskOperationInput{
+		ConversationID: f.conv.ID, RunID: run.Run.ID, OperationKey: "write-a",
+		ToolName: "file_write", ToolIdentity: "builtin:file_write", Scope: f.conv.WorkspacePath, TargetPath: "a.txt",
+	}
+	conflict, err := f.items.BeginOperation(ctx, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.items.FinishOperation(ctx, FinishTaskOperationInput{
+		ConversationID: f.conv.ID, RunID: run.Run.ID, OperationID: conflict.ID, AttemptID: conflict.AttemptID,
+		Status: TaskOperationFailed, Evidence: "写冲突", NotStarted: true, TargetPath: "a.txt", ConflictVersion: strings.Repeat("a", 64),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// 同 operation_key 但缺少安全相对路径的 file_write 仍不得绕过未决冲突守卫（覆盖分支 2 的无路径拒绝）。
+	noTarget := base
+	noTarget.TargetPath = ""
+	if _, err := f.items.BeginOperation(ctx, noTarget); !errors.Is(err, ErrTaskWriteConflict) {
+		t.Fatalf("empty target on unresolved conflict error = %v, want ErrTaskWriteConflict", err)
+	}
+}
+
+func TestValidateCompletionFilesReadVerifiedScope(t *testing.T) {
+	ctx := t.Context()
+	f := newTaskRepositoryFixture(t)
+	run := prepareTaskTestRun(t, f, f.input("写后读取交付防伪核验"))
+	var taskID string
+	writeOnce := func(key, receiptSHA string) string {
+		t.Helper()
+		op, err := f.items.BeginOperation(ctx, TaskOperationInput{
+			ConversationID: f.conv.ID, RunID: run.Run.ID, OperationKey: key, KeyVersion: 2,
+			ToolName: "file_write", ToolIdentity: "builtin:file_write", Scope: f.conv.WorkspacePath, TargetPath: "a.txt",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := f.items.FinishOperation(ctx, FinishTaskOperationInput{
+			ConversationID: f.conv.ID, RunID: run.Run.ID, OperationID: op.ID, AttemptID: op.AttemptID,
+			Status: TaskOperationSucceeded, Evidence: `{"path":"a.txt","sha256":"` + receiptSHA + `"}`, TargetPath: "a.txt",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		taskID = op.TaskID
+		return op.ID
+	}
+	firstID := writeOnce("write-1", strings.Repeat("c", 64))
+	secondID := writeOnce("write-2", strings.Repeat("d", 64))
+
+	tx, err := f.db.SQL.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	ops, err := listTaskOperations(ctx, tx, f.conv.ID, taskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	latest := LatestTaskWrites(ops)
+	current, ok := latest["a.txt"]
+	if !ok || current.ID != secondID {
+		t.Fatalf("latest write = %+v, want %s", current, secondID)
+	}
+	task := &ConversationTask{ID: taskID, ConversationID: f.conv.ID}
+	readSHA := strings.Repeat("e", 64)
+	baseProof := TaskFileEvidence{
+		OperationID: current.ID, ResultRevision: current.ResultRevision, Path: "a.txt", SHA256: readSHA, ReadVerified: true,
+	}
+
+	// 正例：服务端核验过写后读取指纹时，允许 SHA256 与旧写入回执不同。
+	if err := validateCompletionFiles(ctx, tx, task, map[string]TaskFileEvidence{current.ID: baseProof}); err != nil {
+		t.Fatalf("valid read-verified proof rejected: %v", err)
+	}
+
+	// 变体 1：ResultRevision 被篡改。
+	badRev := baseProof
+	badRev.ResultRevision++
+	// 变体 2：Path 与最新写入路径不一致。
+	badPath := baseProof
+	badPath.Path = "b.txt"
+	// 变体 3：OperationID 指向同路径较早的写入而非最新写入。
+	firstOp := ops[0]
+	for _, candidate := range ops {
+		if candidate.ID == firstID {
+			firstOp = candidate
+		}
+	}
+	staleOpProof := TaskFileEvidence{
+		OperationID: firstOp.ID, ResultRevision: firstOp.ResultRevision, Path: "a.txt", SHA256: readSHA, ReadVerified: true,
+	}
+	// 变体 4：未标记 ReadVerified 却给出不同于回执的哈希。
+	notReadVerified := baseProof
+	notReadVerified.ReadVerified = false
+
+	for name, proofs := range map[string]map[string]TaskFileEvidence{
+		"错误ResultRevision":    {badRev.OperationID: badRev},
+		"错误Path":              {badPath.OperationID: badPath},
+		"非最新写入OperationID":    {staleOpProof.OperationID: staleOpProof},
+		"未标记ReadVerified哈希不同": {notReadVerified.OperationID: notReadVerified},
+	} {
+		if err := validateCompletionFiles(ctx, tx, task, proofs); !errors.Is(err, ErrTaskConflict) {
+			t.Fatalf("%s: error = %v, want ErrTaskConflict", name, err)
+		}
 	}
 }

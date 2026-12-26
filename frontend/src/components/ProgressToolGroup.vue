@@ -1,14 +1,5 @@
 <template>
   <section class="progress-tools" data-progress-anchor @keydown.esc="onEscape">
-    <div v-if="waitingApprovals.length" class="batch-approvals">
-      <button
-        v-for="approval in waitingApprovals"
-        :key="approval.toolCallId"
-        type="button"
-        class="batch-link"
-        @click="conversation.showRunApproval(conversationId, runId, approval.toolCallId)"
-      >查看审批 · {{ approval.toolName }}</button>
-    </div>
     <template v-if="expanded">
       <button
         v-if="grouped"
@@ -21,8 +12,8 @@
         <Icon :name="toolIconName(groupTool)" class="call-icon" />
         <span class="call-name">{{ toolDisplayName(groupTool) }}</span>
         <span class="call-count">×{{ calls.length }}</span>
-        <span v-for="state in counts" :key="state.status" class="batch-state" :data-status="state.status">
-          {{ state.count }} 项{{ statusLabel(state.status, groupTool) }}
+        <span v-for="state in counts" :key="state.key" class="batch-state" :data-status="state.status">
+          {{ state.count }} 项{{ state.label || statusLabel(state.status, groupTool) }}
         </span>
         <Icon :name="groupExpanded ? 'chevron-down' : 'chevron-right'" class="batch-chevron" />
       </button>
@@ -33,28 +24,42 @@
               type="button"
               class="call-trigger"
               :aria-expanded="detailTarget === row.key"
+              :aria-label="grouped ? callAriaLabel(row) : undefined"
               @click="detailTarget = detailTarget === row.key ? '' : row.key"
             >
               <Icon :name="toolIconName(row.call.tool)" class="call-icon" />
-              <span class="call-name">{{ toolDisplayName(row.call.tool) }}</span>
+              <span v-if="!grouped" class="call-name">{{ toolDisplayName(row.call.tool) }}</span>
               <span v-if="callTarget(row.key)" class="call-target" :title="callTarget(row.key)">{{ callTarget(row.key) }}</span>
               <span v-if="reasonLabel(row.call.reason)" class="call-reason">{{ reasonLabel(row.call.reason) }}</span>
-              <span class="batch-state" :data-status="displayStatus(row.call)">{{ statusLabel(displayStatus(row.call), row.call.tool) }}</span>
+              <span v-if="!reasonLabel(row.call.reason)" class="batch-state" :data-status="displayStatus(row.call)">{{ statusLabel(displayStatus(row.call), row.call.tool) }}</span>
               <span v-if="row.call.durationMs != null" class="call-duration">{{ formatDurationMs(row.call.durationMs) }}</span>
               <Icon :name="detailTarget === row.key ? 'chevron-down' : 'chevron-right'" class="batch-chevron" />
             </button>
-            <div v-if="detailTarget === row.key" class="call-details" :aria-busy="detailLoading">
+            <div v-if="detailTarget === row.key" class="call-details" :class="{ 'is-file-diff': showFileDiff }" :aria-busy="detailLoading">
               <p v-if="row.call.tool === 'unknown_tool'" class="call-details-empty">模型请求的工具不在本轮可用列表中，此项未执行。</p>
-              <p v-else-if="detailLoading && !shownDetail" role="status">正在读取详情…</p>
+              <p v-else-if="detailLoading && !shownDetail" role="status">{{ isSuccessfulFileWrite ? '正在读取差异…' : '正在读取详情…' }}</p>
               <template v-else-if="shownDetail">
-                <div v-if="shownDetail.input && showDetailInput(opened)"><strong>参数</strong><LongTextPreview :text="shownDetail.input" /></div>
-                <div v-if="shownDetail.output"><strong>结果</strong><LongTextPreview :text="shownDetail.output" /></div>
-                <div v-if="shownDetail.error"><strong>错误</strong><LongTextPreview :text="shownDetail.error" /></div>
+                <div v-if="showFileDiff && fileDiff" class="call-file-diff">
+                  <div class="diff-heading">
+                    <strong>文件差异</strong>
+                    <span :title="fileDiffPath">{{ fileDiffPath }}</span>
+                  </div>
+                  <DiffBody :key="fileDiffKey" :conversation-id="conversationId" :file="fileDiff" :run-id="runId" />
+                </div>
+                <template v-else>
+                  <div v-if="shownDetail.error"><strong>错误</strong><LongTextPreview :text="shownDetail.error" /></div>
+                  <p v-else-if="isSuccessfulFileWrite" class="call-details-empty">未能读取文件差异。</p>
+                  <template v-else>
+                    <div v-if="!isFileWriteCall && shownDetail.input && showDetailInput(opened)"><strong>参数</strong><LongTextPreview :text="shownDetail.input" /></div>
+                    <div v-if="shownDetail.output"><strong>结果</strong><LongTextPreview :text="shownDetail.output" /></div>
+                  </template>
+                </template>
               </template>
               <div v-else-if="detailError" role="alert">
-                <p>未能读取工具详情。</p>
+                <p>{{ isSuccessfulFileWrite ? '未能读取文件差异。' : '未能读取工具详情。' }}</p>
                 <button type="button" class="batch-link" @click="retryCounter++">重试</button>
               </div>
+              <p v-else-if="isSuccessfulFileWrite" class="call-details-empty">未能读取文件差异。</p>
               <p v-else class="call-details-empty">这次调用没有可查看的已保存详情。历史运行需开启“运行轨迹记录”；完全访问运行不会保存原始参数和结果。</p>
             </div>
           </li>
@@ -70,12 +75,13 @@
 <script setup lang="ts">
 import { computed, ref, useId, watch } from 'vue'
 import { RunResultService, type ProgressCallDTO, type ProgressToolDetailDTO } from '@/api'
+import type { ReviewFile } from '@/composables/reviewDiff'
 import type { ProgressCallRow } from '@/composables/progressTools'
 import { formatDurationMs, liveToolCallFor, shortToolTarget, toolDisplayName, toolIconName, toolInputIsSummaryOnly, toolInputTarget } from '@/composables/toolPresentation'
-import { useConversationStore, type ToolCallState } from '@/stores/conversation'
+import type { ToolCallState } from '@/stores/conversation'
+import DiffBody from './DiffBody.vue'
 import Icon from './Icon.vue'
 import LongTextPreview from './LongTextPreview.vue'
-
 const props = withDefaults(defineProps<{
   rows: ProgressCallRow[]
   conversationId: string
@@ -89,7 +95,6 @@ const props = withDefaults(defineProps<{
 }>(), {
   allowLiveDetails: true,
 })
-const conversation = useConversationStore()
 const panelId = useId()
 const groupExpanded = ref(false)
 const pageSize = 24
@@ -119,18 +124,39 @@ const liveCallByKey = computed(() => {
   }
   return result
 })
-const waitingApprovals = computed(() => conversation.pendingApprovals.filter((approval) =>
-  approval.conversationId === props.conversationId && approval.runId === props.runId &&
-  !!approval.progressBatchId && !!approval.progressCallId &&
-  calls.value.some(({ batchId, call }) => batchId === approval.progressBatchId && call.id === approval.progressCallId),
-))
-const counts = computed(() => {
-  const statuses = ['waiting_approval', 'queued', 'running', 'failed', 'denied', 'not_executed', 'stopped', 'needs_review', 'unknown']
-  return statuses.map((status) => ({
-    status, count: calls.value.filter(({ call }) =>
-      (call.status === 'not_executed' && call.reason === 'denied' ? 'denied' : displayStatus(call)) === status,
-    ).length,
-  })).filter((state) => state.count > 0)
+interface GroupCount {
+  key: string
+  status: string
+  label?: string
+  count: number
+}
+const countOrder = [
+  'waiting_approval', 'queued', 'running', 'failed', 'denied',
+  'reason:rejected', 'reason:blocked', 'reason:invalid_request', 'reason:cancelled_before_start',
+  'reason:interrupted', 'reason:unavailable', 'reason:run_failed', 'reason:run_ended', 'reason:not_started',
+  'not_executed', 'stopped', 'needs_review', 'unknown',
+]
+const counts = computed<GroupCount[]>(() => {
+  const buckets = new Map<string, GroupCount>()
+  for (const { call } of calls.value) {
+    let key = displayStatus(call)
+    let status = key
+    let label: string | undefined
+    if (call.status === 'denied' || (call.status === 'not_executed' && reasonLabel(call.reason))) {
+      const reason = call.reason || 'denied'
+      label = reasonLabel(reason)
+      key = reason === 'denied' ? 'denied' : `reason:${reason}`
+      status = reason === 'denied' ? 'denied' : 'not_executed'
+    }
+    const bucket = buckets.get(key) ?? { key, status, label, count: 0 }
+    bucket.count += 1
+    buckets.set(key, bucket)
+  }
+  return [...buckets.values()].sort((a, b) => {
+    const rankA = countOrder.indexOf(a.key)
+    const rankB = countOrder.indexOf(b.key)
+    return (rankA < 0 ? countOrder.length : rankA) - (rankB < 0 ? countOrder.length : rankB)
+  })
 })
 const opened = computed(() => {
   const key = detailTarget.value
@@ -142,13 +168,28 @@ const shownDetail = computed<ProgressToolDetailDTO | undefined>(() => {
   const input = saved?.input || formatLiveInput(live?.input)
   const rawOutput = saved?.output || live?.output || ''
   const rawError = saved?.error || live?.error || ''
-  const wrappedFailure = rawOutput.includes('【工具调用失败】')
+  const wrappedFailure = rawOutput.includes('[工具调用失败]') || rawOutput.includes('【工具调用失败】')
   const output = wrappedFailure ? '' : rawOutput
   const failure = rawError || (wrappedFailure ? rawOutput : '')
   const error = friendlyToolFailure(failure, toolInputTarget(live?.input))
   if (!input && !output && !error) return undefined
   return { callId: saved?.callId || live?.toolCallId || '', input, output, error }
 })
+
+const fileWriteTools = new Set(['file_write', 'write_file', 'create_file', 'edit', 'apply_patch'])
+const isFileWriteCall = computed(() => !!opened.value && fileWriteTools.has(opened.value.call.tool))
+const isSuccessfulFileWrite = computed(() => !!opened.value && isFileWriteCall.value &&
+  displayStatus(opened.value.call) === 'succeeded')
+const fileDiffPath = computed(() => {
+  if (!isSuccessfulFileWrite.value || !opened.value) return ''
+  const live = liveCallByKey.value.get(opened.value.key)
+  return toolInputTarget(live?.input) || toolInputTarget(shownDetail.value?.input)
+})
+const showFileDiff = computed(() => !!fileDiffPath.value)
+const fileDiff = computed<ReviewFile | undefined>(() => fileDiffPath.value
+  ? { path: fileDiffPath.value, category: 'snapshot', status: 'M' }
+  : undefined)
+const fileDiffKey = computed(() => `${props.conversationId}:${props.runId}:${opened.value?.key ?? ''}:${opened.value?.revision ?? 0}:${fileDiffPath.value}`)
 
 watch([() => props.conversationId, () => props.runId, () => props.messageId], () => {
   groupExpanded.value = false
@@ -179,6 +220,7 @@ watch([() => opened.value?.key, () => opened.value?.revision, retryCounter], asy
   detailError.value = false
   detailLoading.value = false
   if (!row || row.call.tool === 'unknown_tool') return
+  if (isSuccessfulFileWrite.value && fileDiffPath.value) return
   const { conversationId, runId, messageId } = props
   const cached = detailsByBatch.get(row.batchId)
   if (cached?.revision === row.revision) {
@@ -224,10 +266,15 @@ function friendlyToolFailure(text: string, target: string): string {
   if (text.includes('文件不存在') && target) return `文件不存在: ${target}`
   const marker = text.lastIndexOf('err=')
   if (marker >= 0) {
-    const extracted = text.slice(marker + 4).split('\\n')[0].trim()
+    const extracted = text.slice(marker + 4).split(/\r?\n/)[0].trim()
     if (extracted) return extracted
   }
-  return text.replace(/^【工具调用失败】[^:]+:\s*/, '').trim()
+  return text.replace(/^(?:\[工具调用失败\]|【工具调用失败】)\s*[^:]+:\s*/, '').trim()
+}
+
+function callAriaLabel(row: ProgressCallRow): string {
+  const status = reasonLabel(row.call.reason) || statusLabel(displayStatus(row.call), row.call.tool)
+  return [toolDisplayName(row.call.tool), callTarget(row.key), status].filter(Boolean).join('，')
 }
 
 function callTarget(key: string): string {
@@ -305,7 +352,8 @@ function reasonLabel(reason: string): string {
 .batch-state { white-space: nowrap; }
 .batch-state[data-status='running'] { color: var(--w-color-info-text); }
 .batch-state[data-status='waiting_approval'] { color: var(--w-color-warning-text); }
-.batch-state[data-status='failed'], .batch-state[data-status='not_executed'], .batch-state[data-status='denied'] { color: var(--w-color-danger-text); }
+.batch-state[data-status='failed'] { color: var(--w-color-danger-text); }
+.batch-state[data-status='not_executed'], .batch-state[data-status='denied'] { color: var(--w-color-text-3); }
 .batch-state[data-status='unknown'], .batch-state[data-status='needs_review'] { color: var(--w-color-warning-text); }
 .batch-panel { margin-inline-start: 0; }
 .batch-panel.is-grouped { margin-inline-start: var(--w-space-6); }
@@ -316,8 +364,12 @@ function reasonLabel(reason: string): string {
 .call-reason { min-width: 0; overflow-wrap: anywhere; color: var(--w-color-text-3); }
 .call-duration { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .call-details { margin: var(--w-space-1) 0 var(--w-space-2); padding: var(--w-space-2); border: 1px solid var(--w-color-border); border-radius: var(--w-radius-sm); }
+.call-details.is-file-diff { padding: 0; overflow: hidden; }
+.diff-heading { display: flex; align-items: baseline; gap: var(--w-space-2); padding: var(--w-space-2) var(--w-space-3); border-bottom: 1px solid var(--w-color-border); background: var(--w-color-surface-2); }
+.diff-heading strong { flex-shrink: 0; font-size: var(--w-font-size-sm); font-weight: 600; }
+.diff-heading span { min-width: 0; overflow: hidden; color: var(--w-color-text-3); font-family: var(--w-font-mono); font-size: var(--w-font-size-xs); text-overflow: ellipsis; white-space: nowrap; }
+.call-details.is-file-diff :deep(.code) { max-height: 320px; overflow: auto; border-bottom: 0; }
 .call-details-empty { margin: 0; color: var(--w-color-text-2); line-height: 1.6; }
 .call-details > div + div { margin-top: var(--w-space-2); }
 .batch-link { min-height: 24px; padding: var(--w-space-1) 0; color: var(--w-color-link); }
-.batch-approvals { display: flex; flex-wrap: wrap; }
 </style>

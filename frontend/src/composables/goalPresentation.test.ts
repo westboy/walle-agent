@@ -21,5 +21,6 @@ describe('goal presentation', () => {
   it('labels goal states consistently', () => {
     expect(goalStatusLabel('awaiting_review')).toBe('待验收')
     expect(goalStatusLabel('blocked')).toBe('需要你处理')
+    expect(goalStatusLabel('unexpected_state')).toBe('状态未知')
   })
 })

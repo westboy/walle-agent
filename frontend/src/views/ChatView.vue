@@ -141,7 +141,7 @@
                     <span v-if="slot.inputTokens + slot.outputTokens">{{ slot.inputTokens + slot.outputTokens }} tokens</span>
                   </div>
                   <MarkdownContent :source="slot.answer" class="col-body" />
-                  <p v-if="slot.status === 'error'" class="col-error">{{ slot.error || '该模型调用失败' }}</p>
+                  <p v-if="slot.status === 'error'" class="col-error">{{ cleanUserFacingError(slot.error, '该模型调用未能完成，请检查模型配置或网络后重试。') }}</p>
                   <footer class="col-footer">
                     <n-button
                       size="tiny"
@@ -276,7 +276,7 @@ import { openWorkspaceFile, openWorkspaceFileReference } from '@/composables/use
 import { normalizeFileReference } from '@/composables/filePreview'
 import { useMessageJump } from '@/composables/useMessageJump'
 import { useTaskActions } from '@/composables/useTaskActions'
-import { currentConversationTask, taskHeaderStatus, type TaskAction, type TaskHeaderStatus } from '@/composables/taskPresentation'
+import { chatErrorBannerText, cleanUserFacingError, currentConversationTask, taskHeaderStatus, type TaskAction, type TaskHeaderStatus } from '@/composables/taskPresentation'
 import { taskOverviewComposerLabel } from '@/composables/taskOverview'
 import { contextPercent, isMeasured } from '@/composables/observabilityFormat'
 import { useConversationObservabilityStore } from '@/stores/conversationObservability'
@@ -330,7 +330,7 @@ const currentMessages = computed(() =>
 )
 const sending = computed(() => convStore.sending)
 const stopping = computed(() => convStore.stopping)
-const displayError = computed(() => convStore.error || planStore.error)
+const displayError = computed(() => chatErrorBannerText(convStore.error, planStore.error))
 const currentPlan = computed(() => planStore.latestPlan)
 const activePlan = computed(() => planStore.activePlan)
 const workspaceBound = computed(() => activeConversation.value?.workspaceMode !== 'unbound')
@@ -672,7 +672,7 @@ async function onTaskAction(action: TaskAction, task: ConversationTaskDTO): Prom
   try {
     await taskActions.execute(action, task)
   } catch (cause: unknown) {
-    message.error(cause instanceof Error ? cause.message : String(cause))
+    message.error(cleanUserFacingError(cause, '本次操作未能完成，请稍后重试。'))
   }
 }
 
@@ -680,7 +680,7 @@ async function onLegacyContinue(conversationId: string, runId: string): Promise<
   try {
     await taskActions.continueLegacy(conversationId, runId)
   } catch (cause: unknown) {
-    message.error(cause instanceof Error ? cause.message : String(cause))
+    message.error(cleanUserFacingError(cause, '继续执行未能启动，请稍后重试。'))
   }
 }
 

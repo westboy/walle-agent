@@ -1,6 +1,32 @@
 import { Dialogs, FileService } from '@/api'
 import type { RunArtifactDTO, RunFileDTO } from '@/api'
 
+export interface FileChangeSummary {
+  relativePath: string
+  source: string
+  diffState: string
+  added: number
+  removed: number
+  recorded: boolean
+  outsideWorkspace: boolean
+  batchId?: string
+  callId?: string
+  // 同一路径可能被多次写入；保留全部调用归属，避免后续调用重复显示为工具行。
+  callRefs?: Array<{ batchId: string; callId: string }>
+  seq?: number
+  undoState?: string
+  createdAt?: string
+}
+
+export function fileChangeKey(file: Pick<FileChangeSummary, 'source' | 'relativePath'>): string {
+  return `${file.source}:${file.relativePath}`
+}
+
+export function fileChangeVersion(file: FileChangeSummary): string {
+  const identity = file.seq !== undefined ? `live:${file.seq}` : `saved:${file.createdAt ?? ''}`
+  return [identity, file.diffState, file.added, file.removed].join(':')
+}
+
 export interface DocumentPresentation {
   label: string
   icon: string
@@ -91,13 +117,39 @@ export function outputTimeLabel(value: string): string {
 }
 
 // 工作区文本变更只出现一次。document_render 交付物和固定版本产物继续使用独立卡片入口。
-export function isReviewFile(file: RunFileDTO): boolean {
+export function isReviewFile(file: Pick<RunFileDTO, 'source' | 'relativePath' | 'outsideWorkspace'>): boolean {
   return !file.outsideWorkspace && file.source === 'file_write' &&
     !/\.(pdf|docx?|odt|xlsx?|xlsm|ods|csv|tsv|pptx?|odp|png|jpe?g|webp|gif|bmp|ico|avif|zip|rar|7z|tar|gz|mp[34]|wav|mov|webm)$/i.test(file.relativePath)
 }
 
-export function hasPatch(file: RunFileDTO): boolean {
+export function hasPatch(file: Pick<RunFileDTO, 'diffState'>): boolean {
   return file.diffState === 'added' || file.diffState === 'modified'
+}
+
+export function fileChangeLabel(file: FileChangeSummary): string {
+  if (!file.recorded) return file.source === 'document_render' ? '文件已生成，但变更记录暂不可用' : '文件已写入，但变更记录暂不可用'
+  if (file.source === 'document_render') return '已生成'
+  switch (file.diffState) {
+    case 'added': return '已新增'
+    case 'modified': return '已修改'
+    case 'unchanged': return '内容未变化'
+    case 'binary': return '二进制文件，不提供文本差异'
+    case 'too_large': return '文件超过快照大小限制'
+    case 'excluded':
+    case 'diverged': return '本轮未保存差异，可打开当前文件核对'
+    default: return '文件已写入'
+  }
+}
+
+// 标题已说明的状态不再用副标题逐字重复；未登记的统一解释由消息底部汇总降级提示展示一次。
+export function fileChangeNotice(file: FileChangeSummary): string {
+  if (!file.recorded) return ''
+  switch (file.diffState) {
+    case 'diverged': return '两次写入之间文件发生了其他变化，无法合并为本轮差异。'
+    default: return hasPatch(file) || file.diffState === 'unchanged' || file.diffState === 'binary' ||
+      file.diffState === 'too_large' || file.diffState === 'excluded' || file.source === 'document_render'
+      ? '' : '本轮未保存该文件的差异快照。'
+  }
 }
 
 export function undoLabel(state?: string): string {
@@ -113,9 +165,9 @@ export function undoLabel(state?: string): string {
 
 export function undoBlocker(state?: string): string {
   switch (state) {
-    case 'conflict': return '写入后文件又有修改，无法确认修改来源。已保留当前文件，不能自动撤销。'
-    case 'missing': return '当前路径找不到文件，无法撤销。'
-    case 'unverified': return '无法安全核对文件，请检查工作区、文件类型和访问权限。'
+    case 'conflict': return '写入后文件又被修改，不能撤销。'
+    case 'missing': return '文件已移动或删除，不能撤销。'
+    case 'unverified': return '无法核验文件，不能撤销。'
     default: return ''
   }
 }

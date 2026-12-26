@@ -121,9 +121,10 @@ export const usePlanStore = defineStore('plan', () => {
       if (request === loadSequence && conversationId === activeConversationId.value) {
         for (const row of rows) upsert(row)
       }
-    } catch (cause: unknown) {
+    } catch {
+      // 后台加载失败不打断对话：下次刷新或切换会话自动重试，不挂常驻错误横幅。
       if (request === loadSequence && conversationId === activeConversationId.value) {
-        error.value = cause instanceof Error ? cause.message : String(cause)
+        error.value = ''
       }
     } finally {
       if (request === loadSequence) loading.value = false
