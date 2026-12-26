@@ -39,6 +39,20 @@ func DatabaseErrorCode(err error) (int, bool) {
 	return coded.Code(), true
 }
 
+// retryableSQLiteBusyError 仅识别 SQLite 的瞬时写锁竞争；其他存储错误必须保留原分类。
+func retryableSQLiteBusyError(err error) bool {
+	var coded interface{ Code() int }
+	if !errors.As(err, &coded) {
+		return false
+	}
+	switch coded.Code() & 0xff {
+	case 5, 6: // SQLITE_BUSY / SQLITE_LOCKED
+		return true
+	default:
+		return false
+	}
+}
+
 // DatabaseErrorKind 把 SQLite 主错误码映射为固定类别，扩展码只用于数值字段。
 func DatabaseErrorKind(code int) string {
 	switch code & 0xff {

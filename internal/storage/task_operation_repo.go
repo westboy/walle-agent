@@ -494,6 +494,24 @@ func writeItemReviewRevision(ctx context.Context, tx *sql.Tx, task *Conversation
 
 // FinishOperation records the actual result. A duplicate identical receipt has no new side effect.
 func (r *WorkItemRepo) FinishOperation(ctx context.Context, input FinishTaskOperationInput) error {
+	var err error
+	for attempt := 0; attempt < 3; attempt++ {
+		err = r.finishOperationOnce(ctx, input)
+		if err == nil || !retryableSQLiteBusyError(err) || ctx.Err() != nil {
+			return err
+		}
+		timer := time.NewTimer(time.Duration(1<<attempt) * 25 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
+	}
+	return err
+}
+
+func (r *WorkItemRepo) finishOperationOnce(ctx context.Context, input FinishTaskOperationInput) error {
 	if r.taskPolicy.Operation == nil {
 		return ErrTaskPolicyRequired
 	}

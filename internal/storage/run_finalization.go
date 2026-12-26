@@ -171,7 +171,7 @@ func (r *RunRepo) finishWithRetry(ctx context.Context, input FinishRunInput) err
 	var err error
 	for attempt := 0; attempt < 3; attempt++ {
 		err = r.finishOnce(ctx, input)
-		if err == nil || !retryableFinalizationError(err) || ctx.Err() != nil {
+		if err == nil || !retryableSQLiteBusyError(err) || ctx.Err() != nil {
 			return err
 		}
 		timer := time.NewTimer(time.Duration(1<<attempt) * 25 * time.Millisecond)
@@ -183,19 +183,6 @@ func (r *RunRepo) finishWithRetry(ctx context.Context, input FinishRunInput) err
 		}
 	}
 	return err
-}
-
-func retryableFinalizationError(err error) bool {
-	var coded interface{ Code() int }
-	if !errors.As(err, &coded) {
-		return false
-	}
-	switch coded.Code() & 0xff {
-	case 5, 6: // SQLITE_BUSY / SQLITE_LOCKED
-		return true
-	default:
-		return false
-	}
 }
 
 func deleteRunFinalization(ctx context.Context, tx *sql.Tx, runID string) error {
