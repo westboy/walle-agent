@@ -170,7 +170,7 @@
                   <MarkdownContent v-if="isDocument && mode === 'preview'" ref="markdownContent"
                     as="article" :source="fileStore.currentFile.content" source-type="file"
                     class="file-markdown" aria-label="Markdown 预览"
-                    @click="onDocumentClick" @auxclick.prevent />
+                    @link-click="onDocumentClick" />
                   <div v-else-if="sourcePreview.useEditor" class="file-code-wrapper">
                     <CodeEditor
                       :key="previewKey"
@@ -214,7 +214,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
 import { useMessage } from 'naive-ui'
-import { Browser, Dialogs } from '@/api'
+import { Dialogs } from '@/api'
 import { codeLanguage, exceedsCodeHighlightLimits, highlightCodeResult } from '@/composables/useCodeHighlight'
 import { isCodeMirrorLanguage } from '@/composables/codeMirrorLanguage'
 import { decodeBase64Text, fileAssetDataUrl, filePreviewKind } from '@/composables/filePreview'
@@ -401,16 +401,9 @@ function resetTreeWidth(): void {
   setTreeWidth(DEFAULT_FILE_TREE_WIDTH)
 }
 
-async function onDocumentClick(event: MouseEvent) {
-  const link = event.target instanceof Element ? event.target.closest('a') : null
+async function onDocumentClick(href: string) {
   const current = fileStore.currentFile
-  if (!link || !current) return
-  event.preventDefault()
-  const href = link.getAttribute('href') ?? ''
-  if (/^https?:\/\//i.test(href)) {
-    await Browser.OpenURL(href).catch(() => message.error('无法打开外部链接'))
-    return
-  }
+  if (!current) return
   const target = markdownFileLink(current.path, href)
   if (!target) {
     message.warning('仅支持工作区内的相对路径和网页链接')

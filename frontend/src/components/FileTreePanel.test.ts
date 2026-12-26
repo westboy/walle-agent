@@ -6,6 +6,7 @@ import FileTreePanel from './FileTreePanel.vue'
 import fileTreePanelSource from './FileTreePanel.vue?raw'
 import type { FileTreeRow } from '@/stores/file'
 import type { FileAssetDTO } from '@/api'
+import { renderMarkdown } from '@/composables/useMarkdown'
 import { EditorView } from '@codemirror/view'
 
 const state = vi.hoisted(() => ({
@@ -17,6 +18,7 @@ const state = vi.hoisted(() => ({
   selectRoot: vi.fn(), revokeRoot: vi.fn(), addRoot: vi.fn(),
   workspaceWidth: 260, setFileTreeWidth: vi.fn(), addCodeSelection: vi.fn(),
   fileTreeCollapsed: false, setFileTreeCollapsed: vi.fn(),
+  openWorkspaceFile: vi.fn(),
 }))
 vi.mock('@/api', () => ({ Browser: {} }))
 vi.mock('naive-ui', async () => {
@@ -53,6 +55,10 @@ vi.mock('@/stores/workspace', async () => {
 vi.mock('@/composables/useMarkdown', () => ({
   renderMarkdown: vi.fn(() => '<h1>示例文档</h1>'),
 }))
+vi.mock('@/composables/useWorkspaceFile', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/composables/useWorkspaceFile')>(),
+  openWorkspaceFile: state.openWorkspaceFile,
+}))
 
 let app: ReturnType<typeof createApp> | null = null
 let host: HTMLDivElement | null = null
@@ -64,6 +70,8 @@ beforeEach(() => {
   state.setFileTreeCollapsed(false)
   state.setFileTreeCollapsed.mockClear()
   state.addCodeSelection.mockClear()
+  state.openWorkspaceFile.mockReset()
+  vi.mocked(renderMarkdown).mockReset().mockReturnValue('<h1>示例文档</h1>')
   state.currentAsset = null
   state.currentFile = { path: '', content: '', totalSize: 20, truncated: false }
   state.visibleRows = []
@@ -213,6 +221,16 @@ describe('工作区文件预览', () => {
     expect(html).toContain('源码')
     expect(html).toContain('加载更多')
     expect(html).not.toContain('code-preview')
+  })
+
+  it('Markdown 相对链接通过统一渲染入口打开工作区文件', async () => {
+    vi.mocked(renderMarkdown).mockReturnValue('<p><a href="../README.md">README</a></p>')
+    const { browser } = await mountBrowser('docs/README.md', '当前文档')
+    const link = browser.querySelector('a')!
+    link.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+    await nextTick()
+
+    expect(state.openWorkspaceFile).toHaveBeenCalledExactlyOnceWith('README.md')
   })
 
   it('已知源码接入只读编辑器，未知文件仍只保留转义源码', async () => {
