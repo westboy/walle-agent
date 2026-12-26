@@ -2,8 +2,11 @@ import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import type { GoalEvidenceDTO } from '@/api'
 import type { DraftAttachment, PastedText } from '@/composables/attachments'
+import { MIN_WORKSPACE_WIDTH, normalizeWorkspaceWidthPreference } from '../composables/workspacePaneLayout'
 import { appendComposerCodeSelection, type ComposerCodeSelection } from '../composables/composerCodeSelection'
 import { useConversationStore } from './conversation'
+
+export { DEFAULT_WORKSPACE_WIDTH, MIN_WORKSPACE_WIDTH } from '../composables/workspacePaneLayout'
 
 export type WorkspaceTab =
   | { id: string; kind: 'file'; path: string; preview?: boolean }
@@ -32,7 +35,7 @@ interface ContextViewState {
 
 export interface WorkspaceViewState {
   rootKey: string
-  width: number
+  width: number | null
   fileTreeWidth: number
   maximized: boolean
   open: boolean
@@ -49,10 +52,34 @@ type WithoutId<T> = T extends unknown ? Omit<T, 'id'> : never
 type WorkspaceTabInput = WithoutId<WorkspaceTab>
 type FileTab = Extract<WorkspaceTab, { kind: 'file' }>
 
-export const MIN_WORKSPACE_WIDTH = 320
-export const DEFAULT_WORKSPACE_WIDTH = 560
 export const MIN_FILE_TREE_WIDTH = 180
 export const DEFAULT_FILE_TREE_WIDTH = 260
+
+const WORKSPACE_WIDTH_STORAGE_KEY = 'walle:workspace-widths'
+
+function readWorkspaceWidthPreferences(): Record<string, number> {
+  try {
+    const parsed: unknown = JSON.parse(localStorage.getItem(WORKSPACE_WIDTH_STORAGE_KEY) ?? '{}')
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
+    const preferences: Record<string, number> = {}
+    for (const [key, value] of Object.entries(parsed)) {
+      const width = normalizeWorkspaceWidthPreference(value)
+      if (width !== null) preferences[key] = width
+    }
+    return preferences
+  } catch {
+    // 本地偏好损坏或存储不可用时，回退到随窗口计算的自动宽度。
+    return {}
+  }
+}
+
+function writeWorkspaceWidthPreferences(preferences: Record<string, number>): void {
+  try {
+    localStorage.setItem(WORKSPACE_WIDTH_STORAGE_KEY, JSON.stringify(preferences))
+  } catch {
+    // 保存失败只影响下次启动恢复，当前窗口的拖拽与键盘调整仍然有效。
+  }
+}
 
 function normalizePath(path: string): string {
   return path.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')
@@ -72,6 +99,7 @@ function tabId(tab: WorkspaceTabInput): string {
 export const useWorkspaceStore = defineStore('workspace', () => {
   const conversationStore = useConversationStore()
   const states = ref<Record<string, WorkspaceViewState>>({})
+  const widthPreferences = ref<Record<string, number>>(readWorkspaceWidthPreferences())
   const activeConversationId = ref<string | null>(null)
   const activeRootKey = ref('unbound')
   const selectedRootId = ref('primary')
@@ -96,7 +124,7 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     const key = stateKey.value
     if (!states.value[key]) {
       states.value[key] = {
-        rootKey: activeRootKey.value, width: DEFAULT_WORKSPACE_WIDTH, fileTreeWidth: DEFAULT_FILE_TREE_WIDTH,
+        rootKey: activeRootKey.value, width: widthPreferences.value[key] ?? null, fileTreeWidth: DEFAULT_FILE_TREE_WIDTH,
         maximized: false, open: false, mobilePane: 'chat',
         tabs: [], activeTabId: null, composerDraft: '', attachments: [], pastedTexts: [], messageScrollTop: null,
       }
@@ -145,7 +173,12 @@ export const useWorkspaceStore = defineStore('workspace', () => {
   }
 
   function removeRootState(conversationId: string, rootKey: string, rootID: string): void {
-    delete states.value[`${conversationId}|${rootKey}|${rootID}`]
+    const key = `${conversationId}|${rootKey}|${rootID}`
+    delete states.value[key]
+    if (widthPreferences.value[key]) {
+      delete widthPreferences.value[key]
+      writeWorkspaceWidthPreferences(widthPreferences.value)
+    }
     if (activeConversationId.value === conversationId && selectedRootId.value === rootID) selectedRootId.value = 'primary'
   }
 
@@ -163,7 +196,17 @@ export const useWorkspaceStore = defineStore('workspace', () => {
   function toggle(): void { setOpen(!open.value) }
 
   function setWidth(value: number): void {
-    if (Number.isFinite(value)) state.value.width = Math.max(MIN_WORKSPACE_WIDTH, Math.round(value))
+    if (!Number.isFinite(value)) return
+    const width = Math.max(MIN_WORKSPACE_WIDTH, Math.round(value))
+    state.value.width = width
+    widthPreferences.value[stateKey.value] = width
+    writeWorkspaceWidthPreferences(widthPreferences.value)
+  }
+
+  function resetWidth(): void {
+    state.value.width = null
+    delete widthPreferences.value[stateKey.value]
+    writeWorkspaceWidthPreferences(widthPreferences.value)
   }
 
   function setFileTreeWidth(value: number): void {
@@ -299,7 +342,7 @@ export const useWorkspaceStore = defineStore('workspace', () => {
   return {
     states, activeConversationId, activeRootKey, selectedRootId, composerFocusRequest, activeConversation, stateKey, state, contextView,
     open, width, tabs, activeTab, mobilePane, reviewTurns,
-    syncConversation, setSelectedRoot, removeRootState, setOpen, toggle, setWidth, setFileTreeWidth, setMobilePane, addTab,
+    syncConversation, setSelectedRoot, removeRootState, setOpen, toggle, setWidth, resetWidth, setFileTreeWidth, setMobilePane, addTab,
     openFile, openPrimaryFile, pinTab, openArtifact, openRun, openEvidence, openDiff, openRunDiff, openContext, setActiveTab, closeTab,
     toggleDiffWrap, setComposerDraft, addCodeSelectionToComposer, clearComposerDraft, setMessageScrollTop,
   }

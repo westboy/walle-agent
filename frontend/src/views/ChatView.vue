@@ -1,6 +1,6 @@
 /* ChatView：对话与工作区共享页头，保留会话内的输入与执行状态。 */
 <template>
-  <section ref="chatViewEl" class="chat-view" :class="{ 'is-narrow': narrow, 'is-maximized': maximized, 'has-minimap': minimapVisible }" :style="workspaceStyle">
+  <section ref="chatViewEl" class="chat-view" :class="{ 'is-narrow': narrow, 'is-maximized': maximized, 'is-resizing-workspace': workspaceResizing, 'has-minimap': minimapVisible }" :style="workspaceStyle">
     <ChatHeader
       v-if="activeId && (!isEmpty || workspaceOpen)"
       ref="chatHeaderEl"
@@ -222,7 +222,9 @@
       :aria-valuemin="MIN_WORKSPACE_WIDTH"
       :aria-valuemax="maxWorkspaceWidth"
       :aria-valuenow="workspaceWidth"
+      :aria-valuetext="`工作区宽度 ${workspaceWidth} 像素`"
       tabindex="0"
+      title="拖动调整工作区宽度，双击恢复自动宽度"
       @pointerdown="startResize"
       @pointermove="onResize"
       @pointerup="stopResize"
@@ -230,6 +232,9 @@
       @lostpointercapture="stopResize"
       @keydown.left.prevent="resizeByKeyboard(8)"
       @keydown.right.prevent="resizeByKeyboard(-8)"
+      @keydown.home.prevent="setWorkspaceWidth(MIN_WORKSPACE_WIDTH)"
+      @keydown.end.prevent="setWorkspaceWidth(maxWorkspaceWidth)"
+      @dblclick="resetWorkspaceWidth"
     ></div>
     <FileUndoDialog />
     <nav v-if="narrow && workspaceOpen" class="mobile-pane-switch" aria-label="窄窗区域切换">
@@ -270,7 +275,8 @@ import type { PlanConfirmationState } from '@/composables/planPresentation'
 import { toolDisplayName } from '@/composables/toolPresentation'
 import { usePlanStore } from '@/stores/plan'
 import { useProjectStore } from '@/stores/project'
-import { MIN_WORKSPACE_WIDTH, useWorkspaceStore } from '@/stores/workspace'
+import { MIN_WORKSPACE_WIDTH, WORKSPACE_RESIZER_WIDTH, resolveWorkspaceWidth, workspaceWidthLimit } from '@/composables/workspacePaneLayout'
+import { useWorkspaceStore } from '@/stores/workspace'
 import { useFilePreview } from '@/composables/useFilePreview'
 import { openWorkspaceFile, openWorkspaceFileReference } from '@/composables/useWorkspaceFile'
 import { normalizeFileReference } from '@/composables/filePreview'
@@ -314,10 +320,10 @@ const centerComposerEl = ref<any>(null)
 const dockedComposerEl = ref<any>(null)
 const composerDockEl = ref<HTMLElement>()
 const narrowViewportWidth = 1000
-const minChatWidth = 400
-const workspaceResizerWidth = 12
+const workspaceResizerWidth = WORKSPACE_RESIZER_WIDTH
 const chatViewWidth = ref(narrowViewportWidth)
 const narrow = computed(() => chatViewWidth.value < narrowViewportWidth)
+const workspaceResizing = ref(false)
 let viewResizeObserver: ResizeObserver | undefined
 let workspaceDrag: { pointerId: number; startX: number; startWidth: number; handle: HTMLElement } | undefined
 
@@ -353,10 +359,8 @@ const directoryTooltip = computed(() => {
   return error ? `${detail}\n${error}` : detail
 })
 const workspaceOpen = computed(() => workspaceStore.open)
-const maxWorkspaceWidth = computed(() =>
-  Math.max(MIN_WORKSPACE_WIDTH, chatViewWidth.value - minChatWidth - workspaceResizerWidth),
-)
-const workspaceWidth = computed(() => Math.min(workspaceStore.width, maxWorkspaceWidth.value))
+const maxWorkspaceWidth = computed(() => workspaceWidthLimit(chatViewWidth.value))
+const workspaceWidth = computed(() => resolveWorkspaceWidth(workspaceStore.width, chatViewWidth.value))
 const mobilePane = computed(() => workspaceStore.mobilePane)
 const maximized = computed(() => workspaceOpen.value && !narrow.value && workspaceStore.state.maximized)
 const showChat = computed(() => !maximized.value && (!narrow.value || mobilePane.value === 'chat'))
@@ -595,6 +599,7 @@ function startResize(event: PointerEvent): void {
   const handle = event.currentTarget as HTMLElement
   handle.setPointerCapture(event.pointerId)
   workspaceDrag = { pointerId: event.pointerId, startX: event.clientX, startWidth: workspaceWidth.value, handle }
+  workspaceResizing.value = true
   event.preventDefault()
 }
 
@@ -607,14 +612,19 @@ function stopResize(event?: PointerEvent): void {
   const drag = workspaceDrag
   if (!drag || (event && drag.pointerId !== event.pointerId)) return
   workspaceDrag = undefined
+  workspaceResizing.value = false
   if (drag.handle.hasPointerCapture(drag.pointerId)) drag.handle.releasePointerCapture(drag.pointerId)
 }
 
 watch([showWorkspace, narrow, () => workspaceStore.stateKey], () => stopResize(), { flush: 'sync' })
 
 function setWorkspaceWidth(value: number): void {
-  const nextWidth = Math.max(MIN_WORKSPACE_WIDTH, Math.min(maxWorkspaceWidth.value, Math.round(value)))
+  const nextWidth = resolveWorkspaceWidth(value, chatViewWidth.value)
   if (nextWidth !== workspaceWidth.value) workspaceStore.setWidth(nextWidth)
+}
+
+function resetWorkspaceWidth(): void {
+  workspaceStore.resetWidth()
 }
 
 function resizeByKeyboard(delta: number): void {
@@ -932,17 +942,38 @@ onMounted(async () => {
 .workspace-resizer {
   position: absolute;
   inset-block: 0;
-  right: var(--workspace-width);
+  right: calc(var(--workspace-width) + var(--workspace-resizer-width));
   z-index: 5;
   width: var(--workspace-resizer-width);
   cursor: col-resize;
   touch-action: none;
   user-select: none;
 }
+.workspace-resizer::before {
+  content: '';
+  position: absolute;
+  inset-block: 0;
+  right: 0;
+  border-left: 1px solid var(--w-color-border);
+}
+.workspace-resizer::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  right: 2px;
+  width: 3px;
+  height: 32px;
+  border-radius: var(--w-radius-sm);
+  background: var(--w-color-border);
+  transform: translateY(-50%);
+}
 .workspace-resizer:hover, .workspace-resizer:active, .workspace-resizer:focus-visible {
   background: var(--w-color-primary-soft);
   outline: none;
 }
+.workspace-resizer:hover::before, .workspace-resizer:active::before, .workspace-resizer:focus-visible::before { border-color: var(--w-color-primary); }
+.workspace-resizer:hover::after, .workspace-resizer:active::after, .workspace-resizer:focus-visible::after { background: var(--w-color-primary); }
+.chat-view.is-resizing-workspace, .chat-view.is-resizing-workspace .chat-main { cursor: col-resize; user-select: none; }
 .chat-main.is-narrow .workspace-pane { width: 100%; margin-left: 0; border-left: 0; }
 .chat-view.is-maximized :deep(.chat-header .chat-context) { visibility: hidden; }
 .mobile-pane-switch { display: flex; justify-content: center; gap: var(--w-space-1); padding: var(--w-space-1); border-top: 1px solid var(--w-color-border); background: var(--w-color-surface); }

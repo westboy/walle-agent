@@ -160,7 +160,7 @@ defineExpose({ focusWorkspaceToggle })
 }
 
 .chat-header.has-workspace {
-  grid-template-columns: minmax(0, 1fr) var(--workspace-width);
+  grid-template-columns: minmax(0, 1fr) calc(var(--workspace-width) + var(--workspace-resizer-width, 0px));
 }
 
 .chat-header.has-workspace.is-narrow {

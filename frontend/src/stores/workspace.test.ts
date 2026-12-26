@@ -1,6 +1,7 @@
+// @vitest-environment happy-dom
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
-import { useWorkspaceStore, DEFAULT_WORKSPACE_WIDTH, DEFAULT_FILE_TREE_WIDTH, MIN_FILE_TREE_WIDTH } from './workspace'
+import { useWorkspaceStore, DEFAULT_FILE_TREE_WIDTH, MIN_FILE_TREE_WIDTH, MIN_WORKSPACE_WIDTH } from './workspace'
 
 vi.mock('./conversation', async () => {
   const { ref } = await import('vue')
@@ -9,17 +10,74 @@ vi.mock('./conversation', async () => {
 
 describe('workspace pane state', () => {
   beforeEach(() => {
+    localStorage.clear()
     setActivePinia(createPinia())
   })
 
-  it('右侧工作区与文件树使用更宽的默认值', () => {
+  it('右侧工作区默认使用自动宽度，文件树使用固定默认值', () => {
     const store = useWorkspaceStore()
     store.syncConversation('conversation-1', '/workspace')
 
-    expect(store.width).toBe(DEFAULT_WORKSPACE_WIDTH)
+    expect(store.width).toBeNull()
     expect(store.state.fileTreeWidth).toBe(DEFAULT_FILE_TREE_WIDTH)
-    expect(DEFAULT_WORKSPACE_WIDTH).toBe(560)
     expect(DEFAULT_FILE_TREE_WIDTH).toBe(260)
+  })
+
+  it('手动宽度按会话和根隔离，并在重启后恢复', () => {
+    const store = useWorkspaceStore()
+    store.syncConversation('conversation-1', '/workspace')
+    store.setWidth(720)
+    expect(store.width).toBe(720)
+
+    store.syncConversation('other', '/workspace')
+    expect(store.width).toBeNull()
+    store.syncConversation('conversation-1', '/other-workspace')
+    expect(store.width).toBeNull()
+    store.syncConversation('conversation-1', '/workspace')
+    expect(store.width).toBe(720)
+
+    setActivePinia(createPinia())
+    const restored = useWorkspaceStore()
+    restored.syncConversation('conversation-1', '/workspace')
+    expect(restored.width).toBe(720)
+  })
+
+  it('恢复默认会清除已保存的宽度偏好', () => {
+    const store = useWorkspaceStore()
+    store.syncConversation('conversation-1', '/workspace')
+    store.setWidth(760)
+    store.resetWidth()
+    expect(store.width).toBeNull()
+
+    setActivePinia(createPinia())
+    const restored = useWorkspaceStore()
+    restored.syncConversation('conversation-1', '/workspace')
+    expect(restored.width).toBeNull()
+  })
+
+  it('忽略损坏或非法的本地宽度偏好', () => {
+    localStorage.setItem('walle:workspace-widths', JSON.stringify({
+      'conversation-1|/workspace|primary': 640,
+      'conversation-2|/workspace|primary': 10,
+      'conversation-3|/workspace|primary': '640',
+    }))
+    const store = useWorkspaceStore()
+    store.syncConversation('conversation-1', '/workspace')
+    expect(store.width).toBe(640)
+    store.syncConversation('conversation-2', '/workspace')
+    expect(store.width).toBeNull()
+    store.syncConversation('conversation-3', '/workspace')
+    expect(store.width).toBeNull()
+  })
+
+  it('宽度设置限制最小值并忽略非有限数值', () => {
+    const store = useWorkspaceStore()
+    store.syncConversation('conversation-1', '/workspace')
+    store.setWidth(10)
+    expect(store.width).toBe(MIN_WORKSPACE_WIDTH)
+    store.setWidth(Number.NaN)
+    store.setWidth(Number.POSITIVE_INFINITY)
+    expect(store.width).toBe(MIN_WORKSPACE_WIDTH)
   })
 
   it('文件树宽度按会话和根隔离，并限制最小宽度', () => {
