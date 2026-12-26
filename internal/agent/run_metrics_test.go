@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"walle-agent/internal/events"
+	"walle-agent/internal/provider"
 	"walle-agent/internal/storage"
 	"walle-agent/internal/tools"
 	"walle-agent/internal/tools/builtin"
@@ -155,6 +156,24 @@ func TestRunMetricsJSONRetainsZeroReplyAndOmitsMissingStats(t *testing.T) {
 		strings.Contains(jsonText, `"inputTokens"`) || strings.Contains(jsonText, `"outputTokens"`) ||
 		strings.Contains(jsonText, `"outputTokensPerSecond"`) || strings.Contains(jsonText, `"cacheHitTokens"`) {
 		t.Fatalf("unexpected optional stats: %s", data)
+	}
+}
+
+func TestRunMetricsCountsProjectMapAndExplorationTools(t *testing.T) {
+	metrics := runMetrics{started: time.Now()}
+	metrics.observeModelRound()
+	metrics.observeModelRound()
+	metrics.observeToolCall("dir_list", "entries", nil)
+	metrics.observeToolCall("grep", "matches", nil)
+	metrics.observeToolCall("file_read", "content", nil)
+	metrics.observeToolCall("project_map", "cache: hit\ntruncated: false", nil)
+	metrics.observeToolCall("project_map", "cache: miss\ntruncated: false", errors.New("failed"))
+	got := metrics.projectContext
+	if got.ModelRounds != 2 || got.ToolCalls != 5 || got.DirListCalls != 1 || got.GrepCalls != 1 || got.FileReadCalls != 1 {
+		t.Fatalf("tool counts = %+v", got)
+	}
+	if got.MapCalls != 2 || got.MapCacheHits != 1 || got.MapOutputTokens != provider.EstimateTextTokens("cache: hit\ntruncated: false") {
+		t.Fatalf("project map metrics = %+v", got)
 	}
 }
 

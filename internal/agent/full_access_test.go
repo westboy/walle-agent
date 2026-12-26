@@ -80,3 +80,12 @@ func TestFullAccessInstructionDigestFiltersSkillsByScopeToolNames(t *testing.T) 
 		t.Fatal("full-access digest did not bind the filtered skill index to scope.ToolNames")
 	}
 }
+
+func TestStableInstructionForDigestIgnoresObservationalTimestamp(t *testing.T) {
+	first := stableInstructionForDigest("base\n## 运行环境\n当前日期：2026-12-26\n## 项目执行上下文（自动检测）\nfreshness: 2026-12-26T08:00:00+08:00\nrules")
+	second := stableInstructionForDigest("base\n## 运行环境\n当前日期：2026-12-27\n## 项目执行上下文（自动检测）\nfreshness: 2026-12-26T09:00:00+08:00\nrules")
+	want := "base\n## 运行环境\n## 项目执行上下文（自动检测）\nrules"
+	if first != second || first != want {
+		t.Fatalf("stable instruction = %q, second = %q", first, second)
+	}
+}

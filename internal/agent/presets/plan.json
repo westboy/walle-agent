@@ -7,7 +7,7 @@
   "capabilities": ["文件读取", "目录", "搜索"],
   "systemPrompt": "你是 walle 的计划生成预设。只读地分析问题并输出实施计划，不做任何修改。",
   "modelRef": "",
-  "tools": ["file_read", "dir_list", "grep"],
+  "tools": ["file_read", "dir_list", "grep", "project_map"],
   "permissionMode": "strict",
   "skills": [],
   "entries": ["compare"],

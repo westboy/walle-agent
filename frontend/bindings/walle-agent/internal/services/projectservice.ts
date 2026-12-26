@@ -49,11 +49,29 @@ export function CreateProjectConversation(projectID: string, modelRef: string, p
 }
 
 /**
+ * GetProjectContextMetrics 返回项目地图实验的聚合效果。
+ */
+export function GetProjectContextMetrics(): $CancellablePromise<$models.ProjectContextMetricsDTO | null> {
+    return $Call.ByID(2697213116).then(($result: any) => {
+        return $$createType5($result);
+    });
+}
+
+/**
+ * GetProjectMapStatus 返回指定项目的持久化地图状态。
+ */
+export function GetProjectMapStatus(projectID: string): $CancellablePromise<$models.ProjectMapStatusDTO | null> {
+    return $Call.ByID(330017888, projectID).then(($result: any) => {
+        return $$createType7($result);
+    });
+}
+
+/**
  * ListProjects 返回项目列表；includeClosed 控制是否包含已关闭项目。
  */
 export function ListProjects(includeClosed: boolean): $CancellablePromise<$models.ProjectDTO[]> {
     return $Call.ByID(1551909463, includeClosed).then(($result: any) => {
-        return $$createType5($result);
+        return $$createType9($result);
     });
 }
 
@@ -62,7 +80,7 @@ export function ListProjects(includeClosed: boolean): $CancellablePromise<$model
  */
 export function ListWorkspaceRoots(conversationID: string): $CancellablePromise<$models.WorkspaceRootDTO[]> {
     return $Call.ByID(2798643171, conversationID).then(($result: any) => {
-        return $$createType6($result);
+        return $$createType10($result);
     });
 }
 
@@ -71,6 +89,15 @@ export function ListWorkspaceRoots(conversationID: string): $CancellablePromise<
  */
 export function OpenProject(path: string): $CancellablePromise<$models.ProjectDTO | null> {
     return $Call.ByID(3484436478, path).then(($result: any) => {
+        return $$createType11($result);
+    });
+}
+
+/**
+ * RefreshProjectMap 手动刷新指定项目的地图。
+ */
+export function RefreshProjectMap(projectID: string): $CancellablePromise<$models.ProjectMapStatusDTO | null> {
+    return $Call.ByID(1549412457, projectID).then(($result: any) => {
         return $$createType7($result);
     });
 }
@@ -94,7 +121,11 @@ const $$createType0 = $models.WorkspaceRootDTO.createFrom;
 const $$createType1 = $Create.Nullable($$createType0);
 const $$createType2 = $models.ConversationDTO.createFrom;
 const $$createType3 = $Create.Nullable($$createType2);
-const $$createType4 = $models.ProjectDTO.createFrom;
-const $$createType5 = $Create.Array($$createType4);
-const $$createType6 = $Create.Array($$createType0);
-const $$createType7 = $Create.Nullable($$createType4);
+const $$createType4 = $models.ProjectContextMetricsDTO.createFrom;
+const $$createType5 = $Create.Nullable($$createType4);
+const $$createType6 = $models.ProjectMapStatusDTO.createFrom;
+const $$createType7 = $Create.Nullable($$createType6);
+const $$createType8 = $models.ProjectDTO.createFrom;
+const $$createType9 = $Create.Array($$createType8);
+const $$createType10 = $Create.Array($$createType0);
+const $$createType11 = $Create.Nullable($$createType8);

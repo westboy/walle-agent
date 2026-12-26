@@ -46,6 +46,11 @@ func NewShellExec(workspace string) (tool.InvokableTool, error) {
 
 // NewShellExecWithRecorder 为匹配已确认验证项的命令保存执行证据。
 func NewShellExecWithRecorder(workspace string, recorder ShellValidationRecorder) (tool.InvokableTool, error) {
+	return NewShellExecWithRecorderAndHost(workspace, recorder, nil)
+}
+
+// NewShellExecWithRecorderAndHost 在既有校验与验证证据之外接入宿主机 CLI 执行前检查。
+func NewShellExecWithRecorderAndHost(workspace string, recorder ShellValidationRecorder, hostChecker workspacepkg.HostExecutableChecker) (tool.InvokableTool, error) {
 	return utils.InferTool("shell_exec", "在 workspace 或 cwd 指定的已授权子目录执行构建、测试和检查命令，返回合并的 stdout/stderr。进入子项目时设置 cwd；包管理器命令必须遵循项目检测到的 packageManager 或锁文件。编辑文件请使用 file_write，不要用脚本或重定向改写文件。", func(ctx context.Context, in shellExecInput) (string, error) {
 		tools.ReportToolNotStarted(ctx, tools.EffectEvidence{Summary: "命令未启动"})
 		if strings.TrimSpace(in.Command) == "" {
@@ -77,12 +82,15 @@ func NewShellExecWithRecorder(workspace string, recorder ShellValidationRecorder
 			return "", fmt.Errorf("%w: %w", tools.ErrToolRejected, err)
 		}
 		if fullAccess {
-			err = workspacepkg.ValidateFullAccessShellCommand(workspaceDir, commandDir, in.Command)
+			err = workspacepkg.ValidateFullAccessShellCommandWithHost(ctx, workspaceDir, commandDir, in.Command, hostChecker)
 		} else {
-			err = workspacepkg.ValidateShellCommand(workspaceDir, commandDir, in.Command)
+			err = workspacepkg.ValidateShellCommandWithHost(ctx, workspaceDir, commandDir, in.Command, hostChecker)
 		}
 		if err != nil {
 			tools.ReportToolNotStarted(ctx, tools.EffectEvidence{Summary: "命令前置校验未通过，命令未启动"})
+			if ctx.Err() != nil {
+				return "", ctx.Err()
+			}
 			return "", fmt.Errorf("%w: %w", tools.ErrToolRejected, err)
 		}
 		if fullAccess {

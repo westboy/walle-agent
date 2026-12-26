@@ -5,13 +5,28 @@ import (
 	"time"
 
 	"walle-agent/internal/events"
+	"walle-agent/internal/provider"
 
 	"github.com/cloudwego/eino/schema"
 )
 
 type runMetrics struct {
-	started time.Time
-	payload events.RunMetricsPayload
+	started        time.Time
+	payload        events.RunMetricsPayload
+	projectContext projectContextRunMetrics
+}
+
+type projectContextRunMetrics struct {
+	Variant         string
+	WorkspaceKey    string
+	MapCalls        int
+	MapCacheHits    int
+	MapOutputTokens int
+	DirListCalls    int
+	GrepCalls       int
+	FileReadCalls   int
+	ToolCalls       int
+	ModelRounds     int
 }
 
 func (m *runMetrics) snapshot(now time.Time, running bool) events.RunMetricsPayload {
@@ -42,6 +57,30 @@ func (m *runMetrics) recordUsage(usage *schema.TokenUsage) {
 	m.payload.InputTokens += input
 	m.payload.OutputTokens += output
 	m.payload.CacheHitTokens += max(0, usage.PromptTokenDetails.CachedTokens)
+}
+
+func (m *runMetrics) observeModelRound() {
+	m.projectContext.ModelRounds++
+}
+
+func (m *runMetrics) observeToolCall(name, output string, err error) {
+	m.projectContext.ToolCalls++
+	switch name {
+	case "dir_list":
+		m.projectContext.DirListCalls++
+	case "grep":
+		m.projectContext.GrepCalls++
+	case "file_read":
+		m.projectContext.FileReadCalls++
+	case "project_map":
+		m.projectContext.MapCalls++
+		if strings.Contains(output, "cache: hit") {
+			m.projectContext.MapCacheHits++
+		}
+		if err == nil {
+			m.projectContext.MapOutputTokens += provider.EstimateTextTokens(output)
+		}
+	}
 }
 
 // textStreamTiming 记录单次文本流实际到达引擎的正文窗口，排除工具与推理。

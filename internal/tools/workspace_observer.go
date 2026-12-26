@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"errors"
+	"io"
 	"io/fs"
 	"path/filepath"
 )
@@ -69,6 +70,30 @@ func (root observedWorkspaceFS) ReadDir(name string) ([]fs.DirEntry, error) {
 	entries, err := fs.ReadDir(root.FS, name)
 	if err != nil {
 		return nil, ObserveWorkspaceFile(root.ctx, name, nil, err)
+	}
+	if err := root.observer.ObserveDirectory(name, entries); err != nil {
+		return nil, err
+	}
+	return entries, nil
+}
+
+// ReadDirLimit 让目录工具在观察真实读取的同时限制单层条目数。
+func (root observedWorkspaceFS) ReadDirLimit(name string, limit int) ([]fs.DirEntry, error) {
+	if limit <= 0 {
+		return root.ReadDir(name)
+	}
+	file, err := root.FS.Open(name)
+	if err != nil {
+		return nil, ObserveWorkspaceFile(root.ctx, name, nil, err)
+	}
+	defer file.Close()
+	reader, ok := file.(fs.ReadDirFile)
+	if !ok {
+		return root.ReadDir(name)
+	}
+	entries, readErr := reader.ReadDir(limit)
+	if readErr != nil && !errors.Is(readErr, io.EOF) {
+		return nil, ObserveWorkspaceFile(root.ctx, name, nil, readErr)
 	}
 	if err := root.observer.ObserveDirectory(name, entries); err != nil {
 		return nil, err

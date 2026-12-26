@@ -178,7 +178,7 @@ func TestPresetWhitelist(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, n := range []string{"file_read", "dir_list", "grep", "web_fetch", "file_write", "shell_exec"} {
+	for _, n := range []string{"file_read", "dir_list", "grep", "project_map", "web_fetch", "file_write", "shell_exec"} {
 		risk := tools.RiskLow
 		if n == "file_write" || n == "shell_exec" {
 			risk = tools.RiskHigh
@@ -255,9 +255,9 @@ func TestAgentsMdInjection(t *testing.T) {
 		t.Fatalf("AGENTS.md not injected:\n%s", instruction)
 	}
 
-	// 无 AGENTS.md 的 workspace 不注入
+	// 无 AGENTS.md 的 workspace 不注入项目记忆章节
 	e2 := NewEngine(EngineDeps{Workspace: t.TempDir()})
-	if strings.Contains(e2.buildInstruction(DefaultPreset()), "AGENTS.md") {
-		t.Fatal("should not inject when AGENTS.md missing")
+	if strings.Contains(e2.buildInstruction(DefaultPreset()), "## 项目记忆（AGENTS.md）") {
+		t.Fatal("should not inject project memory when AGENTS.md is missing")
 	}
 }

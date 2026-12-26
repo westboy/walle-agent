@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"context"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -13,17 +14,35 @@ var packageManagerExecutables = map[string]string{
 	"bun":  "bun",
 }
 
+// HostExecutableChecker 在 Shell 启动前复核已知 CLI；未知命令必须放行。
+type HostExecutableChecker interface {
+	CheckExecutable(context.Context, string) error
+}
+
 // ValidateShellCommand 在进程启动前识别常见包管理器冲突，并给出可执行的纠正建议。
 func ValidateShellCommand(workspace, dir, command string) error {
-	return validateShellCommand(workspace, dir, command, false)
+	return validateShellCommand(context.Background(), workspace, dir, command, false, nil)
+}
+
+// ValidateShellCommandWithHost 在既有目录和包管理器校验之外复核已知宿主机工具。
+func ValidateShellCommandWithHost(ctx context.Context, workspace, dir, command string, checker HostExecutableChecker) error {
+	return validateShellCommand(ctx, workspace, dir, command, false, checker)
 }
 
 // ValidateFullAccessShellCommand 保留单轮完全访问的宿主目录语义，同时仍校验工作区内项目工具链。
 func ValidateFullAccessShellCommand(workspace, dir, command string) error {
-	return validateShellCommand(workspace, dir, command, true)
+	return validateShellCommand(context.Background(), workspace, dir, command, true, nil)
 }
 
-func validateShellCommand(workspace, dir, command string, allowOutsideDirectories bool) error {
+// ValidateFullAccessShellCommandWithHost 保留完全访问目录语义，并复核已知宿主机工具。
+func ValidateFullAccessShellCommandWithHost(ctx context.Context, workspace, dir, command string, checker HostExecutableChecker) error {
+	return validateShellCommand(ctx, workspace, dir, command, true, checker)
+}
+
+func validateShellCommand(ctx context.Context, workspace, dir, command string, allowOutsideDirectories bool, checker HostExecutableChecker) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	canonicalWorkspace, _, err := CanonicalizeDirectory(workspace)
 	if err != nil {
 		return err
@@ -37,6 +56,12 @@ func validateShellCommand(workspace, dir, command string, allowOutsideDirectorie
 		return ErrInvalidProjectDirectory
 	}
 	currentDir := canonicalDir
+	checkHost := func(name string) error {
+		if checker == nil {
+			return nil
+		}
+		return checker.CheckExecutable(ctx, name)
+	}
 	for _, segment := range splitShellSegments(command) {
 		tokens := tokenizeShellSegment(segment)
 		if len(tokens) == 0 {
@@ -56,17 +81,26 @@ func validateShellCommand(workspace, dir, command string, allowOutsideDirectorie
 			continue
 		}
 		if nested, ok := nestedShellCommand(executable, tokens[index+1:]); ok {
-			if err := validateShellCommand(canonicalWorkspace, currentDir, nested, allowOutsideDirectories); err != nil {
+			if err := checkHost(executable); err != nil {
+				return err
+			}
+			if err := validateShellCommand(ctx, canonicalWorkspace, currentDir, nested, allowOutsideDirectories, checker); err != nil {
 				return err
 			}
 			continue
 		}
 		manager := packageManagerExecutables[executable]
 		if manager == "" {
+			if err := checkHost(executable); err != nil {
+				return err
+			}
 			continue
 		}
 		args := tokens[index+1:]
 		if packageManagerInfoCommand(args) {
+			if err := checkHost(executable); err != nil {
+				return err
+			}
 			continue
 		}
 		targetDir, resolveErr := packageManagerTargetDirectory(canonicalWorkspace, currentDir, args, allowOutsideDirectories)
@@ -75,6 +109,9 @@ func validateShellCommand(workspace, dir, command string, allowOutsideDirectorie
 		}
 		if allowOutsideDirectories {
 			if _, err := RelativeProjectPath(canonicalWorkspace, targetDir); err != nil {
+				if err := checkHost(executable); err != nil {
+					return err
+				}
 				continue
 			}
 		}
@@ -84,6 +121,9 @@ func validateShellCommand(workspace, dir, command string, allowOutsideDirectorie
 		}
 		profile := nodeProjectProfile(profiles)
 		if profile == nil || profile.PackageManager == "" || profile.PackageManager == manager {
+			if err := checkHost(executable); err != nil {
+				return err
+			}
 			continue
 		}
 		displayPath, _ := RelativeProjectPath(canonicalWorkspace, targetDir)

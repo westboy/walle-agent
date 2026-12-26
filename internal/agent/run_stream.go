@@ -33,6 +33,7 @@ type runStreamConfig struct {
 	appendPart       func(*storage.MessagePart) error
 	recordUsage      func(*schema.TokenUsage, string, string, textStreamTiming, schema.RoleType, error)
 	currentModel     func() (string, string)
+	onModelRound     func()
 	fail             func(string, string, error) RunResult
 	cancelRun        func() RunResult
 	onDisplayFailure func(error)
@@ -156,6 +157,9 @@ func (s *runStream) beginOutput(message *schema.Message) {
 	adk.EnsureMessageID(message)
 	s.upstreamOutput = adk.GetMessageID(message)
 	s.outputID = s.identities.outputID(s.segmentID, s.upstreamOutput)
+	if s.config.onModelRound != nil {
+		s.config.onModelRound()
+	}
 }
 
 func (s *runStream) text() string {
@@ -337,7 +341,7 @@ func (s *runStream) consumeAttempt(iter runEventIterator) (attempt runStreamAtte
 						continue
 					}
 					s.attemptObserved = true
-					if s.upstreamOutput == "" {
+					if mo.Role == schema.Assistant && s.upstreamOutput == "" {
 						s.beginOutput(chunk)
 					}
 					timing.observe(chunk, time.Now())

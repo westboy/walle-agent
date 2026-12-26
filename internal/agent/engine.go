@@ -16,6 +16,7 @@ import (
 	"walle-agent/internal/events"
 	"walle-agent/internal/gitdiff"
 	"walle-agent/internal/hooks"
+	"walle-agent/internal/hostprobe"
 	"walle-agent/internal/lifecycle"
 	"walle-agent/internal/memory"
 	"walle-agent/internal/plan"
@@ -142,12 +143,15 @@ type Engine struct {
 	plugins              *plugin.Registry
 	memory               *memory.Manager
 	workspace            string
+	runtimeInfo          RuntimeInfo
+	hostCapabilities     func() hostprobe.Snapshot
 	presets              map[string]*Preset
 	presetRepo           *storage.PresetRepo
 	settings             *storage.SettingsRepo // M6：故障转移链 / 上下文压缩等运行期配置
 	modelFactory         func(providerID, modelID string) (model.ToolCallingChatModel, error)
 	baselineCapture      func(context.Context, string, []string) (*plan.Baseline, error)
 	resolver             *workspacepkg.Resolver
+	projectMapStatus     func(context.Context, string) (workspacepkg.ProjectMapStatus, bool)
 	lifecycle            *lifecycle.Manager
 	conversationProgress bool
 	flushBytes           int
@@ -184,6 +188,10 @@ type EngineDeps struct {
 	PresetRepo          *storage.PresetRepo
 	Memory              *memory.Manager
 	Workspace           string
+	// RuntimeInfo 是 GUI/CLI 共用的构建与平台事实；为空时省略运行环境简报。
+	RuntimeInfo RuntimeInfo
+	// HostCapabilities 返回宿主机 CLI 的安全快照；为空时省略工具摘要和项目能力提示。
+	HostCapabilities func() hostprobe.Snapshot
 	// Settings 运行期配置（M6：failover.* 故障转移链、context.* 上下文压缩）。
 	Settings *storage.SettingsRepo
 	// ModelFactory 测试注入点：非空时替代 Registry 创建模型。
@@ -193,7 +201,9 @@ type EngineDeps struct {
 	// Lifecycle 登记 Run；为空时用于独立测试或不接入应用停机的场景。
 	Lifecycle *lifecycle.Manager
 	// Resolver 按会话持久状态解析有效根；为空时兼容应用级 workspace。
-	Resolver                   *workspacepkg.Resolver
+	Resolver *workspacepkg.Resolver
+	// ProjectMapStatus 返回持久化地图的安全状态；为空时不在简报中注入地图状态。
+	ProjectMapStatus           func(context.Context, string) (workspacepkg.ProjectMapStatus, bool)
 	EnableConversationProgress bool
 	ConversationConfigGate     *ConversationConfigGate
 }
@@ -241,12 +251,15 @@ func NewEngine(d EngineDeps) *Engine {
 		skills:               d.Skills,
 		memory:               d.Memory,
 		workspace:            d.Workspace,
+		runtimeInfo:          d.RuntimeInfo,
+		hostCapabilities:     d.HostCapabilities,
 		presets:              presets,
 		presetRepo:           d.PresetRepo,
 		settings:             d.Settings,
 		modelFactory:         d.ModelFactory,
 		baselineCapture:      d.BaselineCapture,
 		resolver:             d.Resolver,
+		projectMapStatus:     d.ProjectMapStatus,
 		lifecycle:            d.Lifecycle,
 		conversationProgress: d.EnableConversationProgress,
 		flushBytes:           2048,
@@ -733,6 +746,7 @@ func (e *Engine) run(ctx context.Context, conversationID, content, modelRef, pre
 			return nil
 		}
 	}
+	preset = e.presetWithProjectContextScope(ctx, preset, options)
 	preset = e.presetWithDocumentRenderScope(preset, options)
 
 	prepared, err := e.prepareRun(ctx, runID, conv, content, modelRef, providerID, modelID, preset, options)
@@ -919,6 +933,7 @@ func (e *Engine) RunPrepared(ctx context.Context, prepared *PreparedRun) (_ *sto
 	if err != nil {
 		return nil, nil, nil, err
 	}
+	preset = e.presetWithProjectContextScope(ctx, preset, prepared.Options)
 	effectivePreset := *preset
 	if e.resolver != nil || prepared.Options.WorkspaceOverride {
 		effectivePreset.Tools = e.toolReg.WhitelistForRegisteredWorkspace(preset.Tools, prepared.Options.WorkspaceBound)
@@ -1228,6 +1243,10 @@ func (e *Engine) buildWorkspaceInstruction(ctx context.Context, preset *Preset, 
 }
 
 func (e *Engine) buildWorkspaceInstructionForTools(ctx context.Context, preset *Preset, workspace string, availableToolNames []string) string {
+	return e.buildWorkspaceInstructionForRun(ctx, preset, workspace, availableToolNames, RunOptions{WorkspaceBound: workspace != ""})
+}
+
+func (e *Engine) buildWorkspaceInstructionForRun(ctx context.Context, preset *Preset, workspace string, availableToolNames []string, options RunOptions) string {
 	sb := preset.SystemPrompt
 
 	// AGENTS.md 项目记忆（工作区根目录）
@@ -1248,7 +1267,26 @@ func (e *Engine) buildWorkspaceInstructionForTools(ctx context.Context, preset *
 		}
 	}
 
-	sb += projectContextInstruction(workspace)
+	if e.projectContextEnhancementsEnabled(ctx) {
+		runtimeInfo := e.runtimeInfo
+		runtimeInfo.CurrentDate = time.Now().Format("2006-01-02")
+		runtimeInfo.ProgressSchema = ""
+		if options.progressVersion == storage.ProgressVersionOrdered {
+			runtimeInfo.ProgressSchema = "ordered/v2"
+		}
+		permission := preset.PermissionMode
+		if options.ApprovalMode != "" {
+			permission = options.ApprovalMode
+		}
+		hostSummary := ""
+		if e.hostCapabilities != nil {
+			hostSummary = hostprobe.FormatSummary(e.hostCapabilities())
+		}
+		if brief := runtimeContextInstruction(runtimeInfo, options.WorkspaceBound, permission, preset.ID, hostSummary); brief != "" {
+			sb += "\n\n" + brief
+		}
+		sb += e.projectContextInstruction(ctx, workspace)
+	}
 
 	if len(preset.Tools) > 0 && e.skills != nil {
 		idx := e.skillIndexForTools(availableToolNames)
@@ -1318,6 +1356,7 @@ func (e *Engine) runADK(
 		source = storage.RunSourceChat
 	}
 	metrics := runMetrics{started: time.Now(), payload: events.RunMetricsPayload{Source: source}}
+	metrics.projectContext.Variant, metrics.projectContext.WorkspaceKey = e.projectContextMetricsIdentity(ctx, options)
 	seq := &seqCounter{}
 	identities := newRunIdentityRegistry()
 	currentSegmentID := ""
@@ -1404,6 +1443,15 @@ func (e *Engine) runADK(
 			if usageObserver != nil {
 				input.UsageMetrics = runUsageMetrics(metrics.started, metrics.payload.FirstReplyMs)
 				input.UsageMetricsRevision = new(int64)
+			}
+			if metrics.projectContext.Variant != "" {
+				input.ProjectContext = &storage.ProjectContextRunMetrics{
+					Variant: metrics.projectContext.Variant, WorkspaceKey: metrics.projectContext.WorkspaceKey,
+					MapCalls: metrics.projectContext.MapCalls, MapCacheHits: metrics.projectContext.MapCacheHits,
+					MapOutputTokens: metrics.projectContext.MapOutputTokens, DirListCalls: metrics.projectContext.DirListCalls,
+					GrepCalls: metrics.projectContext.GrepCalls, FileReadCalls: metrics.projectContext.FileReadCalls,
+					ToolCalls: metrics.projectContext.ToolCalls, ModelRounds: metrics.projectContext.ModelRounds,
+				}
 			}
 			applyCheckpointFailure := func(err error) error {
 				if bgCtx.Err() != nil {
@@ -1674,6 +1722,7 @@ func (e *Engine) runADK(
 			emit(events.EventUsage, events.UsagePayload{InputTokens: usage.PromptTokens, OutputTokens: usage.CompletionTokens, ProviderID: providerID, Model: modelID})
 		},
 		currentModel: func() (string, string) { return curProviderID, curModelID },
+		onModelRound: metrics.observeModelRound,
 		fail:         fail,
 		cancelRun:    cancelRun,
 		onDisplayFailure: func(err error) {
@@ -1767,6 +1816,7 @@ func (e *Engine) runADK(
 	if err != nil {
 		return fail("tools_error", "tools.prepare", err)
 	}
+	runTools.context.ObserveToolCall = metrics.observeToolCall
 
 	// 4. 多模型故障转移（M6 T6/D4）：settings failover.chain 配置化转移链，
 	// 经 ADK 原生 ModelFailoverConfig 装配；未配置时返回 nil，行为与现状一致。
@@ -1792,7 +1842,7 @@ func (e *Engine) runADK(
 		for name := range runTools.allowedTools {
 			availableToolNames = append(availableToolNames, name)
 		}
-		instruction = e.buildWorkspaceInstructionForTools(ctx, preset, options.Workspace, availableToolNames)
+		instruction = e.buildWorkspaceInstructionForRun(ctx, preset, options.Workspace, availableToolNames, options)
 		if len(runTools.allowedTools) > 0 && runTools.context.AdditionalRoots != nil {
 			instruction += e.additionalRootsInstruction(ctx, conv.ID)
 		}

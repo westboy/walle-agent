@@ -65,6 +65,8 @@ type RunContext struct {
 	// ObserveTaskFileWrite 记录本 Run 一次真实文件写入完成的路径，用于给写后读取核验提供单调写序号；
 	// 只保存在 Run 内存，不落库，不参与工具准入判定。
 	ObserveTaskFileWrite func(string)
+	// ObserveToolCall 记录已执行工具的安全计数和项目地图输出估算，不保存参数或路径。
+	ObserveToolCall func(name, output string, err error)
 }
 
 // RunVerification 只携带本实施 Run 已获确认的验证身份和命令。
@@ -374,6 +376,9 @@ func (g *GuardedTool) InvokableRun(ctx context.Context, argumentsInJSON string, 
 	started := time.Now()
 	out, executed, err, progressErr := executeGuarded(ctx, g.Entry, argumentsInJSON, g.preHook, g.validate, g.registry)
 	businessErr := err
+	if executed && rc != nil && rc.ObserveToolCall != nil {
+		rc.ObserveToolCall(g.Name, out, businessErr)
+	}
 	if rc != nil && rc.Logger != nil && rc.FullAccess == nil {
 		defer func() { logToolResult(ctx, rc.Logger, g.Entry, executed, businessErr, started) }()
 		if progressErr != nil {

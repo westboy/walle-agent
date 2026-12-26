@@ -23,7 +23,7 @@ if [[ "${OSTYPE:-}" == msys* && "${GOENV:-}" != off ]] &&
 fi
 
 APP=walle
-OUT=bin
+OUT="${WALLE_OUT_DIR:-bin}"
 ASSETS=assets/bin
 DEFAULT_TARGETS=(windows/amd64 darwin/amd64 darwin/arm64 linux/amd64)
 PACKAGE_MODE="${WALLE_PACKAGE_MODE:-portable}"
@@ -37,6 +37,7 @@ usage: bash scripts/build.sh
 环境变量：
   WALLE_PACKAGE_MODE=portable|installer   默认 portable；portable 生成平台 zip
   WALLE_TARGETS="windows/amd64 ..."       仅构建指定目标，默认完整四平台矩阵
+  WALLE_OUT_DIR=bin                        输出目录，默认 bin；可用于避开占用中的旧产物
   WALLE_SKIP_FRONTEND_BUILD=1              跳过 pnpm 前端构建，仅使用现有 frontend/dist
   WALLE_BUNDLE_SEARCH_TOOLS=auto|0|1       默认 auto=1，从 assets/bin 携带 rg/fd
   WALLE_SKIP_SEARCH_TOOLS=1                强制不携带 rg/fd
@@ -152,6 +153,12 @@ if [[ -z "$APP_VERSION" ]]; then
   echo "failed to resolve app version from build/config.yml" >&2
   exit 1
 fi
+APP_COMMIT=$(git rev-parse --short=12 HEAD 2>/dev/null || true)
+APP_BUILD_DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+LDFLAGS=(-s -w
+  "-X walle-agent/internal/app.version=${APP_VERSION}"
+  "-X walle-agent/internal/app.commit=${APP_COMMIT}"
+  "-X walle-agent/internal/app.buildDate=${APP_BUILD_DATE}")
 
 copy_native_tools() {
   local goos="$1"
@@ -272,9 +279,9 @@ for target in "${TARGETS[@]}"; do
 
   echo "==> ${APP}-${platform}${ext}"
   CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" \
-    go build -trimpath -ldflags "-s -w" "${tags[@]}" -o "${OUT}/${APP}-${platform}${ext}" .
+    go build -trimpath -ldflags "${LDFLAGS[*]}" "${tags[@]}" -o "${OUT}/${APP}-${platform}${ext}" .
   CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" \
-    go build -trimpath -ldflags "-s -w -X main.version=${APP_VERSION}" "${tags[@]}" -o "${OUT}/${APP}-cli-${platform}${ext}" ./cmd/walle
+    go build -trimpath -ldflags "${LDFLAGS[*]}" "${tags[@]}" -o "${OUT}/${APP}-cli-${platform}${ext}" ./cmd/walle
 
   if [[ "$PACKAGE_MODE" == "installer" ]]; then
     stage_install_payload "$goos" "$goarch" "$ext"

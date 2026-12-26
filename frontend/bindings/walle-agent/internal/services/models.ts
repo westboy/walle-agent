@@ -2055,6 +2055,83 @@ export class GoalEvidenceDTO {
 }
 
 /**
+ * HostCapabilitiesDTO 返回当前平台 CLI 能力快照。
+ */
+export class HostCapabilitiesDTO {
+    "generatedAt": string;
+    "tools": HostCapabilityDTO[];
+
+    /** Creates a new HostCapabilitiesDTO instance. */
+    constructor($$source: Partial<HostCapabilitiesDTO> = {}) {
+        if (!("generatedAt" in $$source)) {
+            this["generatedAt"] = "0001-01-01T00:00:00.000Z";
+        }
+        if (!("tools" in $$source)) {
+            this["tools"] = [];
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new HostCapabilitiesDTO instance from a string or object.
+     */
+    static createFrom($$source: any = {}): HostCapabilitiesDTO {
+        const $$createField1_0 = $$createType43;
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        if ("tools" in $$parsedSource) {
+            $$parsedSource["tools"] = $$createField1_0($$parsedSource["tools"]);
+        }
+        return new HostCapabilitiesDTO($$parsedSource as Partial<HostCapabilitiesDTO>);
+    }
+}
+
+/**
+ * HostCapabilityDTO 返回单个 CLI 的安全能力事实，不包含宿主路径或原始输出。
+ */
+export class HostCapabilityDTO {
+    "name": string;
+    "displayName": string;
+    "category": string;
+    "status": string;
+    "version"?: string;
+    "checkedAt": string;
+    "stale": boolean;
+
+    /** Creates a new HostCapabilityDTO instance. */
+    constructor($$source: Partial<HostCapabilityDTO> = {}) {
+        if (!("name" in $$source)) {
+            this["name"] = "";
+        }
+        if (!("displayName" in $$source)) {
+            this["displayName"] = "";
+        }
+        if (!("category" in $$source)) {
+            this["category"] = "";
+        }
+        if (!("status" in $$source)) {
+            this["status"] = "";
+        }
+        if (!("checkedAt" in $$source)) {
+            this["checkedAt"] = "0001-01-01T00:00:00.000Z";
+        }
+        if (!("stale" in $$source)) {
+            this["stale"] = false;
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new HostCapabilityDTO instance from a string or object.
+     */
+    static createFrom($$source: any = {}): HostCapabilityDTO {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new HostCapabilityDTO($$parsedSource as Partial<HostCapabilityDTO>);
+    }
+}
+
+/**
  * IMBindingDTO 渠道的配对绑定（前端展示与解绑用）。
  */
 export class IMBindingDTO {
@@ -2461,8 +2538,8 @@ export class MCPServerInput {
      */
     static createFrom($$source: any = {}): MCPServerInput {
         const $$createField4_0 = $$createType3;
-        const $$createField5_0 = $$createType42;
-        const $$createField7_0 = $$createType42;
+        const $$createField5_0 = $$createType44;
+        const $$createField7_0 = $$createType44;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("args" in $$parsedSource) {
             $$parsedSource["args"] = $$createField4_0($$parsedSource["args"]);
@@ -2626,8 +2703,8 @@ export class MessageDTO {
      */
     static createFrom($$source: any = {}): MessageDTO {
         const $$createField1_0 = $$createType35;
-        const $$createField13_0 = $$createType44;
-        const $$createField14_0 = $$createType46;
+        const $$createField13_0 = $$createType46;
+        const $$createField14_0 = $$createType48;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("attachments" in $$parsedSource) {
             $$parsedSource["attachments"] = $$createField1_0($$parsedSource["attachments"]);
@@ -2685,7 +2762,7 @@ export class MessageProgressDTO {
      * Creates a new MessageProgressDTO instance from a string or object.
      */
     static createFrom($$source: any = {}): MessageProgressDTO {
-        const $$createField6_0 = $$createType48;
+        const $$createField6_0 = $$createType50;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("parts" in $$parsedSource) {
             $$parsedSource["parts"] = $$createField6_0($$parsedSource["parts"]);
@@ -3084,8 +3161,8 @@ export class PlanDTO {
      * Creates a new PlanDTO instance from a string or object.
      */
     static createFrom($$source: any = {}): PlanDTO {
-        const $$createField9_0 = $$createType50;
-        const $$createField10_0 = $$createType52;
+        const $$createField9_0 = $$createType52;
+        const $$createField10_0 = $$createType54;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("versions" in $$parsedSource) {
             $$parsedSource["versions"] = $$createField9_0($$parsedSource["versions"]);
@@ -3448,7 +3525,7 @@ export class ProgressPartDTO {
      * Creates a new ProgressPartDTO instance from a string or object.
      */
     static createFrom($$source: any = {}): ProgressPartDTO {
-        const $$createField9_0 = $$createType54;
+        const $$createField9_0 = $$createType56;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("calls" in $$parsedSource) {
             $$parsedSource["calls"] = $$createField9_0($$parsedSource["calls"]);
@@ -3481,6 +3558,102 @@ export class ProgressToolDetailDTO {
     static createFrom($$source: any = {}): ProgressToolDetailDTO {
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         return new ProgressToolDetailDTO($$parsedSource as Partial<ProgressToolDetailDTO>);
+    }
+}
+
+/**
+ * ProjectContextMetricsDTO 返回全部实验组的汇总。
+ */
+export class ProjectContextMetricsDTO {
+    "variants": ProjectContextVariantMetricsDTO[];
+
+    /** Creates a new ProjectContextMetricsDTO instance. */
+    constructor($$source: Partial<ProjectContextMetricsDTO> = {}) {
+        if (!("variants" in $$source)) {
+            this["variants"] = [];
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new ProjectContextMetricsDTO instance from a string or object.
+     */
+    static createFrom($$source: any = {}): ProjectContextMetricsDTO {
+        const $$createField0_0 = $$createType58;
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        if ("variants" in $$parsedSource) {
+            $$parsedSource["variants"] = $$createField0_0($$parsedSource["variants"]);
+        }
+        return new ProjectContextMetricsDTO($$parsedSource as Partial<ProjectContextMetricsDTO>);
+    }
+}
+
+/**
+ * ProjectContextVariantMetricsDTO 是单个实验组的效果汇总。
+ */
+export class ProjectContextVariantMetricsDTO {
+    "variant": string;
+    "runs": number;
+    "successfulRuns": number;
+    "successRate": number;
+    "avgInputTokens": number;
+    "avgToolCalls": number;
+    "avgExplorationCalls": number;
+    "avgProjectMapCalls": number;
+    "avgProjectMapCacheHits": number;
+    "avgProjectMapTokens": number;
+    "avgModelRounds": number;
+    "avgElapsedMs": number;
+
+    /** Creates a new ProjectContextVariantMetricsDTO instance. */
+    constructor($$source: Partial<ProjectContextVariantMetricsDTO> = {}) {
+        if (!("variant" in $$source)) {
+            this["variant"] = "";
+        }
+        if (!("runs" in $$source)) {
+            this["runs"] = 0;
+        }
+        if (!("successfulRuns" in $$source)) {
+            this["successfulRuns"] = 0;
+        }
+        if (!("successRate" in $$source)) {
+            this["successRate"] = 0;
+        }
+        if (!("avgInputTokens" in $$source)) {
+            this["avgInputTokens"] = 0;
+        }
+        if (!("avgToolCalls" in $$source)) {
+            this["avgToolCalls"] = 0;
+        }
+        if (!("avgExplorationCalls" in $$source)) {
+            this["avgExplorationCalls"] = 0;
+        }
+        if (!("avgProjectMapCalls" in $$source)) {
+            this["avgProjectMapCalls"] = 0;
+        }
+        if (!("avgProjectMapCacheHits" in $$source)) {
+            this["avgProjectMapCacheHits"] = 0;
+        }
+        if (!("avgProjectMapTokens" in $$source)) {
+            this["avgProjectMapTokens"] = 0;
+        }
+        if (!("avgModelRounds" in $$source)) {
+            this["avgModelRounds"] = 0;
+        }
+        if (!("avgElapsedMs" in $$source)) {
+            this["avgElapsedMs"] = 0;
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new ProjectContextVariantMetricsDTO instance from a string or object.
+     */
+    static createFrom($$source: any = {}): ProjectContextVariantMetricsDTO {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new ProjectContextVariantMetricsDTO($$parsedSource as Partial<ProjectContextVariantMetricsDTO>);
     }
 }
 
@@ -3525,6 +3698,50 @@ export class ProjectDTO {
     static createFrom($$source: any = {}): ProjectDTO {
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         return new ProjectDTO($$parsedSource as Partial<ProjectDTO>);
+    }
+}
+
+/**
+ * ProjectMapStatusDTO 描述项目地图的安全新鲜度状态。
+ */
+export class ProjectMapStatusDTO {
+    "exists": boolean;
+    "generatedAt": string;
+    "stale": boolean;
+    "truncated": boolean;
+    "location": string;
+    "workspaceKey": string;
+
+    /** Creates a new ProjectMapStatusDTO instance. */
+    constructor($$source: Partial<ProjectMapStatusDTO> = {}) {
+        if (!("exists" in $$source)) {
+            this["exists"] = false;
+        }
+        if (!("generatedAt" in $$source)) {
+            this["generatedAt"] = "0001-01-01T00:00:00.000Z";
+        }
+        if (!("stale" in $$source)) {
+            this["stale"] = false;
+        }
+        if (!("truncated" in $$source)) {
+            this["truncated"] = false;
+        }
+        if (!("location" in $$source)) {
+            this["location"] = "";
+        }
+        if (!("workspaceKey" in $$source)) {
+            this["workspaceKey"] = "";
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new ProjectMapStatusDTO instance from a string or object.
+     */
+    static createFrom($$source: any = {}): ProjectMapStatusDTO {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new ProjectMapStatusDTO($$parsedSource as Partial<ProjectMapStatusDTO>);
     }
 }
 
@@ -3576,8 +3793,8 @@ export class ProviderDTO {
      * Creates a new ProviderDTO instance from a string or object.
      */
     static createFrom($$source: any = {}): ProviderDTO {
-        const $$createField0_0 = $$createType42;
-        const $$createField5_0 = $$createType56;
+        const $$createField0_0 = $$createType44;
+        const $$createField5_0 = $$createType60;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("imageSupport" in $$parsedSource) {
             $$parsedSource["imageSupport"] = $$createField0_0($$parsedSource["imageSupport"]);
@@ -3632,7 +3849,7 @@ export class ProviderInput {
      * Creates a new ProviderInput instance from a string or object.
      */
     static createFrom($$source: any = {}): ProviderInput {
-        const $$createField4_0 = $$createType56;
+        const $$createField4_0 = $$createType60;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("models" in $$parsedSource) {
             $$parsedSource["models"] = $$createField4_0($$parsedSource["models"]);
@@ -3773,10 +3990,10 @@ export class RunDetailDTO {
      * Creates a new RunDetailDTO instance from a string or object.
      */
     static createFrom($$source: any = {}): RunDetailDTO {
-        const $$createField12_0 = $$createType58;
-        const $$createField13_0 = $$createType60;
-        const $$createField14_0 = $$createType62;
-        const $$createField15_0 = $$createType64;
+        const $$createField12_0 = $$createType62;
+        const $$createField13_0 = $$createType64;
+        const $$createField14_0 = $$createType66;
+        const $$createField15_0 = $$createType68;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("validations" in $$parsedSource) {
             $$parsedSource["validations"] = $$createField12_0($$parsedSource["validations"]);
@@ -3965,8 +4182,8 @@ export class RunOutputsDTO {
      * Creates a new RunOutputsDTO instance from a string or object.
      */
     static createFrom($$source: any = {}): RunOutputsDTO {
-        const $$createField0_0 = $$createType60;
-        const $$createField1_0 = $$createType62;
+        const $$createField0_0 = $$createType64;
+        const $$createField1_0 = $$createType66;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("files" in $$parsedSource) {
             $$parsedSource["files"] = $$createField0_0($$parsedSource["files"]);
@@ -4160,8 +4377,8 @@ export class SessionUsageDTO {
      * Creates a new SessionUsageDTO instance from a string or object.
      */
     static createFrom($$source: any = {}): SessionUsageDTO {
-        const $$createField13_0 = $$createType66;
-        const $$createField14_0 = $$createType68;
+        const $$createField13_0 = $$createType70;
+        const $$createField14_0 = $$createType72;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("costs" in $$parsedSource) {
             $$parsedSource["costs"] = $$createField13_0($$parsedSource["costs"]);
@@ -4613,7 +4830,7 @@ export class TaskOperationDTO {
      */
     static createFrom($$source: any = {}): TaskOperationDTO {
         const $$createField12_0 = $$createType3;
-        const $$createField15_0 = $$createType70;
+        const $$createField15_0 = $$createType74;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("reviewActions" in $$parsedSource) {
             $$parsedSource["reviewActions"] = $$createField12_0($$parsedSource["reviewActions"]);
@@ -4797,7 +5014,7 @@ export class TaskWorkspaceNoticeDTO {
      * Creates a new TaskWorkspaceNoticeDTO instance from a string or object.
      */
     static createFrom($$source: any = {}): TaskWorkspaceNoticeDTO {
-        const $$createField2_0 = $$createType72;
+        const $$createField2_0 = $$createType76;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("changes" in $$parsedSource) {
             $$parsedSource["changes"] = $$createField2_0($$parsedSource["changes"]);
@@ -5085,9 +5302,9 @@ export class UsageSummaryDTO {
      */
     static createFrom($$source: any = {}): UsageSummaryDTO {
         const $$createField6_0 = $$createType3;
-        const $$createField7_0 = $$createType74;
-        const $$createField8_0 = $$createType76;
-        const $$createField9_0 = $$createType78;
+        const $$createField7_0 = $$createType78;
+        const $$createField8_0 = $$createType80;
+        const $$createField9_0 = $$createType82;
         const $$createField13_0 = $$createType28;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("unpricedModels" in $$parsedSource) {
@@ -5224,40 +5441,44 @@ const $$createType38 = GoalEvidenceDTO.createFrom;
 const $$createType39 = $Create.Array($$createType38);
 const $$createType40 = GoalCriterionDTO.createFrom;
 const $$createType41 = $Create.Array($$createType40);
-const $$createType42 = $Create.Map($Create.Any, $Create.Any);
-const $$createType43 = PartDTO.createFrom;
-const $$createType44 = $Create.Array($$createType43);
-const $$createType45 = MessageProgressDTO.createFrom;
-const $$createType46 = $Create.Nullable($$createType45);
-const $$createType47 = ProgressPartDTO.createFrom;
-const $$createType48 = $Create.Array($$createType47);
-const $$createType49 = PlanVersionDTO.createFrom;
+const $$createType42 = HostCapabilityDTO.createFrom;
+const $$createType43 = $Create.Array($$createType42);
+const $$createType44 = $Create.Map($Create.Any, $Create.Any);
+const $$createType45 = PartDTO.createFrom;
+const $$createType46 = $Create.Array($$createType45);
+const $$createType47 = MessageProgressDTO.createFrom;
+const $$createType48 = $Create.Nullable($$createType47);
+const $$createType49 = ProgressPartDTO.createFrom;
 const $$createType50 = $Create.Array($$createType49);
-const $$createType51 = PlanRunDTO.createFrom;
+const $$createType51 = PlanVersionDTO.createFrom;
 const $$createType52 = $Create.Array($$createType51);
-const $$createType53 = ProgressCallDTO.createFrom;
+const $$createType53 = PlanRunDTO.createFrom;
 const $$createType54 = $Create.Array($$createType53);
-const $$createType55 = provider$0.ModelMeta.createFrom;
+const $$createType55 = ProgressCallDTO.createFrom;
 const $$createType56 = $Create.Array($$createType55);
-const $$createType57 = RunValidationDTO.createFrom;
+const $$createType57 = ProjectContextVariantMetricsDTO.createFrom;
 const $$createType58 = $Create.Array($$createType57);
-const $$createType59 = RunFileDTO.createFrom;
+const $$createType59 = provider$0.ModelMeta.createFrom;
 const $$createType60 = $Create.Array($$createType59);
-const $$createType61 = RunArtifactDTO.createFrom;
+const $$createType61 = RunValidationDTO.createFrom;
 const $$createType62 = $Create.Array($$createType61);
-const $$createType63 = RunFullAccessDTO.createFrom;
-const $$createType64 = $Create.Nullable($$createType63);
-const $$createType65 = UsageCurrencyDTO.createFrom;
+const $$createType63 = RunFileDTO.createFrom;
+const $$createType64 = $Create.Array($$createType63);
+const $$createType65 = RunArtifactDTO.createFrom;
 const $$createType66 = $Create.Array($$createType65);
-const $$createType67 = UsageSourceDTO.createFrom;
-const $$createType68 = $Create.Array($$createType67);
-const $$createType69 = TaskOperationSettlementDTO.createFrom;
-const $$createType70 = $Create.Nullable($$createType69);
-const $$createType71 = TaskWorkspaceChangeDTO.createFrom;
+const $$createType67 = RunFullAccessDTO.createFrom;
+const $$createType68 = $Create.Nullable($$createType67);
+const $$createType69 = UsageCurrencyDTO.createFrom;
+const $$createType70 = $Create.Array($$createType69);
+const $$createType71 = UsageSourceDTO.createFrom;
 const $$createType72 = $Create.Array($$createType71);
-const $$createType73 = ModelUsageDTO.createFrom;
-const $$createType74 = $Create.Array($$createType73);
-const $$createType75 = DayUsageDTO.createFrom;
+const $$createType73 = TaskOperationSettlementDTO.createFrom;
+const $$createType74 = $Create.Nullable($$createType73);
+const $$createType75 = TaskWorkspaceChangeDTO.createFrom;
 const $$createType76 = $Create.Array($$createType75);
-const $$createType77 = ConversationUsageDTO.createFrom;
+const $$createType77 = ModelUsageDTO.createFrom;
 const $$createType78 = $Create.Array($$createType77);
+const $$createType79 = DayUsageDTO.createFrom;
+const $$createType80 = $Create.Array($$createType79);
+const $$createType81 = ConversationUsageDTO.createFrom;
+const $$createType82 = $Create.Array($$createType81);

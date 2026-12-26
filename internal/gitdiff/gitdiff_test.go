@@ -2,6 +2,7 @@ package gitdiff
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -208,5 +209,53 @@ func writeFile(t *testing.T, root, path, content string) {
 	}
 	if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestReadContextCountsDirtyWithinWorkspace(t *testing.T) {
+	repo := initRepo(t)
+	writeFile(t, repo, "inside/sub/a.txt", "alpha\n")
+	writeFile(t, repo, "outside.txt", "outside\n")
+	runGit(t, repo, "add", ".")
+	runGit(t, repo, "commit", "-q", "-m", "initial")
+	runGit(t, repo, "branch", "-M", "main")
+	writeFile(t, repo, "inside/sub/a.txt", "alpha\nchanged\n")
+	writeFile(t, repo, "inside/sub/untracked.txt", "untracked\n")
+	writeFile(t, repo, "outside.txt", "outside changed\n")
+
+	rootRaw, rootRawErr := runGitLimited(context.Background(), repo, "status", "--porcelain=v1", "--untracked-files=all", "--ignore-submodules=none", "--", ".")
+	if rootRawErr != nil || len(rootRaw) == 0 {
+		t.Fatalf("root status raw = %q, err = %v", rootRaw, rootRawErr)
+	}
+	rootCount, rootTruncated, rootErr := readDirtyCount(context.Background(), repo)
+	if rootErr != nil || rootCount != 3 || rootTruncated {
+		t.Fatalf("root dirty count = %d, truncated = %v, err = %v", rootCount, rootTruncated, rootErr)
+	}
+	workspace := filepath.Join(repo, "inside")
+	context, err := ReadProjectContext(context.Background(), workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !context.Available || context.Branch != "main" || !context.DirtyKnown || context.DirtyCount != 2 || context.DirtyTruncated {
+		t.Fatalf("workspace context = %+v", context)
+	}
+	if strings.Contains(context.Branch, "inside") || strings.Contains(context.Head, workspace) {
+		t.Fatalf("context leaked workspace path: %+v", context)
+	}
+}
+
+func TestStatusCountingBufferReportsPartialLineCount(t *testing.T) {
+	buffer := &statusCountingBuffer{limit: 5}
+	written, err := buffer.Write([]byte("a\nb\nc\n"))
+	if !errors.Is(err, ErrDiffTooLarge) || written != 5 || !buffer.exceeded || buffer.lines != 2 {
+		t.Fatalf("buffer = %+v, written = %d, err = %v", buffer, written, err)
+	}
+}
+
+func TestStatusCountingBufferReadFromCountsLines(t *testing.T) {
+	buffer := &statusCountingBuffer{limit: 16}
+	read, err := buffer.ReadFrom(strings.NewReader("a\nb\nc\n"))
+	if err != nil || read != 6 || buffer.lines != 3 {
+		t.Fatalf("buffer = %+v, read = %d, err = %v", buffer, read, err)
 	}
 }

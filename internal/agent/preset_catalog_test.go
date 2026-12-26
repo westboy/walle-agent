@@ -97,6 +97,27 @@ func TestEmbeddedPresetCatalogKeepsPlanReadOnly(t *testing.T) {
 	}
 }
 
+func TestEmbeddedProjectMapExposureFollowsPresetPolicy(t *testing.T) {
+	for _, id := range []string{"creator", "plan"} {
+		preset, ok := FindBuiltinPreset(id)
+		if !ok || !slices.Contains(preset.Tools, "project_map") {
+			t.Fatalf("preset %q does not expose project_map: %+v", id, preset)
+		}
+	}
+	for _, id := range []string{"standard", "auto", "ptc"} {
+		preset, ok := FindBuiltinPreset(id)
+		if !ok || !slices.Contains(preset.Tools, "*") {
+			t.Fatalf("wildcard preset %q does not automatically expose project_map: %+v", id, preset)
+		}
+	}
+	for _, id := range []string{"minimal", "chat"} {
+		preset, ok := FindBuiltinPreset(id)
+		if !ok || slices.Contains(preset.Tools, "project_map") {
+			t.Fatalf("preset %q unexpectedly exposes project_map: %+v", id, preset)
+		}
+	}
+}
+
 func TestEmbeddedPresetCatalogReturnsIndependentCopies(t *testing.T) {
 	first, err := LoadBuiltinPresets()
 	if err != nil {

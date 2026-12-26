@@ -21,9 +21,6 @@ import (
 	"walle-agent/internal/app"
 )
 
-// version 构建时经 -ldflags "-X main.version=x.y.z" 注入；开发构建为 dev。
-var version = "dev"
-
 const usage = `walle - 本地优先的个人智能体
 
 用法：
@@ -156,7 +153,7 @@ func cmdUpdate(args []string) error {
 		}
 		return err
 	}
-	fmt.Printf("walle %s\n", version)
+	fmt.Printf("walle %s\n", app.CurrentBuildInfo().Version)
 	fmt.Println("自动更新尚未实现（M6 T9 规划）：将支持 GitHub Releases 检查/下载/sha256 校验/原子替换。")
 	if *check {
 		fmt.Println("（占位）未执行实际检查。")

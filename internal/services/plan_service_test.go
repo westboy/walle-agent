@@ -179,7 +179,7 @@ func newPlanServiceFixture(t *testing.T, fakeModel *planServiceModel) *planServi
 		t.Fatal(err)
 	}
 	toolReg := tools.NewRegistry()
-	for _, name := range []string{"file_read", "dir_list", "grep", "file_write", "shell_exec"} {
+	for _, name := range []string{"file_read", "dir_list", "grep", "project_map", "file_write", "shell_exec"} {
 		tool, err := utils.InferTool(name, "test tool", func(context.Context, struct {
 			Text string `json:"text"`
 		}) (string, error) {

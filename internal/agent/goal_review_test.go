@@ -167,7 +167,7 @@ func TestGoalFeedbackUsesLatestCurrentRevision(t *testing.T) {
 func TestGoalPlannerUsesOnlyCriterionOutputFormat(t *testing.T) {
 	engine := &Engine{}
 	preset, err := engine.applyPlanMode(&Preset{ID: "goal-criteria", SystemPrompt: criterionOutputInstruction, Tools: []string{"*"}}, RunOptions{PlanMode: true, WorkspaceBound: true, Workspace: t.TempDir()})
-	if err != nil || strings.Contains(preset.SystemPrompt, plan.StructuredOutputInstruction) || !strings.Contains(preset.SystemPrompt, criterionOutputInstruction) || len(preset.Tools) != 3 {
+	if err != nil || strings.Contains(preset.SystemPrompt, plan.StructuredOutputInstruction) || !strings.Contains(preset.SystemPrompt, criterionOutputInstruction) || len(preset.Tools) != 4 || !strings.Contains(strings.Join(preset.Tools, ","), "project_map") {
 		t.Fatalf("混合了两种输出格式或超出只读范围: %+v %v", preset, err)
 	}
 }

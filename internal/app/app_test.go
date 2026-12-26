@@ -6,7 +6,11 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/cloudwego/eino/components/model"
 	"github.com/cloudwego/eino/schema"
@@ -17,8 +21,10 @@ import (
 	"walle-agent/internal/eventbus"
 	"walle-agent/internal/lifecycle"
 	"walle-agent/internal/secret"
+	"walle-agent/internal/services"
 	"walle-agent/internal/storage"
 	"walle-agent/internal/tools"
+	"walle-agent/internal/workspace"
 )
 
 // TestNewAssemblesDependencies 覆盖装配契约（契约 §7.2 可测拆分）：
@@ -43,11 +49,34 @@ func TestNewAssemblesDependencies(t *testing.T) {
 		t.Fatal("repos not assembled")
 	}
 	names := a.toolReg.Names()
-	for _, want := range []string{"file_read", "file_write", "shell_exec", "load_skill",
+	for _, want := range []string{"file_read", "file_write", "shell_exec", "project_map", "load_skill",
 		"save_memory", "task", "task_batch", "worktree_merge", "create_tool", "run_program", "knowledge_search"} {
 		if !containsString(names, want) {
 			t.Fatalf("tool %q not registered: %v", want, names)
 		}
+	}
+	projectMap, ok := a.toolReg.Get("project_map")
+	if !ok || projectMap.Risk != tools.RiskLow || projectMap.Effect != tools.EffectNone || projectMap.ValidateInput == nil {
+		t.Fatalf("project_map registration = %+v, %v", projectMap, ok)
+	}
+	if tools.IsFullAccessBuiltinName("project_map") {
+		t.Fatal("project_map must not be a full-access builtin")
+	}
+	settings := storage.NewSettingsRepo(a.db)
+	if err := settings.Set(context.Background(), agent.ProjectContextEnhancementsSetting, "0"); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := projectMap.Tool.InvokableRun(context.Background(), `{}`); err != nil || !strings.Contains(out, "项目上下文增强已关闭") {
+		t.Fatalf("project_map setting gate = %q, %v", out, err)
+	}
+	if err := settings.Set(context.Background(), agent.ProjectContextEnhancementsSetting, "1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := settings.Set(context.Background(), workspace.ProjectMapExperimentSetting, "control"); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := projectMap.Tool.InvokableRun(context.Background(), `{}`); err != nil || !strings.Contains(out, "项目上下文增强已关闭") {
+		t.Fatalf("project_map control gate = %q, %v", out, err)
 	}
 	services := a.WailsServices()
 	if len(services) < 12 {
@@ -62,6 +91,77 @@ func TestNewAssemblesDependencies(t *testing.T) {
 	// Close 幂等：重复调用不 panic（双关闭会触发 sqlite 双关闭）
 	a.Close()
 	a.Close()
+}
+
+func TestOpeningProjectSchedulesRequiredHostToolProbe(t *testing.T) {
+	t.Setenv("WALLE_DATA_DIR", t.TempDir())
+	globalWorkspace := t.TempDir()
+	t.Setenv("WALLE_WORKSPACE", globalWorkspace)
+	projectDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(projectDir, "package.json"), []byte(`{"name":"web","packageManager":"pnpm@12.11.2"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	app, err := New(Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Close()
+	app.startHostProbe(globalWorkspace)
+	if _, err := app.projectService.OpenProject(projectDir); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		status := ""
+		for _, entry := range app.hostProbe.Snapshot().Entries {
+			if entry.Name == "pnpm" {
+				status = string(entry.Status)
+				break
+			}
+		}
+		if status != "" && status != "unknown" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("project binding did not schedule pnpm probe: %q", status)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestAssembledHostCapabilitiesAPI(t *testing.T) {
+	t.Setenv("WALLE_DATA_DIR", t.TempDir())
+	t.Setenv("WALLE_WORKSPACE", t.TempDir())
+	app, err := New(Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Close()
+	if app.hostProbe == nil {
+		t.Fatal("host probe not assembled")
+	}
+	var config *services.ConfigService
+	for _, service := range app.WailsServices() {
+		if candidate, ok := service.Instance().(*services.ConfigService); ok {
+			config = candidate
+			break
+		}
+	}
+	if config == nil {
+		t.Fatal("config service not registered")
+	}
+	result, err := config.GetHostCapabilities()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.GeneratedAt.IsZero() || len(result.Tools) == 0 {
+		t.Fatalf("host capabilities = %+v", result)
+	}
+	for _, tool := range result.Tools {
+		if tool.Status != "unknown" {
+			t.Fatalf("new app should not probe during assembly, got %+v", tool)
+		}
+	}
 }
 
 func TestNewMigratesLegacyAttachmentBlob(t *testing.T) {
@@ -285,5 +385,145 @@ func TestLastAssistantTextReturnsReadError(t *testing.T) {
 	}
 	if _, err := app.lastAssistantText(context.Background(), "conversation"); err == nil {
 		t.Fatal("history read failure must be returned")
+	}
+}
+
+func TestAssembledProjectContextAPIsAndToolCalls(t *testing.T) {
+	dataDir := t.TempDir()
+	workspaceDir := t.TempDir()
+	t.Setenv("WALLE_DATA_DIR", dataDir)
+	t.Setenv("WALLE_WORKSPACE", workspaceDir)
+	for name, content := range map[string]string{
+		"go.mod":               "module demo\n\ngo 1.27\n",
+		"README.md":            "demo project\n",
+		"internal/app/main.go": "package main\n",
+		"frontend/src/main.ts": "export {}\n",
+	} {
+		target := filepath.Join(workspaceDir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(target, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	app, err := New(Options{})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer app.Close()
+	ctx := context.Background()
+	project, err := app.projectService.OpenProject(workspaceDir)
+	if err != nil {
+		t.Fatalf("OpenProject: %v", err)
+	}
+
+	initial, err := app.projectService.GetProjectMapStatus(project.ID)
+	if err != nil || initial.Exists || initial.WorkspaceKey == "" {
+		t.Fatalf("initial status = %+v, %v", initial, err)
+	}
+	emptyMetrics, err := app.projectService.GetProjectContextMetrics()
+	if err != nil || emptyMetrics == nil || len(emptyMetrics.Variants) != 0 {
+		t.Fatalf("empty metrics = %+v, %v", emptyMetrics, err)
+	}
+
+	status, err := app.projectService.RefreshProjectMap(project.ID)
+	if err != nil || !status.Exists || status.Stale || status.Location != "app_data" || status.WorkspaceKey == "" {
+		t.Fatalf("refresh status = %+v, %v", status, err)
+	}
+	if _, err := os.Stat(filepath.Join(workspaceDir, ".walle")); !os.IsNotExist(err) {
+		t.Fatalf("default refresh wrote project map: %v", err)
+	}
+
+	settings := storage.NewSettingsRepo(app.db)
+	if err := settings.Set(ctx, workspace.ProjectMapPersistToWorkspaceSetting, "1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := app.projectService.RefreshProjectMap(project.ID); err != nil {
+		t.Fatalf("workspace refresh: %v", err)
+	}
+	for _, name := range []string{"project-map.json", "project-map.md"} {
+		if _, err := os.Stat(filepath.Join(workspaceDir, ".walle", "context", name)); err != nil {
+			t.Fatalf("workspace map %s missing: %v", name, err)
+		}
+	}
+	for _, name := range []string{"docs", ".gitignore"} {
+		if _, err := os.Stat(filepath.Join(workspaceDir, name)); !os.IsNotExist(err) {
+			t.Fatalf("refresh modified %s: %v", name, err)
+		}
+	}
+
+	conversation := &storage.Conversation{Title: "项目上下文指标", ModelID: agent.MakeModelRef("p", "m")}
+	if err := app.convRepo.Create(ctx, conversation); err != nil {
+		t.Fatal(err)
+	}
+	prepared, err := app.runRepo.Prepare(ctx, storage.PrepareRunInput{
+		ConversationID: conversation.ID, Source: storage.RunSourceChat, Content: "测试指标",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := app.runRepo.Finish(ctx, storage.FinishRunInput{
+		RunID: prepared.Run.ID, ConversationID: conversation.ID, AssistantMessageID: prepared.AssistantMessage.ID,
+		MessageStatus: storage.StatusDone,
+		ProjectContext: &storage.ProjectContextRunMetrics{
+			Variant: workspace.ProjectMapVariantTreatment, WorkspaceKey: status.WorkspaceKey,
+			MapCalls: 2, MapCacheHits: 1, MapOutputTokens: 300, DirListCalls: 1, GrepCalls: 2,
+			FileReadCalls: 3, ToolCalls: 8, ModelRounds: 4,
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	metrics, err := app.projectService.GetProjectContextMetrics()
+	if err != nil || metrics == nil || len(metrics.Variants) != 1 {
+		t.Fatalf("metrics = %+v, %v", metrics, err)
+	}
+	gotMetrics := metrics.Variants[0]
+	if gotMetrics.Variant != workspace.ProjectMapVariantTreatment || gotMetrics.Runs != 1 || gotMetrics.SuccessfulRuns != 1 ||
+		gotMetrics.AvgProjectMapCalls != 2 || gotMetrics.AvgProjectMapCacheHits != 1 || gotMetrics.AvgExplorationCalls != 6 {
+		t.Fatalf("metrics summary = %+v", gotMetrics)
+	}
+
+	entry, ok := app.toolReg.Get("project_map")
+	if !ok {
+		t.Fatal("project_map not registered")
+	}
+	first, err := entry.Tool.InvokableRun(ctx, `{"depth":2,"max_tokens":512}`)
+	if err != nil {
+		t.Fatalf("first project_map call: %v", err)
+	}
+	for _, want := range []string{"# 项目地图", "root: .", "cache: miss", "internal/", "frontend/", "main.go", "main.ts"} {
+		if !strings.Contains(first, want) {
+			t.Fatalf("project_map missing %q:\n%s", want, first)
+		}
+	}
+	if strings.Contains(first, workspaceDir) || strings.Contains(first, "package main") || strings.Contains(first, "demo project") {
+		t.Fatalf("project_map leaked host path or file content:\n%s", first)
+	}
+	second, err := entry.Tool.InvokableRun(ctx, `{"depth":2,"max_tokens":512}`)
+	if err != nil || !strings.Contains(second, "cache: hit") {
+		t.Fatalf("cached project_map call = %q, %v", second, err)
+	}
+	newFile := filepath.Join(workspaceDir, "internal", "new.go")
+	if err := os.WriteFile(newFile, []byte("package internal\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	third, err := entry.Tool.InvokableRun(ctx, `{"depth":2,"max_tokens":512}`)
+	if err != nil || !strings.Contains(third, "cache: miss") || !strings.Contains(third, "new.go") {
+		t.Fatalf("invalidated project_map call = %q, %v", third, err)
+	}
+
+	if _, err := app.projectService.GetProjectMapStatus("missing-project"); err == nil {
+		t.Fatal("missing project status was accepted")
+	}
+	if _, err := app.projectService.RefreshProjectMap("missing-project"); err == nil {
+		t.Fatal("missing project refresh was accepted")
+	}
+	if err := app.projectService.CloseProject(project.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := app.projectService.RefreshProjectMap(project.ID); err == nil {
+		t.Fatal("closed project refresh was accepted")
 	}
 }

@@ -78,6 +78,14 @@ func CanonicalizeDirectory(path string) (string, string, error) {
 	return canonical, key, err
 }
 
+// DirectoryIdentityFromRoot 返回已打开根句柄的稳定目录身份，避免缓存键依赖宿主路径。
+func DirectoryIdentityFromRoot(root *os.Root) (string, error) {
+	if root == nil {
+		return "", fmt.Errorf("工作区根句柄为空")
+	}
+	return directoryIdentityFromRoot(root)
+}
+
 // CanonicalizeDirectoryWithIdentity 在同一个根句柄上核验路径与目录身份，避免检查期间路径被替换。
 func CanonicalizeDirectoryWithIdentity(path string) (string, string, string, error) {
 	if strings.TrimSpace(path) == "" {

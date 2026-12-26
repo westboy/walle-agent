@@ -35,11 +35,20 @@ export function GetAttachmentStorage(): $CancellablePromise<$models.AttachmentSt
 }
 
 /**
+ * GetHostCapabilities 返回当前宿主机 CLI 能力快照，不触发新的版本探测。
+ */
+export function GetHostCapabilities(): $CancellablePromise<$models.HostCapabilitiesDTO | null> {
+    return $Call.ByID(1321641596).then(($result: any) => {
+        return $$createType3($result);
+    });
+}
+
+/**
  * GetModelCatalog 默认仅回读本地快照，显式刷新成功后才整体替换。不会修改已保存的供应商。
  */
 export function GetModelCatalog(refresh: boolean): $CancellablePromise<provider$0.ModelCatalog | null> {
     return $Call.ByID(133923344, refresh).then(($result: any) => {
-        return $$createType3($result);
+        return $$createType5($result);
     });
 }
 
@@ -56,7 +65,7 @@ export function GetSetting(key: string): $CancellablePromise<string> {
  */
 export function ListPresets(): $CancellablePromise<$models.PresetDTO[]> {
     return $Call.ByID(2541361440).then(($result: any) => {
-        return $$createType5($result);
+        return $$createType7($result);
     });
 }
 
@@ -66,7 +75,7 @@ export function ListPresets(): $CancellablePromise<$models.PresetDTO[]> {
  */
 export function ListProviderTemplates(): $CancellablePromise<provider$0.ProviderTemplate[]> {
     return $Call.ByID(4193049956).then(($result: any) => {
-        return $$createType7($result);
+        return $$createType9($result);
     });
 }
 
@@ -76,7 +85,16 @@ export function ListProviderTemplates(): $CancellablePromise<provider$0.Provider
  */
 export function ListProviders(): $CancellablePromise<$models.ProviderDTO[]> {
     return $Call.ByID(518300862).then(($result: any) => {
-        return $$createType9($result);
+        return $$createType11($result);
+    });
+}
+
+/**
+ * RefreshHostCapabilities 绕过缓存重探当前平台 CLI，并返回脱敏后的能力快照。
+ */
+export function RefreshHostCapabilities(): $CancellablePromise<$models.HostCapabilitiesDTO | null> {
+    return $Call.ByID(1087967979).then(($result: any) => {
+        return $$createType3($result);
     });
 }
 
@@ -95,7 +113,7 @@ export function SaveAttachmentStorage($in: $models.AttachmentStorageInput): $Can
  */
 export function SaveProvider($in: $models.ProviderInput): $CancellablePromise<$models.ProviderDTO | null> {
     return $Call.ByID(2137287048, $in).then(($result: any) => {
-        return $$createType10($result);
+        return $$createType12($result);
     });
 }
 
@@ -111,7 +129,7 @@ export function SetSetting(key: string, value: string): $CancellablePromise<void
  */
 export function TestAttachmentStorage(root: string): $CancellablePromise<$models.TestResult | null> {
     return $Call.ByID(804851902, root).then(($result: any) => {
-        return $$createType12($result);
+        return $$createType14($result);
     });
 }
 
@@ -121,21 +139,23 @@ export function TestAttachmentStorage(root: string): $CancellablePromise<$models
  */
 export function TestProvider(id: string): $CancellablePromise<$models.TestResult | null> {
     return $Call.ByID(3108101853, id).then(($result: any) => {
-        return $$createType12($result);
+        return $$createType14($result);
     });
 }
 
 // Private type creation functions
 const $$createType0 = $models.AttachmentStorageDTO.createFrom;
 const $$createType1 = $Create.Nullable($$createType0);
-const $$createType2 = provider$0.ModelCatalog.createFrom;
+const $$createType2 = $models.HostCapabilitiesDTO.createFrom;
 const $$createType3 = $Create.Nullable($$createType2);
-const $$createType4 = $models.PresetDTO.createFrom;
-const $$createType5 = $Create.Array($$createType4);
-const $$createType6 = provider$0.ProviderTemplate.createFrom;
+const $$createType4 = provider$0.ModelCatalog.createFrom;
+const $$createType5 = $Create.Nullable($$createType4);
+const $$createType6 = $models.PresetDTO.createFrom;
 const $$createType7 = $Create.Array($$createType6);
-const $$createType8 = $models.ProviderDTO.createFrom;
+const $$createType8 = provider$0.ProviderTemplate.createFrom;
 const $$createType9 = $Create.Array($$createType8);
-const $$createType10 = $Create.Nullable($$createType8);
-const $$createType11 = $models.TestResult.createFrom;
-const $$createType12 = $Create.Nullable($$createType11);
+const $$createType10 = $models.ProviderDTO.createFrom;
+const $$createType11 = $Create.Array($$createType10);
+const $$createType12 = $Create.Nullable($$createType10);
+const $$createType13 = $models.TestResult.createFrom;
+const $$createType14 = $Create.Nullable($$createType13);

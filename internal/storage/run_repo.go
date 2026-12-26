@@ -183,6 +183,7 @@ type FinishRunInput struct {
 	ProgressCommit       *ProgressCommit // Set only after the terminal transaction succeeds.
 	UsageMetrics         *RunUsageMetricsInput
 	UsageMetricsRevision *int64 // Set only after the terminal transaction succeeds.
+	ProjectContext       *ProjectContextRunMetrics
 }
 
 // RunRepo 提供 Run 准备、认领、终态和恢复数据访问。
@@ -720,6 +721,11 @@ func (r *RunRepo) finishOnce(ctx context.Context, input FinishRunInput) error {
 		if err != nil {
 			return err
 		}
+	}
+	if input.ProjectContext != nil {
+		metrics := *input.ProjectContext
+		metrics.RunID = run.ID
+		writeProjectContextRunMetricsBestEffort(ctx, tx, &metrics, now)
 	}
 	if err := deleteRunFinalization(ctx, tx, input.RunID); err != nil {
 		return err

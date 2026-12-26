@@ -13,7 +13,7 @@ import (
 )
 
 // ReadOnlyTools 是计划生成、细化和重新规划允许的固定只读能力。
-var ReadOnlyTools = []string{"file_read", "dir_list", "grep"}
+var ReadOnlyTools = []string{"file_read", "dir_list", "grep", "project_map"}
 
 // ErrUnansweredQuestions 表示必须先细化当前版本，不能预留实施 Run。
 var ErrUnansweredQuestions = errors.New("计划仍有待回答的问题，请先补充信息并生成新版本")

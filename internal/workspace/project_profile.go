@@ -10,6 +10,9 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
+
+	"walle-agent/internal/hostprobe"
 )
 
 const (
@@ -40,8 +43,58 @@ type ProjectProfile struct {
 
 // ProjectDetection 是有边界的工作区项目扫描结果。
 type ProjectDetection struct {
-	Profiles  []ProjectProfile
-	Truncated bool
+	Profiles    []ProjectProfile
+	Truncated   bool
+	GeneratedAt time.Time
+	Git         *ProjectGitSummary
+	TopLevel    []string
+	KeyPaths    []string
+	Degraded    []string
+	MapStatus   *ProjectMapStatus
+	Host        *hostprobe.Snapshot
+}
+
+// RequiredHostTools 返回项目标记对应的宿主机 CLI 白名单工具，用于绑定项目后补探。
+func RequiredHostTools(detection ProjectDetection) []string {
+	names := make([]string, 0)
+	seen := make(map[string]bool)
+	add := func(values ...string) {
+		for _, value := range values {
+			if value == "" || seen[value] {
+				continue
+			}
+			seen[value] = true
+			names = append(names, value)
+		}
+	}
+	for _, profile := range detection.Profiles {
+		switch profile.Kind {
+		case "node":
+			add("node")
+			add(profile.PackageManager)
+		case "go":
+			add("go")
+		case "rust":
+			add("cargo")
+		case "python":
+			add("python")
+		case "maven":
+			add("java", "mvn")
+		case "gradle":
+			add("java", "gradle")
+		case "make":
+			add("make")
+		case "task":
+			add("task")
+		case "docker", "docker-compose":
+			add("docker")
+		case "ruby":
+			add("ruby", "bundle")
+		case "php":
+			add("php", "composer")
+		}
+	}
+	return names
 }
 
 type projectRootFS struct {
@@ -238,34 +291,7 @@ func RelativeProjectPath(workspace, dir string) (string, error) {
 
 // FormatProjectContext 将检测结果压缩为稳定的系统提示片段。
 func FormatProjectContext(detection ProjectDetection) string {
-	if len(detection.Profiles) == 0 {
-		return "## 项目执行上下文（自动检测）\n未识别到已知项目标记。执行构建或测试前先检查目录内容，不要默认使用 npm 或其他包管理器。"
-	}
-	var sb strings.Builder
-	sb.WriteString("## 项目执行上下文（自动检测）\n")
-	sb.WriteString("以下事实来自工作区标记文件，优先于猜测。shell_exec 的 cwd 必须是工作区相对目录；进入子项目时设置 cwd，不要依赖 cd 猜目录。包管理器命令必须使用下方检测值；验证前先读取对应目录的 AGENTS.md 或 README。\n")
-	for _, profile := range detection.Profiles {
-		fmt.Fprintf(&sb, "- 路径 %q：%s", profile.Path, profile.Kind)
-		if profile.PackageManager != "" {
-			fmt.Fprintf(&sb, "；包管理器 `%s`（%s）", profile.PackageManager, profile.PackageManagerEvidence)
-		} else if profile.Kind == "node" {
-			sb.WriteString("；包管理器未声明，需先确认锁文件或 packageManager")
-		}
-		if len(profile.Scripts) > 0 {
-			fmt.Fprintf(&sb, "；脚本 `%s`", strings.Join(profile.Scripts, "`, `"))
-		}
-		if len(profile.Commands) > 0 {
-			fmt.Fprintf(&sb, "；常用命令 `%s`", strings.Join(profile.Commands, "`, `"))
-		}
-		sb.WriteByte('\n')
-		for _, warning := range profile.Warnings {
-			fmt.Fprintf(&sb, "  - 注意：%s\n", warning)
-		}
-	}
-	if detection.Truncated {
-		sb.WriteString("- 注意：项目扫描已达到上限，结果可能不完整；需要时用 dir_list 定向检查。\n")
-	}
-	return strings.TrimSpace(sb.String())
+	return FormatProjectContextWithBudget(detection, 0, nil)
 }
 
 func detectProjectProfiles(root *os.Root, relativeDir string) ([]ProjectProfile, error) {

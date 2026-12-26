@@ -146,7 +146,8 @@ func sameFinalizationIntent(candidate, saved FinishRunInput) bool {
 		candidate.TaskScopeChanged == saved.TaskScopeChanged &&
 		reflect.DeepEqual(candidate.FileConflicts, saved.FileConflicts) &&
 		reflect.DeepEqual(candidate.Checkpoint, saved.Checkpoint) &&
-		reflect.DeepEqual(candidate.ProgressTail, saved.ProgressTail)
+		reflect.DeepEqual(candidate.ProgressTail, saved.ProgressTail) &&
+		reflect.DeepEqual(candidate.ProjectContext, saved.ProjectContext)
 }
 
 func (r *RunRepo) pendingFinalizations(ctx context.Context) ([]RunFinalization, error) {

@@ -45,6 +45,7 @@ func TestAdditionalRootReadToolsAndWriteBoundaries(t *testing.T) {
 	read, _ := NewFileRead(primary)
 	list, _ := NewDirList(primary)
 	grep, _ := NewGrep(primary)
+	projectMap, _ := NewProjectMap(primary)
 	write, _ := NewFileWrite(primary)
 	ctx := tools.WithRunContext(context.Background(), &tools.RunContext{ConversationID: conversation.ID, Workspace: primary, WorkspaceBound: true, AdditionalRoots: resolver})
 	if out, err := read.InvokableRun(ctx, `{"path":"`+filepath.ToSlash(target)+`"}`); err != nil || !strings.Contains(out, "shared-marker") {
@@ -55,6 +56,13 @@ func TestAdditionalRootReadToolsAndWriteBoundaries(t *testing.T) {
 	}
 	if out, err := grep.InvokableRun(ctx, `{"path":"`+filepath.ToSlash(additional)+`","pattern":"shared-marker"}`); err != nil || !strings.Contains(out, "shared-marker") {
 		t.Fatalf("additional grep = %q, %v", out, err)
+	}
+	projectMapArgs, err := json.Marshal(map[string]string{"path": additional})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, err := projectMap.InvokableRun(ctx, string(projectMapArgs)); err != nil || !strings.Contains(out, "additional://") || !strings.Contains(out, "shared.txt") || strings.Contains(out, additional) {
+		t.Fatalf("additional project_map = %q, %v", out, err)
 	}
 	if _, err := write.InvokableRun(ctx, `{"path":"`+filepath.ToSlash(target)+`","content":"changed"}`); !errors.Is(err, tools.ErrToolRejected) || !errors.Is(err, workspace.ErrWorkspaceRootReadOnly) {
 		t.Fatalf("additional file_write = %v", err)
@@ -69,6 +77,9 @@ func TestAdditionalRootReadToolsAndWriteBoundaries(t *testing.T) {
 	denied := tools.WithRunContext(context.Background(), &tools.RunContext{ConversationID: conversation.ID, Source: storage.RunSourceGoal, Workspace: primary, WorkspaceBound: true})
 	if _, err := read.InvokableRun(denied, `{"path":"`+filepath.ToSlash(target)+`"}`); !errors.Is(err, workspace.ErrWorkspaceRootSourceDenied) {
 		t.Fatalf("non-chat source error = %v", err)
+	}
+	if _, err := projectMap.InvokableRun(denied, string(projectMapArgs)); !errors.Is(err, workspace.ErrWorkspaceRootSourceDenied) {
+		t.Fatalf("non-chat project_map error = %v", err)
 	}
 }
 

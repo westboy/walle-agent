@@ -56,12 +56,16 @@ type Snapshot struct {
 
 // RepositoryContext 是输入区展示所需的最小 Git 元信息，不读取差异或文件内容。
 type RepositoryContext struct {
-	Available bool   `json:"available"`
-	Root      string `json:"root,omitempty"`
-	Branch    string `json:"branch,omitempty"`
-	Head      string `json:"head,omitempty"`
-	Detached  bool   `json:"detached"`
-	Message   string `json:"message,omitempty"`
+	Available      bool   `json:"available"`
+	Root           string `json:"root,omitempty"`
+	Branch         string `json:"branch,omitempty"`
+	Head           string `json:"head,omitempty"`
+	Detached       bool   `json:"detached"`
+	DirtyCount     int    `json:"dirtyCount"`
+	DirtyKnown     bool   `json:"dirtyKnown"`
+	DirtyTruncated bool   `json:"dirtyTruncated"`
+	Submodule      bool   `json:"submodule"`
+	Message        string `json:"message,omitempty"`
 }
 
 // Diff 是单个文件当前差异的一页。
@@ -149,6 +153,15 @@ func changes(ctx context.Context, workspace string, stats bool) (Snapshot, error
 
 // ReadContext 返回会话有效根所在仓库的当前分支与 HEAD，供轻量状态展示使用。
 func ReadContext(ctx context.Context, workspace string) (RepositoryContext, error) {
+	return readContext(ctx, workspace, false)
+}
+
+// ReadProjectContext 在分支与 HEAD 之外补充 dirty 数量和 submodule 事实，供项目简报使用。
+func ReadProjectContext(ctx context.Context, workspace string) (RepositoryContext, error) {
+	return readContext(ctx, workspace, true)
+}
+
+func readContext(ctx context.Context, workspace string, includeStatus bool) (RepositoryContext, error) {
 	canonical, root, _, err := detectRepo(ctx, workspace)
 	if err != nil {
 		if errors.Is(err, ErrNotGit) {
@@ -170,7 +183,86 @@ func ReadContext(ctx context.Context, workspace string) (RepositoryContext, erro
 	if headErr == nil {
 		result.Head = strings.TrimSpace(string(head))
 	}
+	if includeStatus {
+		if count, truncated, statusErr := readDirtyCount(ctx, canonical); statusErr == nil {
+			result.DirtyCount = count
+			result.DirtyKnown = true
+			result.DirtyTruncated = truncated
+		}
+		if raw, superErr := runGitLimited(ctx, canonical, "rev-parse", "--show-superproject-working-tree"); superErr == nil {
+			result.Submodule = strings.TrimSpace(string(raw)) != ""
+		}
+	}
 	return result, nil
+}
+
+func readDirtyCount(ctx context.Context, dir string) (int, bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	command := NewReadCommand(ctx, dir, "status", "--porcelain=v1", "--untracked-files=all", "--ignore-submodules=none", "--", ".")
+	stdout := &statusCountingBuffer{limit: maxDiffBytes}
+	stderr := &cappedBuffer{limit: 64 * 1024}
+	command.Stdout = stdout
+	command.Stderr = stderr
+	if err := command.Run(); err != nil && !stdout.exceeded {
+		message := strings.TrimSpace(stderr.String())
+		if message != "" {
+			return 0, false, fmt.Errorf("git status: %s", message)
+		}
+		return 0, false, fmt.Errorf("git status: %w", err)
+	}
+	const maxDirtyCount = 1000
+	count := stdout.lines
+	truncated := stdout.exceeded
+	if count > maxDirtyCount {
+		count = maxDirtyCount
+		truncated = true
+	}
+	return count, truncated, nil
+}
+
+type statusCountingBuffer struct {
+	bytes.Buffer
+	limit    int
+	lines    int
+	exceeded bool
+}
+
+func (b *statusCountingBuffer) Write(data []byte) (int, error) {
+	accepted := len(data)
+	if b.Len()+accepted > b.limit {
+		accepted = b.limit - b.Len()
+		b.exceeded = true
+	}
+	if accepted > 0 {
+		_, _ = b.Buffer.Write(data[:accepted])
+		b.lines += bytes.Count(data[:accepted], []byte{'\n'})
+	}
+	if accepted != len(data) {
+		return accepted, ErrDiffTooLarge
+	}
+	return len(data), nil
+}
+
+func (b *statusCountingBuffer) ReadFrom(reader io.Reader) (int64, error) {
+	var total int64
+	buffer := make([]byte, 32*1024)
+	for {
+		read, readErr := reader.Read(buffer)
+		if read > 0 {
+			written, writeErr := b.Write(buffer[:read])
+			total += int64(written)
+			if writeErr != nil {
+				return total, writeErr
+			}
+		}
+		if readErr == io.EOF {
+			return total, nil
+		}
+		if readErr != nil {
+			return total, readErr
+		}
+	}
 }
 
 // Git 的 numstat 不包含未跟踪文件。只统计小批量、有限大小的根内普通文本，

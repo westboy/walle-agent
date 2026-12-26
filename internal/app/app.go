@@ -28,6 +28,7 @@ import (
 	"walle-agent/internal/eventbus"
 	"walle-agent/internal/events"
 	"walle-agent/internal/hooks"
+	"walle-agent/internal/hostprobe"
 	"walle-agent/internal/lifecycle"
 	"walle-agent/internal/mcp"
 	"walle-agent/internal/memory"
@@ -90,11 +91,13 @@ type App struct {
 	services []application.Service
 
 	// 后台服务：New 只构造不启动，Start 统一在 Run 内调用（headless 不启动）。
-	mcpManager  *mcp.Manager
-	scheduler   *task.Scheduler
-	imManager   *remote.Manager
-	recorder    *trajectory.Recorder
-	chatService *services.ChatService
+	mcpManager     *mcp.Manager
+	scheduler      *task.Scheduler
+	imManager      *remote.Manager
+	recorder       *trajectory.Recorder
+	chatService    *services.ChatService
+	projectService *services.ProjectService
+	hostProbe      *hostprobe.Probe
 
 	lifecycle       *lifecycle.Manager
 	shutdownOnce    sync.Once
@@ -216,6 +219,7 @@ func New(opts Options) (_ *App, initErr error) {
 	// 5. 工作区
 	workspace := resolveWorkspace(opts.Workspace)
 	a.workspace = workspace
+	a.hostProbe = hostprobe.New()
 
 	// 6. Hooks：用户级 ~/.walle + 项目级 <workspace>/.agent
 	hooksEngine, err := hooks.Load(a.dataDir, filepath.Join(workspace, ".agent"))
@@ -253,7 +257,15 @@ func New(opts Options) (_ *App, initErr error) {
 	}
 	toolReg := tools.NewRegistry()
 	a.toolReg = toolReg
-	if err := registerBuiltinTools(toolReg, workspace, skillsReg, memoryMgr, runResultRepo); err != nil {
+	projectMapCache := workspacepkg.NewProjectMapCache()
+	projectMapExplorer := workspacepkg.NewProjectMapExplorer(a.dataDir, projectMapCache, provider.EstimateTextTokens)
+	projectMapExplorer.SetErrorHandler(func(err error) {
+		if errors.Is(err, context.Canceled) || errors.Is(err, workspacepkg.ErrWorkspaceIdentityInvalid) {
+			return
+		}
+		logger.Warn("project_map.refresh_failed", zap.String("error_type", fmt.Sprintf("%T", err)))
+	})
+	if err := registerBuiltinTools(toolReg, workspace, skillsReg, memoryMgr, runResultRepo, settings, projectMapCache, a.hostProbe); err != nil {
 		return nil, fmt.Errorf("register builtin tools: %w", err)
 	}
 
@@ -301,8 +313,14 @@ func New(opts Options) (_ *App, initErr error) {
 		Hooks: hooksEngine, Skills: skillsReg, Plugins: pluginReg,
 		PresetRepo: presetRepo, Memory: memoryMgr,
 		Settings: settings, Workspace: workspace,
-		Lifecycle:                  a.lifecycle,
-		Resolver:                   workspaceResolver,
+		RuntimeInfo:      currentRuntimeInfo(),
+		HostCapabilities: a.hostProbe.Snapshot,
+		Lifecycle:        a.lifecycle,
+		Resolver:         workspaceResolver,
+		ProjectMapStatus: func(ctx context.Context, currentWorkspace string) (workspacepkg.ProjectMapStatus, bool) {
+			status, err := projectMapExplorer.Status(ctx, currentWorkspace)
+			return status, err == nil && status.Exists
+		},
 		WorkTasks:                  workItemMgr,
 		TaskRepo:                   conversationTaskRepo,
 		EnableConversationProgress: true,
@@ -519,6 +537,9 @@ func New(opts Options) (_ *App, initErr error) {
 	services.ConfigureConversationTasks(chatService, conversationTaskRepo, bus, runRepo)
 	services.ConfigureConversationObservability(chatService, usageRepo, registry)
 	projectService := services.NewProjectService(workspaceManager, workspaceResolver, a.lifecycle)
+	projectService.ConfigureProjectContext(projectMapExplorer, storage.NewProjectContextRepo(db), settings)
+	projectService.ConfigureHostCapabilities(a.hostProbe)
+	a.projectService = projectService
 	services.ConfigureFullAccessStorage(chatService, projectService, projectRepo, runRepo, bus)
 	a.chatService = chatService
 	planService := services.NewPlanService(engine, planRepo, runRepo, convRepo, workspaceResolver, toolReg, providerRepoMain, bus, a.logs.logger.Named("plan"), a.lifecycle)
@@ -555,6 +576,7 @@ func New(opts Options) (_ *App, initErr error) {
 
 	// 24. 其余服务 + 轨迹记录器（仅构造；Start 延后到 Run）
 	configService := services.NewConfigService(providerRepoMain, settings, presetRepo, registry, a.lifecycle)
+	configService.ConfigureHostCapabilities(a.hostProbe)
 	configService.OnAttachmentStorageChanged = func(config storage.AttachmentStorageConfig) error {
 		return msgRepo.SetAttachmentStorage(attachmentStore, config.LocalRoot)
 	}
@@ -694,11 +716,17 @@ func (a *App) RunWithContext(ctx context.Context) (err error) {
 		}
 	}()
 
+	a.startHostProbe(a.workspace)
 	if err = a.startOperation(runCtx, a.mcpManager.Start); err != nil {
 		return fmt.Errorf("start mcp manager: %w", err)
 	}
 	if err = a.startOperation(runCtx, a.scheduler.Start); err != nil {
 		return fmt.Errorf("start scheduler: %w", err)
+	}
+	if a.projectService != nil {
+		if err = a.startOperation(runCtx, a.projectService.StartProjectContext); err != nil {
+			return fmt.Errorf("start project context explorer: %w", err)
+		}
 	}
 	a.recorder.Start(a.bus)
 	a.stopRecorder = a.recorder.Stop
@@ -826,6 +854,27 @@ func (a *App) startOperation(ctx context.Context, start func(context.Context) er
 	return err
 }
 
+func (a *App) startHostProbe(workspace string) {
+	if a.hostProbe == nil {
+		return
+	}
+	a.hostProbe.Start(context.Background())
+	a.scheduleHostProbeForWorkspace(workspace)
+}
+
+func (a *App) scheduleHostProbeForWorkspace(workspace string) {
+	if a.hostProbe == nil || strings.TrimSpace(workspace) == "" {
+		return
+	}
+	a.hostProbe.ScheduleResolver(func() []string {
+		detection, err := workspacepkg.DetectProjects(workspace)
+		if err != nil {
+			return nil
+		}
+		return workspacepkg.RequiredHostTools(detection)
+	})
+}
+
 // RunOnce headless 单次对话：创建临时会话，跑一轮 prompt，delta 经 onDelta 实时回调，
 // 返回助手回答全文。不启动 GUI 与后台服务（MCP/调度器/IM），供 cmd/walle run 使用。
 func (a *App) RunOnce(ctx context.Context, prompt, modelRef, preset string, onDelta func(string)) (string, error) {
@@ -840,6 +889,11 @@ func (a *App) RunOnceWithWorkspace(ctx context.Context, prompt, modelRef, preset
 	}
 	defer op.Done()
 	ctx = op.Context
+	probeWorkspace := strings.TrimSpace(workspace)
+	if probeWorkspace == "" {
+		probeWorkspace = a.workspace
+	}
+	a.startHostProbe(probeWorkspace)
 	if strings.TrimSpace(prompt) == "" {
 		return "", errors.New("提示词不能为空")
 	}
@@ -945,6 +999,12 @@ func (a *App) runShutdown(ctx context.Context) {
 	if a.chatService != nil {
 		shutdownErr = errors.Join(shutdownErr, services.StopDesktopFullAccess(a.chatService))
 	}
+	if a.hostProbe != nil {
+		a.hostProbe.Stop()
+	}
+	if a.projectService != nil {
+		a.projectService.StopProjectContext()
+	}
 	if a.scheduler != nil {
 		a.scheduler.Stop()
 	}
@@ -1048,8 +1108,8 @@ func resolveWorkspace(explicit string) string {
 	return home
 }
 
-// registerBuiltinTools 注册内置工具（file/dir/grep/web/shell/skill/memory）。
-func registerBuiltinTools(reg *tools.Registry, workspace string, skillsReg *skills.Registry, memoryMgr *memory.Manager, runResultRepo *storage.RunResultRepo) error {
+// registerBuiltinTools 注册内置工具（file/dir/grep/project_map/web/shell/skill/memory）。
+func registerBuiltinTools(reg *tools.Registry, workspace string, skillsReg *skills.Registry, memoryMgr *memory.Manager, runResultRepo *storage.RunResultRepo, settings *storage.SettingsRepo, projectMapCache *workspacepkg.ProjectMapCache, hostProbe *hostprobe.Probe) error {
 	fileRead, err := builtin.NewFileRead(workspace)
 	if err != nil {
 		return err
@@ -1062,6 +1122,36 @@ func registerBuiltinTools(reg *tools.Registry, workspace string, skillsReg *skil
 	if err != nil {
 		return err
 	}
+	projectMap, err := builtin.NewProjectMapWithGateAndCache(workspace, func(ctx context.Context) bool {
+		if runContext, ok := tools.RunContextFrom(ctx); ok && runContext != nil {
+			if runContext.Source == storage.RunSourceCompare || !runContext.WorkspaceBound {
+				return false
+			}
+		}
+		if settings == nil {
+			return true
+		}
+		value, err := settings.Get(ctx, agent.ProjectContextEnhancementsSetting)
+		if err == nil && strings.TrimSpace(value) == "0" {
+			return false
+		}
+		experiment, err := settings.Get(ctx, workspacepkg.ProjectMapExperimentSetting)
+		if err != nil {
+			return true
+		}
+		gateWorkspace := workspace
+		if runContext, ok := tools.RunContextFrom(ctx); ok && runContext != nil && strings.TrimSpace(runContext.Workspace) != "" {
+			gateWorkspace = runContext.Workspace
+		}
+		identity, identityErr := workspacepkg.DirectoryIdentity(gateWorkspace)
+		if identityErr != nil {
+			return true
+		}
+		return workspacepkg.ResolveProjectContextVariant(identity, experiment) != workspacepkg.ProjectMapVariantControl
+	}, projectMapCache)
+	if err != nil {
+		return err
+	}
 	webFetch, err := builtin.NewWebFetch()
 	if err != nil {
 		return err
@@ -1070,7 +1160,7 @@ func registerBuiltinTools(reg *tools.Registry, workspace string, skillsReg *skil
 	if err != nil {
 		return err
 	}
-	shellExec, err := builtin.NewShellExecWithRecorder(workspace, runResultRepo)
+	shellExec, err := builtin.NewShellExecWithRecorderAndHost(workspace, runResultRepo, hostProbe)
 	if err != nil {
 		return err
 	}
@@ -1104,6 +1194,7 @@ func registerBuiltinTools(reg *tools.Registry, workspace string, skillsReg *skil
 		{Name: "load_skill", Risk: tools.RiskLow, Tool: loadSkill, Effect: tools.EffectNone},
 		{Name: "save_memory", Risk: tools.RiskMedium, Tool: saveMemory, Effect: tools.EffectNone},
 		{Name: "recall_memory", Risk: tools.RiskLow, Tool: recallMemory, Effect: tools.EffectNone},
+		{Name: "project_map", Identity: "builtin:project_map", Version: "1", Risk: tools.RiskLow, Effect: tools.EffectNone, Tool: projectMap, ValidateInput: builtin.ValidateProjectMapInput},
 	}
 	for _, e := range entries {
 		if err := reg.Register(e); err != nil {

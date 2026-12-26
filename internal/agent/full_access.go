@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strings"
 
 	"walle-agent/internal/hooks"
 	"walle-agent/internal/provider"
@@ -173,13 +174,40 @@ func (e *Engine) fullAccessTaskTools(preset *Preset) ([]string, map[string]tools
 
 func (e *Engine) fullAccessInstructionDigest(ctx context.Context, preset *Preset, workspace string, toolNames []string) string {
 	h := sha256.New()
-	_, _ = h.Write([]byte(e.buildWorkspaceInstructionForTools(ctx, preset, workspace, toolNames)))
+	progressVersion := storage.ProgressVersionLegacy
+	if e.conversationProgress {
+		progressVersion = storage.ProgressVersionOrdered
+	}
+	options := RunOptions{WorkspaceBound: true, progressVersion: progressVersion}
+	instruction := e.buildWorkspaceInstructionForRun(ctx, preset, workspace, toolNames, options)
+	_, _ = h.Write([]byte(stableInstructionForDigest(instruction)))
 	if workspace != "" {
 		if data, err := os.ReadFile(filepath.Join(workspace, "AGENTS.md")); err == nil {
 			_, _ = h.Write(data)
 		}
 	}
 	return hex.EncodeToString(h.Sum(nil))
+}
+
+// stableInstructionForDigest 排除仅用于观察的新鲜度与日期，避免授权复核因时间推进误判指令变化。
+func stableInstructionForDigest(instruction string) string {
+	lines := strings.Split(instruction, "\n")
+	filtered := make([]string, 0, len(lines))
+	section := ""
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "## ") {
+			section = trimmed
+		}
+		if section == "## 运行环境" && strings.HasPrefix(trimmed, "当前日期：") {
+			continue
+		}
+		if section == "## 项目执行上下文（自动检测）" && strings.HasPrefix(trimmed, "freshness:") {
+			continue
+		}
+		filtered = append(filtered, line)
+	}
+	return strings.Join(filtered, "\n")
 }
 
 // ValidateFullAccess rechecks the original directory identity, model revision and current tool ceiling.

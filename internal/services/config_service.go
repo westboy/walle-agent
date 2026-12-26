@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"walle-agent/internal/agent"
+	"walle-agent/internal/hostprobe"
 	"walle-agent/internal/lifecycle"
 	"walle-agent/internal/provider"
 	"walle-agent/internal/secret"
@@ -52,6 +53,23 @@ type (
 		SupportsS3 bool   `json:"supportsS3"`
 	}
 
+	// HostCapabilityDTO 返回单个 CLI 的安全能力事实，不包含宿主路径或原始输出。
+	HostCapabilityDTO struct {
+		Name        string    `json:"name"`
+		DisplayName string    `json:"displayName"`
+		Category    string    `json:"category"`
+		Status      string    `json:"status"`
+		Version     string    `json:"version,omitempty"`
+		CheckedAt   time.Time `json:"checkedAt"`
+		Stale       bool      `json:"stale"`
+	}
+
+	// HostCapabilitiesDTO 返回当前平台 CLI 能力快照。
+	HostCapabilitiesDTO struct {
+		GeneratedAt time.Time           `json:"generatedAt"`
+		Tools       []HostCapabilityDTO `json:"tools"`
+	}
+
 	TestResult struct {
 		OK        bool   `json:"ok"`
 		LatencyMs int64  `json:"latencyMs"`
@@ -76,6 +94,7 @@ type ConfigService struct {
 	setProviderKey             func(string, string) error
 	deleteProviderKey          func(string) error
 	attachmentStore            storage.AttachmentStore
+	hostProbe                  *hostprobe.Probe
 	OnAttachmentStorageChanged func(storage.AttachmentStorageConfig) error
 	OnChanged                  func()
 }
@@ -92,6 +111,13 @@ func NewConfigService(repo *storage.ProviderRepo, settings *storage.SettingsRepo
 		setProviderKey: secret.SetProviderKey, deleteProviderKey: secret.DeleteProviderKey,
 		attachmentStore: storage.NewLocalAttachmentStore(),
 	}
+}
+
+// ConfigureHostCapabilities 注入宿主机 CLI 探针，供设置页查询与手动刷新。
+//
+//wails:ignore
+func (s *ConfigService) ConfigureHostCapabilities(probe *hostprobe.Probe) {
+	s.hostProbe = probe
 }
 
 // toProviderDTO 转换存储形态为 DTO；API Key 只以 hasKey 布尔透出，绝不下发明文。
@@ -294,6 +320,45 @@ func (s *ConfigService) SetSetting(key, value string) error {
 	}
 	s.notifyChanged()
 	return nil
+}
+
+// GetHostCapabilities 返回当前宿主机 CLI 能力快照，不触发新的版本探测。
+func (s *ConfigService) GetHostCapabilities() (*HostCapabilitiesDTO, error) {
+	op, err := beginServiceOperation(s.lifecycle, context.Background())
+	if err != nil {
+		return nil, err
+	}
+	defer op.Done()
+	if s.hostProbe == nil {
+		return nil, errors.New("宿主机能力探测未初始化")
+	}
+	return toHostCapabilitiesDTO(s.hostProbe.Snapshot()), nil
+}
+
+// RefreshHostCapabilities 绕过缓存重探当前平台 CLI，并返回脱敏后的能力快照。
+func (s *ConfigService) RefreshHostCapabilities() (*HostCapabilitiesDTO, error) {
+	op, err := beginServiceOperation(s.lifecycle, context.Background())
+	if err != nil {
+		return nil, err
+	}
+	defer op.Done()
+	if s.hostProbe == nil {
+		return nil, errors.New("宿主机能力探测未初始化")
+	}
+	ctx, cancel := context.WithTimeout(op.Context, 8*time.Second)
+	defer cancel()
+	return toHostCapabilitiesDTO(s.hostProbe.Refresh(ctx)), nil
+}
+
+func toHostCapabilitiesDTO(snapshot hostprobe.Snapshot) *HostCapabilitiesDTO {
+	result := &HostCapabilitiesDTO{GeneratedAt: snapshot.GeneratedAt, Tools: make([]HostCapabilityDTO, 0, len(snapshot.Entries))}
+	for _, entry := range snapshot.Entries {
+		result.Tools = append(result.Tools, HostCapabilityDTO{
+			Name: entry.Name, DisplayName: entry.DisplayName, Category: entry.Category,
+			Status: string(entry.Status), Version: entry.Version, CheckedAt: entry.CheckedAt, Stale: entry.Stale,
+		})
+	}
+	return result
 }
 
 // GetAttachmentStorage 读取当前附件存储配置。

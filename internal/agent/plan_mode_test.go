@@ -70,7 +70,7 @@ func TestEnginePlanModeUsesFixedReadOnlyWhitelist(t *testing.T) {
 		t.Fatal(err)
 	}
 	registry := tools.NewRegistry()
-	for _, name := range []string{"file_read", "dir_list", "grep", "web_fetch", "file_write", "shell_exec", "run_program"} {
+	for _, name := range []string{"file_read", "dir_list", "grep", "project_map", "web_fetch", "file_write", "shell_exec", "run_program"} {
 		tool, err := utils.InferTool(name, "test tool", func(context.Context, struct {
 			Text string `json:"text"`
 		}) (string, error) {
@@ -100,7 +100,7 @@ func TestEnginePlanModeUsesFixedReadOnlyWhitelist(t *testing.T) {
 	if result := <-done; result.Err != nil {
 		t.Fatal(result.Err)
 	}
-	if got := sortedUnique(capture.toolNames); !reflect.DeepEqual(got, []string{"dir_list", "file_read", "grep"}) {
+	if got := sortedUnique(capture.toolNames); !reflect.DeepEqual(got, []string{"dir_list", "file_read", "grep", "project_map"}) {
 		t.Fatalf("plan tools = %v", got)
 	}
 	if !strings.Contains(capture.system, plan.StructuredOutputInstruction) {
@@ -238,7 +238,7 @@ func TestRunPreparedCannotBypassPlanMode(t *testing.T) {
 		t.Fatal(err)
 	}
 	registry := tools.NewRegistry()
-	for _, name := range []string{"file_read", "dir_list", "grep", "file_write", "shell_exec"} {
+	for _, name := range []string{"file_read", "dir_list", "grep", "project_map", "file_write", "shell_exec"} {
 		tool, err := utils.InferTool(name, "test tool", func(context.Context, struct {
 			Text string `json:"text"`
 		}) (string, error) {
@@ -269,7 +269,7 @@ func TestRunPreparedCannotBypassPlanMode(t *testing.T) {
 	if result := <-done; result.Err != nil {
 		t.Fatal(result.Err)
 	}
-	if got := sortedUnique(capture.toolNames); !reflect.DeepEqual(got, []string{"dir_list", "file_read", "grep"}) {
+	if got := sortedUnique(capture.toolNames); !reflect.DeepEqual(got, []string{"dir_list", "file_read", "grep", "project_map"}) {
 		t.Fatalf("RunPrepared plan tools = %v", got)
 	}
 }

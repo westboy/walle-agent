@@ -49,7 +49,7 @@ func TestDecodeRejectsInvalidStructureAndPaths(t *testing.T) {
 }
 
 func TestReadOnlyWhitelistOnlyNarrowsFixedCapabilities(t *testing.T) {
-	if got := ReadOnlyWhitelist([]string{"*"}); !reflect.DeepEqual(got, []string{"file_read", "dir_list", "grep"}) {
+	if got := ReadOnlyWhitelist([]string{"*"}); !reflect.DeepEqual(got, []string{"file_read", "dir_list", "grep", "project_map"}) {
 		t.Fatalf("wildcard whitelist = %v", got)
 	}
 	if got := ReadOnlyWhitelist([]string{"file_*", "web_fetch", "shell_exec"}); !reflect.DeepEqual(got, []string{"file_read"}) {
