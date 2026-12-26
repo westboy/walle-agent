@@ -113,8 +113,9 @@ func DecideTaskOperation(transition storage.TaskOperationTransition) storage.Tas
 	case storage.TaskOperationNoRetryRequired:
 		decision.Allowed = transition.From == storage.TaskOperationVerifiedNotApplied && transition.ReviewRequired
 	case storage.TaskOperationAcceptedFailure:
+		// unverified 冲突同样允许用户显式接受本次失败以解除死锁；防盲写底线由 RetryAuthorized 继续拒绝 unverified 保证。
 		decision.Allowed = transition.From == storage.TaskOperationFailed && transition.NotStarted &&
-			transition.ConflictVersion != "" && transition.ConflictVersion != "unverified" && !transition.AcceptedFailure && !transition.Superseded
+			transition.ConflictVersion != "" && !transition.AcceptedFailure && !transition.Superseded
 		decision.AcceptFailure = decision.Allowed
 	case storage.TaskOperationSuperseded:
 		// 技术替代由模型证据或系统自动结算完成，用户入口不裁决普通失败。

@@ -30,6 +30,7 @@ func TestFullAccessAuthorizesExplicitExternalFileOperations(t *testing.T) {
 		t.Fatal(err)
 	}
 	var recorded []string
+	var changes []tools.RunFileChange
 	record := func(_ context.Context, file *storage.RunFile) error {
 		if file.RunID != "run" || file.WorkspacePath != workspace {
 			t.Fatalf("unexpected full access evidence: %+v", file)
@@ -97,7 +98,8 @@ func TestFullAccessAuthorizesExplicitExternalFileOperations(t *testing.T) {
 	rc := &tools.RunContext{
 		ConversationID: "conversation", RunID: "run", Workspace: workspace, WorkspaceBound: true,
 		WorkspaceMode: "bound", Approval: tools.NewApprovalManager(eventbus.New(8)),
-		ValidateWorkspace: func(context.Context) error { return nil },
+		ValidateWorkspace:    func(context.Context) error { return nil },
+		NotifyRunFileChanged: func(change tools.RunFileChange) { changes = append(changes, change) },
 	}
 	args := func(values map[string]string) string {
 		t.Helper()
@@ -158,6 +160,9 @@ func TestFullAccessAuthorizesExplicitExternalFileOperations(t *testing.T) {
 	}
 	if len(recorded) != 4 || !strings.EqualFold(recorded[0], output) || !strings.EqualFold(recorded[1], output) || recorded[2] != "inside.txt" || recorded[3] != "inside.txt" {
 		t.Fatalf("file evidence paths = %q", recorded)
+	}
+	if len(changes) != 2 || changes[0].Path != "inside.txt" || changes[1].Path != "inside.txt" {
+		t.Fatalf("full access display events must exclude host paths: %+v", changes)
 	}
 	inside := filepath.Join(workspace, "inside.txt")
 	if err := os.WriteFile(inside, []byte("external"), 0o600); err != nil {

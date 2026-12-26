@@ -1,9 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import type { ConversationTaskDTO } from '@/api'
 import {
+  chatErrorBannerText,
+  cleanUserFacingError,
   currentConversationTask,
   taskCanContinue,
   taskCompactDescription,
+  taskContinueLabel,
   taskDecisionActions,
   taskDescription,
   taskDisplayStatus,
@@ -11,7 +14,6 @@ import {
   taskHeaderStatus,
   taskFailureDescription,
   taskNeedsDecision,
-  taskPrimaryLabel,
   runPauseReason,
   taskStopReasonLabel,
 } from './taskPresentation'
@@ -50,7 +52,7 @@ describe('task presentation', () => {
   it('maps completed work to a finalization task with one finish action', () => {
     const task = makeTask()
     expect(taskHeaderStatus(task)).toEqual({ label: '待完成', type: 'default', active: false })
-    expect(taskPrimaryLabel(task)).toBe('整理并完成')
+    expect(taskContinueLabel(task)).toBe('整理并完成')
     expect(taskDescription(task)).toBe('所有工作项已完成。walle 会核对结果并生成总结，然后完成任务。')
     expect(taskCanContinue(task)).toBe(true)
   })
@@ -64,7 +66,7 @@ describe('task presentation', () => {
       },
     })
     expect(taskHeaderStatus(task)).toEqual({ label: '待完成', type: 'default', active: false })
-    expect(taskPrimaryLabel(task)).toBe('整理并完成')
+    expect(taskContinueLabel(task)).toBe('整理并完成')
     expect(taskDescription(task)).toContain('尚未提交任务完成证据')
   })
 
@@ -77,7 +79,7 @@ describe('task presentation', () => {
       },
     })
     expect(taskHeaderStatus(task)).toEqual({ label: '已暂停', type: 'default', active: false })
-    expect(taskPrimaryLabel(task)).toBe('继续')
+    expect(taskContinueLabel(task)).toBe('继续执行')
   })
 
   it('shows a single blocking action only for irreversible review', () => {
@@ -89,8 +91,7 @@ describe('task presentation', () => {
       },
     })
     expect(taskHeaderStatus(task)).toEqual({ label: '待处理', type: 'warning', active: false })
-    expect(taskPrimaryLabel(task)).toBe('核对操作结果')
-    expect(taskDescription(task)).toContain('无法确认')
+    expect(taskDescription(task)).toContain('核对目标环境的实际结果')
     expect(taskCanContinue(task)).toBe(false)
   })
 
@@ -101,7 +102,7 @@ describe('task presentation', () => {
         secondaryActions: [], allowedActions: ['open_settings', 'view_run', 'end'],
       },
     })
-    expect(taskPrimaryLabel(task)).toBe('检查模型配置')
+    expect(taskDecisionActions(task)).toEqual(['open_settings', 'view_run', 'end'])
     expect(taskCanContinue(task)).toBe(false)
   })
 
@@ -127,7 +128,7 @@ describe('task presentation', () => {
     expect(taskDescription(task)).toBe('工作区或文件有变化，请重新核对工作区。')
   })
 
-  it('把内容变化恢复展示为同步通知而不是失败', () => {
+  it('内容变化恢复不伪装成失败，也不因携带工作区通知字段而改写描述', () => {
     const task = makeTask({ stopReason: 'scope_changed' })
     task.recovery.kind = 'continue_work'
     task.recovery.reasonCode = ''
@@ -217,7 +218,7 @@ describe('task presentation', () => {
       },
     })
     expect(taskNeedsDecision(task)).toBe(true)
-    expect(taskDecisionActions(task)).toEqual(['review'])
+    expect(taskDecisionActions(task)).toEqual([])
     expect(taskNeedsDecision(makeTask({ goalId: 'goal-1' }))).toBe(false)
     expect(taskNeedsDecision(makeTask({ activeRunId: 'run-1', status: 'running' }))).toBe(false)
   })
@@ -241,7 +242,6 @@ it('把未绑定工作区映射为选择目录并阻止普通继续', () => {
       secondaryActions: ['supplement'], allowedActions: ['bind_workspace', 'supplement', 'view_run', 'end'],
     },
   })
-  expect(taskPrimaryLabel(task)).toBe('选择工作目录')
   expect(taskDescription(task)).toContain('尚未绑定工作区')
   expect(taskCanContinue(task)).toBe(false)
   expect(taskNeedsDecision(task)).toBe(true)
@@ -256,25 +256,24 @@ it('把工具能力缺失映射为工具配置修复', () => {
       secondaryActions: ['supplement'], allowedActions: ['open_settings', 'supplement', 'view_run', 'end'],
     },
   })
-  expect(taskPrimaryLabel(task)).toBe('检查工具配置')
   expect(taskDescription(task)).toContain('工具未启用')
   expect(taskDecisionActions(task)).toEqual(['open_settings', 'supplement', 'view_run', 'end'])
 })
 
-it('把工具准备失败映射为工具配置修复且不提供继续', () => {
+it('把工具执行失败按当前错误说明并提供继续执行，不使用工具注册黑话', () => {
   const task = makeTask({
     stopReason: 'temporary_failure',
     recovery: {
-      kind: 'fix_configuration', reasonCode: 'tool_failed', primaryAction: 'open_settings',
-      secondaryActions: [], allowedActions: ['open_settings', 'view_run', 'end'],
+      kind: 'continue_work', reasonCode: 'tool_failed', primaryAction: 'continue',
+      secondaryActions: [], allowedActions: ['continue', 'view_run', 'end'],
     },
   })
-  expect(taskPrimaryLabel(task)).toBe('检查工具配置')
-  expect(taskDescription(task)).toContain('工具准备失败')
-  expect(taskCanContinue(task)).toBe(false)
-  expect(taskDecisionActions(task)).toEqual(['open_settings', 'view_run', 'end'])
+  expect(taskDescription(task)).toBe(taskFailureDescription('tool_failed'))
+  expect(taskDescription(task)).toContain('工具调用未能完成')
+  expect(taskDescription(task)).not.toContain('工具注册')
+  expect(taskDecisionActions(task)).toEqual(['continue', 'view_run', 'end'])
 })
-it('把内部执行失败映射为查看诊断和补充信息，不提供重试', () => {
+it('把内部执行失败映射为查看执行和补充信息，不提供重试', () => {
   const task = makeTask({
     stopReason: 'temporary_failure',
     progress: { total: 3, completed: 1, inProgress: 1, pending: 1, needsReview: 0 },
@@ -284,13 +283,13 @@ it('把内部执行失败映射为查看诊断和补充信息，不提供重试'
     },
   })
   expect(taskHeaderStatus(task)).toEqual({ label: '已暂停', type: 'default', active: false })
-  expect(taskPrimaryLabel(task)).toBe('查看执行')
-  expect(taskDescription(task)).toContain('内部错误')
+  expect(taskDescription(task)).toContain('未预期的错误')
+  expect(taskDescription(task)).toContain('查看执行记录')
   expect(taskCanContinue(task)).toBe(false)
   expect(taskNeedsDecision(task)).toBe(true)
   expect(taskDecisionActions(task)).toEqual(['view_run', 'supplement', 'end'])
 })
-it('把工具批次失败映射为查看诊断和补充信息，不提供重试', () => {
+it('把工具批次失败映射为查看执行和补充信息，不提供重试', () => {
   const task = makeTask({
     stopReason: 'temporary_failure',
     progress: { total: 3, completed: 1, inProgress: 1, pending: 1, needsReview: 0 },
@@ -301,12 +300,11 @@ it('把工具批次失败映射为查看诊断和补充信息，不提供重试'
   })
   expect(taskFailureDescription('tool_batch_failed')).toContain('工具批次')
   expect(taskDescription(task)).toContain('停止自动续作')
-  expect(taskPrimaryLabel(task)).toBe('查看执行')
   expect(taskCanContinue(task)).toBe(false)
   expect(taskDecisionActions(task)).toEqual(['view_run', 'supplement', 'end'])
 })
 
-it('把操作证据持久化失败映射为诊断和补充入口，不提供重试', () => {
+it('把操作记录持久化失败映射为查看执行和补充入口，不提供重试', () => {
   const task = makeTask({
     stopReason: 'temporary_failure',
     progress: { total: 3, completed: 1, inProgress: 1, pending: 1, needsReview: 0 },
@@ -315,14 +313,14 @@ it('把操作证据持久化失败映射为诊断和补充入口，不提供重�
       secondaryActions: ['supplement'], allowedActions: ['view_run', 'supplement', 'end'],
     },
   })
-  expect(taskFailureDescription('operation_evidence')).toContain('操作证据')
+  expect(taskFailureDescription('operation_evidence')).toContain('操作记录')
+  expect(taskFailureDescription('operation_evidence')).not.toContain('证据')
   expect(taskDescription(task)).toContain('停止自动续作')
-  expect(taskPrimaryLabel(task)).toBe('查看执行')
   expect(taskCanContinue(task)).toBe(false)
   expect(taskDecisionActions(task)).toEqual(['view_run', 'supplement', 'end'])
 })
 
-it('把计量持久化失败映射为诊断和补充入口，不提供重试', () => {
+it('把用量持久化失败映射为用量说明和补充入口，不用计量黑话', () => {
   const task = makeTask({
     stopReason: 'temporary_failure',
     progress: { total: 3, completed: 1, inProgress: 1, pending: 1, needsReview: 0 },
@@ -331,23 +329,24 @@ it('把计量持久化失败映射为诊断和补充入口，不提供重试', (
       secondaryActions: ['supplement'], allowedActions: ['view_run', 'supplement', 'end'],
     },
   })
-  expect(taskFailureDescription('usage_persistence')).toContain('计量')
+  expect(taskFailureDescription('usage_persistence')).toContain('用量')
+  expect(taskFailureDescription('usage_persistence')).not.toContain('计量')
+  expect(taskDescription(task)).toContain('用量记录')
+  expect(taskDescription(task)).not.toContain('计量')
   expect(taskDescription(task)).toContain('停止自动续作')
-  expect(taskPrimaryLabel(task)).toBe('查看执行')
   expect(taskCanContinue(task)).toBe(false)
   expect(taskDecisionActions(task)).toEqual(['view_run', 'supplement', 'end'])
 })
 
-it('把普通写前拒绝投影为核对并继续，不提供人工结算按钮', () => {
+it('写前未执行事实统一走 continue_work，不再保留 verify_write 分支', () => {
   const task = makeTask({
     recovery: {
-      kind: 'verify_write', reasonCode: 'write_rejected', primaryAction: 'continue',
+      kind: 'continue_work', reasonCode: 'write_rejected', primaryAction: 'continue',
       secondaryActions: ['supplement'], allowedActions: ['continue', 'supplement', 'view_run', 'end'],
     },
   })
-  expect(taskHeaderStatus(task)).toEqual({ label: '待处理', type: 'warning', active: false })
-  expect(taskPrimaryLabel(task)).toBe('核对并继续')
-  expect(taskDescription(task)).toContain('写入尚未执行')
+  expect(taskDisplayStatus(task)).toBe('已暂停')
+  expect(taskContinueLabel(task)).toBe('继续执行')
   expect(taskNeedsDecision(task)).toBe(true)
   expect(taskDecisionActions(task)).toEqual(['continue', 'supplement', 'view_run', 'end'])
 })
@@ -397,6 +396,21 @@ it('非熔断的 inspect_failure 系统错误不使用紧凑展示而保留完�
   }
 })
 
+it('model_route_changed 提供明确原因说明以及继续和检查模型配置入口', () => {
+  const task = makeTask({
+    recovery: {
+      kind: 'continue_work', reasonCode: 'model_route_changed', primaryAction: 'continue',
+      secondaryActions: ['open_settings', 'supplement'],
+      allowedActions: ['continue', 'open_settings', 'supplement', 'view_run', 'end'],
+    },
+  })
+  expect(isTaskCircuitPause(task)).toBe(false)
+  expect(taskFailureDescription('model_route_changed')).toContain('本次未发送模型请求')
+  expect(taskDescription(task)).toContain('模型或供应商配置已变化')
+  expect(taskDescription(task)).not.toBe('进度已保留，可以继续执行。')
+  expect(taskDecisionActions(task)).toEqual(['continue', 'open_settings', 'supplement', 'view_run', 'end'])
+})
+
 it('为 retry_later 与 operation_unknown 提供明确可理解的暂停原因文案', () => {
   expect(taskDescription(makeTask({
     recovery: {
@@ -440,6 +454,19 @@ it('inspect_failure 在不允许 supplement 时不诱导补充新指令', () => 
   }
 })
 
+it('写冲突恢复描述如实说明未在自动执行且面向多文件，不声称运行已继续或暴露旧措辞', () => {
+  const task = makeTask({
+    recovery: {
+      kind: 'review_operations', reasonCode: 'write_conflict', primaryAction: 'review',
+      secondaryActions: [], allowedActions: ['review', 'end'],
+    },
+  })
+  const text = taskDescription(task)
+  expect(text).toBe('任务当前未在自动执行；以下文件在写入后被外部修改，后续写入未执行。可让智能体读取当前版本后局部修改，或在确认不影响交付时处理这些未执行项。')
+  expect(text).not.toContain('运行已继续')
+  expect(text).not.toContain('该文件')
+})
+
 it('只允许结束任务时仍保留可达的决策入口', () => {
   const task = makeTask({
     recovery: {
@@ -449,4 +476,103 @@ it('只允许结束任务时仍保留可达的决策入口', () => {
   })
   expect(taskNeedsDecision(task)).toBe(true)
   expect(taskDecisionActions(task)).toEqual(['end'])
+})
+
+it('retry_later 使用重试按钮标签', () => {
+  expect(taskContinueLabel(makeTask({
+    recovery: { kind: 'retry_later', reasonCode: 'provider_timeout', primaryAction: 'continue', secondaryActions: [], allowedActions: ['continue', 'view_run', 'end'] },
+  }))).toBe('重试')
+})
+
+it('授权重试后 continue_work 给出核对现场过渡说明而非默认进度已保留', () => {
+  const task = makeTask({
+    recovery: { kind: 'continue_work', reasonCode: '', primaryAction: 'continue', secondaryActions: [], allowedActions: ['continue', 'view_run', 'end'] },
+    operations: [{
+      id: 'op-retry', runId: 'run-1', tool: 'file_write', status: 'retry_authorized', scope: 'a.txt',
+      evidence: '', retryOf: '', acceptedFailure: false, superseded: false, evidenceStale: false, reviewRequired: false, awaitingVerification: false,
+    }],
+  })
+  expect(taskDescription(task)).toContain('已允许重试')
+  expect(taskDescription(task)).not.toContain('进度已保留')
+  task.operations![0].superseded = true
+  expect(taskDescription(task)).toBe('进度已保留，可以继续执行。')
+})
+
+it('上下文超长与整理失败走暂停说明，不落入普通失败红框码', () => {
+  expect(runPauseReason('context_window_exceeded')).toContain('上下文限制')
+  expect(runPauseReason('context_compression_failed')).toContain('上下文整理失败')
+  expect(taskFailureDescription('context_window_exceeded')).toBe(runPauseReason('context_window_exceeded'))
+  expect(taskDescription(makeTask({
+    recovery: { kind: 'continue_work', reasonCode: 'context_window_exceeded', primaryAction: 'continue', secondaryActions: [], allowedActions: ['continue', 'view_run', 'end'] },
+  }))).toBe(runPauseReason('context_window_exceeded'))
+})
+
+it('未识别的英文停止原因回退固定中文而不直出枚举', () => {
+  expect(taskStopReasonLabel('some_internal_stop')).toBe('上次执行已结束。')
+  expect(taskStopReasonLabel('context_window_exceeded')).toContain('上下文限制')
+})
+
+it('新增失败码均有中文说明，且区分操作未执行与结果未确认', () => {
+  for (const code of [
+    'provider_tls', 'plan_read_only', 'context_load_failed', 'run_prepare_failed',
+    'operation_evidence_not_started', 'operation_evidence_unconfirmed',
+  ]) {
+    const text = taskFailureDescription(code)
+    expect(text.length).toBeGreaterThan(0)
+    expect(text).not.toMatch(/[a-zA-Z]{4,}/)
+  }
+  expect(taskFailureDescription('provider_tls')).toBe('模型接口证书校验失败，请检查证书配置或系统时间。')
+  expect(taskFailureDescription('operation_evidence_not_started')).toContain('本次操作未执行')
+  expect(taskFailureDescription('operation_evidence_unconfirmed')).toContain('操作可能已执行')
+
+  const notStarted = makeTask({
+    recovery: { kind: 'inspect_failure', reasonCode: 'operation_evidence_not_started', primaryAction: 'view_run', secondaryActions: ['supplement'], allowedActions: ['view_run', 'supplement', 'end'] },
+  })
+  expect(taskDescription(notStarted)).toContain('本次操作未执行')
+  notStarted.recovery.allowedActions = ['view_run', 'end']
+  expect(taskDescription(notStarted)).not.toContain('补充新信息')
+
+  const unconfirmed = makeTask({
+    recovery: { kind: 'inspect_failure', reasonCode: 'operation_evidence_unconfirmed', primaryAction: 'view_run', secondaryActions: [], allowedActions: ['view_run', 'end'] },
+  })
+  expect(taskDescription(unconfirmed)).toContain('操作可能已执行')
+  expect(taskDescription(unconfirmed)).toContain('先核对')
+  expect(taskDescription(unconfirmed)).not.toContain('核对现场')
+})
+
+it('review_operations 不再展示 write_rejected 旧文案并说明核对目标环境', () => {
+  const text = taskDescription(makeTask({
+    status: 'needs_review',
+    recovery: { kind: 'review_operations', reasonCode: 'write_rejected', primaryAction: 'review', secondaryActions: [], allowedActions: ['review', 'view_run', 'end'] },
+  }))
+  expect(text).toBe('部分操作的结果尚未确认，请先核对目标环境的实际结果，再确认是否已生效。')
+})
+
+it('retry_finalization 区分终态保存失败与任务状态冲突', () => {
+  expect(taskDescription(makeTask({
+    recovery: { kind: 'retry_finalization', reasonCode: 'terminal_persistence', primaryAction: 'retry_sync', secondaryActions: [], allowedActions: ['retry_sync', 'view_run', 'end'] },
+  }))).toContain('终态保存失败')
+  expect(taskDescription(makeTask({
+    recovery: { kind: 'retry_finalization', reasonCode: 'task_state_conflict', primaryAction: 'retry_sync', secondaryActions: [], allowedActions: ['retry_sync', 'view_run', 'end'] },
+  }))).toContain('任务状态保存冲突')
+})
+
+it('cleanUserFacingError 保留中文业务提示并拦截英文堆栈与 SQL 原文', () => {
+  expect(cleanUserFacingError(new Error('当前存在未结束的计划，请先处理'), '兜底')).toBe('当前存在未结束的计划，请先处理')
+  expect(cleanUserFacingError(new Error('sql: database is locked'), '兜底')).toBe('兜底')
+  expect(cleanUserFacingError(new Error('SQLITE_BUSY 或 panic: nil pointer'), '兜底')).toBe('兜底')
+  expect(cleanUserFacingError(new Error('rpc error: code = Unavailable'), '兜底')).toBe('兜底')
+  expect(cleanUserFacingError(null, '兜底')).toBe('兜底')
+})
+
+it('chatErrorBannerText 在会话与计划错误都为空时不显示红框', () => {
+  expect(chatErrorBannerText('', '')).toBe('')
+  expect(chatErrorBannerText('   ', '')).toBe('')
+  expect(chatErrorBannerText(undefined, undefined)).toBe('')
+})
+
+it('chatErrorBannerText 会话错误优先，计划错误仅在非空时展示', () => {
+  expect(chatErrorBannerText('消息发送失败，请重试。', '计划错误')).toBe('消息发送失败，请重试。')
+  expect(chatErrorBannerText('', '计划操作失败，请重试。')).toBe('计划操作失败，请重试。')
+  expect(chatErrorBannerText('', 'sql: database is locked')).toBe('计划操作未能完成，请稍后重试。')
 })

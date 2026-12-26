@@ -551,6 +551,13 @@ func TestPlanServiceKeepsUnstartedRunReceiptAfterReplanning(t *testing.T) {
 	if unstarted.Status != storage.RunFailed || unstarted.FailurePhase != "implementation_not_started" || unstarted.ClaimedAt != nil {
 		t.Fatalf("unexpected unstarted Run: %+v", unstarted)
 	}
+	if unstarted.FailureReason != "当前对话正在生成其他回复，实施未启动，请稍后重试。" {
+		t.Fatalf("busy unstarted reason = %q", unstarted.FailureReason)
+	}
+	storedRun, err := fixture.runRepo.Get(context.Background(), unstarted.ID)
+	if err != nil || storedRun.StopReason != storage.RunStopTemporaryFailure || storedRun.FailureCode != string(storage.RunFailureRunPrepareFailed) {
+		t.Fatalf("busy unstarted run attribution: %+v, %v", storedRun, err)
+	}
 	close(model.blockImplementation)
 	select {
 	case <-done:
@@ -675,6 +682,248 @@ func onlyImplementationRun(t *testing.T, service *PlanService, planID string) Pl
 		t.Fatalf("implementation runs = %+v, want exactly one", found)
 	}
 	return found[0]
+}
+
+func TestClassifyPlanStartupVerificationErrorUsesSentinelsNotStrings(t *testing.T) {
+	cases := []struct {
+		name     string
+		err      error
+		wantText string
+		wantStop storage.RunStopReason
+	}{
+		{
+			name:     "workspace sentinel",
+			err:      errPlanWorkspaceChanged,
+			wantText: "计划基线工作区已变化，请更新计划并重新确认。",
+			wantStop: storage.RunStopScopeChanged,
+		},
+		{
+			name:     "wrapped config sentinel with detail",
+			err:      fmt.Errorf("%w: %s", errPlanConfigChanged, "endpointId changed with C:\\secret\\config.yaml"),
+			wantText: "模型或执行配置已变化，请更新计划并重新确认。",
+			wantStop: storage.RunStopTemporaryFailure,
+		},
+		{
+			name:     "wrapped baseline sentinel with detail",
+			err:      fmt.Errorf("%w: %s", errPlanBaselineChanged, "a.txt changed"),
+			wantText: "对话或计划基线已变化，请更新计划并重新确认。",
+			wantStop: storage.RunStopScopeChanged,
+		},
+		{
+			name:     "bare english phrase without sentinel falls back",
+			err:      errors.New("plan workspace changed by C:\\secret\\path"),
+			wantText: "实施启动检查未通过，实施未启动，请检查模型与工具配置后重试。",
+			wantStop: storage.RunStopTemporaryFailure,
+		},
+		{
+			name:     "unexpected internal error never leaks text",
+			err:      errors.New("sql: constraint failed on C:\\Users\\admin\\walle.db"),
+			wantText: "实施启动检查未通过，实施未启动，请检查模型与工具配置后重试。",
+			wantStop: storage.RunStopTemporaryFailure,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			reason, stop := classifyPlanStartupVerificationError(tc.err)
+			if reason != tc.wantText || stop != tc.wantStop {
+				t.Fatalf("got (%q, %q), want (%q, %q)", reason, stop, tc.wantText, tc.wantStop)
+			}
+		})
+	}
+}
+
+// reservePlanPendingRun 只落库 pending 实施 Run（与 ConfirmPlan 同事务输入），不异步启动工作者，便于确定性注入启动期变化。
+func reservePlanPendingRun(t *testing.T, f *planServiceFixture, planID string) storage.ConfirmPlanInput {
+	t.Helper()
+	ctx := context.Background()
+	chain, err := f.planRepo.Get(ctx, planID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	input, err := f.service.prepareConfirmation(ctx, chain, chain.CurrentVersion)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.planRepo.ConfirmVersion(ctx, input); err != nil {
+		t.Fatal(err)
+	}
+	return input
+}
+
+func TestPlanServiceStartupFailuresWriteControlledChineseAndStopReason(t *testing.T) {
+	ctx := context.Background()
+	newAwaitingPlan := func(t *testing.T, f *planServiceFixture) string {
+		t.Helper()
+		generated, err := f.service.GeneratePlan(f.conversation.ID, "生成计划", f.conversation.ModelID, "standard")
+		if err != nil {
+			t.Fatal(err)
+		}
+		waitForPlanStatus(t, f.service, generated.ID, storage.PlanAwaiting)
+		return generated.ID
+	}
+	assertUnstartedReceipt := func(t *testing.T, f *planServiceFixture, planID string, runID string, wantReason string, wantStop storage.RunStopReason, wantPlanStatus string) {
+		t.Helper()
+		run, err := f.runRepo.Get(ctx, runID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if run.FailureReason != wantReason || run.StopReason != wantStop || run.FailureCode != string(storage.RunFailureRunPrepareFailed) {
+			t.Fatalf("run receipt mismatch: status=%s reason=%q stop=%q code=%q", run.Status, run.FailureReason, run.StopReason, run.FailureCode)
+		}
+		for _, r := range run.FailureReason {
+			if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' {
+				t.Fatalf("failure reason contains ASCII text: %q", run.FailureReason)
+			}
+		}
+		gotPlan, err := f.planRepo.Get(ctx, planID)
+		if err != nil || gotPlan.Status != wantPlanStatus {
+			t.Fatalf("plan status = %+v, %v, want %s", gotPlan, err, wantPlanStatus)
+		}
+	}
+
+	t.Run("workspace path changed after reservation", func(t *testing.T) {
+		f := newPlanServiceFixture(t, &planServiceModel{planText: validPlanJSON})
+		planID := newAwaitingPlan(t, f)
+		input := reservePlanPendingRun(t, f, planID)
+		newDir := t.TempDir()
+		if _, err := f.db.SQL.ExecContext(ctx, `UPDATE conversations SET workspace_path = ?, workspace_identity = '' WHERE id = ?`, newDir, f.conversation.ID); err != nil {
+			t.Fatal(err)
+		}
+		op, err := beginServiceOperation(nil, context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		runCtx, cancel := context.WithCancel(op.Context)
+		f.service.runImplementation(op, runCtx, cancel, planID, input.ExpectedVersion, input.RunID, input.ConversationID)
+		cancel()
+		assertUnstartedReceipt(t, f, planID, input.RunID, "计划基线工作区已变化，请更新计划并重新确认。", storage.RunStopScopeChanged, storage.PlanNeedsUpdate)
+	})
+
+	t.Run("config changed after reservation", func(t *testing.T) {
+		f := newPlanServiceFixture(t, &planServiceModel{planText: validPlanJSON})
+		planID := newAwaitingPlan(t, f)
+		input := reservePlanPendingRun(t, f, planID)
+		provider, err := f.providerRepo.Get(ctx, "p")
+		if err != nil {
+			t.Fatal(err)
+		}
+		provider.BaseURL = "http://changed-endpoint.example.invalid/v2"
+		if err := f.providerRepo.Update(ctx, provider); err != nil {
+			t.Fatal(err)
+		}
+		op, err := beginServiceOperation(nil, context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		runCtx, cancel := context.WithCancel(op.Context)
+		f.service.runImplementation(op, runCtx, cancel, planID, input.ExpectedVersion, input.RunID, input.ConversationID)
+		cancel()
+		assertUnstartedReceipt(t, f, planID, input.RunID, "模型或执行配置已变化，请更新计划并重新确认。", storage.RunStopTemporaryFailure, storage.PlanNeedsUpdate)
+	})
+
+	t.Run("baseline changed after reservation", func(t *testing.T) {
+		f := newPlanServiceFixture(t, &planServiceModel{planText: validPlanJSON})
+		planID := newAwaitingPlan(t, f)
+		input := reservePlanPendingRun(t, f, planID)
+		if err := os.WriteFile(filepath.Join(f.workspace, "a.txt"), []byte("baseline mutated after confirm"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		op, err := beginServiceOperation(nil, context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		runCtx, cancel := context.WithCancel(op.Context)
+		f.service.runImplementation(op, runCtx, cancel, planID, input.ExpectedVersion, input.RunID, input.ConversationID)
+		cancel()
+		assertUnstartedReceipt(t, f, planID, input.RunID, "对话或计划基线已变化，请更新计划并重新确认。", storage.RunStopScopeChanged, storage.PlanNeedsUpdate)
+	})
+
+	t.Run("shutdown before pending start", func(t *testing.T) {
+		f := newPlanServiceFixture(t, &planServiceModel{planText: validPlanJSON})
+		planID := newAwaitingPlan(t, f)
+		input := reservePlanPendingRun(t, f, planID)
+		opCtx, cancelOp := context.WithCancel(context.Background())
+		cancelOp()
+		op, err := beginServiceOperation(nil, opCtx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		runCtx, cancelRun := context.WithCancel(op.Context)
+		defer cancelRun()
+		f.service.runImplementation(op, runCtx, cancelRun, planID, input.ExpectedVersion, input.RunID, input.ConversationID)
+		run, err := f.runRepo.Get(ctx, input.RunID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if run.Status != storage.RunInterrupted || run.StopReason != storage.RunStopInterrupted || run.FailureReason != "应用停止，实施尚未启动。" {
+			t.Fatalf("interrupted pending receipt: %+v", run)
+		}
+		gotPlan, err := f.planRepo.Get(ctx, planID)
+		if err != nil || gotPlan.Status != storage.PlanInterrupted {
+			t.Fatalf("interrupted plan = %+v, %v", gotPlan, err)
+		}
+	})
+
+	t.Run("shutdown during implementation keeps partial result notice", func(t *testing.T) {
+		m := &planServiceModel{planText: validPlanJSON, implementationStarted: make(chan struct{}), blockImplementation: make(chan struct{})}
+		f := newPlanServiceFixture(t, m)
+		planID := newAwaitingPlan(t, f)
+		input := reservePlanPendingRun(t, f, planID)
+		opCtx, cancelOp := context.WithCancel(context.Background())
+		defer cancelOp()
+		op, err := beginServiceOperation(nil, opCtx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		runCtx, cancelRun := context.WithCancel(opCtx)
+		defer cancelRun()
+		finished := make(chan struct{})
+		go func() {
+			defer close(finished)
+			f.service.runImplementation(op, runCtx, cancelRun, planID, input.ExpectedVersion, input.RunID, input.ConversationID)
+		}()
+		select {
+		case <-m.implementationStarted:
+		case <-time.After(5 * time.Second):
+			t.Fatal("implementation model did not start")
+		}
+		cancelOp()
+		select {
+		case <-finished:
+		case <-time.After(5 * time.Second):
+			t.Fatal("runImplementation did not finish after shutdown")
+		}
+		run, err := f.runRepo.Get(ctx, input.RunID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if run.Status != storage.RunInterrupted || run.StopReason != storage.RunStopInterrupted ||
+			run.FailureReason != "应用停止，实施已中断，已有结果保留。" {
+			t.Fatalf("interrupted running receipt: %+v", run)
+		}
+	})
+
+	t.Run("failBeforeStart uses caller stop reason and fixed Chinese", func(t *testing.T) {
+		f := newPlanServiceFixture(t, &planServiceModel{planText: validPlanJSON})
+		planID := newAwaitingPlan(t, f)
+		input := reservePlanPendingRun(t, f, planID)
+		prepared, err := f.runRepo.ClaimPendingWithMessages(ctx, storage.ClaimPendingInput{
+			RunID: input.RunID, ConversationID: input.ConversationID, Content: "实施",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		op, err := beginServiceOperation(nil, context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer op.Done()
+		runCtx, cancelRun := context.WithCancel(op.Context)
+		defer cancelRun()
+		f.service.failBeforeStart(op.FinishContext, op, runCtx, prepared, planID, 1, "implementation_not_started",
+			"工具授权已变化，实施未启动，请核对权限后重试。", storage.RunStopTemporaryFailure, errors.New("tool identity mismatch at C:\\secret"))
+		assertUnstartedReceipt(t, f, planID, input.RunID, "工具授权已变化，实施未启动，请核对权限后重试。", storage.RunStopTemporaryFailure, storage.PlanNeedsUpdate)
+	})
 }
 
 func assertPlanChangedEvent(t *testing.T, ch <-chan any, planID string) {

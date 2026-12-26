@@ -401,7 +401,7 @@ func (s *ChatService) taskDTO(ctx context.Context, task *storage.ConversationTas
 		if err != nil && !errors.Is(err, storage.ErrNotFound) {
 			return nil, err
 		}
-		if err == nil {
+		if err == nil && checkpoint != nil {
 			dto.CheckpointSummary = checkpoint.Summary
 		}
 	}
@@ -412,14 +412,16 @@ func (s *ChatService) taskDTO(ctx context.Context, task *storage.ConversationTas
 		}
 		if err == nil {
 			checkpoint, err := s.taskRepo.GetCheckpoint(ctx, task.ConversationID, task.ID, reconciliation.CheckpointID)
-			if err != nil {
+			if err != nil && !errors.Is(err, storage.ErrNotFound) {
 				return nil, err
 			}
-			notice := &TaskWorkspaceNoticeDTO{Summary: checkpoint.Summary, ReconciledAt: reconciliation.CreatedAt.Format(time.RFC3339Nano), Changes: []TaskWorkspaceChangeDTO{}}
-			for _, change := range reconciliation.Changes {
-				notice.Changes = append(notice.Changes, TaskWorkspaceChangeDTO{Kind: change.Kind, Path: change.Path})
+			if checkpoint != nil {
+				notice := &TaskWorkspaceNoticeDTO{Summary: checkpoint.Summary, ReconciledAt: reconciliation.CreatedAt.Format(time.RFC3339Nano), Changes: []TaskWorkspaceChangeDTO{}}
+				for _, change := range reconciliation.Changes {
+					notice.Changes = append(notice.Changes, TaskWorkspaceChangeDTO{Kind: change.Kind, Path: change.Path})
+				}
+				dto.WorkspaceNotice = notice
 			}
-			dto.WorkspaceNotice = notice
 		}
 	}
 	for _, item := range items {

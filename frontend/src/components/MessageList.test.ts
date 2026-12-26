@@ -11,11 +11,17 @@ vi.mock('naive-ui', () => ({ useMessage: () => ({ success: vi.fn(), error: vi.fn
 vi.mock('@/api', () => ({ RunResultService: { GetRunDetail: vi.fn() } }))
 vi.mock('@/composables/useMarkdown', () => ({ renderMarkdown: (text: string) => text }))
 vi.mock('@/stores/workspace', () => ({ useWorkspaceStore: () => ({}) }))
-const conversation = vi.hoisted(() => ({ busy: false, contextCompressing: {} as Record<string, boolean> }))
+const conversation = vi.hoisted(() => ({
+  busy: false,
+  contextCompressing: {} as Record<string, boolean>,
+  pendingApprovals: [] as Array<Record<string, unknown>>,
+}))
 vi.mock('@/stores/conversation', () => ({ useConversationStore: () => ({
   get busy() { return conversation.busy },
   contextCompressing: conversation.contextCompressing,
-  streaming: {}, thinking: {}, modelRetries: {}, subagents: {}, toolCalls: {}, pendingApprovals: [], getRunMetrics: () => null,
+  streaming: {}, thinking: {}, modelRetries: {}, subagents: {}, toolCalls: {},
+  get pendingApprovals() { return conversation.pendingApprovals },
+  showRunApproval: vi.fn(), getRunMetrics: () => null,
 }) }))
 vi.mock('@/stores/messageOutputs', () => ({ useMessageOutputsStore: () => ({ entries: {}, load: vi.fn() }) }))
 vi.mock('./ExecutionTimeline.vue', () => ({ default: () => h('span', '执行记录') }))
@@ -188,8 +194,8 @@ describe('对话中的任务恢复入口', () => {
     const [first, second] = html.split('data-message-id="q"')
     expect(first).toContain('data-task-id="task-a"')
     expect(second).toContain('data-task-id="task-b"')
-    expect(second.indexOf('继续执行')).toBeGreaterThan(second.indexOf('执行失败'))
-    expect(second.indexOf('继续执行')).toBeLessThan(second.indexOf('class="message-actions"'))
+    expect(second.split('本轮执行遇到未预期的错误')).toHaveLength(2)
+    expect(second.indexOf('data-task-id="task-b"')).toBeLessThan(second.indexOf('class="message-actions"'))
     expect(html.match(/<button[^>]*>继续执行<\/button>/g)).toHaveLength(2)
     expect(html).not.toContain('之前的问题')
     expect(html).not.toContain('原始日志')
@@ -288,16 +294,18 @@ describe('对话中的任务恢复入口', () => {
     ], [], [task])
     expect(html).toContain('查看执行')
     expect(html).toContain('补充信息')
-    expect(html).toContain('执行失败')
     expect(html).toContain('error-box')
-    expect(html).toContain('本轮执行遇到内部错误。')
+    expect(html).toContain('本轮执行遇到未预期的错误')
+    expect(html.split('本轮执行遇到未预期的错误')).toHaveLength(2)
+    expect(html).not.toContain('error-heading')
+    expect(html).not.toContain('执行失败')
     expect(html).toContain('技术详情')
     expect(html).not.toContain('继续执行')
     expect(html).not.toContain('允许重试')
   })
 
-  it('非熔断计量持久化失败恢复完整错误摘要与诊断代码', async () => {
-    const task = paused('a', '计量失败', {
+  it('非熔断用量持久化失败只显示一份说明并保留诊断代码', async () => {
+    const task = paused('a', '用量失败', {
       status: 'ready', stopReason: 'temporary_failure',
       recovery: { kind: 'inspect_failure', reasonCode: 'usage_persistence', primaryAction: 'view_run',
         secondaryActions: ['supplement'], allowedActions: ['view_run', 'supplement', 'end'] },
@@ -306,13 +314,42 @@ describe('对话中的任务恢复入口', () => {
       message('a', 'assistant', '', { status: 'error', failureCode: 'usage_persistence' }),
     ], [], [task])
     expect(html).toContain('usage_persistence')
-    expect(html).toContain('无法保存模型请求计量')
+    expect(html).toContain('无法保存本轮模型用量记录')
+    expect(html).not.toContain('计量')
+    expect(html).not.toContain('error-heading')
     expect(html).toContain('error-box')
     expect(html).toContain('技术详情')
     expect(html).toContain('查看执行')
     expect(html).toContain('补充信息')
     expect(html).not.toContain('继续执行')
     expect(html).not.toContain('允许重试')
+  })
+
+  it('审批入口在消息级可见、使用中文工具名且不随执行块折叠消失', async () => {
+    conversation.pendingApprovals = [{
+      toolCallId: 'tc-1', conversationId: 'c', runId: 'a', toolName: 'file_write',
+      progressBatchId: 'batch-1', progressCallId: 'tc-1',
+    }]
+    try {
+      const html = await render([
+        message('a', 'assistant', '等待审批内容', { status: 'done' }),
+      ])
+      expect(html).toContain('查看审批 · 修改文件')
+      expect(html).not.toContain('查看审批 · file_write')
+    } finally {
+      conversation.pendingApprovals = []
+    }
+  })
+
+  it('上下文超出限制显示为暂停说明，不顶执行失败红框', async () => {
+    const code = 'context_window_exceeded'
+    const attempt = message('a', 'assistant', '', { status: 'error', failureCode: code })
+    const task = paused('a', '长上下文任务', { stopReason: 'temporary_failure' })
+    task.recovery.reasonCode = code
+    const html = await render([attempt], [], [task])
+    expect(html).toContain('内容超出模型的上下文限制')
+    expect(html).not.toContain('执行失败')
+    expect(html).not.toContain('error-box')
   })
 
   it('真熔断只显示一条轻量暂停提示，任务推进到新 Run 后旧回复不再重复挂载任务卡', async () => {

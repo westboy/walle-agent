@@ -123,3 +123,59 @@ describe('审批授权范围与内部标识', () => {
     expect(html).not.toContain('run-1')
   })
 })
+
+describe('审批工具名称与参数正文展示', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    state.conversations = [{ id: 'c1', title: '来源对话', projectId: '' }]
+  })
+
+  it('头部显示中文工具名，file_write 多行正文按真实换行渲染并保留工具身份与完整 JSON', async () => {
+    state.current = request({
+      toolName: 'file_write',
+      input: { path: 'docs/说明.md', content: '第一行\n第二行\n第三行 <tag> "引用"' },
+    })
+    const html = await render()
+    expect(html).toMatch(/<span class="tool-name"[^>]*>修改文件<\/span>/)
+    expect(html).toContain('工具身份')
+    expect(html).toContain('builtin:file_write')
+    expect(html).toContain('路径：')
+    expect(html).toContain('docs/说明.md')
+    const blocks = [...html.matchAll(/<pre class="args-content"[^>]*>([\s\S]*?)<\/pre>/g)].map(m => m[1])
+    expect(blocks).toHaveLength(1)
+    expect(blocks[0]).toBe('第一行\n第二行\n第三行 &lt;tag&gt; &quot;引用&quot;')
+    expect(blocks[0]).not.toContain('\\n')
+    expect(html).toContain('完整参数 JSON')
+    expect(html).toContain('class="args-raw"')
+  })
+
+  it.each([
+    ['追加', { path: 'a.txt', content: '新增内容', append: true }, '追加到文件末尾'],
+    ['局部替换', { path: 'a.txt', oldText: '甲', content: '乙' }, '替换指定原文'],
+    ['覆盖', { path: 'a.txt', content: '完整内容' }, '覆盖写入'],
+  ])('file_write %s 模式在结构化预览中明确展示，不依赖完整 JSON', async (_mode, input, label) => {
+    state.current = request({ input })
+    const html = await render()
+    expect(html).toContain('写入方式：')
+    expect(html).toContain(label)
+    expect(html.indexOf(label)).toBeLessThan(html.indexOf('完整参数 JSON'))
+  })
+
+  it('JSON 字符串入参先解析再结构化展示，解析失败回退原文', async () => {
+    state.current = request({ input: JSON.stringify({ path: 'a.txt', oldText: '甲\n乙', content: '甲\n丙' }) })
+    const parsedHtml = await render()
+    const blocks = [...parsedHtml.matchAll(/<pre class="args-content"[^>]*>([\s\S]*?)<\/pre>/g)].map(m => m[1])
+    expect(blocks).toEqual(['甲\n乙', '甲\n丙'])
+
+    state.current = request({ input: 'not json {' })
+    const rawHtml = await render()
+    expect(rawHtml).toContain('not json {')
+  })
+
+  it('通用多行命令参数也按真实换行展示', async () => {
+    state.current = request({ toolName: 'shell_exec', input: { command: 'echo 一\necho 二' } })
+    const html = await render()
+    expect(html).toMatch(/<span class="tool-name"[^>]*>执行命令<\/span>/)
+    expect(html).toMatch(/<pre class="args-content"[^>]*>echo 一\necho 二<\/pre>/)
+  })
+})

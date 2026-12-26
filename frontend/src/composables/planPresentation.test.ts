@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { PlanDTO, PlanRunDTO } from '@/api'
-import { formatPlanElapsed, planStatusPresentation, type PlanConfirmationState } from './planPresentation'
+import { formatPlanElapsed, planFailureReasonLabel, planStatusPresentation, type PlanConfirmationState } from './planPresentation'
 
 function run(overrides: Partial<PlanRunDTO> = {}): PlanRunDTO {
   return {
@@ -57,5 +57,30 @@ describe('plan status presentation', () => {
     expect(formatPlanElapsed(undefined, 10_000)).toBe('')
     expect(formatPlanElapsed(1000, 72_000)).toBe('01:11')
     expect(formatPlanElapsed(2000, 1000)).toBe('00:00')
+  })
+
+  it('maps known English plan failure strings to Chinese reason phrases without prefix', () => {
+    expect(planFailureReasonLabel('plan workspace changed')).toBe('计划基线工作区已变化，请更新计划并重新确认。')
+    expect(planFailureReasonLabel('plan configuration changed: model changed')).toBe('模型或执行配置已变化，请更新计划并重新确认。')
+    expect(planFailureReasonLabel('plan baseline changed: objective drifted')).toBe('对话或计划基线已变化，请更新计划并重新确认。')
+    expect(planFailureReasonLabel('tool authorization changed before implementation')).toBe('工具授权已变化，请核对权限后重试。')
+    expect(planFailureReasonLabel('conversation workspace changed before implementation')).toBe('会话工作区已变化，请核对工作区后重试。')
+    expect(planFailureReasonLabel('application stopped during implementation')).toBe('应用停止，执行未能完成。')
+    expect(planFailureReasonLabel('application stopped before implementation start')).toBe('应用停止，执行未能完成。')
+  })
+
+  it('falls back to controlled Chinese for raw English errors and keeps safe Chinese notices', () => {
+    expect(planFailureReasonLabel('sql: database is locked')).toBe('启动复核失败，请更新计划后重新确认。')
+    expect(planFailureReasonLabel('open /workspace/a: permission denied')).toBe('启动复核失败，请更新计划后重新确认。')
+    expect(planFailureReasonLabel('')).toBe('启动复核失败，请更新计划后重新确认。')
+    expect(planFailureReasonLabel(undefined, '自定义兜底')).toBe('自定义兜底')
+    expect(planFailureReasonLabel('工作区权限已变化，请重新核对。')).toBe('工作区权限已变化，请重新核对。')
+
+    const status = planStatusPresentation(plan({
+      status: 'needs_update',
+      runs: [run({ status: 'failed', failurePhase: 'implementation_not_started', failureReason: 'plan workspace changed' })],
+    }))
+    expect(status?.detail).toBe('计划基线工作区已变化，请更新计划并重新确认。')
+    expect(status?.detail).not.toContain('plan workspace changed')
   })
 })

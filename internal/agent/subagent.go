@@ -63,8 +63,12 @@ type subagentEvent struct {
 	ChildConversationID string `json:"childConversationId"`
 	Brief               string `json:"brief"`
 	Summary             string `json:"summary,omitempty"`
-	ProgressBatchID     string `json:"progressBatchId,omitempty"`
-	ProgressCallID      string `json:"progressCallId,omitempty"`
+	// Status 为子任务运行状态：start 事件为 "running"，end 事件为 "done" | "failed" | "cancelled"。
+	Status string `json:"status"`
+	// FailureCode 在子任务未成功结束时透传稳定的 Run failureCode（成功时为空）。
+	FailureCode     string `json:"failureCode,omitempty"`
+	ProgressBatchID string `json:"progressBatchId,omitempty"`
+	ProgressCallID  string `json:"progressCallId,omitempty"`
 	// M6 T5 增量（D10 只增字段，前端忽略未知字段）：worktree 隔离信息。
 	Worktree   string `json:"worktree,omitempty"`
 	Branch     string `json:"branch,omitempty"`
@@ -127,11 +131,19 @@ func (s *SubagentSpawner) spawnOne(ctx context.Context, in taskInput, opts spawn
 		return notStarted("missing_run_context", "缺少运行上下文，未启动子任务", fmt.Errorf("%w: task 工具调用缺少 run context", tools.ErrToolInput))
 	}
 
-	// 1. 父会话信息（子会话沿用其模型）
+	// 1. 父会话信息；子任务模型优先沿用父 Run 实际生效的模型。
 	parentConv, err := s.convRepo.Get(ctx, rc.ConversationID)
 	if err != nil {
 		return notStarted("parent_conversation_unavailable", "读取父会话失败，未启动子任务",
 			fmt.Errorf("%w: 无法读取父会话信息，未启动子任务: %s", tools.ErrToolNotStarted, storage.DiagnosticErrorText(err)))
+	}
+	// 会话 model_id 只在创建会话时写入（切换模型不回写），可能仍指向已停用或改址的旧供应商路由；
+	// 父 Run 的 model_ref 才是当前运行真实生效的模型。读取不到父 Run 时回退会话 model_id，保持兼容。
+	modelRef := parentConv.ModelID
+	if rc.RunID != "" && s.engine != nil && s.engine.runRepo != nil {
+		if parentRun, runErr := s.engine.runRepo.Get(ctx, rc.RunID); runErr == nil && parentRun != nil && strings.TrimSpace(parentRun.ModelRef) != "" {
+			modelRef = strings.TrimSpace(parentRun.ModelRef)
+		}
 	}
 
 	// 2. Git Worktree 隔离（M6 T5）：仅 git 工作区支持显式隔离请求。
@@ -187,7 +199,7 @@ func (s *SubagentSpawner) spawnOne(ctx context.Context, in taskInput, opts spawn
 	}
 	childConv := &storage.Conversation{
 		Title:             "[子任务] " + title,
-		ModelID:           parentConv.ModelID,
+		ModelID:           modelRef,
 		PresetID:          presetID,
 		ProjectID:         parentConv.ProjectID,
 		WorkspacePath:     workspace,
@@ -217,7 +229,7 @@ func (s *SubagentSpawner) spawnOne(ctx context.Context, in taskInput, opts spawn
 	safePreset.PermissionMode = tools.StricterPermissionMode(safePreset.PermissionMode, rc.PermissionMode)
 
 	// 5. 启动子 Run 并通知前端。剥离父工具回执与展示槽，避免子 Run 内 Hook/工具覆写父 task 的回执或借用父进度身份。
-	_, assistantMsg, done, err := s.engine.RunWithPresetAndOptions(tools.DetachToolInvocationScope(ctx), childConv.ID, brief, childConv.ModelID, &safePreset, RunOptions{
+	_, assistantMsg, done, err := s.engine.RunWithPresetAndOptions(tools.DetachToolInvocationScope(ctx), childConv.ID, brief, modelRef, &safePreset, RunOptions{
 		Workspace:         workspace,
 		ToolCeilings:      rc.ToolCeilings,
 		PermissionCeiling: rc.PermissionMode,
@@ -231,7 +243,7 @@ func (s *SubagentSpawner) spawnOne(ctx context.Context, in taskInput, opts spawn
 		// 回填失败不阻断执行
 		_ = s.worktrees.AttachRun(ctx, wt.ID, assistantMsg.RunID, childConv.ID)
 	}
-	startPayload := subagentEvent{ChildRunID: assistantMsg.RunID, ChildConversationID: childConv.ID, Brief: in.Brief}
+	startPayload := subagentEvent{ChildRunID: assistantMsg.RunID, ChildConversationID: childConv.ID, Brief: in.Brief, Status: "running"}
 	if identity, ok := tools.ProgressCallIdentityFromContext(ctx); ok {
 		startPayload.ProgressBatchID = identity.BatchID
 		startPayload.ProgressCallID = identity.CallID
@@ -246,47 +258,88 @@ func (s *SubagentSpawner) spawnOne(ctx context.Context, in taskInput, opts spawn
 	result := <-done
 
 	// 6. 摘要回收（读取历史失败不杀死父 Run：退化为子 Run 内存累计文本 result.Text）。
-	summary, textErr := s.lastAssistantText(ctx, childConv.ID)
+	body, textErr := s.lastAssistantText(ctx, childConv.ID)
 	if textErr != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return spawnResult{}, ctxErr
 		}
-		summary = ""
+		body = ""
 	}
-	if summary == "" {
-		summary = result.Text
+	if strings.TrimSpace(body) == "" {
+		body = result.Text
 	}
+
+	// 7. Worktree diff 摘要只回传主 Agent（M6 T5），不混入 UI 展示摘要。
+	var worktreeDiff string
+	var worktreeDiffErr error
+	if wt != nil {
+		worktreeDiff, worktreeDiffErr = s.worktrees.Diff(ctx, wt.ID)
+	}
+	modelSummary, uiSummary, status, failureCode := subagentSummaries(body, result, wt, worktreeDiff, worktreeDiffErr)
+
+	endPayload := startPayload
+	endPayload.Summary = uiSummary
+	endPayload.Status = status
+	endPayload.FailureCode = failureCode
+	s.emit(rc, events.EventSubagentEnd, endPayload)
+
+	return spawnResult{summary: modelSummary, worktreeID: worktreeIDOf(wt), err: result.Err}, nil
+}
+
+// subagentSummaries 拆分给父模型的工具返回摘要与给 UI 的展示摘要。
+// modelSummary 保留 worktree header/diff 与失败防盲重放指引；uiSummary 只含子任务正文与干净中文原因。
+func subagentSummaries(body string, result RunResult, wt *storage.Worktree, worktreeDiff string, worktreeDiffErr error) (modelSummary, uiSummary, status, failureCode string) {
+	base := strings.TrimSpace(body)
+	modelSummary = base
 	if result.Err != nil {
 		reason := "子任务未正常完成"
-		if publicErr := result.PublicError(); publicErr != nil {
+		if publicErr := result.PublicError(); publicErr != nil && strings.TrimSpace(publicErr.Error()) != "" {
 			reason = publicErr.Error()
 		}
 		notice := fmt.Sprintf("[子任务未正常完成：%s；以上为该子任务已产生的文本与执行记录，请核对后继续，不要盲目原样重放]", reason)
-		if strings.TrimSpace(summary) == "" {
-			summary = notice
+		if base == "" {
+			modelSummary = notice
 		} else {
-			summary += "\n\n" + notice
+			modelSummary += "\n\n" + notice
 		}
-	} else if strings.TrimSpace(summary) == "" {
-		summary = "子任务未产生输出"
+	} else if base == "" {
+		modelSummary = "子任务未产生输出"
 	}
-
-	// 7. Worktree diff 摘要并入子任务结果（M6 T5：文件清单 + 增删行数回传主 Agent）
 	if wt != nil {
 		header := "【Worktree（" + wt.Branch + "）】ID: " + wt.ID + "\n"
-		diff, err := s.worktrees.Diff(ctx, wt.ID)
-		if err != nil {
-			diff = fmt.Sprintf("读取摘要失败，请使用 worktree_review 再检查：%v", err)
+		diff := worktreeDiff
+		if worktreeDiffErr != nil {
+			diff = fmt.Sprintf("读取摘要失败，请使用 worktree_review 再检查：%v", worktreeDiffErr)
 		}
-		summary = header + diff + "\n\n" + summary
+		modelSummary = header + diff + "\n\n" + modelSummary
 	}
 
-	summary = truncateForSummary(summary)
-	endPayload := startPayload
-	endPayload.Summary = summary
-	s.emit(rc, events.EventSubagentEnd, endPayload)
-
-	return spawnResult{summary: summary, worktreeID: worktreeIDOf(wt), err: result.Err}, nil
+	failed := result.Err != nil || result.Status == storage.StatusError || result.Status == storage.StatusCancelled
+	if !failed {
+		status = "done"
+		if base == "" {
+			uiSummary = "子任务已完成，未留下文本说明。"
+		} else {
+			uiSummary = base
+		}
+	} else {
+		if errors.Is(result.Err, context.Canceled) || result.Status == storage.StatusCancelled {
+			status = "cancelled"
+		} else {
+			status = "failed"
+		}
+		failureCode = string(result.FailureCode)
+		reasonText := "子任务执行未完成"
+		if publicErr := result.PublicError(); publicErr != nil && strings.TrimSpace(publicErr.Error()) != "" {
+			reasonText = publicErr.Error()
+		}
+		if base == "" {
+			uiSummary = "子任务未完成：" + reasonText
+		} else {
+			uiSummary = base + "\n\n子任务未完成：" + reasonText
+		}
+	}
+	return truncateForSummary(modelSummary), truncateForSummary(uiSummary), status, failureCode
 }
 
 // worktreeIDOf 取 worktree 登记 ID（无隔离时为空串）。

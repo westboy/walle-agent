@@ -40,6 +40,25 @@ function confirmsPlan(plan: PlanDTO, confirmation?: PlanConfirmationState | null
     plan.status === 'awaiting'
 }
 
+/** 把历史落库的英文启动复核失败原因转为中文短语（不带「实施未启动」前缀）。 */
+export function planFailureReasonLabel(
+  failureReason?: string,
+  fallback = '启动复核失败，请更新计划后重新确认。',
+): string {
+  const text = (failureReason ?? '').trim()
+  if (!text) return fallback
+  if (text === 'plan workspace changed') return '计划基线工作区已变化，请更新计划并重新确认。'
+  if (text.startsWith('plan configuration changed')) return '模型或执行配置已变化，请更新计划并重新确认。'
+  if (text.startsWith('plan baseline changed')) return '对话或计划基线已变化，请更新计划并重新确认。'
+  if (text === 'tool authorization changed before implementation') return '工具授权已变化，请核对权限后重试。'
+  if (text === 'conversation workspace changed before implementation') return '会话工作区已变化，请核对工作区后重试。'
+  if (text === 'application stopped during implementation' || text === 'application stopped before implementation start') {
+    return '应用停止，执行未能完成。'
+  }
+  if (/[\u3400-\u9fff]/.test(text) && !/sql:|SQLITE_|error:/i.test(text)) return text
+  return fallback
+}
+
 /** 把持久计划状态与本地确认反馈投影为输入区上方的紧凑状态卡。 */
 export function planStatusPresentation(
   plan: PlanDTO | null | undefined,
@@ -111,7 +130,7 @@ export function planStatusPresentation(
       return {
         phase: 'failed',
         label: `计划 v${version} · 实施未启动`,
-        detail: run.failureReason || '启动复核失败，请更新计划后重新确认。',
+        detail: planFailureReasonLabel(run.failureReason),
         tone: 'error',
         active: false,
         canView: true,
@@ -121,7 +140,7 @@ export function planStatusPresentation(
       return {
         phase: 'interrupted',
         label: `计划 v${version} · 实施已中断`,
-        detail: run.failureReason || '已有结果保留，请重新规划后确认新版本。',
+        detail: planFailureReasonLabel(run.failureReason, '已有结果保留，请重新规划后确认新版本。'),
         tone: 'warning',
         active: false,
         canView: true,

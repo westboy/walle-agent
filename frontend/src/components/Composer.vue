@@ -15,10 +15,7 @@
           {{ taskTargetTitle }}
         </span>
         <div class="composer-task-actions">
-          <n-button v-if="taskTargetStale" size="tiny" secondary @click="continuation.reselectTarget">刷新任务</n-button>
-          <n-button v-else-if="taskTargetPrimaryAction" size="tiny" secondary @click="handleTargetPrimaryAction">
-            {{ taskTargetPrimaryLabel }}
-          </n-button>
+          <n-button v-if="taskTargetStale" size="tiny" secondary :disabled="taskSubmitting || fullAccessWaiting" @click="handleTargetPrimaryAction">刷新任务</n-button>
           <n-button size="tiny" quaternary aria-label="取消任务关联" :disabled="taskSubmitting || fullAccessWaiting" @click="continuation.clearTarget">
             <Icon name="close" />
           </n-button>
@@ -182,14 +179,7 @@
         </div>
 
         <n-button
-          v-if="!sending && taskTarget && !taskTargetSubmittable"
-          type="primary"
-          class="send-btn task-state-btn"
-          :disabled="!canSend || planLocked || fullAccessWaiting || taskSubmitting"
-          @click="handleTargetPrimaryAction"
-        >{{ taskTargetPrimaryLabel }}</n-button>
-        <n-button
-          v-else-if="!sending && taskTargetSubmittable"
+          v-if="!sending && taskTargetSubmittable"
           type="primary"
           class="send-btn task-send-btn"
           :disabled="!canSend || planLocked || !sendReady || fullAccessWaiting || taskSubmitting"
@@ -202,7 +192,7 @@
           type="primary"
           circle
           class="send-btn"
-          :disabled="!canSend || planLocked || (!text.trim() && !files.length && !pastedTexts.length) || !sendReady || fullAccessWaiting || taskSubmitting || goalStarting"
+          :disabled="!canSend || planLocked || (!!taskTarget && !taskTargetSubmittable) || (!text.trim() && !files.length && !pastedTexts.length) || !sendReady || fullAccessWaiting || taskSubmitting || goalStarting"
           :loading="fullAccessWaiting || taskSubmitting || goalStarting"
           title="发送（Enter）"
           @click="onSend"
@@ -214,12 +204,12 @@
         </n-button>
 
         <span v-if="presetError" class="composer-hint full-access-error" role="alert">{{ presetError }}</span>
-        <span v-if="taskError || taskTargetStale" class="composer-hint full-access-error" role="alert">
-          {{ taskError || '任务状态已更新，刷新后再继续。' }}
-        </span>
-        <span v-else-if="fullAccessError" class="composer-hint full-access-error" role="alert">{{ fullAccessError }}</span>
-        <span v-else-if="fullAccessPreparing && !conversationStore.fullAccessConfirming" class="composer-hint" role="status">正在准备…</span>
-        <span v-else-if="!canSend" class="composer-hint"><Icon name="alert" class="hint-icon" />请先创建对话</span>
+        <span v-if="taskError" class="composer-hint full-access-error" role="alert">{{ taskError }}</span>
+        <span v-else-if="taskTargetStale" class="composer-hint">任务状态已更新，请刷新后继续。</span>
+        <span v-if="targetNotice" class="composer-hint" role="status">{{ targetNotice }}</span>
+        <span v-if="fullAccessError" class="composer-hint full-access-error" role="alert">{{ fullAccessError }}</span>
+        <span v-if="fullAccessPreparing && !conversationStore.fullAccessConfirming" class="composer-hint" role="status">正在准备…</span>
+        <span v-if="!canSend" class="composer-hint"><Icon name="alert" class="hint-icon" />请先创建对话</span>
       </div>
     </div>
   </div>
@@ -242,7 +232,7 @@ import { useSettingsDialog } from '@/composables/useSettingsDialog'
 import { planNeedsAnswers } from '@/composables/planReview'
 import { planStatusPresentation, type PlanConfirmationState } from '@/composables/planPresentation'
 import { useTaskContinuation } from '@/composables/useTaskContinuation'
-import { taskContinueLabel, taskPrimaryLabel, type TaskAction } from '@/composables/taskPresentation'
+import { taskContinueLabel, type TaskAction } from '@/composables/taskPresentation'
 import Icon from './Icon.vue'
 import ModelPicker from './ModelPicker.vue'
 import AttachmentCard from './AttachmentCard.vue'
@@ -314,6 +304,7 @@ const fullAccessPreparing = ref(false)
 const fullAccessWaiting = computed(() => fullAccessPreparing.value || conversationStore.fullAccessConfirming)
 const fullAccessError = ref('')
 const taskError = ref('')
+const targetNotice = ref('')
 const taskSubmitting = ref(false)
 let fullAccessIntent = 0
 let fullAccessSessionRequest = { intent: '', id: '' }
@@ -421,24 +412,6 @@ const taskTargetSubmittable = computed(() => {
   if (target.kind === 'legacy') return target.action === 'continue'
   return !!targetTask.value && targetTask.value.recovery.allowedActions.includes(target.action)
 })
-const taskTargetPrimaryAction = computed<TaskAction | ''>(() => {
-  const target = taskTarget.value
-  if (!target || taskTargetSubmittable.value || taskTargetStale.value || !targetTask.value) return ''
-  const action = targetTask.value.recovery.primaryAction
-  return action as TaskAction
-})
-const taskTargetPrimaryLabel = computed(() => {
-  if (taskTargetStale.value) return '刷新任务'
-  if (!targetTask.value) return '查看任务'
-  switch (taskTargetPrimaryAction.value) {
-    case 'view_plan': return '查看计划'
-    case 'view_goal': return '查看目标'
-    case 'open_settings': return '检查模型配置'
-    case 'review': return '查看任务'
-    case 'recheck': return '重新核对工作区'
-    default: return taskPrimaryLabel(targetTask.value)
-  }
-})
 const taskTargetKindLabel = computed(() => {
   const target = taskTarget.value
   if (!target) return ''
@@ -467,6 +440,7 @@ const placeholder = computed(() => {
     const version = refineTarget.value.version
     return version > 0 ? `想调整计划 v${version} 的哪些内容？` : '想调整计划的哪些内容？'
   }
+  if (taskTarget.value?.kind === 'task' && taskTarget.value.action === 'supplement') return '补充执行要求、限制条件或期望结果…'
   if (actionModeChip.value) return actionModeChip.value.placeholder
   if (files.value.length) return '直接发送附件，或补充你的问题'
   if (pastedTexts.value.length) return '补充你的问题，或直接发送长文本'
@@ -477,6 +451,7 @@ watch([() => props.conversationId, () => workspaceStore.stateKey], () => {
   text.value = workspaceStore.state.composerDraft
   previewPasted.value = null
   fileError.value = ''
+  targetNotice.value = ''
   clearActionMode()
 })
 watch([() => props.conversationId, () => workspaceStore.stateKey, fullAccessEligible], clearFullAccessChoice, { flush: 'sync' })
@@ -508,6 +483,7 @@ watch([text, modelRef, presetId, effectiveReasoningEffort, taskTarget, attachmen
   fullAccessIntent += 1
   fullAccessError.value = ''
   taskError.value = ''
+  targetNotice.value = ''
 }, { flush: 'sync' })
 onBeforeUnmount(() => { mounted = false })
 
@@ -816,16 +792,14 @@ function clearFullAccessChoice(): void {
   fullAccessIntent += 1
 }
 
-function handleTargetPrimaryAction(): void {
-  const target = taskTarget.value
-  if (!target) return
-  if (taskTargetStale.value) {
-    void continuation.reselectTarget()
-    return
+async function handleTargetPrimaryAction(): Promise<void> {
+  if (!taskTargetStale.value) return
+  const result = await continuation.reselectTarget()
+  if (result?.clearedReason === 'task_missing') {
+    targetNotice.value = '未找到该任务，已取消关联，可输入新指令继续对话。'
+  } else if (result?.clearedReason === 'action_unavailable') {
+    targetNotice.value = '任务当前状态已变化，原关联操作已失效，请重新选择操作。'
   }
-  const task = targetTask.value
-  const action = taskTargetPrimaryAction.value
-  if (task && action) emit('task-action', action, task)
 }
 
 function continuationInput(target: TaskResumeTarget, content: string) {
@@ -883,7 +857,6 @@ async function refreshTaskAfterFailure(target: TaskResumeTarget): Promise<void> 
   )
   if (!reviewed) return
   if (target.kind === 'legacy') taskStore.requestResume(reviewed)
-  taskStore.openOverview(reviewed)
 }
 
 async function sendWithFullAccess(content: string, target: TaskResumeTarget | null, attachmentIDs: string[] = []): Promise<void> {
@@ -993,12 +966,26 @@ async function sendWithFullAccessSession(content: string, target: TaskResumeTarg
 
 function onSend() {
   const target = taskTarget.value
-  if (target && !taskTargetSubmittable.value) {
-    handleTargetPrimaryAction()
+  if (target && taskTargetStale.value) {
+    void handleTargetPrimaryAction()
     return
   }
-  const content = pastedMessageContent(pastedTexts.value, text.value) || (target ? '继续' : '')
-  if ((!content && !files.value.length) || !sendReady.value || planLocked.value || props.sending || props.goalStarting || fullAccessWaiting.value || taskSubmitting.value) return
+  if (target && !taskTargetSubmittable.value) return
+  const pastedContent = pastedMessageContent(pastedTexts.value, text.value)
+  if (target?.action === 'supplement' && !pastedContent) {
+    taskError.value = '请输入补充信息后再发送。'
+    return
+  }
+  const allowContinueFallback = !target || target.kind === 'legacy' || target.action === 'continue'
+  if (!pastedContent && !allowContinueFallback) {
+    taskError.value = '请输入本次操作的内容后再发送。'
+    return
+  }
+  if ((!pastedContent && !files.value.length) || !sendReady.value || planLocked.value || props.sending || props.goalStarting || fullAccessWaiting.value || taskSubmitting.value) return
+  taskError.value = ''
+  fullAccessError.value = ''
+  targetNotice.value = ''
+  const content = pastedContent || (target ? '继续' : '')
   if (files.value.length) {
     const attachmentIDs = files.value.map(item => item.info!.id)
     if (fullAccessSelected.value) {
@@ -1251,7 +1238,7 @@ void loadPresets()
 .task-target-label { flex-shrink: 0; color: var(--w-color-text-3); font-size: var(--w-font-size-xs); white-space: nowrap; }
 .task-target-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .composer-task-actions { display: flex; align-items: center; gap: var(--w-space-1); flex-shrink: 0; margin-inline-start: auto; }
-.task-send-btn, .task-state-btn {
+.task-send-btn {
   min-height: 34px;
   padding-inline: var(--w-space-3);
   border-radius: var(--w-radius-md);

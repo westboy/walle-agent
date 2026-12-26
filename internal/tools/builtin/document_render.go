@@ -198,6 +198,7 @@ func (r *DocumentRender) finishCommitted(ctx context.Context, rc *tools.RunConte
 	tools.ReportToolEffect(ctx, storage.TaskOperationSucceeded, tools.EffectEvidence{
 		Summary: summary, Path: evidencePath, SHA256: afterHash,
 	})
+	recorded := r.recordFile != nil
 	if r.recordFile != nil && rc.RunID != "" {
 		recordCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
@@ -205,12 +206,22 @@ func (r *DocumentRender) finishCommitted(ctx context.Context, rc *tools.RunConte
 			RunID: rc.RunID, WorkspacePath: rc.Workspace, RelativePath: evidencePath,
 			Source: "document_render", DiffState: "excluded", BeforeHash: baseHash, AfterHash: afterHash,
 		}); err != nil {
+			recorded = false
 			// run_files 仅为变更面板展示记录；文档已成功落盘且已上报 Succeeded 回执，记录失败只降级不反杀 Run。
 			logDocumentDiagnostic(rc, "record_file_degraded", err)
 			output.Report.Warnings = append(output.Report.Warnings, docgen.Issue{
 				Path: "recordFile", Code: "record_file_degraded", Message: "文件已生成成功，但变更记录同步暂不可用，可直接打开工作区文件",
 			})
 		}
+	}
+	if rc.RunID != "" {
+		state := "excluded"
+		if !recorded {
+			state = "unrecorded"
+		}
+		tools.NotifyRunFileChanged(ctx, tools.RunFileChange{
+			Path: evidencePath, Source: "document_render", State: state, Recorded: recorded,
+		})
 	}
 
 	title := strings.TrimSpace(in.Title)

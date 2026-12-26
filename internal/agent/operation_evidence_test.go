@@ -70,7 +70,7 @@ func TestOperationEvidenceFailureStopsWithoutContinuation(t *testing.T) {
 		t.Fatal(err)
 	}
 	result := waitAutoTaskResult(t, done)
-	if result.Status != storage.StatusError || result.FailureCode != storage.RunFailureOperationEvidence || !errors.Is(result.Err, tools.ErrOperationEvidence) {
+	if result.Status != storage.StatusError || result.FailureCode != storage.RunFailureOperationEvidenceNotStarted || !errors.Is(result.Err, tools.ErrOperationEvidence) {
 		t.Fatalf("result = %+v", result)
 	}
 	if invoked.Load() != 0 || factories.Load() != 1 {
@@ -95,7 +95,7 @@ func TestOperationEvidenceFailureStopsWithoutContinuation(t *testing.T) {
 		t.Fatalf("runs = %+v, err = %v", runs, err)
 	}
 	run := runs[0]
-	if run.FailureCode != string(storage.RunFailureOperationEvidence) || run.FailurePhase != "adk.event" || run.StopReason != storage.RunStopTemporaryFailure {
+	if run.FailureCode != string(storage.RunFailureOperationEvidenceNotStarted) || run.FailurePhase != "adk.event" || run.StopReason != storage.RunStopTemporaryFailure {
 		t.Fatalf("persisted run = %+v", run)
 	}
 	if strings.Contains(run.FailureReason+result.PublicError().Error(), "injected operation evidence failure") {
@@ -151,7 +151,7 @@ func TestOperationEvidenceFailureStopsWithoutContinuation(t *testing.T) {
 		}
 	}
 	payload, ok := errorEvent.Payload.(events.ErrorPayload)
-	if !ok || payload.Code != "operation_evidence" || payload.FailureCode != string(storage.RunFailureOperationEvidence) || payload.Retryable || !strings.Contains(payload.Message, "本次未执行") {
+	if !ok || payload.Code != string(storage.RunFailureOperationEvidenceNotStarted) || payload.FailureCode != string(storage.RunFailureOperationEvidenceNotStarted) || payload.Retryable || !strings.Contains(payload.Message, "本次操作未执行") {
 		t.Fatalf("error payload = %+v", errorEvent.Payload)
 	}
 }

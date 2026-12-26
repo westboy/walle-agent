@@ -4,6 +4,7 @@ const TOOL_NAMES: Record<string, string> = {
   unknown_tool: '未知工具',
   file_read: '读取文件',
   file_write: '修改文件',
+  document_render: '生成文档',
   dir_list: '查看目录',
   grep: '搜索内容',
   shell_exec: '执行命令',
@@ -60,6 +61,12 @@ const TOOL_ICONS: Record<string, string> = {
 export function toolDisplayName(tool?: string): string {
   if (!tool) return '工具调用'
   return TOOL_NAMES[tool] ?? (tool.startsWith('mcp__') ? 'MCP 工具' : tool)
+}
+
+/** 是否存在可靠的展示名称（内置中文映射或 MCP 映射），而不是把英文 key 原样回显。 */
+export function hasToolDisplayName(tool?: string): boolean {
+  if (!tool) return false
+  return Object.prototype.hasOwnProperty.call(TOOL_NAMES, tool) || tool.startsWith('mcp__')
 }
 
 export function toolIconName(tool?: string): string {

@@ -201,7 +201,11 @@ func (m *Manager) runTaskWithOperation(op *lifecycle.Operation, id, modelRef str
 			output, err := m.assistantText(finishCtx, assistant.ID)
 			if err != nil {
 				status = storage.TaskError
-				summary = err.Error()
+				summary = "任务结果读取失败，请打开任务来源查看详情。"
+				if m.logger != nil {
+					m.logger.Warn("task.result_read_failed", zap.String("task_id", task.ID), zap.String("run_id", task.RunID),
+						zap.String("error", storage.DiagnosticErrorText(err)), zap.String("error_type", fmt.Sprintf("%T", err)))
+				}
 			} else if output != "" {
 				summary = output
 			}

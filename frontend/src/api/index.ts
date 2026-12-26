@@ -94,6 +94,17 @@ export {
   type ImportJobDTO,
 } from '../../bindings/walle-agent/internal/services/index.js'
 
+export type RunFileChangedPayload = {
+  path: string
+  source: string
+  state: string
+  added: number
+  removed: number
+  recorded: boolean
+  batchId?: string
+  callId?: string
+}
+
 export type StreamEvent = {
   conversationId: string
   messageId: string

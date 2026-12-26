@@ -56,10 +56,15 @@ type RunContext struct {
 	RequireFreshApproval       bool
 	ApprovalWaiting            *ApprovalWaitState
 	Progress                   ProgressObserver
+	// NotifyRunFileChanged 只通知界面刷新文件变更，不参与准入、审批、任务状态或撤销判定。
+	NotifyRunFileChanged func(RunFileChange)
 	// MarkFullAccessUnverified records admitted operations whose external effects cannot be fully observed.
 	MarkFullAccessUnverified func(context.Context) error
 	VerifyTaskCompletion     func(context.Context, string, string, *storage.TaskCompletionInput) error
 	ObserveTaskFileRead      func(string, []byte)
+	// ObserveTaskFileWrite 记录本 Run 一次真实文件写入完成的路径，用于给写后读取核验提供单调写序号；
+	// 只保存在 Run 内存，不落库，不参与工具准入判定。
+	ObserveTaskFileWrite func(string)
 }
 
 // RunVerification 只携带本实施 Run 已获确认的验证身份和命令。

@@ -185,7 +185,7 @@ OpenFileToolPath → ErrOperationScope → 工具守卫返回致命错误
 
 普通聊天可以直接写文件，无需先创建工作项。[soleInProgressItem](../internal/storage/task_operation_repo.go) 无法确定唯一归属时，不补造工作项，不要求模型通过再次写入来取得配对资格。
 
-这类可信写前拒绝属于已知未执行事实，按工程契约 §5.7 作为非致命结果交回模型处理：工具返回非致命说明与回执信息，不杀死当前 Run；非冲突普通写前拒绝只作审计与展示元数据（`IsUnsettledWriteRejection`），不设置完成 `Blocker`、不阻塞 `TaskComplete`，`ProjectRecovery` 也不再投影 `verify_write` 劫持恢复入口（仅在满足自动替代或后续成功等条件时按 §5.7 自动结算）。模型可读取当前文件后自行决定重试、修正路径，或在确需整理历史时于 `TaskComplete` 可选填写 `supersededOperationIds`/`acceptedFailureOperationIds`（均为可选整理参数，不是完成前提）；同一操作键累计三次失败命中同键熔断时，按工程契约 §5.7 的熔断规则投影查看执行诊断。写冲突与显式高风险未知结果仍按 §5.3 由用户核验。
+这类可信写前拒绝属于已知未执行事实，按工程契约 §5.7 作为非致命结果交回模型处理：工具返回非致命说明与回执信息，不杀死当前 Run；非冲突普通写前拒绝只作审计与展示元数据（`IsUnsettledWriteRejection`），不设置完成 `Blocker`、不阻塞 `TaskComplete`，`ProjectRecovery` 也不再投影 `verify_write` 劫持恢复入口（仅在满足自动替代或后续成功等条件时按 §5.7 自动结算）。模型可读取当前文件后自行决定重试、修正路径，或在确需整理历史时于 `TaskComplete` 可选填写 `supersededOperationIds`/`acceptedFailureOperationIds`（均为可选整理参数，不是完成前提）；同一操作键累计三次失败命中同键熔断时，按工程契约 §5.7 的熔断规则投影查看执行（`view_run`）恢复情境（界面按钮「查看执行」）。写冲突与显式高风险未知结果仍按 §5.3 由用户核验。
 
 模型显式接受失败沿用 [TaskComplete](../internal/tools/builtin/workitem_tools.go)：服务端在同一事务内核对归属、操作、结果修订和允许动作后写入 `accepted_failure` 结算记录，保留原拒绝和决定来源；未决副作用不得借此入口被接受或跳过。
 
@@ -211,7 +211,7 @@ OpenFileToolPath → ErrOperationScope → 工具守卫返回致命错误
 
 **真实冲突的恢复顺序**
 
-1. 保存冲突操作及尝试、目标版本、冲突原因和原快照与撤销证据的引用。用户核对现场后可明确允许一次重试、接受已知失败或结束任务。普通“继续”不表示批准覆盖。
+1. 保存冲突操作及尝试、目标版本、冲突原因和原快照与撤销证据的引用。用户核对现场后可明确允许一次重试、接受已知失败或结束任务；其中 `conflict_version='unverified'`（无法核验冲突时版本）的项只允许「接受本次失败」（`accepted_failure` 真实落库并解除冲突阻断），不提供重试授权。普通“继续”不表示批准覆盖。
 2. 确认事务校验用户看到的任务修订（`expectedRevision`），记录决定及批准时的修订（`authorizedRevision`）。授权绑定任务、冲突尝试、工作区身份、规范目标、用户复核的文件版本、获准的编辑内容摘要和工具身份。该决定不继承原 Run 的审批或完全访问。
 3. 新 Run 认领后重新验证执行权、权限、工具、审批与 Hook。若修订仅因认领、记录进度或提交检查点而递增，且授权依据未变，复核后可以继续。旧请求不能借此忽略过期修订。目标、操作内容、工具身份或授权范围变化时，停止并重新确认。用户撤回、任务结束或授权已消费后不得沿用。重启后不得凭历史授权再次写入，未执行的重试也需用户重新确认。
 4. 在登记重试的同一事务中，核对最新任务状态、活动 Run、授权有效性及未消费状态，一次性消费授权并登记 `retry_of`。同键使用已授权的重试路径。异键需对新方案重新确认并显式关联原冲突，不得借普通 `correctedOperations` 绕过。事务失败时全部回滚，不派发写入。
@@ -377,7 +377,7 @@ Engine 用例核对工具调用顺序、实际写入次数、磁盘内容、操�
 - [ ] 通过状态机、SQLite、Engine 和服务层回归，按 §6.2 记录本次发布涉及的用例结果。分期实施的用例注明未实施，不计入已通过项。
 - [ ] §6.3 四项并发验收全部通过。保存不同提交顺序及重启回读结果，覆盖同一请求标识下更改参数、预检后失去执行权、一次性授权消费及候选提交后证据失效。
 - [ ] `gofmt -l` 对变更 Go 文件无输出。`go build ./...`、`go vet ./...`、`go test ./...` 全部通过。
-- [ ] `pnpm --dir frontend build` 和 `pnpm --dir frontend test` 通过，覆盖[恢复投影展示](../frontend/src/composables/taskPresentation.test.ts)、[任务决策卡](../frontend/src/components/TaskDecisionCard.test.ts)和[工作区通知](../frontend/src/components/TaskWorkspaceNotice.test.ts)。
+- [ ] `pnpm --dir frontend build` 和 `pnpm --dir frontend test` 通过，覆盖[恢复投影展示](../frontend/src/composables/taskPresentation.test.ts)和[任务决策卡](../frontend/src/components/TaskDecisionCard.test.ts)（含决策卡不展示工作区同步通知的断言）。
 - [ ] 如涉及平台相关代码，`scripts/build.sh` 全部目标平台产物构建成功。
 - [ ] 按 [M7 §6.1](m7-work-items.md#61-windows-真机验收) 使用待发布提交构建的原生 Windows EXE，**逐项执行 W1–W12**。下表列出本次复验重点，完整步骤与通过标准以 M7 为准。
 

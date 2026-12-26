@@ -22,7 +22,7 @@ func TestWriteDecisionOnlyOffersApplicableResolutions(t *testing.T) {
 				t.Fatalf("ordinary rejection actions=%v projection=%+v", actions, projection)
 			}
 		case "unverified":
-			if projection.Kind != RecoveryReviewOperations || !slices.Contains(actions, "accepted_failure") || slices.Contains(actions, "retry_authorized") {
+			if projection.Kind != RecoveryReviewOperations || !slices.Equal(actions, []string{"accepted_failure"}) {
 				t.Fatalf("unverified conflict actions=%v projection=%+v", actions, projection)
 			}
 		default:
@@ -192,6 +192,17 @@ func TestProjectRecoveryInternalFailureRequiresInspectionInsteadOfRetry(t *testi
 	}
 }
 
+func TestProjectRecoveryModelRouteChangedOffersContinueAndSettings(t *testing.T) {
+	task := &storage.ConversationTask{State: storage.ConversationTaskReady, Source: storage.ConversationTaskSourceChat}
+	items := []storage.WorkItem{{ID: "one", Status: storage.WorkItemPending}}
+	projection := ProjectRecovery(task, items, nil, &storage.Run{FailureCode: string(storage.RunFailureModelRouteChanged)})
+	if projection.Kind != RecoveryContinueWork || projection.PrimaryAction != TaskActionContinue ||
+		projection.ReasonCode != string(storage.RunFailureModelRouteChanged) ||
+		!slices.Equal(projection.AllowedActions, []TaskAction{TaskActionContinue, TaskActionOpenSettings, TaskActionSupplement, TaskActionViewRun, TaskActionEnd}) {
+		t.Fatalf("model route changed projection = %+v", projection)
+	}
+}
+
 func TestProjectRecoveryUsagePersistenceFailureRequiresInspectionInsteadOfRetry(t *testing.T) {
 	task := &storage.ConversationTask{State: storage.ConversationTaskReady, Source: storage.ConversationTaskSourceChat}
 	items := []storage.WorkItem{{ID: "one", Status: storage.WorkItemPending}}
@@ -331,6 +342,49 @@ func TestProjectTaskRecoveryGeneralCircuitAllowsExplicitSupplement(t *testing.T)
 	for _, action := range []TaskAction{TaskActionViewRun, TaskActionSupplement, TaskActionEnd} {
 		if !slices.Contains(got.AllowedActions, action) {
 			t.Fatalf("allowed actions = %v, want %v", got.AllowedActions, action)
+		}
+	}
+}
+
+func TestProjectRecoveryNewFailureCodeKinds(t *testing.T) {
+	task := &storage.ConversationTask{State: storage.ConversationTaskReady, Source: storage.ConversationTaskSourceChat}
+	items := []storage.WorkItem{{ID: "one", Status: storage.WorkItemPending}}
+
+	for _, code := range []storage.RunFailureCode{storage.RunFailureProviderTLS} {
+		projection := ProjectRecovery(task, items, nil, &storage.Run{FailureCode: string(code), Status: storage.RunFailed})
+		if projection.Kind != RecoveryFixConfiguration || projection.PrimaryAction != TaskActionOpenSettings ||
+			projection.ReasonCode != string(code) ||
+			!slices.Equal(projection.AllowedActions, []TaskAction{TaskActionOpenSettings, TaskActionViewRun, TaskActionEnd}) {
+			t.Fatalf("fix_configuration code %s projection = %+v", code, projection)
+		}
+	}
+
+	for _, code := range []storage.RunFailureCode{
+		storage.RunFailureOperationEvidenceNotStarted, storage.RunFailureOperationEvidenceUnconfirmed,
+	} {
+		projection := ProjectRecovery(task, items, nil, &storage.Run{FailureCode: string(code), Status: storage.RunFailed})
+		if projection.Kind != RecoveryInspectFailure || projection.PrimaryAction != TaskActionViewRun ||
+			projection.ReasonCode != string(code) ||
+			!slices.Equal(projection.AllowedActions, []TaskAction{TaskActionViewRun, TaskActionSupplement, TaskActionEnd}) {
+			t.Fatalf("inspect_failure code %s projection = %+v", code, projection)
+		}
+		// 已发生写入/结果未确认且存在可能副作用的操作时，不提供补充信息盲目推进。
+		sideEffectOps := []storage.TaskOperation{{ToolName: "file_write", Status: storage.TaskOperationFailed}}
+		projection = ProjectRecovery(task, items, sideEffectOps, &storage.Run{FailureCode: string(code), Status: storage.RunFailed})
+		if projection.Kind != RecoveryInspectFailure || slices.Contains(projection.AllowedActions, TaskActionContinue) ||
+			slices.Contains(projection.AllowedActions, TaskActionSupplement) {
+			t.Fatalf("side-effect inspect_failure %s projection = %+v", code, projection)
+		}
+	}
+
+	for _, code := range []storage.RunFailureCode{
+		storage.RunFailurePlanReadOnly, storage.RunFailureContextLoadFailed, storage.RunFailureRunPrepareFailed,
+	} {
+		projection := ProjectRecovery(task, items, nil, &storage.Run{FailureCode: string(code), Status: storage.RunFailed})
+		if projection.Kind != RecoveryContinueWork || projection.PrimaryAction != TaskActionContinue ||
+			projection.ReasonCode != string(code) ||
+			!slices.Equal(projection.AllowedActions, []TaskAction{TaskActionContinue, TaskActionSupplement, TaskActionViewRun, TaskActionEnd}) {
+			t.Fatalf("continue_work code %s projection = %+v", code, projection)
 		}
 	}
 }

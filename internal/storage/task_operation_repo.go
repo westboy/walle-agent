@@ -63,7 +63,6 @@ type TaskOperation struct {
 	NotStarted, ReviewRequired                                bool
 	SupersessionReasonCode, ReplacementOperationID            string
 	ReplacementResultRevision                                 int64
-	AutomaticRebase                                           bool
 	WriteConflict                                             bool
 	Evidence                                                  string
 	Status                                                    TaskOperationStatus
@@ -241,7 +240,6 @@ func (r *WorkItemRepo) BeginOperation(ctx context.Context, input TaskOperationIn
 	}
 	var retryVersion string
 	writeConflictRetry := false
-	automaticRebase := false
 	writeConflict := false
 	if input.ToolName == "file_write" {
 		rows, queryErr := tx.QueryContext(ctx, `SELECT o.id,o.target_path,o.conflict_version,o.status,COALESCE(o.work_item_id,''),o.operation_key,o.tool_identity,o.tool_version,o.review_required FROM conversation_task_operations o
@@ -299,26 +297,26 @@ func (r *WorkItemRepo) BeginOperation(ctx context.Context, input TaskOperationIn
 			retryVersion = conflict.version
 			writeConflictRetry = true
 		} else if input.RetryOf == "" && len(conflicts) > 0 {
-			// A managed edit carries a unique oldText match against the current file. Full
-			// overwrites are admitted only so the tool can prove a no-op or reject safely.
-			if input.WorkItemID == "" {
-				input.WorkItemID, err = soleInProgressItem(ctx, tx, task)
-				if err != nil {
-					return nil, err
-				}
-			}
-			if input.WorkItemID == "" && input.KeyVersion == 2 {
+			// file_write 的 oldText 局部替换由工具基于当前磁盘文本唯一匹配与句柄复核自证安全，
+			// 不再因工作项为空或归属变化在登记层拒绝普通 failed 冲突的局部重放；同路径全量覆盖仅设置标记交工具证明 no-op 或拒绝。
+			// 但已被用户授权为 retry_authorized 的未消费授权不得被改参绕过（必须按原键绑定消费，见契约 167）；
+			// 非 file_write 或缺少安全相对路径的目标无法自证局部重放，同样保持领域准入拒绝。
+			if input.ToolName != "file_write" || input.TargetPath == "" {
 				return nil, ErrTaskWriteConflict
 			}
+			hasPathConflict := false
 			for _, conflict := range conflicts {
-				if conflict.status != string(TaskOperationFailed) ||
-					conflict.path == "" || conflict.path != input.TargetPath || conflict.workItemID != input.WorkItemID ||
-					conflict.version == "unverified" || !taskWorkspaceMatches(task, run) {
+				if conflict.path != input.TargetPath {
+					continue
+				}
+				if conflict.status != string(TaskOperationFailed) {
 					return nil, ErrTaskWriteConflict
 				}
+				hasPathConflict = true
 			}
-			automaticRebase = input.KeyVersion == 2
-			writeConflict = true
+			if hasPathConflict {
+				writeConflict = input.KeyVersion != 2
+			}
 		} else if input.TargetPath == "" {
 			var unresolved bool
 			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM conversation_task_operations o
@@ -446,7 +444,7 @@ func (r *WorkItemRepo) BeginOperation(ctx context.Context, input TaskOperationIn
 	operation := &TaskOperation{ID: uuid.NewString(), ConversationID: run.ConversationID, TaskID: task.ID, RunID: run.ID,
 		OperationKey: input.OperationKey, ToolName: input.ToolName, ToolIdentity: input.ToolIdentity, ToolVersion: input.ToolVersion,
 		Scope: input.Scope, WorkItemID: input.WorkItemID, RetryOf: input.RetryOf, AttemptID: input.AttemptID, RetryVersion: retryVersion,
-		Status: TaskOperationPending, KeyVersion: input.KeyVersion, ReviewRequired: input.ReviewRequired, AutomaticRebase: automaticRebase, WriteConflict: writeConflict, CreatedAt: now, UpdatedAt: now}
+		Status: TaskOperationPending, KeyVersion: input.KeyVersion, ReviewRequired: input.ReviewRequired, WriteConflict: writeConflict, CreatedAt: now, UpdatedAt: now}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO conversation_task_operations
 		(id,task_id,run_id,operation_key,tool_name,tool_identity,tool_version,scope,work_item_id,retry_of,attempt_id,status,key_version,review_required,created_at,updated_at)
 		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, operation.ID, task.ID, run.ID, operation.OperationKey, operation.ToolName,

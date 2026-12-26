@@ -2,6 +2,7 @@ import { createSSRApp, h } from 'vue'
 import { renderToString } from 'vue/server-renderer'
 import { describe, expect, it, vi } from 'vitest'
 import type { ProgressPartDTO } from '@/api'
+import type { FileChangeSummary } from '@/composables/messageOutputs'
 import type { ToolCallState } from '@/stores/conversation'
 import MessageProgress from './MessageProgress.vue'
 
@@ -10,6 +11,8 @@ const config = vi.hoisted(() => ({ executionCollapseMode: 'expanded' }))
 vi.mock('@/stores/config', () => ({ useConfigStore: () => config }))
 vi.mock('@/composables/useMarkdown', () => ({ renderMarkdown: (text: string) => text }))
 vi.mock('./ProgressToolGroup.vue', () => ({ default: () => h('div', '工具详情') }))
+vi.mock('./FileChangeCard.vue', () => ({ default: () => h('div', '文件变更') }))
+vi.mock('./FileChangeGroup.vue', () => ({ default: () => h('div', '文件变更组') }))
 vi.mock('./ThinkingDisclosure.vue', () => ({ default: () => h('div', '思考详情') }))
 vi.mock('./SubagentDisclosure.vue', () => ({ default: () => null }))
 
@@ -45,7 +48,7 @@ function text(id: string, ordinal: number, value: string): ProgressPartDTO {
 
 async function render(
   parts: ProgressPartDTO[],
-  options: { status?: string; collapseMode?: string; toolCalls?: ToolCallState[] } = {},
+  options: { status?: string; collapseMode?: string; toolCalls?: ToolCallState[]; fileChanges?: FileChangeSummary[] } = {},
 ): Promise<string> {
   config.executionCollapseMode = options.collapseMode ?? 'expanded'
   const app = createSSRApp(MessageProgress, {
@@ -56,6 +59,7 @@ async function render(
     needsReview: false,
     status: options.status ?? 'done',
     toolCalls: options.toolCalls,
+    fileChanges: options.fileChanges,
   })
   return renderToString(app)
 }
@@ -201,5 +205,53 @@ describe('执行块滚动区', () => {
 
     const collapsed = await render(parts, { status: 'done', collapseMode: 'collapsed' })
     expect(collapsed).not.toContain('execution-block-scroll')
+  })
+})
+
+describe('执行块内文件变更', () => {
+  it('按批次和调用身份插入卡片，无法定位时只在汇总展示', async () => {
+    const change: FileChangeSummary = {
+      relativePath: 'a.ts', source: 'file_write', diffState: 'modified', added: 1, removed: 1,
+      recorded: true, outsideWorkspace: false, batchId: 'batch-1', callId: 'call-batch-1',
+    }
+    const placed = await render([tools('batch-1', 1, 'file_write')], { status: 'streaming', collapseMode: 'expanded', fileChanges: [change] })
+    expect(placed).toContain('文件变更')
+    const unplaced = await render([tools('batch-1', 1, 'file_write')], {
+      status: 'streaming', collapseMode: 'expanded', fileChanges: [{ ...change, callId: 'another-call' }],
+    })
+    expect(unplaced).not.toContain('文件变更')
+  })
+
+  it('同一路径重复写入保留全部调用归属，不再重复显示工具行', async () => {
+    const change: FileChangeSummary = {
+      relativePath: 'a.ts', source: 'file_write', diffState: 'modified', added: 2, removed: 1,
+      recorded: true, outsideWorkspace: false,
+      callRefs: [
+        { batchId: 'batch-1', callId: 'call-batch-1' },
+        { batchId: 'batch-2', callId: 'call-batch-2' },
+      ],
+    }
+    const html = await render([
+      tools('batch-1', 1, 'file_write'),
+      tools('batch-2', 2, 'file_write'),
+    ], { status: 'streaming', collapseMode: 'expanded', fileChanges: [change] })
+    expect(html).toContain('文件变更')
+    expect(html).not.toContain('工具详情')
+  })
+
+  it('同一执行组多个文件变更收成一条摘要，不铺开多张卡片', async () => {
+    const changes: FileChangeSummary[] = ['a.ts', 'b.ts'].map((relativePath, index) => ({
+      relativePath, source: 'file_write', diffState: 'modified', added: 1, removed: 1,
+      recorded: true, outsideWorkspace: false,
+      batchId: 'batch-1', callId: index === 0 ? 'call-batch-1' : 'call-batch-1-1',
+    }))
+    const batch = tools('batch-1', 1, 'file_write')
+    batch.calls.push({
+      id: 'call-batch-1-1', tool: 'file_write', label: 'file_write', status: 'succeeded', reason: '',
+      ordinal: 1, revision: 1, started: true,
+    })
+    const html = await render([batch], { status: 'streaming', collapseMode: 'expanded', fileChanges: changes })
+    expect(html).toContain('文件变更组')
+    expect(html).not.toContain('工具详情')
   })
 })

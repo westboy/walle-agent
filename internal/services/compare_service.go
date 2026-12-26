@@ -12,6 +12,7 @@ import (
 
 	"walle-agent/internal/agent"
 	"walle-agent/internal/lifecycle"
+	"walle-agent/internal/provider"
 	"walle-agent/internal/storage"
 )
 
@@ -232,7 +233,7 @@ func (s *CompareService) runSlot(ctx context.Context, slot CompareSlot, prompt s
 	userMsg, assistantMsg, done, err := s.engine.RunWithPresetAndOptions(ctx, slot.ConversationID, prompt, slot.ModelRef, preset, options)
 	if err != nil {
 		slot.Status = storage.StatusError
-		slot.Error = err.Error()
+		slot.Error = compareStartErrorMessage(err)
 		if errors.Is(err, context.Canceled) || ctx.Err() != nil {
 			slot.Status = storage.StatusCancelled
 			slot.Error = ""
@@ -250,12 +251,26 @@ func (s *CompareService) runSlot(ctx context.Context, slot CompareSlot, prompt s
 	slot.InputTokens = result.InputTokens
 	slot.OutputTokens = result.OutputTokens
 	if result.Err != nil {
-		slot.Error = fmt.Sprintf("%s · %s", slot.ModelRef, result.PublicError())
+		// 模型名已由对比列头部展示，这里只放脱敏中文原因，不拼内部 ModelRef（providerID::modelID）或原始英文错误。
+		if publicErr := result.PublicError(); publicErr != nil && strings.TrimSpace(publicErr.Error()) != "" {
+			slot.Error = publicErr.Error()
+		} else {
+			slot.Error = "该模型调用失败，请查看对应会话记录。"
+		}
 	}
 	if result.Status == storage.StatusDone {
 		slot.Answer = result.Text
 	}
 	return slot
+}
+
+// compareStartErrorMessage 把对比槽启动失败收敛为安全的分类文案，禁止直出原始路径、密钥或内部 ModelRef。
+func compareStartErrorMessage(err error) string {
+	var typed *provider.ClassifiedError
+	if errors.As(provider.ClassifyError(err), &typed) && typed != nil && typed.Code != provider.ErrorInternal && strings.TrimSpace(typed.Message) != "" {
+		return typed.Message
+	}
+	return "模型调用未能启动，请检查模型配置或稍后重试。"
 }
 
 // AdoptComparison 接力：把影子会话中选中的回答落入主会话（assistant 消息 + 原文），

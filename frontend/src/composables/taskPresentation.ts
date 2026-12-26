@@ -37,7 +37,6 @@ export function taskDisplayStatus(task: ConversationTaskDTO): string {
     case 'inspect_failure':
     case 'retry_finalization': return '已暂停'
     case 'review_operations':
-    case 'verify_write':
     case 'recheck_workspace':
     case 'fix_configuration':
     case 'bind_workspace':
@@ -64,76 +63,70 @@ export function taskHeaderStatus(task: ConversationTaskDTO): TaskHeaderStatus {
 
 export function taskContinueLabel(task: ConversationTaskDTO): string {
   if (task.recovery.kind === 'finish_result') return '整理并完成'
-  if (task.recovery.kind === 'verify_write') return '核对并继续'
+  if (task.recovery.kind === 'retry_later') return '重试'
   return '继续执行'
-}
-
-export function taskPrimaryLabel(task: ConversationTaskDTO): string {
-  switch (task.recovery.primaryAction) {
-    case 'continue': return task.recovery.kind === 'finish_result' ? '整理并完成' : task.recovery.kind === 'verify_write' ? '核对并继续' : '继续'
-    case 'review': return '核对操作结果'
-    case 'recheck': return '重新核对'
-    case 'retry_sync': return '重试保存结果'
-    case 'bind_workspace': return '选择工作目录'
-    case 'open_settings': return ['capability_unavailable', 'tool_failed'].includes(task.recovery.reasonCode) ? '检查工具配置' : '检查模型配置'
-    case 'view_run': return '查看执行'
-    case 'view_plan': return '查看计划'
-    case 'view_goal': return '查看目标'
-    default: return '查看任务'
-  }
 }
 
 export function taskDescription(task: ConversationTaskDTO): string {
   switch (task.recovery.kind) {
-    case 'continue_work':
+    case 'continue_work': {
+      const hasAuthorizedRetry = (task.operations ?? []).some(operation => operation.status === 'retry_authorized' && !operation.superseded)
       return runPauseReason(task.recovery.reasonCode) ||
         taskFailureDescription(task.recovery.reasonCode) ||
-        (task.recovery.allowedActions.includes('continue') ? '进度已保留，可以继续执行。' : '')
+        (hasAuthorizedRetry
+          ? '已允许重试。点击「继续执行」后，智能体会先核对当前状态再修改，不会直接按旧内容覆盖。'
+          : task.recovery.allowedActions.includes('continue') ? '进度已保留，可以继续执行。' : '')
+    }
     case 'retry_later':
       return taskFailureDescription(task.recovery.reasonCode) || '服务暂时繁忙或响应超时，请稍后重试。'
     case 'finish_result':
       return task.progress.total > 0
         ? '所有工作项已完成。walle 会核对结果并生成总结，然后完成任务。'
         : '执行已结束，但尚未提交任务完成证据。walle 会核对操作结果并生成总结，然后完成任务。'
-    case 'verify_write':
-      return '写入尚未执行。请核对当前文件后继续；如不再重试，由智能体说明理由并接受失败。'
     case 'review_operations':
-      if (task.recovery.reasonCode === 'write_conflict') return '运行已继续；该文件本次写入未执行。可让智能体读取当前版本并局部重放，或最后统一处理仍未解决的冲突。'
-      if (task.recovery.reasonCode === 'write_rejected') return '写入尚未执行。接受失败后仍需核验交付结果。'
-      return '有操作结果无法确认，需要先处理。'
+      if (task.recovery.reasonCode === 'write_conflict') return '任务当前未在自动执行；以下文件在写入后被外部修改，后续写入未执行。可让智能体读取当前版本后局部修改，或在确认不影响交付时处理这些未执行项。'
+      return '部分操作的结果尚未确认，请先核对目标环境的实际结果，再确认是否已生效。'
     case 'recheck_workspace':
       if (task.recovery.reasonCode === 'workspace_changed') return taskFailureDescription('workspace_changed')
       return '工作区或文件有变化，请重新核对工作区。'
     case 'fix_configuration':
       if (task.recovery.reasonCode === 'capability_unavailable') return '本轮需要的工具未启用。请检查能力预设或工具权限后继续。'
-      if (task.recovery.reasonCode === 'tool_failed') return '本轮工具准备失败，请检查工具注册、预设或权限配置。'
       return taskFailureDescription(task.recovery.reasonCode)
     case 'bind_workspace':
       return '当前任务需要本地文件或命令能力，但会话尚未绑定工作区。请选择目录后继续。'
     case 'retry_finalization':
+      if (task.recovery.reasonCode === 'task_state_conflict') return '执行已结束，但任务状态保存冲突。重试只保存结果，不会重新运行模型或工具。'
       return '执行已结束，但终态保存失败。重试只保存结果，不会重新运行模型或工具。'
     case 'inspect_failure': {
       const canSupplement = task.recovery.allowedActions.includes('supplement')
       if (task.recovery.reasonCode === 'write_rejected_repeated') {
         return canSupplement
           ? '同一写入连续三次未执行，已暂停自动推进。可查看执行详情，或补充新信息后重试。'
-          : '同一写入连续三次未执行，已暂停自动推进。可查看执行详情核对现场。'
+          : '同一写入连续三次未执行，已暂停自动推进。可查看执行详情了解原因。'
       }
       if (task.recovery.reasonCode === 'operation_failed_repeated') {
         return canSupplement
           ? '同一操作连续三次失败，已暂停自动推进。可查看执行详情，或补充新指令后继续。'
-          : '同一操作连续三次失败，已暂停自动推进。可查看执行详情核对现场。'
+          : '同一操作连续三次失败，已暂停自动推进。可查看执行详情了解原因。'
       }
-      if (task.recovery.reasonCode === 'usage_persistence') return '无法保存模型请求计量，已停止自动续作。请检查本地存储后查看执行诊断。'
-      if (task.recovery.reasonCode === 'operation_evidence') return '无法保存工具操作证据，已停止自动续作。请检查本地存储后查看执行诊断。'
+      if (task.recovery.reasonCode === 'usage_persistence') return '无法保存本轮模型用量记录，已停止自动续作。请检查本地存储后可查看执行。'
+      if (task.recovery.reasonCode === 'operation_evidence_not_started') {
+        return canSupplement
+          ? '无法保存操作记录，本次操作未执行，已停止自动续作。请检查本地存储后可继续，或补充新信息后重试。'
+          : '无法保存操作记录，本次操作未执行，已停止自动续作。请检查本地存储后处理。'
+      }
+      if (task.recovery.reasonCode === 'operation_evidence_unconfirmed') {
+        return '操作回执保存失败，操作可能已执行。请先核对目标文件或现场实际状态，再决定是否继续。'
+      }
+      if (task.recovery.reasonCode === 'operation_evidence') return '无法保存操作记录，已停止自动续作。请检查本地存储后可查看执行。'
       if (task.recovery.reasonCode === 'tool_batch_failed') {
         return canSupplement
-          ? '工具批次执行失败，已停止自动续作。请查看执行诊断后决定是否补充新指令。'
-          : '工具批次执行失败，已停止自动续作。请查看执行诊断核对现场。'
+          ? '工具批次执行失败，已停止自动续作。可查看执行记录，或补充新指令后继续。'
+          : '工具批次执行失败，已停止自动续作。可查看执行记录了解详情。'
       }
       return canSupplement
-        ? '本轮执行遇到内部错误，已停止自动续作。请查看执行诊断后决定是否补充新指令。'
-        : '本轮执行遇到内部错误，已停止自动续作。请查看执行诊断核对现场。'
+        ? '本轮执行遇到未预期的错误，已停止自动续作。可查看执行记录，或补充新指令后继续。'
+        : '本轮执行遇到未预期的错误，已停止自动续作。可查看执行记录了解详情。'
     }
     default:
       return ''
@@ -179,22 +172,18 @@ export function taskNeedsDecision(task: ConversationTaskDTO): boolean {
     return task.recovery.allowedActions.includes('retry_sync')
   }
   if (task.planId || task.goalId || task.activeRunId || ['completed', 'ended'].includes(task.status)) return false
-  if (!['continue_work', 'finish_result', 'retry_later', 'review_operations', 'verify_write', 'recheck_workspace', 'fix_configuration', 'bind_workspace', 'inspect_failure', 'retry_finalization', 'await_acceptance'].includes(task.recovery.kind)) return false
+  if (!['continue_work', 'finish_result', 'retry_later', 'review_operations', 'recheck_workspace', 'fix_configuration', 'bind_workspace', 'inspect_failure', 'retry_finalization', 'await_acceptance'].includes(task.recovery.kind)) return false
   if (task.recovery.kind === 'inspect_failure') {
     return task.recovery.allowedActions.some((action) => ['view_run', 'supplement', 'end'].includes(action))
   }
   if (task.recovery.kind === 'review_operations') {
-    return task.recovery.allowedActions.includes('review') &&
-      (task.operations ?? []).some((operation) => operationReviewActions(operation).length > 0)
+    return task.recovery.allowedActions.some((action) => ['review', 'view_run', 'end'].includes(action))
   }
   return task.recovery.allowedActions.some((action) => ['continue', 'review', 'recheck', 'bind_workspace', 'open_settings', 'end'].includes(action))
 }
 
 export function taskDecisionActions(task: ConversationTaskDTO): TaskAction[] {
-  if (task.recovery.kind === 'none' || task.recovery.kind === 'active') return []
-  if (task.recovery.kind === 'review_operations') {
-    return task.recovery.allowedActions.filter((action): action is TaskAction => action === 'review')
-  }
+  if (task.recovery.kind === 'none' || task.recovery.kind === 'active' || task.recovery.kind === 'review_operations') return []
   return task.recovery.allowedActions.filter((action): action is TaskAction =>
     ['continue', 'supplement', 'review', 'recheck', 'retry_sync', 'bind_workspace', 'open_settings', 'view_run', 'end'].includes(action),
   )
@@ -208,6 +197,8 @@ export function runPauseReason(code?: string): string {
     case 'capability_unavailable': return '任务需要的工具本轮不可用，已暂停自动执行。'
     case 'workspace_inspection_failed': return '工作区检查暂时失败，请稍后重试。'
     case 'operation_unknown': return '有操作结果尚未确认，请先核验。'
+    case 'context_window_exceeded': return '内容超出模型的上下文限制，请精简输入或缩小读取范围。'
+    case 'context_compression_failed': return '上下文整理失败，已保留进度。请检查模型配置后继续。'
     default: return ''
   }
 }
@@ -227,7 +218,7 @@ export function taskStopReasonLabel(reason: string): string {
     case 'budget_exhausted': return '上次执行预算已用尽'
     case 'authorization_expired': return '本轮完全访问已到期'
     case 'authorization_revoked': return '本轮完全访问已撤回'
-    default: return runPauseReason(reason) || reason
+    default: return runPauseReason(reason) || '上次执行已结束。'
   }
 }
 
@@ -238,31 +229,57 @@ export function taskFailureDescription(code: string): string {
     case 'budget_exhausted': return '本次执行预算已用尽。'
     case 'provider_auth': return '无法验证 API 密钥，请检查模型配置。'
     case 'provider_quota': return '模型账户余额或可用额度不足，请检查账户。'
+    case 'provider_tls': return '模型接口证书校验失败，请检查证书配置或系统时间。'
     case 'provider_invalid_request': return '模型请求参数无效，请检查模型配置。'
     case 'model_not_found': return '模型不存在，请检查模型配置。'
+    case 'model_route_changed': return '模型或供应商配置已变化（可能已停用），本次未发送模型请求。可检查模型配置，或切换模型后继续。'
     case 'provider_rate_limit': return '请求过于频繁，请稍后重试。'
     case 'provider_timeout': return '等待模型回复超时，请重试。'
     case 'provider_network': return '模型服务连接失败，请检查网络后重试。'
     case 'provider_server': return '模型服务暂时不可用，请稍后重试。'
-    case 'tool_failed': return '工具准备失败，请检查工具注册、预设或权限配置。'
+    case 'plan_read_only': return '计划模式下已阻止运行外部命令脚本，本轮未执行修改。如需执行修改，请退出计划模式后重试。'
+    case 'context_load_failed': return '无法读取会话历史或恢复任务上下文，已暂停本轮。请检查本地存储后重试。'
+    case 'run_prepare_failed': return '本次执行未能启动，请检查工作区与模型配置后重试。'
+    case 'tool_failed': return '工具调用未能完成，已停止执行。可查看执行记录后继续执行。'
     case 'workspace_changed': return '工作区身份或权限已变化，请重新核对工作区。'
     case 'workspace_unbound': return '当前会话尚未绑定工作区，本地文件与 Shell 能力不可用。'
     case 'capability_unavailable': return '本轮需要的工具未启用，请检查能力预设或工具权限。'
-    case 'write_conflict': return '写入冲突。智能体可读取当前版本并局部重放；无法自动处理时再统一核对。'
+    case 'write_conflict': return '文件在写入前已被其他修改更新，本次写入未执行。可让智能体读取最新内容后局部修改。'
     case 'workspace_inspection_failed': return '工作区检查暂时失败，请稍后重试。'
     case 'operation_unknown': return '有操作结果尚未确认，请先核验。'
     case 'interrupted': return '上次执行已中断。'
     case 'authorization_expired': return '本轮完全访问已到期。'
     case 'authorization_revoked': return '本轮完全访问已撤回。'
     case 'user_cancelled': return '本轮执行已停止。'
-    case 'usage_persistence': return '无法保存模型请求计量，已停止执行。请检查本地存储。'
-    case 'operation_evidence': return '无法保存工具操作证据，已停止执行。请检查本地存储并查看执行诊断。'
+    case 'usage_persistence': return '无法保存本轮模型用量记录，已停止执行。请检查本地存储。'
+    case 'operation_evidence': return '无法保存操作记录，已停止执行。请检查本地存储。'
+    case 'operation_evidence_not_started': return '无法保存操作记录，本次操作未执行，已停止执行。请检查本地存储后可继续。'
+    case 'operation_evidence_unconfirmed': return '操作回执保存失败，操作可能已执行。请先核对目标文件或现场实际状态，再决定是否继续。'
     case 'write_rejected_repeated': return '同一写入连续三次未执行，已停止自动推进。'
     case 'operation_failed_repeated': return '同一操作连续三次失败，已停止自动推进。'
-    case 'tool_batch_failed': return '工具批次执行失败，已停止执行。请查看执行诊断。'
-    case 'terminal_persistence': return '执行已结束，但终态保存失败。请重试保存结果，不会重新执行。'
-    case 'task_state_conflict': return '执行已结束，但任务状态保存冲突。请重试保存结果，不会重新执行。'
-    case 'internal': return '本轮执行遇到内部错误。'
+    case 'tool_batch_failed': return '工具批次执行失败，已停止执行。可查看执行记录了解详情。'
+    case 'terminal_persistence': return '保存执行进度时写入本地存储失败，已停止本轮。请检查本地存储后重试。'
+    case 'task_state_conflict': return '任务状态在保存时发生变化，已停止本轮。可基于最新任务状态继续。'
+    case 'internal': return '本轮执行遇到未预期的错误，已停止。可查看执行记录了解详情。'
     default: return runPauseReason(code)
   }
+}
+
+/** 面向用户的失败提示清洗：保留简短中文业务说明，拦截英文堆栈、SQL 与内部错误原文。 */
+export function cleanUserFacingError(cause: unknown, fallback: string): string {
+  const raw = cause instanceof Error ? cause.message : typeof cause === 'string' ? cause : ''
+  const text = raw.trim()
+  if (!text) return fallback
+  const hasChinese = /[一-鿿]/.test(text)
+  const looksTechnical = /(sql:|sqlite_|panic:|goroutine |\.go:\d+|exception|stack ?trace|\bat\s+\S+\s*\()/i.test(text)
+  if (hasChinese && !looksTechnical && !text.includes('::') && text.length <= 200) return text
+  return fallback
+}
+
+/** 聊天区全局错误横幅：可选错误源为空时不展示对应兜底，避免无错误也弹红框。 */
+export function chatErrorBannerText(conversationError: unknown, planError: unknown): string {
+  const conversation = cleanUserFacingError(conversationError, '')
+  if (conversation) return conversation
+  const plan = planError instanceof Error ? planError.message : typeof planError === 'string' ? planError : ''
+  return plan.trim() ? cleanUserFacingError(planError, '计划操作未能完成，请稍后重试。') : ''
 }

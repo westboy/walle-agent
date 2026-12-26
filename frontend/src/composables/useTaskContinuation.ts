@@ -1,6 +1,10 @@
 import { computed } from 'vue'
 import { useConversationTasksStore } from '@/stores/conversationTasks'
 
+export interface ReselectTargetResult {
+  clearedReason?: 'task_missing' | 'action_unavailable'
+}
+
 export function useTaskContinuation(
   conversationId: () => string | null,
   ordinary: () => boolean,
@@ -34,16 +38,23 @@ export function useTaskContinuation(
     if (id && !tasks.loading[id]) void tasks.refresh(id)
   }
 
-  async function reselectTarget(): Promise<void> {
+  async function reselectTarget(): Promise<ReselectTargetResult> {
     const selection = target.value
-    if (selection?.kind !== 'task') return
+    if (selection?.kind !== 'task') return {}
     await tasks.refresh(selection.conversationId)
-    if (target.value !== selection) return
+    if (target.value !== selection) return {}
     const task = targetTask.value
-    if (!task) return
-    if (task.recovery.allowedActions.includes(selection.action)) tasks.requestResume(task, selection.action)
-    else if (task.recovery.allowedActions.includes('continue')) tasks.requestResume(task, 'continue')
-    else if (task.recovery.allowedActions.includes('supplement')) tasks.requestResume(task, 'supplement')
+    if (!task) {
+      tasks.clearResume(selection.conversationId)
+      return { clearedReason: 'task_missing' }
+    }
+    if (task.recovery.allowedActions.includes(selection.action)) {
+      tasks.requestResume(task, selection.action)
+      return {}
+    }
+    // 原动作（如补充信息）已不可用时解除旧关联，绝不静默改成 continue 去执行。
+    tasks.clearResume(selection.conversationId)
+    return { clearedReason: 'action_unavailable' }
   }
 
   return { target, targetTask, stale, clearTarget, reloadTasks, reselectTarget }

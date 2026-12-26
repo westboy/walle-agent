@@ -48,6 +48,7 @@ const (
 	RunFailureProviderServer          RunFailureCode = "provider_server"
 	RunFailureInvalidRequest          RunFailureCode = "provider_invalid_request"
 	RunFailureModelNotFound           RunFailureCode = "model_not_found"
+	RunFailureModelRouteChanged       RunFailureCode = "model_route_changed"
 	RunFailureToolFailed              RunFailureCode = "tool_failed"
 	RunFailureToolBatchFailed         RunFailureCode = "tool_batch_failed"
 	RunFailureOperationEvidence       RunFailureCode = "operation_evidence"
@@ -55,6 +56,18 @@ const (
 	RunFailureTerminalPersistence     RunFailureCode = "terminal_persistence"
 	RunFailureTaskStateConflict       RunFailureCode = "task_state_conflict"
 	RunFailureInternal                RunFailureCode = "internal"
+	// RunFailureProviderTLS 表示模型接口证书校验失败（不可重试，需检查证书配置或系统时间）。
+	RunFailureProviderTLS RunFailureCode = "provider_tls"
+	// RunFailurePlanReadOnly 表示计划模式拦截了可执行 Hook，请求未发给模型。
+	RunFailurePlanReadOnly RunFailureCode = "plan_read_only"
+	// RunFailureContextLoadFailed 表示会话历史读取或任务上下文恢复失败（非领域冲突哨兵兜底）。
+	RunFailureContextLoadFailed RunFailureCode = "context_load_failed"
+	// RunFailureOperationEvidenceNotStarted 表示工具执行前证据登记/快照失败，工具未实际执行写入。
+	RunFailureOperationEvidenceNotStarted RunFailureCode = "operation_evidence_not_started"
+	// RunFailureOperationEvidenceUnconfirmed 表示工具已执行但完成回执/文件哈希证据未完整记账，副作用可能已发生。
+	RunFailureOperationEvidenceUnconfirmed RunFailureCode = "operation_evidence_unconfirmed"
+	// RunFailureRunPrepareFailed 表示 Run 已落库但未能进入模型执行阶段即收尾失败。
+	RunFailureRunPrepareFailed RunFailureCode = "run_prepare_failed"
 )
 
 // Run 来源常量。

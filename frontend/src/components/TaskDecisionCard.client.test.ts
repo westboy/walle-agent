@@ -4,10 +4,21 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ConversationTaskDTO } from '@/api'
 import TaskDecisionCard from './TaskDecisionCard.vue'
 
-vi.mock('naive-ui', () => ({ useMessage: () => ({ error: vi.fn() }) }))
+const mocks = vi.hoisted(() => ({
+  error: vi.fn(),
+  currentRevision: vi.fn(() => true),
+  refresh: vi.fn(),
+  resolveOperation: vi.fn(),
+  end: vi.fn(),
+}))
+
+vi.mock('naive-ui', () => ({ useMessage: () => ({ error: mocks.error }) }))
 vi.mock('@/stores/conversation', () => ({ useConversationStore: () => ({ busy: false }) }))
 vi.mock('@/stores/conversationTasks', () => ({
-  useConversationTasksStore: () => ({ currentRevision: () => true, refresh: vi.fn(), resolveOperation: vi.fn() }),
+  useConversationTasksStore: () => ({
+    currentRevision: mocks.currentRevision, refresh: mocks.refresh,
+    resolveOperation: mocks.resolveOperation, end: mocks.end,
+  }),
 }))
 
 function makeCircuitTask(overrides: Partial<ConversationTaskDTO> = {}): ConversationTaskDTO {
@@ -78,5 +89,104 @@ describe('TaskDecisionCard 紧凑熔断客户端交互', () => {
     task.value = { ...task.value, id: 'task-2' }
     await nextTick()
     expect(compact().getAttribute('aria-expanded')).toBe('false')
+  })
+})
+
+describe('TaskDecisionCard 冲突裁决交互', () => {
+  let app: App<Element> | undefined
+  let host: HTMLElement | undefined
+
+  afterEach(() => {
+    app?.unmount()
+    host?.remove()
+    app = undefined
+    host = undefined
+    vi.clearAllMocks()
+    mocks.currentRevision.mockReturnValue(true)
+  })
+
+  function conflictTask(): ConversationTaskDTO {
+    const base = makeCircuitTask()
+    return {
+      ...base,
+      status: 'ready',
+      recovery: { kind: 'review_operations', reasonCode: 'write_conflict', primaryAction: 'review', secondaryActions: [], allowedActions: ['review', 'view_run', 'end'] },
+      operations: [{
+        id: 'op-unverified', runId: 'run-1', tool: 'file_write', status: 'failed', scope: 'a.txt',
+        evidence: '', retryOf: '', acceptedFailure: false, superseded: false, evidenceStale: false,
+        reviewRequired: false, awaitingVerification: false, conflictVersion: 'unverified',
+        reviewActions: ['accepted_failure'],
+      }],
+    } as ConversationTaskDTO
+  }
+
+  function mountCard(task: ConversationTaskDTO): void {
+    host = document.createElement('div')
+    document.body.appendChild(host)
+    app = createApp({ render: () => h(TaskDecisionCard, { task }) })
+    app.component('NButton', (_, { attrs, slots }) => h('button', attrs, slots.default?.()))
+    app.mount(host)
+  }
+
+  function buttonByText(text: string): HTMLButtonElement | undefined {
+    return Array.from(host!.querySelectorAll('button')).find((el) => el.textContent === text)
+  }
+
+  it('unverified 冲突的唯一非结束按钮「接受本次失败」可点击并提交裁决，不再误报状态过期', async () => {
+    mocks.resolveOperation.mockResolvedValue(undefined)
+    mountCard(conflictTask())
+    await nextTick()
+
+    const accept = buttonByText('接受本次失败')
+    expect(accept).toBeTruthy()
+    expect(buttonByText('允许智能体重试一次')).toBeUndefined()
+
+    accept!.click()
+    await nextTick()
+    await Promise.resolve()
+
+    expect(mocks.resolveOperation).toHaveBeenCalledTimes(1)
+    expect(mocks.resolveOperation.mock.calls[0].slice(1, 3)).toEqual(['op-unverified', 'accepted_failure'])
+    expect(mocks.error).not.toHaveBeenCalled()
+  })
+
+  it('裁决提交失败时不直出 SQL 英文原文，改弹固定中文提示', async () => {
+    mocks.resolveOperation.mockRejectedValue(new Error('sql: database is locked'))
+    mountCard(conflictTask())
+    await nextTick()
+
+    buttonByText('接受本次失败')!.click()
+    await nextTick()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+
+    expect(mocks.error).toHaveBeenCalledWith('本次处理未能提交，任务状态可能已变化，请再次点击操作。')
+  })
+
+  it('本地修订过期时给出再次点击提示并自动刷新，而不是让用户手动刷新页面', async () => {
+    mocks.currentRevision.mockReturnValue(false)
+    mountCard(conflictTask())
+    await nextTick()
+
+    buttonByText('接受本次失败')!.click()
+    await nextTick()
+
+    expect(mocks.resolveOperation).not.toHaveBeenCalled()
+    expect(mocks.error).toHaveBeenCalledWith('任务状态刚刚更新，请再次点击操作。')
+    expect(mocks.refresh).toHaveBeenCalledWith('conversation-1')
+  })
+
+  it('review_operations 底部「查看执行」按钮可点击并发出 task-action', async () => {
+    const received: string[] = []
+    host = document.createElement('div')
+    document.body.appendChild(host)
+    app = createApp({
+      render: () => h(TaskDecisionCard, { task: conflictTask(), onTaskAction: (action: string) => received.push(action) }),
+    })
+    app.component('NButton', (_, { attrs, slots }) => h('button', attrs, slots.default?.()))
+    app.mount(host)
+    await nextTick()
+
+    buttonByText('查看执行')!.click()
+    expect(received).toEqual(['view_run'])
   })
 })

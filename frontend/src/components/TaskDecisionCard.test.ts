@@ -1,7 +1,7 @@
 import { createSSRApp, defineComponent, h } from 'vue'
 import { renderToString } from 'vue/server-renderer'
 import { describe, expect, it, vi } from 'vitest'
-import type { ConversationTaskDTO } from '@/api'
+import type { ConversationTaskDTO, MessageDTO } from '@/api'
 import { taskDescription } from '@/composables/taskPresentation'
 import TaskDecisionCard from './TaskDecisionCard.vue'
 
@@ -41,11 +41,15 @@ function taskWithOperation(evidenceStale: boolean): ConversationTaskDTO {
   } as ConversationTaskDTO
 }
 
-async function render(task: ConversationTaskDTO): Promise<string> {
-  const app = createSSRApp(TaskDecisionCard, { task })
+async function render(task: ConversationTaskDTO, source?: MessageDTO): Promise<string> {
+  const app = createSSRApp(TaskDecisionCard, { task, source })
   const wrapper = defineComponent({ setup(_, { slots }) { return () => h('span', slots.default?.()) } })
   app.component('NButton', wrapper)
   return renderToString(app)
+}
+
+function errorSource(failureCode = 'internal'): MessageDTO {
+  return { id: 'm-1', role: 'assistant', runId: 'run-1', createdAt: '', status: 'error', failureCode, parts: [] } as MessageDTO
 }
 
 describe('任务决策卡历史回执', () => {
@@ -56,13 +60,38 @@ describe('任务决策卡历史回执', () => {
     Object.assign(task.operations[0], { status: 'failed', conflictVersion: 'a'.repeat(64),
       reviewActions: ['accepted_failure', 'retry_authorized'] })
     const html = await render(task)
-    expect(html).toContain('允许按此版本重试一次')
+    expect(html).toContain('允许智能体重试一次')
     expect(html).toContain('接受本次失败')
     expect(html).toContain('结束任务')
     expect(html).not.toContain('已生效')
     expect(html).not.toContain('继续执行')
+    expect(html).not.toContain('允许按此版本重试一次')
     task.operations[0].reviewActions = ['accepted_failure']
     expect(await render(task)).not.toContain('重试一次')
+  })
+
+  it('写冲突版本指纹不直接展示 64 位哈希，missing 与 unverified 文案保持专门说明', async () => {
+    const task = taskWithOperation(false)
+    Object.assign(task.recovery, { kind: 'review_operations', primaryAction: 'review',
+      reasonCode: 'write_conflict', allowedActions: ['review', 'end'] })
+    Object.assign(task.operations[0], { status: 'failed', conflictVersion: 'b'.repeat(64),
+      reviewActions: ['retry_authorized'] })
+
+    const hashHtml = await render(task)
+    expect(hashHtml).not.toContain('b'.repeat(64))
+    expect(hashHtml).not.toContain('SHA-256')
+    expect(hashHtml).not.toContain('仅允许显式继续后重试原操作')
+    expect(hashHtml).toContain('文件当前版本已变化，写入未执行；重试前会再次核对文件版本。')
+    expect(hashHtml).toContain('允许智能体重试一次')
+
+    task.operations[0].conflictVersion = 'missing'
+    expect(await render(task)).toContain('冲突时文件不存在，重试前将再次检查。')
+    task.operations[0].conflictVersion = 'unverified'
+    task.operations[0].reviewActions = ['accepted_failure']
+    const unverifiedHtml = await render(task)
+    expect(unverifiedHtml).toContain('无法核验冲突时的版本，请先检查目标文件。')
+    expect(unverifiedHtml).toContain('接受本次失败')
+    expect(unverifiedHtml).not.toContain('重试一次')
   })
   it('历史过期回执不在决策卡中逐条展示', async () => {
     const html = await render(taskWithOperation(true))
@@ -92,47 +121,67 @@ describe('任务决策信息边界', () => {
     expect(html).not.toContain('{"summary"')
   })
 
-  it('历史文件变化由工作区通知承载，不重复占用决策卡', async () => {
+  it('历史文件变化与工作区对账信息不在决策卡展示', async () => {
     const task = taskWithOperation(true)
     task.workspaceNotice = {
       summary: '检测到文件变化', reconciledAt: '2026-12-25T00:00:00Z',
       changes: [{ kind: 'file_modified', path: 'receipt.txt' }],
     }
     const html = await render(task)
-    expect(html).toContain('工作区已同步')
-    expect(html).toContain('receipt.txt')
+    expect(html).not.toContain('工作区已同步')
+    expect(html).not.toContain('工作区同步通知')
+    expect(html).not.toContain('receipt.txt')
     expect(html).not.toContain('相关文件已有变化')
   })
 })
 
 describe('任务恢复动作', () => {
-  it('普通写前拒绝显示核对并继续、补充、查看和结束入口', async () => {
+  it('不在恢复卡中展示逐条待核对写入审计流水，保留恢复动作', async () => {
     const task = taskWithOperation(false)
     Object.assign(task.recovery, {
-      kind: 'verify_write', reasonCode: 'write_rejected', primaryAction: 'continue',
+      kind: 'continue_work', reasonCode: '', primaryAction: 'continue',
       allowedActions: ['continue', 'supplement', 'view_run', 'end'],
     })
     Object.assign(task.operations[0], { status: 'failed', awaitingVerification: true })
     const html = await render(task)
-    expect(html).toContain('核对并继续')
-    expect(html).toContain('待核对写入')
-    expect(html).toContain('receipt.txt')
+    expect(html).not.toContain('待核对写入')
+    expect(html).not.toContain('stale-operations')
+    expect(html).not.toContain('receipt.txt')
+    expect(html).toContain('继续执行')
     expect(html).toContain('补充信息')
     expect(html).toContain('查看执行')
     expect(html).toContain('结束任务')
     expect(html).not.toContain('接受本次失败')
   })
 
-  it('已核实未生效显示无需重做，不伪装成成功', async () => {
+  it('已核实未生效显示固定中文引导与明确确认动作，不回显历史回执短语', async () => {
     const task = taskWithOperation(false)
-    Object.assign(task.recovery, { kind: 'review_operations', primaryAction: 'review', allowedActions: ['review', 'end'] })
+    Object.assign(task.recovery, { kind: 'review_operations', primaryAction: 'review', allowedActions: ['review', 'view_run', 'end'] })
     Object.assign(task.operations[0], {
-      status: 'verified_not_applied', reviewRequired: true,
-      reviewActions: ['retry_authorized', 'no_retry_required'],
+      status: 'verified_not_applied', reviewRequired: true, resultSummary: '历史回执短语不应出现',
+      reviewActions: ['verified_applied', 'verified_not_applied'],
     })
     const html = await render(task)
-    expect(html).toContain('无需重做')
-    expect(html).not.toContain('已生效')
+    expect(html).toContain('已确认未生效，可授权智能体重试或标记无需重做。')
+    expect(html).not.toContain('历史回执短语不应出现')
+    expect(html).toContain('>确认已生效<')
+    expect(html).toContain('>确认未生效<')
+    expect(html).toContain('>查看执行<')
+    expect(html).toContain('>结束任务<')
+  })
+
+  it('review_operations 仅展示 file_write 的目标路径，不把 shell 工作区目录当作核对目标', async () => {
+    const task = taskWithOperation(false)
+    Object.assign(task.recovery, { kind: 'review_operations', primaryAction: 'review', allowedActions: ['review', 'view_run', 'end'] })
+    Object.assign(task.operations[0], {
+      tool: 'shell_exec', scope: 'F:\\secret-workspace', status: 'unknown', reviewRequired: true,
+      reviewActions: ['verified_applied', 'verified_not_applied'],
+      resultSummary: '命令结果无法确认',
+    })
+    const html = await render(task)
+    expect(html).not.toContain('F:\\secret-workspace')
+    expect(html).toContain('命令结果无法确认')
+    expect(html).toContain('>查看执行<')
   })
 
   it('诊断类恢复默认收起为轻量状态条，展开后仍保留允许动作', async () => {
@@ -165,14 +214,14 @@ describe('任务恢复动作', () => {
     expect(html).toContain('同一写入连续三次未执行，已暂停自动推进。')
   })
 
-  it('非熔断的 inspect_failure 系统错误保持完整展开卡而不隐藏诊断', async () => {
-    for (const reasonCode of ['usage_persistence', 'internal', 'operation_evidence', 'tool_batch_failed']) {
+  it('非熔断的 inspect_failure 系统错误保持完整展开卡而不隐藏诊断，内嵌错误消息时说明不丢', async () => {
+    for (const reasonCode of ['usage_persistence', 'internal', 'operation_evidence', 'tool_batch_failed', 'operation_evidence_not_started', 'operation_evidence_unconfirmed']) {
       const task = taskWithOperation(false)
       Object.assign(task.recovery, {
         kind: 'inspect_failure', reasonCode, primaryAction: 'view_run',
         secondaryActions: ['supplement'], allowedActions: ['view_run', 'supplement', 'end'],
       })
-      const html = await render(task)
+      const html = await render(task, errorSource(reasonCode))
       expect(html).not.toContain('is-inspect-failure')
       expect(html).not.toContain('display:none')
       expect(html).not.toContain('查看详情')
@@ -180,6 +229,8 @@ describe('任务恢复动作', () => {
       expect(html).toContain('查看执行')
       expect(html).toContain('补充信息')
       expect(html).toContain('结束任务')
+      expect(html).not.toContain('stale-operations')
+      expect(html).not.toContain('核对现场')
     }
   })
 })

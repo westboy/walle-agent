@@ -264,10 +264,8 @@ func NewFileWriteWithRecorder(workspace string, recordFile func(context.Context,
 		var reservation *gitdiff.WriteReservation
 		if tracked {
 			switch {
-			case tools.ManagedRebase(ctx):
-				reservation = rc.Writes.CaptureManagedRebase(target.Relative, in.Content)
 			case in.OldText != nil:
-				reservation, err = rc.Writes.CaptureManagedEdit(target.Relative, version, in.Content, saveOriginal)
+				reservation, err = rc.Writes.CaptureLocalEdit(target.Relative, version, in.Content, saveOriginal)
 			default:
 				reservation, err = rc.Writes.CaptureWrite(target.Relative, version, in.Content, in.Append, saveOriginal)
 			}
@@ -351,8 +349,11 @@ func NewFileWriteWithRecorder(workspace string, recordFile func(context.Context,
 					return notStarted(fmt.Errorf("核对写入前版本: %w", err))
 				}
 				if actualHash != expectedHash {
+					// 句柄复核拒绝同样必须释放写前预留：首次写入若遗留 pending 占位，会把本 Run 后续该路径写入全部误判为冲突。
+					// 冲突版本记录当前实际盘面而非已过期的 expectedHash，保证后续冲突恢复核对的是最新版本。
+					reservation.Abort()
 					if !target.IsHostPath() {
-						tools.ReportWriteConflict(ctx, rejectionPath, expectedHash)
+						return rejectWriteConflict(ctx, rejectionPath, gitdiff.ReadVersion(target.Root, target.Relative))
 					}
 					return "", fmt.Errorf("%w: %w", tools.ErrToolRejected, gitdiff.ErrWriteConflict)
 				}
@@ -474,23 +475,41 @@ func NewFileWriteWithRecorder(workspace string, recordFile func(context.Context,
 			}
 		}
 		tools.ReportToolEffect(ctx, storage.TaskOperationSucceeded, receipt)
+		// 真实写入落盘后立即递增写序号（放在 recordFile 之前，避免变更面板降级提前返回漏记）；
+		// no-op 分支未发生真实写入，不递增序号，写后读取仍以最后一次真实写入为界。
+		if rc != nil && !target.IsHostPath() && rc.ObserveTaskFileWrite != nil {
+			rc.ObserveTaskFileWrite(target.Relative)
+		}
 
-		if recordFile != nil && rc != nil && rc.RunID != "" {
-			recordCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-			defer cancel()
-			if err := recordFile(recordCtx, &storage.RunFile{
-				RunID: rc.RunID, WorkspacePath: rc.Workspace, RelativePath: evidencePath, Source: "file_write",
-				DiffState: patch.State, Diff: patch.Content, Added: patch.Added, Removed: patch.Removed,
-				BeforeHash: patch.BeforeHash, AfterHash: patch.AfterHash,
-			}); err != nil {
-				// run_files 只是变更面板展示记录；写入本身已成功且回执已报 Succeeded，不得反杀 Run 伪装 file_receipt 失败。
-				if rc.Logger != nil {
-					rc.Logger.Warn("file_write.record_file_degraded",
-						zap.String("error", storage.DiagnosticErrorText(err)),
-						zap.Strings("error_chain", storage.DiagnosticErrorChain(err, 6)),
-					)
+		if rc != nil && rc.RunID != "" {
+			change := tools.RunFileChange{
+				Path: evidencePath, Source: "file_write", State: patch.State,
+				Added: patch.Added, Removed: patch.Removed, Recorded: recordFile != nil,
+			}
+			if recordFile != nil {
+				recordCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+				defer cancel()
+				if err := recordFile(recordCtx, &storage.RunFile{
+					RunID: rc.RunID, WorkspacePath: rc.Workspace, RelativePath: evidencePath, Source: "file_write",
+					DiffState: patch.State, Diff: patch.Content, Added: patch.Added, Removed: patch.Removed,
+					BeforeHash: patch.BeforeHash, AfterHash: patch.AfterHash,
+				}); err != nil {
+					// run_files 只是变更面板展示记录；写入本身已成功且回执已报 Succeeded，不得反杀 Run 伪装 file_receipt 失败。
+					if rc.Logger != nil {
+						rc.Logger.Warn("file_write.record_file_degraded",
+							zap.String("error", storage.DiagnosticErrorText(err)),
+							zap.Strings("error_chain", storage.DiagnosticErrorChain(err, 6)),
+						)
+					}
+					if !target.IsHostPath() {
+						change.State, change.Added, change.Removed, change.Recorded = "unrecorded", 0, 0, false
+						tools.NotifyRunFileChanged(ctx, change)
+					}
+					return fmt.Sprintf("文件写入已完成（%d 字节），但变更面板记录暂不可用（不影响已写入的文件内容）。", len(in.Content)), nil
 				}
-				return fmt.Sprintf("文件写入已完成（%d 字节），但变更面板记录暂不可用（不影响已写入的文件内容）。", len(in.Content)), nil
+			}
+			if !target.IsHostPath() {
+				tools.NotifyRunFileChanged(ctx, change)
 			}
 		}
 

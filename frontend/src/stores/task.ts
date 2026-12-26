@@ -45,10 +45,18 @@ export const useTaskStore = defineStore('task', () => {
 
   // task_notify 事件入口：刷新 + 返回通知内容（供 UI toast）
   function applyNotify(payload: any): { title: string; body: string } {
-    const status = payload?.status ?? ''
-    const title = status === 'done' ? '任务完成' : `任务${status}`
+    const status = typeof payload?.status === 'string' ? payload.status : ''
+    const titles: Record<string, string> = {
+      done: '任务完成',
+      error: '任务执行失败',
+      failed: '任务执行失败',
+      cancelled: '任务已取消',
+      interrupted: '任务已中断',
+    }
+    const title = titles[status] ?? '任务状态更新'
     void load()
-    return { title, body: payload?.summary ?? '' }
+    const summary = typeof payload?.summary === 'string' ? payload.summary.trim() : ''
+    return { title, body: summary || '请打开任务来源查看详情。' }
   }
 
   return { tasks, loaded, load, cancel, remove, createCron, createOnce, createIdle, applyNotify }

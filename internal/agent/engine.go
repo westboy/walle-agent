@@ -984,7 +984,7 @@ func (e *Engine) RunPrepared(ctx context.Context, prepared *PreparedRun) (_ *sto
 	}()
 	if prepared.Options.ValidateWorkspace != nil {
 		if err := prepared.Options.ValidateWorkspace(ctx); err != nil {
-			return nil, nil, nil, errors.Join(err, e.failUnstartedPreparedRun(prepared, "会话工作区校验失败，请重新核对工作区后重试"))
+			return nil, nil, nil, errors.Join(err, e.failUnstartedPreparedRun(prepared, "会话工作区校验失败，请重新核对工作区后重试。"))
 		}
 	}
 	if e.workTasks != nil && managesConversationTask(prepared.Options) {
@@ -1079,7 +1079,7 @@ func (e *Engine) startPrepared(ctx context.Context, op *lifecycle.Operation, pre
 	if prepared.Options.attachment != nil {
 		if prepared.Options.ValidateWorkspace != nil {
 			if err := prepared.Options.ValidateWorkspace(ctx); err != nil {
-				return nil, nil, nil, errors.Join(err, e.failUnstartedPreparedRun(prepared, "会话工作区校验失败，请重新核对工作区后重试"))
+				return nil, nil, nil, errors.Join(err, e.failUnstartedPreparedRun(prepared, "会话工作区校验失败，请重新核对工作区后重试。"))
 			}
 		}
 		if err := deliverWorkspaceAttachments(ctx, prepared.Options.Workspace, prepared.Options.attachment); err != nil {
@@ -1347,7 +1347,7 @@ func (e *Engine) runADK(
 			Seq:             seq.Next(),
 			Payload:         payload,
 			Timestamp:       time.Now().UnixMilli(),
-			OmitDiagnostics: omitDiagnostics || options.fullAccess != nil || t == events.EventConversationProgressChanged || t == events.EventConversationObservabilityChanged || t == events.EventContextCompressionStatus,
+			OmitDiagnostics: omitDiagnostics || options.fullAccess != nil || t == events.EventConversationProgressChanged || t == events.EventConversationObservabilityChanged || t == events.EventContextCompressionStatus || t == events.EventRunFileChanged,
 		})
 	}
 	publish := func(t events.EventType, payload any) { publishWithOmit(t, payload, false) }
@@ -1548,11 +1548,13 @@ func (e *Engine) runADK(
 			return cancelRun()
 		}
 		result.StopReason, result.FailureCode = stopReason, failureCode
-		notice := "本轮执行失败，请根据诊断编号排查。"
+		notice := "本轮执行遇到未预期的错误，已停止。可查看执行记录了解详情。"
 		retryable := stopReason == storage.RunStopTemporaryFailure
 		switch failureCode {
 		case storage.RunFailureUsagePersistence:
 			notice, retryable = "无法保存模型请求计量，已停止执行。请检查本地存储。", false
+		case storage.RunFailureModelRouteChanged:
+			notice, retryable = provider.UsageRouteChangedNotice, false
 		case storage.RunFailureOperationEvidence:
 			notice, retryable = "无法保存工具操作证据，已停止本轮。请检查本地存储后查看执行诊断。", false
 			if stage, _, ok := tools.OperationEvidenceDetails(err); ok {
@@ -1567,6 +1569,20 @@ func (e *Engine) runADK(
 					notice = "无法保存工具操作回执，已停止本轮。请先核对现场实际状态再决定是否继续。"
 				}
 			}
+		case storage.RunFailureOperationEvidenceNotStarted:
+			notice, retryable = "无法保存操作记录，本次操作未执行，已停止执行。请检查本地存储后可继续。", false
+		case storage.RunFailureOperationEvidenceUnconfirmed:
+			notice, retryable = "操作回执保存失败，操作可能已执行。请先核对目标文件或现场实际状态，再决定是否继续。", false
+		case storage.RunFailureProviderTLS:
+			notice, retryable = "模型接口证书校验失败，请检查证书配置或系统时间。", false
+		case storage.RunFailurePlanReadOnly:
+			notice, retryable = "计划模式下已阻止运行外部命令脚本，本轮未执行修改。如需执行修改，请退出计划模式后重试。", false
+		case storage.RunFailureContextLoadFailed:
+			notice, retryable = "无法读取会话历史或恢复任务上下文，已暂停本轮。请检查本地存储后重试。", true
+		case storage.RunFailureRunPrepareFailed:
+			notice, retryable = "本次执行未能启动，请检查工作区与模型配置后重试。", false
+		case storage.RunFailureInternal:
+			notice = "本轮执行遇到未预期的错误，已停止。可查看执行记录了解详情。"
 		case storage.RunFailureOperationUnknown:
 			notice, retryable = "高风险操作执行结果未完全确认，已暂停本轮等待核验。请先核对现场实际状态。", false
 		case storage.RunFailureWorkspaceChanged:
@@ -1582,18 +1598,6 @@ func (e *Engine) runADK(
 			}
 		case storage.RunFailureTerminalPersistence:
 			notice, retryable = "无法保存助手正文或执行记录，请检查本地存储。", false
-		case storage.RunFailureInternal:
-			switch code {
-			case "persistence_error":
-				notice, retryable = "无法保存执行记录，请检查本地存储。", false
-			case "history_error":
-				notice = "无法读取会话历史。"
-			case "task_context":
-				notice = "无法恢复任务上下文，请检查工作区和已保存的结果。"
-			}
-		}
-		if code == "plan_read_only" {
-			notice, retryable = "计划生成不允许运行可执行 Hook。", false
 		}
 		// 只对明确来自供应商或模型流/模型节点（或有真实 HTTP/网络类型）的错误采用 provider 文案，避免工具错误被模糊匹配误导。
 		if code == "provider_error" || at == "model.stream.recv" || isProviderOriginError(err) || isModelNodeRunError(err) {
@@ -1609,8 +1613,6 @@ func (e *Engine) runADK(
 			notice, retryable = iterationLimitMessage, false
 		case stopReason == storage.RunStopNoProgress:
 			notice, retryable = errNoProgress.Error(), false
-		case options.fullAccess != nil && (code == "run_error" || code == "provider_error"):
-			notice = "完全访问 Run 无法继续，已停止本轮"
 		}
 		// §4.2：ErrorPayload.code、日志 code 与落库 failure_code 同一分类值；failure_phase 固定写阶段标识 at。
 		code = string(result.FailureCode)
@@ -1868,6 +1870,13 @@ func (e *Engine) runADK(
 	// RunContext 注入：守卫工具据此审批
 	e.configureRunContext(bgCtx, runTools, conv.ID, runID, options, taskFacts, progress)
 	runTools.context.Logger = diagnostics.detail.Named("tools")
+	runTools.context.NotifyRunFileChanged = func(change tools.RunFileChange) {
+		publish(events.EventRunFileChanged, events.RunFileChangedPayload{
+			Path: change.Path, Source: change.Source, State: change.State,
+			Added: change.Added, Removed: change.Removed, Recorded: change.Recorded,
+			BatchID: change.BatchID, CallID: change.CallID,
+		})
+	}
 	if runTools.context.Writes == nil {
 		runTools.context.Writes = &gitdiff.WriteHistory{}
 	}

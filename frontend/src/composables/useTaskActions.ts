@@ -5,6 +5,7 @@ import { useConversationStore } from '@/stores/conversation'
 import { useConversationTasksStore, type TaskResumeTarget } from '@/stores/conversationTasks'
 import { useFullAccessStore } from '@/stores/fullAccess'
 import { useProjectStore } from '@/stores/project'
+import { useWorkspaceStore } from '@/stores/workspace'
 import { taskCanContinue, type TaskAction } from './taskPresentation'
 
 interface TaskActionsOptions {
@@ -21,6 +22,7 @@ export function useTaskActions(options: TaskActionsOptions) {
   const conversationStore = useConversationStore()
   const taskStore = useConversationTasksStore()
   const projectStore = useProjectStore()
+  const workspaceStore = useWorkspaceStore()
   const submitting = ref('')
   const error = ref('')
 
@@ -65,7 +67,7 @@ export function useTaskActions(options: TaskActionsOptions) {
   async function continueTask(task: ConversationTaskDTO): Promise<void> {
     const conversationId = options.conversationId()
     if (!conversationId || task.conversationId !== conversationId || !taskCanContinue(task)) {
-      throw new Error('任务状态已更新，请刷新后重试。')
+      throw new Error('任务状态刚刚更新，请再次点击操作。')
     }
     if (submitting.value) return
     submitting.value = task.id
@@ -136,7 +138,8 @@ export function useTaskActions(options: TaskActionsOptions) {
         await options.focusComposer()
         return
       case 'view_run':
-        await options.locateSource(task)
+        if (task.lastRunId) workspaceStore.openRun(task.lastRunId)
+        else await options.locateSource(task)
         return
       case 'view_plan':
       case 'view_goal':
@@ -164,7 +167,7 @@ export function useTaskActions(options: TaskActionsOptions) {
         }
         return
       case 'open_settings':
-        options.openSettings(['capability_unavailable', 'tool_failed'].includes(task.recovery.reasonCode) ? 'presets' : 'provider')
+        options.openSettings(task.recovery.reasonCode === 'capability_unavailable' ? 'presets' : 'provider')
         return
       case 'end':
         if (submitting.value || typeof window === 'undefined' || !window.confirm('结束任务后保留已有执行记录，是否继续？')) return

@@ -315,7 +315,7 @@ func TestFileWriteRejectsSnapshotExpansionBeforeWrite(t *testing.T) {
 	}
 }
 
-func TestWriteConflictStopsInsteadOfRereadRetry(t *testing.T) {
+func TestExternalDriftAllowsCurrentOldTextButRejectsStaleOldText(t *testing.T) {
 	ws := setupWorkspace(t)
 	path := filepath.Join(ws, "x")
 	if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
@@ -336,15 +336,22 @@ func TestWriteConflictStopsInsteadOfRereadRetry(t *testing.T) {
 	if err := os.WriteFile(path, []byte("external"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	// 外部改动后仍拿漂移前的 oldText 修改：基于当前磁盘文本匹配不到，必须写前拒绝且不覆盖外部改动。
+	if _, err := writer.InvokableRun(ctx, `{"path":"x","oldText":"absent-original","content":"stale"}`); !errors.Is(err, tools.ErrToolRejected) || errors.Is(err, tools.ErrOperationScope) {
+		t.Fatalf("stale oldText after external drift = %v", err)
+	}
+	if got, _ := os.ReadFile(path); string(got) != "external" {
+		t.Fatalf("stale oldText overwrote external content = %q", got)
+	}
 	if _, err := reader.InvokableRun(ctx, `{"path":"x"}`); err != nil {
 		t.Fatal(err)
 	}
-	_, err = writer.InvokableRun(ctx, `{"path":"x","oldText":"external","content":"edited"}`)
-	if !errors.Is(err, tools.ErrToolRejected) || !errors.Is(err, gitdiff.ErrWriteConflict) || errors.Is(err, tools.ErrOperationScope) {
-		t.Fatalf("conflict after reread = %v", err)
+	// 读取当前版本后基于当前文本提交 oldText：外部格式化/漂移由 rebase 归因吸收，局部修改直接成功。
+	if _, err := writer.InvokableRun(ctx, `{"path":"x","oldText":"external","content":"edited"}`); err != nil {
+		t.Fatalf("current oldText local edit after reread = %v", err)
 	}
-	if got, _ := os.ReadFile(path); string(got) != "external" {
-		t.Fatalf("conflict overwrite = %q", got)
+	if got, _ := os.ReadFile(path); string(got) != "edited" {
+		t.Fatalf("edited file = %q, want edited", got)
 	}
 }
 

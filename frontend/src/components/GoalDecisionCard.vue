@@ -66,14 +66,14 @@
       <section class="goal-review" aria-label="目标完成标准与证据">
         <header class="goal-review-head">
           <strong>完成标准</strong>
-          <span>{{ criterionSourceLabel(goal.criterionSource) }} · 标准第 {{ goal.criterionRevision }} 版 · 目标修订 {{ goal.revision }}</span>
+          <span>{{ criterionSourceLabel(goal.criterionSource) }} · 标准第 {{ goal.criterionRevision }} 版</span>
         </header>
         <p v-if="primaryAction === 'review'" class="goal-judge-reason">请逐项核验，所有必需项满足后可确认完成。</p>
         <p v-if="goal.judgeReason" class="goal-judge-reason">验收意见 · {{ goal.judgeReason }}</p>
         <div v-for="criterion in goal.criteria" :key="criterion.id" class="goal-criterion">
           <div class="goal-criterion-main">
             <strong>{{ criterion.text }}</strong>
-            <span class="goal-criterion-status">{{ verificationLabel(criterion.verification) }}{{ criterion.required ? '' : ' · 可选' }}</span>
+            <span class="goal-criterion-method">方式：{{ verificationLabel(criterion.verification) }}{{ criterion.required ? '' : ' · 可选' }}</span>
             <span class="goal-criterion-status" :class="criterion.status">{{ criterionStatusLabel(criterion.status) }}</span>
           </div>
           <p v-if="criterion.reason" class="goal-judge-reason">{{ criterion.reason }}</p>
@@ -85,7 +85,7 @@
               class="goal-evidence-item"
               @click="emit('open-evidence', evidence)"
             >
-              {{ evidence.summary || evidence.kind }}
+              {{ evidence.summary || evidenceKindLabel(evidence.kind) }}
             </button>
           </div>
           <n-button
@@ -109,6 +109,7 @@
         <details :open="needsInput" :key="goal.id + ':' + goal.revision">
           <summary>{{ primaryAction === 'clarify' ? '补充目标' : primaryAction === 'edit_criteria' ? '补充完成标准' : '高级设置' }}</summary>
           <div class="goal-meta">
+            <span>目标修订 {{ goal.revision }}</span>
             <span>活动时长 {{ formatActiveDuration(prog.activeDurationMs ?? goal.activeDurationMs ?? 0) }}</span>
             <span v-if="goal.maxActiveDurationMin">活动时长上限 {{ goal.maxActiveDurationMin }} 分钟</span>
           </div>
@@ -279,6 +280,17 @@ function criterionStatusLabel(status: string): string {
   if (status === 'satisfied') return '已满足'
   if (status === 'unknown') return '待核验'
   return '待完成'
+}
+
+function evidenceKindLabel(kind: string): string {
+  switch (kind) {
+    case 'run_verification': return '运行验证'
+    case 'file': return '文件证据'
+    case 'artifact': return '交付物'
+    case 'work_item': return '工作项记录'
+    case 'user_confirmation': return '人工确认'
+    default: return '查看证据'
+  }
 }
 
 function onDockAction(): void {
@@ -474,6 +486,7 @@ async function saveBudget() {
 .goal-criterion { display: grid; gap: var(--w-space-1); padding: var(--w-space-2); border: 1px solid var(--w-color-border); border-radius: var(--w-radius-sm); }
 .goal-criterion-main { display: flex; align-items: center; gap: var(--w-space-2); }
 .goal-criterion-status { color: var(--w-color-text-3); font-size: var(--w-font-size-xs); }
+.goal-criterion-method { color: var(--w-color-text-3); font-size: var(--w-font-size-xs); }
 .goal-criterion-status.satisfied { color: var(--w-color-success-text); }
 .goal-criterion-status.unknown { color: var(--w-color-warning-text); }
 .goal-evidence { display: flex; flex-wrap: wrap; gap: var(--w-space-1); }

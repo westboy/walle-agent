@@ -200,12 +200,20 @@ func ProjectRecoveryWithReview(task *storage.ConversationTask, items []storage.W
 		return projection
 	}
 	switch storage.RunFailureCode(projection.ReasonCode) {
-	case storage.RunFailureProviderAuth, storage.RunFailureProviderQuota, storage.RunFailureInvalidRequest, storage.RunFailureModelNotFound:
+	case storage.RunFailureModelRouteChanged:
+		// 模型路由失效多因供应商停用或端点配置变更：主入口仍可直接继续（沿用输入框当前模型），并提供检查模型配置入口。
+		projection.Kind = RecoveryContinueWork
+		projection.PrimaryAction = TaskActionContinue
+		projection.SecondaryActions = []TaskAction{TaskActionOpenSettings, TaskActionSupplement}
+		projection.AllowedActions = []TaskAction{TaskActionContinue, TaskActionOpenSettings, TaskActionSupplement, TaskActionViewRun, TaskActionEnd}
+		return projection
+	case storage.RunFailureProviderAuth, storage.RunFailureProviderQuota, storage.RunFailureInvalidRequest, storage.RunFailureModelNotFound, storage.RunFailureProviderTLS:
 		projection.Kind = RecoveryFixConfiguration
 		projection.PrimaryAction = TaskActionOpenSettings
 		projection.AllowedActions = []TaskAction{TaskActionOpenSettings, TaskActionViewRun, TaskActionEnd}
 		return projection
 	case storage.RunFailureInternal, storage.RunFailureUsagePersistence, storage.RunFailureToolBatchFailed, storage.RunFailureOperationEvidence,
+		storage.RunFailureOperationEvidenceNotStarted, storage.RunFailureOperationEvidenceUnconfirmed,
 		storage.RunFailureWriteRejectedRepeated, storage.RunFailureOperationFailedRepeated:
 		projection.Kind = RecoveryInspectFailure
 		projection.PrimaryAction = TaskActionViewRun

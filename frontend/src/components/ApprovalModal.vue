@@ -1,4 +1,4 @@
-/* ApprovalModal：高风险工具审批弹层。风险标签 + 参数 JSON +
+/* ApprovalModal：高风险工具审批弹层。风险标签 + 中文工具名 + 结构化参数预览（可展开完整 JSON）+
  * 拒绝 / 允许一次 / 本对话总是允许。 */
 <template>
   <n-modal
@@ -13,7 +13,7 @@
     <template #header>
       <div class="approval-header">
         <n-tag size="small" :bordered="false" :type="riskType">{{ current?.risk === 'high' ? '高风险操作' : '工具审批' }}</n-tag>
-        <span class="tool-name">{{ current?.toolName }}</span>
+        <span class="tool-name">{{ toolDisplayName(current?.toolName) }}</span>
       </div>
     </template>
 
@@ -35,7 +35,20 @@
       </p>
       <p class="desc">Agent 请求执行以下操作，需要你确认：</p>
       <p class="scope-note">{{ scopeNote }}</p>
-      <pre class="args">{{ formattedInput }}</pre>
+      <div v-if="structuredArgs" class="args-structured">
+        <p v-for="field in structuredArgs.shortFields" :key="field.key" class="args-field-line">
+          <span class="args-field-label">{{ field.label }}：</span><span class="args-field-value">{{ field.value }}</span>
+        </p>
+        <div v-for="field in structuredArgs.textFields" :key="field.key" class="args-field">
+          <span class="args-field-label">{{ field.label }}</span>
+          <pre class="args-content">{{ field.value }}</pre>
+        </div>
+      </div>
+      <pre v-else class="args">{{ formattedInput }}</pre>
+      <details class="args-raw">
+        <summary>完整参数 JSON</summary>
+        <pre class="args">{{ formattedInput }}</pre>
+      </details>
     </div>
 
     <template #footer>
@@ -59,6 +72,7 @@
 import { computed, ref } from 'vue'
 import { useMessage } from 'naive-ui'
 import { approvalSourceIssues } from '@/composables/approvalLabels'
+import { toolDisplayName } from '@/composables/toolPresentation'
 import { useTaskSource } from '@/composables/useTaskSource'
 import { useConversationStore } from '@/stores/conversation'
 import { useProjectStore } from '@/stores/project'
@@ -120,11 +134,74 @@ function defer(): void {
   if (current.value && !deciding.value) store.deferApproval(current.value.toolCallId)
 }
 
+const parsedInput = computed<Record<string, unknown> | null>(() => {
+  const raw: unknown = current.value?.input
+  if (typeof raw === 'string') {
+    try {
+      const parsed: unknown = JSON.parse(raw)
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as Record<string, unknown> : null
+    } catch {
+      return null
+    }
+  }
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) return raw as Record<string, unknown>
+  return null
+})
+
+const ARGS_FIELD_LABELS: Record<string, string> = {
+  path: '路径',
+  content: '新内容',
+  newText: '新内容',
+  oldText: '原文',
+  command: '命令',
+  query: '查询',
+  pattern: '匹配模式',
+}
+
+// 多行或长文本字段（尤其 file_write 的路径/原文/新内容）按真实换行展示，避免 JSON 转义成 \n 单行。
+const structuredArgs = computed(() => {
+  const input = parsedInput.value
+  if (!input) return null
+  const isFileWrite = current.value?.toolName === 'file_write'
+  const keys = isFileWrite
+    ? ['path', 'oldText', 'newText', 'content']
+    : Object.keys(input).filter((key) => {
+      const value = input[key]
+      return typeof value === 'string' && (value.includes('\n') || value.length > 120)
+    })
+  const shortFields: Array<{ key: string; label: string; value: string }> = []
+  const textFields: Array<{ key: string; label: string; value: string }> = []
+  if (isFileWrite) {
+    const mode = input.append === true
+      ? '追加到文件末尾'
+      : typeof input.oldText === 'string' && input.oldText
+        ? '替换指定原文'
+        : '覆盖写入'
+    shortFields.push({ key: 'writeMode', label: '写入方式', value: mode })
+  }
+  for (const key of keys) {
+    const value = input[key]
+    if (typeof value !== 'string' || !value) continue
+    const label = ARGS_FIELD_LABELS[key] ?? key
+    if (key === 'path' && !value.includes('\n')) shortFields.push({ key, label, value })
+    else textFields.push({ key, label, value })
+  }
+  return shortFields.length || textFields.length ? { shortFields, textFields } : null
+})
+
 const formattedInput = computed(() => {
+  const raw: unknown = current.value?.input ?? {}
+  if (typeof raw === 'string') {
+    try {
+      return JSON.stringify(JSON.parse(raw), null, 2)
+    } catch {
+      return raw
+    }
+  }
   try {
-    return JSON.stringify(current.value?.input ?? {}, null, 2)
+    return JSON.stringify(raw, null, 2)
   } catch {
-    return String(current.value?.input ?? '')
+    return String(raw)
   }
 })
 
@@ -143,7 +220,7 @@ async function decide(allow: boolean, remember: boolean) {
 
 <style scoped>
 .approval-header { display: flex; align-items: center; gap: var(--w-space-2); }
-.tool-name { font-family: var(--w-font-mono); font-weight: 600; }
+.tool-name { font-weight: 600; }
 .approval-body { display: flex; flex-direction: column; gap: var(--w-space-3); }
 .approval-source {
   display: flex;
@@ -167,13 +244,34 @@ async function decide(allow: boolean, remember: boolean) {
   font-family: var(--w-font-mono);
   font-size: var(--w-font-size-sm);
   background: var(--w-color-surface-2);
-  border-left: 3px solid var(--w-color-danger);
+  border: 1px solid var(--w-color-border);
   padding: var(--w-space-3);
   border-radius: var(--w-radius-sm);
   max-height: 240px;
+  margin: 0;
   overflow: auto;
   white-space: pre-wrap;
-  word-break: break-all;
+  word-break: break-word;
 }
+.args-structured { display: flex; flex-direction: column; gap: var(--w-space-2); }
+.args-field { display: flex; flex-direction: column; gap: var(--w-space-1); min-width: 0; }
+.args-field-label { color: var(--w-color-text-3); font-size: var(--w-font-size-xs); }
+.args-field-line { margin: 0; color: var(--w-color-text-2); font-size: var(--w-font-size-sm); overflow-wrap: anywhere; }
+.args-field-value { color: var(--w-color-text); font-family: var(--w-font-mono); }
+.args-content {
+  font-family: var(--w-font-mono);
+  font-size: var(--w-font-size-sm);
+  background: var(--w-color-surface-2);
+  border: 1px solid var(--w-color-border);
+  padding: var(--w-space-3);
+  border-radius: var(--w-radius-sm);
+  max-height: 200px;
+  margin: 0;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.args-raw summary { cursor: pointer; color: var(--w-color-text-3); font-size: var(--w-font-size-xs); }
+.args-raw[open] summary { margin-bottom: var(--w-space-2); }
 .approval-footer { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--w-space-2); }
 </style>

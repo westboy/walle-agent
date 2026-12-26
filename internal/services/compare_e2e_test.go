@@ -270,8 +270,11 @@ func TestCompareSingleModelFailure(t *testing.T) {
 	if slots[1].Status != storage.StatusError {
 		t.Fatalf("failing slot status = %s, want error", slots[1].Status)
 	}
-	if slots[1].Error == "" || !strings.Contains(slots[1].Error, "m2") {
-		t.Fatalf("failing slot error = %q, want mention of m2", slots[1].Error)
+	if slots[1].ModelName != "m2" || slots[1].ModelRef != refs[1] {
+		t.Fatalf("failing slot identity = %+v, want model m2 at index 1", slots[1])
+	}
+	if slots[1].Error == "" || strings.Contains(slots[1].Error, "::") || strings.Contains(slots[1].Error, "模拟故障") {
+		t.Fatalf("failing slot error must be clean Chinese without ModelRef or raw error: %q", slots[1].Error)
 	}
 	if slots[1].Answer != "" {
 		t.Fatalf("failing slot answer = %q, want empty", slots[1].Answer)

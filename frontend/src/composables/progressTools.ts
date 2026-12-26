@@ -1,5 +1,5 @@
 import type { ProgressCallDTO, ProgressPartDTO } from '@/api'
-import { toolDisplayName } from './toolPresentation'
+import { hasToolDisplayName, toolDisplayName } from './toolPresentation'
 
 export interface ProgressCallRow {
   key: string
@@ -28,6 +28,13 @@ export function uniqueProgressCalls(batches: ProgressPartDTO[]): ProgressCallRow
   )
 }
 
+export function successfulFileWriteCallSignature(batches: ProgressPartDTO[]): string {
+  return uniqueProgressCalls(batches)
+    .filter(({ call }) => call.status === 'succeeded' && (call.tool === 'file_write' || call.tool === 'document_render'))
+    .map(({ batchId, call }) => `${batchId}:${call.id}`)
+    .join('|')
+}
+
 export function countUniqueProgressCalls(batches: ProgressPartDTO[]): number {
   return uniqueProgressCalls(batches).length
 }
@@ -47,6 +54,7 @@ export function groupProgressCallRuns(rows: ProgressCallRow[]): ProgressCallRun[
 }
 
 export function progressExecutionIssues(rows: ProgressCallRow[], needsReview = false): string[] {
+  const waitingApproval = rows.filter(({ call }) => call.status === 'waiting_approval').length
   const failed = rows.filter(({ call }) => call.status === 'failed').length
   const unknownRows = rows.filter(({ call }) => call.status === 'unknown')
   const review = needsReview ? unknownRows.filter(({ call }) => call.reviewable === true).length : 0
@@ -54,6 +62,7 @@ export function progressExecutionIssues(rows: ProgressCallRow[], needsReview = f
   const timeouts = unresolved.filter(({ call }) => call.tool === 'shell_exec').length
   const other = unresolved.length - timeouts
   return [
+    waitingApproval ? `${waitingApproval} 项等待审批` : '',
     failed ? `${failed} 项失败` : '',
     timeouts ? `${timeouts} 项命令超时` : '',
     other ? `${other} 项结果未完成` : '',
@@ -68,11 +77,9 @@ export function progressExecutionSummary(rows: ProgressCallRow[], includeSkipped
   const skipped = includeSkipped ? rows.filter(({ call }) => call.status === 'not_executed').length : 0
   const tools = new Set(startedRows.map(({ call }) => call.tool))
   const parts: string[] = []
-  if (started && tools.size === 1) {
-    const tool = startedRows[0].call.tool
-    parts.push(`${toolDisplayName(tool)} · ${started} 次调用`)
-  } else if (started) {
-    parts.push(`执行过程（${started} 次调用）`)
+  if (started) {
+    const tool = tools.size === 1 ? startedRows[0].call.tool : ''
+    parts.push(tool && hasToolDisplayName(tool) ? `${toolDisplayName(tool)} · ${started} 次调用` : `执行过程（${started} 次调用）`)
   }
   if (skipped) parts.push(`${skipped} 项未执行`)
   if (!parts.length) parts.push('执行过程')

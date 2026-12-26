@@ -269,6 +269,8 @@ func classifyTaskFailureAt(code, at string, err error, goalBudget bool) (storage
 	switch {
 	case errors.Is(err, provider.ErrUsagePersistence):
 		return storage.RunStopTemporaryFailure, storage.RunFailureUsagePersistence
+	case errors.Is(err, provider.ErrUsageRoute):
+		return storage.RunStopTemporaryFailure, storage.RunFailureModelRouteChanged
 	case errors.Is(err, adk.ErrExceedMaxIterations), errors.Is(err, compose.ErrExceedMaxSteps):
 		return storage.RunStopIterationLimit, storage.RunFailureIterationLimit
 	case errors.Is(err, errNoProgress):
@@ -289,6 +291,14 @@ func classifyTaskFailureAt(code, at string, err error, goalBudget bool) (storage
 	case errors.Is(err, tools.ErrOperationOutcome):
 		return storage.RunStopUnknownEffect, storage.RunFailureOperationUnknown
 	case errors.Is(err, tools.ErrOperationEvidence):
+		if stage, _, ok := tools.OperationEvidenceDetails(err); ok {
+			switch stage {
+			case tools.OperationEvidenceRegister, tools.OperationEvidenceFileSnapshot:
+				return storage.RunStopTemporaryFailure, storage.RunFailureOperationEvidenceNotStarted
+			case tools.OperationEvidenceFinish, tools.OperationEvidenceFileReceipt:
+				return storage.RunStopTemporaryFailure, storage.RunFailureOperationEvidenceUnconfirmed
+			}
+		}
 		return storage.RunStopTemporaryFailure, storage.RunFailureOperationEvidence
 	case errors.Is(err, storage.ErrTaskConflict), errors.Is(err, storage.ErrFinalizationConflict):
 		return storage.RunStopTemporaryFailure, storage.RunFailureTaskStateConflict
@@ -304,6 +314,13 @@ func classifyTaskFailureAt(code, at string, err error, goalBudget bool) (storage
 	if code == "persistence_error" {
 		// legacy 正文或消息终态持久化失败（非展示降级路径）：归 terminal_persistence，绝不伪装成 internal/provider 错误。
 		return storage.RunStopTemporaryFailure, storage.RunFailureTerminalPersistence
+	}
+	if code == "plan_read_only" {
+		return storage.RunStopTemporaryFailure, storage.RunFailurePlanReadOnly
+	}
+	if code == "history_error" || code == "task_context" {
+		// 领域哨兵（工作区身份、检查点、任务冲突等）已在上方优先命中；此处兜底历史读取与上下文恢复失败。
+		return storage.RunStopTemporaryFailure, storage.RunFailureContextLoadFailed
 	}
 	if code == "provider_error" {
 		classified := provider.ClassifyError(err)
@@ -399,6 +416,10 @@ func providerFailureCode(code provider.ErrorCode) storage.RunFailureCode {
 		return storage.RunFailureInvalidRequest
 	case provider.ErrorModelNotFound:
 		return storage.RunFailureModelNotFound
+	case provider.ErrorTLS:
+		return storage.RunFailureProviderTLS
+	case provider.ErrorRouteChanged:
+		return storage.RunFailureModelRouteChanged
 	default:
 		return storage.RunFailureInternal
 	}

@@ -88,7 +88,7 @@ func (r *Recorder) Stop(ctx context.Context) error {
 // record 落一条事件。
 func (r *Recorder) record(ev events.StreamEvent) {
 	switch ev.Type {
-	case events.EventRunMetrics, events.EventConversationProgressChanged, events.EventConversationObservabilityChanged:
+	case events.EventRunMetrics, events.EventConversationProgressChanged, events.EventConversationObservabilityChanged, events.EventRunFileChanged:
 		return
 	}
 	if ev.OmitDiagnostics {

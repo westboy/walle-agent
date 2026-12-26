@@ -28,6 +28,15 @@ var (
 	ErrPlanEntryDisabled = errors.New("当前能力预设不允许制定计划")
 )
 
+// 内部哨兵用于把校验/启动失败按语义归因到 stop_reason 与固定中文说明，禁止靠英文子串反解析失败原因。
+var (
+	errPlanWorkspaceChanged = errors.New("plan workspace changed")
+	errPlanConfigChanged    = errors.New("plan configuration changed")
+	errPlanBaselineChanged  = errors.New("plan baseline changed")
+	errPlanConversationBusy = errors.New("conversation is busy")
+	errPlanToolAuthChanged  = errors.New("tool authorization changed")
+)
+
 // PlanDTO 是计划卡与恢复查询使用的持久状态。
 type PlanDTO struct {
 	ID              string           `json:"id"`
@@ -415,27 +424,28 @@ func (s *PlanService) runImplementation(op *lifecycle.Operation, runCtx context.
 	finishCtx := op.FinishContext
 	chain, err := s.planRepo.Get(finishCtx, planID)
 	if err != nil {
-		s.finishPendingImplementation(op, planID, version, runID, conversationID, "无法读取已确认计划，实施未启动")
+		s.finishPendingImplementation(op, planID, version, runID, conversationID, "无法读取已确认计划，实施未启动，请检查本地存储后重试。", storage.RunStopTemporaryFailure, err)
 		return
 	}
 	planVersion, err := s.planRepo.GetVersion(finishCtx, planID, version)
 	if err != nil {
-		s.finishPendingImplementation(op, planID, version, runID, conversationID, "无法读取已确认版本，实施未启动")
+		s.finishPendingImplementation(op, planID, version, runID, conversationID, "无法读取已确认版本，实施未启动，请检查本地存储后重试。", storage.RunStopTemporaryFailure, err)
 		return
 	}
 	verified, err := s.verifyPlanVersion(runCtx, chain, planVersion, "startup")
 	if err != nil {
-		s.finishPendingImplementation(op, planID, version, runID, conversationID, err.Error())
+		reason, stopReason := classifyPlanStartupVerificationError(err)
+		s.finishPendingImplementation(op, planID, version, runID, conversationID, reason, stopReason, err)
 		return
 	}
 	conversation, effective, config := verified.conversation, verified.effective, verified.config
 	workspaceIdentity, err := agent.TaskWorkspaceIdentity(effective.Path)
 	if err != nil {
-		s.finishPendingImplementation(op, planID, version, runID, conversationID, "无法校验工作区身份，实施未启动")
+		s.finishPendingImplementation(op, planID, version, runID, conversationID, "无法校验工作区身份，实施未启动，请检查工作区目录后重试。", storage.RunStopTemporaryFailure, err)
 		return
 	}
 	if s.engine.IsBusy(conversation.ID) {
-		s.finishPendingImplementation(op, planID, version, runID, conversationID, "对话正在生成其他回复，实施未启动")
+		s.finishPendingImplementation(op, planID, version, runID, conversationID, "当前对话正在生成其他回复，实施未启动，请稍后重试。", storage.RunStopTemporaryFailure, errPlanConversationBusy)
 		return
 	}
 	content := "请按已确认的计划实施：\n\n" + planVersion.Body
@@ -450,13 +460,13 @@ func (s *PlanService) runImplementation(op *lifecycle.Operation, runCtx context.
 	})
 	s.logPlanPhase("plan.claim_transaction_completed", claimStarted, planID, version, runID, err == nil)
 	if err != nil {
-		s.finishPendingImplementation(op, planID, version, runID, conversationID, "无法初始化实施记录，实施未启动")
+		s.finishPendingImplementation(op, planID, version, runID, conversationID, "无法初始化实施记录，实施未启动，请检查本地存储后重试。", storage.RunStopTemporaryFailure, err)
 		return
 	}
 	s.emitPlanChanged(finishCtx, planID)
 	preset, err := s.engine.ResolvePreset(runCtx, config.PresetID, conversation.PresetID)
 	if err != nil {
-		s.failBeforeStart(finishCtx, op, runCtx, prepared, planID, version, "implementation_not_started", err.Error())
+		s.failBeforeStart(finishCtx, op, runCtx, prepared, planID, version, "implementation_not_started", "实施预设配置无效，实施未启动，请检查模型配置后重试。", storage.RunStopTemporaryFailure, err)
 		return
 	}
 	presetCopy := *preset
@@ -468,7 +478,7 @@ func (s *PlanService) runImplementation(op *lifecycle.Operation, runCtx context.
 	for _, snapshot := range config.Tools {
 		entry, ok := s.toolReg.Get(snapshot.Name)
 		if !ok || entry.Disabled || entry.Identity != snapshot.Identity || entry.Version != snapshot.Version || string(entry.Risk) != snapshot.Risk {
-			s.failBeforeStart(finishCtx, op, runCtx, prepared, planID, version, "implementation_not_started", "tool authorization changed before implementation")
+			s.failBeforeStart(finishCtx, op, runCtx, prepared, planID, version, "implementation_not_started", "工具授权已变化，实施未启动，请核对权限后重试。", storage.RunStopTemporaryFailure, errPlanToolAuthChanged)
 			return
 		}
 		presetCopy.Tools = append(presetCopy.Tools, entry.Name)
@@ -476,7 +486,7 @@ func (s *PlanService) runImplementation(op *lifecycle.Operation, runCtx context.
 	}
 	providerID, modelID, err := agent.ParseModelRef(config.ModelRef)
 	if err != nil {
-		s.failBeforeStart(finishCtx, op, runCtx, prepared, planID, version, "implementation_not_started", err.Error())
+		s.failBeforeStart(finishCtx, op, runCtx, prepared, planID, version, "implementation_not_started", "实施模型配置无效，实施未启动，请检查模型配置后重试。", storage.RunStopTemporaryFailure, err)
 		return
 	}
 	validateWorkspace := func(ctx context.Context) error {
@@ -485,11 +495,14 @@ func (s *PlanService) runImplementation(op *lifecycle.Operation, runCtx context.
 			return err
 		}
 		if current.Path != effective.Path || current.Mode != effective.Mode {
-			return fmt.Errorf("conversation workspace changed before implementation")
+			return fmt.Errorf("%w: conversation path or mode changed", errPlanWorkspaceChanged)
 		}
 		identity, err := agent.TaskWorkspaceIdentity(current.Path)
-		if err != nil || identity != workspaceIdentity {
-			return fmt.Errorf("工作区身份发生变化，实施已停止")
+		if err != nil {
+			return fmt.Errorf("%w: %w", errPlanWorkspaceChanged, err)
+		}
+		if identity != workspaceIdentity {
+			return fmt.Errorf("%w: workspace identity changed", errPlanWorkspaceChanged)
 		}
 		return nil
 	}
@@ -508,12 +521,16 @@ func (s *PlanService) runImplementation(op *lifecycle.Operation, runCtx context.
 	})
 	s.logPlanPhase("plan.engine_start_completed", engineStarted, planID, version, runID, err == nil)
 	if err != nil {
-		s.failBeforeStart(finishCtx, op, runCtx, prepared, planID, version, "implementation_not_started", err.Error())
+		if errors.Is(err, errPlanWorkspaceChanged) {
+			s.failBeforeStart(finishCtx, op, runCtx, prepared, planID, version, "implementation_not_started", "会话工作区已变化，实施未启动，请核对工作区后重试。", storage.RunStopScopeChanged, err)
+		} else {
+			s.failBeforeStart(finishCtx, op, runCtx, prepared, planID, version, "implementation_not_started", "实施启动检查未通过，实施未启动，请检查模型与工具配置后重试。", storage.RunStopTemporaryFailure, err)
+		}
 		return
 	}
 	result := <-done
 	if op.Context.Err() != nil {
-		interrupted, err := s.runRepo.MarkInterrupted(finishCtx, runID, chain.ConversationID, "application stopped during implementation")
+		interrupted, err := s.runRepo.MarkInterrupted(finishCtx, runID, chain.ConversationID, "应用停止，实施已中断，已有结果保留。")
 		if err != nil {
 			s.logger.Error("plan.shutdown_reconcile_failed", zap.String("run_id", runID), zap.String("plan_id", planID), zap.String("error_type", fmt.Sprintf("%T", err)))
 			return
@@ -527,14 +544,15 @@ func (s *PlanService) runImplementation(op *lifecycle.Operation, runCtx context.
 	s.transition(finishCtx, planID, storage.PlanConfirmed, plan.ImplementationStatus(result.Status), version, runID)
 }
 
-func (s *PlanService) finishPendingImplementation(op *lifecycle.Operation, planID string, version int, runID, conversationID, reason string) {
+func (s *PlanService) finishPendingImplementation(op *lifecycle.Operation, planID string, version int, runID, conversationID, reason string, stopReason storage.RunStopReason, cause error) {
+	s.logPlanStartFailure(planID, runID, cause)
 	ctx := op.FinishContext
 	var updated bool
 	var err error
 	if op.Context.Err() != nil {
-		updated, err = s.planRepo.InterruptPendingImplementation(ctx, planID, version, runID, conversationID, "应用停机，实施未启动")
+		updated, err = s.planRepo.InterruptPendingImplementation(ctx, planID, version, runID, conversationID, "应用停止，实施尚未启动。")
 	} else {
-		updated, err = s.planRepo.FailPendingImplementation(ctx, planID, version, runID, conversationID, reason)
+		updated, err = s.planRepo.FailPendingImplementation(ctx, planID, version, runID, conversationID, reason, stopReason)
 	}
 	if err != nil {
 		s.logger.Error("plan.claim_finalize_failed", zap.String("run_id", runID), zap.String("plan_id", planID), zap.String("error_type", fmt.Sprintf("%T", err)))
@@ -547,6 +565,27 @@ func (s *PlanService) finishPendingImplementation(op *lifecycle.Operation, planI
 		}
 	} else if updated {
 		s.emitPlanChanged(ctx, planID)
+	}
+}
+
+func (s *PlanService) logPlanStartFailure(planID, runID string, cause error) {
+	if cause == nil || s.logger == nil {
+		return
+	}
+	s.logger.Warn("plan.implementation_start_failed", zap.String("plan_id", planID), zap.String("run_id", runID),
+		zap.String("error", storage.DiagnosticErrorText(cause)), zap.String("error_type", fmt.Sprintf("%T", cause)))
+}
+
+func classifyPlanStartupVerificationError(err error) (string, storage.RunStopReason) {
+	switch {
+	case errors.Is(err, errPlanWorkspaceChanged):
+		return "计划基线工作区已变化，请更新计划并重新确认。", storage.RunStopScopeChanged
+	case errors.Is(err, errPlanConfigChanged):
+		return "模型或执行配置已变化，请更新计划并重新确认。", storage.RunStopTemporaryFailure
+	case errors.Is(err, errPlanBaselineChanged):
+		return "对话或计划基线已变化，请更新计划并重新确认。", storage.RunStopScopeChanged
+	default:
+		return "实施启动检查未通过，实施未启动，请检查模型与工具配置后重试。", storage.RunStopTemporaryFailure
 	}
 }
 
@@ -576,7 +615,7 @@ func (s *PlanService) verifyPlanVersion(ctx context.Context, chain *storage.Plan
 	}
 	workspaceDuration = time.Since(started)
 	if version.WorkspacePath != effective.Path || version.WorkspaceMode != effective.Mode {
-		return nil, fmt.Errorf("plan workspace changed")
+		return nil, errPlanWorkspaceChanged
 	}
 	structured, err := plan.Decode([]byte(version.StructuredJSON))
 	if err != nil {
@@ -613,7 +652,7 @@ func (s *PlanService) verifiedConfig(ctx context.Context, conversation *storage.
 		return nil, err
 	}
 	if len(changes) > 0 {
-		return nil, fmt.Errorf("plan configuration changed: %s", changes[0].Detail)
+		return nil, fmt.Errorf("%w: %s", errPlanConfigChanged, changes[0].Detail)
 	}
 	return &expected, nil
 }
@@ -628,16 +667,20 @@ func verifyPlanBaseline(ctx context.Context, root, raw string, structured *plan.
 		return err
 	}
 	if len(changes) > 0 {
-		return fmt.Errorf("plan baseline changed: %s", changes[0].Detail)
+		return fmt.Errorf("%w: %s", errPlanBaselineChanged, changes[0].Detail)
 	}
 	return nil
 }
 
-func (s *PlanService) finishUnstarted(ctx context.Context, prepared *storage.PreparedRunRecord, phase, reason string) error {
+func (s *PlanService) finishUnstarted(ctx context.Context, prepared *storage.PreparedRunRecord, phase, reason string, stopReason storage.RunStopReason) error {
+	if stopReason == "" {
+		stopReason = storage.RunStopTemporaryFailure
+	}
 	return s.runRepo.Finish(ctx, storage.FinishRunInput{
 		RunID: prepared.Run.ID, ConversationID: prepared.Run.ConversationID,
 		AssistantMessageID: prepared.AssistantMessage.ID, MessageStatus: storage.StatusError,
-		FailurePhase: phase, FailureReason: reason,
+		FailurePhase: phase, FailureReason: reason, FailureCode: string(storage.RunFailureRunPrepareFailed),
+		StopReason: stopReason,
 	})
 }
 
@@ -648,9 +691,10 @@ func (s *PlanService) finishCancelled(ctx context.Context, prepared *storage.Pre
 	})
 }
 
-func (s *PlanService) failBeforeStart(ctx context.Context, op *lifecycle.Operation, runCtx context.Context, prepared *storage.PreparedRunRecord, planID string, version int, phase, reason string) {
+func (s *PlanService) failBeforeStart(ctx context.Context, op *lifecycle.Operation, runCtx context.Context, prepared *storage.PreparedRunRecord, planID string, version int, phase, reason string, stopReason storage.RunStopReason, cause error) {
+	s.logPlanStartFailure(planID, prepared.Run.ID, cause)
 	if op.Context.Err() != nil {
-		if _, err := s.runRepo.MarkInterrupted(ctx, prepared.Run.ID, prepared.Run.ConversationID, "application stopped before implementation start"); err != nil {
+		if _, err := s.runRepo.MarkInterrupted(ctx, prepared.Run.ID, prepared.Run.ConversationID, "应用停止，实施尚未启动。"); err != nil {
 			s.reportPlanPersistenceError(ctx, planID, prepared.Run.ID, err)
 			return
 		}
@@ -665,7 +709,7 @@ func (s *PlanService) failBeforeStart(ctx context.Context, op *lifecycle.Operati
 		s.transition(ctx, planID, storage.PlanConfirmed, storage.PlanCancelled, version, prepared.Run.ID)
 		return
 	}
-	if err := s.finishUnstarted(ctx, prepared, phase, reason); err != nil {
+	if err := s.finishUnstarted(ctx, prepared, phase, reason, stopReason); err != nil {
 		s.reportPlanPersistenceError(ctx, planID, prepared.Run.ID, err)
 		return
 	}

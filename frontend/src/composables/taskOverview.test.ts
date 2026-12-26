@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest'
 import type { ConversationTaskDTO, MessageDTO, RunDetailDTO, RunEventDTO } from '@/api'
 import type { SubagentState } from '@/stores/conversation'
 import {
+  cleanSubagentDisplaySummary,
+  subagentStatusLabel,
   taskOverviewCount,
   taskOverviewComposerLabel,
   taskOverviewCurrentActivity,
@@ -123,6 +125,42 @@ describe('task overview projection', () => {
       message: messages[1], output: '最终输出', thinking: '思考',
     })
     expect(subagentMessageProjection(messages, 'missing')).toEqual({ message: undefined, output: '', thinking: '' })
+  })
+
+  it('propagates child failed status from events and does not let early text mask a later error message', () => {
+    const events = [
+      { type: 'subagent_start', payload: { childRunId: 'child-1', childConversationId: 'c-1', brief: '子任务' } },
+      {
+        type: 'subagent_end',
+        payload: {
+          childRunId: 'child-1',
+          status: 'failed',
+          summary: '【Worktree（agent/x）】ID: wt-123\ndiff --git a/a.ts b/a.ts\n+修改\n\n已分析文件\n\n[子任务未正常完成：模型请求超时；以上为该子任务已产生的文本与执行记录，请核对后继续，不要盲目原样重放]',
+        },
+      },
+    ] as unknown as RunEventDTO[]
+    const [restored] = taskOverviewSubagentsFromEvents(events)
+    expect(restored.status).toBe('failed')
+    expect(restored.summary).toBe('已分析文件\n\n子任务未完成：模型请求超时')
+    expect(restored.summary).not.toContain('不要盲目原样重放')
+    expect(restored.summary).not.toContain('wt-123')
+
+    const messages = [
+      { ...message('m1', 'child-1'), status: 'done', parts: [{ seq: 1, type: 'text', content: '早期片段' }] },
+      { ...message('m2', 'child-1'), status: 'error', parts: [] },
+    ] as MessageDTO[]
+    const projection = subagentMessageProjection(messages, 'child-1')
+    expect(projection.message?.status).toBe('error')
+    expect(projection.output).toBe('早期片段')
+  })
+
+  it('cleanSubagentDisplaySummary strips legacy wrappers and provides safe fallback', () => {
+    expect(cleanSubagentDisplaySummary('干净的摘要。')).toBe('干净的摘要。')
+    expect(cleanSubagentDisplaySummary('【Worktree（b）】ID: id-1\n\n')).toBe('子任务执行详情可查看执行记录。')
+    expect(cleanSubagentDisplaySummary('【Worktree（b）】ID: id-1\ndiff --git a b\n--- a\n+++ b\n\n正文结果')).toBe('正文结果')
+    expect(subagentStatusLabel('failed')).toBe('未完成')
+    expect(subagentStatusLabel('done')).toBe('已完成')
+    expect(subagentStatusLabel('running')).toBe('运行中')
   })
 
   it('uses the committed active form for the current activity only while running', () => {

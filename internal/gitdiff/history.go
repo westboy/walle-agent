@@ -124,17 +124,28 @@ var ErrUnsafePath = errors.New("目标路径逃逸出工作区")
 
 // CaptureWrite 在截断前备份首次写入的原文。仅写入成功后才提交本轮新基线和哈希。
 func (h *WriteHistory) CaptureWrite(path string, version FileVersion, content string, appendMode bool, save func(string) (string, error)) (*WriteReservation, error) {
-	return h.captureWrite(path, version, content, appendMode, save, false)
+	return h.captureWrite(path, version, content, appendMode, save, false, false)
 }
 
 // CaptureManagedEdit 要求局部替换保留完整快照和撤销证据，无法保存时在写入前拒绝。
 func (h *WriteHistory) CaptureManagedEdit(path string, version FileVersion, content string, save func(string) (string, error)) (*WriteReservation, error) {
-	return h.captureWrite(path, version, content, false, save, true)
+	return h.captureWrite(path, version, content, false, save, true, false)
+}
+
+// CaptureLocalEdit 用于已在当前磁盘文本上完成唯一 oldText 匹配的局部替换：
+// 外部格式化导致的基线漂移只切换为 rebase 归因（不把外部改动算进本 Run 净 diff），不阻止局部写入；
+// 在途写入或基线不可保存快照时仍拒绝，避免丢失撤销证据或并发覆盖。
+func (h *WriteHistory) CaptureLocalEdit(path string, version FileVersion, content string, save func(string) (string, error)) (*WriteReservation, error) {
+	return h.captureWrite(path, version, content, false, save, true, true)
 }
 
 // CaptureManagedRebase 用于写冲突后已对当前版本完成唯一 oldText 匹配的局部重放。
 // 原基线与当前版本已经分叉，不能再把后续差异归因给本 Run；保留写入能力但排除历史归因。
 func (h *WriteHistory) CaptureManagedRebase(path, content string) *WriteReservation {
+	return newRebaseReservation(h, path, content)
+}
+
+func newRebaseReservation(h *WriteHistory, path, content string) *WriteReservation {
 	displayPath := path
 	return &WriteReservation{
 		commit: func() FilePatch {
@@ -150,7 +161,7 @@ func (h *WriteHistory) CaptureManagedRebase(path, content string) *WriteReservat
 	}
 }
 
-func (h *WriteHistory) captureWrite(path string, version FileVersion, content string, appendMode bool, save func(string) (string, error), strict bool) (*WriteReservation, error) {
+func (h *WriteHistory) captureWrite(path string, version FileVersion, content string, appendMode bool, save func(string) (string, error), strict bool, localEdit bool) (*WriteReservation, error) {
 	displayPath := path
 	path = normalizeWritePath(path)
 	before, created, reason := version.Text, version.Missing, version.Unavailable
@@ -160,13 +171,19 @@ func (h *WriteHistory) captureWrite(path string, version FileVersion, content st
 		h.mu.Unlock()
 		return nil, ErrWriteConflict
 	}
-	if previous != nil && (previous.unavailable == "" || previous.rebased) && (created || reason != "" || sha256.Sum256([]byte(before)) != previous.last) {
-		h.mu.Unlock()
-		return nil, ErrWriteConflict
-	}
 	if strict && previous != nil && previous.unavailable != "" && !previous.rebased {
 		h.mu.Unlock()
 		return nil, ErrSnapshotLimit
+	}
+	if previous != nil && (previous.unavailable == "" || previous.rebased) && (created || reason != "" || sha256.Sum256([]byte(before)) != previous.last) {
+		if localEdit {
+			// 局部替换已在当前磁盘文本上唯一匹配，外部格式变化不应被误判为写入冲突；
+			// 但必须 rebase 归因，避免把外部改动混入本 Run 的净 diff。
+			h.mu.Unlock()
+			return newRebaseReservation(h, displayPath, content), nil
+		}
+		h.mu.Unlock()
+		return nil, ErrWriteConflict
 	}
 	first := previous == nil
 	base := previous

@@ -159,6 +159,8 @@ func diagnosticKinds(err error) (kind, rootKind string) {
 	switch {
 	case errors.Is(err, provider.ErrUsagePersistence):
 		kind = "usage_persistence"
+	case errors.Is(err, provider.ErrUsageRoute):
+		kind = "model_route_changed"
 	case errors.Is(err, tools.ErrConversationProgress):
 		kind = "conversation_progress"
 	case errors.Is(err, tools.ErrProgressDisplay):
@@ -195,6 +197,8 @@ func diagnosticKinds(err error) (kind, rootKind string) {
 		kind = "network"
 	}
 	switch {
+	case errors.Is(err, provider.ErrUsageRoute):
+		rootKind = "model_route_changed"
 	case storage.DiagnosticErrorIs(err, storage.ErrTaskConflict):
 		rootKind = "task_state_conflict"
 	case storage.DiagnosticErrorIs(err, storage.ErrFinalizationConflict):

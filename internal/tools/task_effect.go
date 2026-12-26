@@ -151,7 +151,6 @@ type effectReceipt struct {
 }
 
 type effectReceiptKey struct{}
-type managedRebaseKey struct{}
 type writeConflictKey struct{}
 
 type detachedToolScopeContext struct{ context.Context }
@@ -159,7 +158,7 @@ type detachedToolScopeContext struct{ context.Context }
 // Value 屏蔽父工具的回执记录器、重放标记与展示槽绑定，避免子 Run / Hook 覆写外层业务工具的 receipt 或展示状态。
 func (c detachedToolScopeContext) Value(key any) any {
 	switch key.(type) {
-	case effectReceiptKey, managedRebaseKey, writeConflictKey, progressCallKey, nestedProgressKey, fullAccessCallKey, noApprovalPromptsKey:
+	case effectReceiptKey, writeConflictKey, progressCallKey, nestedProgressKey, fullAccessCallKey, noApprovalPromptsKey:
 		return nil
 	}
 	return c.Context.Value(key)
@@ -170,16 +169,10 @@ func DetachToolInvocationScope(ctx context.Context) context.Context {
 	return detachedToolScopeContext{Context: ctx}
 }
 
-// WriteConflict reports that the operation journal admitted a conflicted target only
-// so the tool can prove a no-op or reject before any external effect.
+// WriteConflict 标记本次全量写入是在目标已有未决冲突的前提下被准入：
+// 工具必须证明内容一致（no-op）或在写前拒绝，不能直接覆盖外部改动。
 func WriteConflict(ctx context.Context) bool {
 	return ctx.Value(writeConflictKey{}) == true
-}
-
-// ManagedRebase reports that the operation journal admitted a safe oldText rebase
-// after a prior write conflict. The file tool must not reuse the stale WriteHistory baseline.
-func ManagedRebase(ctx context.Context) bool {
-	return ctx.Value(managedRebaseKey{}) == true
 }
 
 // WriteRetryVersion 仅由本轮已登记的冲突重试携带用户核对过的版本。
@@ -371,7 +364,7 @@ func invokeRecordedEffect(ctx context.Context, rc *RunContext, entry Entry, key,
 			if entry.Name == "document_render" {
 				return "[工具调用已拒绝] 目标文件存在未解决的写冲突，请先读取当前版本并完成原 file_write 冲突恢复或接受失败，再重新生成。", false, nil
 			}
-			return "[工具调用已拒绝] 目标文件在本轮写入后已变化，本次写入未执行。请先读取当前版本；若可局部修改，使用 oldText 提交新的局部替换，成功回执会自动结算原冲突。全文件覆盖或追加需用户明确授权，或跳过该文件继续其他工作。", false, nil
+			return "[工具调用已拒绝] 目标文件存在未解决的写冲突（可能已有待用户授权消费的重试项，或目标路径版本未核验），本次写入未执行且未修改目标。请查看任务中的写冲突项：若已有用户授权的重试，须按授权的原操作发起以消费授权；否则先读取目标文件核对当前内容，或跳过该目标继续其他不受影响的工作。", false, nil
 		case errors.Is(err, storage.ErrTaskRetryInvalid):
 			return "[工具调用未执行] 写冲突重试前提已变化（目标文件版本、路径、键或工作区已不同），本次未执行。请重新读取目标文件当前内容，基于最新版本重新提交修改。", false, nil
 		case errors.Is(err, storage.ErrTaskNeedsReview):
@@ -398,9 +391,6 @@ func invokeRecordedEffect(ctx context.Context, rc *RunContext, entry Entry, key,
 		callErr = err
 	} else {
 		callCtx := context.WithValue(ctx, effectReceiptKey{}, &receipt)
-		if operation.AutomaticRebase {
-			callCtx = context.WithValue(callCtx, managedRebaseKey{}, true)
-		}
 		if operation.WriteConflict {
 			callCtx = context.WithValue(callCtx, writeConflictKey{}, true)
 		}
@@ -482,7 +472,7 @@ func invokeRecordedEffect(ctx context.Context, rc *RunContext, entry Entry, key,
 			return incompletePreStartReceiptNotice(out, "拒绝"), true, nil
 		}
 		if errors.Is(callErr, gitdiff.ErrWriteConflict) {
-			return fmt.Sprintf("[工具调用已拒绝] %s: %v。本次写入未启动，未修改目标。请读取当前版本后用 oldText 重新提交局部修改；成功回执会自动结算原冲突。全文件覆盖或追加需用户明确授权，或跳过该文件并在最终说明中列出。", entry.Name, callErr), true, nil
+			return fmt.Sprintf("[工具调用已拒绝] %s: %v。本次写入未启动，未修改目标。请读取当前版本后用 oldText 提交局部修改（将基于当前文本唯一匹配执行并保留外部改动，成功后自动结算同路径冲突）。不要用旧内容全量覆盖或追加；确需全量覆盖须用户明确授权，或跳过该文件并在最终说明中列出。", entry.Name, callErr), true, nil
 		}
 		return out, true, &OperationRejection{OperationID: operation.ID, ResultRevision: revision, Err: callErr}
 	}

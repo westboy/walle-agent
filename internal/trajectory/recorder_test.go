@@ -201,3 +201,21 @@ func TestTrajectoryPurge(t *testing.T) {
 		t.Fatal("old event should be purged")
 	}
 }
+
+// TestRecorderOmitsRunFileChanged 验证文件展示事件不进入诊断轨迹。
+func TestRecorderOmitsRunFileChanged(t *testing.T) {
+	rec, trajRepo, _ := newTestRecorder(t, true)
+	bus := eventbus.New(64)
+	rec.Start(bus)
+	bus.Publish("chat:event", events.StreamEvent{
+		RunID: "run-file-change", Seq: 1, Type: events.EventRunFileChanged,
+		Payload: events.RunFileChangedPayload{Path: "src/a.go", Source: "file_write", State: "modified", Recorded: true},
+	})
+	if err := rec.Stop(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	list, err := trajRepo.ListByRun(t.Context(), "run-file-change")
+	if err != nil || len(list) != 0 {
+		t.Fatalf("file change event must not be recorded: %+v, %v", list, err)
+	}
+}

@@ -1,6 +1,7 @@
 package workitem
 
 import (
+	"strings"
 	"testing"
 
 	"walle-agent/internal/storage"
@@ -15,9 +16,12 @@ func TestTaskTerminalExhaustiveCompletionWhitelist(t *testing.T) {
 	}
 	hardBlocks := []storage.RunFailureCode{
 		storage.RunFailureInternal, storage.RunFailureOperationEvidence,
+		storage.RunFailureOperationEvidenceNotStarted, storage.RunFailureOperationEvidenceUnconfirmed,
 		storage.RunFailureUsagePersistence, storage.RunFailureToolBatchFailed,
 		storage.RunFailureProviderAuth, storage.RunFailureProviderQuota,
 		storage.RunFailureInvalidRequest, storage.RunFailureModelNotFound,
+		storage.RunFailureModelRouteChanged, storage.RunFailureProviderTLS,
+		storage.RunFailurePlanReadOnly, storage.RunFailureContextLoadFailed, storage.RunFailureRunPrepareFailed,
 	}
 	base := func(code storage.RunFailureCode, status string) storage.TaskTerminalFacts {
 		return storage.TaskTerminalFacts{
@@ -279,6 +283,9 @@ func TestDecideTaskOperationMatrix(t *testing.T) {
 		{name: "普通失败不能人工重试", from: storage.TaskOperationFailed, to: storage.TaskOperationRetryAuthorized, resolution: true},
 		{name: "等待中不能直接重试", from: storage.TaskOperationPending, to: storage.TaskOperationRetryAuthorized, resolution: true},
 		{name: "写冲突接受失败", from: storage.TaskOperationFailed, to: storage.TaskOperationAcceptedFailure, resolution: true, notStarted: true, conflict: "v1", want: storage.TaskOperationDecision{Allowed: true, AcceptFailure: true}},
+		{name: "unverified冲突允许接受失败", from: storage.TaskOperationFailed, to: storage.TaskOperationAcceptedFailure, resolution: true, notStarted: true, conflict: "unverified", want: storage.TaskOperationDecision{Allowed: true, AcceptFailure: true}},
+		{name: "unverified冲突禁止重试授权", from: storage.TaskOperationFailed, to: storage.TaskOperationRetryAuthorized, resolution: true, notStarted: true, conflict: "unverified"},
+		{name: "unverified冲突禁止替代", from: storage.TaskOperationFailed, to: storage.TaskOperationSuperseded, resolution: true, notStarted: true, conflict: "unverified"},
 		{name: "普通失败不能用户接受", from: storage.TaskOperationFailed, to: storage.TaskOperationAcceptedFailure, resolution: true},
 		{name: "用户不能裁决技术替代", from: storage.TaskOperationFailed, to: storage.TaskOperationSuperseded, resolution: true},
 		{name: "已接受失败不能重复结算", from: storage.TaskOperationFailed, to: storage.TaskOperationSuperseded, resolution: true, accepted: true},
@@ -302,5 +309,35 @@ func TestDecideTaskOperationMatrix(t *testing.T) {
 				t.Fatalf("DecideTaskOperation() = %+v, want %+v", got, tt.want)
 			}
 		})
+	}
+}
+
+// 卡片上给出的每个用户决定都必须真实可落库（DecideTaskOperation 放行），杜绝“假按钮死锁”。
+func TestOperationResolutionsAreAlwaysExecutableByDecideTaskOperation(t *testing.T) {
+	operations := []storage.TaskOperation{
+		{ToolName: "file_write", Status: storage.TaskOperationFailed, NotStarted: true, ConflictVersion: ""},
+		{ToolName: "file_write", Status: storage.TaskOperationFailed, NotStarted: true, ConflictVersion: strings.Repeat("ab", 32)},
+		{ToolName: "file_write", Status: storage.TaskOperationFailed, NotStarted: true, ConflictVersion: "missing"},
+		{ToolName: "file_write", Status: storage.TaskOperationFailed, NotStarted: true, ConflictVersion: "unverified"},
+		{ToolName: "shell_exec", Status: storage.TaskOperationUnknown, ReviewRequired: true},
+		{ToolName: "file_write", Status: storage.TaskOperationVerifiedNotApplied, ReviewRequired: true},
+	}
+	for _, op := range operations {
+		actions := OperationResolutions(op)
+		if op.Status == storage.TaskOperationFailed && op.ConflictVersion == "" && len(actions) != 0 {
+			t.Fatalf("ordinary write rejection must not offer per-row conflict buttons: %v", actions)
+		}
+		for _, action := range actions {
+			transition := storage.TaskOperationTransition{
+				From: op.Status, To: storage.TaskOperationStatus(action), UserResolution: true,
+				AcceptedFailure: op.AcceptedFailure, Superseded: op.Superseded,
+				NotStarted: op.NotStarted, ConflictVersion: op.ConflictVersion,
+				ReviewRequired: op.ReviewRequired, ToolName: op.ToolName,
+			}
+			decision := DecideTaskOperation(transition)
+			if !decision.Allowed {
+				t.Fatalf("offered resolution %q rejected by DecideTaskOperation for op %+v", action, op)
+			}
+		}
 	}
 }

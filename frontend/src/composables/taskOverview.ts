@@ -119,6 +119,43 @@ export function taskOverviewSubagents(
   })
 }
 
+export function subagentStatusLabel(status: string): string {
+  if (status === 'done') return '已完成'
+  if (status === 'failed') return '未完成'
+  return '运行中'
+}
+
+/** 清理历史持久事件中可能残留的 worktree diff/UUID 头与面向模型的重放指令，供 UI 展示。 */
+export function cleanSubagentDisplaySummary(text: string): string {
+  let value = (text ?? '').trim()
+  if (value.startsWith('【Worktree')) {
+    value = value.replace(/^【Worktree[^\r\n]*】ID:[^\r\n]*(?:\r?\n)?/, '')
+    const separator = value.indexOf('\n\n')
+    if (separator >= 0) value = value.slice(separator + 2)
+    else if (value.trimStart().startsWith('diff --git') || value.trimStart().startsWith('--- ')) value = ''
+  }
+
+  const marker = '[子任务未正常完成：'
+  const start = value.indexOf(marker)
+  if (start >= 0) {
+    const rest = value.slice(start + marker.length)
+    const boundary = rest.search(/[；\]\r\n]/)
+    const reason = (boundary >= 0 ? rest.slice(0, boundary) : rest).trim()
+    const close = value.indexOf(']', start)
+    const tail = close >= 0 ? value.slice(close + 1) : ''
+    const body = `${value.slice(0, start)}${tail}`.trim()
+    const reasonLine = reason && reason !== '子任务未正常完成' ? `子任务未完成：${reason}` : '子任务未完成。'
+    value = body ? `${body}\n\n${reasonLine}` : reasonLine
+  }
+
+  value = value.replace(/^[ \t]*【Worktree[^\r\n]*】ID:[^\r\n]*$/gm, '').trim()
+  return value || '子任务执行详情可查看执行记录。'
+}
+
+function subagentStatusFromEvent(status: unknown): SubagentState['status'] {
+  return status === 'failed' || status === 'cancelled' || status === 'error' ? 'failed' : 'done'
+}
+
 // 历史会话没有实时 subagents 缓存时，从已提交的父 Run 事件恢复同一列表。
 export function taskOverviewSubagentsFromEvents(events: RunEventDTO[]): SubagentState[] {
   const children = new Map<string, SubagentState>()
@@ -135,8 +172,8 @@ export function taskOverviewSubagentsFromEvents(events: RunEventDTO[]): Subagent
     } else if (event.type === 'subagent_end' && payload?.childRunId) {
       const child = children.get(payload.childRunId)
       if (!child) continue
-      child.status = 'done'
-      child.summary = payload.summary
+      child.status = subagentStatusFromEvent(payload.status)
+      child.summary = payload.summary == null ? undefined : cleanSubagentDisplaySummary(String(payload.summary))
     }
   }
   return [...children.values()]
@@ -151,15 +188,12 @@ export function subagentMessageProjection(messages: MessageDTO[], runId: string)
   const assistants = messages.filter((message) => message.role === 'assistant' && message.runId === runId)
   let output = ''
   let thinking = ''
-  let selected: MessageDTO | undefined
   for (const message of assistants) {
     const text = message.parts.filter((part) => part.type === 'text').map((part) => part.content).join('')
     const thought = message.parts.filter((part) => part.type === 'thinking').map((part) => part.content).join('')
     if (thought) thinking += thought
-    if (text.trim()) {
-      selected = message
-      output = text
-    }
+    if (text.trim()) output = text
   }
-  return { message: selected, output, thinking }
+  // 状态取子 Run 最后一条 assistant 消息，避免早期正文掩盖后续 error 终态。
+  return { message: assistants.at(-1), output, thinking }
 }
