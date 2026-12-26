@@ -745,14 +745,15 @@ func (a *App) RunWithContext(ctx context.Context) (err error) {
 	primaryScreen := app.Screen.GetPrimary()
 	width, height := initialWindowSize(primaryScreen)
 	options := application.WebviewWindowOptions{
-		Title:            "walle",
-		Width:            width,
-		Height:           height,
-		MinWidth:         minimumWindowWidth,
-		MinHeight:        minimumWindowHeight,
-		BackgroundColour: application.NewRGB(22, 22, 23),
-		Screen:           primaryScreen,
-		URL:              "/",
+		Title:                      "walle",
+		Width:                      width,
+		Height:                     height,
+		MinWidth:                   minimumWindowWidth,
+		MinHeight:                  minimumWindowHeight,
+		BackgroundColour:           application.NewRGB(22, 22, 23),
+		Screen:                     primaryScreen,
+		URL:                        "/",
+		DefaultContextMenuDisabled: true,
 	}
 	if runtime.GOOS == "darwin" {
 		options.Mac.TitleBar = application.MacTitleBarHidden
