@@ -158,6 +158,9 @@ func (r *RunResultRepo) UndoFiles(ctx context.Context, run *Run, paths []string,
 	files := make([]FileUndo, 0, len(paths))
 	cutoff := time.Now().UTC().Add(-snapshotRetention)
 	for _, path := range paths {
+		if IsTaskInternalArtifactPath(path) {
+			return ErrUndoUnavailable
+		}
 		item := FileUndo{Path: path}
 		var hash string
 		err := tx.QueryRowContext(ctx, `UPDATE run_files SET undo_state='undone'

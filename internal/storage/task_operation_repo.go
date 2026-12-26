@@ -94,6 +94,9 @@ func LatestTaskWrites(ops []TaskOperation) map[string]TaskOperation {
 		if runtime.GOOS == "windows" {
 			path = strings.ToLower(path)
 		}
+		if IsTaskInternalArtifactPath(path) {
+			continue
+		}
 		op.TargetPath = path
 		if old, ok := latest[path]; !ok || old.ResultRevision < op.ResultRevision {
 			latest[path] = op

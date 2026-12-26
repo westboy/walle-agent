@@ -67,6 +67,8 @@ type RunContext struct {
 	ObserveTaskFileWrite func(string)
 	// ObserveToolCall 记录已执行工具的安全计数和项目地图输出估算，不保存参数或路径。
 	ObserveToolCall func(name, output string, err error)
+	// completion 是当前 Run 的完成封口门控，只保存在内存，由 WithRunContext 初始化。
+	completion *completionGate
 }
 
 // RunVerification 只携带本实施 Run 已获确认的验证身份和命令。
@@ -83,6 +85,9 @@ type runContextKey struct{}
 func WithRunContext(ctx context.Context, rc *RunContext) context.Context {
 	if rc != nil && rc.Writes == nil {
 		rc.Writes = &gitdiff.WriteHistory{}
+	}
+	if rc != nil && rc.completion == nil {
+		rc.completion = &completionGate{}
 	}
 	return context.WithValue(ctx, runContextKey{}, rc)
 }
@@ -202,16 +207,28 @@ func (g *GuardedTool) validate(ctx context.Context) error {
 // ExecuteGuarded 执行链：PreToolHook → 审批 → 原工具。
 // GuardedTool 与 PTC 桥共用此逻辑（单一事实来源）。
 func ExecuteGuarded(ctx context.Context, e Entry, argsJSON string, preHook PreToolHook) (string, error) {
-	out, _, resultErr, progressErr := executeGuarded(ctx, e, argsJSON, preHook, nil, nil)
+	out, _, resultErr, releaseEffect, progressErr := executeGuardedWithRelease(ctx, e, argsJSON, preHook, nil, nil)
+	if releaseEffect != nil {
+		defer releaseEffect()
+	}
 	return out, mergeToolProgressError(resultErr, progressErr)
 }
 
 func executeGuarded(ctx context.Context, e Entry, argsJSON string, preHook PreToolHook, validate func(context.Context) error, registry *Registry) (output string, executed bool, resultErr error, progressErr error) {
-	out, executed, resultErr := executeGuardedBusiness(ctx, e, argsJSON, preHook, validate, registry, &progressErr)
+	out, executed, resultErr, releaseEffect, progressErr := executeGuardedWithRelease(ctx, e, argsJSON, preHook, validate, registry)
+	if releaseEffect != nil {
+		defer releaseEffect()
+	}
 	return out, executed, resultErr, progressErr
 }
 
-func executeGuardedBusiness(ctx context.Context, e Entry, argsJSON string, preHook PreToolHook, validate func(context.Context) error, registry *Registry, progressErr *error) (output string, executed bool, resultErr error) {
+func executeGuardedWithRelease(ctx context.Context, e Entry, argsJSON string, preHook PreToolHook, validate func(context.Context) error, registry *Registry) (output string, executed bool, resultErr error, releaseEffect func(), progressErr error) {
+	var release func()
+	out, executed, resultErr := executeGuardedBusiness(ctx, e, argsJSON, preHook, validate, registry, &progressErr, &release)
+	return out, executed, resultErr, release, progressErr
+}
+
+func executeGuardedBusiness(ctx context.Context, e Entry, argsJSON string, preHook PreToolHook, validate func(context.Context) error, registry *Registry, progressErr *error, releaseHolder *func()) (output string, executed bool, resultErr error) {
 	if err := ctx.Err(); err != nil {
 		return "", false, err
 	}
@@ -245,6 +262,14 @@ func executeGuardedBusiness(ctx context.Context, e Entry, argsJSON string, preHo
 	if !json.Valid([]byte(argsJSON)) {
 		progress.block(storage.ProgressReasonNotStarted)
 		return "[工具调用未执行] 参数 JSON 格式无效，本次工具未执行，也未产生任何副作用。请检查参数引号、转义与括号配对后重新发起合法 JSON 调用。", false, nil
+	}
+	if !completionReadOnlyTool(e) {
+		release, err := rc.admitEffect()
+		if err != nil {
+			progress.block("blocked")
+			return fmt.Sprintf("[工具调用已拒绝] %v", err), false, nil
+		}
+		*releaseHolder = release
 	}
 	if rc.FullAccess != nil && !rc.FullAccess.matches(rc) {
 		return reject(errFullAccessScope)
@@ -299,7 +324,7 @@ func executeGuardedBusiness(ctx context.Context, e Entry, argsJSON string, preHo
 		}
 	}
 
-	if preHook != nil {
+	if preHook != nil && !rc.completionBlocksEffects() {
 		if err := preHook(ctx, e.Name, json.RawMessage(argsJSON)); err != nil {
 			if fatalToolErrorForContext(ctx, err) {
 				progress.block(storage.ProgressReasonRunFailed)
@@ -374,7 +399,10 @@ func (g *GuardedTool) InvokableRun(ctx context.Context, argumentsInJSON string, 
 		return "[工具调用已拒绝] 完全访问不允许运行 Hook", nil
 	}
 	started := time.Now()
-	out, executed, err, progressErr := executeGuarded(ctx, g.Entry, argumentsInJSON, g.preHook, g.validate, g.registry)
+	out, executed, err, releaseEffect, progressErr := executeGuardedWithRelease(ctx, g.Entry, argumentsInJSON, g.preHook, g.validate, g.registry)
+	if releaseEffect != nil {
+		defer releaseEffect()
+	}
 	businessErr := err
 	if executed && rc != nil && rc.ObserveToolCall != nil {
 		rc.ObserveToolCall(g.Name, out, businessErr)
@@ -386,7 +414,7 @@ func (g *GuardedTool) InvokableRun(ctx context.Context, argumentsInJSON string, 
 		}
 	}
 	notice := ""
-	if executed && g.postHook != nil && ctx.Err() == nil && !errors.Is(businessErr, ErrToolRejected) && !errors.Is(businessErr, ErrToolNotStarted) && !errors.Is(businessErr, ErrOperationOutcome) && !errors.Is(businessErr, ErrOperationEvidence) && !errors.Is(businessErr, ErrWorkspaceIdentity) && g.validate(ctx) == nil {
+	if executed && g.postHook != nil && !rc.completionBlocksEffects() && ctx.Err() == nil && !errors.Is(businessErr, ErrToolRejected) && !errors.Is(businessErr, ErrToolNotStarted) && !errors.Is(businessErr, ErrOperationOutcome) && !errors.Is(businessErr, ErrOperationEvidence) && !errors.Is(businessErr, ErrWorkspaceIdentity) && g.validate(ctx) == nil {
 		if hookErr := g.postHook(ctx, g.Name, json.RawMessage(argumentsInJSON), out, businessErr); hookErr != nil {
 			switch {
 			case errors.Is(hookErr, errToolResultNotice):

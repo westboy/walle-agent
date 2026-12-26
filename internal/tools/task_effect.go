@@ -298,6 +298,13 @@ func invokeJournaledTool(ctx context.Context, rc *RunContext, entry Entry, args 
 // ExecuteRecordedHook preserves hook order and records its external boundary before entering the script chain.
 func ExecuteRecordedHook(ctx context.Context, event, toolName, input, hookSignature string, invoke func(context.Context) error) error {
 	rc, _ := RunContextFrom(ctx)
+	if rc != nil {
+		release, err := rc.admitEffect()
+		if err != nil {
+			return err
+		}
+		defer release()
+	}
 	if rc == nil || rc.OperationJournal == nil {
 		// 无账本时也使用独立回执槽，绝不复用外层业务工具的 effectReceipt。
 		hookReceipt := &effectReceipt{status: storage.TaskOperationUnknown}

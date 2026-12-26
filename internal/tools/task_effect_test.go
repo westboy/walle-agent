@@ -23,6 +23,8 @@ import (
 
 type effectTestJournal struct {
 	beginErr, finishErr error
+	finishErrors        []error
+	finishCalls         int
 	nilOperation        bool
 	steps               []string
 	input               storage.TaskOperationInput
@@ -40,7 +42,13 @@ func (j *effectTestJournal) BeginOperation(_ context.Context, input storage.Task
 
 func (j *effectTestJournal) FinishOperation(_ context.Context, input storage.FinishTaskOperationInput) error {
 	j.steps = append(j.steps, "finish")
+	j.finishCalls++
 	j.result = input
+	if len(j.finishErrors) > 0 {
+		err := j.finishErrors[0]
+		j.finishErrors = j.finishErrors[1:]
+		return err
+	}
 	return j.finishErr
 }
 

@@ -376,6 +376,14 @@ func (s *RunResultService) getRunOutputs(ctx context.Context, run *storage.Run, 
 	if err != nil {
 		return nil, err
 	}
+	visibleFiles := files[:0]
+	for _, file := range files {
+		if storage.IsTaskInternalArtifactPath(file.RelativePath) {
+			continue
+		}
+		visibleFiles = append(visibleFiles, file)
+	}
+	files = visibleFiles
 	artifacts, err := s.resultRepo.ListArtifacts(ctx, run.ID)
 	if err != nil {
 		return nil, err

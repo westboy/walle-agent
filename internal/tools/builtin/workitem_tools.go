@@ -180,7 +180,14 @@ func NewTaskComplete(mgr *workitem.Manager) (tool.InvokableTool, error) {
 				Summary: in.Summary, Evidence: in.Evidence, SupersededOperationIDs: in.SupersededOperationIDs,
 				CorrectedOperations: corrections, AcceptedFailureOperationIDs: in.AcceptedFailureOperationIDs, RequestID: requestID,
 			}
-			if rc, ok := tools.RunContextFrom(ctx); ok && rc != nil && rc.VerifyTaskCompletion != nil {
+			rc, _ := tools.RunContextFrom(ctx)
+			finishCompletion, err := rc.ReserveTaskCompletion()
+			if err != nil {
+				return taskToolFailure(ctx, fmt.Sprintf("任务完成失败：%v", err))
+			}
+			committed := false
+			defer func() { finishCompletion(committed) }()
+			if rc.VerifyTaskCompletion != nil {
 				if err := rc.VerifyTaskCompletion(ctx, conversationID, runID, &input); err != nil {
 					return taskToolFailure(ctx, fmt.Sprintf("任务完成失败：%v", err))
 				}
@@ -189,6 +196,7 @@ func NewTaskComplete(mgr *workitem.Manager) (tool.InvokableTool, error) {
 			if err != nil {
 				return taskToolFailure(ctx, fmt.Sprintf("任务完成失败：%v", err))
 			}
+			committed = true
 			return taskToolJSON(map[string]any{"completion": map[string]string{
 				"id": completion.ID, "summary": completion.Summary, "evidence": completion.Evidence,
 			}}), nil
