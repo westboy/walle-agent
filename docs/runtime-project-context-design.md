@@ -1,12 +1,12 @@
 # 运行环境与项目上下文地图设计
 
-> 状态：设计提案 · 2026-12-26
+> 状态：Phase 1/2/3/4A 已实施 · 2026-12-26
 >
-> 基线：`main` 分支 `3914abf`
+> 基线：`main` 分支 `030ce5b`
 >
 > 目标：用可核验、有预算、按需加载的上下文，减少模型探索目录和猜测环境的成本，同时不把完整仓库索引常驻系统提示。
 >
-> 关联设计：[项目工具链识别与命令前置校验](project-toolchain-design.md)、[工程契约 §4.2](../.rule/engineering-contract.md)、[工程契约 §5.6](../.rule/engineering-contract.md)、[工程契约 §6](../.rule/engineering-contract.md)
+> 关联设计：[项目工具链识别与命令前置校验](project-toolchain-design.md)、[工程契约 §5.10](../.rule/engineering-contract.md)、[工程契约 §5.6](../.rule/engineering-contract.md)、[工程契约 §6](../.rule/engineering-contract.md)
 
 ## 1. 背景与问题
 
@@ -53,6 +53,7 @@ walle 已经具备较好的项目执行上下文基础：
 - 不在首期支持跨工作区聚合索引。
 - 不默认自动改写项目内文档，也不把生成地图当作权威源码。
 - 不把宿主绝对路径、用户目录、密钥或原始错误写入提示。
+- Phase 4A 不检测编辑器/GUI 程序，不提供“在编辑器中打开”，不自动安装或启动任何工具。
 
 ## 4. 现状与复用边界
 
@@ -80,6 +81,8 @@ walle 已经具备较好的项目执行上下文基础：
 - 扫描截断标记。
 
 项目地图应复用这些边界常量、忽略目录和路径规范化能力，不再实现一套并行扫描器。
+
+项目标记只能说明“项目声明使用某工具链”，不能证明对应 CLI 已安装。Phase 4A 新增独立的 `internal/hostprobe`，通过 `exec.LookPath` 和固定版本命令确认宿主机能力；该探针不扫描工作区，也不属于 `project_map`。
 
 ### 4.3 当前目录与搜索工具
 
@@ -121,6 +124,7 @@ walle 已经具备较好的项目执行上下文基础：
 ```text
 ## 运行环境
 walle dev (commit b633145) · windows/amd64 · go1.26
+host: git✓ go✓ node✓ python✓ pnpm✗
 当前日期：2026-12-26
 工作区：已绑定；权限：需批准；执行模式：普通会话
 进度格式：ordered/v2
@@ -131,6 +135,7 @@ walle dev (commit b633145) · windows/amd64 · go1.26
 - 只注入稳定、可核验、能改变模型行为的事实。
 - 不注入完整工具列表，工具定义已经由 ADK 提供。
 - 不注入会话标题、用户姓名、项目绝对路径或模型密钥。
+- 宿主机工具只注入紧凑状态摘要；完整版本、分类和探测时间通过 ConfigService API 查询，不进入常驻提示。
 - `dev` 版本没有区分度时保留 `dev`，但必须同时给出可用的构建提交号。
 - 运行环境不可用时省略对应字段，不阻塞 Run。
 
@@ -146,6 +151,7 @@ git: main@b633145 (dirty: 3)
 projects:
 - . : go；go build ./... / go vet ./... / go test ./...
 - frontend : node；pnpm；脚本 build / dev / test
+  - 注意：未找到 pnpm 可执行文件；不要声称可以运行该包管理器命令。
 key paths: AGENTS.md, .rule/, docs/, frontend/src/, internal/
 map freshness: 2026-12-26T12:20:00+08:00；扫描未截断
 ```
@@ -196,11 +202,11 @@ type RuntimeInfo struct {
 
 来源优先级：
 
-1. 构建时通过 `-ldflags` 注入的版本、提交号和构建时间；
-2. 开发运行时使用 `dev` 和当前 Git HEAD；
-3. 无法取得提交号时省略，不伪造。
+1. 构建时由 `scripts/build.sh` 通过 `-ldflags` 注入 `internal/app` 的版本、提交号和构建时间，GUI 与 CLI 共用；
+2. 开发构建使用 `debug.ReadBuildInfo` 的 `Main.Version` 与 `vcs.revision` 回退；
+3. 构建时间仅在 `-ldflags` 提供时展示；无法取得提交号或构建时间时省略，不伪造。
 
-当前 `cmd/walle/main.go` 的 `version` 只服务 CLI，不能直接代表 Wails 桌面构建。实施前需要统一构建版本来源，避免 GUI 和 CLI 显示不同版本。
+实现位于 `internal/app/build_info.go`，由应用装配层转换为 `agent.RuntimeInfo` 注入 Engine。开发构建不在运行时读取用户当前目录的 Git 状态，避免把用户项目提交号误报为 walle 提交号。`cmd/walle` 的 `update` 与 GUI 使用同一构建信息源。
 
 ### 6.2 注入规则
 
@@ -209,7 +215,7 @@ type RuntimeInfo struct {
 - 日期使用运行环境本地时区，格式 `YYYY-MM-DD`。
 - 不注入精确到秒的当前时间，避免无意义的变化。
 - `OmitLocalContext=true` 的内部 Run 不注入本地运行环境。
-- 对比 Run 只注入最小运行事实，不注入项目地图。
+- 对比 Run 当前使用 `OmitLocalContext=true`，因此不注入本地运行环境或项目简报；Phase 1 保持该现状，不引入“对比 Run 最小本地上下文”。
 
 ## 7. 项目简报设计
 
@@ -330,12 +336,12 @@ key entrypoints:
 ### 8.4 工具注册与预设
 
 - 实现位于 `internal/tools/builtin/project_map.go`。
-- 领域扫描与格式化位于 `internal/workspace/project_map.go`。
+- 领域扫描、预算格式化与进程内缓存位于 `internal/workspace/project_map.go` 和 `internal/workspace/project_map_cache.go`。
 - 在 `internal/app/app.go` 的 `registerBuiltinTools` 中注册。
 - `RiskLow`、`EffectNone`，不进入审批。
-- 内置预设中，已包含 `dir_list` 或 `grep` 的预设显式加入 `project_map`。
-- 自定义历史预设不自动修改；用户需要时可在预设编辑界面添加。
-- 计划模式只读工具集合可加入 `project_map`，因为它不执行命令、不读取正文、不改变工作区。
+- 首期只开放主工作区与显式只读附加根；不加入会话级完全访问白名单，完全访问 Run 不暴露该工具，宿主外部路径继续拒绝。
+- 内置预设中，已包含 `dir_list` 或 `grep` 的预设显式加入 `project_map`。当前为 `creator`、`plan`；通配符预设自动获得；`minimal`、`chat` 保持不变。自定义历史预设不自动修改。
+- 计划模式固定只读集合加入 `project_map`；检测到计划观察者时绕过缓存实时扫描，并通过 `ObserveWorkspaceFS` 记录真实目录读取。
 
 ### 8.5 符号链接与 Junction 策略
 
@@ -386,50 +392,49 @@ vendor-link -> external target (not indexed)
 
 ### 9.1 缓存范围
 
-首期使用进程内缓存，不落 SQLite，不跨进程共享。
+首期使用进程内缓存，不落 SQLite，不跨进程共享。Phase 3 的后台探索与项目地图持久化复用同一扫描器和缓存，但只把有界地图事实写入应用数据目录或显式启用的项目 `.walle/context/`，不把完整地图常驻注入提示。
 
-建议参数：
+已实施参数：
 
 - TTL：60 秒；
 - 最大条目：32；
 - 单次扫描超时：2 秒；
 - 单次最大访问条目：4000；
-- 单层最大条目：200；
+- 单层最大返回条目：200（读取 201 项用于判断截断）；
 - 最大输出 token：4000。
 
 ### 9.2 缓存键
 
 ```text
-workspaceIdentity + normalizedPath + depth + includeFiles + followLinks + indexVersion + gitHead
+workspaceIdentity + normalizedPath + displayRoot + depth + includeFiles + followLinks + indexVersion + gitHead + gitRef
 ```
 
-`indexVersion` 是地图格式和忽略规则的版本号，规则变化时递增。
+`indexVersion` 是地图格式和忽略规则的版本号，规则变化时递增。`displayRoot` 区分主工作区相对路径与 `additional://<rootId>` 命名空间；缓存键不保存宿主绝对路径。
 
 ### 9.3 失效条件
 
 - Git HEAD 变化；
 - 工作区身份变化；
-- 根目录或关键目录的目录项变化；
+- 已扫描目录的目录项指纹变化（包含链接目标分类，不保存或展示链接目标路径）；
 - `project_map` 规则或忽略目录变化；
 - 缓存 TTL 到期；
-- 用户显式刷新；
 - 文件写入导致目录结构变化。
 
-普通文件内容修改不改变目录地图，不需要仅因内容编辑而失效。若未来增加符号索引，则必须把内容哈希或文件 mtime/size 纳入失效条件。
+普通文件内容修改不改变目录地图，不需要仅因内容编辑而失效。若未来增加符号索引，则必须把内容哈希或文件 mtime/size 纳入失效条件。计划模式检测到 `WorkspaceObserver` 时完全绕过缓存，避免缓存命中替代真实只读观察。
 
 ### 9.4 新鲜度展示
 
-工具结果和项目简报都必须显示：
+工具结果必须显示：
 
 - 生成时间；
-- Git HEAD；
+- Git HEAD（可得时）；
 - 是否截断；
 - 是否降级；
-- 缓存命中还是实时扫描。
+- 缓存命中、实时扫描或计划观察绕过。
 
-模型指令必须明确：地图只用于定位，修改前仍要读取真实文件。
+项目简报继续显示自身生成时间与扫描状态，但不写入完整地图。模型指令必须明确：地图只用于定位，修改前仍要读取真实文件。
 
-### 9.5 后台探索与项目内持久化（可选）
+### 9.5 后台探索与项目内持久化（Phase 3，实现完成）
 
 项目地图可以由后台任务定期探索并持久化，但不建议把“自动生成的文件”直接放进普通 `docs/` 并长期覆盖。推荐定位为：
 
@@ -455,8 +460,7 @@ workspaceIdentity + normalizedPath + depth + includeFiles + followLinks + indexV
 └─ .walle/
    └─ context/
       ├─ project-map.json
-      ├─ project-map.md
-      └─ project-map.lock
+      └─ project-map.md
 ```
 
 `.walle` 已经被附件机制使用，并且目录扫描工具默认忽略它，可避免地图扫描自身产生递归。
@@ -532,7 +536,7 @@ Markdown 必须带新鲜度和截断标记，不能看起来像手写设计文�
 #### 9.5.5 后台探索触发
 
 - 首次绑定或打开项目；
-- 用户点击“刷新项目地图”；
+- 用户调用“刷新项目地图”服务 API（首期不强制接入完整界面入口）；
 - Git HEAD 或目录结构显著变化；
 - 空闲时检测到过期；
 - 新项目创建后的第一次任务启动前。
@@ -576,19 +580,77 @@ Markdown 必须带新鲜度和截断标记，不能看起来像手写设计文�
 
 #### 9.5.8 提示词消费
 
-后台持久化**不等于常驻注入完整地图**。系统提示仍只注入项目简报：
+后台持久化**不等于常驻注入完整地图**。系统提示仍只注入项目简报，并在预算允许时追加一行安全的地图状态：
 
 ```text
-项目地图：.walle/context/project-map.md（生成于 12:30，main@b633145）
+项目地图：.walle/context/project-map.md（生成于 12:30，fresh）
 ```
 
-模型需要细节时：
+默认写入应用数据目录时只显示“应用数据目录”，不注入宿主绝对路径。模型需要细节时：
 
 - 调用 `project_map` 获取预算内片段；或
-- 使用 `file_read` 读取生成文档；或
+- 在用户显式启用项目内持久化时读取生成文档；或
 - 直接读取真实源码。
 
-地图过期时显示 `stale` 标记，并触发后台刷新。
+地图超过 5 分钟、目录指纹或 Git HEAD 变化时显示 `stale`，并触发后台刷新。
+
+### 9.6 宿主机 CLI 能力探针（Phase 4A）
+
+#### 9.6.1 边界
+
+宿主机能力与项目结构是两类事实：
+
+- `project_map` 回答“工作区里有什么”；
+- `hostprobe` 回答“这台机器能否执行项目所需的 CLI”。
+
+`hostprobe` 不向模型注册新工具，不写入项目地图，不读取文件正文，也不扩大工作区、完全访问或附加根权限。
+
+#### 9.6.2 探测目录
+
+首期只探测低成本、强确定的 CLI：
+
+| 分类 | 工具 |
+|---|---|
+| 核心 | `git`、`go`、`node`、`python`/`python3`/`py`、当前平台 Shell |
+| Node | `pnpm`、`npm`、`yarn`、`bun` |
+| 其他语言 | `cargo`、`rustc`、`java`、`mvn`、`gradle`、`ruby`、`php` |
+| Python 工具 | `pip`/`pip3`、`uv` |
+| 构建与容器 | `make`、`task`、`docker`、`bundle`、`composer` |
+| Shell | `sh`、`bash`、`zsh`、`powershell`、`pwsh`、`cmd` |
+
+编辑器、IDE 和 GUI 程序检测延后到 Phase 4B；本期只返回 CLI 能力。
+
+#### 9.6.3 生命周期与缓存
+
+1. 应用启动后异步探测核心 CLI，不阻塞窗口和 Run；
+2. 打开项目、绑定工作区或 CLI 指定工作区时，按项目标记补探所需工具；
+3. 可用/降级结果缓存 5 分钟，不可用结果缓存 60 秒；
+4. ConfigService 提供手动刷新，刷新绕过缓存；
+5. 应用停机取消探测并等待收尾；取消、超时和失败不改变应用或 Run 终态。
+
+#### 9.6.4 安全执行
+
+- 只使用 `exec.LookPath` 与目录中的固定版本参数；
+- 不通过 Shell，不使用用户输入拼接探测命令；
+- 单个候选命令超时 1.5 秒、合并输出最多 4096 字节、并发最多 4 个；
+- 只保存解析后的版本号，不保存可执行路径、完整 PATH、原始输出或原始错误；
+- 不自动安装工具，不启动编辑器，不扫描磁盘。
+
+#### 9.6.5 状态与消费
+
+状态统一为 `unknown / available / unavailable / degraded`：
+
+- `unknown`：尚未探测或探测被取消；
+- `available`：已定位且版本命令成功；
+- `unavailable`：所有候选均未定位；
+- `degraded`：已定位但版本命令失败或超时。
+
+消费方式：
+
+1. 运行环境简报注入核心工具的紧凑状态，如 `host: git✓ go✓ node✓ pnpm✗`；
+2. 项目简报为所需工具追加不可用/降级提示；
+3. `shell_exec` 在启动前对白名单内已知命令做 `LookPath` 复核，只拒绝确认不可用的工具；
+4. ConfigService 的 `GetHostCapabilities` / `RefreshHostCapabilities` 返回完整安全 DTO，供后续设置页使用。
 
 ## 10. Token 预算与提示优先级
 
@@ -632,7 +694,7 @@ Markdown 必须带新鲜度和截断标记，不能看起来像手写设计文�
 1. 只使用工作区相对路径；宿主绝对路径不进入提示和工具结果。
 2. 复用 `tools.OpenFileToolPath`、`os.Root` 和 `ObserveWorkspaceFS`。
 3. 默认不跟随符号链接/Junction；`follow_links=true` 时只跟随解析后仍位于同一已授权工作区内的安全内部链接，外部链接仅标记不索引。
-4. 只读附加工作区保持只读；完全访问仍按现有授权边界处理。
+4. 只读附加工作区保持只读；`project_map` 不加入完全访问白名单，完全访问 Run 不暴露该工具，宿主外部路径拒绝访问。
 5. 地图只读取目录项和文件元数据，不读取文件正文。
 6. 忽略 `.git`、`.env*`、`*.pem`、`*.key`、凭据文件、`node_modules`、`vendor`、`dist`、`bin`、`target`、`.walle`、构建产物和缓存目录。
 7. 不索引未跟踪的疑似密钥、临时探针、PPTX 等二进制杂物。
@@ -649,7 +711,7 @@ Markdown 必须带新鲜度和截断标记，不能看起来像手写设计文�
 | 权限不足 | 跳过该目录并累计失败数，不中止全部扫描 |
 | 路径越界或链接逃逸 | 按现有工具拒绝语义返回，不访问目标 |
 | token 预算过小 | 优先返回目录骨架，标记截断 |
-| 缓存失效检查失败 | 标记 `freshness=unknown`，不伪装为实时 |
+| 缓存失效检查失败 | 按缓存未命中实时扫描；扫描也失败时返回固定错误，不伪装新鲜度 |
 | 工作区未绑定 | 不注入项目简报；工具返回固定说明 |
 | 内部异常 | 记录脱敏诊断，返回固定中文错误，不影响 Run |
 
@@ -657,17 +719,16 @@ Markdown 必须带新鲜度和截断标记，不能看起来像手写设计文�
 
 ### 13.1 指标
 
-建议增加：
+Phase 3 通过追加迁移建立 `project_context_runs`，与 Run 终态原子提交以下无敏感内容指标：
 
 - `project_map.calls`；
 - `project_map.cache_hit` / `cache_miss`；
-- `project_map.scan_duration_ms`；
-- `project_map.entries`；
-- `project_map.truncated`；
-- `project_map.errors`；
-- `project_map.output_tokens`。
+- `project_map.output_tokens`；
+- `dir_list` / `grep` / `file_read` 调用次数；
+- 工具调用总数与模型输出轮次；
+- 实验组与稳定工作区哈希。
 
-不记录具体文件路径和文件内容。
+输入 token、端到端耗时和成功率从已有 Run 用量与终态记录关联汇总。不记录具体文件路径、工具参数、文件内容或原始错误。
 
 ### 13.2 A/B 评估
 
@@ -683,6 +744,14 @@ Markdown 必须带新鲜度和截断标记，不能看起来像手写设计文�
 - 错误读取无关目录的次数。
 
 只有当“工具调用和 token 的减少量”大于“地图本身的 token 成本”时，才扩大默认启用范围。
+
+### 13.3 实验配置
+
+- `project.mapExperiment=off`：缺省值，所有普通聊天本地 Run 记为 `default`，不自动分流。
+- `project.mapExperiment=auto`：按稳定工作区身份哈希均分为 `treatment` 与 `control`。
+- `project.mapExperiment=treatment|control`：强制指定实验组，便于回归验证。
+- 实验只控制 `project_map` 工具；Phase 1 常驻简报保持不变。
+- `OmitLocalContext=true` 的对比 Run 不注入本地上下文，也不写入实验指标。
 
 ## 14. 测试设计
 
@@ -704,8 +773,8 @@ Markdown 必须带新鲜度和截断标记，不能看起来像手写设计文�
 - 默认参数和边界参数；
 - 工作区相对路径；
 - 只读附加工作区；
-- 完全访问边界；
-- 计划模式可用；
+- 完全访问边界（不暴露、不授权、拒绝宿主外部路径）；
+- 计划模式可用且缓存命中不能替代真实目录观察；
 - 取消和超时；
 - 缓存命中与失效；
 - 输出不包含绝对路径、文件正文和秘密标记。
@@ -731,47 +800,85 @@ Markdown 必须带新鲜度和截断标记，不能看起来像手写设计文�
 
 ## 15. 分阶段实施
 
-### Phase 1：运行环境与项目简报
+### Phase 1：运行环境与项目简报（已实施）
 
 - 统一构建版本、提交号和平台信息来源；
-- 扩展 `ProjectProfile` / `ProjectDetection`，加入 Git 和关键路径事实；
+- 扩展 `ProjectDetection`，加入 Git、顶层目录和关键路径事实；
 - 合并现有 `FormatProjectContext`，注入常驻项目简报；
-- 加入预算、截断和降级测试；
-- 不新增工具调用。
+- 运行环境简报限制为 150 token，项目简报限制为 800 token，超预算按优先级裁剪并标记；
+- 设置项 `project.contextEnhancements` 缺省开启，值 `0` 关闭；
+- 不新增工具调用，不实现 `project_map`、后台探索或项目内持久化。
 
-### Phase 2：按需 `project_map`
+### Phase 2：按需 `project_map`（已实施）
 
-- 在 workspace 包实现地图扫描和格式化；
-- 在 builtin 包实现工具；
-- 加入进程内缓存和失效；
-- 注册内置工具并更新内置预设；
-- 补充只读附加根、完全访问和计划模式测试；
-- 可选启用项目内 `.walle/context/` 持久化，默认仍以应用数据目录为缓存位置。
+- 在 workspace 包实现有界地图扫描、链接分类、token 预算格式化与进程内缓存；
+- 在 builtin 包实现低风险、无副作用工具；
+- 仅开放主工作区与显式只读附加根，不加入完全访问白名单；
+- 注册内置工具；`creator`、`plan` 显式加入，通配符预设自动获得，`minimal`、`chat` 保持不变；
+- 计划模式固定只读集合加入 `project_map`，检测到观察者时绕过缓存并记录真实目录读取；
+- 设置项 `project.contextEnhancements` 同时控制常驻简报与显式地图工具，缺省开启，值 `0` 关闭；
+- 不实现后台探索、项目内持久化、JSON/Markdown 导出或 A/B 自动化。
 
-### Phase 3：后台探索与效果优化
+### Phase 3：后台探索与效果优化（实现完成，效果待实测）
 
-- 增加首次打开、空闲和手动刷新触发；
-- 生成 JSON 与 Markdown 双份结果；
-- 根据 A/B 数据调整默认预算和缓存 TTL；
-- 如仍有大量符号定位成本，再评估轻量符号索引；
+- 首次打开项目后防抖 5 秒触发；应用空闲时每 30 秒检查一次过期地图；提供手动刷新服务 API；
+- 同一工作区同时最多一个探索任务，项目关闭或应用停机取消任务；
+- 生成 JSON 与 Markdown 双份结果，默认写应用数据目录；
+- 设置项 `project.mapPersistToWorkspace=1` 时额外写 `.walle/context/`，不修改 `docs/` 或 `.gitignore`；
+- JSON/Markdown 通过同目录临时文件和原子替换写入，失败保留上一份有效地图；
+- 设置项 `project.mapExperiment` 支持 `off / auto / treatment / control`，缺省 `off`；
+- 通过 `project_context_runs` 持久化无敏感内容的 Run 级指标，并提供汇总查询；
+- 提供 A/B 汇总数据；默认预算和缓存 TTL 待实测后再调整，如仍有大量符号定位成本，再评估轻量符号索引；
 - 不提前引入向量库或语义检索。
 
+### Phase 4A：宿主机 CLI 能力探针（已实施）
+
+- 新增独立 `internal/hostprobe`，使用白名单、`exec.LookPath` 和固定版本命令；
+- 启动后异步探测核心 CLI，项目打开、工作区绑定和 CLI 指定工作区时补探项目所需工具；
+- 可用/降级缓存 5 分钟、不可用缓存 60 秒，手动刷新绕过缓存；
+- 运行环境简报注入紧凑核心工具状态，项目简报标注确认不可用或降级的项目工具；
+- `shell_exec` 对已知不可用工具在启动前拒绝，未知命令、内建命令和包装脚本保持既有行为；
+- ConfigService 提供能力查询与手动刷新 API，并生成 Wails 绑定；
+- 不检测编辑器/GUI 程序，不自动安装或启动工具。
+
 ## 16. 验收标准
+
+### 16.1 Phase 1/2 验收
 
 1. 运行环境简报不超过 150 token，项目简报不超过 800 token。
 2. `project_map` 默认不超过 1200 token，硬上限 4000 token。
 3. 地图只包含相对路径和元数据，不包含文件正文、秘密或宿主路径。
 4. Git 不可用、扫描超时、权限不足均能降级，不阻断 Run。
-5. 缓存键包含工作区身份、路径、深度、格式版本和 Git HEAD。
-6. 写入导致目录结构变化后，缓存下次调用失效。
+5. 缓存键包含工作区身份、路径、显示命名空间、深度、格式版本、Git HEAD 与链接策略。
+6. 写入导致目录结构变化后，缓存下次调用失效；普通内容修改不触发目录地图失效。
 7. 内置预设只显式暴露 `project_map`，历史自定义预设不被静默修改。
-8. 计划模式可安全使用 `project_map`，不产生副作用。
-9. 指标可以证明地图调用减少了探索轮次或总 token，而不是单纯增加固定开销。
-10. Go build/vet/test、前端 build/test 和 Windows 原生验收通过。
-11. 项目内持久化默认关闭；启用后只写 `.walle/context/`，不自动修改普通 `docs/` 或 `.gitignore`。
-12. JSON 与 Markdown 原子替换，失败时保留上一份有效地图。
-13. 后台探索取消、超时或失败不影响主 Run，不产生未完成临时文件。
-14. 符号链接/Junction 默认只展示不跟随；可选跟随仅限工作区内安全目标，外部、循环和失效链接不索引且不泄露目标路径。
+8. 计划模式可安全使用 `project_map`，实时扫描并形成真实只读观察，不产生副作用。
+9. `project_map` 不进入完全访问白名单，宿主外部路径被拒绝。
+10. 设置项 `project.contextEnhancements` 缺省开启，值 `0` 同时关闭常驻简报与地图工具。
+11. Go build/vet/test、前端 build/test 和平台打包通过。
+12. 符号链接/Junction 默认只展示不跟随；可选跟随仅限同一已授权根内、非忽略目录、无循环且链接深度不超过 4 的安全目标，外部、循环和失效链接不索引且不泄露目标路径。
+
+### 16.2 Phase 3 验收（实现已完成，效果待实测）
+
+1. 指标采集与汇总能力已落地，可用来判断地图调用是否减少探索轮次或总 token；实际净收益需积累 A/B 数据后确认。
+2. 项目内持久化默认关闭；启用后只写 `.walle/context/`，不自动修改普通 `docs/` 或 `.gitignore`。
+3. JSON 与 Markdown 原子替换，失败时保留上一份有效地图。
+4. 后台探索取消、超时或失败不影响主 Run，不产生未完成临时文件。
+5. 首次打开、空闲检查和手动刷新均可触发探索；同一工作区不并发扫描。
+6. A/B 分流按稳定工作区身份哈希产生，对比 Run 不进入实验。
+
+### 16.3 Phase 4A 验收
+
+1. 启动探测异步执行，不阻塞应用装配、窗口或 Run；停机可取消并收尾。
+2. 只探测固定白名单和固定版本参数，不通过 Shell，不安装或启动工具。
+3. 版本输出有上限，缓存、提示、API 和日志不含宿主路径、完整 PATH 或原始错误。
+4. 可用/降级缓存 5 分钟、不可用缓存 60 秒；手动刷新绕过缓存。
+5. 项目打开、工作区绑定和 CLI 显式工作区会补探对应项目工具。
+6. 运行环境简报仍不超过 150 token，项目简报仍不超过 800 token。
+7. 项目所需 CLI 确认不可用或降级时，项目简报给出固定提示。
+8. `shell_exec` 对已知不可用工具在进程启动前拒绝；未知命令、内建命令和包装脚本不被误拒绝。
+9. ConfigService 能力 API 与 Wails 绑定生成物一致，内部生命周期方法不暴露给前端。
+10. Go build/vet/test、前端 build/test 和平台打包通过。
 
 ## 17. 风险与权衡
 
@@ -783,28 +890,58 @@ Markdown 必须带新鲜度和截断标记，不能看起来像手写设计文�
 | 隐私泄露 | 索引秘密或宿主路径 | 忽略规则、相对路径、正文不读取 |
 | 性能抖动 | 大仓库扫描阻塞工具调用 | 深度/条目限制、超时、缓存 |
 | Git 不可用 | 部分环境没有 Git | 静默省略 Git 段 |
+| 工具探测抖动 | 版本命令启动慢或输出异常 | 固定参数、超时、输出上限、并发限制与降级状态 |
+| 误判工具可用 | 项目声明与宿主能力不一致 | 绑定项目时补探，Shell 执行前快速复核 |
 | 无净收益 | 地图成本高于节省 | A/B 指标达标后再扩大启用 |
 
-## 18. 待确认事项
+## 18. 已确认决策
 
-1. 构建版本、提交号和构建时间是否通过统一 `-ldflags` 注入 GUI 与 CLI。
-2. 项目简报默认预算是否采用 800 token，`project_map` 默认是否采用 1200 token。
-3. dirty 状态默认只显示数量，不显示文件清单。
-4. 内置预设是否在所有包含 `dir_list` 的预设中显式加入 `project_map`。
-5. 是否需要在设置界面提供“项目上下文增强”开关；首期可先用配置项控制，不做完整 UI。
-6. 符号索引是否在 Phase 3 根据实测数据再决定，不在首期实现。
+1. GUI 与 CLI 统一通过 `-ldflags` 注入版本、提交号和构建时间；开发构建回退到 `debug.ReadBuildInfo`，缺少字段时省略。
+2. 预算采用运行环境 150 token、项目简报 800 token、`project_map` 默认 1200 token、最大 4000 token，统一使用 `provider.EstimateTextTokens` 保守估算。
+3. dirty 默认只显示数量；超过输出上限时显示 `N+`，不列文件名。
+4. Phase 2 实施时，`creator`、`plan` 显式加入 `project_map`；通配符预设自动获得；`minimal`、`chat` 保持不变。
+5. 首期使用设置项 `project.contextEnhancements` 控制，缺省开启，不做完整 UI。
+6. 符号索引不在首期实现，Phase 3 根据实测数据再决定。
+7. Phase 1 的 `project_map` 完全不实现；完全访问白名单、计划模式实时扫描和缓存失效在 Phase 2 开始前按工程契约 §5.10 复核。
+8. Phase 2 的 `project_map` 只开放主工作区与显式只读附加根，不加入完全访问白名单；完全访问 Run 不暴露该工具，宿主外部路径继续拒绝。
+9. 计划模式检测到 `WorkspaceObserver` 时绕过进程内缓存，必须通过 `ObserveWorkspaceFS` 记录真实目录读取；缓存命中不能替代基线观察。
+10. `project.contextEnhancements` 同时控制常驻运行环境/项目简报和显式 `project_map` 工具，缺省开启，值 `0` 关闭；读取设置失败按开启降级。
+11. 符号链接/Junction 默认只展示不跟随；可选跟随仅限同一已授权根内、非忽略目录、无循环且链接深度不超过 4 的安全目标，外部、循环和失效链接不索引且不泄露目标路径。
+12. 项目地图默认持久化到应用数据目录；`project.mapPersistToWorkspace=1` 时才额外写入 `.walle/context/`，禁止自动修改 `docs/` 或 `.gitignore`。
+13. 后台探索防抖 5 秒，同一工作区串行，沿用 2 秒扫描上限；项目关闭和应用停机取消任务。
+14. `project.mapExperiment` 缺省 `off`，支持 `auto / treatment / control`；实验只控制 `project_map`，不改变常驻简报。
+15. Run 级效果指标通过 `project_context_runs` 与终态原子提交，不保存路径、参数、内容或原始错误。
+16. Phase 4A 使用独立 `internal/hostprobe`，只探测 CLI；编辑器/GUI 程序检测延后。
+17. 启动时异步探测核心 CLI，打开项目、绑定工作区和 CLI 指定工作区时补探项目所需工具。
+18. 探针使用固定白名单、`exec.LookPath`、固定版本参数、1.5 秒超时、4096 字节输出上限和最多 4 并发；可用/降级缓存 5 分钟，不可用缓存 60 秒。
+19. `shell_exec` 只对白名单内已知命令做执行前检查，只拒绝确认不可用的工具；未知命令、内建命令和包装脚本保持既有行为。
+20. 宿主机能力通过 ConfigService API 提供，常驻提示只保留紧凑状态和项目缺口，不注入完整版本清单或宿主路径。
 
 ## 19. 预计改动文件
 
-- `internal/app/app.go`：注入运行信息、注册 `project_map`。
+- `internal/app/app.go`：注入运行信息、注册 `project_map` 并接入设置开关。
 - `internal/app/build_info.go` 或现有构建信息文件：统一版本来源。
 - `internal/agent/engine.go`：组装运行环境和项目简报。
 - `internal/agent/project_context.go`：接入 Git 与关键路径事实。
 - `internal/workspace/project_profile.go`：扩展项目画像。
-- `internal/workspace/project_map.go`：地图扫描、预算、格式化和缓存接口。
-- `internal/workspace/project_map_store.go`：JSON/Markdown 持久化、原子替换和锁。
+- `internal/workspace/project_map.go`：地图扫描、链接分类、预算与格式化。
+- `internal/workspace/project_map_cache.go`：进程内缓存、目录指纹与失效。
 - `internal/tools/builtin/project_map.go`：工具实现。
-- `internal/app/app.go`：注册工具、后台探索任务和运行信息注入。
+- `internal/workspace/project_map_explorer.go`：后台探索、取消、串行与持久化编排。
+- `internal/workspace/project_map_document.go`：项目地图 JSON/Markdown、新鲜度与实验分组。
+- `internal/storage/project_context_repo.go`、`internal/storage/migrations/0053_project_context_metrics.sql`：Run 级效果指标与汇总。
+- `internal/agent/run_metrics.go`、`internal/agent/run_stream.go`、`internal/tools/guard.go`：无敏感内容的工具与模型轮次计数。
+- `internal/services/project_service.go`：后台生命周期、手动刷新、状态与指标 API。
+- `internal/tools/workspace_observer.go`：支持有界目录读取并保留计划观察。
+- `internal/plan/plan.go`：计划模式固定只读集合。
 - `internal/agent/presets/*.json`：按需显式加入工具。
 - 对应单元、集成、端到端测试。
 - `docs/project-toolchain-design.md`：增加关联设计链接。
+- `internal/hostprobe/`：宿主机 CLI 白名单、版本探测、状态缓存、异步生命周期与执行前检查。
+- `internal/app/app.go`：装配探针并接入 GUI/CLI 启动、工作区补探和停机。
+- `internal/services/config_service.go`：宿主机能力查询与手动刷新 API。
+- `internal/services/project_service.go`：项目打开和工作区绑定时补探。
+- `internal/agent/runtime_context.go`、`internal/agent/project_context.go`：注入紧凑工具摘要与项目能力缺口。
+- `internal/workspace/project_brief.go`、`internal/workspace/shell_command.go`：项目所需工具映射与 Shell 已知命令前置校验。
+- `internal/tools/builtin/shell_exec.go`：接入宿主机执行前检查。
+- 对应单元、集成和端到端测试，以及重新生成的 Wails 绑定。
