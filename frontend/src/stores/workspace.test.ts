@@ -20,6 +20,7 @@ describe('workspace pane state', () => {
 
     expect(store.width).toBeNull()
     expect(store.state.fileTreeWidth).toBe(DEFAULT_FILE_TREE_WIDTH)
+    expect(store.state.fileTreeCollapsed).toBe(true)
     expect(DEFAULT_FILE_TREE_WIDTH).toBe(260)
   })
 
@@ -96,6 +97,35 @@ describe('workspace pane state', () => {
     store.syncConversation('conversation-1', '/workspace')
     store.setFileTreeWidth(10)
     expect(store.state.fileTreeWidth).toBe(MIN_FILE_TREE_WIDTH)
+  })
+
+  it('文件树默认收起，手动展开后连续打开文件保持展开', () => {
+    const store = useWorkspaceStore()
+    store.syncConversation('conversation-1', '/workspace')
+    expect(store.state.fileTreeCollapsed).toBe(true)
+
+    store.setFileTreeCollapsed(false)
+    store.openFile('docs/a.md')
+    store.openFile('docs/b.md')
+    expect(store.state.fileTreeCollapsed).toBe(false)
+
+    store.syncConversation('other', '/workspace')
+    expect(store.state.fileTreeCollapsed).toBe(true)
+    store.syncConversation('conversation-1', '/workspace')
+    expect(store.state.fileTreeCollapsed).toBe(false)
+
+    store.syncConversation('conversation-1', '/other-workspace')
+    expect(store.state.fileTreeCollapsed).toBe(true)
+  })
+
+  it('主动进入文件浏览时展开文件树', () => {
+    const store = useWorkspaceStore()
+    store.syncConversation('conversation-1', '/workspace')
+
+    store.openFileBrowser()
+
+    expect(store.state.fileTreeCollapsed).toBe(false)
+    expect(store.activeTab).toMatchObject({ kind: 'file', path: '', preview: true })
   })
 
   it('按会话隔离并恢复长文本粘贴草稿', () => {

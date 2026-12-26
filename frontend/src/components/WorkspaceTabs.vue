@@ -120,7 +120,7 @@ function tabTitle(tab: WorkspaceTab): string {
 }
 
 function addTab(key: string): void {
-  if (key === 'file') workspaceStore.openFile('')
+  if (key === 'file') workspaceStore.openFileBrowser()
   else if (key === 'diff') workspaceStore.openDiff()
   else if (key === 'artifact') workspaceStore.openArtifact('')
   else if (key === 'context') workspaceStore.openContext()

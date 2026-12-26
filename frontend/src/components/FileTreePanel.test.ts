@@ -16,6 +16,7 @@ const state = vi.hoisted(() => ({
   activeRootId: 'primary', rootsLoading: false, isAdditionalRoot: false, rootError: '',
   selectRoot: vi.fn(), revokeRoot: vi.fn(), addRoot: vi.fn(),
   workspaceWidth: 260, setFileTreeWidth: vi.fn(), addCodeSelection: vi.fn(),
+  fileTreeCollapsed: false, setFileTreeCollapsed: vi.fn(),
 }))
 vi.mock('@/api', () => ({ Browser: {} }))
 vi.mock('naive-ui', async () => {
@@ -34,13 +35,19 @@ vi.mock('@/stores/project', () => ({ useProjectStore: () => ({}) }))
 vi.mock('@/stores/conversation', () => ({ useConversationStore: () => ({ activeId: 'c', conversations: [] }) }))
 vi.mock('@/stores/workspace', async () => {
   const { reactive } = await import('vue')
-  const workspaceState = reactive({ fileTreeWidth: state.workspaceWidth })
+  const workspaceState = reactive({ fileTreeWidth: state.workspaceWidth, fileTreeCollapsed: state.fileTreeCollapsed })
   state.setFileTreeWidth.mockImplementation((value: number) => { workspaceState.fileTreeWidth = value })
+  state.setFileTreeCollapsed.mockImplementation((value: boolean) => { workspaceState.fileTreeCollapsed = value })
   return {
     DEFAULT_FILE_TREE_WIDTH: 260,
     DEFAULT_WORKSPACE_WIDTH: 560,
     MIN_FILE_TREE_WIDTH: 180,
-    useWorkspaceStore: () => ({ state: workspaceState, setFileTreeWidth: state.setFileTreeWidth, addCodeSelectionToComposer: state.addCodeSelection }),
+    useWorkspaceStore: () => ({
+      state: workspaceState,
+      setFileTreeWidth: state.setFileTreeWidth,
+      setFileTreeCollapsed: state.setFileTreeCollapsed,
+      addCodeSelectionToComposer: state.addCodeSelection,
+    }),
   }
 })
 vi.mock('@/composables/useMarkdown', () => ({
@@ -54,6 +61,8 @@ beforeEach(() => {
   state.workspaceWidth = 260
   state.setFileTreeWidth(260)
   state.setFileTreeWidth.mockClear()
+  state.setFileTreeCollapsed(false)
+  state.setFileTreeCollapsed.mockClear()
   state.addCodeSelection.mockClear()
   state.currentAsset = null
   state.currentFile = { path: '', content: '', totalSize: 20, truncated: false }
@@ -157,6 +166,25 @@ describe('工作区文件预览', () => {
 
     expect(browser.classList.contains('is-tree-collapsed')).toBe(true)
     expect(browser.querySelector('.tree-resizer')).toBeNull()
+    expect(state.setFileTreeCollapsed).toHaveBeenLastCalledWith(true)
+  })
+
+  it('文件树折叠状态由工作区状态提供，手动收起会写回', async () => {
+    state.setFileTreeCollapsed(true)
+    const html = await render('notes.txt', 'plain text')
+    expect(html).toContain('is-tree-collapsed')
+    expect(html).toContain('style="display:none;"')
+    expect(html).not.toContain('role="separator"')
+
+    state.setFileTreeCollapsed(false)
+    state.setFileTreeCollapsed.mockClear()
+    const { browser } = await mountBrowser()
+    const toggle = host?.querySelector<HTMLButtonElement>('button[aria-label="收起文件树"]')
+    toggle?.click()
+    await nextTick()
+
+    expect(state.setFileTreeCollapsed).toHaveBeenCalledExactlyOnceWith(true)
+    expect(browser.classList.contains('is-tree-collapsed')).toBe(true)
   })
 
   it('根选择与添加操作保留在文件树工具栏同一行', async () => {

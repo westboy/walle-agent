@@ -25,7 +25,7 @@
         <Icon name="folder" class="state-icon" />
         <strong>工作区</strong>
         <p>从页头的「+」选择要打开的内容。</p>
-        <n-button size="tiny" type="primary" secondary @click="workspaceStore.openFile('')">打开文件</n-button>
+        <n-button size="tiny" type="primary" secondary @click="workspaceStore.openFileBrowser()">打开文件</n-button>
       </div>
     </div>
   </aside>

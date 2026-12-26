@@ -37,6 +37,7 @@ export interface WorkspaceViewState {
   rootKey: string
   width: number | null
   fileTreeWidth: number
+  fileTreeCollapsed: boolean
   maximized: boolean
   open: boolean
   mobilePane: 'chat' | 'workspace'
@@ -125,7 +126,7 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     if (!states.value[key]) {
       states.value[key] = {
         rootKey: activeRootKey.value, width: widthPreferences.value[key] ?? null, fileTreeWidth: DEFAULT_FILE_TREE_WIDTH,
-        maximized: false, open: false, mobilePane: 'chat',
+        fileTreeCollapsed: true, maximized: false, open: false, mobilePane: 'chat',
         tabs: [], activeTabId: null, composerDraft: '', attachments: [], pastedTexts: [], messageScrollTop: null,
       }
     }
@@ -213,6 +214,10 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     if (Number.isFinite(value)) state.value.fileTreeWidth = Math.max(MIN_FILE_TREE_WIDTH, Math.round(value))
   }
 
+  function setFileTreeCollapsed(value: boolean): void {
+    state.value.fileTreeCollapsed = value
+  }
+
   function setMobilePane(value: 'chat' | 'workspace'): void {
     state.value.mobilePane = value
     if (value === 'workspace') state.value.open = true
@@ -258,6 +263,11 @@ export const useWorkspaceStore = defineStore('workspace', () => {
   function openPrimaryFile(path: string): void {
     setSelectedRoot('primary')
     openFile(path)
+  }
+
+  function openFileBrowser(): void {
+    state.value.fileTreeCollapsed = false
+    openFile('')
   }
 
   function openArtifact(artifactId: string, version?: number, title?: string, type?: string): void {
@@ -342,8 +352,8 @@ export const useWorkspaceStore = defineStore('workspace', () => {
   return {
     states, activeConversationId, activeRootKey, selectedRootId, composerFocusRequest, activeConversation, stateKey, state, contextView,
     open, width, tabs, activeTab, mobilePane, reviewTurns,
-    syncConversation, setSelectedRoot, removeRootState, setOpen, toggle, setWidth, resetWidth, setFileTreeWidth, setMobilePane, addTab,
-    openFile, openPrimaryFile, pinTab, openArtifact, openRun, openEvidence, openDiff, openRunDiff, openContext, setActiveTab, closeTab,
+    syncConversation, setSelectedRoot, removeRootState, setOpen, toggle, setWidth, resetWidth, setFileTreeWidth, setFileTreeCollapsed, setMobilePane, addTab,
+    openFile, openPrimaryFile, openFileBrowser, pinTab, openArtifact, openRun, openEvidence, openDiff, openRunDiff, openContext, setActiveTab, closeTab,
     toggleDiffWrap, setComposerDraft, addCodeSelectionToComposer, clearComposerDraft, setMessageScrollTop,
   }
 })

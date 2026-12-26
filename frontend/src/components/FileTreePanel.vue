@@ -260,7 +260,10 @@ watch(() => fileStore.scopeKey, () => {
   linkDialogOpen.value = false
   linkScope.value = null
 })
-const treeCollapsed = ref(false)
+const treeCollapsed = computed({
+  get: () => workspaceStore.state.fileTreeCollapsed,
+  set: (value) => workspaceStore.setFileTreeCollapsed(value),
+})
 const fileBrowserEl = ref<HTMLElement>()
 const fileBrowserWidth = ref(DEFAULT_WORKSPACE_WIDTH)
 const treeResizerWidth = 8
