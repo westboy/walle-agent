@@ -3,35 +3,49 @@
   <div class="composer" :class="{ 'is-disabled': !canSend }" @paste.capture="onPaste"
     @dragover.prevent @drop="receiveFiles($event, addFiles)">
     <PlanStatusCard v-if="planStatus" :status="planStatus" @view="emit('view-plan')" />
-    <div v-if="taskTarget || (showStatus && $slots.status) || planHint || fileHint || goalStarting" class="composer-status">
-      <span v-if="goalStarting" class="plan-hint" role="status">
-        <Icon name="clock" />
-        <span>正在推导完成标准…</span>
-      </span>
-      <div v-if="taskTarget" class="composer-task" role="group" aria-label="任务上下文">
-        <Icon name="clipboard-list" />
-        <span class="task-target-label">{{ taskTargetKindLabel }}</span>
-        <span v-if="taskTargetTitle" class="task-target-name" :title="taskTargetTitle">
-          {{ taskTargetTitle }}
-        </span>
-        <div class="composer-task-actions">
-          <n-button v-if="taskTargetStale" size="tiny" secondary :disabled="taskSubmitting || fullAccessWaiting" @click="handleTargetPrimaryAction">刷新任务</n-button>
-          <n-button size="tiny" quaternary aria-label="取消任务关联" :disabled="taskSubmitting || fullAccessWaiting" @click="continuation.clearTarget">
-            <Icon name="close" />
-          </n-button>
+    <div v-if="hasComposerStatus" class="composer-status">
+      <div class="composer-context-row">
+        <div v-if="taskTarget || (showStatus && $slots.status)" class="composer-context-primary">
+          <div v-if="taskTarget" class="composer-task" role="group" aria-label="任务上下文">
+            <Icon name="clipboard-list" />
+            <span class="task-target-label">{{ taskTargetKindLabel }}</span>
+            <span v-if="taskTargetTitle" class="task-target-name" :title="taskTargetTitle">
+              {{ taskTargetTitle }}
+            </span>
+            <div class="composer-task-actions">
+              <n-button v-if="taskTargetStale" size="tiny" secondary :disabled="taskSubmitting || fullAccessWaiting" @click="handleTargetPrimaryAction">刷新任务</n-button>
+              <n-button size="tiny" quaternary aria-label="取消任务关联" :disabled="taskSubmitting || fullAccessWaiting" @click="continuation.clearTarget">
+                <Icon name="close" />
+              </n-button>
+            </div>
+          </div>
+          <slot v-if="showStatus" name="status" />
         </div>
+        <span v-if="gitBranch" class="composer-git-branch" :title="gitBranchTooltip" :aria-label="`当前 Git 分支：${gitBranch}`">
+          <Icon name="git" />
+          <span class="composer-git-branch-name">{{ gitBranch }}</span>
+        </span>
       </div>
-      <slot v-if="showStatus" name="status" />
-      <span v-if="planHint" class="plan-hint" role="status">
-        <Icon :name="planLocked ? 'clock' : 'edit'" />
-        <span>{{ planHint }}</span>
-      </span>
-      <span v-else-if="fileHint" class="plan-hint file-hint" role="status">
-        <Icon name="alert" /><span>{{ fileHint }}</span>
-        <button v-if="switchForImage" type="button" @click="picker?.show()">切换模型</button>
-        <button v-if="switchForImage" type="button" @click="openSettings('provider')">模型设置</button>
-        <button v-if="fileError" type="button" aria-label="关闭附件提示" @click="fileError = ''">×</button>
-      </span>
+      <div v-if="hasComposerHints" class="composer-hints">
+        <span v-if="gitContext.notice" class="composer-branch-notice" :class="{ 'is-warning': sending || gitContext.notice.whileRunning }" role="status">
+          <Icon :name="sending || gitContext.notice.whileRunning ? 'alert' : 'git'" />
+          <span>{{ gitContext.notice.message }}</span>
+        </span>
+        <span v-if="goalStarting" class="plan-hint" role="status">
+          <Icon name="clock" />
+          <span>正在推导完成标准…</span>
+        </span>
+        <span v-if="planHint" class="plan-hint" role="status">
+          <Icon :name="planLocked ? 'clock' : 'edit'" />
+          <span>{{ planHint }}</span>
+        </span>
+        <span v-else-if="fileHint" class="plan-hint file-hint" role="status">
+          <Icon name="alert" /><span>{{ fileHint }}</span>
+          <button v-if="switchForImage" type="button" @click="picker?.show()">切换模型</button>
+          <button v-if="switchForImage" type="button" @click="openSettings('provider')">模型设置</button>
+          <button v-if="fileError" type="button" aria-label="关闭附件提示" @click="fileError = ''">×</button>
+        </span>
+      </div>
     </div>
     <div class="composer-card">
       <input ref="fileInput" type="file" hidden multiple :accept="acceptAttachments" aria-label="添加附件" @change="chooseFiles" />
@@ -216,13 +230,14 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, useSlots, watch } from 'vue'
 import { ChatService, SkillService, type ConversationTaskDTO, type PlanDTO, type PresetDTO } from '@/api'
 import { acceptAttachments, attachmentIssue, fileBytes, pastedMessageContent, pastedTextStats, receiveFiles, stageFile, type DraftAttachment, type PastedText } from '@/composables/attachments'
 import { useConfigStore } from '@/stores/config'
 import { useConversationStore } from '@/stores/conversation'
 import { useConversationTasksStore, type TaskResumeTarget } from '@/stores/conversationTasks'
 import { useFullAccessStore } from '@/stores/fullAccess'
+import { gitBranchLabel, gitBranchTitle, useGitContextStore } from '@/stores/gitContext'
 import { useWorkspaceStore } from '@/stores/workspace'
 import { approvalModeDescription, approvalModeLabel } from '@/composables/approvalLabels'
 import { useComposerActionMode } from '@/composables/useComposerActionMode'
@@ -257,6 +272,7 @@ const props = defineProps<{
   workspaceBound?: boolean
   showWorkspaceAction?: boolean
 }>()
+const slots = useSlots()
 const emit = defineEmits<{
   (e: 'send', content: string, modelRef: string, presetId: string, reasoningEffort: string, approvalMode: string, attachmentIds?: string[]): void
   (e: 'compare', content: string, modelRefs: string[], presetId: string): void
@@ -275,6 +291,7 @@ const configStore = useConfigStore()
 const conversationStore = useConversationStore()
 const taskStore = useConversationTasksStore()
 const fullAccessStore = useFullAccessStore()
+const gitContext = useGitContextStore()
 const workspaceStore = useWorkspaceStore()
 const { open: openSettings } = useSettingsDialog()
 const text = ref(workspaceStore.state.composerDraft)
@@ -485,7 +502,10 @@ watch([text, modelRef, presetId, effectiveReasoningEffort, taskTarget, attachmen
   taskError.value = ''
   targetNotice.value = ''
 }, { flush: 'sync' })
-onBeforeUnmount(() => { mounted = false })
+onBeforeUnmount(() => {
+  mounted = false
+  gitContext.stopListening()
+})
 
 watch([modelRef, () => props.conversationId], () => {
   reasoningEffort.value = ''
@@ -511,6 +531,23 @@ const fileIssue = computed(() => attachmentIssue(files.value, selectedModel.valu
 const fileHint = computed(() => fileError.value || fileIssue.value)
 const switchForImage = computed(() => fileMode.value && hasImages.value && selectedModel.value?.imageSupport !== 'supported')
 const sendReady = computed(() => !fileHint.value && (compareMode.value ? compareModels.value.length > 0 : !!selectedModel.value))
+const gitBranch = computed(() => gitContext.snapshot ? gitBranchLabel(gitContext.snapshot) : '')
+const gitBranchTooltip = computed(() => gitContext.snapshot ? gitBranchTitle(gitContext.snapshot) : '')
+const hasComposerHints = computed(() => !!gitContext.notice || !!props.goalStarting || !!planHint.value || !!fileHint.value)
+const hasComposerStatus = computed(() => taskTarget.value || (props.showStatus && !!slots.status) || hasComposerHints.value || !!gitBranch.value)
+const gitScope = computed(() => {
+  const active = conversationStore.activeConversation
+  return {
+    conversationId: props.conversationId,
+    root: active?.effectiveWorkspace || active?.workspacePath || '',
+    workspaceError: active?.workspaceError || '',
+  }
+})
+watch(gitScope, ({ conversationId, root, workspaceError }) => {
+  gitContext.setScope(conversationId, root, workspaceError)
+}, { immediate: true, flush: 'sync' })
+watch(() => props.sending, (running) => gitContext.setRunning(running), { immediate: true, flush: 'sync' })
+onMounted(() => gitContext.startListening())
 
 function onPaste(event: ClipboardEvent) {
   if (props.sending || inputDisabled.value || fullAccessWaiting.value || taskSubmitting.value) return
@@ -1064,15 +1101,57 @@ void loadPresets()
 /* 空态悬浮：去掉停靠感，卡片直接浮在背景上（投影替代分隔线） */
 .composer.is-center { padding: 0; }
 .composer-status {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: var(--w-space-1) var(--w-space-2);
   width: 100%;
   max-width: var(--w-chat-content-width);
   margin: 0 auto var(--w-space-2);
   pointer-events: auto;
 }
+.composer-context-row,
+.composer-context-primary,
+.composer-hints {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  min-width: 0;
+  gap: var(--w-space-1) var(--w-space-2);
+  width: 100%;
+}
+.composer-context-primary { flex: 1 1 280px; }
+.composer-git-branch {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 1 auto;
+  gap: var(--w-space-2);
+  max-width: min(100%, 260px);
+  min-height: 28px;
+  margin-inline-start: auto;
+  padding: var(--w-space-1) var(--w-space-2);
+  border: 1px solid var(--w-color-border);
+  border-radius: var(--w-radius-sm);
+  background: var(--w-color-surface-2);
+  color: var(--w-color-text-2);
+  font-size: var(--w-font-size-xs);
+}
+.composer-git-branch > .w-icon { flex-shrink: 0; color: var(--w-color-info); }
+.composer-git-branch-name {
+  min-width: 0;
+  overflow: hidden;
+  font-family: var(--w-font-mono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.composer-branch-notice {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--w-space-2);
+  max-width: 100%;
+  margin-inline-end: auto;
+  color: var(--w-color-text-3);
+  font-size: var(--w-font-size-xs);
+  overflow-wrap: anywhere;
+}
+.composer-branch-notice > .w-icon { flex-shrink: 0; }
+.composer-branch-notice.is-warning { color: var(--w-color-warning-text); }
 .plan-hint {
   display: inline-flex;
   align-items: center;

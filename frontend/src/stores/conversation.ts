@@ -16,6 +16,7 @@ import { dialogueDisplayTitle } from '../composables/dialogueLabels'
 import { cleanUserFacingError, taskFailureDescription } from '../composables/taskPresentation'
 import { mergeModelRetryEntries, modelRetryEntriesFromParts, parseModelRetryPayload, type ModelRetryEntry } from '../composables/modelRetry'
 import { useFullAccessStore } from './fullAccess'
+import { useGitContextStore } from './gitContext'
 import { useMessageOutputsStore } from './messageOutputs'
 import { useMessageProgressStore } from './messageProgress'
 import { useProjectStore } from './project'
@@ -278,6 +279,7 @@ export const useConversationStore = defineStore('conversation', () => {
 
   // ---- 事件入口：StreamEvent 协议 ----
   function onStreamEvent(ev: StreamEvent) {
+    useGitContextStore().applyChanged(ev)
     if (ev.type === 'conversation_title_changed') {
       void ensureConversationLoaded(ev.conversationId, false, false)
         .then(() => refreshConversationTitle(ev.conversationId, true))

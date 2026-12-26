@@ -79,6 +79,7 @@ export {
   type FileContentDTO,
   type GitChangeDTO,
   type GitChangesDTO,
+  type GitContextDTO,
   type GitDiffDTO,
   type WorkspaceExternalAppsDTO,
   type RunDetailDTO,

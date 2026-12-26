@@ -2,9 +2,10 @@ import { createPinia, type Pinia } from 'pinia'
 import { createSSRApp, h } from 'vue'
 import { renderToString } from 'vue/server-renderer'
 import { describe, expect, it, vi } from 'vitest'
-import type { ConversationTaskDTO, FullAccessSessionDTO } from '@/api'
+import type { ConversationTaskDTO, FullAccessSessionDTO, GitContextDTO } from '@/api'
 import { useConversationTasksStore } from '@/stores/conversationTasks'
 import { useFullAccessStore } from '@/stores/fullAccess'
+import { useGitContextStore } from '@/stores/gitContext'
 import Composer from './Composer.vue'
 import type { DraftAttachment } from '@/composables/attachments'
 import * as actionModes from '@/composables/useComposerActionMode'
@@ -52,6 +53,13 @@ async function renderComposer(status?: string, showStatus = false, pastedTexts: 
   app.component('NSelect', () => h('select'))
   app.component('NModal', () => h('div'))
   return renderToString(app)
+}
+
+function seedGitContext(pinia: Pinia, notice = false): void {
+  const git = useGitContextStore(pinia)
+  git.setScope('c', '', '')
+  git.snapshot = { available: true, branch: 'fix/ui-noise', head: 'aaaaaaaabbbbbbbb', detached: false, root: '/repo' } as GitContextDTO
+  if (notice) git.notice = { from: 'main', to: 'fix/ui-noise', message: '分支已切换：main → fix/ui-noise', whileRunning: true }
 }
 
 describe('多模型对比标签', () => {
@@ -111,6 +119,68 @@ describe('普通输入提示', () => {
     expect(html).toMatch(/class="trigger-label"[^>]*>需批准<\/span>/)
     expect(html).toContain('title="需批准。低风险操作可直接执行，中高风险操作需批准。"')
     expect(html).not.toContain('中高风险需批准')
+  })
+})
+
+describe('Git 分支上下文', () => {
+  it('在输入卡上方右侧显示只读分支标签与完整悬停信息', async () => {
+    const html = await renderComposer(undefined, false, [], undefined, undefined, 'continue', seedGitContext)
+    const [above, card] = html.split('class="composer-card"')
+    expect(above).toContain('class="composer-context-row"')
+    expect(above).toContain('class="composer-git-branch"')
+    expect(above).toContain('fix/ui-noise')
+    expect(above).toContain('title="分支：fix/ui-noise · HEAD aaaaaaa"')
+    expect(above).toContain('aria-label="当前 Git 分支：fix/ui-noise"')
+    expect(above).not.toContain('切换分支')
+    expect(card).not.toContain('composer-git-branch')
+  })
+
+  it('分支与任务上下文共用第一行，临时提示进入独立提示行', async () => {
+    const task = {
+      id: 'task-1', conversationId: 'c', title: '整理项目', objective: '整理项目',
+      completionCriteria: '', source: 'chat', status: 'ready', stopReason: '', revision: 1,
+      activeRunId: '', lastRunId: 'run-1', planId: '', goalId: '', checkpointSummary: '',
+      progress: { total: 3, completed: 1, inProgress: 1, pending: 1, needsReview: 0 },
+      recovery: { kind: 'continue_work', reasonCode: '', primaryAction: 'continue',
+        secondaryActions: [], allowedActions: ['continue', 'view_run', 'end'] },
+      workItems: [], operations: [],
+    } as ConversationTaskDTO
+    const html = await renderComposer(undefined, true, [], undefined, task, 'continue', (pinia) => seedGitContext(pinia, true), [], true)
+    const [above, card] = html.split('class="composer-card"')
+    expect(above).toContain('class="composer-context-row"')
+    expect(above).toContain('class="composer-task"')
+    expect(above).toContain('任务进度')
+    expect(above).toContain('class="composer-git-branch"')
+    expect(above).toContain('class="composer-hints"')
+    expect(above).toContain('分支已切换：main → fix/ui-noise')
+    expect(above).toContain('is-warning composer-branch-notice')
+    expect(above).toContain('正在推导完成标准…')
+    expect(card).not.toContain('composer-git-branch')
+    expect(card).not.toContain('composer-task')
+    expect(card).not.toContain('分支已切换')
+  })
+
+  it('分支与计划状态卡共存时保持输入卡上方统一对齐', async () => {
+    const html = await renderComposer('refining', true, [], undefined, undefined, 'continue', (pinia) => seedGitContext(pinia, true))
+    const [above, card] = html.split('class="composer-card"')
+    expect(above).toContain('plan-status-card')
+    expect(above).toContain('class="composer-context-row"')
+    expect(above).toContain('任务进度')
+    expect(above).toContain('class="composer-git-branch"')
+    expect(above).toContain('class="composer-hints"')
+    expect(above).toContain('分支已切换：main → fix/ui-noise')
+    expect(card).not.toContain('composer-git-branch')
+    expect(card).not.toContain('分支已切换')
+  })
+
+  it('非 Git 工作区不显示分支标签，也不留下空状态行', async () => {
+    const html = await renderComposer(undefined, false, [], undefined, undefined, 'continue', (pinia) => {
+      const git = useGitContextStore(pinia)
+      git.setScope('c', '', '')
+      git.snapshot = { available: false, detached: false, message: '当前目录不是 Git 仓库' } as GitContextDTO
+    })
+    expect(html).not.toContain('composer-git-branch')
+    expect(html).not.toContain('class="composer-status"')
   })
 })
 

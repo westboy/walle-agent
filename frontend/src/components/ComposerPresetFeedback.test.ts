@@ -37,6 +37,18 @@ vi.mock('@/stores/fullAccess', () => ({
     refreshAvailability: mocks.refreshAvailability,
   }),
 }))
+vi.mock('@/stores/gitContext', () => ({
+  useGitContextStore: () => ({
+    snapshot: null,
+    notice: null,
+    setScope: vi.fn(),
+    setRunning: vi.fn(),
+    startListening: vi.fn(),
+    stopListening: vi.fn(),
+  }),
+  gitBranchLabel: () => '',
+  gitBranchTitle: () => '',
+}))
 vi.mock('@/stores/workspace', () => ({
   useWorkspaceStore: () => ({
     state: { composerDraft: '', attachments: [], pastedTexts: [], stateKey: 'c', open: false },

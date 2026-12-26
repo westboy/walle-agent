@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, disposePinia, setActivePinia, type Pinia } from 'pinia'
-import { ChatService, type SendResult, type StreamEvent } from '@/api'
+import { ChatService, FileService, type GitContextDTO, type SendResult, type StreamEvent } from '@/api'
 import { useConversationStore } from './conversation'
 import { useFullAccessStore } from './fullAccess'
+import { useGitContextStore } from './gitContext'
 import { useMessageOutputsStore } from './messageOutputs'
 
 const runtime = vi.hoisted(() => ({
@@ -26,6 +27,7 @@ vi.mock('@/api', () => ({
     AdoptComparison: vi.fn(),
   },
   ConfigService: {},
+  FileService: { GitContext: vi.fn() },
   Dialogs: {},
   Events: { On: runtime.on },
   ProjectService: {},
@@ -133,6 +135,28 @@ describe('conversation context compression status', () => {
 
     const entry = useMessageOutputsStore().entries['c:m']
     expect(entry?.liveFiles['file_write:src/a.ts']).toMatchObject({ added: 1, removed: 0, recorded: true })
+  })
+
+  it('routes shell results through the shared stream entry to refresh Git context', async () => {
+    vi.useFakeTimers()
+    vi.stubGlobal('window', { setTimeout, clearTimeout, addEventListener: vi.fn(), removeEventListener: vi.fn() })
+    vi.mocked(FileService.GitContext).mockResolvedValue({ available: true, branch: 'main', head: 'aaaaaaaabbbbbbbb', detached: false } as GitContextDTO)
+    const git = useGitContextStore()
+    git.setScope('c', '/repo', '')
+    git.startListening()
+    await Promise.resolve()
+    await Promise.resolve()
+    vi.mocked(FileService.GitContext).mockClear()
+    const store = useConversationStore()
+    store.activeId = 'c'
+    store.streaming.m = { buffer: '', status: 'streaming', lastSeq: 0 }
+    store.startListening()
+
+    emit(event('tool_result', 1, { name: 'shell_exec' }))
+    vi.advanceTimersByTime(120)
+    await Promise.resolve()
+    expect(FileService.GitContext).toHaveBeenCalledWith('c')
+    git.stopListening()
   })
 
   it('reuses the active full-access session for task continuation', async () => {
