@@ -117,6 +117,50 @@ export function shortToolTarget(target: string): string {
   return normalized.split('/').filter(Boolean).at(-1) ?? normalized
 }
 
+const TASK_UPDATE_ACTIONS: Record<string, string> = {
+  pending: '设为待执行',
+  in_progress: '设为进行中',
+  completed: '标记为已完成',
+  deleted: '删除工作项',
+}
+
+function textField(value: unknown): string {
+  return typeof value === 'string' ? value.trim() : ''
+}
+
+function taskOutputSubject(output: unknown): string {
+  const task = parseInput(output)?.task
+  if (!task || typeof task !== 'object') return ''
+  return textField((task as Record<string, unknown>).subject)
+}
+
+// 任务类工具的输入是工作项字段，没有路径或命令式目标；行内文字取工作项主题，
+// 主题未知时退回进行中文本或状态动作，否则同名调用收进计数行后每行只剩图标。
+function taskCallTarget(tool: string | undefined, input: unknown, output: unknown): string {
+  if (tool !== 'TaskCreate' && tool !== 'TaskGet' && tool !== 'TaskUpdate') return ''
+  const data = parseInput(input)
+  const subject = textField(data?.subject) || taskOutputSubject(output)
+  if (subject) return subject
+  if (tool !== 'TaskUpdate' || !data) return ''
+  const status = textField(data.status)
+  const activeForm = textField(data.activeForm)
+  // 进行中文本只在推进为进行中时可信；其它状态以状态动作为准，避免已完成的行仍显示“正在…”。
+  if (activeForm && (!status || status === 'in_progress')) return activeForm
+  if (status) return TASK_UPDATE_ACTIONS[status] ?? '更新工作项'
+  if ('description' in data) return '更新描述'
+  if ('activeForm' in data) return '更新进行中文本'
+  if ('subject' in data) return '更新主题'
+  return ''
+}
+
+/** 调用行的行内文字：任务类工具取工作项文字，其余仍取路径、命令等目标并截短。 */
+export function toolCallTarget(tool: string | undefined, input: unknown, output?: string): string {
+  const task = taskCallTarget(tool, input, output)
+  if (task) return task
+  const target = toolInputTarget(input)
+  return target ? shortToolTarget(target) : ''
+}
+
 export function formatDurationMs(value: number): string {
   if (!Number.isFinite(value) || value < 0) return ''
   if (value < 1_000) return `${Math.round(value)} 毫秒`

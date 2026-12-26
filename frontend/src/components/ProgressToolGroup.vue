@@ -29,7 +29,7 @@
             >
               <Icon :name="toolIconName(row.call.tool)" class="call-icon" />
               <span v-if="!grouped" class="call-name">{{ toolDisplayName(row.call.tool) }}</span>
-              <span v-if="callTarget(row.key)" class="call-target" :title="callTarget(row.key)">{{ callTarget(row.key) }}</span>
+              <span v-if="callTarget(row)" class="call-target" :title="callTarget(row)">{{ callTarget(row) }}</span>
               <span v-if="reasonLabel(row.call.reason)" class="call-reason">{{ reasonLabel(row.call.reason) }}</span>
               <span v-if="!reasonLabel(row.call.reason)" class="batch-state" :data-status="displayStatus(row.call)">{{ statusLabel(displayStatus(row.call), row.call.tool) }}</span>
               <span v-if="row.call.durationMs != null" class="call-duration">{{ formatDurationMs(row.call.durationMs) }}</span>
@@ -77,7 +77,7 @@ import { computed, ref, useId, watch } from 'vue'
 import { RunResultService, type ProgressCallDTO, type ProgressToolDetailDTO } from '@/api'
 import type { ReviewFile } from '@/composables/reviewDiff'
 import type { ProgressCallRow } from '@/composables/progressTools'
-import { formatDurationMs, liveToolCallFor, shortToolTarget, toolDisplayName, toolIconName, toolInputIsSummaryOnly, toolInputTarget } from '@/composables/toolPresentation'
+import { formatDurationMs, liveToolCallFor, toolCallTarget, toolDisplayName, toolIconName, toolInputIsSummaryOnly, toolInputTarget } from '@/composables/toolPresentation'
 import type { ToolCallState } from '@/stores/conversation'
 import DiffBody from './DiffBody.vue'
 import Icon from './Icon.vue'
@@ -274,12 +274,12 @@ function friendlyToolFailure(text: string, target: string): string {
 
 function callAriaLabel(row: ProgressCallRow): string {
   const status = reasonLabel(row.call.reason) || statusLabel(displayStatus(row.call), row.call.tool)
-  return [toolDisplayName(row.call.tool), callTarget(row.key), status].filter(Boolean).join('，')
+  return [toolDisplayName(row.call.tool), callTarget(row), status].filter(Boolean).join('，')
 }
 
-function callTarget(key: string): string {
-  const target = toolInputTarget(liveCallByKey.value.get(key)?.input)
-  return target ? shortToolTarget(target) : ''
+function callTarget(row: ProgressCallRow): string {
+  const live = liveCallByKey.value.get(row.key)
+  return toolCallTarget(row.call.tool, live?.input, live?.output)
 }
 
 function showDetailInput(row?: ProgressCallRow): boolean {

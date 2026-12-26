@@ -245,6 +245,37 @@ describe('工具行原因、分组计数与错误展示', () => {
     expect(host.querySelector('.call-trigger')?.getAttribute('aria-label')).toContain('读取文件')
   })
 
+  it('同名任务更新调用展开后每行显示工作项文字，不只留图标', async () => {
+    host = document.createElement('div')
+    document.body.append(host)
+    const toolCalls: ToolCallState[] = [
+      {
+        toolCallId: '1', name: 'TaskUpdate', status: 'done',
+        input: { taskId: 't1', status: 'in_progress' },
+        output: JSON.stringify({ task: { id: 't1', subject: '修复任务行缺少文字', status: 'in_progress' } }),
+      },
+      {
+        toolCallId: '2', name: 'TaskUpdate', status: 'done',
+        input: { taskId: 't2', status: 'completed' },
+        output: JSON.stringify({ task: { id: 't2', subject: '运行前端测试', status: 'completed' } }),
+      },
+    ]
+    app = createApp({
+      render: () => h(ProgressToolGroup, {
+        rows: [row('1', 'TaskUpdate'), row('2', 'TaskUpdate')],
+        conversationId: 'conversation', runId: 'run', messageId: 'message',
+        needsReview: false, expanded: true, toolCalls,
+      }),
+    })
+    app.mount(host)
+    await nextTick()
+    host.querySelector<HTMLButtonElement>('.call-group-trigger')!.click()
+    await nextTick()
+    const targets = [...host.querySelectorAll('.call-target')].map((node) => node.textContent)
+    expect(targets).toEqual(['修复任务行缺少文字', '运行前端测试'])
+    expect(host.querySelector('.call-trigger')?.getAttribute('aria-label')).toContain('修复任务行缺少文字')
+  })
+
   it('半角 [工具调用失败] 包装中只提取第一行 err= 原因，不带后续多行残余', async () => {
     const details = await mountOpenDetail('[工具调用失败] file_write: err=old_text_not_found\nline2 extra')
     expect(details.textContent).toContain('old_text_not_found')
