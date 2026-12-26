@@ -21,12 +21,12 @@
       <div class="list-row">
         <div class="list-row-main">
           <div class="list-row-title">执行过程</div>
-          <div class="list-row-sub">连续步骤合并为摘要，同名调用收成计数行；执行块运行中默认全部展开，完成后自动折叠，手动选择优先。</div>
+          <div class="list-row-sub">连续步骤合并为摘要，默认折叠以保持对话整洁；需要时可展开查看命令与详情，手动选择优先。</div>
         </div>
         <n-radio-group :value="configStore.executionCollapseMode" size="small" @update:value="setCollapseMode">
-          <n-radio-button value="expanded">默认展开</n-radio-button>
-          <n-radio-button value="active">仅展开当前步骤</n-radio-button>
           <n-radio-button value="collapsed">默认折叠</n-radio-button>
+          <n-radio-button value="active">仅展开当前步骤</n-radio-button>
+          <n-radio-button value="expanded">默认展开</n-radio-button>
         </n-radio-group>
       </div>
       <div class="list-row">

@@ -12,7 +12,7 @@ function normalizeChatFontSize(value: string): ChatFontSize {
 }
 
 function normalizeExecutionCollapseMode(value: string): ExecutionCollapseMode {
-  return value === 'collapsed' || value === 'active' ? value : 'expanded'
+  return value === 'expanded' || value === 'active' ? value : 'collapsed'
 }
 
 export const useConfigStore = defineStore('config', () => {
@@ -20,7 +20,7 @@ export const useConfigStore = defineStore('config', () => {
   const templates = ref<ProviderTemplate[]>([])
   const catalog = shallowRef<ModelCatalog | null>(null)
   const defaultModelRef = ref('')
-  const executionCollapseMode = ref<ExecutionCollapseMode>('expanded')
+  const executionCollapseMode = ref<ExecutionCollapseMode>('collapsed')
   const aiTitle = ref(false)
   const chatFontSize = ref<ChatFontSize>('standard')
   const loaded = ref(false)

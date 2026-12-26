@@ -49,14 +49,18 @@ describe('供应商和目录隔离', () => {
     expect(config.chatFontSize).toBe('standard')
   })
 
-  it('执行过程默认展开，显式折叠偏好仍可恢复', async () => {
+  it('执行过程默认折叠，显式展开偏好仍可恢复', async () => {
     const config = useConfigStore()
-    expect(config.executionCollapseMode).toBe('expanded')
+    expect(config.executionCollapseMode).toBe('collapsed')
     api.GetSetting.mockResolvedValue('')
+    await config.load()
+    expect(config.executionCollapseMode).toBe('collapsed')
+
+    api.GetSetting.mockImplementation((key: string) => key === 'ui.executionCollapseMode' ? 'expanded' : '')
     await config.load()
     expect(config.executionCollapseMode).toBe('expanded')
 
-    api.GetSetting.mockImplementation((key: string) => key === 'ui.executionCollapseMode' ? 'collapsed' : '')
+    api.GetSetting.mockImplementation((key: string) => key === 'ui.executionCollapseMode' ? 'unknown' : '')
     await config.load()
     expect(config.executionCollapseMode).toBe('collapsed')
   })

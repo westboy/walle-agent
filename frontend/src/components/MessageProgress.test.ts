@@ -6,7 +6,7 @@ import type { FileChangeSummary } from '@/composables/messageOutputs'
 import type { ToolCallState } from '@/stores/conversation'
 import MessageProgress from './MessageProgress.vue'
 
-const config = vi.hoisted(() => ({ executionCollapseMode: 'expanded' }))
+const config = vi.hoisted(() => ({ executionCollapseMode: 'collapsed' }))
 
 vi.mock('@/stores/config', () => ({ useConfigStore: () => config }))
 vi.mock('@/composables/useMarkdown', () => ({ renderMarkdown: (text: string) => text }))
@@ -48,9 +48,9 @@ function text(id: string, ordinal: number, value: string): ProgressPartDTO {
 
 async function render(
   parts: ProgressPartDTO[],
-  options: { status?: string; collapseMode?: string; toolCalls?: ToolCallState[]; fileChanges?: FileChangeSummary[] } = {},
+  options: { status?: string; collapseMode?: string; toolCalls?: ToolCallState[]; fileChanges?: FileChangeSummary[]; runningTitle?: string } = {},
 ): Promise<string> {
-  config.executionCollapseMode = options.collapseMode ?? 'expanded'
+  config.executionCollapseMode = options.collapseMode ?? 'collapsed'
   const app = createSSRApp(MessageProgress, {
     parts,
     conversationId: 'conversation',
@@ -60,6 +60,7 @@ async function render(
     status: options.status ?? 'done',
     toolCalls: options.toolCalls,
     fileChanges: options.fileChanges,
+    runningTitle: options.runningTitle,
   })
   return renderToString(app)
 }
@@ -156,7 +157,7 @@ describe('执行过程摘要聚合', () => {
     expect(html.match(/思考详情/g)).toHaveLength(2)
   })
 
-  it('默认折叠时运行中仍渲染全部执行块标题，不把历史块移出画面', async () => {
+  it('默认折叠时运行中仍显示当前活动标题，不铺开内部命令与思考详情', async () => {
     const html = await render([
       thinking('thinking-1', 1),
       tools('batch-1', 2, 'file_read'),
@@ -165,12 +166,14 @@ describe('执行过程摘要聚合', () => {
       tools('batch-2', 5, 'shell_exec'),
     ], {
       status: 'streaming',
-      collapseMode: 'collapsed',
+      runningTitle: '正在运行命令 · powershell',
     })
 
     expect(executionHeaderCount(html)).toBe(2)
+    expect(html).toContain('正在运行命令 · powershell')
     expect(html.match(/aria-expanded="false"/g)).toHaveLength(2)
     expect(html).not.toContain('工具详情')
+    expect(html).not.toContain('思考详情')
   })
 })
 
@@ -179,7 +182,7 @@ describe('同类调用归并', () => {
     const html = await render([
       tools('batch-1', 1, 'file_read'),
       tools('batch-2', 2, 'file_read'),
-    ], { status: 'streaming' })
+    ], { status: 'streaming', collapseMode: 'expanded' })
     expect(html.match(/工具详情/g)).toHaveLength(1)
   })
 
@@ -189,7 +192,7 @@ describe('同类调用归并', () => {
       thinking('thinking-1', 2),
       tools('batch-2', 3, 'file_read'),
       tools('batch-3', 4, 'grep'),
-    ], { status: 'streaming' })
+    ], { status: 'streaming', collapseMode: 'expanded' })
     expect(html.match(/工具详情/g)).toHaveLength(3)
   })
 })
