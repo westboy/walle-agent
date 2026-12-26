@@ -14,10 +14,12 @@ GUI 与 CLI 入口共用 `internal/app` 装配，应用代码按职责分层。
 
 ```
 walle-agent/
-├── main.go                      # GUI 薄入口（内嵌前端资产 → internal/app 装配 → Run）
+├── main.go                      # GUI 薄入口（加载安装前端资源 → internal/app 装配 → Run）
 ├── cmd/walle/                   # CLI 入口：serve（GUI）/ run（headless 单次）/ update（占位）
 ├── .rule/                       # 工程规则（唯一权威）
 ├── docs/                        # 设计文档（架构 + 里程碑）
+├── assets/bin/<os>-<arch>/      # 随包原生工具源码资产（rg/fd），打包到 resources/bin
+├── scripts/                     # 构建、打包与维护脚本
 ├── frontend/                    # Vue 3 前端
 │   ├── bindings/                # wails3 生成的绑定（禁止手改）
 │   └── src/
@@ -66,7 +68,7 @@ walle-agent/
 
 | 包 | 职责 | 禁止 |
 |---|---|---|
-| `main` | GUI 薄入口：内嵌前端资产 → internal/app 装配 → Run | 写业务逻辑 |
+| `main` | GUI 薄入口：加载 `resources/frontend`（开发环境回退 `frontend/dist`）→ internal/app 装配 → Run | 写业务逻辑 |
 | `app` | 应用装配：依赖创建、生命周期与数据目录执行锁、GUI/Headless 入口 | 写业务规则、直接 SQL |
 | `lifecycle` | 应用 Operation 登记、取消、收尾上下文与停机等待 | 写业务规则、直接 SQL |
 | `workspace` | 项目持久化编排、目录规范化、路径去重、项目工具链识别与会话有效根解析 | 直接 SQL、写 Wails DTO |

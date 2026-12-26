@@ -12,7 +12,7 @@
 - 事件契约（StreamEvent 冻结 §6.1 / 绑定生成 §6.2 / 计划变更通知 §6.3 / 会话任务变更通知 §6.4 / 对话进度通知与回查 §6.5 / 会话指标通知与回查 §6.6 / 上下文压缩临时状态通知 §6.7）：工程契约 §6
 - Wails 应用（服务注册与领域边界 §7.1 / 启动顺序 §7.2 / 停机顺序 §7.3 / 绑定生成 §6.2）：工程契约 §6、§7
 - 测试：工程契约 §8（分层 §8.1 / 测试价值 §8.2 / 命名 §8.3 / 会话任务与单 Run 推进验收 §8.4 / 对话进度及工具批次验收 §8.5 / 会话指标验收 §8.6 / 界面改动一致性与闭环 §8.7）
-- 静态检查与完成标准：工程契约 §9
+- 静态检查与完成标准：工程契约 §9（提交前检查 §9.1 / 变更完成标准 §9.2 / 验证证据 §9.3 / 桌面分发与运行资源 §9.4）
 - 安全红线与会话级完全访问：工程契约 §10（通用禁令 §10.1 / 会话授权与撤回 §10.2）
 - Git 提交规范：工程契约 §11
 - **标准包结构：package-structure.md**
@@ -39,7 +39,7 @@
 - 计划 / plan / PlanID / plan_versions / runs / PreparedRun / 基线 / 只读 / 确认 / 认领 / 中断恢复
 - 右侧工作区 / Git diff / 当前工作区变更 / 产物版本 / 来源 Run / 跨会话归属
 - 文档生成 / docgen / document_render / DocumentIR / WorkbookIR / LibreOffice / GUI 另存导出
-- go build / go vet / go test / pnpm --dir frontend build / pnpm --dir frontend test / gofmt / scripts/build.sh / 跨平台编译
+- go build / go vet / go test / pnpm --dir frontend build / pnpm --dir frontend test / gofmt / scripts/build.sh / 跨平台编译 / resources/frontend / resources/bin / version.json / 平台 zip
 - 项目工具链 / packageManager / lockfile / cwd / shell_exec / 命令前置校验 / 验证证据
 - 界面一致性 / 整体复核 / 多轮迭代 / 已验证基线 / 不变约束 / 根因修正 / 真实环境验收 / 禁止局部打补丁 / 禁止反复切换
 - 安全 / Keychain / 日志脱敏 / 根因诊断 / ResolvePath / workspace / 审批链 / Hook 超时
