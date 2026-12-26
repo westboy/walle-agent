@@ -73,6 +73,23 @@ describe('子任务执行详情', () => {
     expect(html).toContain('执行时间线')
   })
 
+  it('运行中在状态文字旁显示加载指示，完成后移除', async () => {
+    state.detail.subagent.status = 'running'
+    const runningEl = await mountDialog()
+
+    const runningBadge = runningEl.querySelector('.detail-status')
+    expect(runningBadge?.textContent).toBe('运行中')
+    expect(runningBadge?.querySelector('.loading-ring')).not.toBeNull()
+
+    mounted?.unmount()
+    host?.remove()
+    state.detail.subagent.status = 'done'
+    const doneEl = await mountDialog()
+    const doneBadge = doneEl.querySelector('.detail-status')
+    expect(doneBadge?.textContent).toBe('已完成')
+    expect(doneBadge?.querySelector('.loading-ring')).toBeNull()
+  })
+
   it('加载失败正文显示固定中文，原始错误只放在收起的「技术详情」内并保留重试', async () => {
     state.listMessages.mockRejectedValue(new Error('SQLITE_CANTOPEN secret path stack trace'))
     const el = await mountDialog()

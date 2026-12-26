@@ -10,7 +10,7 @@
       <header class="detail-heading">
         <div class="detail-title">
           <h3>{{ selected.subagent.brief || '子任务' }}</h3>
-          <span class="detail-status" :class="statusTone" role="status">{{ statusLabel }}</span>
+          <span class="detail-status" :class="statusTone" role="status"><LoadingRing v-if="running" />{{ statusLabel }}</span>
         </div>
         <dl class="detail-meta">
           <dt>运行编号</dt>
@@ -63,6 +63,7 @@ import { ChatService, type MessageDTO } from '@/api'
 import { cleanSubagentDisplaySummary, subagentMessageProjection } from '@/composables/taskOverview'
 import { useConversationStore } from '@/stores/conversation'
 import ExecutionTimeline from './ExecutionTimeline.vue'
+import LoadingRing from './LoadingRing.vue'
 import MarkdownContent from './MarkdownContent.vue'
 
 const store = useConversationStore()
@@ -157,7 +158,7 @@ onBeforeUnmount(() => {
 .detail-heading { display: grid; gap: var(--w-space-2); padding-bottom: var(--w-space-3); border-bottom: 1px solid var(--w-color-border); }
 .detail-title { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--w-space-3); }
 .detail-title h3 { min-width: 0; margin: 0; color: var(--w-color-text); font-size: var(--w-font-size-lg); font-weight: 600; line-height: 1.5; overflow-wrap: anywhere; }
-.detail-status { flex-shrink: 0; padding: 2px var(--w-space-2); border-radius: var(--w-radius-sm); background: var(--w-color-surface-2); color: var(--w-color-text-2); font-size: var(--w-font-size-xs); }
+.detail-status { display: inline-flex; align-items: center; gap: var(--w-space-1); flex-shrink: 0; padding: 2px var(--w-space-2); border-radius: var(--w-radius-sm); background: var(--w-color-surface-2); color: var(--w-color-text-2); font-size: var(--w-font-size-xs); line-height: 1.3; }
 .detail-status.running { color: var(--w-color-info-text); }
 .detail-status.done { color: var(--w-color-success-text); }
 .detail-status.failed { color: var(--w-color-warning-text); }
