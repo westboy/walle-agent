@@ -135,10 +135,11 @@ fi
 
 if [[ "$SKIP_FRONTEND_BUILD" != "1" ]]; then
   echo "==> frontend production build"
-  pnpm --dir frontend build
+  # Corepack 按进程启动时的目录选择 pnpm；必须从前端目录启动，才能读取 packageManager 固定版本。
+  (cd frontend && pnpm build)
 fi
 if [[ ! -f frontend/dist/index.html ]]; then
-  echo "frontend/dist/index.html not found; run pnpm --dir frontend build first" >&2
+  echo "frontend/dist/index.html not found; run (cd frontend && pnpm build) first" >&2
   exit 1
 fi
 if [[ ! -f assets/bin/versions.json ]]; then

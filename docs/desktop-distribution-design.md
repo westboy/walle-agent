@@ -122,7 +122,7 @@ assets/bin/
 `scripts/build.sh` 默认执行：
 
 1. 校验环境变量和目标平台。
-2. 执行 `pnpm --dir frontend build`；可通过 `WALLE_SKIP_FRONTEND_BUILD=1` 复用现有产物。
+2. 在前端目录执行 `pnpm build`（确保 Corepack 按 `frontend/package.json` 的 `packageManager` 选择版本）；可通过 `WALLE_SKIP_FRONTEND_BUILD=1` 复用现有产物。
 3. 交叉编译 GUI 与 CLI。
 4. 将 `frontend/dist` 复制到 `resources/frontend`。
 5. 将 `assets/bin/<os>-<arch>` 复制到 `resources/bin/<os>-<arch>`。

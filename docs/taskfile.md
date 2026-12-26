@@ -29,7 +29,7 @@ Task 会在解析阶段加载全部 `includes`。只要其中一个文件缺失�
 | 构建当前平台 CLI | `go build -o bin/walle-cli.exe ./cmd/walle` |
 | 交叉编译 GUI 与 CLI | `bash scripts/build.sh` |
 
-`scripts/build.sh` 默认先执行 `pnpm --dir frontend build`，再将 `frontend/dist` 作为 `resources/frontend` 复制到平台包；需要复用已有前端产物时可设置 `WALLE_SKIP_FRONTEND_BUILD=1`。脚本当前生成 Windows amd64、macOS amd64/arm64、Linux amd64 的 GUI 和 CLI 二进制，并生成对应平台 zip。CLI 默认不进入平台包，可通过 `WALLE_BUNDLE_CLI=1` 显式携带。
+`scripts/build.sh` 默认先在前端目录执行 `pnpm build`（确保 Corepack 按 `frontend/package.json` 的 `packageManager` 选择版本），再将 `frontend/dist` 作为 `resources/frontend` 复制到平台包；需要复用已有前端产物时可设置 `WALLE_SKIP_FRONTEND_BUILD=1`。脚本当前生成 Windows amd64、macOS amd64/arm64、Linux amd64 的 GUI 和 CLI 二进制，并生成对应平台 zip。CLI 默认不进入平台包，可通过 `WALLE_BUNDLE_CLI=1` 显式携带。
 
 CLI 与 GUI 的资产方式统一：均优先读取安装目录的 `resources/frontend`，开发环境回退到仓库 `frontend/dist`；`walle-cli run` 是无窗口的单次执行入口，不加载前端资源。
 
