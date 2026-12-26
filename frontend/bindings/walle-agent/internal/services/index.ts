@@ -79,6 +79,7 @@ export {
     FullAccessSessionInput,
     GitChangeDTO,
     GitChangesDTO,
+    GitContextDTO,
     GitDiffDTO,
     GoalBudgetInput,
     GoalCriterionDTO,

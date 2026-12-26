@@ -71,8 +71,15 @@ func TestFileServiceGitNonGitAndUnbound(t *testing.T) {
 	if err != nil || changes.Available || changes.Message == "" {
 		t.Fatalf("non-git changes = %+v, %v", changes, err)
 	}
+	gitContext, err := service.GitContext(nonGit.ID)
+	if err != nil || gitContext.Available || gitContext.Message == "" {
+		t.Fatalf("non-git context = %+v, %v", gitContext, err)
+	}
 	if _, err := service.GitChanges(unbound.ID); !errors.Is(err, workspace.ErrWorkspaceUnbound) {
 		t.Fatalf("unbound GitChanges error = %v", err)
+	}
+	if _, err := service.GitContext(unbound.ID); !errors.Is(err, workspace.ErrWorkspaceUnbound) {
+		t.Fatalf("unbound GitContext error = %v", err)
 	}
 }
 
@@ -99,6 +106,35 @@ func TestFileServiceGitFiltersRepositorySubdirectory(t *testing.T) {
 	changes, err := service.GitChanges(conversation.ID)
 	if err != nil || len(changes.Changes) != 1 || changes.Changes[0].Path != "a.txt" {
 		t.Fatalf("subdirectory changes = %+v, %v", changes, err)
+	}
+}
+
+func TestFileServiceGitContext(t *testing.T) {
+	t.Setenv("WALLE_DATA_DIR", t.TempDir())
+	db, err := storage.Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	repo := initFileGitRepo(t)
+	writeFileTestFile(t, filepath.Join(repo, "a.txt"), "alpha\n")
+	runFileGit(t, repo, "add", "a.txt")
+	runFileGit(t, repo, "commit", "-q", "-m", "initial")
+	runFileGit(t, repo, "branch", "-M", "main")
+	conversation := &storage.Conversation{Title: "Git context", WorkspaceMode: storage.WorkspaceBound, WorkspacePath: repo}
+	conversations := storage.NewConversationRepo(db)
+	if err := conversations.Create(context.Background(), conversation); err != nil {
+		t.Fatal(err)
+	}
+	service := NewFileService(t.TempDir(), workspace.NewResolver(conversations, t.TempDir()))
+	gitContext, err := service.GitContext(conversation.ID)
+	if err != nil || !gitContext.Available || gitContext.Branch != "main" || gitContext.Head == "" || gitContext.Detached {
+		t.Fatalf("GitContext = %+v, %v", gitContext, err)
+	}
+	runFileGit(t, repo, "checkout", "-q", "--detach")
+	gitContext, err = service.GitContext(conversation.ID)
+	if err != nil || !gitContext.Available || !gitContext.Detached || gitContext.Branch != "" || gitContext.Head == "" {
+		t.Fatalf("detached GitContext = %+v, %v", gitContext, err)
 	}
 }
 

@@ -92,6 +92,16 @@ type GitChangesDTO struct {
 	Message   string         `json:"message,omitempty"`
 }
 
+// GitContextDTO 返回输入区展示所需的最小 Git 分支信息。
+type GitContextDTO struct {
+	Available bool   `json:"available"`
+	Root      string `json:"root,omitempty"`
+	Branch    string `json:"branch,omitempty"`
+	Head      string `json:"head,omitempty"`
+	Detached  bool   `json:"detached"`
+	Message   string `json:"message,omitempty"`
+}
+
 // GitDiffDTO 返回当前 Git 逐文件差异的一页。
 type GitDiffDTO struct {
 	Category   string `json:"category"`
@@ -107,7 +117,7 @@ type GitDiffDTO struct {
 	Message    string `json:"message,omitempty"`
 }
 
-// FileService 提供限定在会话有效工作区内的目录浏览、文本与图片预览及 Git 差异能力。
+// FileService 提供限定在会话有效工作区内的目录浏览、文本与图片预览及 Git 状态与差异能力。
 type FileService struct {
 	workspace          string
 	resolver           *workspacepkg.Resolver
@@ -435,6 +445,27 @@ func (s *FileService) GitChanges(conversationID string) (GitChangesDTO, error) {
 		result.Changes = append(result.Changes, GitChangeDTO{Category: change.Category, Path: change.Path, OldPath: change.OldPath, Status: change.Status, Added: change.Added, Removed: change.Removed})
 	}
 	return result, nil
+}
+
+// GitContext 返回会话有效根所在仓库的当前分支与 HEAD，不加载变更列表或差异。
+func (s *FileService) GitContext(conversationID string) (GitContextDTO, error) {
+	op, err := beginServiceOperation(s.lifecycle, context.Background())
+	if err != nil {
+		return GitContextDTO{}, err
+	}
+	defer op.Done()
+	workspace, err := s.resolveWorkspace(op.Context, conversationID)
+	if err != nil {
+		return GitContextDTO{}, err
+	}
+	repositoryContext, err := gitdiff.ReadContext(op.Context, workspace)
+	if err != nil {
+		return GitContextDTO{}, err
+	}
+	return GitContextDTO{
+		Available: repositoryContext.Available, Root: repositoryContext.Root, Branch: repositoryContext.Branch,
+		Head: repositoryContext.Head, Detached: repositoryContext.Detached, Message: repositoryContext.Message,
+	}, nil
 }
 
 // ReadDiff 按变更类别和根内相对路径读取当前 Git 差异。

@@ -1687,6 +1687,38 @@ export class GitChangesDTO {
 }
 
 /**
+ * GitContextDTO 返回输入区展示所需的最小 Git 分支信息。
+ */
+export class GitContextDTO {
+    "available": boolean;
+    "root"?: string;
+    "branch"?: string;
+    "head"?: string;
+    "detached": boolean;
+    "message"?: string;
+
+    /** Creates a new GitContextDTO instance. */
+    constructor($$source: Partial<GitContextDTO> = {}) {
+        if (!("available" in $$source)) {
+            this["available"] = false;
+        }
+        if (!("detached" in $$source)) {
+            this["detached"] = false;
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new GitContextDTO instance from a string or object.
+     */
+    static createFrom($$source: any = {}): GitContextDTO {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new GitContextDTO($$parsedSource as Partial<GitContextDTO>);
+    }
+}
+
+/**
  * GitDiffDTO 返回当前 Git 逐文件差异的一页。
  */
 export class GitDiffDTO {

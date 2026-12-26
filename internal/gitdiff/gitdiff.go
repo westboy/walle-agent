@@ -1,4 +1,4 @@
-// Package gitdiff 读取会话有效根范围内的当前 Git 工作区变更。
+// Package gitdiff 读取会话有效根范围内的 Git 状态、工作区变更与差异。
 package gitdiff
 
 import (
@@ -52,6 +52,16 @@ type Snapshot struct {
 	Version   string   `json:"version,omitempty"`
 	Changes   []Change `json:"changes"`
 	Message   string   `json:"message,omitempty"`
+}
+
+// RepositoryContext 是输入区展示所需的最小 Git 元信息，不读取差异或文件内容。
+type RepositoryContext struct {
+	Available bool   `json:"available"`
+	Root      string `json:"root,omitempty"`
+	Branch    string `json:"branch,omitempty"`
+	Head      string `json:"head,omitempty"`
+	Detached  bool   `json:"detached"`
+	Message   string `json:"message,omitempty"`
 }
 
 // Diff 是单个文件当前差异的一页。
@@ -135,6 +145,32 @@ func changes(ctx context.Context, workspace string, stats bool) (Snapshot, error
 		}
 	}
 	return Snapshot{Available: true, Root: root, Version: version, Changes: changes}, nil
+}
+
+// ReadContext 返回会话有效根所在仓库的当前分支与 HEAD，供轻量状态展示使用。
+func ReadContext(ctx context.Context, workspace string) (RepositoryContext, error) {
+	canonical, root, _, err := detectRepo(ctx, workspace)
+	if err != nil {
+		if errors.Is(err, ErrNotGit) {
+			return RepositoryContext{Available: false, Message: "当前目录不是 Git 仓库"}, nil
+		}
+		return RepositoryContext{}, err
+	}
+	result := RepositoryContext{Available: true, Root: root}
+	branch, branchErr := runGitLimited(ctx, canonical, "symbolic-ref", "--quiet", "--short", "HEAD")
+	head, headErr := runGitLimited(ctx, canonical, "rev-parse", "--verify", "HEAD")
+	switch {
+	case branchErr == nil:
+		result.Branch = strings.TrimSpace(string(branch))
+	case headErr == nil:
+		result.Detached = true
+	default:
+		return RepositoryContext{}, fmt.Errorf("read git branch: %w", branchErr)
+	}
+	if headErr == nil {
+		result.Head = strings.TrimSpace(string(head))
+	}
+	return result, nil
 }
 
 // Git 的 numstat 不包含未跟踪文件。只统计小批量、有限大小的根内普通文本，

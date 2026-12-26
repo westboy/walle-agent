@@ -144,6 +144,33 @@ func TestNonGitWorkspaceReturnsExplicitState(t *testing.T) {
 	if err != nil || diff.Message == "" || diff.Content != "" {
 		t.Fatalf("non-git diff = %+v, %v", diff, err)
 	}
+	repositoryContext, err := ReadContext(context.Background(), workspace)
+	if err != nil || repositoryContext.Available || repositoryContext.Message == "" {
+		t.Fatalf("non-git context = %+v, %v", repositoryContext, err)
+	}
+}
+
+func TestReadContextTracksBranchAndDetachedHead(t *testing.T) {
+	repo := initRepo(t)
+	writeFile(t, repo, "a.txt", "alpha\n")
+	runGit(t, repo, "add", "a.txt")
+	runGit(t, repo, "commit", "-q", "-m", "initial")
+	runGit(t, repo, "branch", "-M", "main")
+
+	main, err := ReadContext(context.Background(), repo)
+	if err != nil || !main.Available || main.Branch != "main" || main.Head == "" || main.Detached {
+		t.Fatalf("main context = %+v, %v", main, err)
+	}
+	runGit(t, repo, "checkout", "-q", "-b", "feature/ui")
+	feature, err := ReadContext(context.Background(), repo)
+	if err != nil || feature.Branch != "feature/ui" || feature.Head != main.Head || feature.Detached {
+		t.Fatalf("feature context = %+v, %v", feature, err)
+	}
+	runGit(t, repo, "checkout", "-q", "--detach")
+	detached, err := ReadContext(context.Background(), repo)
+	if err != nil || !detached.Available || !detached.Detached || detached.Branch != "" || detached.Head != main.Head {
+		t.Fatalf("detached context = %+v, %v", detached, err)
+	}
 }
 
 func assertChange(t *testing.T, changes []Change, category, path, oldPath string) {
