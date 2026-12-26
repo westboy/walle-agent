@@ -289,7 +289,7 @@ export const useFileStore = defineStore('file', () => {
     }
   }
 
-  /** 打开回复中的文件引用；裸文件名先在工作区内定位，避免误当成根目录文件。 */
+  /** 打开回复中的文件引用；只在工作区定位到文件后打开，避免把模块路径或代码片段误当成本地文件。 */
   async function openFileReference(reference: string): Promise<void> {
     const path = normalizeFileReference(reference)
     if (!path) return
@@ -300,11 +300,8 @@ export const useFileStore = defineStore('file', () => {
       ? await FileService.SearchFiles(id, path)
       : await FileService.SearchFilesAtRoot(id, rootID, path)
     if (generation !== conversationGeneration || id !== conversationId.value || rootID !== activeRootId.value) return
-    let resolved = resolveFileReference(path, result?.entries ?? [])
-    if (!resolved) {
-      if (!path.includes('/')) throw new Error(`工作区中未找到文件：${reference}`)
-      resolved = path
-    }
+    const resolved = resolveFileReference(path, result?.entries ?? [])
+    if (!resolved) return
     if (generation !== conversationGeneration || id !== conversationId.value || rootID !== activeRootId.value) return
     workspaceStore.openFile(resolved)
     await revealFile(resolved)

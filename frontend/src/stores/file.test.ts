@@ -136,6 +136,44 @@ describe('file store workspace scope', () => {
     expect(files.currentFile?.path).toBe(nested)
   })
 
+  it('按完整相对路径定位文件后打开', async () => {
+    vi.mocked(FileService.SearchFiles).mockResolvedValueOnce({
+      entries: [entry('docs/guide.md')], truncated: false, stopReason: '',
+    })
+    vi.mocked(FileService.ReadFile).mockResolvedValueOnce({ path: 'docs/guide.md', content: '# Guide', truncated: false, totalSize: 8 } as FileContentDTO)
+    const conversations = useConversationStore()
+    conversations.conversations = [conversation('c1', '/repo')]
+    conversations.activeId = 'c1'
+    const files = useFileStore()
+
+    await files.openFileReference('docs/guide.md:10')
+
+    expect(FileService.ReadFile).toHaveBeenCalledWith('c1', 'docs/guide.md', 1, 500)
+    expect(files.currentFile?.path).toBe('docs/guide.md')
+  })
+
+  it.each(['modernc.org/sqlite', 'github.com/wailsapp/wails/v3', 'docs/missing.md'])(
+    '未定位到文件时不把代码引用 %s 回退为本地路径',
+    async (reference) => {
+      vi.mocked(FileService.SearchFiles).mockResolvedValueOnce({ entries: [], truncated: false, stopReason: '' })
+      const conversations = useConversationStore()
+      conversations.conversations = [conversation('c1', '/repo')]
+      conversations.activeId = 'c1'
+      const files = useFileStore()
+      const openTab = vi.spyOn(useWorkspaceStore(), 'openFile')
+
+      await files.openFileReference(reference)
+
+      expect(openTab).not.toHaveBeenCalled()
+      expect(files.requestedPath).toBe('')
+      expect(files.currentFile).toBeNull()
+      expect(files.directoryError).toBeNull()
+      expect(files.fileError).toBeNull()
+      expect(FileService.ListDirectory).not.toHaveBeenCalled()
+      expect(FileService.ReadFile).not.toHaveBeenCalled()
+    },
+  )
+
   it('文件引用有多个匹配时拒绝猜测，不读取任意文件', async () => {
     vi.mocked(FileService.SearchFiles).mockResolvedValueOnce({
       entries: [entry('cmd/main.go'), entry('internal/main.go')], truncated: false, stopReason: '',

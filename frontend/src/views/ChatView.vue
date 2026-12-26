@@ -875,7 +875,7 @@ function onChatReferenceClick(event: MouseEvent): void {
   const path = normalizeFileReference(raw)
   if (!path || !path.includes('/') && !/\.[A-Za-z0-9]{1,8}$/.test(path)) return
   void openWorkspaceFileReference(path).catch((cause: unknown) => {
-    message.error(cause instanceof Error ? cause.message : '打开文件失败')
+    message.error(cleanUserFacingError(cause, '打开文件失败，请稍后重试。'))
   })
 }
 
