@@ -37,20 +37,81 @@ func TestBuiltinLoaded(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.Load("code-structure"); err != nil {
-		t.Fatalf("builtin skill should load: %v", err)
-	}
-	if _, err := r.Load("document-authoring"); err != nil {
-		t.Fatalf("document-authoring builtin skill should load: %v", err)
+	for _, name := range []string{"code-structure", "document-authoring", "plugin-dev", "walle-dev-skill"} {
+		if _, err := r.Load(name); err != nil {
+			t.Fatalf("builtin skill %q should load: %v", name, err)
+		}
 	}
 	idx := r.Index()
-	if len(idx) != 3 { // 内置技能：code-structure + plugin-dev + document-authoring
-		t.Fatalf("expected 3 builtin skills, got %d: %+v", len(idx), idx)
+	if len(idx) != 4 { // 内置技能：code-structure + document-authoring + plugin-dev + walle-dev-skill
+		t.Fatalf("expected 4 builtin skills, got %d: %+v", len(idx), idx)
 	}
 	for _, s := range idx {
 		if s.Scope != ScopeBuiltin {
 			t.Fatalf("expected builtin scope: %+v", s)
 		}
+	}
+}
+
+func TestWalleDevSkillBuiltinGuidance(t *testing.T) {
+	r, err := New("", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var skill *Skill
+	for _, candidate := range r.List() {
+		if candidate.Name == "walle-dev-skill" {
+			skill = candidate
+			break
+		}
+	}
+	if skill == nil {
+		t.Fatal("walle-dev-skill missing from builtin skills")
+	}
+	if skill.Scope != ScopeBuiltin {
+		t.Fatalf("walle-dev-skill scope = %q, want builtin", skill.Scope)
+	}
+	if wantPath := "builtin/walle-dev-skill/SKILL.md"; skill.Path != wantPath {
+		t.Fatalf("walle-dev-skill path = %q, want %q", skill.Path, wantPath)
+	}
+	hasSlashTrigger := false
+	for _, trigger := range skill.Triggers {
+		if trigger == "/walle-dev-skill" {
+			hasSlashTrigger = true
+			break
+		}
+	}
+	if !hasSlashTrigger {
+		t.Fatalf("walle-dev-skill triggers missing /walle-dev-skill: %v", skill.Triggers)
+	}
+	content, err := r.Load("walle-dev-skill")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, marker := range []string{
+		"`.rule/`",
+		"First Make it Work",
+		"Then Make it Right",
+		"Follow Practice",
+		"TaskCreate",
+		"TaskComplete",
+		"明确授权",
+		"pnpm --dir frontend build",
+	} {
+		if !strings.Contains(content, marker) {
+			t.Fatalf("walle-dev-skill content missing %q", marker)
+		}
+	}
+	for _, unavailableTool := range []string{"crapper", "dryer", "mutator"} {
+		if strings.Contains(content, unavailableTool) {
+			t.Fatalf("walle-dev-skill should not depend on unavailable tool %q", unavailableTool)
+		}
+	}
+	if strings.Contains(content, "ub-mode") {
+		t.Fatal("walle-dev-skill should not retain the legacy ub-mode name")
+	}
+	if _, err := r.Load("ub-mode"); err == nil {
+		t.Fatal("legacy ub-mode skill should not be registered")
 	}
 }
 
@@ -91,8 +152,8 @@ func TestDisableAndIndex(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(r.Index()) != 4 { // builtin 3 + user 1
-		t.Fatalf("expected 4 skills, got %d", len(r.Index()))
+	if len(r.Index()) != 5 { // builtin 4 + user 1
+		t.Fatalf("expected 5 skills, got %d", len(r.Index()))
 	}
 	r.SetEnabled("db-migration", false)
 	for _, s := range r.Index() {

@@ -292,7 +292,7 @@ result = files.map(path => ({
 
 ### 4.9 Skills 与 Hooks
 
-- 技能由带 YAML 元数据的 `SKILL.md` 定义。模型可通过 `load_skill` 读取全文，用户可通过斜杠命令选择技能。内置技能见 [code-structure 和 plugin-dev](../internal/skills/builtin/)。
+- 技能由带 YAML 元数据的 `SKILL.md` 定义。模型可通过 `load_skill` 读取全文，用户可通过斜杠命令选择技能。内置技能包括 [code-structure](../internal/skills/builtin/code-structure/SKILL.md)、[document-authoring](../internal/skills/builtin/document-authoring/SKILL.md)、[plugin-dev](../internal/skills/builtin/plugin-dev/SKILL.md) 和 [walle-dev-skill](../internal/skills/builtin/walle-dev-skill/SKILL.md)。
 - **标准 Claude 技能格式兼容与导入/删除**：`SKILL.md` frontmatter 同时接受 walle 扩展字段（`triggers`、`required_tools`）与 Claude 标准字段（`allowed-tools`、`license`、`metadata` 等；`allowed-tools` 仅作兼容元数据解析，不授予任何权限）。技能目录可包含 `references/`、`scripts/`、`assets/` 等资源文件：加载技能时在正文末尾追加资源清单，模型通过 `load_skill(name, file="相对路径")` 按需读取（限相对路径、UTF-8 文本、≤1 MiB，经 `os.Root` 约束在技能目录内）。设置页「技能」支持导入 `.zip` 技能包（单个顶层文件夹或根目录含 `SKILL.md`，也可为单个 `SKILL.md` 文件），导入时校验名称（小写字母/数字/连字符，≤64）、拒绝路径穿越、符号链接与特殊文件，限制条目 ≤200、单文件 ≤4 MiB、解压总量 ≤16 MiB；导入写入用户级技能目录（`<dataDir>/skills/<name>/`）并原子落盘。用户级/项目级技能可在设置页删除（同时移除资源目录），内置技能只读不可删除。
 - [Hook 配置](../internal/hooks/hooks.go)按用户数据目录、全局工作区 `.agent` 的顺序加载。工具调用链接入 `PreToolUse` 和 `PostToolUse`，前置失败会阻断执行。尚无项目级首次信任确认，切换会话不会自动加载该目录的可执行扩展。详见[工作区加载策略](workspace-design.md#33-项目级扩展的过渡策略)。
 

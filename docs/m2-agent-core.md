@@ -157,7 +157,7 @@ streamResult := stream.consume(runner.Run(runCtx, msgs, diagnostics.callbacks().
 
 ### 3.5 Skills（T8）
 
-- 目录包括全局工作区 `.agent/skills/`、数据目录 `skills/` 和[内置技能](../internal/skills/builtin/)。现有内置技能为 `code-structure` 与 `plugin-dev`。
+- 目录包括全局工作区 `.agent/skills/`、数据目录 `skills/` 和[内置技能](../internal/skills/builtin/)。现有内置技能为 `code-structure`、`document-authoring`、`plugin-dev` 和 `walle-dev-skill`。
 - 格式：YAML frontmatter（`name`/`description`/`triggers`）+ Markdown
 - 启动时扫描，`SkillService` 提供重新加载接口。设置页可查看和启停技能，系统提示包含技能名和描述索引。
 - `load_skill` 按名返回技能全文。
