@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# 下载并校验随 walle 分发的 rg/fd 旁路工具；产物放在应用旁的 search-tools/<os>-<arch>/。
+# 下载并校验随 walle 分发的 rg/fd 旁路工具；用于更新 assets/bin/<os>-<arch>/，构建脚本不再实时下载。
 set -euo pipefail
 
-RG_VERSION="15.0.0"
-FD_VERSION="10.3.0" # 10.4.2 未提供 x86_64 macOS 发布资产，统一使用 10.3.0 覆盖现有构建矩阵。
+RG_VERSION="15.0.0" # 与 assets/bin/versions.json 保持一致。
+FD_VERSION="10.3.0" # 与 assets/bin/versions.json 保持一致；10.4.2 未提供 x86_64 macOS 发布资产。
 
 usage() {
   echo "usage: $0 <windows|darwin|linux> <amd64|arm64> <output-dir>" >&2

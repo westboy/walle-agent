@@ -177,8 +177,8 @@ walle 不是聊天客户端，也不是单纯的编程工具。它的目标是�
 
 | 入口 | 运行方式 |
 |---|---|
-| [根目录 main.go](../main.go) | GUI 内嵌构建时的 `frontend/dist` |
-| [cmd/walle](../cmd/walle/main.go) 的 `serve` | 从当前目录读取 `frontend/dist`，缺少资源时显示提示页 |
+| [根目录 main.go](../main.go) | GUI 从 `resources/frontend` 加载资源；开发环境回退到仓库 `frontend/dist` |
+| [cmd/walle](../cmd/walle/main.go) 的 `serve` | 与 GUI 共用资源解析；安装包读取 `resources/frontend`，开发环境回退 `frontend/dist` |
 | `run --prompt` | 无窗口执行一次，标准输出接收正文增量。可用 `--workspace` 绑定目录，不启动 MCP 管理器、调度器或 IM 长连接 |
 | `update [--check]` | 输出版本及占位提示，尚未联网检查或替换程序 |
 

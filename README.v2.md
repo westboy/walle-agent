@@ -52,7 +52,7 @@ walle 不只是聊天客户端：它可以读写工作区文件、执行命令�
 ## 环境要求
 
 - Go **1.26+**
-- Node.js **24+** 与 npm
+- Node.js **24+** 与 pnpm（版本由 `frontend/package.json` 声明）
 - `wails3` CLI：仅在需要热重载开发或重新生成 Windows 图标资源时使用
 - Windows 可直接运行；macOS / Linux 交叉编译使用 `-tags purego`
 
@@ -62,18 +62,18 @@ walle 不只是聊天客户端：它可以读写工作区文件、执行命令�
 
 ### 1. 首次检出并启动
 
-GUI 入口会内嵌 `frontend/dist`，因此首次 Go 构建前需要先生成前端资源。
+GUI 入口优先读取安装资源 `resources/frontend`，开发环境回退到仓库 `frontend/dist`，首次运行前需要先生成前端资源。
 
 ```bash
-npm --prefix frontend ci
-npm --prefix frontend run build
+pnpm --dir frontend install --frozen-lockfile
+pnpm --dir frontend build
 go run .
 ```
 
 如果只预览前端界面：
 
 ```bash
-npm --prefix frontend run dev
+pnpm --dir frontend dev
 ```
 
 浏览器预览不包含 Wails 桌面服务，完整功能请在原生窗口中验证。
@@ -112,7 +112,7 @@ export WALLE_DATA_DIR=/path/to/walle-data
 ### 构建二进制
 
 ```bash
-npm --prefix frontend run build
+pnpm --dir frontend build
 mkdir -p bin
 go build -o bin/walle .
 go build -o bin/walle-cli ./cmd/walle
@@ -126,7 +126,7 @@ Windows 下可将输出路径分别改为 `bin/walle.exe` 与 `bin/walle-cli.exe
 bash scripts/build.sh
 ```
 
-脚本生成 Windows amd64、macOS amd64/arm64、Linux amd64 的 GUI 与 CLI，共 8 个产物，输出到 `bin/`。
+脚本生成 Windows amd64、macOS amd64/arm64、Linux amd64 的 GUI 与 CLI 二进制，并生成对应平台 zip。CLI 默认不进入平台包，需要时设置 `WALLE_BUNDLE_CLI=1`。
 
 ### 运行
 
@@ -138,7 +138,7 @@ bash scripts/build.sh
 
 CLI 说明：
 
-- `serve`：启动 GUI，从当前目录的 `frontend/dist` 加载资产；缺少资源时以无资产模式启动。
+- `serve`：启动 GUI，与 GUI 入口共用资源解析；安装包读取 `resources/frontend`，开发环境回退 `frontend/dist`。
 - `run`：无窗口执行一次，正文增量写入 stdout，诊断信息写入 stderr。
 - `--model providerID::modelID`：指定模型；省略时取第一个可用模型。
 - `--preset`：运行模式 ID，默认 `auto`（旧版兼容）；新使用建议显式选择 `standard`、`creator`、`ptc` 或 `minimal`。
@@ -185,7 +185,7 @@ CLI 说明：
 
 ```text
 walle-agent/
-├── main.go                     # GUI 薄入口：内嵌前端资产 → internal/app → Run
+├── main.go                     # GUI 薄入口：加载 resources/frontend → internal/app → Run
 ├── cmd/walle/                  # CLI：serve / run / update（占位）
 ├── internal/
 │   ├── app/                    # 应用装配、生命周期、数据目录锁
@@ -220,11 +220,11 @@ walle-agent/
 后端和前端提交前检查：
 
 ```bash
-npm --prefix frontend run build
+pnpm --dir frontend build
 go build ./...
 go vet ./...
 go test ./internal/...
-npm --prefix frontend test
+pnpm --dir frontend test
 ```
 
 平台相关代码变更还需运行：

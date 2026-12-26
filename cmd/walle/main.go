@@ -1,6 +1,6 @@
 // Command walle 是 walle 的 CLI 入口，与 GUI 共享 internal/app 装配（设计 M6 D5）：
 //
-//	walle [serve]                      启动 GUI（默认；资产取 ./frontend/dist）
+//	walle [serve]                      启动 GUI（默认；资源取 resources/frontend，开发环境回退 frontend/dist）
 //	walle run --prompt "…" [选项]       Headless 单次执行，流式输出后退出
 //	walle update                        检查更新（占位）
 //	walle --help                        显示帮助
@@ -13,7 +13,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"io/fs"
 	"os"
 	"os/signal"
 	"strings"
@@ -74,8 +73,8 @@ func runWithContext(ctx context.Context, args []string) error {
 	}
 }
 
-// cmdServe 启动 GUI。CLI 二进制不内嵌前端资产：当前目录存在 frontend/dist 时
-// 从磁盘加载（仓库内开发/发布目录部署），否则以无资产模式启动。
+// cmdServe 启动 GUI。前端资源由 app.LoadFrontendAssets 统一解析：
+// 安装包读取 resources/frontend，开发环境回退到当前目录的 frontend/dist。
 func cmdServe(args []string) error { return cmdServeWithContext(context.Background(), args) }
 
 func cmdServeWithContext(ctx context.Context, args []string) error {
@@ -88,10 +87,9 @@ func cmdServeWithContext(ctx context.Context, args []string) error {
 		return err
 	}
 
-	var assets fs.FS
-	if _, err := os.Stat("frontend/dist"); err == nil {
-		assets = os.DirFS("frontend/dist")
-
+	assets, err := app.LoadFrontendAssets()
+	if err != nil {
+		return err
 	}
 	walleApp, err := app.New(app.Options{Assets: assets})
 	if err != nil {

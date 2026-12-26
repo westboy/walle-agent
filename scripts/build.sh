@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# walle 三平台打包：GUI（根 main.go，内嵌 frontend/dist）+ CLI（cmd/walle）
-# WALLE_PACKAGE_MODE=portable（默认）携带旁路 rg/fd；installer 生成安装包暂存布局，默认不携带。
+# walle 三平台打包：GUI（根 main.go，外置 resources/frontend）+ CLI（cmd/walle，可选入包）
+# 原生旁路工具来源于 assets/bin/<os>-<arch>/，打包到 resources/bin/<os>-<arch>/。
+# portable 生成平台 zip；installer 生成后续安装器可消费的暂存布局。
 # 交叉编译到 bin/。纯 Go 链路（modernc.org/sqlite 免 CGO）：
 #   - windows/amd64 原生构建；
 #   - darwin/linux 需 -tags purego（Wails CGO-free 后端，见 wails internal/buildguard）。
-# 前端有变更时先执行：pnpm --dir frontend build
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -24,13 +24,51 @@ fi
 
 APP=walle
 OUT=bin
-TARGETS=(windows/amd64 darwin/amd64 darwin/arm64 linux/amd64)
+ASSETS=assets/bin
+DEFAULT_TARGETS=(windows/amd64 darwin/amd64 darwin/arm64 linux/amd64)
 PACKAGE_MODE="${WALLE_PACKAGE_MODE:-portable}"
+SKIP_FRONTEND_BUILD="${WALLE_SKIP_FRONTEND_BUILD:-0}"
+SKIP_SEARCH_TOOLS="${WALLE_SKIP_SEARCH_TOOLS:-0}"
+
+usage() {
+  cat <<'EOF'
+usage: bash scripts/build.sh
+
+环境变量：
+  WALLE_PACKAGE_MODE=portable|installer   默认 portable；portable 生成平台 zip
+  WALLE_TARGETS="windows/amd64 ..."       仅构建指定目标，默认完整四平台矩阵
+  WALLE_SKIP_FRONTEND_BUILD=1              跳过 pnpm 前端构建，仅使用现有 frontend/dist
+  WALLE_BUNDLE_SEARCH_TOOLS=auto|0|1       默认 auto=1，从 assets/bin 携带 rg/fd
+  WALLE_SKIP_SEARCH_TOOLS=1                强制不携带 rg/fd
+  WALLE_BUNDLE_CLI=auto|0|1                默认 auto=0，安装包不携带 walle-cli
+EOF
+}
+
+if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
+  usage
+  exit 0
+fi
 
 case "$PACKAGE_MODE" in
   portable|installer) ;;
   *)
     echo "unsupported WALLE_PACKAGE_MODE: $PACKAGE_MODE (expected portable or installer)" >&2
+    exit 2
+    ;;
+esac
+
+case "$SKIP_FRONTEND_BUILD" in
+  0|1) ;;
+  *)
+    echo "unsupported WALLE_SKIP_FRONTEND_BUILD: $SKIP_FRONTEND_BUILD (expected 0 or 1)" >&2
+    exit 2
+    ;;
+esac
+
+case "$SKIP_SEARCH_TOOLS" in
+  0|1) ;;
+  *)
+    echo "unsupported WALLE_SKIP_SEARCH_TOOLS: $SKIP_SEARCH_TOOLS (expected 0 or 1)" >&2
     exit 2
     ;;
 esac
@@ -43,51 +81,180 @@ case "${WALLE_BUNDLE_SEARCH_TOOLS:-auto}" in
     ;;
 esac
 
-if [[ "${WALLE_SKIP_SEARCH_TOOLS:-0}" == "1" ]]; then
+case "${WALLE_BUNDLE_CLI:-auto}" in
+  auto|0|1) ;;
+  *)
+    echo "unsupported WALLE_BUNDLE_CLI: ${WALLE_BUNDLE_CLI} (expected auto, 0 or 1)" >&2
+    exit 2
+    ;;
+esac
+
+if [[ "$SKIP_SEARCH_TOOLS" == "1" ]]; then
   BUNDLE_SEARCH_TOOLS=0
-elif [[ "${WALLE_BUNDLE_SEARCH_TOOLS:-auto}" == "1" ]]; then
-  BUNDLE_SEARCH_TOOLS=1
 elif [[ "${WALLE_BUNDLE_SEARCH_TOOLS:-auto}" == "0" ]]; then
   BUNDLE_SEARCH_TOOLS=0
-elif [[ "$PACKAGE_MODE" == "portable" ]]; then
-  BUNDLE_SEARCH_TOOLS=1
 else
-  BUNDLE_SEARCH_TOOLS=0
+  BUNDLE_SEARCH_TOOLS=1
 fi
+
+if [[ "${WALLE_BUNDLE_CLI:-auto}" == "1" ]]; then
+  BUNDLE_CLI=1
+else
+  BUNDLE_CLI=0
+fi
+
+if [[ -n "${WALLE_TARGETS:-}" ]]; then
+  read -r -a TARGETS <<< "$WALLE_TARGETS"
+else
+  TARGETS=("${DEFAULT_TARGETS[@]}")
+fi
+if [[ ${#TARGETS[@]} -eq 0 ]]; then
+  echo "WALLE_TARGETS must not be empty" >&2
+  exit 2
+fi
+for target in "${TARGETS[@]}"; do
+  case "$target" in
+    windows/amd64|darwin/amd64|darwin/arm64|linux/amd64) ;;
+    *)
+      echo "unsupported target: $target" >&2
+      exit 2
+      ;;
+  esac
+done
+
+for command in go node; do
+  if ! command -v "$command" >/dev/null 2>&1; then
+    echo "required command not found: $command" >&2
+    exit 1
+  fi
+done
+if [[ "$SKIP_FRONTEND_BUILD" != "1" ]] && ! command -v pnpm >/dev/null 2>&1; then
+  echo "required command not found: pnpm" >&2
+  exit 1
+fi
+
+if [[ "$SKIP_FRONTEND_BUILD" != "1" ]]; then
+  echo "==> frontend production build"
+  pnpm --dir frontend build
+fi
+if [[ ! -f frontend/dist/index.html ]]; then
+  echo "frontend/dist/index.html not found; run pnpm --dir frontend build first" >&2
+  exit 1
+fi
+if [[ ! -f assets/bin/versions.json ]]; then
+  echo "assets/bin/versions.json not found" >&2
+  exit 1
+fi
+
+APP_VERSION=$(node scripts/package-manifest.mjs version)
+if [[ -z "$APP_VERSION" ]]; then
+  echo "failed to resolve app version from build/config.yml" >&2
+  exit 1
+fi
+
+copy_native_tools() {
+  local goos="$1"
+  local goarch="$2"
+  local resources_dir="$3"
+  local platform="${goos}-${goarch}"
+  local source="${ASSETS}/${platform}"
+
+  if [[ ! -d "$source" ]]; then
+    echo "bundled native tools not found: $source" >&2
+    exit 1
+  fi
+  mkdir -p "${resources_dir}/bin"
+  cp -R "$source" "${resources_dir}/bin/${platform}"
+  cp "${ASSETS}/versions.json" "${resources_dir}/bin/versions.json"
+}
+
+stage_frontend() {
+  local resources_dir="$1"
+  mkdir -p "$resources_dir"
+  cp -R frontend/dist "${resources_dir}/frontend"
+}
+
+create_zip() {
+  local source_dir="$1"
+  local output_file="$2"
+  go run scripts/zip.go "$source_dir" "$output_file"
+}
+
+stage_portable_payload() {
+  local goos="$1"
+  local goarch="$2"
+  local ext="$3"
+  local platform="${goos}-${goarch}"
+  local stage="${OUT}/package/${APP}-${platform}"
+  local zip_file="${OUT}/${APP}-${platform}.zip"
+
+  rm -rf -- "$stage"
+  mkdir -p "$stage/resources"
+  cp "${OUT}/${APP}-${platform}${ext}" "$stage/${APP}${ext}"
+  if [[ "$BUNDLE_CLI" == "1" ]]; then
+    cp "${OUT}/${APP}-cli-${platform}${ext}" "$stage/${APP}-cli${ext}"
+  fi
+  stage_frontend "$stage/resources"
+  if [[ "$BUNDLE_SEARCH_TOOLS" == "1" ]]; then
+    copy_native_tools "$goos" "$goarch" "$stage/resources"
+  fi
+  node scripts/package-manifest.mjs write "$stage" "${goos}/${goarch}" resources resources/frontend/index.html
+
+  rm -f -- "$zip_file" "${zip_file}.sha256"
+  create_zip "$stage" "$zip_file"
+  node scripts/package-manifest.mjs checksum "$zip_file"
+}
 
 stage_install_payload() {
   local goos="$1"
   local goarch="$2"
   local ext="$3"
-  local stage="${OUT}/installer/${goos}-${goarch}"
+  local platform="${goos}-${goarch}"
+  local stage="${OUT}/installer/${platform}"
   local contents
+  local resources_dir
 
   rm -rf -- "$stage"
   case "$goos" in
     windows)
       mkdir -p "$stage"
-      cp "${OUT}/${APP}-${goos}-${goarch}${ext}" "$stage/${APP}${ext}"
-      cp "${OUT}/${APP}-cli-${goos}-${goarch}${ext}" "$stage/${APP}-cli${ext}"
-      if [[ "$BUNDLE_SEARCH_TOOLS" == "1" ]]; then
-        bash scripts/fetch-search-tools.sh "$goos" "$goarch" "$stage/search-tools/${goos}-${goarch}"
+      cp "${OUT}/${APP}-${platform}${ext}" "$stage/${APP}${ext}"
+      if [[ "$BUNDLE_CLI" == "1" ]]; then
+        cp "${OUT}/${APP}-cli-${platform}${ext}" "$stage/${APP}-cli${ext}"
       fi
+      resources_dir="$stage/resources"
+      stage_frontend "$resources_dir"
+      if [[ "$BUNDLE_SEARCH_TOOLS" == "1" ]]; then
+        copy_native_tools "$goos" "$goarch" "$resources_dir"
+      fi
+      node scripts/package-manifest.mjs write "$stage" "${goos}/${goarch}" resources resources/frontend/index.html
       ;;
     darwin)
       contents="$stage/${APP}.app/Contents"
       mkdir -p "$contents/MacOS" "$contents/Resources"
-      cp "${OUT}/${APP}-${goos}-${goarch}${ext}" "$contents/MacOS/${APP}"
-      cp "${OUT}/${APP}-cli-${goos}-${goarch}${ext}" "$contents/MacOS/${APP}-cli"
-      if [[ "$BUNDLE_SEARCH_TOOLS" == "1" ]]; then
-        bash scripts/fetch-search-tools.sh "$goos" "$goarch" "$contents/Resources/search-tools/${goos}-${goarch}"
+      cp "${OUT}/${APP}-${platform}${ext}" "$contents/MacOS/${APP}"
+      if [[ "$BUNDLE_CLI" == "1" ]]; then
+        cp "${OUT}/${APP}-cli-${platform}${ext}" "$contents/MacOS/${APP}-cli"
       fi
+      resources_dir="$contents/Resources"
+      stage_frontend "$resources_dir"
+      if [[ "$BUNDLE_SEARCH_TOOLS" == "1" ]]; then
+        copy_native_tools "$goos" "$goarch" "$resources_dir"
+      fi
+      node scripts/package-manifest.mjs write "$contents" "${goos}/${goarch}" Resources Resources/frontend/index.html
       ;;
     linux)
       mkdir -p "$stage/bin" "$stage/lib/${APP}"
-      cp "${OUT}/${APP}-${goos}-${goarch}${ext}" "$stage/bin/${APP}"
-      cp "${OUT}/${APP}-cli-${goos}-${goarch}${ext}" "$stage/bin/${APP}-cli"
-      if [[ "$BUNDLE_SEARCH_TOOLS" == "1" ]]; then
-        bash scripts/fetch-search-tools.sh "$goos" "$goarch" "$stage/lib/${APP}/search-tools/${goos}-${goarch}"
+      cp "${OUT}/${APP}-${platform}${ext}" "$stage/bin/${APP}"
+      if [[ "$BUNDLE_CLI" == "1" ]]; then
+        cp "${OUT}/${APP}-cli-${platform}${ext}" "$stage/bin/${APP}-cli"
       fi
+      resources_dir="$stage/lib/${APP}/resources"
+      stage_frontend "$resources_dir"
+      if [[ "$BUNDLE_SEARCH_TOOLS" == "1" ]]; then
+        copy_native_tools "$goos" "$goarch" "$resources_dir"
+      fi
+      node scripts/package-manifest.mjs write "$stage" "${goos}/${goarch}" "lib/${APP}/resources" "lib/${APP}/resources/frontend/index.html"
       ;;
   esac
 }
@@ -96,37 +263,37 @@ mkdir -p "$OUT"
 for target in "${TARGETS[@]}"; do
   goos="${target%/*}"
   goarch="${target#*/}"
+  platform="${goos}-${goarch}"
   ext=""
   [ "$goos" = "windows" ] && ext=".exe"
-  tags=""
-  [ "$goos" != "windows" ] && tags="-tags purego"
+  tags=()
+  [ "$goos" != "windows" ] && tags=(-tags purego)
 
-  echo "==> ${APP}-${goos}-${goarch}${ext}"
-  # shellcheck disable=SC2086
+  echo "==> ${APP}-${platform}${ext}"
   CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" \
-    go build -trimpath -ldflags "-s -w" $tags -o "${OUT}/${APP}-${goos}-${goarch}${ext}" .
-  # shellcheck disable=SC2086
+    go build -trimpath -ldflags "-s -w" "${tags[@]}" -o "${OUT}/${APP}-${platform}${ext}" .
   CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" \
-    go build -trimpath -ldflags "-s -w" $tags -o "${OUT}/${APP}-cli-${goos}-${goarch}${ext}" ./cmd/walle
+    go build -trimpath -ldflags "-s -w -X main.version=${APP_VERSION}" "${tags[@]}" -o "${OUT}/${APP}-cli-${platform}${ext}" ./cmd/walle
+
   if [[ "$PACKAGE_MODE" == "installer" ]]; then
     stage_install_payload "$goos" "$goarch" "$ext"
-  elif [[ "$BUNDLE_SEARCH_TOOLS" == "1" ]]; then
-    bash scripts/fetch-search-tools.sh "$goos" "$goarch" "${OUT}/search-tools/${goos}-${goarch}"
+  else
+    stage_portable_payload "$goos" "$goarch" "$ext"
   fi
 done
 
 if [[ "$PACKAGE_MODE" == "installer" ]]; then
   echo "完成：${OUT}/ 下共 $(( ${#TARGETS[@]} * 2 )) 个应用产物；安装包暂存于 ${OUT}/installer/<os>-<arch>/"
-  if [[ "$BUNDLE_SEARCH_TOOLS" == "1" ]]; then
-    echo "安装包已按平台资源布局携带 rg/fd"
-  else
-    echo "安装包默认不携带 rg/fd，请由安装器声明系统依赖或设置 WALLE_BUNDLE_SEARCH_TOOLS=1"
-  fi
 else
-  echo "完成：${OUT}/ 下共 $(( ${#TARGETS[@]} * 2 )) 个应用产物"
-  if [[ "$BUNDLE_SEARCH_TOOLS" == "1" ]]; then
-    echo "便携包已携带对应平台的 rg/fd 旁路工具"
-  else
-    echo "便携包未携带 rg/fd，将使用 PATH 中的工具或内置回退"
-  fi
+  echo "完成：${OUT}/ 下共 $(( ${#TARGETS[@]} * 2 )) 个应用产物；平台 zip 位于 ${OUT}/*.zip"
+fi
+if [[ "$BUNDLE_SEARCH_TOOLS" == "1" ]]; then
+  echo "运行资源已携带 rg/fd：resources/bin/<os>-<arch>/"
+else
+  echo "运行资源未携带 rg/fd，将使用 PATH 中的工具或内置回退"
+fi
+if [[ "$BUNDLE_CLI" == "1" ]]; then
+  echo "已携带 walle-cli"
+else
+  echo "未携带 walle-cli；需要时设置 WALLE_BUNDLE_CLI=1"
 fi

@@ -46,7 +46,7 @@
 | T4、T5 子任务与隔离 | [并发派生](../internal/agent/subagent_parallel.go)、[Worktree](../internal/agent/worktree.go) | 有临时 Git 仓库与模拟模型测试，联合场景见 §5 |
 | T6、T8 模型调用 | [重试](../internal/agent/model_retry.go)、[故障转移](../internal/agent/failover.go)、[压缩](../internal/agent/context_compress.go) | 已接入 |
 | T7 远程控制 | [remote](../internal/remote/)、[IMService](../internal/services/remote_service.go) | 本地模拟覆盖指令和推送，真实渠道待复验 |
-| T9、T10 更新与分发 | [构建脚本](../scripts/build.sh) | 支持交叉编译，分发与升级未完成 |
+| T9、T10 更新与分发 | [构建脚本](../scripts/build.sh)、[分发设计](desktop-distribution-design.md)、[CI](../.github/workflows/ci.yml)、[Release](../.github/workflows/release.yml) | 支持跨平台 zip、资源清单、校验和与 GitHub Actions；安装器、签名和自动升级未完成 |
 | T11 前端 | [IM 设置](../frontend/src/views/IMView.vue)、[模型偏好](../frontend/src/components/settings/SettingsBehavior.vue)、[会话设置](../frontend/src/components/settings/SettingsSession.vue) | 渠道、故障转移链和历史压缩可配置，更新区未实现 |
 
 ## 3. 详细设计
@@ -60,7 +60,7 @@ go run ./cmd/walle run --prompt "..." [--preset <id>] [--model p::m] [--workspac
 go run ./cmd/walle update [--check]             # 更新占位命令
 ```
 
-- GUI 运行前先构建前端。`serve` 从当前目录加载 `frontend/dist`，`run` 经 `App.RunOnceWithWorkspace` 执行一次，流式正文写入 stdout。缺省预设为 `auto`。未指定目录时仅使用文本能力，需要新人工审批的操作会被拒绝。
+- GUI 运行前先构建前端。`serve` 与 GUI 入口共用资源解析：安装包读取 `resources/frontend`，开发环境回退仓库 `frontend/dist`；`run` 经 `App.RunOnceWithWorkspace` 执行一次，流式正文写入 stdout。缺省预设为 `auto`。未指定目录时仅使用文本能力，需要新人工审批的操作会被拒绝。
 - `storage.Open` 在打开 SQLite 前获取规范化数据目录的独占锁。同目录第二个 GUI 或 CLI 进程会报告占用，不能执行迁移与恢复。独立运行可另配 `WALLE_DATA_DIR`。见[数据目录执行归属](architecture-design.md#421-数据目录执行归属)。
 - **历史 HTTP 常驻部署方案，待实现。** 原 `RunServer(addr, token)` 设计包含 `POST /api/tasks`、`GET /api/tasks/{id}` 和 `GET /api/events`，部署目标为本地监听与可选 Bearer 认证。现行 `serve` 用于 GUI。
 - CLI 中 `main.version` 默认值为 `dev`，可在构建时用 `-ldflags "-X main.version=x.y.z"` 注入。当前脚本没有注入版本，命令行尚无独立的 `--version` 子命令。
@@ -117,19 +117,19 @@ go run ./cmd/walle update [--check]             # 更新占位命令
 
 > 以下为尚未实施的设计。仓库没有更新器或对应的设置服务。
 
-- `internal/updater/updater.go`：`Check(ctx) (*Release, error)`（GET `https://api.github.com/repos/{owner}/{repo}/releases/latest`，配置走 settings `update.repo`，缺省 walle-agent 仓库）、`Apply(ctx, rel) error`（下载 asset → sha256 对 `checksums.txt` → 平台替换 → 返回"需重启"）。
-- 版本：构建时 ldflags 注入 `version`；开发构建为 `dev` 时跳过检查。
-- 触发：设置页手动"检查更新" + 启动静默检查（间隔 `update.checkIntervalHours`，缺省 24h，上次检查时间存 settings）；发现新版本发 `task_notify` 之外的应用内通知（前端弹层由 T11 做，OS 通知复用 T3）。
-- 平台替换细节：Windows 将运行中 `walle.exe`  rename 为 `walle.exe.old`（move-in-place 失败时提示退出后手动替换），新二进制 move 到位，下次启动删 `.old`；macOS/Linux `rename` 直接覆盖（Unix 允许替换运行中文件 inode）。`.dmg`/`.AppImage` 等安装包形态不在更新器范围（包管理器自管），仅覆盖裸二进制/解压部署。
+- `internal/updater/updater.go`：`Check(ctx) (*Release, error)` 读取发布清单，`Apply(ctx, rel) error` 下载平台包并校验签名/SHA-256，在用户数据目录之外的独立暂存目录完成校验后请求安装器或更新器替换。
+- 版本：构建时向 CLI 注入 `version`，平台包生成 `resources/version.json` 与 `.sha256`；开发构建或清单缺失时跳过检查。
+- 触发：设置页手动“检查更新” + 启动静默检查（间隔 `update.checkIntervalHours`，缺省 24h，上次检查时间存 settings）；发现新版本通过应用内通知提示，前端弹层与 OS 通知复用现有入口。
+- 替换边界：升级单位是“程序 + `resources/frontend` + `resources/bin` + `version.json`”的完整平台包，不只替换单个 EXE。Windows 由安装器或独立 updater 处理运行中文件替换；macOS 替换 `.app`；Linux 按包管理器或解压包策略处理。任何失败都保留旧版本并可回滚，用户数据目录不得参与替换。
 
 ### 3.9 三平台打包签名（T10）
 
-[构建脚本](../scripts/build.sh) 生成 Windows amd64、Darwin amd64/arm64 和 Linux amd64 的 GUI、CLI 共八个二进制。以下为尚未交付的安装包与发布方案。
+[构建脚本](../scripts/build.sh) 生成 Windows amd64、Darwin amd64/arm64 和 Linux amd64 的 GUI 与 CLI 二进制，并将 GUI、`resources/frontend`、`resources/bin` 和 `version.json` 打包为平台 zip。CLI 默认不入包，`WALLE_BUNDLE_CLI=1` 时携带。以下为尚未交付的安装包与发布方案。
 
 - 补齐 `build/{windows,darwin,linux}/Taskfile.yml`（Wails v3 标准结构，当前仓库缺失，`Taskfile.yml` 已 include）：`task package` 出三平台产物。
 - 纯 Go 链路（`modernc.org/sqlite` 免 CGO）→ 交叉编译可行；darwin 产物在 macOS  Runner 或 Wails 交叉环境构建，文档说明。
-- 签名：Windows Authenticode（`signtool`，证书路径/密码走环境变量，禁入库禁日志）；macOS Developer ID 签名 + `xcrun notarytool` 公证（Apple ID 凭据走环境变量）；Linux 产 `tar.gz` + `sha256`（随 Release 供 T9 校验）。
-- CI：`.github/workflows/release.yml`（tag 触发，matrix 三平台，产物 + checksums 上传 Release）。
+- 签名：Windows Authenticode（`signtool`，证书路径/密码走环境变量，禁入库禁日志）；macOS Developer ID 签名 + `xcrun notarytool` 公证（Apple ID 凭据走环境变量）；Linux 平台 zip + `sha256`（随 Release 供 T9 校验）。
+- CI：`.github/workflows/ci.yml` 在 Push/PR 上执行格式、前端/Go 测试和 Windows 打包冒烟；`.github/workflows/release.yml` 在 `v*` Tag 上按四平台矩阵构建并上传 Release。
 - 文档：签名与公证步骤写入 `docs/`（附录或独立小节），证书申请外链说明。
 
 ---

@@ -62,12 +62,12 @@
 
 **首次检出**
 
-从仓库根目录执行以下命令。GUI 入口嵌入 `frontend/dist`，首次 Go 构建前先生成前端资源。
+从仓库根目录执行以下命令。GUI 入口优先读取安装资源 `resources/frontend`，开发环境回退到仓库 `frontend/dist`，首次运行前先生成前端资源。
 
 ```bash
 pnpm --dir frontend install
 pnpm --dir frontend build
-go run .                              # 启动含内嵌前端的桌面应用
+go run .                              # 启动 GUI（读取 frontend/dist）
 ```
 
 **开发运行**
@@ -78,15 +78,17 @@ go run .                              # 启动含内嵌前端的桌面应用
 **构建**
 
 ```bash
-pnpm --dir frontend build           # 更新 GUI 内嵌资产
-go build -o bin/walle.exe .               # GUI 二进制
+pnpm --dir frontend build           # 构建前端资源
+go build -o bin/walle.exe .               # GUI 二进制（开发运行时读取 frontend/dist）
 go build -o bin/walle-cli.exe ./cmd/walle # CLI 二进制
-bash scripts/build.sh                     # 交叉编译 GUI 和 CLI
+bash scripts/build.sh                     # 交叉编译并生成平台 zip
 ```
 
-[构建脚本](scripts/build.sh) 为 Windows amd64、macOS amd64/arm64、Linux amd64 分别生成 GUI 和 CLI，共 8 个二进制文件。安装包、签名、公证和自动发布仍待接入。
+[构建脚本](scripts/build.sh) 为 Windows amd64、macOS amd64/arm64、Linux amd64 分别生成 GUI 和 CLI 二进制，并生成 `walle-<os>-<arch>.zip`。CLI 默认不进入平台包，需要时设置 `WALLE_BUNDLE_CLI=1`。安装包、签名、公证和自动发布仍待接入。
 
-构建脚本默认按便携包分发：下载并校验固定版本的 ripgrep 与 fd，将它们放到 `bin/search-tools/<os>-<arch>/`；`grep` 和 `dir_list` 会自动发现并优先使用它们，并在不可用时回退到内置实现。后续安装包可使用 `WALLE_PACKAGE_MODE=installer`，默认不携带旁路工具，改由安装器声明系统依赖；需要离线携带时设置 `WALLE_BUNDLE_SEARCH_TOOLS=1`，工具会按平台资源布局放置。详见 [rg / fd 集成与分发](docs/search-tools.md)。
+构建脚本默认先执行前端生产构建，并将 `frontend/dist` 复制为平台包内的 `resources/frontend`。rg/fd 从仓库 `assets/bin/<os>-<arch>/` 复制到 `resources/bin/<os>-<arch>/`，不再实时下载；`grep` 和 `dir_list` 会自动发现并优先使用它们，并在不可用时回退到内置实现。详见 [rg / fd 集成与分发](docs/search-tools.md) 与 [桌面分发与升级设计](docs/desktop-distribution-design.md)。
+
+GitHub Actions 已接入：[CI](.github/workflows/ci.yml) 在 Push/PR 上执行格式、测试和打包冒烟；[Release](.github/workflows/release.yml) 在 `v*` Tag 上构建四平台 zip、`version.json` 校验文件和 SHA-256，并发布到 GitHub Release。Tag 版本必须与 `build/config.yml` 的 `info.version` 一致。
 
 Windows 的 GUI 构建会自动链接对应架构的 `walle_gui_windows_*.syso`。更新 [应用图标](internal/app/appicon.png) 后，在 PowerShell 中用与 `go.mod` 对应的 `wails3` 版本运行 `./scripts/generate-windows-icon.ps1`，并随图标提交重新生成的资源。
 
@@ -94,8 +96,21 @@ Windows 的 GUI 构建会自动链接对应架构的 `walle_gui_windows_*.syso`�
 
 ```bash
 ./bin/walle.exe                                     # 启动 GUI
-./bin/walle-cli.exe serve                           # 从当前目录的 frontend/dist 加载 GUI 资源
+./bin/walle-cli.exe serve                           # 可选 CLI：与 GUI 共用资源解析
 ./bin/walle-cli.exe run --prompt "总结当前目录结构"   # Headless 单次执行，流式输出后退出
+```
+
+平台 zip 的典型结构：
+
+```text
+walle-windows-amd64.zip
+├── walle.exe
+└── resources/
+    ├── frontend/
+    ├── bin/windows-amd64/
+    │   ├── rg.exe
+    │   └── fd.exe
+    └── version.json
 ```
 
 `run` 选项：`--model providerID::modelID`（缺省取第一个可用模型）、`--preset` 运行模式 ID（默认 `auto`）、`--workspace` 显式绑定本地工作目录。
@@ -128,8 +143,10 @@ Windows 的 GUI 构建会自动链接对应架构的 `walle_gui_windows_*.syso`�
 
 ```
 walle-agent/
-├── main.go                     # GUI 薄入口（内嵌前端资产 → internal/app 装配 → Run）
+├── main.go                     # GUI 薄入口（加载 resources/frontend → internal/app 装配 → Run）
 ├── cmd/walle/                  # CLI 入口，update 仅输出占位提示
+├── assets/bin/                 # 随包原生工具资产（rg/fd）
+├── scripts/                    # 构建、打包与维护脚本
 ├── internal/
 │   ├── services/               # Wails Services（编排层）
 │   ├── workitem/               # 会话任务、工作项与续作状态规则

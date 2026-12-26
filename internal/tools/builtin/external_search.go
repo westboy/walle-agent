@@ -26,7 +26,7 @@ const (
 	maxExternalDirPathBytes = 1 << 20
 )
 
-// resolveSearchExecutable 按显式覆盖、应用同目录、便携旁路目录、安装资源目录、PATH 的顺序发现外部搜索工具。
+// resolveSearchExecutable 按显式覆盖、应用同目录、安装资源目录、旧版旁路目录、PATH 的顺序发现外部搜索工具。
 func resolveSearchExecutable(envName string, names ...string) string {
 	if override := strings.TrimSpace(os.Getenv(envName)); override != "" && isExecutableFile(override) {
 		return override
@@ -57,18 +57,24 @@ func resolveBundledSearchExecutable(executable, goos, goarch string, names ...st
 	return ""
 }
 
-// searchToolDirs 同时描述便携包和安装包的资源位置，安装器无需依赖当前工作目录。
+// searchToolDirs 同时描述便携包、安装包与旧版旁路布局，安装器无需依赖当前工作目录。
 func searchToolDirs(appDir, goos, goarch string) []string {
 	platform := goos + "-" + goarch
 	dirs := []string{
 		appDir,
+		filepath.Join(appDir, "resources", "bin", platform),
 		filepath.Join(appDir, "search-tools", platform),
 	}
 	switch goos {
 	case "darwin":
-		dirs = append(dirs, filepath.Join(appDir, "..", "Resources", "search-tools", platform))
+		dirs = append(dirs,
+			filepath.Join(appDir, "..", "Resources", "bin", platform),
+			filepath.Join(appDir, "..", "Resources", "search-tools", platform),
+		)
 	case "linux":
 		dirs = append(dirs,
+			filepath.Join(appDir, "..", "lib", "walle", "resources", "bin", platform),
+			filepath.Join(appDir, "..", "share", "walle", "resources", "bin", platform),
 			filepath.Join(appDir, "..", "lib", "walle", "search-tools", platform),
 			filepath.Join(appDir, "..", "share", "walle", "search-tools", platform),
 		)

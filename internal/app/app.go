@@ -57,7 +57,7 @@ var appIcon []byte
 
 // Options 装配选项。
 type Options struct {
-	// Assets 前端静态资源（GUI 用；nil 则无资产模式，窗口显示占位页）。
+	// Assets 前端静态资源（GUI 用；由 LoadFrontendAssets 解析安装资源或开发目录；nil 则无资产模式）。
 	Assets fs.FS
 	// Workspace 全局工作区；为空时用 resolveWorkspace("")（WALLE_WORKSPACE 或用户主目录）。
 	Workspace string
@@ -991,7 +991,7 @@ func assetHandler(assets fs.FS) http.Handler {
 	if assets == nil {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-			_, err := io.WriteString(w, "<html><body><h1>walle</h1><p>前端资产未构建：缺少 frontend/dist。</p></body></html>")
+			_, err := io.WriteString(w, "<html><body><h1>walle</h1><p>前端资源缺失：请检查 resources/frontend。</p></body></html>")
 			if err != nil {
 				return
 			}

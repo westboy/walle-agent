@@ -22,17 +22,38 @@ func TestResolveSearchExecutableEnvironmentOverride(t *testing.T) {
 func TestResolveBundledSearchExecutablePortableLayout(t *testing.T) {
 	root := t.TempDir()
 	executable := filepath.Join(root, "bin", "walle")
-	tool := filepath.Join(root, "bin", "search-tools", "linux-amd64", "rg")
+	tool := filepath.Join(root, "bin", "resources", "bin", "linux-amd64", "rg")
 	writeSearchTool(t, tool)
 	if got := resolveBundledSearchExecutable(executable, "linux", "amd64", "rg"); got != tool {
 		t.Fatalf("resolved executable = %q, want %q", got, tool)
 	}
 }
 
+func TestResolveBundledSearchExecutableLegacyLayout(t *testing.T) {
+	root := t.TempDir()
+	executable := filepath.Join(root, "bin", "walle")
+	tool := filepath.Join(root, "bin", "search-tools", "linux-amd64", "rg")
+	writeSearchTool(t, tool)
+	if got := resolveBundledSearchExecutable(executable, "linux", "amd64", "rg"); got != tool {
+		t.Fatalf("resolved executable = %q, want legacy %q", got, tool)
+	}
+}
+
+func TestResolveBundledSearchExecutablePrefersResourcesBinOverLegacy(t *testing.T) {
+	root := t.TempDir()
+	executable := filepath.Join(root, "walle")
+	current := filepath.Join(root, "resources", "bin", "linux-amd64", "rg")
+	writeSearchTool(t, current)
+	writeSearchTool(t, filepath.Join(root, "search-tools", "linux-amd64", "rg"))
+	if got := resolveBundledSearchExecutable(executable, "linux", "amd64", "rg"); got != current {
+		t.Fatalf("resolved executable = %q, want current %q", got, current)
+	}
+}
+
 func TestResolveBundledSearchExecutableDarwinAppLayout(t *testing.T) {
 	root := t.TempDir()
 	executable := filepath.Join(root, "Walle.app", "Contents", "MacOS", "walle")
-	tool := filepath.Join(root, "Walle.app", "Contents", "Resources", "search-tools", "darwin-arm64", "rg")
+	tool := filepath.Join(root, "Walle.app", "Contents", "Resources", "bin", "darwin-arm64", "rg")
 	writeSearchTool(t, tool)
 	if got := resolveBundledSearchExecutable(executable, "darwin", "arm64", "rg"); got != tool {
 		t.Fatalf("resolved executable = %q, want %q", got, tool)
@@ -42,7 +63,7 @@ func TestResolveBundledSearchExecutableDarwinAppLayout(t *testing.T) {
 func TestResolveBundledSearchExecutableLinuxInstallLayout(t *testing.T) {
 	root := t.TempDir()
 	executable := filepath.Join(root, "usr", "local", "bin", "walle")
-	tool := filepath.Join(root, "usr", "local", "lib", "walle", "search-tools", "linux-amd64", "fd")
+	tool := filepath.Join(root, "usr", "local", "lib", "walle", "resources", "bin", "linux-amd64", "fd")
 	writeSearchTool(t, tool)
 	if got := resolveBundledSearchExecutable(executable, "linux", "amd64", "fd"); got != tool {
 		t.Fatalf("resolved executable = %q, want %q", got, tool)
@@ -54,7 +75,7 @@ func TestResolveBundledSearchExecutablePrefersApplicationDirectory(t *testing.T)
 	executable := filepath.Join(root, "walle")
 	localTool := filepath.Join(root, "rg")
 	writeSearchTool(t, localTool)
-	writeSearchTool(t, filepath.Join(root, "search-tools", "windows-amd64", "rg.exe"))
+	writeSearchTool(t, filepath.Join(root, "resources", "bin", "windows-amd64", "rg.exe"))
 	if got := resolveBundledSearchExecutable(executable, "windows", "amd64", "rg", "rg.exe"); got != localTool {
 		t.Fatalf("resolved executable = %q, want application-local %q", got, localTool)
 	}

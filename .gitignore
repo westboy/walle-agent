@@ -1,11 +1,12 @@
 .task
 .wails
-bin
+/bin/
 frontend/dist
 frontend/node_modules
 
 # 构建产物与本地临时目录
 *.exe
+!assets/bin/**/*.exe
 .tmp-v10/
 .worktrees/
 .cache/
