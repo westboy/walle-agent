@@ -8,7 +8,7 @@
 - 复用优先（禁止重复实现）：工程契约 §2
 - 代码组织与命名：工程契约 §3（Go 命名 §3.2 / 前端命名 §3.3 / 注释 §3.4）
 - 错误处理：工程契约 §4（错误链 §4.1 / 用户可见错误 §4.2 / 应用日志与故障诊断 §4.3）
-- 存储：工程契约 §5（迁移 §5.1 / 参数化 §5.2 / 数据目录执行权 §5.3 / 项目与会话工作区 §5.4 / 计划与结果证据 §5.5 / 右侧审阅 §5.6 / 会话任务、单 Run 推进与失败归属 §5.7 / 对话进度与工具批次 §5.8 / 会话用量、上下文与输出速度 §5.9）
+- 存储：工程契约 §5（迁移 §5.1 / 参数化 §5.2 / 数据目录执行权 §5.3 / 项目与会话工作区 §5.4 / 计划与结果证据 §5.5 / 右侧审阅 §5.6 / 会话任务、单 Run 推进与失败归属 §5.7 / 对话进度与工具批次 §5.8 / 会话用量、上下文与输出速度 §5.9 / 运行环境与项目上下文 §5.10 / 宿主机 CLI 能力探针 §5.11）
 - 事件契约（StreamEvent 冻结 §6.1 / 绑定生成 §6.2 / 计划变更通知 §6.3 / 会话任务变更通知 §6.4 / 对话进度通知与回查 §6.5 / 会话指标通知与回查 §6.6 / 上下文压缩临时状态通知 §6.7）：工程契约 §6
 - Wails 应用（服务注册与领域边界 §7.1 / 启动顺序 §7.2 / 停机顺序 §7.3 / 绑定生成 §6.2）：工程契约 §6、§7
 - 测试：工程契约 §8（分层 §8.1 / 测试价值 §8.2 / 命名 §8.3 / 会话任务与单 Run 推进验收 §8.4 / 对话进度及工具批次验收 §8.5 / 会话指标验收 §8.6 / 界面改动一致性与闭环 §8.7）
@@ -41,6 +41,8 @@
 - 文档生成 / docgen / document_render / DocumentIR / WorkbookIR / LibreOffice / GUI 另存导出
 - go build / go vet / go test / pnpm --dir frontend build / pnpm --dir frontend test / gofmt / scripts/build.sh / 跨平台编译 / resources/frontend / resources/bin / version.json / 平台 zip
 - 项目工具链 / packageManager / lockfile / cwd / shell_exec / 命令前置校验 / 验证证据
+- 运行环境 / 项目简报 / build info / ldflags / debug.ReadBuildInfo / project.contextEnhancements / token 预算 / dirty N+ / project_map / 主工作区与只读附加根 / 完全访问拒绝 / follow_links / 缓存新鲜度 / 目录指纹 / 计划只读观察 / 后台探索 / project.mapPersistToWorkspace / .walle/context / schema_version / workspace_key / 原子替换 / stale / project.mapExperiment / A/B / project_context_runs
+- 宿主机能力 / hostprobe / CLI 探针 / exec.LookPath / 固定版本命令 / unknown / available / unavailable / degraded / 启动异步探测 / 工作区绑定补探 / Shell 执行前检查 / GetHostCapabilities / RefreshHostCapabilities
 - 界面一致性 / 整体复核 / 多轮迭代 / 已验证基线 / 不变约束 / 根因修正 / 真实环境验收 / 禁止局部打补丁 / 禁止反复切换
 - 安全 / Keychain / 日志脱敏 / 根因诊断 / ResolvePath / workspace / 审批链 / Hook 超时
 - 只读附加工作区 / rootId / 目录身份 / Junction / 符号链接 / 普通聊天只读工具

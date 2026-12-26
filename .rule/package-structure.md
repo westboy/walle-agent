@@ -45,7 +45,8 @@ walle-agent/
     ├── docgen/                  # 统一文档 IR 校验与 DOCX/XLSX/MD/HTML/TXT 渲染、可选 PDF/PPTX 后端编排
     ├── app/                     # 应用装配：依赖创建、生命周期、GUI/Headless 入口
     ├── lifecycle/               # 应用 Operation 登记、取消与停机等待
-    ├── workspace/               # 项目持久化编排、目录规范化、项目工具链识别与会话有效根解析
+    ├── workspace/               # 项目持久化编排、目录规范化、项目工具链识别、项目简报/地图与会话有效根解析
+    ├── hostprobe                # 宿主机 CLI 白名单探测、版本脱敏、进程内缓存与执行前可用性检查
     ├── plan/                    # 计划链状态机、不可变版本、基线复核与实施配置快照
     ├── gitdiff/                 # 会话根限定的当前 Git 变更列表与逐文件只读 diff
     ├── notify/                  # OS 级系统通知（Windows go-toast；其余平台 no-op）
@@ -71,7 +72,8 @@ walle-agent/
 | `main` | GUI 薄入口：加载 `resources/frontend`（开发环境回退 `frontend/dist`）→ internal/app 装配 → Run | 写业务逻辑 |
 | `app` | 应用装配：依赖创建、生命周期与数据目录执行锁、GUI/Headless 入口 | 写业务规则、直接 SQL |
 | `lifecycle` | 应用 Operation 登记、取消、收尾上下文与停机等待 | 写业务规则、直接 SQL |
-| `workspace` | 项目持久化编排、目录规范化、路径去重、项目工具链识别与会话有效根解析 | 直接 SQL、写 Wails DTO |
+| `workspace` | 项目持久化编排、目录规范化、路径去重、项目工具链识别、项目简报、项目地图扫描/缓存、有界后台探索、项目地图 JSON/Markdown 持久化与会话有效根解析 | 直接 SQL、写 Wails DTO、读取文件正文生成地图、写入 `.walle/context/` 之外的项目路径、自动修改 `docs/` 或 `.gitignore` |
+| `hostprobe` | 宿主机 CLI 白名单探测、固定版本命令、版本脱敏、进程内缓存、异步启动/工作区补探与 Shell 执行前可用性检查 | 通过 Shell 执行探测、自动安装或启动工具、扫描磁盘、保存宿主路径/完整 PATH/原始输出、import `services`/`agent`/`storage` |
 | `plan` | 计划链状态机、不可变版本、结构化校验、基线复核与实施配置快照 | 直接 SQL、调用模型、写 Wails DTO |
 | `gitdiff` | 固定只读 Git 参数、根内变更列表、逐文件 diff 分页与内容版本 | 修改工作区、调用外部 diff/textconv、写 Wails DTO |
 | `notify` | OS 级系统通知：Windows go-toast 推送、其余平台 no-op | 知悉任务语义、弹交互对话框 |
