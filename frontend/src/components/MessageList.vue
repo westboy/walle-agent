@@ -277,18 +277,18 @@ onBeforeUnmount(() => {
   container-type: inline-size;
 }
 .message-list {
+  --message-scroll-thumb: transparent;
   flex: 1;
   overflow-y: auto;
   overflow-anchor: none;
   overscroll-behavior: contain;
   scrollbar-width: thin;
   scrollbar-gutter: stable;
-  scrollbar-color: transparent transparent;
+  scrollbar-color: var(--message-scroll-thumb) transparent;
   transition: scrollbar-color 0.2s ease;
 }
-.message-list:hover,
-.message-list:focus-within { scrollbar-color: var(--w-color-border) transparent; }
-.message-list::-webkit-scrollbar { width: 6px; }
+.message-list:is(:hover, :focus-within, :active) { --message-scroll-thumb: var(--w-scrollbar-thumb); }
+.message-list::-webkit-scrollbar { width: var(--w-scrollbar-size); }
 .message-list::-webkit-scrollbar-track { background: transparent; }
 .message-list::-webkit-scrollbar-button {
   display: none;
@@ -296,12 +296,13 @@ onBeforeUnmount(() => {
   height: 0;
 }
 .message-list::-webkit-scrollbar-thumb {
-  background: transparent;
+  background: var(--message-scroll-thumb);
   border-radius: 999px;
   transition: background 0.2s ease;
 }
 .message-list:hover::-webkit-scrollbar-thumb,
-.message-list:focus-within::-webkit-scrollbar-thumb { background: var(--w-color-border); }
+.message-list:focus-within::-webkit-scrollbar-thumb,
+.message-list:active::-webkit-scrollbar-thumb { background: var(--w-scrollbar-thumb); }
 .inner {
   position: relative;
   width: min(100%, var(--w-chat-column-outer-width));

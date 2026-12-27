@@ -2,6 +2,7 @@ import { createSSRApp, defineComponent, h } from 'vue'
 import { renderToString } from 'vue/server-renderer'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import WorkspaceTabs from './WorkspaceTabs.vue'
+import workspaceTabsSource from './WorkspaceTabs.vue?raw'
 
 const state = vi.hoisted(() => ({
   tabs: [] as Array<Record<string, unknown>>,
@@ -42,5 +43,13 @@ describe('工作区文件标签', () => {
     expect(html.match(/aria-label="固定标签：/g)).toHaveLength(1)
     expect(html).toContain('固定标签：docs/a.md')
     expect(html).not.toContain('固定标签：docs/b.md')
+  })
+
+  it('当前标签使用轻底和下划线，滚动条默认透明', () => {
+    expect(workspaceTabsSource).toContain('height: var(--w-page-header-height);')
+    expect(workspaceTabsSource).toContain('.tab-wrap.active { background: var(--w-workspace-active-bg); color: var(--w-color-selected-text); }')
+    expect(workspaceTabsSource).toContain('.tab-wrap.active::after { background: var(--w-color-primary); }')
+    expect(workspaceTabsSource).toContain('scrollbar-color: transparent transparent;')
+    expect(workspaceTabsSource).toContain('var(--w-scrollbar-thumb)')
   })
 })

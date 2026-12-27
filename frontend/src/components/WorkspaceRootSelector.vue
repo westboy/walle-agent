@@ -163,7 +163,7 @@ function onActionSelect(key: string | number): void {
 }
 
 .root-trigger:hover {
-  background: var(--w-color-surface-2);
+  background: var(--w-workspace-hover-bg);
   color: var(--w-color-text);
 }
 
@@ -223,7 +223,7 @@ function onActionSelect(key: string | number): void {
 }
 
 .root-actions:hover {
-  background: var(--w-color-surface-2);
+  background: var(--w-workspace-hover-bg);
   color: var(--w-color-text);
 }
 

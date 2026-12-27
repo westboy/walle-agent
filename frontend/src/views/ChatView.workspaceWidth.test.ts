@@ -17,10 +17,20 @@ describe('右侧工作区分栏交互契约', () => {
     expect(chatViewSource).toContain('workspaceStore.resetWidth()')
   })
 
-  it('分隔条常显轻量握柄，并与页头和内容区边界对齐', () => {
-    expect(chatViewSource).toContain('right: calc(var(--workspace-width) + var(--workspace-resizer-width))')
+  it('分隔条作为独立 Grid 轨道，与页头和内容区边界对齐', () => {
+    expect(chatViewSource).toContain('.chat-main.has-workspace:not(.is-narrow):not(.is-maximized)')
+    expect(chatViewSource).toContain('grid-template-columns: minmax(0, 1fr) var(--workspace-resizer-width) var(--workspace-width);')
     expect(chatViewSource).toContain('.workspace-resizer::after')
+    expect(chatViewSource).toContain('background: var(--w-divider-handle);')
     expect(chatViewSource).toContain('.workspace-resizer:hover::after, .workspace-resizer:active::after, .workspace-resizer:focus-visible::after { background: var(--w-color-primary); }')
-    expect(chatHeaderSource).toContain('calc(var(--workspace-width) + var(--workspace-resizer-width, 0px))')
+    expect(chatHeaderSource).toContain('grid-template-columns: minmax(0, 1fr) var(--workspace-resizer-width) var(--workspace-width);')
+
+    const resizerRule = chatViewSource.match(/\.workspace-resizer \{([\s\S]*?)\n\}/)?.[1] ?? ''
+    expect(resizerRule).toContain('background: transparent;')
+    expect(resizerRule).not.toContain('position: absolute')
+    expect(resizerRule).not.toContain('right:')
+    expect(resizerRule).not.toContain('var(--w-color-primary-soft)')
+    expect(chatViewSource).not.toMatch(/\.workspace-pane \{[^}]*border-left/)
+    expect(chatViewSource.indexOf('class="workspace-resizer"')).toBeLessThan(chatViewSource.indexOf('<WorkspacePanel'))
   })
 })

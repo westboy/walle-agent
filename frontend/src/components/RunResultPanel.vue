@@ -295,8 +295,8 @@ function validationLabel(status: string): string {
 </script>
 
 <style scoped>
-.run-result-panel { display: flex; flex-direction: column; height: 100%; min-height: 0; overflow: auto; padding: var(--w-space-3); }
-.run-header { display: flex; align-items: center; justify-content: space-between; gap: var(--w-space-2); padding-bottom: var(--w-space-2); border-bottom: 1px solid var(--w-color-border); }
+.run-result-panel { display: flex; flex-direction: column; height: 100%; min-height: 0; overflow: auto; padding: var(--w-space-4); scrollbar-width: thin; scrollbar-color: var(--w-scrollbar-thumb) transparent; }
+.run-header { display: flex; align-items: center; justify-content: space-between; gap: var(--w-space-2); min-height: 32px; padding-bottom: var(--w-space-2); border-bottom: 1px solid var(--w-color-border); }
 .run-header > div { display: flex; flex-direction: column; min-width: 0; }
 .run-id { color: var(--w-color-text-3); font-family: var(--w-font-mono); font-size: var(--w-font-size-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .run-error, .run-failure { margin: var(--w-space-2) 0; padding: var(--w-space-2); border-radius: var(--w-radius-sm); background: var(--w-color-surface-2); color: var(--w-color-danger-text); font-size: var(--w-font-size-sm); }

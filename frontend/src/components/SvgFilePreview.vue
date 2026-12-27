@@ -56,7 +56,16 @@ onBeforeUnmount(clearObjectUrl)
 <style scoped>
 .svg-preview { display: flex; flex-direction: column; gap: var(--w-space-2); min-width: 0; }
 .svg-notice, .svg-error, .svg-loading { margin: 0; font-size: var(--w-font-size-xs); line-height: var(--w-line-height); }
-.svg-notice { color: var(--w-color-warning-text); }
+.svg-notice {
+  margin: 0;
+  padding: var(--w-space-2) var(--w-space-3);
+  border: 1px solid color-mix(in srgb, var(--w-color-warning) 20%, var(--w-color-border));
+  border-radius: var(--w-radius-sm);
+  background: color-mix(in srgb, var(--w-color-warning) 7%, var(--w-color-surface));
+  color: var(--w-color-warning-text);
+  font-size: var(--w-font-size-xs);
+  line-height: var(--w-line-height);
+}
 .svg-error { color: var(--w-color-danger-text); }
 .svg-loading { color: var(--w-color-text-3); }
 </style>

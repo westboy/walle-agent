@@ -91,3 +91,40 @@ describe('完全访问页头状态', () => {
     expect(headerSource).not.toContain('full-access-context')
   })
 })
+
+describe('对话页头工作区分栏', () => {
+  async function renderWorkspaceHeader(maximized: boolean) {
+    const app = createSSRApp({ render: () => h(ChatHeader, {
+      projectName: 'walle-agent',
+      conversationTitle: '测试对话',
+      directoryLabel: '默认工作区',
+      directoryTooltip: '/workspace',
+      directoryPath: '/workspace',
+      conversationId: 'c',
+      workspaceOpen: true,
+      workspaceVisible: true,
+      narrow: false,
+      maximized,
+    }) })
+    app.component('NDropdown', (_, { slots }) => h('div', slots.default?.()))
+    app.component('NButton', (_, { slots }) => h('button', slots.default?.()))
+    return renderToString(app)
+  }
+
+  it('桌面分栏为分隔条保留独立轨道', async () => {
+    const html = await renderWorkspaceHeader(false)
+    expect(html).toContain('workspace-resizer-spacer')
+    expect(html).not.toContain('is-maximized')
+    expect(headerSource).toContain('grid-template-columns: minmax(0, 1fr) var(--workspace-resizer-width) var(--workspace-width);')
+    expect(headerSource).toContain('.workspace-resizer-spacer::before')
+    expect(headerSource).toContain('.workspace-controls { min-width: 0; }')
+  })
+
+  it('最大化时隐藏对话上下文并让工作区标签占满页头', async () => {
+    const html = await renderWorkspaceHeader(true)
+    expect(html).toContain('is-maximized')
+    expect(html).not.toContain('workspace-resizer-spacer')
+    expect(headerSource).toContain('.chat-header.has-workspace.is-maximized { grid-template-columns: minmax(0, 1fr); }')
+    expect(headerSource).toContain('.chat-header.is-maximized .chat-context { display: none; }')
+  })
+})

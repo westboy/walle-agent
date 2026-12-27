@@ -42,6 +42,7 @@ export const walleEditorTheme = EditorView.theme({
     outline: 'none',
   },
   '& .cm-scroller': {
+    '--cm-scrollbar-thumb': 'transparent',
     minHeight: 0,
     fontFamily: 'var(--w-font-mono)',
     lineHeight: 'var(--w-line-height)',
@@ -54,13 +55,17 @@ export const walleEditorTheme = EditorView.theme({
       background: 'transparent',
     },
     '&::-webkit-scrollbar-thumb': {
-      backgroundColor: 'var(--w-color-border)',
+      backgroundColor: 'var(--cm-scrollbar-thumb)',
       backgroundClip: 'padding-box',
       border: `${CODE_EDITOR_SCROLLBAR_THUMB_INSET}px solid transparent`,
       borderRadius: '8px',
+      transition: 'background-color 0.2s ease',
+    },
+    '&:hover::-webkit-scrollbar-thumb, &:focus-within::-webkit-scrollbar-thumb': {
+      backgroundColor: 'var(--w-scrollbar-thumb)',
     },
     '&::-webkit-scrollbar-thumb:hover': {
-      backgroundColor: 'var(--w-color-text-3)',
+      backgroundColor: 'var(--w-scrollbar-thumb-hover)',
     },
   },
   '& .cm-content': {

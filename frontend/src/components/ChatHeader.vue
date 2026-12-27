@@ -1,5 +1,5 @@
 <template>
-  <header class="chat-header" :class="{ 'has-workspace': workspaceVisible, 'is-narrow': narrow, 'has-full-access': !!$slots['full-access'] }">
+  <header class="chat-header" :class="{ 'has-workspace': workspaceVisible, 'is-narrow': narrow, 'is-maximized': maximized, 'has-full-access': !!$slots['full-access'] }">
     <div class="chat-context">
       <div class="chat-breadcrumb" aria-label="对话所属项目">
         <span class="project-name" :title="projectName">{{ projectName }}</span>
@@ -57,6 +57,7 @@
       </div>
     </div>
 
+    <span v-if="workspaceVisible && !narrow && !maximized" class="workspace-resizer-spacer" aria-hidden="true"></span>
     <WorkspaceTabs
       v-if="workspaceVisible"
       :narrow="narrow"
@@ -96,6 +97,7 @@ const props = defineProps<{
   workspaceOpen: boolean
   workspaceVisible: boolean
   narrow: boolean
+  maximized?: boolean
 }>()
 const emit = defineEmits<{ (e: 'toggle-workspace'): void }>()
 const message = useMessage()
@@ -159,12 +161,24 @@ defineExpose({ focusWorkspaceToggle })
   background: var(--w-color-surface);
 }
 
-.chat-header.has-workspace {
-  grid-template-columns: minmax(0, 1fr) calc(var(--workspace-width) + var(--workspace-resizer-width, 0px));
+.chat-header.has-workspace:not(.is-maximized) {
+  grid-template-columns: minmax(0, 1fr) var(--workspace-resizer-width) var(--workspace-width);
 }
 
 .chat-header.has-workspace.is-narrow {
   grid-template-columns: minmax(0, 44%) minmax(0, 1fr);
+}
+
+.chat-header.has-workspace.is-maximized { grid-template-columns: minmax(0, 1fr); }
+.chat-header.is-maximized .chat-context { display: none; }
+.workspace-resizer-spacer { position: relative; min-width: 0; }
+.workspace-resizer-spacer::before {
+  content: '';
+  position: absolute;
+  inset-block: 0;
+  left: 50%;
+  border-left: 1px solid var(--w-color-border);
+  transform: translateX(-50%);
 }
 
 .chat-context, .chat-breadcrumb, .chat-controls, .directory, .chat-status {
@@ -288,7 +302,7 @@ defineExpose({ focusWorkspaceToggle })
 .is-narrow .chat-context { gap: var(--w-space-2); padding: 0 var(--w-space-3); }
 .is-narrow .chat-breadcrumb { gap: var(--w-space-1); }
 
-.workspace-controls { border-left: 1px solid var(--w-color-border); }
+.workspace-controls { min-width: 0; }
 .chat-header.has-full-access.is-narrow .chat-controls { gap: var(--w-space-1); }
 .chat-header.has-workspace.is-narrow.has-full-access .chat-controls > .chat-status:not(.full-access-status) { display: none; }
 .chat-header.has-workspace.is-narrow.has-full-access :deep(.full-access-label-full) { display: none; }

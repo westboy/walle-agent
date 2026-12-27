@@ -327,10 +327,11 @@ function historyRoleLabel(role: string): string {
 </script>
 
 <style scoped>
-.context-panel { height: 100%; min-width: 0; overflow: auto; padding: var(--w-space-3); }
+.context-panel { height: 100%; min-width: 0; overflow: auto; padding: var(--w-space-4); scrollbar-width: thin; scrollbar-color: var(--w-scrollbar-thumb) transparent; }
 .context-heading, .context-source, .context-occupancy, .history-row {
   display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: var(--w-space-1) var(--w-space-2);
 }
+.context-heading { padding-bottom: var(--w-space-2); border-bottom: 1px solid var(--w-color-border); }
 .context-heading h2 { font-size: var(--w-font-size-lg); }
 .context-heading p, .context-note, .context-source small, .history-row small { color: var(--w-color-text-2); font-size: var(--w-font-size-sm); }
 .context-heading > div, .context-source strong { min-width: 0; overflow-wrap: anywhere; }

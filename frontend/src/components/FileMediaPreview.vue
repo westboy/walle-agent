@@ -101,24 +101,38 @@ function retry(): void {
 </script>
 
 <style scoped>
-.media-preview { display: flex; flex-direction: column; gap: var(--w-space-2); min-width: 0; }
-.media-toolbar { display: flex; align-items: center; justify-content: center; gap: var(--w-space-1); flex-wrap: wrap; }
+.media-preview { display: flex; flex-direction: column; gap: var(--w-space-3); min-width: 0; }
+.media-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  width: fit-content;
+  max-width: 100%;
+  margin: 0 auto;
+  padding: 2px;
+  border: 1px solid var(--w-color-border);
+  border-radius: var(--w-radius-sm);
+  background: transparent;
+  flex-wrap: wrap;
+}
 .media-button {
   min-width: 28px;
   height: 26px;
   padding: 0 var(--w-space-2);
-  border: 1px solid var(--w-color-border);
-  border-radius: var(--w-radius-sm);
-  background: var(--w-color-surface);
+  border: 0;
+  border-radius: calc(var(--w-radius-sm) - 2px);
+  background: transparent;
   color: var(--w-color-text-2);
   font: inherit;
   font-size: var(--w-font-size-xs);
   cursor: pointer;
 }
-.media-button:hover:not(:disabled), .media-button.active { border-color: var(--w-color-primary); color: var(--w-color-selected-text); background: var(--w-color-primary-soft); }
+.media-button:hover:not(:disabled), .media-button.active { background: var(--w-workspace-active-bg); color: var(--w-color-selected-text); }
+.media-button:focus-visible { outline: 1px solid var(--w-color-primary); outline-offset: -1px; }
 .media-button:disabled { opacity: .5; cursor: default; }
 .media-button-wide { padding-inline: var(--w-space-2); }
-.zoom-label { min-width: 58px; color: var(--w-color-text-3); font-size: var(--w-font-size-xs); text-align: center; font-variant-numeric: tabular-nums; }
+.zoom-label { min-width: 58px; padding: 0 var(--w-space-1); color: var(--w-color-text-3); font-size: var(--w-font-size-xs); text-align: center; font-variant-numeric: tabular-nums; }
 .media-stage {
   position: relative;
   display: flex;
@@ -126,8 +140,10 @@ function retry(): void {
   justify-content: center;
   min-height: 240px;
   overflow: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--w-scrollbar-thumb) transparent;
   border: 1px solid var(--w-color-border);
-  border-radius: var(--w-radius-sm);
+  border-radius: var(--w-radius-md);
   background-color: var(--w-color-surface-2);
   background-image:
     linear-gradient(45deg, color-mix(in srgb, var(--w-color-text) 6%, transparent) 25%, transparent 25%),

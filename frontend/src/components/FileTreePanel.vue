@@ -133,8 +133,11 @@
             </div>
           </header>
 
-          <div :key="previewKey" class="preview-scroll" :class="{ 'is-code': sourcePreview.useEditor }">
-            <p v-if="fileStore.fileError" class="preview-error" role="alert">{{ previewError }}</p>
+          <div :key="previewKey" class="preview-scroll" :class="previewScrollClasses">
+            <div v-if="fileStore.fileError" class="preview-error" role="alert">
+              <Icon name="alert" class="preview-error-icon" aria-hidden="true" />
+              <p>{{ previewError }}</p>
+            </div>
 
             <template v-if="fileStore.currentAsset">
               <div class="preview-content" :class="{ 'is-code': sourcePreview.useEditor }">
@@ -197,13 +200,24 @@
                 >加载更多</n-button>
               </div>
             </template>
-            <p v-else-if="workspaceUnbound" class="state">选择工作目录后可预览文件</p>
-            <p v-else-if="fileStore.loading" class="state">正在读取文件…</p>
-            <div v-else-if="!fileStore.fileError" class="state empty-preview">
-              <Icon name="file-text" class="empty-preview-icon" aria-hidden="true" />
-              <p>选择文件以预览内容</p>
-              <span>支持 Markdown、代码、CSS、图片与 SVG</span>
+            <EmptyState
+              v-else-if="workspaceUnbound"
+              class="preview-empty"
+              icon="folder"
+              title="尚未绑定工作目录"
+              description="选择工作目录后即可浏览文件。"
+            />
+            <div v-else-if="fileStore.loading" class="preview-status" role="status">
+              <LoadingRing />
+              <span>正在读取文件…</span>
             </div>
+            <EmptyState
+              v-else-if="!fileStore.fileError"
+              class="preview-empty"
+              icon="file-text"
+              title="暂未打开文件"
+              description="从左侧文件树选择文件，内容会在这里显示。"
+            />
           </div>
         </section>
       </div>
@@ -222,6 +236,8 @@ import { copyDirectoryPath } from '@/composables/directoryMenu'
 import { markdownFileLink, openWorkspaceFile } from '@/composables/useWorkspaceFile'
 import type { CodeEditorSelection } from '@/composables/codeEditorSelection'
 import Icon from '@/components/Icon.vue'
+import EmptyState from '@/components/EmptyState.vue'
+import LoadingRing from '@/components/LoadingRing.vue'
 import FileMediaPreview from '@/components/FileMediaPreview.vue'
 import SvgFilePreview from '@/components/SvgFilePreview.vue'
 import CodeEditor from '@/components/CodeEditor.vue'
@@ -341,6 +357,12 @@ const sourcePreview = computed(() => {
     useEditor: !!language && isCodeMirrorLanguage(language) && !limited,
   }
 })
+const previewScrollClasses = computed(() => ({
+  'is-code': sourcePreview.value.useEditor,
+  'is-empty': !fileStore.currentAsset && !fileStore.currentFile && !fileStore.loading && !fileStore.fileError,
+  'is-loading': !fileStore.currentAsset && !fileStore.currentFile && fileStore.loading && !fileStore.fileError,
+  'is-error': !!fileStore.fileError,
+}))
 const highlightedSource = computed(() => sourcePreview.value.useEditor
   ? { html: '', language: sourcePreview.value.language, limited: false }
   : highlightCodeResult(sourcePreview.value.content, sourcePreview.value.path))
@@ -620,6 +642,7 @@ function formatSize(bytes: number): string {
   cursor: col-resize;
   touch-action: none;
   user-select: none;
+  background: transparent;
 }
 .tree-resizer::before {
   content: '';
@@ -627,23 +650,40 @@ function formatSize(bytes: number): string {
   inset-block: 0;
   left: 50%;
   border-left: 1px solid var(--w-color-border);
+  transform: translateX(-50%);
+  transition: border-color 120ms ease;
+}
+.tree-resizer::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 3px;
+  height: 24px;
+  border-radius: 999px;
+  background: var(--w-divider-handle);
+  transform: translate(-50%, -50%);
+  transition: background-color 120ms ease, box-shadow 120ms ease;
 }
 .tree-resizer:hover,
 .tree-resizer:active,
 .tree-resizer:focus-visible {
-  background: var(--w-color-primary-soft);
+  background: transparent;
   outline: none;
 }
 .tree-resizer:hover::before,
 .tree-resizer:active::before,
 .tree-resizer:focus-visible::before { border-color: var(--w-color-primary); }
+.tree-resizer:hover::after,
+.tree-resizer:active::after,
+.tree-resizer:focus-visible::after { background: var(--w-color-primary); }
+.tree-resizer:focus-visible::after { box-shadow: 0 0 0 3px color-mix(in srgb, var(--w-color-primary) 16%, transparent); }
 .tree-pane {
   display: flex;
   flex-direction: column;
   container-type: inline-size;
   min-width: 0;
   min-height: 0;
-  background: var(--w-color-surface);
 }
 .file-browser.is-tree-collapsed .tree-pane { border-right: 1px solid var(--w-color-border); }
 .pane-toolbar, .preview-header {
@@ -655,11 +695,9 @@ function formatSize(bytes: number): string {
   padding: 0 var(--w-space-3);
   border-bottom: 1px solid var(--w-color-border);
 }
+.pane-toolbar { padding-inline: 0; }
 .tree-content { display: flex; flex: 1; min-height: 0; flex-direction: column; }
-.file-browser.is-tree-collapsed .pane-toolbar { justify-content: center; padding-inline: 4px; }
-@container (max-width: 220px) {
-  .pane-toolbar { padding-inline: var(--w-space-2); }
-}
+.file-browser.is-tree-collapsed .pane-toolbar { justify-content: center; }
 .pane-error {
   padding: var(--w-space-2) var(--w-space-3);
   color: var(--w-color-danger-text);
@@ -667,7 +705,29 @@ function formatSize(bytes: number): string {
   line-height: var(--w-line-height);
 }
 .pane-error p { margin: 0 0 var(--w-space-2); }
-.tree-scroll { flex: 1; min-height: 0; overflow: auto; padding: var(--w-space-1); }
+.tree-scroll {
+  --tree-scroll-thumb: transparent;
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: var(--w-space-1) var(--w-space-2);
+  scrollbar-width: thin;
+  scrollbar-gutter: stable;
+  scrollbar-color: var(--tree-scroll-thumb) transparent;
+  transition: scrollbar-color 0.2s ease;
+}
+.tree-scroll:is(:hover, :focus-within, :active) { --tree-scroll-thumb: var(--w-scrollbar-thumb); }
+.tree-scroll::-webkit-scrollbar { width: var(--w-scrollbar-size); height: var(--w-scrollbar-size); }
+.tree-scroll::-webkit-scrollbar-track { background: transparent; }
+.tree-scroll::-webkit-scrollbar-button { display: none; width: 0; height: 0; }
+.tree-scroll::-webkit-scrollbar-thumb { background: var(--tree-scroll-thumb); border-radius: 999px; }
+.tree-scroll:hover::-webkit-scrollbar-thumb,
+.tree-scroll:focus-within::-webkit-scrollbar-thumb,
+.tree-scroll:active::-webkit-scrollbar-thumb { background: var(--w-scrollbar-thumb); }
+@media (forced-colors: active) {
+  .tree-scroll { scrollbar-width: auto; scrollbar-color: auto; }
+  .tree-scroll::-webkit-scrollbar-thumb { background: ButtonText; }
+}
 .truncate-note { margin: 0; padding: var(--w-space-2); color: var(--w-color-text-3); font-size: var(--w-font-size-xs); line-height: var(--w-line-height); overflow-wrap: anywhere; }
 .workspace-state { display: flex; flex-direction: column; align-items: center; gap: var(--w-space-3); text-align: center; }
 .workspace-state p { margin: 0; }
@@ -688,20 +748,21 @@ function formatSize(bytes: number): string {
   text-align: left;
   cursor: pointer;
 }
-.tree-item:hover { background: var(--w-color-surface-2); color: var(--w-color-text); }
-.tree-item.is-current { background: var(--w-color-primary-soft); color: var(--w-color-selected-text); }
+.tree-item:hover { background: var(--w-workspace-hover-bg); color: var(--w-color-text); }
+.tree-item.is-current { background: var(--w-workspace-active-bg); color: var(--w-color-selected-text); font-weight: var(--w-font-weight-medium); }
 .tree-item:focus-visible { outline: 2px solid var(--w-color-primary); outline-offset: -2px; }
-.tree-item .w-icon { font-size: var(--w-font-size-lg); }
+.tree-item .w-icon { color: var(--w-color-text-3); font-size: var(--w-font-size-lg); }
+.tree-item.is-current .w-icon { color: var(--w-color-primary); }
 .item-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dir-status { margin-left: auto; color: var(--w-color-text-3); }
-.preview-pane { display: flex; flex-direction: column; min-width: 0; min-height: 0; container-type: inline-size; }
-.preview-heading { display: flex; align-items: baseline; min-width: 0; gap: var(--w-space-2); }
+.preview-pane { display: flex; flex-direction: column; min-width: 0; min-height: 0; container-type: inline-size; background: var(--w-color-surface); }
+.preview-heading { display: flex; align-items: center; min-width: 0; gap: var(--w-space-2); }
 .preview-title {
   margin: 0;
   overflow: hidden;
   color: var(--w-color-text);
   font-size: var(--w-font-size-sm);
-  font-weight: var(--w-font-weight-medium);
+  font-weight: var(--w-font-weight-semibold);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -711,8 +772,9 @@ function formatSize(bytes: number): string {
   display: flex;
   flex: none;
   padding: 2px;
-  border-radius: var(--w-radius-md);
-  background: var(--w-color-surface-2);
+  border: 1px solid var(--w-color-border);
+  border-radius: var(--w-radius-sm);
+  background: color-mix(in srgb, var(--w-color-surface-2) 55%, var(--w-color-surface));
 }
 .preview-modes label { position: relative; }
 .preview-modes input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
@@ -734,7 +796,6 @@ function formatSize(bytes: number): string {
   background: var(--w-color-surface);
   color: var(--w-color-selected-text);
   font-weight: var(--w-font-weight-semibold);
-  box-shadow: 0 1px 3px color-mix(in srgb, var(--w-color-text) 12%, transparent);
 }
 .preview-modes input:focus-visible + span { outline: 2px solid var(--w-color-primary); outline-offset: 1px; }
 @container (max-width: 340px) {
@@ -744,16 +805,47 @@ function formatSize(bytes: number): string {
 @container (max-width: 265px) {
   .preview-meta { display: none; }
 }
-.preview-scroll { flex: 1; min-height: 0; overflow: auto; padding: var(--w-space-3); }
+.preview-scroll {
+  --preview-scroll-thumb: transparent;
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: var(--w-space-3);
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--preview-scroll-thumb) transparent;
+  transition: scrollbar-color 0.2s ease;
+}
+.preview-scroll:not(.is-code):not(.is-empty):not(.is-loading):not(.is-error) { scrollbar-gutter: stable; }
+.preview-scroll:is(:hover, :focus-within, :active) { --preview-scroll-thumb: var(--w-scrollbar-thumb); }
+.preview-scroll::-webkit-scrollbar { width: var(--w-scrollbar-size); height: var(--w-scrollbar-size); }
+.preview-scroll::-webkit-scrollbar-track { background: transparent; }
+.preview-scroll::-webkit-scrollbar-button { display: none; width: 0; height: 0; }
+.preview-scroll::-webkit-scrollbar-thumb { background: var(--preview-scroll-thumb); border-radius: 999px; transition: background 0.2s ease; }
+.preview-scroll:hover::-webkit-scrollbar-thumb,
+.preview-scroll:focus-within::-webkit-scrollbar-thumb,
+.preview-scroll:active::-webkit-scrollbar-thumb { background: var(--w-scrollbar-thumb); }
+.preview-scroll.is-empty, .preview-scroll.is-loading, .preview-scroll.is-error { overflow: hidden; scrollbar-color: transparent transparent; }
+@media (forced-colors: active) {
+  .preview-scroll { scrollbar-width: auto; scrollbar-color: auto; }
+  .preview-scroll::-webkit-scrollbar-thumb { background: ButtonText; }
+}
 .preview-error {
-  margin: 0 0 var(--w-space-3);
-  padding: var(--w-space-2) var(--w-space-3);
-  border-radius: var(--w-radius-sm);
-  background: var(--w-color-surface-2);
+  display: flex;
+  align-items: flex-start;
+  gap: var(--w-space-2);
+  max-width: 420px;
+  margin: var(--w-space-4) auto;
+  padding: var(--w-space-3);
+  border: 1px solid color-mix(in srgb, var(--w-color-danger) 22%, var(--w-color-border));
+  border-radius: var(--w-radius-md);
+  background: var(--w-color-danger-soft);
   color: var(--w-color-danger-text);
   font-size: var(--w-font-size-sm);
   line-height: var(--w-line-height);
 }
+.preview-error p { margin: 0; }
+.preview-error-icon { flex: none; margin-top: 3px; font-size: var(--w-font-size-lg); }
 .preview-content { display: flex; flex-direction: column; gap: var(--w-space-3); min-height: 100%; }
 .preview-scroll.is-code {
   display: flex;
@@ -762,6 +854,7 @@ function formatSize(bytes: number): string {
   /* 外层不预留间距；滚动条通过 CM6 自身的加宽命中区避开 Windows 原生缩放边框。 */
   padding: 0;
 }
+.preview-scroll.is-error { padding: var(--w-space-3); }
 .preview-content.is-code { flex: 1; height: auto; min-height: 0; padding: 0; }
 .code-load-more { flex: 0 0 auto; padding: var(--w-space-2) 0 0; }
 .preview-content.is-code .highlight-note,
@@ -824,28 +917,38 @@ function formatSize(bytes: number): string {
   text-align: center;
 }
 
-.empty-preview {
+.preview-empty {
+  min-height: 100%;
+  padding: var(--w-space-6);
+}
+
+.preview-empty :deep(.empty-icon) {
+  width: 44px;
+  height: 44px;
+  border: 1px solid var(--w-color-border);
+  background: transparent;
+  color: var(--w-color-text-3);
+  font-size: 22px;
+}
+
+.preview-empty :deep(.empty-title) {
+  color: var(--w-color-text-2);
+  font-weight: var(--w-font-weight-medium);
+}
+
+.preview-empty :deep(.empty-desc) {
+  max-width: 30ch;
+}
+
+.preview-status {
   display: flex;
   align-items: center;
   justify-content: center;
-  min-height: 100%;
-  flex-direction: column;
   gap: var(--w-space-2);
-}
-
-.empty-preview p {
-  margin: 0;
-  color: var(--w-color-text-2);
-  font-size: var(--w-font-size);
-}
-
-.empty-preview span {
+  min-height: 100%;
   color: var(--w-color-text-3);
   font-size: var(--w-font-size-sm);
 }
 
-.empty-preview-icon {
-  color: var(--w-color-text-3);
-  font-size: 32px;
-}
+.preview-status .loading-ring { color: var(--w-color-primary); }
 </style>

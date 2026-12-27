@@ -12,6 +12,7 @@ import { EditorView } from '@codemirror/view'
 const state = vi.hoisted(() => ({
   currentFile: { path: '', content: '', totalSize: 20, truncated: false },
   currentAsset: null as FileAssetDTO | null,
+  fileError: '', loading: false,
   directories: { '': [] }, directoryListings: {}, visibleRows: [] as FileTreeRow[], scopeKey: 'c:project',
   roots: [{ id: 'primary', kind: 'primary', displayName: '主工作区', path: '/repo', source: 'primary', status: 'active' }],
   activeRootId: 'primary', rootsLoading: false, isAdditionalRoot: false, rootError: '',
@@ -74,6 +75,8 @@ beforeEach(() => {
   vi.mocked(renderMarkdown).mockReset().mockReturnValue('<h1>示例文档</h1>')
   state.currentAsset = null
   state.currentFile = { path: '', content: '', totalSize: 20, truncated: false }
+  state.fileError = ''
+  state.loading = false
   state.visibleRows = []
 })
 
@@ -130,6 +133,39 @@ describe('工作区文件预览', () => {
     expect(html).toContain('aria-orientation="vertical"')
     expect(html).toContain('aria-valuenow="260"')
     expect(html).toMatch(/--file-tree-width:\s*260px/)
+  })
+
+  it('文件树分隔条保持轻量握柄，不铺设整条品牌色', () => {
+    const resizerRule = fileTreePanelSource.match(/\.tree-resizer \{([\s\S]*?)\n\}/)?.[1] ?? ''
+    expect(resizerRule).toContain('background: transparent;')
+    expect(resizerRule).not.toContain('var(--w-color-primary-soft)')
+    expect(fileTreePanelSource).toContain('.tree-resizer::after')
+    expect(fileTreePanelSource).toContain('background: var(--w-divider-handle);')
+    expect(fileTreePanelSource).toContain('.tree-resizer:focus-visible::after')
+  })
+
+  it('文件树与预览共享透明滚动条令牌', () => {
+    expect(fileTreePanelSource).toContain('--tree-scroll-thumb: transparent;')
+    expect(fileTreePanelSource).toContain('--preview-scroll-thumb: transparent;')
+    expect(fileTreePanelSource).toContain('var(--w-scrollbar-thumb)')
+    expect(fileTreePanelSource).toContain('scrollbar-gutter: stable;')
+  })
+
+  it('文件树与工具栏不铺设额外区域底色', () => {
+    const treePaneRule = fileTreePanelSource.match(/\.tree-pane \{([\s\S]*?)\n\}/)?.[1] ?? ''
+    const toolbarRule = fileTreePanelSource.match(/\.pane-toolbar, \.preview-header \{([\s\S]*?)\n\}/)?.[1] ?? ''
+    expect(treePaneRule).not.toContain('background:')
+    expect(toolbarRule).not.toContain('background:')
+    expect(fileTreePanelSource).not.toContain('--w-workspace-tree-bg')
+    expect(fileTreePanelSource).not.toContain('--w-workspace-toolbar-bg')
+  })
+
+  it('文件树工具栏左右贴边，预览头部保持原有留白', () => {
+    const toolbarRule = fileTreePanelSource.match(/(?:^|\n)\.pane-toolbar \{([\s\S]*?)\n\}/)?.[1] ?? ''
+    expect(toolbarRule).toContain('padding-inline: 0;')
+    expect(fileTreePanelSource).not.toMatch(/\.file-browser\.is-tree-collapsed \.pane-toolbar \{[^}]*padding-inline:/)
+    expect(fileTreePanelSource).not.toMatch(/@container \(max-width: 220px\) \{\s*\.pane-toolbar \{[^}]*padding-inline:/)
+    expect(fileTreePanelSource).toMatch(/\.pane-toolbar, \.preview-header \{[\s\S]*?padding: 0 var\(--w-space-3\);/)
   })
 
   it('拖动文件树分隔条更新宽度并限制在可用范围内', async () => {
@@ -304,10 +340,35 @@ describe('工作区文件预览', () => {
     expect(html).not.toContain('hljs-keyword')
   })
 
-  it('未选择文件时显示简洁的预览引导', async () => {
+  it('未选择文件时显示统一的预览空态', async () => {
     const html = await render('', null)
-    expect(html).toContain('选择文件以预览内容')
-    expect(html).toContain('支持 Markdown、代码、CSS、图片与 SVG')
+    expect(html).toContain('暂未打开文件')
+    expect(html).toContain('从左侧文件树选择文件，内容会在这里显示。')
+    expect(html).toContain('empty-state')
+  })
+
+  it('预览空态、加载态和错误态禁用滚动', async () => {
+    let html = await render('', null)
+    expect(html).toMatch(/class="[^"]*preview-scroll[^"]*is-empty/)
+
+    state.loading = true
+    html = await render('', null)
+    expect(html).toMatch(/class="[^"]*preview-scroll[^"]*is-loading/)
+
+    state.loading = false
+    state.fileError = '读取失败'
+    html = await render('', null)
+    expect(html).toMatch(/class="[^"]*preview-scroll[^"]*is-error/)
+    expect(fileTreePanelSource).toContain('.preview-scroll.is-empty, .preview-scroll.is-loading, .preview-scroll.is-error { overflow: hidden; scrollbar-color: transparent transparent; }')
+  })
+
+  it('有内容预览与对话统一细滚动条和悬浮显示', async () => {
+    const html = await render('notes.txt', 'plain text')
+    expect(html).toMatch(/class="[^"]*preview-scroll[^"]*"/)
+    expect(html).not.toMatch(/class="[^"]*preview-scroll[^"]*is-(empty|loading|error)/)
+    expect(fileTreePanelSource).toContain('scrollbar-width: thin;')
+    expect(fileTreePanelSource).toContain('width: var(--w-scrollbar-size); height: var(--w-scrollbar-size);')
+    expect(fileTreePanelSource).toContain('.preview-scroll:is(:hover, :focus-within, :active) { --preview-scroll-thumb: var(--w-scrollbar-thumb); }')
   })
 
   it('CSS 文件复用只读源码编辑器且不执行样式', async () => {

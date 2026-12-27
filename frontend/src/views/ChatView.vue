@@ -16,6 +16,7 @@
       :workspace-open="workspaceOpen"
       :workspace-visible="showWorkspace"
       :narrow="narrow"
+      :maximized="maximized"
       @toggle-workspace="toggleWorkspace"
     >
       <template v-if="activeFullAccessSession" #full-access>
@@ -37,7 +38,7 @@
       </template>
     </ChatHeader>
 
-    <div class="chat-main" :class="{ 'is-narrow': narrow }">
+    <div class="chat-main" :class="{ 'is-narrow': narrow, 'has-workspace': showWorkspace, 'is-maximized': maximized }">
       <div v-show="showChat" class="chat-column chat-reading" :data-chat-font-size="configStore.chatFontSize">
       <main ref="chatBodyEl" class="chat-body" :class="{ 'is-empty': isEmpty, 'has-messages': !isEmpty }" @click="onChatReferenceClick">
       <!-- 空态：问候 + 输入卡整体居中 -->
@@ -205,6 +206,29 @@
       <p v-if="displayError" class="error-banner">{{ displayError }}</p>
       </main>
       </div>
+      <div
+        v-if="showWorkspace && !narrow && !maximized"
+        class="workspace-resizer"
+        role="separator"
+        aria-label="调整工作区宽度"
+        aria-orientation="vertical"
+        :aria-valuemin="MIN_WORKSPACE_WIDTH"
+        :aria-valuemax="maxWorkspaceWidth"
+        :aria-valuenow="workspaceWidth"
+        :aria-valuetext="`工作区宽度 ${workspaceWidth} 像素`"
+        tabindex="0"
+        title="拖动调整工作区宽度，双击恢复自动宽度"
+        @pointerdown="startResize"
+        @pointermove="onResize"
+        @pointerup="stopResize"
+        @pointercancel="stopResize"
+        @lostpointercapture="stopResize"
+        @keydown.left.prevent="resizeByKeyboard(8)"
+        @keydown.right.prevent="resizeByKeyboard(-8)"
+        @keydown.home.prevent="setWorkspaceWidth(MIN_WORKSPACE_WIDTH)"
+        @keydown.end.prevent="setWorkspaceWidth(maxWorkspaceWidth)"
+        @dblclick="resetWorkspaceWidth"
+      ></div>
       <WorkspacePanel
         v-show="showWorkspace"
         :visible="showWorkspace"
@@ -213,29 +237,6 @@
         @continue-legacy="onLegacyContinue"
       />
     </div>
-    <div
-      v-if="showWorkspace && !narrow && !maximized"
-      class="workspace-resizer"
-      role="separator"
-      aria-label="调整工作区宽度"
-      aria-orientation="vertical"
-      :aria-valuemin="MIN_WORKSPACE_WIDTH"
-      :aria-valuemax="maxWorkspaceWidth"
-      :aria-valuenow="workspaceWidth"
-      :aria-valuetext="`工作区宽度 ${workspaceWidth} 像素`"
-      tabindex="0"
-      title="拖动调整工作区宽度，双击恢复自动宽度"
-      @pointerdown="startResize"
-      @pointermove="onResize"
-      @pointerup="stopResize"
-      @pointercancel="stopResize"
-      @lostpointercapture="stopResize"
-      @keydown.left.prevent="resizeByKeyboard(8)"
-      @keydown.right.prevent="resizeByKeyboard(-8)"
-      @keydown.home.prevent="setWorkspaceWidth(MIN_WORKSPACE_WIDTH)"
-      @keydown.end.prevent="setWorkspaceWidth(maxWorkspaceWidth)"
-      @dblclick="resetWorkspaceWidth"
-    ></div>
     <FileUndoDialog />
     <nav v-if="narrow && workspaceOpen" class="mobile-pane-switch" aria-label="窄窗区域切换">
       <n-button size="tiny" :type="mobilePane === 'chat' ? 'primary' : 'tertiary'" @click="workspaceStore.setMobilePane('chat')">对话</n-button>
@@ -933,49 +934,58 @@ onMounted(async () => {
   --w-chat-column-end: max(var(--w-chat-gutter), calc((100% - var(--w-chat-column-outer-width)) / 2 + var(--w-chat-gutter)));
   position: relative; display: flex; flex-direction: column; height: 100%; min-width: 0; background: var(--w-chat-bg);
 }
-.chat-main { flex: 1; min-height: 0; min-width: 0; display: flex; overflow: hidden; }
-.chat-column { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; container-type: inline-size; }
+.chat-main { flex: 1; min-height: 0; min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); overflow: hidden; }
+.chat-main.has-workspace:not(.is-narrow):not(.is-maximized) {
+  grid-template-columns: minmax(0, 1fr) var(--workspace-resizer-width) var(--workspace-width);
+}
+.chat-main.is-narrow, .chat-main.is-maximized { grid-template-columns: minmax(0, 1fr); }
+.chat-column { min-width: 0; min-height: 0; display: flex; flex-direction: column; container-type: inline-size; }
 @container (min-width: 680px) and (max-width: 907px) {
   .chat-view.has-minimap .chat-body { --w-chat-track-space: 40px; }
 }
-.workspace-pane { width: var(--workspace-width, 560px); margin-left: var(--workspace-resizer-width); flex-shrink: 0; min-width: 0; min-height: 0; border-left: 1px solid var(--w-color-border); }
+.workspace-pane { width: var(--workspace-width, 560px); min-width: 0; min-height: 0; background: var(--w-color-surface); }
 .workspace-resizer {
-  position: absolute;
-  inset-block: 0;
-  right: calc(var(--workspace-width) + var(--workspace-resizer-width));
-  z-index: 5;
+  position: relative;
+  align-self: stretch;
   width: var(--workspace-resizer-width);
+  min-width: 0;
+  min-height: 0;
   cursor: col-resize;
   touch-action: none;
   user-select: none;
+  background: transparent;
 }
 .workspace-resizer::before {
   content: '';
   position: absolute;
   inset-block: 0;
-  right: 0;
+  left: 50%;
   border-left: 1px solid var(--w-color-border);
+  transform: translateX(-50%);
+  transition: border-color 120ms ease, border-width 120ms ease;
 }
 .workspace-resizer::after {
   content: '';
   position: absolute;
   top: 50%;
-  right: 2px;
+  left: 50%;
   width: 3px;
-  height: 32px;
-  border-radius: var(--w-radius-sm);
-  background: var(--w-color-border);
-  transform: translateY(-50%);
+  height: 28px;
+  border-radius: 999px;
+  background: var(--w-divider-handle);
+  transform: translate(-50%, -50%);
+  transition: background-color 120ms ease, box-shadow 120ms ease;
 }
 .workspace-resizer:hover, .workspace-resizer:active, .workspace-resizer:focus-visible {
-  background: var(--w-color-primary-soft);
+  background: transparent;
   outline: none;
 }
 .workspace-resizer:hover::before, .workspace-resizer:active::before, .workspace-resizer:focus-visible::before { border-color: var(--w-color-primary); }
 .workspace-resizer:hover::after, .workspace-resizer:active::after, .workspace-resizer:focus-visible::after { background: var(--w-color-primary); }
+.workspace-resizer:focus-visible::after { box-shadow: 0 0 0 3px color-mix(in srgb, var(--w-color-primary) 16%, transparent); }
 .chat-view.is-resizing-workspace, .chat-view.is-resizing-workspace .chat-main { cursor: col-resize; user-select: none; }
-.chat-main.is-narrow .workspace-pane { width: 100%; margin-left: 0; border-left: 0; }
-.chat-view.is-maximized :deep(.chat-header .chat-context) { visibility: hidden; }
+.chat-main.is-narrow .workspace-pane { width: 100%; }
+.chat-main.is-maximized .workspace-pane { width: 100%; }
 .mobile-pane-switch { display: flex; justify-content: center; gap: var(--w-space-1); padding: var(--w-space-1); border-top: 1px solid var(--w-color-border); background: var(--w-color-surface); }
 .chat-body { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
 /* 会话态：消息区铺满整个 chat-body，输入卡浮动覆盖，滚动条可一直到窗口底部 */

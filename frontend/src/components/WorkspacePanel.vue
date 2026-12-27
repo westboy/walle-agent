@@ -22,10 +22,14 @@
       <WorkspaceDiffPanel v-else-if="activeTab?.kind === 'diff' && visible" :key="workspaceStore.stateKey + activeTab.id" :tab="activeTab" />
       <ConversationContextPanel v-else-if="activeTab?.kind === 'context' && conversationId" :conversation-id="conversationId" :visible="visible" />
       <div v-else class="workspace-state">
-        <Icon name="folder" class="state-icon" />
-        <strong>工作区</strong>
-        <p>从页头的「+」选择要打开的内容。</p>
-        <n-button size="tiny" type="primary" secondary @click="workspaceStore.openFileBrowser()">打开文件</n-button>
+        <EmptyState
+          class="workspace-empty"
+          icon="layers"
+          title="选择一个工作区标签"
+          description="从顶部「+」打开文件、变更、产物或上下文。"
+        >
+          <n-button size="tiny" type="primary" secondary @click="workspaceStore.openFileBrowser()">打开文件</n-button>
+        </EmptyState>
       </div>
     </div>
   </aside>
@@ -39,7 +43,7 @@ import RunResultPanel from './RunResultPanel.vue'
 import GoalEvidencePanel from './GoalEvidencePanel.vue'
 import WorkspaceDiffPanel from './WorkspaceDiffPanel.vue'
 import ConversationContextPanel from './ConversationContextPanel.vue'
-import Icon from './Icon.vue'
+import EmptyState from './EmptyState.vue'
 import { useWorkspaceStore } from '@/stores/workspace'
 import { openWorkspaceFile } from '@/composables/useWorkspaceFile'
 import { useConversationStore } from '@/stores/conversation'
@@ -67,8 +71,14 @@ function onOpenArtifact(id: string, title?: string, type?: string): void {
 <style scoped>
 .workspace-panel { display: flex; flex-direction: column; height: 100%; min-width: 0; min-height: 0; background: var(--w-color-surface); }
 .workspace-body { flex: 1; min-height: 0; min-width: 0; overflow: hidden; }
-.workspace-state { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--w-space-2); height: 100%; padding: var(--w-space-6); color: var(--w-color-text-3); text-align: center; }
-.workspace-state strong { color: var(--w-color-text-2); }
-.workspace-state p { margin: 0; max-width: 32ch; font-size: var(--w-font-size-sm); line-height: var(--w-line-height); }
-.state-icon { font-size: 28px; color: var(--w-color-primary); }
+.workspace-state { height: 100%; }
+.workspace-empty { height: 100%; }
+.workspace-empty :deep(.empty-icon) {
+  width: 44px;
+  height: 44px;
+  border: 1px solid var(--w-color-border);
+  background: transparent;
+  color: var(--w-color-text-3);
+  font-size: 22px;
+}
 </style>

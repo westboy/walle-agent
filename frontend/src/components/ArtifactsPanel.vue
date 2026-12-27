@@ -13,7 +13,13 @@
           <div class="list-head">
             <n-button size="tiny" quaternary :loading="loading" @click="reload">刷新</n-button>
           </div>
-          <p v-if="!list.length" class="empty">本次对话还没有产物。Agent 可通过 write_artifact 保存长文档/代码/HTML。</p>
+          <EmptyState
+            v-if="!list.length && !detail"
+            class="artifacts-empty"
+            icon="layers"
+            title="还没有产物"
+            description="生成文档、代码或 HTML 后，会在这里显示。"
+          />
           <div
             v-for="a in list"
             :key="a.id"
@@ -105,7 +111,13 @@
           </div>
         </div>
       </template>
-      <p v-else class="empty">选择或创建一个对话后查看其产物。</p>
+      <EmptyState
+        v-else
+        class="artifacts-empty"
+        icon="chat"
+        title="尚未选择对话"
+        description="选择或创建一个对话后查看其产物。"
+      />
     </component>
   </component>
 </template>
@@ -119,6 +131,7 @@ import { useArtifactBrowser, type ArtifactBrowserItem } from '@/composables/useA
 import type { CodeEditorSelection } from '@/composables/codeEditorSelection'
 import { useWorkspaceStore } from '@/stores/workspace'
 import CodeEditor from './CodeEditor.vue'
+import EmptyState from './EmptyState.vue'
 import MarkdownContent from './MarkdownContent.vue'
 
 const props = defineProps<{ modelValue: boolean; conversationId: string | null; embedded?: boolean; artifactId?: string | null; version?: number }>()
@@ -210,13 +223,14 @@ async function remove(item: ArtifactBrowserItem) {
 
 <style scoped>
 .artifacts-embedded { height: 100%; min-height: 0; }
-.artifacts-panel-body { display: flex; flex-direction: column; height: 100%; min-height: 0; overflow: hidden; padding: var(--w-space-3); }
-.artifacts { display: flex; flex: 0 0 auto; flex-direction: column; gap: var(--w-space-1); max-height: 34%; overflow: auto; }
-.list-head { display: flex; justify-content: flex-end; }
-.empty { color: var(--w-color-text-3); font-size: var(--w-font-size-sm); line-height: var(--w-line-height); }
+.artifacts-panel-body { display: flex; flex-direction: column; height: 100%; min-height: 0; overflow: hidden; padding: var(--w-space-4); }
+.artifacts { display: flex; flex: 0 0 auto; flex-direction: column; gap: var(--w-space-1); max-height: 34%; overflow: auto; scrollbar-width: thin; scrollbar-color: var(--w-scrollbar-thumb) transparent; }
+.list-head { display: flex; justify-content: flex-end; min-height: 28px; }
+.artifacts-empty { padding: var(--w-space-4); }
+.artifacts-empty :deep(.empty-icon) { width: 36px; height: 36px; font-size: 18px; }
 .artifact-item { padding: var(--w-space-2) var(--w-space-3); border-radius: var(--w-radius-sm); cursor: pointer; }
-.artifact-item:hover { background: var(--w-color-surface-2); }
-.artifact-item.active { background: var(--w-color-primary-soft); }
+.artifact-item:hover { background: var(--w-workspace-hover-bg); }
+.artifact-item.active { background: var(--w-workspace-active-bg); }
 .a-head { display: flex; align-items: center; gap: var(--w-space-2); }
 .a-title { font-weight: 600; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .a-ver { color: var(--w-color-text-3); font-size: var(--w-font-size-sm); font-family: var(--w-font-mono); }
@@ -225,7 +239,7 @@ async function remove(item: ArtifactBrowserItem) {
 .version-select { width: 220px; }
 .language-select { width: 150px; }
 .stale-note { flex: 0 0 auto; color: var(--w-color-warning-text); font-size: var(--w-font-size-sm); }
-.preview { flex: 1; min-height: 0; overflow: auto; }
+.preview { flex: 1; min-height: 0; overflow: auto; scrollbar-width: thin; scrollbar-color: var(--w-scrollbar-thumb) transparent; }
 .code-editor-wrap { display: flex; flex: 1; min-height: 220px; flex-direction: column; gap: var(--w-space-2); }
 .artifact-code-editor { flex: 1; min-height: 180px; }
 .code-limit-note { flex: 0 0 auto; margin: 0; color: var(--w-color-text-3); font-size: var(--w-font-size-xs); line-height: var(--w-line-height); }

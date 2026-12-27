@@ -28,6 +28,7 @@
 
   --w-space-1: 4px;  --w-space-2: 8px;  --w-space-3: 12px;
   --w-space-4: 16px; --w-space-6: 24px; --w-space-8: 32px;
+  --w-scrollbar-size: 8px;
 
   --w-radius-sm: 6px;
   --w-radius-md: 10px;
@@ -37,7 +38,7 @@
   --w-chat-content-width: 820px;
   --w-chat-gutter: 24px;
   --w-chat-track-space: 0px;
-  --w-chat-scrollbar-space: 6px;
+  --w-chat-scrollbar-space: var(--w-scrollbar-size);
   --w-chat-column-outer-width: calc(var(--w-chat-content-width) + var(--w-chat-gutter) + var(--w-chat-gutter) + var(--w-chat-track-space));
   --w-chrome-height: 40px;
   --w-page-header-height: 40px;
@@ -91,6 +92,13 @@
   --w-chat-bg: var(--w-color-surface);
   --w-color-thinking: #722ED1;
   --w-color-agent: #0E9F9F;
+
+  /* 工作区交互与滚动条共享的视觉令牌：默认安静，只在 hover/focus/滚动时增强。 */
+  --w-scrollbar-thumb: color-mix(in srgb, var(--w-color-text-3) 26%, transparent);
+  --w-scrollbar-thumb-hover: color-mix(in srgb, var(--w-color-text-3) 48%, transparent);
+  --w-workspace-hover-bg: color-mix(in srgb, var(--w-color-text-3) 7%, transparent);
+  --w-workspace-active-bg: color-mix(in srgb, var(--w-color-primary) 8%, var(--w-color-surface));
+  --w-divider-handle: color-mix(in srgb, var(--w-color-text-3) 32%, transparent);
 
   --w-shadow-pop: 0 4px 24px rgba(0, 0, 0, 0.12);
   --w-shadow-composer: 0 2px 12px rgba(31, 35, 41, 0.06);

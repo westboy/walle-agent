@@ -13,10 +13,10 @@ body {
 
 ::selection { background: var(--w-color-selection-bg); color: var(--w-color-selection-text); }
 
-/* 细滚动条（桌面密度） */
-::-webkit-scrollbar { width: 8px; height: 8px; }
-::-webkit-scrollbar-thumb { background: var(--w-color-border); border-radius: 4px; }
-::-webkit-scrollbar-thumb:hover { background: var(--w-color-text-3); }
+/* 细滚动条（桌面密度）：组件需要悬浮显示时在自己的作用域覆盖。 */
+::-webkit-scrollbar { width: var(--w-scrollbar-size); height: var(--w-scrollbar-size); }
+::-webkit-scrollbar-thumb { background: var(--w-scrollbar-thumb); border-radius: 999px; }
+::-webkit-scrollbar-thumb:hover { background: var(--w-scrollbar-thumb-hover); }
 ::-webkit-scrollbar-track { background: transparent; }
 
 /* ---- 功能页骨架（PageHeader + page-body 分区，各页复用） ---- */

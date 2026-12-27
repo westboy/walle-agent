@@ -155,8 +155,10 @@ async function closeTab(id: string): Promise<void> {
 
 .workspace-tabs {
   min-width: 0;
+  height: var(--w-page-header-height);
   gap: var(--w-space-1);
   padding: 0 var(--w-space-2);
+  background: var(--w-color-surface);
 }
 
 .tab-strip {
@@ -164,54 +166,64 @@ async function closeTab(id: string): Promise<void> {
   min-width: 0;
   gap: 2px;
   overflow-x: auto;
+  scrollbar-width: thin;
+  scrollbar-color: transparent transparent;
 }
 
-@media (forced-colors: none) {
-  .tab-strip {
-    --tab-scrollbar-thumb: var(--w-color-text-3);
-    scrollbar-width: thin;
-    scrollbar-color: var(--tab-scrollbar-thumb) transparent;
-  }
+.tab-strip:is(:hover, :focus-within) { scrollbar-color: var(--w-scrollbar-thumb) transparent; }
 
+@media (forced-colors: none) {
   @supports selector(::-webkit-scrollbar) {
     .tab-strip {
       scrollbar-width: auto;
       scrollbar-color: auto;
     }
 
-    .tab-strip::-webkit-scrollbar { height: 6px; }
+    .tab-strip::-webkit-scrollbar { height: var(--w-scrollbar-size); }
     .tab-strip::-webkit-scrollbar-track { background: transparent; }
     .tab-strip::-webkit-scrollbar-button { display: none; width: 0; height: 0; }
     .tab-strip::-webkit-scrollbar-thumb {
       min-width: 32px;
-      border: 1px solid transparent;
       border-radius: 999px;
-      background: var(--tab-scrollbar-thumb) padding-box;
+      background: transparent;
     }
+    .tab-strip:hover::-webkit-scrollbar-thumb,
+    .tab-strip:focus-within::-webkit-scrollbar-thumb { background: var(--w-scrollbar-thumb); }
     .tab-strip::-webkit-scrollbar-thumb:hover,
-    .tab-strip::-webkit-scrollbar-thumb:active { background-color: var(--w-color-text-2); }
+    .tab-strip::-webkit-scrollbar-thumb:active { background: var(--w-scrollbar-thumb-hover); }
   }
-}
-
-@media (prefers-contrast: more) {
-  .tab-strip { --tab-scrollbar-thumb: var(--w-color-text); }
 }
 
 @media (forced-colors: active) {
   .tab-strip { scrollbar-width: auto; scrollbar-color: auto; }
-  .tab-strip::-webkit-scrollbar { height: 8px; }
+  .tab-strip::-webkit-scrollbar { height: var(--w-scrollbar-size); }
   .tab-strip::-webkit-scrollbar-track { background: Canvas; }
   .tab-strip::-webkit-scrollbar-thumb { background: ButtonText; }
 }
 
 .tab-wrap {
+  position: relative;
   flex-shrink: 0;
+  height: 32px;
   border-radius: var(--w-radius-sm);
   color: var(--w-color-text-2);
+  transition: background-color 120ms ease, color 120ms ease;
 }
 
-.tab-wrap:hover { background: var(--w-color-surface-2); }
-.tab-wrap.active { background: var(--w-color-primary-soft); color: var(--w-color-selected-text); }
+.tab-wrap::after {
+  content: '';
+  position: absolute;
+  right: 6px;
+  bottom: 0;
+  left: 6px;
+  height: 2px;
+  border-radius: 999px;
+  background: transparent;
+}
+
+.tab-wrap:hover { background: var(--w-workspace-hover-bg); color: var(--w-color-text); }
+.tab-wrap.active { background: var(--w-workspace-active-bg); color: var(--w-color-selected-text); }
+.tab-wrap.active::after { background: var(--w-color-primary); }
 
 .workspace-tab, .tab-close, .tab-pin, .workspace-action {
   border: 0;
@@ -223,9 +235,10 @@ async function closeTab(id: string): Promise<void> {
 
 .workspace-tab {
   gap: var(--w-space-1);
-  min-height: 28px;
+  min-height: 32px;
   padding: 0 var(--w-space-1) 0 var(--w-space-2);
   font: inherit;
+  font-size: var(--w-font-size-sm);
 }
 
 .workspace-tab:focus-visible, .tab-close:focus-visible, .tab-pin:focus-visible, .workspace-action:focus-visible {
@@ -251,19 +264,19 @@ async function closeTab(id: string): Promise<void> {
 .tab-close, .tab-pin {
   width: 24px;
   height: 24px;
-  opacity: .8;
+  opacity: .72;
 }
 
 .tab-close { margin-right: 2px; }
 .tab-close .w-icon { font-size: 14px; }
 .tab-pin .w-icon { font-size: 13px; }
 .workspace-action {
-  width: 26px;
-  height: 26px;
+  width: 28px;
+  height: 28px;
   flex-shrink: 0;
   color: var(--w-color-text-2);
 }
 
 .workspace-action .w-icon { font-size: var(--w-font-size-lg); }
-.tab-close:hover, .tab-pin:hover, .workspace-action:hover { background: var(--w-color-surface-2); opacity: 1; }
+.tab-close:hover, .tab-pin:hover, .workspace-action:hover { background: var(--w-workspace-hover-bg); color: var(--w-color-text); opacity: 1; }
 </style>
