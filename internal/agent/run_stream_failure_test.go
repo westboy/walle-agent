@@ -80,6 +80,40 @@ func TestRunStreamClassifiesFailureWithUnfinishedToolBatch(t *testing.T) {
 	}
 }
 
+func TestRunStreamFinishesToolResultAfterOutputIdentityDrift(t *testing.T) {
+	var emitted []map[string]any
+	stream := newRunStream(runStreamConfig{
+		ctx:        context.Background(),
+		emit:       func(_ events.EventType, payload any) { emitted = append(emitted, payload.(map[string]any)) },
+		emitDelta:  func(string, schema.RoleType, string) error { return nil },
+		appendPart: func(*storage.MessagePart) error { return nil },
+		fail:       func(string, string, error) RunResult { return RunResult{Status: storage.StatusError} },
+		cancelRun:  func() RunResult { return RunResult{Status: storage.StatusCancelled} },
+	})
+	stream.beginSegment("segment-1")
+	stream.allowed = map[string]bool{"shell_exec": true}
+	call := schema.ToolCall{ID: "call-timeout", Type: "function", Function: schema.FunctionCall{Name: "shell_exec", Arguments: `{}`}}
+	stream.identities.registerCalls(stream.segmentID, "output-a", []schema.ToolCall{call})
+	stream.upstreamOutput = "output-a"
+	stream.announceTool(call.ID, call.Function.Name, call.Function.Arguments, time.Now())
+	stream.upstreamOutput = "output-b"
+
+	result := stream.consume(&staticAgentEventIterator{event: &adk.AgentEvent{Output: &adk.AgentOutput{
+		MessageOutput: &adk.MessageVariant{Role: schema.Tool, Message: &schema.Message{
+			Role: schema.Tool, ToolCallID: call.ID, Content: "命令执行超时",
+		}},
+	}}})
+	if result.Status != storage.StatusDone {
+		t.Fatalf("run result = %+v", result)
+	}
+	if len(emitted) != 2 || emitted[1]["status"] != "done" || emitted[1]["output"] != "命令执行超时" {
+		t.Fatalf("tool events = %+v", emitted)
+	}
+	if unfinished := stream.tracker.unfinished(time.Now()); len(unfinished) != 0 {
+		t.Fatalf("real tool result was reported unfinished: %+v", unfinished)
+	}
+}
+
 func TestRunStreamAttemptDoesNotFinalize(t *testing.T) {
 	cause := errors.New("attempt failure")
 	failCalls, cancelCalls := 0, 0

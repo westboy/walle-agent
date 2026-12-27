@@ -464,6 +464,9 @@ func (s *runStream) consumeAttempt(iter runEventIterator) (attempt runStreamAtte
 			internalID := msg.ToolCallID
 			if identity := s.identities.call(s.segmentID, s.upstreamOutput, msg.ToolCallID); identity != nil {
 				internalID = identity.ID
+			} else if trackedID, ok := s.tracker.resolveUpstream(msg.ToolCallID); ok {
+				// 上游可能在同一调用后切换模型输出身份；真实工具结果仍应按已宣布的调用收尾。
+				internalID = trackedID
 			}
 			if name == "" {
 				name = s.tracker.names[internalID]
