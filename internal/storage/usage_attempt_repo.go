@@ -160,6 +160,20 @@ func (r *UsageRepo) BeginAttempt(ctx context.Context, input BeginUsageAttemptInp
 	if !validUsageBegin(input) {
 		return nil, ErrUsageAttemptConflict
 	}
+	startedAt := usageTime(input.StartedAt)
+	var attempt *UsageAttempt
+	err := retryTransientSQLiteWrite(ctx, func() error {
+		var err error
+		attempt, err = r.beginAttemptOnce(ctx, input, startedAt)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return attempt, nil
+}
+
+func (r *UsageRepo) beginAttemptOnce(ctx context.Context, input BeginUsageAttemptInput, startedAt time.Time) (*UsageAttempt, error) {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
@@ -199,7 +213,7 @@ func (r *UsageRepo) BeginAttempt(ctx context.Context, input BeginUsageAttemptInp
 	}
 	attempt := &UsageAttempt{ID: input.ID, LogicalRequestID: input.LogicalRequestID, RunID: input.RunID, ConversationID: conversationID,
 		OwnerConversationID: ownerID, ProviderID: input.ProviderID, Model: input.Model, EndpointID: input.EndpointID, Purpose: input.Purpose,
-		State: UsageAttemptPrepared, Revision: revision, RunSource: source, StartedAt: usageTime(input.StartedAt), Context: input.Context, Price: snapshot}
+		State: UsageAttemptPrepared, Revision: revision, RunSource: source, StartedAt: startedAt, Context: input.Context, Price: snapshot}
 	if snapshot != nil {
 		attempt.Currency = snapshot.Currency
 	}
@@ -281,6 +295,20 @@ func makeUsagePriceSnapshot(ctx context.Context, tx *sql.Tx, provider, model str
 
 // MarkAttemptDispatched commits the transition before a network operation may be attempted.
 func (r *UsageRepo) MarkAttemptDispatched(ctx context.Context, attemptID string, at time.Time) (*UsageAttempt, error) {
+	at = usageTime(at)
+	var attempt *UsageAttempt
+	err := retryTransientSQLiteWrite(ctx, func() error {
+		var err error
+		attempt, err = r.markAttemptDispatchedOnce(ctx, attemptID, at)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return attempt, nil
+}
+
+func (r *UsageRepo) markAttemptDispatchedOnce(ctx context.Context, attemptID string, at time.Time) (*UsageAttempt, error) {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
@@ -294,7 +322,6 @@ func (r *UsageRepo) MarkAttemptDispatched(ctx context.Context, attemptID string,
 		a.Replayed = true
 		return a, tx.Commit()
 	}
-	at = usageTime(at)
 	if a.State != UsageAttemptPrepared || at.Before(a.StartedAt) {
 		return nil, ErrUsageAttemptConflict
 	}
@@ -330,6 +357,20 @@ func (r *UsageRepo) FinishAttempt(ctx context.Context, input FinishUsageAttemptI
 	if input.RespondedAt == nil {
 		input.RespondedAt = input.FirstOutputAt
 	}
+	finishedAt := usageTime(input.FinishedAt)
+	var attempt *UsageAttempt
+	err := retryTransientSQLiteWrite(ctx, func() error {
+		var err error
+		attempt, err = r.finishAttemptOnce(ctx, input, finishedAt)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return attempt, nil
+}
+
+func (r *UsageRepo) finishAttemptOnce(ctx context.Context, input FinishUsageAttemptInput, finishedAt time.Time) (*UsageAttempt, error) {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
@@ -339,7 +380,6 @@ func (r *UsageRepo) FinishAttempt(ctx context.Context, input FinishUsageAttemptI
 	if err != nil {
 		return nil, err
 	}
-	finishedAt := usageTime(input.FinishedAt)
 	if input.RespondedAt == nil && hasUsageTokens(input.Tokens) {
 		input.RespondedAt = &finishedAt
 		if input.FinishedAt.IsZero() && a.FinishedAt != nil {

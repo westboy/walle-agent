@@ -52,7 +52,8 @@ func (e *Engine) modelRetryConfig(finish context.Context, messageID string, publ
 				return &adk.RetryDecision{RewriteError: fmt.Errorf("编码模型重试信息失败: %w", err)}
 			}
 			if err := e.msgRepo.AppendPart(finish, &storage.MessagePart{MessageID: messageID, Type: storage.PartRetry, Content: string(encoded)}); err != nil {
-				return &adk.RetryDecision{RewriteError: fmt.Errorf("保存模型重试信息失败: %w", err)}
+				// 重试提示仅用于展示：写失败不得改变模型重试资格或中止原定重试（§5.8）。
+				logger.Warn("model.retry_part_degraded", zap.Int("attempt", payload.Attempt), zap.String("failure_code", payload.Code), zap.String("error", storage.DiagnosticErrorText(err)))
 			}
 			logger.Warn("model.retry", zap.Int("attempt", payload.Attempt), zap.String("failure_code", payload.Code))
 			publish(events.EventModelRetry, payload)

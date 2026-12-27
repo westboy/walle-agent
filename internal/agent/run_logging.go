@@ -349,3 +349,26 @@ type runFailure struct {
 
 func (f *runFailure) Error() string { return f.notice }
 func (f *runFailure) Unwrap() error { return f.cause }
+
+// secondaryDiagnosticError 保留主失败的分类链，并把次级记账/展示失败放入独立诊断链。
+// 上层 errors.Is/errors.As 只看到主失败，日志仍可通过 DiagnosticCause 定位次级根因。
+type secondaryDiagnosticError struct {
+	primary   error
+	secondary error
+}
+
+func (e *secondaryDiagnosticError) Error() string { return e.primary.Error() }
+func (e *secondaryDiagnosticError) Unwrap() error { return e.primary }
+func (e *secondaryDiagnosticError) DiagnosticCause() error {
+	return e.secondary
+}
+
+func withSecondaryDiagnostic(primary, secondary error) error {
+	if primary == nil {
+		return secondary
+	}
+	if secondary == nil {
+		return primary
+	}
+	return &secondaryDiagnosticError{primary: primary, secondary: secondary}
+}

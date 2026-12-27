@@ -22,21 +22,22 @@ type runEventIterator interface {
 }
 
 type runStreamConfig struct {
-	ctx              context.Context
-	options          RunOptions
-	progress         *conversationProgress
-	identities       *runIdentityRegistry
-	availability     *toolAvailability
-	flushBytes       int
-	emit             func(events.EventType, any)
-	emitDelta        func(string, schema.RoleType, string) error
-	appendPart       func(*storage.MessagePart) error
-	recordUsage      func(*schema.TokenUsage, string, string, textStreamTiming, schema.RoleType, error)
-	currentModel     func() (string, string)
-	onModelRound     func()
-	fail             func(string, string, error) RunResult
-	cancelRun        func() RunResult
-	onDisplayFailure func(error)
+	ctx                 context.Context
+	options             RunOptions
+	progress            *conversationProgress
+	identities          *runIdentityRegistry
+	availability        *toolAvailability
+	flushBytes          int
+	emit                func(events.EventType, any)
+	emitDelta           func(string, schema.RoleType, string) error
+	appendPart          func(*storage.MessagePart) error
+	recordUsage         func(*schema.TokenUsage, string, string, textStreamTiming, schema.RoleType, error)
+	currentModel        func() (string, string)
+	onModelRound        func()
+	fail                func(string, string, error) RunResult
+	cancelRun           func() RunResult
+	onDisplayFailure    func(error)
+	onOutputDegenerated func(outputDegenerationStats)
 }
 
 type toolCallFrag struct {
@@ -62,6 +63,7 @@ type runStream struct {
 	outputID        string
 	upstreamOutput  string
 	attemptObserved bool
+	degeneration    outputDegenerationGuard
 }
 
 // runStreamAttempt 只描述一次 Eino 尝试的结果，不提交 Run 终态。
@@ -151,12 +153,14 @@ func (s *runStream) beginSegment(segmentID string) {
 	s.fragKeyByIndex = make(map[int]string)
 	s.lastFragKey = ""
 	s.attemptObserved = false
+	s.degeneration.reset()
 }
 
 func (s *runStream) beginOutput(message *schema.Message) {
 	adk.EnsureMessageID(message)
 	s.upstreamOutput = adk.GetMessageID(message)
 	s.outputID = s.identities.outputID(s.segmentID, s.upstreamOutput)
+	s.degeneration.reset()
 	if s.config.onModelRound != nil {
 		s.config.onModelRound()
 	}
@@ -164,6 +168,21 @@ func (s *runStream) beginOutput(message *schema.Message) {
 
 func (s *runStream) text() string {
 	return s.fullText.String()
+}
+
+func (s *runStream) observeOutputDegeneration(text string, finish bool) error {
+	err := s.degeneration.Observe(text)
+	if err == nil && finish {
+		err = s.degeneration.Finish()
+	}
+	if err == nil {
+		return nil
+	}
+	var degeneration *outputDegenerationError
+	if s.config.onOutputDegenerated != nil && errors.As(err, &degeneration) {
+		s.config.onOutputDegenerated(degeneration.stats)
+	}
+	return err
 }
 
 func (s *runStream) flush() error {
@@ -262,7 +281,7 @@ func (s *runStream) appendToolFrags(calls []schema.ToolCall) {
 func (s *runStream) failWithFlushAttempt(code, at string, cause error) runStreamAttempt {
 	if err := s.flush(); err != nil {
 		s.flushUnfinishedTools()
-		return runStreamAttempt{Status: storage.StatusError, Code: "persistence_error", At: "message.flush", Err: err}
+		return runStreamAttempt{Status: storage.StatusError, Code: code, At: at, Err: withSecondaryDiagnostic(cause, err)}
 	}
 	s.flushUnfinishedTools()
 	return runStreamAttempt{Status: storage.StatusError, Code: code, At: at, Err: cause}
@@ -300,7 +319,7 @@ func (s *runStream) consumeAttempt(iter runEventIterator) (attempt runStreamAtte
 		if ev.Err != nil {
 			if err := s.flush(); err != nil {
 				s.flushUnfinishedTools()
-				return runStreamAttempt{Status: storage.StatusError, Code: "persistence_error", At: "message.flush", Err: err}
+				return runStreamAttempt{Status: storage.StatusError, Code: "run_error", At: "adk.event", Err: withSecondaryDiagnostic(ev.Err, err)}
 			}
 			// user_cancelled 仅限外层 Run 上下文真实结束；子上下文单独 context.Canceled 不洗成取消（§5.7）。
 			if s.config.ctx.Err() != nil {
@@ -363,6 +382,12 @@ func (s *runStream) consumeAttempt(iter runEventIterator) (attempt runStreamAtte
 							streamErr = err
 							break
 						}
+						if mo.Role == schema.Assistant {
+							if err := s.observeOutputDegeneration(chunk.Content, false); err != nil {
+								streamErr = err
+								break
+							}
+						}
 						if s.buf.Len() >= s.config.flushBytes {
 							if err := s.flush(); err != nil {
 								mo.MessageStream.Close()
@@ -381,11 +406,17 @@ func (s *runStream) consumeAttempt(iter runEventIterator) (attempt runStreamAtte
 					providerID, modelID := s.config.currentModel()
 					s.config.recordUsage(usage, providerID, modelID, timing, mo.Role, streamErr)
 				}
-				s.flushToolFrags()
+				if streamErr == nil && mo.Role == schema.Assistant {
+					streamErr = s.observeOutputDegeneration("", true)
+				}
+				var degeneration *outputDegenerationError
+				if !errors.As(streamErr, &degeneration) {
+					s.flushToolFrags()
+				}
 				if streamErr != nil {
 					if err := s.flush(); err != nil {
 						s.flushUnfinishedTools()
-						return runStreamAttempt{Status: storage.StatusError, Code: "persistence_error", At: "message.flush", Err: err}
+						return runStreamAttempt{Status: storage.StatusError, Code: "run_error", At: observedAt, Err: withSecondaryDiagnostic(streamErr, err)}
 					}
 					s.flushUnfinishedTools()
 					return runStreamAttempt{Status: storage.StatusError, Code: "run_error", At: observedAt, Err: streamErr, NoEffects: !s.attemptObserved}
@@ -418,6 +449,11 @@ func (s *runStream) consumeAttempt(iter runEventIterator) (attempt runStreamAtte
 			if rm := msg.ResponseMeta; rm != nil && rm.Usage != nil {
 				providerID, modelID := s.config.currentModel()
 				s.config.recordUsage(rm.Usage, providerID, modelID, textStreamTiming{}, mo.Role, nil)
+			}
+			if msg.Content != "" {
+				if err := s.observeOutputDegeneration(msg.Content, true); err != nil {
+					return s.failWithFlushAttempt("run_error", "adk.event", err)
+				}
 			}
 		case schema.Tool:
 			s.attemptObserved = true

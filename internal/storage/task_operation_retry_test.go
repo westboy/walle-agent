@@ -14,9 +14,11 @@ import (
 
 type transientSQLiteErrorConnector struct {
 	driver.Connector
-	failures *atomic.Int32
-	attempts *atomic.Int32
-	code     int
+	failures       *atomic.Int32
+	attempts       *atomic.Int32
+	commitFailures *atomic.Int32
+	commitAttempts *atomic.Int32
+	code           int
 }
 
 func (c *transientSQLiteErrorConnector) Connect(ctx context.Context) (driver.Conn, error) {
@@ -41,12 +43,43 @@ func (c *transientSQLiteErrorConn) BeginTx(ctx context.Context, opts driver.TxOp
 	if !ok {
 		return nil, errors.New("wrapped sqlite connection does not support BeginTx")
 	}
-	return beginTx.BeginTx(ctx, opts)
+	tx, err := beginTx.BeginTx(ctx, opts)
+	if err != nil {
+		return nil, err
+	}
+	return &transientSQLiteErrorTx{Tx: tx, connector: c.connector}, nil
+}
+
+type transientSQLiteErrorTx struct {
+	driver.Tx
+	connector *transientSQLiteErrorConnector
+}
+
+func (t *transientSQLiteErrorTx) Commit() error {
+	err := t.Tx.Commit()
+	if err != nil || t.connector.commitFailures == nil {
+		return err
+	}
+	t.connector.commitAttempts.Add(1)
+	if t.connector.commitFailures.Add(-1) >= 0 {
+		return diagnosticCodedError(t.connector.code)
+	}
+	return nil
 }
 
 func (c *transientSQLiteErrorConn) Unwrap() driver.Conn { return c.Conn }
 
 func useTransientSQLiteErrors(t *testing.T, f *taskRepositoryFixture, code int, failures int32) (*atomic.Int32, *atomic.Int32) {
+	t.Helper()
+	return useTransientSQLiteFaults(t, f, code, failures, 0)
+}
+
+func useTransientSQLiteCommitErrors(t *testing.T, f *taskRepositoryFixture, code int, failures int32) (*atomic.Int32, *atomic.Int32) {
+	t.Helper()
+	return useTransientSQLiteFaults(t, f, code, 0, failures)
+}
+
+func useTransientSQLiteFaults(t *testing.T, f *taskRepositoryFixture, code int, beginFailures, commitFailures int32) (*atomic.Int32, *atomic.Int32) {
 	t.Helper()
 	dsn := filepath.Join(f.db.DataDir(), "walle.db") + "?_pragma=journal_mode(WAL)&_pragma=foreign_keys(ON)&_txlock=immediate"
 	base, err := sqlite.NewConnector(dsn)
@@ -55,8 +88,16 @@ func useTransientSQLiteErrors(t *testing.T, f *taskRepositoryFixture, code int, 
 	}
 	attempts := &atomic.Int32{}
 	remaining := &atomic.Int32{}
-	remaining.Store(failures)
-	retryDB := sql.OpenDB(&transientSQLiteErrorConnector{Connector: base, failures: remaining, attempts: attempts, code: code})
+	remaining.Store(beginFailures)
+	commitAttempts := &atomic.Int32{}
+	commitRemaining := &atomic.Int32{}
+	commitRemaining.Store(commitFailures)
+	connector := &transientSQLiteErrorConnector{Connector: base, failures: remaining, attempts: attempts, code: code}
+	if commitFailures > 0 {
+		connector.commitFailures = commitRemaining
+		connector.commitAttempts = commitAttempts
+	}
+	retryDB := sql.OpenDB(connector)
 	retryDB.SetMaxOpenConns(1)
 	previous := f.db.SQL
 	f.db.SQL = retryDB
@@ -66,6 +107,9 @@ func useTransientSQLiteErrors(t *testing.T, f *taskRepositoryFixture, code int, 
 	f.runs = NewRunRepo(f.db, testTaskPolicy())
 	f.items = NewWorkItemRepo(f.db, testTaskPolicy())
 	f.tasks = NewConversationTaskRepo(f.db, testTaskPolicy())
+	if commitFailures > 0 {
+		return commitAttempts, commitRemaining
+	}
 	return attempts, remaining
 }
 

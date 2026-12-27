@@ -357,3 +357,61 @@ func TestModelRetrySkipsPartialOutput(t *testing.T) {
 		}
 	}
 }
+
+func TestModelRetryDisplayPersistenceFailureDoesNotBlockRetry(t *testing.T) {
+	bus, db := newTestEnv(t)
+	conversations := storage.NewConversationRepo(db)
+	messages := storage.NewMessageRepo(db)
+	conversation := &storage.Conversation{Title: "模型重试展示降级"}
+	if err := conversations.Create(t.Context(), conversation); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.SQL.Exec(`CREATE TRIGGER fail_retry_part BEFORE INSERT ON message_parts
+		WHEN NEW.type = 'retry'
+		BEGIN SELECT RAISE(ABORT, 'injected retry display failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	chatModel := &retryTestModel{failures: 2, err: errors.New("dial tcp connection reset by peer")}
+	engine := NewEngine(EngineDeps{
+		Bus: bus, ConvRepo: conversations, MsgRepo: messages, ToolReg: tools.NewRegistry(),
+		ModelFactory: func(string, string) (model.ToolCallingChatModel, error) { return chatModel, nil },
+	})
+	changes, unsubscribe := bus.Subscribe("chat:event")
+	defer unsubscribe()
+	_, assistant, done, err := engine.Run(t.Context(), conversation.ID, "测试重试展示降级", MakeModelRef("p", "m"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := waitAutoTaskResult(t, done)
+	if result.Status != storage.StatusDone || result.Err != nil {
+		t.Fatalf("result = %+v", result)
+	}
+	if chatModel.callCount() != 3 {
+		t.Fatalf("model calls = %d, want 3", chatModel.callCount())
+	}
+	retries := 0
+	deadline := time.After(2 * time.Second)
+	for retries < 2 {
+		select {
+		case raw := <-changes:
+			event := raw.(events.StreamEvent)
+			if event.Type == events.EventType("model_retry") {
+				retries++
+			}
+			if event.Type == events.EventError {
+				t.Fatalf("unexpected run error: %+v", event.Payload)
+			}
+		case <-deadline:
+			t.Fatalf("retry events = %d, want 2", retries)
+		}
+	}
+	parts, err := messages.ListParts(t.Context(), assistant.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, part := range parts {
+		if part.Type == storage.PartRetry {
+			t.Fatalf("failed retry display write produced a persisted part: %+v", part)
+		}
+	}
+}

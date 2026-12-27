@@ -196,6 +196,19 @@ func (r *WorkItemRepo) BeginOperation(ctx context.Context, input TaskOperationIn
 	if input.AttemptID == "" {
 		input.AttemptID = uuid.NewString()
 	}
+	var operation *TaskOperation
+	err := retryTransientSQLiteWrite(ctx, func() error {
+		var err error
+		operation, err = r.beginOperationOnce(ctx, input)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return operation, nil
+}
+
+func (r *WorkItemRepo) beginOperationOnce(ctx context.Context, input TaskOperationInput) (*TaskOperation, error) {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
@@ -240,6 +253,17 @@ func (r *WorkItemRepo) BeginOperation(ctx context.Context, input TaskOperationIn
 		} else if candidateErr != nil && !errors.Is(candidateErr, sql.ErrNoRows) {
 			return nil, candidateErr
 		}
+	}
+	existing, err := scanTaskOperation(tx.QueryRowContext(ctx, `SELECT `+taskOperationColumns+taskOperationJoin+`
+		WHERE o.task_id = ? AND o.attempt_id = ? AND o.status = 'pending'`, task.ID, input.AttemptID))
+	if err == nil {
+		if !sameTaskOperationAttempt(existing, input) {
+			return nil, ErrTaskOperationDuplicate
+		}
+		return existing, tx.Commit()
+	}
+	if !errors.Is(err, ErrNotFound) {
+		return nil, err
 	}
 	var retryVersion string
 	writeConflictRetry := false
@@ -419,7 +443,7 @@ func (r *WorkItemRepo) BeginOperation(ctx context.Context, input TaskOperationIn
 			return nil, ErrTaskConflict
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE conversation_task_operations
-			SET run_id=?,attempt_id=?,work_item_id=?,status='pending',evidence='',not_started=0,target_path='',review_required=?,updated_at=? WHERE id=?`, run.ID, input.AttemptID, nullIfEmpty(input.WorkItemID), input.ReviewRequired, now, priorID); err != nil {
+			SET run_id=?,attempt_id=?,work_item_id=?,status='pending',evidence='',not_started=0,target_path='',review_required=?,key_version=?,updated_at=? WHERE id=?`, run.ID, input.AttemptID, nullIfEmpty(input.WorkItemID), input.ReviewRequired, input.KeyVersion, now, priorID); err != nil {
 			return nil, err
 		}
 		if err := bumpTaskRevision(ctx, tx, task, now); err != nil {
@@ -472,6 +496,19 @@ func (r *WorkItemRepo) BeginOperation(ctx context.Context, input TaskOperationIn
 	return operation, tx.Commit()
 }
 
+func sameTaskOperationAttempt(operation *TaskOperation, input TaskOperationInput) bool {
+	keyMatches := operation.OperationKey == input.OperationKey ||
+		input.LegacyOperationKey != "" && operation.OperationKey == input.LegacyOperationKey
+	return operation.Status == TaskOperationPending && !operation.NotStarted &&
+		operation.ConversationID == input.ConversationID && operation.RunID == input.RunID &&
+		operation.AttemptID == input.AttemptID && keyMatches &&
+		operation.ToolName == input.ToolName && operation.ToolIdentity == input.ToolIdentity &&
+		operation.ToolVersion == input.ToolVersion && operation.Scope == input.Scope &&
+		(operation.WorkItemID == input.WorkItemID || input.WorkItemID == "") &&
+		operation.RetryOf == input.RetryOf && operation.KeyVersion == input.KeyVersion &&
+		operation.ReviewRequired == input.ReviewRequired
+}
+
 func registerTaskAttempt(ctx context.Context, tx *sql.Tx, input TaskOperationInput, id string, rev int64, now time.Time) error {
 	_, err := tx.ExecContext(ctx, `INSERT INTO conversation_task_attempts(id,operation_id,run_id,task_revision,created_at) VALUES(?,?,?,?,?)`, input.AttemptID, id, input.RunID, rev, now)
 	return err
@@ -497,21 +534,9 @@ func writeItemReviewRevision(ctx context.Context, tx *sql.Tx, task *Conversation
 
 // FinishOperation records the actual result. A duplicate identical receipt has no new side effect.
 func (r *WorkItemRepo) FinishOperation(ctx context.Context, input FinishTaskOperationInput) error {
-	var err error
-	for attempt := 0; attempt < 3; attempt++ {
-		err = r.finishOperationOnce(ctx, input)
-		if err == nil || !retryableSQLiteBusyError(err) || ctx.Err() != nil {
-			return err
-		}
-		timer := time.NewTimer(time.Duration(1<<attempt) * 25 * time.Millisecond)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return ctx.Err()
-		case <-timer.C:
-		}
-	}
-	return err
+	return retryTransientSQLiteWrite(ctx, func() error {
+		return r.finishOperationOnce(ctx, input)
+	})
 }
 
 func (r *WorkItemRepo) finishOperationOnce(ctx context.Context, input FinishTaskOperationInput) error {

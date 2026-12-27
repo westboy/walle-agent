@@ -192,7 +192,7 @@ export function taskDecisionActions(task: ConversationTaskDTO): TaskAction[] {
 export function runPauseReason(code?: string): string {
   switch (code) {
     case 'iteration_limit': return '本轮已达到执行上限。'
-    case 'no_progress': return '多次调用同一工具后结果没有变化，已暂停任务。'
+    case 'no_progress': return '模型或工具执行没有新的进展，已暂停任务。'
     case 'workspace_unbound': return '任务需要本地能力，但当前会话尚未绑定工作区。'
     case 'capability_unavailable': return '任务需要的工具本轮不可用，已暂停自动执行。'
     case 'workspace_inspection_failed': return '工作区检查暂时失败，请稍后重试。'

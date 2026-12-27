@@ -230,3 +230,121 @@ func TestShellExecTimeoutReturnsModelResult(t *testing.T) {
 		t.Fatalf("timeout receipt = %q", journal.result.Status)
 	}
 }
+
+func executeWebFetchReceipt(t *testing.T, rawURL string) (string, storage.FinishTaskOperationInput) {
+	t.Helper()
+	invokable, err := NewWebFetch()
+	if err != nil {
+		t.Fatal(err)
+	}
+	journal := &taskEffectReceiptJournal{}
+	ctx := tools.WithRunContext(context.Background(), &tools.RunContext{
+		PermissionMode: tools.PermAuto, RunID: "run", ConversationID: "conversation", Workspace: t.TempDir(), WorkspaceBound: true,
+		OperationJournal: journal,
+	})
+	args, err := json.Marshal(map[string]string{"url": rawURL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := tools.Entry{Name: "web_fetch", Identity: "web_fetch", Risk: tools.RiskLow, Effect: tools.EffectReported, Tool: invokable}
+	registry := tools.NewRegistry()
+	if err := registry.Register(entry); err != nil {
+		t.Fatal(err)
+	}
+	guarded, err := registry.WrapWhitelist([]string{"web_fetch"}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := guarded[0].(*tools.GuardedTool).InvokableRun(ctx, string(args))
+	if err != nil {
+		t.Fatalf("web_fetch failure must remain a non-fatal tool result: %v", err)
+	}
+	return out, journal.result
+}
+
+func TestWebFetchDispatchBoundaryReceipts(t *testing.T) {
+	t.Run("completed response is succeeded", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = w.Write([]byte("<html><body><article>fetch-success-marker</article></body></html>"))
+		}))
+		defer server.Close()
+
+		out, result := executeWebFetchReceipt(t, server.URL)
+		if result.Status != storage.TaskOperationSucceeded || result.NotStarted || !strings.Contains(out, "fetch-success-marker") {
+			t.Fatalf("output = %q, receipt = %+v", out, result)
+		}
+		var evidence tools.EffectEvidence
+		if err := json.Unmarshal([]byte(result.Evidence), &evidence); err != nil {
+			t.Fatal(err)
+		}
+		if evidence.HTTPStatus != http.StatusOK || evidence.Reason != "" {
+			t.Fatalf("evidence = %+v", evidence)
+		}
+	})
+
+	t.Run("request construction failure is not started", func(t *testing.T) {
+		out, result := executeWebFetchReceipt(t, "http://[::1")
+		if result.Status != storage.TaskOperationFailed || !result.NotStarted {
+			t.Fatalf("receipt = %+v, want failed/not_started", result)
+		}
+		var evidence tools.EffectEvidence
+		if err := json.Unmarshal([]byte(result.Evidence), &evidence); err != nil {
+			t.Fatal(err)
+		}
+		if evidence.Reason != "request_build_failed" || !strings.Contains(out, "参数无效") {
+			t.Fatalf("output = %q, evidence = %+v", out, evidence)
+		}
+	})
+
+	t.Run("dispatched request failure is unknown", func(t *testing.T) {
+		dispatched := make(chan struct{}, 1)
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			if hijacker, ok := w.(http.Hijacker); ok {
+				if conn, _, err := hijacker.Hijack(); err == nil {
+					_ = conn.Close()
+				}
+			}
+			dispatched <- struct{}{}
+		}))
+		defer server.Close()
+
+		out, result := executeWebFetchReceipt(t, server.URL)
+		select {
+		case <-dispatched:
+		default:
+			t.Fatal("request did not reach the test server")
+		}
+		if result.Status != storage.TaskOperationUnknown || result.NotStarted {
+			t.Fatalf("receipt = %+v, want unknown/not not_started", result)
+		}
+		var evidence tools.EffectEvidence
+		if err := json.Unmarshal([]byte(result.Evidence), &evidence); err != nil {
+			t.Fatal(err)
+		}
+		if evidence.Reason != "http_request_failed" || !strings.Contains(out, "核对") || strings.Contains(out, "未发起") || strings.Contains(out, "未启动") {
+			t.Fatalf("output = %q, evidence = %+v", out, evidence)
+		}
+	})
+
+	t.Run("response body failure is unknown", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Length", "100")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("partial"))
+		}))
+		defer server.Close()
+
+		out, result := executeWebFetchReceipt(t, server.URL)
+		if result.Status != storage.TaskOperationUnknown || result.NotStarted {
+			t.Fatalf("receipt = %+v, want unknown/not not_started", result)
+		}
+		var evidence tools.EffectEvidence
+		if err := json.Unmarshal([]byte(result.Evidence), &evidence); err != nil {
+			t.Fatal(err)
+		}
+		if evidence.Reason != "http_body_read_failed" || !strings.Contains(out, "正文读取中断") || !strings.Contains(out, "核对") {
+			t.Fatalf("output = %q, evidence = %+v", out, evidence)
+		}
+	})
+}

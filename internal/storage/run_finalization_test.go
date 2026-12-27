@@ -99,3 +99,29 @@ func TestRetryFinalizationComparesProgressTail(t *testing.T) {
 		t.Fatalf("retried tail = %+v", snapshot)
 	}
 }
+
+func TestFinishRunRetriesTransientSQLiteBusy(t *testing.T) {
+	for _, code := range []int{5, 6} {
+		t.Run(DatabaseErrorKind(code), func(t *testing.T) {
+			f := newTaskRepositoryFixture(t)
+			prepared := prepareTaskTestRun(t, f, f.input("终态锁重试"))
+			attempts, _ := useTransientSQLiteErrors(t, f, code, 1)
+			if err := f.runs.Finish(t.Context(), FinishRunInput{
+				RunID: prepared.Run.ID, ConversationID: f.conv.ID,
+				AssistantMessageID: prepared.AssistantMessage.ID, MessageStatus: StatusDone,
+			}); err != nil {
+				t.Fatalf("Finish() error = %v", err)
+			}
+			if got := attempts.Load(); got != 2 {
+				t.Fatalf("transaction attempts = %d, want 2", got)
+			}
+			run, err := f.runs.Get(t.Context(), prepared.Run.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if run.Status != RunDone || run.FinishedAt == nil {
+				t.Fatalf("finished run = %+v", run)
+			}
+		})
+	}
+}

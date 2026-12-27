@@ -30,6 +30,22 @@ const (
 // ErrNotGitRepo 表示 workspace 不包含 Git 工作目录。
 var ErrNotGitRepo = errors.New("workspace is not a git repository")
 
+// worktreeRegistrationUnknown 表示 Git worktree 已创建、但 DB 登记结果未确认。
+// 错误文本只暴露可安全核对的相对路径与分支；底层存储原因经诊断链保留。
+type worktreeRegistrationUnknown struct {
+	cause        error
+	relativePath string
+	branch       string
+}
+
+func (e *worktreeRegistrationUnknown) Error() string {
+	return fmt.Sprintf("Git worktree 可能已创建，但登记结果未确认（相对路径 %s，分支 %s）。请先使用 git worktree list 和 git branch --list 核对现场，不要原样重试或自动删除。", e.relativePath, e.branch)
+}
+
+func (e *worktreeRegistrationUnknown) worktreeRegistrationUnknown() {}
+
+func (e *worktreeRegistrationUnknown) DiagnosticCause() error { return e.cause }
+
 // WorktreeManager 管理 Git Worktree 隔离（M6 T5）。
 // 目录固定 <workspace>/.worktrees/<task-id>，分支固定 walle/task-<task-id>（M6 D2）：
 // 管理器维护 Git checkout 与审阅快照，工具的执行根由子 Run 指定。
@@ -148,7 +164,11 @@ func (m *WorktreeManager) create(ctx context.Context, taskID string, inUse bool)
 
 	wt := &storage.Worktree{TaskID: taskID, Path: path, Branch: branch, Status: storage.WorktreeStatusActive}
 	if err := m.repo.Create(ctx, wt); err != nil {
-		return nil, fmt.Errorf("登记 worktree 失败，已保留 %s 供检查: %w", path, err)
+		return nil, &worktreeRegistrationUnknown{
+			cause:        fmt.Errorf("登记 worktree 失败: %w", err),
+			relativePath: filepath.ToSlash(filepath.Join(worktreesDirName, sanitizeTaskID(taskID))),
+			branch:       branch,
+		}
 	}
 	if inUse {
 		m.inUse[wt.ID] = true

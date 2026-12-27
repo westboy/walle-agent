@@ -37,6 +37,12 @@ func (r *RunRepo) SaveFinalization(ctx context.Context, input FinishRunInput) er
 	if err != nil {
 		return fmt.Errorf("encode run finalization: %w", err)
 	}
+	return retryTransientSQLiteWrite(ctx, func() error {
+		return r.saveFinalizationOnce(ctx, input, string(data))
+	})
+}
+
+func (r *RunRepo) saveFinalizationOnce(ctx context.Context, input FinishRunInput, data string) error {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -53,7 +59,7 @@ func (r *RunRepo) SaveFinalization(ctx context.Context, input FinishRunInput) er
 	if _, err := tx.ExecContext(ctx, `INSERT INTO run_finalizations
 		(run_id,conversation_id,input_json,created_at,updated_at) VALUES (?,?,?,?,?)
 		ON CONFLICT(run_id) DO UPDATE SET input_json=excluded.input_json,updated_at=excluded.updated_at`,
-		input.RunID, input.ConversationID, string(data), now, now); err != nil {
+		input.RunID, input.ConversationID, data, now, now); err != nil {
 		return fmt.Errorf("save run finalization: %w", err)
 	}
 	return tx.Commit()
@@ -64,9 +70,19 @@ func (r *RunRepo) RecordFinalizationFailure(ctx context.Context, conversationID,
 	if code == "" {
 		code = RunFailureTerminalPersistence
 	}
-	_, err := r.db.ExecContext(ctx, `UPDATE run_finalizations SET failure_code=?,attempts=attempts+1,updated_at=?
+	result, err := r.db.ExecContext(ctx, `UPDATE run_finalizations SET failure_code=?,attempts=attempts+1,updated_at=?
 		WHERE run_id=? AND conversation_id=?`, string(code), time.Now().UTC(), runID, conversationID)
-	return err
+	if err != nil {
+		return err
+	}
+	rows, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if rows != 1 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 // GetFinalization 返回指定会话和 Run 的待同步终态事实。
@@ -129,10 +145,44 @@ func (r *RunRepo) RetryFinalization(ctx context.Context, conversationID, runID s
 		if errors.Is(err, ErrTaskConflict) {
 			code = RunFailureTaskStateConflict
 		}
-		_ = r.RecordFinalizationFailure(ctx, conversationID, runID, code)
-		return true, err
+		recordErr := r.RecordFinalizationFailure(ctx, conversationID, runID, code)
+		return true, wrapFinalizationRecordFailure(err, recordErr)
 	}
 	return true, nil
+}
+
+type finalizationRecordError struct {
+	primary    error
+	diagnostic error
+}
+
+func (e *finalizationRecordError) Error() string { return e.primary.Error() }
+
+func (e *finalizationRecordError) Unwrap() error { return e.primary }
+
+func (e *finalizationRecordError) DiagnosticCause() error { return e.diagnostic }
+
+func wrapFinalizationRecordFailure(primary, recordErr error) error {
+	if recordErr == nil || errors.Is(recordErr, ErrNotFound) {
+		return primary
+	}
+	return &finalizationRecordError{primary: primary, diagnostic: recordErr}
+}
+
+func sameRunUsageMetricsIntent(candidate, saved *RunUsageMetricsInput) bool {
+	if candidate == nil || saved == nil {
+		return candidate == saved
+	}
+	return candidate.StartedAt.Equal(saved.StartedAt) &&
+		sameOptionalInt64(candidate.TTFTMS, saved.TTFTMS) &&
+		sameOptionalInt64(candidate.ElapsedMS, saved.ElapsedMS)
+}
+
+func sameOptionalInt64(candidate, saved *int64) bool {
+	if candidate == nil || saved == nil {
+		return candidate == saved
+	}
+	return *candidate == *saved
 }
 
 func sameFinalizationIntent(candidate, saved FinishRunInput) bool {
@@ -147,6 +197,7 @@ func sameFinalizationIntent(candidate, saved FinishRunInput) bool {
 		reflect.DeepEqual(candidate.FileConflicts, saved.FileConflicts) &&
 		reflect.DeepEqual(candidate.Checkpoint, saved.Checkpoint) &&
 		reflect.DeepEqual(candidate.ProgressTail, saved.ProgressTail) &&
+		sameRunUsageMetricsIntent(candidate.UsageMetrics, saved.UsageMetrics) &&
 		reflect.DeepEqual(candidate.ProjectContext, saved.ProjectContext)
 }
 
@@ -168,21 +219,9 @@ func (r *RunRepo) pendingFinalizations(ctx context.Context) ([]RunFinalization, 
 }
 
 func (r *RunRepo) finishWithRetry(ctx context.Context, input FinishRunInput) error {
-	var err error
-	for attempt := 0; attempt < 3; attempt++ {
-		err = r.finishOnce(ctx, input)
-		if err == nil || !retryableSQLiteBusyError(err) || ctx.Err() != nil {
-			return err
-		}
-		timer := time.NewTimer(time.Duration(1<<attempt) * 25 * time.Millisecond)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return ctx.Err()
-		case <-timer.C:
-		}
-	}
-	return err
+	return retryTransientSQLiteWrite(ctx, func() error {
+		return r.finishOnce(ctx, input)
+	})
 }
 
 func deleteRunFinalization(ctx context.Context, tx *sql.Tx, runID string) error {

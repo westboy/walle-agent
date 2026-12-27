@@ -107,7 +107,7 @@ describe('对话中的任务恢复入口', () => {
 
   it.each([
     ['iteration_limit', '本轮已达到执行上限。'],
-    ['no_progress', '多次调用同一工具后结果没有变化，已暂停任务。'],
+    ['no_progress', '模型或工具执行没有新的进展，已暂停任务。'],
   ])('将 %s 显示为可继续的暂停，旧轮次不再保留操作', async (code, reason) => {
     const attempt = message('a', 'assistant', '', { status: 'error', failureCode: code })
     const task = paused('a', '补齐测试', { stopReason: code })

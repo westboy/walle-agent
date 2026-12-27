@@ -743,83 +743,140 @@ func (r *RunRepo) finishOnce(ctx context.Context, input FinishRunInput) error {
 }
 
 // RecoverInterrupted 将失去执行者的待启动和实施中 Run 转为中断。
-// 单条终态意图重放失败不得中断其余恢复：仍留在 pending/running 的遗留 Run 在后续事务里落 interrupted 并清理无法兑现的 run_finalizations。
+// 终态意图、每个孤儿 Run 和全局维护分别隔离；单条失败只回滚该记录，不中断其余恢复。
 func (r *RunRepo) RecoverInterrupted(ctx context.Context) (int64, error) {
 	pending, err := r.pendingFinalizations(ctx)
 	if err != nil {
 		return 0, err
 	}
 	for _, finalization := range pending {
-		if _, err := r.RetryFinalization(ctx, finalization.ConversationID, finalization.RunID, nil); err != nil {
+		if _, err := r.RetryFinalization(ctx, finalization.ConversationID, finalization.RunID, nil); err != nil && ctx.Err() != nil {
+			return 0, ctx.Err()
+		}
+	}
+	orphaned, err := r.interruptedRuns(ctx)
+	if err != nil {
+		return 0, err
+	}
+	now := time.Now().UTC()
+	var recovered int64
+	var firstErr error
+	for _, run := range orphaned {
+		changed, err := r.recoverInterruptedRun(ctx, run, now)
+		if err != nil {
 			if ctx.Err() != nil {
-				return 0, ctx.Err()
+				return recovered, ctx.Err()
+			}
+			if firstErr == nil {
+				firstErr = fmt.Errorf("recover run %s: %w", run.ID, err)
 			}
 			continue
 		}
+		if changed {
+			recovered++
+		}
 	}
-	now := time.Now().UTC()
-	tx, err := r.db.BeginTx(ctx, nil)
+	if err := r.recoverRunMaintenance(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		return recoverFullAccessSessions(ctx, tx, now)
+	}); err != nil {
+		if ctx.Err() != nil {
+			return recovered, ctx.Err()
+		}
+		if firstErr == nil {
+			firstErr = fmt.Errorf("recover run full access: %w", err)
+		}
+	}
+	if err := r.recoverRunMaintenance(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		_, err := recoverUsageAttempts(ctx, tx)
+		return err
+	}); err != nil {
+		if ctx.Err() != nil {
+			return recovered, ctx.Err()
+		}
+		if firstErr == nil {
+			firstErr = fmt.Errorf("recover run usage: %w", err)
+		}
+	}
+	return recovered, firstErr
+}
+
+func (r *RunRepo) interruptedRuns(ctx context.Context) ([]*Run, error) {
+	rows, err := r.db.QueryContext(ctx, `SELECT `+runColumns+` FROM runs WHERE status IN (?, ?) ORDER BY created_at,id`, RunPending, RunRunning)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	defer tx.Rollback()
-	rows, err := tx.QueryContext(ctx, `SELECT `+runColumns+` FROM runs WHERE status IN (?, ?)`, RunPending, RunRunning)
-	if err != nil {
-		return 0, err
-	}
-	var orphaned []*Run
+	defer rows.Close()
+	var result []*Run
 	for rows.Next() {
 		run, err := scanRun(rows)
 		if err != nil {
-			rows.Close()
-			return 0, err
+			return nil, err
 		}
-		orphaned = append(orphaned, run)
+		result = append(result, run)
 	}
-	err = rows.Err()
-	rows.Close()
+	return result, rows.Err()
+}
+
+func (r *RunRepo) recoverInterruptedRun(ctx context.Context, run *Run, now time.Time) (bool, error) {
+	var changed bool
+	err := retryTransientSQLiteWrite(ctx, func() error {
+		return r.recoverInterruptedRunOnce(ctx, run, now, &changed)
+	})
+	return changed, err
+}
+
+func (r *RunRepo) recoverInterruptedRunOnce(ctx context.Context, run *Run, now time.Time, changed *bool) error {
+	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
-		return 0, err
+		return err
 	}
-	res, err := tx.ExecContext(ctx, `UPDATE runs SET status = ?, failure_phase = 'recovery', failure_code = ?, stop_reason = 'interrupted',
+	defer tx.Rollback()
+	result, err := tx.ExecContext(ctx, `UPDATE runs SET status = ?, failure_phase = 'recovery', failure_code = ?, stop_reason = 'interrupted',
 		failure_reason = '应用在上次退出时中断', finished_at = ?, updated_at = ?
-		WHERE status IN (?, ?)`, RunInterrupted, RunFailureInterrupted, now, now, RunPending, RunRunning)
+		WHERE id = ? AND conversation_id = ? AND status IN (?, ?)`,
+		RunInterrupted, RunFailureInterrupted, now, now, run.ID, run.ConversationID, RunPending, RunRunning)
 	if err != nil {
-		return 0, err
+		return err
 	}
-	if err := recoverFullAccessSessions(ctx, tx, now); err != nil {
-		return 0, err
-	}
-	for _, run := range orphaned {
-		// 清理未能成功重放的终态意图暂存，避免消息/任务永久被投影为 retry_finalization。
-		if err := deleteRunFinalization(ctx, tx, run.ID); err != nil {
-			return 0, err
-		}
-		if _, err := tx.ExecContext(ctx, `UPDATE messages SET status = ?
-			WHERE run_id = ? AND conversation_id = ? AND role = ? AND status = ?`,
-			StatusError, run.ID, run.ConversationID, RoleAssistant, StatusStreaming); err != nil {
-			return 0, err
-		}
-		if _, err := finalizeMessageProgress(ctx, tx, ProgressOwner{ConversationID: run.ConversationID, RunID: run.ID,
-			MessageID: run.AssistantMessageID}, nil, ProgressReasonInterrupted); err != nil {
-			return 0, err
-		}
-		if err := finishTaskAttempt(r.taskPolicy, ctx, tx, run, RunInterrupted, RunStopInterrupted, RunFailureInterrupted, "recovery", nil, now, false, nil); err != nil {
-			// 该孤儿 Run 的原任务可能已被新执行接管或已结束：其关联收尾交由任务恢复处理，不阻断其它 Run 落 interrupted。
-			if errors.Is(err, ErrNotFound) || errors.Is(err, ErrTaskConflict) {
-				continue
-			}
-			return 0, err
-		}
-	}
-	if _, err := recoverUsageAttempts(ctx, tx); err != nil {
-		return 0, err
-	}
-	n, err := res.RowsAffected()
+	rows, err := result.RowsAffected()
 	if err != nil {
-		return 0, err
+		return err
 	}
-	return n, tx.Commit()
+	if rows == 0 {
+		return tx.Commit()
+	}
+	*changed = true
+	// 清理未能成功重放的终态意图暂存，避免消息/任务永久被投影为 retry_finalization。
+	if err := deleteRunFinalization(ctx, tx, run.ID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE messages SET status = ?
+		WHERE run_id = ? AND conversation_id = ? AND role = ? AND status = ?`,
+		StatusError, run.ID, run.ConversationID, RoleAssistant, StatusStreaming); err != nil {
+		return err
+	}
+	if _, err := finalizeMessageProgress(ctx, tx, ProgressOwner{ConversationID: run.ConversationID, RunID: run.ID,
+		MessageID: run.AssistantMessageID}, nil, ProgressReasonInterrupted); err != nil {
+		return err
+	}
+	if err := finishTaskAttempt(r.taskPolicy, ctx, tx, run, RunInterrupted, RunStopInterrupted, RunFailureInterrupted, "recovery", nil, now, false, nil); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (r *RunRepo) recoverRunMaintenance(ctx context.Context, recover func(context.Context, *sql.Tx) error) error {
+	return retryTransientSQLiteWrite(ctx, func() error {
+		tx, err := r.db.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		if err := recover(ctx, tx); err != nil {
+			return err
+		}
+		return tx.Commit()
+	})
 }
 
 func nullablePlanVersion(version int) any {

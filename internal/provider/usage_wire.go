@@ -283,19 +283,12 @@ func (r *usageReceipt) finish(state string, speed *storage.UsageSpeedSample) err
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	var lastErr error
-	for range 2 {
-		row, err := r.config.Store.FinishAttempt(ctx, input)
-		if err == nil {
-			r.config.announce(row)
-			return nil
-		}
-		lastErr = err
-		if ctx.Err() != nil {
-			break
-		}
+	row, err := r.config.Store.FinishAttempt(ctx, input)
+	if err != nil {
+		return r.config.persistenceFailure(err)
 	}
-	return r.config.persistenceFailure(lastErr)
+	r.config.announce(row)
+	return nil
 }
 
 type observedUsageBody struct {

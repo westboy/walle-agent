@@ -542,6 +542,35 @@ func TestOpaqueNotStartedReturnsModelResultWithTrustedReceipt(t *testing.T) {
 	}
 }
 
+func TestFinishOperationDomainConflictIsFatal(t *testing.T) {
+	for _, cause := range []error{storage.ErrTaskConflict, storage.ErrNotFound, storage.ErrTaskPolicyRequired} {
+		t.Run(cause.Error(), func(t *testing.T) {
+			journal := &effectTestJournal{finishErr: cause}
+			invoked := false
+			implementation, err := utils.InferTool("sample_effect", "receipt conflict fixture", func(ctx context.Context, _ struct{}) (string, error) {
+				invoked = true
+				ReportToolEffect(ctx, storage.TaskOperationSucceeded, EffectEvidence{Summary: "已执行"})
+				return "confirmed", nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			guard := &GuardedTool{Entry: Entry{Name: "sample_effect", Identity: "builtin:sample_effect", Risk: RiskLow, Effect: EffectReported, Tool: implementation}}
+			ctx := WithRunContext(t.Context(), &RunContext{ConversationID: "conversation", RunID: "run", OperationJournal: journal})
+			out, err := guard.InvokableRun(ctx, `{}`)
+			if !invoked || !errors.Is(err, storage.ErrTaskConflict) || !fatalToolError(err) {
+				t.Fatalf("out = %q, invoked = %v, err = %v", out, invoked, err)
+			}
+			if out != "confirmed" {
+				t.Fatalf("executed output was lost: %q", out)
+			}
+			if !storage.DiagnosticErrorIs(err, cause) {
+				t.Fatalf("diagnostic cause was lost: %v", err)
+			}
+		})
+	}
+}
+
 func TestTaskOperationAdmissionRejectionDoesNotBecomeEvidenceFailure(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
@@ -550,6 +579,7 @@ func TestTaskOperationAdmissionRejectionDoesNotBecomeEvidenceFailure(t *testing.
 	}{
 		{name: "needs review", beginErr: fmt.Errorf("wrapped: %w", storage.ErrTaskNeedsReview), want: "待核验的高风险未知结果"},
 		{name: "task conflict", beginErr: storage.ErrTaskConflict, want: "任务状态或执行归属已变化"},
+		{name: "policy required", beginErr: storage.ErrTaskPolicyRequired, want: "状态策略"},
 		{name: "write conflict", beginErr: storage.ErrTaskWriteConflict, want: "目标文件存在未解决的写冲突"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

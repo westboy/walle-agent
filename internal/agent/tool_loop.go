@@ -10,7 +10,7 @@ import (
 	"github.com/cloudwego/eino/schema"
 )
 
-var errNoProgress = errors.New("连续多次调用相同工具，结果没有变化。")
+var errNoProgress = errors.New("模型或工具执行没有新的进展，已暂停任务。")
 
 // toolLoopGuard 只在一次 Run 内保留上个工具批次的摘要，调用 ID 随请求变化，不参与比较。
 // 前三次相同结果允许模型读取诊断并修正；第四次仍无变化时才作为最终兜底终止。

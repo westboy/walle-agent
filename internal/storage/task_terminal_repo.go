@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 )
@@ -274,53 +275,125 @@ func committedOperationIDs(ctx context.Context, q taskQueryer, taskID string) ([
 }
 
 // RecoverInterrupted reconciles any incomplete task bookkeeping after Run recovery.
+// 每个任务独立事务；单条失败回滚该任务后继续，全局结算与过期处理也分别独立提交。
 // The caller must hold the data directory execution lock.
 func (r *ConversationTaskRepo) RecoverInterrupted(ctx context.Context) (int64, error) {
-	tx, err := r.db.BeginTx(ctx, nil)
-	if err != nil {
-		return 0, err
-	}
-	defer tx.Rollback()
-	rows, err := tx.QueryContext(ctx, `SELECT `+runColumns+` FROM runs r WHERE r.status IN ('interrupted','cancelled','failed','done')
-		AND EXISTS(SELECT 1 FROM conversation_tasks t WHERE t.active_run_id = r.id AND t.id = r.conversation_task_id)`)
-	if err != nil {
-		return 0, err
-	}
-	var pending []*Run
-	for rows.Next() {
-		run, err := scanRun(rows)
-		if err != nil {
-			rows.Close()
-			return 0, err
-		}
-		pending = append(pending, run)
-	}
-	err = rows.Err()
-	rows.Close()
+	pending, err := r.interruptedTaskRuns(ctx)
 	if err != nil {
 		return 0, err
 	}
 	now := time.Now().UTC()
+	var recovered int64
+	var firstErr error
 	for _, run := range pending {
-		stop := run.StopReason
-		if stop == "" {
-			stop = RunStopInterrupted
+		changed, err := r.recoverTaskAttempt(ctx, run, now)
+		if err != nil {
+			if ctx.Err() != nil {
+				return recovered, ctx.Err()
+			}
+			if firstErr == nil {
+				firstErr = fmt.Errorf("recover task attempt %s: %w", run.ConversationTaskID, err)
+			}
+			continue
 		}
-		failureCode := RunFailureCode(run.FailureCode)
-		if failureCode == "" && run.Status == RunInterrupted {
-			failureCode = RunFailureInterrupted
-		}
-		if err := finishTaskAttempt(r.taskPolicy, ctx, tx, run, run.Status, stop, failureCode, run.FailurePhase, nil, now, false, nil); err != nil {
-			return 0, err
+		if changed {
+			recovered++
 		}
 	}
-	if err := reconcileAutomaticSupersessions(ctx, tx, r.taskPolicy, now); err != nil {
-		return 0, err
+	if err := r.recoverTaskMaintenance(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		return reconcileAutomaticSupersessions(ctx, tx, r.taskPolicy, now)
+	}); err != nil {
+		if ctx.Err() != nil {
+			return recovered, ctx.Err()
+		}
+		if firstErr == nil {
+			firstErr = fmt.Errorf("recover task supersessions: %w", err)
+		}
 	}
-	if err := expireConflictRetries(ctx, tx, now); err != nil {
-		return 0, err
+	if err := r.recoverTaskMaintenance(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		return expireConflictRetries(ctx, tx, now)
+	}); err != nil {
+		if ctx.Err() != nil {
+			return recovered, ctx.Err()
+		}
+		if firstErr == nil {
+			firstErr = fmt.Errorf("recover task conflict retries: %w", err)
+		}
 	}
-	return int64(len(pending)), tx.Commit()
+	return recovered, firstErr
+}
+
+func (r *ConversationTaskRepo) interruptedTaskRuns(ctx context.Context) ([]*Run, error) {
+	rows, err := r.db.QueryContext(ctx, `SELECT `+runColumns+` FROM runs r WHERE r.status IN ('interrupted','cancelled','failed','done')
+		AND EXISTS(SELECT 1 FROM conversation_tasks t WHERE t.active_run_id = r.id AND t.id = r.conversation_task_id)
+		ORDER BY r.created_at,r.id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var result []*Run
+	for rows.Next() {
+		run, err := scanRun(rows)
+		if err != nil {
+			return nil, err
+		}
+		result = append(result, run)
+	}
+	return result, rows.Err()
+}
+
+func (r *ConversationTaskRepo) recoverTaskAttempt(ctx context.Context, run *Run, now time.Time) (bool, error) {
+	var changed bool
+	err := retryTransientSQLiteWrite(ctx, func() error {
+		return r.recoverTaskAttemptOnce(ctx, run, now, &changed)
+	})
+	return changed, err
+}
+
+func (r *ConversationTaskRepo) recoverTaskAttemptOnce(ctx context.Context, run *Run, now time.Time, changed *bool) error {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var activeRunID string
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(active_run_id,'') FROM conversation_tasks WHERE id=? AND conversation_id=?`,
+		run.ConversationTaskID, run.ConversationID).Scan(&activeRunID); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return tx.Commit()
+		}
+		return err
+	}
+	if activeRunID != run.ID {
+		return tx.Commit()
+	}
+	*changed = true
+	stop := run.StopReason
+	if stop == "" {
+		stop = RunStopInterrupted
+	}
+	failureCode := RunFailureCode(run.FailureCode)
+	if failureCode == "" && run.Status == RunInterrupted {
+		failureCode = RunFailureInterrupted
+	}
+	if err := finishTaskAttempt(r.taskPolicy, ctx, tx, run, run.Status, stop, failureCode, run.FailurePhase, nil, now, false, nil); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (r *ConversationTaskRepo) recoverTaskMaintenance(ctx context.Context, recover func(context.Context, *sql.Tx) error) error {
+	return retryTransientSQLiteWrite(ctx, func() error {
+		tx, err := r.db.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		if err := recover(ctx, tx); err != nil {
+			return err
+		}
+		return tx.Commit()
+	})
 }
 
 // 重启后不沿用旧的写冲突确认。已有 retry_of 的尝试交由实际回执或未知结果处理。

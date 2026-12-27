@@ -1545,26 +1545,43 @@ func (e *Engine) runADK(
 		}
 		return nil
 	}
-	persistenceFailure := func(at string, err error, prior string) RunResult {
+	persistenceFailure := func(at string, persistenceErr error, prior string, primaryErr error) RunResult {
 		var extra []zap.Field
 		if prior != "" {
 			extra = []zap.Field{zap.String("prior_failure_code", string(result.FailureCode)), zap.String("prior_observed_at", prior)}
 		}
-		failureCode, notice := storage.RunFailureTerminalPersistence, "执行已结束，但终态保存失败。请重试保存结果，不会重新执行。"
-		if errors.Is(err, storage.ErrTaskConflict) {
-			failureCode, notice = storage.RunFailureTaskStateConflict, "执行已结束，但任务状态保存冲突。请重试保存结果，不会重新执行。"
+		persistenceCode, persistenceNotice := storage.RunFailureTerminalPersistence, "执行已结束，但终态保存失败。请重试保存结果，不会重新执行。"
+		if errors.Is(persistenceErr, storage.ErrTaskConflict) {
+			persistenceCode, persistenceNotice = storage.RunFailureTaskStateConflict, "执行已结束，但任务状态保存冲突。请重试保存结果，不会重新执行。"
 		}
-		code := string(failureCode)
-		result.StopReason, result.FailureCode = storage.RunStopTemporaryFailure, failureCode
+		failureCode, notice := persistenceCode, persistenceNotice
+		if result.FailureCode != "" {
+			failureCode = result.FailureCode
+			if result.notice != "" {
+				notice = result.notice
+			}
+		}
+		combinedErr := persistenceErr
+		if primaryErr != nil {
+			combinedErr = withSecondaryDiagnostic(primaryErr, persistenceErr)
+		} else if result.Err != nil {
+			combinedErr = withSecondaryDiagnostic(result.Err, persistenceErr)
+		}
+		if result.FailureCode == "" {
+			result.StopReason = storage.RunStopTemporaryFailure
+		}
+		result.FailureCode = failureCode
 		if e.runRepo != nil {
-			_ = e.runRepo.RecordFinalizationFailure(bgCtx, conv.ID, runID, failureCode)
+			if recordErr := e.runRepo.RecordFinalizationFailure(bgCtx, conv.ID, runID, persistenceCode); recordErr != nil && !errors.Is(recordErr, storage.ErrNotFound) {
+				diagnostics.detail.Warn("run.finalization_failure_record_degraded", append(diagnosticFields(recordErr), zap.String("run_id", runID))...)
+			}
 		}
 		e.publishTaskSnapshot(conv.ID, runID)
-		diagnostics.finish("run.persistence_failed", at, at, result, err, extra...)
-		emit(events.EventError, events.ErrorPayload{Code: code, Message: notice, Retryable: false, FailureCode: string(result.FailureCode)})
-		result.Status, result.Err, result.notice = storage.StatusError, err, notice
+		diagnostics.finish("run.persistence_failed", at, at, result, combinedErr, extra...)
+		emit(events.EventError, events.ErrorPayload{Code: string(failureCode), Message: notice, Retryable: false, FailureCode: string(result.FailureCode)})
+		result.Status, result.Err, result.notice = storage.StatusError, combinedErr, notice
 		if options.fullAccess != nil {
-			result.Err = &runFailure{notice, err}
+			result.Err = &runFailure{notice, combinedErr}
 		}
 		return result
 	}
@@ -1581,8 +1598,9 @@ func (e *Engine) runADK(
 		case options.tokenBudget != nil && errors.Is(ctx.Err(), context.DeadlineExceeded):
 			result.StopReason, result.FailureCode = storage.RunStopBudgetExhausted, storage.RunFailureBudgetExhausted
 		}
+		result.notice = "执行已停止。"
 		if err := finish(storage.StatusCancelled, "", ""); err != nil {
-			return persistenceFailure("run.finish", err, "")
+			return persistenceFailure("run.finish", err, "", context.Cause(ctx))
 		}
 		diagnostics.finish("run.cancelled", "", "", result, nil)
 		emit(events.EventDone, events.DonePayload{Status: "cancelled"})
@@ -1671,8 +1689,9 @@ func (e *Engine) runADK(
 				diagnostics.detail.Warn("run.error_part_degraded", zap.String("error", storage.DiagnosticErrorText(partErr)))
 			}
 		}
+		result.notice = notice
 		if finishErr := finish(storage.StatusError, at, notice); finishErr != nil {
-			return persistenceFailure("run.finish", finishErr, at)
+			return persistenceFailure("run.finish", finishErr, at, err)
 		}
 		diagnostics.finish("run.failed", at, at, result, err)
 		emit(events.EventError, events.ErrorPayload{Code: code, Message: notice, Retryable: retryable, FailureCode: string(result.FailureCode)})
@@ -1727,6 +1746,14 @@ func (e *Engine) runADK(
 		cancelRun:    cancelRun,
 		onDisplayFailure: func(err error) {
 			diagnostics.detail.Warn("progress.display_degraded", append(diagnosticFields(err), zap.Bool("progress_degraded", true))...)
+		},
+		onOutputDegenerated: func(stats outputDegenerationStats) {
+			diagnostics.detail.Warn("model.output_degenerated",
+				zap.Int("repeat_count", stats.RepeatCount),
+				zap.Int("unit_runes", stats.UnitRunes),
+				zap.Int("observed_bytes", stats.ObservedBytes),
+				zap.String("pattern_hash", stats.PatternHash),
+			)
 		},
 	})
 	defer func() { result.Text = stream.text() }()
@@ -2014,7 +2041,7 @@ func (e *Engine) runADK(
 		return fail("usage_persistence", "usage.commit", usageObserver.persistenceError())
 	}
 	if err := finish(storage.StatusDone, "", ""); err != nil {
-		return persistenceFailure("run.finish", err, "")
+		return persistenceFailure("run.finish", err, "", nil)
 	}
 	diagnostics.finish("run.finished", "", "", result, nil)
 	emit(events.EventDone, events.DonePayload{Status: string(result.Status)})

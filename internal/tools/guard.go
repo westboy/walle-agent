@@ -625,9 +625,11 @@ func fatalToolError(err error) bool {
 	if errors.As(err, &nonFatalTimeout) && nonFatalTimeout.NonFatalTimeout() {
 		return false
 	}
-	// 守卫致命白名单严格收敛（§5.7）：证据持久化失败、高风险结果未知待核验、真工作区身份/权限失效与 ADK 中断重跑。
+	// 守卫致命白名单严格收敛（§5.7）：证据持久化失败、高风险结果未知待核验、真工作区身份/权限失效、执行后回执提交冲突与 ADK 中断重跑。
 	// 进度冲突、ErrConversationProgress、ErrProgressCallUnavailable、ErrOperationScope 与裸超时/取消不在此列。
-	return errors.Is(err, ErrOperationOutcome) || errors.Is(err, ErrOperationEvidence) || errors.Is(err, ErrWorkspaceIdentity)
+	var receiptConflict interface{ fatalReceiptConflict() }
+	return errors.Is(err, ErrOperationOutcome) || errors.Is(err, ErrOperationEvidence) || errors.Is(err, ErrWorkspaceIdentity) ||
+		errors.As(err, &receiptConflict)
 }
 
 // fatalToolErrorForContext 结合外层 Run 上下文判断取消/超时是否致命：仅外层 Run ctx 自身结束时才上抛为整轮取消/超时。

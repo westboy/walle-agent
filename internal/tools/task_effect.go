@@ -378,6 +378,8 @@ func invokeRecordedEffect(ctx context.Context, rc *RunContext, entry Entry, key,
 			return "[工具调用已拒绝] 当前任务存在待核验的高风险未知结果或处于待核验状态，本次工具未执行。请核对任务中的待核验项，或继续其它不受影响的工作。", false, nil
 		case errors.Is(err, storage.ErrTaskInvalidInput):
 			return "[工具调用未执行] 操作参数校验未通过（如指定的工作项不存在、标识过长或格式无效），本次未执行。请检查参数后重试。", false, nil
+		case errors.Is(err, storage.ErrTaskPolicyRequired):
+			return "[工具调用已拒绝] 当前任务缺少必要的状态策略，本次工具未执行。请检查应用配置后重试。", false, nil
 		case errors.Is(err, storage.ErrTaskConflict), errors.Is(err, storage.ErrNotFound):
 			return "[工具调用已拒绝] 任务状态或执行归属已变化，本次工具未执行。请读取当前任务状态并调整后续动作，不要原样重复。", false, nil
 		case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
@@ -455,7 +457,7 @@ func invokeRecordedEffect(ctx context.Context, rc *RunContext, entry Entry, key,
 		progress.recordNotStarted(notStarted)
 		if errors.Is(err, storage.ErrTaskConflict) || errors.Is(err, storage.ErrNotFound) || errors.Is(err, storage.ErrTaskPolicyRequired) {
 			// 任务归属/状态冲突归 task_state_conflict（不冒充 operation_unknown 或 operation_evidence），保留底层 cause 供诊断。
-			return "", true, &operationConflictError{cause: err}
+			return out, true, &operationConflictError{cause: err}
 		}
 		if errors.Is(err, storage.ErrTaskInvalidInput) {
 			// 回执行未更新（终态将按 unknown 审计收尾），但工具已执行：把业务输出与未完全确认提示交模型，不杀 Run。
@@ -510,6 +512,9 @@ func (e *operationConflictError) Error() string {
 func (e *operationConflictError) Is(target error) bool { return target == storage.ErrTaskConflict }
 
 func (e *operationConflictError) DiagnosticCause() error { return e.cause }
+
+// fatalReceiptConflict 只标记副作用已发生后的回执提交冲突；执行前领域拒绝不使用该类型。
+func (e *operationConflictError) fatalReceiptConflict() {}
 
 func isReceiptBoundaryError(err error) bool {
 	return errors.Is(err, ErrOperationEvidence) || errors.Is(err, ErrOperationOutcome) || errors.Is(err, ErrWorkspaceIdentity)

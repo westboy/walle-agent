@@ -28,46 +28,48 @@ const maxWebFetchBytes = 100 * 1024
 func NewWebFetch() (tool.InvokableTool, error) {
 	client := &http.Client{Timeout: 30 * time.Second}
 	return utils.InferTool("web_fetch", "抓取网页并提取正文文本（去除脚本样式和标签）。用于查阅在线文档。", func(ctx context.Context, in webFetchInput) (string, error) {
-		tools.ReportToolNotStarted(ctx, tools.EffectEvidence{Summary: "HTTP 请求未发起"})
 		if !strings.HasPrefix(in.URL, "http://") && !strings.HasPrefix(in.URL, "https://") {
+			tools.ReportToolNotStarted(ctx, tools.EffectEvidence{Summary: "HTTP 请求未发起", Reason: "invalid_url"})
 			return "", fmt.Errorf("%w: 仅支持 http/https 链接", tools.ErrToolInput)
 		}
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, in.URL, nil)
 		if err != nil {
 			// 不回显原始 URL（可能携带查询参数凭据），只提示模型检查链接格式。
+			tools.ReportToolNotStarted(ctx, tools.EffectEvidence{Summary: "HTTP 请求未发起", Reason: "request_build_failed"})
 			return "", fmt.Errorf("%w: 链接格式无法解析，请检查 URL 是否合法", tools.ErrToolInput)
 		}
 		req.Header.Set("User-Agent", "Mozilla/5.0 (compatible; walle/0.1)")
 		req.Header.Set("Accept", "text/html,application/xhtml+xml,text/plain")
+		if err := ctx.Err(); err != nil {
+			tools.ReportToolNotStarted(ctx, tools.EffectEvidence{Summary: "HTTP 请求未发起", Reason: "canceled_before_dispatch"})
+			return "", err
+		}
 
 		resp, err := client.Do(req)
 		if err != nil {
+			// Do 已调用后无法证明请求未到达服务端；超时、断网、TLS/DNS 与重定向失败均保持未知边界。
+			tools.ReportToolEffect(ctx, storage.TaskOperationUnknown, tools.EffectEvidence{Summary: "HTTP 请求已派发，结果待核验", Reason: "http_request_failed"})
 			if ctxErr := ctx.Err(); ctxErr != nil {
 				return "", ctxErr
 			}
 			// 本地网络失败/HTTP 客户端超时属于工具业务失败，绝不包装 context.DeadlineExceeded 外泄为 provider_timeout。
-			tools.ReportToolNotStarted(ctx, tools.EffectEvidence{Summary: "HTTP 请求失败，未取得响应", Reason: "http_request_failed"})
 			return "", errors.New("网页抓取失败：网络连接异常或请求超时（属于网络访问问题，不是模型服务超时）。请稍后重试、检查链接可达性或更换信息来源。")
 		}
 		defer resp.Body.Close()
-		status := storage.TaskOperationSucceeded
-		summary := "已收到 HTTP 响应"
 		if resp.StatusCode >= 400 {
-			status = storage.TaskOperationFailed
-			summary = "HTTP 请求返回错误状态"
-		}
-		tools.ReportToolEffect(ctx, status, tools.EffectEvidence{Summary: summary, HTTPStatus: resp.StatusCode})
-		if resp.StatusCode >= 400 {
+			tools.ReportToolEffect(ctx, storage.TaskOperationFailed, tools.EffectEvidence{Summary: "HTTP 请求返回错误状态", HTTPStatus: resp.StatusCode})
 			return "", fmt.Errorf("网页返回错误状态：%s（HTTP %d）", resp.Status, resp.StatusCode)
 		}
 
 		body, err := io.ReadAll(io.LimitReader(resp.Body, maxWebFetchBytes))
 		if err != nil {
+			tools.ReportToolEffect(ctx, storage.TaskOperationUnknown, tools.EffectEvidence{Summary: "HTTP 响应已收到，正文读取结果待核验", HTTPStatus: resp.StatusCode, Reason: "http_body_read_failed"})
 			if ctxErr := ctx.Err(); ctxErr != nil {
 				return "", ctxErr
 			}
 			return "", errors.New("网页正文读取中断（网络连接提前断开）。请稍后重试。")
 		}
+		tools.ReportToolEffect(ctx, storage.TaskOperationSucceeded, tools.EffectEvidence{Summary: "已取得 HTTP 响应并读取正文", HTTPStatus: resp.StatusCode})
 		text := extractText(string(body))
 		if text == "" {
 			return "（未能提取到正文，页面可能依赖 JavaScript 渲染）", nil

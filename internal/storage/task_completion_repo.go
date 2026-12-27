@@ -76,6 +76,22 @@ func (r *WorkItemRepo) RecordCompletion(ctx context.Context, conversationID, run
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrTaskConflict, err)
 	}
+	var completion *TaskCompletion
+	err = retryTransientSQLiteWrite(ctx, func() error {
+		var err error
+		completion, err = r.recordCompletionOnce(ctx, conversationID, runID, input, requestDigest)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return completion, nil
+}
+
+func (r *WorkItemRepo) recordCompletionOnce(ctx context.Context, conversationID, runID string, input TaskCompletionInput, requestDigest string) (*TaskCompletion, error) {
+	summary := input.Summary
+	evidence := input.Evidence
+	requestID := input.RequestID
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err

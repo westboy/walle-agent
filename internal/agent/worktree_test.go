@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -630,5 +631,124 @@ func TestWorktreeConcurrencyCapAndCleanup(t *testing.T) {
 		if err != nil || row.Status != storage.WorktreeStatusDiscarded {
 			t.Fatalf("row %s should be discarded: %v %+v", id, err, row)
 		}
+	}
+}
+
+type worktreeReceiptJournal struct {
+	result storage.FinishTaskOperationInput
+}
+
+func (j *worktreeReceiptJournal) BeginOperation(_ context.Context, _ storage.TaskOperationInput) (*storage.TaskOperation, error) {
+	return &storage.TaskOperation{ID: "operation"}, nil
+}
+
+func (j *worktreeReceiptJournal) FinishOperation(_ context.Context, result storage.FinishTaskOperationInput) error {
+	j.result = result
+	return nil
+}
+
+func TestWorktreeRegistrationFailurePreservesCreatedCheckout(t *testing.T) {
+	ws := initGitRepo(t)
+	mgr, repo, db := newWorktreeTestManager(t, ws)
+	ctx := context.Background()
+	if _, err := db.SQL.ExecContext(ctx, `CREATE TRIGGER reject_worktree_registration BEFORE INSERT ON worktrees
+		BEGIN SELECT RAISE(ABORT, 'injected worktree registration failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+
+	const taskID = "subtask-register-failed"
+	_, err := mgr.Create(ctx, taskID)
+	if err == nil {
+		t.Fatal("expected worktree registration failure")
+	}
+	var unknown interface {
+		error
+		worktreeRegistrationUnknown()
+	}
+	if !errors.As(err, &unknown) {
+		t.Fatalf("error = %T %v, want typed worktree registration unknown", err, err)
+	}
+	if errors.Is(err, tools.ErrToolNotStarted) {
+		t.Fatalf("registration failure must not claim the worktree was not started: %v", err)
+	}
+	for _, want := range []string{"登记结果未确认", ".worktrees/" + taskID, "walle/task-" + taskID, "不要原样重试"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("error = %q, want %q", err, want)
+		}
+	}
+	if strings.Contains(err.Error(), ws) {
+		t.Fatalf("error must not expose the absolute workspace path: %q", err)
+	}
+
+	path := worktreePath(ws, taskID)
+	if info, statErr := os.Stat(path); statErr != nil || !info.IsDir() {
+		t.Fatalf("created worktree must be preserved: info=%+v err=%v", info, statErr)
+	}
+	if branches := gitIn(t, ws, "branch", "--list", worktreeBranch(taskID)); !strings.Contains(branches, worktreeBranch(taskID)) {
+		t.Fatalf("created branch must be preserved: %q", branches)
+	}
+	if worktrees := gitIn(t, ws, "worktree", "list", "--porcelain"); !strings.Contains(worktrees, filepath.ToSlash(path)) {
+		t.Fatalf("git worktree registration missing from git output: %q", worktrees)
+	}
+	rows, listErr := repo.ListByTask(ctx, taskID)
+	if listErr != nil || len(rows) != 0 {
+		t.Fatalf("failed registration must not create a DB row: rows=%+v err=%v", rows, listErr)
+	}
+}
+
+func TestTaskBatchWorktreeRegistrationFailureReportsUnknown(t *testing.T) {
+	ws := initGitRepo(t)
+	mgr, _, db := newWorktreeTestManager(t, ws)
+	ctx := context.Background()
+	if _, err := db.SQL.ExecContext(ctx, `CREATE TRIGGER reject_worktree_registration BEFORE INSERT ON worktrees
+		BEGIN SELECT RAISE(ABORT, 'injected worktree registration failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+
+	bus := eventbus.New(32)
+	convRepo := storage.NewConversationRepo(db)
+	msgRepo := storage.NewMessageRepo(db)
+	spawner := NewSubagentSpawner(nil, convRepo, msgRepo, bus)
+	spawner.UseWorktrees(mgr)
+	batchTool, err := spawner.BatchTool()
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent := &storage.Conversation{Title: "parent", ModelID: MakeModelRef("p", "m")}
+	if err := convRepo.Create(ctx, parent); err != nil {
+		t.Fatal(err)
+	}
+	journal := &worktreeReceiptJournal{}
+	ctx = tools.WithRunContext(ctx, &tools.RunContext{
+		PermissionMode: tools.PermAuto, RunID: "run", ConversationID: parent.ID, Workspace: ws, WorkspaceBound: true,
+		OperationJournal: journal,
+	})
+	entry := tools.Entry{Name: "task_batch", Identity: "task_batch", Risk: tools.RiskMedium, Effect: tools.EffectOpaque, Tool: batchTool}
+	out, err := tools.ExecuteGuarded(ctx, entry, `{"tasks":[{"brief":"isolated","worktree":true}],"maxParallel":1}`, nil)
+	if err != nil {
+		t.Fatalf("worktree registration uncertainty must remain non-fatal: %v", err)
+	}
+	if journal.result.Status != storage.TaskOperationUnknown || journal.result.NotStarted {
+		t.Fatalf("receipt = %+v, want unknown/not not_started", journal.result)
+	}
+	var evidence tools.EffectEvidence
+	if err := json.Unmarshal([]byte(journal.result.Evidence), &evidence); err != nil {
+		t.Fatal(err)
+	}
+	if evidence.Reason != "worktree_registration_unknown" {
+		t.Fatalf("evidence = %+v", evidence)
+	}
+	if !strings.Contains(out, "启动结果待核对") || strings.Contains(out, "未启动") || strings.Contains(out, ws) {
+		t.Fatalf("unsafe or misleading batch result: %q", out)
+	}
+	if !strings.Contains(out, ".worktrees/") || !strings.Contains(out, "git worktree list") {
+		t.Fatalf("batch result must retain safe inspection guidance: %q", out)
+	}
+	var childConversations int
+	if err := db.SQL.QueryRowContext(ctx, `SELECT COUNT(*) FROM conversations WHERE archived = 1`).Scan(&childConversations); err != nil {
+		t.Fatal(err)
+	}
+	if childConversations != 0 {
+		t.Fatalf("child conversation must not start after worktree registration uncertainty, got %d", childConversations)
 	}
 }

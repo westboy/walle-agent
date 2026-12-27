@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -112,6 +113,7 @@ func (s *SubagentSpawner) runBatch(ctx context.Context, in batchInput) (string, 
 
 	// 聚合：按输入序拼接（[i] brief 前 20 字: 摘要），整体走摘要截断上限
 	var sb strings.Builder
+	registrationUnknown := false
 	// 将检索入口放在长摘要之前，避免截断后无法重新审阅后续子任务的成果。
 	for i, result := range results {
 		if result.worktreeID != "" {
@@ -124,6 +126,12 @@ func (s *SubagentSpawner) runBatch(ctx context.Context, in batchInput) (string, 
 			head = string(runes[:20])
 		}
 		if errs[i] != nil {
+			var unknown *worktreeRegistrationUnknown
+			if errors.As(errs[i], &unknown) {
+				registrationUnknown = true
+				fmt.Fprintf(&sb, "[%d] %s: 启动结果待核对（%s）\n", i+1, head, unknown)
+				continue
+			}
 			fmt.Fprintf(&sb, "[%d] %s: 未启动（%s）\n", i+1, head, storage.DiagnosticErrorText(errs[i]))
 			continue
 		}
@@ -134,6 +142,13 @@ func (s *SubagentSpawner) runBatch(ctx context.Context, in batchInput) (string, 
 		}
 		fmt.Fprintf(&sb, "[%d] %s: %s\n", i+1, head, results[i].summary)
 	}
-	tools.ReportToolEffect(ctx, storage.TaskOperationSucceeded, tools.EffectEvidence{Summary: "并行子任务批次已结束并返回聚合摘要"})
+	status := storage.TaskOperationSucceeded
+	evidence := tools.EffectEvidence{Summary: "并行子任务批次已结束并返回聚合摘要"}
+	if registrationUnknown {
+		status = storage.TaskOperationUnknown
+		evidence.Summary = "并行子任务批次已结束，部分 worktree 登记结果待核对"
+		evidence.Reason = "worktree_registration_unknown"
+	}
+	tools.ReportToolEffect(ctx, status, evidence)
 	return truncateForSummary(sb.String()), nil
 }

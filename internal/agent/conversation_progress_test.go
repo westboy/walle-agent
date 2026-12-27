@@ -962,7 +962,11 @@ func TestConversationProgressSegmentCommitFailureDegradesWithoutCancelling(t *te
 }
 
 func TestConversationProgressTerminalFailureRetriesWithoutRerunningModel(t *testing.T) {
-	text := strings.Repeat("x", progressFlushBytes+128)
+	var textBuilder strings.Builder
+	for index := 0; textBuilder.Len() < progressFlushBytes+128; index++ {
+		fmt.Fprintf(&textBuilder, "terminal-tail-%08d ", index)
+	}
+	text := textBuilder.String()
 	model := &largeTextProgressModel{text: text}
 	fixture := newProgressTestFixture(t, model)
 	if _, err := fixture.db.SQL.Exec(`CREATE TRIGGER reject_terminal_text BEFORE INSERT ON message_progress_parts WHEN NEW.kind = 'text'

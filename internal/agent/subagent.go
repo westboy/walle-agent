@@ -84,7 +84,7 @@ func (s *SubagentSpawner) TaskTool() (tool.InvokableTool, error) {
 
 // spawn 执行一次子任务派生（阻塞直到子任务完成）。
 // 子 Run 启动后的任何终态（含失败、取消、预算/迭代上限）都以摘要文本 + nil 返回父模型，绝不透传子错误链杀死父 Run（§5.7）；
-// 仅启动前预检查/启动失败返回 ErrToolInput/ErrToolNotStarted，由守卫转非致命文本交模型修正。
+// 启动前预检查/启动失败返回 ErrToolInput/ErrToolNotStarted；已发生外部效果但登记未知的 worktree 失败保留独立 unknown 类型。
 func (s *SubagentSpawner) spawn(ctx context.Context, in taskInput) (string, error) {
 	res, err := s.spawnOne(ctx, in, spawnOptions{})
 	if err != nil {
@@ -109,6 +109,10 @@ func subagentDelegationReceiptSummary(childErr error) string {
 func subagentPreStartError(ctx context.Context, err error) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
+	}
+	var registrationUnknown *worktreeRegistrationUnknown
+	if errors.As(err, &registrationUnknown) {
+		return registrationUnknown
 	}
 	if errors.Is(err, tools.ErrToolInput) || errors.Is(err, tools.ErrToolNotStarted) {
 		return err
@@ -162,6 +166,13 @@ func (s *SubagentSpawner) spawnOne(ctx context.Context, in taskInput, opts spawn
 		taskID := fmt.Sprintf("subtask-%d", time.Now().UnixNano())
 		created, err := s.worktrees.create(ctx, taskID, true)
 		if err != nil {
+			var registrationUnknown *worktreeRegistrationUnknown
+			if errors.As(err, &registrationUnknown) {
+				tools.ReportToolEffect(ctx, storage.TaskOperationUnknown, tools.EffectEvidence{
+					Summary: "Git worktree 可能已创建，登记结果待核验", Reason: "worktree_registration_unknown",
+				})
+				return spawnResult{}, registrationUnknown
+			}
 			return notStarted("worktree_create_failed", "创建 Git worktree 失败，未启动子任务",
 				fmt.Errorf("%w: 无法建立请求的 Git worktree，未启动子任务: %s", tools.ErrToolNotStarted, storage.DiagnosticErrorText(err)))
 		}
