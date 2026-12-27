@@ -85,6 +85,97 @@ func (m *progressScriptModel) Stream(ctx context.Context, _ []*schema.Message, _
 	return schema.StreamReaderFromArray(chunks), nil
 }
 
+type twoReadStreamModel struct{ turn int }
+
+func (m *twoReadStreamModel) WithTools([]*schema.ToolInfo) (model.ToolCallingChatModel, error) {
+	return m, nil
+}
+
+func (m *twoReadStreamModel) Generate(context.Context, []*schema.Message, ...model.Option) (*schema.Message, error) {
+	return m.next(), nil
+}
+
+func (m *twoReadStreamModel) Stream(context.Context, []*schema.Message, ...model.Option) (*schema.StreamReader[*schema.Message], error) {
+	return schema.StreamReaderFromArray([]*schema.Message{m.next()}), nil
+}
+
+func (m *twoReadStreamModel) next() *schema.Message {
+	m.turn++
+	switch m.turn {
+	case 1:
+		return &schema.Message{Role: schema.Assistant, Content: "先读取第一个文件。", ToolCalls: []schema.ToolCall{{
+			ID: "read-one", Type: "function", Function: schema.FunctionCall{Name: "file_read", Arguments: `{"path":"existing.txt"}`},
+		}}}
+	case 2:
+		return &schema.Message{Role: schema.Assistant, Content: "再读取第二个文件。", ToolCalls: []schema.ToolCall{{
+			ID: "read-two", Type: "function", Function: schema.FunctionCall{Name: "file_read", Arguments: `{"path":"existing.txt"}`},
+		}}}
+	default:
+		return schema.AssistantMessage("读取完成。", nil)
+	}
+}
+
+func TestStreamingToolEventsUsePersistedCallIdentityAcrossModelOutputs(t *testing.T) {
+	fixture := newProgressTestFixture(t, &twoReadStreamModel{})
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	channel, unsubscribe := fixture.bus.Subscribe("chat:event")
+	defer unsubscribe()
+	_, assistant, done, err := fixture.engine.Run(ctx, fixture.conversation.ID, "连续读取两个文件", MakeModelRef("p", "m"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	type emittedCall struct{ upstream, internal, name string }
+	var emitted []emittedCall
+	for {
+		select {
+		case value := <-channel:
+			event := value.(events.StreamEvent)
+			if event.MessageID != assistant.ID {
+				continue
+			}
+			switch event.Type {
+			case events.EventToolCall:
+				payload := event.Payload.(map[string]any)
+				upstream, _ := payload["toolCallId"].(string)
+				internal, _ := payload["internalCallId"].(string)
+				name, _ := payload["name"].(string)
+				emitted = append(emitted, emittedCall{upstream: upstream, internal: internal, name: name})
+			case events.EventError:
+				t.Fatalf("unexpected run error: %+v", event.Payload)
+			case events.EventDone:
+				if outcome := <-done; outcome.Err != nil || outcome.Status != storage.StatusDone {
+					t.Fatalf("run outcome = %+v", outcome)
+				}
+				snapshot, err := fixture.messages.GetMessageProgress(ctx, fixture.conversation.ID, assistant.RunID, assistant.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				persisted := make(map[string]string)
+				for _, part := range snapshot.Parts {
+					for _, call := range part.Calls {
+						persisted[call.ID] = call.Name
+					}
+				}
+				if len(emitted) != 2 {
+					t.Fatalf("tool events = %+v, want two model outputs", emitted)
+				}
+				for _, call := range emitted {
+					if call.internal == "" || call.internal == call.upstream {
+						t.Fatalf("tool event fell back to upstream identity: %+v", call)
+					}
+					if persisted[call.internal] != call.name {
+						t.Fatalf("tool event identity %q not found in persisted calls %+v: %+v", call.internal, persisted, call)
+					}
+				}
+				return
+			}
+		case <-ctx.Done():
+			t.Fatalf("run timed out: %v", ctx.Err())
+		}
+	}
+}
+
 type progressTestFixture struct {
 	db           *storage.DB
 	engine       *Engine

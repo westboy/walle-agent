@@ -348,6 +348,8 @@ func (s *runStream) consumeAttempt(iter runEventIterator) (attempt runStreamAtte
 				var streamErr error
 				observedAt := "model.stream.recv"
 				var timing textStreamTiming
+				// 每个 MessageStream 都是独立模型输出；沿用上一个输出身份会让 registerCalls 命中旧批次。
+				outputStarted := false
 				for {
 					chunk, recvErr := mo.MessageStream.Recv()
 					if recvErr != nil {
@@ -360,8 +362,9 @@ func (s *runStream) consumeAttempt(iter runEventIterator) (attempt runStreamAtte
 						continue
 					}
 					s.attemptObserved = true
-					if mo.Role == schema.Assistant && s.upstreamOutput == "" {
+					if !outputStarted && mo.Role == schema.Assistant {
 						s.beginOutput(chunk)
+						outputStarted = true
 					}
 					timing.observe(chunk, time.Now())
 					if chunk.ReasoningContent != "" {
