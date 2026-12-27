@@ -78,7 +78,7 @@ walle-agent/
 | `gitdiff` | 固定只读 Git 参数、根内变更列表、逐文件 diff 分页与内容版本 | 修改工作区、调用外部 diff/textconv、写 Wails DTO |
 | `notify` | OS 级系统通知：Windows go-toast 推送、其余平台 no-op | 知悉任务语义、弹交互对话框 |
 | `task` | 后台任务、cron、一次性和闲时调度，按触发记录执行来源 | import `services`、直接 SQL |
-| `trajectory` | 订阅事件，按配置记录与清理诊断轨迹 | 记录敏感信息、用诊断轨迹替代业务记录 |
+| `trajectory` | 默认订阅并记录本地诊断轨迹，清理明确凭据并按保留期清理 | 记录未脱敏凭据、上传轨迹、把诊断轨迹替代业务记录 |
 | `plugin` | 加载脚本插件，管理创建、测试、固化和子进程执行 | 绕过守卫、超时或输出限制 |
 | `ptc` | 通过 goja 编排当前 Run 可用的工具 | 绕过工具白名单、审批和 Hook |
 | `mcp` | 管理 MCP 连接与外部工具的登记、移除和关闭 | 绕过工具守卫、直接 SQL |

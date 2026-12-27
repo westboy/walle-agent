@@ -34,7 +34,8 @@
 - 会话任务 / 工作项 / workitem / TaskCreate / TaskList / TaskGet / TaskUpdate / 单 Run 分段 / 手动继续 / 检查点 / 待核验 / 旧清单迁移 / Windows 真机验收 / 写前拒绝 / 自动替代 / 显式纠正 / 失败归属 / 接受失败 / 同键熔断 / 不打断不等于不展示 / MaxIterations 内部化 / 请求重试 / 安全重入 / Retry-After / Shell 同键自动结算 / 无进展熔断 / 熔断进展复位 / 最新 Run 熔断窗口 / 收尾失败码白名单 / 领域准入拒绝 / operation_evidence 分类与四必要证据边界 / operation_evidence_not_started / operation_evidence_unconfirmed / operation_finish / ErrTaskInvalidInput / 非冲突写前拒绝不阻塞完成 / 子代理与 Hook 回执隔离 / 子任务 UI 摘要与模型摘要分离 / subagent_end status 与 failureCode / provider_timeout 仅限模型超时 / provider_tls / model_route_changed / plan_read_only / context_load_failed / run_prepare_failed / 失败码文案前后端同口径
 - 完成证据 / 保留临时路径 / `.walle-stage.patch` / `.walle/` / 交付指纹 / 变更卡片 / 撤销入口 / `TaskComplete` 副作用封口 / 在途副作用 / 新 Run 重新认领
 - 工作区恢复 / 内容漂移 / 目录身份 / scope_changed / workspace_changed / workspace_inspection_failed / evidence_stale / 基线重建 / 过期回执 / 写冲突操作级恢复 / 局部重放 / 终态统一核对 / retry_authorized / 写冲突授权重试 / RetryOf 单次消费 / unverified 仅允许 accepted_failure / OperationResolutions 与 DecideTaskOperation 不变量 / 外部格式化基线漂移 / 同路径局部重放免工作项 / 写后读取交付核验
-- 对话进度 / 消息分段 / 工具批次 / 逻辑位置 / 修订 / 旧消息 / 关闭诊断轨迹 / 长任务与右侧工作区验收 / 展示降级不取消执行 / ProgressConflict 降级 / 参数 JSON 前置校验 / 批次归属未核实不执行交模型
+- 对话进度 / 消息分段 / 工具批次 / 逻辑位置 / 修订 / 旧消息 / 诊断轨迹缺失或过期 / 长任务与右侧工作区验收 / 展示降级不取消执行 / ProgressConflict 降级 / 参数 JSON 前置校验 / 批次归属未核实不执行交模型
+- 诊断轨迹 / 默认本地记录 / 完全访问工具详情 / 明确凭据脱敏 / 90 天保留期 / 无用户开关
 - 会话用量 / 上下文窗口 / 请求尝试 / TTFT / TPS / 缓存 / 计量归属 / 费用覆盖
 - 上下文压缩状态 / context_compression_status / running / earlyEvents / 临时 UI 提示
 - 计划 / plan / PlanID / plan_versions / runs / PreparedRun / 基线 / 只读 / 确认 / 认领 / 中断恢复
