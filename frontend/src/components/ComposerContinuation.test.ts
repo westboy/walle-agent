@@ -10,6 +10,12 @@ const mocks = vi.hoisted(() => ({
   continueTask: vi.fn(),
   listTasks: vi.fn(),
   listPresets: vi.fn(),
+  messageWarning: vi.fn(),
+}))
+
+vi.mock('naive-ui', async (importOriginal) => ({
+  ...await importOriginal<typeof import('naive-ui')>(),
+  useMessage: () => ({ warning: mocks.messageWarning }),
 }))
 
 vi.mock('@/api', () => ({
@@ -163,6 +169,7 @@ describe('任务续作输入与刷新治理', () => {
     state.attachments = []
     state.pastedTexts = []
     mocks.continueTask.mockReset().mockResolvedValue({ ok: true })
+    mocks.messageWarning.mockReset()
     mocks.listTasks.mockReset().mockResolvedValue([])
     mocks.listPresets.mockReset().mockResolvedValue([{
       id: 'standard', name: '标准', description: '通用', icon: 'layers', capabilities: [],
@@ -199,7 +206,7 @@ describe('任务续作输入与刷新治理', () => {
     expect(mocks.continueTask.mock.calls[0][1]).toMatchObject({ content: '请只改测试文件', action: 'supplement' })
   })
 
-  it('supplement 空输入拦截发送并给出固定中文提示，不伪造「继续」', async () => {
+  it('supplement 空输入通过弹出提示拦截发送并给出固定中文提示，不伪造「继续」', async () => {
     const tasks = await mountComposer()
     const original = makeTask()
     tasks.lists.c = [original]
@@ -212,7 +219,8 @@ describe('任务续作输入与刷新治理', () => {
     await flush()
 
     expect(mocks.continueTask).not.toHaveBeenCalled()
-    expect(host.textContent).toContain('请输入补充信息后再发送。')
+    expect(mocks.messageWarning).toHaveBeenCalledExactlyOnceWith('请输入补充信息后再发送。')
+    expect(host.textContent).not.toContain('请输入补充信息后再发送。')
     expect(host.textContent).not.toContain('任务状态已更新，刷新后再继续。')
   })
 

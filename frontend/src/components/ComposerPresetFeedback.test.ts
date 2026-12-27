@@ -15,6 +15,10 @@ const mocks = vi.hoisted(() => ({
   },
 }))
 
+vi.mock('naive-ui', async (importOriginal) => ({
+  ...await importOriginal<typeof import('naive-ui')>(),
+  useMessage: () => ({ warning: vi.fn() }),
+}))
 vi.mock('@/api', () => ({
   ConfigService: { ListPresets: mocks.listPresets },
   ChatService: {},

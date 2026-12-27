@@ -231,6 +231,7 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useSlots, watch } from 'vue'
+import { useMessage } from 'naive-ui'
 import { ChatService, SkillService, type ConversationTaskDTO, type PlanDTO, type PresetDTO } from '@/api'
 import { acceptAttachments, attachmentIssue, fileBytes, MAX_ATTACHMENTS_PER_MESSAGE, pastedMessageContent, pastedTextStats, receiveFiles, stageFile, type DraftAttachment, type PastedText } from '@/composables/attachments'
 import { useConfigStore } from '@/stores/config'
@@ -294,6 +295,7 @@ const fullAccessStore = useFullAccessStore()
 const gitContext = useGitContextStore()
 const workspaceStore = useWorkspaceStore()
 const { open: openSettings } = useSettingsDialog()
+const message = useMessage()
 const text = ref(workspaceStore.state.composerDraft)
 const inputRef = ref<any>(null)
 const fileInput = ref<HTMLInputElement>()
@@ -1010,7 +1012,7 @@ function onSend() {
   if (target && !taskTargetSubmittable.value) return
   const pastedContent = pastedMessageContent(pastedTexts.value, text.value)
   if (target?.action === 'supplement' && !pastedContent) {
-    taskError.value = '请输入补充信息后再发送。'
+    message.warning('请输入补充信息后再发送。')
     return
   }
   const allowContinueFallback = !target || target.kind === 'legacy' || target.action === 'continue'

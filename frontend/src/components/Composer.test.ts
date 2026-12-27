@@ -11,6 +11,10 @@ import type { DraftAttachment } from '@/composables/attachments'
 import * as actionModes from '@/composables/useComposerActionMode'
 
 vi.mock('@/api', () => ({ ConfigService: { ListPresets: async () => [] } }))
+vi.mock('naive-ui', async (importOriginal) => ({
+  ...await importOriginal<typeof import('naive-ui')>(),
+  useMessage: () => ({ warning: vi.fn() }),
+}))
 vi.mock('./AttachmentCard.vue', async () => {
   const { defineComponent, h } = await import('vue')
   return {
