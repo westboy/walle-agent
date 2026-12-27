@@ -223,7 +223,7 @@ func TestShellExecTimeoutReturnsModelResult(t *testing.T) {
 	if err != nil {
 		t.Fatalf("timeout must return a model-visible result: %v", err)
 	}
-	if !strings.Contains(out, "命令执行超时") || !strings.Contains(out, "避免未经检查直接重复") {
+	if !strings.Contains(out, "命令执行超时") || !strings.Contains(out, "避免未经检查直接重复") || !strings.Contains(out, "继续本轮可执行的下一步") {
 		t.Fatalf("timeout output = %q", out)
 	}
 	if journal.result.Status != storage.TaskOperationUnknown {
