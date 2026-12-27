@@ -599,9 +599,17 @@ func New(opts Options) (_ *App, initErr error) {
 		logger.Warn("plugins.restore_failed", zap.String("error_type", fmt.Sprintf("%T", err)))
 	}
 
-	trajEnabled, _ := settings.Get(context.Background(), "trajectory.enabled")
-	a.recorder = trajectory.NewRecorder(storage.NewTrajectoryRepo(db), trajEnabled != "0", a.logs.logger.Named("trajectory"))
-	trajectoryService := services.NewTrajectoryService(storage.NewTrajectoryRepo(db), a.recorder, a.logs.level, filepath.Join(a.dataDir, logDirectory), a.lifecycle)
+	trajRepo := storage.NewTrajectoryRepo(db)
+	purgeCtx, purgeCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	purged, purgeErr := trajRepo.PurgeOlderThan(purgeCtx, trajectory.RetentionDays)
+	purgeCancel()
+	if purgeErr != nil {
+		logger.Warn("trajectory.purge_failed", zap.String("error_type", fmt.Sprintf("%T", purgeErr)))
+	} else if purged > 0 {
+		logger.Info("trajectory.purged", zap.Int64("count", purged), zap.Int("retention_days", trajectory.RetentionDays))
+	}
+	a.recorder = trajectory.NewRecorder(trajRepo, a.logs.logger.Named("trajectory"))
+	trajectoryService := services.NewTrajectoryService(trajRepo, a.logs.level, filepath.Join(a.dataDir, logDirectory), a.lifecycle)
 
 	a.services = []application.Service{
 		application.NewService(chatService),

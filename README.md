@@ -129,7 +129,7 @@ walle-windows-amd64.zip
 
 控制台和文件默认使用本地时间与文本格式，异常堆栈逐行显示。控制台简写 Run 和请求编号，文件保留完整标识。需要机器采集时，启动前设置 `WALLE_LOG_FORMAT=json`，文件改为 UTC 时间的逐行 JSON，控制台仍为文本。恢复默认可用 `WALLE_LOG_FORMAT=text`。切换格式后，非空的原日志会先归档。
 
-默认记录 DEBUG 及以上级别，便于本机直接定位异常。打开 **设置 → 日志与诊断 → 应用日志级别** 可在 DEBUG、INFO、WARN、ERROR 间即时切换，仅限本次运行。需要降低日志量时可设置 `WALLE_LOG_LEVEL=info`。使用 `WALLE_LOG_FILE=0` 可关闭文件输出。运行轨迹开关独立控制，重启后生效。详见[执行故障诊断](docs/logging-design.md)。
+默认记录 DEBUG 及以上级别，便于本机直接定位异常。打开 **设置 → 日志与诊断 → 应用日志级别** 可在 DEBUG、INFO、WARN、ERROR 间即时切换，仅限本次运行。需要降低日志量时可设置 `WALLE_LOG_LEVEL=info`。使用 `WALLE_LOG_FILE=0` 可关闭文件输出。执行详情默认保存到本地，明确凭据会自动脱敏，保留 90 天且不上传。详见[执行故障诊断](docs/logging-design.md)。
 
 会话绑定的目录用于文件工具和右侧审阅。当前 Skills、Hooks 与插件的项目级加载位置仍是应用全局工作区的 `.agent/`，全局工作区默认取用户主目录，可用 `WALLE_WORKSPACE` 指定。切换会话目录不会自动加载该目录的可执行扩展。
 

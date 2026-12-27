@@ -25,7 +25,7 @@
 
 ### 1.3 关键设计决策
 
-**D1 轨迹订阅事件总线。** `trajectory.enabled` 控制诊断记录。记录器过滤实时指标和部分刷新通知，并遵守 `OmitDiagnostics`。任务状态、进度与实际请求计量通过独立业务记录恢复。
+**D1 轨迹订阅事件总线。** 诊断轨迹默认记录，不提供用户开关。记录器过滤实时指标和部分刷新通知，遵守显式 `OmitDiagnostics` 保护，并对明确凭据脱敏；完全访问不再统一省略工具详情。任务状态、进度与实际请求计量通过独立业务记录恢复。
 
 **D2 Goal 循环复用 M2 的 Run。** 各轮使用创建时保存的模型和预设，并记录完成标准与执行配置修订。验收模型只能根据目标、完成标准和已提交证据提出建议，不能仅凭 Agent 自述判定事实完成；用户核验实际结果后确认达成。
 
@@ -48,7 +48,7 @@
 | # | 子任务 | 产出物 | 依赖 | 验收标准 |
 |---|---|---|---|---|
 | **T1** | M3 设计文档 | 本文档 | — | 评审通过 |
-| **T2** | 轨迹落盘 | 迁移 0004（goals/tasks/run_events/usage_records 四表）、`storage/trajectory_repo.go`、`storage/usage_repo.go`、eventbus 轨迹订阅者、开关 | M2 | 单测：事件落盘、按 RunID 查询有序、保留期清理；关闭开关不落盘 |
+| **T2** | 轨迹落盘 | 迁移 0004（goals/tasks/run_events/usage_records 四表）、`storage/trajectory_repo.go`、`storage/usage_repo.go`、eventbus 轨迹订阅者、凭据脱敏与保留期清理 | M2 | 单测：事件落盘、按 RunID 查询有序、明确凭据脱敏、保留期清理 |
 | **T3** | Goal Engine | `agent/goal.go`（循环/证据化验收/活动时间预算/状态机）、`GoalService`、目标归属与恢复准入 | T2 | E2E：完成标准带来源和修订，达到验收条件后 judge 建议验收，用户确认进入 `completed`；预算、归属、恢复和未知副作用按状态机处理 |
 | **T4** | 子智能体 | `task` 工具 + 独立会话派生 + 摘要回收 + 嵌套卡片事件 | M2 | E2E：主 Agent 派生子任务→子会话独立执行→摘要回填→主 Agent 基于摘要继续 |
 | **T5** | 后台任务 | `engine.Run` background 参数、TaskManager、任务中心 API、系统通知 | M2 | E2E：后台 Run 不阻塞同会话新消息；完成发通知、落 result_summary |
@@ -118,7 +118,7 @@ CREATE TABLE tasks (
 ### 3.2 轨迹（T2）
 
 - `TrajectoryRepo`：`Append(event)`（单条插入）、`ListByRun(runID)`（按 seq 升序）、`PurgeOlderThan(days)`
-- [诊断记录器](../internal/trajectory/recorder.go)由 `internal/app` 装配，在开启记录时将允许保存的事件追加到 `run_events`。
+- [诊断记录器](../internal/trajectory/recorder.go)由 `internal/app` 默认装配，将允许保存的事件脱敏后追加到 `run_events`，启动时清理超过 90 天的记录。
 - [执行详情](../frontend/src/components/RunResultPanel.vue)按会话和 Run 查询可用诊断记录。
 
 ### 3.3 Goal Engine（T3）
@@ -315,7 +315,7 @@ type GoalBudget struct {
 **轨迹**
 
 - [x] 诊断开启时可读取保存的事件，受保护的载荷按策略省略（`TestRecorderCapturesEvents`、`TestFullAccessRecorderOmitsSensitivePayloads`）。
-- [x] 关闭 `trajectory.enabled` 后不产生新事件（`TestRecorderDisabled`）
+- [x] 诊断轨迹默认记录并脱敏明确凭据（`TestRecorderCapturesFullAccessDiagnosticsAndRedactsCredentials`）
 - [x] 保留期清理（`TestTrajectoryPurge`）
 
 ---

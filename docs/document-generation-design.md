@@ -1585,7 +1585,7 @@ export async function exportMessageOutputFile(item: FileOutputItem, deps: Delive
         - `internal/tools/builtin/document_render_test.go`（§7.3 分支回执、外部改文件 `beforeCommit` CAS 拒写、目标预存在且 `overwrite=false` 拒绝且无 journal 失败以外的文件变更、`run_files` `Source:"document_render"`/`DiffState:"excluded"`/`UndoState:""` 字段断言、预览产物同步失败不拖垮文件交付、降级 `.pdf`→`.docx` 路径改名在存在性检查之前）；
         - `internal/tools/builtin/commit_bytes_test.go`（硬链接 `overwrite=false` 并发双写只有一个成功、`overwrite=true` 替换成功（POSIX 断言原子替换；Windows 断言 CAS/指纹与最终字节，不把非原子 API 写成原子保证）、父目录 symlink 拒绝、`beforeCommit` 返回错误时不落目标文件）；
         - `internal/workitem/operation_review_test.go` 与 `internal/storage` 相关 repo 测试（`document_render` `failed` → `Settled=true, HasKnownFailures=true`、同键连续 3 次 `failed` 仍触发熔断 `DispatchBlocked`、带 `ReviewRequired=true` 的 unknown 仍阻塞、`HasSuccessfulFileWrite` SQL 参数化查询包含 `document_render` 且排除 `superseded=1`、`LatestTaskWrites` 按最高 `ResultRevision` 选中最新成功记录）；
-        - `internal/agent` E2E 八个用例（§11.3 全部，含交付 pinning/stale/同 key 再生/失败不阻塞/前置拒绝零 journal/PTC/完全访问过滤/诊断关闭/进度批次）；
+        - `internal/agent` E2E 八个用例（§11.3 全部，含交付 pinning/stale/同 key 再生/失败不阻塞/前置拒绝零 journal/PTC/完全访问过滤/诊断轨迹缺失/进度批次）；
         - `internal/agent` 提示词快照测试：`standard`/`ptc` 含 `document-authoring`，`minimal`/`plan`/`creator`/完全访问不含；子 Agent、后台 task、compare、goal_criteria 等来源不装配 `document_render`/对应技能；
   - 提交 body 建议写明横切原因：“新增 `document_render` 工具需同时注册工具定义（`app`/`tools/builtin`）、写回执路径归属（`tools`）、交付与完成证据（`storage`）、已知失败结算归属（`workitem`）与运行时提示（`agent`），任一处单独落地都会导致交付卡死或结算阻塞，故按契约 §11.1 跨模块横切变更省略 scope 原子提交。”
   - 验证：完整跑一遍 §11.5.1 全量矩阵（`gofmt -l .`、`go build ./...`、`go vet ./...`、`go test ./...`、前端 build/test；未改平台代码时 `scripts/build.sh` 按契约要求仍执行并汇报），外加 `CGO_ENABLED=0` 编译检查。

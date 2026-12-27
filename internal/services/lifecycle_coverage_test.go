@@ -49,7 +49,6 @@ func TestServicesRejectWhenStopping(t *testing.T) {
 			_, err := (&UsageService{lifecycle: manager}).Summary(time.Time{}, time.Time{})
 			return err
 		}},
-		{name: "trajectory enable", call: func() error { return (&TrajectoryService{lifecycle: manager}).SetEnabled(true) }},
 		{name: "run detail", call: func() error { _, err := (&RunResultService{lifecycle: manager}).GetRunDetail("c", "r"); return err }},
 		{name: "progress details", call: func() error {
 			_, err := (&RunResultService{lifecycle: manager}).GetProgressToolDetails("c", "r", "m", "b")

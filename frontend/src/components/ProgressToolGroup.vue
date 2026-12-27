@@ -60,7 +60,7 @@
                 <button type="button" class="batch-link" @click="retryCounter++">重试</button>
               </div>
               <p v-else-if="isSuccessfulFileWrite" class="call-details-empty">未能读取文件差异。</p>
-              <p v-else class="call-details-empty">这次调用没有可查看的已保存详情。历史运行需开启“运行轨迹记录”；完全访问运行不会保存原始参数和结果。</p>
+              <p v-else class="call-details-empty">这次调用没有可查看的已保存详情。该记录可能已超过保留期，或本次调用未产生可保存的参数与结果。</p>
             </div>
           </li>
         </ul>

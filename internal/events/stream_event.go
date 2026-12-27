@@ -56,6 +56,7 @@ type StreamEvent struct {
 	Payload        interface{} `json:"payload"`
 	Timestamp      int64       `json:"timestamp"`
 	// OmitDiagnostics applies only to the in-process recorder and is outside the wire contract.
+	// It is reserved for explicitly protected or temporary events; permission mode alone must not set it.
 	OmitDiagnostics bool `json:"-"`
 }
 

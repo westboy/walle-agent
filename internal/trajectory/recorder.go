@@ -1,4 +1,3 @@
-// Package trajectory 将 chat:event 中可记录的诊断事件追加到运行轨迹。
 package trajectory
 
 import (
@@ -6,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"sync"
-	"sync/atomic"
 
 	"walle-agent/internal/eventbus"
 	"walle-agent/internal/events"
@@ -15,12 +13,13 @@ import (
 	"go.uber.org/zap"
 )
 
+// RetentionDays 是本地诊断轨迹的默认保留期；业务记录不受影响。
+const RetentionDays = 90
+
 // Recorder 订阅事件总线并记录运行轨迹。
 type Recorder struct {
 	logger   *zap.Logger
 	trajRepo *storage.TrajectoryRepo
-
-	enabled atomic.Bool // 内存级开关（启动时从 settings 读，运行期可切）
 
 	mu       sync.Mutex
 	unsub    func()
@@ -28,18 +27,10 @@ type Recorder struct {
 	stopOnce sync.Once
 }
 
-// NewRecorder 创建记录器；enabled 缺省 true。
-func NewRecorder(trajRepo *storage.TrajectoryRepo, enabled bool, logger *zap.Logger) *Recorder {
-	r := &Recorder{logger: logger, trajRepo: trajRepo}
-	r.enabled.Store(enabled)
-	return r
+// NewRecorder 创建默认启用的本地诊断记录器。
+func NewRecorder(trajRepo *storage.TrajectoryRepo, logger *zap.Logger) *Recorder {
+	return &Recorder{logger: logger, trajRepo: trajRepo}
 }
-
-// SetEnabled 运行期开关（下一次事件生效）。
-func (r *Recorder) SetEnabled(enabled bool) { r.enabled.Store(enabled) }
-
-// Enabled 返回当前开关状态。
-func (r *Recorder) Enabled() bool { return r.enabled.Load() }
 
 // Start 订阅 chat:event 并保存诊断轨迹。
 func (r *Recorder) Start(bus *eventbus.Bus) func() {
@@ -52,9 +43,6 @@ func (r *Recorder) Start(bus *eventbus.Bus) func() {
 	go func() {
 		defer close(done)
 		for payload := range ch {
-			if !r.Enabled() {
-				continue
-			}
 			ev, ok := payload.(events.StreamEvent)
 			if !ok || ev.RunID == "" {
 				continue
@@ -85,7 +73,7 @@ func (r *Recorder) Stop(ctx context.Context) error {
 	}
 }
 
-// record 落一条事件。
+// record 落一条事件；仅清理明确凭据，保留命令、路径、退出码和错误正文。
 func (r *Recorder) record(ev events.StreamEvent) {
 	switch ev.Type {
 	case events.EventRunMetrics, events.EventConversationProgressChanged, events.EventConversationObservabilityChanged, events.EventRunFileChanged:
@@ -98,7 +86,7 @@ func (r *Recorder) record(ev events.StreamEvent) {
 	}
 	ctx := context.Background()
 
-	payload, err := json.Marshal(ev.Payload)
+	payload, err := json.Marshal(SanitizePayload(ev.Payload))
 	if err != nil {
 		r.logger.Warn("trajectory.encode_failed", zap.String("run_id", ev.RunID), zap.Int64("seq", ev.Seq), zap.String("error_type", fmt.Sprintf("%T", err)))
 		payload = []byte("{}")

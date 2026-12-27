@@ -30,14 +30,13 @@ type TrajectoryService struct {
 	logDir     string
 	openTarget func(string, string) error
 	trajRepo   *storage.TrajectoryRepo
-	recorder   *trajectory.Recorder
 	lifecycle  *lifecycle.Manager
 }
 
 // NewTrajectoryService 创建 TrajectoryService。
-func NewTrajectoryService(trajRepo *storage.TrajectoryRepo, recorder *trajectory.Recorder, level zap.AtomicLevel, logDir string, manager *lifecycle.Manager) *TrajectoryService {
+func NewTrajectoryService(trajRepo *storage.TrajectoryRepo, level zap.AtomicLevel, logDir string, manager *lifecycle.Manager) *TrajectoryService {
 	return &TrajectoryService{
-		trajRepo: trajRepo, recorder: recorder, level: level, lifecycle: manager,
+		trajRepo: trajRepo, level: level, lifecycle: manager,
 		logDir: logDir, openTarget: openWorkspaceTarget,
 	}
 }
@@ -81,7 +80,7 @@ func ParseLogLevel(value string) (zapcore.Level, error) {
 // GetLogLevel 返回本次启动中所有应用日志共用的级别。
 func (s *TrajectoryService) GetLogLevel() string { return s.level.String() }
 
-// SetLogLevel 即时切换当前实例的级别，独立于轨迹开关，不保存到数据库。
+// SetLogLevel 即时切换当前实例的级别，不保存到数据库。
 func (s *TrajectoryService) SetLogLevel(value string) error {
 	op, err := beginServiceOperation(s.lifecycle, context.Background())
 	if err != nil {
@@ -109,7 +108,7 @@ func (s *TrajectoryService) ListRunIDs(limit int) ([]string, error) {
 	return s.trajRepo.RunIDs(op.Context, limit)
 }
 
-// GetRunEvents 回放指定 Run 的全部事件。
+// GetRunEvents 回放指定 Run 的全部事件，并在读取旧记录时再次清理明确凭据。
 func (s *TrajectoryService) GetRunEvents(runID string) ([]RunEventDTO, error) {
 	op, err := beginServiceOperation(s.lifecycle, context.Background())
 	if err != nil {
@@ -125,23 +124,9 @@ func (s *TrajectoryService) GetRunEvents(runID string) ([]RunEventDTO, error) {
 		out = append(out, RunEventDTO{
 			Seq:       e.Seq,
 			Type:      e.Type,
-			Payload:   json.RawMessage(e.Payload),
+			Payload:   trajectory.SanitizePayload(json.RawMessage(e.Payload)),
 			CreatedAt: e.CreatedAt.Format("2006-01-02 15:04:05"),
 		})
 	}
 	return out, nil
 }
-
-// SetEnabled 开关轨迹落盘（下一次事件生效）。
-func (s *TrajectoryService) SetEnabled(enabled bool) error {
-	op, err := beginServiceOperation(s.lifecycle, context.Background())
-	if err != nil {
-		return err
-	}
-	defer op.Done()
-	s.recorder.SetEnabled(enabled)
-	return nil
-}
-
-// Enabled 返回当前开关状态。
-func (s *TrajectoryService) Enabled() bool { return s.recorder.Enabled() }

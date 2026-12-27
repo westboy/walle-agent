@@ -2,21 +2,10 @@
   <section class="settings-section">
     <header class="settings-section-head">
       <h2 class="settings-section-title">日志与诊断</h2>
-      <p class="settings-section-desc">记录任务执行过程，查看日志以排查问题。</p>
+      <p class="settings-section-desc">查看本机日志以排查问题。执行详情默认保存在本地，明确凭据会自动脱敏。</p>
     </header>
     <div class="settings-section-body">
       <div class="list-rows">
-        <div class="list-row">
-          <div class="list-row-main">
-            <div class="list-row-title" id="trajectory-label">运行轨迹记录</div>
-            <div class="list-row-sub">开启后可回放执行步骤。更改后重启 walle 生效。</div>
-          </div>
-          <n-button v-if="trajectoryFailed" size="small" @click="loadTrajectory">重试</n-button>
-          <n-switch
-            v-else :value="trajectoryEnabled" aria-labelledby="trajectory-label"
-            :loading="trajectoryBusy" @update:value="saveTrajectory"
-          />
-        </div>
         <div class="list-row log-level-row">
           <div class="list-row-main">
             <div id="log-level-label" class="list-row-title">应用日志级别</div>
@@ -45,7 +34,7 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
 import { useMessage } from 'naive-ui'
-import { ConfigService, TrajectoryService } from '@/api'
+import { TrajectoryService } from '@/api'
 import { useSessionLogLevel } from '@/composables/useSessionLogLevel'
 
 const message = useMessage()
@@ -70,37 +59,6 @@ const levelOptions = [
   { label: 'ERROR · 错误', value: 'error' },
 ]
 
-const trajectoryEnabled = ref(true)
-const trajectoryBusy = ref(false)
-const trajectoryFailed = ref(false)
-
-async function loadTrajectory() {
-  trajectoryBusy.value = true
-  trajectoryFailed.value = false
-  try {
-    trajectoryEnabled.value = (await ConfigService.GetSetting('trajectory.enabled')) !== '0'
-  } catch {
-    trajectoryFailed.value = true
-    message.error('读取轨迹设置失败')
-  } finally {
-    trajectoryBusy.value = false
-  }
-}
-
-async function saveTrajectory(enabled: boolean) {
-  trajectoryBusy.value = true
-  try {
-    await ConfigService.SetSetting('trajectory.enabled', enabled ? '1' : '0')
-    trajectoryEnabled.value = enabled
-    message.info('轨迹设置已保存，重启后生效')
-  } catch {
-    message.error('保存轨迹设置失败')
-  } finally {
-    trajectoryBusy.value = false
-  }
-}
-
-onMounted(loadTrajectory)
 onMounted(load)
 </script>
 

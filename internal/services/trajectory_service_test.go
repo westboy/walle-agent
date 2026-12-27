@@ -17,7 +17,7 @@ func TestOpenLogDirectoryUsesInstanceDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 	manager := lifecycle.New()
-	service := NewTrajectoryService(nil, nil, zap.NewAtomicLevel(), dir, manager)
+	service := NewTrajectoryService(nil, zap.NewAtomicLevel(), dir, manager)
 	t.Setenv("WALLE_DATA_DIR", t.TempDir())
 	launchErr := errors.New("launch failed")
 	calls := 0
@@ -39,7 +39,7 @@ func TestOpenLogDirectoryUsesInstanceDirectory(t *testing.T) {
 
 func TestOpenLogDirectoryDoesNotCreateOrOpenInvalidTarget(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "logs")
-	service := NewTrajectoryService(nil, nil, zap.NewAtomicLevel(), dir, nil)
+	service := NewTrajectoryService(nil, zap.NewAtomicLevel(), dir, nil)
 	service.openTarget = func(string, string) error {
 		t.Fatal("invalid target was opened")
 		return nil

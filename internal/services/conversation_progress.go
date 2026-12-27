@@ -2,9 +2,9 @@ package services
 
 import (
 	"context"
-	"errors"
 
 	"walle-agent/internal/storage"
+	"walle-agent/internal/trajectory"
 )
 
 // MessageProgressDTO 描述同一助手消息已提交的正文、思考和工具批次顺序。
@@ -89,13 +89,8 @@ func (s *RunResultService) GetProgressToolDetails(conversationID, runID, message
 	if batch == nil {
 		return nil, storage.ErrNotFound
 	}
-	out := make([]ProgressToolDetailDTO, 0)
-	if _, err := s.runRepo.GetFullAccess(ctx, run.ConversationID, run.ID); err == nil {
-		return out, nil
-	} else if !errors.Is(err, storage.ErrNotFound) {
-		return nil, err
-	}
 
+	out := make([]ProgressToolDetailDTO, 0)
 	const maxDetailedCalls = 128
 	ids := make([]string, 0, min(len(batch.Calls), maxDetailedCalls))
 	details := make(map[string]ProgressToolDetailDTO)
@@ -128,9 +123,10 @@ func (s *RunResultService) GetProgressToolDetails(conversationID, runID, message
 	for _, entry := range recorded {
 		info := details[entry.CallID]
 		if entry.Type == "tool_call" {
-			info.Input = entry.Input
+			info.Input = trajectory.RedactSensitiveText(entry.Input)
 		} else {
-			info.Output, info.Error = entry.Output, entry.Error
+			info.Output = trajectory.RedactSensitiveText(entry.Output)
+			info.Error = trajectory.RedactSensitiveText(entry.Error)
 		}
 		details[entry.CallID] = info
 	}

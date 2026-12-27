@@ -15,13 +15,6 @@ import { Call as $Call, CancellablePromise as $CancellablePromise, Create as $Cr
 import * as $models from "./models.js";
 
 /**
- * Enabled 返回当前开关状态。
- */
-export function Enabled(): $CancellablePromise<boolean> {
-    return $Call.ByID(2184424460);
-}
-
-/**
  * GetLogLevel 返回本次启动中所有应用日志共用的级别。
  */
 export function GetLogLevel(): $CancellablePromise<string> {
@@ -29,7 +22,7 @@ export function GetLogLevel(): $CancellablePromise<string> {
 }
 
 /**
- * GetRunEvents 回放指定 Run 的全部事件。
+ * GetRunEvents 回放指定 Run 的全部事件，并在读取旧记录时再次清理明确凭据。
  */
 export function GetRunEvents(runID: string): $CancellablePromise<$models.RunEventDTO[]> {
     return $Call.ByID(1390732491, runID).then(($result: any) => {
@@ -54,14 +47,7 @@ export function OpenLogDirectory(): $CancellablePromise<void> {
 }
 
 /**
- * SetEnabled 开关轨迹落盘（下一次事件生效）。
- */
-export function SetEnabled(enabled: boolean): $CancellablePromise<void> {
-    return $Call.ByID(1493221142, enabled);
-}
-
-/**
- * SetLogLevel 即时切换当前实例的级别，独立于轨迹开关，不保存到数据库。
+ * SetLogLevel 即时切换当前实例的级别，不保存到数据库。
  */
 export function SetLogLevel(value: string): $CancellablePromise<void> {
     return $Call.ByID(2969862849, value);

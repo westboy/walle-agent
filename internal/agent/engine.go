@@ -1386,7 +1386,7 @@ func (e *Engine) runADK(
 			Seq:             seq.Next(),
 			Payload:         payload,
 			Timestamp:       time.Now().UnixMilli(),
-			OmitDiagnostics: omitDiagnostics || options.fullAccess != nil || t == events.EventConversationProgressChanged || t == events.EventConversationObservabilityChanged || t == events.EventContextCompressionStatus || t == events.EventRunFileChanged,
+			OmitDiagnostics: omitDiagnostics || t == events.EventConversationProgressChanged || t == events.EventConversationObservabilityChanged || t == events.EventContextCompressionStatus || t == events.EventRunFileChanged,
 		})
 	}
 	publish := func(t events.EventType, payload any) { publishWithOmit(t, payload, false) }

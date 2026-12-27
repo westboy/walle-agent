@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"walle-agent/internal/storage"
 )
@@ -133,6 +134,80 @@ func TestConversationProgressDetailsUseInternalCallIdentity(t *testing.T) {
 		details, err := results.GetProgressToolDetails(conversation.ID, owner.RunID, owner.MessageID, "batch-"+id)
 		if err != nil || len(details) != 1 || details[0].CallID != id || details[0].Output != "output-"+id {
 			t.Fatalf("details for %s = %+v, %v", id, details, err)
+		}
+	}
+}
+
+func TestFullAccessProgressDetailsRemainReadableAndRedactLegacyCredentials(t *testing.T) {
+	t.Setenv("WALLE_DATA_DIR", t.TempDir())
+	db, err := storage.Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	ctx := context.Background()
+	conversations := storage.NewConversationRepo(db)
+	messages := storage.NewMessageRepo(db)
+	runs := storage.NewRunRepo(db, testTaskPolicy())
+	traces := storage.NewTrajectoryRepo(db)
+	conversation := &storage.Conversation{Title: "完全访问详情", WorkspaceMode: storage.WorkspaceBound, WorkspacePath: t.TempDir()}
+	if err := conversations.Create(ctx, conversation); err != nil {
+		t.Fatal(err)
+	}
+	expires := time.Now().Add(time.Minute)
+	record, err := runs.Prepare(ctx, storage.PrepareRunInput{
+		ConversationID: conversation.ID, Content: "检查命令失败", ProgressVersion: storage.ProgressVersionOrdered,
+		FullAccess: &storage.FullAccessAuthorization{
+			ID: "full-access-detail", PreparationDigest: "full-access-detail-digest", SnapshotJSON: `{}`, ExpiresAt: &expires,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner := storage.ProgressOwner{ConversationID: conversation.ID, RunID: record.Run.ID, MessageID: record.AssistantMessage.ID}
+	if _, err := messages.RegisterProgressBatch(ctx, owner, storage.RegisterProgressBatchInput{
+		BatchID: "batch-full",
+		Calls:   []storage.ProgressCallInput{{ID: "stable-full", UpstreamID: "provider-full", Name: "shell_exec"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for index, payload := range []map[string]any{
+		{
+			"internalCallId": "stable-full", "toolCallId": "provider-full", "name": "shell_exec",
+			"input": json.RawMessage(`{"command":"git diff --check","api_key":"legacy-secret"}`),
+		},
+		{
+			"internalCallId": "stable-full", "toolCallId": "provider-full", "name": "shell_exec",
+			"output": "src/main.go:9: trailing whitespace\nexit_code=2",
+			"error":  "Authorization: Bearer legacy-token",
+		},
+	} {
+		encoded, err := json.Marshal(payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		eventType := "tool_call"
+		if index == 1 {
+			eventType = "tool_result"
+		}
+		if err := traces.Append(ctx, &storage.RunEvent{RunID: owner.RunID, Seq: int64(index + 1), Type: eventType, Payload: encoded}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	results := NewRunResultService(runs, nil, nil, messages, traces, nil, nil)
+	details, err := results.GetProgressToolDetails(conversation.ID, owner.RunID, owner.MessageID, "batch-full")
+	if err != nil || len(details) != 1 {
+		t.Fatalf("full-access details = %+v, %v", details, err)
+	}
+	got := details[0]
+	for _, unwanted := range []string{"legacy-secret", "legacy-token"} {
+		if strings.Contains(got.Input+got.Output+got.Error, unwanted) {
+			t.Fatalf("legacy credential %q leaked: %+v", unwanted, got)
+		}
+	}
+	for _, want := range []string{"git diff --check", "src/main.go:9", "exit_code=2", "Bearer [redacted]"} {
+		if !strings.Contains(got.Input+got.Output+got.Error, want) {
+			t.Fatalf("diagnostic context %q missing: %+v", want, got)
 		}
 	}
 }

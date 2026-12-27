@@ -3,6 +3,7 @@ package trajectory
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,7 +14,7 @@ import (
 	"go.uber.org/zap"
 )
 
-func newTestRecorder(t *testing.T, enabled bool) (*Recorder, *storage.TrajectoryRepo, *storage.UsageRepo) {
+func newTestRecorder(t *testing.T) (*Recorder, *storage.TrajectoryRepo, *storage.UsageRepo) {
 	t.Helper()
 	t.Setenv("WALLE_DATA_DIR", t.TempDir())
 	db, err := storage.Open()
@@ -23,7 +24,7 @@ func newTestRecorder(t *testing.T, enabled bool) (*Recorder, *storage.Trajectory
 	t.Cleanup(func() { db.Close() })
 	trajRepo := storage.NewTrajectoryRepo(db)
 	usageRepo := storage.NewUsageRepo(db)
-	return NewRecorder(trajRepo, enabled, zap.NewNop()), trajRepo, usageRepo
+	return NewRecorder(trajRepo, zap.NewNop()), trajRepo, usageRepo
 }
 
 type deltaPayload struct {
@@ -32,7 +33,7 @@ type deltaPayload struct {
 
 // TestRecorderCapturesEvents 验证诊断落盘与业务用量隔离。
 func TestRecorderCapturesEvents(t *testing.T) {
-	rec, trajRepo, usageRepo := newTestRecorder(t, true)
+	rec, trajRepo, usageRepo := newTestRecorder(t)
 	bus := eventbus.New(64)
 	unsub := rec.Start(bus)
 	defer unsub()
@@ -89,7 +90,7 @@ func TestRecorderCapturesEvents(t *testing.T) {
 
 // TestRecorderStopDrainsAcceptedEvents 验证停止后退订并等待已接收事件全部落盘。
 func TestRecorderStopDrainsAcceptedEvents(t *testing.T) {
-	rec, trajRepo, _ := newTestRecorder(t, true)
+	rec, trajRepo, _ := newTestRecorder(t)
 	bus := eventbus.New(64)
 	rec.Start(bus)
 	for seq := int64(1); seq <= 3; seq++ {
@@ -114,28 +115,50 @@ func TestRecorderStopDrainsAcceptedEvents(t *testing.T) {
 	}
 }
 
-func TestFullAccessRecorderOmitsSensitivePayloads(t *testing.T) {
-	rec, trajRepo, usageRepo := newTestRecorder(t, true)
+func TestRecorderCapturesFullAccessDiagnosticsAndRedactsCredentials(t *testing.T) {
+	rec, trajRepo, usageRepo := newTestRecorder(t)
 	bus := eventbus.New(64)
 	rec.Start(bus)
 	bus.Publish("chat:event", events.StreamEvent{
-		RunID: "run-full", Seq: 1, Type: events.EventToolCall, OmitDiagnostics: true,
-		Payload: map[string]any{"input": "private command arguments"},
+		RunID: "run-full", Seq: 1, Type: events.EventToolCall,
+		Payload: map[string]any{
+			"toolCallId": "call-full", "name": "shell_exec", "status": "running",
+			"input": json.RawMessage(`{"command":"git diff --check","api_key":"sk-123456789abcdef"}`),
+		},
 	})
 	bus.Publish("chat:event", events.StreamEvent{
-		RunID: "run-full", Seq: 2, Type: events.EventDelta, OmitDiagnostics: true,
-		Payload: events.DeltaPayload{Text: "private file content"},
+		RunID: "run-full", Seq: 2, Type: events.EventToolResult,
+		Payload: map[string]any{
+			"toolCallId": "call-full", "name": "shell_exec", "status": "done", "durationMs": 12,
+			"output": "src/main.go:12: trailing whitespace\nexit_code=1",
+			"error":  "Authorization: Bearer abcdef123456",
+		},
 	})
 	bus.Publish("chat:event", events.StreamEvent{
-		RunID: "run-full", Seq: 3, Type: events.EventUsage, OmitDiagnostics: true,
+		RunID: "run-full", Seq: 3, Type: events.EventUsage,
 		Payload: events.UsagePayload{InputTokens: 10, OutputTokens: 5, ProviderID: "p", Model: "m"},
 	})
 	if err := rec.Stop(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	list, err := trajRepo.ListByRun(t.Context(), "run-full")
-	if err != nil || len(list) != 1 || list[0].Type != string(events.EventUsage) {
-		t.Fatalf("expected usage metadata only: %+v, %v", list, err)
+	if err != nil || len(list) != 3 {
+		t.Fatalf("expected full-access diagnostics, got %+v, %v", list, err)
+	}
+	var recorded strings.Builder
+	for _, event := range list {
+		recorded.Write(event.Payload)
+	}
+	text := recorded.String()
+	for _, unwanted := range []string{"sk-123456789abcdef", "abcdef123456"} {
+		if strings.Contains(text, unwanted) {
+			t.Fatalf("credential %q leaked: %s", unwanted, text)
+		}
+	}
+	for _, want := range []string{"git diff --check", "src/main.go:12", "trailing whitespace", "exit_code=1", "durationMs", "[redacted]"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("diagnostic context %q missing: %s", want, text)
+		}
 	}
 	input, output, err := usageRepo.SumByRunIDs(t.Context(), []string{"run-full"})
 	if err != nil || input != 0 || output != 0 {
@@ -143,41 +166,34 @@ func TestFullAccessRecorderOmitsSensitivePayloads(t *testing.T) {
 	}
 }
 
-// TestRecorderDisabled 验证关闭开关不落盘。
-func TestRecorderDisabled(t *testing.T) {
-	rec, trajRepo, _ := newTestRecorder(t, false)
+func TestRecorderStillOmitsExplicitlyProtectedPayloads(t *testing.T) {
+	rec, trajRepo, _ := newTestRecorder(t)
 	bus := eventbus.New(64)
-	unsub := rec.Start(bus)
-	defer unsub()
-
+	rec.Start(bus)
 	bus.Publish("chat:event", events.StreamEvent{
-		RunID: "run-x", Seq: 1, Type: events.EventDelta, Payload: events.DeltaPayload{Text: "x"},
+		RunID: "run-protected", Seq: 1, Type: events.EventToolCall, OmitDiagnostics: true,
+		Payload: map[string]any{"input": "protected command arguments"},
 	})
-	time.Sleep(100 * time.Millisecond)
-
-	list, err := trajRepo.ListByRun(context.Background(), "run-x")
-	if err != nil {
+	bus.Publish("chat:event", events.StreamEvent{
+		RunID: "run-protected", Seq: 2, Type: events.EventDelta, OmitDiagnostics: true,
+		Payload: events.DeltaPayload{Text: "protected content"},
+	})
+	bus.Publish("chat:event", events.StreamEvent{
+		RunID: "run-protected", Seq: 3, Type: events.EventUsage, OmitDiagnostics: true,
+		Payload: events.UsagePayload{InputTokens: 10, OutputTokens: 5, ProviderID: "p", Model: "m"},
+	})
+	if err := rec.Stop(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if len(list) != 0 {
-		t.Fatalf("disabled recorder should not persist, got %d", len(list))
-	}
-
-	// 运行期开启后生效
-	rec.SetEnabled(true)
-	bus.Publish("chat:event", events.StreamEvent{
-		RunID: "run-x", Seq: 1, Type: events.EventDelta, Payload: events.DeltaPayload{Text: "x"},
-	})
-	time.Sleep(100 * time.Millisecond)
-	list, _ = trajRepo.ListByRun(context.Background(), "run-x")
-	if len(list) != 1 {
-		t.Fatalf("re-enabled recorder should persist, got %d", len(list))
+	list, err := trajRepo.ListByRun(t.Context(), "run-protected")
+	if err != nil || len(list) != 1 || list[0].Type != string(events.EventUsage) {
+		t.Fatalf("expected usage metadata only: %+v, %v", list, err)
 	}
 }
 
 // TestTrajectoryPurge 验证保留期清理。
 func TestTrajectoryPurge(t *testing.T) {
-	_, trajRepo, _ := newTestRecorder(t, true)
+	_, trajRepo, _ := newTestRecorder(t)
 	ctx := context.Background()
 
 	// 直接插入一条"过去"的事件
@@ -189,7 +205,7 @@ func TestTrajectoryPurge(t *testing.T) {
 	if err := trajRepo.Append(ctx, old); err != nil {
 		t.Fatal(err)
 	}
-	n, err := trajRepo.PurgeOlderThan(ctx, 90)
+	n, err := trajRepo.PurgeOlderThan(ctx, RetentionDays)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -204,7 +220,7 @@ func TestTrajectoryPurge(t *testing.T) {
 
 // TestRecorderOmitsRunFileChanged 验证文件展示事件不进入诊断轨迹。
 func TestRecorderOmitsRunFileChanged(t *testing.T) {
-	rec, trajRepo, _ := newTestRecorder(t, true)
+	rec, trajRepo, _ := newTestRecorder(t)
 	bus := eventbus.New(64)
 	rec.Start(bus)
 	bus.Publish("chat:event", events.StreamEvent{

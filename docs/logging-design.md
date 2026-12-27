@@ -2,7 +2,7 @@
 
 > 2026-12-22 · P0 日志主链路、P1 模块迁移与级别控制已接入。规范见[工程契约](../.rule/engineering-contract.md) §4.3、§5.3、§7、§10。
 
-**定位一次失败**　展开“技术详情”，点击“复制诊断信息”。从“设置 → 日志与诊断 → 打开日志目录”进入系统文件管理器。用完整 `run_id` 搜索 `walle.log` 或解压后的历史归档。先看 `run.failed` 或 `run.persistence_failed`，再看 `observed_at`、`cause_kind`、脱敏后的根因错误文本和调用栈。默认使用本地时间与文本格式。完全访问的终态日志也保留这些脱敏诊断，不记录组件明细、原始工具参数与结果或未脱敏宿主信息。旧版本未写入的日志无法追补。
+**定位一次失败**　展开“技术详情”，点击“复制诊断信息”。从“设置 → 日志与诊断 → 打开日志目录”进入系统文件管理器。用完整 `run_id` 搜索 `walle.log` 或解压后的历史归档。先看 `run.failed` 或 `run.persistence_failed`，再看 `observed_at`、`cause_kind`、脱敏后的根因错误文本和调用栈。默认使用本地时间与文本格式。完全访问的终态日志也保留这些脱敏诊断，不记录组件明细、原始工具参数与结果或未脱敏宿主信息；工具详情改由默认启用的本地诊断轨迹保存。旧版本未写入的日志或轨迹无法追补。
 
 - [日志装配](../internal/app/logging.go)与[文件滚动](../internal/app/log_file.go)归应用实例管理。
 - [Run 诊断](../internal/agent/run_logging.go)记录经敏感信息清理后的根因错误文本、错误链类型、受控原因和接收异常处的调用栈。
@@ -32,10 +32,10 @@
 | 数据 | 用途 | 权威来源与边界 |
 |---|---|---|
 | 业务记录 | 发生了什么，能否继续，花费多少 | `runs`、任务、消息、证据和请求计量由现有 Repo 管理。日志写入结果不参与事务或决策 |
-| 诊断轨迹 | 回看一次执行中已记录的事件 | [Recorder](../internal/trajectory/recorder.go) 订阅 `chat:event`，沿用 `trajectory.enabled`、`OmitDiagnostics` 与现有保留策略 |
+| 诊断轨迹 | 回看一次执行中已记录的事件 | [Recorder](../internal/trajectory/recorder.go) 默认订阅 `chat:event`，只过滤实时指标、临时通知和显式 `OmitDiagnostics` 事件；工具详情仅对明确凭据脱敏，保留 90 天 |
 | 应用日志 | 在哪里失败，如何关联同一执行 | Zap 输出经敏感信息清理的结构化字段。直接在执行边界记录，不转存事件流，不依赖前端订阅 |
 
-关闭轨迹后仍可记录最小运行故障信息。关闭应用文件日志、删除归档、事件丢失均不改变业务查询。完全访问场景按 §4.3 保留脱敏终态诊断，不记录组件明细。
+诊断轨迹缺失或过期后仍可记录最小运行故障信息。关闭应用文件日志、删除归档、事件丢失均不改变业务查询。完全访问场景按 §4.3 保留脱敏终态诊断，不记录组件明细；其工具参数、结果和错误由本地诊断轨迹保存。
 
 ## 2. 技术选择与落点
 
@@ -135,20 +135,20 @@ flowchart LR
 {"schema_version":1,"ts":"2026-12-14T10:39:00.132Z","level":"error","logger":"agent","event":"run.failed","caller":"agent/engine.go:1100","run_id":"r-demo-02","conversation_id":"c-demo","message_id":"m-demo-02","source":"chat","failure_phase":"run_error","failure_code":"internal","stop_reason":"temporary_failure","observed_at":"model.stream.recv","error":"stream read failed: unexpected EOF","error_type":"*fmt.wrapError","cause_kind":"unexpected_eof","elapsed_ms":32018,"stack_kind":"observer","stack":["agent.(*runStream).consume agent/run_stream.go:206","agent.(*Engine).runADK agent/engine.go:1274"]}
 ```
 
-### 4.3 敏感数据与诊断开关
+### 4.3 敏感数据与诊断轨迹
 
-字段在进入 Logger 之前按来源选择。文件与控制台共用同一份经敏感信息清理的字段，DEBUG 不得绕过清理或扩大完全访问的组件与工具明细。
+字段在进入 Logger 之前按来源选择。文件与控制台共用同一份经敏感信息清理的字段，DEBUG 不得绕过清理或扩大完全访问的组件明细。
 
 | 允许 | 排除或替代 |
 |---|---|
 | 固定事件名、代码定义的枚举、布尔值、耗时、受控生成的业务 ID | 用户输入、会话标题、消息、提示词、思考内容、模型响应、附件名与正文 |
 | 已知错误类型、允许的哨兵类别、确定的 HTTP/SQLite 状态码、脱敏后的根因错误文本和错误链 | 未清理的 `err.Error()`、直接使用 `zap.Error(err)` 记录原始错误、`zap.Any` 序列化整个对象、请求头、密钥、URL 和响应体 |
-| 内置模型与工具的受控标识、受控源码位置 | 自定义模型或工具名、外部调用 ID 等自由文本默认省略或用固定类别。工作区、主目录、绝对/相对路径、命令、参数和工具输出均排除；错误文本中包含这些内容时必须先脱敏、截断或替换为固定类别 |
+| 内置模型与工具的受控标识、受控源码位置 | 自定义模型或工具名、外部调用 ID 等自由文本默认省略或用固定类别。工作区、主目录、绝对/相对路径、命令、参数和工具输出均不进入应用日志；错误文本中包含这些内容时必须先脱敏、截断或替换为固定类别 |
 | 普通 Run 的脱敏诊断 | 完全访问终态也保留脱敏根因文本、错误链、观察点、原因类别和调用栈；不记录组件明细、原始参数/结果或未脱敏宿主信息 |
 
-`OmitDiagnostics` 是进程内轨迹标志。文件日志不订阅原始事件，也不借用 DEBUG 扩大完全访问的工具明细。完全访问终态仍输出脱敏根因、错误链、观察点和调用栈，供本机排障；组件回调与工具明细继续保持最小记录。[会话级完全访问设计](full-access-design.md)中的授权回执和撤回证据仍由原路径记录。数据目录占用等错误按工程契约 §5.3 向本机用户显示实际目录，应用日志记录脱敏后的根因文本，但不记录实际目录。
+`OmitDiagnostics` 是进程内轨迹标志，只用于附加根文件内容、临时 UI 通知等显式保护场景；完全访问不再设置该标志。文件日志不订阅原始事件，也不借用 DEBUG 扩大组件明细。完全访问终态仍输出脱敏根因、错误链、观察点和调用栈，供本机排障。[会话级完全访问设计](full-access-design.md)中的授权回执和撤回证据仍由原路径记录。数据目录占用等错误按工程契约 §5.3 向本机用户显示实际目录，应用日志记录脱敏后的根因文本，但不记录实际目录。
 
-已有的 Recorder 会序列化通过筛选的事件载荷。Zap 的字段限制不会自动保护这些数据。先逐一检查 `EventError`、模型重试与工具失败的载荷，在事件生成处提供安全摘要，保留原有事件字段和业务语义。不要将日志字段、堆栈或脱敏错误文本再塞进 `run_events`。
+诊断轨迹与应用日志分离。Recorder 默认在本地保存通过筛选的事件载荷，工具调用可保留参数、结果、退出码、耗时与 stderr；只替换 API Key、Token、Authorization、密码、Cookie、私钥和 URL 凭据，不洗掉普通命令、路径、退出码或错误正文。轨迹保留 90 天，启动时清理过期记录，不上传，也不写入 `walle.log`。Zap 的字段限制不会自动保护轨迹数据，因此 Recorder 必须在序列化前统一脱敏，查询旧记录时再次清理。
 
 ## 5. 文件输出和应用生命周期
 
@@ -163,7 +163,7 @@ flowchart LR
 | 滚动 | 单文件 20 MiB，最多 5 份备份，最长 7 天，gzip。按大小滚动，在轮换或重新打开时清理，未运行时不保证按时删除。容量估算不当作严格磁盘配额 |
 | 运行时切换 | 设置 → 日志与诊断 → 应用日志级别。使用实例级 `zap.AtomicLevel`，仅影响当前进程后续输出，不开放 HTTP 管理端口 |
 
-[设置页](../frontend/src/components/settings/SettingsTrajectory.vue)通过生成的 [TrajectoryService](../internal/services/trajectory_service.go) 绑定读写当前级别。打开设置时读取当前值，后端确认后再切换选项，失败时保持先前级别。应用重启时重新读环境变量，未指定时恢复 DEBUG。界面只调整日志阈值，不能开启已关闭的文件写入，也不影响“运行轨迹记录”开关。
+[设置页](../frontend/src/components/settings/SettingsTrajectory.vue)通过生成的 [TrajectoryService](../internal/services/trajectory_service.go) 绑定读写当前级别。打开设置时读取当前值，后端确认后再切换选项，失败时保持先前级别。应用重启时重新读环境变量，未指定时恢复 DEBUG。界面只调整日志阈值，不能开启已关闭的文件写入；执行详情由应用默认记录，不提供轨迹开关。
 
 Eino 的组件错误在发生时检查当前级别，支持长任务中途启用 DEBUG。完全访问终态保留脱敏诊断，组件明细仍不记录。已过滤的历史事件不会补写。
 
@@ -209,7 +209,7 @@ Eino 的组件错误在发生时检查当前级别，支持长任务中途启用
 
 ### 6.1 打开日志目录
 
-[日志与诊断设置](../frontend/src/components/settings/SettingsTrajectory.vue)保留运行轨迹开关、应用日志级别和“日志文件”三项。点击“打开日志目录”时，前端通过生成的绑定调用 [TrajectoryService.OpenLogDirectory](../internal/services/trajectory_service.go)，无需选择会话。
+[日志与诊断设置](../frontend/src/components/settings/SettingsTrajectory.vue)保留应用日志级别和“日志文件”两项。点击“打开日志目录”时，前端通过生成的绑定调用 [TrajectoryService.OpenLogDirectory](../internal/services/trajectory_service.go)，无需选择会话。
 
 - 应用装配时绑定规范化数据目录下的 `logs` 子目录。服务不接收前端路径或启动参数。只打开已有目录，缺失、被替换为文件或不可访问时提示失败，不自动创建或改变日志配置。
 - 复用[系统文件管理器启动逻辑](../internal/services/file_service_open.go)，按平台打开资源管理器、Finder 或默认文件管理器。操作受应用停机门控约束。

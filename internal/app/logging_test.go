@@ -170,7 +170,7 @@ func TestSessionLogLevelControlsOnlyThisAppAndBothOutputs(t *testing.T) {
 	second := newAppLogs(t.TempDir(), &other)
 	defer second.close()
 	manager := lifecycle.New()
-	service := services.NewTrajectoryService(nil, nil, logs.level, filepath.Join(dir, logDirectory), manager)
+	service := services.NewTrajectoryService(nil, logs.level, filepath.Join(dir, logDirectory), manager)
 	child := logs.logger.Named("agent")
 	child.Debug("test.before")
 	if service.GetLogLevel() != "info" {
