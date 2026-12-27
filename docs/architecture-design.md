@@ -313,7 +313,7 @@ result = files.map(path => ({
 
 各家模型统一收敛到 Eino 的 `model.ToolCallingChatModel` 接口。DeepSeek、GLM、Kimi 等走 OpenAI 兼容协议，内置端点模板，填 Key 即用。
 
-[模型重试](../internal/agent/model_retry.go)对可重试且尚未输出内容的错误最多重试两次。用户取消、执行中断及已有部分输出时跳过。每次重试先写入助手消息片段，再发布 `model_retry`。故障转移另按备用链及该 Run 的模型约束处理，详见 [M6](m6-advanced.md#35-多模型故障转移t6)。
+[模型重试](../internal/agent/model_retry.go)对可重试且尚未输出内容的错误默认最多重试 9 次（含首次共 10 次尝试）。用户取消、执行中断及已有部分输出时跳过。每次重试先写入助手消息片段，再发布 `model_retry`。故障转移另按备用链及该 Run 的模型约束处理，详见 [M6](m6-advanced.md#35-多模型故障转移t6)。
 
 普通 Run 在准备会话历史时按文本估算决定是否压缩。Provider 使用实际请求中的历史、指令、工具定义及结果估算输入。模型窗口取自当次 Provider 配置。固定模型流程继续按自身的端点约束运行。 [历史压缩](m6-advanced.md#37-上下文压缩t8)
 

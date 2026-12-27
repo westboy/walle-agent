@@ -117,7 +117,7 @@ func TestGoalContextSummaryMeteredOnPinnedModel(t *testing.T) {
 
 func TestRunUsageObservesActualFailoverAttemptsWithOneLogicalRequest(t *testing.T) {
 	bus, db := newTestEnv(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	failed := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -168,6 +168,7 @@ func TestRunUsageObservesActualFailoverAttemptsWithOneLogicalRequest(t *testing.
 		Bus: bus, Registry: registry, ConvRepo: conversations, MsgRepo: storage.NewMessageRepo(db),
 		RunRepo: storage.NewRunRepo(db, testTaskPolicy()), UsageRepo: usageRepo, ToolReg: tools.NewRegistry(), Settings: settings,
 	})
+	disableModelRetryBackoff(engine)
 	eventCh, unsubscribe := bus.Subscribe("chat:event")
 	defer unsubscribe()
 	_, assistant, done, err := engine.Run(ctx, conversation.ID, "记一轮请求", MakeModelRef("metered-primary", "primary"), "")
@@ -194,7 +195,8 @@ func TestRunUsageObservesActualFailoverAttemptsWithOneLogicalRequest(t *testing.
 		}
 	}
 	attempts, err := usageRepo.ListConversationRequests(ctx, conversation.ID, 20, 0)
-	if err != nil || len(attempts) != 4 {
+	wantPrimaryAttempts := modelMaxRetries + 1
+	if err != nil || len(attempts) != wantPrimaryAttempts+1 {
 		t.Fatalf("actual requests = %+v, %v", attempts, err)
 	}
 	byModel := make(map[string][]storage.UsageAttempt)
@@ -202,7 +204,7 @@ func TestRunUsageObservesActualFailoverAttemptsWithOneLogicalRequest(t *testing.
 		byModel[attempt.Model] = append(byModel[attempt.Model], attempt)
 	}
 	primaryAttempts, backupAttempts := byModel["primary"], byModel["backup"]
-	if len(primaryAttempts) != 3 || len(backupAttempts) != 1 {
+	if len(primaryAttempts) != wantPrimaryAttempts || len(backupAttempts) != 1 {
 		t.Fatalf("attempts by model = primary:%d backup:%d", len(primaryAttempts), len(backupAttempts))
 	}
 	first, second := primaryAttempts[0], backupAttempts[0]

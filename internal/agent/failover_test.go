@@ -233,6 +233,7 @@ func TestFailoverE2ESwitchAndUsage(t *testing.T) {
 			return backup, nil
 		},
 	})
+	disableModelRetryBackoff(engine)
 
 	conv := &storage.Conversation{Title: "t", ModelID: MakeModelRef("p1", "m1")}
 	if err := convRepo.Create(context.Background(), conv); err != nil {
@@ -283,9 +284,10 @@ func TestFailoverE2ESwitchAndUsage(t *testing.T) {
 finished:
 	<-done
 
-	// 主模型先按请求重试策略尝试两次，仍失败后切换到备用模型完成本轮。
-	if primary.calls() != 3 {
-		t.Fatalf("primary calls = %d, want 3", primary.calls())
+	// 主模型先按请求重试策略尝试 10 次，仍失败后切换到备用模型完成本轮。
+	wantPrimaryCalls := modelMaxRetries + 1
+	if primary.calls() != wantPrimaryCalls {
+		t.Fatalf("primary calls = %d, want %d", primary.calls(), wantPrimaryCalls)
 	}
 	if backup.calls() < 1 {
 		t.Fatalf("backup should have completed the turn, calls = %d", backup.calls())
@@ -318,7 +320,7 @@ func TestFailoverDisabledKeepsPrimary(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	primary := &failoverTestModel{name: "p1::m1", err: errFakeModel429}
+	primary := &failoverTestModel{name: "p1::m1", err: errors.New("HTTP 401 Unauthorized")}
 	backup := &failoverTestModel{name: "p2::m2"}
 	toolReg := tools.NewRegistry()
 	engine := NewEngine(EngineDeps{

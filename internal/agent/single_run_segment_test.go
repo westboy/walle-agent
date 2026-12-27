@@ -316,6 +316,7 @@ func TestDesktopSegmentDoesNotReplayCompletedToolBeforeFailedGeneration(t *testi
 		t.Fatal("segment with a completed tool must not be replayed")
 		return nil
 	}
+	disableModelRetryBackoff(fixture.engine)
 	preset := &Preset{ID: "no-replay", SystemPrompt: "NO_REPLAY", Tools: []string{"file_read"}, PermissionMode: tools.PermAuto}
 	_, _, done, err := fixture.engine.RunWithPresetAndOptions(t.Context(), fixture.conversation.ID, "执行一次读取", "p::m", preset, RunOptions{
 		origin: originDesktop, maxIterations: 5,
@@ -328,8 +329,9 @@ func TestDesktopSegmentDoesNotReplayCompletedToolBeforeFailedGeneration(t *testi
 	if result.Status != storage.StatusError || result.FailureCode != storage.RunFailureProviderServer {
 		t.Fatalf("result = %+v", result)
 	}
-	if modelScript.calls() != 4 || fixture.invocations.Load() != 1 {
-		t.Fatalf("model calls = %d, tool invocations = %d", modelScript.calls(), fixture.invocations.Load())
+	wantCalls := modelMaxRetries + 2
+	if modelScript.calls() != wantCalls || fixture.invocations.Load() != 1 {
+		t.Fatalf("model calls = %d, tool invocations = %d; want %d calls and one tool invocation", modelScript.calls(), fixture.invocations.Load(), wantCalls)
 	}
 }
 

@@ -88,7 +88,7 @@ go run ./cmd/walle update [--check]             # 更新占位命令
 
 ### 3.5 多模型故障转移（T6）
 
-- **重试原模型**。ADK 的 `ModelRetryConfig` 最多重试两次，退避从 250 毫秒开始。仅处理可重试且还没有部分输出的失败。重试记录写入消息片段后发布 `model_retry`，界面由 [ModelRetryNotice](../frontend/src/components/ModelRetryNotice.vue) 提示。
+- **重试原模型**。ADK 的 `ModelRetryConfig` 默认最多重试 9 次（含首次共 10 次尝试），退避从 250 毫秒开始。仅处理可重试且还没有部分输出的失败。重试记录写入消息片段后发布 `model_retry`，界面由 [ModelRetryNotice](../frontend/src/components/ModelRetryNotice.vue) 提示。
 - **切换模型**。`failover.enabled` 默认开启，`failover.chain` 为空或没有可切换目标时不启用转移。转移次数由 `failover.maxRetries` 和可用链决定。按来源固定模型的执行仍受其授权约束。
 - **中断边界**。主动取消、框架中断或已经返回正文、思考和工具调用中任一种时，均不从头重放。转移成功选定备用模型会发布 `model_failover`。该事件与重试提示不同，当前前端未单独渲染模型切换提示。
 - **计量**。同一逻辑请求的实际派发分别保存模型、令牌用量和上下文信息。详见[会话指标](conversation-observability-design.md)。

@@ -19,7 +19,7 @@ import (
 )
 
 const (
-	modelMaxRetries     = 2
+	modelMaxRetries     = 9
 	modelRetryBaseDelay = 250 * time.Millisecond
 	maxModelRetryDelay  = 30 * time.Second
 )
@@ -37,7 +37,7 @@ func (e *Engine) modelRetryConfig(finish context.Context, messageID string, publ
 			if !errors.As(classified, &typed) {
 				return nil
 			}
-			delay, ok := modelRetryDelay(retryCtx.RetryAttempt, retryAfter)
+			delay, ok := e.modelRetryDelay(retryCtx.RetryAttempt, retryAfter)
 			if !ok {
 				return nil
 			}

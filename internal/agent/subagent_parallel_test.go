@@ -79,7 +79,7 @@ func (m *batchScriptModel) Generate(ctx context.Context, in []*schema.Message, o
 	case strings.Contains(text, "子任务A"):
 		return &schema.Message{Role: schema.Assistant, Content: "结果A-ok"}, nil
 	case strings.Contains(text, "子任务B"):
-		return nil, errFakeModel429
+		return nil, errors.New("HTTP 401 Unauthorized")
 	case strings.Contains(text, "子任务C"):
 		return &schema.Message{Role: schema.Assistant, Content: "结果C-ok"}, nil
 	}

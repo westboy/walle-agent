@@ -158,6 +158,7 @@ type Engine struct {
 	configGate           *ConversationConfigGate
 	retrySleep           func(context.Context, time.Duration) error
 	retryJitter          func(time.Duration) time.Duration
+	modelRetryDelay      func(int, time.Duration) (time.Duration, bool)
 
 	mu     sync.Mutex
 	active map[string]string // conversationID → runID（同会话同时只允许一个活跃 Run）
@@ -266,6 +267,7 @@ func NewEngine(d EngineDeps) *Engine {
 		configGate:           configGate,
 		retrySleep:           waitForRetry,
 		retryJitter:          addRetryJitter,
+		modelRetryDelay:      modelRetryDelay,
 		active:               make(map[string]string),
 	}
 }

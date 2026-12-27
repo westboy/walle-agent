@@ -16,7 +16,7 @@ import (
 
 func TestSingleRunSegmentResetsFailoverAndMetersActualEndpoints(t *testing.T) {
 	bus, db := newTestEnv(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	var primaryCalls atomic.Int32
 	primary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -55,23 +55,31 @@ func TestSingleRunSegmentResetsFailoverAndMetersActualEndpoints(t *testing.T) {
 		Bus: bus, Registry: registry, ConvRepo: conversations, MsgRepo: storage.NewMessageRepo(db),
 		RunRepo: storage.NewRunRepo(db, testTaskPolicy()), UsageRepo: usage, ToolReg: tools.NewRegistry(), Settings: settings,
 	})
+	disableModelRetryBackoff(engine)
 	preset := &Preset{ID: "segment-failover", SystemPrompt: "FAILOVER", Tools: []string{}, PermissionMode: tools.PermAuto}
 	controller := &runSegmentController{MaxSegments: 2, ShouldContinue: func(_ context.Context, input segmentDecisionInput) (bool, error) {
 		return input.Segment == 1, nil
 	}}
-	_, assistant, done, err := engine.RunWithPresetAndOptions(ctx, conversation.ID, "分段重试", MakeModelRef("segment-primary", "primary"), preset, RunOptions{segmentController: controller, maxIterations: 5})
+	_, assistant, done, err := engine.RunWithPresetAndOptions(ctx, conversation.ID, "分段重试", MakeModelRef("segment-primary", "primary"), preset, RunOptions{segmentController: controller, maxIterations: 2 * (modelMaxRetries + 2)})
 	if err != nil {
 		t.Fatal(err)
 	}
-	result := waitAutoTaskResult(t, done)
+	var result RunResult
+	select {
+	case result = <-done:
+	case <-time.After(60 * time.Second):
+		t.Fatal("task run did not finish")
+	}
 	if result.Status != storage.StatusDone || result.Err != nil {
 		t.Fatalf("result = %+v", result)
 	}
-	if primaryCalls.Load() != 6 || backupCalls.Load() != 2 {
-		t.Fatalf("physical calls primary=%d backup=%d", primaryCalls.Load(), backupCalls.Load())
+	wantPrimaryCalls := 2 * (modelMaxRetries + 1)
+	wantBackupCalls := 2
+	if int(primaryCalls.Load()) != wantPrimaryCalls || int(backupCalls.Load()) != wantBackupCalls {
+		t.Fatalf("physical calls primary=%d backup=%d; want primary=%d backup=%d", primaryCalls.Load(), backupCalls.Load(), wantPrimaryCalls, wantBackupCalls)
 	}
-	attempts, err := usage.ListConversationRequests(ctx, conversation.ID, 20, 0)
-	if err != nil || len(attempts) != 8 {
+	attempts, err := usage.ListConversationRequests(ctx, conversation.ID, 32, 0)
+	if err != nil || len(attempts) != wantPrimaryCalls+wantBackupCalls {
 		t.Fatalf("usage attempts = %+v, %v", attempts, err)
 	}
 	byModel := make(map[string]int)
@@ -81,7 +89,7 @@ func TestSingleRunSegmentResetsFailoverAndMetersActualEndpoints(t *testing.T) {
 			t.Fatalf("attempt lost Run ownership: %+v", attempt)
 		}
 	}
-	if byModel["primary"] != 6 || byModel["backup"] != 2 {
+	if byModel["primary"] != wantPrimaryCalls || byModel["backup"] != wantBackupCalls {
 		t.Fatalf("usage by model = %v", byModel)
 	}
 }

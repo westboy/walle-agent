@@ -58,6 +58,10 @@ func (m *retryTestModel) callCount() int {
 	return m.calls
 }
 
+func disableModelRetryBackoff(engine *Engine) {
+	engine.modelRetryDelay = func(int, time.Duration) (time.Duration, bool) { return 0, true }
+}
+
 type retryEventPayload struct {
 	ID      string `json:"id"`
 	Attempt int    `json:"attempt"`
@@ -78,6 +82,7 @@ func TestModelRetryRecordsTransientFailuresAndRecovers(t *testing.T) {
 		Bus: bus, ConvRepo: conversations, MsgRepo: messages, ToolReg: tools.NewRegistry(),
 		ModelFactory: func(string, string) (model.ToolCallingChatModel, error) { return chatModel, nil },
 	})
+	disableModelRetryBackoff(engine)
 	changes, unsubscribe := bus.Subscribe("chat:event")
 	defer unsubscribe()
 	_, assistant, done, err := engine.Run(t.Context(), conversation.ID, "测试重试", MakeModelRef("p", "m"), "")
@@ -154,6 +159,51 @@ verify:
 	}
 }
 
+func TestModelRetryStopsAtConfiguredLimit(t *testing.T) {
+	bus, db := newTestEnv(t)
+	conversations := storage.NewConversationRepo(db)
+	conversation := &storage.Conversation{Title: "模型重试上限"}
+	if err := conversations.Create(t.Context(), conversation); err != nil {
+		t.Fatal(err)
+	}
+	chatModel := &retryTestModel{failures: 99, err: errors.New("HTTP 503 Service Unavailable")}
+	engine := NewEngine(EngineDeps{
+		Bus: bus, ConvRepo: conversations, MsgRepo: storage.NewMessageRepo(db), ToolReg: tools.NewRegistry(),
+		ModelFactory: func(string, string) (model.ToolCallingChatModel, error) { return chatModel, nil },
+	})
+	engine.retrySleep = func(context.Context, time.Duration) error { return nil }
+	engine.retryJitter = func(delay time.Duration) time.Duration { return delay }
+	disableModelRetryBackoff(engine)
+	changes, unsubscribe := bus.Subscribe("chat:event")
+	defer unsubscribe()
+	_, _, done, err := engine.Run(t.Context(), conversation.ID, "测试重试上限", MakeModelRef("p", "m"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	retries := 0
+	for {
+		select {
+		case raw := <-changes:
+			event := raw.(events.StreamEvent)
+			switch event.Type {
+			case events.EventType("model_retry"):
+				retries++
+			case events.EventError:
+				result := <-done
+				if result.Status != storage.StatusError {
+					t.Fatalf("run result = %+v", result)
+				}
+				if chatModel.callCount() != 10 || retries != 9 {
+					t.Fatalf("model calls = %d, retries = %d; want 10 calls and 9 retries", chatModel.callCount(), retries)
+				}
+				return
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("run did not fail")
+		}
+	}
+}
+
 func TestModelRetrySkipsNonRetryableFailure(t *testing.T) {
 	bus, db := newTestEnv(t)
 	conversations := storage.NewConversationRepo(db)
@@ -209,7 +259,7 @@ func TestDesktopSegmentRetryReentersAfterRequestRetries(t *testing.T) {
 	if err := conversations.Create(t.Context(), conversation); err != nil {
 		t.Fatal(err)
 	}
-	chatModel := &retryTestModel{failures: 4, err: errors.New("HTTP 503 Service Unavailable")}
+	chatModel := &retryTestModel{failures: modelMaxRetries + 1, err: errors.New("HTTP 503 Service Unavailable")}
 	engine := NewEngine(EngineDeps{
 		Bus: bus, ConvRepo: conversations, MsgRepo: storage.NewMessageRepo(db), RunRepo: storage.NewRunRepo(db, testTaskPolicy()),
 		ToolReg: tools.NewRegistry(), ModelFactory: func(string, string) (model.ToolCallingChatModel, error) { return chatModel, nil },
@@ -220,6 +270,7 @@ func TestDesktopSegmentRetryReentersAfterRequestRetries(t *testing.T) {
 		return nil
 	}
 	engine.retryJitter = func(delay time.Duration) time.Duration { return delay }
+	disableModelRetryBackoff(engine)
 	preset := &Preset{ID: "segment-retry", SystemPrompt: "RETRY", Tools: []string{}, PermissionMode: tools.PermAuto}
 	_, assistant, done, err := engine.RunWithPresetAndOptions(t.Context(), conversation.ID, "重试", "p::m", preset, RunOptions{
 		origin: originDesktop, maxIterations: 5,
@@ -232,8 +283,9 @@ func TestDesktopSegmentRetryReentersAfterRequestRetries(t *testing.T) {
 	if result.Status != storage.StatusDone || result.Err != nil {
 		t.Fatalf("result = %+v", result)
 	}
-	if chatModel.callCount() != 5 || len(delays) != 1 || delays[0] != 2*time.Second {
-		t.Fatalf("calls = %d, delays = %v", chatModel.callCount(), delays)
+	wantCalls := modelMaxRetries + 2
+	if chatModel.callCount() != wantCalls || len(delays) != 1 || delays[0] != 2*time.Second {
+		t.Fatalf("calls = %d, delays = %v; want %d calls and one segment delay", chatModel.callCount(), delays, wantCalls)
 	}
 	runs, err := engine.runRepo.ListByConversation(t.Context(), conversation.ID)
 	if err != nil || len(runs) != 1 || runs[0].ID != assistant.RunID {
@@ -248,14 +300,18 @@ func TestDesktopSegmentRetryBudgetResetsForEachSegment(t *testing.T) {
 	if err := conversations.Create(t.Context(), conversation); err != nil {
 		t.Fatal(err)
 	}
+	attemptsPerGeneration := modelMaxRetries + 1
 	modelScript := &segmentScriptModel{script: func(turn int) (*schema.Message, error) {
-		if turn <= 3 || (turn >= 5 && turn <= 7) {
+		switch {
+		case turn <= attemptsPerGeneration:
 			return nil, errors.New("HTTP 503 Service Unavailable")
-		}
-		if turn == 4 {
+		case turn == attemptsPerGeneration+1:
 			return schema.AssistantMessage("第一阶段完成。", nil), nil
+		case turn <= 2*attemptsPerGeneration+1:
+			return nil, errors.New("HTTP 503 Service Unavailable")
+		default:
+			return schema.AssistantMessage("第二阶段完成。", nil), nil
 		}
-		return schema.AssistantMessage("第二阶段完成。", nil), nil
 	}}
 	engine := NewEngine(EngineDeps{
 		Bus: bus, ConvRepo: conversations, MsgRepo: storage.NewMessageRepo(db), RunRepo: storage.NewRunRepo(db, testTaskPolicy()),
@@ -267,22 +323,29 @@ func TestDesktopSegmentRetryBudgetResetsForEachSegment(t *testing.T) {
 		return nil
 	}
 	engine.retryJitter = func(delay time.Duration) time.Duration { return delay }
+	disableModelRetryBackoff(engine)
 	preset := &Preset{ID: "segment-retry-reset", SystemPrompt: "RETRY", Tools: []string{}, PermissionMode: tools.PermAuto}
 	controller := &runSegmentController{MaxSegments: 2, RetryFirstGeneration: true, ShouldContinue: func(_ context.Context, input segmentDecisionInput) (bool, error) {
 		return input.Segment == 1, nil
 	}}
 	_, assistant, done, err := engine.RunWithPresetAndOptions(t.Context(), conversation.ID, "分段重试", "p::m", preset, RunOptions{
-		origin: originDesktop, maxIterations: 10, segmentController: controller,
+		origin: originDesktop, maxIterations: 2*attemptsPerGeneration + 2, segmentController: controller,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	result := waitAutoTaskResult(t, done)
+	var result RunResult
+	select {
+	case result = <-done:
+	case <-time.After(45 * time.Second):
+		t.Fatal("task run did not finish")
+	}
 	if result.Status != storage.StatusDone || result.Err != nil {
 		t.Fatalf("result = %+v", result)
 	}
-	if modelScript.calls() != 8 || len(delays) != 2 || delays[0] != 2*time.Second || delays[1] != 2*time.Second {
-		t.Fatalf("calls = %d, delays = %v", modelScript.calls(), delays)
+	wantCalls := 2*attemptsPerGeneration + 2
+	if modelScript.calls() != wantCalls || len(delays) != 2 || delays[0] != 2*time.Second || delays[1] != 2*time.Second {
+		t.Fatalf("calls = %d, delays = %v; want %d calls and two segment delays", modelScript.calls(), delays, wantCalls)
 	}
 	runs, err := engine.runRepo.ListByConversation(t.Context(), conversation.ID)
 	if err != nil || len(runs) != 1 || runs[0].ID != assistant.RunID {
@@ -306,6 +369,7 @@ func TestDesktopSegmentDoesNotReenterForRateLimit(t *testing.T) {
 		t.Fatal("429 must not trigger segment backoff")
 		return nil
 	}
+	disableModelRetryBackoff(engine)
 	preset := &Preset{ID: "rate-limit", SystemPrompt: "RATE", Tools: []string{}, PermissionMode: tools.PermAuto}
 	_, _, done, err := engine.RunWithPresetAndOptions(t.Context(), conversation.ID, "限流", "p::m", preset, RunOptions{
 		origin: originDesktop, maxIterations: 5,
@@ -315,8 +379,9 @@ func TestDesktopSegmentDoesNotReenterForRateLimit(t *testing.T) {
 		t.Fatal(err)
 	}
 	result := waitAutoTaskResult(t, done)
-	if result.Status != storage.StatusError || result.FailureCode != storage.RunFailureProviderRateLimit || chatModel.callCount() != 3 {
-		t.Fatalf("result = %+v, calls = %d", result, chatModel.callCount())
+	wantCalls := modelMaxRetries + 1
+	if result.Status != storage.StatusError || result.FailureCode != storage.RunFailureProviderRateLimit || chatModel.callCount() != wantCalls {
+		t.Fatalf("result = %+v, calls = %d; want %d calls", result, chatModel.callCount(), wantCalls)
 	}
 }
 
@@ -376,6 +441,7 @@ func TestModelRetryDisplayPersistenceFailureDoesNotBlockRetry(t *testing.T) {
 		Bus: bus, ConvRepo: conversations, MsgRepo: messages, ToolReg: tools.NewRegistry(),
 		ModelFactory: func(string, string) (model.ToolCallingChatModel, error) { return chatModel, nil },
 	})
+	disableModelRetryBackoff(engine)
 	changes, unsubscribe := bus.Subscribe("chat:event")
 	defer unsubscribe()
 	_, assistant, done, err := engine.Run(t.Context(), conversation.ID, "测试重试展示降级", MakeModelRef("p", "m"), "")
