@@ -276,7 +276,7 @@ import type { PlanConfirmationState } from '@/composables/planPresentation'
 import { toolDisplayName } from '@/composables/toolPresentation'
 import { usePlanStore } from '@/stores/plan'
 import { useProjectStore } from '@/stores/project'
-import { MIN_WORKSPACE_WIDTH, WORKSPACE_RESIZER_WIDTH, resolveWorkspaceWidth, workspaceWidthLimit } from '@/composables/workspacePaneLayout'
+import { MIN_WORKSPACE_WIDTH, WORKSPACE_RESIZER_TRACK_WIDTH, WORKSPACE_RESIZER_WIDTH, resolveWorkspaceWidth, workspaceWidthLimit } from '@/composables/workspacePaneLayout'
 import { useWorkspaceStore } from '@/stores/workspace'
 import { useFilePreview } from '@/composables/useFilePreview'
 import { openWorkspaceFile, openWorkspaceFileReference } from '@/composables/useWorkspaceFile'
@@ -368,7 +368,8 @@ const showChat = computed(() => !maximized.value && (!narrow.value || mobilePane
 const showWorkspace = computed(() => workspaceOpen.value && (!narrow.value || mobilePane.value === 'workspace'))
 const workspaceStyle = computed(() => ({
   '--workspace-width': maximized.value ? '100%' : `${workspaceWidth.value}px`,
-  '--workspace-resizer-width': maximized.value ? '0px' : `${workspaceResizerWidth}px`,
+  '--workspace-resizer-width': `${WORKSPACE_RESIZER_TRACK_WIDTH}px`,
+  '--workspace-resizer-hit-width': `${workspaceResizerWidth}px`,
 }))
 const compareSlots = computed(() => convStore.compareSlots)
 const comparing = computed(() => convStore.comparing)
@@ -947,9 +948,11 @@ onMounted(async () => {
 .workspace-resizer {
   position: relative;
   align-self: stretch;
-  width: var(--workspace-resizer-width);
+  justify-self: center;
+  width: var(--workspace-resizer-hit-width);
   min-width: 0;
   min-height: 0;
+  z-index: 2;
   cursor: col-resize;
   touch-action: none;
   user-select: none;

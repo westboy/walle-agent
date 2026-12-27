@@ -5,6 +5,7 @@ import {
   MIN_AUTO_WORKSPACE_WIDTH,
   MIN_CHAT_WIDTH,
   MIN_WORKSPACE_WIDTH,
+  WORKSPACE_RESIZER_TRACK_WIDTH,
   WORKSPACE_RESIZER_WIDTH,
   defaultWorkspaceWidth,
   normalizeWorkspaceWidthPreference,
@@ -23,8 +24,10 @@ describe('workspace pane width policy', () => {
   })
 
   it('并排上限始终为对话列保留最小阅读宽度', () => {
-    expect(workspaceWidthLimit(1280)).toBe(1280 - MIN_CHAT_WIDTH - WORKSPACE_RESIZER_WIDTH)
-    expect(workspaceWidthLimit(1000)).toBe(588)
+    expect(WORKSPACE_RESIZER_TRACK_WIDTH).toBe(0)
+    expect(WORKSPACE_RESIZER_WIDTH).toBe(12)
+    expect(workspaceWidthLimit(1280)).toBe(1280 - MIN_CHAT_WIDTH - WORKSPACE_RESIZER_TRACK_WIDTH)
+    expect(workspaceWidthLimit(1000)).toBe(600)
     expect(workspaceWidthLimit(100)).toBe(MIN_WORKSPACE_WIDTH)
   })
 
@@ -32,7 +35,7 @@ describe('workspace pane width policy', () => {
     expect(resolveWorkspaceWidth(null, 1280)).toBe(640)
     expect(resolveWorkspaceWidth(undefined, 1600)).toBe(800)
     expect(resolveWorkspaceWidth(720, 1280)).toBe(720)
-    expect(resolveWorkspaceWidth(720, 1000)).toBe(588)
+    expect(resolveWorkspaceWidth(720, 1000)).toBe(600)
     expect(resolveWorkspaceWidth(10, 1280)).toBe(MIN_WORKSPACE_WIDTH)
     expect(resolveWorkspaceWidth(Number.POSITIVE_INFINITY, 1280)).toBe(640)
   })
