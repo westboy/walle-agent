@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"walle-agent/internal/storage"
 	"walle-agent/internal/workspace"
@@ -65,5 +66,37 @@ func TestChatServiceConversationPageIsLightweightAndBounded(t *testing.T) {
 
 	if _, err := service.ListConversationPage(ConversationPageRequest{Scope: storage.ConversationPageDialogues, Limit: storage.MaxConversationPageLimit + 1}); err == nil {
 		t.Fatal("expected oversized page limit to fail")
+	}
+}
+
+func TestChatServiceConversationSummaryIncludesLatestTaskBadge(t *testing.T) {
+	t.Setenv("WALLE_DATA_DIR", t.TempDir())
+	db, err := storage.Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	conversations := storage.NewConversationRepo(db)
+	ctx := context.Background()
+	if err := conversations.Create(ctx, &storage.Conversation{ID: "c-task", Title: "任务", ModelID: "p::m"}); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
+	if _, err := db.SQL.Exec(`INSERT INTO conversation_tasks
+		(id, conversation_id, original_message_id, original_run_id, title, objective, source, source_id, state, revision, created_at, updated_at)
+		VALUES ('task-1', 'c-task', 'message-1', 'run-1', '任务', '任务', 'chat', 'task-1', 'completed', 4, ?, ?)`, now, now); err != nil {
+		t.Fatal(err)
+	}
+	service := NewChatService(nil, conversations, nil, workspace.NewResolver(conversations, t.TempDir()))
+	page, err := service.ListConversationPage(ConversationPageRequest{Scope: storage.ConversationPageDialogues})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Items) != 1 {
+		t.Fatalf("page items = %+v", page.Items)
+	}
+	got := page.Items[0]
+	if got.LatestTaskID != "task-1" || got.LatestTaskStatus != "completed" || got.LatestTaskRevision != 4 {
+		t.Fatalf("summary task badge = %+v", got)
 	}
 }

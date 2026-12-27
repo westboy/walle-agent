@@ -221,3 +221,45 @@ func TestConversationRepoPageRejectsInvalidRequests(t *testing.T) {
 		t.Fatalf("cursor error = %v", err)
 	}
 }
+
+func TestConversationRepoSummaryIncludesLatestTaskState(t *testing.T) {
+	db := newTestDB(t)
+	repo := NewConversationRepo(db)
+	ctx := context.Background()
+	base := time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
+	createConversationPageFixture(t, db, repo, "completed", "已完成", "", false, false, base)
+	createConversationPageFixture(t, db, repo, "running", "运行中", "", false, false, base.Add(time.Minute))
+	createConversationPageFixture(t, db, repo, "empty", "无任务", "", false, false, base.Add(2*time.Minute))
+
+	insertTask := func(id, conversationID, state string, revision int64, updatedAt time.Time) {
+		t.Helper()
+		_, err := db.SQL.Exec(`INSERT INTO conversation_tasks
+			(id, conversation_id, original_message_id, original_run_id, title, objective, source, source_id, state, revision, created_at, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, 'chat', ?, ?, ?, ?, ?)`,
+			id, conversationID, "message-"+id, "run-"+id, id, id, id, state, revision, updatedAt, updatedAt)
+		if err != nil {
+			t.Fatalf("insert task %s: %v", id, err)
+		}
+	}
+	insertTask("task-old", "completed", string(ConversationTaskCompleted), 3, base)
+	insertTask("task-latest", "completed", string(ConversationTaskCompleted), 4, base.Add(time.Minute))
+	insertTask("task-running", "running", string(ConversationTaskRunning), 7, base)
+
+	page, err := repo.ListPage(ctx, ConversationPageFilter{Scope: ConversationPageDialogues, Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	byID := make(map[string]Conversation, len(page.Items))
+	for _, item := range page.Items {
+		byID[item.ID] = item
+	}
+	if got := byID["completed"]; got.LatestTaskID != "task-latest" || got.LatestTaskStatus != string(ConversationTaskCompleted) || got.LatestTaskRevision != 4 {
+		t.Fatalf("completed summary = %+v", got)
+	}
+	if got := byID["running"]; got.LatestTaskID != "task-running" || got.LatestTaskStatus != string(ConversationTaskRunning) || got.LatestTaskRevision != 7 {
+		t.Fatalf("running summary = %+v", got)
+	}
+	if got := byID["empty"]; got.LatestTaskID != "" || got.LatestTaskStatus != "" || got.LatestTaskRevision != 0 {
+		t.Fatalf("empty summary = %+v", got)
+	}
+}

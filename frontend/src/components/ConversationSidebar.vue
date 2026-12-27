@@ -139,6 +139,12 @@
                   <span v-if="convStore.isConversationRunning(row.conversation.id)" class="conv-running" aria-hidden="true" title="运行中">
                     <LoadingDot />
                   </span>
+                  <Icon
+                    v-if="!convStore.isConversationRunning(row.conversation.id) && hasUnacknowledgedCompletion(row.conversation)"
+                    name="check-circle"
+                    class="conv-complete"
+                    title="任务已完成，点击标记为已读"
+                  />
                   <Icon v-if="row.conversation.pinned" name="pin" class="conv-pin" title="已置顶" />
                 </button>
                 <n-dropdown trigger="click" :options="menuOptions(row.conversation)" @select="(key) => onMenu(key, row.conversation)">
@@ -202,6 +208,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useMessage } from 'naive-ui'
 import { useConversationStore } from '@/stores/conversation'
+import { useConversationTasksStore } from '@/stores/conversationTasks'
 import { useConfigStore } from '@/stores/config'
 import { useProjectStore } from '@/stores/project'
 import { useTheme } from '@/composables/useTheme'
@@ -210,6 +217,12 @@ import { useCommandPalette } from '@/composables/useCommandPalette'
 import { useMessageJump } from '@/composables/useMessageJump'
 import { useSidebarSections } from '@/composables/useSidebarSections'
 import { dialogueDisplayTitle, messageDisplayText } from '@/composables/dialogueLabels'
+import {
+  conversationCompletionBadge,
+  isCompletionBadgeAcknowledged,
+  readAcknowledgedCompletions,
+  writeAcknowledgedCompletions,
+} from '@/composables/conversationCompletion'
 import { CONVERSATION_PAGE_SIZE, groupConversationsForNavigation, sidebarConversationItems } from '@/stores/conversationNavigation'
 import { ChatService, type ConversationSummaryDTO, type MessageDTO, type ProjectDTO } from '@/api'
 import Icon from './Icon.vue'
@@ -217,6 +230,7 @@ import LoadingDot from './LoadingDot.vue'
 import LoadingRing from './LoadingRing.vue'
 
 const convStore = useConversationStore()
+const taskStore = useConversationTasksStore()
 const configStore = useConfigStore()
 const projectStore = useProjectStore()
 const message = useMessage()
@@ -247,6 +261,7 @@ const activeId = computed(() => convStore.activeId)
 const activeProjectId = computed(() => conversations.value.find((conv) => conv.id === activeId.value)?.projectId)
 const canCreate = computed(() => configStore.hasProvider())
 const dialogueTitle = dialogueDisplayTitle
+const acknowledgedCompletions = ref(readAcknowledgedCompletions())
 const toggleAllProjectsLabel = computed(() => projectStore.allExpanded ? '收起全部项目' : '展开全部项目')
 
 function toggleAllProjects(): void {
@@ -323,9 +338,28 @@ function projectLabel(project: ProjectDTO): string {
   return label.join('，')
 }
 
+function completionBadgeFor(conversation: ConversationSummaryDTO) {
+  return conversationCompletionBadge(conversation, taskStore.lists[conversation.id])
+}
+
+function hasUnacknowledgedCompletion(conversation: ConversationSummaryDTO): boolean {
+  const badge = completionBadgeFor(conversation)
+  return !!badge && !isCompletionBadgeAcknowledged(badge, acknowledgedCompletions.value[conversation.id])
+}
+
+function acknowledgeCompletion(conversationId: string): void {
+  const conversation = conversations.value.find((entry) => entry.id === conversationId)
+  if (!conversation) return
+  const badge = completionBadgeFor(conversation)
+  if (!badge) return
+  acknowledgedCompletions.value[conversationId] = badge.token
+  writeAcknowledgedCompletions(acknowledgedCompletions.value)
+}
+
 function conversationLabel(conversation: ConversationSummaryDTO): string {
   const label = [dialogueTitle(conversation.title)]
   if (convStore.isConversationRunning(conversation.id)) label.push('运行中')
+  else if (hasUnacknowledgedCompletion(conversation)) label.push('任务已完成')
   if (conversation.pinned) label.push('已置顶')
   return label.join('，')
 }
@@ -439,6 +473,7 @@ async function onNew() {
 }
 
 async function select(id: string): Promise<void> {
+  acknowledgeCompletion(id)
   hidePreview()
   try {
     await convStore.selectConversation(id)
@@ -855,6 +890,7 @@ onBeforeUnmount(() => {
   height: 12px;
 }
 .project-running { color: var(--w-color-primary); margin-inline-start: var(--w-space-1); }
+.conv-complete { color: var(--w-color-success); font-size: var(--w-font-size-sm); flex-shrink: 0; }
 .conv-pin { color: var(--w-color-primary); font-size: var(--w-font-size-sm); flex-shrink: 0; }
 .more { opacity: 0; }
 .project-row .project-action { opacity: 0; pointer-events: none; }

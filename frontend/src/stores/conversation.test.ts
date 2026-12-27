@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, disposePinia, setActivePinia, type Pinia } from 'pinia'
-import { ChatService, FileService, type GitContextDTO, type SendResult, type StreamEvent } from '@/api'
+import { ChatService, FileService, type ConversationDTO, type ConversationSummaryDTO, type GitContextDTO, type SendResult, type StreamEvent } from '@/api'
 import { useConversationStore } from './conversation'
 import { useFullAccessStore } from './fullAccess'
 import { useGitContextStore } from './gitContext'
@@ -18,6 +18,7 @@ vi.mock('@/api', () => ({
     ContinueTask: vi.fn(),
     ContinueLegacyTask: vi.fn(),
     ListMessages: vi.fn(),
+    ListConversationPage: vi.fn(),
     IsGenerating: vi.fn(),
   },
   CompareService: {
@@ -118,6 +119,69 @@ describe('conversation context compression status', () => {
     resolveSend({ userMessageId: 'u', assistantMessageId: 'm', runId: 'r' })
     await sending
     expect(store.contextCompressing.m).toBe(true)
+  })
+
+  it('refreshes sidebar task summaries after debounced task change events', async () => {
+    vi.useFakeTimers()
+    vi.stubGlobal('window', { setTimeout, clearTimeout })
+    const row = {
+      id: 'c', title: '任务', modelRef: 'p::m', projectId: '', workspacePath: '', workspaceMode: 'unbound',
+      effectiveWorkspace: '', presetId: 'standard', pinned: false, updatedAt: '2026-12-05T10:00:00Z',
+      latestTaskId: 'task-1', latestTaskStatus: 'running', latestTaskRevision: 2,
+    } as ConversationSummaryDTO
+    const completed = { ...row, latestTaskStatus: 'completed', latestTaskRevision: 3 }
+    vi.mocked(ChatService.ListConversationPage).mockResolvedValue({ items: [completed], nextCursor: '', hasMore: false })
+    const store = useConversationStore()
+    store.conversations = [row]
+    store.conversationGroups.dialogues = { loaded: true, loading: false, error: '', hasMore: false, cursor: '' }
+    store.startListening()
+
+    emit(event('conversation_task_changed', 1, { taskId: 'task-1', revision: 2 }))
+    emit(event('conversation_task_changed', 2, { taskId: 'task-1', revision: 3 }))
+    expect(ChatService.ListConversationPage).not.toHaveBeenCalled()
+
+    await vi.advanceTimersByTimeAsync(250)
+    expect(ChatService.ListConversationPage).toHaveBeenCalledOnce()
+    expect(store.conversations[0]).toMatchObject({ latestTaskStatus: 'completed', latestTaskRevision: 3 })
+  })
+
+  it('keeps background sidebar refresh failures silent', async () => {
+    vi.useFakeTimers()
+    vi.stubGlobal('window', { setTimeout, clearTimeout })
+    vi.mocked(ChatService.ListConversationPage).mockRejectedValue(new Error('sql: database is locked'))
+    const store = useConversationStore()
+    store.conversations = [{
+      id: 'c', title: '任务', modelRef: 'p::m', projectId: '', workspacePath: '', workspaceMode: 'unbound',
+      effectiveWorkspace: '', presetId: 'standard', pinned: false, updatedAt: '2026-12-05T10:00:00Z',
+      latestTaskId: 'task-1', latestTaskStatus: 'running', latestTaskRevision: 2,
+    } as ConversationSummaryDTO]
+    store.conversationGroups.dialogues = { loaded: true, loading: false, error: '', hasMore: false, cursor: '' }
+    store.startListening()
+
+    emit(event('conversation_task_changed', 1, { taskId: 'task-1', revision: 3 }))
+    await vi.advanceTimersByTimeAsync(250)
+    expect(store.conversationGroups.dialogues.error).toBe('')
+    expect(store.error).toBe('')
+  })
+
+  it('keeps the newest task badge when full conversation details refresh', () => {
+    const store = useConversationStore()
+    const row = {
+      id: 'c', title: '任务', modelRef: 'p::m', projectId: '', workspacePath: '', workspaceMode: 'unbound',
+      effectiveWorkspace: '', presetId: 'standard', pinned: false, updatedAt: '2026-12-05T10:00:00Z',
+      latestTaskId: 'task-1', latestTaskStatus: 'completed', latestTaskRevision: 4,
+    } as ConversationSummaryDTO
+    store.conversations = [row]
+
+    store.upsertConversation({
+      id: 'c', title: '任务', modelRef: 'p::m', projectId: '', workspacePath: '', workspaceMode: 'unbound',
+      effectiveWorkspace: '', presetId: 'standard', pinned: false, updatedAt: row.updatedAt, systemPrompt: '',
+    } as ConversationDTO)
+    expect(store.conversations[0]).toMatchObject({ latestTaskId: 'task-1', latestTaskStatus: 'completed', latestTaskRevision: 4 })
+
+    store.upsertConversation({ ...row, latestTaskRevision: 5 })
+    store.upsertConversation({ ...row, latestTaskStatus: 'running', latestTaskRevision: 4 })
+    expect(store.conversations[0]).toMatchObject({ latestTaskStatus: 'completed', latestTaskRevision: 5 })
   })
 
   it('routes file change events into the message outputs store', () => {

@@ -45,6 +45,9 @@ type (
 		PresetID           string    `json:"presetId"`
 		Pinned             bool      `json:"pinned"`
 		UpdatedAt          time.Time `json:"updatedAt"`
+		LatestTaskID       string    `json:"latestTaskId,omitempty"`
+		LatestTaskStatus   string    `json:"latestTaskStatus,omitempty"`
+		LatestTaskRevision int64     `json:"latestTaskRevision,omitempty"`
 	}
 	// ConversationPageRequest 描述侧栏或搜索的一次游标分页查询。
 	ConversationPageRequest struct {
@@ -188,15 +191,18 @@ func toConversationDTO(ctx context.Context, c *storage.Conversation, resolver *w
 
 func toConversationSummaryDTO(c *storage.Conversation) ConversationSummaryDTO {
 	return ConversationSummaryDTO{
-		ID:            c.ID,
-		Title:         c.Title,
-		ModelRef:      c.ModelID,
-		ProjectID:     c.ProjectID,
-		WorkspacePath: c.WorkspacePath,
-		WorkspaceMode: c.WorkspaceMode,
-		PresetID:      c.PresetID,
-		Pinned:        c.Pinned,
-		UpdatedAt:     c.UpdatedAt,
+		ID:                 c.ID,
+		Title:              c.Title,
+		ModelRef:           c.ModelID,
+		ProjectID:          c.ProjectID,
+		WorkspacePath:      c.WorkspacePath,
+		WorkspaceMode:      c.WorkspaceMode,
+		PresetID:           c.PresetID,
+		Pinned:             c.Pinned,
+		UpdatedAt:          c.UpdatedAt,
+		LatestTaskID:       c.LatestTaskID,
+		LatestTaskStatus:   c.LatestTaskStatus,
+		LatestTaskRevision: c.LatestTaskRevision,
 	}
 }
 

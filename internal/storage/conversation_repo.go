@@ -183,9 +183,13 @@ const conversationSelect = `SELECT id, title, model_id, system_prompt, COALESCE(
 	` + conversationTitleExpression + `
 	FROM conversations c`
 
-const conversationSummarySelect = `SELECT id, c.title, ` + conversationTitleExpression + ` AS derived_title, model_id,
-	COALESCE(project_id, ''), workspace_path, workspace_mode, workspace_identity, preset_id, updated_at, pinned
-	FROM conversations c`
+const conversationSummarySelect = `SELECT c.id, c.title, ` + conversationTitleExpression + ` AS derived_title, c.model_id,
+	COALESCE(c.project_id, ''), c.workspace_path, c.workspace_mode, c.workspace_identity, c.preset_id, c.updated_at, c.pinned,
+	COALESCE(t.id, ''), COALESCE(` + conversationTaskStateExpression + `, ''), COALESCE(t.revision, 0)
+	FROM conversations c
+	LEFT JOIN conversation_tasks t ON t.id = (
+		SELECT id FROM conversation_tasks WHERE conversation_id = c.id ORDER BY updated_at DESC, id ASC LIMIT 1
+	)`
 
 func scanConversation(row interface{ Scan(...any) error }) (*Conversation, error) {
 	var c Conversation
@@ -222,7 +226,8 @@ func scanConversationSummary(row interface{ Scan(...any) error }) (*Conversation
 	var c Conversation
 	var derivedTitle sql.NullString
 	if err := row.Scan(&c.ID, &c.Title, &derivedTitle, &c.ModelID, &c.ProjectID, &c.WorkspacePath,
-		&c.WorkspaceMode, &c.WorkspaceIdentity, &c.PresetID, &c.UpdatedAt, &c.Pinned); err != nil {
+		&c.WorkspaceMode, &c.WorkspaceIdentity, &c.PresetID, &c.UpdatedAt, &c.Pinned,
+		&c.LatestTaskID, &c.LatestTaskStatus, &c.LatestTaskRevision); err != nil {
 		return nil, err
 	}
 	if title := ConversationTitle(derivedTitle.String); title != "" {

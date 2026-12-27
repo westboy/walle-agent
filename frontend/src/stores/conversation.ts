@@ -153,6 +153,7 @@ export const useConversationStore = defineStore('conversation', () => {
   ))
   const conversationGroups = ref<Record<string, ConversationGroupState>>({})
   const pendingConversationGroups = new Map<string, PendingConversationGroup>()
+  const summaryRefreshTimers = new Map<string, number>()
   const recentActivity = new Map<string, string>()
   const messages = ref<Record<string, MessageDTO[]>>({})
   const modelRetries = ref<Record<string, ModelRetryEntry[]>>({})
@@ -307,6 +308,7 @@ export const useConversationStore = defineStore('conversation', () => {
       const payload = ev.payload as { activeRunId?: string; activeMessageId?: string } | undefined
       taskStore.applyChanged(ev)
       const conversationId = ev.conversationId
+      if (conversationId) scheduleConversationSummaryRefresh(conversationId)
       const runId = payload?.activeRunId
       const messageId = payload?.activeMessageId
       if (conversationId && runId) runningTaskConversations.value.add(conversationId)
@@ -614,6 +616,12 @@ export const useConversationStore = defineStore('conversation', () => {
     }
     const existing = conversations.value.find((current) => current.id === row.id)
     const merged = withConversationActivity(existing ? { ...existing, ...row } : row)
+    if (existing) {
+      const taskSummary = (row.latestTaskRevision ?? 0) >= (existing.latestTaskRevision ?? 0) ? row : existing
+      merged.latestTaskId = taskSummary.latestTaskId ?? ''
+      merged.latestTaskStatus = taskSummary.latestTaskStatus ?? ''
+      merged.latestTaskRevision = taskSummary.latestTaskRevision ?? 0
+    }
     const index = conversations.value.findIndex((current) => current.id === row.id)
     if (index < 0) conversations.value.unshift(merged)
     else conversations.value[index] = merged
@@ -649,7 +657,7 @@ export const useConversationStore = defineStore('conversation', () => {
     return conversationGroups.value[key] ??= { loaded: false, loading: false, error: '', hasMore: false, cursor: '' }
   }
 
-  function requestConversationGroup(key: string, cursor = ''): Promise<void> {
+  function requestConversationGroup(key: string, cursor = '', silent = false): Promise<void> {
     const pending = pendingConversationGroups.get(key)
     if (pending) return pending.promise
     const state = conversationGroupState(key)
@@ -660,7 +668,7 @@ export const useConversationStore = defineStore('conversation', () => {
     const changes = new Map<string, ConversationSummaryDTO | null>()
     const operation: PendingConversationGroup = { changes, promise: Promise.resolve() }
     state.loading = true
-    state.error = ''
+    if (!silent) state.error = ''
     operation.promise = ChatService.ListConversationPage(request)
       .then((page) => {
         for (const [id, row] of changes) {
@@ -683,7 +691,7 @@ export const useConversationStore = defineStore('conversation', () => {
         state.loaded = true
       })
       .catch((cause: unknown) => {
-        state.error = cause instanceof Error ? cause.message : String(cause)
+        if (!silent) state.error = cause instanceof Error ? cause.message : String(cause)
       })
       .finally(() => {
         if (pendingConversationGroups.get(key) !== operation) return
@@ -708,8 +716,22 @@ export const useConversationStore = defineStore('conversation', () => {
     return requestConversationGroup(key, state.cursor)
   }
 
-  function refreshConversationGroup(key: string): Promise<void> {
-    return requestConversationGroup(key)
+  function refreshConversationGroup(key: string, silent = false): Promise<void> {
+    return requestConversationGroup(key, '', silent)
+  }
+
+  // 任务事件可能很密集；按分组合并刷新，且后台失败不打扰用户。
+  function scheduleConversationSummaryRefresh(conversationId: string): void {
+    const row = conversations.value.find((entry) => entry.id === conversationId)
+    if (!row) return
+    const key = conversationGroupKey(row)
+    const pending = summaryRefreshTimers.get(key)
+    if (pending !== undefined) window.clearTimeout(pending)
+    const timer = window.setTimeout(() => {
+      summaryRefreshTimers.delete(key)
+      void refreshConversationGroup(key, true)
+    }, 250)
+    summaryRefreshTimers.set(key, timer)
   }
 
   async function ensureConversationLoaded(id: string, refresh = false, includeInNavigation = true): Promise<ConversationDTO | undefined> {

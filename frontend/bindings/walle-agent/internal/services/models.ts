@@ -721,6 +721,9 @@ export class ConversationSummaryDTO {
     "presetId": string;
     "pinned": boolean;
     "updatedAt": string;
+    "latestTaskId"?: string;
+    "latestTaskStatus"?: string;
+    "latestTaskRevision"?: number;
 
     /** Creates a new ConversationSummaryDTO instance. */
     constructor($$source: Partial<ConversationSummaryDTO> = {}) {

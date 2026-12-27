@@ -73,6 +73,7 @@ const PATHS: Record<string, (IconPath | IconCircle)[]> = {
   play: ['M6 4l14 8-14 8z'],
   pause: ['M6 4h4v16H6z', 'M14 4h4v16h-4z'],
   check: ['M20 6L9 17l-5-5'],
+  'check-circle': [{ circle: [12, 12, 9] }, 'M8 12l3 3 5-6'],
   alert: ['M12 3l10 18H2z', 'M12 10v5', 'M12 18.5v.5'],
   info: [{ circle: [12, 12, 9] }, 'M12 11v5', 'M12 8h.01'],
   server: ['M3 4h18v6H3z', 'M3 14h18v6H3z', 'M7 7h.01', 'M7 17h.01'],

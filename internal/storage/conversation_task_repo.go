@@ -116,13 +116,8 @@ func NewConversationTaskRepo(db *DB, policies ...TaskPolicy) *ConversationTaskRe
 	return &ConversationTaskRepo{db: db.SQL, taskPolicy: selectTaskPolicy(policies)}
 }
 
-const conversationTaskColumns = `t.id, t.conversation_id, COALESCE(t.project_id,''), t.workspace_path,
-	t.workspace_mode, t.workspace_identity, t.original_message_id, t.original_run_id,
-	COALESCE((SELECT GROUP_CONCAT(content,'') FROM (SELECT content FROM message_parts
-		WHERE message_id = t.original_message_id AND type = 'text' ORDER BY seq)),''),
-	t.title, t.objective, t.completion_criteria, t.source, t.source_id,
-	COALESCE(t.active_run_id,''), t.latest_run_id, t.checkpoint_id,
-	CASE WHEN t.state IN ('needs_review','completed','ended') OR t.active_run_id IS NOT NULL THEN t.state
+// conversationTaskStateExpression 让会话摘要与任务查询共享同一状态投影，避免 Plan/Goal 显示漂移。
+const conversationTaskStateExpression = `CASE WHEN t.state IN ('needs_review','completed','ended') OR t.active_run_id IS NOT NULL THEN t.state
 	WHEN t.source = 'plan' THEN COALESCE((SELECT CASE p.status
 		WHEN 'awaiting' THEN 'awaiting_plan' WHEN 'needs_update' THEN 'ready' WHEN 'interrupted' THEN 'ready'
 		WHEN 'done' THEN 'completed' WHEN 'cancelled' THEN 'ended' ELSE t.state END
@@ -132,7 +127,15 @@ const conversationTaskColumns = `t.id, t.conversation_id, COALESCE(t.project_id,
 		WHEN 'awaiting_review' THEN 'awaiting_acceptance' WHEN 'completed' THEN 'completed'
 		WHEN 'cancelled' THEN 'ended' WHEN 'failed' THEN 'ended' ELSE t.state END
 		FROM goals g WHERE g.id = t.source_id AND g.conversation_id = t.conversation_id),t.state)
-	ELSE t.state END, t.stop_reason,
+	ELSE t.state END`
+
+const conversationTaskColumns = `t.id, t.conversation_id, COALESCE(t.project_id,''), t.workspace_path,
+	t.workspace_mode, t.workspace_identity, t.original_message_id, t.original_run_id,
+	COALESCE((SELECT GROUP_CONCAT(content,'') FROM (SELECT content FROM message_parts
+		WHERE message_id = t.original_message_id AND type = 'text' ORDER BY seq)),''),
+	t.title, t.objective, t.completion_criteria, t.source, t.source_id,
+	COALESCE(t.active_run_id,''), t.latest_run_id, t.checkpoint_id,
+	` + conversationTaskStateExpression + `, t.stop_reason,
 	t.revision, t.max_turns, t.max_duration_ms, t.created_at, t.updated_at`
 
 type taskQueryer interface {

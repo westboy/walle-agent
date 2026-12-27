@@ -52,6 +52,16 @@ describe('会话列表展示与运行状态', () => {
     expect(loadingRingSource).toContain('animation: none;')
   })
 
+  it('已完成且未确认的会话显示绿色对勾，点击会话只清除提示', () => {
+    expect(sidebarSource).toContain('hasUnacknowledgedCompletion(row.conversation)')
+    expect(sidebarSource).toContain('name="check-circle"')
+    expect(sidebarSource).toContain('class="conv-complete"')
+    expect(sidebarSource).toContain('color: var(--w-color-success)')
+    expect(sidebarSource).toContain('acknowledgeCompletion(id)')
+    expect(sidebarSource).toContain('conversationCompletionBadge(conversation, taskStore.lists[conversation.id])')
+    expect(sidebarSource).toContain("label.push('任务已完成')")
+  })
+
   it('每个分组使用固定条数与加载更多入口', () => {
     expect(sidebarSource).toContain('sidebarConversationItems(items, activeId.value, items.length)')
     expect(sidebarSource).toContain("kind: 'load-more-conversations'")
