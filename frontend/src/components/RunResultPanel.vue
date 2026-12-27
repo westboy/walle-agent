@@ -34,7 +34,7 @@
       <section v-if="detail.fullAccess" class="run-section">
         <h3>完全访问权限</h3>
         <dl class="access-evidence">
-          <div><dt>状态</dt><dd>{{ accessStateLabel(detail.fullAccess.state) }}<template v-if="detail.fullAccess.reason"> · {{ accessReasonLabel(detail.fullAccess.reason) }}</template></dd></div>
+          <div><dt>状态</dt><dd>{{ accessStateLabel(detail.fullAccess.state, detail.fullAccess.reason) }}<template v-if="detail.fullAccess.reason"> · {{ accessReasonLabel(detail.fullAccess.reason) }}</template></dd></div>
           <div><dt>结果</dt><dd>{{ accessOutcomeLabel(detail.fullAccess.outcome) }}</dd></div>
           <div><dt>授权时间</dt><dd>{{ accessTime(detail.fullAccess.confirmedAt) }}</dd></div>
           <template v-if="detail.fullAccess.expiresAt">
@@ -141,6 +141,7 @@ let requestId = 0
 const stopReason = computed(() => {
   const current = detail.value
   if (!current) return ''
+  if (current.fullAccess?.reason === 'scope_changed') return '授权范围变化，本轮已由系统停止。'
   return fullAccessStopReason(current.stopReason) ||
     taskFailureDescription(current.failureCode ?? '') ||
     (current.stopReason ? taskStopReasonLabel(current.stopReason) : '')
@@ -245,7 +246,8 @@ function openFile(path: string): void { workspaceStore.openPrimaryFile(path) }
 function openArtifact(artifactId: string, version: number, title: string, type: string): void {
   workspaceStore.openArtifact(artifactId, version, title, type)
 }
-function accessStateLabel(state: string): string {
+function accessStateLabel(state: string, reason = ''): string {
+  if (state === 'revoked' && reason === 'scope_changed') return '已失效'
   switch (state) {
     case 'active': return '授权有效'
     case 'revoked': return '已收回'
@@ -266,7 +268,7 @@ function accessReasonLabel(reason: string): string {
   switch (reason) {
     case 'user_revoked': return '用户撤回'
     case 'deadline': return '授权到期'
-    case 'scope_changed': return '授权范围发生变化'
+    case 'scope_changed': return '授权范围变化，系统自动停止'
     case 'project_closed': return '项目已关闭'
     case 'shutdown': return '应用退出'
     case 'cancelled': return '运行取消'

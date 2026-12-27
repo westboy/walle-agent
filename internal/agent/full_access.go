@@ -18,9 +18,10 @@ import (
 	"walle-agent/internal/provider"
 	"walle-agent/internal/storage"
 	"walle-agent/internal/tools"
+	workspacepkg "walle-agent/internal/workspace"
 )
 
-var errFullAccessChanged = errors.New("完全访问的对话或工具范围已变化，请重新确认")
+var errFullAccessChanged = tools.ErrFullAccessScopeChanged
 
 var (
 	// ErrFullAccessExpired 表示本轮授权的已签发期限到达。
@@ -189,20 +190,22 @@ func (e *Engine) fullAccessInstructionDigest(ctx context.Context, preset *Preset
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-// stableInstructionForDigest 排除仅用于观察的新鲜度与日期，避免授权复核因时间推进误判指令变化。
+// stableInstructionForDigest 只绑定授权范围内的稳定指令。
+// 运行环境与自动项目简报是观察性信息，会随日期、宿主能力缓存、Git 工作树和地图新鲜度变化；
+// 它们不能改变已确认的目录、模型或工具边界，因此不得参与授权摘要。
 func stableInstructionForDigest(instruction string) string {
 	lines := strings.Split(instruction, "\n")
 	filtered := make([]string, 0, len(lines))
-	section := ""
+	observationalSection := false
 	for _, line := range lines {
 		trimmed := strings.TrimSpace(line)
 		if strings.HasPrefix(trimmed, "## ") {
-			section = trimmed
+			observationalSection = trimmed == "## 运行环境" || trimmed == "## 项目执行上下文（自动检测）"
+			if observationalSection {
+				continue
+			}
 		}
-		if section == "## 运行环境" && strings.HasPrefix(trimmed, "当前日期：") {
-			continue
-		}
-		if section == "## 项目执行上下文（自动检测）" && strings.HasPrefix(trimmed, "freshness:") {
+		if observationalSection {
 			continue
 		}
 		filtered = append(filtered, line)
@@ -211,23 +214,39 @@ func stableInstructionForDigest(instruction string) string {
 }
 
 // ValidateFullAccess rechecks the original directory identity, model revision and current tool ceiling.
+// 只有已确认的边界变化返回 ErrFullAccessScopeChanged；暂时无法核验的错误原样返回，供调用方非致命处理。
 func (e *Engine) ValidateFullAccess(ctx context.Context, scope *FullAccessScope) error {
 	resolved, err := e.resolver.Resolve(ctx, scope.ConversationID)
-	if err != nil || resolved.Mode != storage.WorkspaceBound || resolved.ProjectID != scope.ProjectID || resolved.Path != scope.Workspace {
+	if err != nil {
+		if errors.Is(err, workspacepkg.ErrWorkspaceIdentityInvalid) || errors.Is(err, workspacepkg.ErrWorkspaceUnbound) || errors.Is(err, workspacepkg.ErrInvalidWorkspaceMode) {
+			return fullAccessScopeChanged(err)
+		}
+		return fmt.Errorf("复核完全访问工作区失败: %w", err)
+	}
+	if resolved.Mode != storage.WorkspaceBound || resolved.ProjectID != scope.ProjectID || resolved.Path != scope.Workspace {
 		return errFullAccessChanged
 	}
 	root, err := os.Stat(scope.Workspace)
-	if err != nil || !os.SameFile(scope.root, root) {
+	if err != nil {
+		return fmt.Errorf("复核完全访问目录状态失败: %w", err)
+	}
+	if !os.SameFile(scope.root, root) {
 		return errFullAccessChanged
 	}
 	conv, err := e.convRepo.Get(ctx, scope.ConversationID)
-	if err != nil || conv.Archived || conv.CompareGroupID != "" || conv.SystemPrompt != scope.conversationPrompt ||
+	if err != nil {
+		if errors.Is(err, storage.ErrNotFound) {
+			return fullAccessScopeChanged(err)
+		}
+		return fmt.Errorf("复核完全访问对话失败: %w", err)
+	}
+	if conv.Archived || conv.CompareGroupID != "" || conv.SystemPrompt != scope.conversationPrompt ||
 		(scope.usesConversationModel && conv.ModelID != scope.ModelRef) {
 		return errFullAccessChanged
 	}
 	preset, err := e.ResolvePreset(ctx, scope.requestedPreset, conv.PresetID)
 	if err != nil {
-		return errFullAccessChanged
+		return fullAccessScopeChanged(err)
 	}
 	current, _ := json.Marshal(preset)
 	confirmed, _ := json.Marshal(scope.preset)
@@ -236,14 +255,14 @@ func (e *Engine) ValidateFullAccess(ctx context.Context, scope *FullAccessScope)
 	}
 	_, ceiling, err := e.fullAccessTools(preset)
 	if err != nil {
-		return err
+		return fullAccessScopeChanged(err)
 	}
 	if !maps.Equal(ceiling, scope.toolCeilings) {
 		return errFullAccessChanged
 	}
 	taskNames, taskCeilings, err := e.fullAccessTaskTools(preset)
 	if err != nil {
-		return errFullAccessChanged
+		return fullAccessScopeChanged(err)
 	}
 	if !maps.Equal(taskCeilings, scope.taskToolCeilings) || !slices.Equal(taskNames, scope.taskToolNames) {
 		return errFullAccessChanged
@@ -251,7 +270,20 @@ func (e *Engine) ValidateFullAccess(ctx context.Context, scope *FullAccessScope)
 	if e.fullAccessInstructionDigest(ctx, preset, scope.Workspace, scope.ToolNames) != scope.instructionDigest {
 		return errFullAccessChanged
 	}
-	return e.registry.ValidateFullAccessModel(ctx, scope.endpoint)
+	if err := e.registry.ValidateFullAccessModel(ctx, scope.endpoint); err != nil {
+		if errors.Is(err, provider.ErrFullAccessEndpointChanged) {
+			return fullAccessScopeChanged(err)
+		}
+		return fmt.Errorf("复核完全访问模型配置失败: %w", err)
+	}
+	return nil
+}
+
+func fullAccessScopeChanged(cause error) error {
+	if cause == nil {
+		return errFullAccessChanged
+	}
+	return withSecondaryDiagnostic(errFullAccessChanged, cause)
 }
 
 type fullAccessExecution struct {

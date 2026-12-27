@@ -209,6 +209,72 @@ func TestFullAccessSessionGrantBindsAuthorityAndRevalidates(t *testing.T) {
 	}
 }
 
+func TestFullAccessTransientValidationFailureDoesNotRevoke(t *testing.T) {
+	_, rc, guard, _ := fullAccessTestGuard(t, "file_read", func(context.Context, struct{}) (string, error) { return "ok", nil })
+	validations := 0
+	rc.ValidateWorkspace = func(context.Context) error {
+		validations++
+		if validations == 1 {
+			return errors.New("temporary validation failure")
+		}
+		return nil
+	}
+	ctx := WithRunContext(context.Background(), rc)
+	if out, err := guard.InvokableRun(ctx, `{}`); err != nil || !strings.Contains(out, "temporary validation failure") {
+		t.Fatalf("transient validation result = %q, %v", out, err)
+	}
+	if out, err := guard.InvokableRun(ctx, `{}`); err != nil || out != "ok" {
+		t.Fatalf("grant after transient validation = %q, %v", out, err)
+	}
+}
+
+func TestFullAccessScopeChangedValidationRevokes(t *testing.T) {
+	_, rc, guard, _ := fullAccessTestGuard(t, "file_read", func(context.Context, struct{}) (string, error) { return "ok", nil })
+	validations := 0
+	rc.ValidateWorkspace = func(context.Context) error {
+		validations++
+		if validations == 1 {
+			return ErrFullAccessScopeChanged
+		}
+		return nil
+	}
+	ctx := WithRunContext(context.Background(), rc)
+	if out, err := guard.InvokableRun(ctx, `{}`); err != nil || !strings.Contains(out, ErrFullAccessScopeChanged.Error()) {
+		t.Fatalf("scope change result = %q, %v", out, err)
+	}
+	if out, err := guard.InvokableRun(ctx, `{}`); err != nil || !strings.Contains(out, "已撤回") {
+		t.Fatalf("entry after scope change = %q, %v", out, err)
+	}
+}
+
+func TestFullAccessInvocationTransientValidationDoesNotRevoke(t *testing.T) {
+	registry, rc, guard, _ := fullAccessTestGuard(t, "file_read", func(ctx context.Context, _ struct{}) (string, error) {
+		ok, err := FullAccessInvocation(ctx, "file_read")
+		if err != nil || !ok {
+			return "", err
+		}
+		return "ok", nil
+	})
+	validations := 0
+	rc.FullAccess.spec.Validate = func(context.Context) error {
+		validations++
+		if validations == 2 {
+			return errors.New("temporary live validation failure")
+		}
+		return nil
+	}
+	ctx := WithRunContext(context.Background(), rc)
+	if out, err := guard.InvokableRun(ctx, `{}`); err != nil || !strings.Contains(out, "temporary live validation failure") {
+		t.Fatalf("live transient validation result = %q, %v", out, err)
+	}
+	if out, err := guard.InvokableRun(ctx, `{}`); err != nil || out != "ok" {
+		t.Fatalf("grant after live transient validation = %q, %v", out, err)
+	}
+	if err := registry.ValidateEntry(guard.Entry); err != nil {
+		t.Fatalf("registry changed during transient validation: %v", err)
+	}
+}
+
 func TestFullAccessRestrictedTaskToolUsesSessionValidator(t *testing.T) {
 	host, err := utils.InferTool("file_read", "host", func(context.Context, struct{}) (string, error) { return "host", nil })
 	if err != nil {

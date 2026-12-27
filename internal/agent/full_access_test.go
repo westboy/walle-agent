@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/cloudwego/eino/components/tool/utils"
+	"walle-agent/internal/hostprobe"
 	"walle-agent/internal/skills"
 	"walle-agent/internal/tools"
 )
@@ -81,10 +82,29 @@ func TestFullAccessInstructionDigestFiltersSkillsByScopeToolNames(t *testing.T) 
 	}
 }
 
-func TestStableInstructionForDigestIgnoresObservationalTimestamp(t *testing.T) {
-	first := stableInstructionForDigest("base\n## 运行环境\n当前日期：2026-12-26\n## 项目执行上下文（自动检测）\nfreshness: 2026-12-26T08:00:00+08:00\nrules")
-	second := stableInstructionForDigest("base\n## 运行环境\n当前日期：2026-12-27\n## 项目执行上下文（自动检测）\nfreshness: 2026-12-26T09:00:00+08:00\nrules")
-	want := "base\n## 运行环境\n## 项目执行上下文（自动检测）\nrules"
+func TestFullAccessInstructionDigestIgnoresHostCapabilityRefresh(t *testing.T) {
+	available := true
+	engine := NewEngine(EngineDeps{HostCapabilities: func() hostprobe.Snapshot {
+		status := hostprobe.StatusUnavailable
+		if available {
+			status = hostprobe.StatusAvailable
+		}
+		return hostprobe.Snapshot{Entries: []hostprobe.Entry{{Name: "git", Status: status}}}
+	}})
+	preset := &Preset{ID: "test", SystemPrompt: "base"}
+	workspace := t.TempDir()
+	first := engine.fullAccessInstructionDigest(context.Background(), preset, workspace, nil)
+	available = false
+	second := engine.fullAccessInstructionDigest(context.Background(), preset, workspace, nil)
+	if first != second {
+		t.Fatal("host capability refresh changed the full-access instruction digest")
+	}
+}
+
+func TestStableInstructionForDigestIgnoresObservationalContext(t *testing.T) {
+	first := stableInstructionForDigest("base\n## 运行环境\n当前日期：2026-12-26\nhost: git✓\n## 项目执行上下文（自动检测）\nfreshness: 2026-12-26T08:00:00+08:00\ngit: main@abc (dirty: 1)\n## 可用技能\n- file_read：读取文件")
+	second := stableInstructionForDigest("base\n## 运行环境\n当前日期：2026-12-27\nhost: git!\n## 项目执行上下文（自动检测）\nfreshness: 2026-12-27T09:00:00+08:00\ngit: main@def (dirty: 511)\n## 可用技能\n- file_read：读取文件")
+	want := "base\n## 可用技能\n- file_read：读取文件"
 	if first != second || first != want {
 		t.Fatalf("stable instruction = %q, second = %q", first, second)
 	}

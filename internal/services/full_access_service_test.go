@@ -668,7 +668,7 @@ func TestFullAccessSessionRevokeCancelsActiveRun(t *testing.T) {
 	}
 	waitFullAccessEvent(t, channel, first.RunID, "ended")
 	stored, err := f.runs.GetFullAccessSession(context.Background(), f.input.ConversationID, sessions[0].ID)
-	if err != nil || stored.State != "revoked" || stored.FinishedAt == nil {
+	if err != nil || stored.State != "revoked" || stored.FinishedAt == nil || stored.Reason != "user_revoked" {
 		t.Fatalf("revoked session receipt = %+v, %v", stored, err)
 	}
 }
@@ -714,6 +714,38 @@ func TestFullAccessSessionRejectsIdleInstructionDriftBeforeDispatch(t *testing.T
 	}
 	if requests.Load() != 1 {
 		t.Fatalf("idle drift allowed another model request: %d", requests.Load())
+	}
+}
+
+func TestFullAccessSessionRecheckRecordsSystemScopeChange(t *testing.T) {
+	f := newFullAccessFixture(t, func(w http.ResponseWriter, _ *http.Request) { sendMockFullAccessReply(w, nil) })
+	if err := EnableDesktopFullAccess(f.chat, func(context.Context, FullAccessPreviewDTO, string) bool { return true }); err != nil {
+		t.Fatal(err)
+	}
+	if err := EnableDesktopFullAccessSessions(f.chat); err != nil {
+		t.Fatal(err)
+	}
+	channel, unsubscribe := f.bus.Subscribe("chat:event")
+	defer unsubscribe()
+	first, err := f.chat.ConfirmFullAccess(prepareFullAccess(t, f).ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFullAccessEvent(t, channel, first.RunID, "ended")
+	sessions, err := f.chat.ListFullAccessSessions(f.input.ConversationID)
+	if err != nil || len(sessions) != 1 {
+		t.Fatalf("sessions = %+v, %v", sessions, err)
+	}
+	if err := os.WriteFile(filepath.Join(f.workspace, "AGENTS.md"), []byte("changed trusted instructions"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f.chat.RecheckFullAccessSessions()
+	stored, err := f.runs.GetFullAccessSession(context.Background(), f.input.ConversationID, sessions[0].ID)
+	if err != nil || stored.State != "revoked" || stored.Reason != "scope_changed" {
+		t.Fatalf("system scope change receipt = %+v, %v", stored, err)
+	}
+	if sessions, err := f.chat.ListFullAccessSessions(f.input.ConversationID); err != nil || len(sessions) != 0 {
+		t.Fatalf("sessions after system scope change = %+v, %v", sessions, err)
 	}
 }
 

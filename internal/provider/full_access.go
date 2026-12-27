@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
@@ -18,7 +19,8 @@ import (
 	"github.com/cloudwego/eino/components/model"
 )
 
-var errFullAccessEndpointChanged = errors.New("完全访问的模型端点或配置状态已变化")
+// ErrFullAccessEndpointChanged 表示已确认的模型端点、配置或凭据修订发生变化。
+var ErrFullAccessEndpointChanged = errors.New("完全访问的模型端点或配置状态已变化")
 
 // FullAccessModelSnapshot pins the configured endpoint, reasoning settings and credential revision.
 // Credentials and the full endpoint stay in memory.
@@ -38,8 +40,11 @@ func (r *Registry) SnapshotFullAccessModel(ctx context.Context, providerID, mode
 	cached := r.models[providerID]
 	r.mu.RUnlock()
 	p, err := r.repo.Get(ctx, providerID)
-	if err != nil || cached == nil || !p.Enabled || !sameFullAccessProvider(p, cached) {
-		return nil, errFullAccessEndpointChanged
+	if err != nil {
+		return nil, fmt.Errorf("读取完全访问模型配置失败: %w", err)
+	}
+	if cached == nil || !p.Enabled || !sameFullAccessProvider(p, cached) {
+		return nil, ErrFullAccessEndpointChanged
 	}
 	u, err := url.Parse(p.BaseURL)
 	if err != nil || u == nil || (u.Scheme != "https" && u.Scheme != "http") || u.Hostname() == "" ||
@@ -73,21 +78,30 @@ func (r *Registry) SnapshotFullAccessModel(ctx context.Context, providerID, mode
 // ValidateFullAccessModel checks both durable provider configuration and the active credential.
 func (r *Registry) ValidateFullAccessModel(ctx context.Context, snapshot *FullAccessModelSnapshot) error {
 	if snapshot == nil {
-		return errFullAccessEndpointChanged
+		return ErrFullAccessEndpointChanged
 	}
 	r.mu.RLock()
 	stable := r.revision == snapshot.registryRevision
 	r.mu.RUnlock()
 	if !stable {
-		return errFullAccessEndpointChanged
+		return ErrFullAccessEndpointChanged
 	}
 	p, err := r.repo.Get(ctx, snapshot.provider.ID)
-	if err != nil || !sameFullAccessProvider(p, &snapshot.provider) {
-		return errFullAccessEndpointChanged
+	if err != nil {
+		if errors.Is(err, storage.ErrNotFound) {
+			return ErrFullAccessEndpointChanged
+		}
+		return fmt.Errorf("读取完全访问模型配置失败: %w", err)
+	}
+	if !sameFullAccessProvider(p, &snapshot.provider) {
+		return ErrFullAccessEndpointChanged
 	}
 	key, err := secret.GetProviderKey(snapshot.provider.ID)
-	if err != nil || sha256.Sum256([]byte(key)) != snapshot.keyDigest {
-		return errFullAccessEndpointChanged
+	if err != nil {
+		return fmt.Errorf("读取完全访问模型凭据失败: %w", err)
+	}
+	if sha256.Sum256([]byte(key)) != snapshot.keyDigest {
+		return ErrFullAccessEndpointChanged
 	}
 	return nil
 }
@@ -114,8 +128,11 @@ func (r *Registry) OpenFullAccessModel(ctx context.Context, snapshot *FullAccess
 		return nil, err
 	}
 	key, err := secret.GetProviderKey(snapshot.provider.ID)
-	if err != nil || sha256.Sum256([]byte(key)) != snapshot.keyDigest {
-		return nil, errFullAccessEndpointChanged
+	if err != nil {
+		return nil, fmt.Errorf("读取完全访问模型凭据失败: %w", err)
+	}
+	if sha256.Sum256([]byte(key)) != snapshot.keyDigest {
+		return nil, ErrFullAccessEndpointChanged
 	}
 	meta, err := modelMetadata(&snapshot.provider, snapshot.modelID)
 	if err != nil {
@@ -162,7 +179,7 @@ func (t fullAccessTransport) check(req *http.Request) error {
 		return err
 	}
 	if req.URL.Scheme+"://"+req.URL.Host != t.origin || req.URL.User != nil || req.URL.RawQuery != "" {
-		return errFullAccessEndpointChanged
+		return ErrFullAccessEndpointChanged
 	}
 	return nil
 }

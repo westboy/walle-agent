@@ -217,7 +217,7 @@ export function taskStopReasonLabel(reason: string): string {
     case 'operation_unknown': return '有操作结果无法确认'
     case 'budget_exhausted': return '上次执行预算已用尽'
     case 'authorization_expired': return '本轮完全访问已到期'
-    case 'authorization_revoked': return '本轮完全访问已撤回'
+    case 'authorization_revoked': return '本轮完全访问已停止'
     default: return runPauseReason(reason) || '上次执行已结束。'
   }
 }
@@ -249,7 +249,7 @@ export function taskFailureDescription(code: string): string {
     case 'operation_unknown': return '有操作结果尚未确认，请先核验。'
     case 'interrupted': return '上次执行已中断。'
     case 'authorization_expired': return '本轮完全访问已到期。'
-    case 'authorization_revoked': return '本轮完全访问已撤回。'
+    case 'authorization_revoked': return '本轮完全访问已停止。'
     case 'user_cancelled': return '本轮执行已停止。'
     case 'usage_persistence': return '无法保存本轮模型用量记录，已停止执行。请检查本地存储。'
     case 'operation_evidence': return '无法保存操作记录，已停止执行。请检查本地存储。'

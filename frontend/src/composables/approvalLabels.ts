@@ -19,7 +19,7 @@ export function approvalModeDescription(mode: string): string {
 export function fullAccessStopReason(reason?: string): string {
   switch (reason) {
     case 'authorization_expired': return '本轮完全访问已到期'
-    case 'authorization_revoked': return '本轮完全访问已撤回'
+    case 'authorization_revoked': return '本轮完全访问已停止'
     default: return ''
   }
 }

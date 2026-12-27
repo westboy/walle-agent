@@ -111,6 +111,19 @@ describe('RunResultPanel 噪音与内部标识治理', () => {
     expect(host.textContent).toContain('来源任务 整理发布说明')
   })
 
+  it('系统确认范围变化时显示为系统停止，不误导成用户收回', async () => {
+    await mountPanel(makeDetail({
+      status: 'cancelled', stopReason: 'authorization_revoked', failureCode: 'authorization_revoked',
+      fullAccess: {
+        state: 'revoked', reason: 'scope_changed', outcome: 'needs_review',
+        confirmedAt: '', tools: ['file_read'], modelRef: 'm', endpoint: 'ep',
+      } as never,
+    }))
+    expect(host.querySelector('.run-stop-note')?.textContent).toContain('授权范围变化，本轮已由系统停止。')
+    expect(host.textContent).toContain('已失效 · 授权范围变化，系统自动停止')
+    expect(host.textContent).not.toContain('用户撤回')
+  })
+
   it('获准工具显示中文名，未知枚举给中文兜底，验证项不以内部 itemId 作标题', async () => {
     await mountPanel(makeDetail({
       fullAccess: {

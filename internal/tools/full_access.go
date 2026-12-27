@@ -13,9 +13,12 @@ import (
 const MaxFullAccessDuration = 30 * time.Minute
 
 var (
-	errFullAccessScope   = errors.New("完全访问授权与当前调用不匹配")
-	errFullAccessEnded   = errors.New("本轮完全访问已撤回或到期")
-	errFullAccessMissing = errors.New("工具调用未取得本轮完全访问准入")
+	// ErrFullAccessScopeChanged 表示已确认的授权边界发生变化，必须停止后续准入。
+	// 暂时无法完成复核的错误不得使用该哨兵，避免把观察性刷新或临时故障升级为撤权。
+	ErrFullAccessScopeChanged = errors.New("完全访问的对话或工具范围已变化，请重新确认")
+	errFullAccessScope        = errors.New("完全访问授权与当前调用不匹配")
+	errFullAccessEnded        = errors.New("本轮完全访问已撤回或到期")
+	errFullAccessMissing      = errors.New("工具调用未取得本轮完全访问准入")
 )
 
 // FullAccessAuthority 是应用实例内不可跨实例借用的签发能力。
@@ -222,7 +225,9 @@ func FullAccessInvocation(ctx context.Context, toolName string) (bool, error) {
 	}
 	if call.grant.spec.Validate != nil {
 		if err := call.grant.spec.Validate(ctx); err != nil {
-			call.grant.Revoke()
+			if errors.Is(err, ErrFullAccessScopeChanged) {
+				call.grant.Revoke()
+			}
 			return false, err
 		}
 	}
@@ -249,7 +254,9 @@ func WithFullAccessLaunch(ctx context.Context, toolName string, start func() err
 	}
 	if call.grant.spec.Validate != nil {
 		if err := call.grant.spec.Validate(ctx); err != nil {
-			call.grant.Revoke()
+			if errors.Is(err, ErrFullAccessScopeChanged) {
+				call.grant.Revoke()
+			}
 			return err
 		}
 	}

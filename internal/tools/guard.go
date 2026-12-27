@@ -186,7 +186,9 @@ func (g *GuardedTool) validate(ctx context.Context) error {
 			return errFullAccessScope
 		}
 		if err := rc.ValidateWorkspace(ctx); err != nil {
-			rc.FullAccess.Revoke()
+			if errors.Is(err, ErrFullAccessScopeChanged) {
+				rc.FullAccess.Revoke()
+			}
 			return err
 		}
 	}

@@ -711,7 +711,9 @@ func (s *ChatService) SendWithFullAccessSession(input FullAccessSessionInput) (*
 		return nil, errFullAccessSession
 	}
 	if err := s.validateFullAccessSessionContext(op.Context, session.id, session.scopeDigest, session.revision); err != nil {
-		s.revokeDriftedFullAccessSession(session)
+		if errors.Is(err, errFullAccessSession) || errors.Is(err, tools.ErrFullAccessScopeChanged) {
+			s.revokeDriftedFullAccessSession(session)
+		}
 		return nil, err
 	}
 	evidence, _, err := s.fullAccessEvidence(scope, input.Content, attachmentIDs, nil, continuation)
@@ -761,7 +763,7 @@ func (s *ChatService) startFullAccessSessionRun(content string, attachmentIDs []
 	run := &fullAccessRun{item: FullAccessRunDTO{ConversationID: scope.ConversationID, ProjectID: scope.ProjectID, SessionID: sessionID}, state: "active", cancel: cancel}
 	onScopeChanged := func() {
 		go func() {
-			_ = s.RevokeFullAccessSession(scope.ConversationID, sessionID)
+			_ = s.revokeFullAccessSession(scope.ConversationID, sessionID, "scope_changed")
 		}()
 	}
 	user, assistant, done, grant, err := s.desktopRunner.RunFullAccess(operation.Context, content, attachmentIDs, scope, auth, finalizeAttachments, validate, onScopeChanged, continuation)
@@ -839,6 +841,11 @@ func (s *ChatService) ListFullAccessSessions(conversationID string) ([]FullAcces
 
 // RevokeFullAccessSession 先使进程内授权失效，再取消在途资源并保存历史回执。
 func (s *ChatService) RevokeFullAccessSession(conversationID, sessionID string) error {
+	return s.revokeFullAccessSession(conversationID, sessionID, "user_revoked")
+}
+
+// revokeFullAccessSession 区分用户主动撤回与系统确认范围变化后的自动撤回，避免回执原因误报。
+func (s *ChatService) revokeFullAccessSession(conversationID, sessionID, reason string) error {
 	if s.fullAccess == nil {
 		return errFullAccessUnavailable
 	}
@@ -861,7 +868,7 @@ func (s *ChatService) RevokeFullAccessSession(conversationID, sessionID string) 
 		}
 		return errors.New("会话授权内存状态已失效，请重新查询")
 	}
-	return state.revokeSessionLocked(session, "revoked", "user_revoked")
+	return state.revokeSessionLocked(session, "revoked", reason)
 }
 
 func (s *fullAccessState) revokeSessionLocked(session *fullAccessSession, state, reason string) error {
@@ -918,7 +925,7 @@ func (s *fullAccessState) recheckSessions() {
 			continue
 		}
 		err := s.chat.validateFullAccessSessionContext(context.Background(), id, session.scopeDigest, session.revision)
-		if err != nil {
+		if err != nil && (errors.Is(err, errFullAccessSession) || errors.Is(err, tools.ErrFullAccessScopeChanged)) {
 			s.mu.Lock()
 			if current := s.sessions[id]; current == session {
 				_ = s.revokeSessionLocked(session, "revoked", "scope_changed")
