@@ -20,6 +20,7 @@
 
 <script setup lang="ts">
 import { computed, ref, useId, watch } from 'vue'
+import { normalizeThinkingText } from '@/composables/thinkingText'
 import { createScrollTail } from '@/composables/scrollTail'
 import Icon from './Icon.vue'
 
@@ -31,7 +32,11 @@ const panelId = useId()
 const expanded = ref(false)
 const limit = 6_000
 const truncated = computed(() => !!props.running && props.text.length > limit)
-const displayText = computed(() => truncated.value ? props.text.slice(-limit) : props.text)
+const displayText = computed(() => {
+  const text = truncated.value ? props.text.slice(-limit) : props.text
+  // 模型推理常带行首空白；展示时统一左对齐，同时保留换行和行内空格。
+  return normalizeThinkingText(text)
+})
 const contentEl = ref<HTMLElement>()
 const scrollTail = createScrollTail()
 

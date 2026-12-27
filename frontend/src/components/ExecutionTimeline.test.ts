@@ -18,6 +18,20 @@ vi.mock('./DiffBody.vue', () => ({
 }))
 
 describe('ExecutionTimeline 整轮状态与单步纠偏区分', () => {
+  it('旧消息思考记录同样统一换行和行首空白，避免与新消息排版不一致', async () => {
+    const el = await mountTimeline({
+      messageStatus: 'done',
+      running: false,
+      thinkingText: '第一行\r\n 第二行\r\t第三行',
+      toolList: [],
+      subagents: [],
+    })
+
+    el.querySelector<HTMLButtonElement>('.step-toggle')?.click()
+    await nextTick()
+    expect(el.querySelector('.thinking-code')?.textContent).toBe('第一行\n第二行\n第三行')
+  })
+
   let app: App | undefined
   let host: HTMLDivElement
 

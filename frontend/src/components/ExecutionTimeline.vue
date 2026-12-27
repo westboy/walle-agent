@@ -68,6 +68,7 @@
 import { computed, onBeforeUnmount, ref, useId, useTemplateRef, watch, type ComputedRef } from 'vue'
 import { RunResultService, type RunEventDTO } from '@/api'
 import { executionDuration } from '@/composables/observabilityFormat'
+import { normalizeThinkingText } from '@/composables/thinkingText'
 import type { ReviewFile } from '@/composables/reviewDiff'
 import { toolDisplayName, toolIconName, toolInputTarget } from '@/composables/toolPresentation'
 import { cleanSubagentDisplaySummary } from '@/composables/taskOverview'
@@ -124,7 +125,7 @@ const thinkingViewport = useTemplateRef<HTMLPreElement[]>('thinkingViewport')
 const thinkingOpen = computed(() => expanded.value && openSteps.value.has('thinking'))
 const liveThinking = ref('')
 const liveThinkingTruncated = ref(false)
-const shownThinking = computed(() => props.running ? liveThinking.value : props.thinkingText ?? '')
+const shownThinking = computed(() => normalizeThinkingText(props.running ? liveThinking.value : props.thinkingText ?? ''))
 const hasThinking = computed(() => !!props.thinkingText)
 const liveThinkingLimit = 6_000
 let thinkingTimer: number | undefined
