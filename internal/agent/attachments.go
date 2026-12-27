@@ -23,7 +23,7 @@ import (
 )
 
 const (
-	maxAttachments           = 4
+	maxAttachments           = 20
 	maxFileBytes             = 8 << 20
 	maxTurnBytes             = 20 << 20
 	maxTextBytes             = 128 << 10
@@ -179,7 +179,7 @@ func attachmentInfos(files []*storage.Attachment) []storage.AttachmentInfo {
 
 func (e *Engine) prepareAttachmentTurn(ctx context.Context, conversationID, providerID, modelID, text string, ids []string, workspaceBound bool) (*attachmentTurn, error) {
 	if len(ids) > maxAttachments {
-		return nil, errors.New("每条消息最多添加 4 个附件")
+		return nil, fmt.Errorf("每条消息最多添加 %d 个附件", maxAttachments)
 	}
 	seenIDs := make(map[string]bool, len(ids))
 	for _, id := range ids {

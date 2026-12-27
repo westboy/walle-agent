@@ -93,6 +93,21 @@ describe('普通输入提示', () => {
     expect(html).toContain('title="添加与更多操作"')
   })
 
+  it('附件校验提示位于输入卡内附件列表下方，不再悬浮在卡片外侧', async () => {
+    const attachment: DraftAttachment = {
+      key: 1, name: 'photo.png', size: 128,
+      info: { id: 'photo', name: 'photo.png', mediaType: 'image/png', size: 128, width: 640, height: 480, delivery: 'inline' },
+    }
+    const html = await renderComposer(undefined, false, [], undefined, undefined, 'continue', undefined, [attachment])
+    const [above, card] = html.split('class="composer-card"')
+
+    expect(above).not.toContain('composer-status')
+    expect(above).not.toContain('file-hint')
+    expect(card).toContain('file-hint')
+    expect(card.indexOf('draft-files')).toBeLessThan(card.indexOf('file-hint'))
+    expect(card.indexOf('file-hint')).toBeLessThan(card.indexOf('<textarea'))
+  })
+
   it('标准预设也显示常显能力预设入口', async () => {
     const html = await renderComposer()
     expect(html).toContain('title="能力预设 · 标准"')

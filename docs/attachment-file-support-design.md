@@ -82,7 +82,7 @@
 
 - `acceptAttachments = ''`：文件选择器不限后缀，后端错误直接显示在草稿卡片。
 - `attachmentIssue(..., workspaceBound)`：新增工作区交付附件在未绑定工作区时提示"部分附件需交付到工作区由工具读取，请先绑定会话工作区"；`Composer.vue` 传入 `workspaceBound`。
-- `Composer.vue` 「+」菜单：icon `file`，文案"支持图片、Office、PDF 及任意文件，最多 4 个"（已同步 `docs/ui-copywriting.md`）。
+- `Composer.vue` 「+」菜单：icon `file`，文案"支持图片、Office、PDF 及任意文件，最多 20 个"（已同步 `docs/ui-copywriting.md`）。附件校验提示位于输入卡内附件列表下方，避免与附件草稿分离。
 - `AttachmentCard.vue`：副标题经 `attachmentKindLabel` 显示"图片 / 文本 / 文档 / 文件 · 存工作区"；工作区交付附件点击预览弹出说明而不把二进制字节当文本解码，也不拉取原件。
 - `docs/ui-design-spec.md` 与 `docs/chat-attachments-design.md` 已同步新行为，原 P1 规划标记为已完成。
 
@@ -93,7 +93,7 @@
 | 任意二进制文件（PDF/zip/exe/无后缀等） | **不再拒绝**；走内联抽取或工作区交付 |
 | 文本类后缀含 NUL、非 UTF-8 或空白 | 沿用"请选择有正文的 UTF-8 文本文件" / 大小超限提示（文本类暂不支持以工作区方式交付） |
 | 图片后缀内容损坏 | 沿用图片错误提示（防止伪造图片内容进多模态请求） |
-| 单个 >8 MiB / 合计 >20 MiB / >4 个 | 沿用原限制文案 |
+| 单个 >8 MiB / 合计 >20 MiB / >20 个 | 沿用原限制文案 |
 | 工作区交付附件未绑定工作区 | 前端预提示；自动继承跳过并提示；显式指定或发送时未绑定的由后端拒绝（错误不含宿主机路径），且 Run/消息被正确收尾为失败 |
 
 ## 6. 独立安全复核与修复记录

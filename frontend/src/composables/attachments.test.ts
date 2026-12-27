@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { ChatService, type AttachmentInfo } from '@/api'
 import { acceptAttachments, attachmentIssue, attachmentKindLabel, stageFile, receiveFiles, reuseAttachment, type DraftAttachment } from './attachments'
 import * as attachmentUtils from './attachments'
@@ -9,6 +9,8 @@ const stage = vi.hoisted(() => vi.fn())
 vi.mock('@/api', () => ({ ChatService: { StageAttachment: stage, DiscardAttachment: vi.fn() } }))
 const image: AttachmentInfo = { id: 'file', name: '图.png', width: 640, height: 480, mediaType: 'image/png', size: 128, delivery: 'inline' }
 const draft: DraftAttachment = { key: 1, name: image.name, size: image.size, info: image }
+
+beforeEach(() => stage.mockReset())
 
 describe('对话附件', () => {
   it('粘贴与拖入接收文件副本，普通文字粘贴由编辑器处理', () => {
@@ -24,10 +26,40 @@ describe('对话附件', () => {
   })
   it('数量和总大小超限时不读取文件', async () => {
     const read = vi.fn()
-    await expect(stageFile([draft, draft, draft, draft], 'c', image, read)).rejects.toThrow('4 个')
+    const full = Array.from({ length: 20 }, () => draft)
+    await expect(stageFile(full, 'c', image, read)).rejects.toThrow('20 个')
     const large = { ...draft, size: 8 * 1048576 }
     await expect(stageFile([large, large], 'c', large, read)).rejects.toThrow('20 MiB')
     expect(read).not.toHaveBeenCalled()
+  })
+  it('允许添加第 20 个附件，第 21 个在读取前拒绝', async () => {
+    stage.mockResolvedValueOnce(image)
+    const read = vi.fn(async () => 'encoded')
+    const list = Array.from({ length: 19 }, (_, index) => ({
+      ...draft,
+      key: index + 1,
+      info: { ...image, id: `file-${index}` },
+    }))
+
+    await stageFile(list, 'c', { name: 'twentieth.txt', size: 1 }, read)
+    expect(list).toHaveLength(20)
+    expect(stage).toHaveBeenCalledWith('c', 'twentieth.txt', 'encoded')
+
+    read.mockClear()
+    await expect(stageFile(list, 'c', { name: 'extra.txt', size: 1 }, read)).rejects.toThrow('20 个')
+    expect(read).not.toHaveBeenCalled()
+    expect(list).toHaveLength(20)
+  })
+  it('历史附件同样允许第 20 个并拒绝第 21 个', () => {
+    const list = Array.from({ length: 19 }, (_, index) => ({
+      ...draft,
+      key: index + 1,
+      info: { ...image, id: `file-${index}` },
+    }))
+    expect(() => reuseAttachment(list, { ...image, id: 'file-19' })).not.toThrow()
+    expect(list).toHaveLength(20)
+    expect(() => reuseAttachment(list, { ...image, id: 'file-20' })).toThrow('20 个')
+    expect(list).toHaveLength(20)
   })
   it('已就绪附件在普通对话（含完全访问）可发，特殊模式仍保留草稿', () => {
     expect(attachmentIssue([draft], 'supported', true)).toBe('')

@@ -39,12 +39,6 @@
           <Icon :name="planLocked ? 'clock' : 'edit'" />
           <span>{{ planHint }}</span>
         </span>
-        <span v-else-if="fileHint" class="plan-hint file-hint" role="status">
-          <Icon name="alert" /><span>{{ fileHint }}</span>
-          <button v-if="switchForImage" type="button" @click="picker?.show()">切换模型</button>
-          <button v-if="switchForImage" type="button" @click="openSettings('provider')">模型设置</button>
-          <button v-if="fileError" type="button" aria-label="关闭附件提示" @click="fileError = ''">×</button>
-        </span>
       </div>
     </div>
     <div class="composer-card">
@@ -56,6 +50,12 @@
             <span>{{ item.name }}</span><small>{{ item.error || '处理中' }}</small><Icon name="close" />
           </button>
         </template>
+      </div>
+      <div v-if="fileHint" class="file-hint" role="status">
+        <Icon name="alert" /><span>{{ fileHint }}</span>
+        <button v-if="switchForImage" type="button" @click="picker?.show()">切换模型</button>
+        <button v-if="switchForImage" type="button" @click="openSettings('provider')">模型设置</button>
+        <button v-if="fileError" type="button" aria-label="关闭附件提示" @click="fileError = ''">×</button>
       </div>
       <div v-if="pastedCards.length" class="pasted-text-list" aria-label="待发送长文本">
         <div v-for="item in pastedCards" :key="item.id" class="pasted-text-card">
@@ -232,7 +232,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useSlots, watch } from 'vue'
 import { ChatService, SkillService, type ConversationTaskDTO, type PlanDTO, type PresetDTO } from '@/api'
-import { acceptAttachments, attachmentIssue, fileBytes, pastedMessageContent, pastedTextStats, receiveFiles, stageFile, type DraftAttachment, type PastedText } from '@/composables/attachments'
+import { acceptAttachments, attachmentIssue, fileBytes, MAX_ATTACHMENTS_PER_MESSAGE, pastedMessageContent, pastedTextStats, receiveFiles, stageFile, type DraftAttachment, type PastedText } from '@/composables/attachments'
 import { useConfigStore } from '@/stores/config'
 import { useConversationStore } from '@/stores/conversation'
 import { useConversationTasksStore, type TaskResumeTarget } from '@/stores/conversationTasks'
@@ -533,7 +533,7 @@ const switchForImage = computed(() => fileMode.value && hasImages.value && selec
 const sendReady = computed(() => !fileHint.value && (compareMode.value ? compareModels.value.length > 0 : !!selectedModel.value))
 const gitBranch = computed(() => gitContext.snapshot ? gitBranchLabel(gitContext.snapshot) : '')
 const gitBranchTooltip = computed(() => gitContext.snapshot ? gitBranchTitle(gitContext.snapshot) : '')
-const hasComposerHints = computed(() => !!gitContext.notice || !!props.goalStarting || !!planHint.value || !!fileHint.value)
+const hasComposerHints = computed(() => !!gitContext.notice || !!props.goalStarting || !!planHint.value)
 const hasComposerStatus = computed(() => taskTarget.value || (props.showStatus && !!slots.status) || hasComposerHints.value || !!gitBranch.value)
 const gitScope = computed(() => {
   const active = conversationStore.activeConversation
@@ -667,8 +667,8 @@ const compareDisabledReason = computed(() => {
 })
 
 const plusItems = computed<ComposerMenuItem[]>(() => [
-  { key: 'attach', section: '本轮材料', icon: 'file', label: '添加附件', desc: '支持图片、Office、PDF 及任意文件，最多 4 个',
-    disabled: props.sending || inputDisabled.value || !fileMode.value || files.value.length >= 4 },
+  { key: 'attach', section: '本轮材料', icon: 'file', label: '添加附件', desc: `支持图片、Office、PDF 及任意文件，最多 ${MAX_ATTACHMENTS_PER_MESSAGE} 个`,
+    disabled: props.sending || inputDisabled.value || !fileMode.value || files.value.length >= MAX_ATTACHMENTS_PER_MESSAGE },
   {
     key: 'plan',
     section: '任务入口',
@@ -1167,7 +1167,18 @@ void loadPresets()
   overflow-wrap: anywhere;
 }
 .plan-hint .w-icon { flex-shrink: 0; color: var(--w-color-warning); }
-.file-hint { flex-wrap: wrap; }
+.file-hint {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--w-space-2);
+  width: 100%;
+  margin-bottom: var(--w-space-2);
+  color: var(--w-color-warning-text);
+  font-size: var(--w-font-size-xs);
+  overflow-wrap: anywhere;
+}
+.file-hint .w-icon { flex-shrink: 0; color: var(--w-color-warning); }
 .file-hint button { border: 0; background: transparent; padding: 0; font: inherit; cursor: pointer; color: var(--w-color-link); }
 .draft-files { display: flex; flex-wrap: wrap; gap: var(--w-space-2); margin-bottom: var(--w-space-2); max-height: 152px; overflow: auto; }
 .pending-file { display: flex; gap: var(--w-space-2); align-items: center; background: var(--w-color-surface-2); border: 0; border-radius: var(--w-radius-sm); color: var(--w-color-text); padding: var(--w-space-2); max-width: 100%; cursor: pointer; }

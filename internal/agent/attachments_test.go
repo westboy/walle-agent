@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"image"
 	"image/jpeg"
 	"strings"
@@ -14,6 +15,21 @@ import (
 
 	"github.com/cloudwego/eino/schema"
 )
+
+func TestInspectAttachmentsEnforcesTwentyLimit(t *testing.T) {
+	engine := NewEngine(EngineDeps{})
+	ids := make([]string, maxAttachments)
+	for index := range ids {
+		ids[index] = fmt.Sprintf("attachment-%d", index)
+	}
+	if _, err := engine.InspectAttachments(t.Context(), "conversation", "provider", "model", "", ids); err == nil || err.Error() != "当前执行入口不支持附件" {
+		t.Fatalf("%d attachments should pass the count check: %v", maxAttachments, err)
+	}
+	ids = append(ids, "extra")
+	if _, err := engine.InspectAttachments(t.Context(), "conversation", "provider", "model", "", ids); err == nil || err.Error() != "每条消息最多添加 20 个附件" {
+		t.Fatalf("%d attachments should be rejected: %v", len(ids), err)
+	}
+}
 
 func TestDecodeAttachmentValidatesContentAndBounds(t *testing.T) {
 	encode := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }

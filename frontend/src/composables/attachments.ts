@@ -17,6 +17,7 @@ export type PastedText = {
 
 // 不限制文件选择器后缀：类型与大小由后端统一校验并决定内联或工作区交付。
 export const acceptAttachments = ''
+export const MAX_ATTACHMENTS_PER_MESSAGE = 20
 let nextKey = 0
 
 type FileTransfer = { files: ArrayLike<File>; getData?: (type: string) => string }
@@ -88,7 +89,7 @@ export function formatBytes(size: number) {
 
 // 历史附件只加入草稿引用，不读取字节、不创建新附件记录。
 export function reuseAttachment(items: DraftAttachment[], file: AttachmentInfo): DraftAttachment {
-  if (items.length >= 4) throw new Error('每条消息最多添加 4 个附件')
+  if (items.length >= MAX_ATTACHMENTS_PER_MESSAGE) throw new Error(`每条消息最多添加 ${MAX_ATTACHMENTS_PER_MESSAGE} 个附件`)
   if (items.some(item => item.info?.id === file.id)) throw new Error('附件已在草稿中')
   if (items.reduce((sum, item) => sum + item.size, file.size) > 20 * 1048576) throw new Error('附件合计不能超过 20 MiB')
   const item: DraftAttachment = { key: ++nextKey, name: file.name, size: file.size, info: file, historical: true }
@@ -98,7 +99,7 @@ export function reuseAttachment(items: DraftAttachment[], file: AttachmentInfo):
 
 // 捕获原会话的列表和 ID，切换会话、移除或重挂载都不能改变异步结果的归属。
 export async function stageFile(items: DraftAttachment[], conversationId: string, file: Pick<File, 'name' | 'size'>, read: () => Promise<string>) {
-  if (items.length >= 4) throw new Error('每条消息最多添加 4 个附件')
+  if (items.length >= MAX_ATTACHMENTS_PER_MESSAGE) throw new Error(`每条消息最多添加 ${MAX_ATTACHMENTS_PER_MESSAGE} 个附件`)
   if (file.size > 8 * 1048576) throw new Error('单个附件不能超过 8 MiB')
   if (items.reduce((sum, item) => sum + item.size, file.size) > 20 * 1048576) throw new Error('附件合计不能超过 20 MiB')
   const key = ++nextKey
