@@ -76,13 +76,17 @@ describe('通用设置对话显示预览', () => {
     vi.clearAllMocks()
   })
 
-  it('AI 标题开关并入对话预览卡并保留无障碍标签', async () => {
+  it('长回答标题保留在预览卡内，AI 标题设置独立展示', async () => {
     const root = mountSettings()
     await nextTick()
 
     const preview = root.querySelector('.font-sample')
     expect(preview?.querySelector('.font-sample-label')?.textContent).toBe('对话显示预览')
-    const setting = preview?.querySelector('.font-sample-setting')
+    expect(preview?.querySelector('h1')?.textContent).toBe('长回答的标题')
+    expect(preview?.querySelector('#ai-title-label')).toBeNull()
+    expect(root.querySelector('.font-sample-setting')).toBeNull()
+
+    const setting = root.querySelector('.font-sample + .list-row')
     expect(setting).not.toBeNull()
     expect(setting?.querySelector('#ai-title-label')?.textContent).toBe('AI 生成对话标题')
     expect(setting?.querySelector('#ai-title-info')?.textContent).toContain('首次回复后自动生成标题')
@@ -91,11 +95,11 @@ describe('通用设置对话显示预览', () => {
     expect(toggle?.getAttribute('aria-describedby')).toBe('ai-title-info')
   })
 
-  it('预览卡内的标题开关仍保存原偏好', async () => {
+  it('独立的标题开关仍保存原偏好', async () => {
     const root = mountSettings()
     await nextTick()
 
-    const toggle = root.querySelector<HTMLButtonElement>('.font-sample-setting [role="switch"]')
+    const toggle = root.querySelector<HTMLButtonElement>('.font-sample + .list-row [role="switch"]')
     expect(toggle).not.toBeNull()
     toggle?.click()
     await Promise.resolve()

@@ -50,14 +50,14 @@
           <p class="font-sample-status"><Icon name="check" />已完成 · 17 秒</p>
           <div class="font-sample-bubble">这是用户消息的气泡。</div>
         </div>
-        <div class="font-sample-setting">
-          <div class="list-row-main">
-            <div class="list-row-title" id="ai-title-label">AI 生成对话标题</div>
-            <div class="list-row-sub" id="ai-title-info">首次回复后自动生成标题，会额外消耗少量 Token。手动设置的标题保持不变。</div>
-          </div>
-          <n-switch :value="configStore.aiTitle" :loading="savingTitle" aria-labelledby="ai-title-label"
-            aria-describedby="ai-title-info" @update:value="setTitleMode" />
+      </div>
+      <div class="list-row">
+        <div class="list-row-main">
+          <div class="list-row-title" id="ai-title-label">AI 生成对话标题</div>
+          <div class="list-row-sub" id="ai-title-info">首次回复后自动生成标题，会额外消耗少量 Token。手动设置的标题保持不变。</div>
         </div>
+        <n-switch :value="configStore.aiTitle" :loading="savingTitle" aria-labelledby="ai-title-label"
+          aria-describedby="ai-title-info" @update:value="setTitleMode" />
       </div>
     </div>
   </section>
@@ -71,7 +71,6 @@
 .font-sample-status { display: flex; align-items: center; gap: var(--w-space-1); color: var(--w-color-success-text); }
 .font-sample-number { font-variant-numeric: tabular-nums; }
 .font-sample-bubble { font-size: var(--w-chat-font-size); line-height: var(--w-chat-line-height); width: fit-content; max-width: 100%; margin-top: var(--w-space-2); padding: var(--w-space-2) var(--w-space-3); border-radius: var(--w-radius-md) var(--w-radius-md) var(--w-radius-sm) var(--w-radius-md); background: var(--w-color-primary-soft); }
-.font-sample-setting { display: flex; align-items: center; gap: var(--w-space-3); margin-top: var(--w-space-3); padding-top: var(--w-space-3); border-top: 1px solid var(--w-color-border); }
 </style>
 
 <script setup lang="ts">
