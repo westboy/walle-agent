@@ -740,7 +740,7 @@ WorkbookIR JSON 示例：
 
 ### 6.8 Python 可选文档后端
 
-Python 运行时探测、ReportLab PDF、python-pptx、脚本隔离、错误脱敏与验收要求见 [Python 可选文档后端设计](python-document-backends-design.md)。技能仍只负责指导模型调用 `document_render`，不直接指挥模型编写或执行 Python 脚本。
+Python 运行时探测、ReportLab PDF、python-pptx、脚本隔离、错误脱敏与验收要求见 [Python 可选文档后端设计](python-document-backends-design.md)。当前已落地技能主要指导模型调用 `document_render`，不直接指挥模型编写或执行 Python 脚本；技能工作流与格式能力的后续演进见 [内置技能扩展方案（技能主导版）](skills-builtin-adaptation-plan.md)，该演进不改变现有工具链路。
 
 ## 7. 工具层与运行时链路集成（`document_render`）
 
