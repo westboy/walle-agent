@@ -741,8 +741,10 @@ func (e *Engine) run(ctx context.Context, conversationID, content, modelRef, pre
 				return err
 			}
 			if err := access.validateScope(validateCtx); err != nil {
-				grant.Revoke()
-				access.onScopeChanged()
+				if errors.Is(err, tools.ErrFullAccessScopeChanged) {
+					grant.Revoke()
+					access.onScopeChanged()
+				}
 				return err
 			}
 			return nil
