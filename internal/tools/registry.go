@@ -4,6 +4,7 @@ package tools
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -24,6 +25,18 @@ const (
 	RiskMedium RiskLevel = "medium"
 	RiskHigh   RiskLevel = "high"
 )
+
+// CallAdmission 是一次具体调用的风险判定结果。
+// Risk 只能低于或等于工具静态风险；ReadOnly 表示本次调用被证明不产生副作用。
+type CallAdmission struct {
+	Risk     RiskLevel
+	ReadOnly bool
+	Reason   string
+}
+
+// AdmissionPolicy 按本次调用参数计算风险。必须无副作用：不启动进程、不访问网络、不写文件。
+// 解析不确定、失败或不在白名单时必须返回空 Risk 或静态风险，调用方一律按静态风险处理。
+type AdmissionPolicy func(ctx context.Context, input json.RawMessage) CallAdmission
 
 // PostExecutionReviewPolicy 声明不可逆操作在结果未知时是否需要人工决策。
 type PostExecutionReviewPolicy uint8
@@ -62,6 +75,10 @@ type Entry struct {
 	PostExecutionReview PostExecutionReviewPolicy
 	Revision            uint64
 	fullAccessBuiltin   bool
+
+	// Admission 是可信内置工具的调用级风险分类器，只能通过 RegisterAdmissionBuiltin 注册；
+	// 扩展注册路径会清空该字段，nil 表示按静态 Risk 处理。
+	Admission AdmissionPolicy
 }
 
 // Registry 工具注册表。
@@ -96,12 +113,14 @@ func (r *Registry) BindFullAccessAuthority(authority *FullAccessAuthority) error
 // Register 注册工具；同名覆盖，Risk 缺省 low。
 func (r *Registry) Register(e Entry) error {
 	e.fullAccessBuiltin = false
+	e.Admission = nil
 	return r.register(e, true)
 }
 
 // RegisterUnique 注册扩展工具，防止同名扩展改变已有工具的权限和行为。
 func (r *Registry) RegisterUnique(e Entry) error {
 	e.fullAccessBuiltin = false
+	e.Admission = nil
 	return r.register(e, false)
 }
 
@@ -117,6 +136,7 @@ func (r *Registry) RegisterUniqueBatch(entries []Entry) error {
 			return err
 		}
 		normalized.fullAccessBuiltin = false
+		normalized.Admission = nil
 		if _, exists := next[normalized.Name]; exists {
 			return fmt.Errorf("工具 %q 已注册", normalized.Name)
 		}
@@ -152,6 +172,7 @@ func (r *Registry) ReplacePluginEntries(entries []Entry) error {
 			return fmt.Errorf("工具 %q 与现有注册项冲突", normalized.Name)
 		}
 		normalized.fullAccessBuiltin = false
+		normalized.Admission = nil
 		if current, ok := r.entries[normalized.Name]; ok && current.Identity == normalized.Identity &&
 			current.Version == normalized.Version && current.Risk == normalized.Risk && current.Disabled == normalized.Disabled &&
 			current.PostExecutionReview == normalized.PostExecutionReview {
@@ -188,10 +209,24 @@ func cloneRegistryEntries(entries map[string]Entry) map[string]Entry {
 
 // RegisterFullAccessBuiltin 供应用装配已知内置实现。扩展注册无法保留此标记。
 func (r *Registry) RegisterFullAccessBuiltin(e Entry) error {
+	return r.registerFullAccessBuiltin(e, nil)
+}
+
+// RegisterAdmissionBuiltin 注册带调用级风险分类的可信内置工具，只能由应用装配调用。
+// 常规 Register/RegisterUnique 与插件替换路径会清空分类器，扩展无法自报低风险。
+func (r *Registry) RegisterAdmissionBuiltin(e Entry, admission AdmissionPolicy) error {
+	if admission == nil {
+		return fmt.Errorf("tool %q admission policy is required", e.Name)
+	}
+	return r.registerFullAccessBuiltin(e, admission)
+}
+
+func (r *Registry) registerFullAccessBuiltin(e Entry, admission AdmissionPolicy) error {
 	if !IsFullAccessBuiltinName(e.Name) {
 		return fmt.Errorf("工具 %q 不支持完全访问", e.Name)
 	}
 	e.fullAccessBuiltin = true
+	e.Admission = admission
 	return r.register(e, false)
 }
 

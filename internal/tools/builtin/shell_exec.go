@@ -51,7 +51,7 @@ func NewShellExecWithRecorder(workspace string, recorder ShellValidationRecorder
 
 // NewShellExecWithRecorderAndHost 在既有校验与验证证据之外接入宿主机 CLI 执行前检查。
 func NewShellExecWithRecorderAndHost(workspace string, recorder ShellValidationRecorder, hostChecker workspacepkg.HostExecutableChecker) (tool.InvokableTool, error) {
-	return utils.InferTool("shell_exec", "在 workspace 或 cwd 指定的已授权子目录执行构建、测试和检查命令，返回合并的 stdout/stderr。进入子项目时设置 cwd；包管理器命令必须遵循项目检测到的 packageManager 或锁文件。编辑文件请使用 file_write，不要用脚本或重定向改写文件。", func(ctx context.Context, in shellExecInput) (string, error) {
+	return utils.InferTool("shell_exec", "在 workspace 或 cwd 指定的已授权子目录执行构建、测试和检查命令，返回合并的 stdout/stderr。进入子项目时设置 cwd；包管理器命令必须遵循项目检测到的 packageManager 或锁文件。查看文件与搜索优先使用 file_read、dir_list、grep；编辑文件请使用 file_write，不要用脚本或重定向改写文件。", func(ctx context.Context, in shellExecInput) (string, error) {
 		tools.ReportToolNotStarted(ctx, tools.EffectEvidence{Summary: "命令未启动"})
 		if strings.TrimSpace(in.Command) == "" {
 			return "", fmt.Errorf("%w: 命令不能为空", tools.ErrToolInput)

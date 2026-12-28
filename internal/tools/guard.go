@@ -342,7 +342,8 @@ func executeGuardedBusiness(ctx context.Context, e Entry, argsJSON string, preHo
 		}
 	}
 
-	if NeedsApproval(rc.PermissionMode, e.Risk) {
+	approvalRisk := effectiveCallRisk(ctx, rc, e, argsJSON)
+	if NeedsApproval(rc.PermissionMode, approvalRisk) {
 		if rc.Approval == nil {
 			progress.block("unavailable")
 			return "[工具调用已拒绝] 审批服务不可用", false, nil
@@ -352,7 +353,7 @@ func executeGuardedBusiness(ctx context.Context, e Entry, argsJSON string, preHo
 			Workspace: rc.Workspace, WorkspaceMode: rc.WorkspaceMode,
 			ToolIdentity: e.Identity, ToolVersion: e.Version, ToolRevision: e.Revision,
 		}
-		decision, err := rc.Approval.RequestWithSource(ctx, source, e.Name, json.RawMessage(argsJSON), e.Risk)
+		decision, err := rc.Approval.RequestWithSource(ctx, source, e.Name, json.RawMessage(argsJSON), approvalRisk)
 		if err != nil {
 			if errors.Is(err, ErrOperationEvidence) || fatalToolErrorForContext(ctx, err) {
 				progress.block(storage.ProgressReasonRunFailed)
@@ -376,6 +377,19 @@ func executeGuardedBusiness(ctx context.Context, e Entry, argsJSON string, preHo
 		return "", false, err
 	}
 	return invokeJournaledTool(ctx, rc, e, argsJSON, validate)
+}
+
+// effectiveCallRisk 返回本次调用的审批风险：仅可信内置工具的调用级分类可以在非 strict 档位降档。
+// 未注册分类器、strict 档位、空风险或高于静态风险的结果一律回退静态风险。
+func effectiveCallRisk(ctx context.Context, rc *RunContext, e Entry, argsJSON string) RiskLevel {
+	if e.Admission == nil || rc == nil || rc.PermissionMode == PermStrict {
+		return e.Risk
+	}
+	admission := e.Admission(ctx, json.RawMessage(argsJSON))
+	if admission.Risk == "" || riskRank(admission.Risk) >= riskRank(e.Risk) {
+		return e.Risk
+	}
+	return admission.Risk
 }
 
 var errToolResultNotice = errors.New("工具结果补充提示")

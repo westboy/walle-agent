@@ -1191,12 +1191,15 @@ func registerBuiltinTools(reg *tools.Registry, workspace string, skillsReg *skil
 		{Name: "grep", Risk: tools.RiskLow, Tool: grep, Effect: tools.EffectNone},
 		{Name: "web_fetch", Risk: tools.RiskMedium, Tool: webFetch, Effect: tools.EffectNone},
 		{Name: "file_write", Risk: tools.RiskHigh, Tool: fileWrite, Effect: tools.EffectReported},
-		{Name: "shell_exec", Risk: tools.RiskHigh, Tool: shellExec, Effect: tools.EffectReported},
 	}
 	for _, e := range entries {
 		if err := reg.RegisterFullAccessBuiltin(e); err != nil {
 			return err
 		}
+	}
+	shellEntry := tools.Entry{Name: "shell_exec", Risk: tools.RiskHigh, Tool: shellExec, Effect: tools.EffectReported}
+	if err := reg.RegisterAdmissionBuiltin(shellEntry, builtin.NewShellAdmission()); err != nil {
+		return err
 	}
 	entries = []tools.Entry{
 		{Name: "load_skill", Risk: tools.RiskLow, Tool: loadSkill, Effect: tools.EffectNone},
