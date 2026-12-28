@@ -1,0 +1,333 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="walle 是住在你电脑里、替你办事的个人智能体。查看 0.1.0，体验从一句任务到可验证结果的执行过程。">
+  <meta name="theme-color" content="#08080a">
+  <meta property="og:type" content="website">
+  <meta property="og:locale" content="zh_CN">
+  <meta property="og:title" content="walle · 开始办事">
+  <meta property="og:description" content="不止会聊。开始执行。住在你电脑里的个人智能体。">
+  <title>walle · 开始办事</title>
+  <link rel="icon" type="image/svg+xml" href="./assets/walle.svg">
+  <link rel="stylesheet" href="./styles.css">
+  <script>
+    (() => {
+      try {
+        const saved = localStorage.getItem('walle-site-theme');
+        document.documentElement.dataset.theme = saved === 'light' ? 'light' : 'dark';
+      } catch {
+        document.documentElement.dataset.theme = 'dark';
+      }
+    })();
+  </script>
+</head>
+<body>
+  <a class="skip-link" href="#main">跳到主要内容</a>
+  <div class="scroll-progress" aria-hidden="true"><span></span></div>
+
+  <svg class="icon-sprite" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></symbol>
+    <symbol id="i-arrow-up-right" viewBox="0 0 24 24"><path d="M7 17 17 7M7 7h10v10"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20.5 14.5A8.5 8.5 0 0 1 9.5 3.5 8.5 8.5 0 1 0 20.5 14.5Z"/></symbol>
+    <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+    <symbol id="i-code" viewBox="0 0 24 24"><path d="m8 7-5 5 5 5M16 7l5 5-5 5M14 4l-4 16"/></symbol>
+    <symbol id="i-file" viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6V3Z"/><path d="M14 3v5h5M9 13h6M9 17h4"/></symbol>
+    <symbol id="i-git" viewBox="0 0 24 24"><circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="7" r="2"/><path d="M6 7v10M8 7h6a4 4 0 0 1 4 4v6"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
+    <symbol id="i-bolt" viewBox="0 0 24 24"><path d="m13 2-9 12h7l-1 8 10-13h-7l1-7Z"/></symbol>
+    <symbol id="i-database" viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v7c0 1.7 3.6 3 8 3s8-1.3 8-3V5M4 12v7c0 1.7 3.6 3 8 3s8-1.3 8-3v-7"/></symbol>
+    <symbol id="i-plug" viewBox="0 0 24 24"><path d="M8 3v5M16 3v5M6 8h12v3a6 6 0 0 1-6 6v4M9 8v3a3 3 0 0 0 6 0V8"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+    <symbol id="i-terminal" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="m7 9 3 3-3 3M13 15h4"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3 4 6v6c0 5 3.4 8 8 9 4.6-1 8-4 8-9V6l-8-3Z"/><path d="m8 12 3 3 5-6"/></symbol>
+    <symbol id="i-cloud" viewBox="0 0 24 24"><path d="M7 18a5 5 0 1 1 1.2-9.9A6 6 0 0 1 20 10a4 4 0 0 1-1 8H7Z"/></symbol>
+    <symbol id="i-cpu" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 15h3M1 9h3M1 15h3"/><rect x="10" y="10" width="4" height="4"/></symbol>
+    <symbol id="i-brain" viewBox="0 0 24 24"><path d="M9 4a3 3 0 0 0-5 2 4 4 0 0 0-1 7 4 4 0 0 0 5 6 3 3 0 0 0 5-2V5a3 3 0 0 0-4-1ZM15 4a3 3 0 0 1 5 2 4 4 0 0 1 1 7 4 4 0 0 1-5 6 3 3 0 0 1-5-2V5a3 3 0 0 1 4-1Z"/></symbol>
+    <symbol id="i-layers" viewBox="0 0 24 24"><path d="m12 3 9 5-9 5-9-5 9-5ZM3 12l9 5 9-5M3 16l9 5 9-5"/></symbol>
+  </svg>
+
+  <div class="site-shell">
+    <header class="site-header">
+      <div class="container header-inner">
+        <a class="brand" href="#top" aria-label="walle 首页">
+          <img src="./assets/walle.svg" width="34" height="34" alt="">
+          <span>walle</span>
+          <i aria-hidden="true"></i>
+        </a>
+
+        <nav class="desktop-nav" aria-label="主导航">
+          <a href="#playground"><span>01</span> 演示</a>
+          <a href="#system"><span>02</span> 能力</a>
+          <a href="#local"><span>03</span> 本地</a>
+        </nav>
+
+        <div class="header-actions">
+          <button class="icon-button theme-toggle" type="button" aria-label="切换为浅色主题" title="切换主题">
+            <svg class="icon theme-icon" aria-hidden="true"><use href="#i-sun"></use></svg>
+          </button>
+          <a class="nav-cta" href="https://gitee.com/westboy/walle-agent/releases" target="_blank" rel="noreferrer">
+            GET WALLE
+            <svg class="icon" aria-hidden="true"><use href="#i-arrow-up-right"></use></svg>
+          </a>
+          <button class="icon-button menu-toggle" type="button" aria-label="打开导航菜单" aria-controls="mobile-nav" aria-expanded="false">
+            <svg class="icon menu-open-icon" aria-hidden="true"><use href="#i-menu"></use></svg>
+            <svg class="icon menu-close-icon" aria-hidden="true"><use href="#i-close"></use></svg>
+          </button>
+        </div>
+      </div>
+
+      <nav id="mobile-nav" class="mobile-nav" aria-label="移动端导航" hidden>
+        <a href="#playground"><span>01</span> 演示</a>
+        <a href="#system"><span>02</span> 能力</a>
+        <a href="#local"><span>03</span> 本地</a>
+        <a href="https://gitee.com/westboy/walle-agent/releases" target="_blank" rel="noreferrer">GET WALLE ↗</a>
+      </nav>
+    </header>
+
+    <main id="main">
+      <section id="top" class="hero" aria-labelledby="hero-title" data-run-state="idle">
+        <canvas id="core-canvas" aria-hidden="true"></canvas>
+        <div class="hero-grid" aria-hidden="true"></div>
+        <div class="hero-ambient" aria-hidden="true"></div>
+        <div class="hero-vignette" aria-hidden="true"></div>
+
+        <div class="hero-telemetry" aria-hidden="true">
+          <span><i></i> LOCAL RUNTIME</span>
+          <span>WALLE / 0.1.0</span>
+        </div>
+
+        <div class="container hero-frame">
+          <div class="hero-copy">
+            <p class="hero-kicker"><span class="status-dot"></span> 本地优先的个人智能体</p>
+            <h1 id="hero-title">
+              <span class="title-line"><span>让 AI</span></span>
+              <span class="title-line"><span>开始<em>办事。</em></span></span>
+            </h1>
+            <p class="hero-sub">在你的工作区里，把任务做到有结果。</p>
+            <div class="hero-links">
+              <a class="hero-link-primary" href="#playground">看它如何执行 <svg class="icon" aria-hidden="true"><use href="#i-arrow"></use></svg></a>
+              <a class="hero-link-secondary" href="https://gitee.com/westboy/walle-agent/releases" target="_blank" rel="noreferrer">获取 walle <svg class="icon" aria-hidden="true"><use href="#i-arrow-up-right"></use></svg></a>
+            </div>
+          </div>
+
+          <div class="core-ui" aria-hidden="true">
+            <div class="core-outer-ring"></div>
+            <div class="core-inner-ring"></div>
+            <div class="core-axis axis-x"></div>
+            <div class="core-axis axis-y"></div>
+            <div class="core-tag tag-top">EXECUTION CORE</div>
+            <div class="core-tag tag-bottom">HUMAN IN CONTROL</div>
+            <div class="core-readout"><span>CORE / <b data-core-state>READY</b></span><span data-core-mode>STANDBY</span></div>
+          </div>
+
+          <button class="core-trigger" type="button" aria-label="运行当前演示任务" title="点击核心运行演示">
+            <span class="sr-only">运行演示任务</span>
+          </button>
+        </div>
+
+        <div class="command-zone">
+          <div class="command-heading"><span>给 walle 一项任务</span><span><kbd>/</kbd> 聚焦输入</span></div>
+          <form id="command-form" class="command-dock" data-state="idle">
+            <span class="prompt-mark" aria-hidden="true">›_</span>
+            <label class="sr-only" for="command-input">输入一项任务</label>
+            <input id="command-input" name="command" type="text" value="修复前端构建错误，并补齐测试" autocomplete="off" spellcheck="false" maxlength="120">
+            <button class="run-button" type="submit">
+              <span data-run-button-label>开始执行</span>
+              <svg class="icon" aria-hidden="true"><use href="#i-arrow"></use></svg>
+            </button>
+          </form>
+
+          <div class="command-suggestions">
+            <span class="suggestion-label">试试</span>
+            <button type="button" data-command="修复前端构建错误，并补齐测试">修复构建错误</button>
+            <button type="button" data-command="阅读项目文档，整理一份架构摘要">整理项目文档</button>
+            <button type="button" data-command="为核心模块生成回归测试">生成回归测试</button>
+            <span class="demo-note"><i></i> 交互演示</span>
+          </div>
+        </div>
+
+        <div class="run-hud" data-run-hud aria-live="polite">
+          <div class="hud-head">
+            <span>RUN #024</span>
+            <span data-run-status>等待任务</span>
+          </div>
+          <div class="hud-stages">
+            <div class="hud-stage" data-stage="0"><span>01</span><strong>上下文</strong><i></i></div>
+            <div class="hud-stage" data-stage="1"><span>02</span><strong>计划</strong><i></i></div>
+            <div class="hud-stage" data-stage="2"><span>03</span><strong>执行</strong><i></i></div>
+            <div class="hud-stage" data-stage="3"><span>04</span><strong>验证</strong><i></i></div>
+          </div>
+          <div class="hud-progress"><span></span></div>
+        </div>
+
+        <div class="hero-footer">
+          <a class="scroll-cue" href="#playground"><span>向下探索</span><i>↓</i></a>
+          <span class="hero-platforms">WINDOWS · MACOS · LINUX</span>
+        </div>
+        <noscript><div class="noscript">启用 JavaScript 可体验动态演示。</div></noscript>
+      </section>
+
+      <section id="playground" class="playground" aria-labelledby="playground-title">
+        <div class="container">
+          <div class="section-top"><span>01 / PLAYGROUND</span><span>CLICK THE NODES</span></div>
+          <div class="playground-heading">
+            <h2 id="playground-title">一句话。<br><em>一条执行链。</em></h2>
+            <p>你给目标，它跑过程。</p>
+          </div>
+
+          <div class="pipeline" data-active-step="0">
+            <div class="pipeline-track" aria-hidden="true"><span></span></div>
+            <button class="pipeline-node is-active" type="button" data-pipeline-step="0" aria-pressed="true">
+              <span class="node-ring"><svg class="icon" aria-hidden="true"><use href="#i-file"></use></svg></span>
+              <span class="node-copy"><small>01</small><strong>理解上下文</strong></span>
+            </button>
+            <button class="pipeline-node" type="button" data-pipeline-step="1" aria-pressed="false">
+              <span class="node-ring"><svg class="icon" aria-hidden="true"><use href="#i-layers"></use></svg></span>
+              <span class="node-copy"><small>02</small><strong>生成计划</strong></span>
+            </button>
+            <button class="pipeline-node" type="button" data-pipeline-step="2" aria-pressed="false">
+              <span class="node-ring"><svg class="icon" aria-hidden="true"><use href="#i-code"></use></svg></span>
+              <span class="node-copy"><small>03</small><strong>受控执行</strong></span>
+            </button>
+            <button class="pipeline-node" type="button" data-pipeline-step="3" aria-pressed="false">
+              <span class="node-ring"><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg></span>
+              <span class="node-copy"><small>04</small><strong>验证交付</strong></span>
+            </button>
+          </div>
+
+          <div class="pipeline-readouts">
+            <div class="readout is-active" data-readout="0">
+              <div class="readout-head"><span>CONTEXT</span><span>3 SOURCES</span></div>
+              <div class="file-tree">
+                <div><i class="folder"></i><span>.rule/</span><small>project rules</small></div>
+                <div><i class="folder"></i><span>frontend/</span><small>vite.config.ts</small></div>
+                <div><i class="file"></i><span>package.json</span><small>scripts</small></div>
+                <div><svg class="icon"><use href="#i-git"></use></svg><span>git status</span><small>2 modified</small></div>
+              </div>
+            </div>
+
+            <div class="readout" data-readout="1">
+              <div class="readout-head"><span>PLAN v1</span><span>READ ONLY</span></div>
+              <div class="plan-list">
+                <div><span>01</span><p>定位别名配置</p><i>✓</i></div>
+                <div><span>02</span><p>修复构建入口</p><i>✓</i></div>
+                <div><span>03</span><p>补充回归测试</p><i>→</i></div>
+                <div class="plan-verify"><svg class="icon"><use href="#i-shield"></use></svg><span>2 个验证项已冻结</span></div>
+              </div>
+            </div>
+
+            <div class="readout" data-readout="2">
+              <div class="readout-head"><span>EXECUTE</span><span>IN SCOPE</span></div>
+              <div class="diff-view">
+                <div class="diff-file"><span>frontend/vite.config.ts</span><small>+18 / -4</small></div>
+                <code><span class="diff-add">+ resolve.alias = { '@': path.resolve(__dirname, 'src') }</span><span class="diff-add">+ test: { environment: 'happy-dom' }</span></code>
+                <div class="terminal-line"><span>›</span> pnpm --dir frontend build <i></i></div>
+              </div>
+            </div>
+
+            <div class="readout" data-readout="3">
+              <div class="readout-head"><span>DELIVERY</span><span>VERIFIED</span></div>
+              <div class="verified-view">
+                <div class="verified-mark"><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg></div>
+                <div class="verified-copy"><strong>任务完成</strong><span>2 个文件变更 · 2 项验证通过</span></div>
+                <div class="verified-tags"><span>BUILD ✓</span><span>TEST ✓</span><span>DIFF ✓</span></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section id="system" class="system" aria-labelledby="system-title">
+        <div class="container">
+          <div class="section-top"><span>02 / SYSTEM</span><span>ONE CORE · MANY POWERS</span></div>
+          <div class="system-heading">
+            <h2 id="system-title">一个核心。<br><em>无限扩展。</em></h2>
+          </div>
+
+          <div class="constellation" aria-label="walle 能力 constellation">
+            <div class="orbit orbit-a" aria-hidden="true"></div>
+            <div class="orbit orbit-b" aria-hidden="true"></div>
+            <div class="orbit orbit-c" aria-hidden="true"></div>
+            <div class="constellation-core">
+              <span class="core-pulse"></span>
+              <img src="./assets/walle.svg" width="92" height="92" alt="walle">
+              <strong>walle</strong>
+            </div>
+            <div class="constellation-node node-code" style="--x: 18%; --y: 24%; --delay: -1.2s;"><svg class="icon"><use href="#i-code"></use></svg><span>CODE</span></div>
+            <div class="constellation-node node-files" style="--x: 76%; --y: 18%; --delay: -3.4s;"><svg class="icon"><use href="#i-file"></use></svg><span>FILES</span></div>
+            <div class="constellation-node node-memory" style="--x: 87%; --y: 58%; --delay: -2.1s;"><svg class="icon"><use href="#i-brain"></use></svg><span>MEMORY</span></div>
+            <div class="constellation-node node-skills" style="--x: 68%; --y: 84%; --delay: -4.6s;"><svg class="icon"><use href="#i-bolt"></use></svg><span>SKILLS</span></div>
+            <div class="constellation-node node-mcp" style="--x: 25%; --y: 82%; --delay: -0.6s;"><svg class="icon"><use href="#i-plug"></use></svg><span>MCP</span></div>
+            <div class="constellation-node node-auto" style="--x: 10%; --y: 57%; --delay: -2.8s;"><svg class="icon"><use href="#i-clock"></use></svg><span>AUTOMATION</span></div>
+          </div>
+        </div>
+      </section>
+
+      <section id="local" class="local" aria-labelledby="local-title">
+        <div class="container">
+          <div class="section-top"><span>03 / LOCAL FIRST</span><span>YOUR MACHINE · YOUR RULES</span></div>
+          <div class="local-grid">
+            <div class="local-copy">
+              <h2 id="local-title">数据留在<br><em>你的设备。</em></h2>
+              <p>模型请求，只去你选择的地方。</p>
+              <a href="https://gitee.com/westboy/walle-agent#readme" target="_blank" rel="noreferrer">了解边界 <svg class="icon" aria-hidden="true"><use href="#i-arrow-up-right"></use></svg></a>
+            </div>
+
+            <div class="local-visual" aria-label="本地数据与模型服务边界示意">
+              <div class="device-frame">
+                <div class="device-bar"><span><i></i><i></i><i></i></span><strong>walle.local</strong><small>ONLINE</small></div>
+                <div class="device-screen">
+                  <div class="device-grid" aria-hidden="true"></div>
+                  <div class="data-chip chip-session"><svg class="icon"><use href="#i-database"></use></svg><span>SESSIONS</span></div>
+                  <div class="data-chip chip-files"><svg class="icon"><use href="#i-file"></use></svg><span>WORKSPACE</span></div>
+                  <div class="data-chip chip-keys"><svg class="icon"><use href="#i-shield"></use></svg><span>KEYCHAIN</span></div>
+                  <div class="device-core"><span></span><img src="./assets/walle.svg" width="70" height="70" alt=""></div>
+                  <div class="device-status"><span></span> LOCAL RUNTIME</div>
+                </div>
+                <div class="device-stand" aria-hidden="true"></div>
+              </div>
+
+              <div class="remote-node">
+                <svg class="icon" aria-hidden="true"><use href="#i-cloud"></use></svg>
+                <strong>MODEL</strong>
+                <span>YOUR PROVIDER</span>
+              </div>
+              <div class="connection" aria-hidden="true"><span></span></div>
+              <div class="boundary-label label-local">STAYS HERE</div>
+              <div class="boundary-label label-remote">ONLY WHEN YOU CALL</div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="final-cta" aria-labelledby="cta-title">
+        <div class="cta-watermark" aria-hidden="true">WALLE</div>
+        <div class="container final-cta-inner">
+          <p class="cta-kicker"><span></span> WALLE 0.1.0</p>
+          <h2 id="cta-title">开始办事。</h2>
+          <div class="cta-actions">
+            <a class="button button-primary" href="https://gitee.com/westboy/walle-agent/releases" target="_blank" rel="noreferrer">获取 walle <svg class="icon" aria-hidden="true"><use href="#i-arrow"></use></svg></a>
+            <a class="button button-secondary" href="https://gitee.com/westboy/walle-agent" target="_blank" rel="noreferrer">查看仓库 <svg class="icon" aria-hidden="true"><use href="#i-arrow-up-right"></use></svg></a>
+          </div>
+          <p class="cta-platforms">WINDOWS · MACOS · LINUX</p>
+        </div>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <div class="container footer-inner">
+        <a class="brand" href="#top" aria-label="返回 walle 首页"><img src="./assets/walle.svg" width="26" height="26" alt=""><span>walle</span></a>
+        <p>PERSONAL AGENT · LOCAL FIRST</p>
+        <div><a href="https://gitee.com/westboy/walle-agent" target="_blank" rel="noreferrer">GITEE ↗</a><a href="#top">TOP ↑</a></div>
+      </div>
+    </footer>
+  </div>
+
+  <div class="toast" role="status" aria-live="polite"></div>
+  <script src="./script.js"></script>
+</body>
+</html>
