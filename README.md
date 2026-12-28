@@ -208,7 +208,7 @@ E2E 测试使用临时 `WALLE_DATA_DIR` + mock OpenAI 服务器，不依赖真�
 ## 更多文档
 
 - [总体架构](docs/architecture-design.md) · [项目、计划与工作区](docs/phase2-implementation-plan.md) · [会话任务与续作](docs/m7-work-items.md) · [执行概览](docs/execution-overview-design.md) · [项目工具链识别](docs/project-toolchain-design.md)
-- [UI 设计规范](docs/ui-design-spec.md) · [字体、配色、尺寸与主题（提案）](docs/ui-visual-design.md) · [界面文案设计（提案）](docs/ui-copywriting.md)
+- [UI 设计规范](docs/ui-design-spec.md) · [字体、配色、尺寸与主题（提案）](docs/ui-visual-design.md) · [界面文案设计（提案）](docs/ui-copywriting.md) · [桌面卡通伙伴（提案）](docs/desktop-companion-design.md)
 - 工程规则（提交前必读）：[`.rule/`](.rule/)（project-charter、engineering-contract、package-structure）
 
 ---
