@@ -1,12 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, disposePinia, setActivePinia, type Pinia } from 'pinia'
-import { ChatService, FileService, type ConversationDTO, type ConversationSummaryDTO, type GitContextDTO, type SendResult, type StreamEvent } from '@/api'
+import { ChatService, FileService, ProjectService, type ConversationDTO, type ConversationSummaryDTO, type GitContextDTO, type SendResult, type StreamEvent } from '@/api'
 import { useConversationStore } from './conversation'
 import { useConversationTasksStore } from './conversationTasks'
 import { useFullAccessStore } from './fullAccess'
 import { useGitContextStore } from './gitContext'
 import { useMessageOutputsStore } from './messageOutputs'
 import { useMessageProgressStore } from './messageProgress'
+import { useProjectStore } from './project'
 
 const runtime = vi.hoisted(() => ({
   listener: undefined as ((event: unknown) => void) | undefined,
@@ -23,6 +24,7 @@ vi.mock('@/api', () => ({
     GetConversation: vi.fn(),
     ListConversationPage: vi.fn(),
     IsGenerating: vi.fn(),
+    CreateConversation: vi.fn(),
   },
   CompareService: {
     StartComparison: vi.fn(),
@@ -34,7 +36,7 @@ vi.mock('@/api', () => ({
   FileService: { GitContext: vi.fn() },
   Dialogs: {},
   Events: { On: runtime.on },
-  ProjectService: {},
+  ProjectService: { CreateProjectConversation: vi.fn() },
   SkillService: {},
 }))
 
@@ -185,6 +187,41 @@ describe('conversation context compression status', () => {
     store.upsertConversation({ ...row, latestTaskRevision: 5 })
     store.upsertConversation({ ...row, latestTaskStatus: 'running', latestTaskRevision: 4 })
     expect(store.conversations[0]).toMatchObject({ latestTaskStatus: 'completed', latestTaskRevision: 5 })
+  })
+
+  it('takes the server task summary when the latest task identity changes with a smaller revision', () => {
+    const store = useConversationStore()
+    const row = {
+      id: 'c', title: '任务', modelRef: 'p::m', projectId: '', workspacePath: '', workspaceMode: 'unbound',
+      effectiveWorkspace: '', presetId: 'standard', pinned: false, updatedAt: '2026-12-05T10:00:00Z',
+      latestTaskId: 'task-old', latestTaskStatus: 'completed', latestTaskRevision: 229,
+    } as ConversationSummaryDTO
+    store.conversations = [row]
+
+    store.upsertConversation({
+      ...row, latestTaskId: 'task-new', latestTaskStatus: 'waiting_approval', latestTaskRevision: 7,
+    })
+
+    expect(store.conversations[0]).toMatchObject({
+      latestTaskId: 'task-new', latestTaskStatus: 'waiting_approval', latestTaskRevision: 7,
+    })
+  })
+
+  it('marks the completion badge read when the conversation is selected from any entry', async () => {
+    vi.mocked(ChatService.GetConversation).mockResolvedValue({
+      id: 'c', title: '任务', modelRef: 'p::m', projectId: '', workspacePath: '', workspaceMode: 'unbound',
+      effectiveWorkspace: '', presetId: 'standard', pinned: false, updatedAt: '2026-12-05T10:00:00Z', systemPrompt: '',
+    } as ConversationDTO)
+    const store = useConversationStore()
+    store.conversations = [{
+      id: 'c', title: '任务', modelRef: 'p::m', projectId: '', workspacePath: '', workspaceMode: 'unbound',
+      effectiveWorkspace: '', presetId: 'standard', pinned: false, updatedAt: '2026-12-05T10:00:00Z',
+      latestTaskId: 'task-2', latestTaskStatus: 'completed', latestTaskRevision: 7,
+    } as ConversationSummaryDTO]
+
+    await store.selectConversation('c')
+
+    expect(store.acknowledgedCompletions.c).toBe('task-2:7')
   })
 
   it('routes file change events into the message outputs store', () => {
@@ -674,5 +711,89 @@ describe('噪音与错误展示治理', () => {
     await Promise.resolve()
 
     expect(store.error).toBe('')
+  })
+})
+
+describe('新建对话作用域', () => {
+  let pinia: Pinia
+
+  const detail = (id: string, projectId = '') => ({
+    id, title: '新对话', modelRef: 'p::m', projectId, workspacePath: '', workspaceMode: projectId ? 'bound' : 'unbound',
+    effectiveWorkspace: '', presetId: 'standard', pinned: false, createdAt: '2026-12-05T10:00:00Z', updatedAt: '2026-12-05T10:00:00Z', systemPrompt: '',
+  }) as ConversationDTO
+  const project = (id: string, closed = false) => ({ id, name: id, path: `C:/${id}`, closed, createdAt: '', updatedAt: '' })
+
+  beforeEach(() => {
+    pinia = createPinia()
+    setActivePinia(pinia)
+    vi.clearAllMocks()
+    vi.stubGlobal('window', { setTimeout, clearTimeout })
+    runtime.on.mockImplementation((_name: string, listener: (event: unknown) => void) => {
+      runtime.listener = listener
+      return vi.fn()
+    })
+    vi.mocked(ChatService.ListMessages).mockResolvedValue([])
+    vi.mocked(ChatService.GetConversation).mockImplementation(id => Object.assign(Promise.resolve(detail(id)), {
+      cancel: () => {}, cancelOn: () => {},
+    }) as any)
+  })
+
+  afterEach(() => {
+    vi.clearAllTimers()
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+    disposePinia(pinia)
+  })
+
+  it('全局新建在激活对话属于打开的项目时进入该项目', async () => {
+    useProjectStore().projects = [project('p1')]
+    const store = useConversationStore()
+    store.activeId = 'c1'
+    store.conversationDetails.c1 = detail('c1', 'p1')
+    vi.mocked(ProjectService.CreateProjectConversation).mockResolvedValue(detail('p1-new', 'p1'))
+
+    const conversation = await store.createConversation('p::m')
+
+    expect(ProjectService.CreateProjectConversation).toHaveBeenCalledWith('p1', 'p::m', '')
+    expect(ChatService.CreateConversation).not.toHaveBeenCalled()
+    expect(conversation?.id).toBe('p1-new')
+    expect(store.activeId).toBe('p1-new')
+  })
+
+  it('激活对话不属于打开的项目时全局新建回到独立对话区', async () => {
+    useProjectStore().projects = [project('p1', true)]
+    const store = useConversationStore()
+    store.activeId = 'c1'
+    store.conversationDetails.c1 = detail('c1', 'p1')
+    vi.mocked(ChatService.CreateConversation).mockResolvedValue(detail('d-new'))
+
+    const conversation = await store.createConversation('p::m')
+
+    expect(ChatService.CreateConversation).toHaveBeenCalledWith('p::m', '')
+    expect(ProjectService.CreateProjectConversation).not.toHaveBeenCalled()
+    expect(conversation?.id).toBe('d-new')
+  })
+
+  it('「对话」分区新建固定落在独立对话区，不跟随当前项目', async () => {
+    useProjectStore().projects = [project('p1')]
+    const store = useConversationStore()
+    store.activeId = 'c1'
+    store.conversationDetails.c1 = detail('c1', 'p1')
+    vi.mocked(ChatService.CreateConversation).mockResolvedValue(detail('d-new'))
+
+    await store.createDialogueConversation('p::m')
+
+    expect(ChatService.CreateConversation).toHaveBeenCalledWith('p::m', '')
+    expect(ProjectService.CreateProjectConversation).not.toHaveBeenCalled()
+  })
+
+  it('项目内新建固定使用指定项目', async () => {
+    const store = useConversationStore()
+    vi.mocked(ProjectService.CreateProjectConversation).mockResolvedValue(detail('p2-new', 'p2'))
+
+    const conversation = await store.createProjectConversation('p2', 'p::m', 'standard')
+
+    expect(ProjectService.CreateProjectConversation).toHaveBeenCalledWith('p2', 'p::m', 'standard')
+    expect(conversation?.id).toBe('p2-new')
   })
 })

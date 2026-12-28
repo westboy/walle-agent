@@ -13,6 +13,10 @@ import { useConversationObservabilityStore } from './conversationObservability'
 import { useConversationTasksStore, conversationTaskActive, type TaskResumeTarget } from './conversationTasks'
 import { CONVERSATION_PAGE_SIZE, conversationGroupKey, conversationTime, mergeListChanges, orderedVisibleConversations } from './conversationNavigation'
 import { dialogueDisplayTitle } from '../composables/dialogueLabels'
+import {
+  conversationCompletionBadge, isCompletionBaselineSeeded, markCompletionBaselineSeeded,
+  readAcknowledgedCompletions, writeAcknowledgedCompletions,
+} from '../composables/conversationCompletion'
 import { cleanUserFacingError, taskFailureDescription } from '../composables/taskPresentation'
 import { mergeModelRetryEntries, modelRetryEntriesFromParts, parseModelRetryPayload, type ModelRetryEntry } from '../composables/modelRetry'
 import { registerMemoryDiagnostics } from '../composables/memoryDiagnostics'
@@ -157,6 +161,11 @@ export const useConversationStore = defineStore('conversation', () => {
     if (!id) return null
     return conversationDetails.value[id] ?? conversations.value.find((entry) => entry.id === id) ?? null
   })
+  // 当前激活对话所属项目；只有打开的项目能作为新建对话的作用域。
+  const activeProjectId = computed(() => {
+    const projectId = activeConversation.value?.projectId ?? ''
+    return projectId && projectStore.openProjects.some((project) => project.id === projectId) ? projectId : ''
+  })
   const approvalChoices = ref<Record<string, string>>({})
   const activeApprovalMode = computed(() => activeId.value ? approvalChoices.value[activeId.value] ?? '' : '')
   const hiddenConversationIds = ref(new Set<string>())
@@ -168,6 +177,7 @@ export const useConversationStore = defineStore('conversation', () => {
   const pendingConversationGroups = new Map<string, PendingConversationGroup>()
   const summaryRefreshTimers = new Map<string, number>()
   const recentActivity = new Map<string, string>()
+  const acknowledgedCompletions = ref<Record<string, string>>(readAcknowledgedCompletions())
   const messages = ref<Record<string, MessageDTO[]>>({})
   // 历史消息首次加载中的会话 → 加载令牌：界面据此显示加载态，避免把“尚未加载”误显示成欢迎空态。
   const messagesLoading = ref<Record<string, number>>({})
@@ -817,6 +827,33 @@ export const useConversationStore = defineStore('conversation', () => {
   }
 
   // ---- API 动作 ----
+  // 完成提示只属于本机界面：选中会话即视为已读，侧栏、命令面板、通知等入口统一走这里。
+  function acknowledgeCompletion(conversationId: string): void {
+    const conversation = conversations.value.find((entry) => entry.id === conversationId)
+    if (!conversation) return
+    const badge = conversationCompletionBadge(conversation, taskStore.lists[conversationId])
+    if (!badge || acknowledgedCompletions.value[conversationId] === badge.token) return
+    acknowledgedCompletions.value = { ...acknowledgedCompletions.value, [conversationId]: badge.token }
+    writeAcknowledgedCompletions(acknowledgedCompletions.value)
+  }
+
+  // 完成提示上线前的历史完成没有已读记录，首次启动时一次性静默标记，避免旧会话集体亮勾。
+  async function seedCompletionAcknowledgements(): Promise<void> {
+    if (isCompletionBaselineSeeded()) return
+    try {
+      const rows = await ChatService.ListConversationSummaries()
+      const next = { ...acknowledgedCompletions.value }
+      for (const row of rows) {
+        const badge = conversationCompletionBadge(row)
+        if (badge) next[row.id] = badge.token
+      }
+      acknowledgedCompletions.value = next
+      if (writeAcknowledgedCompletions(next)) markCompletionBaselineSeeded()
+    } catch {
+      // 历史完成基线失败不打扰用户，下次启动重试。
+    }
+  }
+
   function mergeConversationRow(row: ConversationSummaryDTO): void {
     if (hiddenConversationIds.value.has(row.id)) {
       conversations.value = conversations.value.filter((entry) => entry.id !== row.id)
@@ -825,7 +862,14 @@ export const useConversationStore = defineStore('conversation', () => {
     const existing = conversations.value.find((current) => current.id === row.id)
     const merged = withConversationActivity(existing ? { ...existing, ...row } : row)
     if (existing) {
-      const taskSummary = (row.latestTaskRevision ?? 0) >= (existing.latestTaskRevision ?? 0) ? row : existing
+      // 修订号只在同一任务内可比：任务标识变化时必须采信服务端最新摘要，否则新任务会被旧任务的大修订号挡住。
+      const incomingTaskId = row.latestTaskId ?? ''
+      const existingTaskId = existing.latestTaskId ?? ''
+      const taskSummary = !incomingTaskId
+        ? existing
+        : incomingTaskId !== existingTaskId || (row.latestTaskRevision ?? 0) >= (existing.latestTaskRevision ?? 0)
+          ? row
+          : existing
       merged.latestTaskId = taskSummary.latestTaskId ?? ''
       merged.latestTaskStatus = taskSummary.latestTaskStatus ?? ''
       merged.latestTaskRevision = taskSummary.latestTaskRevision ?? 0
@@ -888,9 +932,15 @@ export const useConversationStore = defineStore('conversation', () => {
         }
         for (const row of mergeListChanges(page.items, changes)) {
           const remote = page.items.find((item) => item.id === row.id)
-          const current = remote && conversationTime(remote.updatedAt) > conversationTime(row.updatedAt)
+          const current: ConversationSummaryDTO = remote && conversationTime(remote.updatedAt) > conversationTime(row.updatedAt)
             ? { ...row, updatedAt: remote.updatedAt }
-            : row
+            : { ...row }
+          // 详情等本地更新不携带任务字段；分页回包中的服务端摘要仍须合并，不能被本地变更整行覆盖。
+          if (remote && !current.latestTaskId) {
+            current.latestTaskId = remote.latestTaskId ?? ''
+            current.latestTaskStatus = remote.latestTaskStatus ?? ''
+            current.latestTaskRevision = remote.latestTaskRevision ?? 0
+          }
           mergeConversationRow(current)
         }
         for (const row of page.items) {
@@ -998,7 +1048,7 @@ export const useConversationStore = defineStore('conversation', () => {
       projectStore.expanded.add(next.projectId)
     }
     await ensureConversationGroupLoaded(conversationGroupKey(next))
-    await selectConversation(next.id)
+    await selectConversation(next.id, false)
   }
 
   async function loadConversationOptions(): Promise<ConversationSummaryDTO[]> {
@@ -1008,16 +1058,34 @@ export const useConversationStore = defineStore('conversation', () => {
   }
 
   async function loadConversations() {
+    await seedCompletionAcknowledgements()
     await ensureConversationGroupLoaded('dialogues')
     await selectDefaultConversation()
   }
 
-  async function createConversation(modelRef: string, presetId = '') {
-    const conv = await ChatService.CreateConversation(modelRef, presetId)
+  async function createConversationIn(projectId: string, modelRef: string, presetId: string) {
+    const conv = projectId
+      ? await projectStore.createConversation(projectId, modelRef, presetId)
+      : await ChatService.CreateConversation(modelRef, presetId)
     if (!conv) return null
     upsertConversation(conv)
     await selectConversation(conv.id)
     return conv
+  }
+
+  // 全局新建：当前激活对话属于打开的项目时进入该项目，否则回到独立对话区。
+  async function createConversation(modelRef: string, presetId = '') {
+    return createConversationIn(activeProjectId.value, modelRef, presetId)
+  }
+
+  // 项目内新建：固定进入指定项目，项目内已有空对话时复用。
+  async function createProjectConversation(projectId: string, modelRef: string, presetId = '') {
+    return createConversationIn(projectId, modelRef, presetId)
+  }
+
+  // 独立对话区新建：不跟随当前激活对话所属项目。
+  async function createDialogueConversation(modelRef: string, presetId = '') {
+    return createConversationIn('', modelRef, presetId)
   }
 
   function releaseConversationCache(conversationId: string, force = false, preserveRunMetrics = false): void {
@@ -1118,7 +1186,8 @@ export const useConversationStore = defineStore('conversation', () => {
     if (messagesLoading.value[id] === token) delete messagesLoading.value[id]
   }
 
-  async function selectConversation(id: string) {
+  async function selectConversation(id: string, markCompletionRead = true) {
+    if (markCompletionRead) acknowledgeCompletion(id)
     const previousId = activeId.value
     if (previousId && previousId !== id) {
       runReconciler.cancel(previousId)
@@ -1649,14 +1718,14 @@ export const useConversationStore = defineStore('conversation', () => {
 
   return {
     conversations, visibleConversations, activeConversation, activeId, messages, messagesLoading, modelRetries, streaming, contextCompressing, thinking, toolCalls, subagents, subagentDetail, sending, stopping, error, pendingApprovals, notifications,
-    conversationGroups, conversationOptions, conversationDetails,
+    conversationGroups, conversationOptions, conversationDetails, acknowledgedCompletions,
     busy, foreground, foregroundRunId, fullAccessConfirming, workItemsChanged, isConversationRunning, isProjectRunning,
     getRunMetrics,
     compareSlots, comparing,
     activeApprovalMode, setApprovalMode, setConversationPreset, prepareFullAccess, confirmFullAccess, sendWithFullAccessSession,
     continueTask,
     deferredApprovalId, currentApproval, deferApproval, showDeferredApproval, showRunApproval,
-    loadConversations, loadConversationOptions, recheckWorkspace, createConversation, upsertConversation, selectConversation,
+    loadConversations, loadConversationOptions, recheckWorkspace, createConversation, createProjectConversation, createDialogueConversation, upsertConversation, selectConversation, acknowledgeCompletion,
     ensureConversationLoaded, ensureConversationGroupLoaded, loadMoreConversationGroup, refreshConversationGroup,
     openSubagentDetail, closeSubagentDetail,
     renameConversation, togglePin, deleteConversation,

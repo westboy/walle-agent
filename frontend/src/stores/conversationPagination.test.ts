@@ -3,10 +3,12 @@ import { createPinia, disposePinia, setActivePinia, type Pinia } from 'pinia'
 import { ChatService, ProjectService, type ConversationPageDTO, type ConversationSummaryDTO } from '@/api'
 import { useConversationStore } from './conversation'
 import { CONVERSATION_PAGE_SIZE, sidebarConversationItems } from './conversationNavigation'
+import { acknowledgedCompletionStorageKey, completionBaselineStorageKey } from '@/composables/conversationCompletion'
 
 vi.mock('@/api', () => ({
   ChatService: {
     ListConversationPage: vi.fn(),
+    ListConversationSummaries: vi.fn(),
     GetConversation: vi.fn(),
     ListMessages: vi.fn(),
     GetConversationTitle: vi.fn(),
@@ -43,7 +45,10 @@ describe('conversation sidebar pagination', () => {
     vi.mocked(ProjectService.ListProjects).mockResolvedValue([])
   })
 
-  afterEach(() => disposePinia(pinia))
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    disposePinia(pinia)
+  })
 
   it('启动只读取独立对话首页，折叠项目不查询会话', async () => {
     const dialogues = Array.from({ length: 25 }, (_, index) => row(`d-${index}`, '', index + 1))
@@ -122,5 +127,80 @@ describe('conversation sidebar pagination', () => {
     expect(ChatService.GetConversation).toHaveBeenCalledWith('remote')
     expect(store.conversations.some((item) => item.id === 'remote')).toBe(true)
     expect(store.activeConversation).toMatchObject({ id: 'remote', systemPrompt: '完整详情' })
+  })
+
+  it('分页刷新在途发生详情更新时仍采纳服务端最新任务摘要', async () => {
+    const oldRow = {
+      ...row('c'), latestTaskId: 'task-old', latestTaskStatus: 'completed', latestTaskRevision: 229,
+    } as ConversationSummaryDTO
+    const newRow = {
+      ...oldRow, latestTaskId: 'task-new', latestTaskStatus: 'waiting_approval', latestTaskRevision: 7,
+    } as ConversationSummaryDTO
+    const store = useConversationStore()
+    store.conversations = [oldRow]
+    store.conversationGroups.dialogues = { loaded: true, loading: false, error: '', hasMore: false, cursor: '' }
+    let resolvePage!: (value: ConversationPageDTO) => void
+    vi.mocked(ChatService.ListConversationPage).mockReturnValue(Object.assign(
+      new Promise<ConversationPageDTO>((resolve) => { resolvePage = resolve }),
+      { cancel: vi.fn(), cancelOn: vi.fn() },
+    ) as unknown as ReturnType<typeof ChatService.ListConversationPage>)
+
+    const refreshing = store.refreshConversationGroup('dialogues', true)
+    store.upsertConversation({ ...row('c'), systemPrompt: '' } as never)
+    resolvePage(page([newRow]))
+    await refreshing
+
+    expect(store.conversations[0]).toMatchObject({
+      latestTaskId: 'task-new', latestTaskStatus: 'waiting_approval', latestTaskRevision: 7,
+    })
+  })
+
+  it('启动自动选中最近会话不会把新完成标记为已读', async () => {
+    const values = new Map<string, string>([[completionBaselineStorageKey, '1']])
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) => values.get(key) ?? null,
+      setItem: (key: string, value: string) => { values.set(key, value) },
+    })
+    const completed = {
+      ...row('done'), latestTaskId: 'task-1', latestTaskStatus: 'completed', latestTaskRevision: 4,
+    } as ConversationSummaryDTO
+    vi.mocked(ChatService.ListConversationPage).mockResolvedValue(page([completed]))
+    vi.mocked(ChatService.GetConversation).mockResolvedValue({ ...completed, systemPrompt: '' } as never)
+    const store = useConversationStore()
+
+    await store.loadConversations()
+
+    expect(store.activeId).toBe('done')
+    expect(store.acknowledgedCompletions.done).toBeUndefined()
+    expect(values.has(acknowledgedCompletionStorageKey)).toBe(false)
+  })
+
+  it('首次启动把既有完成标记为已读，重启后不再重复迁移', async () => {
+    const values = new Map<string, string>()
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) => values.get(key) ?? null,
+      setItem: (key: string, value: string) => { values.set(key, value) },
+    })
+    const completed = {
+      ...row('done'), latestTaskId: 'task-1', latestTaskStatus: 'completed', latestTaskRevision: 4,
+    } as ConversationSummaryDTO
+    vi.mocked(ChatService.ListConversationSummaries).mockResolvedValue([completed])
+    vi.mocked(ChatService.ListConversationPage).mockResolvedValue(page([completed]))
+    vi.mocked(ChatService.GetConversation).mockResolvedValue({ ...completed } as never)
+    const store = useConversationStore()
+
+    await store.loadConversations()
+
+    expect(store.acknowledgedCompletions).toEqual({ done: 'task-1:4' })
+    expect(values.get(acknowledgedCompletionStorageKey)).toBe(JSON.stringify({ done: 'task-1:4' }))
+
+    vi.mocked(ChatService.ListConversationSummaries).mockClear()
+    pinia = createPinia()
+    setActivePinia(pinia)
+    const restarted = useConversationStore()
+    await restarted.loadConversations()
+
+    expect(ChatService.ListConversationSummaries).not.toHaveBeenCalled()
+    expect(restarted.acknowledgedCompletions).toEqual({ done: 'task-1:4' })
   })
 })

@@ -57,9 +57,18 @@ describe('会话列表展示与运行状态', () => {
     expect(sidebarSource).toContain('name="check-circle"')
     expect(sidebarSource).toContain('class="conv-complete"')
     expect(sidebarSource).toContain('color: var(--w-color-success)')
-    expect(sidebarSource).toContain('acknowledgeCompletion(id)')
+    expect(sidebarSource).toContain('await convStore.selectConversation(id)')
+    expect(sidebarSource).not.toContain('convStore.acknowledgeCompletion(id)')
     expect(sidebarSource).toContain('conversationCompletionBadge(conversation, taskStore.lists[conversation.id])')
     expect(sidebarSource).toContain("label.push('任务已完成')")
+  })
+
+  it('「对话」分区加号固定新建独立对话，全局新建跟随当前项目', () => {
+    expect(sidebarSource).toContain('@click="group.key === \'projects\' ? onAddProject() : onNewDialogue()"')
+    expect(sidebarSource).toContain('convStore.createDialogueConversation(configStore.defaultModelRef)')
+    expect(sidebarSource).toContain('const conversation = await convStore.createConversation(configStore.defaultModelRef)')
+    expect(sidebarSource).toContain('revealConversationSection(conversation.projectId)')
+    expect(sidebarSource).toContain('convStore.createProjectConversation(project.id, configStore.defaultModelRef)')
   })
 
   it('每个分组使用固定条数与加载更多入口', () => {

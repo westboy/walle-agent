@@ -66,10 +66,15 @@ const openTasks = () => router.push({ name: 'tasks' })
 async function createConversation(): Promise<void> {
   if (!configStore.hasProvider()) return
   const conversation = await convStore.createConversation(configStore.defaultModelRef)
-  if (conversation) {
+  if (!conversation) return
+  // 全局新建跟随当前激活对话所属项目，建在项目里时展开对应项目分组。
+  if (conversation.projectId) {
+    projectStore.expanded.add(conversation.projectId)
+    expandProjects()
+  } else {
     expandDialogues()
-    await openChat()
   }
+  await openChat()
 }
 
 async function addProject(): Promise<void> {

@@ -55,7 +55,7 @@
               :title="group.addLabel"
               :aria-label="group.addLabel"
               :disabled="group.key === 'dialogues' && !canCreate"
-              @click="group.key === 'projects' ? onAddProject() : onNew()"
+              @click="group.key === 'projects' ? onAddProject() : onNewDialogue()"
             >
               <Icon :name="group.key === 'projects' ? 'folder-plus' : 'chat-plus'" aria-hidden="true" />
             </button>
@@ -217,12 +217,7 @@ import { useCommandPalette } from '@/composables/useCommandPalette'
 import { useMessageJump } from '@/composables/useMessageJump'
 import { useSidebarSections } from '@/composables/useSidebarSections'
 import { dialogueDisplayTitle, messageDisplayText } from '@/composables/dialogueLabels'
-import {
-  conversationCompletionBadge,
-  isCompletionBadgeAcknowledged,
-  readAcknowledgedCompletions,
-  writeAcknowledgedCompletions,
-} from '@/composables/conversationCompletion'
+import { conversationCompletionBadge, isCompletionBadgeAcknowledged } from '@/composables/conversationCompletion'
 import { CONVERSATION_PAGE_SIZE, groupConversationsForNavigation, sidebarConversationItems } from '@/stores/conversationNavigation'
 import { ChatService, type ConversationSummaryDTO, type MessageDTO, type ProjectDTO } from '@/api'
 import Icon from './Icon.vue'
@@ -261,7 +256,6 @@ const activeId = computed(() => convStore.activeId)
 const activeProjectId = computed(() => conversations.value.find((conv) => conv.id === activeId.value)?.projectId)
 const canCreate = computed(() => configStore.hasProvider())
 const dialogueTitle = dialogueDisplayTitle
-const acknowledgedCompletions = ref(readAcknowledgedCompletions())
 const toggleAllProjectsLabel = computed(() => projectStore.allExpanded ? '收起全部项目' : '展开全部项目')
 
 function toggleAllProjects(): void {
@@ -344,16 +338,7 @@ function completionBadgeFor(conversation: ConversationSummaryDTO) {
 
 function hasUnacknowledgedCompletion(conversation: ConversationSummaryDTO): boolean {
   const badge = completionBadgeFor(conversation)
-  return !!badge && !isCompletionBadgeAcknowledged(badge, acknowledgedCompletions.value[conversation.id])
-}
-
-function acknowledgeCompletion(conversationId: string): void {
-  const conversation = conversations.value.find((entry) => entry.id === conversationId)
-  if (!conversation) return
-  const badge = completionBadgeFor(conversation)
-  if (!badge) return
-  acknowledgedCompletions.value[conversationId] = badge.token
-  writeAcknowledgedCompletions(acknowledgedCompletions.value)
+  return !!badge && !isCompletionBadgeAcknowledged(badge, convStore.acknowledgedCompletions[conversation.id])
 }
 
 function conversationLabel(conversation: ConversationSummaryDTO): string {
@@ -468,12 +453,29 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 async function onNew() {
   const conversation = await convStore.createConversation(configStore.defaultModelRef)
   if (!conversation) return
+  revealConversationSection(conversation.projectId)
+  if (router.currentRoute.value.name !== 'chat') await router.push('/')
+}
+
+// 「对话」分区的加号固定新建独立对话，不跟随当前激活对话所属项目。
+async function onNewDialogue() {
+  const conversation = await convStore.createDialogueConversation(configStore.defaultModelRef)
+  if (!conversation) return
   expandDialogues()
   if (router.currentRoute.value.name !== 'chat') await router.push('/')
 }
 
+// 新建对话后展开所在分区：项目对话展开「项目」及对应项目，独立对话展开「对话」。
+function revealConversationSection(projectId: string | undefined): void {
+  if (projectId) {
+    projectStore.expanded.add(projectId)
+    expandProjects()
+  } else {
+    expandDialogues()
+  }
+}
+
 async function select(id: string): Promise<void> {
-  acknowledgeCompletion(id)
   hidePreview()
   try {
     await convStore.selectConversation(id)
@@ -504,12 +506,10 @@ async function onAddProject(): Promise<void> {
 async function onNewProjectConversation(project: ProjectDTO | undefined): Promise<void> {
   if (!project || !canCreate.value) return
   try {
-    const conversation = await projectStore.createConversation(project.id, configStore.defaultModelRef)
+    const conversation = await convStore.createProjectConversation(project.id, configStore.defaultModelRef)
     if (!conversation) return
-    convStore.upsertConversation(conversation)
     projectStore.expanded.add(project.id)
     expandProjects()
-    await convStore.selectConversation(conversation.id)
     if (router.currentRoute.value.name !== 'chat') await router.push('/')
   } catch (error) {
     message.error(String(error))
@@ -723,6 +723,7 @@ onBeforeUnmount(() => {
   z-index: 2;
   background: var(--w-shell-bg);
 }
+
 .section-title { flex: 1; min-width: 0; margin: 0; }
 .section-toggle {
   display: flex;

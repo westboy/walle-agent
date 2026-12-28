@@ -2,8 +2,11 @@ import { describe, expect, it } from 'vitest'
 import type { ConversationSummaryDTO, ConversationTaskDTO } from '@/api'
 import {
   acknowledgedCompletionStorageKey,
+  completionBaselineStorageKey,
   conversationCompletionBadge,
   isCompletionBadgeAcknowledged,
+  isCompletionBaselineSeeded,
+  markCompletionBaselineSeeded,
   readAcknowledgedCompletions,
   writeAcknowledgedCompletions,
 } from './conversationCompletion'
@@ -47,6 +50,25 @@ describe('conversation completion badge', () => {
     })
   })
 
+  it('does not let a stale task list override a newer summary', () => {
+    expect(conversationCompletionBadge(
+      summary({ latestTaskId: 'task-new', latestTaskStatus: 'completed', latestTaskRevision: 2 }),
+      [task({ id: 'task-old', status: 'completed', revision: 229 })],
+    )).toEqual({ taskId: 'task-new', revision: 2, token: 'task-new:2' })
+
+    expect(conversationCompletionBadge(
+      summary({ latestTaskStatus: 'running', latestTaskRevision: 5 }),
+      [task({ status: 'completed', revision: 4 })],
+    )).toBeNull()
+  })
+
+  it('uses the live task list when the summary has no task identity', () => {
+    expect(conversationCompletionBadge(
+      summary({ latestTaskId: '', latestTaskStatus: '', latestTaskRevision: 0 }),
+      [task()],
+    )).toEqual({ taskId: 'task-1', revision: 4, token: 'task-1:4' })
+  })
+
   it('clears only the acknowledged task revision and shows the next completion again', () => {
     const first = conversationCompletionBadge(summary())!
     expect(isCompletionBadgeAcknowledged(first, first.token)).toBe(true)
@@ -62,7 +84,7 @@ describe('conversation completion badge', () => {
       getItem: (key: string) => values.get(key) ?? null,
       setItem: (key: string, value: string) => { values.set(key, value) },
     }
-    writeAcknowledgedCompletions({ 'conversation-1': 'task-1:4' }, storage)
+    expect(writeAcknowledgedCompletions({ 'conversation-1': 'task-1:4' }, storage)).toBe(true)
     expect(values.get(acknowledgedCompletionStorageKey)).toBe(JSON.stringify({ 'conversation-1': 'task-1:4' }))
     expect(readAcknowledgedCompletions(storage)).toEqual({ 'conversation-1': 'task-1:4' })
 
@@ -70,5 +92,26 @@ describe('conversation completion badge', () => {
     expect(readAcknowledgedCompletions(storage)).toEqual({})
     values.set(acknowledgedCompletionStorageKey, JSON.stringify({ good: 'task:1', bad: 2 }))
     expect(readAcknowledgedCompletions(storage)).toEqual({ good: 'task:1' })
+    expect(writeAcknowledgedCompletions({}, {
+      getItem: () => null,
+      setItem: () => { throw new Error('quota') },
+    })).toBe(false)
+  })
+
+  it('records the one-time baseline flag and tolerates unavailable storage', () => {
+    const values = new Map<string, string>()
+    const storage = {
+      getItem: (key: string) => values.get(key) ?? null,
+      setItem: (key: string, value: string) => { values.set(key, value) },
+    }
+    expect(isCompletionBaselineSeeded(storage)).toBe(false)
+    markCompletionBaselineSeeded(storage)
+    expect(values.get(completionBaselineStorageKey)).toBe('1')
+    expect(isCompletionBaselineSeeded(storage)).toBe(true)
+
+    expect(readAcknowledgedCompletions(undefined)).toEqual({})
+    expect(isCompletionBaselineSeeded(undefined)).toBe(false)
+    expect(writeAcknowledgedCompletions({ 'conversation-1': 'task-1:4' }, undefined)).toBe(false)
+    markCompletionBaselineSeeded(undefined)
   })
 })
