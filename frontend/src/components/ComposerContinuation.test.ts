@@ -11,6 +11,8 @@ const mocks = vi.hoisted(() => ({
   listTasks: vi.fn(),
   listPresets: vi.fn(),
   messageWarning: vi.fn(),
+  prepareFullAccess: vi.fn(),
+  fullAccess: { available: false, availability: { message: '完全访问暂不可用测试' } },
 }))
 
 vi.mock('naive-ui', async (importOriginal) => ({
@@ -38,16 +40,16 @@ vi.mock('@/stores/conversation', () => ({
     fullAccessConfirming: false,
     continueTask: mocks.continueTask,
     setConversationPreset: vi.fn(),
-    prepareFullAccess: vi.fn(),
+    prepareFullAccess: mocks.prepareFullAccess,
     confirmFullAccess: vi.fn(),
     sendWithFullAccessSession: vi.fn(),
   }),
 }))
 vi.mock('@/stores/fullAccess', () => ({
   useFullAccessStore: () => ({
-    available: false,
+    available: mocks.fullAccess.available,
     checking: false,
-    availability: { message: '完全访问暂不可用测试' },
+    availability: mocks.fullAccess.availability,
     sessionFor: () => undefined,
     refreshAvailability: vi.fn(),
     refresh: vi.fn(),
@@ -129,13 +131,13 @@ async function flush(): Promise<void> {
   }
 }
 
-async function mountComposer(): Promise<ReturnType<typeof useConversationTasksStore>> {
+async function mountComposer(extra: Record<string, unknown> = {}): Promise<ReturnType<typeof useConversationTasksStore>> {
   pinia = createPinia()
   setActivePinia(pinia)
   const tasks = useConversationTasksStore(pinia)
   app = createApp({
     render: () => h(Composer, {
-      sending: false, stopping: false, canSend: true, conversationId: 'c', workspaceBound: true,
+      sending: false, stopping: false, canSend: true, conversationId: 'c', workspaceBound: true, ...extra,
     }),
   })
   app.use(pinia)
@@ -170,6 +172,9 @@ describe('任务续作输入与刷新治理', () => {
     state.pastedTexts = []
     mocks.continueTask.mockReset().mockResolvedValue({ ok: true })
     mocks.messageWarning.mockReset()
+    mocks.prepareFullAccess.mockReset()
+    mocks.fullAccess.available = false
+    mocks.fullAccess.availability = { message: '完全访问暂不可用测试' }
     mocks.listTasks.mockReset().mockResolvedValue([])
     mocks.listPresets.mockReset().mockResolvedValue([{
       id: 'standard', name: '标准', description: '通用', icon: 'layers', capabilities: [],
@@ -206,6 +211,26 @@ describe('任务续作输入与刷新治理', () => {
     expect(mocks.continueTask.mock.calls[0][1]).toMatchObject({ content: '请只改测试文件', action: 'supplement' })
   })
 
+  it('续作发送成功后清空输入框并解除任务关联', async () => {
+    const tasks = await mountComposer()
+    const original = makeTask()
+    tasks.lists.c = [original]
+    tasks.requestResume(original, 'supplement')
+    await flush()
+
+    const textarea = host.querySelector('textarea')!
+    textarea.value = '验收通过'
+    textarea.dispatchEvent(new Event('input', { bubbles: true }))
+    await flush()
+    buttonsByText('补充信息')[0].click()
+    await flush()
+
+    expect(mocks.continueTask).toHaveBeenCalledTimes(1)
+    expect(textarea.value).toBe('')
+    expect(tasks.resumeTarget).toBeNull()
+    expect(host.querySelector('.composer-task')).toBeNull()
+  })
+
   it('supplement 空输入通过弹出提示拦截发送并给出固定中文提示，不伪造「继续」', async () => {
     const tasks = await mountComposer()
     const original = makeTask()
@@ -224,7 +249,7 @@ describe('任务续作输入与刷新治理', () => {
     expect(host.textContent).not.toContain('任务状态已更新，刷新后再继续。')
   })
 
-  it('过期目标只保留一个「刷新任务」入口，底部圆形发送禁用且提示为温和说明', async () => {
+  it('过期目标在任务上下文条内显示警告，只保留一个「刷新任务」入口，底部圆形发送禁用', async () => {
     const tasks = await mountComposer()
     const current = makeTask(2)
     tasks.lists.c = [current]
@@ -232,14 +257,51 @@ describe('任务续作输入与刷新治理', () => {
     await flush()
 
     expect(buttonsByText('刷新任务')).toHaveLength(1)
-    expect(buttonsByText('刷新任务')[0].closest('.composer-task')).not.toBeNull()
+    const bar = host.querySelector('.composer-task')
+    expect(buttonsByText('刷新任务')[0].closest('.composer-task')).toBe(bar)
+    expect(bar?.classList.contains('is-stale')).toBe(true)
+    const stale = bar?.querySelector('.task-target-stale')
+    expect(stale?.textContent).toContain('任务状态已更新')
+    expect(stale?.getAttribute('role')).toBe('status')
     const bottomSend = host.querySelector<HTMLButtonElement>('.composer-foot .send-btn')
     expect(bottomSend?.disabled).toBe(true)
-    expect(host.textContent).toContain('任务状态已更新，请刷新后继续。')
-    const hint = [...host.querySelectorAll('.composer-hint')].find((el) => el.textContent?.includes('任务状态已更新'))
-    expect(hint?.classList.contains('full-access-error')).toBe(false)
-    expect(hint?.getAttribute('role')).not.toBe('alert')
+    expect(host.querySelector('.composer-notices')).toBeNull()
+    expect(host.querySelector('.composer-feedback-stack')).toBeNull()
     expect(mocks.continueTask).not.toHaveBeenCalled()
+  })
+
+  it('完全访问准备期间显示居中弹窗，不占用输入卡或底栏', async () => {
+    mocks.fullAccess.available = true
+    mocks.fullAccess.availability = { message: '' }
+    mocks.prepareFullAccess.mockReturnValue(new Promise(() => {}))
+    await mountComposer()
+
+    host.querySelector<HTMLButtonElement>('[data-key="full-access"]')!.click()
+    await flush()
+
+    const textarea = host.querySelector('textarea')!
+    textarea.value = '整理项目'
+    textarea.dispatchEvent(new Event('input', { bubbles: true }))
+    await flush()
+    host.querySelector<HTMLButtonElement>('.composer-foot .send-btn')!.click()
+    await flush()
+
+    expect(mocks.prepareFullAccess).toHaveBeenCalledTimes(1)
+    const dialog = document.body.querySelector('[data-composer-busy]')
+    expect(dialog?.textContent).toContain('正在准备…')
+    expect(dialog?.querySelector('[role="dialog"]')?.getAttribute('aria-modal')).toBe('true')
+    expect(host.querySelector('.composer-notices')).toBeNull()
+    expect(host.querySelector('.composer-card')?.textContent).not.toContain('正在准备…')
+  })
+
+  it('目标启动推导期间显示居中弹窗说明状态', async () => {
+    await mountComposer({ goalStarting: true })
+    await flush()
+
+    const dialog = document.body.querySelector('[data-composer-busy]')
+    expect(dialog?.textContent).toContain('正在推导完成标准…')
+    expect(dialog?.querySelector('[role="dialog"]')?.getAttribute('aria-modal')).toBe('true')
+    expect(host.querySelector('.composer-card')?.textContent).not.toContain('正在推导完成标准…')
   })
 
   it('刷新后发现原补充动作已不可用：解除关联并提示，不静默改发 continue', async () => {
@@ -273,7 +335,7 @@ describe('任务续作输入与刷新治理', () => {
     expect(host.textContent).toContain('未找到该任务，已取消关联')
   })
 
-  it('过期提示不吞掉完全访问错误，两者可同时展示', async () => {
+  it('任务过期警告留在任务条，完全访问错误进入输入卡提示条，两者可同时展示', async () => {
     const tasks = await mountComposer()
     tasks.lists.c = [makeTask(2)]
     tasks.requestResume(makeTask(1), 'continue')
@@ -282,8 +344,11 @@ describe('任务续作输入与刷新治理', () => {
     host.querySelector<HTMLButtonElement>('[data-key="full-access"]')!.click()
     await flush()
 
-    expect(host.textContent).toContain('任务状态已更新，请刷新后继续。')
-    expect(host.textContent).toContain('完全访问暂不可用测试')
+    expect(host.querySelector('.composer-task .task-target-stale')?.textContent).toContain('任务状态已更新')
+    const notice = host.querySelector('[data-notice-id="full-access-error"]')
+    expect(notice?.textContent).toContain('完全访问暂不可用测试')
+    expect(notice?.closest('.composer-notices')).not.toBeNull()
+    expect(notice?.closest('.composer-card')).not.toBeNull()
   })
 
   it('续作失败刷新任务后不自动弹开页头概览浮层，失败原因留在输入区', async () => {

@@ -3,17 +3,21 @@
   <div class="composer" :class="{ 'is-disabled': !canSend }" @paste.capture="onPaste"
     @dragover.prevent @drop="receiveFiles($event, addFiles)">
     <PlanStatusCard v-if="planStatus" :status="planStatus" @view="emit('view-plan')" />
-    <div v-if="hasComposerStatus" class="composer-status">
+    <div v-if="hasComposerContext" class="composer-status">
       <div class="composer-context-row">
         <div v-if="taskTarget || (showStatus && $slots.status)" class="composer-context-primary">
-          <div v-if="taskTarget" class="composer-task" role="group" aria-label="任务上下文">
+          <div v-if="taskTarget" class="composer-task" :class="{ 'is-stale': taskTargetStale }" role="group" aria-label="任务上下文">
             <Icon name="clipboard-list" />
             <span class="task-target-label">{{ taskTargetKindLabel }}</span>
             <span v-if="taskTargetTitle" class="task-target-name" :title="taskTargetTitle">
               {{ taskTargetTitle }}
             </span>
+            <span v-if="taskTargetStale" class="task-target-stale" role="status" title="任务状态已更新，请刷新后继续。">
+              <Icon name="alert" />
+              <span>任务状态已更新</span>
+            </span>
             <div class="composer-task-actions">
-              <n-button v-if="taskTargetStale" size="tiny" secondary :disabled="taskSubmitting || fullAccessWaiting" @click="handleTargetPrimaryAction">刷新任务</n-button>
+              <n-button v-if="taskTargetStale" size="tiny" secondary type="warning" :disabled="taskSubmitting || fullAccessWaiting" @click="handleTargetPrimaryAction">刷新任务</n-button>
               <n-button size="tiny" quaternary aria-label="取消任务关联" :disabled="taskSubmitting || fullAccessWaiting" @click="continuation.clearTarget">
                 <Icon name="close" />
               </n-button>
@@ -26,23 +30,14 @@
           <span class="composer-git-branch-name">{{ gitBranch }}</span>
         </span>
       </div>
-      <div v-if="hasComposerHints" class="composer-hints">
-        <span v-if="gitContext.notice" class="composer-branch-notice" :class="{ 'is-warning': sending || gitContext.notice.whileRunning }" role="status">
-          <Icon :name="sending || gitContext.notice.whileRunning ? 'alert' : 'git'" />
-          <span>{{ gitContext.notice.message }}</span>
-        </span>
-        <span v-if="goalStarting" class="plan-hint" role="status">
-          <Icon name="clock" />
-          <span>正在推导完成标准…</span>
-        </span>
-        <span v-if="planHint" class="plan-hint" role="status">
-          <Icon :name="planLocked ? 'clock' : 'edit'" />
-          <span>{{ planHint }}</span>
-        </span>
-      </div>
     </div>
     <div class="composer-card">
       <input ref="fileInput" type="file" hidden multiple :accept="acceptAttachments" aria-label="添加附件" @change="chooseFiles" />
+      <ComposerNotices
+        v-if="visibleComposerNotices.length"
+        :items="visibleComposerNotices"
+        @dismiss="dismissComposerNotice"
+      />
       <div v-if="conversationId && files.length" class="draft-files" aria-label="待发送附件">
         <template v-for="item in files" :key="item.key">
           <AttachmentCard v-if="item.info" :file="item.info" :conversation-id="conversationId" draft :disabled="sending" @remove="removeFile(item)" />
@@ -216,16 +211,9 @@
         <n-button v-else type="error" circle class="send-btn" :title="stopping ? '正在停止' : '停止生成'" :loading="stopping" @click="onCancel">
           <template #icon><Icon name="square" /></template>
         </n-button>
-
-        <span v-if="presetError" class="composer-hint full-access-error" role="alert">{{ presetError }}</span>
-        <span v-if="taskError" class="composer-hint full-access-error" role="alert">{{ taskError }}</span>
-        <span v-else-if="taskTargetStale" class="composer-hint">任务状态已更新，请刷新后继续。</span>
-        <span v-if="targetNotice" class="composer-hint" role="status">{{ targetNotice }}</span>
-        <span v-if="fullAccessError" class="composer-hint full-access-error" role="alert">{{ fullAccessError }}</span>
-        <span v-if="fullAccessPreparing && !conversationStore.fullAccessConfirming" class="composer-hint" role="status">正在准备…</span>
-        <span v-if="!canSend" class="composer-hint"><Icon name="alert" class="hint-icon" />请先创建对话</span>
       </div>
     </div>
+    <ComposerBusyDialog :show="busyDialog.show" :title="busyDialog.title" :description="busyDialog.description" />
   </div>
 </template>
 
@@ -253,6 +241,8 @@ import Icon from './Icon.vue'
 import ModelPicker from './ModelPicker.vue'
 import AttachmentCard from './AttachmentCard.vue'
 import ComposerMenu, { type ComposerMenuItem } from './ComposerMenu.vue'
+import ComposerNotices, { type ComposerNoticeItem } from './ComposerNotices.vue'
+import ComposerBusyDialog from './ComposerBusyDialog.vue'
 import PlanStatusCard from './PlanStatusCard.vue'
 
 const props = defineProps<{
@@ -535,8 +525,67 @@ const switchForImage = computed(() => fileMode.value && hasImages.value && selec
 const sendReady = computed(() => !fileHint.value && !attachmentBlocked(files.value) && (compareMode.value ? compareModels.value.length > 0 : !!selectedModel.value))
 const gitBranch = computed(() => gitContext.snapshot ? gitBranchLabel(gitContext.snapshot) : '')
 const gitBranchTooltip = computed(() => gitContext.snapshot ? gitBranchTitle(gitContext.snapshot) : '')
-const hasComposerHints = computed(() => !!gitContext.notice || !!props.goalStarting || !!planHint.value)
-const hasComposerStatus = computed(() => taskTarget.value || (props.showStatus && !!slots.status) || hasComposerHints.value || !!gitBranch.value)
+// 阻塞等待用居中弹窗：准备完全访问授权范围（含确认中）、推导目标完成标准。
+const busyDialog = computed(() => {
+  if (fullAccessWaiting.value) {
+    return { show: true, title: '正在准备…', description: '正在确认完全访问授权范围，请稍候。' }
+  }
+  if (props.goalStarting) {
+    return { show: true, title: '正在推导完成标准…', description: '请稍候。' }
+  }
+  return { show: false, title: '', description: '' }
+})
+const composerNotices = computed<ComposerNoticeItem[]>(() => {
+  const items: ComposerNoticeItem[] = []
+  if (presetError.value) {
+    items.push({ id: 'preset-error', tone: 'error', title: '预设切换失败', description: presetError.value })
+  }
+  if (taskError.value) {
+    items.push({ id: 'task-error', tone: 'error', title: '操作未完成', description: taskError.value })
+  }
+  if (fullAccessError.value) {
+    items.push({ id: 'full-access-error', tone: 'error', title: '完全访问操作未完成', description: fullAccessError.value })
+  }
+  if (!props.canSend) {
+    items.push({ id: 'no-conversation', tone: 'warning', title: '请先创建对话', description: '创建后即可发送消息。' })
+  }
+  if (gitContext.notice) {
+    items.push({
+      id: 'git-branch-notice',
+      tone: props.sending || gitContext.notice.whileRunning ? 'warning' : 'info',
+      title: '工作区分支变化',
+      description: gitContext.notice.message,
+    })
+  }
+  if (planHint.value) {
+    items.push({ id: 'plan-hint', tone: 'info', title: planHint.value })
+  }
+  if (targetNotice.value) {
+    items.push({ id: 'target-notice', tone: 'info', title: '任务关联已更新', description: targetNotice.value })
+  }
+  return items
+})
+const dismissedComposerNotices = ref<Record<string, string>>({})
+const visibleComposerNotices = computed(() => composerNotices.value.filter((item) =>
+  dismissedComposerNotices.value[item.id] !== composerNoticeFingerprint(item),
+))
+const hasComposerContext = computed(() => !!taskTarget.value || (props.showStatus && !!slots.status) || !!gitBranch.value)
+
+function composerNoticeFingerprint(item: ComposerNoticeItem): string {
+  return `${item.tone}\u0000${item.title}\u0000${item.description ?? ''}`
+}
+
+function dismissComposerNotice(id: string): void {
+  const item = composerNotices.value.find((entry) => entry.id === id)
+  if (item) dismissedComposerNotices.value[id] = composerNoticeFingerprint(item)
+}
+
+watch(composerNotices, (items) => {
+  const activeIds = new Set(items.map((item) => item.id))
+  for (const id of Object.keys(dismissedComposerNotices.value)) {
+    if (!activeIds.has(id)) delete dismissedComposerNotices.value[id]
+  }
+}, { deep: true, flush: 'sync' })
 const gitScope = computed(() => {
   const active = conversationStore.activeConversation
   return {
@@ -1109,8 +1158,7 @@ void loadPresets()
   pointer-events: auto;
 }
 .composer-context-row,
-.composer-context-primary,
-.composer-hints {
+.composer-context-primary {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -1142,33 +1190,6 @@ void loadPresets()
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.composer-branch-notice {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--w-space-2);
-  max-width: 100%;
-  margin-inline-end: auto;
-  color: var(--w-color-text-3);
-  font-size: var(--w-font-size-xs);
-  overflow-wrap: anywhere;
-}
-.composer-branch-notice > .w-icon { flex-shrink: 0; }
-.composer-branch-notice.is-warning { color: var(--w-color-warning-text); }
-.plan-hint {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--w-space-2);
-  margin-inline-start: auto;
-  max-width: 100%;
-  padding: var(--w-space-1) var(--w-space-2);
-  border: 1px solid var(--w-color-border);
-  border-radius: var(--w-radius-sm);
-  background: var(--w-color-surface-2);
-  color: var(--w-color-text-2);
-  font-size: var(--w-font-size-xs);
-  overflow-wrap: anywhere;
-}
-.plan-hint .w-icon { flex-shrink: 0; color: var(--w-color-warning); }
 .file-hint {
   display: flex;
   align-items: center;
@@ -1327,8 +1348,24 @@ void loadPresets()
   pointer-events: auto;
 }
 .composer-task > .w-icon { flex-shrink: 0; color: var(--w-color-primary); }
+.composer-task.is-stale {
+  border-color: color-mix(in srgb, var(--w-color-warning) 55%, var(--w-color-border));
+  background: color-mix(in srgb, var(--w-color-warning) 9%, var(--w-color-surface-2));
+}
+.composer-task.is-stale > .w-icon { color: var(--w-color-warning); }
 .task-target-label { flex-shrink: 0; color: var(--w-color-text-3); font-size: var(--w-font-size-xs); white-space: nowrap; }
 .task-target-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.task-target-stale {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  gap: var(--w-space-1);
+  color: var(--w-color-warning-text);
+  font-size: var(--w-font-size-xs);
+  font-weight: var(--w-font-weight-medium);
+  white-space: nowrap;
+}
+.task-target-stale > .w-icon { flex-shrink: 0; color: var(--w-color-warning); font-size: var(--w-font-size-sm); }
 .composer-task-actions { display: flex; align-items: center; gap: var(--w-space-1); flex-shrink: 0; margin-inline-start: auto; }
 .task-send-btn {
   min-height: 34px;
@@ -1353,7 +1390,7 @@ void loadPresets()
 .composer-mode-controls { max-width: 100%; flex-wrap: wrap; }
 .composer-mode-controls .composer-mode-control { min-width: 0; flex-shrink: 1; }
 .composer-mode-control :deep(.approval-chip) { min-width: 0; max-width: 100%; font-weight: var(--w-font-weight-medium); color: var(--w-color-text-2); }
-.composer-mode-control :deep(.full-access-chip), .full-access-error { color: var(--w-color-danger-text); }
+.composer-mode-control :deep(.full-access-chip) { color: var(--w-color-danger-text); }
 .composer-mode-control :deep(.trigger-label),
 .agent-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .composer-mode-control :deep(.trigger-label) { max-width: 120px; }
@@ -1377,12 +1414,6 @@ void loadPresets()
 .model-select :deep(.n-base-selection) { background-color: transparent !important; }
 .compare-select { max-width: min(100%, 260px); }
 .compare-count { font-variant-numeric: tabular-nums; font-weight: var(--w-font-weight-semibold); }
-.composer-hint {
-  grid-column: 1 / -1;
-  overflow-wrap: anywhere;
-  color: var(--w-color-text-3); font-size: var(--w-font-size-sm);
-}
-.hint-icon { color: var(--w-color-warning); font-size: var(--w-font-size-sm); vertical-align: -2px; margin-inline-end: var(--w-space-1); }
 
 /* 斜杠菜单：与 ComposerMenu 同款行结构（图标 + 名称 + 描述） */
 .slash-menu { min-width: 280px; max-width: 420px; max-height: 240px; overflow-y: auto; padding: var(--w-space-1); }

@@ -57,7 +57,10 @@ async function renderComposer(status?: string, showStatus = false, pastedTexts: 
   app.component('NButton', (_, { attrs, slots }) => h('button', attrs, slots.default?.()))
   app.component('NSelect', () => h('select'))
   app.component('NModal', () => h('div'))
-  return renderToString(app)
+  const context: { teleports?: Record<string, string> } = {}
+  const html = await renderToString(app, context)
+  // 传送门（阻塞弹窗）内容不在主 HTML 中，拼接后便于断言。
+  return html + (context.teleports?.body ?? '')
 }
 
 function seedGitContext(pinia: Pinia, notice = false): void {
@@ -146,10 +149,10 @@ describe('普通输入提示', () => {
     expect(html).not.toContain('title="需批准。')
   })
 
-  it('目标启动推导时显示明确状态并禁用重复发送', async () => {
+  it('目标启动推导时显示居中弹窗说明状态并禁用重复发送', async () => {
     const html = await renderComposer(undefined, false, [], undefined, undefined, 'continue', undefined, [], true)
     expect(html).toContain('正在推导完成标准…')
-    expect(html).toContain('role="status"')
+    expect(html).toContain('role="dialog"')
     expect(html).toMatch(/<textarea[^>]* disabled/)
     expect(html).not.toContain('停止生成')
   })
@@ -175,7 +178,7 @@ describe('Git 分支上下文', () => {
     expect(card).not.toContain('composer-git-branch')
   })
 
-  it('分支与任务上下文共用第一行，临时提示进入独立提示行', async () => {
+  it('分支与任务上下文共用第一行，输入区提示进入输入卡内提示条', async () => {
     const task = {
       id: 'task-1', conversationId: 'c', title: '整理项目', objective: '整理项目',
       completionCriteria: '', source: 'chat', status: 'ready', stopReason: '', revision: 1,
@@ -191,13 +194,15 @@ describe('Git 分支上下文', () => {
     expect(above).toContain('class="composer-task"')
     expect(above).toContain('任务进度')
     expect(above).toContain('class="composer-git-branch"')
-    expect(above).toContain('class="composer-hints"')
-    expect(above).toContain('分支已切换：main → fix/ui-noise')
-    expect(above).toContain('is-warning composer-branch-notice')
-    expect(above).toContain('正在推导完成标准…')
+    expect(above).not.toContain('composer-feedback-stack')
+    expect(above).not.toContain('composer-notice')
+    expect(card).toContain('class="composer-notices"')
+    expect(card).toContain('composer-notice')
+    expect(card).toContain('分支已切换：main → fix/ui-noise')
+    expect(card).toContain('is-warning')
     expect(card).not.toContain('composer-git-branch')
     expect(card).not.toContain('composer-task')
-    expect(card).not.toContain('分支已切换')
+    expect(html).toContain('正在推导完成标准…')
   })
 
   it('分支与计划状态卡共存时保持输入卡上方统一对齐', async () => {
@@ -207,10 +212,9 @@ describe('Git 分支上下文', () => {
     expect(above).toContain('class="composer-context-row"')
     expect(above).toContain('任务进度')
     expect(above).toContain('class="composer-git-branch"')
-    expect(above).toContain('class="composer-hints"')
-    expect(above).toContain('分支已切换：main → fix/ui-noise')
+    expect(card).toContain('class="composer-notices"')
+    expect(card).toContain('分支已切换：main → fix/ui-noise')
     expect(card).not.toContain('composer-git-branch')
-    expect(card).not.toContain('分支已切换')
   })
 
   it('非 Git 工作区不显示分支标签，也不留下空状态行', async () => {
@@ -284,9 +288,9 @@ describe('计划输入提示', () => {
     expect(above).toContain('任务进度')
     expect(above).toContain('plan-status-card')
   })
-  it('补充计划时保留原提示位置，普通对话不留空行', async () => {
+  it('补充计划提示进入输入卡内提示条，普通对话不留空行', async () => {
     const html = await renderComposer('awaiting')
-    expect(html.split('class="composer-card"')[0]).toContain('实施请从计划卡确认')
+    expect(html.split('class="composer-card"')[1]).toContain('实施请从计划卡确认')
     expect(await renderComposer()).not.toContain('class="composer-status"')
   })
 })
