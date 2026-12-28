@@ -17,7 +17,6 @@ export interface DirectoryExternalApps {
   editor?: string
   terminal?: string
   codeEditor?: DirectoryCodeEditor | null
-  codeEditors?: DirectoryCodeEditor[]
 }
 
 export interface DirectoryMenuOption {
@@ -50,31 +49,10 @@ export function directoryMenuOptions(
 ): DirectoryMenuOption[] {
   const disabled = !hasWorkspace
   const explorerLabel = platform === 'windows' ? 'File Explorer' : platform === 'mac' ? 'Finder' : '文件管理器'
-  const codeEditors = normalizeDirectoryCodeEditors(apps)
-  const recommendedEditor = normalizeDirectoryCodeEditor(apps?.codeEditor)
-  const editorLabel = apps ? apps.editor?.trim() : '默认编辑器'
   const terminalLabel = apps ? apps.terminal?.trim() : '默认终端'
-  const options: DirectoryMenuOption[] = []
-  if (codeEditors.length) {
-    for (const codeEditor of codeEditors) {
-      const recommended = codeEditor.id === recommendedEditor?.id
-      options.push({
-        key: `${CODE_EDITOR_PREFIX}${codeEditor.id}`,
-        label: codeEditor.label,
-        icon: 'file-code',
-        iconImage: codeEditor.icon,
-        props: {
-          title: recommended
-            ? (codeEditor.language ? `按 ${codeEditor.language} 项目推荐` : '按本机已安装的代码编辑器推荐')
-            : `用 ${codeEditor.label} 打开项目`,
-        },
-        disabled,
-      })
-    }
-  } else if (editorLabel) {
-    options.push({ key: 'editor', label: editorLabel, icon: 'file-code', disabled })
-  }
-  options.push({ key: 'explorer', label: explorerLabel, icon: 'folder', disabled })
+  const options: DirectoryMenuOption[] = [
+    { key: 'explorer', label: explorerLabel, icon: 'folder', disabled },
+  ]
   if (terminalLabel) options.push({ key: 'terminal', label: terminalLabel, icon: 'terminal', disabled })
   if (platform === 'windows') options.push({ key: 'git_bash', label: 'Git Bash', icon: 'git', disabled })
   options.push(
@@ -82,30 +60,6 @@ export function directoryMenuOptions(
     { key: 'copy_path', label: '复制路径', icon: 'copy', disabled },
   )
   return options
-}
-
-function normalizeDirectoryCodeEditors(apps?: DirectoryExternalApps | null): DirectoryCodeEditor[] {
-  const candidates = [
-    normalizeDirectoryCodeEditor(apps?.codeEditor),
-    ...(apps?.codeEditors ?? []).map((editor) => normalizeDirectoryCodeEditor(editor)),
-  ]
-  const seen = new Set<string>()
-  const editors: DirectoryCodeEditor[] = []
-  for (const editor of candidates) {
-    if (!editor || seen.has(editor.id)) continue
-    seen.add(editor.id)
-    editors.push(editor)
-  }
-  return editors
-}
-
-function normalizeDirectoryCodeEditor(editor?: DirectoryCodeEditor | null): DirectoryCodeEditor | null {
-  const id = editor?.id?.trim() ?? ''
-  const label = editor?.label?.trim() ?? ''
-  if (!id || !label) return null
-  const icon = editor?.icon?.trim() ?? ''
-  const language = editor?.language?.trim() ?? ''
-  return { id, label, icon: icon || undefined, language: language || undefined }
 }
 
 export function directoryMenuIcon(option: DirectoryMenuOption): DirectoryMenuIcon {

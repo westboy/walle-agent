@@ -38,6 +38,7 @@
             <Icon v-else name="code" aria-hidden="true" />
           </button>
           <n-dropdown
+            v-if="directoryOptions.length"
             trigger="click"
             placement="bottom-end"
             :show="directoryMenuOpen"
@@ -50,8 +51,8 @@
               type="button"
               class="directory directory-more"
               :disabled="!directoryPath || directoryOpening"
-              :title="directoryPath ? '更多打开方式' : '未绑定工作目录'"
-              :aria-label="directoryPath ? '更多打开方式' : '未绑定工作目录'"
+              :title="directoryPath ? '更多项目操作' : '未绑定工作目录'"
+              :aria-label="directoryPath ? '更多项目操作' : '未绑定工作目录'"
               aria-haspopup="menu"
               :aria-expanded="directoryMenuOpen"
               @keydown.down.stop.prevent="directoryMenuOpen = true"
@@ -134,7 +135,7 @@ let externalAppsPending: Promise<WorkspaceExternalAppsDTO | null> | null = null
 let externalAppsError: unknown = null
 const platform: DirectoryPlatform = System.IsWindows() ? 'windows' : System.IsMac() ? 'mac' : System.IsLinux() ? 'linux' : 'other'
 const directoryOptions = computed(() => directoryMenuOptions(platform, !!props.directoryPath, externalApps.value))
-const directoryEditor = computed(() => externalApps.value?.codeEditor ?? externalApps.value?.codeEditors?.[0] ?? null)
+const directoryEditor = computed(() => externalApps.value?.codeEditor ?? null)
 const directoryEditorIcon = computed(() => directoryEditor.value?.icon?.trim() ?? '')
 const directoryPrimaryTooltip = computed(() => {
   if (!props.directoryPath) return '未绑定工作目录'
@@ -173,7 +174,7 @@ function loadExternalApps(): Promise<WorkspaceExternalAppsDTO | null> {
   const pending = (async () => {
     try {
       const apps = await FileService.GetWorkspaceExternalApps(conversationId)
-      const resolved = apps ?? { editor: '', terminal: '', codeEditor: null, codeEditors: [] }
+      const resolved = apps ?? { editor: '', terminal: '', codeEditor: null }
       if (request !== externalAppsRequest || conversationId !== props.conversationId) return null
       externalApps.value = resolved
       externalAppsError = null
@@ -203,7 +204,7 @@ async function openDirectoryPrimary(): Promise<void> {
       message.error(cleanUserFacingError(externalAppsError, '读取系统默认应用失败'))
       return
     }
-    const editor = apps.codeEditor ?? apps.codeEditors?.[0]
+    const editor = apps.codeEditor
     if (editor?.id?.trim()) {
       await openDirectoryCodeEditor(conversationId, editor.id)
     } else if (apps.editor?.trim()) {
@@ -368,7 +369,15 @@ defineExpose({ focusWorkspaceToggle })
   display: inline-flex;
   align-items: center;
   flex-shrink: 0;
+  overflow: hidden;
+  border: 1px solid var(--w-color-border);
   border-radius: var(--w-radius-sm);
+  background: var(--w-color-surface-2);
+}
+.directory-split:has(.directory:hover:not(:disabled)),
+.directory-split:has(.directory-more[aria-expanded='true']) {
+  border-color: color-mix(in srgb, var(--w-color-primary) 28%, var(--w-color-border));
+  background: var(--w-color-primary-soft);
 }
 .directory { padding-inline: var(--w-space-2); cursor: pointer; background: transparent; }
 .directory-primary { border-radius: var(--w-radius-sm) 0 0 var(--w-radius-sm); padding-right: var(--w-space-1); }
@@ -380,10 +389,10 @@ defineExpose({ focusWorkspaceToggle })
   border-radius: 0 var(--w-radius-sm) var(--w-radius-sm) 0;
 }
 .directory:hover:not(:disabled), .directory-more[aria-expanded='true'] {
-  background: var(--w-color-surface-2);
+  background: color-mix(in srgb, var(--w-color-primary) 8%, transparent);
   color: var(--w-color-text);
 }
-.directory:focus-visible { outline: 1px solid var(--w-color-primary); }
+.directory:focus-visible { outline: 1px solid var(--w-color-primary); outline-offset: -2px; }
 .directory:disabled { cursor: default; opacity: 0.55; }
 .directory-chevron { color: var(--w-color-text-3); font-size: var(--w-font-size-xs); }
 .workspace-toggle {

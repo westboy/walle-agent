@@ -155,7 +155,7 @@ describe('对话页头工作区分栏', () => {
 })
 
 describe('代码编辑器按钮图标', () => {
-  it('应用图标加载前显示代码图标和下拉箭头，菜单默认关闭', async () => {
+  it('应用图标加载前显示代码主按钮，同时保留通用项目操作下拉', async () => {
     const app = createSSRApp(ChatHeader, {
       projectName: 'walle-agent',
       conversationTitle: '测试对话',
@@ -176,9 +176,14 @@ describe('代码编辑器按钮图标', () => {
     expect(html).toContain('directory-more')
     expect(html).toContain('directory-chevron')
     expect(html).toContain('aria-haspopup="menu"')
-    expect(html).toContain('aria-expanded="false"')
-    expect(html).toContain('d="M7 7l-5 5 5 5"')
     expect(html).not.toContain('directory-menu')
     expect(html).not.toContain('<img')
+  })
+
+  it('按钮容器具有默认背景和边框，悬停使用主色浅底', () => {
+    const splitStyle = headerSource.match(/\.directory-split \{([\s\S]*?)\n\}/)?.[1] ?? ''
+    expect(splitStyle).toContain('border: 1px solid var(--w-color-border);')
+    expect(splitStyle).toContain('background: var(--w-color-surface-2);')
+    expect(headerSource).toContain('background: var(--w-color-primary-soft);')
   })
 })

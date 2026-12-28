@@ -64,7 +64,7 @@ func (s *FileService) OpenWorkspaceInCodeEditor(conversationID, editorID string)
 	return nil
 }
 
-// GetWorkspaceExternalApps 返回当前系统注册的默认文本编辑器、终端、推荐代码编辑器和更多编辑器候选。
+// GetWorkspaceExternalApps 返回当前系统注册的默认文本编辑器、终端与按当前项目推荐的代码编辑器。
 func (s *FileService) GetWorkspaceExternalApps(conversationID string) (*WorkspaceExternalAppsDTO, error) {
 	op, err := beginServiceOperation(s.lifecycle, context.Background())
 	if err != nil {
@@ -89,13 +89,6 @@ func (s *FileService) GetWorkspaceExternalApps(conversationID string) (*Workspac
 	if recommendedOK {
 		editorDTO := s.codeEditorDTO(recommended, language)
 		dto.CodeEditor = &editorDTO
-		dto.CodeEditors = append(dto.CodeEditors, editorDTO)
-	}
-	for _, editor := range apps.Editors {
-		if recommendedOK && editor.ID == recommended.ID {
-			continue
-		}
-		dto.CodeEditors = append(dto.CodeEditors, s.codeEditorDTO(editor, ""))
 	}
 	return &dto, nil
 }

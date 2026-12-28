@@ -43,12 +43,11 @@ type WorkspaceCodeEditorDTO struct {
 	Language string `json:"language,omitempty"`
 }
 
-// WorkspaceExternalAppsDTO 描述系统当前注册的默认文本编辑器、终端、推荐代码编辑器与可供菜单选择的编辑器列表。
+// WorkspaceExternalAppsDTO 描述系统当前注册的默认文本编辑器、终端与按当前项目推荐的代码编辑器。
 type WorkspaceExternalAppsDTO struct {
-	Editor      string                   `json:"editor"`
-	Terminal    string                   `json:"terminal"`
-	CodeEditor  *WorkspaceCodeEditorDTO  `json:"codeEditor,omitempty"`
-	CodeEditors []WorkspaceCodeEditorDTO `json:"codeEditors,omitempty"`
+	Editor     string                  `json:"editor"`
+	Terminal   string                  `json:"terminal"`
+	CodeEditor *WorkspaceCodeEditorDTO `json:"codeEditor,omitempty"`
 }
 
 // FileEntryDTO 描述工作区内可见的文件或目录条目。

@@ -5361,13 +5361,12 @@ export class WorkspaceCodeEditorDTO {
 }
 
 /**
- * WorkspaceExternalAppsDTO 描述系统当前注册的默认文本编辑器、终端、推荐代码编辑器与可供菜单选择的编辑器列表。
+ * WorkspaceExternalAppsDTO 描述系统当前注册的默认文本编辑器、终端与按当前项目推荐的代码编辑器。
  */
 export class WorkspaceExternalAppsDTO {
     "editor": string;
     "terminal": string;
     "codeEditor"?: WorkspaceCodeEditorDTO | null;
-    "codeEditors"?: WorkspaceCodeEditorDTO[];
 
     /** Creates a new WorkspaceExternalAppsDTO instance. */
     constructor($$source: Partial<WorkspaceExternalAppsDTO> = {}) {
@@ -5386,13 +5385,9 @@ export class WorkspaceExternalAppsDTO {
      */
     static createFrom($$source: any = {}): WorkspaceExternalAppsDTO {
         const $$createField2_0 = $$createType84;
-        const $$createField3_0 = $$createType85;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("codeEditor" in $$parsedSource) {
             $$parsedSource["codeEditor"] = $$createField2_0($$parsedSource["codeEditor"]);
-        }
-        if ("codeEditors" in $$parsedSource) {
-            $$parsedSource["codeEditors"] = $$createField3_0($$parsedSource["codeEditors"]);
         }
         return new WorkspaceExternalAppsDTO($$parsedSource as Partial<WorkspaceExternalAppsDTO>);
     }
@@ -5528,4 +5523,3 @@ const $$createType81 = ConversationUsageDTO.createFrom;
 const $$createType82 = $Create.Array($$createType81);
 const $$createType83 = WorkspaceCodeEditorDTO.createFrom;
 const $$createType84 = $Create.Nullable($$createType83);
-const $$createType85 = $Create.Array($$createType83);

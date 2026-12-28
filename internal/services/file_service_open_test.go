@@ -118,7 +118,11 @@ func TestFileServiceGetWorkspaceExternalAppsUsesBoundConversationRoot(t *testing
 		}
 	}
 	service.projectKinds = func(string) []string { return []string{"go"} }
-	service.codeEditorIcon = func(workspaceCodeEditor) string { return "data:image/png;base64,AAAA" }
+	iconCalls := 0
+	service.codeEditorIcon = func(workspaceCodeEditor) string {
+		iconCalls++
+		return "data:image/png;base64,AAAA"
+	}
 
 	apps, err := service.GetWorkspaceExternalApps(bound.ID)
 	if err != nil {
@@ -131,16 +135,8 @@ func TestFileServiceGetWorkspaceExternalAppsUsesBoundConversationRoot(t *testing
 		apps.CodeEditor.Language != "Go" || apps.CodeEditor.Icon != "data:image/png;base64,AAAA" {
 		t.Fatalf("recommended code editor = %+v", apps.CodeEditor)
 	}
-	if len(apps.CodeEditors) != 2 {
-		t.Fatalf("code editors = %+v, want two detected editors", apps.CodeEditors)
-	}
-	if apps.CodeEditors[0].ID != "goland" || apps.CodeEditors[0].Language != "Go" ||
-		apps.CodeEditors[0].Icon != "data:image/png;base64,AAAA" {
-		t.Fatalf("first code editor = %+v, want recommended GoLand with icon and language", apps.CodeEditors[0])
-	}
-	if apps.CodeEditors[1].ID != "vscode" || apps.CodeEditors[1].Language != "" ||
-		apps.CodeEditors[1].Icon != "data:image/png;base64,AAAA" {
-		t.Fatalf("second code editor = %+v, want VS Code without recommendation language", apps.CodeEditors[1])
+	if iconCalls != 1 {
+		t.Fatalf("code editor icon calls = %d, want only the recommended editor", iconCalls)
 	}
 	if _, err := service.GetWorkspaceExternalApps(unbound.ID); !errors.Is(err, workspace.ErrWorkspaceUnbound) {
 		t.Fatalf("unbound GetWorkspaceExternalApps error = %v, want ErrWorkspaceUnbound", err)
@@ -173,9 +169,6 @@ func TestFileServiceGetWorkspaceExternalAppsOmitsEditorWhenNoneDetected(t *testi
 	}
 	if apps.CodeEditor != nil {
 		t.Fatalf("code editor = %+v, want nil when nothing is detected", apps.CodeEditor)
-	}
-	if len(apps.CodeEditors) != 0 {
-		t.Fatalf("code editors = %+v, want empty when nothing is detected", apps.CodeEditors)
 	}
 	if apps.Editor != "notepad" || apps.Terminal != "Windows Terminal" {
 		t.Fatalf("external apps = %+v", apps)

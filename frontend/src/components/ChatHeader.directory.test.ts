@@ -66,10 +66,6 @@ beforeEach(() => {
     editor: 'notepad',
     terminal: 'Windows Terminal',
     codeEditor: { id: 'goland', label: 'GoLand', icon: 'data:image/png;base64,AAAA', language: 'Go' },
-    codeEditors: [
-      { id: 'goland', label: 'GoLand', icon: 'data:image/png;base64,AAAA', language: 'Go' },
-      { id: 'zed', label: 'Zed', icon: 'data:image/png;base64,BBBB' },
-    ],
   })
   state.openTarget.mockResolvedValue(undefined)
   state.openEditor.mockResolvedValue(undefined)
@@ -111,7 +107,7 @@ function menuButton(label: string): HTMLButtonElement | undefined {
     .find((button) => button.textContent?.trim() === label)
 }
 
-describe('代码编辑器拆分按钮', () => {
+describe('代码编辑器推荐按钮', () => {
   it('显示推荐编辑器的真实图标和独立下拉箭头，初始不展开菜单', async () => {
     mountHeader()
     await flush()
@@ -128,6 +124,8 @@ describe('代码编辑器拆分按钮', () => {
     expect(primary?.hasAttribute('aria-haspopup')).toBe(false)
     expect(more?.getAttribute('aria-haspopup')).toBe('menu')
     expect(more?.getAttribute('aria-expanded')).toBe('false')
+    expect(more?.getAttribute('aria-label')).toBe('更多项目操作')
+    expect(more?.title).toBe('更多项目操作')
     expect(more?.querySelector('.directory-chevron')).not.toBeNull()
     expect(container.querySelector('.directory-menu')).toBeNull()
   })
@@ -145,7 +143,7 @@ describe('代码编辑器拆分按钮', () => {
     expect(container.querySelector<HTMLButtonElement>('.directory-primary')?.title).toContain('F:/workspace')
   })
 
-  it('点击箭头只展开更多菜单，不启动外部程序', async () => {
+  it('点击箭头只展开通用项目操作，不启动外部程序', async () => {
     mountHeader()
     await flush()
     const more = container.querySelector<HTMLButtonElement>('.directory-more')
@@ -157,11 +155,11 @@ describe('代码编辑器拆分按钮', () => {
     expect(state.openTarget).not.toHaveBeenCalled()
     expect(Array.from(container.querySelectorAll('.directory-menu [role="menuitem"]'))
       .map((button) => button.textContent?.trim())).toEqual([
-      'GoLand', 'Zed', 'File Explorer', 'Windows Terminal', 'Git Bash', '复制路径',
+      'File Explorer', 'Windows Terminal', 'Git Bash', '复制路径',
     ])
-    expect(menuButton('GoLand')?.querySelector('img')?.getAttribute('src')).toBe('data:image/png;base64,AAAA')
-    expect(menuButton('GoLand')?.title).toBe('按 Go 项目推荐')
-    expect(menuButton('Zed')?.querySelector('img')?.getAttribute('src')).toBe('data:image/png;base64,BBBB')
+    expect(menuButton('GoLand')).toBeUndefined()
+    expect(menuButton('Zed')).toBeUndefined()
+    expect(container.querySelector('.directory-menu img')).toBeNull()
 
     more?.click()
     await flush()
@@ -169,28 +167,19 @@ describe('代码编辑器拆分按钮', () => {
     expect(container.querySelector('.directory-menu')).toBeNull()
   })
 
-  it('从菜单选择其他编辑器时打开对应编辑器并关闭菜单', async () => {
+  it.each([
+    ['File Explorer', 'explorer'],
+    ['Windows Terminal', 'terminal'],
+    ['Git Bash', 'git_bash'],
+  ])('从菜单选择 %s 时打开对应系统目标', async (label, target) => {
     mountHeader()
     await flush()
     container.querySelector<HTMLButtonElement>('.directory-more')?.click()
     await flush()
-    menuButton('Zed')?.click()
+    menuButton(label)?.click()
     await flush()
 
-    expect(state.openEditor).toHaveBeenCalledWith('conversation-1', 'zed')
-    expect(state.openTarget).not.toHaveBeenCalled()
-    expect(container.querySelector('.directory-menu')).toBeNull()
-  })
-
-  it('菜单中的终端入口仍按会话目录打开', async () => {
-    mountHeader()
-    await flush()
-    container.querySelector<HTMLButtonElement>('.directory-more')?.click()
-    await flush()
-    menuButton('Windows Terminal')?.click()
-    await flush()
-
-    expect(state.openTarget).toHaveBeenCalledWith('conversation-1', 'terminal')
+    expect(state.openTarget).toHaveBeenCalledWith('conversation-1', target)
     expect(state.openEditor).not.toHaveBeenCalled()
     expect(container.querySelector('.directory-menu')).toBeNull()
   })
@@ -200,7 +189,6 @@ describe('代码编辑器拆分按钮', () => {
       editor: 'notepad',
       terminal: '',
       codeEditor: { id: 'zed', label: 'Zed', icon: '', language: '' },
-      codeEditors: [{ id: 'zed', label: 'Zed', icon: '' }],
     })
     mountHeader()
     await flush()
@@ -210,10 +198,20 @@ describe('代码编辑器拆分按钮', () => {
     expect(primary?.querySelector('svg')).not.toBeNull()
   })
 
-  it('没有推荐代码编辑器时回退到默认文本编辑器', async () => {
-    state.getApps.mockResolvedValue({ editor: 'notepad', terminal: '', codeEditor: null, codeEditors: [] })
+  it('没有推荐代码编辑器时保留通用菜单并回退到默认文本编辑器', async () => {
+    state.getApps.mockResolvedValue({ editor: 'notepad', terminal: 'Windows Terminal', codeEditor: null })
     mountHeader()
-    container.querySelector<HTMLButtonElement>('.directory-primary')?.click()
+    await flush()
+    const primary = container.querySelector<HTMLButtonElement>('.directory-primary')
+    const more = container.querySelector<HTMLButtonElement>('.directory-more')
+    more?.click()
+    await flush()
+
+    expect(Array.from(container.querySelectorAll('.directory-menu [role="menuitem"]'))
+      .map((button) => button.textContent?.trim())).toEqual([
+      'File Explorer', 'Windows Terminal', 'Git Bash', '复制路径',
+    ])
+    primary?.click()
     await flush()
 
     expect(state.openTarget).toHaveBeenCalledWith('conversation-1', 'editor')
@@ -225,6 +223,7 @@ describe('代码编辑器拆分按钮', () => {
     const primary = container.querySelector<HTMLButtonElement>('.directory-primary')
     const more = container.querySelector<HTMLButtonElement>('.directory-more')
 
+    expect(container.querySelectorAll<HTMLButtonElement>('.directory')).toHaveLength(2)
     expect(primary?.disabled).toBe(true)
     expect(more?.disabled).toBe(true)
     primary?.click()
