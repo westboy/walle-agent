@@ -18,6 +18,7 @@ vi.mock('@/api', () => ({
     ContinueTask: vi.fn(),
     ContinueLegacyTask: vi.fn(),
     ListMessages: vi.fn(),
+    GetConversation: vi.fn(),
     ListConversationPage: vi.fn(),
     IsGenerating: vi.fn(),
   },
@@ -355,5 +356,53 @@ describe('噪音与错误展示治理', () => {
     await Promise.resolve()
 
     expect(store.error).toBe('')
+  })
+
+  it('切换会话先进入历史加载态，消息返回后清除', async () => {
+    vi.mocked(ChatService.GetConversation).mockResolvedValue({
+      id: 'c', title: 'c', modelRef: 'p::m', projectId: '', workspacePath: '', workspaceMode: 'unbound',
+      effectiveWorkspace: '', presetId: 'standard', pinned: false, updatedAt: '2026-12-05T10:00:00Z', systemPrompt: '',
+    } as ConversationDTO)
+    let resolveMessages!: (value: unknown[]) => void
+    vi.mocked(ChatService.ListMessages).mockReturnValue(new Promise((resolve) => { resolveMessages = resolve }) as unknown as ReturnType<typeof ChatService.ListMessages>)
+    const store = useConversationStore()
+    store.activeId = 'other'
+
+    const selecting = store.selectConversation('c')
+    expect(store.messagesLoading.c).toBeTruthy()
+
+    for (let index = 0; index < 4; index++) await Promise.resolve()
+    expect(store.messagesLoading.c).toBeTruthy()
+
+    resolveMessages([{ id: 'm', role: 'user', createdAt: '', parts: [] }])
+    await selecting
+    expect(store.messagesLoading.c).toBeUndefined()
+  })
+
+  it('切走会话时释放历史加载态', async () => {
+    vi.mocked(ChatService.GetConversation).mockResolvedValue({
+      id: 'other', title: 'other', modelRef: 'p::m', projectId: '', workspacePath: '', workspaceMode: 'unbound',
+      effectiveWorkspace: '', presetId: 'standard', pinned: false, updatedAt: '2026-12-05T10:00:00Z', systemPrompt: '',
+    } as ConversationDTO)
+    const store = useConversationStore()
+    store.activeId = 'c'
+    store.messages.c = []
+    store.messagesLoading.c = 1
+
+    await store.selectConversation('other')
+
+    expect(store.messagesLoading.c).toBeUndefined()
+  })
+
+  it('已加载过的空会话重载不进入历史加载态', async () => {
+    vi.mocked(ChatService.ListMessages).mockResolvedValue([])
+    const store = useConversationStore()
+    store.messages.c = []
+
+    const reloading = store.reloadMessages('c')
+
+    expect(store.messagesLoading.c).toBeUndefined()
+    await reloading
+    expect(store.messages.c).toEqual([])
   })
 })

@@ -2,7 +2,7 @@
 <template>
   <section ref="chatViewEl" class="chat-view" :class="{ 'is-narrow': narrow, 'is-maximized': maximized, 'is-resizing-workspace': workspaceResizing, 'has-minimap': minimapVisible }" :style="workspaceStyle">
     <ChatHeader
-      v-if="activeId && (!isEmpty || workspaceOpen)"
+      v-if="activeId && (!isEmpty || historyLoading || workspaceOpen)"
       ref="chatHeaderEl"
       :project-name="activeProjectName"
       :conversation-title="activeTitle"
@@ -40,9 +40,17 @@
 
     <div class="chat-main" :class="{ 'is-narrow': narrow, 'has-workspace': showWorkspace, 'is-maximized': maximized }">
       <div v-show="showChat" class="chat-column chat-reading" :data-chat-font-size="configStore.chatFontSize">
-      <main ref="chatBodyEl" class="chat-body" :class="{ 'is-empty': isEmpty, 'has-messages': !isEmpty }" @click="onChatReferenceClick">
+      <main ref="chatBodyEl" class="chat-body" :class="{ 'is-empty': isEmpty || historyLoading, 'has-messages': !isEmpty && !historyLoading }" @click="onChatReferenceClick">
+      <!-- 历史消息尚未返回：显示加载态，不显示欢迎空态 -->
+      <template v-if="historyLoading">
+        <div class="chat-history-loading" role="status" aria-live="polite">
+          <LoadingRing />
+          <span>正在加载对话…</span>
+        </div>
+      </template>
+
       <!-- 空态：问候 + 输入卡整体居中 -->
-      <template v-if="isEmpty">
+      <template v-else-if="isEmpty">
         <div class="hero">
           <WalleLogo class="hero-mark" interactive />
           <h2 class="hero-title">你好，我是 walle</h2>
@@ -262,6 +270,7 @@ import ChatHeader from '@/components/ChatHeader.vue'
 import TaskStatusChip from '@/components/TaskStatusChip.vue'
 import SubagentDetailDialog from '@/components/SubagentDetailDialog.vue'
 import WalleLogo from '@/components/WalleLogo.vue'
+import LoadingRing from '@/components/LoadingRing.vue'
 import MarkdownContent from '@/components/MarkdownContent.vue'
 import { dialogueDisplayTitle } from '@/composables/dialogueLabels'
 import { useSettingsDialog } from '@/composables/useSettingsDialog'
@@ -466,6 +475,11 @@ function matchesActiveSource(source: string): boolean {
 }
 // 目标可能先于首条消息进入澄清或暂停；使用会话态让目标停靠栏与输入区保持可见。
 const isEmpty = computed(() => currentMessages.value.length === 0 && !sending.value && !goalActing.value && !hasActiveGoal.value)
+// 切换会话时历史消息尚未返回：显示加载态，避免把“尚未加载”误显示成欢迎空态。
+const historyLoading = computed(() => {
+  const id = activeId.value
+  return !!id && !!convStore.messagesLoading[id] && currentMessages.value.length === 0
+})
 // 主会话绑定模型：切换会话 / 接力后同步给 Composer 的模型选择
 const activeModelRef = computed(() => convStore.activeConversation?.modelRef ?? '')
 const selectedModelRef = computed(() =>
@@ -1027,6 +1041,16 @@ onMounted(async () => {
 }
 .hero-title { font-size: 20px; font-weight: 600; color: var(--w-color-text); }
 .hero-sub { font-size: var(--w-font-size); color: var(--w-color-text-3); max-width: 420px; line-height: var(--w-line-height); }
+.chat-history-loading {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--w-space-2);
+  color: var(--w-color-text-3);
+  font-size: var(--w-font-size-sm);
+}
+.chat-history-loading .loading-ring { color: var(--w-color-primary); }
 .no-provider-card {
   max-width: var(--w-chat-content-width); width: 100%; margin: 0 auto;
   padding: var(--w-space-4); text-align: center;

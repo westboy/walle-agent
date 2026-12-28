@@ -156,6 +156,10 @@ export const useConversationStore = defineStore('conversation', () => {
   const summaryRefreshTimers = new Map<string, number>()
   const recentActivity = new Map<string, string>()
   const messages = ref<Record<string, MessageDTO[]>>({})
+  // 历史消息首次加载中的会话 → 加载令牌：界面据此显示加载态，避免把“尚未加载”误显示成欢迎空态。
+  const messagesLoading = ref<Record<string, number>>({})
+  let messagesLoadingSeq = 0
+  let conversationSelectionSeq = 0
   const modelRetries = ref<Record<string, ModelRetryEntry[]>>({})
   const streaming = ref<Record<string, StreamingState>>({})
   const contextCompressing = ref<Record<string, boolean>>({})
@@ -808,11 +812,31 @@ export const useConversationStore = defineStore('conversation', () => {
     return conv
   }
 
+  function beginMessagesLoading(id: string): number {
+    const token = ++messagesLoadingSeq
+    messagesLoading.value[id] = token
+    return token
+  }
+
+  function endMessagesLoading(id: string, token: number): void {
+    if (messagesLoading.value[id] === token) delete messagesLoading.value[id]
+  }
+
   async function selectConversation(id: string) {
+    const previousId = activeId.value
+    if (previousId && previousId !== id) delete messagesLoading.value[previousId]
+    const selection = ++conversationSelectionSeq
     activeId.value = id
     error.value = ''
-    await ensureConversationLoaded(id, true)
-    await reloadMessages(id)
+    // 会话详情与历史消息分两步拉取：进入会话即置为加载态，避免首帧把“尚未加载”显示成欢迎空态。
+    const loadingToken = messages.value[id] ? 0 : beginMessagesLoading(id)
+    try {
+      await ensureConversationLoaded(id, true)
+      if (selection !== conversationSelectionSeq || activeId.value !== id) return
+      await reloadMessages(id)
+    } finally {
+      if (loadingToken) endMessagesLoading(id, loadingToken)
+    }
   }
 
   function setApprovalMode(mode: string): void {
@@ -837,27 +861,33 @@ export const useConversationStore = defineStore('conversation', () => {
     if (!id) return
     const request = (messageRequests.get(id) ?? 0) + 1
     messageRequests.set(id, request)
-    const data = await ChatService.ListMessages(id)
-    if (messageRequests.get(id) === request) {
-      for (const message of data) {
-        if (message.progress && message.runId) {
-          useMessageProgressStore().ingest(
-            { conversationId: id, runId: message.runId, messageId: message.id },
-            message.progress, message.status !== 'streaming',
-          )
+    // 没有缓存消息时按首次加载处理：ListMessages 返回前由加载态占位，返回后再交给空态判断。
+    const loadingToken = messages.value[id] ? 0 : beginMessagesLoading(id)
+    try {
+      const data = await ChatService.ListMessages(id)
+      if (messageRequests.get(id) === request) {
+        for (const message of data) {
+          if (message.progress && message.runId) {
+            useMessageProgressStore().ingest(
+              { conversationId: id, runId: message.runId, messageId: message.id },
+              message.progress, message.status !== 'streaming',
+            )
+          }
+          if (message.status !== 'streaming' && thinking.value[message.id] && message.parts.some((part) => part.type === 'thinking' && part.content)) {
+            delete thinking.value[message.id]
+          }
         }
-        if (message.status !== 'streaming' && thinking.value[message.id] && message.parts.some((part) => part.type === 'thinking' && part.content)) {
-          delete thinking.value[message.id]
+        messages.value[id] = data
+        for (const message of data) {
+          const restored = modelRetryEntriesFromParts(message.parts)
+          if (restored.length || modelRetries.value[message.id]?.length) {
+            modelRetries.value[message.id] = mergeModelRetryEntries(modelRetries.value[message.id] ?? [], restored)
+          }
         }
+        await refreshConversationTitle(id).catch(() => undefined)
       }
-      messages.value[id] = data
-      for (const message of data) {
-        const restored = modelRetryEntriesFromParts(message.parts)
-        if (restored.length || modelRetries.value[message.id]?.length) {
-          modelRetries.value[message.id] = mergeModelRetryEntries(modelRetries.value[message.id] ?? [], restored)
-        }
-      }
-      await refreshConversationTitle(id).catch(() => undefined)
+    } finally {
+      if (loadingToken) endMessagesLoading(id, loadingToken)
     }
   }
 
@@ -1253,7 +1283,7 @@ export const useConversationStore = defineStore('conversation', () => {
   }
 
   return {
-    conversations, visibleConversations, activeConversation, activeId, messages, modelRetries, streaming, contextCompressing, thinking, toolCalls, subagents, subagentDetail, sending, stopping, error, pendingApprovals, notifications,
+    conversations, visibleConversations, activeConversation, activeId, messages, messagesLoading, modelRetries, streaming, contextCompressing, thinking, toolCalls, subagents, subagentDetail, sending, stopping, error, pendingApprovals, notifications,
     conversationGroups, conversationOptions, conversationDetails,
     busy, foregroundRunId, fullAccessConfirming, workItemsChanged, isConversationRunning, isProjectRunning,
     getRunMetrics,
