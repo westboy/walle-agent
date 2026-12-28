@@ -82,8 +82,8 @@ func newFullAccessFixture(t *testing.T, server http.HandlerFunc) *fullAccessFixt
 	if err != nil {
 		t.Fatal(err)
 	}
-	conv := &storage.Conversation{Title: "测试会话", ModelID: agent.MakeModelRef(p.ID, "mock"), PresetID: "standard"}
-	if err := manager.CreateProjectConversation(ctx, project.ID, conv); err != nil {
+	conv, err := manager.CreateProjectConversation(ctx, project.ID, &storage.Conversation{Title: "测试会话", ModelID: agent.MakeModelRef(p.ID, "mock"), PresetID: "standard"})
+	if err != nil {
 		t.Fatal(err)
 	}
 	tool, err := utils.InferTool("file_read", "fixture-only empty file tool", func(context.Context, struct{}) (string, error) { return "", nil })
@@ -925,5 +925,383 @@ func TestFullAccessSessionValidationRejectsRevocationDuringCheck(t *testing.T) {
 	unblock()
 	if err := <-validationDone; !errors.Is(err, errFullAccessSession) {
 		t.Fatalf("validation after concurrent revocation = %v", err)
+	}
+}
+
+func enableFullAccessSessionsForTest(t *testing.T, f *fullAccessFixture) <-chan any {
+	t.Helper()
+	if err := EnableDesktopFullAccess(f.chat, func(context.Context, FullAccessPreviewDTO, string) bool { return true }); err != nil {
+		t.Fatal(err)
+	}
+	if err := EnableDesktopFullAccessSessions(f.chat); err != nil {
+		t.Fatal(err)
+	}
+	channel, unsubscribe := f.bus.Subscribe("chat:event")
+	t.Cleanup(unsubscribe)
+	return channel
+}
+
+func createFullAccessSessionForTest(t *testing.T, f *fullAccessFixture, channel <-chan any, input FullAccessInput) FullAccessSessionDTO {
+	t.Helper()
+	preview, err := f.chat.PrepareFullAccess(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := f.chat.ConfirmFullAccess(preview.ID)
+	if err != nil || result == nil {
+		t.Fatalf("ConfirmFullAccess = %+v, %v", result, err)
+	}
+	waitFullAccessEvent(t, channel, result.RunID, "ended")
+	sessions, err := f.chat.ListFullAccessSessions(input.ConversationID)
+	if err != nil || len(sessions) != 1 {
+		t.Fatalf("sessions for %s = %+v, %v", input.ConversationID, sessions, err)
+	}
+	return sessions[0]
+}
+
+func secondFullAccessConversationForTest(t *testing.T, f *fullAccessFixture) FullAccessInput {
+	t.Helper()
+	conversation, err := f.projects.CreateProjectConversation(f.projectID, f.input.ModelRef, f.input.PresetID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := f.input
+	input.ConversationID = conversation.ID
+	input.Content = "第二个会话"
+	return input
+}
+
+func TestFullAccessSessionValidationDoesNotSerializeOtherConversations(t *testing.T) {
+	f := newFullAccessFixture(t, sendMockFullAccessReply)
+	channel := enableFullAccessSessionsForTest(t, f)
+	first := createFullAccessSessionForTest(t, f, channel, f.input)
+	secondInput := secondFullAccessConversationForTest(t, f)
+	second := createFullAccessSessionForTest(t, f, channel, secondInput)
+
+	started := make(chan struct{}, 2)
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
+	defer unblock()
+	f.chat.fullAccess.validateScope = func(ctx context.Context, _ *agent.FullAccessScope) error {
+		started <- struct{}{}
+		select {
+		case <-release:
+			return errors.New("fixture validation complete")
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+
+	type sendOutcome struct {
+		err error
+	}
+	sendDone := make(chan sendOutcome, 2)
+	go func() {
+		_, err := f.chat.SendWithFullAccessSession(FullAccessSessionInput{
+			ConversationID: f.input.ConversationID, SessionID: first.ID,
+			RequestID: "concurrent-validation-first", Content: "继续", ModelRef: f.input.ModelRef, PresetID: f.input.PresetID,
+		})
+		sendDone <- sendOutcome{err: err}
+	}()
+	go func() {
+		_, err := f.chat.SendWithFullAccessSession(FullAccessSessionInput{
+			ConversationID: secondInput.ConversationID, SessionID: second.ID,
+			RequestID: "concurrent-validation-second", Content: "继续", ModelRef: secondInput.ModelRef, PresetID: secondInput.PresetID,
+		})
+		sendDone <- sendOutcome{err: err}
+	}()
+
+	for range 2 {
+		select {
+		case <-started:
+		case <-time.After(2 * time.Second):
+			t.Fatal("one conversation's full-access validation serialized another conversation behind the global gate")
+		}
+	}
+	unblock()
+	for range 2 {
+		if outcome := <-sendDone; outcome.err == nil {
+			t.Fatal("send succeeded despite fixture validation error")
+		}
+	}
+}
+
+func TestFullAccessRecheckDoesNotBlockUnrelatedSessionRevocation(t *testing.T) {
+	f := newFullAccessFixture(t, sendMockFullAccessReply)
+	channel := enableFullAccessSessionsForTest(t, f)
+	createFullAccessSessionForTest(t, f, channel, f.input)
+	secondInput := secondFullAccessConversationForTest(t, f)
+	second := createFullAccessSessionForTest(t, f, channel, secondInput)
+
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
+	defer unblock()
+	f.chat.fullAccess.validateScope = func(ctx context.Context, _ *agent.FullAccessScope) error {
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+		select {
+		case <-release:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+
+	recheckDone := make(chan struct{})
+	go func() {
+		f.chat.RecheckFullAccessSessions()
+		close(recheckDone)
+	}()
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("full-access recheck did not start")
+	}
+
+	revokeDone := make(chan error, 1)
+	go func() {
+		revokeDone <- f.chat.RevokeFullAccessSession(secondInput.ConversationID, second.ID)
+	}()
+	select {
+	case err := <-revokeDone:
+		if err != nil {
+			t.Fatalf("revoke during recheck = %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("full-access recheck held the global gate and blocked an unrelated session revocation")
+	}
+	unblock()
+	select {
+	case <-recheckDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("full-access recheck did not finish")
+	}
+}
+
+func TestFullAccessSessionConcurrentReplayStartsOneRun(t *testing.T) {
+	var requests atomic.Int32
+	f := newFullAccessFixture(t, func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		sendMockFullAccessReply(w, nil)
+	})
+	channel := enableFullAccessSessionsForTest(t, f)
+	session := createFullAccessSessionForTest(t, f, channel, f.input)
+
+	started := make(chan struct{}, 2)
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
+	defer unblock()
+	f.chat.fullAccess.validateScope = func(ctx context.Context, _ *agent.FullAccessScope) error {
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+		select {
+		case <-release:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+
+	type sendOutcome struct {
+		result *SendResult
+		err    error
+	}
+	outcomes := make(chan sendOutcome, 2)
+	input := FullAccessSessionInput{
+		ConversationID: f.input.ConversationID, SessionID: session.ID,
+		RequestID: "concurrent-replay", Content: "继续", ModelRef: f.input.ModelRef, PresetID: f.input.PresetID,
+	}
+	for range 2 {
+		go func() {
+			result, err := f.chat.SendWithFullAccessSession(input)
+			outcomes <- sendOutcome{result: result, err: err}
+		}()
+	}
+	for range 2 {
+		select {
+		case <-started:
+		case <-time.After(2 * time.Second):
+			t.Fatal("concurrent replay validations did not both start")
+		}
+	}
+	unblock()
+	first, second := <-outcomes, <-outcomes
+	if first.err != nil || second.err != nil || first.result == nil || second.result == nil {
+		t.Fatalf("concurrent replay outcomes = %+v, %+v", first, second)
+	}
+	if first.result.RunID != second.result.RunID {
+		t.Fatalf("concurrent replay started two runs: %+v, %+v", first.result, second.result)
+	}
+	waitFullAccessEvent(t, channel, first.result.RunID, "ended")
+	if requests.Load() != 2 {
+		t.Fatalf("model requests = %d, want one confirmation run and one replayed send", requests.Load())
+	}
+}
+
+func TestFullAccessSessionRunPreparationDoesNotSerializeOtherConversations(t *testing.T) {
+	f := newFullAccessFixture(t, sendMockFullAccessReply)
+	channel := enableFullAccessSessionsForTest(t, f)
+	first := createFullAccessSessionForTest(t, f, channel, f.input)
+	secondInput := secondFullAccessConversationForTest(t, f)
+	second := createFullAccessSessionForTest(t, f, channel, secondInput)
+
+	var firstCalls, secondCalls atomic.Int32
+	firstRunValidationStarted := make(chan struct{})
+	secondRunValidationStarted := make(chan struct{})
+	var firstStartedOnce, secondStartedOnce sync.Once
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
+	defer unblock()
+	f.chat.fullAccess.validateScope = func(ctx context.Context, scope *agent.FullAccessScope) error {
+		switch scope.ConversationID {
+		case first.ConversationID:
+			if firstCalls.Add(1) >= 2 {
+				firstStartedOnce.Do(func() { close(firstRunValidationStarted) })
+				select {
+				case <-release:
+					return nil
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			}
+		case second.ConversationID:
+			if secondCalls.Add(1) >= 2 {
+				secondStartedOnce.Do(func() { close(secondRunValidationStarted) })
+			}
+		}
+		return nil
+	}
+
+	type sendOutcome struct {
+		result *SendResult
+		err    error
+	}
+	firstDone := make(chan sendOutcome, 1)
+	go func() {
+		result, err := f.chat.SendWithFullAccessSession(FullAccessSessionInput{
+			ConversationID: first.ConversationID, SessionID: first.ID,
+			RequestID: "slow-run-preparation-first", Content: "继续", ModelRef: f.input.ModelRef, PresetID: f.input.PresetID,
+		})
+		firstDone <- sendOutcome{result: result, err: err}
+	}()
+	select {
+	case <-firstRunValidationStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("first conversation did not reach Run preparation validation")
+	}
+
+	secondDone := make(chan sendOutcome, 1)
+	go func() {
+		result, err := f.chat.SendWithFullAccessSession(FullAccessSessionInput{
+			ConversationID: second.ConversationID, SessionID: second.ID,
+			RequestID: "slow-run-preparation-second", Content: "继续", ModelRef: secondInput.ModelRef, PresetID: secondInput.PresetID,
+		})
+		secondDone <- sendOutcome{result: result, err: err}
+	}()
+	select {
+	case <-secondRunValidationStarted:
+	case <-time.After(2 * time.Second):
+		unblock()
+		for range 2 {
+			select {
+			case <-firstDone:
+			case <-secondDone:
+			case <-time.After(2 * time.Second):
+			}
+		}
+		t.Fatal("one conversation's Run preparation serialized another conversation behind the global gate")
+	}
+	unblock()
+	for range 2 {
+		select {
+		case outcome := <-firstDone:
+			if outcome.err != nil || outcome.result == nil {
+				t.Fatalf("first conversation send = %+v, %v", outcome.result, outcome.err)
+			}
+		case outcome := <-secondDone:
+			if outcome.err != nil || outcome.result == nil {
+				t.Fatalf("second conversation send = %+v, %v", outcome.result, outcome.err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("conversation sends did not finish after Run preparation was released")
+		}
+	}
+}
+
+func TestFullAccessSessionRunPreparationSerializesSameConversationRevocation(t *testing.T) {
+	f := newFullAccessFixture(t, sendMockFullAccessReply)
+	channel := enableFullAccessSessionsForTest(t, f)
+	session := createFullAccessSessionForTest(t, f, channel, f.input)
+
+	var calls atomic.Int32
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
+	defer unblock()
+	f.chat.fullAccess.validateScope = func(ctx context.Context, _ *agent.FullAccessScope) error {
+		if calls.Add(1) >= 2 {
+			close(started)
+			select {
+			case <-release:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		return nil
+	}
+
+	type sendOutcome struct {
+		result *SendResult
+		err    error
+	}
+	sendDone := make(chan sendOutcome, 1)
+	go func() {
+		result, err := f.chat.SendWithFullAccessSession(FullAccessSessionInput{
+			ConversationID: session.ConversationID, SessionID: session.ID,
+			RequestID: "revoke-during-run-preparation", Content: "继续", ModelRef: f.input.ModelRef, PresetID: f.input.PresetID,
+		})
+		sendDone <- sendOutcome{result: result, err: err}
+	}()
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("send did not reach Run preparation validation")
+	}
+
+	revokeStarted := make(chan struct{})
+	revokeDone := make(chan error, 1)
+	go func() {
+		close(revokeStarted)
+		revokeDone <- f.chat.RevokeFullAccessSession(session.ConversationID, session.ID)
+	}()
+	<-revokeStarted
+	select {
+	case err := <-revokeDone:
+		t.Fatalf("revocation crossed in-flight Run preparation: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	unblock()
+	outcome := <-sendDone
+	if outcome.err != nil || outcome.result == nil {
+		t.Fatalf("send before revocation = %+v, %v", outcome.result, outcome.err)
+	}
+	if err := <-revokeDone; err != nil {
+		t.Fatalf("revoke after Run preparation = %v", err)
+	}
+	waitFullAccessEvent(t, channel, outcome.result.RunID, "revoked")
+	stored, err := f.runs.GetFullAccessSession(context.Background(), session.ConversationID, session.ID)
+	if err != nil || stored.State != "revoked" || stored.Reason != "user_revoked" {
+		t.Fatalf("revoked session receipt = %+v, %v", stored, err)
 	}
 }
