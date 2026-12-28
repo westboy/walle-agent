@@ -7,6 +7,7 @@ import { useConversationTasksStore } from '@/stores/conversationTasks'
 import { useFullAccessStore } from '@/stores/fullAccess'
 import { useGitContextStore } from '@/stores/gitContext'
 import Composer from './Composer.vue'
+import composerSource from './Composer.vue?raw'
 import type { DraftAttachment } from '@/composables/attachments'
 import * as actionModes from '@/composables/useComposerActionMode'
 
@@ -65,6 +66,16 @@ function seedGitContext(pinia: Pinia, notice = false): void {
   git.snapshot = { available: true, branch: 'fix/ui-noise', head: 'aaaaaaaabbbbbbbb', detached: false, root: '/repo' } as GitContextDTO
   if (notice) git.notice = { from: 'main', to: 'fix/ui-noise', message: '分支已切换：main → fix/ui-noise', whileRunning: true }
 }
+
+describe('输入框分隔线', () => {
+  it('保留输入卡外边框，移除文字区与底栏之间的分隔线', () => {
+    const card = composerSource.match(/\.composer-card \{([\s\S]*?)\n\}/)?.[1] ?? ''
+    const foot = composerSource.match(/\.composer-foot \{([\s\S]*?)\n\}/)?.[1] ?? ''
+    expect(card).toContain('border: 1px solid var(--w-color-border);')
+    expect(card).not.toContain('border-top: 0;')
+    expect(foot).not.toContain('border-top:')
+  })
+})
 
 describe('多模型对比标签', () => {
   it.each([0, 1, 2, 4])('选择 %i 个模型时，计数只在可关闭的模式标签内显示', async count => {

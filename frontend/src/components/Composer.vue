@@ -1346,7 +1346,6 @@ void loadPresets()
   gap: var(--w-space-1) var(--w-space-2);
   margin-top: var(--w-space-2);
   padding-top: var(--w-space-2);
-  border-top: 1px solid var(--w-color-border);
 }
 .composer-options,
 .composer-mode-controls { display: flex; align-items: center; min-width: 0; gap: var(--w-space-1); }
