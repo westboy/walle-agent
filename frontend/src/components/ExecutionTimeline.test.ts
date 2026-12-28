@@ -163,4 +163,29 @@ describe('ExecutionTimeline 整轮状态与单步纠偏区分', () => {
     expect(detailText).not.toContain('diff --git')
     expect(detailText).not.toContain('不要盲目原样重放')
   })
+
+  it('旧消息思考记录超出固定高度且未滚到底部时显示底部遮罩', async () => {
+    vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains('thinking-code') ? 600 : 0
+    })
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains('thinking-code') ? 240 : 0
+    })
+    try {
+      const el = await mountTimeline({
+        messageStatus: 'done', running: false, thinkingText: '第一行\n第二行', toolList: [], subagents: [],
+      })
+      el.querySelector<HTMLButtonElement>('.step-toggle')?.click()
+      await nextTick()
+      const pre = el.querySelector<HTMLPreElement>('.thinking-code')
+      if (!pre) throw new Error('思考正文未渲染')
+      pre.scrollTop = 0
+      pre.dispatchEvent(new Event('scroll'))
+      await nextTick()
+
+      expect(el.querySelector('.thinking-body')?.classList.contains('has-bottom-fade')).toBe(true)
+    } finally {
+      vi.restoreAllMocks()
+    }
+  })
 })

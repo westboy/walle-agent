@@ -42,7 +42,9 @@
           <div v-if="openSteps.has(step.key)" :id="`${detailsId}-step-${index}`" class="step-detail">
             <template v-if="step.key === 'thinking'">
               <p v-if="running && liveThinkingTruncated" class="thinking-note">流式显示最新片段，执行结束后可查看完整记录。</p>
-              <pre ref="thinkingViewport" class="step-code thinking-code" tabindex="0" aria-label="思考记录" @scroll="onThinkingScroll">{{ shownThinking }}</pre>
+              <div class="thinking-body" :class="{ 'has-bottom-fade': showThinkingFade }">
+                <pre ref="thinkingViewport" class="step-code thinking-code" tabindex="0" aria-label="思考记录" @scroll="onThinkingScroll">{{ shownThinking }}</pre>
+              </div>
             </template>
             <template v-else-if="step.tool">
               <DiffBody v-if="fileDiffFor(step.tool)" :file="fileDiffFor(step.tool)!" :conversation-id="conversationId ?? ''" :run-id="runId" />
@@ -67,6 +69,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, useId, useTemplateRef, watch, type ComputedRef } from 'vue'
 import { RunResultService, type RunEventDTO } from '@/api'
+import { messageAtBottom } from '@/composables/messageScroll'
 import { executionDuration } from '@/composables/observabilityFormat'
 import { normalizeThinkingText } from '@/composables/thinkingText'
 import type { ReviewFile } from '@/composables/reviewDiff'
@@ -128,6 +131,7 @@ const liveThinkingTruncated = ref(false)
 const shownThinking = computed(() => normalizeThinkingText(props.running ? liveThinking.value : props.thinkingText ?? ''))
 const hasThinking = computed(() => !!props.thinkingText)
 const liveThinkingLimit = 6_000
+const showThinkingFade = ref(false)
 let thinkingTimer: number | undefined
 let followThinkingTail = true
 
@@ -161,9 +165,13 @@ onBeforeUnmount(cancelThinkingUpdate)
 
 watch([shownThinking, thinkingOpen, () => !!props.running], ([, open, running], [, wasOpen, wasRunning]) => {
   const viewport = thinkingViewport.value?.[0]
-  if (!open || !viewport) return
+  if (!open || !viewport) {
+    showThinkingFade.value = false
+    return
+  }
   if (!wasOpen) followThinkingTail = true
   if (followThinkingTail && (running || wasRunning)) viewport.scrollTop = viewport.scrollHeight
+  updateThinkingFade(viewport)
 }, { flush: 'post' })
 
 function cancelThinkingUpdate(): void {
@@ -182,9 +190,16 @@ function renderThinkingTail(text: string): void {
 }
 
 function onThinkingScroll(event: Event): void {
-  if (!props.running) return
   const viewport = event.currentTarget as HTMLPreElement
+  updateThinkingFade(viewport)
+  if (!props.running) return
   followThinkingTail = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight <= 12
+}
+
+// 固定高度内下方仍有内容时显示底部遮罩，滚到底部即收起，避免遮住最后一行。
+function updateThinkingFade(viewport: HTMLPreElement): void {
+  const overflow = viewport.scrollHeight > viewport.clientHeight + 2
+  showThinkingFade.value = overflow && !messageAtBottom(viewport.scrollTop, viewport.clientHeight, viewport.scrollHeight)
 }
 
 watch(
@@ -489,8 +504,22 @@ function collapseOnEscape(event: KeyboardEvent): void {
   padding: var(--w-space-2) var(--w-space-3) 0;
   color: var(--w-color-text-2);
 }
+.thinking-body { position: relative; }
 .thinking-code { overscroll-behavior: contain; }
 .thinking-code:focus-visible { outline: 1px solid var(--w-color-primary); outline-offset: -1px; }
+/* 底部渐隐遮罩：右侧让出滚动条宽度，避免盖住滚动条 */
+.thinking-body::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: var(--w-scrollbar-size);
+  bottom: 0;
+  height: 32px;
+  pointer-events: none;
+  background: linear-gradient(to bottom, transparent, var(--w-color-surface-2));
+  opacity: 0;
+}
+.thinking-body.has-bottom-fade::after { opacity: 1; }
 .step-detail-text { margin: 0; padding: var(--w-space-2) var(--w-space-3); white-space: pre-wrap; overflow-wrap: anywhere; color: var(--w-color-text-2); font-size: var(--w-font-size-sm); line-height: 1.6; }
 .step-detail .n-button { margin: 0 var(--w-space-3) var(--w-space-2); }
 .step-detail :deep(.code) { max-height: 240px; overflow: auto; }
