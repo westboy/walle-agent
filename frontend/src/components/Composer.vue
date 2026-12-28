@@ -233,7 +233,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useSlots, watch } from 'vue'
 import { useMessage } from 'naive-ui'
 import { ChatService, SkillService, type ConversationTaskDTO, type PlanDTO, type PresetDTO } from '@/api'
-import { acceptAttachments, attachmentIssue, fileBytes, MAX_ATTACHMENTS_PER_MESSAGE, pastedMessageContent, pastedTextStats, receiveFiles, stageFile, type DraftAttachment, type PastedText } from '@/composables/attachments'
+import { acceptAttachments, attachmentBlocked, attachmentIssue, fileBytes, MAX_ATTACHMENTS_PER_MESSAGE, pastedMessageContent, pastedTextStats, receiveFiles, stageFile, type DraftAttachment, type PastedText } from '@/composables/attachments'
 import { useConfigStore } from '@/stores/config'
 import { useConversationStore } from '@/stores/conversation'
 import { useConversationTasksStore, type TaskResumeTarget } from '@/stores/conversationTasks'
@@ -532,7 +532,7 @@ const hasImages = computed(() => files.value.some(item => !!item.info?.width))
 const fileIssue = computed(() => attachmentIssue(files.value, selectedModel.value?.imageSupport ?? 'unknown', fileMode.value, props.workspaceBound ?? true))
 const fileHint = computed(() => fileError.value || fileIssue.value)
 const switchForImage = computed(() => fileMode.value && hasImages.value && selectedModel.value?.imageSupport !== 'supported')
-const sendReady = computed(() => !fileHint.value && (compareMode.value ? compareModels.value.length > 0 : !!selectedModel.value))
+const sendReady = computed(() => !fileHint.value && !attachmentBlocked(files.value) && (compareMode.value ? compareModels.value.length > 0 : !!selectedModel.value))
 const gitBranch = computed(() => gitContext.snapshot ? gitBranchLabel(gitContext.snapshot) : '')
 const gitBranchTooltip = computed(() => gitContext.snapshot ? gitBranchTitle(gitContext.snapshot) : '')
 const hasComposerHints = computed(() => !!gitContext.notice || !!props.goalStarting || !!planHint.value)

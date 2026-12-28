@@ -57,14 +57,18 @@ export function receiveFiles(event: {
 export function attachmentIssue(items: DraftAttachment[], support: string, ordinary: boolean, workspaceBound = true) {
   if (!items.length) return ''
   if (!ordinary) return '附件仅用于普通对话，请退出当前任务入口或移除附件'
-  if (items.some(item => item.error)) return '请移除无法读取的附件'
-  if (items.some(item => !item.info)) return '正在处理附件…'
+  if (items.some(item => !item.info && !item.error)) return '正在处理附件…'
   if (!workspaceBound && items.some(item => item.info?.delivery === 'workspace')) {
     return '部分附件需交付到工作区由工具读取，请先绑定会话工作区'
   }
   if (!items.some(item => item.info?.width)) return ''
   if (support === 'unsupported') return '当前模型不支持图片'
   return support === 'supported' ? '' : '当前模型的图片能力未确认'
+}
+
+// 单个文件的解析错误只留在文件卡上，但同样阻止发送。
+export function attachmentBlocked(items: DraftAttachment[]): boolean {
+  return items.some(item => !!item.error)
 }
 
 export function attachmentKindLabel(file: AttachmentInfo): string {

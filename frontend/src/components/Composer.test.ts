@@ -112,6 +112,16 @@ describe('普通输入提示', () => {
     expect(card.indexOf('file-hint')).toBeLessThan(card.indexOf('<textarea'))
   })
 
+  it('附件读取失败只在文件卡上显示原因，不重复渲染整轮校验提示', async () => {
+    const broken: DraftAttachment = { key: 1, name: '血战_正文.md', size: 200000, error: '文本附件不能超过 128 KiB' }
+    const html = await renderComposer(undefined, false, [], undefined, undefined, 'continue', undefined, [broken])
+
+    expect(html).toContain('血战_正文.md')
+    expect(html).toContain('文本附件不能超过 128 KiB')
+    expect(html).not.toContain('请移除无法读取的附件')
+    expect(html).not.toContain('file-hint')
+  })
+
   it('标准预设也显示常显能力预设入口', async () => {
     const html = await renderComposer()
     expect(html).toContain('title="能力预设 · 标准"')

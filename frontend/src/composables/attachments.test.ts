@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { ChatService, type AttachmentInfo } from '@/api'
-import { acceptAttachments, attachmentIssue, attachmentKindLabel, stageFile, receiveFiles, reuseAttachment, type DraftAttachment } from './attachments'
+import { acceptAttachments, attachmentBlocked, attachmentIssue, attachmentKindLabel, stageFile, receiveFiles, reuseAttachment, type DraftAttachment } from './attachments'
 import * as attachmentUtils from './attachments'
 import { accountModels, draftModel, importModels } from './modelCatalog'
 import { messageDisplayText } from './dialogueLabels'
@@ -68,6 +68,13 @@ describe('对话附件', () => {
     expect(attachmentIssue([draft], 'supported', false)).toContain('普通对话')
     expect(attachmentIssue([{ ...draft, info: undefined }], 'supported', true)).toContain('处理')
     expect(attachmentIssue([{...draft,info:{...image,width:0,mediaType:'text/plain'}}], 'unsupported', true)).toBe('')
+  })
+  it('单个附件错误只在文件卡上说明，不再重复生成整轮提示，但仍阻止发送', () => {
+    const broken: DraftAttachment = { key: 9, name: '血战_正文.md', size: 200000, error: '文本附件不能超过 128 KiB' }
+    expect(attachmentIssue([broken], 'supported', true)).toBe('')
+    expect(attachmentIssue([broken], 'supported', true)).not.toContain('处理')
+    expect(attachmentBlocked([broken])).toBe(true)
+    expect(attachmentBlocked([draft])).toBe(false)
   })
   it('不再限制文件选择后缀，工作区交付附件要求绑定工作区且不受图片能力限制', () => {
     expect(acceptAttachments).toBe('')

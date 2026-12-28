@@ -82,7 +82,7 @@
 
 - `acceptAttachments = ''`：文件选择器不限后缀，后端错误直接显示在草稿卡片。
 - `attachmentIssue(..., workspaceBound)`：新增工作区交付附件在未绑定工作区时提示"部分附件需交付到工作区由工具读取，请先绑定会话工作区"；`Composer.vue` 传入 `workspaceBound`。
-- `Composer.vue` 「+」菜单：icon `file`，文案"支持图片、Office、PDF 及任意文件，最多 20 个"（已同步 `docs/ui-copywriting.md`）。附件校验提示位于输入卡内附件列表下方，避免与附件草稿分离。
+- `Composer.vue` 「+」菜单：icon `file`，文案"支持图片、Office、PDF 及任意文件，最多 20 个"（已同步 `docs/ui-copywriting.md`）。附件校验提示位于输入卡内附件列表下方，避免与附件草稿分离；单个文件错误只在文件卡上显示原因，不再重复生成整轮校验提示，但仍阻止发送。
 - `AttachmentCard.vue`：副标题经 `attachmentKindLabel` 显示"图片 / 文本 / 文档 / 文件 · 存工作区"；工作区交付附件点击预览弹出说明而不把二进制字节当文本解码，也不拉取原件。
 - `docs/ui-design-spec.md` 与 `docs/chat-attachments-design.md` 已同步新行为，原 P1 规划标记为已完成。
 
