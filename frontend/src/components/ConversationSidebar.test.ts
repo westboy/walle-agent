@@ -69,4 +69,14 @@ describe('会话列表展示与运行状态', () => {
     expect(sidebarSource).toContain('没有更多了')
     expect(sidebarSource).not.toContain('ChatService.ListConversations')
   })
+
+  it('「对话」分区标题吸顶，滚动长列表时保持可见', () => {
+    expect(sidebarSource).toContain(':class="`sidebar-group--${group.key}`"')
+    const stickyHeading = sidebarSource.match(/\.sidebar-group--dialogues > \.section-heading\s*\{([\s\S]*?)\}/)?.[1]
+    expect(stickyHeading).toBeDefined()
+    expect(stickyHeading).toContain('position: sticky;')
+    expect(stickyHeading).toContain('top: 0;')
+    expect(stickyHeading).toContain('z-index: 2;')
+    expect(stickyHeading).toContain('background: var(--w-shell-bg);')
+  })
 })

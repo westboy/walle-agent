@@ -22,7 +22,7 @@
 
     <section class="conversation-section" aria-label="项目与对话">
       <div ref="conversationScrollEl" class="conversation-scroll" @scroll.passive="onConversationScroll">
-        <section v-for="group in sidebarGroups" :key="group.key" class="sidebar-group" :aria-label="group.label">
+        <section v-for="group in sidebarGroups" :key="group.key" class="sidebar-group" :class="`sidebar-group--${group.key}`" :aria-label="group.label">
           <div class="section-heading">
             <h2 class="section-title">
               <button
@@ -715,6 +715,14 @@ onBeforeUnmount(() => {
 }
 
 .sidebar-group + .sidebar-group { margin-top: var(--w-space-2); }
+
+/* 「对话」分区标题吸顶：长列表滚动时标题保持可见，便于折叠与新建。 */
+.sidebar-group--dialogues > .section-heading {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--w-shell-bg);
+}
 .section-title { flex: 1; min-width: 0; margin: 0; }
 .section-toggle {
   display: flex;
