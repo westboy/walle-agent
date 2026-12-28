@@ -167,6 +167,7 @@ type fullAccessState struct {
 	bus                    *eventbus.Bus
 	confirm                func(context.Context, FullAccessPreviewDTO, string) bool
 	shellProbe             func() (reasonCode, message string, retryable bool, err error)
+	validateScope          func(context.Context, *agent.FullAccessScope) error
 	stopping               bool
 	pending                *fullAccessPreparation
 	pendingTTL             *time.Timer
@@ -183,6 +184,9 @@ func ConfigureFullAccessStorage(chat *ChatService, projects *ProjectService, pro
 		chat: chat, projects: projectRepo, runs: runRepo, bus: bus,
 		active: make(map[string]*fullAccessRun), sessions: make(map[string]*fullAccessSession),
 		sessionsByConversation: make(map[string]string),
+	}
+	if chat != nil && chat.engine != nil {
+		state.validateScope = chat.engine.ValidateFullAccess
 	}
 	chat.fullAccess = state
 	projects.fullAccess = state
@@ -794,18 +798,38 @@ func (s *ChatService) validateFullAccessSessionContext(ctx context.Context, sess
 func (s *ChatService) validateFullAccessSessionContextMode(ctx context.Context, sessionID, scopeDigest string, revision int64, checkStored bool) error {
 	state := s.fullAccess
 	state.mu.Lock()
-	defer state.mu.Unlock()
 	session := state.sessions[sessionID]
 	if !state.sessionReuse || session == nil || session.scopeDigest != scopeDigest || session.revision != revision {
+		state.mu.Unlock()
 		return errFullAccessSession
 	}
+	conversationID := session.conversationID
+	state.mu.Unlock()
+
+	// 目录、模型、凭据和指令复核可能涉及磁盘与 Keychain，不能占用全局授权锁；
+	// 其他会话的可用性查询和授权准备不应因此排队。撤销并发性由末尾状态复核
+	// 以及 FullAccessGrant 自身的准入/撤回门控共同保证。
 	if checkStored {
-		stored, err := state.runs.GetFullAccessSession(ctx, session.conversationID, sessionID)
+		stored, err := state.runs.GetFullAccessSession(ctx, conversationID, sessionID)
 		if err != nil || stored.State != "active" || stored.Revision != revision || stored.ScopeDigest != scopeDigest {
 			return errFullAccessSession
 		}
 	}
-	return s.engine.ValidateFullAccess(ctx, session.scope)
+	validateScope := state.validateScope
+	if validateScope == nil {
+		validateScope = s.engine.ValidateFullAccess
+	}
+	if err := validateScope(ctx, session.scope); err != nil {
+		return err
+	}
+
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	current := state.sessions[sessionID]
+	if !state.sessionReuse || current != session || current.scopeDigest != scopeDigest || current.revision != revision {
+		return errFullAccessSession
+	}
+	return nil
 }
 
 // ListFullAccessSessions 返回当前进程内仍有效的会话授权。
@@ -814,25 +838,49 @@ func (s *ChatService) ListFullAccessSessions(conversationID string) ([]FullAcces
 		return []FullAccessSessionDTO{}, nil
 	}
 	state := s.fullAccess
+	type sessionSnapshot struct {
+		session        *fullAccessSession
+		id             string
+		conversationID string
+		scopeDigest    string
+		revision       int64
+	}
 	state.mu.Lock()
-	defer state.mu.Unlock()
-	out := make([]FullAccessSessionDTO, 0)
+	snapshots := make([]sessionSnapshot, 0, len(state.sessions))
 	for _, session := range state.sessions {
 		if conversationID != "" && session.conversationID != conversationID {
 			continue
 		}
-		stored, err := state.runs.GetFullAccessSession(context.Background(), session.conversationID, session.id)
+		snapshots = append(snapshots, sessionSnapshot{
+			session: session, id: session.id, conversationID: session.conversationID,
+			scopeDigest: session.scopeDigest, revision: session.revision,
+		})
+	}
+	state.mu.Unlock()
+
+	out := make([]FullAccessSessionDTO, 0, len(snapshots))
+	for _, snapshot := range snapshots {
+		stored, err := state.runs.GetFullAccessSession(context.Background(), snapshot.conversationID, snapshot.id)
 		if err != nil || stored.State != "active" {
 			continue
 		}
-		item := FullAccessSessionDTO{ID: session.id, ConversationID: session.conversationID, ProjectID: session.projectID,
-			FirstRunID: session.firstRunID, State: "active", ConfirmedAt: stored.ConfirmedAt, Revision: stored.Revision}
+		state.mu.Lock()
+		current := state.sessions[snapshot.id]
+		if current != snapshot.session || current.revision != snapshot.revision || current.scopeDigest != snapshot.scopeDigest || stored.ScopeDigest != snapshot.scopeDigest {
+			state.mu.Unlock()
+			continue
+		}
+		item := FullAccessSessionDTO{
+			ID: snapshot.id, ConversationID: snapshot.conversationID, ProjectID: current.projectID,
+			FirstRunID: current.firstRunID, State: "active", ConfirmedAt: stored.ConfirmedAt, Revision: stored.Revision,
+		}
 		for _, run := range state.active {
-			if run.item.SessionID == session.id && run.state == "active" {
+			if run.item.SessionID == snapshot.id && run.state == "active" {
 				item.ActiveRunID = run.item.RunID
 				break
 			}
 		}
+		state.mu.Unlock()
 		out = append(out, item)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })

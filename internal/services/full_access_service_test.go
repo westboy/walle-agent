@@ -798,3 +798,132 @@ func TestFullAccessRejectsToolFreePreset(t *testing.T) {
 		t.Fatalf("PrepareFullAccess error = %v, want tool-free rejection", err)
 	}
 }
+
+func TestFullAccessSessionValidationDoesNotBlockAvailability(t *testing.T) {
+	var requests atomic.Int32
+	f := newFullAccessFixture(t, func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		sendMockFullAccessReply(w, nil)
+	})
+	if err := EnableDesktopFullAccess(f.chat, func(context.Context, FullAccessPreviewDTO, string) bool { return true }); err != nil {
+		t.Fatal(err)
+	}
+	if err := EnableDesktopFullAccessSessions(f.chat); err != nil {
+		t.Fatal(err)
+	}
+	channel, unsubscribe := f.bus.Subscribe("chat:event")
+	defer unsubscribe()
+	first, err := f.chat.ConfirmFullAccess(prepareFullAccess(t, f).ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFullAccessEvent(t, channel, first.RunID, "ended")
+	sessions, err := f.chat.ListFullAccessSessions(f.input.ConversationID)
+	if err != nil || len(sessions) != 1 {
+		t.Fatalf("sessions = %+v, %v", sessions, err)
+	}
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var startedOnce, releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
+	defer unblock()
+	f.chat.fullAccess.validateScope = func(ctx context.Context, _ *agent.FullAccessScope) error {
+		startedOnce.Do(func() { close(started) })
+		select {
+		case <-release:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+
+	type sendOutcome struct {
+		result *SendResult
+		err    error
+	}
+	sendDone := make(chan sendOutcome, 1)
+	go func() {
+		result, sendErr := f.chat.SendWithFullAccessSession(FullAccessSessionInput{
+			ConversationID: f.input.ConversationID, SessionID: sessions[0].ID,
+			RequestID: "slow-session-validation", Content: "继续", ModelRef: f.input.ModelRef, PresetID: f.input.PresetID,
+		})
+		sendDone <- sendOutcome{result: result, err: sendErr}
+	}()
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("session validation did not start")
+	}
+
+	availabilityDone := make(chan FullAccessAvailabilityDTO, 1)
+	go func() { availabilityDone <- f.chat.GetFullAccessAvailability() }()
+	select {
+	case status := <-availabilityDone:
+		if !status.Available {
+			t.Fatalf("availability during session validation = %+v", status)
+		}
+	case <-time.After(2 * time.Second):
+		t.Error("session validation held the global full-access lock and blocked availability")
+	}
+	unblock()
+	outcome := <-sendDone
+	if outcome.err != nil || outcome.result == nil {
+		t.Fatalf("session send after validation = %+v, %v", outcome.result, outcome.err)
+	}
+	waitFullAccessEvent(t, channel, outcome.result.RunID, "ended")
+}
+
+func TestFullAccessSessionValidationRejectsRevocationDuringCheck(t *testing.T) {
+	f := newFullAccessFixture(t, sendMockFullAccessReply)
+	if err := EnableDesktopFullAccess(f.chat, func(context.Context, FullAccessPreviewDTO, string) bool { return true }); err != nil {
+		t.Fatal(err)
+	}
+	if err := EnableDesktopFullAccessSessions(f.chat); err != nil {
+		t.Fatal(err)
+	}
+	channel, unsubscribe := f.bus.Subscribe("chat:event")
+	defer unsubscribe()
+	first, err := f.chat.ConfirmFullAccess(prepareFullAccess(t, f).ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFullAccessEvent(t, channel, first.RunID, "ended")
+	sessions, err := f.chat.ListFullAccessSessions(f.input.ConversationID)
+	if err != nil || len(sessions) != 1 {
+		t.Fatalf("sessions = %+v, %v", sessions, err)
+	}
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var startedOnce, releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
+	defer unblock()
+	f.chat.fullAccess.validateScope = func(ctx context.Context, _ *agent.FullAccessScope) error {
+		startedOnce.Do(func() { close(started) })
+		select {
+		case <-release:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+
+	validationDone := make(chan error, 1)
+	go func() {
+		validationDone <- f.chat.validateFullAccessSessionContextMode(context.Background(), sessions[0].ID,
+			f.chat.fullAccess.sessions[sessions[0].ID].scopeDigest, sessions[0].Revision, false)
+	}()
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("session validation did not start")
+	}
+	if err := f.chat.RevokeFullAccessSession(f.input.ConversationID, sessions[0].ID); err != nil {
+		t.Fatalf("revoke during validation = %v", err)
+	}
+	unblock()
+	if err := <-validationDone; !errors.Is(err, errFullAccessSession) {
+		t.Fatalf("validation after concurrent revocation = %v", err)
+	}
+}

@@ -179,7 +179,7 @@ func (e *Engine) fullAccessInstructionDigest(ctx context.Context, preset *Preset
 	if e.conversationProgress {
 		progressVersion = storage.ProgressVersionOrdered
 	}
-	options := RunOptions{WorkspaceBound: true, progressVersion: progressVersion}
+	options := RunOptions{WorkspaceBound: true, progressVersion: progressVersion, stableInstructionOnly: true}
 	instruction := e.buildWorkspaceInstructionForRun(ctx, preset, workspace, toolNames, options)
 	_, _ = h.Write([]byte(stableInstructionForDigest(instruction)))
 	if workspace != "" {

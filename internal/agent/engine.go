@@ -373,41 +373,42 @@ type RunResult struct {
 
 // RunOptions 是单次发送的运行期覆盖项；空值使用模型或会话默认值。
 type RunOptions struct {
-	ReasoningEffort    string
-	Workspace          string // 子智能体独立 Worktree 的有效文件根
-	WorkspaceOverride  bool   // 显式覆盖会话根；空值表示无目录
-	WorkspaceBound     bool
-	WorkspaceMode      string
-	ProjectID          string
-	ToolCeilings       map[string]tools.ToolCeiling
-	PermissionCeiling  tools.PermissionMode
-	ApprovalMode       tools.PermissionMode // 空值沿用预设默认审批档位
-	Source             string
-	ParentRunID        string
-	PlanID             string
-	PlanVersion        int
-	PlanMode           bool              // 计划生成、细化与重新规划的强制只读边界
-	ValidationCommands map[string]string // 仅用于当前实施 Run 的已确认验证项
-	EndpointID         string
-	PinModel           bool // 固定数据出口和实际执行模型
-	OmitLocalContext   bool // 对比只使用用户提供的共同上下文
-	tokenBudget        *goalTokenBudget
-	ValidateWorkspace  func(context.Context) error
-	fullAccess         *fullAccessExecution
-	TaskContinuation   *RunTaskContinuation
-	origin             runOrigin
-	segmentController  *runSegmentController
-	maxIterations      int  // 包内测试入口；生产普通聊天固定使用 defaultMaxIterations。
-	AllowTitleSummary  bool // 仅桌面普通发送可按用户设置概括首轮对话。
-	AttachmentIDs      []string
-	attachment         *attachmentTurn
-	GoalID             string
-	ScheduleTaskID     string
-	workspaceIdentity  string
-	previousTaskRunID  string
-	conversationTaskID string
-	taskAutoContinue   bool // 包内测试入口；控制 Task 模式失败后是否自动续跑。
-	progressVersion    int
+	ReasoningEffort       string
+	Workspace             string // 子智能体独立 Worktree 的有效文件根
+	WorkspaceOverride     bool   // 显式覆盖会话根；空值表示无目录
+	WorkspaceBound        bool
+	WorkspaceMode         string
+	ProjectID             string
+	ToolCeilings          map[string]tools.ToolCeiling
+	PermissionCeiling     tools.PermissionMode
+	ApprovalMode          tools.PermissionMode // 空值沿用预设默认审批档位
+	Source                string
+	ParentRunID           string
+	PlanID                string
+	PlanVersion           int
+	PlanMode              bool              // 计划生成、细化与重新规划的强制只读边界
+	ValidationCommands    map[string]string // 仅用于当前实施 Run 的已确认验证项
+	EndpointID            string
+	PinModel              bool // 固定数据出口和实际执行模型
+	OmitLocalContext      bool // 对比只使用用户提供的共同上下文
+	tokenBudget           *goalTokenBudget
+	ValidateWorkspace     func(context.Context) error
+	fullAccess            *fullAccessExecution
+	TaskContinuation      *RunTaskContinuation
+	origin                runOrigin
+	segmentController     *runSegmentController
+	maxIterations         int  // 包内测试入口；生产普通聊天固定使用 defaultMaxIterations。
+	AllowTitleSummary     bool // 仅桌面普通发送可按用户设置概括首轮对话。
+	AttachmentIDs         []string
+	attachment            *attachmentTurn
+	GoalID                string
+	ScheduleTaskID        string
+	workspaceIdentity     string
+	previousTaskRunID     string
+	conversationTaskID    string
+	taskAutoContinue      bool // 包内测试入口；控制 Task 模式失败后是否自动续跑。
+	progressVersion       int
+	stableInstructionOnly bool // 授权摘要只绑定稳定指令，跳过运行环境与项目上下文扫描。
 }
 
 // PreparedRun 是准备事务完成后交给共同执行入口的不可变执行输入。
@@ -1271,7 +1272,7 @@ func (e *Engine) buildWorkspaceInstructionForRun(ctx context.Context, preset *Pr
 		}
 	}
 
-	if e.projectContextEnhancementsEnabled(ctx) {
+	if !options.stableInstructionOnly && e.projectContextEnhancementsEnabled(ctx) {
 		runtimeInfo := e.runtimeInfo
 		runtimeInfo.CurrentDate = time.Now().Format("2006-01-02")
 		runtimeInfo.ProgressSchema = ""

@@ -11,6 +11,7 @@ import (
 	"walle-agent/internal/hostprobe"
 	"walle-agent/internal/skills"
 	"walle-agent/internal/tools"
+	workspacepkg "walle-agent/internal/workspace"
 )
 
 func TestFullAccessTaskToolsAreSeparateFromHostCeilings(t *testing.T) {
@@ -98,6 +99,23 @@ func TestFullAccessInstructionDigestIgnoresHostCapabilityRefresh(t *testing.T) {
 	second := engine.fullAccessInstructionDigest(context.Background(), preset, workspace, nil)
 	if first != second {
 		t.Fatal("host capability refresh changed the full-access instruction digest")
+	}
+}
+
+func TestFullAccessInstructionDigestSkipsObservationalProjectContext(t *testing.T) {
+	workspace := t.TempDir()
+	if err := os.WriteFile(filepath.Join(workspace, "go.mod"), []byte("module example.com/bench\n\ngo 1.26\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	probed := false
+	engine := NewEngine(EngineDeps{ProjectMapStatus: func(context.Context, string) (workspacepkg.ProjectMapStatus, bool) {
+		probed = true
+		return workspacepkg.ProjectMapStatus{Exists: true}, true
+	}})
+	preset := &Preset{ID: "test", SystemPrompt: "base"}
+	engine.fullAccessInstructionDigest(context.Background(), preset, workspace, nil)
+	if probed {
+		t.Fatal("full-access authorization digest performed observational project context detection")
 	}
 }
 
