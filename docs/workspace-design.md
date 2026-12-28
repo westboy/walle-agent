@@ -185,13 +185,14 @@ Phase 2 采用以下过渡策略：
 | [ProjectService](../internal/services/project_service.go) | `OpenProject`、`ListProjects`、`RenameProject`、`CloseProject` 管理项目。`CreateProjectConversation(projectID, modelRef, presetID)` 创建项目会话，`BindConversationWorkspace(conversationID, path)` 为已有会话绑定目录 |
 | [ChatService](../internal/services/chat_service.go) | `CreateConversation` 创建普通会话，`ListConversations` 查询列表。会话 DTO 提供 `projectId`、`workspacePath`、`workspaceMode` |
 | [FileService](../internal/services/file_service.go) | `ListDirectory`、`SearchFiles`、`ReadFile` 均先传会话 ID。`ReadFileAsset` / `ReadFileAssetAtRoot` 按同一有效根读取受支持的完整图片资源。`GitContext(conversationID)` 返回最小 Git 分支元信息；`GitChanges(conversationID)` 返回 `GitChangesDTO`，`ReadDiff(conversationID, category, path, offset, limit)` 返回 `GitDiffDTO` |
-| [目录菜单](../internal/services/file_service_open.go) | `FileService.GetWorkspaceExternalApps` 查询可用应用，`OpenWorkspaceTarget` 按会话目录和目标打开 |
+| [外部应用入口](../internal/services/file_service_open.go) | `FileService.GetWorkspaceExternalApps` 查询默认文本编辑器、终端、按当前项目类型推荐的代码编辑器和更多已探测编辑器，`OpenWorkspaceTarget` 按会话目录和目标打开，`OpenWorkspaceInCodeEditor` 使用探测到的代码编辑器打开 |
 | [PlanService](../internal/services/plan_service.go) | 生成、细化、确认、取消和查询计划，细化与确认均携带预期版本 |
 | [RunResultService](../internal/services/run_result_service.go) | `GetRunOutputs` 和 `GetRunDetail` 返回复核后的撤销状态。`ReadRunDiff` 分页读取已保存差异。`UndoRunFiles(conversationID, runID, paths)` 只接受已确认的非空路径清单。成功返回空值，预期冲突返回含 `code` 和 `message` 的 `FileUndoIssueDTO`（`conflict`、`missing`、`unverified`、`busy`、`unavailable`）。其他错误仍通过绑定返回。 |
 
 - `OpenProject` 兼具首次添加和重开语义。既有 `CreateConversation` 创建未分组、未绑定的会话，项目内创建按项目 ID 解析目录。一次性目录绑定校验会话仍为未绑定，DTO 返回绑定状态与当前有效路径。
 - 会话内的列表、搜索、预览和变更查询均传有效会话 ID，由后端按该会话的持久绑定状态解析。缺少 ID 或目录时返回明确错误。差异按变更类型分段返回。
 - 计划服务接口与状态详见 [计划确认与实施](m2-agent-core.md#361-计划确认与实施)。Service 变更后统一重新生成 Wails 绑定，目录选择复用现有原生对话框。
+- 代码编辑器入口只按固定白名单探测，不扫描磁盘：Windows 读取卸载注册表的 `DisplayName`、`DisplayIcon` 与 `InstallLocation`，并补充 PATH 和常见安装目录；macOS 检查系统与用户应用目录内的固定应用包名；Linux 按 PATH 中的固定命令名探测。结果按固定优先级去重并最多保留 8 个候选，向界面返回推荐编辑器的稳定 ID、显示名、图标 data URL 与推荐语言，同时返回推荐项在首位的候选列表供下拉菜单选择，可执行文件路径留在后端；`OpenWorkspaceInCodeEditor` 只接受本次探测结果中的 ID，不接受任意命令。推荐复用 `workspace.DetectProjects` 的项目标记，根目录标记优先：语言专属 IDE（Go→GoLand、Rust→RustRover、Python→PyCharm、Java→IntelliJ IDEA、Node.js→WebStorm、PHP→PhpStorm）优先，其次通用编辑器（VS Code、Cursor 等），没有语言标记时按通用优先级兜底，没有可用编辑器时不返回代码编辑器。图标由后端从已安装应用提取（Windows 取可执行文件图标，macOS 取 `.app` 内的 icns，Linux 取 `.desktop` 的 `Icon`），统一缩放为 32×32 PNG data URL 并缓存；提取失败时界面回退到内置图标。
 
 ## 5. 前端交互
 
@@ -204,11 +205,11 @@ Phase 2 采用以下过渡策略：
 
 ### 5.2 对话、页头与右侧工作区
 
-- 对话与工作区使用一行顶部栏。对话列显示项目和对话标题；只读运行状态、目录按钮、任务摘要和工作区侧边栏按钮位于对话页头。运行状态不可点击，只显示状态文案，不显示 `3/3` 等进度计数；圆点按运行中、需处理、失败、完成和结束使用 info、warning、error、success、default 语义色，运行中使用 1.2 秒透明度脉冲，减少动态效果时保持静态。目录按钮仅显示文件夹与下拉箭头，悬停提示展示完整路径。已选定对话时，首条消息前即可打开工作区。展开后的标签与对话标题同高。
+- 对话与工作区使用一行顶部栏。对话列显示项目和对话标题；只读运行状态、代码编辑器拆分按钮、任务摘要和工作区侧边栏按钮位于对话页头。运行状态不可点击，只显示状态文案，不显示 `3/3` 等进度计数；圆点按运行中、需处理、失败、完成和结束使用 info、warning、error、success、default 语义色，运行中使用 1.2 秒透明度脉冲，减少动态效果时保持静态。代码编辑器拆分按钮的主区域优先显示推荐编辑器的真实应用图标，提取不到图标时回退 `</>`，点击直接用当前项目推荐的代码编辑器打开，悬停显示实际打开目标；右侧箭头只展开更多打开方式，菜单包含推荐编辑器、其他已探测编辑器、文件管理器、终端、Git Bash 和复制路径；没有推荐编辑器时回退系统默认文本编辑器。已选定对话时，首条消息前即可打开工作区。展开后的标签与对话标题同高。
 - 展开后，右侧工作区与对话并排，可从页头和内容区的分隔线拖动调宽。未手动调整时，默认宽度按当前内容区的 50% 计算，并限制在 480–840px；并排上限按实际内容区计算，为对话列保留至少 400 像素。用户拖拽或用键盘调整后，宽度按会话与有效根隔离并保存在本地，重启后恢复；窗口暂时缩小时适配当前空间，放大后恢复该会话选定的宽度。分隔条常显轻量握柄，支持方向键、Home、End，双击恢复自动宽度。对话和工作区独立滚动，输入区始终属于对话列。宽度不足以并排时，使用「对话 / 工作区」切换，保留输入草稿、消息位置和已打开标签。
 - 文件树与文件预览之间可独立拖动调宽，文件树默认 `260px`、最小 `180px`，并为预览保留至少 `240px`；分隔条支持左右方向键、Home、End 和双击恢复默认。宽度按会话与有效根隔离，收起文件树后预览占满剩余空间。
 - 文件树在新会话中默认收起。从回复、工具卡片、搜索结果或结果证据打开文件时不主动展开文件树；用户手动展开后，连续打开文件保持展开，切换会话或有效根再返回时恢复该选择。只有主动进入「文件」浏览时展开目录树，便于定位文件。
-- 对话页头「摘要」入口用于查看当前或历史任务；普通任务执行中，Composer 上方 Chip 只显示最新一条活动文案，任务暂停、需处理、完成或结束后隐藏。运行状态只读；目录按钮打开系统默认文本编辑器、文件管理器、系统默认终端、Git Bash（Windows）和复制路径菜单，未注册或不可用的编辑器与终端不显示；右侧工作区由独立侧边栏按钮切换。任务概览只读展示目标、完成条件、工作项、当前步骤、结果与证据，不展示用户原始请求或任务标题；工作项列表严格单行，长文本省略，不提供「重试 / 继续 / 停止」或 Run 详情。Harness 根据任务事实判断是否在同一 Run 内继续，用户显式继续或补充指令时创建新 Run。当前执行只有输入区一个停止入口，结果与证据直接打开。[执行概览统一设计](execution-overview-design.md)
+- 对话页头「摘要」入口用于查看当前或历史任务；普通任务执行中，Composer 上方 Chip 只显示最新一条活动文案，任务暂停、需处理、完成或结束后隐藏。运行状态只读；页头显示代码编辑器拆分按钮，主区域优先展示推荐编辑器的真实应用图标并直接打开该项目推荐的代码编辑器，右侧箭头展开更多打开方式，没有推荐编辑器时回退系统默认文本编辑器；右侧工作区由独立侧边栏按钮切换。任务概览只读展示目标、完成条件、工作项、当前步骤、结果与证据，不展示用户原始请求或任务标题；工作项列表严格单行，长文本省略，不提供「重试 / 继续 / 停止」或 Run 详情。Harness 根据任务事实判断是否在同一 Run 内继续，用户显式继续或补充指令时创建新 Run。当前执行只有输入区一个停止入口，结果与证据直接打开。[执行概览统一设计](execution-overview-design.md)
 - 顶部标签可切换和关闭，宽窗支持最大化和还原。首次手动展开进入「文件」。文件默认复用一个预览标签，图钉固定后按路径保留独立标签，再次打开同一路径时优先复用固定标签。当前工作区变更与上下文均为单例；历史审阅按 Run 复用「变更 · 第 N 轮」标签，可切换有记录的轮次。会话和有效根共同隔离选中文件、展开项与纵向滚动位置。关闭或切换后丢弃该文件的迟到响应。
 - **上下文标签**。底栏圆环和工作区「+」打开当前对话的同一标签，未绑定目录时也可打开。标签按对话归属，显示当前上下文窗口、对话累计用量、最近一次响应和已记录历史。窗口占用与对话累计使用各自的数据口径。面板复用右侧标签和独立滚动，窄窗切换保留活动标签、阅读位置和输入草稿。 [会话指标与上下文设计](conversation-observability-design.md)
 - 折叠保留当前对话的标签与活动项。切换对话时恢复各自的面板状态。目录、搜索和预览请求按对话及工作区分，迟到响应只可更新原请求所属的视图。

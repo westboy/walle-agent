@@ -618,7 +618,7 @@ Markdown 必须带新鲜度和截断标记，不能看起来像手写设计文�
 | 构建与容器 | `make`、`task`、`docker`、`bundle`、`composer` |
 | Shell | `sh`、`bash`、`zsh`、`powershell`、`pwsh`、`cmd` |
 
-编辑器、IDE 和 GUI 程序检测延后到 Phase 4B；本期只返回 CLI 能力。
+编辑器、IDE 和 GUI 程序检测延后到 Phase 4B；本期只返回 CLI 能力。代码编辑器入口使用的探测由 `FileService` 独立完成，不进入 hostprobe 快照或提示词。
 
 #### 9.6.3 生命周期与缓存
 

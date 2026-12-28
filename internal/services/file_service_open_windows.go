@@ -54,10 +54,10 @@ func openWorkspaceTarget(workspace, target string) error {
 	}
 }
 
-func workspaceExternalApps() WorkspaceExternalAppsDTO {
+func detectWorkspaceExternalApps() workspaceExternalApps {
 	editor, _ := windowsEditorInfo()
 	terminal, _ := windowsTerminalInfo()
-	return WorkspaceExternalAppsDTO{Editor: editor, Terminal: terminal}
+	return workspaceExternalApps{Editor: editor, Terminal: terminal, Editors: detectWorkspaceCodeEditors()}
 }
 
 func windowsEditorInfo() (string, error) {

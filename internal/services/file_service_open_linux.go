@@ -40,10 +40,10 @@ func openWorkspaceTarget(workspace, target string) error {
 	}
 }
 
-func workspaceExternalApps() WorkspaceExternalAppsDTO {
+func detectWorkspaceExternalApps() workspaceExternalApps {
 	editor, _ := resolveLinuxEditor()
 	terminal, _ := resolveLinuxTerminal()
-	return WorkspaceExternalAppsDTO{Editor: editor.label, Terminal: terminal.label}
+	return workspaceExternalApps{Editor: editor.label, Terminal: terminal.label, Editors: detectWorkspaceCodeEditors()}
 }
 
 func resolveLinuxEditor() (linuxExternalApp, error) {

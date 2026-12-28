@@ -148,6 +148,7 @@ export {
     UsageRecordDTO,
     UsageSourceDTO,
     UsageSummaryDTO,
+    WorkspaceCodeEditorDTO,
     WorkspaceExternalAppsDTO,
     WorkspaceRootDTO
 } from "./models.js";

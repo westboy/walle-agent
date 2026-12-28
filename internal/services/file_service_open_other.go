@@ -11,8 +11,8 @@ func openWorkspaceTarget(workspace, target string) error {
 	return fmt.Errorf("当前平台不支持打开工作区: %s", target)
 }
 
-func workspaceExternalApps() WorkspaceExternalAppsDTO {
-	return WorkspaceExternalAppsDTO{}
+func detectWorkspaceExternalApps() workspaceExternalApps {
+	return workspaceExternalApps{Editors: []workspaceCodeEditor{}}
 }
 
 // openLocalFileDefaultApp 在未支持的平台上明确拒绝，避免静默跳过用户点击。

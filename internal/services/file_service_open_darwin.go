@@ -30,9 +30,9 @@ func openWorkspaceTarget(workspace, target string) error {
 	}
 }
 
-func workspaceExternalApps() WorkspaceExternalAppsDTO {
+func detectWorkspaceExternalApps() workspaceExternalApps {
 	_, editor, _ := defaultDarwinApp("public.plain-text")
-	return WorkspaceExternalAppsDTO{Editor: editor, Terminal: "Terminal"}
+	return workspaceExternalApps{Editor: editor, Terminal: "Terminal", Editors: detectWorkspaceCodeEditors()}
 }
 
 func defaultDarwinApp(contentType string) (string, string, error) {

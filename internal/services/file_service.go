@@ -34,10 +34,21 @@ const (
 
 var errBinaryFile = errors.New("二进制文件不支持文本预览")
 
-// WorkspaceExternalAppsDTO 描述系统当前注册的默认文本编辑器与终端。
+// WorkspaceCodeEditorDTO 描述一个本机可用的代码编辑器。
+// Icon 是从已安装应用提取的 data URL；仅推荐项携带 Language，表示推荐依据的语言展示名。
+type WorkspaceCodeEditorDTO struct {
+	ID       string `json:"id"`
+	Label    string `json:"label"`
+	Icon     string `json:"icon,omitempty"`
+	Language string `json:"language,omitempty"`
+}
+
+// WorkspaceExternalAppsDTO 描述系统当前注册的默认文本编辑器、终端、推荐代码编辑器与可供菜单选择的编辑器列表。
 type WorkspaceExternalAppsDTO struct {
-	Editor   string `json:"editor"`
-	Terminal string `json:"terminal"`
+	Editor      string                   `json:"editor"`
+	Terminal    string                   `json:"terminal"`
+	CodeEditor  *WorkspaceCodeEditorDTO  `json:"codeEditor,omitempty"`
+	CodeEditors []WorkspaceCodeEditorDTO `json:"codeEditors,omitempty"`
 }
 
 // FileEntryDTO 描述工作区内可见的文件或目录条目。
@@ -123,7 +134,10 @@ type FileService struct {
 	resolver           *workspacepkg.Resolver
 	lifecycle          *lifecycle.Manager
 	openTarget         func(workspace, target string) error
-	externalApps       func() WorkspaceExternalAppsDTO
+	openCodeEditor     func(workspace, editorID string) error
+	externalApps       func() workspaceExternalApps
+	projectKinds       func(workspace string) []string
+	codeEditorIcon     func(workspaceCodeEditor) string
 	openFileDefaultApp func(workspace, absPath string) error
 	revealFile         func(workspace, absPath string) error
 	holdFileHandle     func(absPath string) (*os.File, error)
@@ -140,7 +154,7 @@ func NewFileService(workspace string, resolvers ...*workspacepkg.Resolver) *File
 
 // NewFileServiceWithLifecycle 创建带停机门控的文件浏览服务。
 func NewFileServiceWithLifecycle(workspace string, resolver *workspacepkg.Resolver, manager *lifecycle.Manager) *FileService {
-	return &FileService{workspace: workspace, resolver: resolver, lifecycle: manager, openTarget: openWorkspaceTarget, externalApps: workspaceExternalApps}
+	return &FileService{workspace: workspace, resolver: resolver, lifecycle: manager, openTarget: openWorkspaceTarget, externalApps: detectWorkspaceExternalApps}
 }
 
 // ListDirectory 列出主工作区目录内容，空路径表示根目录。

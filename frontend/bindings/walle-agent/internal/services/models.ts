@@ -5330,11 +5330,44 @@ export class UsageSummaryDTO {
 }
 
 /**
- * WorkspaceExternalAppsDTO 描述系统当前注册的默认文本编辑器与终端。
+ * WorkspaceCodeEditorDTO 描述一个本机可用的代码编辑器。
+ * Icon 是从已安装应用提取的 data URL；仅推荐项携带 Language，表示推荐依据的语言展示名。
+ */
+export class WorkspaceCodeEditorDTO {
+    "id": string;
+    "label": string;
+    "icon"?: string;
+    "language"?: string;
+
+    /** Creates a new WorkspaceCodeEditorDTO instance. */
+    constructor($$source: Partial<WorkspaceCodeEditorDTO> = {}) {
+        if (!("id" in $$source)) {
+            this["id"] = "";
+        }
+        if (!("label" in $$source)) {
+            this["label"] = "";
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new WorkspaceCodeEditorDTO instance from a string or object.
+     */
+    static createFrom($$source: any = {}): WorkspaceCodeEditorDTO {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new WorkspaceCodeEditorDTO($$parsedSource as Partial<WorkspaceCodeEditorDTO>);
+    }
+}
+
+/**
+ * WorkspaceExternalAppsDTO 描述系统当前注册的默认文本编辑器、终端、推荐代码编辑器与可供菜单选择的编辑器列表。
  */
 export class WorkspaceExternalAppsDTO {
     "editor": string;
     "terminal": string;
+    "codeEditor"?: WorkspaceCodeEditorDTO | null;
+    "codeEditors"?: WorkspaceCodeEditorDTO[];
 
     /** Creates a new WorkspaceExternalAppsDTO instance. */
     constructor($$source: Partial<WorkspaceExternalAppsDTO> = {}) {
@@ -5352,7 +5385,15 @@ export class WorkspaceExternalAppsDTO {
      * Creates a new WorkspaceExternalAppsDTO instance from a string or object.
      */
     static createFrom($$source: any = {}): WorkspaceExternalAppsDTO {
+        const $$createField2_0 = $$createType84;
+        const $$createField3_0 = $$createType85;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        if ("codeEditor" in $$parsedSource) {
+            $$parsedSource["codeEditor"] = $$createField2_0($$parsedSource["codeEditor"]);
+        }
+        if ("codeEditors" in $$parsedSource) {
+            $$parsedSource["codeEditors"] = $$createField3_0($$parsedSource["codeEditors"]);
+        }
         return new WorkspaceExternalAppsDTO($$parsedSource as Partial<WorkspaceExternalAppsDTO>);
     }
 }
@@ -5485,3 +5526,6 @@ const $$createType79 = DayUsageDTO.createFrom;
 const $$createType80 = $Create.Array($$createType79);
 const $$createType81 = ConversationUsageDTO.createFrom;
 const $$createType82 = $Create.Array($$createType81);
+const $$createType83 = WorkspaceCodeEditorDTO.createFrom;
+const $$createType84 = $Create.Nullable($$createType83);
+const $$createType85 = $Create.Array($$createType83);

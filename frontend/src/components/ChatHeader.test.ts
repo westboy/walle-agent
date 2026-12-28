@@ -41,6 +41,29 @@ describe('对话页头状态徽标', () => {
     expect(html).toContain('title="已完成"')
     expect(html).toContain('chat-status-dot')
     expect(html).not.toContain('is-active')
+    expect(html).toContain('chat-controls-divider')
+    expect(html.indexOf('chat-status')).toBeLessThan(html.indexOf('directory-primary'))
+    expect(html.indexOf('directory-primary')).toBeLessThan(html.indexOf('chat-controls-divider'))
+    expect(html.indexOf('chat-controls-divider')).toBeLessThan(html.indexOf('任务摘要'))
+  })
+
+  it('无状态且无完全访问时不渲染孤立分隔符', async () => {
+    const app = createSSRApp(ChatHeader, {
+      projectName: 'walle-agent',
+      conversationTitle: '测试对话',
+      directoryLabel: '默认工作区',
+      directoryTooltip: '/workspace',
+      directoryPath: '/workspace',
+      conversationId: null,
+      workspaceOpen: false,
+      workspaceVisible: false,
+      narrow: false,
+    })
+    app.component('NDropdown', (_, { slots }) => h('div', slots.default?.()))
+    app.component('NButton', (_, { slots }) => h('button', slots.default?.()))
+    const html = await renderToString(app)
+    expect(html).not.toContain('chat-status')
+    expect(html).not.toContain('chat-controls-divider')
   })
 
   it('运行状态保留信息色与动态状态类', async () => {
@@ -86,7 +109,9 @@ describe('完全访问页头状态', () => {
     const html = await renderToString(app)
     expect(html).toContain('has-full-access')
     expect(html.indexOf('class="chat-controls"')).toBeLessThan(html.indexOf('full-access-status'))
-    expect(html.indexOf('full-access-status')).toBeLessThan(html.indexOf('class="directory"'))
+    expect(html.indexOf('full-access-status')).toBeLessThan(html.indexOf('directory-primary'))
+    expect(html.indexOf('directory-primary')).toBeLessThan(html.indexOf('chat-controls-divider'))
+    expect(html.indexOf('chat-controls-divider')).toBeLessThan(html.indexOf('任务摘要'))
     expect(html).not.toContain('full-access-context')
     expect(headerSource).not.toContain('full-access-context')
   })
@@ -126,5 +151,34 @@ describe('对话页头工作区分栏', () => {
     expect(html).not.toContain('workspace-resizer-spacer')
     expect(headerSource).toContain('.chat-header.has-workspace.is-maximized { grid-template-columns: minmax(0, 1fr); }')
     expect(headerSource).toContain('.chat-header.is-maximized .chat-context { display: none; }')
+  })
+})
+
+describe('代码编辑器按钮图标', () => {
+  it('应用图标加载前显示代码图标和下拉箭头，菜单默认关闭', async () => {
+    const app = createSSRApp(ChatHeader, {
+      projectName: 'walle-agent',
+      conversationTitle: '测试对话',
+      directoryLabel: '默认工作区',
+      directoryTooltip: '/workspace',
+      directoryPath: '/workspace',
+      conversationId: 'c',
+      workspaceOpen: false,
+      workspaceVisible: false,
+      narrow: false,
+    })
+
+    app.component('NDropdown', (_, { slots }) => h('div', slots.default?.()))
+    const html = await renderToString(app)
+    expect(html.match(/class="directory directory-(?:primary|more)"/g)).toHaveLength(2)
+    expect(html).toContain('directory-split')
+    expect(html).toContain('directory-primary')
+    expect(html).toContain('directory-more')
+    expect(html).toContain('directory-chevron')
+    expect(html).toContain('aria-haspopup="menu"')
+    expect(html).toContain('aria-expanded="false"')
+    expect(html).toContain('d="M7 7l-5 5 5 5"')
+    expect(html).not.toContain('directory-menu')
+    expect(html).not.toContain('<img')
   })
 })

@@ -22,7 +22,7 @@ export function ExportWorkspaceFile(conversationID: string, path: string, target
 }
 
 /**
- * GetWorkspaceExternalApps 返回当前系统注册的默认文本编辑器和终端名称。
+ * GetWorkspaceExternalApps 返回当前系统注册的默认文本编辑器、终端、推荐代码编辑器和更多编辑器候选。
  */
 export function GetWorkspaceExternalApps(conversationID: string): $CancellablePromise<$models.WorkspaceExternalAppsDTO | null> {
     return $Call.ByID(1028736522, conversationID).then(($result: any) => {
@@ -71,6 +71,14 @@ export function ListDirectoryAtRoot(conversationID: string, rootID: string, path
  */
 export function OpenWorkspaceFile(conversationID: string, path: string): $CancellablePromise<void> {
     return $Call.ByID(247947251, conversationID, path);
+}
+
+/**
+ * OpenWorkspaceInCodeEditor 使用本机探测到的代码编辑器打开当前会话的有效工作区。
+ * editorID 必须是 GetWorkspaceExternalApps 返回的代码编辑器 ID，后端按探测结果重新解析可执行文件。
+ */
+export function OpenWorkspaceInCodeEditor(conversationID: string, editorID: string): $CancellablePromise<void> {
+    return $Call.ByID(3969953110, conversationID, editorID);
 }
 
 /**

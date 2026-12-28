@@ -19,28 +19,49 @@
           <span class="chat-status-label">{{ statusLabel || '就绪' }}</span>
         </span>
         <slot name="full-access" />
-        <n-dropdown
-          trigger="click"
-          placement="bottom-end"
-          :show="directoryMenuOpen"
-          :options="directoryOptions"
-          :render-icon="renderDirectoryIcon"
-          @update:show="directoryMenuOpen = $event"
-          @select="selectDirectoryAction"
-        >
+        <div class="directory-split">
           <button
             type="button"
-            class="directory"
-            :disabled="!directoryPath"
-            :title="directoryPath ? directoryTooltip : '未绑定工作目录'"
-            :aria-label="directoryPath ? `${directoryLabel}，打开目录菜单` : '未绑定工作目录'"
-            aria-haspopup="menu"
-            :aria-expanded="directoryMenuOpen"
+            class="directory directory-primary"
+            :disabled="!directoryPath || directoryOpening"
+            :title="directoryPrimaryTitle"
+            :aria-label="directoryPrimaryTooltip"
+            @click="openDirectoryPrimary"
           >
-            <Icon name="folder" aria-hidden="true" />
-            <Icon name="chevron-down" class="directory-chevron" aria-hidden="true" />
+            <img
+              v-if="directoryEditorIcon"
+              class="directory-editor-icon"
+              :src="directoryEditorIcon"
+              alt=""
+              draggable="false"
+            />
+            <Icon v-else name="code" aria-hidden="true" />
           </button>
-        </n-dropdown>
+          <n-dropdown
+            trigger="click"
+            placement="bottom-end"
+            :show="directoryMenuOpen"
+            :options="directoryOptions"
+            :render-icon="renderDirectoryIcon"
+            @update:show="directoryMenuOpen = $event"
+            @select="selectDirectoryAction"
+          >
+            <button
+              type="button"
+              class="directory directory-more"
+              :disabled="!directoryPath || directoryOpening"
+              :title="directoryPath ? '更多打开方式' : '未绑定工作目录'"
+              :aria-label="directoryPath ? '更多打开方式' : '未绑定工作目录'"
+              aria-haspopup="menu"
+              :aria-expanded="directoryMenuOpen"
+              @keydown.down.stop.prevent="directoryMenuOpen = true"
+              @keydown.tab="directoryMenuOpen = false"
+            >
+              <Icon name="chevron-down" class="directory-chevron" aria-hidden="true" />
+            </button>
+          </n-dropdown>
+        </div>
+        <span v-if="conversationId" class="chat-controls-divider" aria-hidden="true"></span>
         <TaskSummaryButton v-if="conversationId" :conversation-id="conversationId" />
         <button
           ref="workspaceToggleEl"
@@ -68,14 +89,17 @@
 </template>
 
 <script setup lang="ts">
-import { computed, h, ref, watch } from 'vue'
+import { computed, h, ref, watch, type VNodeChild } from 'vue'
 import { useMessage } from 'naive-ui'
 import { FileService, System, type WorkspaceExternalAppsDTO } from '@/api'
+import { cleanUserFacingError } from '@/composables/taskPresentation'
 import {
   copyDirectoryPath,
+  directoryMenuIcon,
   directoryMenuOptions,
   executeDirectoryMenuAction,
   isDirectoryMenuAction,
+  openDirectoryCodeEditor,
   openDirectoryTarget,
   type DirectoryMenuOption,
   type DirectoryPlatform,
@@ -102,45 +126,125 @@ const props = defineProps<{
 const emit = defineEmits<{ (e: 'toggle-workspace'): void }>()
 const message = useMessage()
 const workspaceToggleEl = ref<HTMLButtonElement>()
+const directoryOpening = ref(false)
 const directoryMenuOpen = ref(false)
 const externalApps = ref<WorkspaceExternalAppsDTO | null>(null)
 let externalAppsRequest = 0
+let externalAppsPending: Promise<WorkspaceExternalAppsDTO | null> | null = null
+let externalAppsError: unknown = null
 const platform: DirectoryPlatform = System.IsWindows() ? 'windows' : System.IsMac() ? 'mac' : System.IsLinux() ? 'linux' : 'other'
 const directoryOptions = computed(() => directoryMenuOptions(platform, !!props.directoryPath, externalApps.value))
-
-watch(() => props.conversationId, () => {
-  directoryMenuOpen.value = false
-  externalApps.value = null
-  externalAppsRequest += 1
+const directoryEditor = computed(() => externalApps.value?.codeEditor ?? externalApps.value?.codeEditors?.[0] ?? null)
+const directoryEditorIcon = computed(() => directoryEditor.value?.icon?.trim() ?? '')
+const directoryPrimaryTooltip = computed(() => {
+  if (!props.directoryPath) return '未绑定工作目录'
+  const editor = directoryEditor.value
+  if (editor?.label) return `用 ${editor.label} 打开${editor.language ? `（${editor.language} 项目推荐）` : ''}`
+  if (externalApps.value?.editor) return `用 ${externalApps.value.editor} 打开`
+  return externalApps.value ? '未找到可用的代码编辑器' : '打开代码编辑器'
 })
-watch(directoryMenuOpen, async (open) => {
-  if (!open || !props.conversationId || !props.directoryPath) return
+const directoryPrimaryTitle = computed(() => (
+  props.directoryTooltip ? `${directoryPrimaryTooltip.value}\n${props.directoryTooltip}` : directoryPrimaryTooltip.value
+))
+
+watch(
+  () => [props.conversationId, props.directoryPath] as const,
+  () => {
+    directoryOpening.value = false
+    directoryMenuOpen.value = false
+    externalApps.value = null
+    externalAppsPending = null
+    externalAppsError = null
+    externalAppsRequest += 1
+    if (props.conversationId && props.directoryPath) void loadExternalApps()
+  },
+  { immediate: true },
+)
+
+watch(directoryMenuOpen, (open) => {
+  if (open && !externalApps.value) void loadExternalApps()
+})
+
+function loadExternalApps(): Promise<WorkspaceExternalAppsDTO | null> {
+  const conversationId = props.conversationId
+  if (!conversationId || !props.directoryPath) return Promise.resolve(null)
+  if (externalAppsPending) return externalAppsPending
   const request = ++externalAppsRequest
-  try {
-    const apps = await FileService.GetWorkspaceExternalApps(props.conversationId)
-    if (request === externalAppsRequest) externalApps.value = apps ?? { editor: '', terminal: '' }
-  } catch (cause: unknown) {
-    if (request !== externalAppsRequest) return
-    externalApps.value = { editor: '', terminal: '' }
-    message.error(cause instanceof Error ? cause.message : '读取系统默认应用失败')
-  }
-})
+  const pending = (async () => {
+    try {
+      const apps = await FileService.GetWorkspaceExternalApps(conversationId)
+      const resolved = apps ?? { editor: '', terminal: '', codeEditor: null, codeEditors: [] }
+      if (request !== externalAppsRequest || conversationId !== props.conversationId) return null
+      externalApps.value = resolved
+      externalAppsError = null
+      return resolved
+    } catch (cause: unknown) {
+      if (request !== externalAppsRequest || conversationId !== props.conversationId) return null
+      externalAppsError = cause
+      return null
+    }
+  })()
+  externalAppsPending = pending
+  void pending.finally(() => {
+    if (externalAppsPending === pending) externalAppsPending = null
+  })
+  return pending
+}
 
-function renderDirectoryIcon(option: DirectoryMenuOption) {
-  return h(Icon, { name: option.icon ?? 'dots' })
+async function openDirectoryPrimary(): Promise<void> {
+  const conversationId = props.conversationId
+  if (!conversationId || !props.directoryPath || directoryOpening.value) return
+  directoryMenuOpen.value = false
+  directoryOpening.value = true
+  try {
+    const apps = externalApps.value ?? await loadExternalApps()
+    if (conversationId !== props.conversationId) return
+    if (!apps) {
+      message.error(cleanUserFacingError(externalAppsError, '读取系统默认应用失败'))
+      return
+    }
+    const editor = apps.codeEditor ?? apps.codeEditors?.[0]
+    if (editor?.id?.trim()) {
+      await openDirectoryCodeEditor(conversationId, editor.id)
+    } else if (apps.editor?.trim()) {
+      await openDirectoryTarget(conversationId, 'editor')
+    } else {
+      message.error('未找到可用的代码编辑器')
+    }
+  } catch (cause: unknown) {
+    message.error(cleanUserFacingError(cause, '打开代码编辑器失败'))
+  } finally {
+    directoryOpening.value = false
+  }
+}
+
+function renderDirectoryIcon(option: DirectoryMenuOption): VNodeChild {
+  const icon = directoryMenuIcon(option)
+  if (icon.image) {
+    return h('img', {
+      class: 'directory-menu-icon-image',
+      src: icon.image,
+      alt: '',
+      draggable: 'false',
+    })
+  }
+  return h(Icon, { name: icon.name })
 }
 
 async function selectDirectoryAction(key: string | number): Promise<void> {
   if (!isDirectoryMenuAction(key)) return
   directoryMenuOpen.value = false
+  const conversationId = props.conversationId
+  if (!conversationId || !props.directoryPath) return
   try {
-    await executeDirectoryMenuAction(key, props.conversationId ?? '', props.directoryPath, {
+    await executeDirectoryMenuAction(key, conversationId, props.directoryPath, {
       openTarget: openDirectoryTarget,
+      openCodeEditor: openDirectoryCodeEditor,
       writeClipboard: copyDirectoryPath,
     })
     if (key === 'copy_path') message.success('路径已复制')
   } catch (cause: unknown) {
-    message.error(cause instanceof Error ? cause.message : String(cause))
+    message.error(cleanUserFacingError(cause, '打开项目失败'))
   }
 }
 
@@ -229,6 +333,13 @@ defineExpose({ focusWorkspaceToggle })
   white-space: nowrap;
 }
 
+.chat-controls-divider {
+  width: 1px;
+  height: 16px;
+  flex-shrink: 0;
+  background: var(--w-color-border);
+}
+
 .directory, .chat-status {
   gap: var(--w-space-1);
   min-height: 26px;
@@ -253,8 +364,22 @@ defineExpose({ focusWorkspaceToggle })
 .chat-status.is-warning { --status-tone: var(--w-color-warning); }
 .chat-status.is-error { --status-tone: var(--w-color-danger); }
 .chat-status.is-success { --status-tone: var(--w-color-success); }
-.directory { padding-inline: var(--w-space-2); cursor: pointer; }
-.directory:hover:not(:disabled), .directory[aria-expanded='true'] {
+.directory-split {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  border-radius: var(--w-radius-sm);
+}
+.directory { padding-inline: var(--w-space-2); cursor: pointer; background: transparent; }
+.directory-primary { border-radius: var(--w-radius-sm) 0 0 var(--w-radius-sm); padding-right: var(--w-space-1); }
+.directory-more {
+  width: 22px;
+  justify-content: center;
+  padding: 0;
+  border-left: 1px solid var(--w-color-border);
+  border-radius: 0 var(--w-radius-sm) var(--w-radius-sm) 0;
+}
+.directory:hover:not(:disabled), .directory-more[aria-expanded='true'] {
   background: var(--w-color-surface-2);
   color: var(--w-color-text);
 }
@@ -297,8 +422,22 @@ defineExpose({ focusWorkspaceToggle })
   50% { opacity: 0.35; }
 }
 
-.directory > .w-icon:first-child { font-size: var(--w-font-size-lg); }
-.directory .directory-chevron { font-size: var(--w-font-size-xs); }
+.directory-editor-icon {
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+  object-fit: contain;
+  border-radius: 3px;
+  pointer-events: none;
+}
+.directory-menu-icon-image {
+  display: block;
+  width: 18px;
+  height: 18px;
+  object-fit: contain;
+  border-radius: 3px;
+}
+.directory-primary > .w-icon:first-child { font-size: var(--w-font-size-lg); }
 .is-narrow .chat-context { gap: var(--w-space-2); padding: 0 var(--w-space-3); }
 .is-narrow .chat-breadcrumb { gap: var(--w-space-1); }
 
