@@ -292,7 +292,7 @@ func (s *ChatService) GetConversation(id string) (*ConversationDTO, error) {
 	return &dto, nil
 }
 
-// CreateConversation 创建会话。presetID 为空时使用标准预设。
+// CreateConversation 在独立对话区打开新对话：已有空对话时复用，否则创建会话。presetID 为空时使用标准预设。
 func (s *ChatService) CreateConversation(modelRef, presetID string) (*ConversationDTO, error) {
 	op, err := beginServiceOperation(s.lifecycle, context.Background())
 	if err != nil {
@@ -311,10 +311,11 @@ func (s *ChatService) CreateConversation(modelRef, presetID string) (*Conversati
 		PresetID:      presetID,
 		WorkspaceMode: storage.WorkspaceUnbound,
 	}
-	if err := s.convRepo.Create(op.Context, c); err != nil {
+	conversation, err := s.convRepo.CreateOrReuseEmpty(op.Context, c)
+	if err != nil {
 		return nil, err
 	}
-	dto := toConversationDTO(op.Context, c, s.resolver)
+	dto := toConversationDTO(op.Context, conversation, s.resolver)
 	return &dto, nil
 }
 

@@ -173,7 +173,7 @@ func (s *ProjectService) CloseProject(projectID string) error {
 	return closeErr
 }
 
-// CreateProjectConversation 在项目内创建继承目录的会话。
+// CreateProjectConversation 在项目内打开新对话：项目内已有空对话时复用，否则创建继承目录的会话。
 func (s *ProjectService) CreateProjectConversation(projectID, modelRef, presetID string) (*ConversationDTO, error) {
 	op, err := beginServiceOperation(s.lifecycle, context.Background())
 	if err != nil {
@@ -186,8 +186,8 @@ func (s *ProjectService) CreateProjectConversation(projectID, modelRef, presetID
 	if err := validateSelectablePresetID(presetID); err != nil {
 		return nil, err
 	}
-	conversation := &storage.Conversation{Title: "新对话", ModelID: modelRef, PresetID: presetID}
-	if err := s.manager.CreateProjectConversation(op.Context, projectID, conversation); err != nil {
+	conversation, err := s.manager.CreateProjectConversation(op.Context, projectID, &storage.Conversation{Title: "新对话", ModelID: modelRef, PresetID: presetID})
+	if err != nil {
 		return nil, err
 	}
 	dto := toConversationDTO(op.Context, conversation, s.resolver)

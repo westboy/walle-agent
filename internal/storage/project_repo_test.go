@@ -93,8 +93,8 @@ func TestProjectRepoCreatesBoundConversationAndRejectsClosedProject(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	conversation := &Conversation{Title: "项目会话", ModelID: "p::m"}
-	if err := projectRepo.CreateConversationForProject(context.Background(), project.ID, conversation); err != nil {
+	conversation, err := projectRepo.CreateConversationForProject(context.Background(), project.ID, &Conversation{Title: "项目会话", ModelID: "p::m"})
+	if err != nil {
 		t.Fatal(err)
 	}
 	if conversation.ProjectID != project.ID || conversation.WorkspaceMode != WorkspaceBound || conversation.WorkspacePath != dir || conversation.WorkspaceIdentity != project.Identity {
@@ -103,7 +103,7 @@ func TestProjectRepoCreatesBoundConversationAndRejectsClosedProject(t *testing.T
 	if err := projectRepo.SetClosed(context.Background(), project.ID, true); err != nil {
 		t.Fatal(err)
 	}
-	if err := projectRepo.CreateConversationForProject(context.Background(), project.ID, &Conversation{Title: "关闭后", ModelID: "p::m"}); !errors.Is(err, ErrProjectClosed) {
+	if _, err := projectRepo.CreateConversationForProject(context.Background(), project.ID, &Conversation{Title: "关闭后", ModelID: "p::m"}); !errors.Is(err, ErrProjectClosed) {
 		t.Fatalf("create after close = %v, want ErrProjectClosed", err)
 	}
 	if got, err := convRepo.Get(context.Background(), conversation.ID); err != nil || got.ProjectID != project.ID {

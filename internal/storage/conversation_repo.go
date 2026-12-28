@@ -77,6 +77,85 @@ func (r *ConversationRepo) Create(ctx context.Context, c *Conversation) error {
 	return insertConversation(ctx, r.db, c)
 }
 
+type conversationQueryer interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+// CreateOrReuseEmpty 在独立对话区创建会话；已有空对话时复用并按本次请求刷新模型与预设。
+func (r *ConversationRepo) CreateOrReuseEmpty(ctx context.Context, c *Conversation) (*Conversation, error) {
+	if c.ProjectID != "" {
+		return nil, fmt.Errorf("dialogues scope requires empty project id")
+	}
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	existing, err := findEmptyConversation(ctx, tx, "")
+	if err == nil {
+		if err := refreshReusedConversation(ctx, tx, existing, c); err != nil {
+			return nil, err
+		}
+		if err := tx.Commit(); err != nil {
+			return nil, err
+		}
+		return existing, nil
+	}
+	if !errors.Is(err, ErrNotFound) {
+		return nil, err
+	}
+	if err := insertConversation(ctx, tx, c); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
+// findEmptyConversation 返回作用域内最近更新的空对话；projectID 为空表示独立对话区。
+func findEmptyConversation(ctx context.Context, q conversationQueryer, projectID string) (*Conversation, error) {
+	query := `SELECT ` + conversationColumns + ` FROM conversations c WHERE ` + conversationEmptyCondition
+	args := []any{}
+	if strings.TrimSpace(projectID) == "" {
+		query += ` AND c.project_id IS NULL`
+	} else {
+		query += ` AND c.project_id = ?`
+		args = append(args, projectID)
+	}
+	query += ` ORDER BY c.updated_at DESC, c.id DESC LIMIT 1`
+	c, err := scanConversationColumns(q.QueryRowContext(ctx, query, args...))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("find empty conversation: %w", err)
+	}
+	return c, nil
+}
+
+func scanConversationColumns(row interface{ Scan(...any) error }) (*Conversation, error) {
+	var c Conversation
+	if err := row.Scan(&c.ID, &c.Title, &c.ModelID, &c.SystemPrompt, &c.ProjectID, &c.WorkspacePath,
+		&c.WorkspaceMode, &c.WorkspaceIdentity, &c.PresetID, &c.CreatedAt, &c.UpdatedAt, &c.Pinned, &c.Archived, &c.CompareGroupID); err != nil {
+		return nil, err
+	}
+	return &c, nil
+}
+
+// refreshReusedConversation 让复用的空对话与本次新建请求的模型、预设一致，并排到列表最前。
+func refreshReusedConversation(ctx context.Context, tx *sql.Tx, existing, requested *Conversation) error {
+	if _, err := tx.ExecContext(ctx, `UPDATE conversations
+		SET model_id = ?, preset_id = ?, updated_at = CURRENT_TIMESTAMP
+		WHERE id = ?`, requested.ModelID, requested.PresetID, existing.ID); err != nil {
+		return fmt.Errorf("refresh reused conversation: %w", err)
+	}
+	existing.ModelID = requested.ModelID
+	existing.PresetID = requested.PresetID
+	existing.UpdatedAt = time.Now().UTC()
+	return nil
+}
+
 // SetWorkspaceIdentity 为升级前身份为空的会话回填主根身份；并发或绑定变化时拒绝静默覆盖。
 func (r *ConversationRepo) SetWorkspaceIdentity(ctx context.Context, conversationID, mode, path, identity string) error {
 	if identity == "" {
@@ -178,10 +257,20 @@ const conversationTitleExpression = `CASE WHEN ` + placeholderTitle + ` THEN (
 		) ORDER BY created_at LIMIT 1
 	) END`
 
-const conversationSelect = `SELECT id, title, model_id, system_prompt, COALESCE(project_id, ''), workspace_path, workspace_mode, workspace_identity,
-	preset_id, created_at, updated_at, pinned, archived, compare_group_id,
+const conversationColumns = `id, title, model_id, system_prompt, COALESCE(project_id, ''), workspace_path, workspace_mode, workspace_identity,
+	preset_id, created_at, updated_at, pinned, archived, compare_group_id`
+
+const conversationSelect = `SELECT ` + conversationColumns + `,
 	` + conversationTitleExpression + `
 	FROM conversations c`
+
+// conversationEmptyCondition 限定可复用的空对话：未归档、非对比影子，且没有消息、目标、会话任务、Run 或计划记录。
+const conversationEmptyCondition = `c.archived = 0 AND c.compare_group_id = ''
+	AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.conversation_id = c.id)
+	AND NOT EXISTS (SELECT 1 FROM goals g WHERE g.conversation_id = c.id)
+	AND NOT EXISTS (SELECT 1 FROM conversation_tasks t WHERE t.conversation_id = c.id)
+	AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.conversation_id = c.id)
+	AND NOT EXISTS (SELECT 1 FROM plans p WHERE p.conversation_id = c.id)`
 
 const conversationSummarySelect = `SELECT c.id, c.title, ` + conversationTitleExpression + ` AS derived_title, c.model_id,
 	COALESCE(c.project_id, ''), c.workspace_path, c.workspace_mode, c.workspace_identity, c.preset_id, c.updated_at, c.pinned,

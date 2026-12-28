@@ -169,32 +169,48 @@ func (r *ProjectRepo) SetClosed(ctx context.Context, id string, closed bool) err
 	return nil
 }
 
-// CreateConversationForProject 在同一事务中校验项目并保存项目归属与会话根。
-func (r *ProjectRepo) CreateConversationForProject(ctx context.Context, projectID string, conversation *Conversation) error {
+// CreateConversationForProject 在同一事务中校验项目并保存项目归属与会话根；项目内已有空对话时复用。
+func (r *ProjectRepo) CreateConversationForProject(ctx context.Context, projectID string, conversation *Conversation) (*Conversation, error) {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer tx.Rollback()
 	var path, identity string
 	var closed bool
 	if err := tx.QueryRowContext(ctx, `SELECT path, identity, closed FROM projects WHERE id = ?`, projectID).Scan(&path, &identity, &closed); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return ErrNotFound
+			return nil, ErrNotFound
 		}
-		return err
+		return nil, err
 	}
 	if closed {
-		return ErrProjectClosed
+		return nil, ErrProjectClosed
+	}
+	existing, err := findEmptyConversation(ctx, tx, projectID)
+	if err == nil {
+		if err := refreshReusedConversation(ctx, tx, existing, conversation); err != nil {
+			return nil, err
+		}
+		if err := tx.Commit(); err != nil {
+			return nil, err
+		}
+		return existing, nil
+	}
+	if !errors.Is(err, ErrNotFound) {
+		return nil, err
 	}
 	conversation.ProjectID = projectID
 	conversation.WorkspacePath = path
 	conversation.WorkspaceIdentity = identity
 	conversation.WorkspaceMode = WorkspaceBound
 	if err := insertConversation(ctx, tx, conversation); err != nil {
-		return err
+		return nil, err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return conversation, nil
 }
 
 // BindWorkspace 仅允许未绑定会话显式绑定目录。

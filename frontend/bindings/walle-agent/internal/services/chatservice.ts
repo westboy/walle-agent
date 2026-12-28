@@ -53,7 +53,7 @@ export function ContinueTask(input: $models.TaskContinueRequest): $CancellablePr
 }
 
 /**
- * CreateConversation 创建会话。presetID 为空时使用标准预设。
+ * CreateConversation 在独立对话区打开新对话：已有空对话时复用，否则创建会话。presetID 为空时使用标准预设。
  */
 export function CreateConversation(modelRef: string, presetID: string): $CancellablePromise<$models.ConversationDTO | null> {
     return $Call.ByID(632766939, modelRef, presetID).then(($result: any) => {

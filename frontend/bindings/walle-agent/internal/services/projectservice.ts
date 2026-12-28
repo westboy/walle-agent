@@ -40,7 +40,7 @@ export function CloseProject(projectID: string): $CancellablePromise<void> {
 }
 
 /**
- * CreateProjectConversation 在项目内创建继承目录的会话。
+ * CreateProjectConversation 在项目内打开新对话：项目内已有空对话时复用，否则创建继承目录的会话。
  */
 export function CreateProjectConversation(projectID: string, modelRef: string, presetID: string): $CancellablePromise<$models.ConversationDTO | null> {
     return $Call.ByID(2543906417, projectID, modelRef, presetID).then(($result: any) => {

@@ -173,25 +173,25 @@ func (m *Manager) CloseProject(ctx context.Context, projectID string, closed boo
 	return m.projects.SetClosed(ctx, projectID, closed)
 }
 
-// CreateProjectConversation 在项目内创建绑定目录的会话。
-func (m *Manager) CreateProjectConversation(ctx context.Context, projectID string, conversation *storage.Conversation) error {
+// CreateProjectConversation 在项目内创建绑定目录的会话；项目内已有空对话时复用。
+func (m *Manager) CreateProjectConversation(ctx context.Context, projectID string, conversation *storage.Conversation) (*storage.Conversation, error) {
 	if conversation == nil {
-		return fmt.Errorf("conversation is required")
+		return nil, fmt.Errorf("conversation is required")
 	}
 	project, err := m.projects.Get(ctx, projectID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if project.Identity == "" {
 		_, key, identity, err := CanonicalizeDirectoryWithIdentity(project.Path)
 		if err != nil || key != project.PathKey {
-			return ErrWorkspaceIdentityInvalid
+			return nil, ErrWorkspaceIdentityInvalid
 		}
 		if err := m.projects.EnsureIdentity(ctx, projectID, identity); err != nil {
 			if errors.Is(err, storage.ErrProjectWorkspaceChanged) {
-				return fmt.Errorf("%w: %w", ErrWorkspaceIdentityInvalid, err)
+				return nil, fmt.Errorf("%w: %w", ErrWorkspaceIdentityInvalid, err)
 			}
-			return err
+			return nil, err
 		}
 	}
 	return m.projects.CreateConversationForProject(ctx, projectID, conversation)
