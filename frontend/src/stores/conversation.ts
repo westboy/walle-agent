@@ -584,6 +584,10 @@ export const useConversationStore = defineStore('conversation', () => {
     }
     if (ev.type === 'subagent_start' || ev.type === 'subagent_end') {
       const p = ev.payload as any
+      if (ev.type === 'subagent_start' && p.childConversationId) {
+        hiddenConversationIds.value.add(p.childConversationId)
+        conversations.value = conversations.value.filter((entry) => entry.id !== p.childConversationId)
+      }
       const terminal = terminalMessages.get(ev.messageId)
       if (ev.type === 'subagent_start' && terminal &&
           terminal.conversationId === ev.conversationId && terminal.runId === ev.runId) return
@@ -591,10 +595,6 @@ export const useConversationStore = defineStore('conversation', () => {
       if (ev.type === 'subagent_end' && terminal &&
           terminal.conversationId === ev.conversationId && terminal.runId === ev.runId && !list.length) return
       if (ev.type === 'subagent_start') {
-        if (p.childConversationId) {
-          hiddenConversationIds.value.add(p.childConversationId)
-          conversations.value = conversations.value.filter((entry) => entry.id !== p.childConversationId)
-        }
         if (p.childRunId && !list.some((subagent) => subagent.childRunId === p.childRunId)) {
           list.push({
             childRunId: p.childRunId ?? '',
