@@ -886,7 +886,13 @@ onBeforeUnmount(() => {
   outline-offset: -1px;
 }
 .conv-item:hover { background: var(--w-color-surface-2); color: var(--w-color-text); }
-.conv-item.active { background: var(--w-color-primary-soft); color: var(--w-color-selected-text); font-weight: var(--w-font-weight-medium); }
+.conv-item.active {
+  background: var(--w-color-primary-soft);
+  color: var(--w-color-selected-text);
+  box-shadow: inset 2px 0 0 color-mix(in srgb, var(--w-color-primary) 72%, transparent);
+  font-weight: var(--w-font-weight-medium);
+}
+.conv-item.active .conv-icon { color: var(--w-color-selected-text); }
 .conv-icon { font-size: var(--w-icon-size); flex-shrink: 0; }
 .conv-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .conv-running, .project-running {

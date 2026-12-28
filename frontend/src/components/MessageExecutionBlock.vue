@@ -4,6 +4,7 @@
       ref="headerEl"
       type="button"
       class="execution-block-header"
+      :title="title"
       :aria-expanded="expanded"
       :aria-controls="panelId"
       @click="toggle"
@@ -104,7 +105,8 @@ onMounted(() => {
   gap: var(--w-space-2);
   width: 100%;
   min-height: 32px;
-  padding: 0;
+  padding: var(--w-space-1) var(--w-space-2);
+  margin-inline: calc(0px - var(--w-space-2));
   border: 0;
   border-radius: var(--w-radius-sm);
   background: transparent;
@@ -112,8 +114,10 @@ onMounted(() => {
   font: inherit;
   text-align: left;
   cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
 }
-.execution-block-header:focus-visible { outline: 1px solid var(--w-color-primary); outline-offset: 2px; }
+.execution-block-header:hover { background: var(--w-color-surface-2); color: var(--w-color-text); }
+.execution-block-header:focus-visible { outline: 1px solid var(--w-color-primary); outline-offset: -1px; }
 .disclosure-slot {
   display: inline-flex;
   align-items: center;
