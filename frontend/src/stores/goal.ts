@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import { GoalService, type GoalBudgetInput, type GoalCriterionDTO, type GoalDTO, type StartGoalInput } from '@/api'
+import { registerMemoryDiagnostics } from '../composables/memoryDiagnostics'
 
 /* Goal Store：当前会话的目标列表与运行态。
  * goal_progress 事件由 conversation store 转发到 applyProgress。 */
@@ -33,7 +34,12 @@ export const useGoalStore = defineStore('goal', () => {
   async function selectConversation(conversationId: string | null) {
     activeConversationId.value = conversationId
     goals.value = []
+    progress.value = {}
     if (conversationId) await load(conversationId)
+  }
+
+  function forgetProgress(): void {
+    progress.value = {}
   }
 
   async function start(input: Omit<StartGoalInput, 'requestId'> & { requestId?: string }) {
@@ -152,10 +158,16 @@ export const useGoalStore = defineStore('goal', () => {
   const activeGoal = () =>
     goals.value.find((g) => ['active', 'paused', 'blocked', 'awaiting_review'].includes(g.status))
 
+  registerMemoryDiagnostics('goal', () => ({
+    goals: goals.value.length,
+    progress: Object.keys(progress.value).length,
+  }))
+
   return {
     goals,
     progress,
     selectConversation,
+    forgetProgress,
     start,
     pause,
     resume,

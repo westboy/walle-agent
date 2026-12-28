@@ -5,6 +5,7 @@ import type { DraftAttachment, PastedText } from '@/composables/attachments'
 import { MIN_WORKSPACE_WIDTH, normalizeWorkspaceWidthPreference } from '../composables/workspacePaneLayout'
 import { appendComposerCodeSelection, type ComposerCodeSelection } from '../composables/composerCodeSelection'
 import { useConversationStore } from './conversation'
+import { registerMemoryDiagnostics } from '../composables/memoryDiagnostics'
 
 export { DEFAULT_WORKSPACE_WIDTH, MIN_WORKSPACE_WIDTH } from '../composables/workspacePaneLayout'
 
@@ -349,11 +350,34 @@ export const useWorkspaceStore = defineStore('workspace', () => {
   }
   function setMessageScrollTop(value: number): void { state.value.messageScrollTop = Math.max(0, value) }
 
+  /** 仅释放预览与标签等重状态；草稿、附件、粘贴文本和阅读位置必须原样保留。 */
+  function releaseHeavyState(conversationId: string): void {
+    const prefix = `${conversationId}|`
+    for (const [key, view] of Object.entries(states.value)) {
+      if (!key.startsWith(prefix)) continue
+      view.tabs = []
+      view.activeTabId = null
+      view.open = false
+      view.maximized = false
+      view.mobilePane = 'chat'
+      view.fileTreeCollapsed = true
+    }
+    delete contextStates.value[conversationId]
+  }
+
+  registerMemoryDiagnostics('workspace', () => ({
+    states: Object.keys(states.value).length,
+    tabs: Object.values(states.value).reduce((total, state) => total + state.tabs.length, 0),
+    contextStates: Object.keys(contextStates.value).length,
+    drafts: Object.values(states.value).filter(state => state.composerDraft.length > 0).length,
+    attachments: Object.values(states.value).reduce((total, state) => total + state.attachments.length, 0),
+  }))
+
   return {
     states, activeConversationId, activeRootKey, selectedRootId, composerFocusRequest, activeConversation, stateKey, state, contextView,
     open, width, tabs, activeTab, mobilePane, reviewTurns,
     syncConversation, setSelectedRoot, removeRootState, setOpen, toggle, setWidth, resetWidth, setFileTreeWidth, setFileTreeCollapsed, setMobilePane, addTab,
     openFile, openPrimaryFile, openFileBrowser, pinTab, openArtifact, openRun, openEvidence, openDiff, openRunDiff, openContext, setActiveTab, closeTab,
-    toggleDiffWrap, setComposerDraft, addCodeSelectionToComposer, clearComposerDraft, setMessageScrollTop,
+    toggleDiffWrap, setComposerDraft, addCodeSelectionToComposer, clearComposerDraft, setMessageScrollTop, releaseHeavyState,
   }
 })

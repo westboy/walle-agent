@@ -23,7 +23,7 @@ vi.mock('@/stores/conversation', () => ({ useConversationStore: () => ({
   get pendingApprovals() { return conversation.pendingApprovals },
   showRunApproval: vi.fn(), getRunMetrics: () => null,
 }) }))
-vi.mock('@/stores/messageOutputs', () => ({ useMessageOutputsStore: () => ({ entries: {}, load: vi.fn() }) }))
+vi.mock('@/stores/messageOutputs', () => ({ useMessageOutputsStore: () => ({ entries: {}, load: vi.fn(), reconcile: vi.fn(), setPinned: vi.fn(), touch: vi.fn() }) }))
 vi.mock('./ExecutionTimeline.vue', () => ({ default: () => h('span', '执行记录') }))
 
 function message(id: string, role: string, content: string, extra: Partial<MessageDTO> = {}): MessageDTO {

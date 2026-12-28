@@ -1,6 +1,8 @@
 /* AssistantMessage：正文独占会话列，执行过程按需展开。 */
 <template>
-  <div v-show="message.status === 'streaming' || hasBody || $slots.plan" class="msg assistant" :class="{ error: showFailure }" :data-run-id="message.runId">
+  <div ref="rootEl" v-show="!shouldHydrate ? (message.parts.length > 0 || !!message.runId) : (message.status === 'streaming' || hasBody || $slots.plan)" class="msg assistant" :class="{ error: showFailure }" :data-run-id="message.runId">
+    <div v-if="!shouldHydrate" class="message-placeholder" :style="{ height: `${placeholderHeight}px` }" aria-hidden="true"></div>
+    <template v-else>
     <ExecutionTimeline
       v-if="hasTimeline"
       :thinking-text="hasVisibleThinking ? thinkingText : ''"
@@ -26,6 +28,7 @@
       <span v-if="showStreamStatus" class="status streaming">
         <LoadingRing />
         <span>{{ contextCompressing ? '正在整理上下文…' : '生成中…' }}</span>
+        <n-button v-if="syncExhausted" quaternary size="tiny" @click="retrySync">重试同步</n-button>
       </span>
       <span v-else-if="message.status === 'cancelled' && !ordered && !hasTimeline" class="status cancelled">已取消</span>
     </div>
@@ -58,9 +61,10 @@
       :tool-calls="toolList"
       :allow-live-details="allowLiveToolDetails"
       :file-changes="liveFileChanges"
+      :height-cache="progressHeights"
       @undo="path => outputEntry && outputsStore.requestUndo(outputEntry, path)"
     />
-    <MarkdownContent v-else-if="!ordered && hasText" :source="rawText" class="content" />
+    <MarkdownContent v-else-if="!ordered && hasText" :source="rawText" :cacheable="message.status !== 'streaming'" class="content" />
     <div v-else-if="showStreamSkeleton" class="content-skeleton" aria-label="正在生成回答">
       <span></span><span></span><span></span>
     </div>
@@ -141,6 +145,7 @@
         <template #icon><Icon name="thumb-down" /></template>
       </n-button>
     </div>
+    </template>
   </div>
 </template>
 
@@ -177,6 +182,7 @@ const props = defineProps<{
   messageTask?: ConversationTaskDTO
   needsReview?: boolean
   taskSubmitting?: string
+  visible?: boolean
 }>()
 const emit = defineEmits<{ (e: 'task-action', action: TaskAction, task: ConversationTaskDTO): void }>()
 const store = useConversationStore()
@@ -185,7 +191,35 @@ const progressStore = useMessageProgressStore()
 const outputsStore = useMessageOutputsStore()
 const fullAccessStore = useFullAccessStore()
 const messageApi = useMessage()
+const rootEl = ref<HTMLElement>()
+// 虚拟进度只在可见时挂载；高度数字随消息组件保留，重新进入视口时不再从估值撑开。
+const progressHeights = new Map<string, number>()
+let lastHydratedHeight: number | null = null
 const streamState = computed(() => store.streaming[props.message.id])
+const shouldHydrate = computed(() => props.visible !== false || props.message.status === 'streaming' ||
+  !!(props.message.runId && store.foregroundRunId === props.message.runId))
+const placeholderHeight = computed(() => {
+  // shouldHydrate 切换时重新求值，读取卸载前捕获的真实高度。
+  void shouldHydrate.value
+  if (lastHydratedHeight !== null) return lastHydratedHeight
+  const chars = props.message.parts.reduce((total, part) => total + part.content.length, 0)
+  return Math.min(1_200, Math.max(64, Math.ceil(chars / 120) * 26))
+})
+
+function captureHydratedHeight(): void {
+  const el = rootEl.value
+  if (!el) return
+  const style = getComputedStyle(el)
+  const padding = (Number.parseFloat(style.paddingTop) || 0) + (Number.parseFloat(style.paddingBottom) || 0)
+  const height = Math.max(0, el.getBoundingClientRect().height - padding)
+  if (height > 0) lastHydratedHeight = height
+}
+
+watch(shouldHydrate, (hydrate, previous) => {
+  // pre flush 时重子树仍在 DOM 中，先把真实高度留给离屏占位。
+  if (!hydrate && previous) captureHydratedHeight()
+})
+const syncExhausted = computed(() => store.reconcileExhausted?.[props.message.id] === true)
 const contextCompressing = computed(() => props.message.status === 'streaming' && !!store.contextCompressing[props.message.id])
 const ordered = computed(() => {
   const { conversationId, message } = props
@@ -265,9 +299,9 @@ watch(() => props.message.status === 'streaming', (running) => {
 onBeforeUnmount(stopElapsedTimer)
 
 watch(
-  [() => props.conversationId, () => props.message.runId, () => props.message.status],
-  ([conversationId, runId, status], previous) => {
-    if (!conversationId || !runId) return
+  [() => props.conversationId, () => props.message.runId, () => props.message.status, shouldHydrate],
+  ([conversationId, runId, status, hydrate], previous) => {
+    if (!conversationId || !runId || !hydrate) return
     if (status === 'streaming') {
       void outputsStore.load(conversationId, runId, props.message.id, false, true)
     } else if (previous?.[2] === 'streaming') {
@@ -278,6 +312,28 @@ watch(
   },
   { immediate: true },
 )
+
+watch([shouldHydrate, () => props.message.progress], ([hydrate]) => {
+  if (!props.conversationId || !props.message.runId) return
+  progressStore.setPinned(props.message.id, hydrate)
+  outputsStore.setPinned(props.conversationId, props.message.id, hydrate)
+  outputsStore.touch(props.conversationId, props.message.id)
+  if (hydrate && props.message.progress) {
+    progressStore.ingest(
+      { conversationId: props.conversationId, runId: props.message.runId, messageId: props.message.id },
+      props.message.progress,
+      props.message.status !== 'streaming',
+    )
+    progressStore.touch({ conversationId: props.conversationId, runId: props.message.runId, messageId: props.message.id })
+  } else if (hydrate && props.conversationId && props.message.runId) {
+    const source = { conversationId: props.conversationId, runId: props.message.runId, messageId: props.message.id }
+    void progressStore.ensure(source)
+  }
+}, { immediate: true })
+onBeforeUnmount(() => {
+  progressStore.setPinned(props.message.id, false)
+  if (props.conversationId) outputsStore.setPinned(props.conversationId, props.message.id, false)
+})
 
 const elapsedMs = computed(() => {
   if (!props.message.runId) return undefined
@@ -402,6 +458,10 @@ function toggleFeedback(value: 'up' | 'down') {
   messageApi.success(feedback.value ? '已记录反馈' : '已取消反馈')
 }
 
+function retrySync(): void {
+  if (props.conversationId) store.retryRunReconcile(props.conversationId)
+}
+
 function retryOutputs(): void {
   if (props.conversationId && props.message.runId) {
     outputsStore.load(props.conversationId, props.message.runId, props.message.id, true)
@@ -433,6 +493,10 @@ async function copyText() {
   background: transparent;
   border: none;
   border-radius: 0;
+}
+.message-placeholder {
+  min-height: 64px;
+  contain: layout paint style;
 }
 .meta { display: flex; align-items: center; gap: var(--w-space-2); margin-bottom: var(--w-space-1); min-height: 24px; }
 .message-conditions { display: flex; flex-wrap: wrap; gap: var(--w-space-1); margin-bottom: var(--w-space-1); }

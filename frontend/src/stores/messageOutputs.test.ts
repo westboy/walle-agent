@@ -160,6 +160,34 @@ describe('实时文件变更', () => {
     expect(store.entries['c:m'].files.map(item => item.relativePath)).toEqual(['a.ts'])
   })
 
+  it('终态对账后迟到文件事件不会把输出重新置为运行中', async () => {
+    const store = useMessageOutputsStore()
+    vi.mocked(RunResultService.GetRunOutputs).mockResolvedValue({ files: [], artifacts: [] })
+    store.applyLiveChange(event(1, { path: 'a.ts', source: 'file_write', state: 'added', added: 1, removed: 0, recorded: true }))
+    await store.reconcile('c', 'r', 'm')
+    const terminal = store.entries['c:m']
+
+    store.applyLiveChange(event(2, { path: 'b.ts', source: 'file_write', state: 'added', added: 1, removed: 0, recorded: true }))
+
+    expect(store.entries['c:m']).toBe(terminal)
+    expect(terminal.running).toBe(false)
+    expect(terminal.lastFileEventSeq).toBe(1)
+    expect(Object.keys(terminal.liveFiles)).toEqual(['file_write:a.ts'])
+  })
+
+  it('同一路径的实时调用归属完整保留，避免文件变更去重失效', async () => {
+    const store = useMessageOutputsStore()
+    vi.mocked(RunResultService.GetRunOutputs).mockResolvedValue({ files: [], artifacts: [] })
+    for (let seq = 1; seq <= 150; seq++) {
+      store.applyLiveChange(event(seq, {
+        path: 'a.ts', source: 'file_write', state: 'modified', added: seq, removed: 0, recorded: true,
+        batchId: `batch-${seq}`, callId: `call-${seq}`,
+      }))
+    }
+
+    expect(store.entries['c:m'].liveFiles['file_write:a.ts'].callRefs).toHaveLength(150)
+  })
+
   it('未登记文件只保留会话警告，不伪造为持久文件记录', async () => {
     const store = useMessageOutputsStore()
     vi.mocked(RunResultService.GetRunOutputs).mockResolvedValue({ files: [], artifacts: [] })
@@ -169,5 +197,59 @@ describe('实时文件变更', () => {
     await store.reconcile('c', 'r', 'm')
     expect(store.entries['c:m'].files).toEqual([])
     expect(store.entries['c:m'].unrecorded['file_write:a.ts'].relativePath).toBe('a.ts')
+  })
+})
+
+describe('Run 输出缓存预算', () => {
+  beforeEach(() => {
+    vi.resetAllMocks()
+    setActivePinia(createPinia())
+    vi.mocked(RunResultService.GetRunOutputs).mockResolvedValue({ files: [], artifacts: [] })
+  })
+
+  it('超过会话内条目上限后淘汰最久未加载输出', async () => {
+    const store = useMessageOutputsStore()
+    for (let index = 0; index < 21; index++) await store.load('c', `r-${index}`, `m-${index}`)
+    expect(store.entries['c:m-0']).toBeUndefined()
+    expect(store.entries['c:m-20']).toBeDefined()
+  })
+
+  it('条目淘汰后旧在途回包不会覆盖新请求', async () => {
+    const store = useMessageOutputsStore()
+    let resolveOld!: (value: { files: RunFileDTO[]; artifacts: [] }) => void
+    let resolveNew!: (value: { files: RunFileDTO[]; artifacts: [] }) => void
+    const oldResult = new Promise<{ files: RunFileDTO[]; artifacts: [] }>((resolve) => { resolveOld = resolve })
+    const newResult = new Promise<{ files: RunFileDTO[]; artifacts: [] }>((resolve) => { resolveNew = resolve })
+    vi.mocked(RunResultService.GetRunOutputs).mockImplementation((_conversationId, runId) => {
+      if (runId === 'r-old') return oldResult as unknown as ReturnType<typeof RunResultService.GetRunOutputs>
+      if (runId === 'r-new') return newResult as unknown as ReturnType<typeof RunResultService.GetRunOutputs>
+      return Promise.resolve({ files: [], artifacts: [] }) as unknown as ReturnType<typeof RunResultService.GetRunOutputs>
+    })
+
+    const oldLoad = store.load('c', 'r-old', 'm-0')
+    await Promise.resolve()
+    await Promise.resolve()
+    for (let index = 1; index <= 21; index++) await store.load('c', `r-${index}`, `m-${index}`)
+    expect(store.entries['c:m-0']).toBeUndefined()
+
+    const newLoad = store.load('c', 'r-new', 'm-0')
+    await Promise.resolve()
+    await Promise.resolve()
+    resolveOld({ files: [file('old.ts')], artifacts: [] })
+    await oldLoad
+    expect(store.entries['c:m-0']?.files).toEqual([])
+
+    resolveNew({ files: [file('new.ts')], artifacts: [] })
+    await newLoad
+    expect(store.entries['c:m-0']?.files.map((entry) => entry.relativePath)).toEqual(['new.ts'])
+  })
+
+  it('可见输出 pin 不被淘汰，离开视口后释放终态条目', async () => {
+    const store = useMessageOutputsStore()
+    store.setPinned('c', 'm-0', true)
+    for (let index = 0; index < 21; index++) await store.load('c', `r-${index}`, `m-${index}`)
+    expect(store.entries['c:m-0']).toBeDefined()
+    store.setPinned('c', 'm-0', false)
+    expect(store.entries['c:m-0']).toBeUndefined()
   })
 })

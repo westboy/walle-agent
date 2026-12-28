@@ -9,6 +9,7 @@
     "build:dev": "vite build --minify false --mode development",
     "build": "vue-tsc --noEmit && vite build --mode production",
     "test": "vitest run && node --test src/stores/conversationNavigation.test.mjs",
+    "fixture:memory": "node scripts/generate-memory-fixture.mjs",
     "preview": "vite preview"
   },
   "dependencies": {

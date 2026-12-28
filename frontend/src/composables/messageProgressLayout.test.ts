@@ -491,3 +491,52 @@ describe('执行块内容修订', () => {
     expect(appendedBatch).not.toBe(base)
   })
 })
+
+describe('执行过程布局复杂度', () => {
+  it('连续思考的边界判定保持线性扫描', () => {
+    const count = 1_500
+    let kindReads = 0
+    const parts = Array.from({ length: count }, (_, index) => ({
+      id: `thinking-${index}`,
+      get kind(): 'thinking' { kindReads++; return 'thinking' },
+      text: '',
+      thinking: `思考 ${index}`,
+      ordinal: index + 1,
+      revision: 1,
+      committedLength: 0,
+      sealed: false,
+      breakBefore: false,
+      calls: [],
+    })) as ProgressPartDTO[]
+    parts.push({
+      id: 'batch-tail',
+      get kind(): 'tools' { kindReads++; return 'tools' },
+      text: '',
+      thinking: '',
+      ordinal: count + 1,
+      revision: 1,
+      committedLength: 0,
+      sealed: true,
+      breakBefore: true,
+      calls: [],
+    } as ProgressPartDTO)
+
+    const blocks = buildProgressLayout({ parts, status: 'streaming' })
+
+    expect(blocks).toHaveLength(1)
+    expect(kindReads).toBeLessThan(100_000)
+  })
+})
+
+describe('思考边界表', () => {
+  it('普通工具批次会截断更后面的审批边界', () => {
+    const blocks = buildProgressLayout({
+      parts: [thinkingPart('thinking-1', '先思考', 1), toolsPart('batch-normal'), {
+        ...toolsPart('batch-boundary'), breakBefore: true,
+      }],
+      status: 'streaming',
+    })
+
+    expect(blocks).toHaveLength(2)
+  })
+})

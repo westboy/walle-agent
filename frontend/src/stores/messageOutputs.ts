@@ -2,6 +2,8 @@ import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import type { RunArtifactDTO, RunFileDTO, RunFileChangedPayload, StreamEvent } from '@/api'
 import { fileChangeKey, undoBlocker, type FileChangeSummary } from '../composables/messageOutputs'
+import { registerMemoryDiagnostics } from '../composables/memoryDiagnostics'
+import { BoundedLRU, estimateValueBytes, MEMORY_BUDGETS } from '../composables/memoryBudget'
 import { useWorkspaceStore } from './workspace'
 
 export interface MessageOutputsEntry {
@@ -28,15 +30,65 @@ function sameRun(entry: MessageOutputsEntry | undefined, conversationId: string,
   return !!entry && entry.conversationId === conversationId && entry.runId === runId
 }
 
+const maxTerminalSources = 256
+
+function sameTerminalSource(
+  entry: { conversationId: string; runId: string; messageId: string } | undefined,
+  conversationId: string,
+  runId: string,
+  messageId: string,
+): boolean {
+  return !!entry && entry.conversationId === conversationId && entry.runId === runId && entry.messageId === messageId
+}
+
 export const useMessageOutputsStore = defineStore('messageOutputs', () => {
   const workspaceStore = useWorkspaceStore()
   const entries = ref<Record<string, MessageOutputsEntry>>({})
-  const requests = new Map<string, number>()
+  const requests = new Map<string, object>()
   const refreshTimers = new Map<string, number>()
   const refreshing = new Set<string>()
   const refreshAgain = new Set<string>()
+  const pinned = new Set<string>()
+  const terminalSources = new Map<string, { conversationId: string; runId: string; messageId: string }>()
   const undoRequest = ref<{ entry: MessageOutputsEntry; files: RunFileDTO[]; single: boolean } | null>(null)
   const undoing = ref(false)
+
+  function outputEntryBytes(entry: MessageOutputsEntry): number {
+    return 128 + estimateValueBytes(entry.files) + estimateValueBytes(entry.artifacts) +
+      estimateValueBytes(entry.liveFiles) + estimateValueBytes(entry.unrecorded)
+  }
+
+  function cacheEntry(key: string, entry: MessageOutputsEntry): void {
+    entries.value[key] = entry
+    cache.set(key, entry, outputEntryBytes(entry), pinned.has(key))
+    if (!cache.has(key)) delete entries.value[key]
+  }
+
+  const cache = new BoundedLRU<MessageOutputsEntry>({
+    budget: MEMORY_BUDGETS.runOutputs,
+    estimateBytes: outputEntryBytes,
+    onEvict: (key, entry) => {
+      const timer = refreshTimers.get(key)
+      if (timer !== undefined) window.clearTimeout(timer)
+      refreshTimers.delete(key)
+      refreshing.delete(key)
+      refreshAgain.delete(key)
+      requests.delete(key)
+      pinned.delete(key)
+      if (undoRequest.value?.entry === entry) undoRequest.value = null
+      delete entries.value[key]
+    },
+  })
+
+  function rememberTerminal(conversationId: string, runId: string, messageId: string): void {
+    terminalSources.delete(messageId)
+    terminalSources.set(messageId, { conversationId, runId, messageId })
+    while (terminalSources.size > maxTerminalSources) {
+      const oldest = terminalSources.keys().next().value
+      if (oldest === undefined) break
+      terminalSources.delete(oldest)
+    }
+  }
 
   function requestUndo(entry: MessageOutputsEntry, path?: string) {
     if (entry.running || workspaceStore.selectedRootId !== 'primary' || undoing.value || entry.loading || entry.error) return
@@ -100,6 +152,9 @@ export const useMessageOutputsStore = defineStore('messageOutputs', () => {
       refreshTimers.delete(key)
     }
     const current = entries.value[key]
+    if (running === true && sameTerminalSource(terminalSources.get(messageId), conversationId, runId, messageId)) {
+      terminalSources.delete(messageId)
+    }
     if (!force && sameRun(current, conversationId, runId) && (current.loading || current.loaded)) {
       if (running !== undefined) current.running = running
       return
@@ -109,19 +164,20 @@ export const useMessageOutputsStore = defineStore('messageOutputs', () => {
       if (running !== undefined && sameRun(current, conversationId, runId)) current.running = running
       return
     }
-    const request = (requests.get(key) ?? 0) + 1
-    requests.set(key, request)
+    const token = {}
+    requests.set(key, token)
     const base = sameRun(current, conversationId, runId) ? current : emptyEntry(conversationId, runId, messageId)
     const nextRunning = running ?? base.running
-    entries.value[key] = { ...base, conversationId, runId, messageId, running: nextRunning, loading: true, error: '' }
+    cacheEntry(key, { ...base, conversationId, runId, messageId, running: nextRunning, loading: true, error: '' })
+    if (!sameRun(entries.value[key], conversationId, runId)) return
     refreshing.add(key)
     try {
       const { RunResultService } = await import('@/api')
       const result = await RunResultService.GetRunOutputs(conversationId, runId)
-      if (requests.get(key) !== request || !sameRun(entries.value[key], conversationId, runId)) return
+      if (requests.get(key) !== token || !sameRun(entries.value[key], conversationId, runId)) return
       const latest = entries.value[key]
       const files = result?.files ?? []
-      entries.value[key] = {
+      cacheEntry(key, {
         ...latest,
         files,
         artifacts: result?.artifacts ?? [],
@@ -130,19 +186,23 @@ export const useMessageOutputsStore = defineStore('messageOutputs', () => {
         loaded: true,
         error: '',
         running: latest.running,
+      })
+      if (running === false || running === undefined && !latest.running) {
+        rememberTerminal(conversationId, runId, messageId)
       }
     } catch (cause: unknown) {
-      if (requests.get(key) !== request || !sameRun(entries.value[key], conversationId, runId)) return
+      if (requests.get(key) !== token || !sameRun(entries.value[key], conversationId, runId)) return
       const latest = entries.value[key]
-      entries.value[key] = {
+      cacheEntry(key, {
         ...latest,
         loading: false,
         loaded: false,
         error: cause instanceof Error ? cause.message : String(cause),
-      }
+      })
     } finally {
+      if (requests.get(key) !== token) return
       refreshing.delete(key)
-      if (requests.get(key) === request && refreshAgain.delete(key)) {
+      if (refreshAgain.delete(key)) {
         scheduleRefresh(conversationId, runId, messageId, 0)
       }
     }
@@ -169,6 +229,7 @@ export const useMessageOutputsStore = defineStore('messageOutputs', () => {
     const normalizedPath = payload.path.replace(/\\/g, '/')
     if (normalizedPath.startsWith('/') || /^[A-Za-z]:\//.test(normalizedPath) || normalizedPath.split('/').includes('..')) return
     const key = `${event.conversationId}:${event.messageId}`
+    if (sameTerminalSource(terminalSources.get(event.messageId), event.conversationId, event.runId, event.messageId)) return
     const current = entries.value[key]
     if (current && (current.conversationId !== event.conversationId || current.runId !== event.runId)) return
     if (event.seq <= (current?.lastFileEventSeq ?? 0)) return
@@ -201,13 +262,13 @@ export const useMessageOutputsStore = defineStore('messageOutputs', () => {
     const unrecorded = { ...base.unrecorded }
     if (payload.recorded) delete unrecorded[fileKey]
     else unrecorded[fileKey] = summary
-    entries.value[key] = {
+    cacheEntry(key, {
       ...base,
       running: true,
       liveFiles,
       unrecorded,
       lastFileEventSeq: event.seq,
-    }
+    })
     scheduleRefresh(event.conversationId, event.runId, event.messageId)
   }
 
@@ -215,23 +276,43 @@ export const useMessageOutputsStore = defineStore('messageOutputs', () => {
     return load(conversationId, runId, messageId, true, false)
   }
 
-  function forgetConversation(conversationId: string): void {
-    if (undoRequest.value?.entry.conversationId === conversationId) undoRequest.value = null
-    const prefix = `${conversationId}:`
-    for (const key of Object.keys(entries.value)) {
-      if (!key.startsWith(prefix)) continue
-      const timer = refreshTimers.get(key)
-      if (timer !== undefined) window.clearTimeout(timer)
-      refreshTimers.delete(key)
-      refreshing.delete(key)
-      refreshAgain.delete(key)
-      requests.delete(key)
-      delete entries.value[key]
+  function touch(conversationId: string, messageId: string): void {
+    cache.touch(`${conversationId}:${messageId}`)
+  }
+
+  function setPinned(conversationId: string, messageId: string, value: boolean): void {
+    const key = `${conversationId}:${messageId}`
+    if (value) pinned.add(key)
+    else pinned.delete(key)
+    cache.pin(key, value)
+    if (!value) {
+      const entry = entries.value[key]
+      if (entry && !entry.running) cache.delete(key)
     }
   }
 
+  function forgetConversation(conversationId: string): void {
+    if (undoRequest.value?.entry.conversationId === conversationId) undoRequest.value = null
+    const prefix = `${conversationId}:`
+    for (const key of cache.keys()) {
+      if (key.startsWith(prefix)) cache.delete(key)
+    }
+  }
+
+  registerMemoryDiagnostics('messageOutputs', () => ({
+    entries: cache.size,
+    bytes: cache.bytes,
+    evictions: cache.evictions,
+    pinned: pinned.size,
+    refreshTimers: refreshTimers.size,
+    refreshing: refreshing.size,
+    terminalSources: terminalSources.size,
+    maxEntries: cache.budget.maxEntries,
+    maxBytes: cache.budget.maxBytes,
+  }))
+
   return {
-    entries, load, reconcile, applyLiveChange, scheduleRefresh, forgetConversation,
+    entries, load, reconcile, applyLiveChange, scheduleRefresh, forgetConversation, setPinned, touch,
     undoRequest, undoing, requestUndo, confirmUndo,
   }
 })

@@ -4,6 +4,7 @@ import { createPinia } from 'pinia'
 import NaiveUI from 'naive-ui'
 import App from './App.vue'
 import router from './router'
+import { installMemoryDiagnostics } from './composables/memoryDiagnostics'
 import 'uno.css'
 import './theme/tokens.css'
 import './style.css'
@@ -13,3 +14,4 @@ app.use(createPinia())
 app.use(router)
 app.use(NaiveUI)
 app.mount('#app')
+installMemoryDiagnostics()

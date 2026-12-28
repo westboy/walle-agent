@@ -2,9 +2,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, disposePinia, setActivePinia, type Pinia } from 'pinia'
 import { ChatService, FileService, type ConversationDTO, type ConversationSummaryDTO, type GitContextDTO, type SendResult, type StreamEvent } from '@/api'
 import { useConversationStore } from './conversation'
+import { useConversationTasksStore } from './conversationTasks'
 import { useFullAccessStore } from './fullAccess'
 import { useGitContextStore } from './gitContext'
 import { useMessageOutputsStore } from './messageOutputs'
+import { useMessageProgressStore } from './messageProgress'
 
 const runtime = vi.hoisted(() => ({
   listener: undefined as ((event: unknown) => void) | undefined,
@@ -202,6 +204,20 @@ describe('conversation context compression status', () => {
     expect(entry?.liveFiles['file_write:src/a.ts']).toMatchObject({ added: 1, removed: 0, recorded: true })
   })
 
+  it('忽略非当前会话的实时文件事件，避免后台 Run 累积输出缓存', () => {
+    vi.useFakeTimers()
+    vi.stubGlobal('window', { setTimeout, clearTimeout })
+    const store = useConversationStore()
+    store.activeId = 'other'
+    store.startListening()
+
+    emit(event('run_file_changed', 1, {
+      path: 'a.ts', source: 'file_write', state: 'added', added: 1, removed: 0, recorded: true,
+    }))
+
+    expect(useMessageOutputsStore().entries['c:m']).toBeUndefined()
+  })
+
   it('routes shell results through the shared stream entry to refresh Git context', async () => {
     vi.useFakeTimers()
     vi.stubGlobal('window', { setTimeout, clearTimeout, addEventListener: vi.fn(), removeEventListener: vi.fn() })
@@ -276,6 +292,308 @@ describe('conversation context compression status', () => {
     expect(ChatService.SendWithFullAccessSession).not.toHaveBeenCalled()
     expect(ChatService.ContinueTask).toHaveBeenCalledOnce()
     expect(result?.runId).toBe('r-normal')
+  })
+
+  it('任务绑定事件早于续作返回时仍保留前台请求并返回续作结果', async () => {
+    let resolveContinue!: (value: { runId: string; userMessageId: string; assistantMessageId: string; existing: boolean }) => void
+    vi.mocked(ChatService.ContinueTask).mockReturnValue(new Promise((resolve) => {
+      resolveContinue = resolve
+    }) as unknown as ReturnType<typeof ChatService.ContinueTask>)
+    const store = useConversationStore()
+    store.activeId = 'c'
+    store.startListening()
+
+    const pending = store.continueTask(
+      { kind: 'task', conversationId: 'c', taskId: 'task-1', title: '任务', revision: 7, action: 'continue' },
+      { requestId: 'request-race', content: '验收通过', modelRef: 'p::m', presetId: 'standard', reasoningEffort: '', approvalMode: 'balanced', action: 'continue' },
+    )
+    for (let index = 0; index < 3; index++) await Promise.resolve()
+    expect(ChatService.ContinueTask).toHaveBeenCalledOnce()
+    const inFlight = store.foreground.c
+    expect(inFlight).toBeTruthy()
+
+    // 后端在 RPC 返回前就发布任务绑定事件：activeRunId/activeMessageId 指向本轮新 Run。
+    emit(event('conversation_task_changed', 1, { taskId: 'task-1', revision: 8, activeRunId: 'r-new', activeMessageId: 'm-new' }))
+    expect(store.foreground.c).toBe(inFlight)
+
+    resolveContinue({ runId: 'r-new', userMessageId: 'u-new', assistantMessageId: 'm-new', existing: false })
+    const result = await pending
+
+    expect(result?.runId).toBe('r-new')
+    expect(store.foreground.c?.messageId).toBe('m-new')
+  })
+
+  it('任务绑定事件之后、续作返回之前的流式正文不被结果回填重置', async () => {
+    let resolveContinue!: (value: { runId: string; userMessageId: string; assistantMessageId: string; existing: boolean }) => void
+    vi.mocked(ChatService.ContinueTask).mockReturnValue(new Promise((resolve) => {
+      resolveContinue = resolve
+    }) as unknown as ReturnType<typeof ChatService.ContinueTask>)
+    const store = useConversationStore()
+    store.activeId = 'c'
+    store.startListening()
+
+    const pending = store.continueTask(
+      { kind: 'task', conversationId: 'c', taskId: 'task-1', title: '任务', revision: 7, action: 'continue' },
+      { requestId: 'request-race-stream', content: '验收通过', modelRef: 'p::m', presetId: 'standard', reasoningEffort: '', approvalMode: 'balanced', action: 'continue' },
+    )
+    for (let index = 0; index < 3; index++) await Promise.resolve()
+
+    emit(event('conversation_task_changed', 1, { taskId: 'task-1', revision: 8, activeRunId: 'r-new', activeMessageId: 'm-new' }))
+    emit({ ...event('delta', 2, { text: '正在验收' }), messageId: 'm-new' })
+
+    resolveContinue({ runId: 'r-new', userMessageId: 'u-new', assistantMessageId: 'm-new', existing: false })
+    await pending
+
+    expect(store.streaming['m-new']?.buffer).toBe('正在验收')
+    expect(store.streaming['m-new']?.lastSeq).toBe(2)
+  })
+
+  it('终态释放实时正文、工具和思考缓冲，保留轻量子任务摘要', async () => {
+    const store = useConversationStore()
+    store.activeId = 'c'
+    store.messages.c = [{ id: 'm', role: 'assistant', runId: 'r', createdAt: '', status: 'streaming', parts: [] }]
+    store.streaming.m = { buffer: '', status: 'streaming', lastSeq: 1 }
+    store.thinking.m = { buffer: '临时思考' }
+    store.toolCalls.m = [{ toolCallId: 'tc', name: 'file_read', input: { path: 'a' }, status: 'running', output: '临时输出' }]
+    store.subagents.m = [{ childRunId: 'child', childConversationId: 'cc', brief: '临时任务', status: 'running' }]
+    store.modelRetries.m = [{ id: 'retry', attempt: 1, error: '临时重试', code: 'provider_timeout' }]
+    store.startListening()
+
+    emit(event('done', 2, { status: 'done' }))
+    expect(store.messages.c?.[0].status).toBe('done')
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(store.streaming.m).toBeUndefined()
+    expect(store.thinking.m).toBeUndefined()
+    expect(store.toolCalls.m).toBeUndefined()
+    expect(store.subagents.m).toHaveLength(1)
+    expect(store.modelRetries.m).toBeUndefined()
+  })
+
+  it('消息重载后有序进度只保留一份，历史详情按需回查', async () => {
+    const progress = {
+      conversationId: 'c', runId: 'r', messageId: 'm', version: 1, revision: 1, finalized: true,
+      parts: [{ id: 'text-1', kind: 'text', text: '正文', thinking: '', ordinal: 1, revision: 1,
+        committedLength: 2, sealed: true, breakBefore: false, calls: [] }],
+    }
+    vi.mocked(ChatService.ListMessages).mockResolvedValue([{
+      id: 'm', role: 'assistant', runId: 'r', createdAt: '', status: 'done', parts: [], progress,
+    }] as any)
+    const store = useConversationStore()
+
+    await store.reloadMessages('c')
+
+    expect(store.messages.c?.[0].progress).toBeUndefined()
+    expect(useMessageProgressStore().view({ conversationId: 'c', runId: 'r', messageId: 'm' })?.parts[0].text).toBe('正文')
+  })
+
+  it('终态后迟到实时事件不会重建工具与文件重状态', async () => {
+    const store = useConversationStore()
+    store.activeId = 'c'
+    store.messages.c = [{ id: 'm', role: 'assistant', runId: 'r', createdAt: '', status: 'streaming', parts: [] }]
+    store.streaming.m = { buffer: '', status: 'streaming', lastSeq: 1 }
+    store.startListening()
+
+    emit(event('done', 2, { status: 'done' }))
+    await Promise.resolve()
+    await Promise.resolve()
+    const terminalOutputs = useMessageOutputsStore().entries['c:m']
+
+    emit(event('tool_call', 3, { toolCallId: 'late-call', name: 'file_read', input: { path: 'a.ts' } }))
+    emit(event('tool_result', 4, { toolCallId: 'late-call', name: 'file_read', output: 'late output', status: 'done' }))
+    emit(event('run_file_changed', 5, {
+      path: 'a.ts', source: 'file_write', state: 'modified', added: 1, removed: 0, recorded: true,
+    }))
+
+    expect(store.toolCalls.m).toBeUndefined()
+    expect(useMessageOutputsStore().entries['c:m']).toBe(terminalOutputs)
+    expect(terminalOutputs?.running).toBe(false)
+    expect(terminalOutputs?.liveFiles).toEqual({})
+  })
+
+  it('切换会话释放旧会话重状态，活跃 Run 会话保留', async () => {
+    const detail = (id: string) => ({ id, title: id, modelRef: 'p::m', projectId: '', workspacePath: '', workspaceMode: 'unbound',
+      effectiveWorkspace: '', presetId: 'standard', pinned: false, updatedAt: '2026-12-05T10:00:00Z', systemPrompt: '' }) as ConversationDTO
+    vi.mocked(ChatService.GetConversation).mockImplementation(id => Object.assign(Promise.resolve(detail(id)), {
+      cancel: () => {}, cancelOn: () => {},
+    }) as any)
+    vi.mocked(ChatService.ListMessages).mockResolvedValue([])
+    const store = useConversationStore()
+    store.activeId = 'c'
+    store.conversationDetails.c = detail('c')
+    store.messages.c = [{ id: 'm', role: 'assistant', runId: 'r', createdAt: '', status: 'done', parts: [] }]
+    store.thinking.m = { buffer: '历史思考' }
+
+    await store.selectConversation('other')
+    expect(store.messages.c).toBeUndefined()
+    expect(store.conversationDetails.c).toBeUndefined()
+    expect(store.thinking.m).toBeUndefined()
+
+    store.activeId = 'c'
+    store.messages.c = [{ id: 'active', role: 'assistant', runId: 'active-run', createdAt: '', status: 'streaming', parts: [] }]
+    store.foreground.c = { runId: 'active-run', messageId: 'active', awaitingAuthorization: false, stopping: false,
+      earlyEvents: [], earlyEventsBytes: 0, reconcileToken: {} }
+    await store.selectConversation('other')
+    expect(store.messages.c).toHaveLength(1)
+  })
+
+  it('后台任务修订事件不误释放仍在运行的消息缓存', async () => {
+    const store = useConversationStore()
+    store.activeId = 'other'
+    store.messages.c = [{ id: 'm', role: 'assistant', runId: 'r', createdAt: '', status: 'streaming', parts: [] }]
+    store.foreground.c = { runId: 'r', messageId: 'm', awaitingAuthorization: false, stopping: false,
+      earlyEvents: [], earlyEventsBytes: 0, reconcileToken: {} }
+    useConversationTasksStore().lists.c = [{
+      id: 'task', conversationId: 'c', status: 'running', activeRunId: 'r', revision: 1,
+    }] as any
+    store.startListening()
+
+    emit(event('conversation_task_changed', 1, { taskId: 'task', revision: 2 }))
+    for (let index = 0; index < 4; index++) await Promise.resolve()
+
+    expect(store.messages.c).toHaveLength(1)
+    expect(store.foreground.c?.runId).toBe('r')
+  })
+
+  it('后台 Run 终态后释放非活跃会话重缓存', async () => {
+    vi.mocked(ChatService.ListMessages).mockReturnValue(new Promise(() => {}) as unknown as ReturnType<typeof ChatService.ListMessages>)
+    const store = useConversationStore()
+    store.activeId = 'other'
+    store.messages.c = [{ id: 'm', role: 'assistant', runId: 'r', createdAt: '', status: 'streaming', parts: [] }]
+    store.foreground.c = { runId: 'r', messageId: 'm', awaitingAuthorization: false, stopping: false,
+      earlyEvents: [], earlyEventsBytes: 0, reconcileToken: {} }
+    store.subagents.m = [{ childRunId: 'child', childConversationId: 'cc', brief: '子任务', status: 'running' }]
+    useConversationTasksStore().lists.c = [{
+      id: 'task', conversationId: 'c', status: 'running', activeRunId: 'r', revision: 1,
+    }] as any
+    store.startListening()
+
+    emit(event('done', 2, { status: 'done' }))
+    for (let index = 0; index < 6; index++) await Promise.resolve()
+
+    expect(store.messages.c).toBeUndefined()
+    expect(store.subagents.m).toBeUndefined()
+  })
+
+  it('切回会话后按持久终态释放遗留 foreground', async () => {
+    const detail = (id: string) => ({ id, title: id, modelRef: 'p::m', projectId: '', workspacePath: '', workspaceMode: 'unbound',
+      effectiveWorkspace: '', presetId: 'standard', pinned: false, updatedAt: '2026-12-05T10:00:00Z', systemPrompt: '' }) as ConversationDTO
+    vi.mocked(ChatService.GetConversation).mockImplementation(id => Object.assign(Promise.resolve(detail(id)), {
+      cancel: () => {}, cancelOn: () => {},
+    }) as any)
+    vi.mocked(ChatService.ListMessages).mockResolvedValue([{
+      id: 'm', role: 'assistant', runId: 'r', createdAt: '', status: 'done', parts: [],
+    }] as any)
+    const store = useConversationStore()
+    store.activeId = 'other'
+    store.foreground.c = { runId: 'r', messageId: 'm', awaitingAuthorization: false, stopping: false,
+      earlyEvents: [], earlyEventsBytes: 0, reconcileToken: {} }
+
+    await store.selectConversation('c')
+
+    expect(store.foreground.c).toBeUndefined()
+    expect(store.messages.c?.[0].status).toBe('done')
+  })
+
+  it('切回会话先恢复对账，不被缓慢消息重载阻塞', async () => {
+    vi.useFakeTimers()
+    vi.stubGlobal('window', { setTimeout, clearTimeout })
+    const detail = (id: string) => ({ id, title: id, modelRef: 'p::m', projectId: '', workspacePath: '', workspaceMode: 'unbound',
+      effectiveWorkspace: '', presetId: 'standard', pinned: false, updatedAt: '2026-12-05T10:00:00Z', systemPrompt: '' }) as ConversationDTO
+    vi.mocked(ChatService.GetConversation).mockImplementation(id => Object.assign(Promise.resolve(detail(id)), {
+      cancel: () => {}, cancelOn: () => {},
+    }) as any)
+    let resolveMessages!: (value: unknown[]) => void
+    vi.mocked(ChatService.ListMessages).mockReturnValue(new Promise((resolve) => { resolveMessages = resolve }) as unknown as ReturnType<typeof ChatService.ListMessages>)
+    const store = useConversationStore()
+    store.activeId = 'other'
+    store.messages.c = [{ id: 'm', role: 'assistant', runId: 'r', createdAt: '', status: 'streaming', parts: [] }]
+    store.foreground.c = { runId: 'r', messageId: 'm', awaitingAuthorization: false, stopping: false,
+      earlyEvents: [], earlyEventsBytes: 0, reconcileToken: {} }
+
+    const selecting = store.selectConversation('c')
+    await Promise.resolve()
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(ChatService.IsGenerating).toHaveBeenCalledWith('c')
+
+    resolveMessages([])
+    await selecting
+  })
+
+  it('切换会话先进入历史加载态，消息返回后清除', async () => {
+    vi.mocked(ChatService.GetConversation).mockResolvedValue({
+      id: 'c', title: 'c', modelRef: 'p::m', projectId: '', workspacePath: '', workspaceMode: 'unbound',
+      effectiveWorkspace: '', presetId: 'standard', pinned: false, updatedAt: '2026-12-05T10:00:00Z', systemPrompt: '',
+    } as ConversationDTO)
+    let resolveMessages!: (value: unknown[]) => void
+    vi.mocked(ChatService.ListMessages).mockReturnValue(new Promise((resolve) => { resolveMessages = resolve }) as unknown as ReturnType<typeof ChatService.ListMessages>)
+    const store = useConversationStore()
+    store.activeId = 'other'
+
+    const selecting = store.selectConversation('c')
+    expect(store.messagesLoading.c).toBeTruthy()
+
+    for (let index = 0; index < 4; index++) await Promise.resolve()
+    expect(store.messagesLoading.c).toBeTruthy()
+
+    resolveMessages([{ id: 'm', role: 'user', createdAt: '', parts: [] }])
+    await selecting
+    expect(store.messagesLoading.c).toBeUndefined()
+  })
+
+  it('切走会话时释放历史加载态', async () => {
+    vi.mocked(ChatService.GetConversation).mockResolvedValue({
+      id: 'other', title: 'other', modelRef: 'p::m', projectId: '', workspacePath: '', workspaceMode: 'unbound',
+      effectiveWorkspace: '', presetId: 'standard', pinned: false, updatedAt: '2026-12-05T10:00:00Z', systemPrompt: '',
+    } as ConversationDTO)
+    const store = useConversationStore()
+    store.activeId = 'c'
+    store.messages.c = []
+    store.messagesLoading.c = 1
+
+    await store.selectConversation('other')
+
+    expect(store.messagesLoading.c).toBeUndefined()
+  })
+
+  it('已加载过的空会话重载不进入历史加载态', async () => {
+    vi.mocked(ChatService.ListMessages).mockResolvedValue([])
+    const store = useConversationStore()
+    store.messages.c = []
+
+    const reloading = store.reloadMessages('c')
+
+    expect(store.messagesLoading.c).toBeUndefined()
+    await reloading
+    expect(store.messages.c).toEqual([])
+  })
+
+  it('会话重载只清理本次消息的思考，不误删其他活跃会话', async () => {
+    vi.mocked(ChatService.ListMessages).mockResolvedValue([{
+      id: 'm', role: 'assistant', runId: 'r', createdAt: '', status: 'done', parts: [],
+    }] as any)
+    const store = useConversationStore()
+    store.thinking.m = { buffer: '本次历史思考' }
+    store.thinking.other = { buffer: '其他会话实时思考' }
+
+    await store.reloadMessages('c')
+
+    expect(store.thinking.m).toBeUndefined()
+    expect(store.thinking.other).toEqual({ buffer: '其他会话实时思考' })
+  })
+
+  it('Run 对账达到 8 次后停止并保留手动重试状态', async () => {
+    vi.useFakeTimers()
+    vi.stubGlobal('window', { setTimeout, clearTimeout })
+    const store = useConversationStore()
+    store.activeId = 'c'
+    store.foreground.c = { runId: 'r', messageId: 'm', awaitingAuthorization: false, stopping: false,
+      earlyEvents: [], earlyEventsBytes: 0, reconcileToken: {} }
+    store.retryRunReconcile('c')
+    await vi.advanceTimersByTimeAsync(149_000)
+    expect(ChatService.IsGenerating).toHaveBeenCalledTimes(8)
+    expect(store.reconcileExhausted.m).toBe(true)
   })
 })
 
@@ -356,53 +674,5 @@ describe('噪音与错误展示治理', () => {
     await Promise.resolve()
 
     expect(store.error).toBe('')
-  })
-
-  it('切换会话先进入历史加载态，消息返回后清除', async () => {
-    vi.mocked(ChatService.GetConversation).mockResolvedValue({
-      id: 'c', title: 'c', modelRef: 'p::m', projectId: '', workspacePath: '', workspaceMode: 'unbound',
-      effectiveWorkspace: '', presetId: 'standard', pinned: false, updatedAt: '2026-12-05T10:00:00Z', systemPrompt: '',
-    } as ConversationDTO)
-    let resolveMessages!: (value: unknown[]) => void
-    vi.mocked(ChatService.ListMessages).mockReturnValue(new Promise((resolve) => { resolveMessages = resolve }) as unknown as ReturnType<typeof ChatService.ListMessages>)
-    const store = useConversationStore()
-    store.activeId = 'other'
-
-    const selecting = store.selectConversation('c')
-    expect(store.messagesLoading.c).toBeTruthy()
-
-    for (let index = 0; index < 4; index++) await Promise.resolve()
-    expect(store.messagesLoading.c).toBeTruthy()
-
-    resolveMessages([{ id: 'm', role: 'user', createdAt: '', parts: [] }])
-    await selecting
-    expect(store.messagesLoading.c).toBeUndefined()
-  })
-
-  it('切走会话时释放历史加载态', async () => {
-    vi.mocked(ChatService.GetConversation).mockResolvedValue({
-      id: 'other', title: 'other', modelRef: 'p::m', projectId: '', workspacePath: '', workspaceMode: 'unbound',
-      effectiveWorkspace: '', presetId: 'standard', pinned: false, updatedAt: '2026-12-05T10:00:00Z', systemPrompt: '',
-    } as ConversationDTO)
-    const store = useConversationStore()
-    store.activeId = 'c'
-    store.messages.c = []
-    store.messagesLoading.c = 1
-
-    await store.selectConversation('other')
-
-    expect(store.messagesLoading.c).toBeUndefined()
-  })
-
-  it('已加载过的空会话重载不进入历史加载态', async () => {
-    vi.mocked(ChatService.ListMessages).mockResolvedValue([])
-    const store = useConversationStore()
-    store.messages.c = []
-
-    const reloading = store.reloadMessages('c')
-
-    expect(store.messagesLoading.c).toBeUndefined()
-    await reloading
-    expect(store.messages.c).toEqual([])
   })
 })

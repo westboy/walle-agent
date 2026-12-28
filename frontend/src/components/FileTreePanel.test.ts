@@ -7,6 +7,7 @@ import fileTreePanelSource from './FileTreePanel.vue?raw'
 import type { FileTreeRow } from '@/stores/file'
 import type { FileAssetDTO } from '@/api'
 import { renderMarkdown } from '@/composables/useMarkdown'
+import { clearMarkdownRenderCache } from '@/composables/markdownRenderCache'
 import { EditorView } from '@codemirror/view'
 
 const state = vi.hoisted(() => ({
@@ -65,6 +66,7 @@ let app: ReturnType<typeof createApp> | null = null
 let host: HTMLDivElement | null = null
 
 beforeEach(() => {
+  clearMarkdownRenderCache()
   state.workspaceWidth = 260
   state.setFileTreeWidth(260)
   state.setFileTreeWidth.mockClear()

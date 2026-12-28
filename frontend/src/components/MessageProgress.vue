@@ -1,63 +1,59 @@
 <template>
   <div class="message-progress">
-    <template v-for="block in layout" :key="block.id">
-      <ProgressText v-if="block.kind === 'text'" :text="block.text" />
-      <MessageExecutionBlock
-        v-else
-        :title="blockTitle(block)"
-        :rail="stepCount(block) > 1"
-        :expanded="isBlockExpanded(block)"
-        :content-revision="blockRevisions.get(block.id)"
+    <VirtualProgressList
+      v-if="layout.length > 80"
+      :items="virtualItems"
+      :follow-tail="status === 'streaming'"
+      :height-cache="heightCache"
+    >
+      <template #default="{ item }">
+        <MessageProgressBlock
+          :block="item"
+          :items="displayItemsFor(item)"
+          :title="item.kind === 'execution' ? blockTitle(item) : ''"
+          :rail="item.kind === 'execution' && stepCount(item) > 1"
+          :expanded="item.kind === 'execution' && isBlockExpanded(item)"
+          :content-revision="contentRevisionFor(item)"
+          :conversation-id="conversationId"
+          :run-id="runId"
+          :message-id="messageId"
+          :needs-review="needsReview"
+          :status="status"
+          :cacheable="status !== 'streaming'"
+          :tool-calls="toolCalls"
+          :tool-call-indexes="toolCallIndexes"
+          :allow-live-details="allowLiveDetails"
+          :changes-by-item="changesByItem"
+          :covered-call-keys="coveredCallKeys"
+          @update:expanded="setBlockExpanded(item.id, $event)"
+          @undo="emit('undo', $event)"
+        />
+      </template>
+    </VirtualProgressList>
+    <template v-else>
+      <MessageProgressBlock
+        v-for="block in layout"
+        :key="block.id"
+        :block="block"
+        :items="displayItemsFor(block)"
+        :title="block.kind === 'execution' ? blockTitle(block) : ''"
+        :rail="block.kind === 'execution' && stepCount(block) > 1"
+        :expanded="block.kind === 'execution' && isBlockExpanded(block)"
+        :content-revision="contentRevisionFor(block)"
+        :conversation-id="conversationId"
+        :run-id="runId"
+        :message-id="messageId"
+        :needs-review="needsReview"
+        :status="status"
+        :cacheable="status !== 'streaming'"
+        :tool-calls="toolCalls"
+        :tool-call-indexes="toolCallIndexes"
+        :allow-live-details="allowLiveDetails"
+        :changes-by-item="changesByItem"
+        :covered-call-keys="coveredCallKeys"
         @update:expanded="setBlockExpanded(block.id, $event)"
-      >
-        <template #default="{ expanded }">
-          <template v-for="item in displayItems.get(block.id) ?? []" :key="item.id">
-            <ThinkingDisclosure
-              v-if="item.kind === 'thinking'"
-              :text="item.event.text"
-              :running="item.event.running"
-            />
-            <SubagentDisclosure
-              v-else-if="item.kind === 'subagent'"
-              :subagent="item.event.subagent"
-              :conversation-id="conversationId"
-            />
-            <template v-else>
-              <ProgressToolGroup
-                v-if="toolRows(item).length"
-                :rows="toolRows(item)"
-                :conversation-id="conversationId"
-                :run-id="runId"
-                :message-id="messageId"
-                :needs-review="needsReview"
-                :expanded="expanded"
-                :tool-calls="toolCalls"
-                :tool-call-indexes="toolCallIndexes"
-                :allow-live-details="allowLiveDetails"
-              />
-              <FileChangeGroup
-                v-if="changesForItem(item).length > 1"
-                :files="changesForItem(item)"
-                :conversation-id="conversationId"
-                :run-id="runId"
-                :running="status === 'streaming'"
-                @undo="path => emit('undo', path)"
-              />
-              <template v-else>
-                <FileChangeCard
-                  v-for="change in changesForItem(item)"
-                  :key="change.source + ':' + change.relativePath"
-                  :conversation-id="conversationId"
-                  :run-id="runId"
-                  :file="change"
-                  :running="status === 'streaming'"
-                  @undo="path => emit('undo', path)"
-                />
-              </template>
-            </template>
-          </template>
-        </template>
-      </MessageExecutionBlock>
+        @undo="emit('undo', $event)"
+      />
     </template>
   </div>
 </template>
@@ -81,18 +77,12 @@ import {
   countUniqueProgressCalls,
   progressExecutionSummary,
   uniqueProgressCalls,
-  type ProgressCallRow,
 } from '@/composables/progressTools'
 import { fileChangeKey, type FileChangeSummary } from '@/composables/messageOutputs'
 import { useConfigStore } from '@/stores/config'
 import type { SubagentState, ToolCallState } from '@/stores/conversation'
-import MessageExecutionBlock from './MessageExecutionBlock.vue'
-import FileChangeCard from './FileChangeCard.vue'
-import FileChangeGroup from './FileChangeGroup.vue'
-import ProgressText from './ProgressText.vue'
-import ProgressToolGroup from './ProgressToolGroup.vue'
-import SubagentDisclosure from './SubagentDisclosure.vue'
-import ThinkingDisclosure from './ThinkingDisclosure.vue'
+import MessageProgressBlock from './MessageProgressBlock.vue'
+import VirtualProgressList from './VirtualProgressList.vue'
 
 const props = defineProps<{
   parts: ProgressPartDTO[]
@@ -109,10 +99,12 @@ const props = defineProps<{
   toolCalls?: ToolCallState[]
   allowLiveDetails?: boolean
   fileChanges?: FileChangeSummary[]
+  heightCache?: Map<string, number>
 }>()
 const configStore = useConfigStore()
 const emit = defineEmits<{ (e: 'undo', path: string): void }>()
 const expandedOverrides = ref<Record<string, boolean>>({})
+const maxExpandedOverrides = 512
 
 function isBlockExpanded(block: ExecutionLayoutBlock): boolean {
   const override = expandedOverrides.value[block.id]
@@ -124,6 +116,10 @@ function isBlockExpanded(block: ExecutionLayoutBlock): boolean {
 }
 
 function setBlockExpanded(blockId: string, value: boolean): void {
+  if (expandedOverrides.value[blockId] === undefined && Object.keys(expandedOverrides.value).length >= maxExpandedOverrides) {
+    const oldest = Object.keys(expandedOverrides.value)[0]
+    if (oldest) delete expandedOverrides.value[oldest]
+  }
   expandedOverrides.value[blockId] = value
 }
 
@@ -138,35 +134,32 @@ const layout = computed<LayoutBlock[]>((previous) => buildProgressLayout({
   subagents: props.subagents,
 }, previous))
 
-// 每个执行块的展示行按块 id 缓存：同类调用归并成计数行，思考与子任务保持原顺序。
-const displayItems = computed(() => {
-  const items = new Map<string, ExecutionDisplayItem[]>()
-  for (const block of layout.value) {
-    if (block.kind === 'execution') items.set(block.id, buildExecutionItems(block))
-  }
-  return items
-})
+const virtualItems = computed(() => layout.value as Array<LayoutBlock & { estimatedHeight: number }>)
 
-const changesByItem = computed(() => {
-  const result = new Map<string, FileChangeSummary[]>()
-  const placed = new Set<string>()
-  for (const block of layout.value) {
-    if (block.kind !== 'execution') continue
-    for (const item of displayItems.value.get(block.id) ?? []) {
-      if (item.kind !== 'calls') continue
-      const matches = (props.fileChanges ?? []).filter(change => {
-        const key = fileChangeKey(change)
-        if (placed.has(key)) return false
-        const callKeys = changeCallKeys(change)
-        return item.run.rows.some(row => callKeys.has(`${row.batchId}:${row.call.id}`))
-      })
-      if (!matches.length) continue
-      result.set(item.id, matches)
-      for (const change of matches) placed.add(fileChangeKey(change))
-    }
-  }
-  return result
-})
+// 每个执行块的展示行和内容修订按块对象缓存：未变化的块沿用原对象，
+// 虚拟列表只计算当前挂载的窗口，不为数千个历史块维护派生 Map。
+const displayItemCache = new WeakMap<ExecutionLayoutBlock, ExecutionDisplayItem[]>()
+const revisionCache = new WeakMap<ExecutionLayoutBlock, string>()
+const emptyChangesByItem = new Map<string, FileChangeSummary[]>()
+const emptyCoveredCallKeys = new Set<string>()
+
+function displayItemsFor(block: LayoutBlock): ExecutionDisplayItem[] {
+  if (block.kind !== 'execution') return []
+  const cached = displayItemCache.get(block)
+  if (cached) return cached
+  const items = buildExecutionItems(block)
+  displayItemCache.set(block, items)
+  return items
+}
+
+function contentRevisionFor(block: LayoutBlock): string | undefined {
+  if (block.kind !== 'execution') return undefined
+  const cached = revisionCache.get(block)
+  if (cached !== undefined) return cached
+  const revision = executionContentRevision(block)
+  revisionCache.set(block, revision)
+  return revision
+}
 
 function changeCallKeys(change: FileChangeSummary): Set<string> {
   const refs = change.callRefs?.length
@@ -175,36 +168,48 @@ function changeCallKeys(change: FileChangeSummary): Set<string> {
   return new Set(refs.map(ref => `${ref.batchId}:${ref.callId}`))
 }
 
-// 同一路径的重复写入只保留一张累计变更卡；对应工具行在全球范围去重，避免跨批次重复。
-const coveredCallKeys = computed(() => {
-  const keys = new Set<string>()
-  for (const changes of changesByItem.value.values()) {
-    for (const change of changes) {
-      for (const key of changeCallKeys(change)) keys.add(key)
+const fileChangesByCallKey = computed(() => {
+  const index = new Map<string, FileChangeSummary[]>()
+  for (const change of props.fileChanges ?? []) {
+    for (const key of changeCallKeys(change)) {
+      const matches = index.get(key) ?? []
+      matches.push(change)
+      index.set(key, matches)
     }
   }
-  return keys
+  return index
 })
 
-function changesForItem(item: ExecutionDisplayItem): FileChangeSummary[] {
-  return item.kind === 'calls' ? changesByItem.value.get(item.id) ?? [] : []
-}
+const changesByItem = computed(() => {
+  if (!props.fileChanges?.length) return emptyChangesByItem
+  const result = new Map<string, FileChangeSummary[]>()
+  const placed = new Set<string>()
+  for (const block of layout.value) {
+    if (block.kind !== 'execution') continue
+    for (const item of displayItemsFor(block)) {
+      if (item.kind !== 'calls') continue
+      const matches = new Map<string, FileChangeSummary>()
+      for (const row of item.run.rows) {
+        for (const change of fileChangesByCallKey.value.get(`${row.batchId}:${row.call.id}`) ?? []) {
+          const key = fileChangeKey(change)
+          if (!placed.has(key)) matches.set(key, change)
+        }
+      }
+      if (!matches.size) continue
+      result.set(item.id, [...matches.values()])
+      for (const key of matches.keys()) placed.add(key)
+    }
+  }
+  return result
+})
 
-function toolRows(item: ExecutionDisplayItem): ProgressCallRow[] {
-  if (item.kind !== 'calls') return []
-  const covered = coveredCallKeys.value
-  if (!covered.size) return item.run.rows
-  return item.run.rows.filter(row => !covered.has(`${row.batchId}:${row.call.id}`))
-}
+// 同一路径的重复写入只保留一张累计变更卡；对应工具行在全球范围去重，避免跨批次重复。
+const coveredCallKeys = computed(() => {
+  if (!fileChangesByCallKey.value.size) return emptyCoveredCallKeys
+  return new Set(fileChangesByCallKey.value.keys())
+})
 
 // 执行块内容修订随数据变化：展开区据此跟随最新步骤，用户点开详情不会触发滚动。
-const blockRevisions = computed(() => {
-  const revisions = new Map<string, string>()
-  for (const block of layout.value) {
-    if (block.kind === 'execution') revisions.set(block.id, executionContentRevision(block))
-  }
-  return revisions
-})
 
 const activeToolCall = computed(() => activeProgressToolCall(props.toolCalls))
 const runningBlockId = computed(() => resolveRunningExecutionBlockId(layout.value, props.toolCalls, toolCallIndexes.value))

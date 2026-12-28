@@ -11,10 +11,11 @@ export type ExecutionLayoutBlock = {
   id: string
   kind: 'execution'
   events: ExecutionEvent[]
+  estimatedHeight?: number
 }
 
 export type LayoutBlock =
-  | { id: string; kind: 'text'; text: string }
+  | { id: string; kind: 'text'; text: string; estimatedHeight?: number }
   | ExecutionLayoutBlock
 
 export type ProgressLayoutInput = {
@@ -73,23 +74,54 @@ function blockMatches(previous: ExecutionLayoutBlock, next: ExecutionLayoutBlock
 export function reconcileExecutionIdentity(blocks: LayoutBlock[], previous?: LayoutBlock[]): void {
   if (!previous?.length) return
 
+  const previousByEventId = new Map<string, { index: number; block: ExecutionLayoutBlock }>()
+  const previousTextIndexes = new Map<string, number[]>()
+  const textPrefix = new Array<number>(previous.length + 1).fill(0)
+  for (let index = 0; index < previous.length; index++) {
+    const block = previous[index]
+    textPrefix[index + 1] = textPrefix[index] + Number(block.kind === 'text')
+    if (block.kind === 'text') {
+      const indexes = previousTextIndexes.get(block.id) ?? []
+      indexes.push(index)
+      previousTextIndexes.set(block.id, indexes)
+      continue
+    }
+    for (const event of block.events) previousByEventId.set(event.id, { index, block })
+  }
+  const hasTextBetween = (start: number, end: number): boolean => textPrefix[end] - textPrefix[start] > 0
+
   const matches = new Map<ExecutionLayoutBlock, ExecutionLayoutBlock>()
   let cursor = 0
   for (const block of blocks) {
     if (block.kind === 'text') {
-      const boundary = previous.findIndex((candidate, index) => index >= cursor &&
-        candidate.kind === 'text' && candidate.id === block.id)
+      const boundary = (previousTextIndexes.get(block.id) ?? []).find((index) =>
+        index >= cursor && !hasTextBetween(cursor, index)) ?? -1
       cursor = boundary < 0 ? previous.length : boundary + 1
       continue
     }
-    for (let index = cursor; index < previous.length; index++) {
-      const candidate = previous[index]
-      // 可见正文是硬边界，不能把正文之后的执行块对回正文之前。
-      if (candidate.kind === 'text') break
-      if (!blockMatches(candidate, block)) continue
-      matches.set(block, candidate)
-      cursor = index + 1
+
+    // 已落库片段和工具批次都有稳定事件 ID，先走 O(1) 索引；只有实时思考等
+    // 身份未稳定的块才保留有限模糊对账，避免长消息每次更新平方扫描。
+    let matched: { index: number; block: ExecutionLayoutBlock } | undefined
+    for (const event of block.events) {
+      const candidate = previousByEventId.get(event.id)
+      if (!candidate || candidate.index < cursor || hasTextBetween(cursor, candidate.index)) continue
+      matched = candidate
       break
+    }
+    if (!matched) {
+      for (let index = cursor; index < previous.length; index++) {
+        const candidate = previous[index]
+        // 可见正文是硬边界，不能把正文之后的执行块对回正文之前。
+        if (candidate.kind === 'text') break
+        if (!blockMatches(candidate, block)) continue
+        matched = { index, block: candidate }
+        break
+      }
+    }
+    if (matched) {
+      matches.set(block, matched.block)
+      cursor = matched.index + 1
     }
   }
   if (!matches.size) return
@@ -102,10 +134,13 @@ export function reconcileExecutionIdentity(blocks: LayoutBlock[], previous?: Lay
     if (usedIds.has(previousBlock.id)) continue
     block.id = previousBlock.id
     usedIds.add(previousBlock.id)
+    const previousEvents = new Map(previousBlock.events.map((event) => [event.id, event]))
     const usedEvents = new Set<ExecutionEvent>()
     for (const event of block.events) {
-      const source = previousBlock.events.find((candidate) =>
-        !usedEvents.has(candidate) && eventMatches(candidate, event))
+      const exact = previousEvents.get(event.id)
+      const source = exact && !usedEvents.has(exact)
+        ? exact
+        : previousBlock.events.find((candidate) => !usedEvents.has(candidate) && eventMatches(candidate, event))
       if (!source) continue
       usedEvents.add(source)
       event.id = source.id
@@ -129,13 +164,17 @@ function sameEvent(left: ExecutionEvent, right: ExecutionEvent): boolean {
 }
 
 // 思考片段不单独撑开摘要行；只有后续工具批次带有持久边界时才开启新组。
-function thinkingStartsBoundary(parts: ProgressPartDTO[], index: number): boolean {
-  for (let next = index + 1; next < parts.length; next++) {
-    const part = parts[next]
+// 边界表在布局前一次逆序扫描，避免每个思考片段都向后扫描，形成 O(n²)。
+function buildThinkingBoundaryTable(parts: ProgressPartDTO[]): boolean[] {
+  const boundaryAfter = new Array<boolean>(parts.length).fill(false)
+  let boundary = false
+  for (let index = parts.length - 1; index >= 0; index--) {
+    boundaryAfter[index] = boundary
+    const part = parts[index]
     if (part.kind === 'thinking' || part.kind === 'text' && !hasVisibleText(part)) continue
-    return part.kind === 'tools' && part.breakBefore
+    boundary = part.kind === 'tools' && part.breakBefore
   }
-  return false
+  return boundaryAfter
 }
 
 // 每次数据更新都重建布局；previous 是上一次的计算结果，用于身份对账和对象复用。
@@ -144,7 +183,7 @@ export function buildProgressLayout(input: ProgressLayoutInput, previous?: Layou
   const ensureExecutionBlock = (id: string, breakBefore = false): ExecutionLayoutBlock => {
     const tail = blocks.at(-1)
     if (tail?.kind === 'execution' && !breakBefore) return tail
-    const block: ExecutionLayoutBlock = { id, kind: 'execution', events: [] }
+    const block: ExecutionLayoutBlock = { id, kind: 'execution', events: [], estimatedHeight: 48 }
     blocks.push(block)
     return block
   }
@@ -154,9 +193,10 @@ export function buildProgressLayout(input: ProgressLayoutInput, previous?: Layou
       tail.events.every((event) => event.kind === 'thinking')
   }
   const ensureThinkingBlock = (id: string, index: number): ExecutionLayoutBlock =>
-    ensureExecutionBlock(id, thinkingStartsBoundary(input.parts, index) && !boundaryAlreadyStarted())
+    ensureExecutionBlock(id, thinkingBoundaryAfter[index] && !boundaryAlreadyStarted())
 
   const hasOrderedThinking = input.parts.some((part) => part.kind === 'thinking' || part.kind === 'text' && !!part.thinking)
+  const thinkingBoundaryAfter = buildThinkingBoundaryTable(input.parts)
   if (!hasOrderedThinking && input.hasThinking && input.thinkingText) {
     ensureExecutionBlock('execution:thinking').events.push({
       id: 'thinking:legacy', kind: 'thinking', text: input.thinkingText, running: input.status === 'streaming',
@@ -174,7 +214,7 @@ export function buildProgressLayout(input: ProgressLayoutInput, previous?: Layou
           id: `thinking:${part.id}`, kind: 'thinking', text: part.thinking, running: false,
         })
       }
-      if (hasVisibleText(part)) blocks.push({ id: part.id, kind: 'text', text: part.text })
+      if (hasVisibleText(part)) blocks.push({ id: part.id, kind: 'text', text: part.text, estimatedHeight: 160 })
     } else if (part.kind === 'tools') {
       ensureExecutionBlock(`execution:${part.id}`, part.breakBefore && !boundaryAlreadyStarted()).events.push({
         id: `tools:${part.id}`, kind: 'tools', part,
@@ -297,8 +337,12 @@ export function executionContentRevision(block: ExecutionLayoutBlock): string {
 export function progressCallIndexes(parts: ProgressPartDTO[]): Record<string, number> {
   const counts = new Map<string, number>()
   const indexes: Record<string, number> = {}
-  for (const part of [...parts].sort((left, right) => left.ordinal - right.ordinal)) {
-    for (const call of [...part.calls].sort((left, right) => left.ordinal - right.ordinal)) {
+  const partsSorted = parts.every((part, index) => index === 0 || parts[index - 1].ordinal <= part.ordinal)
+  const orderedParts = partsSorted ? parts : [...parts].sort((left, right) => left.ordinal - right.ordinal)
+  for (const part of orderedParts) {
+    const callsSorted = part.calls.every((call, index) => index === 0 || part.calls[index - 1].ordinal <= call.ordinal)
+    const orderedCalls = callsSorted ? part.calls : [...part.calls].sort((left, right) => left.ordinal - right.ordinal)
+    for (const call of orderedCalls) {
       indexes[`${part.id}:${call.id}`] = counts.get(call.tool) ?? 0
       counts.set(call.tool, (counts.get(call.tool) ?? 0) + 1)
     }

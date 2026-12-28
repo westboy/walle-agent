@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia'
 import { computed, ref, shallowReactive, shallowRef } from 'vue'
 import { ChatService, type StreamEvent } from '@/api'
+import { registerMemoryDiagnostics } from '../composables/memoryDiagnostics'
 
 export type ConversationObservability = NonNullable<Awaited<ReturnType<typeof ChatService.GetConversationObservability>>>
 export type ObservabilityRun = NonNullable<ConversationObservability['run']>
@@ -22,6 +23,21 @@ export const useConversationObservabilityStore = defineStore('conversationObserv
   let request = 0
   let refreshTimer: number | undefined
   let retryCount = 0
+  const maxSavedConversations = 20
+
+  function pruneSaved(): void {
+    while (saved.size > maxSavedConversations) {
+      let oldest: string | undefined
+      for (const [id, record] of saved) {
+        if (active.value?.conversationId === id || record.snapshot.run?.running === true) continue
+        oldest = id
+        break
+      }
+      if (!oldest) return
+      saved.delete(oldest)
+      expectedRevisions.delete(oldest)
+    }
+  }
 
   const currentRecord = computed(() => active.value ? saved.get(active.value.conversationId) : undefined)
   const data = computed(() => currentRecord.value?.snapshot)
@@ -82,6 +98,7 @@ export const useConversationObservabilityStore = defineStore('conversationObserv
       }
       retryCount = 0
       saved.set(scope.conversationId, { scope, snapshot })
+      pruneSaved()
     } catch (cause: unknown) {
       if (attempt === request && active.value === scope) {
         error.value = cause instanceof Error ? cause.message : String(cause)
@@ -113,6 +130,13 @@ export const useConversationObservabilityStore = defineStore('conversationObserv
     saved.delete(conversationId)
     expectedRevisions.delete(conversationId)
   }
+
+  registerMemoryDiagnostics('conversationObservability', () => ({
+    saved: saved.size,
+    expectedRevisions: expectedRevisions.size,
+    refreshTimer: refreshTimer !== undefined,
+    maxSaved: maxSavedConversations,
+  }))
 
   return { data, run, conversationId, selectedModelRef, loading, error, setScope, refresh, applyChanged, recheck, forget }
 })

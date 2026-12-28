@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, h, nextTick, ref } from 'vue'
 import MarkdownContent from './MarkdownContent.vue'
 import { renderMarkdown } from '@/composables/useMarkdown'
+import { clearMarkdownRenderCache } from '@/composables/markdownRenderCache'
 
 const { hydrateMermaid, openURL, toast } = vi.hoisted(() => ({
   hydrateMermaid: vi.fn(),
@@ -18,6 +19,7 @@ let app: ReturnType<typeof createApp> | undefined
 const clipboardDescriptor = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
 
 beforeEach(() => {
+  clearMarkdownRenderCache()
   vi.useFakeTimers()
   hydrateMermaid.mockReset()
   openURL.mockReset().mockResolvedValue(undefined)

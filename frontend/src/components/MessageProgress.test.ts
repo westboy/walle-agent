@@ -48,7 +48,7 @@ function text(id: string, ordinal: number, value: string): ProgressPartDTO {
 
 async function render(
   parts: ProgressPartDTO[],
-  options: { status?: string; collapseMode?: string; toolCalls?: ToolCallState[]; fileChanges?: FileChangeSummary[]; runningTitle?: string } = {},
+  options: { status?: string; collapseMode?: string; toolCalls?: ToolCallState[]; fileChanges?: FileChangeSummary[]; runningTitle?: string; heightCache?: Map<string, number> } = {},
 ): Promise<string> {
   config.executionCollapseMode = options.collapseMode ?? 'collapsed'
   const app = createSSRApp(MessageProgress, {
@@ -61,6 +61,7 @@ async function render(
     toolCalls: options.toolCalls,
     fileChanges: options.fileChanges,
     runningTitle: options.runningTitle,
+    heightCache: options.heightCache,
   })
   return renderToString(app)
 }
@@ -155,6 +156,19 @@ describe('执行过程摘要聚合', () => {
     expect(html).toContain('aria-expanded="true"')
     expect(html.match(/工具详情/g)).toHaveLength(2)
     expect(html.match(/思考详情/g)).toHaveLength(2)
+  })
+
+  it('两千以上执行块只渲染虚拟窗口，避免一次创建完整组件树', async () => {
+    const parts = Array.from({ length: 2_132 }, (_, index) => tools(`batch-${index}`, index + 1, 'file_read', { breakBefore: true }))
+    const html = await render(parts)
+    expect(executionHeaderCount(html)).toBeGreaterThan(0)
+    expect(executionHeaderCount(html)).toBeLessThanOrEqual(120)
+  })
+
+  it('虚拟进度把消息内高度缓存传递给虚拟列表', async () => {
+    const parts = Array.from({ length: 81 }, (_, index) => text(`text-${index}`, index + 1, `正文 ${index}`))
+    const html = await render(parts, { heightCache: new Map([['text-0', 300]]) })
+    expect(html).toContain('height:13100px')
   })
 
   it('默认折叠时运行中仍显示当前活动标题，不铺开内部命令与思考详情', async () => {

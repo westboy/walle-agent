@@ -140,6 +140,23 @@ describe('workspace pane state', () => {
     expect(store.state.pastedTexts).toEqual([{ id: 1, text: '长文本' }])
   })
 
+  it('释放会话重预览状态时保留草稿、附件和阅读位置', () => {
+    const store = useWorkspaceStore()
+    store.syncConversation('conversation-1', '/workspace')
+    store.openFile('docs/a.md')
+    store.setComposerDraft('未发送草稿')
+    store.state.pastedTexts.push({ id: 1, text: '长文本' })
+    store.setMessageScrollTop(123)
+
+    store.releaseHeavyState('conversation-1')
+
+    expect(store.tabs).toEqual([])
+    expect(store.open).toBe(false)
+    expect(store.state.composerDraft).toBe('未发送草稿')
+    expect(store.state.pastedTexts).toEqual([{ id: 1, text: '长文本' }])
+    expect(store.state.messageScrollTop).toBe(123)
+  })
+
   it('returns narrow windows to chat when the workspace closes', () => {
     const store = useWorkspaceStore()
     store.syncConversation('conversation-1', '/workspace')

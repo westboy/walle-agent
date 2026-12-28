@@ -46,6 +46,7 @@ import { Browser } from '@/api'
 import { hydrateMermaid } from '@/composables/mermaid'
 import { classifyMarkdownLink, type MarkdownLinkTarget } from '@/composables/markdownLinks'
 import { renderMarkdown } from '@/composables/useMarkdown'
+import { renderMarkdownCached } from '@/composables/markdownRenderCache'
 import Icon from './Icon.vue'
 
 defineOptions({ inheritAttrs: false })
@@ -54,9 +55,11 @@ const props = withDefaults(defineProps<{
   source: string
   sourceType?: 'chat' | 'file'
   as?: string
+  cacheable?: boolean
 }>(), {
   sourceType: 'chat',
   as: 'div',
+  cacheable: true,
 })
 const emit = defineEmits<{
   (e: 'link-click', href: string): void
@@ -69,7 +72,12 @@ try {
   // 隔离预览与测试可能没有 Message Provider；链接安全行为不依赖提示能力。
 }
 const body = ref<HTMLElement | null>(null)
-const html = computed(() => renderMarkdown(props.source ?? '', props.sourceType))
+const html = computed(() => renderMarkdownCached(
+  props.source ?? '',
+  props.sourceType,
+  props.cacheable,
+  () => renderMarkdown(props.source ?? '', props.sourceType),
+))
 let renderTimer: number | undefined
 
 const linkMenuOpen = ref(false)

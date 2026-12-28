@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia'
 import { reactive, ref } from 'vue'
 import { ChatService, type ConversationTaskDTO, type StreamEvent } from '@/api'
+import { registerMemoryDiagnostics } from '../composables/memoryDiagnostics'
 
 export type TaskResumeAction = 'continue' | 'supplement'
 
@@ -33,6 +34,33 @@ export const useConversationTasksStore = defineStore('conversationTasks', () => 
   const requests = new Map<string, number>()
   const submissions = new Map<string, { intent: string; requestId: string }>()
   const updates = reactive(new Map<string, Map<string, number>>())
+  const maxCachedConversations = 20
+
+  function pruneLists(): void {
+    while (Object.keys(lists.value).length > maxCachedConversations) {
+      const oldest = Object.keys(lists.value).find(id => !(lists.value[id] ?? []).some(conversationTaskActive))
+      if (!oldest) return
+      requests.set(oldest, (requests.get(oldest) ?? 0) + 1)
+      delete lists.value[oldest]
+      delete loading.value[oldest]
+      delete errors.value[oldest]
+      delete selectedByConversation.value[oldest]
+      updates.delete(oldest)
+    }
+  }
+
+  function forget(conversationId: string): void {
+    requests.set(conversationId, (requests.get(conversationId) ?? 0) + 1)
+    delete lists.value[conversationId]
+    delete selectedByConversation.value[conversationId]
+    delete loading.value[conversationId]
+    delete errors.value[conversationId]
+    delete starting.value[conversationId]
+    updates.delete(conversationId)
+    submissions.delete(conversationId)
+    clearResume(conversationId)
+    if (overviewRequest.value?.conversationId === conversationId) overviewRequest.value = null
+  }
 
   function select(conversationId: string, taskId: string): void {
     if (lists.value[conversationId]?.some((task) => task.id === taskId)) {
@@ -62,6 +90,7 @@ export const useConversationTasksStore = defineStore('conversationTasks', () => 
         ...[...previous.values()].filter((task) => revisions?.has(task.id)),
       ]
       lists.value[conversationId] = list
+      pruneLists()
       if (revisions && [...revisions].some(([id, revision]) =>
         !list.some((task) => task.id === id && task.revision >= revision),
       )) {
@@ -178,9 +207,17 @@ export const useConversationTasksStore = defineStore('conversationTasks', () => 
     }
   }
 
+  registerMemoryDiagnostics('conversationTasks', () => ({
+    conversations: Object.keys(lists.value).length,
+    tasks: Object.values(lists.value).reduce((total, rows) => total + rows.length, 0),
+    updates: updates.size,
+    requests: requests.size,
+    maxConversations: maxCachedConversations,
+  }))
+
   return {
     lists, selectedByConversation, loading, errors, resumeTarget, lastChanged, overviewRequest, starting,
     select, refresh, applyChanged, currentRevision, requestResume, clearResume, markStarting, clearStarting,
-    requestId, finishRequest, openOverview, resolveOperation, end, recheckWorkspace, retryFinalization,
+    requestId, finishRequest, openOverview, resolveOperation, end, recheckWorkspace, retryFinalization, forget,
   }
 })

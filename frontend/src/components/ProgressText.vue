@@ -1,12 +1,12 @@
 <template>
-  <MarkdownContent v-if="visible" :source="text" class="progress-text" data-progress-anchor />
+  <MarkdownContent v-if="visible" :source="text" :cacheable="cacheable" class="progress-text" data-progress-anchor />
 </template>
 
 <script setup lang="ts">
 import { computed } from 'vue'
 import MarkdownContent from './MarkdownContent.vue'
 
-const props = defineProps<{ text: string }>()
+const props = withDefaults(defineProps<{ text: string; cacheable?: boolean }>(), { cacheable: true })
 const visible = computed(() => /[^\s\u200B-\u200D\uFEFF]/.test(props.text))
 </script>
 
