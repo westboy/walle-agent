@@ -9,6 +9,9 @@ import 'uno.css'
 import './theme/tokens.css'
 import './style.css'
 
+// 在 Vue 挂载前标记窗口类型，避免伙伴窗口首帧先绘制主窗口底色。
+document.documentElement.dataset.window = window.location.hash.startsWith('#/companion') ? 'companion' : 'main'
+
 const app = createApp(App)
 app.use(createPinia())
 app.use(router)

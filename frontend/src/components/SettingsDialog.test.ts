@@ -34,7 +34,7 @@ describe('设置导航', () => {
     const html = await renderSettings()
     expect(html).toContain('>通用</h2>')
     expect(settingsGroups.map(group => [group.label, ...group.items.map(item => item.label)])).toEqual([
-      ['应用', '通用', '附件存储', '日志与诊断'],
+      ['应用', '通用', '桌面伙伴', '附件存储', '日志与诊断'],
       ['模型', '模型供应商', '模型偏好', '用量与费用'],
       ['智能体', '能力预设', '会话设置', '跨对话记忆', '知识库'],
       ['扩展', '技能', '插件', '外部工具（MCP）'],
@@ -43,7 +43,7 @@ describe('设置导航', () => {
     const [groups, footer] = html.split('class="settings-nav-footer"')
     expect(groups).not.toContain('关于 walle')
     expect(footer.split('</nav>')[0]).toContain('关于 walle')
-    expect(new Set(settingsEntries.map(item => item.key)).size).toBe(15)
+    expect(new Set(settingsEntries.map(item => item.key)).size).toBe(16)
   })
 
   it('逐项直达后，选中项与实际页面标题一致', async () => {

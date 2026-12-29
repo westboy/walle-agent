@@ -1,168 +1,19 @@
-/* 根组件：挂载全局主题（跟随系统 + localStorage 记忆），渲染路由出口。
- * n-message-provider 是 useMessage() 的前置条件（naive-ui 要求），
- * 缺失时组件 setup 抛错、页面渲染空白（工程契约 §9.2）。
- * n-config-provider 把 walle 设计令牌注入 naive-ui：暗色模式 + 主色/表面/圆角对齐，
- * 否则 naive 组件按默认亮色渲染（默认绿主色、暗色下白色输入框）。 */
+/* 应用根组件只负责窗口路由分流：主窗口与伙伴窗口互不初始化对方的状态树。 */
 <template>
-  <n-config-provider abstract :theme="theme" :theme-overrides="themeOverrides" :locale="zhCN" :date-locale="dateZhCN">
-    <n-message-provider>
-      <div class="app-root">
-        <WindowChrome
-          :can-create-conversation="configStore.hasProvider()"
-          :pending-approval-count="convStore.pendingApprovals.length"
-          :menu-actions="windowMenuActions"
-        />
-        <div class="app-content">
-          <router-view />
-          <SettingsDialog />
-          <ApprovalModal />
-          <n-notification-provider placement="bottom-right">
-            <TaskNotifications />
-          </n-notification-provider>
-          <CommandPalette :actions="paletteActions" />
-        </div>
-      </div>
-    </n-message-provider>
-  </n-config-provider>
+  <CompanionView v-if="isCompanion" />
+  <MainApp v-else />
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted } from 'vue'
-import { useRouter } from 'vue-router'
-import { dateZhCN, zhCN } from 'naive-ui'
-import { Application } from './api'
-import { useNaiveTheme } from './theme/naive'
-import { useTheme } from './composables/useTheme'
-import { toggleSidebar } from './composables/useSidebarVisibility'
-import { useSidebarSections } from './composables/useSidebarSections'
-import { settingsEntries, useSettingsDialog } from './composables/useSettingsDialog'
-import { useCommandPalette, type PaletteAction } from './composables/useCommandPalette'
-import { useConversationStore } from './stores/conversation'
-import { useConfigStore } from './stores/config'
-import { useFullAccessStore } from './stores/fullAccess'
-import { useProjectStore } from './stores/project'
-import SettingsDialog from './components/SettingsDialog.vue'
-import ApprovalModal from './components/ApprovalModal.vue'
-import TaskNotifications from './components/TaskNotifications.vue'
-import CommandPalette from './components/CommandPalette.vue'
-import WindowChrome from './components/WindowChrome.vue'
+import { computed, defineAsyncComponent, watch } from 'vue'
+import { useRoute } from 'vue-router'
 
-// data-theme 由 useTheme 模块级 watch(immediate) 在导入时同步应用；
-// naive 主题随主题模式切换重新求值（themeOverrides 显式依赖 mode）
-const { theme, themeOverrides } = useNaiveTheme()
-const router = useRouter()
-const { toggle: toggleTheme } = useTheme()
-const { expandProjects, expandDialogues } = useSidebarSections()
-const { open: openSettings } = useSettingsDialog()
-const palette = useCommandPalette()
-const convStore = useConversationStore()
-const configStore = useConfigStore()
-const fullAccessStore = useFullAccessStore()
-const projectStore = useProjectStore()
+const route = useRoute()
+const MainApp = defineAsyncComponent(() => import('./MainApp.vue'))
+const CompanionView = defineAsyncComponent(() => import('./views/CompanionView.vue'))
+const isCompanion = computed(() => route.name === 'companion')
 
-const openChat = () => router.push({ name: 'chat' })
-const openTasks = () => router.push({ name: 'tasks' })
-
-async function createConversation(): Promise<void> {
-  if (!configStore.hasProvider()) return
-  const conversation = await convStore.createConversation(configStore.defaultModelRef)
-  if (!conversation) return
-  // 全局新建跟随当前激活对话所属项目，建在项目里时展开对应项目分组。
-  if (conversation.projectId) {
-    projectStore.expanded.add(conversation.projectId)
-    expandProjects()
-  } else {
-    expandDialogues()
-  }
-  await openChat()
-}
-
-async function addProject(): Promise<void> {
-  const project = await projectStore.chooseAndOpen()
-  if (project) {
-    projectStore.expanded.add(project.id)
-    expandProjects()
-  }
-}
-
-const windowMenuActions = {
-  'new-conversation': createConversation,
-  'add-project': addProject,
-  search: palette.open,
-  chat: openChat,
-  tasks: openTasks,
-  settings: () => openSettings('general'),
-  'pending-approvals': convStore.showDeferredApproval,
-  quit: () => Application.Quit(),
-}
-
-// 命令面板动作：会话搜索由 CommandPalette 直接查询服务端，命令动作保持本地装配。
-const settingsActions = settingsEntries.map<PaletteAction>(item => ({
-  id: `cmd:settings:${item.key}`,
-  label: `设置：${item.label}`,
-  hint: item.group,
-  keywords: item.keywords,
-  group: '命令',
-  icon: item.icon,
-  run: () => openSettings(item.key),
-}))
-
-const paletteActions = computed<PaletteAction[]>(() => [
-  {
-    id: 'cmd:new-conv',
-    label: '新建对话',
-    hint: 'Ctrl+N',
-    group: '命令',
-    icon: 'plus',
-    run: createConversation,
-  },
-  {
-    id: 'cmd:add-project',
-    label: '添加项目',
-    group: '命令',
-    icon: 'folder',
-    run: addProject,
-  },
-  ...settingsActions,
-  {
-    id: 'cmd:tasks',
-    label: '打开自动化',
-    group: '命令',
-    icon: 'target',
-    run: openTasks,
-  },
-  {
-    id: 'cmd:theme',
-    label: '切换主题（浅色/暗色）',
-    group: '命令',
-    icon: 'sun',
-    run: () => toggleTheme(),
-  },
-])
-
-// 全局快捷键：Ctrl/Cmd+K 唤起命令面板，Ctrl/Cmd+B 切换侧栏。
-// 该监听由页面自行处理；输入框内同样生效，避免被编辑器或浏览器加速键截获。
-function onKeydown(e: KeyboardEvent) {
-  if ((e.ctrlKey || e.metaKey) && (e.key === 'k' || e.key === 'K')) {
-    e.preventDefault()
-    palette.toggle()
-  } else if ((e.ctrlKey || e.metaKey) && (e.key === 'b' || e.key === 'B')) {
-    e.preventDefault()
-    toggleSidebar()
-  }
-}
-onMounted(() => {
-  convStore.startListening()
-  void fullAccessStore.initialize()
-  window.addEventListener('keydown', onKeydown)
-})
-onUnmounted(() => {
-  convStore.stopListening()
-  window.removeEventListener('keydown', onKeydown)
-})
+watch(() => route.name, name => {
+  document.documentElement.dataset.window = name === 'companion' ? 'companion' : 'main'
+}, { immediate: true })
 </script>
-
-<style scoped>
-.app-root { height: 100%; display: flex; flex-direction: column; }
-.app-content { flex: 1; min-height: 0; }
-</style>

@@ -91,13 +91,14 @@ type App struct {
 	services []application.Service
 
 	// 后台服务：New 只构造不启动，Start 统一在 Run 内调用（headless 不启动）。
-	mcpManager     *mcp.Manager
-	scheduler      *task.Scheduler
-	imManager      *remote.Manager
-	recorder       *trajectory.Recorder
-	chatService    *services.ChatService
-	projectService *services.ProjectService
-	hostProbe      *hostprobe.Probe
+	mcpManager       *mcp.Manager
+	scheduler        *task.Scheduler
+	imManager        *remote.Manager
+	recorder         *trajectory.Recorder
+	chatService      *services.ChatService
+	companionService *services.CompanionService
+	projectService   *services.ProjectService
+	hostProbe        *hostprobe.Probe
 
 	lifecycle       *lifecycle.Manager
 	shutdownOnce    sync.Once
@@ -581,6 +582,11 @@ func New(opts Options) (_ *App, initErr error) {
 		return msgRepo.SetAttachmentStorage(attachmentStore, config.LocalRoot)
 	}
 	configService.OnChanged = chatService.RecheckFullAccessSessions
+	companionService := services.NewCompanionService(configService, a.lifecycle)
+	companionService.ConfigureCompanionChat(chatService, func() (string, error) {
+		return a.FirstModelRef(context.Background())
+	})
+	a.companionService = companionService
 	skillService := services.NewSkillService(skillsReg, storage.NewSettingsRepo(db), a.lifecycle)
 	if err := skillService.ApplyPersistedState(); err != nil {
 		logger.Warn("skills.restore_failed", zap.String("error_type", fmt.Sprintf("%T", err)))
@@ -630,6 +636,7 @@ func New(opts Options) (_ *App, initErr error) {
 		application.NewService(artifactService),
 		application.NewService(runResultService),
 		application.NewService(compareService),
+		application.NewService(companionService),
 		application.NewService(&services.PingService{}),
 	}
 	logger.Info("app.started")
@@ -747,7 +754,8 @@ func (a *App) RunWithContext(ctx context.Context) (err error) {
 	}
 	app := application.New(a.desktopApplicationOptions())
 
-	// 事件桥：chat:event → 前端（断言 events.StreamEvent 后 Emit）
+	// 事件桥：chat:event → 前端（断言 events.StreamEvent 后 Emit）；
+	// companion:open-main 只承载主窗口定位指令，仍统一经 eventbus，不新增 StreamEvent 类型。
 	eventsCh, unsub := a.bus.Subscribe("chat:event")
 	bridgeDone := make(chan struct{})
 	go func() {
@@ -757,12 +765,65 @@ func (a *App) RunWithContext(ctx context.Context) (err error) {
 			if !ok {
 				continue
 			}
+			a.companionService.ObserveStreamEvent(ev)
 			app.Event.Emit("chat:event", ev)
+		}
+	}()
+	companionCh, unsubCompanion := a.bus.Subscribe("companion:open-main")
+	companionBridgeDone := make(chan struct{})
+	go func() {
+		defer close(companionBridgeDone)
+		for payload := range companionCh {
+			conversationID, ok := payload.(string)
+			if !ok || conversationID == "" {
+				continue
+			}
+			app.Event.Emit("companion:open-main", conversationID)
+		}
+	}()
+	companionSettingsCh, unsubCompanionSettings := a.bus.Subscribe("companion:open-settings")
+	companionSettingsBridgeDone := make(chan struct{})
+	go func() {
+		defer close(companionSettingsBridgeDone)
+		for payload := range companionSettingsCh {
+			app.Event.Emit("companion:open-settings", payload)
+		}
+	}()
+	companionConversationCh, unsubCompanionConversation := a.bus.Subscribe("companion:conversation-changed")
+	companionConversationBridgeDone := make(chan struct{})
+	go func() {
+		defer close(companionConversationBridgeDone)
+		for payload := range companionConversationCh {
+			conversationID, ok := payload.(string)
+			if !ok || conversationID == "" {
+				continue
+			}
+			app.Event.Emit("companion:conversation-changed", conversationID)
+		}
+	}()
+	companionDesktopCh, unsubCompanionDesktop := a.bus.Subscribe("companion:desktop-observation-changed")
+	companionDesktopBridgeDone := make(chan struct{})
+	go func() {
+		defer close(companionDesktopBridgeDone)
+		for payload := range companionDesktopCh {
+			state, ok := payload.(services.CompanionDesktopObservationDTO)
+			if !ok {
+				continue
+			}
+			app.Event.Emit("companion:desktop-observation-changed", state)
 		}
 	}()
 	a.stopEventBridge = func() {
 		unsub()
+		unsubCompanion()
+		unsubCompanionSettings()
+		unsubCompanionConversation()
+		unsubCompanionDesktop()
 		<-bridgeDone
+		<-companionBridgeDone
+		<-companionSettingsBridgeDone
+		<-companionConversationBridgeDone
+		<-companionDesktopBridgeDone
 	}
 
 	signalDone := make(chan struct{})
@@ -820,7 +881,13 @@ func (a *App) RunWithContext(ctx context.Context) (err error) {
 	// 启动时记录一次不可用根因；失败结果不会被缓存，前端仍可在打开菜单时重试。
 	_ = a.chatService.GetFullAccessAvailability()
 
-	attachSystemTray(app, window)
+	var trayController *windowTrayController
+	companion := newCompanionWindowController(app, a.bus, a.companionService, a.logs.logger.Named("app"), func() {
+		if trayController != nil {
+			trayController.showWindow()
+		}
+	})
+	trayController = attachSystemTray(app, window, companion.Toggle)
 	return app.Run()
 }
 

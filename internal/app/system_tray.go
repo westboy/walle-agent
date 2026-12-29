@@ -78,7 +78,7 @@ func (c *windowTrayController) prepareShutdown() {
 }
 
 // attachSystemTray 在应用层集中创建托盘、菜单和窗口钩子；Wails 负责在应用退出时销毁原生托盘。
-func attachSystemTray(app *application.App, window *application.WebviewWindow) {
+func attachSystemTray(app *application.App, window *application.WebviewWindow, toggleCompanion func()) *windowTrayController {
 	controller := newWindowTrayController(window, app.Quit)
 	tray := app.SystemTray.New()
 
@@ -86,6 +86,11 @@ func attachSystemTray(app *application.App, window *application.WebviewWindow) {
 	menu.Add("打开 walle").OnClick(func(*application.Context) {
 		controller.showWindow()
 	})
+	if toggleCompanion != nil {
+		menu.Add("显示/隐藏小瓦").OnClick(func(*application.Context) {
+			toggleCompanion()
+		})
+	}
 	menu.AddSeparator()
 	menu.Add("退出 walle").OnClick(func(*application.Context) {
 		controller.requestQuit()
@@ -99,6 +104,7 @@ func attachSystemTray(app *application.App, window *application.WebviewWindow) {
 		tray.OpenMenu()
 	})
 	app.OnShutdown(controller.prepareShutdown)
+	return controller
 }
 
 // configureSystemTrayIcon 在 macOS 使用模板图标跟随菜单栏明暗外观，其他平台保留品牌色图标。

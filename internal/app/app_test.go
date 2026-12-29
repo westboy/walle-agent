@@ -78,9 +78,19 @@ func TestNewAssemblesDependencies(t *testing.T) {
 	if out, err := projectMap.Tool.InvokableRun(context.Background(), `{}`); err != nil || !strings.Contains(out, "项目上下文增强已关闭") {
 		t.Fatalf("project_map control gate = %q, %v", out, err)
 	}
-	services := a.WailsServices()
-	if len(services) < 12 {
-		t.Fatalf("wails services incomplete: %d", len(services))
+	wailsServices := a.WailsServices()
+	if len(wailsServices) < 12 {
+		t.Fatalf("wails services incomplete: %d", len(wailsServices))
+	}
+	var companion *services.CompanionService
+	for _, service := range wailsServices {
+		if candidate, ok := service.Instance().(*services.CompanionService); ok {
+			companion = candidate
+			break
+		}
+	}
+	if companion == nil {
+		t.Fatal("companion service not registered")
 	}
 
 	// 无 Provider 时 FirstModelRef 返回引导错误（不 panic）

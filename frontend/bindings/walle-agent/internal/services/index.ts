@@ -3,6 +3,7 @@
 
 import * as ArtifactService from "./artifactservice.js";
 import * as ChatService from "./chatservice.js";
+import * as CompanionService from "./companionservice.js";
 import * as CompareService from "./compareservice.js";
 import * as ConfigService from "./configservice.js";
 import * as FileService from "./fileservice.js";
@@ -23,6 +24,7 @@ import * as UsageService from "./usageservice.js";
 export {
     ArtifactService,
     ChatService,
+    CompanionService,
     CompareService,
     ConfigService,
     FileService,
@@ -51,6 +53,11 @@ export {
     AttachmentStorageDTO,
     AttachmentStorageInput,
     ChunkDTO,
+    CompanionDesktopObservationDTO,
+    CompanionPositionDTO,
+    CompanionSendResultDTO,
+    CompanionSettingsDTO,
+    CompanionSnapshotDTO,
     CompareSlot,
     CompareStartDTO,
     ContextEntryDTO,

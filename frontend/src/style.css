@@ -11,6 +11,14 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
+/* 透明伙伴窗口不能继承主窗口的页面底色，否则 WebView 会变成不透明矩形。 */
+html[data-window="companion"],
+html[data-window="companion"] body,
+html[data-window="companion"] #app {
+  background: transparent;
+  overflow: hidden;
+}
+
 ::selection { background: var(--w-color-selection-bg); color: var(--w-color-selection-text); }
 
 /* 细滚动条（桌面密度）：组件需要悬浮显示时在自己的作用域覆盖。 */
