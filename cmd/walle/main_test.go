@@ -18,6 +18,8 @@ func TestDispatchHelp(t *testing.T) {
 		{"-h"},
 		{"serve", "-h"},
 		{"run", "-h"},
+		{"maintenance", "-h"},
+		{"maintenance", "help"},
 		{"update", "-h"},
 	} {
 		if err := run(args); err != nil {

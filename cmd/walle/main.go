@@ -2,6 +2,7 @@
 //
 //	walle [serve]                      启动 GUI（默认；资源取 resources/frontend，开发环境回退 frontend/dist）
 //	walle run --prompt "…" [选项]       Headless 单次执行，流式输出后退出
+//	walle maintenance <子命令>          显式诊断数据维护（默认 dry-run）
 //	walle update                        检查更新（占位）
 //	walle --help                        显示帮助
 //
@@ -26,6 +27,7 @@ const usage = `walle - 本地优先的个人智能体
 用法：
   walle [serve]              启动 GUI（默认子命令）
   walle run --prompt "..."   Headless 单次执行并退出
+  walle maintenance <子命令> 显式诊断数据维护（默认 dry-run）
   walle update               检查更新（占位）
   walle --help               显示本帮助
 
@@ -63,6 +65,8 @@ func runWithContext(ctx context.Context, args []string) error {
 		return cmdServeWithContext(ctx, args)
 	case "run":
 		return cmdRunWithContext(ctx, args)
+	case "maintenance":
+		return cmdMaintenanceWithContext(ctx, args)
 	case "update":
 		return cmdUpdate(args)
 	default:
