@@ -25,6 +25,7 @@ vi.mock('@/api', () => ({
     ListConversationPage: vi.fn(),
     IsGenerating: vi.fn(),
     CreateConversation: vi.fn(),
+    DeleteConversation: vi.fn(),
   },
   CompareService: {
     StartComparison: vi.fn(),
@@ -795,5 +796,59 @@ describe('新建对话作用域', () => {
 
     expect(ProjectService.CreateProjectConversation).toHaveBeenCalledWith('p2', 'p::m', 'standard')
     expect(conversation?.id).toBe('p2-new')
+  })
+})
+
+describe('composer reasoning effort choices', () => {
+  let pinia: Pinia
+
+  beforeEach(() => {
+    pinia = createPinia()
+    setActivePinia(pinia)
+  })
+
+  afterEach(() => {
+    disposePinia(pinia)
+  })
+
+  it('按会话与模型保留推理等级，并支持恢复模型默认', () => {
+    const store = useConversationStore()
+
+    store.setReasoningEffort('c1', 'p::m', 'high')
+
+    expect(store.reasoningEffortFor('c1', 'p::m')).toBe('high')
+    expect(store.reasoningEffortFor('c1', 'p::other')).toBe('')
+    expect(store.reasoningEffortFor('c2', 'p::m')).toBe('')
+
+    store.setReasoningEffort('c1', 'p::m', '')
+    expect(store.reasoningEffortFor('c1', 'p::m')).toBe('')
+  })
+
+  it('切换会话或模型后重新读取对应选择，不串用其他组合', () => {
+    const store = useConversationStore()
+    store.setReasoningEffort('c1', 'p::m', 'high')
+    store.setReasoningEffort('c1', 'p::other', 'low')
+    store.setReasoningEffort('c2', 'p::m', 'medium')
+
+    store.activeId = 'c1'
+    expect(store.reasoningEffortFor(store.activeId, 'p::m')).toBe('high')
+    expect(store.reasoningEffortFor(store.activeId, 'p::other')).toBe('low')
+
+    store.activeId = 'c2'
+    expect(store.reasoningEffortFor(store.activeId, 'p::m')).toBe('medium')
+    expect(store.reasoningEffortFor(store.activeId, 'p::other')).toBe('')
+  })
+
+  it('删除会话时清理其推理等级，不影响其他会话', async () => {
+    vi.mocked(ChatService.DeleteConversation).mockResolvedValue(undefined)
+    const store = useConversationStore()
+    store.activeId = 'c2'
+    store.setReasoningEffort('c1', 'p::m', 'high')
+    store.setReasoningEffort('c2', 'p::m', 'medium')
+
+    await store.deleteConversation('c1')
+
+    expect(store.reasoningEffortFor('c1', 'p::m')).toBe('')
+    expect(store.reasoningEffortFor('c2', 'p::m')).toBe('medium')
   })
 })

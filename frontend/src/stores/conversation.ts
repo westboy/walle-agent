@@ -146,6 +146,11 @@ const contextCompressionTimeoutMs = 65_000
 const maxCachedConversationDetails = MEMORY_BUDGETS.conversationDetails.maxEntries
 const maxRunMetricsPerConversation = 10
 const maxTerminalMessages = 256
+
+function reasoningEffortChoiceKey(conversationId: string, modelRef: string): string {
+  return `${conversationId}\u0000${modelRef}`
+}
+
 const terminalGuardedEventTypes = new Set([
   'delta', 'thinking', 'tool_call', 'tool_result',
   'model_retry', 'context_compression_status', 'conversation_progress_changed',
@@ -171,6 +176,8 @@ export const useConversationStore = defineStore('conversation', () => {
   })
   const approvalChoices = ref<Record<string, string>>({})
   const activeApprovalMode = computed(() => activeId.value ? approvalChoices.value[activeId.value] ?? '' : '')
+  // 输入框会随空态/会话态重挂载，推理等级由会话级状态按会话与模型保留。
+  const reasoningEffortChoices = ref<Record<string, string>>({})
   const hiddenConversationIds = ref(new Set<string>())
   const visibleConversations = computed(() => orderedVisibleConversations(
     conversations.value.filter((entry) => !hiddenConversationIds.value.has(entry.id)),
@@ -1152,6 +1159,7 @@ export const useConversationStore = defineStore('conversation', () => {
     if (force) {
       runReconciler.cancel(conversationId)
       delete approvalChoices.value[conversationId]
+      clearReasoningEffortChoices(conversationId)
       pendingApprovals.value = pendingApprovals.value.filter(approval => approval.conversationId !== conversationId)
     }
     if (!preserveRunMetrics) {
@@ -1244,6 +1252,25 @@ export const useConversationStore = defineStore('conversation', () => {
     if (!id) return
     if (mode === '') delete approvalChoices.value[id]
     else if (mode === 'strict' || mode === 'balanced' || mode === 'auto') approvalChoices.value[id] = mode
+  }
+
+  function reasoningEffortFor(conversationId: string | null, modelRef: string): string {
+    if (!conversationId || !modelRef) return ''
+    return reasoningEffortChoices.value[reasoningEffortChoiceKey(conversationId, modelRef)] ?? ''
+  }
+
+  function setReasoningEffort(conversationId: string | null, modelRef: string, effort: string): void {
+    if (!conversationId || !modelRef) return
+    const key = reasoningEffortChoiceKey(conversationId, modelRef)
+    if (effort) reasoningEffortChoices.value[key] = effort
+    else delete reasoningEffortChoices.value[key]
+  }
+
+  function clearReasoningEffortChoices(conversationId: string): void {
+    const prefix = `${conversationId}\u0000`
+    for (const key of Object.keys(reasoningEffortChoices.value)) {
+      if (key.startsWith(prefix)) delete reasoningEffortChoices.value[key]
+    }
   }
 
   // 能力预设切换由服务层校验可选性与执行状态，成功后同步当前会话缓存。
@@ -1728,6 +1755,7 @@ export const useConversationStore = defineStore('conversation', () => {
       messages: messageCount,
       messageBytes,
       details: Object.keys(conversationDetails.value).length,
+      reasoningEffortChoices: Object.keys(reasoningEffortChoices.value).length,
       toolCalls: Object.values(toolCalls.value).reduce((total, rows) => total + rows.length, 0),
       thinking: Object.values(thinking.value).reduce((total, state) => total + state.buffer.length, 0),
       subagents: Object.values(subagents.value).reduce((total, rows) => total + rows.length, 0),
@@ -1753,7 +1781,7 @@ export const useConversationStore = defineStore('conversation', () => {
     busy, foreground, foregroundRunId, fullAccessConfirming, workItemsChanged, isConversationRunning, isProjectRunning,
     getRunMetrics,
     compareSlots, comparing,
-    activeApprovalMode, setApprovalMode, setConversationPreset, prepareFullAccess, confirmFullAccess, sendWithFullAccessSession,
+    activeApprovalMode, setApprovalMode, reasoningEffortFor, setReasoningEffort, setConversationPreset, prepareFullAccess, confirmFullAccess, sendWithFullAccessSession,
     continueTask,
     deferredApprovalId, currentApproval, deferApproval, showDeferredApproval, showRunApproval,
     loadConversations, loadConversationOptions, recheckWorkspace, createConversation, createProjectConversation, createDialogueConversation, upsertConversation, selectConversation, acknowledgeCompletion,

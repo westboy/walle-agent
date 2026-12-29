@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
   messageWarning: vi.fn(),
   prepareFullAccess: vi.fn(),
   confirmFullAccess: vi.fn(),
+  send: vi.fn(),
   fullAccess: { available: false, availability: { message: '完全访问暂不可用测试' } },
 }))
 
@@ -33,7 +34,7 @@ vi.mock('@/api', () => ({
 vi.mock('@/stores/config', () => ({
   useConfigStore: () => ({
     defaultModelRef: 'p::m',
-    availableModels: () => [{ ref: 'p::m', label: '模型 M' }],
+    availableModels: () => [{ ref: 'p::m', label: '模型 M', reasoningEfforts: ['low', 'high'], reasoningEffort: 'low' }],
   }),
 }))
 vi.mock('@/stores/conversation', () => ({
@@ -59,7 +60,21 @@ vi.mock('@/stores/fullAccess', () => ({
 }))
 vi.mock('@/composables/useSettingsDialog', () => ({ useSettingsDialog: () => ({ open: vi.fn() }) }))
 vi.mock('./Icon.vue', () => ({ default: () => null }))
-vi.mock('./ModelPicker.vue', () => ({ default: () => null }))
+vi.mock('./ModelPicker.vue', async () => {
+  const { defineComponent, h } = await import('vue')
+  return {
+    default: defineComponent({
+      props: ['effort', 'allowEffort'],
+      emits: ['effort', 'select'],
+      setup(props, { emit }) {
+        return () => h('button', {
+          'data-effort': props.effort ?? '',
+          onClick: () => emit('effort', 'high'),
+        }, props.effort ? `推理等级：${props.effort}` : '推理等级：默认')
+      },
+    }),
+  }
+})
 vi.mock('./AttachmentCard.vue', () => ({ default: () => null }))
 vi.mock('./PlanStatusCard.vue', () => ({ default: () => null }))
 vi.mock('./ComposerMenu.vue', async () => {
@@ -100,6 +115,7 @@ let app: App | undefined
 let host: HTMLDivElement
 let pinia: Pinia
 const composerPlacement = ref('center')
+const composerReasoningEffort = ref('')
 
 async function flush(): Promise<void> {
   for (let i = 0; i < 4; i++) {
@@ -116,7 +132,10 @@ async function mountComposer(extra: Record<string, unknown> = {}): Promise<Retur
   app = createApp({
     render: () => h(Composer, {
       key: composerPlacement.value,
-      sending: false, stopping: false, canSend: true, conversationId: 'c', workspaceBound: true, ...extra,
+      sending: false, stopping: false, canSend: true, conversationId: 'c', workspaceBound: true,
+      reasoningEffort: composerReasoningEffort.value,
+      onUpdateEffort: (value: string) => { composerReasoningEffort.value = value },
+      ...extra,
     }),
   })
   app.use(pinia)
@@ -154,6 +173,8 @@ function pasteLongText(value: string): void {
 describe('任务续作与完全访问发送', () => {
   beforeEach(() => {
     composerPlacement.value = 'center'
+    composerReasoningEffort.value = ''
+    mocks.send.mockReset()
     mocks.continueTask.mockReset().mockResolvedValue({ ok: true })
     mocks.messageWarning.mockReset()
     mocks.prepareFullAccess.mockReset()
@@ -421,5 +442,28 @@ describe('任务续作与完全访问发送', () => {
     expect(openOverview).not.toHaveBeenCalled()
     expect(tasks.overviewRequest).toBeNull()
     expect(host.textContent).toContain('补充执行被拒绝：基线冲突')
+  })
+
+  it('推理等级在输入框重挂载后保留并用于发送', async () => {
+    await mountComposer({ onSend: mocks.send })
+    const effortButton = host.querySelector<HTMLButtonElement>('[data-effort]')!
+    effortButton.click()
+    await flush()
+    expect(composerReasoningEffort.value).toBe('high')
+
+    composerPlacement.value = 'docked'
+    await flush()
+    const remountedEffortButton = host.querySelector<HTMLButtonElement>('[data-effort]')!
+    expect(remountedEffortButton).not.toBe(effortButton)
+    expect(remountedEffortButton.dataset.effort).toBe('high')
+
+    const textarea = host.querySelector('textarea')!
+    textarea.value = '测试思考强度'
+    textarea.dispatchEvent(new Event('input', { bubbles: true }))
+    await flush()
+    host.querySelector<HTMLButtonElement>('.composer-foot .send-btn')!.click()
+    await flush()
+
+    expect(mocks.send).toHaveBeenCalledExactlyOnceWith('测试思考强度', 'p::m', 'standard', 'high', '', [])
   })
 })

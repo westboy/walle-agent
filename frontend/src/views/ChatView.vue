@@ -79,6 +79,7 @@
           :can-send="!!activeId"
           :conversation-id="activeId"
           :active-model-ref="selectedModelRef"
+          :reasoning-effort="selectedReasoningEffort"
           :active-preset-id="activePresetId"
           :approval-mode="convStore.activeApprovalMode"
           :goal-starting="goalActing"
@@ -91,6 +92,7 @@
           @task-action="onTaskAction"
           @update-approval="convStore.setApprovalMode"
           @update-model="rememberComposerModel"
+          @update-effort="rememberComposerReasoningEffort"
           @compare="onCompareSend"
           @plan="onPlan"
           @goal="onGoal"
@@ -181,6 +183,7 @@
             :can-send="!!activeId"
             :conversation-id="activeId"
             :active-model-ref="selectedModelRef"
+            :reasoning-effort="selectedReasoningEffort"
             :active-preset-id="activePresetId"
             :approval-mode="convStore.activeApprovalMode"
             :goal-running="hasRunningGoal"
@@ -195,6 +198,7 @@
             @task-action="onTaskAction"
             @update-approval="convStore.setApprovalMode"
             @update-model="rememberComposerModel"
+            @update-effort="rememberComposerReasoningEffort"
             @compare="onCompareSend"
             @plan="onPlan"
             @goal="onGoal"
@@ -492,6 +496,9 @@ const activeModelRef = computed(() => convStore.activeConversation?.modelRef ?? 
 const selectedModelRef = computed(() =>
   composerModels.value[activeId.value ?? ''] || activeModelRef.value || configStore.defaultModelRef,
 )
+const selectedReasoningEffort = computed(() =>
+  convStore.reasoningEffortFor(activeId.value, selectedModelRef.value),
+)
 const observedRun = computed(() => {
   const run = observability.run
   if (comparing.value || !run || (hasActiveExecution.value && !liveRunId.value && !run.running)) return undefined
@@ -522,6 +529,10 @@ const footerMetrics = computed(() => {
 
 function rememberComposerModel(conversationId: string | null, modelRef: string): void {
   if (conversationId && conversationId === activeId.value) composerModels.value[conversationId] = modelRef
+}
+
+function rememberComposerReasoningEffort(reasoningEffort: string): void {
+  convStore.setReasoningEffort(activeId.value, selectedModelRef.value, reasoningEffort)
 }
 
 watch([activeId, liveRunId, selectedModelRef], ([id, runId, modelRef]) => {

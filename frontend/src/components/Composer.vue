@@ -171,7 +171,7 @@
             :allow-effort="ordinary"
             :disabled="sending || planLocked || goalStarting"
             @select="modelRef = $event"
-            @effort="reasoningEffort = $event"
+            @effort="emit('update-effort', $event)"
           />
           <n-select
             v-else
@@ -251,6 +251,7 @@ const props = defineProps<{
   canSend: boolean
   conversationId: string | null
   activeModelRef?: string
+  reasoningEffort?: string
   activePresetId?: string
   approvalMode?: string
   goalRunning?: boolean
@@ -270,6 +271,7 @@ const emit = defineEmits<{
   (e: 'goal', content: string, modelRef: string, presetId: string, approvalMode: string, requestId: string): void
   (e: 'refine', target: { planId: string; version: number }, content: string, modelRef: string, presetId: string, approvalMode: string): void
   (e: 'update-approval', approvalMode: string): void
+  (e: 'update-effort', reasoningEffort: string): void
   (e: 'update-model', conversationId: string | null, modelRef: string): void
   (e: 'task-action', action: TaskAction, task: ConversationTaskDTO): void
   (e: 'choose-workspace', source?: 'full-access'): void
@@ -321,7 +323,6 @@ let fullAccessSessionRequest = { intent: '', id: '' }
 let mounted = true
 // 从 props 初始化：组件随空态/会话态切换会重挂载，watch 不会在挂载时补同步
 const modelRef = ref(props.activeModelRef || configStore.defaultModelRef)
-const reasoningEffort = ref('')
 
 const presetId = computed(() => props.activePresetId || 'standard')
 const { selectablePresets, find: findPreset, load: loadPresets } = usePresetCatalog()
@@ -481,7 +482,7 @@ const selectedModel = computed(() =>
 )
 
 const effectiveReasoningEffort = computed(() => {
-  const override = reasoningEffort.value
+  const override = props.reasoningEffort ?? ''
   if (override && selectedModel.value?.reasoningEfforts?.includes(override)) return override
   return selectedModel.value?.reasoningEffort ?? ''
 })
@@ -497,9 +498,6 @@ onBeforeUnmount(() => {
   gitContext.stopListening()
 })
 
-watch([modelRef, () => props.conversationId], () => {
-  reasoningEffort.value = ''
-})
 watch([() => props.conversationId, modelRef], ([conversationId, selected]) => {
   emit('update-model', conversationId, selected)
 }, { immediate: true, flush: 'post' })
