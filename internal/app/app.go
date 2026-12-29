@@ -103,6 +103,7 @@ type App struct {
 	hostProbe           *hostprobe.Probe
 
 	lifecycle       *lifecycle.Manager
+	startupStarted  time.Time
 	shutdownOnce    sync.Once
 	shutdownDone    chan struct{}
 	shutdownErr     error
@@ -150,10 +151,12 @@ func recoverInterrupted(ctx context.Context, db *storage.DB, logger *zap.Logger)
 
 // New 装配应用（不启动 GUI、不连后台服务）。任何装配失败返回 error，不 panic。
 func New(opts Options) (_ *App, initErr error) {
+	startupStarted := time.Now()
 	a := &App{
-		assets:       opts.Assets,
-		lifecycle:    lifecycle.New(),
-		shutdownDone: make(chan struct{}),
+		assets:         opts.Assets,
+		lifecycle:      lifecycle.New(),
+		startupStarted: startupStarted,
+		shutdownDone:   make(chan struct{}),
 	}
 
 	if _, err := agent.LoadBuiltinPresets(); err != nil {
@@ -169,9 +172,12 @@ func New(opts Options) (_ *App, initErr error) {
 	a.dataDir = db.DataDir()
 	a.logs = newAppLogs(a.dataDir, os.Stderr)
 	logger := a.logs.logger.Named("app")
+	logger.Info("startup.begin")
 	if n := db.AppliedMigrations(); n > 0 {
 		logger.Info("storage.migrated", zap.Int("count", n))
 	}
+	a.startupStage("data_lock_ready")
+	a.startupStage("storage_ready")
 	defer func() {
 		if initErr != nil {
 			logger.Error("app.start_failed", zap.String("error_type", fmt.Sprintf("%T", initErr)))
@@ -207,6 +213,7 @@ func New(opts Options) (_ *App, initErr error) {
 	if err := recoverInterrupted(context.Background(), db, logger); err != nil {
 		return nil, err
 	}
+	a.startupStage("recovery_ready")
 
 	// 3. 事件总线
 	bus := eventbus.New(512)
@@ -540,6 +547,7 @@ func New(opts Options) (_ *App, initErr error) {
 	usageService := services.NewUsageService(usageRepo, priceRepo, a.lifecycle)
 
 	logger.Debug("tools.registered", zap.Int("count", len(toolReg.Names())))
+	a.startupStage("tools_ready", zap.Int("tool_count", len(toolReg.Names())))
 
 	// 21. 核心服务
 	mcpService := services.NewMCPService(a.mcpManager, mcpRepo, a.lifecycle)
@@ -621,14 +629,6 @@ func New(opts Options) (_ *App, initErr error) {
 	}
 
 	trajRepo := storage.NewTrajectoryRepo(db)
-	purgeCtx, purgeCancel := context.WithTimeout(context.Background(), 5*time.Second)
-	purged, purgeErr := trajRepo.PurgeOlderThan(purgeCtx, trajectory.RetentionDays)
-	purgeCancel()
-	if purgeErr != nil {
-		logger.Warn("trajectory.purge_failed", zap.String("error_type", fmt.Sprintf("%T", purgeErr)))
-	} else if purged > 0 {
-		logger.Info("trajectory.purged", zap.Int64("count", purged), zap.Int("retention_days", trajectory.RetentionDays))
-	}
 	a.recorder = trajectory.NewRecorder(trajRepo, a.logs.logger.Named("trajectory"))
 	trajectoryService := services.NewTrajectoryService(trajRepo, a.logs.level, filepath.Join(a.dataDir, logDirectory), a.lifecycle)
 
@@ -655,7 +655,7 @@ func New(opts Options) (_ *App, initErr error) {
 		application.NewService(companionService),
 		application.NewService(&services.PingService{}),
 	}
-	logger.Info("app.started")
+	logger.Info("startup.core_ready", zap.Int64("elapsed_ms", time.Since(startupStarted).Milliseconds()), zap.Int("tool_count", len(toolReg.Names())))
 	return a, nil
 }
 
@@ -748,9 +748,6 @@ func (a *App) RunWithContext(ctx context.Context) (err error) {
 	}()
 
 	a.startHostProbe(a.workspace)
-	if err = a.startOperation(runCtx, a.mcpManager.Start); err != nil {
-		return fmt.Errorf("start mcp manager: %w", err)
-	}
 	if err = a.startOperation(runCtx, a.scheduler.Start); err != nil {
 		return fmt.Errorf("start scheduler: %w", err)
 	}
@@ -905,6 +902,15 @@ func (a *App) RunWithContext(ctx context.Context) (err error) {
 		}
 	})
 	trayController = attachSystemTray(app, window, companion.Toggle)
+	a.startupStage("window_created")
+	var backgroundStartOnce sync.Once
+	app.Event.OnApplicationEvent(wailsEvents.Common.ApplicationStarted, func(*application.ApplicationEvent) {
+		backgroundStartOnce.Do(func() {
+			if err := a.startBackgroundServices(runCtx); err != nil {
+				a.startupStage("background_skipped", zap.String("error_type", fmt.Sprintf("%T", err)))
+			}
+		})
+	})
 	return app.Run()
 }
 
@@ -946,6 +952,121 @@ func (a *App) startOperation(ctx context.Context, start func(context.Context) er
 	return err
 }
 
+// startupStage 记录相对本次装配起点的阶段耗时，不把核心初始化完成误报为前端可交互。
+func (a *App) startupStage(event string, fields ...zap.Field) {
+	if a == nil || a.logs == nil || a.startupStarted.IsZero() {
+		return
+	}
+	fields = append(fields, zap.Int64("elapsed_ms", time.Since(a.startupStarted).Milliseconds()))
+	a.logs.logger.Named("app").Debug("startup."+event, fields...)
+}
+
+// startBackgroundOperation 先登记生命周期 Operation 再异步派发，确保停机能够取消并等待真实收尾。
+func (a *App) startBackgroundOperation(ctx context.Context, component string, start func(context.Context) error) error {
+	if start == nil {
+		return errors.New("background start is required")
+	}
+	op, err := a.lifecycle.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	go func() {
+		defer op.Done()
+		if err := start(op.Context); err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, lifecycle.ErrStopping) {
+			logger := zap.NewNop()
+			if a.logs != nil {
+				logger = a.logs.logger.Named("app")
+			}
+			logger.Warn("app.background_failed",
+				zap.String("component", component),
+				zap.String("error_type", fmt.Sprintf("%T", err)),
+				zap.String("cause_kind", startupCauseKind(err)),
+				zap.String("error", storage.DiagnosticErrorText(err)),
+				zap.Strings("error_chain", storage.DiagnosticErrorChain(err, 6)),
+			)
+		}
+	}()
+	return nil
+}
+
+// startBackgroundServices 在 Wails 应用启动事件后一次性派发不阻塞首屏的外部连接与维护任务。
+func (a *App) startBackgroundServices(ctx context.Context) error {
+	a.startupStage("background_begin")
+	if a.mcpManager != nil {
+		if err := a.startBackgroundOperation(ctx, "mcp", func(ctx context.Context) error {
+			started := time.Now()
+			err := a.mcpManager.Start(ctx)
+			fields := []zap.Field{zap.Int64("duration_ms", time.Since(started).Milliseconds())}
+			if err != nil {
+				fields = append(fields, zap.String("result", "failed"), zap.String("error_type", fmt.Sprintf("%T", err)))
+			} else {
+				fields = append(fields, zap.String("result", "succeeded"))
+			}
+			a.startupStage("mcp_finished", fields...)
+			return err
+		}); err != nil {
+			return err
+		}
+	}
+	return a.startTrajectoryMaintenance(ctx)
+}
+
+// startTrajectoryMaintenance 保留每次启动清理一次的策略，但不再让数据库维护阻塞窗口创建。
+func (a *App) startTrajectoryMaintenance(ctx context.Context) error {
+	if a.db == nil {
+		return nil
+	}
+	return a.startBackgroundOperation(ctx, "trajectory", func(ctx context.Context) error {
+		a.purgeTrajectory(ctx)
+		a.startupStage("trajectory_finished")
+		return nil
+	})
+}
+
+// purgeTrajectory 在独立预算内清理过期轨迹；失败只影响诊断数据，不改变业务状态。
+func (a *App) purgeTrajectory(ctx context.Context) {
+	if a.db == nil {
+		return
+	}
+	started := time.Now()
+	purgeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	purged, err := storage.NewTrajectoryRepo(a.db).PurgeOlderThan(purgeCtx, trajectory.RetentionDays)
+	fields := []zap.Field{
+		zap.Int64("duration_ms", time.Since(started).Milliseconds()),
+		zap.Int("retention_days", trajectory.RetentionDays),
+	}
+	logger := zap.NewNop()
+	if a.logs != nil {
+		logger = a.logs.logger.Named("trajectory")
+	}
+	if err != nil {
+		logger.Warn("trajectory.purge_failed", append(fields,
+			zap.String("error_type", fmt.Sprintf("%T", err)),
+			zap.String("cause_kind", startupCauseKind(err)),
+			zap.String("error", storage.DiagnosticErrorText(err)),
+			zap.Strings("error_chain", storage.DiagnosticErrorChain(err, 6)),
+		)...)
+		return
+	}
+	if purged > 0 {
+		logger.Info("trajectory.purged", append(fields, zap.Int64("count", purged))...)
+		return
+	}
+	logger.Debug("trajectory.purge_finished", fields...)
+}
+
+func startupCauseKind(err error) string {
+	switch {
+	case storage.DiagnosticErrorIs(err, context.DeadlineExceeded):
+		return "deadline_exceeded"
+	case storage.DiagnosticErrorIs(err, context.Canceled):
+		return "cancelled"
+	default:
+		return "unknown"
+	}
+}
+
 func (a *App) startHostProbe(workspace string) {
 	if a.hostProbe == nil {
 		return
@@ -981,6 +1102,8 @@ func (a *App) RunOnceWithWorkspace(ctx context.Context, prompt, modelRef, preset
 	}
 	defer op.Done()
 	ctx = op.Context
+	// Headless 没有窗口就绪事件，保留原有启动维护语义；GUI 走后台维护路径。
+	a.purgeTrajectory(ctx)
 	probeWorkspace := strings.TrimSpace(workspace)
 	if probeWorkspace == "" {
 		probeWorkspace = a.workspace
@@ -1108,6 +1231,10 @@ func (a *App) runShutdown(ctx context.Context) {
 			logger.Warn("app.shutdown_timeout", zap.String("component", "im"))
 			_ = a.imManager.StopContext(context.Background())
 		}
+	}
+	if a.mcpManager != nil {
+		// 先取消在途连接尝试，避免后台 Start 自身阻塞停机等待；已发布连接仍在 Wait 后统一关闭。
+		a.mcpManager.StopStarting()
 	}
 	if err := a.lifecycle.Wait(cleanupCtx); err != nil {
 		logger.Warn("app.shutdown_timeout", zap.String("component", "operation"))

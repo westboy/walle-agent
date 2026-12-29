@@ -143,9 +143,6 @@ func (s *MCPService) SaveServer(in MCPServerInput) (*MCPServerDTO, error) {
 	var connectErr error
 	if sv.Enabled {
 		if err := s.manager.Connect(ctx, sv); err != nil {
-			if statusErr := s.repo.UpdateStatus(ctx, sv.ID, "error", err.Error(), 0); statusErr != nil {
-				return nil, errors.Join(err, statusErr)
-			}
 			connectErr = err
 		}
 	}
@@ -192,7 +189,6 @@ func (s *MCPService) SetServerEnabled(id string, enabled bool) error {
 			return err
 		}
 		if err := s.manager.Connect(ctx, sv); err != nil {
-			s.repo.UpdateStatus(ctx, id, "error", err.Error(), 0)
 			return err
 		}
 		return nil

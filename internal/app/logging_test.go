@@ -402,7 +402,7 @@ func TestLoggingDoesNotBlockAppOrReopenAfterClose(t *testing.T) {
 			if bytes.Contains(b, []byte("test.")) || bytes.Contains(b, []byte(filepath.Base(dir))) {
 				t.Fatalf("unexpected output %s", b)
 			}
-			for _, key := range []string{"app.started", "app.stopping", "caller", "schema_version"} {
+			for _, key := range []string{"startup.core_ready", "app.stopping", "caller", "schema_version"} {
 				if !bytes.Contains(b, []byte(key)) {
 					t.Fatalf("missing %s", key)
 				}

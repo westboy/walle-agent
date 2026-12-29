@@ -21,7 +21,7 @@ type MCPServer struct {
 	URL       string
 	Headers   string // JSON 对象
 	Enabled   bool
-	Status    string // connected / disconnected / error
+	Status    string // connecting / connected / disconnected / error
 	LastError string
 	ToolCount int
 	CreatedAt time.Time

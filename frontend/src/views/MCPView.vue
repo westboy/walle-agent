@@ -215,6 +215,7 @@ onMounted(load)
 /* 状态点：颜色即语义，双主题下均取语义令牌 */
 .status-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
 .status-dot.connected { background: var(--w-color-success); }
+.status-dot.connecting { background: var(--w-color-primary); }
 .status-dot.disconnected { background: var(--w-color-text-3); }
 .status-dot.error { background: var(--w-color-danger); }
 

@@ -65,7 +65,8 @@ func (c textCore) Write(entry zapcore.Entry, fields []zapcore.Field) error {
 // 常见执行事件用短文案，文件和其他事件保留原始事件名以便检索。
 var consoleLabels = map[string]string{
 	"app.started": "应用启动", "app.stopping": "应用停止中",
-	"run.started": "开始执行", "run.finished": "执行完成", "run.cancelled": "执行已取消",
+	"startup.core_ready": "核心初始化完成",
+	"run.started":        "开始执行", "run.finished": "执行完成", "run.cancelled": "执行已取消",
 	"run.failed": "执行失败", "run.persistence_failed": "执行记录保存失败",
 	"model.attempt": "模型请求", "model.retry": "模型重试", "model.failover": "切换模型",
 	"tool.finished": "工具调用结束", "eino.component_error": "组件异常",
