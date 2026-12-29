@@ -389,3 +389,18 @@ func promptSection(text, start, end string) string {
 	}
 	return section
 }
+
+func TestProjectMapRemainsAvailableInFullAccess(t *testing.T) {
+	engine := NewEngine(EngineDeps{})
+	options := RunOptions{
+		Source: storage.RunSourceChat, Workspace: t.TempDir(), WorkspaceBound: true, WorkspaceMode: storage.WorkspaceBound,
+		fullAccess: &fullAccessExecution{},
+	}
+	if !engine.projectMapToolAllowed(context.Background(), options) {
+		t.Fatal("full access hid project_map from an otherwise eligible preset")
+	}
+	options.OmitLocalContext = true
+	if engine.projectMapToolAllowed(context.Background(), options) {
+		t.Fatal("OmitLocalContext must still hide project_map")
+	}
+}

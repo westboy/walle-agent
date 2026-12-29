@@ -171,3 +171,21 @@ func TestRunCommandLargeOutputIsBoundedAndMarked(t *testing.T) {
 		t.Fatalf("returned output is not bounded: %d bytes", len(out))
 	}
 }
+
+func TestDigestForToolsBindsHooksWithoutExposingCommands(t *testing.T) {
+	engine := &Engine{config: map[string][]HookConfig{
+		EventPreToolUse: {{Event: EventPreToolUse, Matcher: "file_write", Command: "secret-command --token value", TimeoutMs: 5000}},
+	}}
+	first := engine.DigestForTools([]string{"file_write"})
+	second := engine.DigestForTools([]string{"file_write"})
+	if first == "" || first != second || strings.Contains(first, "secret-command") {
+		t.Fatalf("hook digest is unstable or exposes command: %q", first)
+	}
+	engine.config[EventPreToolUse][0].Command = "different-command"
+	if changed := engine.DigestForTools([]string{"file_write"}); changed == first {
+		t.Fatal("hook command change did not change digest")
+	}
+	if unrelated := engine.DigestForTools([]string{"file_read"}); unrelated == first {
+		t.Fatal("unrelated tool inherited hook digest")
+	}
+}

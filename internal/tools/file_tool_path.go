@@ -97,56 +97,73 @@ func absolutePathOutsideWorkspace(ctx context.Context, fallback, path string) bo
 	return err != nil || !filepath.IsLocal(relative)
 }
 
-// OpenFileToolPath 解读现有工作区路径，或在已准入的完全访问调用中解读显式宿主路径。
+// OpenFileToolPath 按工具类别选择路径入口：六类宿主工具可进入宿主分支，
+// 其他工具即使处于完全访问 Run 也只能使用工作区与显式附加根。
 func OpenFileToolPath(ctx context.Context, toolName, fallback, path string) (*FileToolPath, error) {
+	if IsHostAccessToolName(toolName) {
+		return OpenHostFileToolPath(ctx, toolName, fallback, path)
+	}
+	return OpenWorkspaceFileToolPath(ctx, fallback, path)
+}
+
+// OpenWorkspaceFileToolPath 解析主工作区和显式只读附加根，不要求宿主 grant。
+func OpenWorkspaceFileToolPath(ctx context.Context, fallback, path string) (*FileToolPath, error) {
+	if !filepath.IsAbs(path) && !filepath.IsLocal(path) {
+		return nil, rejectedToolPath(errors.New("项目外目标需要显式绝对路径"))
+	}
+	root, rel, primaryErr := OpenWorkspacePath(ctx, fallback, path)
+	if primaryErr == nil {
+		if primary, ok := WorkspaceFrom(ctx, fallback); ok {
+			if err := verifyOpenedWorkspaceRoot(root, primary); err != nil {
+				_ = root.Close()
+				return nil, fmt.Errorf("%w: %w", ErrWorkspaceIdentity, err)
+			}
+		}
+		return &FileToolPath{Root: root, Relative: rel, close: closeFileToolHandle(ctx, root, false)}, nil
+	}
+	rc, _ := RunContextFrom(ctx)
+	if filepath.IsAbs(path) && rc != nil && rc.AdditionalRoots != nil {
+		resolved, relative, resolveErr := rc.AdditionalRoots.ResolveAbsolutePath(ctx, rc.ConversationID, path)
+		if resolveErr != nil {
+			switch {
+			case errors.Is(resolveErr, workspacepkg.ErrWorkspaceRootNotFound):
+				return nil, rejectedToolPath(resolveErr)
+			case errors.Is(resolveErr, workspacepkg.ErrWorkspaceRootRevoked), errors.Is(resolveErr, workspacepkg.ErrWorkspaceRootInvalid):
+				return nil, rejectedToolPath(errors.New("目标附加工作区根已撤销或失效，拒绝访问"))
+			default:
+				return nil, rejectedToolPath(resolveErr)
+			}
+		}
+		additionalRoot, opened, err := rc.AdditionalRoots.OpenRoot(ctx, rc.ConversationID, resolved.ID)
+		if err != nil {
+			if errors.Is(err, workspacepkg.ErrWorkspaceRootRevoked) || errors.Is(err, workspacepkg.ErrWorkspaceRootInvalid) {
+				return nil, rejectedToolPath(errors.New("附加工作区根已失效或被撤销，拒绝访问"))
+			}
+			return nil, rejectedToolPath(safePathResolveReason(err))
+		}
+		return &FileToolPath{Root: additionalRoot, Relative: relative, additionalRootID: opened.ID,
+			close: closeFileToolHandle(ctx, additionalRoot, false)}, nil
+	}
+	if filepath.IsAbs(path) && rc != nil && rc.Source != "" && rc.Source != storage.RunSourceChat {
+		return nil, rejectedToolPath(workspacepkg.ErrWorkspaceRootSourceDenied)
+	}
+	if absolutePathOutsideWorkspace(ctx, fallback, path) {
+		return nil, rejectedToolPath(errToolPathOutsideWorkspace)
+	}
+	return nil, rejectedToolPath(safePathResolveReason(primaryErr))
+}
+
+// OpenHostFileToolPath 只供六类宿主工具使用，必须持有有效的完全访问 call key。
+func OpenHostFileToolPath(ctx context.Context, toolName, fallback, path string) (*FileToolPath, error) {
+	if !IsHostAccessToolName(toolName) {
+		return nil, errFullAccessScope
+	}
 	fullAccess, err := FullAccessInvocation(ctx, toolName)
 	if err != nil {
 		return nil, err
 	}
 	if !fullAccess {
-		if !filepath.IsAbs(path) && !filepath.IsLocal(path) {
-			return nil, rejectedToolPath(errors.New("项目外目标需要显式绝对路径"))
-		}
-		root, rel, primaryErr := OpenWorkspacePath(ctx, fallback, path)
-		if primaryErr == nil {
-			if primary, ok := WorkspaceFrom(ctx, fallback); ok {
-				if err := verifyOpenedWorkspaceRoot(root, primary); err != nil {
-					_ = root.Close()
-					return nil, fmt.Errorf("%w: %w", ErrWorkspaceIdentity, err)
-				}
-			}
-			return &FileToolPath{Root: root, Relative: rel, close: closeFileToolHandle(ctx, root, false)}, nil
-		}
-		rc, _ := RunContextFrom(ctx)
-		if filepath.IsAbs(path) && rc != nil && rc.AdditionalRoots != nil {
-			resolved, relative, resolveErr := rc.AdditionalRoots.ResolveAbsolutePath(ctx, rc.ConversationID, path)
-			if resolveErr != nil {
-				switch {
-				case errors.Is(resolveErr, workspacepkg.ErrWorkspaceRootNotFound):
-					return nil, rejectedToolPath(resolveErr)
-				case errors.Is(resolveErr, workspacepkg.ErrWorkspaceRootRevoked), errors.Is(resolveErr, workspacepkg.ErrWorkspaceRootInvalid):
-					return nil, rejectedToolPath(errors.New("目标附加工作区根已撤销或失效，拒绝访问"))
-				default:
-					return nil, rejectedToolPath(resolveErr)
-				}
-			}
-			additionalRoot, opened, err := rc.AdditionalRoots.OpenRoot(ctx, rc.ConversationID, resolved.ID)
-			if err != nil {
-				if errors.Is(err, workspacepkg.ErrWorkspaceRootRevoked) || errors.Is(err, workspacepkg.ErrWorkspaceRootInvalid) {
-					return nil, rejectedToolPath(errors.New("附加工作区根已失效或被撤销，拒绝访问"))
-				}
-				return nil, rejectedToolPath(safePathResolveReason(err))
-			}
-			return &FileToolPath{Root: additionalRoot, Relative: relative, additionalRootID: opened.ID,
-				close: closeFileToolHandle(ctx, additionalRoot, false)}, nil
-		}
-		if filepath.IsAbs(path) && rc != nil && rc.Source != "" && rc.Source != storage.RunSourceChat {
-			return nil, rejectedToolPath(workspacepkg.ErrWorkspaceRootSourceDenied)
-		}
-		if absolutePathOutsideWorkspace(ctx, fallback, path) {
-			return nil, rejectedToolPath(errToolPathOutsideWorkspace)
-		}
-		return nil, rejectedToolPath(safePathResolveReason(primaryErr))
+		return OpenWorkspaceFileToolPath(ctx, fallback, path)
 	}
 	if !filepath.IsAbs(path) {
 		if !filepath.IsLocal(path) {

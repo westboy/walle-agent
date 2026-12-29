@@ -41,9 +41,25 @@ func TestToolFreePresetOmitsToolsAndCapabilityIndexes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	skillTool, err := builtin.NewLoadSkill(skillRegistry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := registry.Register(tools.Entry{Name: "load_skill", Tool: skillTool, Risk: tools.RiskLow, Effect: tools.EffectNone}); err != nil {
+		t.Fatal(err)
+	}
 	pluginRegistry, err := plugin.New("", "")
 	if err != nil {
 		t.Fatal(err)
+	}
+	for _, installed := range pluginRegistry.EnabledPlugins() {
+		pluginTool, err := plugin.NewInvokableTool(installed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := registry.Register(tools.Entry{Name: installed.Name, Tool: pluginTool, Risk: tools.RiskLevel(installed.RiskLevel), Effect: tools.EffectNone}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	var captures []*workspaceCaptureModel
 	engine := NewEngine(EngineDeps{

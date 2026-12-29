@@ -300,14 +300,40 @@ func (r *Registry) EnabledPlugins() []*Plugin {
 
 // IndexText 返回注入系统提示的插件索引。
 func (r *Registry) IndexText() string {
+	return r.indexText(nil, true)
+}
+
+// IndexTextForTools 只列出本轮实际可调用的插件工具；空工具集返回空索引。
+func (r *Registry) IndexTextForTools(availableToolNames []string) string {
+	if len(availableToolNames) == 0 {
+		return ""
+	}
+	return r.indexText(availableToolNames, false)
+}
+
+func (r *Registry) indexText(availableToolNames []string, includeAll bool) string {
 	plugins := r.EnabledPlugins()
 	if len(plugins) == 0 {
 		return ""
 	}
+	available := make(map[string]bool, len(availableToolNames))
+	wildcard := includeAll
+	for _, name := range availableToolNames {
+		available[name] = true
+		wildcard = wildcard || name == "*"
+	}
 	var sb strings.Builder
 	sb.WriteString("## 已安装插件\n以下工具由用户安装的插件提供，按参数直接调用：\n")
+	listed := false
 	for _, p := range plugins {
+		if !wildcard && !available[p.Name] {
+			continue
+		}
+		listed = true
 		fmt.Fprintf(&sb, "- %s：%s\n", p.Name, p.Description)
+	}
+	if !listed {
+		return ""
 	}
 	return sb.String()
 }

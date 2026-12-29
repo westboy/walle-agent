@@ -577,6 +577,7 @@ func New(opts Options) (_ *App, initErr error) {
 	projectService.ConfigureHostCapabilities(a.hostProbe)
 	a.projectService = projectService
 	services.ConfigureFullAccessStorage(chatService, projectService, projectRepo, runRepo, bus)
+	toolReg.OnChange(chatService.RecheckFullAccessSessions)
 	a.chatService = chatService
 	planService := services.NewPlanService(engine, planRepo, runRepo, convRepo, workspaceResolver, toolReg, providerRepoMain, bus, a.logs.logger.Named("plan"), a.lifecycle)
 	goalRepo := storage.NewGoalRepo(db)

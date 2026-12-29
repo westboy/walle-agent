@@ -10,11 +10,9 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
-	"slices"
 	"sort"
 	"strings"
 
-	"walle-agent/internal/hooks"
 	"walle-agent/internal/provider"
 	"walle-agent/internal/storage"
 	"walle-agent/internal/tools"
@@ -36,8 +34,9 @@ type FullAccessScope struct {
 	Endpoint, ModelRevision, ReasoningEffort                 string
 	ToolNames                                                []string
 	toolCeilings                                             map[string]tools.ToolCeiling
-	taskToolNames                                            []string
-	taskToolCeilings                                         map[string]tools.ToolCeiling
+	hostToolNames                                            []string
+	hostToolCeilings                                         map[string]tools.ToolCeiling
+	hookDigest                                               string
 	instructionDigest                                        string
 	root                                                     os.FileInfo
 	preset                                                   *Preset
@@ -49,30 +48,40 @@ type FullAccessScope struct {
 
 // EvidenceDigest binds the directory and preset to the receipt without retaining raw paths or prompts.
 func (s *FullAccessScope) EvidenceDigest() string {
+	var mode uint32
+	if s.root != nil {
+		mode = uint32(s.root.Mode())
+	}
 	data, _ := json.Marshal(struct {
 		Workspace   string
 		Mode        uint32
 		Preset      *Preset
 		Tools       map[string]tools.ToolCeiling
-		TaskTools   map[string]tools.ToolCeiling
+		HostTools   map[string]tools.ToolCeiling
+		HookDigest  string
 		Instruction string
-	}{s.Workspace, uint32(s.root.Mode()), s.preset, s.toolCeilings, s.taskToolCeilings, s.instructionDigest})
+	}{s.Workspace, mode, s.preset, s.toolCeilings, s.hostToolCeilings, s.hookDigest, s.instructionDigest})
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:])
 }
 
 // ToolIdentities returns the approved tool identity, risk and registration revision for each name.
 func (s *FullAccessScope) ToolIdentities() map[string]tools.ToolCeiling {
-	out := maps.Clone(s.toolCeilings)
-	for name, ceiling := range s.taskToolCeilings {
-		out[name] = ceiling
-	}
-	return out
-}
-
-func (s *FullAccessScope) hostToolIdentities() map[string]tools.ToolCeiling {
 	return maps.Clone(s.toolCeilings)
 }
+
+// HostToolIdentities returns the six host tools that may access paths outside the workspace.
+func (s *FullAccessScope) HostToolIdentities() map[string]tools.ToolCeiling {
+	return maps.Clone(s.hostToolCeilings)
+}
+
+// HostToolNames returns the authorized host-tool subset for confirmation and audit.
+func (s *FullAccessScope) HostToolNames() []string {
+	return append([]string(nil), s.hostToolNames...)
+}
+
+// HookDigest returns the credential-free digest of matching executable hooks.
+func (s *FullAccessScope) HookDigest() string { return s.hookDigest }
 
 // InspectFullAccess resolves and validates a prospective desktop chat Run without starting it.
 func (e *Engine) InspectFullAccess(ctx context.Context, conversationID, modelRef, presetID, effort string) (*FullAccessScope, error) {
@@ -110,67 +119,71 @@ func (e *Engine) InspectFullAccess(ctx context.Context, conversationID, modelRef
 	if err != nil {
 		return nil, err
 	}
-	names, ceilings, err := e.fullAccessTools(preset)
+	if preset.ID == "chat" || preset.ID == "plan" {
+		return nil, errors.New("当前预设不支持完全访问")
+	}
+	effectivePreset := e.fullAccessEffectivePreset(ctx, preset, resolved.Path, resolved.ProjectID)
+	names, ceilings, hostNames, hostCeilings, hookDigest, err := e.fullAccessSnapshot(effectivePreset)
 	if err != nil {
 		return nil, err
 	}
-	taskNames, taskCeilings, err := e.fullAccessTaskTools(preset)
-	if err != nil {
-		return nil, err
-	}
-	allNames := append(append([]string(nil), names...), taskNames...)
-	sort.Strings(allNames)
-	instructionDigest := e.fullAccessInstructionDigest(ctx, preset, resolved.Path, allNames)
+	instructionDigest := e.fullAccessInstructionDigest(ctx, effectivePreset, resolved.Path, names)
 	return &FullAccessScope{
 		ConversationID: conv.ID, ProjectID: resolved.ProjectID, Workspace: resolved.Path, ModelRef: modelRef, PresetID: preset.ID,
 		Endpoint: endpoint.Endpoint, ModelRevision: endpoint.Revision, ReasoningEffort: endpoint.Effort,
-		ToolNames: allNames, toolCeilings: ceilings, taskToolNames: taskNames, taskToolCeilings: taskCeilings,
+		ToolNames: names, toolCeilings: ceilings, hostToolNames: hostNames, hostToolCeilings: hostCeilings, hookDigest: hookDigest,
 		instructionDigest: instructionDigest, root: root, preset: preset, requestedPreset: presetID, endpoint: endpoint,
 		usesConversationModel: usesConversationModel, conversationPrompt: conv.SystemPrompt,
 	}, nil
 }
 
-func (e *Engine) fullAccessTools(preset *Preset) ([]string, map[string]tools.ToolCeiling, error) {
-	entries, err := e.toolReg.SnapshotFullAccessTools(preset.Tools)
+func (e *Engine) fullAccessEffectivePreset(ctx context.Context, preset *Preset, workspace, projectID string) *Preset {
+	effective := *preset
+	if e.toolReg != nil {
+		effective.Tools = e.toolReg.WhitelistForRegisteredWorkspace(preset.Tools, true)
+	}
+	options := RunOptions{Source: storage.RunSourceChat, Workspace: workspace, WorkspaceBound: true, WorkspaceMode: storage.WorkspaceBound, ProjectID: projectID}
+	effective = *e.presetWithProjectContextScope(ctx, &effective, options)
+	effective = *e.presetWithDocumentRenderScope(&effective, options)
+	return &effective
+}
+
+func (e *Engine) fullAccessSnapshot(preset *Preset) ([]string, map[string]tools.ToolCeiling, []string, map[string]tools.ToolCeiling, string, error) {
+	entries, err := e.toolReg.SnapshotEffectiveTools(preset.Tools)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, nil, "", err
 	}
 	if len(entries) == 0 {
-		return nil, nil, errors.New("当前预设没有启用可授权的内置工具")
+		return nil, nil, nil, nil, "", errors.New("当前预设没有启用可授权的工具")
 	}
 	names := make([]string, 0, len(entries))
 	ceilings := make(map[string]tools.ToolCeiling, len(entries))
+	hostNames := make([]string, 0)
+	hostCeilings := make(map[string]tools.ToolCeiling)
 	for _, entry := range entries {
+		if tools.IsHostAccessToolName(entry.Name) && !entry.IsHostAccessTool() {
+			return nil, nil, nil, nil, "", fmt.Errorf("宿主工具 %q 未通过受控装配注册", entry.Name)
+		}
+		ceiling := tools.ToolCeiling{Identity: entry.Identity, Version: entry.Version, Revision: entry.Revision, Risk: entry.Risk, PostExecutionReview: entry.PostExecutionReview}
 		names = append(names, entry.Name)
-		ceilings[entry.Name] = tools.ToolCeiling{Identity: entry.Identity, Version: entry.Version, Revision: entry.Revision, Risk: entry.Risk}
-	}
-	sort.Strings(names)
-	if e.hooks != nil {
-		for _, event := range []string{hooks.EventPreToolUse, hooks.EventPostToolUse} {
-			if matches := e.hooks.Matching(event, names); len(matches) > 0 {
-				return nil, nil, fmt.Errorf("完全访问禁止执行匹配工具 %q 的 %s Hook", matches[0].Matcher, event)
-			}
+		ceilings[entry.Name] = ceiling
+		if tools.IsHostAccessToolName(entry.Name) {
+			hostNames = append(hostNames, entry.Name)
+			hostCeilings[entry.Name] = ceiling
 		}
 	}
-	return names, ceilings, nil
+	sort.Strings(names)
+	sort.Strings(hostNames)
+	hookDigest := ""
+	if e.hooks != nil {
+		hookDigest = e.hooks.DigestForTools(names)
+	}
+	return names, ceilings, hostNames, hostCeilings, hookDigest, nil
 }
 
-func (e *Engine) fullAccessTaskTools(preset *Preset) ([]string, map[string]tools.ToolCeiling, error) {
-	entries, err := e.toolReg.SnapshotWhitelist(preset.Tools)
-	if err != nil {
-		return nil, nil, err
-	}
-	names := make([]string, 0)
-	ceilings := make(map[string]tools.ToolCeiling)
-	for _, entry := range entries {
-		if !tools.IsRestrictedTaskToolName(entry.Name) {
-			continue
-		}
-		names = append(names, entry.Name)
-		ceilings[entry.Name] = tools.ToolCeiling{Identity: entry.Identity, Version: entry.Version, Revision: entry.Revision, Risk: entry.Risk}
-	}
-	sort.Strings(names)
-	return names, ceilings, nil
+func (e *Engine) fullAccessTools(preset *Preset) ([]string, map[string]tools.ToolCeiling, error) {
+	names, ceilings, _, _, _, err := e.fullAccessSnapshot(preset)
+	return names, ceilings, err
 }
 
 func (e *Engine) fullAccessInstructionDigest(ctx context.Context, preset *Preset, workspace string, toolNames []string) string {
@@ -253,21 +266,14 @@ func (e *Engine) ValidateFullAccess(ctx context.Context, scope *FullAccessScope)
 	if string(current) != string(confirmed) {
 		return errFullAccessChanged
 	}
-	_, ceiling, err := e.fullAccessTools(preset)
-	if err != nil {
+	effectivePreset := e.fullAccessEffectivePreset(ctx, preset, scope.Workspace, scope.ProjectID)
+	if _, err := e.toolReg.WhitelistForCeilingsIntersection(effectivePreset.Tools, scope.toolCeilings); err != nil {
 		return fullAccessScopeChanged(err)
 	}
-	if !maps.Equal(ceiling, scope.toolCeilings) {
+	if e.fullAccessInstructionDigest(ctx, effectivePreset, scope.Workspace, scope.ToolNames) != scope.instructionDigest {
 		return errFullAccessChanged
 	}
-	taskNames, taskCeilings, err := e.fullAccessTaskTools(preset)
-	if err != nil {
-		return fullAccessScopeChanged(err)
-	}
-	if !maps.Equal(taskCeilings, scope.taskToolCeilings) || !slices.Equal(taskNames, scope.taskToolNames) {
-		return errFullAccessChanged
-	}
-	if e.fullAccessInstructionDigest(ctx, preset, scope.Workspace, scope.ToolNames) != scope.instructionDigest {
+	if e.hooks != nil && e.hooks.DigestForTools(scope.ToolNames) != scope.hookDigest {
 		return errFullAccessChanged
 	}
 	if err := e.registry.ValidateFullAccessModel(ctx, scope.endpoint); err != nil {
@@ -293,6 +299,8 @@ type fullAccessExecution struct {
 	validateScope       func(context.Context) error
 	onScopeChanged      func()
 	grant               *tools.FullAccessGrant
+	parentGrant         *tools.FullAccessGrant
+	derived             bool
 }
 
 // runFullAccess starts only the prepared native desktop scope as a foreground chat.
@@ -318,9 +326,13 @@ func (e *Engine) runFullAccess(ctx context.Context, content string, attachmentID
 }
 
 func (e *Engine) newFullAccessGrant(runID string, access *fullAccessExecution) (*tools.FullAccessGrant, error) {
-	return tools.NewFullAccessGrant(tools.FullAccessGrantSpec{
+	spec := tools.FullAccessGrantSpec{
 		ID: access.authorization.ID, RunID: runID, ConversationID: access.scope.ConversationID, ProjectID: access.scope.ProjectID,
 		Workspace: access.scope.Workspace, ExpiresAt: access.authorization.ExpiresAt, SessionID: access.authorization.SessionID,
-		Authority: e.fullAccessAuthority, Validate: access.validateScope, Tools: access.scope.hostToolIdentities(),
-	})
+		Authority: e.fullAccessAuthority, Validate: access.validateScope, Tools: access.scope.toolCeilings,
+	}
+	if access.parentGrant != nil {
+		return access.parentGrant.DeriveChild(spec)
+	}
+	return tools.NewFullAccessGrant(spec)
 }

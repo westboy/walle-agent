@@ -87,7 +87,7 @@ func (e *Engine) projectMapExperimentMode(ctx context.Context) string {
 
 // projectMapToolAllowed 在工具装配前收窄实验组权限，确保 control 不会把 project_map 暴露给模型。
 func (e *Engine) projectMapToolAllowed(ctx context.Context, options RunOptions) bool {
-	if options.OmitLocalContext || options.Source == storage.RunSourceCompare || options.fullAccess != nil || !options.WorkspaceBound || strings.TrimSpace(options.Workspace) == "" {
+	if options.OmitLocalContext || options.Source == storage.RunSourceCompare || !options.WorkspaceBound || strings.TrimSpace(options.Workspace) == "" {
 		return false
 	}
 	if !e.projectContextEnhancementsEnabled(ctx) {

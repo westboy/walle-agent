@@ -114,3 +114,44 @@ func TestRegisterToolsConflictPreservesExistingAndConditionalRemove(t *testing.T
 		t.Fatal("old connection removed a newer tool registration")
 	}
 }
+
+func TestPrepareToolsUsesStableIdentityAndSchemaFingerprint(t *testing.T) {
+	makeTool := func(description string, withFlag bool) tool.InvokableTool {
+		if withFlag {
+			tl, err := utils.InferTool("lookup", description, func(context.Context, struct {
+				Flag bool `json:"flag"`
+			}) (string, error) {
+				return "ok", nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return tl
+		}
+		tl, err := utils.InferTool("lookup", description, func(context.Context, struct{}) (string, error) { return "ok", nil })
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tl
+	}
+	manager := NewManager(nil, tools.NewRegistry(), zap.NewNop())
+	server := &storage.MCPServer{ID: "srv-id", Name: "srv"}
+	first, err := manager.prepareTools(context.Background(), server, []tool.BaseTool{makeTool("lookup", false)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := manager.prepareTools(context.Background(), server, []tool.BaseTool{makeTool("lookup", false)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	changed, err := manager.prepareTools(context.Background(), server, []tool.BaseTool{makeTool("lookup", true)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first[0].Identity != second[0].Identity || first[0].Version != second[0].Version {
+		t.Fatalf("stable reconnect changed identity: %+v vs %+v", first[0], second[0])
+	}
+	if first[0].Version == changed[0].Version {
+		t.Fatalf("schema change did not change fingerprint: %+v vs %+v", first[0], changed[0])
+	}
+}

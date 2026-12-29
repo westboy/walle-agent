@@ -5,6 +5,8 @@ package hooks
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -212,4 +214,26 @@ func (e *Engine) Matching(event string, toolNames []string) []HookConfig {
 		}
 	}
 	return out
+}
+
+// DigestForTools 返回命中给定工具集的执行型 Hook 无秘密摘要。
+// 授权证据只保存事件、matcher、超时和命令哈希，不保存原始命令或输出。
+func (e *Engine) DigestForTools(toolNames []string) string {
+	if e == nil {
+		return ""
+	}
+	type safeHook struct {
+		Event       string `json:"event"`
+		Matcher     string `json:"matcher"`
+		TimeoutMs   int    `json:"timeoutMs"`
+		CommandHash string `json:"commandHash"`
+	}
+	h := sha256.New()
+	for _, event := range []string{EventPreToolUse, EventPostToolUse} {
+		for _, config := range e.Matching(event, toolNames) {
+			sum := sha256.Sum256([]byte(config.Command))
+			_ = json.NewEncoder(h).Encode(safeHook{Event: event, Matcher: config.Matcher, TimeoutMs: config.TimeoutMs, CommandHash: hex.EncodeToString(sum[:])})
+		}
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }

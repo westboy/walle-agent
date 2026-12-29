@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"sort"
 	"strings"
 	"time"
 
@@ -202,11 +204,13 @@ func (s *SubagentSpawner) spawnOne(ctx context.Context, in taskInput, opts spawn
 	var childWorkspaceIdentity string
 	if workspace != "" {
 		childWorkspaceMode = storage.WorkspaceBound
-		_, _, childWorkspaceIdentity, err = workspacepkg.CanonicalizeDirectoryWithIdentity(workspace)
+		canonical, _, identity, err := workspacepkg.CanonicalizeDirectoryWithIdentity(workspace)
 		if err != nil {
 			return notStarted("workspace_unavailable", "无法核验子任务工作区，未启动子任务",
 				fmt.Errorf("%w: 无法核验子任务工作区状态，未启动子任务", tools.ErrToolNotStarted))
 		}
+		workspace = canonical
+		childWorkspaceIdentity = identity
 	}
 	childConv := &storage.Conversation{
 		Title:             "[子任务] " + title,
@@ -240,13 +244,90 @@ func (s *SubagentSpawner) spawnOne(ctx context.Context, in taskInput, opts spawn
 	safePreset.PermissionMode = tools.StricterPermissionMode(safePreset.PermissionMode, rc.PermissionMode)
 
 	// 5. 启动子 Run 并通知前端。剥离父工具回执与展示槽，避免子 Run 内 Hook/工具覆写父 task 的回执或借用父进度身份。
-	_, assistantMsg, done, err := s.engine.RunWithPresetAndOptions(tools.DetachToolInvocationScope(ctx), childConv.ID, brief, modelRef, &safePreset, RunOptions{
+	runOptions := RunOptions{
 		Workspace:         workspace,
 		ToolCeilings:      rc.ToolCeilings,
 		PermissionCeiling: rc.PermissionMode,
 		Source:            storage.RunSourceSubagent,
 		ParentRunID:       rc.RunID,
-	})
+	}
+	if rc.FullAccess != nil {
+		if err := rc.FullAccess.Validate(ctx); err != nil {
+			return notStarted("parent_full_access_invalid", "父任务完全访问已失效，未启动子任务", fmt.Errorf("%w: %s", tools.ErrToolNotStarted, storage.DiagnosticErrorText(err)))
+		}
+		childPreset := *s.engine.presetWithDocumentRenderScope(&safePreset, RunOptions{
+			Source: storage.RunSourceSubagent, Workspace: workspace, WorkspaceBound: true, WorkspaceMode: storage.WorkspaceBound, ProjectID: parentConv.ProjectID,
+		})
+		entries, err := s.engine.toolReg.SnapshotWhitelist(childPreset.Tools)
+		if err != nil {
+			return notStarted("child_tool_snapshot_failed", "子任务工具快照失败，未启动子任务", fmt.Errorf("%w: %s", tools.ErrToolNotStarted, storage.DiagnosticErrorText(err)))
+		}
+		names := make([]string, 0, len(entries))
+		ceilings := make(map[string]tools.ToolCeiling, len(entries))
+		hostNames := make([]string, 0)
+		hostCeilings := make(map[string]tools.ToolCeiling)
+		for _, entry := range entries {
+			ceiling := tools.ToolCeiling{Identity: entry.Identity, Version: entry.Version, Revision: entry.Revision, Risk: entry.Risk, PostExecutionReview: entry.PostExecutionReview}
+			names = append(names, entry.Name)
+			ceilings[entry.Name] = ceiling
+			if tools.IsHostAccessToolName(entry.Name) {
+				hostNames = append(hostNames, entry.Name)
+				hostCeilings[entry.Name] = ceiling
+			}
+		}
+		sort.Strings(names)
+		sort.Strings(hostNames)
+		providerID, modelID, err := ParseModelRef(modelRef)
+		if err != nil {
+			return notStarted("child_model_invalid", "子任务模型无效，未启动子任务", fmt.Errorf("%w: %s", tools.ErrToolInput, storage.DiagnosticErrorText(err)))
+		}
+		if s.engine.registry == nil {
+			return notStarted("child_model_snapshot_failed", "无法复核子任务模型端点，未启动子任务", fmt.Errorf("%w: 当前运行环境没有模型注册表", tools.ErrToolNotStarted))
+		}
+		endpoint, err := s.engine.registry.SnapshotFullAccessModel(ctx, providerID, modelID, rc.FullAccessReasoningEffort)
+		if err != nil {
+			return notStarted("child_model_snapshot_failed", "无法复核子任务模型端点，未启动子任务", fmt.Errorf("%w: %s", tools.ErrToolNotStarted, storage.DiagnosticErrorText(err)))
+		}
+		if rc.FullAccessModelRef != "" && rc.FullAccessModelRef != modelRef ||
+			rc.FullAccessEndpoint != "" && rc.FullAccessEndpoint != endpoint.Endpoint ||
+			rc.FullAccessModelRevision != "" && rc.FullAccessModelRevision != endpoint.Revision {
+			return notStarted("child_model_route_changed", "子任务模型端点已变化，未启动子任务", fmt.Errorf("%w: 子任务必须沿用父任务确认的模型端点", tools.ErrToolNotStarted))
+		}
+		childRoot, err := os.Stat(workspace)
+		if err != nil {
+			return notStarted("child_workspace_invalid", "子任务工作区失效，未启动子任务", fmt.Errorf("%w: %s", tools.ErrToolNotStarted, storage.DiagnosticErrorText(err)))
+		}
+		hookDigest := ""
+		if s.engine.hooks != nil {
+			hookDigest = s.engine.hooks.DigestForTools(names)
+		}
+		childScope := &FullAccessScope{
+			ConversationID: childConv.ID, ProjectID: parentConv.ProjectID, Workspace: workspace, ModelRef: modelRef, PresetID: presetID,
+			Endpoint: endpoint.Endpoint, ModelRevision: endpoint.Revision, ReasoningEffort: endpoint.Effort,
+			ToolNames: names, toolCeilings: ceilings, hostToolNames: hostNames, hostToolCeilings: hostCeilings, hookDigest: hookDigest,
+			root: childRoot, preset: &childPreset, requestedPreset: presetID, endpoint: endpoint, conversationPrompt: childConv.SystemPrompt,
+		}
+		execution := &fullAccessExecution{
+			scope: childScope, authorization: storage.FullAccessAuthorization{ID: "derived:" + rc.RunID},
+			parentGrant: rc.FullAccess, derived: true,
+		}
+		execution.validateScope = func(validateCtx context.Context) error {
+			if err := rc.FullAccess.Validate(validateCtx); err != nil {
+				return err
+			}
+			return validateSavedTaskWorkspace(validateCtx, workspace, childWorkspaceIdentity)
+		}
+		execution.onScopeChanged = func() {
+			if execution.grant != nil {
+				execution.grant.Revoke()
+			}
+		}
+		runOptions.fullAccess = execution
+		runOptions.PinModel = true
+		runOptions.ReasoningEffort = endpoint.Effort
+		runOptions.EndpointID = endpoint.Revision
+	}
+	_, assistantMsg, done, err := s.engine.RunWithPresetAndOptions(tools.DetachToolInvocationScope(ctx), childConv.ID, brief, modelRef, &safePreset, runOptions)
 	if err != nil {
 		return notStarted("child_run_start_failed", "子 Run 未能启动", subagentPreStartError(ctx, err))
 	}

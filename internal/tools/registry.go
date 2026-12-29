@@ -81,6 +81,9 @@ type Entry struct {
 	Admission AdmissionPolicy
 }
 
+// IsHostAccessTool 表示该注册项来自应用受控装配的六类宿主工具。
+func (e Entry) IsHostAccessTool() bool { return e.fullAccessBuiltin }
+
 // Registry 工具注册表。
 // Registry 工具注册表（并发安全）。
 type Registry struct {
@@ -88,12 +91,46 @@ type Registry struct {
 	entries             map[string]Entry
 	nextRevision        uint64
 	fullAccessAuthority *FullAccessAuthority
+	changeListeners     map[uint64]func()
+	nextListener        uint64
 }
 
 // NewRegistry 创建空注册表。
 // NewRegistry 创建空注册表。
 func NewRegistry() *Registry {
-	return &Registry{entries: make(map[string]Entry)}
+	return &Registry{entries: make(map[string]Entry), changeListeners: make(map[uint64]func())}
+}
+
+// OnChange 注册工具集变化通知。回调在注册锁释放后执行，返回取消订阅函数。
+func (r *Registry) OnChange(listener func()) func() {
+	if listener == nil {
+		return func() {}
+	}
+	r.mu.Lock()
+	if r.changeListeners == nil {
+		r.changeListeners = make(map[uint64]func())
+	}
+	r.nextListener++
+	id := r.nextListener
+	r.changeListeners[id] = listener
+	r.mu.Unlock()
+	return func() {
+		r.mu.Lock()
+		delete(r.changeListeners, id)
+		r.mu.Unlock()
+	}
+}
+
+func (r *Registry) notifyChange() {
+	r.mu.RLock()
+	listeners := make([]func(), 0, len(r.changeListeners))
+	for _, listener := range r.changeListeners {
+		listeners = append(listeners, listener)
+	}
+	r.mu.RUnlock()
+	for _, listener := range listeners {
+		listener()
+	}
 }
 
 // BindFullAccessAuthority 将当前注册表绑定到唯一应用签发能力；不能跨实例替换或借用。
@@ -127,17 +164,18 @@ func (r *Registry) RegisterUnique(e Entry) error {
 // RegisterUniqueBatch 在全部扩展工具通过校验后一次注册，冲突时不暴露部分结果。
 func (r *Registry) RegisterUniqueBatch(entries []Entry) error {
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	next := cloneRegistryEntries(r.entries)
 	nextRevision := r.nextRevision
 	for _, entry := range entries {
 		normalized, err := normalizeRegistryEntry(entry)
 		if err != nil {
+			r.mu.Unlock()
 			return err
 		}
 		normalized.fullAccessBuiltin = false
 		normalized.Admission = nil
 		if _, exists := next[normalized.Name]; exists {
+			r.mu.Unlock()
 			return fmt.Errorf("工具 %q 已注册", normalized.Name)
 		}
 		nextRevision++
@@ -146,13 +184,14 @@ func (r *Registry) RegisterUniqueBatch(entries []Entry) error {
 	}
 	r.nextRevision = nextRevision
 	r.entries = next
+	r.mu.Unlock()
+	r.notifyChange()
 	return nil
 }
 
 // ReplacePluginEntries 原子替换正式插件工具，未变化项保留 Revision 以避免使现有守卫失效。
 func (r *Registry) ReplacePluginEntries(entries []Entry) error {
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	next := cloneRegistryEntries(r.entries)
 	for name, entry := range r.entries {
 		if strings.HasPrefix(entry.Identity, "plugin:") {
@@ -163,12 +202,15 @@ func (r *Registry) ReplacePluginEntries(entries []Entry) error {
 	for _, entry := range entries {
 		normalized, err := normalizeRegistryEntry(entry)
 		if err != nil {
+			r.mu.Unlock()
 			return err
 		}
 		if !strings.HasPrefix(normalized.Identity, "plugin:") {
+			r.mu.Unlock()
 			return fmt.Errorf("工具 %q 不是插件注册项", normalized.Name)
 		}
 		if _, exists := next[normalized.Name]; exists {
+			r.mu.Unlock()
 			return fmt.Errorf("工具 %q 与现有注册项冲突", normalized.Name)
 		}
 		normalized.fullAccessBuiltin = false
@@ -185,17 +227,23 @@ func (r *Registry) ReplacePluginEntries(entries []Entry) error {
 	}
 	r.nextRevision = nextRevision
 	r.entries = next
+	r.mu.Unlock()
+	r.notifyChange()
 	return nil
 }
 
 // RemoveEntry 仅在当前注册项与快照完全匹配时删除，避免断开连接误删后来注册的工具。
 func (r *Registry) RemoveEntry(snapshot Entry) {
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	current, ok := r.entries[snapshot.Name]
-	if ok && current.Identity == snapshot.Identity && current.Version == snapshot.Version &&
-		current.Risk == snapshot.Risk && current.Revision == snapshot.Revision {
+	removed := ok && current.Identity == snapshot.Identity && current.Version == snapshot.Version &&
+		current.Risk == snapshot.Risk && current.Revision == snapshot.Revision
+	if removed {
 		delete(r.entries, snapshot.Name)
+	}
+	r.mu.Unlock()
+	if removed {
+		r.notifyChange()
 	}
 }
 
@@ -259,13 +307,15 @@ func (r *Registry) register(e Entry, replace bool) error {
 		return err
 	}
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	if _, exists := r.entries[e.Name]; exists && !replace {
+		r.mu.Unlock()
 		return fmt.Errorf("工具 %q 已注册", e.Name)
 	}
 	r.nextRevision++
 	e.Revision = r.nextRevision
 	r.entries[e.Name] = e
+	r.mu.Unlock()
+	r.notifyChange()
 	return nil
 }
 
@@ -281,15 +331,17 @@ func (r *Registry) Get(name string) (Entry, bool) {
 // SetEnabled 动态启用或停用工具，并使已有守卫失效。
 func (r *Registry) SetEnabled(name string, enabled bool) {
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	e, ok := r.entries[name]
 	if !ok || e.Disabled == !enabled {
+		r.mu.Unlock()
 		return
 	}
 	e.Disabled = !enabled
 	r.nextRevision++
 	e.Revision = r.nextRevision
 	r.entries[name] = e
+	r.mu.Unlock()
+	r.notifyChange()
 }
 
 // ValidateEntry 核验守卫创建时的工具身份、版本、风险和启用状态仍然有效。
@@ -353,6 +405,13 @@ type ToolCeiling struct {
 // Allows 判断当前工具是否仍在父 Run 授权范围内。
 func (c ToolCeiling) Allows(e Entry) bool {
 	return c.Identity == e.Identity && c.Version == e.Version && c.Revision == e.Revision &&
+		c.PostExecutionReview == e.PostExecutionReview && riskRank(c.Risk) >= riskRank(e.Risk)
+}
+
+// AllowsStable 判断稳定身份、版本、风险和审阅策略是否仍匹配，忽略运行期注册修订。
+// 完全访问会话授权使用稳定身份；每个 Run 的守卫仍通过 Revision 绑定精确注册项。
+func (c ToolCeiling) AllowsStable(e Entry) bool {
+	return c.Identity == e.Identity && c.Version == e.Version &&
 		c.PostExecutionReview == e.PostExecutionReview && riskRank(c.Risk) >= riskRank(e.Risk)
 }
 
@@ -453,6 +512,43 @@ func (r *Registry) WhitelistForCeilings(whitelist []string, ceilings map[string]
 	return out, nil
 }
 
+// WhitelistForCeilingsIntersection 返回白名单与稳定授权身份的交集。
+// 与 WhitelistForCeilings 不同，已移除、停用或换版的工具静默省略，供完全访问动态工具收敛使用。
+func (r *Registry) WhitelistForCeilingsIntersection(whitelist []string, ceilings map[string]ToolCeiling) ([]string, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	selected := make(map[string]Entry)
+	for _, pattern := range whitelist {
+		switch {
+		case pattern == "*":
+			for n, e := range r.entries {
+				if !e.Disabled {
+					selected[n] = e
+				}
+			}
+		case strings.HasSuffix(pattern, "*"):
+			prefix := strings.TrimSuffix(pattern, "*")
+			for n, e := range r.entries {
+				if !e.Disabled && strings.HasPrefix(n, prefix) {
+					selected[n] = e
+				}
+			}
+		default:
+			if e, ok := r.entries[pattern]; ok && !e.Disabled {
+				selected[pattern] = e
+			}
+		}
+	}
+	out := make([]string, 0, len(selected))
+	for name, entry := range selected {
+		if ceiling, ok := ceilings[name]; ok && ceiling.AllowsStable(entry) {
+			out = append(out, name)
+		}
+	}
+	sortStrings(out)
+	return out, nil
+}
+
 // SnapshotWhitelist 展开白名单并返回当前启用工具的非秘密身份快照。
 func (r *Registry) SnapshotWhitelist(whitelist []string) ([]Entry, error) {
 	r.mu.RLock()
@@ -492,19 +588,30 @@ func (r *Registry) SnapshotWhitelist(whitelist []string) ([]Entry, error) {
 	return out, nil
 }
 
-// SnapshotFullAccessTools 返回预设允许且来自应用内置注册的完全访问工具。
-func (r *Registry) SnapshotFullAccessTools(whitelist []string) ([]Entry, error) {
+// SnapshotEffectiveTools 展开白名单并返回当前启用的全部有效工具。
+func (r *Registry) SnapshotEffectiveTools(whitelist []string) ([]Entry, error) {
+	return r.SnapshotWhitelist(whitelist)
+}
+
+// SnapshotHostAccessTools 返回预设允许且来自应用受控装配的六类宿主工具。
+func (r *Registry) SnapshotHostAccessTools(whitelist []string) ([]Entry, error) {
 	entries, err := r.SnapshotWhitelist(whitelist)
 	if err != nil {
 		return nil, err
 	}
 	selected := entries[:0]
 	for _, entry := range entries {
-		if entry.fullAccessBuiltin {
+		if entry.IsHostAccessTool() {
 			selected = append(selected, entry)
 		}
 	}
 	return selected, nil
+}
+
+// SnapshotFullAccessTools 保留旧 API 语义，仅返回宿主工具子集。
+// 新代码应使用 SnapshotEffectiveTools 或 SnapshotHostAccessTools。
+func (r *Registry) SnapshotFullAccessTools(whitelist []string) ([]Entry, error) {
+	return r.SnapshotHostAccessTools(whitelist)
 }
 
 // RiskOf 返回工具风险级（未注册默认 high——未知工具从严）。
@@ -653,6 +760,10 @@ func (r *Registry) WhitelistForRegisteredWorkspace(whitelist []string, workspace
 // Remove 从注册表移除工具（MCP Server 断开时用）。
 func (r *Registry) Remove(name string) {
 	r.mu.Lock()
-	defer r.mu.Unlock()
+	_, removed := r.entries[name]
 	delete(r.entries, name)
+	r.mu.Unlock()
+	if removed {
+		r.notifyChange()
+	}
 }

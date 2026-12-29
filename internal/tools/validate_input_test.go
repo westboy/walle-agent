@@ -219,7 +219,7 @@ func TestValidateInputDoesNotReplaceBusinessValidationAfterPreHook(t *testing.T)
 	}
 }
 
-func TestFullAccessSkipsValidateInput(t *testing.T) {
+func TestFullAccessKeepsValidateInput(t *testing.T) {
 	validationCalls, toolCalls := 0, 0
 	implementation, err := utils.InferTool("file_write", "full access validate input fixture", func(context.Context, struct{}) (string, error) {
 		toolCalls++
@@ -233,7 +233,7 @@ func TestFullAccessSkipsValidateInput(t *testing.T) {
 		Name: "file_write", Risk: RiskHigh, Tool: implementation, Effect: EffectNone,
 		ValidateInput: func(context.Context, string) error {
 			validationCalls++
-			return errors.New("普通访问参数校验不应运行")
+			return nil
 		},
 	}); err != nil {
 		t.Fatal(err)
@@ -258,7 +258,7 @@ func TestFullAccessSkipsValidateInput(t *testing.T) {
 		Approval: NewApprovalManager(eventbus.New(8)), ValidateWorkspace: func(context.Context) error { return nil },
 	})
 	out, err := wrapped[0].(*GuardedTool).InvokableRun(ctx, `{}`)
-	if err != nil || out != "executed" || validationCalls != 0 || toolCalls != 1 {
+	if err != nil || out != "executed" || validationCalls != 1 || toolCalls != 1 {
 		t.Fatalf("full access result = %q, %v, validate=%d tool=%d", out, err, validationCalls, toolCalls)
 	}
 }

@@ -5,6 +5,8 @@ package mcp
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -401,7 +403,12 @@ func (m *Manager) prepareTools(ctx context.Context, server *storage.MCPServer, e
 		}
 		prefixed := ToolPrefix + server.Name + "__" + info.Name
 		wrapped := &namespacedTool{InvokableTool: invokable, name: prefixed, origName: info.Name}
-		entries = append(entries, tools.Entry{Name: prefixed, Identity: prefixed, Risk: tools.RiskMedium, Tool: wrapped})
+		fingerprintSource, _ := json.Marshal(info)
+		sum := sha256.Sum256(append([]byte(server.ID+"\x00"), fingerprintSource...))
+		entries = append(entries, tools.Entry{
+			Name: prefixed, Identity: "mcp:" + server.ID + ":" + info.Name, Version: hex.EncodeToString(sum[:]),
+			Risk: tools.RiskMedium, Tool: wrapped,
+		})
 	}
 	return entries, nil
 }

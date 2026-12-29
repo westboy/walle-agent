@@ -518,7 +518,7 @@ func TestDocumentRenderProgressBatchStates(t *testing.T) {
 	}
 }
 
-func TestDocumentRenderFullAccessRejectedGrantPreserved(t *testing.T) {
+func TestDocumentRenderFullAccessUsesPresetToolset(t *testing.T) {
 	ctx := context.Background()
 	bus, db := newTestEnv(t)
 	workspace := t.TempDir()
@@ -543,8 +543,8 @@ func TestDocumentRenderFullAccessRejectedGrantPreserved(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if documentToolSnapshot(names)[documentRenderToolName] {
-		t.Fatalf("document_render entered full-access scope: %v", names)
+	if !documentToolSnapshot(names)[documentRenderToolName] {
+		t.Fatalf("document_render missing from full-access scope: %v", names)
 	}
 	preset.Tools = names
 	expires := time.Now().Add(time.Minute)
@@ -564,18 +564,8 @@ func TestDocumentRenderFullAccessRejectedGrantPreserved(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if documentToolSnapshot(names)[documentRenderToolName] || run.allowedTools[documentRenderToolName] != nil {
-		t.Fatalf("full-access run assembled document_render: %v", names)
-	}
-	for _, selected := range run.selectedTools {
-		if selected.(*tools.GuardedTool).Name == documentRenderToolName {
-			t.Fatal("document_render entered the model tool list")
-		}
-	}
-	log := engine.newRunLog("run", "conversation", "message", storage.RunSourceChat, options, time.Now())
-	notice, err := log.unknownToolHandler(nil)(ctx, documentRenderToolName, `{}`)
-	if err != nil || !strings.Contains(notice, "未启用") {
-		t.Fatalf("filtered tool receipt = %q, %v", notice, err)
+	if run.allowedTools[documentRenderToolName] == nil {
+		t.Fatal("document_render was removed from the full-access run")
 	}
 	engine.configureRunContext(ctx, run, "conversation", "run", options, nil, nil)
 	callCtx := tools.WithRunContext(ctx, run.context)

@@ -34,7 +34,7 @@ func TestAdditionalRootResolverOnlyForOrdinaryChat(t *testing.T) {
 	}{
 		{source: "", want: true},
 		{source: storage.RunSourceChat, want: true},
-		{source: storage.RunSourceChat, fullAccess: true, want: false},
+		{source: storage.RunSourceChat, fullAccess: true, want: true},
 		{source: storage.RunSourceGoal, want: false},
 		{source: storage.RunSourcePlanGeneration, want: false},
 		{source: storage.RunSourceSubagent, want: false},

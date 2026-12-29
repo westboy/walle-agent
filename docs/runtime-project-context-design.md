@@ -339,7 +339,7 @@ key entrypoints:
 - 领域扫描、预算格式化与进程内缓存位于 `internal/workspace/project_map.go` 和 `internal/workspace/project_map_cache.go`。
 - 在 `internal/app/app.go` 的 `registerBuiltinTools` 中注册。
 - `RiskLow`、`EffectNone`，不进入审批。
-- 首期只开放主工作区与显式只读附加根；不加入会话级完全访问白名单，完全访问 Run 不暴露该工具，宿主外部路径继续拒绝。
+- 只开放主工作区与显式只读附加根；完全访问不得扩大 `project_map` 的路径范围，但不得仅因当前 Run 为完全访问而隐藏该工具，宿主外部路径继续拒绝。
 - 内置预设中，已包含 `dir_list` 或 `grep` 的预设显式加入 `project_map`。当前为 `creator`、`plan`；通配符预设自动获得；`minimal`、`chat` 保持不变。自定义历史预设不自动修改。
 - 计划模式固定只读集合加入 `project_map`；检测到计划观察者时绕过缓存实时扫描，并通过 `ObserveWorkspaceFS` 记录真实目录读取。
 
@@ -694,7 +694,7 @@ Markdown 必须带新鲜度和截断标记，不能看起来像手写设计文�
 1. 只使用工作区相对路径；宿主绝对路径不进入提示和工具结果。
 2. 复用 `tools.OpenFileToolPath`、`os.Root` 和 `ObserveWorkspaceFS`。
 3. 默认不跟随符号链接/Junction；`follow_links=true` 时只跟随解析后仍位于同一已授权工作区内的安全内部链接，外部链接仅标记不索引。
-4. 只读附加工作区保持只读；`project_map` 不加入完全访问白名单，完全访问 Run 不暴露该工具，宿主外部路径拒绝访问。
+4. 只读附加工作区保持只读；`project_map` 在完全访问下按当前预设开放，但仍只读取主工作区与显式附加根，宿主外部路径拒绝访问。
 5. 地图只读取目录项和文件元数据，不读取文件正文。
 6. 忽略 `.git`、`.env*`、`*.pem`、`*.key`、凭据文件、`node_modules`、`vendor`、`dist`、`bin`、`target`、`.walle`、构建产物和缓存目录。
 7. 不索引未跟踪的疑似密钥、临时探针、PPTX 等二进制杂物。
@@ -773,7 +773,7 @@ Phase 3 通过追加迁移建立 `project_context_runs`，与 Run 终态原子�
 - 默认参数和边界参数；
 - 工作区相对路径；
 - 只读附加工作区；
-- 完全访问边界（不暴露、不授权、拒绝宿主外部路径）；
+- 完全访问边界（按预设开放、不扩大路径、拒绝宿主外部路径）；
 - 计划模式可用且缓存命中不能替代真实目录观察；
 - 取消和超时；
 - 缓存命中与失效；
@@ -813,7 +813,7 @@ Phase 3 通过追加迁移建立 `project_context_runs`，与 Run 终态原子�
 
 - 在 workspace 包实现有界地图扫描、链接分类、token 预算格式化与进程内缓存；
 - 在 builtin 包实现低风险、无副作用工具；
-- 仅开放主工作区与显式只读附加根，不加入完全访问白名单；
+- 仅开放主工作区与显式只读附加根；完全访问按预设开放但不扩大路径；
 - 注册内置工具；`creator`、`plan` 显式加入，通配符预设自动获得，`minimal`、`chat` 保持不变；
 - 计划模式固定只读集合加入 `project_map`，检测到观察者时绕过缓存并记录真实目录读取；
 - 设置项 `project.contextEnhancements` 同时控制常驻简报与显式地图工具，缺省开启，值 `0` 关闭；
@@ -853,7 +853,7 @@ Phase 3 通过追加迁移建立 `project_context_runs`，与 Run 终态原子�
 6. 写入导致目录结构变化后，缓存下次调用失效；普通内容修改不触发目录地图失效。
 7. 内置预设只显式暴露 `project_map`，历史自定义预设不被静默修改。
 8. 计划模式可安全使用 `project_map`，实时扫描并形成真实只读观察，不产生副作用。
-9. `project_map` 不进入完全访问白名单，宿主外部路径被拒绝。
+9. `project_map` 在完全访问下按预设开放，宿主外部路径被拒绝。
 10. 设置项 `project.contextEnhancements` 缺省开启，值 `0` 同时关闭常驻简报与地图工具。
 11. Go build/vet/test、前端 build/test 和平台打包通过。
 12. 符号链接/Junction 默认只展示不跟随；可选跟随仅限同一已授权根内、非忽略目录、无循环且链接深度不超过 4 的安全目标，外部、循环和失效链接不索引且不泄露目标路径。
@@ -902,8 +902,8 @@ Phase 3 通过追加迁移建立 `project_context_runs`，与 Run 终态原子�
 4. Phase 2 实施时，`creator`、`plan` 显式加入 `project_map`；通配符预设自动获得；`minimal`、`chat` 保持不变。
 5. 首期使用设置项 `project.contextEnhancements` 控制，缺省开启，不做完整 UI。
 6. 符号索引不在首期实现，Phase 3 根据实测数据再决定。
-7. Phase 1 的 `project_map` 完全不实现；完全访问白名单、计划模式实时扫描和缓存失效在 Phase 2 开始前按工程契约 §5.10 复核。
-8. Phase 2 的 `project_map` 只开放主工作区与显式只读附加根，不加入完全访问白名单；完全访问 Run 不暴露该工具，宿主外部路径继续拒绝。
+7. Phase 1 的 `project_map` 完全不实现；完全访问按预设开放、计划模式实时扫描和缓存失效在 Phase 2 开始前按工程契约 §5.10 复核。
+8. Phase 2 的 `project_map` 只开放主工作区与显式只读附加根；完全访问不得扩大路径或隐藏预设已开放的工具，宿主外部路径继续拒绝。
 9. 计划模式检测到 `WorkspaceObserver` 时绕过进程内缓存，必须通过 `ObserveWorkspaceFS` 记录真实目录读取；缓存命中不能替代基线观察。
 10. `project.contextEnhancements` 同时控制常驻运行环境/项目简报和显式 `project_map` 工具，缺省开启，值 `0` 关闭；读取设置失败按开启降级。
 11. 符号链接/Junction 默认只展示不跟随；可选跟随仅限同一已授权根内、非忽略目录、无循环且链接深度不超过 4 的安全目标，外部、循环和失效链接不索引且不泄露目标路径。

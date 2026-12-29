@@ -135,7 +135,7 @@ func toolTokens(tools []*schema.ToolInfo) (int, error) {
 // 每个 Run 独占中间件。先由 Eino 按调用 ID 清理旧工具批次，再处理仍超出阈值的历史。
 func (e *Engine) contextHandlers(ctx context.Context, ref string, cm model.ToolCallingChatModel, limits modelLimits, options RunOptions, onSummaryStarted func()) ([]adk.ChatModelAgentMiddleware, error) {
 	cfg := e.loadCompressSettings(ctx)
-	if !cfg.Enabled || options.fullAccess != nil || options.Source == storage.RunSourceCompare {
+	if !cfg.Enabled || options.Source == storage.RunSourceCompare {
 		setUsageCompression(ctx, "disabled")
 		return nil, nil
 	}

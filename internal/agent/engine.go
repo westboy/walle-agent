@@ -730,7 +730,6 @@ func (e *Engine) run(ctx context.Context, conversationID, content, modelRef, pre
 		if err := access.validateScope(ctx); err != nil {
 			return nil, nil, nil, err
 		}
-		preset.Tools = append([]string(nil), access.scope.ToolNames...)
 		// Construct before the transaction and keep detached until commit succeeds.
 		grant, err := e.newFullAccessGrant(runID, access)
 		if err != nil {
@@ -753,6 +752,12 @@ func (e *Engine) run(ctx context.Context, conversationID, content, modelRef, pre
 	}
 	preset = e.presetWithProjectContextScope(ctx, preset, options)
 	preset = e.presetWithDocumentRenderScope(preset, options)
+	if access := options.fullAccess; access != nil {
+		preset.Tools, err = e.toolReg.WhitelistForCeilingsIntersection(preset.Tools, access.scope.toolCeilings)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+	}
 
 	prepared, err := e.prepareRun(ctx, runID, conv, content, modelRef, providerID, modelID, preset, options)
 	if err != nil {
@@ -897,7 +902,7 @@ func (e *Engine) prepareRun(ctx context.Context, runID string, conv *storage.Con
 		continuation := options.TaskContinuation.storageInput()
 		recordInput.TaskContinuation = &continuation
 	}
-	if options.fullAccess != nil {
+	if options.fullAccess != nil && !options.fullAccess.derived {
 		recordInput.FullAccess = &options.fullAccess.authorization
 	}
 	record, err := e.runRepo.Prepare(ctx, recordInput)
@@ -1121,9 +1126,16 @@ func (e *Engine) startPrepared(ctx context.Context, op *lifecycle.Operation, pre
 	}
 	done := make(chan RunResult, 1)
 	runCtx, runCancel := context.WithCancel(ctx)
+	var stopFullAccessRevoke func()
+	if access := prepared.Options.fullAccess; access != nil && access.grant != nil {
+		stopFullAccessRevoke = access.grant.OnRevoke(runCancel)
+	}
 	*started = true
 	go func() {
 		defer runCancel()
+		if stopFullAccessRevoke != nil {
+			defer stopFullAccessRevoke()
+		}
 		defer op.Done()
 		e.cancels.Store(prepared.RunID, runCancel)
 		result := e.runADK(runCtx, op.FinishContext, prepared.RunID, prepared.Conversation, prepared.AssistantMessage,
@@ -1201,7 +1213,7 @@ func (o *toolDiagnosticOmission) omit(eventType events.EventType, payload any) b
 
 func (e *Engine) newRunToolDiagnosticOmission(ctx context.Context, conversationID string, options RunOptions) *toolDiagnosticOmission {
 	omission := newToolDiagnosticOmission()
-	if options.fullAccess == nil && (options.Source == "" || options.Source == storage.RunSourceChat) && e.resolver != nil {
+	if (options.Source == "" || options.Source == storage.RunSourceChat) && e.resolver != nil {
 		omission.observe(e.hasAdditionalRoots(ctx, conversationID))
 	}
 	return omission
@@ -1293,7 +1305,17 @@ func (e *Engine) buildWorkspaceInstructionForRun(ctx context.Context, preset *Pr
 		sb += e.projectContextInstruction(ctx, workspace)
 	}
 
-	if len(preset.Tools) > 0 && e.skills != nil {
+	available := make(map[string]bool, len(availableToolNames))
+	wildcard := false
+	for _, name := range availableToolNames {
+		available[name] = true
+		wildcard = wildcard || name == "*"
+	}
+	if wildcard {
+		available["load_skill"] = true
+		available["recall_memory"] = true
+	}
+	if available["load_skill"] && e.skills != nil {
 		idx := e.skillIndexForTools(availableToolNames)
 		if len(idx) > 0 {
 			sb += "\n\n## 可用技能\n任务与某技能匹配时，用 load_skill 工具加载其完整指令后遵循：\n"
@@ -1303,14 +1325,14 @@ func (e *Engine) buildWorkspaceInstructionForRun(ctx context.Context, preset *Pr
 		}
 	}
 
-	if e.memory != nil {
+	if available["recall_memory"] && e.memory != nil {
 		if idx := e.memory.IndexText(context.Background()); idx != "" {
 			sb += "\n\n" + idx
 		}
 	}
 
-	if len(preset.Tools) > 0 && e.plugins != nil {
-		if idx := e.plugins.IndexText(); idx != "" {
+	if !options.stableInstructionOnly && e.plugins != nil {
+		if idx := e.plugins.IndexTextForTools(availableToolNames); idx != "" {
 			sb += "\n\n" + idx
 		}
 	}
@@ -1400,7 +1422,7 @@ func (e *Engine) runADK(
 		if t == events.EventDone || t == events.EventError {
 			publish(events.EventRunMetrics, metrics.snapshot(now, false))
 		}
-		if options.fullAccess == nil && (options.Source == "" || options.Source == storage.RunSourceChat) && e.resolver != nil {
+		if (options.Source == "" || options.Source == storage.RunSourceChat) && e.resolver != nil {
 			toolDiagnostics.observe(e.hasAdditionalRoots(ctx, conv.ID))
 		}
 		publishWithOmit(t, payload, toolDiagnostics.omit(t, payload))
@@ -1885,7 +1907,7 @@ func (e *Engine) runADK(
 	if !options.WorkspaceBound {
 		instruction += "\n\n当前会话未绑定主工作区。请仅使用本轮实际提供的工具；需要本地文件或命令时，先请用户绑定工作区。"
 	}
-	if options.fullAccess == nil && runTools.allowedTools["file_write"] != nil && runTools.allowedTools["shell_exec"] != nil {
+	if runTools.allowedTools["file_write"] != nil && runTools.allowedTools["shell_exec"] != nil {
 		fileInstruction := legacyFileInstruction
 		if runTools.allowedTools[documentRenderToolName] != nil {
 			fileInstruction = documentFileInstruction
@@ -1902,7 +1924,7 @@ func (e *Engine) runADK(
 	loopGuard := &toolLoopGuard{}
 	iterationGuard := &runIterationGuard{max: runMaxIterations(options)}
 	segmentSnapshot := &segmentSnapshotMiddleware{}
-	if (source == storage.RunSourceChat || source == storage.RunSourceGoal) && !options.PlanMode && options.fullAccess == nil {
+	if (source == storage.RunSourceChat || source == storage.RunSourceGoal) && !options.PlanMode {
 
 		// 在 Eino 清理旧工具结果之前观察本轮最后一个完整批次。
 		handlers = append([]adk.ChatModelAgentMiddleware{loopGuard}, handlers...)

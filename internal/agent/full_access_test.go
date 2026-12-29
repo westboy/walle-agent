@@ -14,12 +14,16 @@ import (
 	workspacepkg "walle-agent/internal/workspace"
 )
 
-func TestFullAccessTaskToolsAreSeparateFromHostCeilings(t *testing.T) {
+func TestFullAccessIncludesPresetToolsAndSeparatesHostCeilings(t *testing.T) {
 	host, err := utils.InferTool("file_read", "host", func(context.Context, struct{}) (string, error) { return "", nil })
 	if err != nil {
 		t.Fatal(err)
 	}
 	task, err := utils.InferTool("TaskCreate", "task", func(context.Context, struct{}) (string, error) { return "", nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	skill, err := utils.InferTool("load_skill", "skill", func(context.Context, struct{}) (string, error) { return "", nil })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -30,13 +34,22 @@ func TestFullAccessTaskToolsAreSeparateFromHostCeilings(t *testing.T) {
 	if err := registry.Register(tools.Entry{Name: "TaskCreate", Risk: tools.RiskLow, Tool: task, Effect: tools.EffectNone}); err != nil {
 		t.Fatal(err)
 	}
-	engine := NewEngine(EngineDeps{ToolReg: registry})
-	names, ceilings, err := engine.fullAccessTaskTools(&Preset{ID: "test", Tools: []string{"file_read", "TaskCreate"}})
-	if err != nil || len(names) != 1 || names[0] != "TaskCreate" || ceilings["TaskCreate"].Identity == "" {
-		t.Fatalf("task tools = %+v, %+v, %v", names, ceilings, err)
+	if err := registry.Register(tools.Entry{Name: "load_skill", Risk: tools.RiskLow, Tool: skill, Effect: tools.EffectNone}); err != nil {
+		t.Fatal(err)
 	}
-	if _, ok := ceilings["file_read"]; ok {
-		t.Fatal("host tool entered restricted task ceilings")
+	engine := NewEngine(EngineDeps{ToolReg: registry})
+	names, ceilings, hostNames, hostCeilings, _, err := engine.fullAccessSnapshot(&Preset{ID: "test", Tools: []string{"*"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(names) != 3 || ceilings["TaskCreate"].Identity == "" || ceilings["load_skill"].Identity == "" {
+		t.Fatalf("full-access tools = %v, %+v", names, ceilings)
+	}
+	if len(hostNames) != 1 || hostNames[0] != "file_read" || len(hostCeilings) != 1 {
+		t.Fatalf("host tools = %v, %+v", hostNames, hostCeilings)
+	}
+	if _, ok := hostCeilings["TaskCreate"]; ok {
+		t.Fatal("task tool entered host ceilings")
 	}
 }
 
@@ -126,4 +139,69 @@ func TestStableInstructionForDigestIgnoresObservationalContext(t *testing.T) {
 	if first != second || first != want {
 		t.Fatalf("stable instruction = %q, second = %q", first, second)
 	}
+}
+
+func TestFullAccessPresetMatrixKeepsCapabilitySet(t *testing.T) {
+	registry := tools.NewRegistry()
+	host, err := utils.InferTool("file_read", "host", func(context.Context, struct{}) (string, error) { return "", nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := registry.RegisterFullAccessBuiltin(tools.Entry{Name: "file_read", Risk: tools.RiskLow, Tool: host}); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"load_skill", "document_render", "run_program", "task", "plugin_fixture", "mcp__fixture__tool", "project_map", "create_tool", "test_tool", "register_tool", "TaskCreate", "TaskList", "TaskGet", "TaskUpdate", "TaskComplete"} {
+		implementation, err := utils.InferTool(name, name, func(context.Context, struct{}) (string, error) { return "", nil })
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := registry.Register(tools.Entry{Name: name, Risk: tools.RiskMedium, Tool: implementation}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"file_write", "shell_exec", "dir_list", "grep", "web_fetch"} {
+		implementation, err := utils.InferTool(name, name, func(context.Context, struct{}) (string, error) { return "", nil })
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := registry.RegisterFullAccessBuiltin(tools.Entry{Name: name, Risk: tools.RiskHigh, Tool: implementation}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	engine := NewEngine(EngineDeps{ToolReg: registry})
+	standard := &Preset{ID: "standard", Tools: []string{"*"}}
+	names, _, hostNames, _, _, err := engine.fullAccessSnapshot(standard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(names) != len(registry.Names()) {
+		t.Fatalf("standard full-access tools = %v, registry = %v", names, registry.Names())
+	}
+	if strings.Join(hostNames, ",") != "dir_list,file_read,file_write,grep,shell_exec,web_fetch" {
+		t.Fatalf("host subset = %v", hostNames)
+	}
+	creator, _ := FindBuiltinPreset("creator")
+	creatorNames, _, _, _, _, err := engine.fullAccessSnapshot(creator)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"create_tool", "test_tool", "register_tool"} {
+		if !containsString(creatorNames, name) {
+			t.Fatalf("creator lost %s: %v", name, creatorNames)
+		}
+	}
+	for _, name := range []string{"file_write", "shell_exec", "document_render", "run_program"} {
+		if containsString(creatorNames, name) {
+			t.Fatalf("full access added %s to creator: %v", name, creatorNames)
+		}
+	}
+}
+
+func containsString(values []string, want string) bool {
+	for _, value := range values {
+		if value == want {
+			return true
+		}
+	}
+	return false
 }

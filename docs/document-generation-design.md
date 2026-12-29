@@ -4,6 +4,7 @@
 
 > 本设计为文档生成领域与工具链的详细实施方案；M-1/M-2/M0/M1-1/M1-2/M2/M3 已按确认方案实施，M4 已完成文档同步与可执行构建检查，Windows 原生 EXE 的原 15 项真机验收尚未执行，Python 后端另增 2 项真实渲染验收。Python 可选后端已完成代码与测试，但本机未安装 `reportlab`/`pptx` 模块，真实渲染与本机 Office/PowerPoint 打开仍标记为未验证。所有强制与禁止事项以 `.rule/` 为唯一权威；设计与 `.rule/` 冲突时以 `.rule/` 为准，并先走规则修订流程（宪章 §7、工程契约 §11.2）。
 > 本文引用的现有文件、函数与行号已在设计基线 `5bcc81f` 工作区逐一核对；M-1/M-2/M0/M1-1 实施基于 `f4f6eb2`。
+> 2026-12-30 修订：完全访问已改为“当前预设全部有效工具免逐次审批 + 六类宿主工具 grant”的覆盖层。本文早期关于“完全访问过滤 `document_render`、禁止 Hook”的实现描述均以本修订与[完全访问权限设计](full-access-design.md)为准。
 
 ## 1. 背景、目标与非目标
 
@@ -26,7 +27,7 @@
 - **不做任意已有 Office 文件的无损编辑**：不做已有 DOCX/XLSX 的任意段落改写，不引入 UNO 桥接，不经 LibreOffice 重存用户原文件（避免样式漂移）。一期只支持“从 IR 生成新文件”和“以模板为底生成新文件”。
 - **不支持宏与带宏模板**：拒绝 `.docm`、`.xlsm`、`.dotm`、`.xltm` 模板与目标格式，不读取、不执行 VBA。
 - **不支持 `file_write` 式的 `oldText` 局部重放与文本行 diff 撤销**：二进制 OOXML/PDF 没有文本局部合并语义；`document_render` 提供版本/CAS 防误覆盖保护，不进入文本快照撤销白名单（见 §7.4、§7.6）。
-- **不纳入“会话级完全访问”（工程契约 §10.2）**：`document_render` 走普通工作区审批与守卫，不改 §10.2 的六工具白名单。
+- **纳入“会话级完全访问”（工程契约 §10.2）**：`document_render` 按当前预设开放；完全访问只免除逐次审批，不改变工作区路径、参数校验、Hook、CAS、操作回执和未知结果核验。
 - **不新增强制外部运行时依赖**：不要求用户安装 Python、Pandoc 或 Office 软件才能生成 DOCX/XLSX/MD/HTML/TXT。
 - **不做扫描件 OCR、不做应用内 PDF 阅读器（一期）**：PDF 预览一期交给系统默认查看器。
 - **文档生成功能本身数据库零迁移**：不新增表、不改列，复用现有存储；§14.7 已确认的主工作区目录身份修复作为独立前置改造另有迁移，不与文档生成功能混提。
@@ -103,13 +104,13 @@ walle 现有两条交付轨道，文档生成必须同时理解并各归其位�
 模型（依据工具 jsonschema_description + 按需 load_skill("document-authoring")）
    ↓ 调用 document_render(path, format, title?, template?, document?, workbook?, overwrite?, fallbackFormat?, previewInPanel?)
 GuardedTool（internal/tools/guard.go，所有模式统一守卫链）
-   ├─ 完全访问模式在工具装配阶段按 access.scope.ToolNames 白名单过滤（document_render 不在列表，不会进入守卫；幻觉调用走 unknown handler且不撤销 grant）
+   ├─ 完全访问按当前预设开放 document_render，并免除逐次审批；工具仍走同一守卫链
    ├─ 工作区范围校验 g.validate + ValidateFileWriteTarget（扩展覆盖 document_render）
    ├─ Entry.ValidateInput 纯校验（IR 结构/引用/模板存在/素材路径/扩展名一致/PDF 后端可用性，无副作用）
    │     └─ 不通过 → reject() 返回 [工具调用已拒绝] 文本给模型，BeginOperation 根本不执行（零未结算行）
-   ├─ PreToolHook（完全访问下阻断执行型 Hook）
+   ├─ PreToolHook（完全访问下按授权快照受管执行）
    ├─ 二次工作区校验
-   ├─ 审批（RiskMedium；balanced/strict 需审批，支持会话内记忆；PermAuto 放行）
+   ├─ 审批（普通模式按 RiskMedium；完全访问确认后不再逐次审批）
    └─ invokeJournaledTool（EffectReported：写 conversation_task_operations；target_path 在 FinishOperation 阶段由 evidence.Path 写入，同键三次失败熔断）
          ↓
 document_render 工具实现（internal/tools/builtin/document_render.go，薄壳，无跨工具状态）
@@ -846,7 +847,7 @@ ValidateInput func(ctx context.Context, argsJSON string) error
 
 - 必须接在 **`executeGuardedBusiness` 函数体内**（紧挨现有 `file_write` 预检 `guard.go:267-274` 的位置，与 `ValidateFileWriteTarget` 同一区域），**不能只写在 `GuardedTool.validate` 里**。
   - 原因：生产 PTC 桥经 `rc.InvokeTool` 调用 `guard.InvokableRun`（`internal/ptc/runtime.go:64-76`、`internal/agent/run_tools.go:107-112`），因此它与 ADK 一样会经过 `GuardedTool.validate`；但包级 `ExecuteGuarded` 仍是公开入口，且它调用 `executeGuarded` 时 `validate` 参数为 `nil`（`guard.go:199-202`）。把 `ValidateInput` 放在 `executeGuardedBusiness` 本体，才能同时覆盖 ADK、生产 PTC 桥和直接 `ExecuteGuarded` 调用，避免把机制错误地绑定在某一种调用包装上。**不能把“PTC 生产路径会绕过 g.validate”当作现状**；PTC E2E 的价值是验证生产 `run_program` 桥确实进入同一预检，而不是证明一个并不存在的绕过。
-- 执行位置（定稿）：放在 **`executeGuardedBusiness` 的非完全访问分支**、紧跟 `guard.go:267-274` 的 `file_write` 路径预检区块之后、`preHook`（`guard.go:276`）之前（即“路径准入 → 纯参数校验 → PreToolHook → 二次工作区校验 → 审批”的顺序）。放在 `preHook` 前意味着明显非法的参数不会触发用户自定义 PreToolHook，也不会进入审批弹窗和 `BeginOperation`。同时，路径预检条件本身扩展为：
+- 执行位置（定稿）：放在 **`executeGuardedBusiness` 的写前预检区块**之后、`preHook` 之前（即“路径准入 → 纯参数校验 → PreToolHook → 二次工作区校验 → 审批或完全访问免审批”的顺序）。放在 `preHook` 前意味着明显非法的参数不会触发用户自定义 PreToolHook，也不会进入审批或操作日志。路径预检条件本身扩展为：
 
   ```go
   if e.Name == "file_write" || e.Name == "document_render" {
@@ -1080,11 +1081,11 @@ func commitBytesFile(
 
 现状是固定提示：“工作区文件的创建与编辑统一使用 file_write。… Shell 用于构建、测试和只读检查，不要通过脚本、重定向或原地替换命令改写交付文件。”——如果不加条件地保留“**统一**使用 `file_write`”，模型会被这句话强引导去把 DOCX 写成文本或拿 Python 脚本生成，架空新工具。
 
-**改法**：在 `engine.go` 组装系统提示的位置，根据 `runTools.allowedTools["document_render"] != nil`（正常路径已等价于非完全访问）条件化追加。完全访问模式下 `preset.Tools` 在装配前就被替换为 `access.scope.ToolNames`（`engine.go:692-700`），`document_render` 不在其中，因此不会进入 `runTools.allowedTools`，也不需要依赖 `admitFullAccess` 来拒绝：
+**改法**：在 `engine.go` 组装系统提示的位置，根据 `runTools.allowedTools["document_render"] != nil` 条件化追加。完全访问不再覆盖预设工具集；`document_render` 是否可用由当前预设、来源过滤和授权快照交集决定：
 
 - 当 `document_render` 可用时，把原句调整为：“文本工作区文件的创建与编辑统一使用 file_write；**生成 Word（.docx）、Excel（.xlsx）、PDF、PowerPoint（.pptx）或结构化 HTML 文档时使用 `document_render`**，传入符合内置 `document-authoring` 技能约定的结构化 JSON，不要通过 shell 脚本、Python 临时脚本或 base64 重定向拼造 Office 文件。Shell 用于构建、测试和只读检查，不要通过脚本、重定向或原地替换命令改写交付文件。生成的二进制文档不支持快照撤销与文本 diff，覆盖前请确认路径或使用 overwrite=true。”
 - 当 `document_render` 不在允许工具集时，保持原文**逐字不变**（保证未启用该工具的预设零提示词回归）。
-- 同步检查是否有针对完全访问会话的提示分支，确保完全访问下不加入 `document_render` 引导。模型若幻觉调用该名称，生产路径走 `run_tools.go:31-57` 的 unknown/capability handler，返回“工具不在本轮可用列表/未启用”；**不会**走到 `admitFullAccess`。`admitFullAccess` 对非白名单 Entry 的拒绝只作为守卫层单测覆盖，不能冒充 Engine E2E 的生产路径。
+- 完全访问与普通模式使用同一提示条件：`document_render` 可用时加入文档指引，不可用时不加入。模型幻觉调用不在本轮工具列表中的名称时，仍走 unknown/capability handler；已授权工具的调用则走完整守卫链。
 
 #### 7.7.3 内置技能 `document-authoring`
 
@@ -1382,9 +1383,9 @@ export async function exportMessageOutputFile(item: FileOutputItem, deps: Delive
    - mock 模型第 1 轮传非法 `document` 或 `path="../evil.docx"` → 返回 `"[工具调用已拒绝] ..."`，本 Run `conversation_task_operations` 行数为 **0**；进度为拦截/未执行；第 2 轮合法生成并 TaskComplete 成功。另用同一非法参数连续 4 批调用，断言仍零 operation 行，最终由每 Run `toolLoopGuard` 的 `errNoProgress` 终止，**不是 M7 三次熔断**。
 5. **`TestDocumentRenderPTCBridgeValidation`（PTC 桥不绕过 `ValidateInput`）**：
    - `ptc` 预设下 mock 模型通过 `run_program` 调 `document_render` 传扩展名不匹配参数：断言被 `ValidateInput` 拒绝且 `task_operations` 零新增。生产 PTC 经 `rc.InvokeTool → GuardedTool.InvokableRun`，此用例证明生产桥接到共享预检；不再声称“PTC 会绕过 g.validate”。
-6. **`TestDocumentRenderFullAccessRejectedGrantPreserved`（完全访问工具过滤且 grant 保留）**：
-   - 用仓内受控装配 helper 建立合法完全访问授权。断言 `document_render` 不在 `access.scope.ToolNames`、`runTools.selectedTools` 与模型 `WithTools` 列表；模型幻觉调用时走 unknown/capability handler 返回“工具不在本轮可用列表/未启用”，**不声称走到 `admitFullAccess`**。
-   - 紧接着模型调白名单 `file_write` 写普通文本，断言成功且 grant 未撤销；普通模式下 `file_write` 审批链回归。`admitFullAccess` 对非白名单 Entry 的拒绝另在守卫单测覆盖。
+6. **`TestDocumentRenderFullAccessUsesPresetToolset`（完全访问按预设开放 document_render）**：
+   - 用仓内受控装配 helper 建立合法完全访问授权。断言 `document_render` 在 `access.scope.ToolNames`、`runTools.selectedTools` 与模型 `WithTools` 列表中；完全访问下调用不发布逐次审批，但仍执行参数校验、Hook、CAS 与操作回执。
+   - 紧接着模型调 `file_write` 写普通文本，断言成功且 grant 未撤销；普通模式下 `file_write` 审批链回归。
 7. **`TestDocumentRenderDiagnosticsDisabled`（关闭诊断轨迹仍保留业务与交付证据，§5.5）**：
    - 关闭诊断轨迹设置后重复用例 1 的主流程，断言生成文件、`run_files`、成功操作回执与 `TaskComplete` 交付钉版照常可用；重启/重新加载 Run 结果后卡片数据仍能回查（§8.4、§8.5 回归）。
 8. **`TestDocumentRenderProgressBatchStates`（工具批次状态契约 §5.8）**：
@@ -1446,7 +1447,7 @@ export async function exportMessageOutputFile(item: FileOutputItem, deps: Delive
 | 9 | 外部篡改与交付证据恢复（M7 核心） | 生成 `报告.docx` 并让模型准备收尾交付前/提交完成后，在 Explorer 中用外部编辑器改动该文件或替换文件字节，随后手动继续让模型“确认并完成任务” | 终态/完成核验识别到交付证据与实际文件不一致而未伪装完成；模型按提示用 `overwrite=true` 重新生成该文档后再提交 `TaskComplete`，**最终成功完成并进入 `Completed`**（无死锁、无 `[操作未重复执行]` 拦截） |
 | 10 | 先失败后重试与熔断边界 | a) 诱导模型连续用不同错误 IR 调 `document_render`（每次改一点参数）再纠正成功；b) 构造完全相同参数反复写失败（如目标路径被固定拒绝或让 mock/特定操作键连续失败 3 次） | a) 修改参数后 key 变化，正常重试成功，不因早期失败无法 `TaskComplete`；b) **同一规范化 `operation_key` 连续 3 次失败触发同键熔断**（模型收到停止自动重放的提示，Run 停在 `inspect_failure` / `no_progress` 诊断情境而非无限循环重试），手动补充指令可恢复——证明防死锁没有把 §5.7 熔断防线一起拆掉 |
 | 11 | 审批档位与“记住”一致性 | 分别在 `strict`、`balanced`、`auto`（自动）档位下生成 `.docx`；`balanced` 下审批弹窗勾选“本会话总是允许”后再生成第二份 | `strict`/`balanced` 首次均弹出审批且显示风险为中风险、工具名清晰；勾选“总是允许”后同会话同工作区第二次不再弹；`auto` 档不弹审批直接执行；拒绝审批时工具未执行、不产文件、进度显示未执行，任务不被卡死 |
-| 12 | 完全访问模式回归（§10.2） | 在桌面 GUI 手动开启某会话“完全访问”授权后，要求模型生成 `.docx`；随后在同一会话让模型用 `file_write` 写一个普通文本文件 | `document_render` 不在完全访问工具列表，模型收到“工具不在本轮可用列表/未启用”的 unknown/capability 提示；授权**没有被撤销**，紧接着 `file_write` 仍按完全访问规则成功；撤销完全访问后普通档正常 |
+| 12 | 完全访问模式回归（§10.2） | 在桌面 GUI 手动开启某会话“完全访问”授权后，要求模型生成 `.docx`；随后在同一会话让模型用 `file_write` 写一个普通文本文件 | `document_render` 按当前预设出现在完全访问工具列表，生成时不弹逐次审批，参数校验、Hook、CAS 与操作回执仍生效；紧接着 `file_write` 按完全访问规则成功；撤销完全访问后普通档正常 |
 | 13 | 关闭诊断轨迹与重启恢复（§5.5、§8.5） | 在设置中关闭诊断轨迹后生成 `.docx` 并完成任务；完全退出并重启原生 EXE，回到该会话查看历史消息卡片、任务详情与执行批次 | 关闭诊断后新生成的文件卡片、完成证据与任务状态照常写入和查询；重启后历史卡片仍能正确显示文件名与次按钮、点击仍能打开/导出，工具批次显示的状态与重启前一致 |
 | 14 | 计划模式与只读预设隔离 | 切到计划（Plan）模式要求模型“顺便直接帮我生成 Word 文件”，再切 `minimal` / `chat` 预设尝试生成 | Plan 模式只输出计划不调用 `document_render` 落盘（即便模型尝试也被工具白名单阻断）；`chat`/`minimal` 工具列表不含 `document_render`，模型只能给文本方案或建议切换预设 |
 | 15 | 窄栏、长文件名、暗色与键盘焦点 | 缩窄右侧/对话区域，生成含中文、空格、逗号、`&` 的超长文件名 `.docx`，切换暗色，用 Tab 聚焦各次按钮并操作 | 卡片不横向溢出、长文件名可截断/可读、按钮不重叠，Explorer `/select,` 对特殊字符路径定位正确（若失败记录为未通过并修复），焦点可见且顺序合理，ESC/取消正常；保存截图与视口宽度 |
@@ -1585,16 +1586,16 @@ export async function exportMessageOutputFile(item: FileOutputItem, deps: Delive
         - `internal/tools/builtin/document_render_test.go`（§7.3 分支回执、外部改文件 `beforeCommit` CAS 拒写、目标预存在且 `overwrite=false` 拒绝且无 journal 失败以外的文件变更、`run_files` `Source:"document_render"`/`DiffState:"excluded"`/`UndoState:""` 字段断言、预览产物同步失败不拖垮文件交付、降级 `.pdf`→`.docx` 路径改名在存在性检查之前）；
         - `internal/tools/builtin/commit_bytes_test.go`（硬链接 `overwrite=false` 并发双写只有一个成功、`overwrite=true` 替换成功（POSIX 断言原子替换；Windows 断言 CAS/指纹与最终字节，不把非原子 API 写成原子保证）、父目录 symlink 拒绝、`beforeCommit` 返回错误时不落目标文件）；
         - `internal/workitem/operation_review_test.go` 与 `internal/storage` 相关 repo 测试（`document_render` `failed` → `Settled=true, HasKnownFailures=true`、同键连续 3 次 `failed` 仍触发熔断 `DispatchBlocked`、带 `ReviewRequired=true` 的 unknown 仍阻塞、`HasSuccessfulFileWrite` SQL 参数化查询包含 `document_render` 且排除 `superseded=1`、`LatestTaskWrites` 按最高 `ResultRevision` 选中最新成功记录）；
-        - `internal/agent` E2E 八个用例（§11.3 全部，含交付 pinning/stale/同 key 再生/失败不阻塞/前置拒绝零 journal/PTC/完全访问过滤/诊断轨迹缺失/进度批次）；
-        - `internal/agent` 提示词快照测试：`standard`/`ptc` 含 `document-authoring`，`minimal`/`plan`/`creator`/完全访问不含；子 Agent、后台 task、compare、goal_criteria 等来源不装配 `document_render`/对应技能；
+        - `internal/agent` E2E 八个用例（§11.3 全部，含交付 pinning/stale/同 key 再生/失败不阻塞/前置拒绝零 journal/PTC/完全访问按预设开放/诊断轨迹缺失/进度批次）；
+        - `internal/agent` 提示词快照测试：`standard`/`ptc` 含 `document-authoring`，`minimal`/`plan`/`creator` 不含；完全访问按当前预设决定，子 Agent、后台 task、compare、goal_criteria 等来源仍不装配 `document_render`/对应技能；
   - 提交 body 建议写明横切原因：“新增 `document_render` 工具需同时注册工具定义（`app`/`tools/builtin`）、写回执路径归属（`tools`）、交付与完成证据（`storage`）、已知失败结算归属（`workitem`）与运行时提示（`agent`），任一处单独落地都会导致交付卡死或结算阻塞，故按契约 §11.1 跨模块横切变更省略 scope 原子提交。”
   - 验证：完整跑一遍 §11.5.1 全量矩阵（`gofmt -l .`、`go build ./...`、`go vet ./...`、`go test ./...`、前端 build/test；未改平台代码时 `scripts/build.sh` 按契约要求仍执行并汇报），外加 `CGO_ENABLED=0` 编译检查。
   - **M2 状态（已实现，未提交）**：
-    - M2-1/M2-1b 已落地：`Entry.ValidateInput` 在非完全访问分支的写前预检后执行，失败零 Hook/审批/journal；`fatalToolError` 识别 `NonFatalTimeout()`，普通超时与取消语义不变。
+    - M2-1/M2-1b 已落地：`Entry.ValidateInput` 在写前预检后执行，完全访问也不例外；失败零 Hook/审批/journal；`fatalToolError` 识别 `NonFatalTimeout()`，普通超时与取消语义不变。
     - `document_render` 已实现准入校验、素材内存快照、DOCX/XLSX/MD/HTML/TXT/PDF 渲染、PDF→DOCX 实际路径降级、目标存在性/CAS 提交、`run_files` 交付证据、产物面板同步与固定模型文案；业务失败不返回 `ErrToolRejected`，不创建 `conflict_version`。
     - 字节提交器支持多级父目录创建、逐级 symlink 拒绝、硬链接原子新建、覆盖 CAS/暂存/替换、`beforeCommit` 复核与 Unknown 边界；不继承 setuid/setgid/sticky 特殊权限位。
     - M7/storage/workitem 已纳入 `document_render`：请求路径与 PDF fallback 候选路径参与未决写冲突准入，`LatestTaskWrites`/`HasSuccessfulFileWrite` 识别文档交付，failed 作为已知失败不阻塞完成，三次同键熔断与高风险 unknown 阻塞保持不变。
-    - 应用已装配受管 LibreOffice runner、`document_render` 注册与 `tool.document_render.enabled` 开关；不注册为完全访问内置工具。`document-authoring` 技能与提示词按实际工具集过滤，standard/ptc/Goal 等允许来源可见，minimal/plan/chat/creator/子 Agent/后台 task/compare/goal_criteria/完全访问不可见。
+    - 应用已装配受管 LibreOffice runner、`document_render` 注册与 `tool.document_render.enabled` 开关；完全访问按当前预设开放并免除逐次审批。`document-authoring` 技能与提示词按实际工具集过滤，standard/ptc/Goal 等允许来源可见，minimal/plan/chat/creator/子 Agent/后台 task/compare/goal_criteria 不可见。
     - 测试已覆盖守卫预检、领域超时、字节 CAS、文档工具回执/降级/证据/预览失败、storage/workitem 冲突与结算、app runner，以及 §11.3 的 8 个 Agent E2E 主场景及进度批次扩展场景。
     - 独立复核发现并修复 3 项边界：多级缺失父目录创建、覆盖不继承特殊权限位、渲染/暂存/产物同步失败保留脱敏诊断错误链；模型可见文案仍使用固定类别，不泄露宿主路径或正文。
     - 验证通过：`gofmt -l .` 无输出；`go build ./...`、`go vet ./...`、`go test ./...`、`git diff --check` 均通过；前端 build/test 通过（85 个文件/485 个测试 + 23 个导航测试）；四平台 `CGO_ENABLED=0 go build ./...` 通过。
@@ -1737,12 +1738,12 @@ M-2 主工作区目录身份修复（§14.7 已确认；M0 前完成）
 - `creator` 后续若开放，只需在 `creator.json` 的 `tools` 加 `"document_render"`；技能索引由 `required_tools` 按实际工具集自动过滤，不修改 `preset.Skills`。
 - `document_render` 仅在 `managesConversationTask(options)` 为真的来源装配；子 Agent、后台 task、compare、goal_criteria、计划生成等来源过滤。
 
-### 14.4 决策四：RiskMedium 且不进完全访问白名单（已确认）
+### 14.4 决策四：RiskMedium 且按预设纳入完全访问（2026-12-30 修订）
 
 - 注册 `RiskMedium` / `EffectReported` / `PostExecutionReviewNever`。
 - `strict`/`balanced` 走既有审批链并支持会话内记住；`auto` 免逐次审批；所有模式保留路径、Hook、CAS、journal 与交付指纹。
-- 不加入 §10.2 完全访问白名单，不调用 `RegisterFullAccessBuiltin`。完全访问装配阶段过滤该工具；幻觉调用走 unknown/capability handler，grant 保留。
-- `admitFullAccess` 对非白名单 Entry 的拒绝只作为守卫单测，不冒充生产 Engine 路径。
+- 完全访问按当前预设开放 `document_render` 并免除逐次审批；该工具不取得宿主 grant，仍只能写入主工作区。
+- 完全访问守卫仍执行 `ValidateInput`、Pre/Post Hook、工作区复核、操作回执和完成封口。
 
 ### 14.5 决策五：用户 DOCX 模板处理细则（已确认）
 

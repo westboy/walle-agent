@@ -274,3 +274,39 @@ func TestHistoryRangeDoesNotSummarizeMultimodalAttachments(t *testing.T) {
 		t.Fatalf("summary range = [%d,%d), want empty range before multimodal history", start, end)
 	}
 }
+
+func TestFullAccessCompressionUsesConfirmedEndpoint(t *testing.T) {
+	sum := &compressScriptModel{}
+	e, convRepo, msgRepo := newCompressTestEngine(t, map[string]string{
+		settingContextMaxTokens:      "2000",
+		settingContextKeepTurns:      "2",
+		settingContextSummarizeModel: "p::sum",
+	}, sum)
+	conv := longHistoryConv(t, convRepo, msgRepo)
+	ctx := t.Context()
+	messages, err := e.buildMessages(ctx, conv, "exclude")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cm, err := e.chatModel(ctx, "p", "m")
+	if err != nil {
+		t.Fatal(err)
+	}
+	handlers, err := e.contextHandlers(ctx, conv.ModelID, cm, modelLimits{}, RunOptions{PinModel: true, fullAccess: &fullAccessExecution{}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(handlers) == 0 {
+		t.Fatal("full access disabled context compression")
+	}
+	state := &adk.ChatModelAgentState{Messages: messages}
+	for _, handler := range handlers {
+		ctx, state, err = handler.BeforeModelRewriteState(ctx, state, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if sum.hits() != 1 {
+		t.Fatalf("confirmed-endpoint summary calls = %d, want 1", sum.hits())
+	}
+}

@@ -24,6 +24,7 @@ import (
 )
 
 const fullAccessPreparationTTL = 2 * time.Minute
+const fullAccessScopeVersion = 2
 
 var (
 	errFullAccessUnavailable = errors.New("当前应用实例不支持完全访问")
@@ -118,6 +119,9 @@ type fullAccessEvidence struct {
 	ModelRevision   string                          `json:"modelRevision"`
 	PresetID        string                          `json:"presetId"`
 	Tools           []string                        `json:"tools"`
+	HostTools       []string                        `json:"hostTools"`
+	ScopeVersion    int                             `json:"scopeVersion"`
+	HookDigest      string                          `json:"hookDigest,omitempty"`
 	ScopeDigest     string                          `json:"scopeDigest"`
 	MessageDigest   string                          `json:"messageDigest"`
 	AttachmentIDs   []string                        `json:"attachmentIds,omitempty"`
@@ -528,7 +532,8 @@ func (s *ChatService) fullAccessEvidence(scope *agent.FullAccessScope, content s
 	}
 	evidence, err := json.Marshal(fullAccessEvidence{
 		ModelRef: scope.ModelRef, Endpoint: scope.Endpoint, ModelRevision: scope.ModelRevision, PresetID: scope.PresetID,
-		Tools: scope.ToolNames, ScopeDigest: scope.EvidenceDigest(), MessageDigest: fullAccessDigest(content),
+		Tools: scope.ToolNames, HostTools: scope.HostToolNames(), ScopeVersion: fullAccessScopeVersion, HookDigest: scope.HookDigest(),
+		ScopeDigest: scope.EvidenceDigest(), MessageDigest: fullAccessDigest(content),
 		AttachmentIDs:   append([]string(nil), attachmentIDs...),
 		AttachmentRefs:  append([]storage.RunAttachmentRefInput(nil), attachmentRefs...),
 		ReasoningEffort: scope.ReasoningEffort, ToolIdentities: scope.ToolIdentities(), TaskDigest: taskDigest,

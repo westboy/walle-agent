@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -75,14 +77,6 @@ func TestFullAccessUsesOnlyAdmittedLiveBuiltin(t *testing.T) {
 	}
 	assertRejected(WithRunContext(context.Background(), &wrongRun), guard)
 	assertRejected(WithoutApprovalPrompts(ctx), guard)
-	hooked, err := registry.WrapWhitelist([]string{toolName}, func(context.Context, string, json.RawMessage) error {
-		t.Fatal("executable Hook was entered")
-		return nil
-	}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	assertRejected(ctx, hooked[0].(*GuardedTool))
 	if out, err := guard.InvokableRun(ctx, `{}`); err != nil || out != "executed" {
 		t.Fatalf("authorized builtin result = %q, %v", out, err)
 	}
@@ -275,7 +269,7 @@ func TestFullAccessInvocationTransientValidationDoesNotRevoke(t *testing.T) {
 	}
 }
 
-func TestFullAccessRestrictedTaskToolUsesSessionValidator(t *testing.T) {
+func TestFullAccessAuthorizesNonHostTaskTool(t *testing.T) {
 	host, err := utils.InferTool("file_read", "host", func(context.Context, struct{}) (string, error) { return "host", nil })
 	if err != nil {
 		t.Fatal(err)
@@ -292,30 +286,335 @@ func TestFullAccessRestrictedTaskToolUsesSessionValidator(t *testing.T) {
 		t.Fatal(err)
 	}
 	expires := time.Now().Add(time.Minute)
-	grant, err := NewFullAccessGrant(FullAccessGrantSpec{ID: "grant", RunID: "run", ConversationID: "conversation",
-		Workspace: t.TempDir(), ExpiresAt: &expires, Tools: map[string]ToolCeiling{}})
-	if err == nil {
-		t.Fatal("empty host grant was accepted")
+	if _, err := NewFullAccessGrant(FullAccessGrantSpec{ID: "grant", RunID: "run", ConversationID: "conversation",
+		Workspace: t.TempDir(), ExpiresAt: &expires, Tools: map[string]ToolCeiling{}}); err == nil {
+		t.Fatal("empty grant was accepted")
 	}
-	entry, _ := registry.Get("file_read")
-	grant, err = NewFullAccessGrant(FullAccessGrantSpec{ID: "grant", RunID: "run", ConversationID: "conversation",
-		Workspace: t.TempDir(), ExpiresAt: &expires, Tools: map[string]ToolCeiling{"file_read": {Identity: entry.Identity, Version: entry.Version, Revision: entry.Revision, Risk: entry.Risk}}})
+	hostEntry, _ := registry.Get("file_read")
+	taskEntry, _ := registry.Get("TaskCreate")
+	grant, err := NewFullAccessGrant(FullAccessGrantSpec{ID: "grant", RunID: "run", ConversationID: "conversation",
+		Workspace: t.TempDir(), ExpiresAt: &expires, Tools: map[string]ToolCeiling{
+			"file_read":  {Identity: hostEntry.Identity, Version: hostEntry.Version, Revision: hostEntry.Revision, Risk: hostEntry.Risk},
+			"TaskCreate": {Identity: taskEntry.Identity, Version: taskEntry.Version, Revision: taskEntry.Revision, Risk: taskEntry.Risk},
+		}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer grant.Revoke()
 	rc := &RunContext{FullAccess: grant, RunID: "run", ConversationID: "conversation", Workspace: grant.spec.Workspace,
-		WorkspaceBound: true, WorkspaceMode: "bound", Approval: NewApprovalManager(eventbus.New(8)), ValidateWorkspace: func(context.Context) error { return nil },
-		ValidateFullAccessSession: func(context.Context) error { return nil }}
+		WorkspaceBound: true, WorkspaceMode: "bound", Approval: NewApprovalManager(eventbus.New(8)), ValidateWorkspace: func(context.Context) error { return nil }}
 	guarded, err := registry.WrapWhitelist([]string{"TaskCreate"}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if out, err := guarded[0].(*GuardedTool).InvokableRun(WithRunContext(context.Background(), rc), `{}`); err != nil || out != "task" {
-		t.Fatalf("restricted task tool = %q, %v", out, err)
+		t.Fatalf("non-host task tool = %q, %v", out, err)
 	}
-	rc.ValidateFullAccessSession = func(context.Context) error { return errors.New("revoked") }
+	grant.spec.Validate = func(context.Context) error { return errors.New("revoked") }
 	if out, err := guarded[0].(*GuardedTool).InvokableRun(WithRunContext(context.Background(), rc), `{}`); err != nil || !strings.Contains(out, "已拒绝") {
-		t.Fatalf("revoked session task tool = %q, %v", out, err)
+		t.Fatalf("revoked task tool = %q, %v", out, err)
+	}
+}
+
+func TestFullAccessNonHostToolSkipsApprovalAndRunsHooks(t *testing.T) {
+	var calls, validations, preHooks, postHooks int
+	implementation, err := utils.InferTool("save_memory", "full access non-host fixture", func(context.Context, struct{}) (string, error) {
+		calls++
+		return "saved", nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry := NewRegistry()
+	if err := registry.Register(Entry{Name: "save_memory", Risk: RiskHigh, Tool: implementation, Effect: EffectNone,
+		ValidateInput: func(context.Context, string) error { validations++; return nil }}); err != nil {
+		t.Fatal(err)
+	}
+	entry, _ := registry.Get("save_memory")
+	expires := time.Now().Add(time.Minute)
+	grant, err := NewFullAccessGrant(FullAccessGrantSpec{ID: "grant", RunID: "run", ConversationID: "conversation",
+		Workspace: t.TempDir(), ExpiresAt: &expires,
+		Tools: map[string]ToolCeiling{"save_memory": {Identity: entry.Identity, Version: entry.Version, Revision: entry.Revision, Risk: entry.Risk}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer grant.Revoke()
+	bus := eventbus.New(8)
+	events, unsubscribe := bus.Subscribe("chat:event")
+	defer unsubscribe()
+	rc := &RunContext{FullAccess: grant, RunID: "run", ConversationID: "conversation", Workspace: grant.spec.Workspace,
+		WorkspaceBound: true, WorkspaceMode: "bound", PermissionMode: PermStrict, Approval: NewApprovalManager(bus),
+		ValidateWorkspace: func(context.Context) error { return nil }}
+	guarded, err := registry.WrapWhitelist([]string{"save_memory"}, func(context.Context, string, json.RawMessage) error {
+		preHooks++
+		return nil
+	}, func(context.Context, string, json.RawMessage, string, error) error {
+		postHooks++
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := guarded[0].(*GuardedTool).InvokableRun(WithRunContext(context.Background(), rc), `{}`)
+	if err != nil || out != "saved" || calls != 1 || validations != 1 || preHooks != 1 || postHooks != 1 {
+		t.Fatalf("result=%q err=%v calls=%d validate=%d pre=%d post=%d", out, err, calls, validations, preHooks, postHooks)
+	}
+	select {
+	case event := <-events:
+		t.Fatalf("full access requested approval: %+v", event)
+	default:
+	}
+}
+
+func TestFullAccessNonHostToolCannotUseHostPath(t *testing.T) {
+	workspace := t.TempDir()
+	external := filepath.Join(t.TempDir(), "secret.txt")
+	if err := os.WriteFile(external, []byte("host-secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	implementation, err := utils.InferTool("project_map", "non-host path fixture", func(ctx context.Context, in struct{ Path string }) (string, error) {
+		target, err := OpenFileToolPath(ctx, "project_map", workspace, in.Path)
+		if err != nil {
+			return "", err
+		}
+		defer target.Close()
+		data, err := target.ReadFile(ctx, target.Relative)
+		return string(data), err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry := NewRegistry()
+	if err := registry.Register(Entry{Name: "project_map", Risk: RiskLow, Tool: implementation, Effect: EffectNone}); err != nil {
+		t.Fatal(err)
+	}
+	entry, _ := registry.Get("project_map")
+	expires := time.Now().Add(time.Minute)
+	grant, err := NewFullAccessGrant(FullAccessGrantSpec{ID: "grant", RunID: "run", ConversationID: "conversation",
+		Workspace: workspace, ExpiresAt: &expires,
+		Tools: map[string]ToolCeiling{"project_map": {Identity: entry.Identity, Version: entry.Version, Revision: entry.Revision, Risk: entry.Risk}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer grant.Revoke()
+	rc := &RunContext{FullAccess: grant, RunID: "run", ConversationID: "conversation", Workspace: workspace,
+		WorkspaceBound: true, WorkspaceMode: "bound", Approval: NewApprovalManager(eventbus.New(8)),
+		ValidateWorkspace: func(context.Context) error { return nil }}
+	guarded, err := registry.WrapWhitelist([]string{"project_map"}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	args, _ := json.Marshal(map[string]string{"path": external})
+	out, err := guarded[0].(*GuardedTool).InvokableRun(WithRunContext(context.Background(), rc), string(args))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out, "host-secret") || !strings.Contains(out, "已授权工作区") {
+		t.Fatalf("non-host tool escaped workspace boundary: %q", out)
+	}
+}
+
+func TestFullAccessStableIdentityAllowsRegistryRevisionChange(t *testing.T) {
+	implementation, err := utils.InferTool("load_skill", "stable identity fixture", func(context.Context, struct{}) (string, error) { return "ok", nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry := NewRegistry()
+	if err := registry.Register(Entry{Name: "load_skill", Identity: "skill:load_skill", Version: "1", Risk: RiskLow, Tool: implementation, Effect: EffectNone}); err != nil {
+		t.Fatal(err)
+	}
+	entry, _ := registry.Get("load_skill")
+	expires := time.Now().Add(time.Minute)
+	grant, err := NewFullAccessGrant(FullAccessGrantSpec{ID: "grant", RunID: "run", ConversationID: "conversation",
+		Workspace: t.TempDir(), ExpiresAt: &expires,
+		Tools: map[string]ToolCeiling{"load_skill": {Identity: entry.Identity, Version: entry.Version, Revision: entry.Revision, Risk: entry.Risk}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer grant.Revoke()
+	if err := registry.Register(Entry{Name: "load_skill", Identity: "skill:load_skill", Version: "1", Risk: RiskLow, Tool: implementation, Effect: EffectNone}); err != nil {
+		t.Fatal(err)
+	}
+	current, _ := registry.Get("load_skill")
+	if current.Revision == entry.Revision {
+		t.Fatal("fixture did not change registry revision")
+	}
+	guarded, err := registry.WrapWhitelist([]string{"load_skill"}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rc := &RunContext{FullAccess: grant, RunID: "run", ConversationID: "conversation", Workspace: grant.spec.Workspace,
+		WorkspaceBound: true, WorkspaceMode: "bound", Approval: NewApprovalManager(eventbus.New(8)),
+		ValidateWorkspace: func(context.Context) error { return nil }}
+	if out, err := guarded[0].(*GuardedTool).InvokableRun(WithRunContext(context.Background(), rc), `{}`); err != nil || out != "ok" {
+		t.Fatalf("stable identity after revision change = %q, %v", out, err)
+	}
+}
+
+func TestFullAccessChildGrantInheritsAndRevokesWithParent(t *testing.T) {
+	host, err := utils.InferTool("file_read", "child host fixture", func(context.Context, struct{}) (string, error) { return "host", nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	started := make(chan struct{}, 1)
+	childTool, err := utils.InferTool("save_memory", "child non-host fixture", func(ctx context.Context, _ struct{}) (string, error) {
+		started <- struct{}{}
+		<-ctx.Done()
+		return "", ctx.Err()
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry := NewRegistry()
+	if err := registry.RegisterFullAccessBuiltin(Entry{Name: "file_read", Risk: RiskLow, Tool: host}); err != nil {
+		t.Fatal(err)
+	}
+	if err := registry.Register(Entry{Name: "save_memory", Risk: RiskHigh, Tool: childTool, Effect: EffectNone}); err != nil {
+		t.Fatal(err)
+	}
+	hostEntry, _ := registry.Get("file_read")
+	childEntry, _ := registry.Get("save_memory")
+	ceilings := map[string]ToolCeiling{
+		"file_read":   {Identity: hostEntry.Identity, Version: hostEntry.Version, Revision: hostEntry.Revision, Risk: hostEntry.Risk},
+		"save_memory": {Identity: childEntry.Identity, Version: childEntry.Version, Revision: childEntry.Revision, Risk: childEntry.Risk},
+	}
+	expires := time.Now().Add(time.Minute)
+	parent, err := NewFullAccessGrant(FullAccessGrantSpec{ID: "parent", RunID: "parent-run", ConversationID: "parent-conversation",
+		Workspace: t.TempDir(), ExpiresAt: &expires, Tools: ceilings})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer parent.Revoke()
+	child, err := parent.DeriveChild(FullAccessGrantSpec{ID: "child", RunID: "child-run", ConversationID: "child-conversation",
+		Workspace: t.TempDir(), Tools: ceilings})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runCtx, cancelRun := context.WithCancel(context.Background())
+	stopRevoke := child.OnRevoke(cancelRun)
+	defer stopRevoke()
+	guarded, err := registry.WrapWhitelist([]string{"save_memory"}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rc := &RunContext{FullAccess: child, RunID: "child-run", ConversationID: "child-conversation", Workspace: child.spec.Workspace,
+		WorkspaceBound: true, WorkspaceMode: "bound", Approval: NewApprovalManager(eventbus.New(8)),
+		ValidateWorkspace: func(context.Context) error { return nil }}
+	ctx, cancel := context.WithTimeout(WithRunContext(context.Background(), rc), 3*time.Second)
+	defer cancel()
+	result := make(chan error, 1)
+	go func() {
+		_, err := guarded[0].(*GuardedTool).InvokableRun(ctx, `{}`)
+		result <- err
+	}()
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatal("child tool did not start")
+	}
+	parent.Revoke()
+	select {
+	case err := <-result:
+		if err != nil {
+			t.Fatalf("child revocation escaped as fatal error: %v", err)
+		}
+	case <-ctx.Done():
+		t.Fatal("parent revocation did not cancel child tool")
+	}
+	select {
+	case <-runCtx.Done():
+	default:
+		t.Fatal("parent revocation did not cancel derived run context")
+	}
+	if err := child.Validate(context.Background()); err == nil {
+		t.Fatal("child grant remained valid after parent revocation")
+	}
+}
+func TestFullAccessToolIntersectionDoesNotAdmitNewOrChangedTools(t *testing.T) {
+	registry := NewRegistry()
+	original, err := utils.InferTool("load_skill", "original", func(context.Context, struct{}) (string, error) { return "original", nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := registry.Register(Entry{Name: "load_skill", Identity: "skill:load_skill", Version: "1", Risk: RiskLow, Tool: original}); err != nil {
+		t.Fatal(err)
+	}
+	entry, _ := registry.Get("load_skill")
+	ceilings := map[string]ToolCeiling{"load_skill": {Identity: entry.Identity, Version: entry.Version, Revision: entry.Revision, Risk: entry.Risk}}
+	added, err := utils.InferTool("plugin_new", "added later", func(context.Context, struct{}) (string, error) { return "new", nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := registry.Register(Entry{Name: "plugin_new", Identity: "plugin:plugin_new", Version: "1", Risk: RiskLow, Tool: added}); err != nil {
+		t.Fatal(err)
+	}
+	names, err := registry.WhitelistForCeilingsIntersection([]string{"*"}, ceilings)
+	if err != nil || len(names) != 1 || names[0] != "load_skill" {
+		t.Fatalf("new tool entered authorized intersection: %v, %v", names, err)
+	}
+	changed, err := utils.InferTool("load_skill", "changed", func(context.Context, struct{}) (string, error) { return "changed", nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := registry.Register(Entry{Name: "load_skill", Identity: "skill:load_skill", Version: "2", Risk: RiskLow, Tool: changed}); err != nil {
+		t.Fatal(err)
+	}
+	names, err = registry.WhitelistForCeilingsIntersection([]string{"*"}, ceilings)
+	if err != nil || len(names) != 0 {
+		t.Fatalf("changed tool retained authorization: %v, %v", names, err)
+	}
+}
+
+func TestFullAccessRevocationCancelsPostHook(t *testing.T) {
+	implementation, err := utils.InferTool("save_memory", "post-hook revocation fixture", func(context.Context, struct{}) (string, error) { return "saved", nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry := NewRegistry()
+	if err := registry.Register(Entry{Name: "save_memory", Risk: RiskHigh, Tool: implementation, Effect: EffectNone}); err != nil {
+		t.Fatal(err)
+	}
+	entry, _ := registry.Get("save_memory")
+	expires := time.Now().Add(time.Minute)
+	grant, err := NewFullAccessGrant(FullAccessGrantSpec{ID: "grant", RunID: "run", ConversationID: "conversation",
+		Workspace: t.TempDir(), ExpiresAt: &expires,
+		Tools: map[string]ToolCeiling{"save_memory": {Identity: entry.Identity, Version: entry.Version, Revision: entry.Revision, Risk: entry.Risk}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer grant.Revoke()
+	started := make(chan struct{}, 1)
+	guarded, err := registry.WrapWhitelist([]string{"save_memory"}, nil, func(ctx context.Context, _ string, _ json.RawMessage, _ string, _ error) error {
+		started <- struct{}{}
+		<-ctx.Done()
+		return ctx.Err()
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rc := &RunContext{FullAccess: grant, RunID: "run", ConversationID: "conversation", Workspace: grant.spec.Workspace,
+		WorkspaceBound: true, WorkspaceMode: "bound", Approval: NewApprovalManager(eventbus.New(8)),
+		ValidateWorkspace: func(context.Context) error { return nil }}
+	ctx, cancel := context.WithTimeout(WithRunContext(context.Background(), rc), 3*time.Second)
+	defer cancel()
+	result := make(chan error, 1)
+	go func() {
+		_, err := guarded[0].(*GuardedTool).InvokableRun(ctx, `{}`)
+		result <- err
+	}()
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatal("post hook did not start")
+	}
+	grant.Revoke()
+	select {
+	case <-result:
+	case <-ctx.Done():
+		t.Fatal("revocation did not cancel post hook")
 	}
 }

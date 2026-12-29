@@ -794,7 +794,7 @@ func TestFullAccessRejectsToolFreePreset(t *testing.T) {
 	}
 	input := fixture.input
 	input.PresetID = "chat"
-	if _, err := fixture.chat.PrepareFullAccess(input); err == nil || !strings.Contains(err.Error(), "没有启用可授权的内置工具") {
+	if _, err := fixture.chat.PrepareFullAccess(input); err == nil || !strings.Contains(err.Error(), "不支持完全访问") {
 		t.Fatalf("PrepareFullAccess error = %v, want tool-free rejection", err)
 	}
 }

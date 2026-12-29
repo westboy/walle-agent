@@ -2,17 +2,24 @@ package agent
 
 import (
 	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"walle-agent/internal/events"
+	"walle-agent/internal/provider"
+	"walle-agent/internal/secret"
 	"walle-agent/internal/storage"
 	"walle-agent/internal/tools"
 
 	"github.com/cloudwego/eino/components/model"
 	"github.com/cloudwego/eino/components/tool/utils"
 	"github.com/cloudwego/eino/schema"
+	"github.com/zalando/go-keyring"
 )
 
 type subagentPermissionModel struct {
@@ -192,5 +199,107 @@ func TestSubagentLegacyWildcardCannotRecursiveSpawn(t *testing.T) {
 	}
 	if len(capture.toolNames) != 1 || capture.toolNames[0] != "file_read" {
 		t.Fatalf("legacy wildcard exposed recursive tools: %v", capture.toolNames)
+	}
+}
+
+func TestSubagentInheritsFullAccessAndSkipsApproval(t *testing.T) {
+	keyring.MockInit()
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		w.Header().Set("Content-Type", "text/event-stream")
+		if requests.Load() == 1 {
+			_, _ = fmt.Fprint(w, `data: {"id":"fixture","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"child-write","type":"function","function":{"name":"file_write","arguments":"{}"}}]},"finish_reason":null}]}`+"\n\n"+
+				`data: {"id":"fixture","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":10,"completion_tokens":2}}`+"\n\ndata: [DONE]\n\n")
+			return
+		}
+		_, _ = fmt.Fprint(w, `data: {"id":"fixture","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"role":"assistant","content":"child done"},"finish_reason":null}]}`+"\n\n"+
+			`data: {"id":"fixture","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":2}}`+"\n\ndata: [DONE]\n\n")
+	}))
+	defer server.Close()
+	bus, db := newTestEnv(t)
+	providers := storage.NewProviderRepo(db)
+	if err := providers.Create(context.Background(), &storage.Provider{ID: "p", Name: "Mock", BaseURL: server.URL + "/v1", ModelsJSON: `[{"id":"m"}]`, Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := secret.SetProviderKey("p", "fixture-key"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = secret.DeleteProviderKey("p") })
+	providerRegistry, err := provider.NewRegistry(providers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conversations := storage.NewConversationRepo(db)
+	messages := storage.NewMessageRepo(db)
+	workspace := t.TempDir()
+	parent := &storage.Conversation{Title: "parent", ModelID: MakeModelRef("p", "m"), WorkspaceMode: storage.WorkspaceBound, WorkspacePath: workspace}
+	if err := conversations.Create(context.Background(), parent); err != nil {
+		t.Fatal(err)
+	}
+	registry := tools.NewRegistry()
+	var writes atomic.Int32
+	for _, name := range []string{"file_read", "file_write", "shell_exec"} {
+		implementation, err := utils.InferTool(name, "full-access child fixture", func(context.Context, struct{}) (string, error) {
+			if name == "file_write" {
+				writes.Add(1)
+			}
+			return "ok", nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := registry.RegisterFullAccessBuiltin(tools.Entry{Name: name, Risk: tools.RiskHigh, Tool: implementation}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	engine := NewEngine(EngineDeps{Bus: bus, Registry: providerRegistry, ConvRepo: conversations, MsgRepo: messages, ToolReg: registry, Approval: tools.NewApprovalManager(bus)})
+	spawner := NewSubagentSpawner(engine, conversations, messages, bus)
+	endpoint, err := providerRegistry.SnapshotFullAccessModel(context.Background(), "p", "m", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ceilings := make(map[string]tools.ToolCeiling)
+	for _, name := range []string{"file_read", "file_write", "shell_exec"} {
+		entry, _ := registry.Get(name)
+		ceilings[name] = tools.ToolCeiling{Identity: entry.Identity, Version: entry.Version, Revision: entry.Revision, Risk: entry.Risk, PostExecutionReview: entry.PostExecutionReview}
+	}
+	expires := time.Now().Add(time.Minute)
+	grant, err := tools.NewFullAccessGrant(tools.FullAccessGrantSpec{ID: "parent", RunID: "parent-run", ConversationID: parent.ID, ProjectID: parent.ProjectID,
+		Workspace: workspace, ExpiresAt: &expires, Tools: ceilings})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer grant.Revoke()
+	eventCh, unsubscribe := bus.Subscribe("chat:event")
+	defer unsubscribe()
+	rc := &tools.RunContext{
+		FullAccess: grant, RunID: "parent-run", ConversationID: parent.ID, ProjectID: parent.ProjectID,
+		Workspace: workspace, WorkspaceBound: true, WorkspaceMode: storage.WorkspaceBound, PermissionMode: tools.PermStrict,
+		ToolCeilings: ceilings, FullAccessModelRef: parent.ModelID, FullAccessEndpoint: endpoint.Endpoint,
+		FullAccessModelRevision: endpoint.Revision, FullAccessReasoningEffort: endpoint.Effort,
+	}
+	ctx, cancel := context.WithTimeout(tools.WithRunContext(context.Background(), rc), 5*time.Second)
+	defer cancel()
+	result, err := spawner.spawnOne(ctx, taskInput{Brief: "child", PresetID: "minimal"}, spawnOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.err != nil {
+		t.Fatalf("child run failed: %+v", result.err)
+	}
+	if writes.Load() != 1 || requests.Load() != 2 {
+		t.Fatalf("child writes=%d model requests=%d", writes.Load(), requests.Load())
+	}
+	for {
+		select {
+		case raw := <-eventCh:
+			event := raw.(events.StreamEvent)
+			if event.Type == events.EventInterrupt {
+				t.Fatalf("inherited full access requested approval: %+v", event.Payload)
+			}
+		default:
+			return
+		}
 	}
 }

@@ -84,9 +84,6 @@ func (e *Engine) buildRunTools(conversationID, assistantMessageID, runID string,
 		}
 		return tools.NewToolResultNotice("PostToolUse Hook 执行失败，工具业务结果已保留；请查看执行诊断。")
 	}
-	if options.fullAccess != nil {
-		preHook, postHook = nil, nil
-	}
 	guarded, err := e.toolReg.WrapWhitelist(preset.Tools, preHook, postHook)
 	if err != nil {
 		return nil, err
@@ -131,7 +128,7 @@ func (e *Engine) buildRunTools(conversationID, assistantMessageID, runID string,
 			RequireFreshApproval: options.TaskContinuation != nil || options.Source == storage.RunSourcePlanImplementation || options.Source == storage.RunSourceGoal,
 		},
 	}
-	if (options.Source == "" || options.Source == storage.RunSourceChat) && options.fullAccess == nil && e.resolver != nil {
+	if (options.Source == "" || options.Source == storage.RunSourceChat) && e.resolver != nil {
 		run.context.AdditionalRoots = e.resolver
 	}
 	return run, nil
@@ -156,6 +153,10 @@ func (e *Engine) configureRunContext(ctx context.Context, run *runTools, convers
 	if options.fullAccess != nil {
 		run.context.FullAccess = options.fullAccess.grant
 		run.context.ValidateFullAccessSession = options.ValidateWorkspace
+		run.context.FullAccessModelRef = options.fullAccess.scope.ModelRef
+		run.context.FullAccessEndpoint = options.fullAccess.scope.Endpoint
+		run.context.FullAccessModelRevision = options.fullAccess.scope.ModelRevision
+		run.context.FullAccessReasoningEffort = options.fullAccess.scope.ReasoningEffort
 		run.context.MarkFullAccessUnverified = func(callCtx context.Context) error {
 			return e.runRepo.MarkFullAccessUnverified(callCtx, runID)
 		}

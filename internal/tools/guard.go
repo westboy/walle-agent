@@ -50,6 +50,10 @@ type RunContext struct {
 	Verification               *RunVerification
 	FullAccess                 *FullAccessGrant
 	ValidateFullAccessSession  func(context.Context) error
+	FullAccessModelRef         string
+	FullAccessEndpoint         string
+	FullAccessModelRevision    string
+	FullAccessReasoningEffort  string
 	OperationJournal           OperationJournal
 	OperationFinishContext     context.Context
 	AuthorizedOperationRetries map[string]string
@@ -209,7 +213,7 @@ func (g *GuardedTool) validate(ctx context.Context) error {
 // ExecuteGuarded 执行链：PreToolHook → 审批 → 原工具。
 // GuardedTool 与 PTC 桥共用此逻辑（单一事实来源）。
 func ExecuteGuarded(ctx context.Context, e Entry, argsJSON string, preHook PreToolHook) (string, error) {
-	out, _, resultErr, releaseEffect, progressErr := executeGuardedWithRelease(ctx, e, argsJSON, preHook, nil, nil)
+	out, _, resultErr, releaseEffect, progressErr, _ := executeGuardedWithRelease(ctx, e, argsJSON, preHook, nil, nil)
 	if releaseEffect != nil {
 		defer releaseEffect()
 	}
@@ -217,20 +221,21 @@ func ExecuteGuarded(ctx context.Context, e Entry, argsJSON string, preHook PreTo
 }
 
 func executeGuarded(ctx context.Context, e Entry, argsJSON string, preHook PreToolHook, validate func(context.Context) error, registry *Registry) (output string, executed bool, resultErr error, progressErr error) {
-	out, executed, resultErr, releaseEffect, progressErr := executeGuardedWithRelease(ctx, e, argsJSON, preHook, validate, registry)
+	out, executed, resultErr, releaseEffect, progressErr, _ := executeGuardedWithRelease(ctx, e, argsJSON, preHook, validate, registry)
 	if releaseEffect != nil {
 		defer releaseEffect()
 	}
 	return out, executed, resultErr, progressErr
 }
 
-func executeGuardedWithRelease(ctx context.Context, e Entry, argsJSON string, preHook PreToolHook, validate func(context.Context) error, registry *Registry) (output string, executed bool, resultErr error, releaseEffect func(), progressErr error) {
+func executeGuardedWithRelease(ctx context.Context, e Entry, argsJSON string, preHook PreToolHook, validate func(context.Context) error, registry *Registry) (output string, executed bool, resultErr error, releaseEffect func(), progressErr error, toolCtx context.Context) {
 	var release func()
-	out, executed, resultErr := executeGuardedBusiness(ctx, e, argsJSON, preHook, validate, registry, &progressErr, &release)
-	return out, executed, resultErr, release, progressErr
+	out, executed, resultErr := executeGuardedBusiness(ctx, e, argsJSON, preHook, validate, registry, &progressErr, &release, &toolCtx)
+	return out, executed, resultErr, release, progressErr, toolCtx
 }
 
-func executeGuardedBusiness(ctx context.Context, e Entry, argsJSON string, preHook PreToolHook, validate func(context.Context) error, registry *Registry, progressErr *error, releaseHolder *func()) (output string, executed bool, resultErr error) {
+func executeGuardedBusiness(ctx context.Context, e Entry, argsJSON string, preHook PreToolHook, validate func(context.Context) error, registry *Registry, progressErr *error, releaseHolder *func(), toolCtxHolder *context.Context) (output string, executed bool, resultErr error) {
+	*toolCtxHolder = ctx
 	if err := ctx.Err(); err != nil {
 		return "", false, err
 	}
@@ -273,42 +278,41 @@ func executeGuardedBusiness(ctx context.Context, e Entry, argsJSON string, preHo
 		}
 		*releaseHolder = release
 	}
-	if rc.FullAccess != nil && !rc.FullAccess.matches(rc) {
-		return reject(errFullAccessScope)
-	}
-	if validate != nil {
-		if err := validate(ctx); err != nil {
-			return reject(err)
-		}
-	}
-	if rc.FullAccess != nil && IsRestrictedTaskToolName(e.Name) {
-		if rc.ValidateFullAccessSession == nil {
+	fullAccess := rc.FullAccess != nil
+	if fullAccess {
+		if !rc.FullAccess.matches(rc) {
 			return reject(errFullAccessScope)
 		}
-		if err := rc.ValidateFullAccessSession(ctx); err != nil {
-			return reject(err)
-		}
-	} else if rc.FullAccess != nil {
-		if preHook != nil {
-			return reject(fmt.Errorf("完全访问不允许运行 Hook"))
+		if rc.Approval == nil || registry == nil {
+			progress.block("unavailable")
+			return "[工具调用已拒绝] 完全访问准入服务不可用", false, nil
 		}
 		callCtx, finish, err := rc.Approval.admitFullAccess(ctx, rc, registry, e)
 		if err != nil {
 			return reject(err)
 		}
-		defer finish()
-		if _, err := FullAccessInvocation(callCtx, e.Name); err != nil {
-			return reject(err)
+		ctx = callCtx
+		*toolCtxHolder = callCtx
+		previousRelease := *releaseHolder
+		*releaseHolder = func() {
+			if previousRelease != nil {
+				previousRelease()
+			}
+			finish()
+		}
+		if IsHostAccessToolName(e.Name) {
+			if _, err := FullAccessInvocation(ctx, e.Name); err != nil {
+				return reject(err)
+			}
 		}
 		if rc.MarkFullAccessUnverified != nil && (e.Name == "shell_exec" || e.Name == "web_fetch") {
-			if err := rc.MarkFullAccessUnverified(callCtx); err != nil {
+			if err := rc.MarkFullAccessUnverified(ctx); err != nil {
 				return reject(fmt.Errorf("无法保存完全访问的操作结果"))
 			}
 		}
-		return invokeJournaledTool(callCtx, rc, e, argsJSON, validate)
 	}
 
-	if e.Name == "file_write" || e.Name == "document_render" {
+	if e.Name == "document_render" || (e.Name == "file_write" && !fullAccess) {
 		var in struct{ Path string }
 		if json.Unmarshal([]byte(argsJSON), &in) == nil {
 			if e.Name == "document_render" && filepath.IsAbs(in.Path) {
@@ -343,7 +347,7 @@ func executeGuardedBusiness(ctx context.Context, e Entry, argsJSON string, preHo
 	}
 
 	approvalRisk := effectiveCallRisk(ctx, rc, e, argsJSON)
-	if NeedsApproval(rc.PermissionMode, approvalRisk) {
+	if !fullAccess && NeedsApproval(rc.PermissionMode, approvalRisk) {
 		if rc.Approval == nil {
 			progress.block("unavailable")
 			return "[工具调用已拒绝] 审批服务不可用", false, nil
@@ -411,13 +415,14 @@ func IsFatalToolError(err error) bool { return fatalToolError(err) }
 // InvokableRun 执行链：ExecuteGuarded（Hook→审批→执行）→ PostToolHook。
 func (g *GuardedTool) InvokableRun(ctx context.Context, argumentsInJSON string, _ ...tool.Option) (string, error) {
 	rc, _ := RunContextFrom(ctx)
-	if rc != nil && rc.FullAccess != nil && g.postHook != nil {
-		return "[工具调用已拒绝] 完全访问不允许运行 Hook", nil
-	}
 	started := time.Now()
-	out, executed, err, releaseEffect, progressErr := executeGuardedWithRelease(ctx, g.Entry, argumentsInJSON, g.preHook, g.validate, g.registry)
+	out, executed, err, releaseEffect, progressErr, toolCtx := executeGuardedWithRelease(ctx, g.Entry, argumentsInJSON, g.preHook, g.validate, g.registry)
 	if releaseEffect != nil {
 		defer releaseEffect()
+	}
+	hookCtx := ctx
+	if toolCtx != nil {
+		hookCtx = toolCtx
 	}
 	businessErr := err
 	if executed && rc != nil && rc.ObserveToolCall != nil {
@@ -430,12 +435,12 @@ func (g *GuardedTool) InvokableRun(ctx context.Context, argumentsInJSON string, 
 		}
 	}
 	notice := ""
-	if executed && g.postHook != nil && !rc.completionBlocksEffects() && ctx.Err() == nil && !errors.Is(businessErr, ErrToolRejected) && !errors.Is(businessErr, ErrToolNotStarted) && !errors.Is(businessErr, ErrOperationOutcome) && !errors.Is(businessErr, ErrOperationEvidence) && !errors.Is(businessErr, ErrWorkspaceIdentity) && g.validate(ctx) == nil {
-		if hookErr := g.postHook(ctx, g.Name, json.RawMessage(argumentsInJSON), out, businessErr); hookErr != nil {
+	if executed && g.postHook != nil && !rc.completionBlocksEffects() && hookCtx.Err() == nil && !errors.Is(businessErr, ErrToolRejected) && !errors.Is(businessErr, ErrToolNotStarted) && !errors.Is(businessErr, ErrOperationOutcome) && !errors.Is(businessErr, ErrOperationEvidence) && !errors.Is(businessErr, ErrWorkspaceIdentity) && g.validate(hookCtx) == nil {
+		if hookErr := g.postHook(hookCtx, g.Name, json.RawMessage(argumentsInJSON), out, businessErr); hookErr != nil {
 			switch {
 			case errors.Is(hookErr, errToolResultNotice):
 				notice = hookErr.Error()
-			case fatalToolErrorForContext(ctx, hookErr):
+			case fatalToolErrorForContext(hookCtx, hookErr):
 				// 真致命错误仍附带已产生的业务 out，绝不静默丢弃已执行结果。
 				return out, mergeToolProgressError(hookErr, progressErr)
 			default:
