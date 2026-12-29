@@ -55,15 +55,32 @@ describe('小瓦状态动画', () => {
     expect(characterSource).toContain('.is-curious.is-idle .character-head')
   })
 
-  it('思考、执行、等待和完成时履带纹路轻转', async () => {
-    const workingApp = createSSRApp({ render: () => h(CompanionCharacter, { status: 'working' }) })
-    const workingHtml = await renderToString(workingApp)
-    expect(workingHtml).toContain('character-tread-links')
-    expect(characterSource).toContain('.is-thinking .character-tread-links')
-    expect(characterSource).toContain('.is-working .character-tread-links')
-    expect(characterSource).toContain('.is-waiting .character-tread-links')
-    expect(characterSource).toContain('.is-done .character-tread-links')
-    expect(characterSource).toContain('@keyframes companion-treads-roll')
+  it('保留原版外壳与短圆纹，纵向循环一排后回到原图', async () => {
+    const motion = characterSource.match(/@keyframes companion-tread-down \{[\s\S]*?\n\}/)?.[0] ?? ''
+    const step = Number(motion.match(/translateY\((\d+)px\)/)?.[1])
+    expect(motion).not.toMatch(/translateX|rotate/)
+    for (const status of statuses) {
+      const html = await renderToString(createSSRApp({ render: () => h(CompanionCharacter, { status }) }))
+      const tracks = html.split('class="character-tracks"')[1].split('class="character-body"')[0]
+      expect(tracks.match(/<rect/g)).toHaveLength(2)
+      for (const x of [48, 143]) {
+        expect(tracks).toContain(`x="${x}" y="157" width="65" height="40" rx="20"`)
+      }
+      expect(tracks).not.toContain('<circle')
+      expect(tracks).toContain('stroke="var(--w-logo-tread)" stroke-width="5" stroke-linecap="round"')
+      expect(tracks).toContain('class="tread-enter" d="M65 162h10M181 162h10" opacity="0"')
+      const rows = [...tracks.matchAll(/M65 (\d+)h10M181 \1h10/g)].map(match => Number(match[1]))
+      expect(rows.slice(1)).toEqual([173, 184])
+      expect(rows.slice(0, -1).map(y => y + step)).toEqual(rows.slice(1))
+    }
+  })
+
+  it('仅执行时两侧同步下移，进出纹路反向淡化', () => {
+    const rules = characterSource.split('\n').filter(line => line.includes('animation: companion-tread-'))
+    expect(rules).toHaveLength(3)
+    expect(rules.every(rule => rule.trim().startsWith('.is-working '))).toBe(true)
+    expect(new Set(rules.map(rule => rule.match(/[\d.]+s /)?.[0])).size).toBe(1)
+    expect(rules.find(rule => rule.includes('.tread-exit'))).toContain('reverse')
   })
 
   it('循环动画仅在允许动态效果时启用', () => {
@@ -71,9 +88,9 @@ describe('小瓦状态动画', () => {
     expect(characterSource).toContain('@keyframes companion-breathe')
     expect(characterSource).toContain('@keyframes companion-blink')
     expect(characterSource).toContain('@keyframes companion-look')
-    expect(characterSource).toContain('@keyframes companion-treads-roll')
+    expect(characterSource).toContain('@keyframes companion-tread-down')
     expect(characterSource).toContain('@media (prefers-reduced-motion: reduce)')
-    expect(characterSource).toContain('.character-tread-links')
+    expect(characterSource).toContain('.character-treads')
     expect(characterSource).toContain('animation: none !important')
   })
 })

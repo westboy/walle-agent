@@ -6,8 +6,11 @@
         <g class="character-tracks">
           <rect x="48" y="157" width="65" height="40" rx="20" />
           <rect x="143" y="157" width="65" height="40" rx="20" />
-          <path class="character-tread-links" d="M65 173h10m-10 11h10" fill="none" stroke="var(--w-logo-tread)" stroke-width="5" stroke-linecap="round" />
-          <path class="character-tread-links" d="M181 173h10m-10 11h10" fill="none" stroke="var(--w-logo-tread)" stroke-width="5" stroke-linecap="round" />
+          <g class="character-treads" fill="none" stroke="var(--w-logo-tread)" stroke-width="5" stroke-linecap="round">
+            <path class="tread-enter" d="M65 162h10M181 162h10" opacity="0" />
+            <path d="M65 173h10M181 173h10" />
+            <path class="tread-exit" d="M65 184h10M181 184h10" />
+          </g>
         </g>
         <g class="character-body">
           <path d="M118 111h20v30h-20z" fill="var(--w-logo-neck)" />
@@ -87,7 +90,6 @@ const label = computed(() => `小瓦，${companionStatusCopy[props.status]}`)
 .character-shadow { fill: color-mix(in srgb, var(--w-logo-visor) 12%, transparent); transform-box: fill-box; transform-origin: center; }
 .character-motion { transform-box: view-box; transform-origin: 128px 220px; }
 .character-tracks { fill: var(--w-logo-track); }
-.character-tread-links { transform-box: fill-box; transform-origin: center; }
 .character-head { transform-box: view-box; transform-origin: 128px 119px; transform: rotate(-7deg); }
 .character-eye { transform-box: fill-box; transform-origin: center; }
 .character-pupil { transform-box: fill-box; transform-origin: center; }
@@ -120,7 +122,6 @@ const label = computed(() => `小瓦，${companionStatusCopy[props.status]}`)
   .is-thinking .character-shadow { animation-duration: 3.6s; }
   .is-thinking .character-head { animation: companion-head-think 3.8s ease-in-out infinite; }
   .is-thinking .character-eye { animation-duration: 5.4s; }
-  .is-thinking .character-tread-links { animation: companion-treads-roll 2.4s linear infinite; }
   .thinking-dots circle { animation: companion-thought 1.8s ease-in-out infinite; }
   .thinking-dots circle:nth-child(2) { animation-delay: 180ms; }
   .thinking-dots circle:nth-child(3) { animation-delay: 360ms; }
@@ -128,16 +129,17 @@ const label = computed(() => `小瓦，${companionStatusCopy[props.status]}`)
   .is-working .character-shadow { animation-duration: 2.8s; }
   .is-working .character-head { animation: companion-head-work 1.8s ease-in-out infinite; }
   .is-working .character-eye { animation-duration: 4.8s; }
-  .is-working .character-tread-links { animation: companion-treads-roll 1.25s linear infinite; }
+  /* 正面两侧共用位移；每周期恰好下移原图的一排，首尾交接时淡入淡出。 */
+  .is-working .character-treads { animation: companion-tread-down 1.2s linear infinite; }
+  .is-working .tread-enter { animation: companion-tread-fade 1.2s ease-in-out infinite; }
+  .is-working .tread-exit { animation: companion-tread-fade 1.2s ease-in-out infinite reverse; }
   .character-work-lines { animation: companion-work-lines 1.4s ease-in-out infinite; }
   .is-waiting .character-motion { animation: companion-waiting-bob 3.2s ease-in-out infinite; }
   .is-waiting .character-head { animation: companion-head-wait 3.2s ease-in-out infinite; }
   .is-waiting .character-eye { animation-duration: 7s; }
-  .is-waiting .character-tread-links { animation: companion-treads-roll 3.2s ease-in-out infinite; }
   .is-waiting .status-badge { animation: companion-badge-pulse 2.6s ease-in-out infinite; }
   .is-done .character-motion { animation: companion-done-bob 1.5s ease-in-out 2; }
   .is-done .character-head { animation: companion-head-done 1.5s ease-in-out 2; }
-  .is-done .character-tread-links { animation: companion-treads-roll 1s ease-in-out 2; }
   .is-done .status-badge,
   .is-error .status-badge { animation: companion-badge-pop 550ms cubic-bezier(.2, .8, .2, 1) both; }
   .is-error .character-motion,
@@ -148,7 +150,6 @@ const label = computed(() => `小瓦，${companionStatusCopy[props.status]}`)
   .is-resting .character-shadow { animation-duration: 6.8s; }
   .resting-mark text:nth-child(1) { animation: companion-zzz 3.6s ease-in-out infinite; }
   .resting-mark text:nth-child(2) { animation: companion-zzz 3.6s ease-in-out 1.2s infinite; }
-  .character-tread-links:nth-of-type(2) { animation-delay: -320ms; }
 }
 
 @keyframes companion-breathe {
@@ -232,10 +233,13 @@ const label = computed(() => `小瓦，${companionStatusCopy[props.status]}`)
   0%, 100% { opacity: .55; transform: translateX(0); }
   50% { opacity: 1; transform: translateX(1px); }
 }
-@keyframes companion-treads-roll {
-  0% { opacity: 0; transform: translateX(-7px); }
-  18%, 82% { opacity: .9; }
-  100% { opacity: 0; transform: translateX(7px); }
+@keyframes companion-tread-down {
+  from { transform: translateY(0); }
+  to { transform: translateY(11px); }
+}
+@keyframes companion-tread-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
 }
 @keyframes companion-waiting-bob {
   0%, 100% { transform: translateY(0) scale(1); }
@@ -270,7 +274,8 @@ const label = computed(() => `小瓦，${companionStatusCopy[props.status]}`)
   .character-pupil,
   .character-head,
   .character-work-lines,
-  .character-tread-links,
+  .character-treads,
+  .character-treads path,
   .thinking-dots circle,
   .status-badge,
   .resting-mark text { animation: none !important; }
