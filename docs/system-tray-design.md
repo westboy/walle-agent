@@ -19,6 +19,8 @@
 
 macOS 继续使用 `ActivationPolicyRegular`，因此 Dock 图标保留；`ApplicationShouldTerminateAfterLastWindowClosed` 为 `false`。Windows 与 Linux 禁用最后一个窗口关闭时自动退出，避免窗口隐藏后应用被框架结束。macOS 托盘使用模板图标跟随菜单栏明暗外观，其他平台使用应用品牌图标。
 
+Windows 托盘使用按 `SM_CXSMICON` 预缩放的高质量品牌图，不使用 512×512 源图直接参与托盘缩放。Wails 创建小图标 HICON 时会把源图降采样到 `SM_CXSMICON`（常见为 16px），直接传入品牌图会丢失颜色层次和抗锯齿细节；应用先以 Catmull-Rom 高质量缩放到目标尺寸，再交给 Wails，避免二次降采样。窗口图标仍使用完整品牌图，不受此改动影响。
+
 Linux 托盘依赖桌面环境提供 StatusNotifierItem 主机。没有托盘主机的极简桌面可能无法显示图标，此类环境不应作为完整托盘验收环境。
 
 ## 3. 生命周期
@@ -47,5 +49,6 @@ Linux 托盘依赖桌面环境提供 StatusNotifierItem 主机。没有托盘主
 - Windows、Linux 和 macOS 的应用选项不会因隐藏最后一个窗口而退出。
 - 伙伴未启用时托盘入口可持久化开启并显示；已启用时再次点击隐藏，且不聚焦主窗口。
 - Windows/Linux/macOS 前端构建与三平台交叉编译通过。
+- Windows 托盘输入图匹配 `SM_CXSMICON`，保留抗锯齿边缘；Wails 生成的 HICON 保持目标尺寸与透明轮廓。
 
-真机验收需分别确认：托盘图标可见、单击恢复、右键菜单可用、关闭后进程仍运行、显式退出后进程结束且数据目录锁释放。macOS 与 Linux 原生运行行为必须在本机对应系统验证，交叉编译不能替代。
+真机验收需分别确认：托盘图标可见、单击恢复、右键菜单可用、关闭后进程仍运行、显式退出后进程结束且数据目录锁释放。Windows 需在 100%、125%、150% 缩放及通知区域溢出面板中确认托盘图标边缘清晰、无灰色毛边。macOS 与 Linux 原生运行行为必须在本机对应系统验证，交叉编译不能替代。

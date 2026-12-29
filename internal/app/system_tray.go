@@ -113,5 +113,5 @@ func configureSystemTrayIcon(tray *application.SystemTray) {
 		tray.SetTemplateIcon(appIcon)
 		return
 	}
-	tray.SetIcon(appIcon)
+	tray.SetIcon(systemTrayIcon())
 }
