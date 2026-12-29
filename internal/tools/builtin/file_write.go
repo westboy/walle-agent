@@ -27,7 +27,7 @@ type fileWriteInput struct {
 	Path    string  `json:"path" jsonschema_description:"目标文件路径（相对主工作区或绝对路径；只读附加工作区不可写，其他项目外路径需要完全访问）"`
 	Content string  `json:"content" jsonschema_description:"默认写入完整内容，追加时传新增内容，局部替换时传替换后的片段"`
 	Append  bool    `json:"append" jsonschema_description:"是否追加而非覆盖（默认 false）"`
-	OldText *string `json:"oldText,omitempty" jsonschema_description:"仅局部替换时填写。非空原文，CRLF/LF 等价匹配后必须恰好出现一次，不可与 append 同用"`
+	OldText *string `json:"oldText,omitempty" jsonschema_description:"局部替换时填写非空原文；创建、覆盖或追加时省略或留空。非空原文按 CRLF/LF 等价匹配后必须恰好出现一次，不可与 append 同用"`
 }
 
 func (in *fileWriteInput) UnmarshalJSON(data []byte) error {
@@ -42,6 +42,11 @@ func (in *fileWriteInput) UnmarshalJSON(data []byte) error {
 	}
 	if raw, ok := fields["oldText"]; ok && bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
 		return errors.New("oldText 不能为 null；局部替换请提供非空字符串")
+	}
+	// 部分模型侧 Schema 会把可选字段列入 required，从而用空字符串占位。
+	// 空 oldText 不具备局部替换语义，统一按未提供处理，避免创建/覆盖/追加被误拒绝。
+	if decoded.OldText != nil && *decoded.OldText == "" {
+		decoded.OldText = nil
 	}
 	*in = fileWriteInput(decoded)
 	return nil
@@ -132,7 +137,7 @@ func NewFileWrite(workspace string) (tool.InvokableTool, error) {
 
 // NewFileWriteWithRecorder 创建文件写入工具，并在成功写入后登记 Run 相关文件证据。
 func NewFileWriteWithRecorder(workspace string, recordFile func(context.Context, *storage.RunFile) error, saveOriginal func(string) (string, error)) (tool.InvokableTool, error) {
-	return utils.InferTool("file_write", "创建、覆盖、追加或局部替换工作区文件。修改已有文本时优先用 oldText 和 content 做唯一局部替换，保留本轮快照。oldText 不可为 null；大文件、二进制或受保护类型使用流式指纹复核版本，不退化为无保护覆盖。", func(ctx context.Context, in fileWriteInput) (string, error) {
+	return utils.InferTool("file_write", "创建、覆盖、追加或局部替换工作区文件。修改已有文本时优先用非空 oldText 和 content 做唯一局部替换，保留本轮快照；创建、覆盖或追加时省略 oldText，传空字符串也按未提供处理。oldText 不可为 null；大文件、二进制或受保护类型使用流式指纹复核版本，不退化为无保护覆盖。", func(ctx context.Context, in fileWriteInput) (string, error) {
 		tools.ReportToolNotStarted(ctx, tools.EffectEvidence{Summary: "写入未启动"})
 		target, err := tools.OpenFileToolPath(ctx, "file_write", workspace, in.Path)
 		if err != nil {

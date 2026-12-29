@@ -62,6 +62,57 @@ func TestFileWriteTool(t *testing.T) {
 	}
 }
 
+func TestFileWriteSchemaKeepsOldTextOptional(t *testing.T) {
+	tl, err := NewFileWrite(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := tl.Info(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	params, err := info.ParamsOneOf.ToJSONSchema()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, required := range params.Required {
+		if required == "oldText" {
+			t.Fatalf("file_write schema must not require oldText: %v", params.Required)
+		}
+	}
+	if _, ok := params.Properties.Get("oldText"); !ok {
+		t.Fatal("file_write schema must expose optional oldText property")
+	}
+}
+
+func TestFileWriteEmptyOldTextMeansFullWrite(t *testing.T) {
+	ws := setupWorkspace(t)
+	writer, err := NewFileWrite(ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(ws, "empty-old-text.txt")
+	for _, tc := range []struct {
+		name string
+		args string
+		want string
+	}{
+		{name: "create", args: `{"path":"empty-old-text.txt","oldText":"","content":"first"}`, want: "first"},
+		{name: "overwrite", args: `{"path":"empty-old-text.txt","oldText":"","content":"second"}`, want: "second"},
+		{name: "append", args: `{"path":"empty-old-text.txt","oldText":"","content":"+third","append":true}`, want: "second+third"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := writer.InvokableRun(t.Context(), tc.args); err != nil {
+				t.Fatal(err)
+			}
+			got, err := os.ReadFile(path)
+			if err != nil || string(got) != tc.want {
+				t.Fatalf("file = %q, %v; want %q", got, err, tc.want)
+			}
+		})
+	}
+}
+
 func TestFileWriteRecordsRunEvidence(t *testing.T) {
 	ws := setupWorkspace(t)
 	var gotRunID, gotWorkspace, gotPath string
@@ -99,7 +150,6 @@ func TestFileWriteManagedEdit(t *testing.T) {
 	for _, args := range []string{
 		`{"path":"README.v2.md","oldText":"missing","content":"new"}`,
 		`{"path":"README.v2.md","oldText":"first","content":"new"}`,
-		`{"path":"README.v2.md","oldText":"","content":"new"}`,
 		`{"path":"README.v2.md","oldText":"草案","append":true,"content":"new"}`,
 	} {
 		if _, err := writer.InvokableRun(ctx, args); err == nil {
