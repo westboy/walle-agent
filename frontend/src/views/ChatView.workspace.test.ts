@@ -16,4 +16,14 @@ describe('新对话右侧工作区入口集成', () => {
     expect(chatViewSource).not.toContain('SidebarReopenButton')
     expect(chatViewSource).not.toContain('show-workspace-action')
   })
+
+  it('聊天相对文件链接在捕获阶段交给右侧预览，不进入 Markdown 默认限制', () => {
+    const handler = chatViewSource.split('function onChatMarkdownLinkClick')[1]?.split('\nfunction ')[0] ?? ''
+    expect(chatViewSource).toContain('@click.capture="onChatMarkdownLinkClick"')
+    expect(chatViewSource).toContain("import { chatMarkdownFileLink } from '@/composables/markdownLinks'")
+    expect(handler).toContain('chatMarkdownFileLink(link.getAttribute(\'href\') ?? \'\')')
+    expect(handler).toContain('event.preventDefault()')
+    expect(handler).toContain('event.stopPropagation()')
+    expect(handler).toContain('openWorkspaceFile(fileLink.path)')
+  })
 })

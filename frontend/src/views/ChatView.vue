@@ -44,7 +44,7 @@
 
     <div class="chat-main" :class="{ 'is-narrow': narrow, 'has-workspace': showWorkspace, 'is-maximized': maximized }">
       <div v-show="showChat" class="chat-column chat-reading" :data-chat-font-size="configStore.chatFontSize">
-      <main ref="chatBodyEl" class="chat-body" :class="{ 'is-empty': isEmpty || historyLoading, 'has-messages': !isEmpty && !historyLoading }" @click="onChatReferenceClick">
+      <main ref="chatBodyEl" class="chat-body" :class="{ 'is-empty': isEmpty || historyLoading, 'has-messages': !isEmpty && !historyLoading }" @click.capture="onChatMarkdownLinkClick" @click="onChatReferenceClick">
       <!-- 历史消息尚未返回：显示加载态，不显示欢迎空态 -->
       <template v-if="historyLoading">
         <div class="chat-history-loading" role="status" aria-live="polite">
@@ -277,6 +277,7 @@ import WalleLogo from '@/components/WalleLogo.vue'
 import LoadingRing from '@/components/LoadingRing.vue'
 import MarkdownContent from '@/components/MarkdownContent.vue'
 import { dialogueDisplayTitle } from '@/composables/dialogueLabels'
+import { chatMarkdownFileLink } from '@/composables/markdownLinks'
 import { useSettingsDialog } from '@/composables/useSettingsDialog'
 import { useConversationStore, type CompareSlotState } from '@/stores/conversation'
 import { useConversationTasksStore } from '@/stores/conversationTasks'
@@ -895,6 +896,24 @@ const taskActions = useTaskActions({
   openSettings,
 })
 const taskSubmitting = computed(() => taskActions.submitting.value)
+
+function onChatMarkdownLinkClick(event: MouseEvent): void {
+  const target = event.target
+  if (!(target instanceof Element)) return
+  const link = target.closest<HTMLAnchorElement>('a[href]')
+  if (!link) return
+  const fileLink = chatMarkdownFileLink(link.getAttribute('href') ?? '')
+  if (fileLink.kind === 'ignored') return
+  event.preventDefault()
+  event.stopPropagation()
+  if (fileLink.kind === 'invalid') {
+    message.warning('无法打开该文件链接')
+    return
+  }
+  void openWorkspaceFile(fileLink.path).catch((cause: unknown) => {
+    message.error(cleanUserFacingError(cause, '打开文件失败，请稍后重试。'))
+  })
+}
 
 function onChatReferenceClick(event: MouseEvent): void {
   const target = event.target
