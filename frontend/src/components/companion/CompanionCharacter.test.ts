@@ -55,12 +55,25 @@ describe('小瓦状态动画', () => {
     expect(characterSource).toContain('.is-curious.is-idle .character-head')
   })
 
+  it('思考、执行、等待和完成时履带纹路轻转', async () => {
+    const workingApp = createSSRApp({ render: () => h(CompanionCharacter, { status: 'working' }) })
+    const workingHtml = await renderToString(workingApp)
+    expect(workingHtml).toContain('character-tread-links')
+    expect(characterSource).toContain('.is-thinking .character-tread-links')
+    expect(characterSource).toContain('.is-working .character-tread-links')
+    expect(characterSource).toContain('.is-waiting .character-tread-links')
+    expect(characterSource).toContain('.is-done .character-tread-links')
+    expect(characterSource).toContain('@keyframes companion-treads-roll')
+  })
+
   it('循环动画仅在允许动态效果时启用', () => {
     expect(characterSource).toContain('@media (prefers-reduced-motion: no-preference)')
     expect(characterSource).toContain('@keyframes companion-breathe')
     expect(characterSource).toContain('@keyframes companion-blink')
     expect(characterSource).toContain('@keyframes companion-look')
+    expect(characterSource).toContain('@keyframes companion-treads-roll')
     expect(characterSource).toContain('@media (prefers-reduced-motion: reduce)')
+    expect(characterSource).toContain('.character-tread-links')
     expect(characterSource).toContain('animation: none !important')
   })
 })
