@@ -1,7 +1,7 @@
 <template>
   <main
     class="companion-view"
-    :class="{ 'is-resting': status === 'resting', 'is-input-open': inputOpen, 'is-menu-open': menuOpen }"
+    :class="{ 'is-resting': status === 'resting', 'is-input-open': inputOpen, 'is-menu-open': menuOpen, 'is-hidden': !companion.visible }"
     @contextmenu.prevent="toggleMenu"
     @blur.capture="onBlur"
   >
@@ -26,8 +26,17 @@
         </p>
         <p v-if="displayError" class="companion-error" role="alert">{{ displayError }}</p>
       </div>
-      <button class="companion-trigger" type="button" aria-label="打开 walle 当前对话" @click="openMain">
-        <CompanionCharacter :status="status" />
+      <button
+        class="companion-trigger"
+        type="button"
+        aria-label="打开 walle 当前对话"
+        @click="openMain"
+        @pointerenter="curious = true"
+        @pointerleave="curious = false"
+        @focusin="curious = true"
+        @focusout="curious = false"
+      >
+        <CompanionCharacter :status="status" :curious="curious" />
       </button>
     </div>
 
@@ -71,6 +80,7 @@ const menuOpen = ref(false)
 const draft = ref('')
 const loadError = ref(false)
 const actionError = ref('')
+const curious = ref(false)
 
 const status = computed(() => companion.status)
 const showBubble = computed(() => !inputOpen.value && !companion.settings.muted && !companion.settings.resting)
@@ -244,10 +254,13 @@ onUnmounted(() => {
   background: transparent;
   color: inherit;
   cursor: grab;
+  transition: transform 160ms ease;
   -webkit-app-region: drag;
 }
+.companion-trigger:hover { transform: translateY(-2px); }
 .companion-trigger:active {
   cursor: grabbing;
+  transform: translateY(0) scale(.97);
   outline: 1px dashed color-mix(in srgb, var(--w-color-primary) 45%, transparent);
   outline-offset: 4px;
 }
@@ -356,8 +369,12 @@ onUnmounted(() => {
 .is-input-open .companion-stage { width: min(96px, 42%); }
 .is-input-open .companion-error { margin-bottom: 2px; }
 .is-resting .companion-stage { opacity: 0.82; }
+.is-hidden :deep(.companion-character *) { animation-play-state: paused !important; }
 @media (prefers-reduced-motion: reduce) {
   .companion-stage,
-  .companion-actions { transition: none; }
+  .companion-actions,
+  .companion-trigger { transition: none; }
+  .companion-trigger:hover,
+  .companion-trigger:active { transform: none; }
 }
 </style>

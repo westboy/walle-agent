@@ -4,14 +4,16 @@ import { createSSRApp, h } from 'vue'
 import { renderToString } from 'vue/server-renderer'
 import { describe, expect, it, vi } from 'vitest'
 import { defaultCompanionDesktopObservation, useCompanionStore } from '@/stores/companion'
+import viewSource from './CompanionView.vue?raw'
 import CompanionView from './CompanionView.vue'
 
 vi.mock('@/api', () => ({ CompanionService: {}, Events: {} }))
 
-async function renderCompanion(withBubble = false) {
+async function renderCompanion(withBubble = false, visible = true) {
   const pinia = createPinia()
   setActivePinia(pinia)
   const companion = useCompanionStore()
+  companion.visible = visible
   if (withBubble) {
     companion.bubble = {
       kind: 'status:done',
@@ -56,5 +58,17 @@ describe('伙伴前台观察状态', () => {
     expect(stage!.contains(overlay)).toBe(true)
     expect(overlay!.querySelector('.companion-bubble')?.textContent).toContain('任务已结束')
     expect(overlay!.querySelector('.companion-desktop-state')).not.toBeNull()
+  })
+
+  it('悬停或聚焦伙伴时切换好奇探头状态', () => {
+    expect(viewSource).toContain('@pointerenter="curious = true"')
+    expect(viewSource).toContain('@pointerleave="curious = false"')
+    expect(viewSource).toContain(':curious="curious"')
+  })
+
+  it('伙伴隐藏时暂停角色动画', async () => {
+    const html = await renderCompanion(false, false)
+    expect(html).toContain('is-hidden')
+    expect(viewSource).toContain('animation-play-state: paused')
   })
 })

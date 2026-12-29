@@ -561,7 +561,7 @@ export const useCompanionStore = defineStore('companion', () => {
 
   return {
     settings, loaded, saving, desktopSaving, sending, generating, lastSent, error, shortcutError,
-    snapshot, bubble, status, desktop,
+    snapshot, bubble, status, desktop, visible,
     load, save, applySettings, setEnabled, setScale, setMuted, setResting, setQuietHours, setShortcut,
     refreshShortcutError, applyShortcutError, refreshGenerating, refreshSnapshot, applyStreamEvent,
     applyDesktopObservation, refreshDesktopObservation, setDesktopObservationAuthorized,
