@@ -559,50 +559,166 @@ func settleAutomaticSupersessions(ctx context.Context, tx *sql.Tx, policy TaskPo
 	return true, nil
 }
 
-// reconcileAutomaticSupersessions 在启动恢复后按同一政策补结算历史成功，重复执行不产生新修订。
-func reconcileAutomaticSupersessions(ctx context.Context, tx *sql.Tx, policy TaskPolicy, now time.Time) error {
-	rows, err := tx.QueryContext(ctx, `SELECT o.id,o.task_id FROM conversation_task_operations o
-		JOIN conversation_tasks t ON t.id=o.task_id
-		WHERE o.tool_name='file_write' AND o.status='succeeded' AND o.evidence_stale=0
+// TaskRecoveryReport 汇总启动恢复的安全计数，不包含任务正文、路径或工具参数。
+type TaskRecoveryReport struct {
+	RecoveredTasks                  int64
+	SupersessionCandidates          int
+	SupersessionEligible            int
+	SupersessionSettled             int
+	SupersessionRevisionOrderSkip   int
+	SupersessionLegacyUnverifiable  int
+	SupersessionSuccessUnverifiable int
+	SupersessionFactLoads           int
+	SupersessionErrors              int
+	SupersessionDuration            time.Duration
+}
+
+type supersessionRecoveryCandidate struct {
+	operationID string
+	taskID      string
+}
+
+// supersessionRecoveryCandidatesSQL 只枚举旧查询可能发现的候选，并在同一条查询中计算必要条件的快照。
+// 这样既保留 candidate/skip 计数，又不会为了统计原因再次扫描任务事实。
+const supersessionRecoveryCandidatesSQL = `
+WITH successes AS (
+	SELECT o.id,o.task_id,o.work_item_id,o.target_path,o.scope,o.run_id,o.attempt_id,
+		COALESCE((SELECT MAX(r.task_revision) FROM conversation_task_operation_resolutions r WHERE r.operation_id=o.id),0) AS result_revision
+	FROM conversation_task_operations o
+	JOIN conversation_tasks t ON t.id=o.task_id
+	WHERE o.tool_name='file_write' AND o.status='succeeded' AND o.evidence_stale=0
+		AND o.work_item_id<>'' AND o.target_path<>''
 		AND t.source IN ('chat','legacy')
-		AND EXISTS (SELECT 1 FROM conversation_task_operations f
-			WHERE f.task_id=o.task_id AND f.tool_name='file_write' AND f.status='failed'
+		AND t.workspace_path<>'' AND t.workspace_identity<>''
+		AND o.scope=t.workspace_path
+)
+SELECT s.id,s.task_id,
+	EXISTS (
+		SELECT 1 FROM conversation_task_operation_resolutions sr
+		JOIN conversation_task_attempts a ON a.id=COALESCE(NULLIF(sr.attempt_id,''),s.attempt_id)
+		JOIN runs r ON r.id=a.run_id
+		WHERE sr.operation_id=s.id AND sr.decision='succeeded' AND sr.task_revision=s.result_revision
+			AND sr.task_revision>0 AND a.operation_id=s.id AND a.run_id=s.run_id
+			AND r.workspace_identity=t.workspace_identity AND a.task_revision>0
+	) AS success_verifiable,
+	EXISTS (
+		SELECT 1 FROM conversation_task_operations f
+		JOIN conversation_task_operation_resolutions fr ON fr.operation_id=f.id
+		WHERE f.task_id=s.task_id AND f.tool_name='file_write' AND f.status='failed'
 			AND f.not_started=1 AND f.accepted_failure=0 AND f.superseded=0 AND f.conflict_version=''
-			AND f.work_item_id<>'' AND f.work_item_id=o.work_item_id
-			AND f.target_path<>'' AND lower(f.target_path)=lower(o.target_path)
-			AND f.scope=o.scope)
-		ORDER BY (SELECT MAX(r.task_revision) FROM conversation_task_operation_resolutions r WHERE r.operation_id=o.id),o.id`)
+			AND f.evidence_stale=0 AND f.work_item_id<>'' AND f.work_item_id=s.work_item_id
+			AND f.target_path<>'' AND lower(f.target_path)=lower(s.target_path)
+			AND f.scope=t.workspace_path AND fr.decision='failed'
+			AND fr.task_revision=(SELECT MAX(y.task_revision) FROM conversation_task_operation_resolutions y WHERE y.operation_id=f.id)
+			AND fr.task_revision>0 AND fr.task_revision<s.result_revision
+	) AS has_ordered_failure,
+	EXISTS (
+		SELECT 1 FROM conversation_task_operations f
+		JOIN conversation_task_operation_resolutions fr ON fr.operation_id=f.id
+		JOIN conversation_task_attempts a ON a.id=COALESCE(NULLIF(fr.attempt_id,''),f.attempt_id)
+		JOIN runs r ON r.id=a.run_id
+		WHERE f.task_id=s.task_id AND f.tool_name='file_write' AND f.status='failed'
+			AND f.not_started=1 AND f.accepted_failure=0 AND f.superseded=0 AND f.conflict_version=''
+			AND f.evidence_stale=0 AND f.work_item_id<>'' AND f.work_item_id=s.work_item_id
+			AND f.target_path<>'' AND lower(f.target_path)=lower(s.target_path)
+			AND f.scope=t.workspace_path AND fr.decision='failed'
+			AND fr.task_revision=(SELECT MAX(y.task_revision) FROM conversation_task_operation_resolutions y WHERE y.operation_id=f.id)
+			AND fr.task_revision>0 AND fr.task_revision<s.result_revision
+			AND a.operation_id=f.id AND a.run_id=f.run_id
+			AND r.workspace_identity=t.workspace_identity AND a.task_revision>0
+	) AS has_verifiable_failure
+FROM successes s
+JOIN conversation_tasks t ON t.id=s.task_id
+WHERE EXISTS (
+	SELECT 1 FROM conversation_task_operations f
+	WHERE f.task_id=s.task_id AND f.tool_name='file_write' AND f.status='failed'
+		AND f.not_started=1 AND f.accepted_failure=0 AND f.superseded=0 AND f.conflict_version=''
+		AND f.evidence_stale=0 AND f.work_item_id<>'' AND f.work_item_id=s.work_item_id
+		AND f.target_path<>'' AND lower(f.target_path)=lower(s.target_path)
+		AND f.scope=t.workspace_path
+)
+ORDER BY s.result_revision,s.id`
+
+func listSupersessionRecoveryCandidates(ctx context.Context, q taskQueryer) ([]supersessionRecoveryCandidate, TaskRecoveryReport, error) {
+	rows, err := q.QueryContext(ctx, supersessionRecoveryCandidatesSQL)
 	if err != nil {
-		return err
+		return nil, TaskRecoveryReport{}, err
 	}
-	var candidates []struct{ operationID, taskID string }
+	defer rows.Close()
+	var candidates []supersessionRecoveryCandidate
+	var report TaskRecoveryReport
 	for rows.Next() {
-		var candidate struct{ operationID, taskID string }
-		if err := rows.Scan(&candidate.operationID, &candidate.taskID); err != nil {
-			rows.Close()
-			return err
+		var candidate supersessionRecoveryCandidate
+		var successVerifiable, hasOrderedFailure, hasVerifiableFailure bool
+		if err := rows.Scan(&candidate.operationID, &candidate.taskID, &successVerifiable, &hasOrderedFailure, &hasVerifiableFailure); err != nil {
+			return nil, report, err
 		}
-		candidates = append(candidates, candidate)
+		report.SupersessionCandidates++
+		switch {
+		case !hasOrderedFailure:
+			report.SupersessionRevisionOrderSkip++
+		case !hasVerifiableFailure:
+			report.SupersessionLegacyUnverifiable++
+		case !successVerifiable:
+			report.SupersessionSuccessUnverifiable++
+		default:
+			candidates = append(candidates, candidate)
+		}
 	}
 	if err := rows.Err(); err != nil {
-		rows.Close()
-		return err
+		return nil, report, err
 	}
-	rows.Close()
+	report.SupersessionEligible = len(candidates)
+	return candidates, report, nil
+}
+
+// reconcileAutomaticSupersessions 在启动恢复后按同一政策补结算历史成功；每个候选独立事务，重复执行不产生新修订。
+func (r *ConversationTaskRepo) reconcileAutomaticSupersessions(ctx context.Context, now time.Time) (report TaskRecoveryReport, err error) {
+	started := time.Now()
+	defer func() { report.SupersessionDuration = time.Since(started) }()
+	candidates, scanReport, err := listSupersessionRecoveryCandidates(ctx, r.db)
+	if err != nil {
+		return report, err
+	}
+	report.SupersessionCandidates = scanReport.SupersessionCandidates
+	report.SupersessionEligible = scanReport.SupersessionEligible
+	report.SupersessionRevisionOrderSkip = scanReport.SupersessionRevisionOrderSkip
+	report.SupersessionLegacyUnverifiable = scanReport.SupersessionLegacyUnverifiable
+	report.SupersessionSuccessUnverifiable = scanReport.SupersessionSuccessUnverifiable
+	var firstErr error
 	for _, candidate := range candidates {
-		task, err := queryTask(ctx, tx, `t.id=?`, candidate.taskID)
-		if err != nil {
-			return err
+		if err := ctx.Err(); err != nil {
+			return report, err
 		}
-		operation, err := scanTaskOperation(tx.QueryRowContext(ctx, `SELECT `+taskOperationColumns+taskOperationJoin+` WHERE o.id=?`, candidate.operationID))
+		var settled bool
+		err := r.recoverTaskMaintenance(ctx, func(ctx context.Context, tx *sql.Tx) error {
+			task, err := queryTask(ctx, tx, `t.id=?`, candidate.taskID)
+			if err != nil {
+				return err
+			}
+			operation, err := scanTaskOperation(tx.QueryRowContext(ctx, `SELECT `+taskOperationColumns+taskOperationJoin+` WHERE o.id=?`, candidate.operationID))
+			if err != nil {
+				return err
+			}
+			report.SupersessionFactLoads++
+			settled, err = settleAutomaticSupersessions(ctx, tx, r.taskPolicy, task, *operation, now)
+			return err
+		})
 		if err != nil {
-			return err
+			report.SupersessionErrors++
+			if ctx.Err() != nil {
+				return report, ctx.Err()
+			}
+			if firstErr == nil {
+				firstErr = fmt.Errorf("reconcile supersession %s: %w", candidate.operationID, err)
+			}
+			continue
 		}
-		if _, err := settleAutomaticSupersessions(ctx, tx, policy, task, *operation, now); err != nil {
-			return err
+		if settled {
+			report.SupersessionSettled++
 		}
 	}
-	return nil
+	return report, firstErr
 }
 
 func storageTaskSettlementFactsWithRequest(facts TaskSettlementFacts, request TaskSettlementRequest) TaskSettlementFacts {

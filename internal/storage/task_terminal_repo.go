@@ -278,18 +278,24 @@ func committedOperationIDs(ctx context.Context, q taskQueryer, taskID string) ([
 // 每个任务独立事务；单条失败回滚该任务后继续，全局结算与过期处理也分别独立提交。
 // The caller must hold the data directory execution lock.
 func (r *ConversationTaskRepo) RecoverInterrupted(ctx context.Context) (int64, error) {
+	report, err := r.RecoverInterruptedWithReport(ctx)
+	return report.RecoveredTasks, err
+}
+
+// RecoverInterruptedWithReport 保留旧调用签名，同时返回可用于启动性能核验的安全计数。
+func (r *ConversationTaskRepo) RecoverInterruptedWithReport(ctx context.Context) (TaskRecoveryReport, error) {
+	report := TaskRecoveryReport{}
 	pending, err := r.interruptedTaskRuns(ctx)
 	if err != nil {
-		return 0, err
+		return report, err
 	}
 	now := time.Now().UTC()
-	var recovered int64
 	var firstErr error
 	for _, run := range pending {
 		changed, err := r.recoverTaskAttempt(ctx, run, now)
 		if err != nil {
 			if ctx.Err() != nil {
-				return recovered, ctx.Err()
+				return report, ctx.Err()
 			}
 			if firstErr == nil {
 				firstErr = fmt.Errorf("recover task attempt %s: %w", run.ConversationTaskID, err)
@@ -297,14 +303,22 @@ func (r *ConversationTaskRepo) RecoverInterrupted(ctx context.Context) (int64, e
 			continue
 		}
 		if changed {
-			recovered++
+			report.RecoveredTasks++
 		}
 	}
-	if err := r.recoverTaskMaintenance(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		return reconcileAutomaticSupersessions(ctx, tx, r.taskPolicy, now)
-	}); err != nil {
+	supersessions, err := r.reconcileAutomaticSupersessions(ctx, now)
+	report.SupersessionCandidates = supersessions.SupersessionCandidates
+	report.SupersessionEligible = supersessions.SupersessionEligible
+	report.SupersessionSettled = supersessions.SupersessionSettled
+	report.SupersessionRevisionOrderSkip = supersessions.SupersessionRevisionOrderSkip
+	report.SupersessionLegacyUnverifiable = supersessions.SupersessionLegacyUnverifiable
+	report.SupersessionSuccessUnverifiable = supersessions.SupersessionSuccessUnverifiable
+	report.SupersessionFactLoads = supersessions.SupersessionFactLoads
+	report.SupersessionErrors = supersessions.SupersessionErrors
+	report.SupersessionDuration = supersessions.SupersessionDuration
+	if err != nil {
 		if ctx.Err() != nil {
-			return recovered, ctx.Err()
+			return report, ctx.Err()
 		}
 		if firstErr == nil {
 			firstErr = fmt.Errorf("recover task supersessions: %w", err)
@@ -314,13 +328,13 @@ func (r *ConversationTaskRepo) RecoverInterrupted(ctx context.Context) (int64, e
 		return expireConflictRetries(ctx, tx, now)
 	}); err != nil {
 		if ctx.Err() != nil {
-			return recovered, ctx.Err()
+			return report, ctx.Err()
 		}
 		if firstErr == nil {
 			firstErr = fmt.Errorf("recover task conflict retries: %w", err)
 		}
 	}
-	return recovered, firstErr
+	return report, firstErr
 }
 
 func (r *ConversationTaskRepo) interruptedTaskRuns(ctx context.Context) ([]*Run, error) {

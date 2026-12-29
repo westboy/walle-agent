@@ -144,8 +144,25 @@ func recoverInterrupted(ctx context.Context, db *storage.DB, logger *zap.Logger)
 	report("plan_generations", n, err)
 	n, err = planRepo.RecoverConfirmedFromRuns(ctx)
 	report("plans", n, err)
-	n, err = storage.NewConversationTaskRepo(db, taskPolicy).RecoverInterrupted(ctx)
-	report("tasks", n, err)
+	taskReport, err := storage.NewConversationTaskRepo(db, taskPolicy).RecoverInterruptedWithReport(ctx)
+	report("tasks", taskReport.RecoveredTasks, err)
+	fields := []zap.Field{
+		zap.Int("candidate_count", taskReport.SupersessionCandidates),
+		zap.Int("eligible_count", taskReport.SupersessionEligible),
+		zap.Int("settled_count", taskReport.SupersessionSettled),
+		zap.Int("skipped_count", taskReport.SupersessionCandidates-taskReport.SupersessionEligible),
+		zap.Int("revision_order_skip", taskReport.SupersessionRevisionOrderSkip),
+		zap.Int("legacy_unverifiable", taskReport.SupersessionLegacyUnverifiable),
+		zap.Int("success_unverifiable", taskReport.SupersessionSuccessUnverifiable),
+		zap.Int("fact_load_count", taskReport.SupersessionFactLoads),
+		zap.Int("error_count", taskReport.SupersessionErrors),
+		zap.Int64("duration_ms", taskReport.SupersessionDuration.Milliseconds()),
+	}
+	if taskReport.SupersessionCandidates > 0 {
+		logger.Info("task.reconcile_supersessions", fields...)
+	} else {
+		logger.Debug("task.reconcile_supersessions", fields...)
+	}
 	return nil
 }
 

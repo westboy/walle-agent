@@ -100,6 +100,13 @@ type TaskOperationReviewDecision struct {
 // TaskOperationReviewPolicy 在事务内提供纯操作阻塞判定。
 type TaskOperationReviewPolicy func(TaskOperationReviewFacts) TaskOperationReviewDecision
 
+const taskSettlementAttemptsQuery = `SELECT a.id,a.operation_id,a.run_id,a.task_revision,
+	COALESCE(r.workspace_identity,''),COALESCE(o.scope,''),a.not_started,COALESCE(a.conflict_version,''),a.created_at
+	FROM conversation_task_operations o
+	JOIN conversation_task_attempts a ON a.operation_id=o.id
+	JOIN runs r ON r.id=a.run_id
+	WHERE o.task_id=? ORDER BY a.created_at,a.id`
+
 func loadTaskSettlementFacts(ctx context.Context, q taskQueryer, task *ConversationTask, request TaskSettlementRequest) (TaskSettlementFacts, error) {
 	facts := TaskSettlementFacts{
 		TaskSource: task.Source, TaskWorkspacePath: task.WorkspacePath,
@@ -110,12 +117,7 @@ func loadTaskSettlementFacts(ctx context.Context, q taskQueryer, task *Conversat
 		return facts, err
 	}
 	facts.Operations = operations
-	rows, err := q.QueryContext(ctx, `SELECT a.id,a.operation_id,a.run_id,a.task_revision,
-		COALESCE(r.workspace_identity,''),COALESCE(o.scope,''),a.not_started,COALESCE(a.conflict_version,''),a.created_at
-		FROM conversation_task_attempts a
-		JOIN conversation_task_operations o ON o.id=a.operation_id
-		JOIN runs r ON r.id=a.run_id
-		WHERE o.task_id=? ORDER BY a.created_at,a.id`, task.ID)
+	rows, err := q.QueryContext(ctx, taskSettlementAttemptsQuery, task.ID)
 	if err != nil {
 		return facts, err
 	}
