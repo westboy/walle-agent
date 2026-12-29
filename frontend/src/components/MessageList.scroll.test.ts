@@ -201,6 +201,23 @@ describe('MessageList 滚动恢复与回到最新', () => {
     expect(scroller.scrollTop).toBeGreaterThanOrEqual(11_200)
   })
 
+  it('跟随底部时流式正文连续增高，在每次 resize 回调内完成贴底', async () => {
+    const mounted = mount(null)
+    await nextTick()
+    await flushFrames()
+    const scroller = mounted.querySelector<HTMLElement>('.message-list')!
+    expect(scroller.scrollTop).toBe(9_200)
+
+    for (const delta of [28, 28, 56]) {
+      scrollHeight += delta
+      triggerResize()
+      // 在下一帧之前断言，避免只验证最终位置而漏掉短暂偏移。
+      expect(scroller.scrollTop).toBe(scrollHeight - scroller.clientHeight)
+      scroller.dispatchEvent(new Event('scroll'))
+      await flushFrames()
+    }
+  })
+
   it('用户上翻与内容增高同帧发生时仍能停止跟随', async () => {
     const mounted = mount(1_200)
     await nextTick()
@@ -232,9 +249,10 @@ describe('MessageList 滚动恢复与回到最新', () => {
     scrollHeight = 12_000
     scroller.dispatchEvent(new WheelEvent('wheel', { deltaY: -120, bubbles: true }))
     triggerResize()
+    expect(scroller.scrollTop).toBe(9_200)
     await flushFrames()
 
-    expect(scroller.scrollTop).toBeLessThan(11_200)
+    expect(scroller.scrollTop).toBe(9_200)
   })
 
   it('新会话定位到底部后，历史占位高度变化不会把视图停在中间', async () => {

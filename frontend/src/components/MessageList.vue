@@ -396,6 +396,16 @@ function rememberPosition(): void {
 }
 
 function scheduleKeepPositionOnResize(): void {
+  // 稳定跟随时在绘制前贴底，避免流式换行先把状态栏推下去一帧。
+  if (followingBottom && !userScrolling.value && !scrollbarDragging &&
+      !scrollInteraction.dragging.value && !pendingRestore) {
+    if (resizeFrame) {
+      cancelAnimationFrame(resizeFrame)
+      resizeFrame = 0
+    }
+    keepPositionOnResize()
+    return
+  }
   if (resizeFrame) return
   resizeFrame = requestAnimationFrame(() => {
     resizeFrame = 0
