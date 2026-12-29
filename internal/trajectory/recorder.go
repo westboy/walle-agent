@@ -73,10 +73,29 @@ func (r *Recorder) Stop(ctx context.Context) error {
 	}
 }
 
+// shouldRecordDiagnosticEvent 只允许具有长期诊断价值的事件进入轨迹。
+// 未知事件默认拒绝，避免新增业务通知再次演变为逐 token 消息日志。
+func shouldRecordDiagnosticEvent(eventType events.EventType) bool {
+	switch eventType {
+	case events.EventToolCall,
+		events.EventToolResult,
+		events.EventError,
+		events.EventInterrupt,
+		events.EventSubagentStart,
+		events.EventSubagentEnd,
+		events.EventModelRetry,
+		events.EventModelFailover,
+		events.EventUsage,
+		events.EventDone:
+		return true
+	default:
+		return false
+	}
+}
+
 // record 落一条事件；仅清理明确凭据，保留命令、路径、退出码和错误正文。
 func (r *Recorder) record(ev events.StreamEvent) {
-	switch ev.Type {
-	case events.EventRunMetrics, events.EventConversationProgressChanged, events.EventConversationObservabilityChanged, events.EventRunFileChanged:
+	if !shouldRecordDiagnosticEvent(ev.Type) {
 		return
 	}
 	if ev.OmitDiagnostics {

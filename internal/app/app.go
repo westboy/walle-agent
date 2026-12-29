@@ -1048,10 +1048,27 @@ func (a *App) purgeTrajectory(ctx context.Context) {
 	started := time.Now()
 	purgeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	purged, err := storage.NewTrajectoryRepo(a.db).PurgeOlderThan(purgeCtx, trajectory.RetentionDays)
+	repo := storage.NewTrajectoryRepo(a.db)
+	var purged int64
+	var hasMore bool
+	var err error
+	for {
+		result, batchErr := repo.PurgeOlderThanBatch(purgeCtx, trajectory.RetentionDays, 500)
+		purged += result.Deleted
+		hasMore = result.HasMore
+		if batchErr != nil {
+			err = batchErr
+			break
+		}
+		if !hasMore {
+			break
+		}
+	}
 	fields := []zap.Field{
 		zap.Int64("duration_ms", time.Since(started).Milliseconds()),
 		zap.Int("retention_days", trajectory.RetentionDays),
+		zap.Int64("count", purged),
+		zap.Bool("has_more", hasMore),
 	}
 	logger := zap.NewNop()
 	if a.logs != nil {
@@ -1067,7 +1084,7 @@ func (a *App) purgeTrajectory(ctx context.Context) {
 		return
 	}
 	if purged > 0 {
-		logger.Info("trajectory.purged", append(fields, zap.Int64("count", purged))...)
+		logger.Info("trajectory.purged", fields...)
 		return
 	}
 	logger.Debug("trajectory.purge_finished", fields...)

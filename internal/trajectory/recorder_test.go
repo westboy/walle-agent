@@ -3,6 +3,7 @@ package trajectory
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -25,10 +26,6 @@ func newTestRecorder(t *testing.T) (*Recorder, *storage.TrajectoryRepo, *storage
 	trajRepo := storage.NewTrajectoryRepo(db)
 	usageRepo := storage.NewUsageRepo(db)
 	return NewRecorder(trajRepo, zap.NewNop()), trajRepo, usageRepo
-}
-
-type deltaPayload struct {
-	Text string `json:"text"`
 }
 
 // TestRecorderCapturesEvents 验证诊断落盘与业务用量隔离。
@@ -56,20 +53,18 @@ func TestRecorderCapturesEvents(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(list) != 3 {
-		t.Fatalf("expected 3 events, got %d", len(list))
+	if len(list) != 2 {
+		t.Fatalf("expected 2 diagnostic events, got %d", len(list))
 	}
-	// seq 升序
-	if list[0].Seq != 1 || list[2].Seq != 3 {
-		t.Fatalf("events not ordered: %+v", list)
+	if list[0].Seq != 2 || list[0].Type != string(events.EventUsage) || list[1].Seq != 3 || list[1].Type != string(events.EventDone) {
+		t.Fatalf("events not ordered or transient delta recorded: %+v", list)
 	}
-	// payload 完整保留
-	var delta deltaPayload
-	if err := json.Unmarshal(list[0].Payload, &delta); err != nil {
+	var usage events.UsagePayload
+	if err := json.Unmarshal(list[0].Payload, &usage); err != nil {
 		t.Fatal(err)
 	}
-	if delta.Text != "hello" {
-		t.Fatalf("payload lost: %+v", delta)
+	if usage.InputTokens != 100 || usage.OutputTokens != 50 {
+		t.Fatalf("usage payload lost: %+v", usage)
 	}
 
 	// 诊断事件只写轨迹，避免和模型请求账本重复计数。
@@ -95,8 +90,9 @@ func TestRecorderStopDrainsAcceptedEvents(t *testing.T) {
 	rec.Start(bus)
 	for seq := int64(1); seq <= 3; seq++ {
 		bus.Publish("chat:event", events.StreamEvent{
-			RunID: "run-drain", Seq: seq, Type: events.EventDelta,
-			Payload: events.DeltaPayload{Text: "x"}, Timestamp: seq,
+			RunID: "run-drain", Seq: seq, Type: events.EventToolCall,
+			Payload:   map[string]any{"toolCallId": fmt.Sprintf("call-%d", seq), "name": "file_read", "status": "running"},
+			Timestamp: seq,
 		})
 	}
 	bus.Publish("chat:event", events.StreamEvent{
@@ -111,7 +107,7 @@ func TestRecorderStopDrainsAcceptedEvents(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(list) != 3 {
-		t.Fatalf("drained events = %d, want only 3 non-metric events", len(list))
+		t.Fatalf("drained events = %d, want 3 whitelisted diagnostic events", len(list))
 	}
 }
 
@@ -191,6 +187,55 @@ func TestRecorderStillOmitsExplicitlyProtectedPayloads(t *testing.T) {
 	}
 }
 
+func TestDiagnosticEventWhitelist(t *testing.T) {
+	allowed := []events.EventType{
+		events.EventToolCall, events.EventToolResult, events.EventError, events.EventInterrupt,
+		events.EventSubagentStart, events.EventSubagentEnd, events.EventModelRetry, events.EventModelFailover,
+		events.EventUsage, events.EventDone,
+	}
+	for _, eventType := range allowed {
+		if !shouldRecordDiagnosticEvent(eventType) {
+			t.Errorf("diagnostic event %q was rejected", eventType)
+		}
+	}
+	denied := []events.EventType{
+		events.EventDelta, events.EventThinking, events.EventRunMetrics,
+		events.EventConversationProgressChanged, events.EventConversationObservabilityChanged,
+		events.EventConversationTaskChanged, events.EventWorkItemsChanged, events.EventRunFileChanged,
+		events.EventFullAccessChanged, events.EventPlanChanged, events.EventContextCompressionStatus,
+		events.EventType("future_event"),
+	}
+	for _, eventType := range denied {
+		if shouldRecordDiagnosticEvent(eventType) {
+			t.Errorf("non-diagnostic event %q was accepted", eventType)
+		}
+	}
+}
+
+func TestRecorderOmitsTransientAndBusinessEvents(t *testing.T) {
+	rec, trajRepo, _ := newTestRecorder(t)
+	bus := eventbus.New(64)
+	rec.Start(bus)
+	eventTypes := []events.EventType{
+		events.EventDelta, events.EventThinking, events.EventConversationTaskChanged,
+		events.EventWorkItemsChanged, events.EventPlanChanged, events.EventContextCompressionStatus,
+		events.EventType("future_event"),
+	}
+	for index, eventType := range eventTypes {
+		bus.Publish("chat:event", events.StreamEvent{
+			RunID: "run-whitelist", Seq: int64(index + 1), Type: eventType,
+			Payload: map[string]any{"text": "must not be persisted"},
+		})
+	}
+	if err := rec.Stop(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	list, err := trajRepo.ListByRun(t.Context(), "run-whitelist")
+	if err != nil || len(list) != 0 {
+		t.Fatalf("transient/business events entered trajectory: %+v, %v", list, err)
+	}
+}
+
 // TestTrajectoryPurge 验证保留期清理。
 func TestTrajectoryPurge(t *testing.T) {
 	_, trajRepo, _ := newTestRecorder(t)
@@ -215,6 +260,33 @@ func TestTrajectoryPurge(t *testing.T) {
 	list, _ := trajRepo.ListByRun(ctx, "run-old")
 	if len(list) != 0 {
 		t.Fatal("old event should be purged")
+	}
+}
+
+func TestTrajectoryPurgeBatchCommitsAtMost500Rows(t *testing.T) {
+	_, trajRepo, _ := newTestRecorder(t)
+	ctx := t.Context()
+	old := time.Now().UTC().AddDate(0, 0, -RetentionDays-1)
+	for index := 0; index < 600; index++ {
+		if err := trajRepo.Append(ctx, &storage.RunEvent{
+			RunID: "run-batch", Seq: int64(index + 1), Type: "tool_call", Payload: json.RawMessage(`{}`), CreatedAt: old,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first, err := trajRepo.PurgeOlderThanBatch(ctx, RetentionDays, 5000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.Deleted != 500 || !first.HasMore {
+		t.Fatalf("first batch = %+v, want 500 and more", first)
+	}
+	second, err := trajRepo.PurgeOlderThanBatch(ctx, RetentionDays, 500)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second.Deleted != 100 || second.HasMore {
+		t.Fatalf("second batch = %+v, want 100 and done", second)
 	}
 }
 

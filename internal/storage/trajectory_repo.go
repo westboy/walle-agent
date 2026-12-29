@@ -10,7 +10,7 @@ import (
 	"github.com/google/uuid"
 )
 
-// RunEvent 轨迹事件（append-only，只插不删不改）。
+// RunEvent 轨迹事件（append-only，保留期与显式维护清理除外）。
 type RunEvent struct {
 	ID        string
 	RunID     string
@@ -137,4 +137,41 @@ func (r *TrajectoryRepo) PurgeOlderThan(ctx context.Context, days int) (int64, e
 		return 0, err
 	}
 	return res.RowsAffected()
+}
+
+// PurgeBatchResult 描述一批保留期清理的已提交结果。
+type PurgeBatchResult struct {
+	Deleted int64
+	HasMore bool
+}
+
+// PurgeOlderThanBatch 每批最多删除 500 条过期轨迹，超时不会回滚已提交批次。
+func (r *TrajectoryRepo) PurgeOlderThanBatch(ctx context.Context, days, limit int) (PurgeBatchResult, error) {
+	result := PurgeBatchResult{}
+	if days <= 0 {
+		return result, fmt.Errorf("trajectory retention days must be positive")
+	}
+	if limit <= 0 {
+		limit = 500
+	}
+	limit = min(limit, 500)
+	cutoff := time.Now().UTC().AddDate(0, 0, -days)
+	res, err := r.db.ExecContext(ctx, `DELETE FROM run_events
+		WHERE id IN (
+			SELECT id FROM run_events
+			WHERE created_at < ?
+			ORDER BY created_at,id
+			LIMIT ?
+		)`, cutoff, limit)
+	if err != nil {
+		return result, err
+	}
+	result.Deleted, err = res.RowsAffected()
+	if err != nil {
+		return result, err
+	}
+	err = r.db.QueryRowContext(ctx, `SELECT EXISTS(
+		SELECT 1 FROM run_events WHERE created_at < ?
+	)`, cutoff).Scan(&result.HasMore)
+	return result, err
 }
