@@ -95,6 +95,80 @@ describe('conversation sidebar pagination', () => {
     expect(ChatService.ListConversationPage).toHaveBeenCalledWith(expect.objectContaining({ scope: 'dialogues', cursor: 'cursor-2', limit: CONVERSATION_PAGE_SIZE }))
   })
 
+  it('后台摘要刷新不占用加载更多状态', async () => {
+    const store = useConversationStore()
+    store.conversationGroups.dialogues = { loaded: true, loading: false, refreshing: false, error: '', hasMore: true, cursor: 'cursor-2' }
+    let resolvePage!: (value: ConversationPageDTO) => void
+    vi.mocked(ChatService.ListConversationPage).mockReturnValue(Object.assign(
+      new Promise<ConversationPageDTO>((resolve) => { resolvePage = resolve }),
+      { cancel: vi.fn(), cancelOn: vi.fn() },
+    ) as unknown as ReturnType<typeof ChatService.ListConversationPage>)
+
+    const refreshing = store.refreshConversationGroup('dialogues', true)
+    expect(store.conversationGroups.dialogues).toMatchObject({ loading: false, refreshing: true })
+
+    resolvePage(page([row('d')]))
+    await refreshing
+    expect(store.conversationGroups.dialogues).toMatchObject({ loading: false, refreshing: false })
+  })
+
+  it('分页在途时合并后台刷新，避免互相吞请求', async () => {
+    const first = Array.from({ length: 10 }, (_, index) => row(`d-${index}`, '', 20 - index))
+    const second = Array.from({ length: 10 }, (_, index) => row(`d-${index + 10}`, '', 10 - index))
+    const store = useConversationStore()
+    store.conversations = first
+    store.conversationGroups.dialogues = { loaded: true, loading: false, refreshing: false, error: '', hasMore: true, cursor: 'cursor-2' }
+    let resolvePage!: (value: ConversationPageDTO) => void
+    vi.mocked(ChatService.ListConversationPage)
+      .mockReturnValueOnce(Object.assign(
+        new Promise<ConversationPageDTO>((resolve) => { resolvePage = resolve }),
+        { cancel: vi.fn(), cancelOn: vi.fn() },
+      ) as unknown as ReturnType<typeof ChatService.ListConversationPage>)
+      .mockResolvedValueOnce(page(first))
+
+    const paginating = store.loadMoreConversationGroup('dialogues')
+    const refreshing = store.refreshConversationGroup('dialogues', true)
+    expect(store.conversationGroups.dialogues).toMatchObject({ loading: true })
+
+    resolvePage(page(second, false))
+    await paginating
+    await refreshing
+
+    expect(ChatService.ListConversationPage).toHaveBeenCalledTimes(2)
+    expect(vi.mocked(ChatService.ListConversationPage).mock.calls[0][0]).toMatchObject({ scope: 'dialogues', cursor: 'cursor-2' })
+    expect(vi.mocked(ChatService.ListConversationPage).mock.calls[1][0].cursor).toBeUndefined()
+    expect(store.conversationGroups.dialogues).toMatchObject({ loading: false, refreshing: false, hasMore: false })
+  })
+
+  it('后台刷新在途时点击加载更多会串行请求下一页', async () => {
+    const first = Array.from({ length: 10 }, (_, index) => row(`d-${index}`, '', 20 - index))
+    const second = Array.from({ length: 10 }, (_, index) => row(`d-${index + 10}`, '', 10 - index))
+    const store = useConversationStore()
+    store.conversations = first
+    store.conversationGroups.dialogues = { loaded: true, loading: false, refreshing: false, error: '', hasMore: true, cursor: 'cursor-2' }
+    let resolvePage!: (value: ConversationPageDTO) => void
+    vi.mocked(ChatService.ListConversationPage)
+      .mockReturnValueOnce(Object.assign(
+        new Promise<ConversationPageDTO>((resolve) => { resolvePage = resolve }),
+        { cancel: vi.fn(), cancelOn: vi.fn() },
+      ) as unknown as ReturnType<typeof ChatService.ListConversationPage>)
+      .mockResolvedValueOnce(page(second, false))
+
+    const refreshing = store.refreshConversationGroup('dialogues', true)
+    const paginating = store.loadMoreConversationGroup('dialogues')
+    expect(ChatService.ListConversationPage).toHaveBeenCalledTimes(1)
+    expect(store.conversationGroups.dialogues).toMatchObject({ loading: true, refreshing: true })
+
+    resolvePage(page(first))
+    await refreshing
+    await paginating
+
+    expect(ChatService.ListConversationPage).toHaveBeenCalledTimes(2)
+    expect(vi.mocked(ChatService.ListConversationPage).mock.calls[1][0]).toMatchObject({ scope: 'dialogues', cursor: 'cursor-2' })
+    expect(store.conversations).toHaveLength(20)
+    expect(store.conversationGroups.dialogues).toMatchObject({ loading: false, refreshing: false, hasMore: false })
+  })
+
   it('首页失败后可以重试，并保留错误状态', async () => {
     vi.mocked(ChatService.ListConversationPage)
       .mockRejectedValueOnce(new Error('读取失败'))
@@ -138,7 +212,7 @@ describe('conversation sidebar pagination', () => {
     } as ConversationSummaryDTO
     const store = useConversationStore()
     store.conversations = [oldRow]
-    store.conversationGroups.dialogues = { loaded: true, loading: false, error: '', hasMore: false, cursor: '' }
+    store.conversationGroups.dialogues = { loaded: true, loading: false, refreshing: false, error: '', hasMore: false, cursor: '' }
     let resolvePage!: (value: ConversationPageDTO) => void
     vi.mocked(ChatService.ListConversationPage).mockReturnValue(Object.assign(
       new Promise<ConversationPageDTO>((resolve) => { resolvePage = resolve }),

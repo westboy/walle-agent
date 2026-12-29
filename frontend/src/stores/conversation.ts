@@ -31,7 +31,9 @@ import type { RunMetricsSnapshot } from './runMetrics'
 
 export interface ConversationGroupState {
   loaded: boolean
+  // 首屏与分页等用户可见加载；后台摘要刷新不能复用该状态，否则会改变“加载更多”按钮。
   loading: boolean
+  refreshing: boolean
   error: string
   hasMore: boolean
   cursor: string
@@ -40,6 +42,7 @@ export interface ConversationGroupState {
 interface PendingConversationGroup {
   changes: Map<string, ConversationSummaryDTO | null>
   promise: Promise<void>
+  silent: boolean
 }
 
 export interface StreamingState {
@@ -175,6 +178,9 @@ export const useConversationStore = defineStore('conversation', () => {
   ))
   const conversationGroups = ref<Record<string, ConversationGroupState>>({})
   const pendingConversationGroups = new Map<string, PendingConversationGroup>()
+  // 分页在途时任务事件仍可能到达；合并为一次分页后的后台刷新，避免静默请求被分页吞掉。
+  const deferredConversationGroupRefreshes = new Set<string>()
+  const queuedConversationGroupLoads = new Map<string, Promise<void>>()
   const summaryRefreshTimers = new Map<string, number>()
   const recentActivity = new Map<string, string>()
   const acknowledgedCompletions = ref<Record<string, string>>(readAcknowledgedCompletions())
@@ -909,20 +915,44 @@ export const useConversationStore = defineStore('conversation', () => {
   }
 
   function conversationGroupState(key: string): ConversationGroupState {
-    return conversationGroups.value[key] ??= { loaded: false, loading: false, error: '', hasMore: false, cursor: '' }
+    return conversationGroups.value[key] ??= { loaded: false, loading: false, refreshing: false, error: '', hasMore: false, cursor: '' }
   }
 
   function requestConversationGroup(key: string, cursor = '', silent = false): Promise<void> {
-    const pending = pendingConversationGroups.get(key)
-    if (pending) return pending.promise
     const state = conversationGroupState(key)
+    const pending = pendingConversationGroups.get(key)
+    if (pending) {
+      if (silent) {
+        if (pending.silent) return pending.promise
+        if (deferredConversationGroupRefreshes.has(key)) return pending.promise
+        deferredConversationGroupRefreshes.add(key)
+        return pending.promise.then(() => {
+          deferredConversationGroupRefreshes.delete(key)
+          return refreshConversationGroup(key, true)
+        })
+      }
+      if (pending.silent) {
+        const queued = queuedConversationGroupLoads.get(key)
+        if (queued) return queued
+        // 后台刷新不占用按钮状态；用户点击分页后立即显示加载，并在刷新完成后串行请求下一页。
+        state.loading = true
+        const promise = pending.promise.then(() => requestConversationGroup(key, cursor, false))
+        queuedConversationGroupLoads.set(key, promise)
+        void promise.finally(() => {
+          if (queuedConversationGroupLoads.get(key) === promise) queuedConversationGroupLoads.delete(key)
+        })
+        return promise
+      }
+      return pending.promise
+    }
     const projectID = key.startsWith('project:') ? key.slice('project:'.length) : ''
     const request: ConversationPageRequest = { scope: projectID ? 'project' : 'dialogues', limit: CONVERSATION_PAGE_SIZE }
     if (projectID) request.projectId = projectID
     if (cursor) request.cursor = cursor
     const changes = new Map<string, ConversationSummaryDTO | null>()
-    const operation: PendingConversationGroup = { changes, promise: Promise.resolve() }
-    state.loading = true
+    const operation: PendingConversationGroup = { changes, promise: Promise.resolve(), silent }
+    if (silent) state.refreshing = true
+    else state.loading = true
     if (!silent) state.error = ''
     operation.promise = ChatService.ListConversationPage(request)
       .then((page) => {
@@ -957,7 +987,8 @@ export const useConversationStore = defineStore('conversation', () => {
       .finally(() => {
         if (pendingConversationGroups.get(key) !== operation) return
         pendingConversationGroups.delete(key)
-        state.loading = false
+        if (silent) state.refreshing = false
+        else state.loading = false
       })
     pendingConversationGroups.set(key, operation)
     return operation.promise
@@ -969,9 +1000,9 @@ export const useConversationStore = defineStore('conversation', () => {
   }
 
   function loadMoreConversationGroup(key: string): Promise<void> {
-    const pending = pendingConversationGroups.get(key)
-    if (pending) return pending.promise
     const state = conversationGroupState(key)
+    const pending = pendingConversationGroups.get(key)
+    if (pending && !pending.silent) return pending.promise
     if (!state.loaded) return ensureConversationGroupLoaded(key)
     if (!state.hasMore) return Promise.resolve()
     return requestConversationGroup(key, state.cursor)

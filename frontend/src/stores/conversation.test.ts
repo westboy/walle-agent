@@ -138,7 +138,7 @@ describe('conversation context compression status', () => {
     vi.mocked(ChatService.ListConversationPage).mockResolvedValue({ items: [completed], nextCursor: '', hasMore: false })
     const store = useConversationStore()
     store.conversations = [row]
-    store.conversationGroups.dialogues = { loaded: true, loading: false, error: '', hasMore: false, cursor: '' }
+    store.conversationGroups.dialogues = { loaded: true, loading: false, refreshing: false, error: '', hasMore: false, cursor: '' }
     store.startListening()
 
     emit(event('conversation_task_changed', 1, { taskId: 'task-1', revision: 2 }))
@@ -160,7 +160,7 @@ describe('conversation context compression status', () => {
       effectiveWorkspace: '', presetId: 'standard', pinned: false, updatedAt: '2026-12-05T10:00:00Z',
       latestTaskId: 'task-1', latestTaskStatus: 'running', latestTaskRevision: 2,
     } as ConversationSummaryDTO]
-    store.conversationGroups.dialogues = { loaded: true, loading: false, error: '', hasMore: false, cursor: '' }
+    store.conversationGroups.dialogues = { loaded: true, loading: false, refreshing: false, error: '', hasMore: false, cursor: '' }
     store.startListening()
 
     emit(event('conversation_task_changed', 1, { taskId: 'task-1', revision: 3 }))
