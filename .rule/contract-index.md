@@ -36,7 +36,8 @@
 - 空对话复用 / 新建对话作用域 / 当前激活对话所属项目 / 独立对话区 / CreateOrReuseEmpty / 每个作用域最多一个空对话 / 复用刷新模型与预设 / 事务内复用与创建
 - 工作区恢复 / 内容漂移 / 目录身份 / scope_changed / workspace_changed / workspace_inspection_failed / evidence_stale / 基线重建 / 过期回执 / 写冲突操作级恢复 / 局部重放 / 终态统一核对 / retry_authorized / 写冲突授权重试 / RetryOf 单次消费 / unverified 仅允许 accepted_failure / OperationResolutions 与 DecideTaskOperation 不变量 / 外部格式化基线漂移 / 同路径局部重放免工作项 / 写后读取交付核验
 - 对话进度 / 消息分段 / 工具批次 / 逻辑位置 / 修订 / 旧消息 / 诊断轨迹缺失或过期 / 长任务与右侧工作区验收 / 展示降级不取消执行 / ProgressConflict 降级 / 参数 JSON 前置校验 / 批次归属未核实不执行交模型
-- 诊断轨迹 / 默认本地记录 / 完全访问工具详情 / 明确凭据脱敏 / 90 天保留期 / 无用户开关
+- 诊断轨迹 / 默认本地记录 / 显式事件白名单 / 不持久化 delta 与 thinking / 未知事件默认拒绝 / 完全访问工具详情 / 明确凭据脱敏 / 90 天保留期 / 每批最多 500 条 / 无用户开关 / 显式维护命令 / dry-run / 一致性备份 / keyset checkpoint / 受保护旧 Run
+- 思考持久化 / 有序 thinking 单一事实来源 / raw thinking 兼容路径 / 重叠重放 / thinking_fallback / 未 seal / 异常终止边界 / 不进入模型上下文
 - 会话用量 / 上下文窗口 / 请求尝试 / TTFT / TPS / 缓存 / 计量归属 / 费用覆盖
 - 上下文压缩状态 / context_compression_status / running / earlyEvents / 临时 UI 提示
 - 计划 / plan / PlanID / plan_versions / runs / PreparedRun / 基线 / 只读 / 确认 / 认领 / 中断恢复
