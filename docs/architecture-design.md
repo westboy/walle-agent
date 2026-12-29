@@ -206,7 +206,9 @@ M7 将步数到达上限与进程中断分别记录。用户从原会话任务�
 
 ### 4.3 事件总线与轨迹
 
-Agent 事件沿用 `StreamEvent`。诊断轨迹按 Run 存入 `run_events`，默认记录可回放的工具参数、结果、退出码、耗时与 stderr，仅对明确凭据脱敏并保留 90 天；完全访问不再统一省略详情。详见[工程契约 §5.8](../.rule/engineering-contract.md#58-对话进度与工具批次must)。
+Agent 事件沿用 `StreamEvent`。诊断轨迹按 Run 存入 `run_events`，只记录显式白名单：工具调用/结果、错误、中断、子代理起止、模型重试/故障转移、usage 和 done；`delta/thinking` 及已有业务表承载的刷新通知不进入轨迹。工具参数、结果、退出码、耗时与 stderr 仅对明确凭据脱敏并保留 90 天；完全访问不再统一省略详情。详见[工程契约 §5.8](../.rule/engineering-contract.md#58-对话进度与工具批次must)。
+
+历史瞬时轨迹和精确重复 raw thinking 通过显式 `walle maintenance` 命令清理：默认 dry-run，`--apply` 前生成一致性备份，按 keyset 小批次提交并保存 checkpoint；启动迁移不执行大规模历史删除。retention 每批最多 500 条，时间索引在历史清理完成并验证迁移成本后再发布。
 
 计划版本、确认结果、Run 状态、验证结果及产物版本引用属于业务记录。界面重开时查询服务端状态，流式事件用于刷新。诊断轨迹缺失或过期后，原会话仍能恢复待确认计划、实施状态与已保存结果。
 
@@ -218,7 +220,8 @@ Agent 事件沿用 `StreamEvent`。诊断轨迹按 Run 存入 `run_events`，默
 - 子任务通过父子 Run 关系关联来源，但在父消息执行流中与工具调用同级展示，不得挂载到思考块或作为思考的子项。
 - 每段思考开启一个独立轻量执行块，后续工具批次可并入该块；正文或独立状态提示会分隔执行块，避免整条消息合成一个大分组。运行中首个块标题直接显示当前活动与真实目标；终态块标题显示「执行过程 / 执行工具 N 次 / 子任务」；不保留右侧元信息。
 - 方案二已落地：迁移 `0022` 为 `message_progress_parts` 增加 `is_thinking` 判别列，`AppendProgressThinking` 将每轮 `ReasoningContent` 写为独立有序进度段；DTO 以 `kind = thinking` 返回。旧消息仍兼容 `ProgressPartDTO.thinking` 的聚合回退。
-- 诊断轨迹 `run_events` 可以记录思考事件用于审计，但轨迹关闭或完全访问运行省略诊断时，已提交的业务执行顺序仍须可恢复。
+- 有序 thinking 是唯一常规展示事实。重放允许已验证重叠前缀加未提交后缀；模型输出边界可从偏移 0 用完整文本补齐并 seal。持续写入失败时写内部 `thinking_fallback`，part 保持未 seal，异常终止边界也执行同样的封口或兜底；fallback 不进入模型上下文、摘要或日志。
+- 诊断轨迹 `run_events` 不记录 `delta/thinking`。实时事件仍推送给前端，已提交的思考顺序从消息进度恢复。
 
 ### 4.4 Goal Engine
 
@@ -397,7 +400,7 @@ Phase 2 的对话页由三个区域组成。项目管理、目录绑定和右侧
 
 | 事件 | 界面用途 |
 |---|---|
-| `delta`、`thinking`、`tool_call`、`tool_result`、`interrupt` | 正文、思考、工具状态和审批 |
+| `delta`、`thinking`、`tool_call`、`tool_result`、`interrupt` | 正文、思考、工具状态和审批；`delta/thinking` 仅实时展示，不进入诊断轨迹 |
 | `model_retry`、`model_failover` | 助手消息显示请求重试提示。备用模型切换有独立事件，尚无专用前端提示 |
 | `subagent_start`、`subagent_end`、`goal_progress`、`task_notify` | 子任务、目标和后台任务通知 |
 | `plan_changed`、`work_items_changed`、`conversation_task_changed`、`full_access_changed`、`full_access_session_changed` | 刷新计划、工作项、会话任务、完全访问运行隐私标记与会话授权 |

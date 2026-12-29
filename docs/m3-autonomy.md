@@ -25,7 +25,7 @@
 
 ### 1.3 关键设计决策
 
-**D1 轨迹订阅事件总线。** 诊断轨迹默认记录，不提供用户开关。记录器过滤实时指标和部分刷新通知，遵守显式 `OmitDiagnostics` 保护，并对明确凭据脱敏；完全访问不再统一省略工具详情。任务状态、进度与实际请求计量通过独立业务记录恢复。
+**D1 轨迹订阅事件总线。** 诊断轨迹默认记录，不提供用户开关。记录器只接受显式诊断白名单，`delta/thinking` 与已有业务表承载的刷新通知不落库，遵守显式 `OmitDiagnostics` 保护，并对明确凭据脱敏；完全访问不再统一省略工具详情。任务状态、进度与实际请求计量通过独立业务记录恢复。
 
 **D2 Goal 循环复用 M2 的 Run。** 各轮使用创建时保存的模型和预设，并记录完成标准与执行配置修订。验收模型只能根据目标、完成标准和已提交证据提出建议，不能仅凭 Agent 自述判定事实完成；用户核验实际结果后确认达成。
 
@@ -117,8 +117,9 @@ CREATE TABLE tasks (
 
 ### 3.2 轨迹（T2）
 
-- `TrajectoryRepo`：`Append(event)`（单条插入）、`ListByRun(runID)`（按 seq 升序）、`PurgeOlderThan(days)`
-- [诊断记录器](../internal/trajectory/recorder.go)由 `internal/app` 默认装配，将允许保存的事件脱敏后追加到 `run_events`，启动时清理超过 90 天的记录。
+- `TrajectoryRepo`：`Append(event)`（单条插入）、`ListByRun(runID)`（按 seq 升序）、`PurgeOlderThanBatch(days, limit)`（每批最多 500 条）
+- [诊断记录器](../internal/trajectory/recorder.go)由 `internal/app` 默认装配，只将显式诊断白名单事件脱敏后追加到 `run_events`；`delta/thinking` 和业务刷新通知不落库。启动时在后台分批清理超过 90 天的记录。
+- 历史瞬时轨迹与精确重复 raw thinking 通过 `walle maintenance purge-transient-events` / `purge-raw-thinking` 显式清理，默认 dry-run，`--apply` 前备份并保存 checkpoint。
 - [执行详情](../frontend/src/components/RunResultPanel.vue)按会话和 Run 查询可用诊断记录。
 
 ### 3.3 Goal Engine（T3）
@@ -315,8 +316,9 @@ type GoalBudget struct {
 **轨迹**
 
 - [x] 诊断开启时可读取保存的事件，受保护的载荷按策略省略（`TestRecorderCapturesEvents`、`TestFullAccessRecorderOmitsSensitivePayloads`）。
-- [x] 诊断轨迹默认记录并脱敏明确凭据（`TestRecorderCapturesFullAccessDiagnosticsAndRedactsCredentials`）
-- [x] 保留期清理（`TestTrajectoryPurge`）
+- [x] 诊断轨迹默认记录并脱敏明确凭据；`delta/thinking` 与业务通知不落库（`TestDiagnosticEventWhitelist`、`TestRecorderOmitsTransientAndBusinessEvents`）。
+- [x] 保留期每批最多 500 条清理（`TestTrajectoryPurgeBatchCommitsAtMost500Rows`）。
+- [x] 历史瞬时轨迹 dry-run、备份、keyset checkpoint、受保护旧 Run 与 raw thinking 精确去重（`TestTrajectoryTransientPurge*`、`TestTrajectoryRawThinkingPurge*`）。
 
 ---
 
@@ -330,6 +332,6 @@ type GoalBudget struct {
 | 重复文本掩盖真实进展 | 以检查点、文件/产物版本、验证结果和工作项变化判断进展，正文指纹只作弱信号 |
 | 子智能体阻塞父 Run 过久 | 子任务有独立轮次上限；父 Run 取消时子任务级联取消 |
 | 调度器在应用未运行期间错过触发 | 重启恢复周期注册。错过不超过一小时的一次性任务补跑一次。 |
-| 轨迹数据膨胀 | 保留期可配（默认 90 天）+ PurgeOlderThan 定期清理 |
+| 轨迹数据膨胀 | 显式诊断白名单阻止逐 token 增长；90 天保留 + 每批最多 500 条清理；历史瞬时事件与精确重复 raw thinking 通过备份后的显式维护命令处理 |
 | 闲时检测平台差异 | M3 仅 Windows 实现；其他平台文档注明降级行为 |
 | 后台 Run 与会话互斥冲突 | 互斥键从 conversationID 改为 runID 维度；后台任务不占会话锁 |
