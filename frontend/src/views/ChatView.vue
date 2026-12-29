@@ -22,10 +22,7 @@
       <template v-if="activeFullAccessSession" #full-access>
         <span class="full-access-status" title="当前会话已授权完全访问，可随时撤回">
           <Icon name="key" class="full-access-icon" aria-hidden="true" />
-          <span role="status">
-            <span class="full-access-label-full">完全访问 · 已授权</span>
-            <span class="full-access-label-short">已授权</span>
-          </span>
+          <span role="status">完全访问</span>
           <button
             type="button"
             class="full-access-revoke"
@@ -941,7 +938,6 @@ onMounted(async () => {
 </script>
 
 <style scoped>
-.full-access-label-short { display: none; }
 .chat-view {
   --w-chat-track-space: 0px;
   --w-chat-column-outer-width: calc(var(--w-chat-content-width) + var(--w-chat-gutter) + var(--w-chat-gutter) + var(--w-chat-track-space));

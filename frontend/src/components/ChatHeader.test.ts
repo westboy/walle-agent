@@ -100,7 +100,7 @@ describe('完全访问页头状态', () => {
         workspaceVisible: true,
         narrow: true,
       }, {
-        'full-access': () => h('span', { class: 'full-access-status' }, '完全访问 · 已授权'),
+        'full-access': () => h('span', { class: 'full-access-status' }, '完全访问'),
       }),
     })
     app.component('NDropdown', (_, { slots }) => h('div', slots.default?.()))

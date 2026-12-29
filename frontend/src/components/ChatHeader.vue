@@ -453,8 +453,6 @@ defineExpose({ focusWorkspaceToggle })
 .workspace-controls { min-width: 0; }
 .chat-header.has-full-access.is-narrow .chat-controls { gap: var(--w-space-1); }
 .chat-header.has-workspace.is-narrow.has-full-access .chat-controls > .chat-status:not(.full-access-status) { display: none; }
-.chat-header.has-workspace.is-narrow.has-full-access :deep(.full-access-label-full) { display: none; }
-.chat-header.has-workspace.is-narrow.has-full-access :deep(.full-access-label-short) { display: inline; }
 
 .chat-controls :deep(.full-access-status) {
   --status-tone: var(--w-color-warning);
