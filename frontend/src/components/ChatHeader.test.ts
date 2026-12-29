@@ -145,6 +145,13 @@ describe('对话页头工作区分栏', () => {
     expect(headerSource).toContain('.workspace-controls { min-width: 0; }')
   })
 
+  it('复用新对话空态相同的右侧工作区图标开关', () => {
+    expect(headerSource).toContain("import WorkspaceToggleButton from './WorkspaceToggleButton.vue'")
+    expect(headerSource).toContain('<WorkspaceToggleButton')
+    expect(headerSource).toContain(':open="workspaceOpen"')
+    expect(headerSource).toContain("@toggle=\"emit('toggle-workspace')\"")
+  })
+
   it('最大化时隐藏对话上下文并让工作区标签占满页头', async () => {
     const html = await renderWorkspaceHeader(true)
     expect(html).toContain('is-maximized')

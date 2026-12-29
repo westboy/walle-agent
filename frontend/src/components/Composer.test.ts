@@ -350,3 +350,13 @@ describe('会话完全访问', () => {
     expect(html).not.toContain('完全访问暂不支持附件')
   })
 })
+
+describe('工作区入口归属', () => {
+  it('右侧工作区由页面图标开关控制，不再藏在新对话加号菜单中', () => {
+    expect(composerSource).not.toContain('showWorkspaceAction')
+    expect(composerSource).not.toContain("key: 'workspace'")
+    expect(composerSource).not.toContain('打开右侧工作区')
+    expect(composerSource).not.toContain('收起右侧工作区')
+    expect(composerSource).toContain('title="添加与更多操作"')
+  })
+})

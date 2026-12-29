@@ -64,18 +64,11 @@
         </div>
         <span v-if="conversationId" class="chat-controls-divider" aria-hidden="true"></span>
         <TaskSummaryButton v-if="conversationId" :conversation-id="conversationId" />
-        <button
+        <WorkspaceToggleButton
           ref="workspaceToggleEl"
-          type="button"
-          class="workspace-toggle"
-          :title="workspaceOpen ? '收起工作区' : '打开工作区'"
-          :aria-label="workspaceOpen ? '收起工作区' : '打开工作区'"
-          :aria-expanded="workspaceOpen"
-          aria-controls="chat-workspace-panel"
-          @click="emit('toggle-workspace')"
-        >
-          <Icon name="columns" aria-hidden="true" />
-        </button>
+          :open="workspaceOpen"
+          @toggle="emit('toggle-workspace')"
+        />
       </div>
     </div>
 
@@ -107,6 +100,7 @@ import {
 } from '@/composables/directoryMenu'
 import Icon from './Icon.vue'
 import TaskSummaryButton from './TaskSummaryButton.vue'
+import WorkspaceToggleButton from './WorkspaceToggleButton.vue'
 import WorkspaceTabs from './WorkspaceTabs.vue'
 
 const props = defineProps<{
@@ -126,7 +120,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ (e: 'toggle-workspace'): void }>()
 const message = useMessage()
-const workspaceToggleEl = ref<HTMLButtonElement>()
+const workspaceToggleEl = ref<{ focus: () => void }>()
 const directoryOpening = ref(false)
 const directoryMenuOpen = ref(false)
 const externalApps = ref<WorkspaceExternalAppsDTO | null>(null)
@@ -395,25 +389,6 @@ defineExpose({ focusWorkspaceToggle })
 .directory:focus-visible { outline: 1px solid var(--w-color-primary); outline-offset: -2px; }
 .directory:disabled { cursor: default; opacity: 0.55; }
 .directory-chevron { color: var(--w-color-text-3); font-size: var(--w-font-size-xs); }
-.workspace-toggle {
-  width: 28px;
-  height: 28px;
-  display: grid;
-  place-items: center;
-  padding: 0;
-  border: 0;
-  border-radius: var(--w-radius-sm);
-  background: transparent;
-  color: var(--w-color-text-2);
-  font: inherit;
-  cursor: pointer;
-}
-.workspace-toggle:hover, .workspace-toggle[aria-expanded='true'] {
-  background: var(--w-color-surface-2);
-  color: var(--w-color-text);
-}
-.workspace-toggle:focus-visible { outline: 1px solid var(--w-color-primary); }
-.workspace-toggle .w-icon { width: 16px; height: 16px; }
 .chat-status-dot {
   width: 6px;
   height: 6px;

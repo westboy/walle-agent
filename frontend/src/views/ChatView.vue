@@ -35,6 +35,13 @@
       </template>
     </ChatHeader>
 
+    <WorkspaceToggleButton
+      v-if="activeId && isEmpty && !historyLoading && !workspaceOpen"
+      class="empty-workspace-toggle"
+      :open="workspaceOpen"
+      @toggle="toggleWorkspace"
+    />
+
     <div class="chat-main" :class="{ 'is-narrow': narrow, 'has-workspace': showWorkspace, 'is-maximized': maximized }">
       <div v-show="showChat" class="chat-column chat-reading" :data-chat-font-size="configStore.chatFontSize">
       <main ref="chatBodyEl" class="chat-body" :class="{ 'is-empty': isEmpty || historyLoading, 'has-messages': !isEmpty && !historyLoading }" @click="onChatReferenceClick">
@@ -79,7 +86,6 @@
           :plan-confirmation="planConfirmation"
           :plan-activity="planActivity"
           :workspace-bound="workspaceBound"
-          :show-workspace-action="isEmpty && !workspaceOpen"
           @send="onSend"
           @task-action="onTaskAction"
           @update-approval="convStore.setApprovalMode"
@@ -264,6 +270,7 @@ import PlanCard from '@/components/PlanCard.vue'
 import WorkspacePanel from '@/components/WorkspacePanel.vue'
 import FileUndoDialog from '@/components/FileUndoDialog.vue'
 import ChatHeader from '@/components/ChatHeader.vue'
+import WorkspaceToggleButton from '@/components/WorkspaceToggleButton.vue'
 import TaskStatusChip from '@/components/TaskStatusChip.vue'
 import SubagentDetailDialog from '@/components/SubagentDetailDialog.vue'
 import WalleLogo from '@/components/WalleLogo.vue'
@@ -944,6 +951,12 @@ onMounted(async () => {
   --w-chat-column-start: max(var(--w-chat-gutter), calc((100% - var(--w-chat-column-outer-width)) / 2 + var(--w-chat-gutter) + var(--w-chat-track-space)));
   --w-chat-column-end: max(var(--w-chat-gutter), calc((100% - var(--w-chat-column-outer-width)) / 2 + var(--w-chat-gutter)));
   position: relative; display: flex; flex-direction: column; height: 100%; min-width: 0; background: var(--w-chat-bg);
+}
+.empty-workspace-toggle {
+  position: absolute;
+  top: var(--w-space-3);
+  right: var(--w-space-4);
+  z-index: 4;
 }
 .chat-main { flex: 1; min-height: 0; min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); overflow: hidden; }
 .chat-main.has-workspace:not(.is-narrow):not(.is-maximized) {

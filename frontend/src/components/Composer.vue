@@ -261,7 +261,6 @@ const props = defineProps<{
   planConfirmation?: PlanConfirmationState | null
   planActivity?: string
   workspaceBound?: boolean
-  showWorkspaceAction?: boolean
 }>()
 const slots = useSlots()
 const emit = defineEmits<{
@@ -693,8 +692,8 @@ function pickSlashSkill(name: string) {
   slashOpen.value = false
 }
 
-// 「+」快捷菜单：添加本轮材料、发起动作与打开工作区。
-// 轨迹、产物属查看面板，不放此处——移入 ChatView 页头图标按钮
+// 「+」快捷菜单：添加本轮材料与发起动作。
+// 轨迹、产物和右侧工作区属于页面级入口，不放此处。
 const planDisabledReason = computed(() => {
   if (compareMode.value) return '退出多模型对比后可制定计划'
   if (props.activePlan) return '请在计划卡中补充要求或确认实施'
@@ -743,14 +742,6 @@ const plusItems = computed<ComposerMenuItem[]>(() => [
     disabled: !!goalDisabledReason.value,
   },
   { key: 'compare', section: '任务入口', icon: 'columns', label: '多模型对比', desc: compareDisabledReason.value || '同时向所选模型提问，不调用工具', active: compareMode.value, disabled: !!compareDisabledReason.value },
-  ...(props.showWorkspaceAction ? [{
-    key: 'workspace',
-    section: '工作区',
-    icon: 'columns',
-    label: '工作区',
-    desc: workspaceStore.open ? '收起右侧工作区' : '打开右侧工作区',
-    active: workspaceStore.open,
-  }] : []),
 ])
 
 const approvalItems = computed<ComposerMenuItem[]>(() => [
@@ -805,8 +796,6 @@ function onPlusSelect(key: string) {
       selectActionMode('compare', selectedModel.value?.ref)
     }
     nextTick(() => inputRef.value?.focus())
-  } else if (key === 'workspace') {
-    workspaceStore.toggle()
   }
 }
 
