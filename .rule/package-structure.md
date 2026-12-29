@@ -88,7 +88,7 @@ walle-agent/
 | `services` | Wails Service：参数校验、DTO 转换、调用领域包 | 直接 SQL、直接调模型、写领域规则 |
 | `agent` | Run 生命周期、ReAct 循环、预设、Goal/子智能体、续作上下文与执行检查点 | import `services`、直接 SQL |
 | `workitem` | 会话任务与工作项状态、归属校验和旧清单兼容；续作按工程契约 §5.7 实施 | 直接 SQL、绕过任务归属跨 Run 读写 |
-| `provider` | ChatModel 创建、缓存和连通性测试，嵌入客户端与请求计量 | 知悉会话概念 |
+| `provider` | ChatModel 创建、缓存和连通性测试，模型协议与账户认证、账号模型目录、嵌入客户端与请求计量 | 知悉会话概念 |
 | `tools` | 工具注册、白名单、审批、守卫链 | 调用模型、直接 SQL |
 | `tools/builtin` | 单个工具实现（InvokableTool） | 跨工具共享状态 |
 | `hooks` / `skills` / `memory` | 各自领域的加载与执行 | 相互依赖（经 agent 编排） |
