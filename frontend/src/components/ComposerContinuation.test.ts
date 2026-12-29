@@ -1,9 +1,10 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createApp, h, nextTick, type App } from 'vue'
+import { createApp, h, nextTick, ref, type App } from 'vue'
 import { createPinia, setActivePinia, type Pinia } from 'pinia'
 import type { ConversationTaskDTO } from '@/api'
 import { useConversationTasksStore } from '@/stores/conversationTasks'
+import { useWorkspaceStore } from '@/stores/workspace'
 import Composer from './Composer.vue'
 
 const mocks = vi.hoisted(() => ({
@@ -12,6 +13,7 @@ const mocks = vi.hoisted(() => ({
   listPresets: vi.fn(),
   messageWarning: vi.fn(),
   prepareFullAccess: vi.fn(),
+  confirmFullAccess: vi.fn(),
   fullAccess: { available: false, availability: { message: '完全访问暂不可用测试' } },
 }))
 
@@ -41,7 +43,7 @@ vi.mock('@/stores/conversation', () => ({
     continueTask: mocks.continueTask,
     setConversationPreset: vi.fn(),
     prepareFullAccess: mocks.prepareFullAccess,
-    confirmFullAccess: vi.fn(),
+    confirmFullAccess: mocks.confirmFullAccess,
     sendWithFullAccessSession: vi.fn(),
   }),
 }))
@@ -55,25 +57,6 @@ vi.mock('@/stores/fullAccess', () => ({
     refresh: vi.fn(),
   }),
 }))
-vi.mock('@/stores/workspace', async () => {
-  const { reactive } = await import('vue')
-  const state = reactive({
-    composerDraft: '',
-    attachments: [] as unknown[],
-    pastedTexts: [] as Array<{ id: number; text: string }>,
-  })
-  return {
-    __testState: state,
-    useWorkspaceStore: () => ({
-      state,
-      stateKey: 'c',
-      open: false,
-      setComposerDraft: (value: string) => { state.composerDraft = value },
-      clearComposerDraft: () => true,
-      toggle: vi.fn(),
-    }),
-  }
-})
 vi.mock('@/composables/useSettingsDialog', () => ({ useSettingsDialog: () => ({ open: vi.fn() }) }))
 vi.mock('./Icon.vue', () => ({ default: () => null }))
 vi.mock('./ModelPicker.vue', () => ({ default: () => null }))
@@ -99,13 +82,6 @@ vi.mock('./ComposerMenu.vue', async () => {
   }
 })
 
-async function workspaceModuleState() {
-  const mod = await import('@/stores/workspace') as unknown as {
-    __testState: { composerDraft: string; attachments: unknown[]; pastedTexts: Array<{ id: number; text: string }> }
-  }
-  return mod.__testState
-}
-
 function makeTask(revision = 1, allowedActions: string[] = ['continue', 'supplement']): ConversationTaskDTO {
   return {
     id: 'task-1', conversationId: 'c', title: '修复失败', objective: '修复',
@@ -123,6 +99,7 @@ function makeTask(revision = 1, allowedActions: string[] = ['continue', 'supplem
 let app: App | undefined
 let host: HTMLDivElement
 let pinia: Pinia
+const composerPlacement = ref('center')
 
 async function flush(): Promise<void> {
   for (let i = 0; i < 4; i++) {
@@ -135,8 +112,10 @@ async function mountComposer(extra: Record<string, unknown> = {}): Promise<Retur
   pinia = createPinia()
   setActivePinia(pinia)
   const tasks = useConversationTasksStore(pinia)
+  useWorkspaceStore(pinia).syncConversation('c', '/workspace')
   app = createApp({
     render: () => h(Composer, {
+      key: composerPlacement.value,
       sending: false, stopping: false, canSend: true, conversationId: 'c', workspaceBound: true, ...extra,
     }),
   })
@@ -164,15 +143,21 @@ function buttonsByText(text: string): HTMLButtonElement[] {
   return [...host.querySelectorAll<HTMLButtonElement>('button')].filter((button) => button.textContent?.trim() === text)
 }
 
-describe('任务续作输入与刷新治理', () => {
-  beforeEach(async () => {
-    const state = await workspaceModuleState()
-    state.composerDraft = ''
-    state.attachments = []
-    state.pastedTexts = []
+function pasteLongText(value: string): void {
+  const event = Object.assign(new Event('paste', { bubbles: true, cancelable: true }), {
+    clipboardData: { getData: () => value },
+  })
+  host.querySelector('textarea')!.dispatchEvent(event)
+  expect(event.defaultPrevented).toBe(true)
+}
+
+describe('任务续作与完全访问发送', () => {
+  beforeEach(() => {
+    composerPlacement.value = 'center'
     mocks.continueTask.mockReset().mockResolvedValue({ ok: true })
     mocks.messageWarning.mockReset()
     mocks.prepareFullAccess.mockReset()
+    mocks.confirmFullAccess.mockReset()
     mocks.fullAccess.available = false
     mocks.fullAccess.availability = { message: '完全访问暂不可用测试' }
     mocks.listTasks.mockReset().mockResolvedValue([])
@@ -188,6 +173,7 @@ describe('任务续作输入与刷新治理', () => {
     app?.unmount()
     app = undefined
     host.remove()
+    document.body.querySelectorAll('[data-composer-busy]').forEach(dialog => dialog.remove())
     vi.restoreAllMocks()
   })
 
@@ -292,6 +278,69 @@ describe('任务续作输入与刷新治理', () => {
     expect(dialog?.querySelector('[role="dialog"]')?.getAttribute('aria-modal')).toBe('true')
     expect(host.querySelector('.composer-notices')).toBeNull()
     expect(host.querySelector('.composer-card')?.textContent).not.toContain('正在准备…')
+  })
+
+  it.each([
+    { name: '新输入框没有新增草稿', addDraft: false },
+    { name: '新输入框粘贴了相同的长文本并填写新正文', addDraft: true },
+  ])('首次完全访问发送在输入框重挂载后只清理本次草稿：$name', async ({ addDraft }) => {
+    const pending = Promise.withResolvers<{ runId: string }>()
+    mocks.fullAccess.available = true
+    mocks.prepareFullAccess.mockResolvedValue({ id: 'preview-1', conversationId: 'c' })
+    mocks.confirmFullAccess.mockReturnValue(pending.promise)
+    await mountComposer()
+
+    const longText = '第一行日志\n'.repeat(100).trimEnd()
+    pasteLongText(longText)
+    const originalInput = host.querySelector('textarea')!
+    originalInput.value = '请分析日志'
+    originalInput.dispatchEvent(new Event('input', { bubbles: true }))
+    host.querySelector<HTMLButtonElement>('[data-key="full-access"]')!.click()
+    await flush()
+    host.querySelector<HTMLButtonElement>('.composer-foot .send-btn')!.click()
+    await flush()
+    expect(mocks.prepareFullAccess).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      content: `${longText}\n\n请分析日志`,
+    }))
+    expect(mocks.confirmFullAccess).toHaveBeenCalledExactlyOnceWith('c', 'preview-1')
+
+    composerPlacement.value = 'docked'
+    await flush()
+    const dockedInput = host.querySelector('textarea')!
+    expect(dockedInput).not.toBe(originalInput)
+    expect(dockedInput.value).toBe('请分析日志')
+    if (addDraft) {
+      pasteLongText(longText)
+      dockedInput.value = '下一条消息'
+      dockedInput.dispatchEvent(new Event('input', { bubbles: true }))
+    }
+    await flush()
+    const cardsBeforeReceipt = host.querySelectorAll('.pasted-text-card')
+    expect(cardsBeforeReceipt).toHaveLength(addDraft ? 2 : 1)
+
+    pending.resolve({ runId: 'run-1' })
+    await flush()
+
+    const remainingCards = host.querySelectorAll('.pasted-text-card')
+    expect(remainingCards).toHaveLength(addDraft ? 1 : 0)
+    if (addDraft) expect(remainingCards[0]).toBe(cardsBeforeReceipt[1])
+    expect(dockedInput.value).toBe(addDraft ? '下一条消息' : '')
+  })
+
+  it('取消完全访问确认不清理待发送长文本', async () => {
+    mocks.fullAccess.available = true
+    mocks.prepareFullAccess.mockResolvedValue({ id: 'preview-1', conversationId: 'c' })
+    mocks.confirmFullAccess.mockResolvedValue(null)
+    await mountComposer()
+
+    pasteLongText('未发送的日志\n'.repeat(100))
+    host.querySelector<HTMLButtonElement>('[data-key="full-access"]')!.click()
+    await flush()
+    host.querySelector<HTMLButtonElement>('.composer-foot .send-btn')!.click()
+    await flush()
+
+    expect(mocks.confirmFullAccess).toHaveBeenCalledExactlyOnceWith('c', 'preview-1')
+    expect(host.querySelectorAll('.pasted-text-card')).toHaveLength(1)
   })
 
   it('目标启动推导期间显示居中弹窗说明状态', async () => {

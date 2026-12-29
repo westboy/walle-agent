@@ -140,6 +140,32 @@ describe('workspace pane state', () => {
     expect(store.state.pastedTexts).toEqual([{ id: 1, text: '长文本' }])
   })
 
+  it('发送回执只清理原草稿及本次附件，不影响切换后的会话', () => {
+    const store = useWorkspaceStore()
+    store.syncConversation('conversation-1', '/workspace')
+    store.setComposerDraft('相同的正文')
+    store.addComposerPastedText('相同的长文本')
+    const attachments = store.state.attachments
+    attachments.push({ key: 1, name: 'sent.txt', size: 10, info: {
+      id: 'sent', name: 'sent.txt', size: 10, width: 0, height: 0, mediaType: 'text/plain', delivery: 'inline',
+    } })
+    const sent = store.captureComposerDraft()
+    attachments.push({ key: 2, name: 'staging.txt', size: 10 })
+
+    store.syncConversation('other', '/workspace')
+    store.setComposerDraft('相同的正文')
+    store.addComposerPastedText('相同的长文本')
+    store.consumeComposerDraft(sent, ['sent'])
+
+    expect(store.state.composerDraft).toBe('相同的正文')
+    expect(store.state.pastedTexts.map(item => item.text)).toEqual(['相同的长文本'])
+    store.syncConversation('conversation-1', '/workspace')
+    expect(store.state.composerDraft).toBe('')
+    expect(store.state.pastedTexts).toEqual([])
+    expect(store.state.attachments).toBe(attachments)
+    expect(store.state.attachments.map(item => item.name)).toEqual(['staging.txt'])
+  })
+
   it('释放会话重预览状态时保留草稿、附件和阅读位置', () => {
     const store = useWorkspaceStore()
     store.syncConversation('conversation-1', '/workspace')

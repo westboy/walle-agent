@@ -668,16 +668,9 @@ function statusLabel(s: CompareSlotState['status']) {
 }
 
 async function onSend(content: string, modelRef: string, presetId: string, reasoningEffort: string, approvalMode: string, attachmentIds: string[] = []) {
-  const draft = workspaceStore.state
-  const original = draft.composerDraft
+  const draft = workspaceStore.captureComposerDraft()
   const result = await convStore.send(content, modelRef, presetId, reasoningEffort, approvalMode, attachmentIds)
-  if (result && attachmentIds.length) {
-    draft.attachments = draft.attachments.filter(item => !item.info || !attachmentIds.includes(item.info.id))
-    if (draft.composerDraft === original) {
-      draft.composerDraft = ''
-      draft.pastedTexts = []
-    }
-  }
+  if (result) workspaceStore.consumeComposerDraft(draft, attachmentIds)
 }
 
 async function locateTaskSource(task: ConversationTaskDTO): Promise<void> {

@@ -285,7 +285,10 @@ const gitContext = useGitContextStore()
 const workspaceStore = useWorkspaceStore()
 const { open: openSettings } = useSettingsDialog()
 const message = useMessage()
-const text = ref(workspaceStore.state.composerDraft)
+const text = computed({
+  get: () => workspaceStore.state.composerDraft,
+  set: (value: string) => workspaceStore.setComposerDraft(value),
+})
 const inputRef = ref<any>(null)
 const fileInput = ref<HTMLInputElement>()
 const picker = ref<InstanceType<typeof ModelPicker>>()
@@ -298,7 +301,6 @@ const pastedCards = computed(() => pastedTexts.value.map(item => ({
   title: item.text.split(/\r?\n/).find(line => line.trim())?.trim() || '粘贴文本',
 })))
 const previewPasted = ref<PastedText | null>(null)
-let pastedTextId = 0
 const fileError = ref('')
 const {
   chip: actionModeChip, planAction, goalAction, compareMode, compareModels,
@@ -456,17 +458,12 @@ const placeholder = computed(() => {
   return '描述你的任务，或输入 / 使用技能'
 })
 watch([() => props.conversationId, () => workspaceStore.stateKey], () => {
-  text.value = workspaceStore.state.composerDraft
   previewPasted.value = null
   fileError.value = ''
   targetNotice.value = ''
   clearActionMode()
 })
 watch([() => props.conversationId, () => workspaceStore.stateKey, fullAccessEligible], clearFullAccessChoice, { flush: 'sync' })
-watch(text, (value) => workspaceStore.setComposerDraft(value))
-watch(() => workspaceStore.state.composerDraft, (draft) => {
-  if (draft !== text.value) text.value = draft
-})
 watch(() => props.activePlan?.status, (status) => {
   if (planAction.value && (!status || ['done', 'cancelled'].includes(status))) clearActionMode()
 })
@@ -474,7 +471,6 @@ watch(() => props.goalPresent, (present, previous) => {
   if (!present || previous || !goalAction.value) return
   clearActionMode()
   text.value = ''
-  workspaceStore.setComposerDraft('')
 })
 
 const selectedModel = computed(() =>
@@ -606,7 +602,7 @@ function onPaste(event: ClipboardEvent) {
 
 function addPastedText(value: string) {
   if (!props.conversationId) return
-  pastedTexts.value.push({ id: ++pastedTextId, text: value })
+  workspaceStore.addComposerPastedText(value)
 }
 
 function removePastedText(item: PastedText) {
@@ -642,13 +638,6 @@ function removeFile(item: DraftAttachment) {
     void ChatService.DiscardAttachment(id, item.info.id).catch(() => {
       if (props.conversationId === id) fileError.value = '附件副本将在下次启动时清理'
     })
-  }
-}
-
-function clearSentAttachments(attachmentIDs: string[], draft: DraftAttachment[] = files.value): void {
-  for (let index = draft.length - 1; index >= 0; index--) {
-    const id = draft[index].info?.id
-    if (id && attachmentIDs.includes(id)) draft.splice(index, 1)
   }
 }
 
@@ -891,27 +880,22 @@ function continuationInput(target: TaskResumeTarget, content: string) {
   return { input: { ...input, requestId, action: target.action }, requestTarget }
 }
 
-function consumeTaskDraft(target: TaskResumeTarget, requestId: string, draftKey: string, draft: string): void {
-  const cleared = workspaceStore.clearComposerDraft(draftKey, draft)
-  if (mounted && workspaceStore.stateKey === draftKey && cleared && text.value === draft) {
-    text.value = ''
-    workspaceStore.state.pastedTexts = []
-  }
+function finishTaskSend(target: TaskResumeTarget, requestId: string): void {
   if (taskStore.resumeTarget === target) taskStore.clearResume(target.conversationId)
   taskStore.finishRequest(target.conversationId, requestId)
   void taskStore.refresh(target.conversationId)
 }
 
 async function sendTask(target: TaskResumeTarget, content: string): Promise<void> {
-  const draft = text.value
-  const draftKey = workspaceStore.stateKey
+  const draft = workspaceStore.captureComposerDraft()
   const { input } = continuationInput(target, content)
   taskSubmitting.value = true
   taskError.value = ''
   try {
     const result = await conversationStore.continueTask(target, input)
     if (!result) return
-    consumeTaskDraft(target, input.requestId, draftKey, draft)
+    workspaceStore.consumeComposerDraft(draft)
+    finishTaskSend(target, input.requestId)
     if (result.existing && target.kind === 'task' && conversationStore.activeId === target.conversationId) {
       const existingTask = taskStore.lists[target.conversationId]?.find((task) => task.id === target.taskId)
       if (existingTask) taskStore.openOverview(existingTask)
@@ -939,9 +923,8 @@ async function refreshTaskAfterFailure(target: TaskResumeTarget): Promise<void> 
 async function sendWithFullAccess(content: string, target: TaskResumeTarget | null, attachmentIDs: string[] = []): Promise<void> {
   const conversationId = props.conversationId
   if (!conversationId || !fullAccessEligible.value || !props.workspaceBound) return
-  const draft = text.value
+  const draft = workspaceStore.captureComposerDraft()
   const draftKey = workspaceStore.stateKey
-  const draftAttachments = files.value
   const intent = ++fullAccessIntent
   const isSource = () => mounted &&
     conversationStore.activeId === conversationId && workspaceStore.stateKey === draftKey
@@ -966,16 +949,8 @@ async function sendWithFullAccess(content: string, target: TaskResumeTarget | nu
       if (isSource()) clearFullAccessChoice()
       return
     }
-    clearSentAttachments(attachmentIDs, draftAttachments)
-    if (target && continuationRequest) {
-      consumeTaskDraft(target, continuationRequest.input.requestId, draftKey, draft)
-    } else {
-      const cleared = workspaceStore.clearComposerDraft(draftKey, draft)
-      if (isSource() && cleared && text.value === draft) {
-        text.value = ''
-        workspaceStore.state.pastedTexts = []
-      }
-    }
+    workspaceStore.consumeComposerDraft(draft, attachmentIDs)
+    if (target && continuationRequest) finishTaskSend(target, continuationRequest.input.requestId)
     if (isSource()) {
       clearFullAccessChoice()
     }
@@ -992,9 +967,8 @@ async function sendWithFullAccessSession(content: string, target: TaskResumeTarg
   const conversationId = props.conversationId
   const session = activeFullAccessSession.value
   if (!conversationId || !session || !ordinary.value || !props.workspaceBound) return
-  const draft = text.value
+  const draft = workspaceStore.captureComposerDraft()
   const draftKey = workspaceStore.stateKey
-  const draftAttachments = files.value
   const intent = ++fullAccessIntent
   const isSource = () => mounted &&
     conversationStore.activeId === conversationId && workspaceStore.stateKey === draftKey
@@ -1021,16 +995,8 @@ async function sendWithFullAccessSession(content: string, target: TaskResumeTarg
     })
     if (!result) return
     fullAccessSessionRequest = { intent: '', id: '' }
-    clearSentAttachments(attachmentIDs, draftAttachments)
-    if (target && continuationRequest) {
-      consumeTaskDraft(target, continuationRequest.input.requestId, draftKey, draft)
-    } else {
-      const cleared = workspaceStore.clearComposerDraft(draftKey, draft)
-      if (isSource() && cleared && text.value === draft) {
-        text.value = ''
-        workspaceStore.state.pastedTexts = []
-      }
-    }
+    workspaceStore.consumeComposerDraft(draft, attachmentIDs)
+    if (target && continuationRequest) finishTaskSend(target, continuationRequest.input.requestId)
     if (isSource()) clearFullAccessChoice()
     void fullAccessStore.refresh()
   } catch (cause: unknown) {
@@ -1063,25 +1029,13 @@ function onSend() {
   fullAccessError.value = ''
   targetNotice.value = ''
   const content = pastedContent || (target ? '继续' : '')
-  if (files.value.length) {
-    const attachmentIDs = files.value.map(item => item.info!.id)
-    if (fullAccessSelected.value) {
-      void sendWithFullAccess(content, target, attachmentIDs)
-      return
-    }
-    if (ordinary.value && fullAccessSessionActive.value) {
-      void sendWithFullAccessSession(content, target, attachmentIDs)
-      return
-    }
-    emit('send', content, modelRef.value, presetId.value, effectiveReasoningEffort.value, approvalMode.value, attachmentIDs)
-    return
-  }
+  const attachmentIDs = files.value.map(item => item.info!.id)
   if (fullAccessSelected.value) {
-    void sendWithFullAccess(content, target)
+    void sendWithFullAccess(content, target, attachmentIDs)
     return
   }
   if (ordinary.value && fullAccessSessionActive.value) {
-    void sendWithFullAccessSession(content, target)
+    void sendWithFullAccessSession(content, target, attachmentIDs)
     return
   }
   if (target) {
@@ -1091,17 +1045,16 @@ function onSend() {
   if (goalAction.value) {
     if (!props.conversationId || goalDisabledReason.value || !actionRequestId.value) return
     text.value = ''
-    workspaceStore.setComposerDraft('')
     workspaceStore.state.pastedTexts = []
     emit('goal', content, modelRef.value, presetId.value, approvalMode.value, actionRequestId.value)
     clearActionMode()
     slashOpen.value = false
     return
   }
-  // 首次发送会立即切换到常规输入区，先清除共享草稿以免重挂载时读回已发送的内容。
-  text.value = ''
-  workspaceStore.setComposerDraft('')
-  workspaceStore.state.pastedTexts = []
+  if (planAction.value || refineTarget.value || compareMode.value) {
+    text.value = ''
+    workspaceStore.state.pastedTexts = []
+  }
   if (planAction.value) {
     emit('plan', content, modelRef.value, presetId.value, approvalMode.value)
     clearActionMode()
@@ -1111,7 +1064,7 @@ function onSend() {
     // 去重后交给 store 走 CompareModels（后端同样拒绝重复引用）
     emit('compare', content, [...new Set(compareModels.value)], presetId.value)
   } else {
-    emit('send', content, modelRef.value, presetId.value, effectiveReasoningEffort.value, approvalMode.value)
+    emit('send', content, modelRef.value, presetId.value, effectiveReasoningEffort.value, approvalMode.value, attachmentIDs)
   }
   slashOpen.value = false
 }

@@ -50,6 +50,12 @@ export interface WorkspaceViewState {
   messageScrollTop: number | null
 }
 
+type ComposerDraftSnapshot = {
+  source: WorkspaceViewState
+  text: string
+  pastedTextIds: number[]
+}
+
 type WithoutId<T> = T extends unknown ? Omit<T, 'id'> : never
 type WorkspaceTabInput = WithoutId<WorkspaceTab>
 type FileTab = Extract<WorkspaceTab, { kind: 'file' }>
@@ -109,6 +115,7 @@ export const useWorkspaceStore = defineStore('workspace', () => {
   const contextStates = ref<Record<string, ContextViewState>>({})
   const latestRoot = new Map<string, string>()
   const latestSelectedRoot = new Map<string, string>()
+  let nextPastedTextId = 0
 
   const activeConversation = computed(() => conversationStore.activeConversation)
   const reviewTurns = computed(() => {
@@ -334,6 +341,27 @@ export const useWorkspaceStore = defineStore('workspace', () => {
   }
 
   function setComposerDraft(value: string): void { state.value.composerDraft = value }
+  function addComposerPastedText(text: string): void {
+    state.value.pastedTexts.push({ id: ++nextPastedTextId, text })
+  }
+  function captureComposerDraft(): ComposerDraftSnapshot {
+    const source = state.value
+    return { source, text: source.composerDraft, pastedTextIds: source.pastedTexts.map(item => item.id) }
+  }
+  function consumeComposerDraft({ source, text, pastedTextIds }: ComposerDraftSnapshot, attachmentIds: string[] = []): void {
+    // 发送回执可能晚于输入框重挂载或会话切换，只清理原草稿中本次发送的内容。
+    if (source.composerDraft === text) source.composerDraft = ''
+    if (pastedTextIds.length) {
+      const sent = new Set(pastedTextIds)
+      source.pastedTexts = source.pastedTexts.filter(item => !sent.has(item.id))
+    }
+    if (!attachmentIds.length) return
+    // 附件暂存可能仍引用原列表，不能替换列表。
+    for (let index = source.attachments.length - 1; index >= 0; index--) {
+      const id = source.attachments[index].info?.id
+      if (id && attachmentIds.includes(id)) source.attachments.splice(index, 1)
+    }
+  }
   function addCodeSelectionToComposer(selection: ComposerCodeSelection): boolean {
     if (!activeConversationId.value) return false
     const next = appendComposerCodeSelection(state.value.composerDraft, selection)
@@ -378,6 +406,7 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     open, width, tabs, activeTab, mobilePane, reviewTurns,
     syncConversation, setSelectedRoot, removeRootState, setOpen, toggle, setWidth, resetWidth, setFileTreeWidth, setFileTreeCollapsed, setMobilePane, addTab,
     openFile, openPrimaryFile, openFileBrowser, pinTab, openArtifact, openRun, openEvidence, openDiff, openRunDiff, openContext, setActiveTab, closeTab,
-    toggleDiffWrap, setComposerDraft, addCodeSelectionToComposer, clearComposerDraft, setMessageScrollTop, releaseHeavyState,
+    toggleDiffWrap, setComposerDraft, addComposerPastedText, captureComposerDraft, consumeComposerDraft,
+    addCodeSelectionToComposer, clearComposerDraft, setMessageScrollTop, releaseHeavyState,
   }
 })
