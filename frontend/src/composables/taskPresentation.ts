@@ -232,6 +232,7 @@ export function taskFailureDescription(code: string): string {
     case 'provider_tls': return '模型接口证书校验失败，请检查证书配置或系统时间。'
     case 'provider_invalid_request': return '模型请求参数无效，请检查模型配置。'
     case 'model_not_found': return '模型不存在，请检查模型配置。'
+    case 'provider_incomplete': return '模型回复未完整完成，已保留当前内容。'
     case 'model_route_changed': return '模型或供应商配置已变化（可能已停用），本次未发送模型请求。可检查模型配置，或切换模型后继续。'
     case 'provider_rate_limit': return '请求过于频繁，请稍后重试。'
     case 'provider_timeout': return '等待模型回复超时，请重试。'
@@ -271,7 +272,7 @@ export function cleanUserFacingError(cause: unknown, fallback: string): string {
   const text = raw.trim()
   if (!text) return fallback
   const hasChinese = /[一-鿿]/.test(text)
-  const looksTechnical = /(sql:|sqlite_|panic:|goroutine |\.go:\d+|exception|stack ?trace|\bat\s+\S+\s*\()/i.test(text)
+  const looksTechnical = /(sql:|sqlite_|panic:|goroutine |\.go:\d+|exception|stack ?trace|\bat\s+\S+\s*\(|x509|dial tcp|https?:\/\/|\b(?:ECONNREFUSED|ECONNRESET|ENOTFOUND|ETIMEDOUT)\b|[a-z]:[\\/])/i.test(text)
   if (hasChinese && !looksTechnical && !text.includes('::') && text.length <= 200) return text
   return fallback
 }

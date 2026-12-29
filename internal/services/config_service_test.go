@@ -2,9 +2,14 @@ package services
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
+	"time"
 
+	"walle-agent/internal/provider"
+	"walle-agent/internal/secret"
 	"walle-agent/internal/storage"
 )
 
@@ -32,6 +37,40 @@ func newConfigServiceForTest(t *testing.T) (*ConfigService, *storage.ProviderRep
 	registry := &fakeConfigRegistry{}
 	service := NewConfigService(repo, storage.NewSettingsRepo(db), storage.NewPresetRepo(db), registry)
 	return service, repo, registry
+}
+
+func TestConfigServiceProtectsCodexOAuthProvider(t *testing.T) {
+	service, repo, _ := newConfigServiceForTest(t)
+	credential := provider.OAuthCredential{Version: 1, Kind: provider.AuthKindCodexOAuth, AccessToken: "secret-access", RefreshToken: "secret-refresh",
+		ExpiresAt: time.Now().Add(time.Hour), AccountID: "account-1", AuthRevision: "auth-1"}
+	raw, err := json.Marshal(credential)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := secret.SetProviderKey("codex", string(raw)); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.Create(context.Background(), &storage.Provider{ID: "codex", Type: provider.ProtocolOpenAICodex, Name: "ChatGPT",
+		BaseURL: "https://chatgpt.com/backend-api/codex", ModelsJSON: "[]", Enabled: true, AuthKind: provider.AuthKindCodexOAuth,
+		AccountID: "account-1", AuthStatus: "ready", AuthRevision: "auth-1"}); err != nil {
+		t.Fatal(err)
+	}
+	dto, err := toProviderDTO(&storage.Provider{ID: "codex", Type: provider.ProtocolOpenAICodex, Name: "ChatGPT",
+		BaseURL: "https://chatgpt.com/backend-api/codex", ModelsJSON: "[]", Enabled: true, AuthKind: provider.AuthKindCodexOAuth,
+		AccountID: "account-1", AuthStatus: "ready", AuthRevision: "auth-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := json.Marshal(dto)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dto.HasKey || !dto.HasCredential || dto.BillingKind != "subscription" || strings.Contains(string(encoded), "secret-access") || strings.Contains(string(encoded), "secret-refresh") {
+		t.Fatalf("unsafe OAuth DTO: %s", encoded)
+	}
+	if _, err := service.SaveProvider(ProviderInput{ID: "codex", Type: provider.ProtocolOpenAICodex, Name: "changed", BaseURL: "https://example.com", Enabled: true}); err == nil {
+		t.Fatal("expected OAuth provider edit to be rejected")
+	}
 }
 
 func TestSaveProviderKeyFailureRestoresPreviousProvider(t *testing.T) {
@@ -134,5 +173,25 @@ func TestAttachmentStorageConfigRejectsUnimplementedS3(t *testing.T) {
 	_, err := service.SaveAttachmentStorage(AttachmentStorageInput{Provider: "s3", LocalRoot: t.TempDir()})
 	if !errors.Is(err, storage.ErrAttachmentStorageProvider) {
 		t.Fatalf("s3 error = %v", err)
+	}
+}
+
+func TestDeleteCodexProviderRollbackKeepsRevokedState(t *testing.T) {
+	service, repo, _ := newConfigServiceForTest(t)
+	if err := repo.Create(context.Background(), &storage.Provider{ID: "codex-delete", Type: provider.ProtocolOpenAICodex,
+		Name: "ChatGPT", ModelsJSON: "[]", Enabled: true, AuthKind: provider.AuthKindCodexOAuth, AuthStatus: "ready", AuthRevision: "auth-old"}); err != nil {
+		t.Fatal(err)
+	}
+	service.ConfigureProviderAuth(func(ctx context.Context, id string) error {
+		return repo.UpdateAuth(ctx, id, storage.ProviderAuthUpdate{ExpectedAuthRevision: "auth-old", AuthRevision: "auth-revoked",
+			AuthStatus: "revoked", AuthMetadataJSON: "{}", ModelsJSON: "[]", Enabled: false})
+	})
+	service.deleteProviderKey = func(string) error { return errors.New("injected keychain failure") }
+	if err := service.DeleteProvider("codex-delete"); err == nil {
+		t.Fatal("expected delete failure")
+	}
+	stored, err := repo.Get(context.Background(), "codex-delete")
+	if err != nil || stored.AuthStatus != "revoked" || stored.AuthRevision != "auth-revoked" || stored.Enabled {
+		t.Fatalf("delete rollback restored active authorization: %+v, %v", stored, err)
 	}
 }

@@ -26,6 +26,7 @@ type ModelMeta struct {
 	ImageOverride    string   `json:"imageOverride,omitempty"`
 	ReasoningEfforts []string `json:"reasoningEfforts,omitempty"`
 	ReasoningEffort  string   `json:"reasoningEffort,omitempty"`
+	ReasoningSummary bool     `json:"reasoningSummary,omitempty"`
 }
 
 // SupportsChat 判断模型是否可用于对话；旧版未分类模型按对话模型兼容。

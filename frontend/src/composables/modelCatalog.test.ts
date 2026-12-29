@@ -46,6 +46,12 @@ describe('模型目录与本地账号', () => {
     expect(effortLabel('max')).toBe('最高')
     expect(effortLabel('none')).not.toBe(effortLabel(''))
   })
+  it('Codex 账户在模型选择器中显示账号标签', () => {
+    const codex = { ...account, id: 'codex', name: 'ChatGPT', type: 'openai-codex', authKind: 'openai-codex-oauth', accountLabel: 'dev@example.com' }
+    const rows = accountModels([codex])
+    expect(rows[0].providerName).toBe('ChatGPT · dev@example.com')
+    expect(groupModels(rows, '')[0].name).toBe('ChatGPT · dev@example.com')
+  })
 })
 
 describe('模型用途分类', () => {

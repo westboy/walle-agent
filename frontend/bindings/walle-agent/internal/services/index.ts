@@ -15,6 +15,7 @@ import * as PingService from "./pingservice.js";
 import * as PlanService from "./planservice.js";
 import * as PluginService from "./pluginservice.js";
 import * as ProjectService from "./projectservice.js";
+import * as ProviderAuthService from "./providerauthservice.js";
 import * as RAGService from "./ragservice.js";
 import * as RunResultService from "./runresultservice.js";
 import * as SkillService from "./skillservice.js";
@@ -36,6 +37,7 @@ export {
     PlanService,
     PluginService,
     ProjectService,
+    ProviderAuthService,
     RAGService,
     RunResultService,
     SkillService,
@@ -53,6 +55,7 @@ export {
     AttachmentStorageDTO,
     AttachmentStorageInput,
     ChunkDTO,
+    CodexLoginDTO,
     CompanionDesktopObservationDTO,
     CompanionPositionDTO,
     CompanionSendResultDTO,

@@ -25,6 +25,9 @@ const (
 	UsagePurposeHistorySummary = "history_summary"
 	UsagePurposeGoalJudge      = "goal_judge"
 	UsagePurposeEmbedding      = "embedding"
+
+	UsageBillingAPI          = "api"
+	UsageBillingSubscription = "subscription"
 )
 
 // ErrUsageAttemptConflict means an attempt does not accept the requested transition or facts.
@@ -58,6 +61,7 @@ type BeginUsageAttemptInput struct {
 	ID, LogicalRequestID, RunID, ProviderID, Model, Purpose, EndpointID string
 	StartedAt                                                           time.Time
 	Context                                                             UsageContextSnapshot
+	BillingKind                                                         string
 }
 
 // FinishUsageAttemptInput records verified facts for the same physical attempt.
@@ -73,6 +77,7 @@ type FinishUsageAttemptInput struct {
 type UsageAttempt struct {
 	ID, LogicalRequestID, RunID, ConversationID, OwnerConversationID   string
 	ProviderID, Model, EndpointID, Purpose, State, Currency, RunSource string
+	BillingKind                                                        string
 	Revision                                                           int64
 	StartedAt                                                          time.Time
 	DispatchedAt, RespondedAt, FinishedAt, FirstOutputAt, LastOutputAt *time.Time
@@ -88,7 +93,7 @@ const usageAttemptColumns = `id,logical_request_id,run_id,conversation_id,owner_
 	started_at,dispatched_at,responded_at,finished_at,first_output_at,last_output_at,
 	estimate_input,context_window,input_limit,reserved_output,estimate_source,window_source,compression,
 	input_tokens,output_tokens,provider_total_tokens,cache_read_tokens,cache_write_tokens,reasoning_tokens,
-	speed_output_tokens,speed_duration_ms,speed_source,speed_scope,price_json,currency,cost_estimate`
+	speed_output_tokens,speed_duration_ms,speed_source,speed_scope,price_json,currency,cost_estimate,billing_kind`
 
 func scanUsageAttempt(row interface{ Scan(...any) error }) (*UsageAttempt, error) {
 	var a UsageAttempt
@@ -100,7 +105,7 @@ func scanUsageAttempt(row interface{ Scan(...any) error }) (*UsageAttempt, error
 		&a.Purpose, &a.State, &a.Revision, &a.RunSource, &a.StartedAt, &dispatch, &response, &finished, &first, &last,
 		&a.Context.EstimatedInput, &a.Context.Window, &a.Context.InputLimit, &a.Context.ReservedOutput, &a.Context.EstimateSource, &a.Context.WindowSource, &a.Context.Compression,
 		&a.Tokens.Input, &a.Tokens.Output, &a.Tokens.Total, &a.Tokens.CacheRead, &a.Tokens.CacheWrite, &a.Tokens.Reasoning,
-		&sampleTokens, &sampleDuration, &sampleSource, &sampleScope, &priceJSON, &a.Currency, &a.CostEstimate)
+		&sampleTokens, &sampleDuration, &sampleSource, &sampleScope, &priceJSON, &a.Currency, &a.CostEstimate, &a.BillingKind)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -160,6 +165,9 @@ func (r *UsageRepo) BeginAttempt(ctx context.Context, input BeginUsageAttemptInp
 	if !validUsageBegin(input) {
 		return nil, ErrUsageAttemptConflict
 	}
+	if input.BillingKind == "" {
+		input.BillingKind = UsageBillingAPI
+	}
 	startedAt := usageTime(input.StartedAt)
 	var attempt *UsageAttempt
 	err := retryTransientSQLiteWrite(ctx, func() error {
@@ -182,7 +190,7 @@ func (r *UsageRepo) beginAttemptOnce(ctx context.Context, input BeginUsageAttemp
 	existing, err := getUsageAttempt(ctx, tx, input.ID)
 	if err == nil {
 		if existing.LogicalRequestID != input.LogicalRequestID || existing.RunID != input.RunID || existing.ProviderID != input.ProviderID ||
-			existing.Model != input.Model || existing.Purpose != input.Purpose || existing.EndpointID != input.EndpointID ||
+			existing.Model != input.Model || existing.Purpose != input.Purpose || existing.EndpointID != input.EndpointID || existing.BillingKind != input.BillingKind ||
 			!reflect.DeepEqual(existing.Context, input.Context) || !input.StartedAt.IsZero() && !existing.StartedAt.Equal(input.StartedAt) {
 			return nil, ErrUsageAttemptConflict
 		}
@@ -203,9 +211,13 @@ func (r *UsageRepo) beginAttemptOnce(ctx context.Context, input BeginUsageAttemp
 	if !acceptsUsagePurpose(input.Purpose, status, source, goalID) {
 		return nil, ErrUsageAttemptConflict
 	}
-	snapshot, priceJSON, err := makeUsagePriceSnapshot(ctx, tx, input.ProviderID, input.Model)
-	if err != nil {
-		return nil, err
+	var snapshot *UsagePriceSnapshot
+	var priceJSON string
+	if input.BillingKind == UsageBillingAPI {
+		snapshot, priceJSON, err = makeUsagePriceSnapshot(ctx, tx, input.ProviderID, input.Model)
+		if err != nil {
+			return nil, err
+		}
 	}
 	revision, err := nextUsageRevision(ctx, tx)
 	if err != nil {
@@ -213,17 +225,17 @@ func (r *UsageRepo) beginAttemptOnce(ctx context.Context, input BeginUsageAttemp
 	}
 	attempt := &UsageAttempt{ID: input.ID, LogicalRequestID: input.LogicalRequestID, RunID: input.RunID, ConversationID: conversationID,
 		OwnerConversationID: ownerID, ProviderID: input.ProviderID, Model: input.Model, EndpointID: input.EndpointID, Purpose: input.Purpose,
-		State: UsageAttemptPrepared, Revision: revision, RunSource: source, StartedAt: startedAt, Context: input.Context, Price: snapshot}
+		State: UsageAttemptPrepared, Revision: revision, RunSource: source, StartedAt: startedAt, Context: input.Context, Price: snapshot, BillingKind: input.BillingKind}
 	if snapshot != nil {
 		attempt.Currency = snapshot.Currency
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO model_usage_attempts
 		(id,logical_request_id,run_id,conversation_id,owner_conversation_id,provider_id,model,endpoint_id,purpose,state,revision,run_source,started_at,
-		 estimate_input,context_window,input_limit,reserved_output,estimate_source,window_source,compression,price_json,currency)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, attempt.ID, attempt.LogicalRequestID, attempt.RunID, attempt.ConversationID,
+		 estimate_input,context_window,input_limit,reserved_output,estimate_source,window_source,compression,price_json,currency,billing_kind)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, attempt.ID, attempt.LogicalRequestID, attempt.RunID, attempt.ConversationID,
 		attempt.OwnerConversationID, attempt.ProviderID, attempt.Model, attempt.EndpointID, attempt.Purpose, attempt.State, attempt.Revision,
 		attempt.RunSource, attempt.StartedAt, attempt.Context.EstimatedInput, attempt.Context.Window, attempt.Context.InputLimit, attempt.Context.ReservedOutput,
-		attempt.Context.EstimateSource, attempt.Context.WindowSource, attempt.Context.Compression, priceJSON, attempt.Currency); err != nil {
+		attempt.Context.EstimateSource, attempt.Context.WindowSource, attempt.Context.Compression, priceJSON, attempt.Currency, attempt.BillingKind); err != nil {
 		return nil, err
 	}
 	return attempt, tx.Commit()
@@ -248,6 +260,9 @@ func validUsageBegin(input BeginUsageAttemptInput) bool {
 	switch input.Purpose {
 	case UsagePurposeWork, UsagePurposeHistorySummary, UsagePurposeGoalJudge, UsagePurposeEmbedding:
 	default:
+		return false
+	}
+	if input.BillingKind != "" && input.BillingKind != UsageBillingAPI && input.BillingKind != UsageBillingSubscription {
 		return false
 	}
 	if input.EndpointID != "" {
@@ -405,7 +420,7 @@ func (r *UsageRepo) finishAttemptOnce(ctx context.Context, input FinishUsageAtte
 		speedTokens, speedDuration, speedSource, speedScope = input.Speed.OutputTokens, input.Speed.DurationMS, input.Speed.Source, input.Speed.Scope
 	}
 	a.CostEstimate = estimateAttemptCost(a.Price, input.Tokens)
-	if _, err := tx.ExecContext(ctx, `UPDATE model_usage_attempts SET state = ?, revision = ?,responded_at = ?,finished_at = ?,
+	if _, err := tx.ExecContext(ctx, `UPDATE model_usage_attempts SET state = ?,revision = ?,responded_at = ?,finished_at = ?,
 		first_output_at = ?,last_output_at = ?,input_tokens = ?,output_tokens = ?,provider_total_tokens = ?,cache_read_tokens = ?,cache_write_tokens = ?,
 		reasoning_tokens = ?,speed_output_tokens = ?,speed_duration_ms = ?,speed_source = ?,speed_scope = ?,cost_estimate = ? WHERE id = ?`,
 		input.State, revision, input.RespondedAt, finishedAt, input.FirstOutputAt, input.LastOutputAt, input.Tokens.Input, input.Tokens.Output,
@@ -511,7 +526,7 @@ func recoverUsageAttempts(ctx context.Context, tx *sql.Tx) (int64, error) {
 		return 0, err
 	}
 	result, err := tx.ExecContext(ctx, `UPDATE model_usage_attempts SET state = CASE WHEN state = 'prepared' THEN 'not_sent' ELSE 'unknown' END,
-		finished_at = ?, revision = ? WHERE state IN ('prepared','dispatched')`, time.Now().UTC(), revision)
+		finished_at = ?,revision = ? WHERE state IN ('prepared','dispatched')`, time.Now().UTC(), revision)
 	if err != nil {
 		return 0, fmt.Errorf("recover usage attempts: %w", err)
 	}

@@ -5,7 +5,7 @@
       <div class="usage-head-row">
         <div class="usage-head-text">
           <h2 class="settings-section-title">用量与费用</h2>
-          <p class="settings-section-desc">按日期查看各模型的 Token 用量。费用按调用时的价格估算。</p>
+          <p class="settings-section-desc">按日期查看各模型的 Token 用量。API Key 费用按调用时的价格估算，订阅账户不折算 API 费用。</p>
         </div>
         <div class="range-picker">
           <n-date-picker v-model:value="fromTs" type="date" size="small" placeholder="开始日期" />
@@ -50,6 +50,7 @@
           </ul>
           <p v-else class="stat-sub">暂无已计价费用</p>
           <p v-if="summary?.unpricedRequests" class="stat-sub">{{ metricNumber(summary.unpricedRequests) }} 次请求未计价</p>
+          <p v-if="summary?.subscriptionRequests" class="stat-sub">{{ metricNumber(summary.subscriptionRequests) }} 次订阅账户请求 · API 费用不适用</p>
           <p v-if="(summary?.legacyCostUnknownCurrency ?? 0) > 0" class="stat-sub">
             旧费用估算 {{ metricCost(summary?.legacyCostUnknownCurrency, '') }}（币种未知）
           </p>
@@ -79,6 +80,7 @@
           <div class="row-metrics">
             <span v-for="cost in m.costs" :key="cost.currency">{{ metricCost(cost.amount, cost.currency) }}</span>
             <span v-if="!m.costs.length">未计价</span>
+            <span v-if="m.subscriptionRequests" class="subscription-note">订阅额度内，API 费用不适用</span>
           </div>
         </div>
       </div>
@@ -94,6 +96,7 @@
           <div class="row-metrics">
             <span v-for="cost in d.costs" :key="cost.currency">{{ metricCost(cost.amount, cost.currency) }}</span>
             <span v-if="!d.costs.length">未计价</span>
+            <span v-if="d.subscriptionRequests" class="subscription-note">订阅额度内，API 费用不适用</span>
           </div>
         </div>
       </div>
@@ -109,6 +112,7 @@
           <div class="row-metrics">
             <span v-for="cost in c.costs" :key="cost.currency">{{ metricCost(cost.amount, cost.currency) }}</span>
             <span v-if="!c.costs.length">未计价</span>
+            <span v-if="c.subscriptionRequests" class="subscription-note">订阅额度内，API 费用不适用</span>
           </div>
         </div>
       </div>
@@ -186,5 +190,6 @@ onMounted(reload)
 .model-name { font-family: var(--w-font-mono); font-weight: 500; }
 .row-metrics, .cost-values { display: grid; gap: var(--w-space-1); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .row-metrics { max-width: 45%; text-align: right; font-size: var(--w-font-size-sm); }
+.subscription-note { color: var(--w-color-text-3); }
 .cost-values { margin: 0; padding: 0; list-style: none; }
 </style>

@@ -25,12 +25,13 @@ var ErrFullAccessEndpointChanged = errors.New("完全访问的模型端点或配
 // FullAccessModelSnapshot pins the configured endpoint, reasoning settings and credential revision.
 // Credentials and the full endpoint stay in memory.
 type FullAccessModelSnapshot struct {
-	Endpoint, Revision, Effort string
-	provider                   storage.Provider
-	modelID                    string
-	origin                     string
-	registryRevision           uint64
-	keyDigest                  [sha256.Size]byte
+	Endpoint, Revision, Effort        string
+	AccountID, AuthRevision, Protocol string
+	provider                          storage.Provider
+	modelID                           string
+	origin                            string
+	registryRevision                  uint64
+	keyDigest                         [sha256.Size]byte
 }
 
 // SnapshotFullAccessModel reads the exact configured model without making a request.
@@ -55,9 +56,22 @@ func (r *Registry) SnapshotFullAccessModel(ctx context.Context, providerID, mode
 	if err != nil {
 		return nil, err
 	}
-	key, err := secret.GetProviderKey(providerID)
-	if err != nil || (key == "" && p.BaseURL != "http://localhost:11434/v1") {
-		return nil, errors.New("无法读取完全访问所选模型的凭据")
+	protocol := p.Type
+	if protocol == "" {
+		protocol = ProtocolOpenAICompatible
+	}
+	var keyDigest [sha256.Size]byte
+	if protocol == ProtocolOpenAICodex {
+		credential, err := r.credentials.Load(ctx, providerID)
+		if err != nil || credential.AccountID != p.AccountID || credential.AuthRevision != p.AuthRevision {
+			return nil, errors.New("无法读取完全访问所选模型的登录凭据")
+		}
+	} else {
+		key, err := secret.GetProviderKey(providerID)
+		if err != nil || (key == "" && p.BaseURL != "http://localhost:11434/v1") {
+			return nil, errors.New("无法读取完全访问所选模型的凭据")
+		}
+		keyDigest = sha256.Sum256([]byte(key))
 	}
 	encoded, err := json.Marshal(p)
 	if err != nil {
@@ -67,7 +81,8 @@ func (r *Registry) SnapshotFullAccessModel(ctx context.Context, providerID, mode
 	origin := u.Scheme + "://" + u.Host
 	snapshot := &FullAccessModelSnapshot{
 		Endpoint: displayFullAccessEndpoint(origin, u.EscapedPath(), digest), Revision: hex.EncodeToString(digest[:]), Effort: effort,
-		provider: *p, modelID: modelID, origin: origin, registryRevision: revision, keyDigest: sha256.Sum256([]byte(key)),
+		AccountID: p.AccountID, AuthRevision: p.AuthRevision, Protocol: protocol,
+		provider: *p, modelID: modelID, origin: origin, registryRevision: revision, keyDigest: keyDigest,
 	}
 	if err := r.ValidateFullAccessModel(ctx, snapshot); err != nil {
 		return nil, err
@@ -96,6 +111,16 @@ func (r *Registry) ValidateFullAccessModel(ctx context.Context, snapshot *FullAc
 	if !sameFullAccessProvider(p, &snapshot.provider) {
 		return ErrFullAccessEndpointChanged
 	}
+	if snapshot.Protocol == ProtocolOpenAICodex {
+		credential, err := r.credentials.Load(ctx, snapshot.provider.ID)
+		if err != nil {
+			return fmt.Errorf("读取完全访问模型凭据失败: %w", err)
+		}
+		if credential.AccountID != snapshot.AccountID || credential.AuthRevision != snapshot.AuthRevision {
+			return ErrFullAccessEndpointChanged
+		}
+		return nil
+	}
 	key, err := secret.GetProviderKey(snapshot.provider.ID)
 	if err != nil {
 		return fmt.Errorf("读取完全访问模型凭据失败: %w", err)
@@ -108,7 +133,8 @@ func (r *Registry) ValidateFullAccessModel(ctx context.Context, snapshot *FullAc
 
 func sameFullAccessProvider(a, b *storage.Provider) bool {
 	return a.ID == b.ID && a.Type == b.Type && a.Name == b.Name && a.BaseURL == b.BaseURL &&
-		a.ModelsJSON == b.ModelsJSON && a.Enabled == b.Enabled && a.CreatedAt.Equal(b.CreatedAt)
+		a.ModelsJSON == b.ModelsJSON && a.Enabled == b.Enabled && a.CreatedAt.Equal(b.CreatedAt) &&
+		a.AuthKind == b.AuthKind && a.AccountID == b.AccountID && a.AuthStatus == b.AuthStatus && a.AuthRevision == b.AuthRevision
 }
 
 func displayFullAccessEndpoint(origin, route string, revision [sha256.Size]byte) string {
@@ -127,13 +153,6 @@ func (r *Registry) OpenFullAccessModel(ctx context.Context, snapshot *FullAccess
 	if err := r.ValidateFullAccessModel(ctx, snapshot); err != nil {
 		return nil, err
 	}
-	key, err := secret.GetProviderKey(snapshot.provider.ID)
-	if err != nil {
-		return nil, fmt.Errorf("读取完全访问模型凭据失败: %w", err)
-	}
-	if sha256.Sum256([]byte(key)) != snapshot.keyDigest {
-		return nil, ErrFullAccessEndpointChanged
-	}
 	meta, err := modelMetadata(&snapshot.provider, snapshot.modelID)
 	if err != nil {
 		return nil, err
@@ -142,7 +161,8 @@ func (r *Registry) OpenFullAccessModel(ctx context.Context, snapshot *FullAccess
 	client := &http.Client{
 		Timeout: 5 * time.Minute,
 		Transport: usageTransport{next: strict, providerID: snapshot.provider.ID, modelID: snapshot.modelID,
-			baseURL: snapshot.provider.BaseURL, meta: meta, validate: func(ctx context.Context, request *http.Request) error {
+			baseURL: snapshot.provider.BaseURL, routeIdentity: ProviderRouteIdentity(&snapshot.provider), protocol: snapshot.Protocol, billingKind: usageBillingKind(&snapshot.provider), meta: meta,
+			validate: func(ctx context.Context, request *http.Request) error {
 				if err := r.ValidateFullAccessModel(ctx, snapshot); err != nil {
 					return err
 				}
@@ -151,6 +171,16 @@ func (r *Registry) OpenFullAccessModel(ctx context.Context, snapshot *FullAccess
 		CheckRedirect: func(*http.Request, []*http.Request) error {
 			return errors.New("完全访问模型端点不允许重定向")
 		},
+	}
+	if snapshot.Protocol == ProtocolOpenAICodex {
+		return newCodexResponsesModel(&snapshot.provider, meta, snapshot.Effort, r.credentials, client), nil
+	}
+	key, err := secret.GetProviderKey(snapshot.provider.ID)
+	if err != nil {
+		return nil, fmt.Errorf("读取完全访问模型凭据失败: %w", err)
+	}
+	if sha256.Sum256([]byte(key)) != snapshot.keyDigest {
+		return nil, ErrFullAccessEndpointChanged
 	}
 	cm, err := openaicomponent.NewChatModel(ctx, &openaicomponent.ChatModelConfig{
 		BaseURL: snapshot.provider.BaseURL, APIKey: key, Model: snapshot.modelID, HTTPClient: client,
@@ -175,8 +205,10 @@ func (t fullAccessTransport) RoundTrip(req *http.Request) (*http.Response, error
 }
 
 func (t fullAccessTransport) check(req *http.Request) error {
-	if err := t.validate(req.Context()); err != nil {
-		return err
+	if t.validate != nil {
+		if err := t.validate(req.Context()); err != nil {
+			return err
+		}
 	}
 	if req.URL.Scheme+"://"+req.URL.Host != t.origin || req.URL.User != nil || req.URL.RawQuery != "" {
 		return ErrFullAccessEndpointChanged

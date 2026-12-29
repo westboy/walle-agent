@@ -30,8 +30,8 @@ const (
 // 会话工作区模式。
 const (
 	WorkspaceUnbound = "unbound" // 新普通会话：无本地目录能力
-	WorkspaceBound   = "bound"   // 已显式绑定固定目录
-	WorkspaceLegacy  = "legacy"  // 旧库空路径：兼容应用默认目录
+	WorkspaceBound   = "bound"   // 用户已显式绑定固定目录
+	WorkspaceLegacy  = "legacy"  // 旧库空路径会话：兼容应用默认根
 )
 
 // Conversation 一次会话，绑定默认模型、运行模式预设与项目工作区。
@@ -61,7 +61,7 @@ type Message struct {
 	ConversationID string    // 所属会话（级联删除）
 	Role           string    // 角色：user / assistant
 	Status         string    // 状态：streaming / done / error / cancelled
-	ParentID       *string   // 分支父消息 ID（编辑重生成场景，预留）
+	ParentID       *string   // 分支父消息（编辑重生成场景，预留）
 	RunID          string    // 产生本消息的 Run ID（串联轨迹/用量）
 	CreatedAt      time.Time // 创建时间（UTC）
 }
@@ -69,20 +69,27 @@ type Message struct {
 // MessagePart 消息的有序组成片段。同一消息内 Seq 单调递增。
 type MessagePart struct {
 	ID        string    // 主键（UUID）
-	MessageID string    // 所属消息（级联删除）
+	MessageID string    // 消息 ID
 	Seq       int       // 消息内序号（追加时自动取 MAX+1）
-	Type      string    // 类型：text / thinking / error
-	Content   string    // 内容
+	Type      string    // 片段类型：text / thinking / error
+	Content   string    // 片段内容
 	CreatedAt time.Time // 创建时间（UTC）
 }
 
-// Provider 模型供应商配置。API Key 不在此结构，存 OS Keychain。
+// Provider 模型供应商配置。API Key 与 OAuth token 不在此结构，存 OS Keychain。
 type Provider struct {
-	ID         string    // 主键（UUID）
-	Type       string    // 类型：openai-compatible（M2 唯一类型）
-	Name       string    // 显示名（如 "DeepSeek"）
-	BaseURL    string    // API 端点（如 https://api.deepseek.com）
-	ModelsJSON string    // 模型列表 JSON：[{id, name, contextWindow, capabilities}]
-	Enabled    bool      // 是否启用
-	CreatedAt  time.Time // 创建时间（UTC）
+	ID                  string     // 主键（UUID）
+	Type                string     // 协议：openai-compatible / openai-codex
+	Name                string     // 显示名（如 "DeepSeek"）
+	BaseURL             string     // API 端点（如 https://api.deepseek.com）
+	ModelsJSON          string     // 模型列表 JSON：[{id, name, contextWindow, capabilities}]
+	Enabled             bool       // 是否启用
+	CreatedAt           time.Time  // 创建时间（UTC）
+	AuthKind            string     // 认证：api_key / openai-codex-oauth
+	AccountID           string     // ChatGPT workspace/account ID；API Key 为空
+	AccountLabel        string     // 账号邮箱或本地展示名
+	AuthStatus          string     // ready / pending / catalog_required / reauth_required / logged_out / revoked
+	AuthRevision        string     // 显式登录代次；常规 token 刷新不改变
+	CredentialExpiresAt *time.Time // access token 过期时间；API Key 为空
+	AuthMetadataJSON    string     // 非秘密认证元数据 JSON
 }

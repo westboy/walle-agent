@@ -4,7 +4,7 @@
     <header class="provider-header">
       <div>
         <h2 class="settings-section-title">模型供应商</h2>
-        <p class="settings-section-desc">管理各供应商的接口地址、API 密钥和可用模型。</p>
+        <p class="settings-section-desc">导入模型目录、登录账户或配置 API Key。</p>
       </div>
       <n-button size="small" @click="editor = { browse: true }">
         <template #icon><Icon name="download" /></template>
@@ -12,12 +12,13 @@
       </n-button>
       <n-button type="primary" size="small" @click="editor = {}">
         <template #icon><Icon name="plus" /></template>
-        添加供应商
+        API Key / 自定义
       </n-button>
     </header>
     <div class="settings-section-body">
+      <CodexAccountPanel :accounts="codexAccounts" @changed="reloadProviders" />
       <div class="list-rows">
-        <div v-for="p in providers" :key="p.id" class="list-row provider-row">
+        <div v-for="p in listedProviders" :key="p.id" class="list-row provider-row">
           <div class="list-row-main">
             <div class="list-row-title provider-head">
               <span class="provider-name">{{ p.name }}</span>
@@ -34,7 +35,7 @@
               <span v-if="p.models?.length > 6" class="provider-no-models">另有 {{ p.models.length - 6 }} 个</span>
               <span v-if="!p.models?.length" class="provider-no-models">未配置模型</span>
             </div>
-            <p v-if="!p.hasKey && !p.isLocal" class="provider-warn">
+            <p v-if="!p.hasKey && !p.isLocal && !isCodexAccount(p)" class="provider-warn">
               <Icon name="alert" />未配置 API 密钥
             </p>
           </div>
@@ -54,10 +55,10 @@
         </div>
       </div>
       <EmptyState
-        v-if="!providers.length"
+        v-if="!listedProviders.length && !codexAccounts.length"
         icon="plug"
         title="尚未添加供应商"
-        description="可从 models.dev 选择模型，或使用内置模板和自定义地址。密钥保存在系统安全存储。"
+        description="从 models.dev 导入模型，或登录 ChatGPT 账户。"
       />
     </div>
   </section>
@@ -70,9 +71,12 @@ import { useConfigStore } from '@/stores/config'
 import EmptyState from '../EmptyState.vue'
 import Icon from '../Icon.vue'
 import ProviderEditor from './ProviderEditor.vue'
+import CodexAccountPanel from './CodexAccountPanel.vue'
 
 const configStore = useConfigStore()
 const providers = computed(() => configStore.providers)
+const codexAccounts = computed(() => providers.value.filter(isCodexAccount))
+const listedProviders = computed(() => providers.value.filter(p => !isCodexAccount(p)))
 const editor = ref<{ account?: ProviderDTO; browse?: boolean } | null>(null)
 const testing = ref('')
 const testResults = reactive<Record<string, TestResult>>({})
@@ -90,6 +94,14 @@ async function test(p: ProviderDTO) {
 async function remove(p: ProviderDTO) {
   if (!window.confirm(`删除供应商「${p.name}」？系统安全存储中的密钥也会被移除。`)) return
   await configStore.remove(p.id)
+}
+
+function isCodexAccount(p: ProviderDTO) {
+  return p.type === 'openai-codex' || p.authKind === 'openai-codex-oauth'
+}
+
+async function reloadProviders() {
+  await configStore.load()
 }
 
 onMounted(() => configStore.load())

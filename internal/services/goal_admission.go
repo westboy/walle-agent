@@ -8,6 +8,7 @@ import (
 
 	"walle-agent/internal/agent"
 	"walle-agent/internal/lifecycle"
+	providerpkg "walle-agent/internal/provider"
 	"walle-agent/internal/storage"
 	"walle-agent/internal/tools"
 	"walle-agent/internal/workspace"
@@ -114,7 +115,7 @@ func (s *GoalService) currentExecutionSnapshot(ctx context.Context, conversation
 		return agent.GoalExecutionSnapshot{}, err
 	}
 	return agent.GoalExecutionSnapshot{
-		ModelRef: modelRef, EndpointID: provider.ID + "|" + provider.BaseURL, PresetID: preset.ID,
+		ModelRef: modelRef, EndpointID: providerpkg.ProviderRouteIdentity(provider), PresetID: preset.ID,
 		PermissionMode: string(permissionMode), WorkspacePath: effective.Path, WorkspaceMode: string(effective.Mode), ToolsJSON: toolsJSON,
 	}, nil
 }

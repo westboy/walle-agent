@@ -9,6 +9,7 @@ export type { CatalogModel, CatalogProvider, ModelCatalog, ModelMeta, ProviderTe
 export {
   type ProviderDTO,
   type ProviderInput,
+  type CodexLoginDTO,
   type AttachmentStorageDTO,
   type AttachmentStorageInput,
   type TestResult,
@@ -16,6 +17,7 @@ export {
   ProjectService,
   PlanService,
   ConfigService,
+  ProviderAuthService,
   MemoryService,
   SkillService,
   GoalService,

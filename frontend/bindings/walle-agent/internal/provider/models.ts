@@ -130,6 +130,7 @@ export class ModelMeta {
     "imageOverride"?: string;
     "reasoningEfforts"?: string[];
     "reasoningEffort"?: string;
+    "reasoningSummary"?: boolean;
 
     /** Creates a new ModelMeta instance. */
     constructor($$source: Partial<ModelMeta> = {}) {

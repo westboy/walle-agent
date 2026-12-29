@@ -562,6 +562,10 @@ it('cleanUserFacingError 保留中文业务提示并拦截英文堆栈与 SQL �
   expect(cleanUserFacingError(new Error('sql: database is locked'), '兜底')).toBe('兜底')
   expect(cleanUserFacingError(new Error('SQLITE_BUSY 或 panic: nil pointer'), '兜底')).toBe('兜底')
   expect(cleanUserFacingError(new Error('rpc error: code = Unavailable'), '兜底')).toBe('兜底')
+  expect(cleanUserFacingError(new Error('连接失败: dial tcp 127.0.0.1:3000'), '兜底')).toBe('兜底')
+  expect(cleanUserFacingError(new Error('连接失败: x509 certificate error'), '兜底')).toBe('兜底')
+  expect(cleanUserFacingError(new Error('请求失败: https://example.test/private'), '兜底')).toBe('兜底')
+  expect(cleanUserFacingError(new Error('读取失败: C:\\private\\data.db'), '兜底')).toBe('兜底')
   expect(cleanUserFacingError(null, '兜底')).toBe('兜底')
 })
 

@@ -51,6 +51,13 @@ func EstimateTextTokens(text string) int {
 }
 
 func inspectModelRequest(req *http.Request, meta ModelMeta) (usagePreparation, error) {
+	return inspectModelRequestProtocol(req, meta, ProtocolOpenAICompatible)
+}
+
+func inspectModelRequestProtocol(req *http.Request, meta ModelMeta, protocol string) (usagePreparation, error) {
+	if protocol == ProtocolOpenAICodex {
+		return inspectCodexModelRequest(req, meta)
+	}
 	result := usagePreparation{}
 	if meta.ContextWindow > 0 {
 		value := int64(meta.ContextWindow)
@@ -99,6 +106,47 @@ func inspectModelRequest(req *http.Request, meta ModelMeta) (usagePreparation, e
 	return result, nil
 }
 
+func inspectCodexModelRequest(req *http.Request, meta ModelMeta) (usagePreparation, error) {
+	result := usagePreparation{}
+	if meta.ContextWindow > 0 {
+		value := int64(meta.ContextWindow)
+		result.context.Window = &value
+		result.context.WindowSource = "configured"
+	}
+	if meta.InputTokenLimit > 0 {
+		value := int64(meta.InputTokenLimit)
+		result.context.InputLimit = &value
+	}
+	if req.GetBody == nil {
+		return result, errRequestShapeUnknown
+	}
+	body, err := req.GetBody()
+	if err != nil {
+		return result, errRequestShapeUnknown
+	}
+	defer body.Close()
+	var wire struct {
+		Model           string          `json:"model"`
+		Stream          bool            `json:"stream"`
+		Input           json.RawMessage `json:"input"`
+		Tools           json.RawMessage `json:"tools"`
+		Reasoning       json.RawMessage `json:"reasoning"`
+		MaxOutputTokens *int64          `json:"max_output_tokens"`
+	}
+	if err := json.NewDecoder(body).Decode(&wire); err != nil || wire.Model == "" || len(wire.Input) == 0 {
+		return result, errRequestShapeUnknown
+	}
+	result.model, result.stream = wire.Model, wire.Stream
+	estimate := int64(EstimateTextTokens(string(wire.Input)) + EstimateTextTokens(string(wire.Tools)) + EstimateTextTokens(string(wire.Reasoning)))
+	result.context.EstimatedInput = &estimate
+	result.context.EstimateSource = "codex-responses-estimate"
+	result.context.ReservedOutput = nonnegative(wire.MaxOutputTokens)
+	if result.context.Window != nil && result.context.ReservedOutput != nil && *result.context.ReservedOutput >= *result.context.Window {
+		return result, errOutputReservation
+	}
+	return result, nil
+}
+
 type wireMessage struct {
 	Content   json.RawMessage `json:"content"`
 	Reasoning json.RawMessage `json:"reasoning_content"`
@@ -140,6 +188,32 @@ type openAIWireUsage struct {
 	} `json:"completion_tokens_details"`
 }
 
+type codexWireUsage struct {
+	InputTokens  *int64 `json:"input_tokens"`
+	OutputTokens *int64 `json:"output_tokens"`
+	TotalTokens  *int64 `json:"total_tokens"`
+	InputDetails *struct {
+		Cached     *int64 `json:"cached_tokens"`
+		CacheWrite *int64 `json:"cache_write_tokens"`
+	} `json:"input_tokens_details"`
+	OutputDetails *struct {
+		Reasoning *int64 `json:"reasoning_tokens"`
+	} `json:"output_tokens_details"`
+}
+
+func (w *codexWireUsage) merge(counts *storage.UsageTokenCounts) {
+	counts.Input = retainUsage(counts.Input, w.InputTokens)
+	counts.Output = retainUsage(counts.Output, w.OutputTokens)
+	counts.Total = retainUsage(counts.Total, w.TotalTokens)
+	if w.InputDetails != nil {
+		counts.CacheRead = retainUsage(counts.CacheRead, w.InputDetails.Cached)
+		counts.CacheWrite = retainUsage(counts.CacheWrite, w.InputDetails.CacheWrite)
+	}
+	if w.OutputDetails != nil {
+		counts.Reasoning = retainUsage(counts.Reasoning, w.OutputDetails.Reasoning)
+	}
+}
+
 func nonnegative(value *int64) *int64 {
 	if value != nil && *value < 0 {
 		return nil
@@ -178,6 +252,7 @@ type usageReceipt struct {
 	config                *UsageObservation
 	id                    string
 	stream                bool
+	protocol              string
 	reasoningModel        bool
 	httpStatus            int
 	respondedAt           *time.Time
@@ -192,6 +267,10 @@ type usageReceipt struct {
 }
 
 func (r *usageReceipt) observe(data []byte, at time.Time) {
+	if r.protocol == ProtocolOpenAICodex {
+		r.observeCodex(data, at)
+		return
+	}
 	var value struct {
 		Usage   *openAIWireUsage `json:"usage"`
 		Choices []struct {
@@ -241,6 +320,62 @@ func (r *usageReceipt) observe(data []byte, at time.Time) {
 			r.textChunks++
 		}
 		r.nonText = r.nonText || other || len(value.Choices) > 1
+	}
+}
+
+func (r *usageReceipt) observeCodex(data []byte, at time.Time) {
+	var value struct {
+		Type     string          `json:"type"`
+		Delta    string          `json:"delta"`
+		Item     json.RawMessage `json:"item"`
+		Response struct {
+			Usage *codexWireUsage `json:"usage"`
+		} `json:"response"`
+		Error json.RawMessage `json:"error"`
+	}
+	if err := json.Unmarshal(data, &value); err != nil {
+		return
+	}
+	if rawPopulated(value.Error) {
+		r.providerError = true
+	}
+	switch value.Type {
+	case "response.completed":
+		if value.Response.Usage != nil {
+			value.Response.Usage.merge(&r.tokens)
+		}
+		r.valid, r.ended, r.done = true, true, true
+	case "response.incomplete":
+		if value.Response.Usage != nil {
+			value.Response.Usage.merge(&r.tokens)
+		}
+		r.valid, r.ended, r.providerError = true, true, true
+	case "response.failed":
+		r.providerError = true
+	case "response.output_text.delta":
+		if value.Delta != "" {
+			if r.first == nil {
+				first := at
+				r.first = &first
+			}
+			last := at
+			r.last = &last
+			if r.textChunks == 0 {
+				r.firstText = at
+			}
+			r.lastText = at
+			r.textChunks++
+			r.valid = true
+		}
+	case "response.output_item.added", "response.output_item.done", "response.function_call_arguments.delta":
+		r.nonText = true
+		r.valid = true
+		if r.first == nil {
+			first := at
+			r.first = &first
+		}
+		last := at
+		r.last = &last
 	}
 }
 

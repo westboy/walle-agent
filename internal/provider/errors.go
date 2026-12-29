@@ -33,6 +33,8 @@ const (
 	ErrorServer         ErrorCode = "provider_server"
 	ErrorInvalidRequest ErrorCode = "provider_invalid_request"
 	ErrorModelNotFound  ErrorCode = "model_not_found"
+	// ErrorIncomplete 表示上游已结束但回复未完整完成，保留已输出内容且不自动重放。
+	ErrorIncomplete ErrorCode = "provider_incomplete"
 	// ErrorRouteChanged 表示本地路由校验拒绝（供应商停用、模型或端点配置已变化），请求未发出。
 	ErrorRouteChanged ErrorCode = "model_route_changed"
 	// ErrorTLS 表示 TLS/证书校验失败：配置或证书链问题不会因自动重试自愈，必须禁止盲目重试。
@@ -93,6 +95,8 @@ func ClassifyError(err error) error {
 		// 路由拒绝经 errors.Join、http.Client(*url.Error) 与 Eino 包装后不含 HTTP 状态特征，
 		// 必须按领域哨兵识别，避免落入 internal 兜底并谎称模型服务故障引发盲目重派/重试。
 		code, text = ErrorRouteChanged, UsageRouteChangedNotice
+	case strings.Contains(message, "response.incomplete") || strings.Contains(message, "provider_incomplete"):
+		code, text = ErrorIncomplete, "模型回复未完整完成，已保留当前内容。"
 	case strings.Contains(message, "context_length_exceeded"), strings.Contains(message, "maximum context length"):
 		// 上下文超长常由上游以 HTTP 400 返回，必须先于 400/参数无效判定。
 		code, text = ErrorContextWindow, "内容超出模型的上下文限制，请精简输入或缩小读取范围。"

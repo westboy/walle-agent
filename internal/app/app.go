@@ -78,6 +78,7 @@ type App struct {
 	bus           *eventbus.Bus
 	engine        *agent.Engine
 	registry      *provider.Registry
+	oauthManager  *provider.OAuthManager
 	convRepo      *storage.ConversationRepo
 	msgRepo       *storage.MessageRepo
 	planRepo      *storage.PlanRepo
@@ -91,14 +92,15 @@ type App struct {
 	services []application.Service
 
 	// 后台服务：New 只构造不启动，Start 统一在 Run 内调用（headless 不启动）。
-	mcpManager       *mcp.Manager
-	scheduler        *task.Scheduler
-	imManager        *remote.Manager
-	recorder         *trajectory.Recorder
-	chatService      *services.ChatService
-	companionService *services.CompanionService
-	projectService   *services.ProjectService
-	hostProbe        *hostprobe.Probe
+	mcpManager          *mcp.Manager
+	scheduler           *task.Scheduler
+	imManager           *remote.Manager
+	recorder            *trajectory.Recorder
+	chatService         *services.ChatService
+	companionService    *services.CompanionService
+	providerAuthService *services.ProviderAuthService
+	projectService      *services.ProjectService
+	hostProbe           *hostprobe.Probe
 
 	lifecycle       *lifecycle.Manager
 	shutdownOnce    sync.Once
@@ -210,12 +212,21 @@ func New(opts Options) (_ *App, initErr error) {
 	bus := eventbus.New(512)
 	a.bus = bus
 
-	// 4. Provider 注册表
-	registry, err := provider.NewRegistry(storage.NewProviderRepo(db))
+	// 4. Provider 注册表与共享 OAuth 凭据
+	providerRepoMain := storage.NewProviderRepo(db)
+	credentials := provider.NewCredentialManager(providerRepoMain)
+	registry, err := provider.NewRegistry(providerRepoMain, provider.WithCredentialManager(credentials))
 	if err != nil {
 		return nil, fmt.Errorf("init provider registry: %w", err)
 	}
+	oauthManager := provider.NewOAuthManager(providerRepoMain, credentials, registry)
+	oauthManager.SetLogger(logger.Named("provider"))
+	if err := oauthManager.Recover(context.Background()); err != nil {
+		return nil, fmt.Errorf("recover provider auth: %w", err)
+	}
+	registry.ConfigureCodexCatalogSync(oauthManager.RefreshModels)
 	a.registry = registry
+	a.oauthManager = oauthManager
 
 	// 5. 工作区
 	workspace := resolveWorkspace(opts.Workspace)
@@ -448,7 +459,6 @@ func New(opts Options) (_ *App, initErr error) {
 	a.mcpManager = mcp.NewManager(mcpRepo, toolReg, a.logs.logger.Named("mcp"))
 
 	// 19. RAG 知识库
-	providerRepoMain := storage.NewProviderRepo(db)
 	ragRepoMain := storage.NewRAGRepo(db)
 	ragStore := rag.NewStore(
 		storage.NewDocumentRepo(db), storage.NewChunkRepo(db), ragRepoMain, bus, a.logs.logger.Named("rag"),
@@ -582,6 +592,11 @@ func New(opts Options) (_ *App, initErr error) {
 		return msgRepo.SetAttachmentStorage(attachmentStore, config.LocalRoot)
 	}
 	configService.OnChanged = chatService.RecheckFullAccessSessions
+	oauthManager.ConfigureChanged(chatService.RecheckFullAccessSessions)
+	configService.ConfigureProviderAuth(oauthManager.Revoke)
+	providerAuthService := services.NewProviderAuthService(providerRepoMain, registry, oauthManager, a.lifecycle)
+	providerAuthService.ConfigureChanged(chatService.RecheckFullAccessSessions)
+	a.providerAuthService = providerAuthService
 	companionService := services.NewCompanionService(configService, a.lifecycle)
 	companionService.ConfigureCompanionChat(chatService, func() (string, error) {
 		return a.FirstModelRef(context.Background())
@@ -624,6 +639,7 @@ func New(opts Options) (_ *App, initErr error) {
 		application.NewService(goalService),
 		application.NewService(taskService),
 		application.NewService(configService),
+		application.NewService(providerAuthService),
 		application.NewService(skillService),
 		application.NewService(memoryService),
 		application.NewService(fileService),
@@ -753,6 +769,7 @@ func (a *App) RunWithContext(ctx context.Context) (err error) {
 		a.logs.logger.Named("app").Warn("app.assets_missing")
 	}
 	app := application.New(a.desktopApplicationOptions())
+	a.providerAuthService.ConfigureBrowser(app.Browser.OpenURL)
 
 	// 事件桥：chat:event → 前端（断言 events.StreamEvent 后 Emit）；
 	// companion:open-main 只承载主窗口定位指令，仍统一经 eventbus，不新增 StreamEvent 类型。
@@ -1070,6 +1087,9 @@ func (a *App) runShutdown(ctx context.Context) {
 	if a.logs != nil {
 		logger = a.logs.logger.Named("app")
 		logger.Info("app.stopping")
+	}
+	if a.oauthManager != nil {
+		a.oauthManager.Close()
 	}
 	if a.chatService != nil {
 		shutdownErr = errors.Join(shutdownErr, services.StopDesktopFullAccess(a.chatService))

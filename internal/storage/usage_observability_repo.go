@@ -18,6 +18,7 @@ type UsageTotals struct {
 	InputTokens, OutputTokens, TotalTokens, CacheReadTokens, CacheWriteTokens, ReasoningTokens *int64
 	CacheComparableInput, CacheComparableRead                                                  int64
 	RecordedRequests, IncompleteRequests, LegacyRecords, UnpricedRequests                      int64
+	SubscriptionRequests                                                                       int64
 	Costs                                                                                      []UsageCurrencyTotal
 	LegacyCostUnknownCurrency                                                                  float64
 	LegacyCostUnknownCurrencyRecords                                                           int64
@@ -53,7 +54,8 @@ const usageTotalColumns = `SUM(l.input_tokens),SUM(l.output_tokens),
 	COUNT(CASE WHEN l.legacy = 0 AND l.state NOT IN ('prepared','not_sent') THEN 1 END),
 	COUNT(CASE WHEN l.legacy = 0 AND l.state NOT IN ('prepared','not_sent') AND (l.input_tokens IS NULL OR l.output_tokens IS NULL) THEN 1 END),
 	COUNT(CASE WHEN l.legacy = 1 THEN 1 END),
-	COUNT(CASE WHEN (l.input_tokens IS NOT NULL OR l.output_tokens IS NOT NULL) AND (l.cost_estimate IS NULL OR l.currency = '') THEN 1 END),
+	COUNT(CASE WHEN l.billing_kind = 'api' AND (l.input_tokens IS NOT NULL OR l.output_tokens IS NOT NULL) AND (l.cost_estimate IS NULL OR l.currency = '') THEN 1 END),
+	COUNT(CASE WHEN l.billing_kind = 'subscription' AND l.state NOT IN ('prepared','not_sent') THEN 1 END),
 	CASE WHEN COUNT(CASE WHEN l.legacy = 1 AND l.currency = '' AND l.cost_estimate IS NOT NULL THEN 1 END) = 1
 		THEN COALESCE(MAX(CASE WHEN l.legacy = 1 AND l.currency = '' THEN l.cost_estimate END),0) ELSE 0 END,
 	COUNT(CASE WHEN l.legacy = 1 AND l.currency = '' AND l.cost_estimate IS NOT NULL THEN 1 END)`
@@ -62,7 +64,8 @@ func scanUsageTotals(row interface{ Scan(...any) error }, keys ...any) (UsageTot
 	totals := UsageTotals{Costs: []UsageCurrencyTotal{}}
 	err := row.Scan(append(keys, &totals.InputTokens, &totals.OutputTokens, &totals.TotalTokens, &totals.CacheReadTokens,
 		&totals.CacheWriteTokens, &totals.ReasoningTokens, &totals.CacheComparableInput, &totals.CacheComparableRead, &totals.RecordedRequests,
-		&totals.IncompleteRequests, &totals.LegacyRecords, &totals.UnpricedRequests, &totals.LegacyCostUnknownCurrency, &totals.LegacyCostUnknownCurrencyRecords)...)
+		&totals.IncompleteRequests, &totals.LegacyRecords, &totals.UnpricedRequests, &totals.SubscriptionRequests,
+		&totals.LegacyCostUnknownCurrency, &totals.LegacyCostUnknownCurrencyRecords)...)
 	return totals, err
 }
 

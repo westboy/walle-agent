@@ -311,7 +311,7 @@ result = files.map(path => ({
 
 ### 4.12 Provider 与上下文管理
 
-各家模型统一收敛到 Eino 的 `model.ToolCallingChatModel` 接口。DeepSeek、GLM、Kimi 等走 OpenAI 兼容协议，内置端点模板，填 Key 即用。
+各家模型统一收敛到 Eino 的 `model.ToolCallingChatModel` 接口。DeepSeek、GLM、Kimi 等走 OpenAI 兼容协议，内置端点模板，填 Key 即用。Codex 账户登录采用独立的 OAuth + Responses 路径，不复用 models.dev 目录或 API Key 凭据；账号认证、协议适配、订阅计量与路由身份见 [Codex 官方 OAuth + Responses 接入实现方案](codex-oauth-responses-design.md)。
 
 [模型重试](../internal/agent/model_retry.go)对可重试且尚未输出内容的错误默认最多重试 9 次（含首次共 10 次尝试）。用户取消、执行中断及已有部分输出时跳过。每次重试先写入助手消息片段，再发布 `model_retry`。故障转移另按备用链及该 Run 的模型约束处理，详见 [M6](m6-advanced.md#35-多模型故障转移t6)。
 

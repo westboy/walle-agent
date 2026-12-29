@@ -34,7 +34,7 @@ type UsageObservation struct {
 	Purpose          string
 	FinishContext    context.Context
 	ExpectedModelRef string
-	ExpectedEndpoint string // Authorized provider ID and configured base URL, held only in memory.
+	ExpectedEndpoint string // Authorized provider route identity, held only in memory.
 	Compression      func() string
 	Committed        func(*storage.UsageAttempt)
 	PersistenceError func(error)
@@ -76,6 +76,8 @@ func WithLogicalModelRequest(ctx context.Context) context.Context {
 type usageTransport struct {
 	next                         http.RoundTripper
 	providerID, modelID, baseURL string
+	routeIdentity                string
+	protocol, billingKind        string
 	meta                         ModelMeta
 	validate                     func(context.Context, *http.Request) error
 }
@@ -112,7 +114,7 @@ func (t usageTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if logicalID == "" {
 		logicalID = uuid.NewString()
 	}
-	preparation, preflightErr := inspectModelRequest(req, t.meta)
+	preparation, preflightErr := inspectModelRequestProtocol(req, t.meta, t.protocol)
 	if config.Compression != nil && purpose == "work" {
 		preparation.context.Compression = config.Compression()
 	}
@@ -120,12 +122,13 @@ func (t usageTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	row, err := config.Store.BeginAttempt(req.Context(), storage.BeginUsageAttemptInput{
 		ID: requestID, LogicalRequestID: logicalID, RunID: config.RunID, ProviderID: t.providerID,
 		Model: t.modelID, EndpointID: requestEndpointID(req), Purpose: purpose, StartedAt: start, Context: preparation.context,
+		BillingKind: t.billingKind,
 	})
 	if err != nil {
 		return nil, config.persistenceFailure(err)
 	}
 	config.announce(row)
-	receipt := &usageReceipt{config: config, id: requestID, stream: preparation.stream,
+	receipt := &usageReceipt{config: config, id: requestID, stream: preparation.stream, protocol: t.protocol,
 		reasoningModel: containsString(t.meta.Capabilities, "reasoning") || len(t.meta.ReasoningEfforts) > 0}
 	check := func() error {
 		if err := req.Context().Err(); err != nil {
@@ -134,13 +137,17 @@ func (t usageTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		if preflightErr != nil {
 			return preflightErr
 		}
+		expectedRoute := t.routeIdentity
+		if expectedRoute == "" {
+			expectedRoute = t.providerID + "|" + t.baseURL
+		}
 		if preparation.model != t.modelID || !allowedUsageRoute(req, t.baseURL) ||
 			(usage.modelRef != "" && usage.modelRef != t.providerID+"::"+t.modelID) {
 			return ErrUsageRoute
 		}
 		// 固定模型的摘要和验收沿用原授权，不因辅助调用的 purpose 而放宽。
 		if (config.ExpectedModelRef != "" && config.ExpectedModelRef != t.providerID+"::"+t.modelID) ||
-			(config.ExpectedEndpoint != "" && config.ExpectedEndpoint != t.providerID+"|"+t.baseURL) {
+			(config.ExpectedEndpoint != "" && config.ExpectedEndpoint != expectedRoute) {
 			return ErrUsageRoute
 		}
 		if t.validate != nil {

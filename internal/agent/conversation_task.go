@@ -416,6 +416,8 @@ func providerFailureCode(code provider.ErrorCode) storage.RunFailureCode {
 		return storage.RunFailureInvalidRequest
 	case provider.ErrorModelNotFound:
 		return storage.RunFailureModelNotFound
+	case provider.ErrorIncomplete:
+		return storage.RunFailureProviderIncomplete
 	case provider.ErrorTLS:
 		return storage.RunFailureProviderTLS
 	case provider.ErrorRouteChanged:

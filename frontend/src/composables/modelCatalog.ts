@@ -83,12 +83,15 @@ export function saveModels(rows: ModelDraft[]): ModelMeta[] {
 }
 
 export function accountModels(providers: ProviderDTO[]) {
-  return providers.filter(p => p.enabled).flatMap(p => (p.models ?? []).map(m => ({
-    ref: p.id + '::' + m.id, label: p.name + ' · ' + (m.name || m.id), providerId: p.id, providerName: p.name,
-    id: m.id, modelName: m.name || m.id, type: m.type ?? '', contextWindow: m.contextWindow,
-    imageSupport: p.imageSupport?.[m.id] ?? 'unknown',
-    reasoningEfforts: m.reasoningEfforts ?? [], reasoningEffort: m.reasoningEffort ?? '',
-  })))
+  return providers.filter(p => p.enabled).flatMap(p => {
+    const providerName = p.authKind === 'openai-codex-oauth' && p.accountLabel ? `ChatGPT · ${p.accountLabel}` : p.name
+    return (p.models ?? []).map(m => ({
+      ref: p.id + '::' + m.id, label: providerName + ' · ' + (m.name || m.id), providerId: p.id, providerName,
+      id: m.id, modelName: m.name || m.id, type: m.type ?? '', contextWindow: m.contextWindow,
+      imageSupport: p.imageSupport?.[m.id] ?? 'unknown',
+      reasoningEfforts: m.reasoningEfforts ?? [], reasoningEffort: m.reasoningEffort ?? '',
+    }))
+  })
 }
 export type AccountModel = ReturnType<typeof accountModels>[number]
 

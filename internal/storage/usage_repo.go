@@ -25,6 +25,7 @@ type UsageRecord struct {
 	Currency     string
 	CostKnown    bool
 	Legacy       bool
+	BillingKind  string
 }
 
 // ModelUsage 按模型聚合的用量行。
@@ -98,7 +99,7 @@ func (r *UsageRepo) SumByRunIDs(ctx context.Context, runIDs []string) (input, ou
 	if len(runIDs) == 0 {
 		return 0, 0, nil
 	}
-	query := `SELECT COALESCE(SUM(input_tokens),0), COALESCE(SUM(output_tokens),0) FROM metered_usage_ledger WHERE run_id IN (`
+	query := `SELECT COALESCE(SUM(input_tokens),0),COALESCE(SUM(output_tokens),0) FROM metered_usage_ledger WHERE run_id IN (`
 	args := make([]any, 0, len(runIDs))
 	for i, id := range runIDs {
 		if i > 0 {
@@ -115,7 +116,7 @@ func (r *UsageRepo) SumByRunIDs(ctx context.Context, runIDs []string) (input, ou
 }
 
 // SumCostByRunIDs 累计一组 Run 的成本估算（Goal 成本预算备用，M5 不接入预算控制）。
-func (r *UsageRepo) SumCostByRunIDs(ctx context.Context, runIDs []string) (float64, error) {
+func (r *UsageRepo) SumCostByRunIDs(ctx context.Context, runIDs []string) (cost float64, err error) {
 	if len(runIDs) == 0 {
 		return 0, nil
 	}
@@ -129,7 +130,6 @@ func (r *UsageRepo) SumCostByRunIDs(ctx context.Context, runIDs []string) (float
 		args = append(args, id)
 	}
 	query += ")"
-	var cost float64
 	var currencies int
 	if err := r.db.QueryRowContext(ctx, query, args...).Scan(&cost, &currencies); err != nil {
 		return 0, err
@@ -143,7 +143,7 @@ func (r *UsageRepo) SumCostByRunIDs(ctx context.Context, runIDs []string) (float
 // SumRange 汇总 [from, to]（零值端表示不设界）内的 token 与成本总量。
 func (r *UsageRepo) SumRange(ctx context.Context, from, to time.Time) (input, output int, cost float64, err error) {
 	cond, args := usageRangeCond(from, to)
-	row := r.db.QueryRowContext(ctx, `SELECT COALESCE(SUM(input_tokens),0), COALESCE(SUM(output_tokens),0),
+	row := r.db.QueryRowContext(ctx, `SELECT COALESCE(SUM(input_tokens),0),COALESCE(SUM(output_tokens),0),
 		`+comparableUsageCostSQL+` FROM metered_usage_ledger WHERE 1=1`+cond, args...)
 	if err := row.Scan(&input, &output, &cost); err != nil {
 		return 0, 0, 0, fmt.Errorf("sum usage range: %w", err)
@@ -154,12 +154,12 @@ func (r *UsageRepo) SumRange(ctx context.Context, from, to time.Time) (input, ou
 // AggregateByModel 按模型聚合区间用量，按 token 总量降序（条形图排序用）。
 func (r *UsageRepo) AggregateByModel(ctx context.Context, from, to time.Time) ([]ModelUsage, error) {
 	cond, args := usageRangeCond(from, to)
-	rows, err := r.db.QueryContext(ctx, `SELECT provider_id, model, COALESCE(SUM(input_tokens),0), COALESCE(SUM(output_tokens),0),
+	rows, err := r.db.QueryContext(ctx, `SELECT provider_id,model,COALESCE(SUM(input_tokens),0),COALESCE(SUM(output_tokens),0),
 		`+comparableUsageCostSQL+` FROM metered_usage_ledger WHERE 1=1`+cond+`
-		GROUP BY provider_id, model
-		ORDER BY SUM(input_tokens) + SUM(output_tokens) DESC, provider_id, model`, args...)
+		GROUP BY provider_id,model
+		ORDER BY SUM(input_tokens)+SUM(output_tokens) DESC,provider_id,model`, args...)
 	if err != nil {
-		return nil, fmt.Errorf("aggregate usage by model: %w", err)
+		return nil, err
 	}
 	defer rows.Close()
 	var out []ModelUsage
@@ -176,11 +176,11 @@ func (r *UsageRepo) AggregateByModel(ctx context.Context, from, to time.Time) ([
 // AggregateByDay 按日聚合区间用量（UTC 日界），按日期升序。
 func (r *UsageRepo) AggregateByDay(ctx context.Context, from, to time.Time) ([]DayUsage, error) {
 	cond, args := usageRangeCond(from, to)
-	rows, err := r.db.QueryContext(ctx, `SELECT substr(created_at,1,10), COALESCE(SUM(input_tokens),0), COALESCE(SUM(output_tokens),0),
+	rows, err := r.db.QueryContext(ctx, `SELECT substr(created_at,1,10),COALESCE(SUM(input_tokens),0),COALESCE(SUM(output_tokens),0),
 		`+comparableUsageCostSQL+` FROM metered_usage_ledger WHERE 1=1`+cond+`
 		GROUP BY substr(created_at,1,10) ORDER BY substr(created_at,1,10) ASC`, args...)
 	if err != nil {
-		return nil, fmt.Errorf("aggregate usage by day: %w", err)
+		return nil, err
 	}
 	defer rows.Close()
 	var out []DayUsage
@@ -206,7 +206,7 @@ const (
 func (r *UsageRepo) AggregateByConversation(ctx context.Context, limit int) ([]ConversationUsage, error) {
 	groups, err := r.ConversationUsageGroups(ctx, time.Time{}, time.Time{}, limit)
 	if err != nil {
-		return nil, fmt.Errorf("aggregate usage by conversation: %w", err)
+		return nil, err
 	}
 	out := make([]ConversationUsage, 0, len(groups))
 	for _, group := range groups {
@@ -234,7 +234,7 @@ func (r *UsageRepo) Recent(ctx context.Context, limit int) ([]UsageRecord, error
 		limit = 500
 	}
 	rows, err := r.db.QueryContext(ctx, `SELECT id,run_id,provider_id,model,COALESCE(input_tokens,0),COALESCE(output_tokens,0),
-		COALESCE(cost_estimate,0),created_at,state,currency,cost_estimate IS NOT NULL,legacy
+		COALESCE(cost_estimate,0),created_at,state,currency,cost_estimate IS NOT NULL,legacy,billing_kind
 		FROM metered_usage_ledger ORDER BY created_at DESC,id DESC LIMIT ?`, limit)
 	if err != nil {
 		return nil, fmt.Errorf("query recent usage: %w", err)
@@ -244,7 +244,7 @@ func (r *UsageRepo) Recent(ctx context.Context, limit int) ([]UsageRecord, error
 	for rows.Next() {
 		var u UsageRecord
 		if err := rows.Scan(&u.ID, &u.RunID, &u.ProviderID, &u.Model, &u.InputTokens, &u.OutputTokens,
-			&u.CostEstimate, &u.CreatedAt, &u.State, &u.Currency, &u.CostKnown, &u.Legacy); err != nil {
+			&u.CostEstimate, &u.CreatedAt, &u.State, &u.Currency, &u.CostKnown, &u.Legacy, &u.BillingKind); err != nil {
 			return nil, err
 		}
 		out = append(out, u)

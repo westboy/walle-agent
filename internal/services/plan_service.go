@@ -15,6 +15,7 @@ import (
 	"walle-agent/internal/events"
 	"walle-agent/internal/lifecycle"
 	"walle-agent/internal/plan"
+	providerpkg "walle-agent/internal/provider"
 	"walle-agent/internal/storage"
 	"walle-agent/internal/tools"
 	"walle-agent/internal/workspace"
@@ -922,7 +923,7 @@ func (s *PlanService) configSnapshot(ctx context.Context, conversation *storage.
 		if err != nil {
 			return nil, err
 		}
-		endpointID = provider.ID + "|" + provider.BaseURL
+		endpointID = providerpkg.ProviderRouteIdentity(provider)
 	}
 	permissionMode := preset.PermissionMode
 	if approvalMode != "" {

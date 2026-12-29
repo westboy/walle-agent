@@ -18,15 +18,24 @@ import (
 type (
 	// ProviderDTO 返回给前端；apiKey 永不出现，只有 hasKey 标记。
 	ProviderDTO struct {
-		ImageSupport map[string]string    `json:"imageSupport,omitempty"`
-		ID           string               `json:"id"`
-		Type         string               `json:"type"`
-		Name         string               `json:"name"`
-		BaseURL      string               `json:"baseUrl"`
-		Models       []provider.ModelMeta `json:"models"`
-		Enabled      bool                 `json:"enabled"`
-		HasKey       bool                 `json:"hasKey"`
-		IsLocal      bool                 `json:"isLocal"`
+		ImageSupport    map[string]string    `json:"imageSupport,omitempty"`
+		ID              string               `json:"id"`
+		Type            string               `json:"type"`
+		Name            string               `json:"name"`
+		BaseURL         string               `json:"baseUrl"`
+		Models          []provider.ModelMeta `json:"models"`
+		Enabled         bool                 `json:"enabled"`
+		HasKey          bool                 `json:"hasKey"`
+		HasCredential   bool                 `json:"hasCredential,omitempty"`
+		AuthKind        string               `json:"authKind,omitempty"`
+		AccountID       string               `json:"accountId,omitempty"`
+		AccountLabel    string               `json:"accountLabel,omitempty"`
+		AuthStatus      string               `json:"authStatus,omitempty"`
+		AuthExpiresAt   string               `json:"authExpiresAt,omitempty"`
+		BillingKind     string               `json:"billingKind,omitempty"`
+		ProtocolVersion string               `json:"protocolVersion,omitempty"`
+		PlanType        string               `json:"planType,omitempty"`
+		IsLocal         bool                 `json:"isLocal"`
 	}
 
 	// ProviderInput 保存 Provider 的入参；ApiKey 为空表示不修改。
@@ -93,6 +102,7 @@ type ConfigService struct {
 	lifecycle                  *lifecycle.Manager
 	setProviderKey             func(string, string) error
 	deleteProviderKey          func(string) error
+	revokeOAuth                func(context.Context, string) error
 	attachmentStore            storage.AttachmentStore
 	hostProbe                  *hostprobe.Probe
 	OnAttachmentStorageChanged func(storage.AttachmentStorageConfig) error
@@ -120,15 +130,46 @@ func (s *ConfigService) ConfigureHostCapabilities(probe *hostprobe.Probe) {
 	s.hostProbe = probe
 }
 
+// ConfigureProviderAuth 注入 OAuth 撤销入口，供删除账户时先清理官方授权与本地凭据。
+//
+//wails:ignore
+func (s *ConfigService) ConfigureProviderAuth(revoke func(context.Context, string) error) {
+	s.revokeOAuth = revoke
+}
+
 // toProviderDTO 转换存储形态为 DTO；API Key 只以 hasKey 布尔透出，绝不下发明文。
 func toProviderDTO(p *storage.Provider) (*ProviderDTO, error) {
 	var models []provider.ModelMeta
 	if err := json.Unmarshal([]byte(p.ModelsJSON), &models); err != nil {
 		return nil, err
 	}
-	hasKey, err := secret.GetProviderKey(p.ID)
-	if err != nil {
-		return nil, err
+	authKind := p.AuthKind
+	if authKind == "" {
+		authKind = provider.AuthKindAPIKey
+	}
+	hasKey := false
+	hasCredential := false
+	if authKind == provider.AuthKindCodexOAuth {
+		hasCredential = provider.HasOAuthCredential(p.ID)
+	} else {
+		key, err := secret.GetProviderKey(p.ID)
+		if err != nil {
+			return nil, err
+		}
+		hasKey = key != ""
+		hasCredential = hasKey
+	}
+	metadata := provider.CodexAccountMetadata{}
+	if p.AuthMetadataJSON != "" {
+		_ = json.Unmarshal([]byte(p.AuthMetadataJSON), &metadata)
+	}
+	authExpiresAt := ""
+	if p.CredentialExpiresAt != nil {
+		authExpiresAt = p.CredentialExpiresAt.UTC().Format(time.RFC3339)
+	}
+	billingKind := "api"
+	if authKind == provider.AuthKindCodexOAuth || p.Type == provider.ProtocolOpenAICodex {
+		billingKind = "subscription"
 	}
 	support := make(map[string]string, len(models))
 	for _, m := range models {
@@ -138,8 +179,10 @@ func toProviderDTO(p *storage.Provider) (*ProviderDTO, error) {
 		ImageSupport: support,
 		ID:           p.ID, Type: p.Type, Name: p.Name, BaseURL: p.BaseURL,
 		Models: models, Enabled: p.Enabled,
-		HasKey:  hasKey != "",
-		IsLocal: p.BaseURL == "http://localhost:11434/v1",
+		HasKey: hasKey, HasCredential: hasCredential, AuthKind: authKind,
+		AccountID: p.AccountID, AccountLabel: p.AccountLabel, AuthStatus: p.AuthStatus,
+		AuthExpiresAt: authExpiresAt, BillingKind: billingKind, ProtocolVersion: metadata.ProtocolClientVersion,
+		PlanType: metadata.PlanType, IsLocal: p.BaseURL == "http://localhost:11434/v1",
 	}, nil
 }
 
@@ -203,6 +246,9 @@ func (s *ConfigService) SaveProvider(in ProviderInput) (*ProviderDTO, error) {
 			return nil, err
 		}
 	}
+	if in.Type == provider.ProtocolOpenAICodex || previous != nil && (previous.Type == provider.ProtocolOpenAICodex || previous.AuthKind == provider.AuthKindCodexOAuth) {
+		return nil, errors.New("Codex 账户请通过登录入口管理，不能修改端点、模型目录或密钥")
+	}
 	if p.ID == "" {
 		if err := s.repo.Create(ctx, p); err != nil {
 			return nil, err
@@ -240,6 +286,16 @@ func (s *ConfigService) DeleteProvider(id string) error {
 	previous, err := s.repo.Get(ctx, id)
 	if err != nil {
 		return err
+	}
+	if previous.AuthKind == provider.AuthKindCodexOAuth && s.revokeOAuth != nil {
+		if err := s.revokeOAuth(ctx, id); err != nil {
+			return fmt.Errorf("撤销 Codex 登录失败: %w", err)
+		}
+		// 删除后若需要回滚记录，只能恢复已撤销状态，不能用撤销前的 ready 快照复活账户。
+		previous, err = s.repo.Get(ctx, id)
+		if err != nil {
+			return err
+		}
 	}
 	if err := s.repo.Delete(ctx, id); err != nil {
 		return err

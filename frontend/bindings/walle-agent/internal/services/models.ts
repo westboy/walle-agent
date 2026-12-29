@@ -311,6 +311,38 @@ export class ChunkDTO {
 }
 
 /**
+ * CodexLoginDTO 是前端轮询登录 attempt 的安全视图，不包含 token、state 或 PKCE verifier。
+ */
+export class CodexLoginDTO {
+    "attemptId": string;
+    "authUrl"?: string;
+    "status": string;
+    "expiresAt"?: string;
+    "errorCode"?: string;
+    "message"?: string;
+
+    /** Creates a new CodexLoginDTO instance. */
+    constructor($$source: Partial<CodexLoginDTO> = {}) {
+        if (!("attemptId" in $$source)) {
+            this["attemptId"] = "";
+        }
+        if (!("status" in $$source)) {
+            this["status"] = "";
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new CodexLoginDTO instance from a string or object.
+     */
+    static createFrom($$source: any = {}): CodexLoginDTO {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new CodexLoginDTO($$parsedSource as Partial<CodexLoginDTO>);
+    }
+}
+
+/**
  * CompanionDesktopObservationDTO 只暴露前台观察的授权与运行状态，不包含窗口标题、进程名、截图或任何桌面内容。
  */
 export class CompanionDesktopObservationDTO {
@@ -1148,6 +1180,7 @@ export class ConversationUsageDTO {
     "costs": UsageCurrencyTotalDTO[];
     "knownInputTokens"?: number | null;
     "knownOutputTokens"?: number | null;
+    "subscriptionRequests": number;
 
     /** Creates a new ConversationUsageDTO instance. */
     constructor($$source: Partial<ConversationUsageDTO> = {}) {
@@ -1168,6 +1201,9 @@ export class ConversationUsageDTO {
         }
         if (!("costs" in $$source)) {
             this["costs"] = [];
+        }
+        if (!("subscriptionRequests" in $$source)) {
+            this["subscriptionRequests"] = 0;
         }
 
         Object.assign(this, $$source);
@@ -1197,6 +1233,7 @@ export class DayUsageDTO {
     "costs": UsageCurrencyTotalDTO[];
     "knownInputTokens"?: number | null;
     "knownOutputTokens"?: number | null;
+    "subscriptionRequests": number;
 
     /** Creates a new DayUsageDTO instance. */
     constructor($$source: Partial<DayUsageDTO> = {}) {
@@ -1214,6 +1251,9 @@ export class DayUsageDTO {
         }
         if (!("costs" in $$source)) {
             this["costs"] = [];
+        }
+        if (!("subscriptionRequests" in $$source)) {
+            this["subscriptionRequests"] = 0;
         }
 
         Object.assign(this, $$source);
@@ -3201,6 +3241,7 @@ export class ModelUsageDTO {
     "costs": UsageCurrencyTotalDTO[];
     "knownInputTokens"?: number | null;
     "knownOutputTokens"?: number | null;
+    "subscriptionRequests": number;
 
     /** Creates a new ModelUsageDTO instance. */
     constructor($$source: Partial<ModelUsageDTO> = {}) {
@@ -3221,6 +3262,9 @@ export class ModelUsageDTO {
         }
         if (!("costs" in $$source)) {
             this["costs"] = [];
+        }
+        if (!("subscriptionRequests" in $$source)) {
+            this["subscriptionRequests"] = 0;
         }
 
         Object.assign(this, $$source);
@@ -4008,6 +4052,15 @@ export class ProviderDTO {
     "models": provider$0.ModelMeta[];
     "enabled": boolean;
     "hasKey": boolean;
+    "hasCredential"?: boolean;
+    "authKind"?: string;
+    "accountId"?: string;
+    "accountLabel"?: string;
+    "authStatus"?: string;
+    "authExpiresAt"?: string;
+    "billingKind"?: string;
+    "protocolVersion"?: string;
+    "planType"?: string;
     "isLocal": boolean;
 
     /** Creates a new ProviderDTO instance. */
@@ -5372,6 +5425,7 @@ export class UsageRecordDTO {
     "currency": string;
     "costKnown": boolean;
     "legacy": boolean;
+    "billingKind": string;
 
     /** Creates a new UsageRecordDTO instance. */
     constructor($$source: Partial<UsageRecordDTO> = {}) {
@@ -5410,6 +5464,9 @@ export class UsageRecordDTO {
         }
         if (!("legacy" in $$source)) {
             this["legacy"] = false;
+        }
+        if (!("billingKind" in $$source)) {
+            this["billingKind"] = "";
         }
 
         Object.assign(this, $$source);
@@ -5488,6 +5545,7 @@ export class UsageSummaryDTO {
     "incompleteRequests": number;
     "legacyRecords": number;
     "unpricedRequests": number;
+    "subscriptionRequests": number;
     "legacyCostUnknownCurrency": number;
     "legacyCostUnknownCurrencyRecords": number;
 
@@ -5537,6 +5595,9 @@ export class UsageSummaryDTO {
         }
         if (!("unpricedRequests" in $$source)) {
             this["unpricedRequests"] = 0;
+        }
+        if (!("subscriptionRequests" in $$source)) {
+            this["subscriptionRequests"] = 0;
         }
         if (!("legacyCostUnknownCurrency" in $$source)) {
             this["legacyCostUnknownCurrency"] = 0;
