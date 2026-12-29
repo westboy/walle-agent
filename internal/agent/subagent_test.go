@@ -217,10 +217,18 @@ func TestSubagentDisplayDegradationDoesNotFailParentTask(t *testing.T) {
 				t.Fatalf("child progress was not finalized: progress=%+v err=%v", progress, err)
 			}
 			if tc.name == "thinking" {
+				foundFallback := false
 				for _, part := range progress.Parts {
-					if part.Thinking != "" {
-						t.Fatalf("thinking display failure was not exercised: %+v", part)
+					if !part.IsThinking {
+						continue
 					}
+					foundFallback = true
+					if part.Thinking != "子任务思考" || part.Sealed {
+						t.Fatalf("thinking fallback was not preserved: %+v", part)
+					}
+				}
+				if !foundFallback {
+					t.Fatalf("thinking display failure was not exercised: %+v", progress.Parts)
 				}
 			}
 			if tc.name == "call" {

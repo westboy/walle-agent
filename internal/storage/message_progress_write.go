@@ -47,7 +47,7 @@ func insertProgressPosition(ctx context.Context, tx *sql.Tx, messageID, partID, 
 }
 
 func sealProgressText(ctx context.Context, tx *sql.Tx, current *progressPosition, revision int64) error {
-	if current == nil || current.Kind != ProgressPartText || current.Sealed {
+	if current == nil || current.Kind != ProgressPartText || current.IsThinking || current.Sealed {
 		return nil
 	}
 	_, err := tx.ExecContext(ctx, `UPDATE message_progress_parts SET sealed = 1, revision = ? WHERE id = ?`, revision, current.ID)
@@ -262,11 +262,23 @@ func (r *MessageRepo) AppendProgressThinking(ctx context.Context, owner Progress
 	replayed := false
 	switch {
 	case input.Offset < int64(len(existing)):
-		if input.Seal && end != int64(len(existing)) {
-			return nil, &ProgressConflictError{Kind: ProgressConflictSealedUpdate, Stage: "thinking.replay", PartID: safeProgressID(input.PartID), ExpectedLength: int64(len(existing)), ActualLength: end}
+		existingLen := int64(len(existing))
+		overlapEnd := min(end, existingLen)
+		overlapLen := overlapEnd - input.Offset
+		if overlapLen < 0 || existing[input.Offset:overlapEnd] != input.Text[:overlapLen] {
+			return nil, &ProgressConflictError{Kind: ProgressConflictContentMismatch, Stage: "thinking.replay", PartID: safeProgressID(input.PartID), ExpectedLength: overlapEnd, ActualLength: existingLen}
 		}
-		if end > int64(len(existing)) || existing[input.Offset:end] != input.Text {
-			return nil, &ProgressConflictError{Kind: ProgressConflictContentMismatch, Stage: "thinking.replay", PartID: safeProgressID(input.PartID), ExpectedLength: end, ActualLength: int64(len(existing))}
+		if end > existingLen {
+			if p.Sealed {
+				return nil, &ProgressConflictError{Kind: ProgressConflictSealedUpdate, Stage: "thinking.replay", PartID: safeProgressID(input.PartID), ExpectedLength: existingLen, ActualLength: end}
+			}
+			if err := insertProgressMessagePart(ctx, tx, owner.MessageID, input.PartID, PartThinking, input.Text[overlapLen:]); err != nil {
+				return nil, err
+			}
+			changed = true
+		}
+		if input.Seal && end < existingLen {
+			return nil, &ProgressConflictError{Kind: ProgressConflictSealedUpdate, Stage: "thinking.replay", PartID: safeProgressID(input.PartID), ExpectedLength: existingLen, ActualLength: end}
 		}
 		replayed = true
 	case input.Offset > int64(len(existing)):
@@ -294,6 +306,7 @@ func (r *MessageRepo) AppendProgressThinking(ctx context.Context, owner Progress
 			return nil, err
 		}
 		progress.Revision = revision
+		p.Revision = revision
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
@@ -301,6 +314,79 @@ func (r *MessageRepo) AppendProgressThinking(ctx context.Context, owner Progress
 	commit := positionProgressCommit(p, progress.Revision)
 	commit.Replayed = replayed && !changed
 	return commit, nil
+}
+
+// AppendThinkingFallback 保存有序思考失败时的完整展示兜底；part 保持未 seal，不伪造写入成功。
+func (r *MessageRepo) AppendThinkingFallback(ctx context.Context, owner ProgressOwner, partID, text string) (*ProgressCommit, error) {
+	if !isProgressToken(partID, 160) || !utf8.ValidString(text) || text == "" {
+		return nil, &ProgressConflictError{Kind: ProgressConflictInvalidInput, Stage: "thinking_fallback.validate", PartID: safeProgressID(partID)}
+	}
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	progress, err := getWritableProgress(ctx, tx, owner)
+	if err != nil {
+		return nil, err
+	}
+	revision := progress.Revision + 1
+	p, err := readProgressPosition(ctx, tx, owner.MessageID, partID)
+	if errors.Is(err, ErrNotFound) {
+		last, lastErr := lastProgressPosition(ctx, tx, owner.MessageID)
+		if lastErr != nil {
+			return nil, lastErr
+		}
+		ordinal := int64(1)
+		if last != nil {
+			if err := sealProgressText(ctx, tx, last, revision); err != nil {
+				return nil, err
+			}
+			ordinal = last.Ordinal + 1
+		}
+		if err := insertProgressPosition(ctx, tx, owner.MessageID, partID, ProgressPartText, ordinal, revision, false, false, true); err != nil {
+			return nil, err
+		}
+		p = &progressPosition{ProgressPart: ProgressPart{ID: partID, Kind: ProgressPartText, Ordinal: ordinal, Revision: revision, IsThinking: true}}
+	} else if err != nil {
+		return nil, err
+	}
+	if !p.IsThinking {
+		return nil, &ProgressConflictError{Kind: ProgressConflictIdentityMismatch, Stage: "thinking_fallback.identity", PartID: safeProgressID(partID)}
+	}
+	if p.Sealed {
+		return nil, &ProgressConflictError{Kind: ProgressConflictSealedUpdate, Stage: "thinking_fallback.sealed", PartID: safeProgressID(partID)}
+	}
+	var existing string
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(GROUP_CONCAT(content,''),'') FROM (
+		SELECT content FROM message_parts WHERE progress_part_id=? AND type=? ORDER BY seq,id)`, partID, PartThinkingFallback).Scan(&existing); err != nil {
+		return nil, err
+	}
+	if existing != "" {
+		if existing != text {
+			return nil, &ProgressConflictError{Kind: ProgressConflictContentMismatch, Stage: "thinking_fallback.replay", PartID: safeProgressID(partID), ExpectedLength: int64(len(existing)), ActualLength: int64(len(text))}
+		}
+		if err := tx.Commit(); err != nil {
+			return nil, err
+		}
+		commit := positionProgressCommit(p, progress.Revision)
+		commit.Replayed = true
+		return commit, nil
+	}
+	if err := insertProgressMessagePart(ctx, tx, owner.MessageID, partID, PartThinkingFallback, text); err != nil {
+		return nil, err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE message_progress_parts SET revision=? WHERE id=?`, revision, partID); err != nil {
+		return nil, err
+	}
+	p.Revision = revision
+	if err := commitProgressRevision(ctx, tx, owner.MessageID, progress.Revision, false); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return positionProgressCommit(p, revision), nil
 }
 
 // LinkProgressThinking attaches one model turn's reasoning to its ordered text position.

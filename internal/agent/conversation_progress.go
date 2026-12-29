@@ -41,11 +41,14 @@ type progressText struct {
 }
 
 type progressThinking struct {
-	id        string
-	displayed strings.Builder
-	offset    int64
-	sealed    bool
-	degraded  bool
+	id                  string
+	displayed           strings.Builder
+	full                strings.Builder
+	offset              int64
+	sealed              bool
+	degraded            bool
+	boundaryReplayTried bool
+	fallbackTried       bool
 }
 
 type requestedProgressCall struct {
@@ -154,9 +157,7 @@ func (p *conversationProgress) ensureThinkingTurnLocked(modelID string) (*progre
 		return turn, nil
 	}
 	if p.activeThinking != nil && !p.activeThinking.sealed {
-		if err := p.flushThinkingLocked(p.activeThinking, true); err != nil {
-			return nil, err
-		}
+		_ = p.completeThinkingTurnLocked(p.activeThinking, p.activeThinking.full.String())
 	}
 	turn := &progressThinking{id: uuid.NewString()}
 	p.thinkings[modelID] = turn
@@ -212,10 +213,11 @@ func (p *conversationProgress) thinking(modelID, text string) error {
 		return nil
 	}
 	turn.displayed.WriteString(text)
+	turn.full.WriteString(text)
 	if turn.degraded {
 		return nil
 	}
-	if int64(turn.displayed.Len())-turn.offset >= progressFlushBytes {
+	if int64(turn.full.Len())-turn.offset >= progressFlushBytes {
 		return p.flushThinkingLocked(turn, false)
 	}
 	p.scheduleThinkingLocked()
@@ -229,16 +231,10 @@ func (p *conversationProgress) recordDisplayFailureLockedRetNil(err error) error
 
 func (p *conversationProgress) flushThinkingLocked(turn *progressThinking, seal bool) error {
 	p.stopThinkingTimerLocked()
-	if turn.sealed {
+	if turn.sealed || turn.degraded {
 		return nil
 	}
-	if turn.degraded {
-		if seal {
-			turn.sealed = true
-		}
-		return nil
-	}
-	text := turn.displayed.String()
+	text := turn.full.String()
 	if int64(len(text)) == turn.offset && !seal {
 		return nil
 	}
@@ -248,9 +244,6 @@ func (p *conversationProgress) flushThinkingLocked(turn *progressThinking, seal 
 	if err != nil {
 		// 思考展示写失败（含冲突、超时、取消）一律降级：不停止本轮、不取消 modelCtx。
 		turn.degraded = true
-		if seal {
-			turn.sealed = true
-		}
 		p.recordDisplayFailureLocked(err)
 		return nil
 	}
@@ -275,13 +268,63 @@ func (p *conversationProgress) completeThinkingLocked(modelID, full string) erro
 			return err
 		}
 	}
-	if full != "" && strings.HasPrefix(full, turn.displayed.String()) {
-		turn.displayed.Reset()
-		turn.displayed.WriteString(full)
+	return p.completeThinkingTurnLocked(turn, full)
+}
+
+func (p *conversationProgress) completeThinkingTurnLocked(turn *progressThinking, full string) error {
+	if turn == nil || turn.sealed {
+		return nil
 	}
-	// Providers may normalize or omit reasoning in the final aggregated message.
-	// Keep the streamed text the user already saw instead of failing the whole run.
-	return p.flushThinkingLocked(turn, true)
+	if full != "" {
+		streamed := turn.displayed.String()
+		switch {
+		case strings.HasPrefix(full, streamed):
+			turn.displayed.Reset()
+			turn.displayed.WriteString(full)
+			turn.full.Reset()
+			turn.full.WriteString(full)
+		default:
+			// Providers may normalize or omit reasoning in the final aggregated message.
+			// Keep the streamed text the user already saw instead of failing the whole run.
+			turn.degraded = true
+			p.recordDisplayFailureLocked(errors.New("inconsistent assistant thinking output"))
+		}
+	}
+	if turn.full.Len() == 0 {
+		return nil
+	}
+	if !turn.degraded {
+		_ = p.flushThinkingLocked(turn, true)
+		if turn.sealed {
+			return nil
+		}
+	}
+	if !turn.boundaryReplayTried {
+		turn.boundaryReplayTried = true
+		text := turn.full.String()
+		commit, err := p.repo.AppendProgressThinking(p.finish, p.owner, storage.ProgressThinkingInput{
+			PartID: turn.id, Offset: 0, Text: text, Seal: true,
+		})
+		if err == nil {
+			turn.offset = int64(len(text))
+			turn.sealed = true
+			turn.degraded = false
+			p.announce(commit, "")
+			return nil
+		}
+		turn.degraded = true
+		p.recordDisplayFailureLocked(err)
+	}
+	if !turn.fallbackTried {
+		turn.fallbackTried = true
+		commit, err := p.repo.AppendThinkingFallback(p.finish, p.owner, turn.id, turn.full.String())
+		if err == nil {
+			p.announce(commit, "")
+		} else {
+			p.recordDisplayFailureLocked(err)
+		}
+	}
+	return nil
 }
 
 func (p *conversationProgress) stopTimerLocked() {
@@ -530,6 +573,11 @@ func (p *conversationProgress) terminalTail() *storage.ProgressTextInput {
 	p.closed = true
 	p.stopTimerLocked()
 	p.stopThinkingTimerLocked()
+	for _, turn := range p.thinkings {
+		if turn != nil && !turn.sealed {
+			_ = p.completeThinkingTurnLocked(turn, turn.full.String())
+		}
+	}
 	if p.final != nil {
 		return pendingProgressTail(p.final, p.final.full)
 	}

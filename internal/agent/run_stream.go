@@ -198,10 +198,13 @@ func (s *runStream) flush() error {
 	}
 	if s.thinkBuf.Len() > 0 {
 		content := s.thinkBuf.String()
-		if err := s.config.appendPart(&storage.MessagePart{Type: storage.PartThinking, Content: content}); err != nil {
-			// 思考片段属于展示内容：写失败只降级记日志，绝不中断模型输出或 Run（§5.8）。
-			if s.config.onDisplayFailure != nil {
-				s.config.onDisplayFailure(err)
+		// 有序进度是唯一常规 writer；旧调用链仍保留 raw thinking 兼容路径。
+		if s.config.progress == nil {
+			if err := s.config.appendPart(&storage.MessagePart{Type: storage.PartThinking, Content: content}); err != nil {
+				// 思考片段属于展示内容：写失败只降级记日志，绝不中断模型输出或 Run（§5.8）。
+				if s.config.onDisplayFailure != nil {
+					s.config.onDisplayFailure(err)
+				}
 			}
 		}
 		s.thinkBuf.Reset()
@@ -368,12 +371,11 @@ func (s *runStream) consumeAttempt(iter runEventIterator) (attempt runStreamAtte
 					}
 					timing.observe(chunk, time.Now())
 					if chunk.ReasoningContent != "" {
-						s.thinkBuf.WriteString(chunk.ReasoningContent)
-						if s.config.progress != nil {
-							if err := s.config.progress.thinking(s.outputID, chunk.ReasoningContent); err != nil {
-								streamErr = err
-								break
-							}
+						if s.config.progress == nil {
+							s.thinkBuf.WriteString(chunk.ReasoningContent)
+						} else if err := s.config.progress.thinking(s.outputID, chunk.ReasoningContent); err != nil {
+							streamErr = err
+							break
 						}
 						s.config.emit(events.EventThinking, map[string]any{"text": chunk.ReasoningContent})
 					}

@@ -611,6 +611,10 @@ func assertDurableProgress(t *testing.T, fixture progressTestFixture, owner stor
 	if records, err := fixture.trajectory.ListByRun(ctx, owner.RunID); err != nil || len(records) != 0 {
 		t.Fatalf("fixture unexpectedly recorded diagnostics: %v, %v", records, err)
 	}
+	var rawThinking int
+	if err := fixture.db.SQL.QueryRow(`SELECT COUNT(*) FROM message_parts WHERE message_id=? AND type='thinking' AND progress_part_id IS NULL`, owner.MessageID).Scan(&rawThinking); err != nil || rawThinking != 0 {
+		t.Fatalf("ordered thinking wrote a raw duplicate: count=%d err=%v", rawThinking, err)
+	}
 }
 
 func TestConversationProgressFlushesThinkingBeforeText(t *testing.T) {
@@ -852,8 +856,112 @@ func TestConversationProgressDegradesThinkingWithoutLosingText(t *testing.T) {
 		t.Fatal(err)
 	}
 	snapshot, err := fixture.messages.GetMessageProgress(ctx, owner.ConversationID, owner.RunID, owner.MessageID)
-	if err != nil || !snapshot.Finalized || len(snapshot.Parts) != 1 || snapshot.Parts[0].Text != message.Content || snapshot.Parts[0].Thinking != "" {
-		t.Fatalf("thinking degradation damaged text: %+v, %v", snapshot, err)
+	if err != nil || !snapshot.Finalized || len(snapshot.Parts) != 2 {
+		t.Fatalf("thinking fallback snapshot = %+v, %v", snapshot, err)
+	}
+	var text, thinking string
+	var thinkingSealed bool
+	for _, part := range snapshot.Parts {
+		if part.IsThinking {
+			thinking, thinkingSealed = part.Thinking, part.Sealed
+		} else {
+			text += part.Text
+		}
+	}
+	expectedThinking := strings.Repeat("r", progressFlushBytes)
+	if text != message.Content || thinking != expectedThinking || thinkingSealed {
+		t.Fatalf("thinking fallback lost content or falsified seal: text=%q thinking=%q sealed=%v snapshot=%+v", text, thinking, thinkingSealed, snapshot)
+	}
+}
+
+func TestConversationProgressTerminalTailPersistsThinkingFallback(t *testing.T) {
+	fixture := newProgressTestFixture(t, &progressScriptModel{})
+	ctx, stop := context.WithCancelCause(t.Context())
+	defer stop(nil)
+	prepared, err := fixture.engine.runRepo.Prepare(ctx, storage.PrepareRunInput{
+		ConversationID: fixture.conversation.ID, Content: "异常终止思考兜底", ProgressVersion: storage.ProgressVersionOrdered,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner := storage.ProgressOwner{ConversationID: fixture.conversation.ID, RunID: prepared.Run.ID, MessageID: prepared.AssistantMessage.ID}
+	progress := newConversationProgress(fixture.messages, owner, ctx, func(events.ConversationProgressChangedPayload) {}, stop)
+	if _, err := fixture.db.SQL.Exec(`CREATE TRIGGER reject_terminal_thinking BEFORE INSERT ON message_parts
+		WHEN NEW.type='thinking' BEGIN SELECT RAISE(ABORT,'injected terminal thinking failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if err := progress.thinking("model-output", "terminal reasoning"); err != nil {
+		t.Fatal(err)
+	}
+	tail := progress.terminalTail()
+	if tail != nil {
+		t.Fatalf("unexpected text tail: %+v", tail)
+	}
+	if err := fixture.engine.runRepo.Finish(ctx, storage.FinishRunInput{
+		RunID: owner.RunID, ConversationID: owner.ConversationID, AssistantMessageID: owner.MessageID,
+		MessageStatus: storage.StatusError, FailureCode: string(storage.RunFailureInternal), StopReason: storage.RunStopTemporaryFailure,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := fixture.messages.GetMessageProgress(ctx, owner.ConversationID, owner.RunID, owner.MessageID)
+	if err != nil || !snapshot.Finalized || len(snapshot.Parts) != 1 {
+		t.Fatalf("terminal thinking snapshot = %+v, %v", snapshot, err)
+	}
+	part := snapshot.Parts[0]
+	if !part.IsThinking || part.Thinking != "terminal reasoning" || part.Sealed {
+		t.Fatalf("terminal thinking fallback = %+v", part)
+	}
+	parts, err := fixture.messages.ListParts(ctx, owner.MessageID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range parts {
+		if item.Type == storage.PartThinkingFallback {
+			t.Fatalf("internal thinking fallback leaked through ListParts: %+v", item)
+		}
+	}
+}
+
+func TestConversationProgressThinkingBoundaryReplayRepairsPartialWrite(t *testing.T) {
+	fixture := newProgressTestFixture(t, &progressScriptModel{})
+	ctx, stop := context.WithCancelCause(t.Context())
+	defer stop(nil)
+	prepared, err := fixture.engine.runRepo.Prepare(ctx, storage.PrepareRunInput{
+		ConversationID: fixture.conversation.ID, Content: "思考边界重放", ProgressVersion: storage.ProgressVersionOrdered,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner := storage.ProgressOwner{ConversationID: fixture.conversation.ID, RunID: prepared.Run.ID, MessageID: prepared.AssistantMessage.ID}
+	progress := newConversationProgress(fixture.messages, owner, ctx, func(events.ConversationProgressChangedPayload) {}, stop)
+	if err := progress.thinking("model-output", "hello"); err != nil {
+		t.Fatal(err)
+	}
+	if err := progress.flushThinkingLocked(progress.thinkings["model-output"], false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fixture.db.SQL.Exec(`CREATE TRIGGER reject_thinking_suffix BEFORE INSERT ON message_parts
+		WHEN NEW.type='thinking' AND NEW.content=' world'
+		BEGIN SELECT RAISE(ABORT,'injected transient thinking suffix failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	progress.onDisplayFailure = func(error) {
+		_, _ = fixture.db.SQL.Exec(`DROP TRIGGER reject_thinking_suffix`)
+	}
+	if err := progress.thinking("model-output", " world"); err != nil {
+		t.Fatal(err)
+	}
+	if err := progress.completeThinkingLocked("model-output", "hello world"); err != nil {
+		t.Fatal(err)
+	}
+	if err := fixture.engine.runRepo.Finish(ctx, storage.FinishRunInput{
+		RunID: owner.RunID, ConversationID: owner.ConversationID, AssistantMessageID: owner.MessageID, MessageStatus: storage.StatusDone,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := fixture.messages.GetMessageProgress(ctx, owner.ConversationID, owner.RunID, owner.MessageID)
+	if err != nil || !snapshot.Finalized || len(snapshot.Parts) != 1 || snapshot.Parts[0].Thinking != "hello world" || !snapshot.Parts[0].Sealed {
+		t.Fatalf("boundary replay did not repair partial thinking: %+v, %v", snapshot, err)
 	}
 }
 

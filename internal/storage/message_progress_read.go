@@ -137,8 +137,8 @@ func loadConversationMessageParts(ctx context.Context, tx *sql.Tx, conversationI
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT p.id,p.message_id,p.seq,p.type,p.content,p.created_at
 		FROM message_parts p JOIN messages m ON p.message_id = m.id WHERE m.conversation_id = ?
-		AND `+visibleConversationMessageSQL+`
-		ORDER BY p.message_id,p.seq,p.rowid`, conversationID)
+		AND `+visibleConversationMessageSQL+` AND p.type <> ?
+		ORDER BY p.message_id,p.seq,p.rowid`, conversationID, PartThinkingFallback)
 	if err != nil {
 		return err
 	}
@@ -197,7 +197,9 @@ func loadProgressPositions(ctx context.Context, tx *sql.Tx, conversationID, mess
 		COALESCE((SELECT GROUP_CONCAT(content,'') FROM (SELECT content FROM message_parts b WHERE b.progress_part_id = p.id
 		AND b.message_id = p.message_id AND b.type = 'text' ORDER BY b.seq,b.id)),''),
 		COALESCE((SELECT GROUP_CONCAT(content,'') FROM (SELECT content FROM message_parts b WHERE b.progress_part_id = p.id
-		AND b.message_id = p.message_id AND b.type = 'thinking' ORDER BY b.seq,b.id)),'')
+		AND b.message_id = p.message_id AND b.type = 'thinking' ORDER BY b.seq,b.id)),''),
+		COALESCE((SELECT GROUP_CONCAT(content,'') FROM (SELECT content FROM message_parts b WHERE b.progress_part_id = p.id
+		AND b.message_id = p.message_id AND b.type = 'thinking_fallback' ORDER BY b.seq,b.id)),'')
 		FROM message_progress_parts p JOIN message_progress m ON m.message_id = p.message_id
 		WHERE m.conversation_id = ? AND (? = '' OR m.message_id = ?) ORDER BY p.message_id,p.ordinal`, conversationID, messageID, messageID)
 	if err != nil {
@@ -206,11 +208,14 @@ func loadProgressPositions(ctx context.Context, tx *sql.Tx, conversationID, mess
 	defer rows.Close()
 	locations := map[string]progressPartLocation{}
 	for rows.Next() {
-		var ownerID string
+		var ownerID, thinkingFallback string
 		part := ProgressPart{Calls: []ProgressCall{}}
 		if err := rows.Scan(&ownerID, &part.ID, &part.Kind, &part.Ordinal, &part.Revision, &part.CommittedLength, &part.Sealed,
-			&part.BreakBefore, &part.IsThinking, &part.Text, &part.Thinking); err != nil {
+			&part.BreakBefore, &part.IsThinking, &part.Text, &part.Thinking, &thinkingFallback); err != nil {
 			return nil, err
+		}
+		if part.IsThinking && !part.Sealed && thinkingFallback != "" {
+			part.Thinking = thinkingFallback
 		}
 		progress, exists := messages[ownerID]
 		if !exists {

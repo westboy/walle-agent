@@ -211,7 +211,7 @@ func (r *MessageRepo) listByConversation(ctx context.Context, conversationID str
 // ListParts 查询单条消息的有序片段，避免从会话最新消息误取其他 Run 的输出。
 func (r *MessageRepo) ListParts(ctx context.Context, messageID string) ([]MessagePart, error) {
 	rows, err := r.db.QueryContext(ctx, `SELECT id, message_id, seq, type, content, created_at
-		FROM message_parts WHERE message_id = ? ORDER BY seq ASC`, messageID)
+		FROM message_parts WHERE message_id = ? AND type <> ? ORDER BY seq ASC`, messageID, PartThinkingFallback)
 	if err != nil {
 		return nil, err
 	}

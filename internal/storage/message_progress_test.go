@@ -184,6 +184,77 @@ func TestMessageProgressLinksThinkingToOrderedPositions(t *testing.T) {
 	}
 }
 
+func TestMessageProgressThinkingReplayAppendsVerifiedOverlap(t *testing.T) {
+	ctx := t.Context()
+	f := newMessageProgressFixture(t)
+	if _, err := f.messages.AppendProgressThinking(ctx, f.owner, ProgressThinkingInput{PartID: "thinking-overlap", Text: "hello"}); err != nil {
+		t.Fatal(err)
+	}
+	appended, err := f.messages.AppendProgressThinking(ctx, f.owner, ProgressThinkingInput{
+		PartID: "thinking-overlap", Text: "llo world", Offset: 2, Seal: true,
+	})
+	if err != nil || appended.Replayed {
+		t.Fatalf("thinking overlap append = %+v, %v", appended, err)
+	}
+	replay, err := f.messages.AppendProgressThinking(ctx, f.owner, ProgressThinkingInput{
+		PartID: "thinking-overlap", Text: "llo world", Offset: 2, Seal: true,
+	})
+	if err != nil || !replay.Replayed || replay.Revision != appended.Revision {
+		t.Fatalf("thinking overlap replay = %+v, %v", replay, err)
+	}
+	if _, err := f.messages.AppendProgressThinking(ctx, f.owner, ProgressThinkingInput{
+		PartID: "thinking-overlap", Text: "llo wurld", Offset: 2,
+	}); !errors.Is(err, ErrProgressConflict) {
+		t.Fatalf("mismatched thinking overlap error = %v", err)
+	} else if conflict, ok := ProgressConflictInfo(err); !ok || conflict.Kind != ProgressConflictContentMismatch {
+		t.Fatalf("thinking overlap conflict = %+v", conflict)
+	}
+	snapshot := f.snapshot(t)
+	if len(snapshot.Parts) != 1 || snapshot.Parts[0].Thinking != "hello world" || !snapshot.Parts[0].Sealed {
+		t.Fatalf("thinking overlap snapshot = %+v", snapshot)
+	}
+}
+
+func TestMessageProgressThinkingFallbackIsIdempotentAndOrderedSealWins(t *testing.T) {
+	ctx := t.Context()
+	f := newMessageProgressFixture(t)
+	fallback, err := f.messages.AppendThinkingFallback(ctx, f.owner, "thinking-fallback", "fallback complete")
+	if err != nil || fallback.Replayed {
+		t.Fatalf("thinking fallback = %+v, %v", fallback, err)
+	}
+	snapshot := f.snapshot(t)
+	if len(snapshot.Parts) != 1 || !snapshot.Parts[0].IsThinking || snapshot.Parts[0].Sealed || snapshot.Parts[0].Thinking != "fallback complete" {
+		t.Fatalf("fallback snapshot = %+v", snapshot)
+	}
+	replay, err := f.messages.AppendThinkingFallback(ctx, f.owner, "thinking-fallback", "fallback complete")
+	if err != nil || !replay.Replayed || replay.Revision != fallback.Revision {
+		t.Fatalf("fallback replay = %+v, %v", replay, err)
+	}
+	if _, err := f.messages.AppendThinkingFallback(ctx, f.owner, "thinking-fallback", "different"); !errors.Is(err, ErrProgressConflict) {
+		t.Fatalf("changed fallback error = %v", err)
+	}
+	if _, err := f.messages.AppendProgressThinking(ctx, f.owner, ProgressThinkingInput{
+		PartID: "thinking-fallback", Text: "ordered complete", Seal: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	snapshot = f.snapshot(t)
+	if len(snapshot.Parts) != 1 || !snapshot.Parts[0].Sealed || snapshot.Parts[0].Thinking != "ordered complete" {
+		t.Fatalf("ordered seal did not override fallback: %+v", snapshot)
+	}
+	messages, err := f.messages.ListByConversationWithProgress(ctx, f.owner.ConversationID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, message := range messages {
+		for _, part := range message.Parts {
+			if part.Type == PartThinkingFallback {
+				t.Fatalf("internal fallback leaked into generic message parts: %+v", part)
+			}
+		}
+	}
+}
+
 func TestMessageProgressFinishAtomicallySealsTailAndClassifiesOpenCalls(t *testing.T) {
 	ctx := context.Background()
 	f := newMessageProgressFixture(t)
