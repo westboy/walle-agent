@@ -5,26 +5,27 @@
     @contextmenu.prevent="toggleMenu"
     @blur.capture="onBlur"
   >
-    <CompanionBubble
-      v-if="companion.bubble && showBubble"
-      :text="companion.bubble.text"
-      :tone="companion.bubble.tone"
-      @open="openMain"
-      @close="companion.dismissBubble"
-    />
-    <p
-      v-if="desktopIndicator"
-      class="companion-desktop-state"
-      :class="{ 'is-other-active': companion.desktop.otherAppActive }"
-      role="status"
-      aria-live="polite"
-    >
-      <span class="companion-desktop-dot" aria-hidden="true"></span>
-      {{ desktopIndicator }}
-    </p>
-    <p v-if="displayError" class="companion-error" role="alert">{{ displayError }}</p>
-
     <div class="companion-stage">
+      <div class="companion-overlay">
+        <CompanionBubble
+          v-if="companion.bubble && showBubble"
+          :text="companion.bubble.text"
+          :tone="companion.bubble.tone"
+          @open="openMain"
+          @close="companion.dismissBubble"
+        />
+        <p
+          v-if="desktopIndicator"
+          class="companion-desktop-state"
+          :class="{ 'is-other-active': companion.desktop.otherAppActive }"
+          role="status"
+          aria-live="polite"
+        >
+          <span class="companion-desktop-dot" aria-hidden="true"></span>
+          {{ desktopIndicator }}
+        </p>
+        <p v-if="displayError" class="companion-error" role="alert">{{ displayError }}</p>
+      </div>
       <button class="companion-trigger" type="button" aria-label="打开 walle 当前对话" @click="openMain">
         <CompanionCharacter :status="status" />
       </button>
@@ -74,6 +75,7 @@ const actionError = ref('')
 const status = computed(() => companion.status)
 const showBubble = computed(() => !inputOpen.value && !companion.settings.muted && !companion.settings.resting)
 const desktopIndicator = computed(() => {
+  if (inputOpen.value) return ''
   if (!companion.desktop.authorized && companion.desktop.state !== 'unavailable') return ''
   return companion.desktop.message || '前台状态观察暂不可用。'
 })
@@ -208,7 +210,24 @@ onUnmounted(() => {
   user-select: none;
   -webkit-app-region: no-drag;
 }
+.companion-overlay {
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 8px);
+  z-index: 4;
+  display: flex;
+  flex-direction: column-reverse;
+  align-items: center;
+  gap: 6px;
+  width: max-content;
+  max-width: min(280px, calc(100vw - 24px));
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+.companion-overlay :deep(.companion-bubble) { pointer-events: auto; }
 .companion-stage {
+  position: relative;
+  z-index: 1;
   width: min(160px, 66.666%);
   display: grid;
   place-items: center;
@@ -274,8 +293,9 @@ onUnmounted(() => {
   align-items: center;
   justify-content: center;
   gap: 5px;
+  width: 100%;
   max-width: 100%;
-  margin: -2px 0 0;
+  margin: 0;
   color: var(--w-color-text-3);
   font-size: 10px;
   line-height: 1.4;
