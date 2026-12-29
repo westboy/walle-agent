@@ -2,13 +2,13 @@
   <section class="settings-section">
     <header class="settings-section-head">
       <h2 class="settings-section-title">桌面伙伴</h2>
-      <p class="settings-section-desc">让“小瓦”以透明悬浮窗留在桌面，单击即可回到当前对话。默认关闭。</p>
+      <p class="settings-section-desc">透明悬浮的桌面伙伴，默认关闭。</p>
     </header>
     <div class="settings-section-body">
       <div class="list-row">
         <div class="list-row-main">
           <div class="list-row-title" id="companion-enabled-label">启用桌面伙伴</div>
-          <div class="list-row-sub">关闭后隐藏窗口；可从托盘菜单重新显示。</div>
+          <div class="list-row-sub">可从托盘菜单重新显示。</div>
         </div>
         <n-switch
           :value="companion.settings.enabled"
@@ -21,7 +21,6 @@
       <div class="list-row">
         <div class="list-row-main">
           <div class="list-row-title" id="companion-scale-label">伙伴大小</div>
-          <div class="list-row-sub">调整角色与悬浮窗尺寸，位置会自动保持在屏幕工作区内。</div>
         </div>
         <n-radio-group
           :value="companion.settings.scale"
@@ -39,7 +38,7 @@
       <div class="list-row">
         <div class="list-row-main">
           <div class="list-row-title" id="companion-muted-label">静音</div>
-          <div class="list-row-sub">只保留角色状态，不显示气泡；执行与审批不受影响。</div>
+          <div class="list-row-sub">不显示气泡。</div>
         </div>
         <n-switch
           :value="companion.settings.muted"
@@ -52,7 +51,7 @@
       <div class="list-row">
         <div class="list-row-main">
           <div class="list-row-title" id="companion-resting-label">休息模式</div>
-          <div class="list-row-sub">暂停气泡与安抚；有新任务时可在右键菜单唤醒。</div>
+          <div class="list-row-sub">暂停气泡与安抚。</div>
         </div>
         <n-switch
           :value="companion.settings.resting"
@@ -65,7 +64,7 @@
       <div class="list-row companion-quiet-row">
         <div class="list-row-main">
           <div class="list-row-title" id="companion-quiet-label">安静时段</div>
-          <div class="list-row-sub">每天在此时段暂停气泡与安抚；支持跨午夜，留空表示关闭。</div>
+          <div class="list-row-sub">留空表示关闭。</div>
         </div>
         <div class="companion-quiet-control">
           <n-input
@@ -93,7 +92,7 @@
       <div class="list-row companion-shortcut-row">
         <div class="list-row-main">
           <div class="list-row-title" id="companion-shortcut-label">全局快捷键</div>
-          <div class="list-row-sub">呼出或收起对话输入条。填写 off 可关闭；冲突时会提示，不会自动改键。</div>
+          <div class="list-row-sub">填写 off 可关闭。</div>
         </div>
         <div class="companion-shortcut-control">
           <n-input
@@ -111,8 +110,8 @@
       <div class="list-row companion-desktop-row">
         <div class="list-row-main">
           <div class="list-row-title" id="companion-desktop-label">前台状态观察</div>
-          <div class="list-row-sub">只判断是否有其他应用在前台，不读取窗口标题、内容、截图、剪贴板，也不发送键鼠操作。授权仅本次运行有效；隐藏小瓦会暂停，关闭伙伴或退出应用即撤回。</div>
-          <div class="companion-desktop-status" role="status">{{ desktopStatus }}</div>
+          <div class="list-row-sub">仅本次运行授权；不读取屏幕内容，不发送键鼠操作。</div>
+          <div v-if="desktopStatus" class="companion-desktop-status" role="status">{{ desktopStatus }}</div>
         </div>
         <n-switch
           :value="companion.desktop.authorized"
@@ -122,7 +121,6 @@
           @update:value="setDesktopObservation"
         />
       </div>
-      <p class="companion-note">支持任务状态、悬停对话、快捷键、拖拽、静音、休息、安静时段与独立授权的前台状态观察；所有审批仍在主窗口完成。</p>
     </div>
   </section>
 </template>
@@ -139,7 +137,11 @@ const loaded = ref(false)
 const shortcutDraft = ref('Ctrl+Shift+Space')
 const quietStartDraft = ref('')
 const quietEndDraft = ref('')
-const desktopStatus = computed(() => companion.desktop.message || '前台状态观察暂不可用。')
+const desktopStatus = computed(() => {
+  const state = companion.desktop.state
+  if (state !== 'unsupported' && state !== 'unavailable') return ''
+  return companion.desktop.message || '前台状态观察暂不可用。'
+})
 let stopDesktop: (() => void) | null = null
 
 async function ensureLoaded(): Promise<boolean> {
@@ -238,11 +240,6 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
-.companion-note {
-  color: var(--w-color-text-3);
-  font-size: var(--w-font-size-sm);
-  line-height: 1.6;
-}
 .companion-shortcut-control {
   display: flex;
   align-items: center;
