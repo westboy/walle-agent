@@ -2,7 +2,7 @@ import { createPinia, type Pinia } from 'pinia'
 import { createSSRApp, h } from 'vue'
 import { renderToString } from 'vue/server-renderer'
 import { describe, expect, it, vi } from 'vitest'
-import type { ConversationTaskDTO, FullAccessSessionDTO, GitContextDTO } from '@/api'
+import type { ConversationTaskDTO, FullAccessSessionDTO, GitContextDTO, PlanDTO } from '@/api'
 import { useConversationTasksStore } from '@/stores/conversationTasks'
 import { useFullAccessStore } from '@/stores/fullAccess'
 import { useGitContextStore } from '@/stores/gitContext'
@@ -32,10 +32,11 @@ vi.mock('@/stores/conversation', () => ({ useConversationStore: () => ({}) }))
 const workspace = vi.hoisted(() => ({ state: { composerDraft: '', attachments: [] as DraftAttachment[], pastedTexts: [] as { id: number; text: string }[] } }))
 vi.mock('@/stores/workspace', () => ({ useWorkspaceStore: () => workspace }))
 
-async function renderComposer(status?: string, showStatus = false, pastedTexts: { id: number; text: string }[] = [], planConfirmation?: any, task?: ConversationTaskDTO, resumeAction: 'continue' | 'supplement' = 'continue', setupPinia?: (pinia: Pinia) => void, attachments: DraftAttachment[] = [], goalStarting = false, activePresetId = 'standard') {
+async function renderComposer(status?: string, showStatus = false, pastedTexts: { id: number; text: string }[] = [], planConfirmation?: any, task?: ConversationTaskDTO, resumeAction: 'continue' | 'supplement' = 'continue', setupPinia?: (pinia: Pinia) => void, attachments: DraftAttachment[] = [], goalStarting = false, activePresetId = 'standard', planOverride?: Partial<PlanDTO>) {
   const activePlan = status ? {
     id: 'p', status, currentVersion: 1, versions: [], runs: [], generationRunId: '',
     revision: 1, createdAt: '', updatedAt: '', conversationId: 'c', projectId: '',
+    ...planOverride,
   } : null
   workspace.state.pastedTexts = pastedTexts
   workspace.state.attachments = attachments
@@ -275,6 +276,11 @@ describe('计划输入提示', () => {
     expect(above).not.toContain('确认并实施')
     expect(card).not.toContain('plan-status-card')
   })
+  it('细化中只显示阶段，不重复第二行说明', async () => {
+    const html = await renderComposer('refining')
+    expect(html).toContain('计划 v2 · 细化中')
+    expect(html).not.toContain('正在根据你的补充重新审阅计划')
+  })
   it('确认请求开始时立即显示确认中并禁用重复输入', async () => {
     const html = await renderComposer('awaiting', false, [], {
       conversationId: 'c', planId: 'p', version: 1, requestId: 1, startedAt: Date.now(),
@@ -292,6 +298,19 @@ describe('计划输入提示', () => {
     const html = await renderComposer('awaiting')
     expect(html.split('class="composer-card"')[1]).toContain('实施请从计划卡确认')
     expect(await renderComposer()).not.toContain('class="composer-status"')
+  })
+  it('首次生成失败时锁定输入并引导到计划卡重试，不自动要求补充空计划', async () => {
+    const html = await renderComposer('needs_update', false, [], undefined, undefined, 'continue', undefined, [], false, 'standard', {
+      currentVersion: 0,
+      generationRunId: 'generation-1',
+      runs: [{
+        id: 'generation-1', source: 'plan_generation', status: 'done', planVersion: 0,
+        userMessageId: 'user-1', failurePhase: 'plan.capture', failureReason: '', createdAt: '',
+      }],
+    })
+    expect(html).toContain('placeholder="计划生成失败，请在计划卡重试或取消"')
+    expect(html).not.toContain('想调整计划的哪些内容')
+    expect(html).not.toContain('补充计划 · 实施请从计划卡确认')
   })
 })
 

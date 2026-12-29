@@ -72,6 +72,7 @@ type PlanRunDTO struct {
 	Source        string     `json:"source"`
 	Status        string     `json:"status"`
 	PlanVersion   int        `json:"planVersion"`
+	UserMessageID string     `json:"userMessageId"`
 	FailurePhase  string     `json:"failurePhase"`
 	FailureReason string     `json:"failureReason"`
 	CreatedAt     time.Time  `json:"createdAt"`
@@ -833,7 +834,7 @@ func (s *PlanService) GetPlan(planID string) (*PlanDTO, error) {
 	for _, run := range runs {
 		dto.Runs = append(dto.Runs, PlanRunDTO{
 			ID: run.ID, Source: run.Source, Status: run.Status, PlanVersion: run.PlanVersion,
-			FailurePhase: run.FailurePhase, FailureReason: run.FailureReason, CreatedAt: run.CreatedAt,
+			UserMessageID: run.UserMessageID, FailurePhase: run.FailurePhase, FailureReason: run.FailureReason, CreatedAt: run.CreatedAt,
 			ClaimedAt: run.ClaimedAt, FinishedAt: run.FinishedAt,
 		})
 	}

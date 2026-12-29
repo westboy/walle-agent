@@ -7,7 +7,7 @@
           <strong role="status" aria-live="polite" aria-atomic="true">{{ status.label }}</strong>
           <span v-if="elapsed" class="plan-status-elapsed" aria-hidden="true">已用时 {{ elapsed }}</span>
         </div>
-        <p>{{ status.detail }}</p>
+        <p v-if="status.detail">{{ status.detail }}</p>
       </div>
     </div>
     <button v-if="status.canView" type="button" class="plan-status-view" @click="emit('view')">查看计划</button>
@@ -47,8 +47,8 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   gap: var(--w-space-2) var(--w-space-3);
-  width: 100%;
-  max-width: var(--w-chat-content-width);
+  width: fit-content;
+  max-width: min(100%, var(--w-chat-content-width));
   min-width: 0;
   margin: 0 auto var(--w-space-2);
   padding: var(--w-space-2) var(--w-space-3);
@@ -60,15 +60,15 @@ onBeforeUnmount(() => {
 }
 .plan-status-card.is-error { border-color: var(--w-color-danger); color: var(--w-color-danger-text); }
 .plan-status-card.is-warning { border-color: var(--w-color-warning); color: var(--w-color-warning-text); }
-.plan-status-main { display: flex; align-items: flex-start; gap: var(--w-space-2); flex: 1; min-width: 0; }
-.plan-status-main > .w-icon { flex-shrink: 0; margin-top: 2px; color: var(--w-color-primary); }
+.plan-status-main { display: flex; align-items: center; gap: var(--w-space-2); flex: 1; min-width: 0; }
+.plan-status-main > .w-icon { flex-shrink: 0; color: var(--w-color-primary); }
 .is-error .plan-status-main > .w-icon { color: var(--w-color-danger-text); }
 .is-warning .plan-status-main > .w-icon { color: var(--w-color-warning-text); }
-.plan-status-copy { min-width: 0; }
-.plan-status-heading { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--w-space-1) var(--w-space-2); }
+.plan-status-copy { display: flex; align-items: baseline; flex-wrap: wrap; gap: var(--w-space-1) var(--w-space-2); min-width: 0; }
+.plan-status-heading { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: var(--w-space-1) var(--w-space-2); }
 .plan-status-heading strong { color: var(--w-color-text); font-weight: var(--w-font-weight-medium); }
 .plan-status-elapsed { color: var(--w-color-text-3); font-size: var(--w-font-size-xs); font-variant-numeric: tabular-nums; }
-.plan-status-copy p { margin: 2px 0 0; overflow-wrap: anywhere; }
+.plan-status-copy p { margin: 0; overflow-wrap: anywhere; }
 .plan-status-view {
   flex-shrink: 0;
   min-height: 24px;

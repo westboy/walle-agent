@@ -211,7 +211,13 @@ func TestPlanServiceGenerateConfirmAndRepeat(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	waitForPlanStatus(t, fixture.service, generated.ID, storage.PlanAwaiting)
+	awaiting := waitForPlanStatus(t, fixture.service, generated.ID, storage.PlanAwaiting)
+	if len(awaiting.Runs) != 1 || awaiting.Runs[0].UserMessageID == "" {
+		t.Fatalf("generation DTO lost original user message identity: %+v", awaiting.Runs)
+	}
+	if user, err := fixture.msgRepo.Get(context.Background(), awaiting.Runs[0].UserMessageID); err != nil || user.Role != storage.RoleUser {
+		t.Fatalf("generation user message = %+v, err = %v", user, err)
+	}
 	assertPlanChangedEvent(t, eventCh, generated.ID)
 
 	if _, err := fixture.service.CancelPlan(generated.ID, 0); !errors.Is(err, ErrPlanConflict) {

@@ -234,7 +234,7 @@ import { presetAllowsEntry, presetEntryDisabledReason, presetSwitchDisabledReaso
 import { usePresetCatalog } from '@/composables/usePresetCatalog'
 import { useSettingsDialog } from '@/composables/useSettingsDialog'
 import { planNeedsAnswers } from '@/composables/planReview'
-import { planStatusPresentation, type PlanConfirmationState } from '@/composables/planPresentation'
+import { planGenerationFailed, planGenerationRetryable, planStatusPresentation, type PlanConfirmationState } from '@/composables/planPresentation'
 import { useTaskContinuation } from '@/composables/useTaskContinuation'
 import { taskContinueLabel, type TaskAction } from '@/composables/taskPresentation'
 import Icon from './Icon.vue'
@@ -400,13 +400,13 @@ const approvalTitle = computed(() => {
 
 const refineTarget = computed<{ planId: string; version: number } | null>(() => {
   const plan = props.activePlan
-  if (!plan || !['awaiting', 'needs_update', 'interrupted'].includes(plan.status)) return null
+  if (!plan || planGenerationFailed(plan) || !['awaiting', 'needs_update', 'interrupted'].includes(plan.status)) return null
   return { planId: plan.id, version: plan.currentVersion }
 })
 const planStatus = computed(() => planStatusPresentation(props.activePlan, props.planConfirmation, props.planActivity))
 const planLocked = computed(() => {
   const plan = props.activePlan
-  return (!!plan && ['draft', 'refining', 'confirmed'].includes(plan.status)) || planStatus.value?.phase === 'confirming'
+  return (!!plan && (['draft', 'refining', 'confirmed'].includes(plan.status) || planGenerationFailed(plan))) || planStatus.value?.phase === 'confirming'
 })
 const planHint = computed(() => {
   if (planStatus.value) return ''
@@ -444,6 +444,9 @@ const fullAccessEligible = computed(() =>
 )
 const inputDisabled = computed(() => !props.canSend || planLocked.value || props.goalStarting)
 const placeholder = computed(() => {
+  if (props.activePlan && planGenerationFailed(props.activePlan)) {
+    return planGenerationRetryable(props.activePlan) ? '计划生成失败，请在计划卡重试或取消' : '计划生成失败，请取消后重新发起'
+  }
   if (planLocked.value) return '计划正在处理，请等待计划卡更新'
   if (refineTarget.value) {
     if (planNeedsAnswers(props.activePlan)) return '回答计划中的问题，生成新版本'

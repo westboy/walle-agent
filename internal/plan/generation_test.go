@@ -129,3 +129,29 @@ func TestGenerationScopesGitDriftToRelevantPathsAndHead(t *testing.T) {
 		t.Fatal("generation accepted a changed HEAD without tool reads")
 	}
 }
+
+func TestGenerationBaselineSkipsIgnoredDirectoriesBeforeEntryLimit(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	for _, dir := range []string{"frontend/node_modules/pkg", "internal"} {
+		if err := os.MkdirAll(filepath.Join(root, dir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before := time.Now().Add(-time.Hour).Truncate(time.Second)
+	writePlanningFile(t, root, "a.txt", "alpha", before)
+	writePlanningFile(t, root, "frontend/node_modules/pkg/index.js", "dependency", before)
+	writePlanningFile(t, root, "internal/service.go", "source", before)
+
+	// 依赖目录必须先于条目上限跳过，否则 internal 源码目录无法完成初始扫描。
+	tracker, err := newGenerationBaseline(ctx, root, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tracker.Capture(ctx, testPlanForPath("internal/service.go")); err != nil {
+		t.Fatalf("source plan rejected because dependency directory consumed scan budget: %v", err)
+	}
+	if _, err := tracker.Capture(ctx, testPlanForPath("frontend/node_modules/pkg/index.js")); err == nil {
+		t.Fatal("plan published a path inside an intentionally unverified dependency directory")
+	}
+}

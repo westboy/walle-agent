@@ -3477,6 +3477,7 @@ export class PlanRunDTO {
     "source": string;
     "status": string;
     "planVersion": number;
+    "userMessageId": string;
     "failurePhase": string;
     "failureReason": string;
     "createdAt": string;
@@ -3496,6 +3497,9 @@ export class PlanRunDTO {
         }
         if (!("planVersion" in $$source)) {
             this["planVersion"] = 0;
+        }
+        if (!("userMessageId" in $$source)) {
+            this["userMessageId"] = "";
         }
         if (!("failurePhase" in $$source)) {
             this["failurePhase"] = "";

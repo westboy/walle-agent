@@ -88,7 +88,7 @@ describe('plan store revision merging', () => {
     vi.stubGlobal('document', { visibilityState: 'visible', addEventListener: vi.fn(), removeEventListener: vi.fn() })
     const pendingPlan: PlanDTO = {
       ...plan(2, 'confirmed'),
-      runs: [{ id: 'r1', source: 'plan_implementation', status: 'pending', planVersion: 2, failurePhase: '', failureReason: '', createdAt: '' }],
+      runs: [{ id: 'r1', source: 'plan_implementation', status: 'pending', planVersion: 2, failurePhase: '', failureReason: '', createdAt: '', userMessageId: '' }],
     }
     const runningPlan: PlanDTO = {
       ...pendingPlan,
@@ -118,13 +118,13 @@ describe('plan store revision merging', () => {
     vi.stubGlobal('document', documentMock)
     vi.mocked(PlanService.ListPlans).mockResolvedValue([{
       ...plan(2, 'confirmed'),
-      runs: [{ id: 'r1', source: 'plan_implementation', status: 'pending', planVersion: 2, failurePhase: '', failureReason: '', createdAt: '' }],
+      runs: [{ id: 'r1', source: 'plan_implementation', status: 'pending', planVersion: 2, failurePhase: '', failureReason: '', createdAt: '', userMessageId: '' }],
     }])
     const store = usePlanStore()
     store.activeConversationId = 'c1'
     store.upsert({
       ...plan(2, 'confirmed'),
-      runs: [{ id: 'r1', source: 'plan_implementation', status: 'pending', planVersion: 2, failurePhase: '', failureReason: '', createdAt: '' }],
+      runs: [{ id: 'r1', source: 'plan_implementation', status: 'pending', planVersion: 2, failurePhase: '', failureReason: '', createdAt: '', userMessageId: '' }],
     })
 
     await vi.advanceTimersByTimeAsync(2_000)

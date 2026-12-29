@@ -65,6 +65,7 @@
           :plan="currentPlan"
           :busy="planActing"
           @refine="focusComposer"
+          @retry="onRetryGeneration"
           @confirm="onConfirmPlan"
           @cancel="onCancelPlan"
           @cancel-run="onCancelImplementation"
@@ -130,6 +131,7 @@
               :plan="plan"
               :busy="planActing"
               @refine="focusComposer"
+              @retry="onRetryGeneration"
               @confirm="onConfirmPlan"
               @cancel="onCancelPlan"
               @cancel-run="onCancelImplementation"
@@ -286,7 +288,7 @@ import { useConfigStore } from '@/stores/config'
 import { useFullAccessStore } from '@/stores/fullAccess'
 import { useGoalStore } from '@/stores/goal'
 import { planNeedsAnswers } from '@/composables/planReview'
-import type { PlanConfirmationState } from '@/composables/planPresentation'
+import { planGenerationRequest, type PlanConfirmationState } from '@/composables/planPresentation'
 import { toolDisplayName } from '@/composables/toolPresentation'
 import { usePlanStore } from '@/stores/plan'
 import { useProjectStore } from '@/stores/project'
@@ -759,6 +761,23 @@ async function onGoal(content: string, modelRef: string, presetId: string, appro
   } finally {
     goalActing.value = false
   }
+}
+
+async function onRetryGeneration(target: { planId: string; version: number }) {
+  const conversationId = activeId.value
+  if (!conversationId || planActing.value) return
+  const plan = planStore.plans[conversationId]?.find((entry) => entry.id === target.planId)
+  const run = plan?.runs.find((entry) => entry.id === plan.generationRunId)
+  let request = planGenerationRequest(currentMessages.value, run)
+  if (!request) {
+    await convStore.reloadMessages(conversationId)
+    request = planGenerationRequest(currentMessages.value, run)
+  }
+  if (!request) {
+    message.warning('原计划请求不可用，请取消计划后重新发起。')
+    return
+  }
+  await onRefine(target, request, selectedModelRef.value, activePresetId.value, convStore.activeApprovalMode)
 }
 
 async function onRefine(target: { planId: string; version: number }, content: string, modelRef: string, presetId: string, approvalMode: string) {

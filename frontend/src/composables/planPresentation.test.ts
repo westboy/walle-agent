@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import type { PlanDTO, PlanRunDTO } from '@/api'
-import { formatPlanElapsed, planFailureReasonLabel, planStatusPresentation, type PlanConfirmationState } from './planPresentation'
+import type { MessageDTO, PlanDTO, PlanRunDTO } from '@/api'
+import { formatPlanElapsed, planFailureReasonLabel, planGenerationFailed, planGenerationFailure, planGenerationFailureLabel, planGenerationRequest, planGenerationRetryable, planStatusPresentation, type PlanConfirmationState } from './planPresentation'
 
 function run(overrides: Partial<PlanRunDTO> = {}): PlanRunDTO {
   return {
     id: 'run-1', source: 'plan_implementation', status: 'pending', planVersion: 2,
-    failurePhase: '', failureReason: '', createdAt: '2026-01-01T00:00:00Z', ...overrides,
+    failurePhase: '', failureReason: '', createdAt: '2026-01-01T00:00:00Z', userMessageId: '', ...overrides,
   }
 }
 
@@ -37,6 +37,13 @@ describe('plan status presentation', () => {
     expect(planStatusPresentation(plan())).toMatchObject({ phase: 'waiting', label: '计划 v2 · 待启动' })
     expect(planStatusPresentation(plan({ runs: [run({ status: 'running', claimedAt: '2026-01-01T00:00:10Z' })] }), null, '正在写入文件'))
       .toMatchObject({ phase: 'running', label: '计划 v2 · 实施中', detail: '当前：正在写入文件' })
+  })
+
+  it('keeps generation and refinement to one compact status line', () => {
+    expect(planStatusPresentation(plan({ status: 'draft', currentVersion: 0, versions: [], runs: [] })))
+      .toMatchObject({ phase: 'generating', label: '计划 v1 · 生成中', detail: '' })
+    expect(planStatusPresentation(plan({ status: 'refining', currentVersion: 1, runs: [] })))
+      .toMatchObject({ phase: 'generating', label: '计划 v2 · 细化中', detail: '' })
   })
 
   it('uses real activity only and otherwise keeps a neutral implementation message', () => {
@@ -82,5 +89,56 @@ describe('plan status presentation', () => {
     }))
     expect(status?.detail).toBe('计划基线工作区已变化，请更新计划并重新确认。')
     expect(status?.detail).not.toContain('plan workspace changed')
+  })
+})
+
+describe('plan generation failure recovery', () => {
+  it('distinguishes a failed first generation from a stale confirmed plan', () => {
+    const generation = run({
+      id: 'generation-1', source: 'plan_generation', status: 'done', planVersion: 0,
+      failurePhase: 'plan.capture', failureReason: '', userMessageId: 'user-1',
+    })
+    const failed = plan({
+      status: 'needs_update', currentVersion: 0, generationRunId: generation.id,
+      versions: [], runs: [generation],
+    })
+    expect(planGenerationFailure(failed)).toBe(generation)
+    expect(planGenerationFailed(failed)).toBe(true)
+    expect(planGenerationRetryable(failed)).toBe(true)
+    expect(planGenerationFailureLabel(failed)).toBe('计划生成失败，请重试，无需补充信息。')
+
+    const beforeRun = plan({ status: 'needs_update', currentVersion: 0, generationRunId: '', versions: [], runs: [] })
+    expect(planGenerationFailed(beforeRun)).toBe(true)
+    expect(planGenerationRetryable(beforeRun)).toBe(false)
+    expect(planGenerationFailure(beforeRun)).toBeNull()
+
+    const stale = plan({
+      status: 'needs_update', currentVersion: 1, generationRunId: 'generation-0',
+      runs: [run({ id: 'generation-0', source: 'plan_generation', status: 'done', planVersion: 0 })],
+    })
+    expect(planGenerationFailure(stale)).toBeNull()
+  })
+
+  it('recognizes a failed refinement without treating the previous version as failed', () => {
+    const generation = run({
+      id: 'generation-2', source: 'plan_generation', status: 'failed', planVersion: 1,
+      failureReason: '模型接口证书校验失败，请检查证书配置或系统时间。', userMessageId: 'user-2',
+    })
+    const failed = plan({
+      status: 'needs_update', currentVersion: 1, generationRunId: generation.id,
+      runs: [generation],
+    })
+    expect(planGenerationFailure(failed)).toBe(generation)
+    expect(planGenerationFailureLabel(failed)).toBe('模型接口证书校验失败，请检查证书配置或系统时间。')
+  })
+
+  it('recovers the original request only from the generation run user message', () => {
+    const messages = [
+      { id: 'other', role: 'user', parts: [{ type: 'text', content: '其他请求' }] },
+      { id: 'user-1', role: 'user', parts: [{ type: 'text', content: '修复' }, { type: 'text', content: '计划生成' }] },
+    ] as MessageDTO[]
+    expect(planGenerationRequest(messages, run({ userMessageId: 'user-1' }))).toBe('修复\n计划生成')
+    expect(planGenerationRequest(messages, run({ userMessageId: 'missing' }))).toBe('')
+    expect(planGenerationRequest(messages, null)).toBe('')
   })
 })

@@ -1,4 +1,4 @@
-import type { PlanDTO, PlanRunDTO } from '@/api'
+import type { MessageDTO, PlanDTO, PlanRunDTO } from '@/api'
 
 export interface PlanConfirmationState {
   conversationId: string
@@ -24,6 +24,41 @@ function implementationRun(plan: PlanDTO): PlanRunDTO | undefined {
   return plan.runs.findLast((run) =>
     run.source === 'plan_implementation' && run.planVersion === plan.currentVersion,
   )
+}
+
+/** 只把本次生成/细化 Run 的失败识别为生成失败，基线过期仍保持需要更新。 */
+export function planGenerationFailure(plan: PlanDTO): PlanRunDTO | null {
+  if (plan.status !== 'needs_update') return null
+  const run = plan.runs.find((entry) => entry.id === plan.generationRunId)
+  if (!run || run.source !== 'plan_generation' || run.planVersion !== plan.currentVersion) return null
+  return ['failed', 'done', 'interrupted', 'cancelled'].includes(run.status) ? run : null
+}
+
+/** 首次生成在建立 Run 前失败时也没有版本可确认，同样不能展示为需要更新。 */
+export function planGenerationFailed(plan: PlanDTO): boolean {
+  return plan.status === 'needs_update' && (plan.currentVersion === 0 || planGenerationFailure(plan) !== null)
+}
+
+/** 只有保存过原请求身份时才提供一键重试，否则只能取消后重新发起。 */
+export function planGenerationRetryable(plan: PlanDTO): boolean {
+  return !!planGenerationFailure(plan)?.userMessageId
+}
+
+/** 生成失败与实施启动失败使用不同兜底，不能把技术失败说成基线或配置变化。 */
+export function planGenerationFailureLabel(plan: PlanDTO, run = planGenerationFailure(plan)): string {
+  const fallback = plan.currentVersion === 0
+    ? '计划生成失败，请重试，无需补充信息。'
+    : '计划细化失败，请重试，无需重新确认当前版本。'
+  const text = (run?.failureReason ?? '').trim()
+  if (text && /[\u3400-\u9fff]/.test(text) && !/sql:|SQLITE_|error:/i.test(text)) return text
+  return fallback
+}
+
+/** 通过 Run 保存的用户消息身份取回原请求，避免让用户重新描述已经提交过的目标。 */
+export function planGenerationRequest(messages: readonly MessageDTO[], run?: PlanRunDTO | null): string {
+  if (!run?.userMessageId) return ''
+  const message = messages.find((entry) => entry.id === run.userMessageId && entry.role === 'user')
+  return message?.parts.filter((part) => part.type === 'text').map((part) => part.content).join('\n').trim() ?? ''
 }
 
 function timestamp(value?: string | null): number | undefined {
@@ -87,7 +122,7 @@ export function planStatusPresentation(
       return {
         phase: 'generating',
         label: `计划 v${version + 1} · ${plan.status === 'draft' ? '生成中' : '细化中'}`,
-        detail: plan.status === 'draft' ? '正在只读分析工作区并生成计划…' : '正在根据你的补充重新审阅计划…',
+        detail: '',
         tone: 'info',
         active: true,
         canView: false,

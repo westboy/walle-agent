@@ -22,6 +22,14 @@ describe('PlanStatusCard', () => {
     expect(html).not.toContain('取消实施')
   })
 
+  it('omits the detail row when the status is already self-explanatory', async () => {
+    const app = createSSRApp({ render: () => h(PlanStatusCard, { status: { ...status, phase: 'generating', label: '计划 v1 · 细化中', detail: '', canView: false, startedAt: undefined } }) })
+    const html = await renderToString(app)
+    expect(html).toContain('计划 v1 · 细化中')
+    expect(html).not.toMatch(/<p(?:\s|>)/)
+    expect(html).not.toContain('查看计划')
+  })
+
   it('does not offer a plan link before a plan version exists', async () => {
     const app = createSSRApp({ render: () => h(PlanStatusCard, { status: { ...status, phase: 'generating', canView: false } }) })
     const html = await renderToString(app)

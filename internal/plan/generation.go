@@ -37,13 +37,14 @@ type DirectoryRead struct {
 
 // GenerationBaseline 保存一次规划的初始元数据和实际读到的内容。
 type GenerationBaseline struct {
-	workspace string
-	canonical string
-	git       *GitBaseline
-	gitFiles  generationGitFiles
-	initial   map[string]fs.FileInfo
-	unscanned map[string]bool
-	covered   map[string]bool
+	workspace  string
+	canonical  string
+	git        *GitBaseline
+	gitFiles   generationGitFiles
+	initial    map[string]fs.FileInfo
+	unscanned  map[string]bool
+	covered    map[string]bool
+	entryLimit int
 
 	mu          sync.Mutex
 	files       map[string]ReadFile
@@ -53,6 +54,13 @@ type GenerationBaseline struct {
 
 // NewGenerationBaseline 在规划模型开始前记录可复核的工作区与仓库状态。
 func NewGenerationBaseline(ctx context.Context, workspacePath string) (*GenerationBaseline, error) {
+	return newGenerationBaseline(ctx, workspacePath, maxGenerationEntries)
+}
+
+func newGenerationBaseline(ctx context.Context, workspacePath string, entryLimit int) (*GenerationBaseline, error) {
+	if entryLimit <= 0 {
+		return nil, fmt.Errorf("planning workspace metadata entry limit must be positive")
+	}
 	root, err := openBaselineWorkspace(workspacePath)
 	if err != nil {
 		return nil, err
@@ -70,7 +78,7 @@ func NewGenerationBaseline(ctx context.Context, workspacePath string) (*Generati
 	g := &GenerationBaseline{
 		workspace: workspacePath, canonical: root.Name(), git: git, gitFiles: gitFiles,
 		initial: make(map[string]fs.FileInfo), unscanned: make(map[string]bool), covered: make(map[string]bool),
-		files: make(map[string]ReadFile), directories: make(map[string]DirectoryRead),
+		entryLimit: entryLimit, files: make(map[string]ReadFile), directories: make(map[string]DirectoryRead),
 	}
 	fsys := root.FS()
 	info, err := fs.Stat(fsys, ".")
@@ -103,11 +111,11 @@ func (g *GenerationBaseline) scanInitialDir(ctx context.Context, fsys fs.FS, dir
 		}
 		p := path.Join(dir, entry.Name())
 		key := observationKey(p)
-		if entry.IsDir() && observationKey(entry.Name()) == ".git" {
+		if entry.IsDir() && skipGenerationDir(entry.Name()) {
 			g.unscanned[key] = true
 			continue
 		}
-		if len(g.initial) >= maxGenerationEntries {
+		if len(g.initial) >= g.entryLimit {
 			return errGenerationScanLimit
 		}
 		info, err := entry.Info()
@@ -128,6 +136,16 @@ func (g *GenerationBaseline) scanInitialDir(ctx context.Context, fsys fs.FS, dir
 		}
 	}
 	return nil
+}
+
+// skipGenerationDir 与项目地图、目录列举保持同一忽略边界，避免依赖和构建产物耗尽计划基线预算。
+func skipGenerationDir(name string) bool {
+	switch strings.ToLower(name) {
+	case ".git", ".walle", ".cache", ".idea", ".vscode", "node_modules", "vendor", "dist", "bin", "build", "target", "coverage", "__pycache__", "venv", ".venv", "pods", "deriveddata":
+		return true
+	}
+	lower := strings.ToLower(name)
+	return strings.HasPrefix(lower, ".") && lower != ".rule" && lower != ".github"
 }
 
 // ObserveFile 按实际交给模型的原始文件内容取指纹。

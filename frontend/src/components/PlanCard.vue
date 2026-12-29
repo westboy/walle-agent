@@ -1,9 +1,9 @@
 <template>
-  <section class="plan-card" :data-plan-id="plan.id" tabindex="-1" aria-label="实施计划">
+  <section class="plan-card" :data-plan-id="plan.id" tabindex="-1" :aria-label="planCardLabel">
     <header class="plan-head">
       <div class="plan-title">
         <Icon name="file-text" class="plan-icon" />
-        <strong>实施计划</strong>
+        <strong>{{ planCardLabel }}</strong>
         <span v-if="displayVersion" class="plan-version">v{{ displayVersion.version }}</span>
       </div>
       <div class="plan-head-actions">
@@ -97,6 +97,9 @@
     </template>
 
     <footer v-if="showActions" class="plan-actions">
+      <n-button v-if="canRetryGeneration" size="tiny" type="primary" :disabled="busy" @click="retryGeneration">
+        {{ retryGenerationLabel }}
+      </n-button>
       <n-button v-if="canRefine" :type="mustAnswer ? 'primary' : 'default'" size="tiny" :disabled="busy" @click="refine">
         {{ refineLabel }}
       </n-button>
@@ -113,12 +116,13 @@ import { RunResultService, type PlanDTO } from '@/api'
 import { validationStatusPresentation } from '@/composables/taskOverview'
 import { planChanges, planNeedsAnswers, planReview, planSummary, usePlanChecks } from '@/composables/planReview'
 import { approvalModeLabel } from '@/composables/approvalLabels'
-import { planFailureReasonLabel } from '@/composables/planPresentation'
+import { planFailureReasonLabel, planGenerationFailed, planGenerationFailure, planGenerationFailureLabel, planGenerationRetryable } from '@/composables/planPresentation'
 import Icon from './Icon.vue'
 
 const props = defineProps<{ plan: PlanDTO; busy?: boolean }>()
 const emit = defineEmits<{
   (e: 'refine', target: { planId: string; version: number }): void
+  (e: 'retry', target: { planId: string; version: number }): void
   (e: 'confirm', planId: string, version: number): void
   (e: 'cancel', planId: string, version: number): void
   (e: 'cancel-run', runId: string): void
@@ -144,6 +148,12 @@ const implementationRun = computed(() =>
 const generationRun = computed(() =>
   props.plan.runs.find((run) => run.id === props.plan.generationRunId) ?? null,
 )
+const generationFailure = computed(() => planGenerationFailed(props.plan))
+const generationFailureRun = computed(() => planGenerationFailure(props.plan))
+const planCardLabel = computed(() =>
+  generationFailure.value && props.plan.currentVersion === 0 ? '计划' : '实施计划',
+)
+const retryGenerationLabel = computed(() => props.plan.currentVersion === 0 ? '重新生成' : '重试细化')
 
 const finished = computed(() => implementationRun.value?.status === 'done')
 const { statuses, error: checkError, retry } = usePlanChecks(implementationRun,
@@ -174,7 +184,7 @@ const statusLabel = computed(() => {
     case 'refining': return '细化中'
     case 'awaiting': return mustAnswer.value ? '待补充' : '待确认'
     case 'confirmed': return implementationRun.value?.status === 'pending' ? '待启动' : '实施中'
-    case 'needs_update': return '需要更新'
+    case 'needs_update': return generationFailure.value ? (props.plan.currentVersion === 0 ? '生成失败' : '细化失败') : '需要更新'
     case 'interrupted': return '已中断'
     case 'done': return checkError.value ? '已实施 · 结果读取失败' : summary.value.label
     case 'cancelled': return '已取消'
@@ -187,7 +197,7 @@ const statusMessage = computed(() => {
   switch (props.plan.status) {
     case 'draft':
     case 'refining':
-      return generationRun.value?.status === 'failed' ? '计划生成失败，请补充信息后重试。' : '正在只读分析工作区并生成计划，请稍候。'
+      return generationRun.value?.status === 'failed' ? planGenerationFailureLabel(props.plan, generationRun.value) : '正在只读分析工作区并生成计划，请稍候。'
     case 'confirmed':
       if (run?.status === 'failed') return planFailureReasonLabel(run.failureReason)
       if (run?.status === 'interrupted') return '实施已中断，已有结果保留。'
@@ -195,6 +205,7 @@ const statusMessage = computed(() => {
       if (run?.status === 'done') return '实施流程已完成，可在右侧工作区查看变更与结果。'
       return run?.status === 'pending' ? '版本已确认，等待工作者认领。' : '正在按已确认的计划实施。'
     case 'needs_update':
+      if (generationFailure.value) return planGenerationFailureLabel(props.plan, generationFailureRun.value)
       if (run?.failurePhase === 'implementation_not_started') {
         return planFailureReasonLabel(run?.failureReason)
       }
@@ -210,8 +221,10 @@ const statusMessage = computed(() => {
   }
 })
 const canConfirm = computed(() => viewingCurrent.value && displayVersion.value !== null && !mustAnswer.value && props.plan.status === 'awaiting')
+const canRetryGeneration = computed(() => viewingCurrent.value && planGenerationRetryable(props.plan))
 const canRefine = computed(() =>
   viewingCurrent.value &&
+  !generationFailure.value &&
   (displayVersion.value !== null || selectedVersion.value === 0) &&
   ['awaiting', 'needs_update', 'interrupted'].includes(props.plan.status),
 )
@@ -219,7 +232,7 @@ const canCancel = computed(() => viewingCurrent.value && !['done', 'cancelled'].
 const canCancelImplementation = computed(() =>
   viewingCurrent.value && props.plan.status === 'confirmed' && ['pending', 'running'].includes(implementationRun.value?.status ?? ''),
 )
-const showActions = computed(() => canConfirm.value || canRefine.value || canCancel.value || canCancelImplementation.value)
+const showActions = computed(() => canRetryGeneration.value || canConfirm.value || canRefine.value || canCancel.value || canCancelImplementation.value)
 const refineLabel = computed(() => {
   if (props.plan.status === 'needs_update') return '更新计划'
   if (props.plan.status === 'interrupted') return '重新规划并继续'
@@ -230,6 +243,11 @@ function confirm(): void {
   const version = displayVersion.value
   if (props.busy || !canConfirm.value || !version) return
   emit('confirm', props.plan.id, version.version)
+}
+
+function retryGeneration(): void {
+  if (props.busy || !canRetryGeneration.value) return
+  emit('retry', { planId: props.plan.id, version: selectedVersion.value })
 }
 
 function refine(): void {
