@@ -6,7 +6,7 @@
   <div class="tool-card" :class="statusClass">
     <div class="tool-header" @click="toggle">
       <span class="status-dot" :class="`dot-${call.status}`" />
-      <span class="tool-name" :title="call.name">{{ toolDisplayName(call.name) }}</span>
+      <span class="tool-name" :title="call.name">{{ toolDisplayName(call.name, call.input) }}</span>
       <n-tag class="status-tag" size="small" :bordered="false" :type="tagType">{{ tagLabel }}</n-tag>
       <span v-if="call.durationMs != null" class="duration">{{ formatDurationMs(call.durationMs) }}</span>
       <Icon name="play" class="caret" :class="{ open: expanded }" />

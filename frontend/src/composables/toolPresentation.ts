@@ -15,7 +15,7 @@ const TOOL_NAMES: Record<string, string> = {
   TaskUpdate: '更新任务',
   TaskComplete: '完成任务',
   task: '执行子任务',
-  task_batch: '执行子任务',
+  task_batch: '批量执行子任务',
   run_program: '运行程序',
   load_skill: '加载技能',
   recall_memory: '读取记忆',
@@ -43,7 +43,7 @@ const TOOL_ICONS: Record<string, string> = {
   TaskUpdate: 'edit',
   TaskComplete: 'check',
   task: 'git',
-  task_batch: 'git',
+  task_batch: 'layers',
   run_program: 'cpu',
   load_skill: 'book',
   recall_memory: 'database',
@@ -58,8 +58,12 @@ const TOOL_ICONS: Record<string, string> = {
   worktree_discard: 'git',
 }
 
-export function toolDisplayName(tool?: string): string {
+export function toolDisplayName(tool?: string, input?: unknown): string {
   if (!tool) return '工具调用'
+  if (tool === 'task_batch') {
+    const tasks = parseInput(input)?.tasks
+    if (Array.isArray(tasks) && tasks.length > 0) return `批量执行 ${tasks.length} 个子任务`
+  }
   return TOOL_NAMES[tool] ?? (tool.startsWith('mcp__') ? 'MCP 工具' : tool)
 }
 
@@ -184,7 +188,7 @@ export function runningActivityLabel(tool?: string, input?: unknown): string {
     case 'dir_list': return `正在查看目录${suffix}`
     case 'grep': return `正在搜索内容${suffix}`
     case 'shell_exec': return `正在运行命令${suffix}`
-    default: return `正在处理 · ${toolDisplayName(tool)}${suffix}`
+    default: return `正在处理 · ${toolDisplayName(tool, input)}${suffix}`
   }
 }
 

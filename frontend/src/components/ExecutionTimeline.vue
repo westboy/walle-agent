@@ -280,7 +280,7 @@ const toolSteps = computed<Step[]>(() => tools.value.map((call) => {
   const fileChange = fileWritingTools.has(call.name)
   return {
     key: `tool:${call.toolCallId}`,
-    title: fileChange ? '文件改动' : toolDisplayName(call.name),
+    title: fileChange ? '文件改动' : toolDisplayName(call.name, call.input),
     icon: fileChange ? 'file-text' : toolIconName(call.name),
     status: stepState(call.status),
     path: displayPath(call.input),

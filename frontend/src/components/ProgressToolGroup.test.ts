@@ -66,6 +66,26 @@ describe('同类调用计数行', () => {
   })
 })
 
+describe('批量子任务展示', () => {
+  it('task_batch 显示批量文案与实际任务数，不与单个子任务卡片同名', async () => {
+    const toolCalls: ToolCallState[] = [{
+      toolCallId: '1',
+      name: 'task_batch',
+      status: 'done',
+      input: { maxParallel: 3, tasks: [{ brief: '一' }, { brief: '二' }, { brief: '三' }] },
+    }]
+    const html = await render([row('1', 'task_batch')], true, toolCalls)
+    expect(html).toContain('批量执行 3 个子任务')
+    expect(html).not.toContain('执行子任务')
+  })
+
+  it('历史 task_batch 缺少参数时仍显示批量文案', async () => {
+    const html = await render([row('1', 'task_batch')])
+    expect(html).toContain('批量执行子任务')
+    expect(html).not.toContain('>执行子任务<')
+  })
+})
+
 describe('工具行原因、分组计数与错误展示', () => {
   let app: App | undefined
   let host: HTMLDivElement | undefined

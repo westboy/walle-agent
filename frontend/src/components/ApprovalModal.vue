@@ -13,7 +13,7 @@
     <template #header>
       <div class="approval-header">
         <n-tag size="small" :bordered="false" :type="riskType">{{ current?.risk === 'high' ? '高风险操作' : '工具审批' }}</n-tag>
-        <span class="tool-name">{{ toolDisplayName(current?.toolName) }}</span>
+        <span class="tool-name">{{ toolDisplayName(current?.toolName, current?.input) }}</span>
       </div>
     </template>
 

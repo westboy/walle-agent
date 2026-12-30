@@ -28,7 +28,7 @@
               @click="detailTarget = detailTarget === row.key ? '' : row.key"
             >
               <Icon :name="toolIconName(row.call.tool)" class="call-icon" />
-              <span v-if="!grouped" class="call-name">{{ toolDisplayName(row.call.tool) }}</span>
+              <span v-if="!grouped" class="call-name">{{ callDisplayName(row) }}</span>
               <span v-if="callTarget(row)" class="call-target" :title="callTarget(row)">{{ callTarget(row) }}</span>
               <span v-if="reasonLabel(row.call.reason)" class="call-reason">{{ reasonLabel(row.call.reason) }}</span>
               <span v-if="!reasonLabel(row.call.reason)" class="batch-state" :data-status="displayStatus(row.call)">{{ statusLabel(displayStatus(row.call), row.call.tool) }}</span>
@@ -274,7 +274,13 @@ function friendlyToolFailure(text: string, target: string): string {
 
 function callAriaLabel(row: ProgressCallRow): string {
   const status = reasonLabel(row.call.reason) || statusLabel(displayStatus(row.call), row.call.tool)
-  return [toolDisplayName(row.call.tool), callTarget(row), status].filter(Boolean).join('，')
+  return [callDisplayName(row), callTarget(row), status].filter(Boolean).join('，')
+}
+
+function callDisplayName(row: ProgressCallRow): string {
+  const live = liveCallByKey.value.get(row.key)
+  const saved = opened.value?.key === row.key ? shownDetail.value?.input : undefined
+  return toolDisplayName(row.call.tool, live?.input ?? saved)
 }
 
 function callTarget(row: ProgressCallRow): string {

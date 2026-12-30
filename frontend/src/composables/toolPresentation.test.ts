@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { hasToolDisplayName, toolCallTarget, toolDisplayName } from './toolPresentation'
+import { hasToolDisplayName, toolCallTarget, toolDisplayName, toolIconName } from './toolPresentation'
 
 describe('工具展示名称与可靠名称判断', () => {
   it('内置文档生成工具显示中文名', () => {
@@ -20,6 +20,22 @@ describe('工具展示名称与可靠名称判断', () => {
     expect(hasToolDisplayName(undefined)).toBe(false)
     expect(hasToolDisplayName('toString')).toBe(false)
     expect(hasToolDisplayName('constructor')).toBe(false)
+  })
+
+  it('单个子任务与批量子任务使用不同名称和图标', () => {
+    expect(toolDisplayName('task')).toBe('执行子任务')
+    expect(toolIconName('task')).toBe('git')
+    expect(toolDisplayName('task_batch')).toBe('批量执行子任务')
+    expect(toolIconName('task_batch')).toBe('layers')
+  })
+
+  it('批量子任务可读取参数时展示实际任务数', () => {
+    expect(toolDisplayName('task_batch', { tasks: [{ brief: '一' }, { brief: '二' }, { brief: '三' }] }))
+      .toBe('批量执行 3 个子任务')
+    expect(toolDisplayName('task_batch', JSON.stringify({ tasks: [{ brief: '一' }] })))
+      .toBe('批量执行 1 个子任务')
+    expect(toolDisplayName('task_batch', { tasks: [] })).toBe('批量执行子任务')
+    expect(toolDisplayName('task_batch', { tasks: 'invalid' })).toBe('批量执行子任务')
   })
 })
 
