@@ -1,5 +1,5 @@
 <template>
-  <MarkdownContent v-if="visible" :source="text" :cacheable="cacheable" class="progress-text" data-progress-anchor />
+  <MarkdownContent v-if="visible" :source="text" :cacheable="cacheable" class="progress-text" data-progress-anchor link-target="workspace" />
 </template>
 
 <script setup lang="ts">

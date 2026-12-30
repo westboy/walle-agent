@@ -64,7 +64,7 @@
       :height-cache="progressHeights"
       @undo="path => outputEntry && outputsStore.requestUndo(outputEntry, path)"
     />
-    <MarkdownContent v-else-if="!ordered && hasText" :source="rawText" :cacheable="message.status !== 'streaming'" class="content" />
+    <MarkdownContent v-else-if="!ordered && hasText" :source="rawText" :cacheable="message.status !== 'streaming'" class="content" link-target="workspace" />
     <div v-else-if="showStreamSkeleton" class="content-skeleton" aria-label="正在生成回答">
       <span></span><span></span><span></span>
     </div>

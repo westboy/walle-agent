@@ -16,7 +16,7 @@ export type WorkspaceTab =
   | { id: string; kind: 'evidence'; evidence: GoalEvidenceDTO }
   | DiffTab
   | { id: string; kind: 'context' }
-  | { id: string; kind: 'browser' }
+  | { id: string; kind: 'browser'; browserTabId?: string; title?: string; url?: string }
 
 export type DiffTab = {
   id: string; kind: 'diff'; runId?: string; path?: string; category?: string
@@ -102,7 +102,7 @@ function tabId(tab: WorkspaceTabInput): string {
     case 'evidence': return `evidence:${tab.evidence.id}`
     case 'diff': return tab.runId ? `diff:run:${tab.runId}` : 'diff:current'
     case 'context': return 'context'
-    case 'browser': return 'browser'
+    case 'browser': return tab.browserTabId ? `browser:${tab.browserTabId}` : 'browser'
   }
 }
 
@@ -324,8 +324,70 @@ export const useWorkspaceStore = defineStore('workspace', () => {
   }
 
   function openBrowser(): void {
+    const active = tabs.value.find((tab) => tab.id === state.value.activeTabId)
+    const existing = active?.kind === 'browser' && active.browserTabId
+      ? active
+      : tabs.value.find((tab): tab is Extract<WorkspaceTab, { kind: 'browser' }> => tab.kind === 'browser' && !!tab.browserTabId)
+    if (existing) {
+      state.value.activeTabId = existing.id
+      setOpen(true)
+      return
+    }
     addTab({ kind: 'browser' })
     setOpen(true)
+  }
+
+  function newBrowserTab(): void {
+    const placeholder = tabs.value.find((tab): tab is Extract<WorkspaceTab, { kind: 'browser' }> => tab.kind === 'browser' && !tab.browserTabId)
+    if (placeholder) state.value.activeTabId = placeholder.id
+    else addTab({ kind: 'browser' })
+    setOpen(true)
+  }
+
+  /** 将受管浏览器标签投影为当前会话的顶层工作区标签，避免出现第二层标签栏。 */
+  function syncBrowserTabs(
+    browserTabs: Array<{ id: string; title?: string; url?: string }>,
+    activeTabId: string,
+    pendingOpen = false,
+    activatingTabId = '',
+  ): void {
+    const nextIds = new Set(browserTabs.map((tab) => tab.id))
+    const current = tabs.value.find((tab) => tab.id === state.value.activeTabId)
+    const currentBrowserId = current?.kind === 'browser' ? current.browserTabId : undefined
+    const currentPlaceholder = current?.kind === 'browser' && !current.browserTabId
+    const view = state.value
+
+    view.tabs = view.tabs.filter((tab) => tab.kind !== 'browser' || !tab.browserTabId || nextIds.has(tab.browserTabId))
+    if (!pendingOpen && activeTabId) {
+      const placeholderIndex = view.tabs.findIndex((tab) => tab.kind === 'browser' && !tab.browserTabId)
+      if (placeholderIndex >= 0) view.tabs.splice(placeholderIndex, 1)
+    }
+    for (const browserTab of browserTabs) {
+      const id = `browser:${browserTab.id}`
+      let tab = view.tabs.find((entry): entry is Extract<WorkspaceTab, { kind: 'browser' }> => entry.kind === 'browser' && entry.browserTabId === browserTab.id)
+      if (!tab) {
+        tab = { id, kind: 'browser', browserTabId: browserTab.id }
+        view.tabs.push(tab)
+      }
+      tab.title = browserTab.title
+      tab.url = browserTab.url
+    }
+    const currentExists = !currentBrowserId || nextIds.has(currentBrowserId)
+    const shouldFollowActive = pendingOpen
+      ? !currentPlaceholder
+      : !current || current.kind !== 'browser' || currentPlaceholder || !currentExists
+    const preserveActivationSelection = !!activatingTabId && current?.kind === 'browser' && currentExists
+    if (!preserveActivationSelection && activeTabId && shouldFollowActive) view.activeTabId = `browser:${activeTabId}`
+    if (view.activeTabId && !view.tabs.some((tab) => tab.id === view.activeTabId)) {
+      const index = Math.max(0, view.tabs.findIndex((tab) => tab.kind === 'browser'))
+      view.activeTabId = view.tabs[Math.min(index, view.tabs.length - 1)]?.id ?? null
+    }
+    if (!view.tabs.length) {
+      view.activeTabId = null
+      view.open = false
+      view.maximized = false
+      view.mobilePane = 'chat'
+    }
   }
 
   function setActiveTab(id: string): void {
@@ -412,7 +474,7 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     states, activeConversationId, activeRootKey, selectedRootId, composerFocusRequest, activeConversation, stateKey, state, contextView,
     open, width, tabs, activeTab, mobilePane, reviewTurns,
     syncConversation, setSelectedRoot, removeRootState, setOpen, toggle, setWidth, resetWidth, setFileTreeWidth, setFileTreeCollapsed, setMobilePane, addTab,
-    openFile, openPrimaryFile, openFileBrowser, pinTab, openArtifact, openRun, openEvidence, openDiff, openRunDiff, openContext, openBrowser, setActiveTab, closeTab,
+    openFile, openPrimaryFile, openFileBrowser, pinTab, openArtifact, openRun, openEvidence, openDiff, openRunDiff, openContext, openBrowser, newBrowserTab, syncBrowserTabs, setActiveTab, closeTab,
     toggleDiffWrap, setComposerDraft, addComposerPastedText, captureComposerDraft, consumeComposerDraft,
     addCodeSelectionToComposer, clearComposerDraft, setMessageScrollTop, releaseHeavyState,
   }

@@ -10,7 +10,7 @@
           aria-controls="chat-workspace-panel"
           :tabindex="tab.id === activeTabId ? 0 : -1"
           :title="tabTitle(tab)"
-          @click="workspaceStore.setActiveTab(tab.id)"
+          @click="selectTab(tab)"
           @keydown.left.prevent="moveTab(index, -1)"
           @keydown.right.prevent="moveTab(index, 1)"
           @keydown.home.prevent="focusTab(0)"
@@ -49,6 +49,7 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import { useWorkspaceStore, type WorkspaceTab } from '@/stores/workspace'
 import { useFileStore } from '@/stores/file'
+import { useBrowserStore } from '@/stores/browser'
 import { documentPresentation } from '@/composables/messageOutputs'
 import Icon from './Icon.vue'
 
@@ -56,6 +57,7 @@ defineProps<{ narrow?: boolean }>()
 const emit = defineEmits<{ (e: 'close'): void }>()
 const workspaceStore = useWorkspaceStore()
 const fileStore = useFileStore()
+const browserStore = useBrowserStore()
 const tabs = computed(() => workspaceStore.tabs)
 const activeTabId = computed(() => workspaceStore.activeTab?.id)
 const tabStripEl = ref<HTMLElement>()
@@ -82,7 +84,7 @@ const addOptions = computed(() => {
     { label: '产物', key: 'artifact' },
   ]
   options.push({ label: '上下文', key: 'context' })
-  options.push({ label: '浏览器', key: 'browser' })
+  options.push({ label: '新建网页', key: 'browser' })
   return options
 })
 
@@ -110,7 +112,7 @@ function tabLabel(tab: WorkspaceTab): string {
       return round ? `变更 · 第 ${round.turn} 轮` : '变更 · 本轮'
     }
     case 'context': return '上下文'
-    case 'browser': return '浏览器'
+    case 'browser': return tab.title || '新标签页'
   }
 }
 
@@ -119,6 +121,7 @@ function tabTitle(tab: WorkspaceTab): string {
   if (tab.kind === 'artifact' && tab.title) return tab.version == null ? tab.title : `${tab.title} · v${tab.version}`
   if (tab.kind === 'run') return tab.runId
   if (tab.kind === 'evidence') return tab.evidence.summary || '目标证据'
+  if (tab.kind === 'browser') return tab.url || tabLabel(tab)
   return tabLabel(tab)
 }
 
@@ -127,23 +130,33 @@ function addTab(key: string): void {
   else if (key === 'diff') workspaceStore.openDiff()
   else if (key === 'artifact') workspaceStore.openArtifact('')
   else if (key === 'context') workspaceStore.openContext()
-  else if (key === 'browser') workspaceStore.openBrowser()
+  else if (key === 'browser') workspaceStore.newBrowserTab()
 }
 
 function moveTab(index: number, delta: number): void {
   void focusTab((index + delta + tabs.value.length) % tabs.value.length)
 }
 
+async function selectTab(tab: WorkspaceTab): Promise<void> {
+  if (tab.kind === 'browser' && tab.browserTabId) {
+    const activated = await browserStore.activateTab(tab.browserTabId)
+    if (!activated) return
+  }
+  workspaceStore.setActiveTab(tab.id)
+}
+
 async function focusTab(index: number): Promise<void> {
   const tab = tabs.value[index]
   if (!tab) return
-  workspaceStore.setActiveTab(tab.id)
+  await selectTab(tab)
   await nextTick()
   tabStripEl.value?.querySelector<HTMLButtonElement>('[role="tab"][aria-selected="true"]')?.focus()
 }
 
 async function closeTab(id: string): Promise<void> {
-  workspaceStore.closeTab(id)
+  const tab = workspaceStore.tabs.find((entry) => entry.id === id)
+  if (tab?.kind === 'browser' && tab.browserTabId) await browserStore.closeTab(tab.browserTabId)
+  else workspaceStore.closeTab(id)
   await nextTick()
   const active = tabStripEl.value?.querySelector<HTMLButtonElement>('[role="tab"][aria-selected="true"]')
   if (active) active.focus()

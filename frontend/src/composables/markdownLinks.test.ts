@@ -13,7 +13,7 @@ describe('classifyMarkdownLink', () => {
 
   it('区分章节锚点、工作区相对链接与危险协议', () => {
     expect(classifyMarkdownLink('#usage').kind).toBe('fragment')
-    expect(classifyMarkdownLink('../README.md#usage').kind).toBe('relative')
+    expect(classifyMarkdownLink('../README.md').kind).toBe('relative')
     expect(classifyMarkdownLink('javascript:alert(1)').kind).toBe('unsafe')
     expect(classifyMarkdownLink('file:///etc/passwd').kind).toBe('unsafe')
     expect(classifyMarkdownLink('data:text/html,<script>alert(1)</script>').kind).toBe('unsafe')
@@ -22,6 +22,11 @@ describe('classifyMarkdownLink', () => {
   it('拒绝畸形外链而不是交给主 WebView 导航', () => {
     expect(classifyMarkdownLink('https://').kind).toBe('unsafe')
     expect(classifyMarkdownLink('   ').kind).toBe('unsafe')
+  })
+
+  it('拒绝带用户信息或控制字符的网页地址', () => {
+    expect(classifyMarkdownLink('https://user:password@example.com').kind).toBe('unsafe')
+    expect(classifyMarkdownLink('https://example.com/\u0000path').kind).toBe('unsafe')
   })
 })
 

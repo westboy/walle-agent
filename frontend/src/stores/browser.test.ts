@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
-import type { BrowserSnapshotDTO, BrowserStatusDTO } from '@/api'
+import type { BrowserSnapshotDTO, BrowserStatusDTO, BrowserTabDTO } from '@/api'
 
 const api = vi.hoisted(() => ({
   GetWorkspace: vi.fn(),
@@ -12,6 +12,8 @@ const api = vi.hoisted(() => ({
   Reload: vi.fn(),
   GoBack: vi.fn(),
   ReadPage: vi.fn(),
+  AttachSurface: vi.fn(),
+  SetSurfaceVisible: vi.fn(),
   on: vi.fn(),
   off: vi.fn(),
 }))
@@ -27,6 +29,8 @@ vi.mock('@/api', () => ({
     Reload: api.Reload,
     GoBack: api.GoBack,
     ReadPage: api.ReadPage,
+    AttachSurface: api.AttachSurface,
+    SetSurfaceVisible: api.SetSurfaceVisible,
   },
   Events: { On: api.on },
 }))
@@ -37,8 +41,12 @@ function status(state = 'running'): BrowserStatusDTO {
   return { state, available: true, connected: state === 'running', message: state === 'running' ? '浏览器已就绪' : '浏览器未启动', updatedAt: '2026-12-30T00:00:00Z' }
 }
 
-function snapshot(revision = 1, tabs = [{ id: 'tab-1', title: '示例', url: 'https://example.com', loading: false, canGoBack: false, updatedAt: '2026-12-30T00:00:00Z' }]): BrowserSnapshotDTO {
-  return { status: status(), tabs, activeTabId: tabs[0]?.id ?? '', revision }
+function tab(id: string, url: string): BrowserTabDTO {
+  return { id, title: '示例', url, loading: false, canGoBack: false, updatedAt: '2026-12-30T00:00:00Z' }
+}
+
+function snapshot(revision = 1, tabs = [tab('tab-1', 'https://example.com')], activeTabId = tabs[0]?.id ?? ''): BrowserSnapshotDTO {
+  return { status: status(), tabs, activeTabId, revision }
 }
 
 describe('browser store', () => {
@@ -83,6 +91,56 @@ describe('browser store', () => {
     expect(api.ReadPage).toHaveBeenCalledTimes(1)
   })
 
+  it('激活期间迟到快照不会覆盖目标标签', async () => {
+    let resolveActivation!: (value: BrowserSnapshotDTO) => void
+    api.ActivateTab.mockReturnValueOnce(new Promise<BrowserSnapshotDTO>((resolve) => { resolveActivation = resolve }))
+    const tabs = [tab('tab-1', 'https://one.example/'), tab('tab-2', 'https://two.example/')]
+    const store = useBrowserStore()
+    store.applySnapshot(snapshot(1, tabs, 'tab-1'))
+
+    const activating = store.activateTab('tab-2')
+    store.applySnapshot(snapshot(2, tabs, 'tab-1'))
+    expect(store.activatingTabId).toBe('tab-2')
+    expect(store.activeTabId).toBe('tab-1')
+
+    resolveActivation(snapshot(3, tabs, 'tab-2'))
+    expect(await activating).toBe(true)
+    expect(store.activeTabId).toBe('tab-2')
+    expect(store.activatingTabId).toBe('')
+  })
+
+  it('页面导航变化后丢弃旧正文回包', async () => {
+    let resolveRead!: (value: Awaited<ReturnType<typeof api.ReadPage>>) => void
+    api.ReadPage.mockReturnValueOnce(new Promise((resolve) => { resolveRead = resolve }))
+    const store = useBrowserStore()
+    store.applySnapshot(snapshot(1, [tab('tab-1', 'https://one.example/')], 'tab-1'))
+
+    const reading = store.readPage('tab-1', true)
+    store.applySnapshot(snapshot(2, [tab('tab-1', 'https://two.example/')], 'tab-1'))
+    resolveRead({ tabId: 'tab-1', title: '旧页面', url: 'https://one.example/', text: '旧正文', truncated: false, previewAvailable: false, capturedAt: '2026-12-30T00:00:00Z' })
+
+    expect(await reading).toBeNull()
+    expect(store.pages['tab-1']).toBeUndefined()
+  })
+
+  it('表面请求串行执行且后续隐藏不会被在途挂载丢弃', async () => {
+    let resolveAttach!: (value: Record<string, unknown>) => void
+    api.AttachSurface.mockReturnValueOnce(new Promise((resolve) => { resolveAttach = resolve }))
+    api.SetSurfaceVisible.mockResolvedValueOnce({ state: 'attached', supported: true, attached: true, visible: false, message: '已隐藏' })
+    const store = useBrowserStore()
+    const rect = { x: 0, y: 0, width: 600, height: 400, viewportWidth: 1000, viewportHeight: 700 }
+
+    const attaching = store.attachSurface(rect)
+    const hiding = store.setSurfaceVisible(false)
+    expect(api.SetSurfaceVisible).not.toHaveBeenCalled()
+    resolveAttach({ state: 'attached', supported: true, attached: true, visible: true, message: '已显示' })
+    expect(await attaching).toBe(true)
+    await hiding
+
+    expect(api.SetSurfaceVisible).toHaveBeenCalledExactlyOnceWith(false)
+    expect(store.surface?.visible).toBe(false)
+  })
+
   it('监听浏览器摘要事件并忽略迟到修订', () => {
     const store = useBrowserStore()
     store.applySnapshot(snapshot(5))
@@ -94,5 +152,109 @@ describe('browser store', () => {
     expect(store.tabs).toEqual([])
     store.stopListening()
     expect(api.off).toHaveBeenCalledTimes(1)
+  })
+
+  it('ensureRunning 只启动浏览器，不提前创建标签页', async () => {
+    api.GetWorkspace.mockResolvedValueOnce({ ...snapshot(1, []), status: status('stopped') }).mockResolvedValueOnce(snapshot(2, []))
+    api.Start.mockResolvedValueOnce(status())
+    const store = useBrowserStore()
+    expect(await store.ensureRunning()).toBe(true)
+    expect(api.Start).toHaveBeenCalledTimes(1)
+    expect(api.OpenTab).not.toHaveBeenCalled()
+    expect(store.tabs).toEqual([])
+  })
+
+  it('停靠表面后保存安全状态并控制可见性', async () => {
+    api.AttachSurface.mockResolvedValueOnce({ state: 'attached', supported: true, attached: true, visible: true, message: '网页已在右侧打开' })
+    api.SetSurfaceVisible.mockResolvedValueOnce({ state: 'attached', supported: true, attached: true, visible: false, message: '网页已暂时隐藏' })
+    const store = useBrowserStore()
+    const rect = { x: 10, y: 20, width: 600, height: 400, viewportWidth: 1000, viewportHeight: 700 }
+    expect(await store.attachSurface(rect)).toBe(true)
+    expect(api.AttachSurface).toHaveBeenCalledWith(rect)
+    expect(store.surface?.attached).toBe(true)
+    await store.setSurfaceVisible(false)
+    expect(store.surface?.visible).toBe(false)
+  })
+
+  it('聊天链接复用文档标签并在锚点不同时导航到完整地址', async () => {
+    const tabs = [tab('tab-1', 'https://example.com/'), tab('tab-2', 'https://other.example/')]
+    api.GetWorkspace.mockResolvedValueOnce(snapshot(7, tabs, 'tab-2'))
+    api.Navigate.mockResolvedValueOnce(snapshot(8, [tab('tab-1', 'https://example.com/#section'), tabs[1]], 'tab-1'))
+    const store = useBrowserStore()
+
+    expect(await store.openOrReuseURL('https://example.com/#section')).toBe(true)
+    expect(api.Navigate).toHaveBeenCalledExactlyOnceWith('tab-1', 'https://example.com/#section')
+    expect(api.ActivateTab).not.toHaveBeenCalled()
+    expect(api.OpenTab).not.toHaveBeenCalled()
+    expect(store.activeTabId).toBe('tab-1')
+  })
+
+  it('聊天链接优先复用当前空白标签页', async () => {
+    const tabs = [tab('tab-1', 'about:blank')]
+    api.GetWorkspace.mockResolvedValueOnce(snapshot(9, tabs))
+    api.Navigate.mockResolvedValueOnce(snapshot(10, [tab('tab-1', 'https://example.com/')]))
+    const store = useBrowserStore()
+
+    expect(await store.openOrReuseURL('https://example.com')).toBe(true)
+    expect(api.Navigate).toHaveBeenCalledExactlyOnceWith('tab-1', 'https://example.com/')
+    expect(api.OpenTab).not.toHaveBeenCalled()
+  })
+
+  it('首次聊天链接启动浏览器并直接打开目标网页', async () => {
+    api.GetWorkspace
+      .mockResolvedValueOnce({ ...snapshot(11, []), status: status('stopped') })
+      .mockResolvedValueOnce(snapshot(12, []))
+    api.Start.mockResolvedValueOnce(status())
+    api.OpenTab.mockResolvedValueOnce(snapshot(13))
+    const store = useBrowserStore()
+
+    expect(await store.openOrReuseURL('https://example.com')).toBe(true)
+    expect(api.Start).toHaveBeenCalledTimes(1)
+    expect(api.OpenTab).toHaveBeenCalledExactlyOnceWith('https://example.com/')
+  })
+
+  it('聊天打开请求通知面板切换网页并跟踪待处理数量', async () => {
+    api.GetWorkspace.mockResolvedValueOnce(snapshot(14, []))
+    api.OpenTab.mockResolvedValueOnce(snapshot(15))
+    const store = useBrowserStore()
+
+    const opening = store.openOrReuseURL('https://example.com')
+    expect(store.pendingOpenCount).toBe(1)
+    expect(store.webViewRevision).toBe(1)
+    await opening
+    expect(store.pendingOpenCount).toBe(0)
+  })
+
+  it('受管浏览器启动失败时返回 false 并清理待处理状态', async () => {
+    api.GetWorkspace.mockResolvedValueOnce({ ...snapshot(19, []), status: status('stopped') })
+    api.Start.mockRejectedValueOnce(new Error('browser unavailable'))
+    const store = useBrowserStore()
+
+    expect(await store.openOrReuseURL('https://example.com')).toBe(false)
+    expect(store.running).toBe(false)
+    expect(store.pendingOpenCount).toBe(0)
+    expect(api.OpenTab).not.toHaveBeenCalled()
+  })
+
+  it('拒绝带用户信息或控制字符的聊天地址', async () => {
+    const store = useBrowserStore()
+    expect(await store.openOrReuseURL('https://user:password@example.com')).toBe(false)
+    expect(await store.openOrReuseURL('https://example.com/\u0000path')).toBe(false)
+    expect(api.GetWorkspace).not.toHaveBeenCalled()
+    expect(api.OpenTab).not.toHaveBeenCalled()
+  })
+
+  it('并发的聊天打开请求按顺序执行而不会丢弃', async () => {
+    api.GetWorkspace.mockResolvedValueOnce(snapshot(16, [])).mockResolvedValueOnce(snapshot(18, [tab('tab-1', 'https://one.example/')]))
+    api.OpenTab.mockResolvedValueOnce(snapshot(17, [tab('tab-1', 'https://one.example/')]))
+    const store = useBrowserStore()
+
+    const first = store.openOrReuseURL('https://one.example')
+    const second = store.openOrReuseURL('https://two.example')
+    expect(await first).toBe(true)
+    expect(await second).toBe(true)
+    expect(api.OpenTab).toHaveBeenNthCalledWith(1, 'https://one.example/')
+    expect(api.OpenTab).toHaveBeenNthCalledWith(2, 'https://two.example/')
+    expect(store.pendingOpenCount).toBe(0)
   })
 })

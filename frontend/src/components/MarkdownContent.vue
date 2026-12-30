@@ -22,14 +22,24 @@
       @mousedown.prevent
     >
       <button
-        v-if="linkMenuTarget?.kind !== 'unsafe'"
+        v-if="canOpenInWorkspace"
         type="button"
         role="menuitem"
         class="markdown-link-menu-item"
         @click="openMenuLink"
       >
+        <Icon name="globe" class="markdown-link-menu-icon" />
+        <span>在右侧打开</span>
+      </button>
+      <button
+        v-if="linkMenuTarget?.kind !== 'unsafe'"
+        type="button"
+        role="menuitem"
+        class="markdown-link-menu-item"
+        @click="openMenuLinkInSystem"
+      >
         <Icon name="external" class="markdown-link-menu-icon" />
-        <span>打开链接</span>
+        <span>{{ linkTarget === 'workspace' && linkMenuTarget?.kind === 'external' ? '在系统浏览器打开' : '打开链接' }}</span>
       </button>
       <button type="button" role="menuitem" class="markdown-link-menu-item" @click="copyMenuLink">
         <Icon name="copy" class="markdown-link-menu-icon" />
@@ -45,6 +55,7 @@ import { useMessage } from 'naive-ui'
 import { Browser } from '@/api'
 import { hydrateMermaid } from '@/composables/mermaid'
 import { classifyMarkdownLink, type MarkdownLinkTarget } from '@/composables/markdownLinks'
+import { isLoginAuthorizationURL, openChatWebLink } from '@/composables/chatWebLinks'
 import { renderMarkdown } from '@/composables/useMarkdown'
 import { renderMarkdownCached } from '@/composables/markdownRenderCache'
 import Icon from './Icon.vue'
@@ -56,10 +67,12 @@ const props = withDefaults(defineProps<{
   sourceType?: 'chat' | 'file'
   as?: string
   cacheable?: boolean
+  linkTarget?: 'system' | 'workspace'
 }>(), {
   sourceType: 'chat',
   as: 'div',
   cacheable: true,
+  linkTarget: 'system',
 })
 const emit = defineEmits<{
   (e: 'link-click', href: string): void
@@ -87,6 +100,9 @@ const linkMenuHref = ref('')
 const linkMenuTarget = ref<MarkdownLinkTarget>()
 const linkMenuElement = ref<HTMLAnchorElement | null>(null)
 const linkMenuRoot = ref<HTMLElement | null>(null)
+const canOpenInWorkspace = computed(() => props.linkTarget === 'workspace' &&
+  linkMenuTarget.value?.kind === 'external' && !!linkMenuTarget.value.url &&
+  !isLoginAuthorizationURL(linkMenuTarget.value.url))
 
 function scheduleMermaidRender(): void {
   if (renderTimer !== undefined) window.clearTimeout(renderTimer)
@@ -102,6 +118,14 @@ function closestLink(event: MouseEvent): HTMLAnchorElement | null {
 
 function openExternal(url: string): void {
   void Browser.OpenURL(url).catch(() => message?.error('无法打开外部链接'))
+}
+
+function openLink(url: string): void {
+  if (props.linkTarget !== 'workspace') {
+    openExternal(url)
+    return
+  }
+  void openChatWebLink(url).catch(() => message?.error('无法打开链接，请稍后重试。'))
 }
 
 function headingSlug(text: string): string {
@@ -132,7 +156,7 @@ function onClick(event: MouseEvent): void {
   if (target.kind === 'external' && target.url) {
     event.preventDefault()
     event.stopPropagation()
-    openExternal(target.url)
+    openLink(target.url)
     return
   }
   if (target.kind === 'unsafe') {
@@ -165,7 +189,7 @@ function onAuxClick(event: MouseEvent): void {
   const target = classifyMarkdownLink(link.getAttribute('href') ?? '')
   event.preventDefault()
   event.stopPropagation()
-  if (target.kind === 'external' && target.url) openExternal(target.url)
+  if (target.kind === 'external' && target.url) openLink(target.url)
 }
 
 function onContextMenu(event: MouseEvent): void {
@@ -245,6 +269,17 @@ watch(linkMenuOpen, (open) => {
 function openMenuLink(): void {
   const link = linkMenuElement.value
   closeLinkMenu()
+  if (link?.isConnected) link.click()
+}
+
+function openMenuLinkInSystem(): void {
+  const link = linkMenuElement.value
+  const target = linkMenuTarget.value
+  closeLinkMenu()
+  if (target?.kind === 'external' && target.url) {
+    openExternal(target.url)
+    return
+  }
   if (link?.isConnected) link.click()
 }
 

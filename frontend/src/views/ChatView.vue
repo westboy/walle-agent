@@ -168,7 +168,7 @@
                     <span v-if="slot.durationMs">{{ (slot.durationMs / 1000).toFixed(1) }}s</span>
                     <span v-if="slot.inputTokens + slot.outputTokens">{{ slot.inputTokens + slot.outputTokens }} tokens</span>
                   </div>
-                  <MarkdownContent :source="slot.answer" class="col-body" />
+                  <MarkdownContent :source="slot.answer" class="col-body" link-target="workspace" />
                   <p v-if="slot.status === 'error'" class="col-error">{{ cleanUserFacingError(slot.error, '该模型调用未能完成，请检查模型配置或网络后重试。') }}</p>
                   <footer class="col-footer">
                     <n-button
@@ -321,6 +321,7 @@ import { taskOverviewComposerLabel } from '@/composables/taskOverview'
 import { contextPercent, isMeasured } from '@/composables/observabilityFormat'
 import { useConversationObservabilityStore } from '@/stores/conversationObservability'
 import { useMessageProgressStore } from '@/stores/messageProgress'
+import { useBrowserWorkspaceSync } from '@/composables/useBrowserWorkspaceSync'
 
 const convStore = useConversationStore()
 const observability = useConversationObservabilityStore()
@@ -333,6 +334,7 @@ const goalStore = useGoalStore()
 const planStore = usePlanStore()
 const projectStore = useProjectStore()
 const workspaceStore = useWorkspaceStore()
+useBrowserWorkspaceSync()
 const { open: openSettings } = useSettingsDialog()
 
 const { requestedPath: requestedFilePath, consume: consumeFilePreview } = useFilePreview()

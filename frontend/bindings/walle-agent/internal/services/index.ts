@@ -59,6 +59,8 @@ export {
     BrowserPageDTO,
     BrowserSnapshotDTO,
     BrowserStatusDTO,
+    BrowserSurfaceDTO,
+    BrowserSurfaceRectDTO,
     BrowserTabDTO,
     ChunkDTO,
     CodexLoginDTO,

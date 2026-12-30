@@ -7,6 +7,8 @@ import workspaceTabsSource from './WorkspaceTabs.vue?raw'
 const state = vi.hoisted(() => ({
   tabs: [] as Array<Record<string, unknown>>,
   pinTab: vi.fn(),
+  newBrowserTab: vi.fn(),
+  closeBrowserTab: vi.fn().mockResolvedValue(true),
 }))
 
 vi.mock('@/stores/workspace', () => ({
@@ -16,12 +18,14 @@ vi.mock('@/stores/workspace', () => ({
     state: { maximized: false },
     reviewTurns: [],
     pinTab: state.pinTab,
+    newBrowserTab: state.newBrowserTab,
     setActiveTab: vi.fn(),
     closeTab: vi.fn(),
     openBrowser: vi.fn(),
   }),
 }))
 vi.mock('@/stores/file', () => ({ useFileStore: () => ({ isAdditionalRoot: false }) }))
+vi.mock('@/stores/browser', () => ({ useBrowserStore: () => ({ closeTab: state.closeBrowserTab }) }))
 
 async function render(): Promise<string> {
   const app = createSSRApp({ render: () => h(WorkspaceTabs) })
@@ -54,10 +58,17 @@ describe('工作区文件标签', () => {
     expect(workspaceTabsSource).toContain('var(--w-scrollbar-thumb)')
   })
 
-  it('提供浏览器工作区标签入口', () => {
-    expect(workspaceTabsSource).toContain("{ label: '浏览器', key: 'browser' }")
+  it('浏览器网页标签显示标题并以网址作为悬停说明', async () => {
+    state.tabs = [{ id: 'browser:tab-1', kind: 'browser', browserTabId: 'tab-1', title: '示例页面', url: 'https://example.com/' }]
+    const html = await render()
+    expect(html).toContain('示例页面')
+    expect(html).toContain('title="https://example.com/"')
+  })
+
+  it('提供新建网页入口并使用网页标题作为顶层标签', () => {
+    expect(workspaceTabsSource).toContain("{ label: '新建网页', key: 'browser' }")
     expect(workspaceTabsSource).toContain("case 'browser': return 'globe'")
-    expect(workspaceTabsSource).toContain("case 'browser': return '浏览器'")
-    expect(workspaceTabsSource).toContain("workspaceStore.openBrowser()")
+    expect(workspaceTabsSource).toContain("case 'browser': return tab.title || '新标签页'")
+    expect(workspaceTabsSource).toContain("workspaceStore.newBrowserTab()")
   })
 })

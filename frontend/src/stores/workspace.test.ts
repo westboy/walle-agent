@@ -317,6 +317,76 @@ describe('workspace pane state', () => {
   })
 })
 
+describe('workspace browser tabs', () => {
+  beforeEach(() => {
+    localStorage.clear()
+    setActivePinia(createPinia())
+  })
+
+  it('浏览器网页直接成为顶层工作区标签并替换临时占位', () => {
+    const store = useWorkspaceStore()
+    store.syncConversation('c', '/repo')
+    store.openBrowser()
+    expect(store.activeTab).toMatchObject({ id: 'browser', kind: 'browser' })
+
+    store.syncBrowserTabs([{ id: 'tab-1', title: '示例页面', url: 'https://example.com/' }], 'tab-1')
+
+    expect(store.tabs).toHaveLength(1)
+    expect(store.activeTab).toMatchObject({
+      id: 'browser:tab-1', kind: 'browser', browserTabId: 'tab-1', title: '示例页面', url: 'https://example.com/',
+    })
+  })
+
+  it('激活目标期间保留用户选中的工作区标签', () => {
+    const store = useWorkspaceStore()
+    store.syncConversation('c', '/repo')
+    store.syncBrowserTabs([
+      { id: 'tab-1', title: '第一页', url: 'https://one.example/' },
+      { id: 'tab-2', title: '第二页', url: 'https://two.example/' },
+    ], 'tab-1')
+    store.setActiveTab('browser:tab-2')
+
+    store.syncBrowserTabs([
+      { id: 'tab-1', title: '第一页', url: 'https://one.example/' },
+      { id: 'tab-2', title: '第二页', url: 'https://two.example/' },
+    ], 'tab-1', false, 'tab-2')
+
+    expect(store.activeTab?.id).toBe('browser:tab-2')
+  })
+
+  it('多个网页保持独立顶层标签，关闭后同步移除', () => {
+    const store = useWorkspaceStore()
+    store.syncConversation('c', '/repo')
+    store.syncBrowserTabs([
+      { id: 'tab-1', title: '第一页', url: 'https://one.example/' },
+      { id: 'tab-2', title: '第二页', url: 'https://two.example/' },
+    ], 'tab-1')
+
+    expect(store.tabs.map((tab) => tab.id)).toEqual(['browser:tab-1', 'browser:tab-2'])
+    store.syncBrowserTabs([{ id: 'tab-2', title: '第二页', url: 'https://two.example/' }], 'tab-2')
+    expect(store.tabs.map((tab) => tab.id)).toEqual(['browser:tab-2'])
+    expect(store.activeTab?.id).toBe('browser:tab-2')
+  })
+
+  it('新建网页占位不会因既有标签刷新而消失，只在新标签出现后替换', () => {
+    const store = useWorkspaceStore()
+    store.syncConversation('c', '/repo')
+    store.syncBrowserTabs([{ id: 'tab-1', title: '第一页', url: 'https://one.example/' }], 'tab-1')
+    store.newBrowserTab()
+    expect(store.tabs.map((tab) => tab.id)).toEqual(['browser:tab-1', 'browser'])
+
+    store.syncBrowserTabs([{ id: 'tab-1', title: '第一页', url: 'https://one.example/' }], 'tab-1', true)
+    expect(store.tabs.map((tab) => tab.id)).toEqual(['browser:tab-1', 'browser'])
+
+    store.syncBrowserTabs([
+      { id: 'tab-1', title: '第一页', url: 'https://one.example/' },
+      { id: 'tab-2', title: '新页面', url: 'about:blank' },
+    ], 'tab-2', false)
+    expect(store.tabs.map((tab) => tab.id)).toEqual(['browser:tab-1', 'browser:tab-2'])
+    expect(store.activeTab?.id).toBe('browser:tab-2')
+  })
+})
+
 describe('workspace composer code selections', () => {
   beforeEach(() => {
     setActivePinia(createPinia())

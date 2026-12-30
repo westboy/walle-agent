@@ -413,7 +413,91 @@ export class BrowserStatusDTO {
 }
 
 /**
- * BrowserTabDTO 是侧边栏标签页摘要，不包含 CDP Target 会话或调试端点。
+ * BrowserSurfaceDTO 只描述侧边栏原生网页表面的安全状态，不包含窗口句柄、PID 或屏幕坐标。
+ */
+export class BrowserSurfaceDTO {
+    "state": string;
+    "supported": boolean;
+    "attached": boolean;
+    "visible": boolean;
+    "message": string;
+
+    /** Creates a new BrowserSurfaceDTO instance. */
+    constructor($$source: Partial<BrowserSurfaceDTO> = {}) {
+        if (!("state" in $$source)) {
+            this["state"] = "";
+        }
+        if (!("supported" in $$source)) {
+            this["supported"] = false;
+        }
+        if (!("attached" in $$source)) {
+            this["attached"] = false;
+        }
+        if (!("visible" in $$source)) {
+            this["visible"] = false;
+        }
+        if (!("message" in $$source)) {
+            this["message"] = "";
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new BrowserSurfaceDTO instance from a string or object.
+     */
+    static createFrom($$source: any = {}): BrowserSurfaceDTO {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new BrowserSurfaceDTO($$parsedSource as Partial<BrowserSurfaceDTO>);
+    }
+}
+
+/**
+ * BrowserSurfaceRectDTO 描述网页在 Wails 客户端坐标系中的显示区域，不包含屏幕坐标或窗口句柄。
+ */
+export class BrowserSurfaceRectDTO {
+    "x": number;
+    "y": number;
+    "width": number;
+    "height": number;
+    "viewportWidth": number;
+    "viewportHeight": number;
+
+    /** Creates a new BrowserSurfaceRectDTO instance. */
+    constructor($$source: Partial<BrowserSurfaceRectDTO> = {}) {
+        if (!("x" in $$source)) {
+            this["x"] = 0;
+        }
+        if (!("y" in $$source)) {
+            this["y"] = 0;
+        }
+        if (!("width" in $$source)) {
+            this["width"] = 0;
+        }
+        if (!("height" in $$source)) {
+            this["height"] = 0;
+        }
+        if (!("viewportWidth" in $$source)) {
+            this["viewportWidth"] = 0;
+        }
+        if (!("viewportHeight" in $$source)) {
+            this["viewportHeight"] = 0;
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new BrowserSurfaceRectDTO instance from a string or object.
+     */
+    static createFrom($$source: any = {}): BrowserSurfaceRectDTO {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new BrowserSurfaceRectDTO($$parsedSource as Partial<BrowserSurfaceRectDTO>);
+    }
+}
+
+/**
+ * BrowserTabDTO 是侧边栏标签页摘要，不包含 WebView2 Controller 或宿主路径。
  */
 export class BrowserTabDTO {
     "id": string;

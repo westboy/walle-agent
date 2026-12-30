@@ -19,23 +19,25 @@ export type ChatMarkdownFileLink =
   | { kind: 'invalid' }
 
 const SCHEME = /^([a-z][a-z\d+.-]*):/i
+const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f]/
 
 /** 仅允许 http(s) 与协议相对链接作为外部网页，其余显式协议一律拒绝。 */
 export function classifyMarkdownLink(href: string): MarkdownLinkTarget {
   const value = href.trim()
-  if (!value) return { kind: 'unsafe', href }
+  if (!value || CONTROL_CHARACTERS.test(value)) return { kind: 'unsafe', href }
   if (value.startsWith('#')) return { kind: 'fragment', href: value }
   if (/^https?:\/\//i.test(value) || value.startsWith('//')) {
     try {
       const url = new URL(value.startsWith('//') ? `https:${value}` : value)
       if (url.protocol === 'http:' || url.protocol === 'https:') {
+        if (url.username || url.password) return { kind: 'unsafe', href }
         return { kind: 'external', href: value, url: url.href }
       }
     } catch {
-      return { kind: 'unsafe', href: value }
+      return { kind: 'unsafe', href }
     }
   }
-  if (SCHEME.test(value)) return { kind: 'unsafe', href: value }
+  if (SCHEME.test(value)) return { kind: 'unsafe', href }
   return { kind: 'relative', href: value }
 }
 

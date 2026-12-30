@@ -24,6 +24,15 @@ export function ActivateTab(tabID: string): $CancellablePromise<$models.BrowserS
 }
 
 /**
+ * AttachSurface 创建或更新侧边栏原生网页表面；重复调用会更新位置和尺寸。
+ */
+export function AttachSurface(rect: $models.BrowserSurfaceRectDTO): $CancellablePromise<$models.BrowserSurfaceDTO> {
+    return $Call.ByID(2621089480, rect).then(($result: any) => {
+        return $$createType1($result);
+    });
+}
+
+/**
  * CloseTab 关闭指定标签页并返回剩余标签页状态。
  */
 export function CloseTab(tabID: string): $CancellablePromise<$models.BrowserSnapshotDTO> {
@@ -37,7 +46,7 @@ export function CloseTab(tabID: string): $CancellablePromise<$models.BrowserSnap
  */
 export function GetStatus(): $CancellablePromise<$models.BrowserStatusDTO> {
     return $Call.ByID(4281487146).then(($result: any) => {
-        return $$createType1($result);
+        return $$createType2($result);
     });
 }
 
@@ -82,7 +91,7 @@ export function OpenTab(rawURL: string): $CancellablePromise<$models.BrowserSnap
  */
 export function ReadPage(tabID: string): $CancellablePromise<$models.BrowserPageDTO> {
     return $Call.ByID(3762675131, tabID).then(($result: any) => {
-        return $$createType2($result);
+        return $$createType3($result);
     });
 }
 
@@ -96,24 +105,34 @@ export function Reload(tabID: string): $CancellablePromise<$models.BrowserSnapsh
 }
 
 /**
- * Start 启动隔离的受管浏览器并等待 CDP 握手完成。
+ * SetSurfaceVisible 控制侧边栏原生网页表面的显示，不释放 WebView2 Controller。
  */
-export function Start(): $CancellablePromise<$models.BrowserStatusDTO> {
-    return $Call.ByID(2187492720).then(($result: any) => {
+export function SetSurfaceVisible(visible: boolean): $CancellablePromise<$models.BrowserSurfaceDTO> {
+    return $Call.ByID(3496509459, visible).then(($result: any) => {
         return $$createType1($result);
     });
 }
 
 /**
- * Stop 关闭浏览器连接并等待进程树回收；重复调用安全。
+ * Start 启动隔离的 WebView2 运行时并等待共享 Environment 就绪。
+ */
+export function Start(): $CancellablePromise<$models.BrowserStatusDTO> {
+    return $Call.ByID(2187492720).then(($result: any) => {
+        return $$createType2($result);
+    });
+}
+
+/**
+ * Stop 关闭全部 WebView2 Controller 与共享 Environment；重复调用安全。
  */
 export function Stop(): $CancellablePromise<$models.BrowserStatusDTO> {
     return $Call.ByID(3106186484).then(($result: any) => {
-        return $$createType1($result);
+        return $$createType2($result);
     });
 }
 
 // Private type creation functions
 const $$createType0 = $models.BrowserSnapshotDTO.createFrom;
-const $$createType1 = $models.BrowserStatusDTO.createFrom;
-const $$createType2 = $models.BrowserPageDTO.createFrom;
+const $$createType1 = $models.BrowserSurfaceDTO.createFrom;
+const $$createType2 = $models.BrowserStatusDTO.createFrom;
+const $$createType3 = $models.BrowserPageDTO.createFrom;

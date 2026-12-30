@@ -104,6 +104,8 @@ export {
   type BrowserTabDTO,
   type BrowserSnapshotDTO,
   type BrowserPageDTO,
+  type BrowserSurfaceDTO,
+  type BrowserSurfaceRectDTO,
   type DocumentDetailDTO,
   type ImportJobDTO,
 } from '../../bindings/walle-agent/internal/services/index.js'
