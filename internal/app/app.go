@@ -101,6 +101,8 @@ type App struct {
 	companionService    *services.CompanionService
 	providerAuthService *services.ProviderAuthService
 	browserManager      *browser.Manager
+	browserSurface      *browserSurfaceController
+	mainWindow          application.Window
 	projectService      *services.ProjectService
 	hostProbe           *hostprobe.Probe
 
@@ -192,6 +194,9 @@ func New(opts Options) (_ *App, initErr error) {
 	a.logs = newAppLogs(a.dataDir, os.Stderr)
 	logger := a.logs.logger.Named("app")
 	a.browserManager = browser.NewManager(filepath.Join(a.dataDir, "browser"), a.logs.logger.Named("browser"))
+	a.browserSurface = newBrowserSurfaceController(a.browserManager, func(rect services.BrowserSurfaceRectDTO) (uintptr, browserSurfaceScreenRect, error) {
+		return browserSurfaceGeometry(a.mainWindow, rect)
+	}, a.logs.logger.Named("browser"))
 	logger.Info("startup.begin")
 	if n := db.AppliedMigrations(); n > 0 {
 		logger.Info("storage.migrated", zap.Int("count", n))
@@ -634,7 +639,7 @@ func New(opts Options) (_ *App, initErr error) {
 		return a.FirstModelRef(context.Background())
 	})
 	a.companionService = companionService
-	browserService := services.NewBrowserService(a.browserManager, a.logs.logger.Named("browser"), a.lifecycle)
+	browserService := services.NewBrowserServiceWithSurface(a.browserManager, a.browserSurface, a.logs.logger.Named("browser"), a.lifecycle)
 	skillService := services.NewSkillService(skillsReg, storage.NewSettingsRepo(db), a.lifecycle)
 	if err := skillService.ApplyPersistedState(); err != nil {
 		logger.Warn("skills.restore_failed", zap.String("error_type", fmt.Sprintf("%T", err)))
@@ -911,6 +916,8 @@ func (a *App) RunWithContext(ctx context.Context) (err error) {
 		options.Frameless = true
 	}
 	window := app.Window.NewWithOptions(options)
+	a.mainWindow = window
+	a.browserSurface.BindWindow(window)
 	if runtime.GOOS == "windows" {
 		window.OnWindowEvent(wailsEvents.Common.WindowRuntimeReady, func(*application.WindowEvent) {
 			window.Show()
@@ -1296,10 +1303,19 @@ func (a *App) runShutdown(ctx context.Context) {
 	if a.mcpManager != nil {
 		a.mcpManager.Stop()
 	}
+	if a.browserSurface != nil {
+		a.browserSurface.UnbindWindow()
+		if _, err := a.browserSurface.DetachSurface(cleanupCtx); err != nil {
+			logger.Warn("app.shutdown_timeout", zap.String("component", "browser_surface"), zap.String("error_type", fmt.Sprintf("%T", err)))
+		}
+	}
 	if a.browserManager != nil {
 		if _, err := a.browserManager.Stop(cleanupCtx); err != nil {
 			logger.Warn("app.shutdown_timeout", zap.String("component", "browser"), zap.String("error_type", fmt.Sprintf("%T", err)))
 		}
+	}
+	if a.browserSurface != nil {
+		a.browserSurface.DestroyHost()
 	}
 	if a.stopRecorder != nil {
 		recorderCtx, recorderCancel := context.WithTimeout(context.Background(), defaultShutdownTimeout)

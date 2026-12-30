@@ -171,6 +171,79 @@ func TestBrowserServiceRequiresControllerForWorkspaceOperations(t *testing.T) {
 	}
 }
 
+type fakeBrowserSurface struct {
+	state      BrowserSurfaceDTO
+	attachRect BrowserSurfaceRectDTO
+	visible    bool
+	detachCall int
+	attachCall int
+	attachErr  error
+}
+
+func (f *fakeBrowserSurface) AttachSurface(_ context.Context, rect BrowserSurfaceRectDTO) (BrowserSurfaceDTO, error) {
+	f.attachCall++
+	f.attachRect = rect
+	f.visible = true
+	f.state.Attached = true
+	f.state.Visible = true
+	return f.state, f.attachErr
+}
+
+func (f *fakeBrowserSurface) SetSurfaceVisible(_ context.Context, visible bool) (BrowserSurfaceDTO, error) {
+	f.visible = visible
+	f.state.Visible = visible
+	return f.state, nil
+}
+
+func (f *fakeBrowserSurface) DetachSurface(context.Context) (BrowserSurfaceDTO, error) {
+	f.detachCall++
+	f.state.Attached = false
+	f.state.Visible = false
+	return f.state, nil
+}
+
+func TestBrowserServiceAttachesAndControlsSurface(t *testing.T) {
+	surface := &fakeBrowserSurface{state: BrowserSurfaceDTO{State: "detached", Supported: true}}
+	service := NewBrowserServiceWithSurface(&fakeBrowserController{}, surface, zap.NewNop(), lifecycle.New())
+	rect := BrowserSurfaceRectDTO{X: 10, Y: 20, Width: 600, Height: 400, ViewportWidth: 1000, ViewportHeight: 700}
+	state, err := service.AttachSurface(rect)
+	if err != nil || !state.Attached || !state.Visible || surface.attachRect != rect {
+		t.Fatalf("attach = %+v, %v, rect = %+v", state, err, surface.attachRect)
+	}
+	state, err = service.SetSurfaceVisible(false)
+	if err != nil || state.Visible || surface.visible {
+		t.Fatalf("hide = %+v, %v", state, err)
+	}
+}
+
+func TestBrowserServiceRejectsInvalidSurfaceRect(t *testing.T) {
+	surface := &fakeBrowserSurface{}
+	service := NewBrowserServiceWithSurface(&fakeBrowserController{}, surface, zap.NewNop(), lifecycle.New())
+	_, err := service.AttachSurface(BrowserSurfaceRectDTO{Width: 0, Height: 100, ViewportWidth: 100, ViewportHeight: 100})
+	if !errors.Is(err, errBrowserSurfaceInvalidRect) || surface.attachCall != 0 {
+		t.Fatalf("error = %v, attach calls = %d", err, surface.attachCall)
+	}
+}
+
+func TestBrowserServiceSurfaceUnsupportedWithoutController(t *testing.T) {
+	service := NewBrowserServiceWithSurface(&fakeBrowserController{}, nil, zap.NewNop(), lifecycle.New())
+	state, err := service.AttachSurface(BrowserSurfaceRectDTO{Width: 100, Height: 100, ViewportWidth: 100, ViewportHeight: 100})
+	if err != nil || state.Supported || state.State != "unsupported" {
+		t.Fatalf("surface = %+v, %v", state, err)
+	}
+}
+
+func TestBrowserServiceStopDetachesSurfaceBeforeStoppingBrowser(t *testing.T) {
+	surface := &fakeBrowserSurface{state: BrowserSurfaceDTO{State: "attached", Supported: true, Attached: true, Visible: true}}
+	controller := &fakeBrowserController{stopStatus: browser.Status{State: browser.StateStopped}}
+	service := NewBrowserServiceWithSurface(controller, surface, zap.NewNop(), lifecycle.New())
+	if _, err := service.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	if surface.detachCall != 1 || controller.stopCalls != 1 {
+		t.Fatalf("detach calls = %d, stop calls = %d", surface.detachCall, controller.stopCalls)
+	}
+}
 func TestBrowserServiceHidesUnknownControllerError(t *testing.T) {
 	controller := &fakeBrowserController{openErr: errors.New("secret browser diagnostic")}
 	service := NewBrowserService(controller, zap.NewNop())
@@ -180,5 +253,14 @@ func TestBrowserServiceHidesUnknownControllerError(t *testing.T) {
 	}
 	if err.Error() != "浏览器操作失败，请稍后重试" {
 		t.Fatalf("public error leaked diagnostic: %v", err)
+	}
+}
+
+func TestBrowserServiceHidesUnknownSurfaceError(t *testing.T) {
+	surface := &fakeBrowserSurface{attachErr: errors.New("secret native diagnostic")}
+	service := NewBrowserServiceWithSurface(&fakeBrowserController{}, surface, zap.NewNop(), lifecycle.New())
+	_, err := service.AttachSurface(BrowserSurfaceRectDTO{Width: 100, Height: 100, ViewportWidth: 100, ViewportHeight: 100})
+	if !errors.Is(err, errBrowserSurfaceFailed) || err.Error() != "无法在侧边栏显示网页，已保留快照与正文阅读" {
+		t.Fatalf("surface error = %v", err)
 	}
 }

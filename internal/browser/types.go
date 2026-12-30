@@ -37,7 +37,22 @@ type Snapshot struct {
 	Revision    uint64 `json:"revision"`
 }
 
-// Controller 限定应用与服务只依赖受管浏览器能力，不接触 CDP 或进程实现。
+// SurfaceRect 描述 WebView2 在原生表面客户端坐标中的显示区域。
+type SurfaceRect struct {
+	X      int
+	Y      int
+	Width  int
+	Height int
+}
+
+// HostConfig 是应用层向浏览器核心注入的宿主配置，不包含 Wails 类型或窗口业务语义。
+type HostConfig struct {
+	Parent     uintptr
+	Bounds     SurfaceRect
+	InvokeSync func(func())
+}
+
+// Controller 限定应用与服务只依赖受管浏览器能力，不接触 WebView2 COM 或原生表面实现。
 type Controller interface {
 	Status() Status
 	Start(context.Context) (Status, error)

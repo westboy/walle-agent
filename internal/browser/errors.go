@@ -14,7 +14,7 @@ var (
 	ErrStartFailed = errors.New("browser start failed")
 	// ErrStartTimeout 表示浏览器未在期限内完成启动。
 	ErrStartTimeout = errors.New("browser start timeout")
-	// ErrConnectFailed 表示 CDP 端点或握手不符合安全要求。
+	// ErrConnectFailed 表示 WebView2 运行时连接或握手不符合安全要求。
 	ErrConnectFailed = errors.New("browser connect failed")
 	// ErrStopFailed 表示浏览器进程树未能在期限内确认停止。
 	ErrStopFailed = errors.New("browser stop failed")
@@ -24,7 +24,7 @@ var (
 	ErrNotRunning = errors.New("browser not running")
 	// ErrTabNotFound 表示标签页不存在或已被关闭。
 	ErrTabNotFound = errors.New("browser tab not found")
-	// ErrTabOperationFailed 表示 CDP 标签页操作失败。
+	// ErrTabOperationFailed 表示 WebView2 标签页操作失败。
 	ErrTabOperationFailed = errors.New("browser tab operation failed")
 	// ErrInvalidURL 表示页面地址不符合只读导航白名单。
 	ErrInvalidURL = errors.New("browser url invalid")
@@ -34,6 +34,8 @@ var (
 	ErrPageReadFailed = errors.New("browser page read failed")
 	// ErrTabLimit 表示受管浏览器标签页数量达到上限。
 	ErrTabLimit = errors.New("browser tab limit reached")
+	// ErrWindowUnavailable 表示受管浏览器主窗口尚不可用。
+	ErrWindowUnavailable = errors.New("browser window unavailable")
 )
 
 // Error 是面向调用方的安全错误；诊断根因只通过 DiagnosticCause 暴露。
@@ -76,6 +78,10 @@ func (e *Error) Code() string {
 
 func newBrowserError(kind error, code, message string, cause error) error {
 	return &Error{kind: kind, code: code, message: message, cause: cause}
+}
+
+func notRunningBrowserError() error {
+	return newBrowserError(ErrNotRunning, "browser_not_running", "内嵌网页尚未启动", nil)
 }
 
 func cancelledBrowserError(ctx context.Context) error {

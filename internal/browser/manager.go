@@ -2,11 +2,15 @@ package browser
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
 	"go.uber.org/zap"
+
+	"walle-agent/internal/browser/webview2poc"
 )
 
 // State 是受管浏览器的生命周期状态。
@@ -15,17 +19,17 @@ type State string
 const (
 	// StateStopped 表示没有运行中的受管浏览器。
 	StateStopped State = "stopped"
-	// StateStarting 表示正在启动并完成 CDP 握手。
+	// StateStarting 表示正在创建 WebView2 运行时。
 	StateStarting State = "starting"
-	// StateRunning 表示浏览器进程和 CDP 连接均已就绪。
+	// StateRunning 表示 WebView2 运行时已就绪。
 	StateRunning State = "running"
-	// StateStopping 表示正在关闭浏览器并回收进程树。
+	// StateStopping 表示正在关闭 WebView2 运行时。
 	StateStopping State = "stopping"
 	// StateFailed 表示最近一次启动失败，尚未成功运行。
 	StateFailed State = "failed"
 )
 
-// Status 是可安全展示的浏览器状态，不包含配置路径、PID 或调试端点。
+// Status 是可安全展示的浏览器状态，不包含配置路径、PID、窗口句柄或调试端点。
 type Status struct {
 	State     State     `json:"state"`
 	Available bool      `json:"available"`
@@ -36,107 +40,166 @@ type Status struct {
 	UpdatedAt time.Time `json:"updatedAt"`
 }
 
-type browserSession struct {
-	process managedProcess
-	mu      sync.Mutex
-	conn    cdpConnection
+type webViewRuntime interface {
+	Configure(webview2poc.RuntimeConfig) error
+	StartRuntime(context.Context) error
+	Stop(context.Context) error
+	SetBounds(webview2poc.Rect) error
+	SetVisible(bool) error
+	OpenPage(context.Context, string) (string, error)
+	ActivatePage(context.Context, string) error
+	ClosePage(context.Context, string) error
+	NavigatePage(context.Context, string, string) error
+	ReloadPage(context.Context, string) error
+	GoBackPage(context.Context, string) error
+	ReadPageByID(context.Context, string) (webview2poc.Page, error)
+	ScreenshotByID(context.Context, string) (string, error)
+	Pages() []webview2poc.PageInfo
+	Status() webview2poc.Status
+	SetChangeHandler(webview2poc.ChangeHandler)
 }
 
-func (s *browserSession) setConnection(conn cdpConnection) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.conn = conn
-}
-
-func (s *browserSession) connection() cdpConnection {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.conn
-}
-
-func (s *browserSession) closeConnection() {
-	s.mu.Lock()
-	conn := s.conn
-	s.conn = nil
-	s.mu.Unlock()
-	if conn != nil {
-		_ = conn.Close()
-	}
-}
-
-// Manager 管理唯一一份受管浏览器会话；启动和停止均幂等。
+// Manager 管理唯一一份 WebView2 受管浏览器运行时；启动和停止均幂等。
 type Manager struct {
 	profileRoot string
 	logger      *zap.Logger
 
-	startProcess      processStarter
-	resolveExecutable func() (detectedExecutable, error)
-	dial              cdpDialer
-	now               func() time.Time
-	startupTimeout    time.Duration
-	stopTimeout       time.Duration
-	headless          bool
+	hostProvider   func() (HostConfig, error)
+	hostFactory    func(string, *zap.Logger) webViewRuntime
+	detectRuntime  func() (string, error)
+	now            func() time.Time
+	startupTimeout time.Duration
 
-	mu          sync.Mutex
-	state       State
-	status      Status
-	session     *browserSession
-	startCancel context.CancelFunc
-	startDone   chan struct{}
-	stopDone    chan struct{}
-	generation  uint64
+	opMu sync.Mutex
+	mu   sync.Mutex
 
-	tabMu       sync.Mutex
-	tabs        map[string]*managedTab
-	tabOrder    []string
-	activeTabID string
-	revision    uint64
-	onChange    func(Snapshot)
+	state      State
+	status     Status
+	host       webViewRuntime
+	hostConfig HostConfig
+	revision   uint64
+	onChange   func(Snapshot)
 }
 
-// NewManager 创建尚未启动的浏览器管理器；构造过程不探测、不创建目录、不启动进程。
+// NewManager 创建尚未启动的浏览器管理器；构造过程不探测、不创建目录、不启动运行时。
 func NewManager(profileRoot string, logger *zap.Logger) *Manager {
 	if logger == nil {
 		logger = zap.NewNop()
 	}
 	return &Manager{
-		profileRoot:       profileRoot,
-		logger:            logger,
-		startProcess:      startBrowserProcess,
-		resolveExecutable: detectExecutable,
-		dial:              dialCDP,
-		now:               time.Now,
-		startupTimeout:    15 * time.Second,
-		stopTimeout:       3 * time.Second,
-		state:             StateStopped,
-		status:            Status{State: StateStopped, Message: "浏览器未启动"},
-		tabs:              make(map[string]*managedTab),
+		profileRoot:    profileRoot,
+		logger:         logger,
+		hostFactory:    func(profile string, log *zap.Logger) webViewRuntime { return webview2poc.NewHost(profile, log) },
+		detectRuntime:  webview2poc.DetectRuntime,
+		now:            time.Now,
+		startupTimeout: 20 * time.Second,
+		state:          StateStopped,
+		status:         Status{State: StateStopped, Message: "浏览器未启动"},
 	}
 }
 
-// Status 返回当前状态，并在空闲时做一次无副作用的浏览器可发现性检查。
+// SetHostProvider 注入应用层原生表面配置提供者；未配置时 Start 返回明确错误。
+func (m *Manager) SetHostProvider(provider func() (HostConfig, error)) {
+	m.mu.Lock()
+	m.hostProvider = provider
+	m.mu.Unlock()
+}
+
+// ConfigureHost 更新原生表面几何；运行时未启动时仅保存配置，运行中只允许更新 bounds。
+func (m *Manager) ConfigureHost(config HostConfig) error {
+	if config.Parent == 0 || config.Bounds.Width <= 0 || config.Bounds.Height <= 0 || config.InvokeSync == nil {
+		return newBrowserError(ErrStartFailed, "browser_host_invalid", "网页宿主配置无效", nil)
+	}
+	m.opMu.Lock()
+	defer m.opMu.Unlock()
+	m.mu.Lock()
+	if m.host != nil && m.hostConfig.Parent != 0 && m.hostConfig.Parent != config.Parent {
+		m.mu.Unlock()
+		return newBrowserError(ErrStartFailed, "browser_host_changed", "网页宿主已变化，请重启浏览器", nil)
+	}
+	m.hostConfig = config
+	host := m.host
+	m.mu.Unlock()
+	if host != nil {
+		if err := host.SetBounds(webview2poc.Rect{X: config.Bounds.X, Y: config.Bounds.Y, Width: config.Bounds.Width, Height: config.Bounds.Height}); err != nil {
+			return wrapRuntimeError(ErrTabOperationFailed, "browser_bounds_failed", "无法同步网页显示区域", err)
+		}
+	}
+	return nil
+}
+
+// SetVisible 控制当前活动网页的原生表面可见性。
+func (m *Manager) SetVisible(visible bool) error {
+	m.opMu.Lock()
+	defer m.opMu.Unlock()
+	m.mu.Lock()
+	host := m.host
+	m.mu.Unlock()
+	if host == nil {
+		return notRunningBrowserError()
+	}
+	if err := host.SetVisible(visible); err != nil {
+		return wrapRuntimeError(ErrTabOperationFailed, "browser_visibility_failed", "无法切换网页显示状态", err)
+	}
+	return nil
+}
+
+// RefreshBounds 在主窗口移动或尺寸变化后重新同步当前 WebView2 区域。
+func (m *Manager) RefreshBounds() error {
+	m.opMu.Lock()
+	defer m.opMu.Unlock()
+	m.mu.Lock()
+	host := m.host
+	config := m.hostConfig
+	m.mu.Unlock()
+	if host == nil {
+		return notRunningBrowserError()
+	}
+	if err := host.SetBounds(webview2poc.Rect{X: config.Bounds.X, Y: config.Bounds.Y, Width: config.Bounds.Width, Height: config.Bounds.Height}); err != nil {
+		return wrapRuntimeError(ErrTabOperationFailed, "browser_bounds_failed", "无法同步网页显示区域", err)
+	}
+	return nil
+}
+
+// Status 返回当前状态，并在空闲时检查 WebView2 Runtime 可发现性。
 func (m *Manager) Status() Status {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	status := m.status
+	host := m.host
+	state := m.state
+	m.mu.Unlock()
 	if status.State == "" {
 		status.State = StateStopped
 	}
-	if m.state == StateStopped || m.state == StateFailed {
-		if executable, err := m.resolveExecutable(); err == nil {
+	if host != nil {
+		runtimeStatus := host.Status()
+		status.State = State(runtimeStatus.State)
+		status.Connected = runtimeStatus.State == webview2poc.StateRunning
+		status.Product = runtimeStatus.RuntimeVersion
+		status.Message = runtimeStatus.Message
+		status.UpdatedAt = runtimeStatus.UpdatedAt
+		if status.State == StateRunning {
 			status.Available = true
-			status.Browser = executable.Name
+			status.Browser = "WebView2"
+		}
+	}
+	if state == StateStopped || state == StateFailed {
+		version, err := m.detectRuntime()
+		if err == nil {
+			status.Available = true
+			status.Browser = "WebView2"
+			status.Product = version
+			if state == StateStopped {
+				status.Message = "浏览器未启动"
+			}
 		} else {
 			status.Available = false
 			status.Browser = ""
-			if m.state == StateStopped {
-				status.Message = "未检测到可用的受管浏览器"
+			status.Product = ""
+			if state == StateStopped {
+				status.Message = "当前平台暂不支持内嵌网页，将使用系统浏览器"
 			}
 		}
-	}
-	if m.state == StateRunning {
-		status.Available = true
-		status.Connected = true
 	}
 	if status.UpdatedAt.IsZero() {
 		status.UpdatedAt = m.now()
@@ -144,309 +207,371 @@ func (m *Manager) Status() Status {
 	return status
 }
 
-// Start 启动隔离的浏览器进程并完成 CDP 握手；已有运行会话时直接返回当前状态。
+// Start 创建共享 WebView2 Environment；已有运行会话时直接返回当前状态。
 func (m *Manager) Start(ctx context.Context) (Status, error) {
+	m.opMu.Lock()
+	defer m.opMu.Unlock()
+	return m.startLocked(ctx)
+}
+
+func (m *Manager) startLocked(ctx context.Context) (Status, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if err := ctx.Err(); err != nil {
-		return m.Status(), startContextError(ctx)
+		return m.Status(), cancelledBrowserError(ctx)
 	}
-
 	m.mu.Lock()
-	switch m.state {
-	case StateRunning:
+	if m.state == StateRunning && m.host != nil {
 		status := m.status
 		m.mu.Unlock()
 		return status, nil
-	case StateStarting, StateStopping:
+	}
+	if m.state == StateStarting || m.state == StateStopping {
+		status := m.status
 		m.mu.Unlock()
-		return m.Status(), newBrowserError(ErrBusy, "browser_busy", "浏览器正在启动或停止，请稍后再试", nil)
+		return status, newBrowserError(ErrBusy, "browser_busy", "浏览器正在启动或停止，请稍后再试", nil)
 	}
-	m.generation++
-	generation := m.generation
-	startCtx, cancel := context.WithTimeout(ctx, m.startupTimeout)
-	done := make(chan struct{})
-	m.startCancel = cancel
-	m.startDone = done
 	m.state = StateStarting
-	m.status = Status{
-		State:     StateStarting,
-		Available: m.status.Available,
-		Browser:   m.status.Browser,
-		Message:   "正在启动受管浏览器",
-		UpdatedAt: m.now(),
-	}
+	m.status = Status{State: StateStarting, Message: "正在启动 WebView2", UpdatedAt: m.now()}
 	m.mu.Unlock()
 
-	status, err := m.start(startCtx, generation)
-	cancel()
-
-	m.mu.Lock()
+	config, err := m.resolveHostConfig()
 	if err != nil {
-		if m.generation == generation {
-			m.state = StateFailed
-			m.status = Status{
-				State:     StateFailed,
-				Available: status.Available,
-				Browser:   status.Browser,
-				Message:   err.Error(),
-				UpdatedAt: m.now(),
-			}
-		}
-	} else if m.generation == generation {
-		m.state = StateRunning
-		m.status = status
-	} else {
-		err = newBrowserError(ErrBusy, "browser_busy", "浏览器启动已被新的停止请求取代", nil)
+		return m.failStartLocked(ErrStartFailed, "browser_host_unavailable", "无法创建网页宿主", err)
 	}
-	m.startCancel = nil
-	close(done)
-	m.mu.Unlock()
-	m.publishChange()
-
-	if err != nil {
-		return m.Status(), err
-	}
-	return status, nil
-}
-
-func (m *Manager) start(ctx context.Context, generation uint64) (Status, error) {
-	executable, err := m.resolveExecutable()
-	if err != nil {
-		return Status{}, err
-	}
-	status := Status{Available: true, Browser: executable.Name}
 	profileDir, err := ensureProfileDir(m.profileRoot)
 	if err != nil {
-		return status, err
+		return m.failStartLocked(ErrStartFailed, "browser_profile_failed", "浏览器配置目录不可用", err)
 	}
-	process, err := m.startProcess(ctx, launchConfig{
-		Executable: executable.Path,
-		ProfileDir: profileDir,
-		Args:       m.launchArguments(profileDir),
-	})
-	if err != nil {
-		return status, err
+	host := m.hostFactory(profileDir, m.logger)
+	if host == nil {
+		return m.failStartLocked(ErrStartFailed, "browser_runtime_missing", "浏览器运行时未正确创建", nil)
 	}
-	if process == nil {
-		return status, newBrowserError(ErrStartFailed, "browser_process_missing", "浏览器进程未正确创建", nil)
+	if err := host.Configure(webview2poc.RuntimeConfig{
+		Parent:         config.Parent,
+		Bounds:         webview2poc.Rect{X: config.Bounds.X, Y: config.Bounds.Y, Width: config.Bounds.Width, Height: config.Bounds.Height},
+		ProfileDir:     profileDir,
+		InvokeSync:     config.InvokeSync,
+		PrecreatePages: 1,
+	}); err != nil {
+		return m.failStartLocked(ErrStartFailed, "browser_runtime_config_failed", "浏览器运行时配置失败", err)
 	}
-	endpoint, err := process.Endpoint(ctx)
-	if err != nil {
-		m.cleanupFailedStart(process, nil)
-		return status, err
-	}
-	if err := validateDebugEndpoint(endpoint); err != nil {
-		m.cleanupFailedStart(process, nil)
-		return status, newBrowserError(ErrConnectFailed, "browser_endpoint_rejected", "浏览器调试端点未通过安全校验", err)
-	}
-	conn, err := m.dial(ctx, endpoint)
-	if err != nil {
-		m.cleanupFailedStart(process, nil)
-		return status, newBrowserError(ErrConnectFailed, "browser_connect_failed", "无法连接受管浏览器", err)
-	}
-	if conn == nil {
-		m.cleanupFailedStart(process, nil)
-		return status, newBrowserError(ErrConnectFailed, "browser_connection_missing", "浏览器连接未正确建立", nil)
-	}
-	var version browserVersion
-	if err := conn.Call(ctx, "Browser.getVersion", map[string]any{}, &version); err != nil {
-		m.cleanupFailedStart(process, conn)
-		if ctx.Err() != nil {
-			return status, startContextError(ctx)
-		}
-		return status, newBrowserError(ErrConnectFailed, "browser_handshake_failed", "浏览器连接握手失败", err)
-	}
-
-	session := &browserSession{process: process}
-	session.setConnection(conn)
+	host.SetChangeHandler(func(webview2poc.PageChange) { m.publishChange() })
 	m.mu.Lock()
-	if m.generation != generation {
-		m.mu.Unlock()
-		m.cleanupFailedStart(process, conn)
-		return status, newBrowserError(ErrBusy, "browser_busy", "浏览器启动已被新的停止请求取代", nil)
-	}
-	m.session = session
+	m.host = host
+	m.hostConfig = config
 	m.mu.Unlock()
-	go m.monitorProcess(generation, session)
 
-	status.State = StateRunning
-	status.Connected = true
-	status.Product = version.Product
-	status.Message = "受管浏览器已就绪"
-	status.UpdatedAt = m.now()
+	startCtx, cancel := context.WithTimeout(ctx, m.startupTimeout)
+	defer cancel()
+	if err := host.StartRuntime(startCtx); err != nil {
+		_ = host.Stop(context.Background())
+		m.mu.Lock()
+		if m.host == host {
+			m.host = nil
+		}
+		m.mu.Unlock()
+		if errors.Is(err, webview2poc.ErrUnsupported) {
+			return m.failStartLocked(ErrUnavailable, "browser_unsupported", "当前平台暂不支持内嵌网页，将使用系统浏览器", err)
+		}
+		if errors.Is(err, context.DeadlineExceeded) {
+			return m.failStartLocked(ErrStartTimeout, "browser_start_timeout", "等待网页运行时启动超时", err)
+		}
+		if errors.Is(err, context.Canceled) {
+			return m.failStartLocked(ErrCancelled, "browser_cancelled", "浏览器启动已取消", err)
+		}
+		return m.failStartLocked(ErrStartFailed, "browser_start_failed", "无法启动内嵌网页", err)
+	}
+
+	runtimeStatus := host.Status()
+	m.mu.Lock()
+	m.state = StateRunning
+	m.status = Status{
+		State:     StateRunning,
+		Available: true,
+		Browser:   "WebView2",
+		Connected: true,
+		Product:   runtimeStatus.RuntimeVersion,
+		Message:   "内嵌网页已就绪",
+		UpdatedAt: m.now(),
+	}
+	status := m.status
+	m.mu.Unlock()
+	m.publishChange()
 	return status, nil
 }
 
-func (m *Manager) launchArguments(profileDir string) []string {
-	arguments := []string{
-		"--user-data-dir=" + profileDir,
-		"--remote-debugging-address=127.0.0.1",
-		"--remote-debugging-port=0",
-		"--no-first-run",
-		"--no-default-browser-check",
-		"--disable-session-crashed-bubble",
-		"--window-size=1280,800",
-	}
-	if m.headless {
-		arguments = append(arguments, "--headless=new", "--disable-gpu")
-	}
-	return append(arguments, "about:blank")
+func (m *Manager) failStartLocked(kind error, code, message string, cause error) (Status, error) {
+	m.mu.Lock()
+	m.state = StateFailed
+	m.status = Status{State: StateFailed, Message: message, UpdatedAt: m.now()}
+	m.mu.Unlock()
+	m.publishChange()
+	return m.Status(), newBrowserError(kind, code, message, cause)
 }
 
-// Stop 优先通过 CDP 正常关闭；超时后强制回收整个浏览器进程树。
+func (m *Manager) resolveHostConfig() (HostConfig, error) {
+	m.mu.Lock()
+	if m.hostConfig.Parent != 0 && m.hostConfig.InvokeSync != nil {
+		config := m.hostConfig
+		m.mu.Unlock()
+		return config, nil
+	}
+	provider := m.hostProvider
+	m.mu.Unlock()
+	if provider == nil {
+		return HostConfig{}, errors.New("browser host provider is not configured")
+	}
+	config, err := provider()
+	if err != nil {
+		return HostConfig{}, err
+	}
+	if config.Parent == 0 || config.Bounds.Width <= 0 || config.Bounds.Height <= 0 || config.InvokeSync == nil {
+		return HostConfig{}, newBrowserError(ErrStartFailed, "browser_host_invalid", "网页宿主配置无效", nil)
+	}
+	m.mu.Lock()
+	m.hostConfig = config
+	m.mu.Unlock()
+	return config, nil
+}
+
+// Stop 关闭全部 WebView2 Controller 与共享 Environment；重复调用安全。
 func (m *Manager) Stop(ctx context.Context) (Status, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	m.opMu.Lock()
+	defer m.opMu.Unlock()
 	m.mu.Lock()
-	if m.state == StateStarting {
-		cancel := m.startCancel
-		done := m.startDone
-		m.mu.Unlock()
-		if cancel != nil {
-			cancel()
-		}
-		if done != nil {
-			select {
-			case <-done:
-			case <-ctx.Done():
-				return m.Status(), cancelledBrowserError(ctx)
-			}
-		}
-		m.mu.Lock()
-	}
-	if m.state == StateStopping {
-		done := m.stopDone
-		m.mu.Unlock()
-		if done != nil {
-			select {
-			case <-done:
-			case <-ctx.Done():
-				return m.Status(), cancelledBrowserError(ctx)
-			}
-		}
-		return m.Status(), nil
-	}
-	if m.state == StateStopped {
+	if m.state == StateStopped && m.host == nil {
 		status := m.status
 		m.mu.Unlock()
 		return status, nil
 	}
-	if m.state != StateRunning {
-		status := m.status
-		status.State = StateStopped
-		status.Connected = false
-		if m.state == StateFailed {
-			status.Message = "浏览器未启动"
-		}
-		m.state = StateStopped
-		m.status = status
-		status.UpdatedAt = m.now()
-		m.status = status
-		m.mu.Unlock()
-		return status, nil
-	}
-
 	m.state = StateStopping
 	m.status.State = StateStopping
 	m.status.Connected = false
-	m.status.Message = "正在停止受管浏览器"
+	m.status.Message = "正在停止内嵌网页"
 	m.status.UpdatedAt = m.now()
-	session := m.session
-	done := make(chan struct{})
-	m.stopDone = done
+	host := m.host
 	m.mu.Unlock()
 
-	err := m.stopSession(ctx, session)
-
-	m.mu.Lock()
-	if m.session == session {
-		m.session = nil
+	var stopErr error
+	if host != nil {
+		stopErr = host.Stop(ctx)
 	}
-	m.tabs = make(map[string]*managedTab)
-	m.tabOrder = nil
-	m.activeTabID = ""
+	m.mu.Lock()
+	m.host = nil
 	m.state = StateStopped
 	m.status = Status{
 		State:     StateStopped,
 		Available: m.status.Available,
 		Browser:   m.status.Browser,
-		Message:   "浏览器已停止",
+		Message:   "内嵌网页已停止",
 		UpdatedAt: m.now(),
 	}
 	status := m.status
-	close(done)
-	m.stopDone = nil
 	m.mu.Unlock()
 	m.publishChange()
-	return status, err
+	if stopErr != nil {
+		return status, wrapRuntimeError(ErrStopFailed, "browser_stop_failed", "无法停止内嵌网页", stopErr)
+	}
+	return status, nil
 }
 
-func (m *Manager) stopSession(ctx context.Context, session *browserSession) error {
-	if session == nil || session.process == nil {
+// Workspace 返回当前生命周期与标签页摘要。
+func (m *Manager) Workspace(ctx context.Context) (Snapshot, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return Snapshot{}, cancelledBrowserError(ctx)
+	}
+	return m.snapshot(), nil
+}
+
+// OpenTab 创建并激活一个受管标签页；浏览器未运行时先完成启动链路。
+func (m *Manager) OpenTab(ctx context.Context, rawURL string) (Snapshot, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	pageURL, err := normalizePageURL(rawURL)
+	if err != nil {
+		return m.snapshot(), err
+	}
+	m.opMu.Lock()
+	defer m.opMu.Unlock()
+	if _, err := m.startLocked(ctx); err != nil {
+		return m.snapshot(), err
+	}
+	m.mu.Lock()
+	host := m.host
+	m.mu.Unlock()
+	if host == nil {
+		return m.snapshot(), notRunningBrowserError()
+	}
+	if len(host.Pages()) >= maxManagedTabs {
+		return m.snapshot(), newBrowserError(ErrTabLimit, "browser_tab_limit", "网页标签页过多，请先关闭部分标签页", nil)
+	}
+	if _, err := host.OpenPage(ctx, pageURL); err != nil {
+		if errors.Is(err, webview2poc.ErrTabLimit) {
+			return m.snapshot(), newBrowserError(ErrTabLimit, "browser_tab_limit", "网页标签页过多，请先关闭部分标签页", nil)
+		}
+		return m.snapshot(), wrapRuntimeError(ErrTabOperationFailed, "browser_tab_create_failed", "无法创建网页标签页", err)
+	}
+	m.publishChange()
+	return m.snapshot(), nil
+}
+
+// ActivateTab 将指定受管标签页设为当前标签。
+func (m *Manager) ActivateTab(ctx context.Context, tabID string) (Snapshot, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	m.opMu.Lock()
+	defer m.opMu.Unlock()
+	m.mu.Lock()
+	host := m.host
+	running := m.state == StateRunning
+	m.mu.Unlock()
+	if !running || host == nil {
+		return m.snapshot(), notRunningBrowserError()
+	}
+	if err := host.ActivatePage(ctx, strings.TrimSpace(tabID)); err != nil {
+		return m.snapshot(), wrapRuntimeError(ErrTabOperationFailed, "browser_tab_activate_failed", "无法切换网页标签页", err)
+	}
+	m.publishChange()
+	return m.snapshot(), nil
+}
+
+// CloseTab 关闭指定标签页；关闭当前标签后自动选择相邻标签。
+func (m *Manager) CloseTab(ctx context.Context, tabID string) (Snapshot, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	m.opMu.Lock()
+	defer m.opMu.Unlock()
+	m.mu.Lock()
+	host := m.host
+	running := m.state == StateRunning
+	m.mu.Unlock()
+	if !running || host == nil {
+		return m.snapshot(), notRunningBrowserError()
+	}
+	if err := host.ClosePage(ctx, strings.TrimSpace(tabID)); err != nil {
+		return m.snapshot(), wrapRuntimeError(ErrTabOperationFailed, "browser_tab_close_failed", "无法关闭网页标签页", err)
+	}
+	m.publishChange()
+	return m.snapshot(), nil
+}
+
+// Navigate 在当前标签页打开新的 HTTP 或 HTTPS 地址。
+func (m *Manager) Navigate(ctx context.Context, tabID, rawURL string) (Snapshot, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	pageURL, err := normalizePageURL(rawURL)
+	if err != nil {
+		return m.snapshot(), err
+	}
+	m.opMu.Lock()
+	defer m.opMu.Unlock()
+	m.mu.Lock()
+	host := m.host
+	running := m.state == StateRunning
+	m.mu.Unlock()
+	if !running || host == nil {
+		return m.snapshot(), notRunningBrowserError()
+	}
+	if err := host.NavigatePage(ctx, strings.TrimSpace(tabID), pageURL); err != nil {
+		return m.snapshot(), wrapRuntimeError(ErrNavigationFailed, "browser_navigate_failed", "无法打开该网页", err)
+	}
+	m.publishChange()
+	return m.snapshot(), nil
+}
+
+// Reload 重新加载当前标签页。
+func (m *Manager) Reload(ctx context.Context, tabID string) (Snapshot, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	m.opMu.Lock()
+	defer m.opMu.Unlock()
+	m.mu.Lock()
+	host := m.host
+	running := m.state == StateRunning
+	m.mu.Unlock()
+	if !running || host == nil {
+		return m.snapshot(), notRunningBrowserError()
+	}
+	if err := host.ReloadPage(ctx, strings.TrimSpace(tabID)); err != nil {
+		return m.snapshot(), wrapRuntimeError(ErrNavigationFailed, "browser_reload_failed", "无法刷新当前网页", err)
+	}
+	m.publishChange()
+	return m.snapshot(), nil
+}
+
+// GoBack 导航到当前标签页历史中的上一条记录。
+func (m *Manager) GoBack(ctx context.Context, tabID string) (Snapshot, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	m.opMu.Lock()
+	defer m.opMu.Unlock()
+	m.mu.Lock()
+	host := m.host
+	running := m.state == StateRunning
+	m.mu.Unlock()
+	if !running || host == nil {
+		return m.snapshot(), notRunningBrowserError()
+	}
+	if err := host.GoBackPage(ctx, strings.TrimSpace(tabID)); err != nil {
+		return m.snapshot(), wrapRuntimeError(ErrNavigationFailed, "browser_back_failed", "无法返回上一个网页", err)
+	}
+	m.publishChange()
+	return m.snapshot(), nil
+}
+
+// SetChangeHandler 注册浏览器摘要变更回调；页面正文与截图不进入回调。
+func (m *Manager) SetChangeHandler(handler func(Snapshot)) {
+	m.mu.Lock()
+	m.onChange = handler
+	m.mu.Unlock()
+}
+
+func (m *Manager) publishChange() {
+	m.mu.Lock()
+	m.revision++
+	snapshot := m.snapshotLocked()
+	handler := m.onChange
+	m.mu.Unlock()
+	if handler != nil {
+		handler(snapshot)
+	}
+}
+
+func wrapRuntimeError(kind error, code, message string, err error) error {
+	if err == nil {
 		return nil
 	}
-	if conn := session.connection(); conn != nil {
-		callCtx, cancel := context.WithTimeout(ctx, m.stopTimeout)
-		_ = conn.Call(callCtx, "Browser.close", map[string]any{}, nil)
-		cancel()
+	switch {
+	case errors.Is(err, webview2poc.ErrPageNotFound):
+		kind = ErrTabNotFound
+		code = "browser_tab_not_found"
+		message = "网页标签页不存在或已关闭"
+	case errors.Is(err, webview2poc.ErrInvalidURL):
+		kind = ErrInvalidURL
+		code = "browser_url_rejected"
+		message = "仅支持打开 HTTP 或 HTTPS 网页"
+	case errors.Is(err, webview2poc.ErrNotRunning):
+		kind = ErrNotRunning
+		code = "browser_not_running"
+		message = "内嵌网页尚未启动"
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		kind = ErrCancelled
+		code = "browser_cancelled"
+		message = "网页操作已取消"
 	}
-
-	forceCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	waitCtx, waitCancel := context.WithTimeout(ctx, m.stopTimeout)
-	defer waitCancel()
-	if err := waitForProcess(waitCtx, session.process.Done()); err != nil {
-		stopErr := session.process.Stop(forceCtx)
-		if waitErr := waitForProcess(forceCtx, session.process.Done()); waitErr != nil {
-			return newBrowserError(ErrStopFailed, "browser_stop_timeout", "浏览器进程停止超时，结果待核验", waitErr)
-		}
-		if stopErr != nil {
-			return newBrowserError(ErrStopFailed, "browser_stop_failed", "浏览器进程树回收失败", stopErr)
-		}
-	}
-	session.closeConnection()
-	return nil
-}
-
-func (m *Manager) cleanupFailedStart(process managedProcess, conn cdpConnection) {
-	if conn != nil {
-		_ = conn.Close()
-	}
-	if process == nil {
-		return
-	}
-	ctx, cancel := processCleanupContext()
-	defer cancel()
-	if err := process.Stop(ctx); err != nil {
-		m.logger.Warn("browser.cleanup_failed", zap.String("error_type", fmt.Sprintf("%T", err)))
-	}
-}
-
-func (m *Manager) monitorProcess(generation uint64, session *browserSession) {
-	<-session.process.Wait()
-	m.mu.Lock()
-	if m.session == session {
-		session.closeConnection()
-		if m.state != StateStopping {
-			m.session = nil
-			m.tabs = make(map[string]*managedTab)
-			m.tabOrder = nil
-			m.activeTabID = ""
-			m.state = StateStopped
-			m.status = Status{
-				State:     StateStopped,
-				Available: m.status.Available,
-				Browser:   m.status.Browser,
-				Message:   "浏览器已关闭",
-				UpdatedAt: m.now(),
-			}
-			m.mu.Unlock()
-			m.publishChange()
-			return
-		}
-	}
-	m.mu.Unlock()
+	return newBrowserError(kind, code, message, fmt.Errorf("%s: %w", message, err))
 }
