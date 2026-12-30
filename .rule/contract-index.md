@@ -45,7 +45,7 @@
 - 文档生成 / docgen / document_render / DocumentIR / WorkbookIR / LibreOffice / GUI 另存导出
 - go build / go vet / go test / pnpm --dir frontend build / pnpm --dir frontend test / gofmt / scripts/build.sh / 跨平台编译 / resources/frontend / resources/bin / version.json / 平台 zip
 - 项目工具链 / packageManager / lockfile / cwd / shell_exec / 命令前置校验 / 验证证据
-- 运行环境 / 项目简报 / build info / ldflags / debug.ReadBuildInfo / project.contextEnhancements / token 预算 / dirty N+ / project_map / 主工作区与只读附加根 / 完全访问不扩大路径但按预设开放 / follow_links / 缓存新鲜度 / 目录指纹 / 计划只读观察 / 后台探索 / project.mapPersistToWorkspace / .walle/context / schema_version / workspace_key / 原子替换 / stale / project.mapExperiment / A/B / project_context_runs
+- 运行环境 / 项目简报 / build info / ldflags / debug.ReadBuildInfo / project.contextEnhancements / token 预算 / dirty N+ / project_map / 截断覆盖与 offset 续查 / 主工作区与只读附加根 / 完全访问不扩大路径但按预设开放 / follow_links / 缓存新鲜度 / 目录指纹 / 计划只读观察 / 后台探索 / project.mapPersistToWorkspace / .walle/context / schema_version / workspace_key / 原子替换 / stale / project.mapExperiment / A/B / project_context_runs
 - 宿主机能力 / hostprobe / CLI 探针 / exec.LookPath / 固定版本命令 / unknown / available / unavailable / degraded / 启动异步探测 / 工作区绑定补探 / Shell 执行前检查 / GetHostCapabilities / RefreshHostCapabilities
 - 界面一致性 / 整体复核 / 多轮迭代 / 已验证基线 / 不变约束 / 根因修正 / 真实环境验收 / 禁止局部打补丁 / 禁止反复切换
 - 安全 / Keychain / 日志脱敏 / 根因诊断 / ResolvePath / workspace / 审批链 / Hook 超时
