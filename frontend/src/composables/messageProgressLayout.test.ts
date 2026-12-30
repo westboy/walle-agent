@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { ProgressCallDTO, ProgressPartDTO } from '@/api'
-import type { ToolCallState } from '@/stores/conversation'
+import type { SubagentState, ToolCallState } from '@/stores/conversation'
 import {
   buildExecutionItems,
   buildProgressLayout,
@@ -40,6 +40,25 @@ function callDTO(id: string, tool: string, ordinal: number, status = 'succeeded'
 
 function liveCall(name: string, status: ToolCallState['status'] = 'running'): ToolCallState {
   return { toolCallId: `live-${name}`, name, input: {}, status }
+}
+
+function subagentState(childRunId: string, progressCallId?: string, progressBatchId = 'batch-1'): SubagentState {
+  return {
+    childRunId,
+    childConversationId: `conversation-${childRunId}`,
+    brief: childRunId,
+    status: 'running',
+    progressBatchId,
+    progressCallId,
+  }
+}
+
+function executionItemIds(items: ReturnType<typeof buildExecutionItems>): string[] {
+  return items.map((item) => {
+    if (item.kind === 'calls') return `calls:${item.run.rows.map((row) => row.call.id).join(',')}`
+    if (item.kind === 'subagent') return `subagent:${item.event.subagent.childRunId}`
+    return `thinking:${item.event.id}`
+  })
 }
 
 function layoutIds(blocks: LayoutBlock[]): string[] {
@@ -456,6 +475,116 @@ describe('执行块展示行归并', () => {
     const run = items[0]
     if (run.kind !== 'calls') throw new Error('missing call run')
     expect(run.run.rows).toHaveLength(2)
+  })
+
+  it('子任务按 progressCallId 插到对应调用之后，而不是批次末尾', () => {
+    const batch = toolsPart('batch-1')
+    batch.calls = [
+      callDTO('task-1', 'task', 0),
+      callDTO('read-1', 'file_read', 1),
+      callDTO('batch-1', 'task_batch', 2),
+      callDTO('read-2', 'file_read', 3),
+    ]
+
+    const items = buildExecutionItems(executionBlock(buildProgressLayout({
+      parts: [batch],
+      status: 'streaming',
+      subagents: [
+        subagentState('child-batch', 'batch-1'),
+        subagentState('child-task', 'task-1'),
+      ],
+    })))
+
+    expect(executionItemIds(items)).toEqual([
+      'calls:task-1',
+      'subagent:child-task',
+      'calls:read-1',
+      'calls:batch-1',
+      'subagent:child-batch',
+      'calls:read-2',
+    ])
+  })
+
+  it('同一调用上的多个子任务保持原有顺序', () => {
+    const batch = toolsPart('batch-1')
+    batch.calls = [callDTO('batch-1', 'task_batch', 0), callDTO('read-1', 'file_read', 1)]
+
+    const items = buildExecutionItems(executionBlock(buildProgressLayout({
+      parts: [batch],
+      status: 'streaming',
+      subagents: [
+        subagentState('child-1', 'batch-1'),
+        subagentState('child-2', 'batch-1'),
+        subagentState('child-3', 'batch-1'),
+      ],
+    })))
+
+    expect(executionItemIds(items)).toEqual([
+      'calls:batch-1',
+      'subagent:child-1',
+      'subagent:child-2',
+      'subagent:child-3',
+      'calls:read-1',
+    ])
+  })
+
+  it('子任务切断两侧同类调用的归并', () => {
+    const batch = toolsPart('batch-1')
+    batch.calls = [
+      callDTO('read-1', 'file_read', 0),
+      callDTO('read-2', 'file_read', 1),
+      callDTO('read-3', 'file_read', 2),
+    ]
+
+    const items = buildExecutionItems(executionBlock(buildProgressLayout({
+      parts: [batch],
+      status: 'streaming',
+      subagents: [subagentState('child-1', 'read-2')],
+    })))
+
+    expect(executionItemIds(items)).toEqual([
+      'calls:read-1,read-2',
+      'subagent:child-1',
+      'calls:read-3',
+    ])
+  })
+
+  it('调用锚点缺失或无效时回退到批次末尾', () => {
+    const batch = toolsPart('batch-1')
+    batch.calls = [callDTO('task-1', 'task', 0), callDTO('read-1', 'file_read', 1)]
+
+    const items = buildExecutionItems(executionBlock(buildProgressLayout({
+      parts: [batch],
+      status: 'streaming',
+      subagents: [
+        subagentState('child-missing', undefined),
+        subagentState('child-unknown', 'missing-call'),
+      ],
+    })))
+
+    expect(executionItemIds(items)).toEqual([
+      'calls:task-1',
+      'calls:read-1',
+      'subagent:child-missing',
+      'subagent:child-unknown',
+    ])
+  })
+
+  it('重复批次快照中的子任务仍按调用锚点展示且不重复', () => {
+    const batch = toolsPart('batch-1')
+    batch.calls = [callDTO('task-1', 'task', 0), callDTO('read-1', 'file_read', 1)]
+
+    const items = buildExecutionItems(executionBlock(buildProgressLayout({
+      parts: [batch, { ...batch, revision: 2 }],
+      status: 'streaming',
+      subagents: [subagentState('child-1', 'task-1')],
+    })))
+
+    expect(executionItemIds(items)).toEqual([
+      'calls:task-1',
+      'subagent:child-1',
+      'calls:read-1',
+    ])
   })
 })
 

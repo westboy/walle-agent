@@ -1,6 +1,6 @@
 import type { ProgressPartDTO } from '@/api'
 import type { SubagentState, ToolCallState } from '@/stores/conversation'
-import { groupProgressCallRuns, uniqueProgressCalls, type ProgressCallRun } from './progressTools'
+import { groupProgressCallRuns, uniqueProgressCalls, type ProgressCallRow, type ProgressCallRun } from './progressTools'
 
 export type ExecutionEvent =
   | { id: string; kind: 'thinking'; text: string; running: boolean }
@@ -30,7 +30,7 @@ export type ProgressLayoutInput = {
 type ThinkingEvent = Extract<ExecutionEvent, { kind: 'thinking' }>
 type SubagentEvent = Extract<ExecutionEvent, { kind: 'subagent' }>
 
-// 执行块内的一行渲染单元：相邻同名调用已归并成计数行，思考与子任务保持原事件顺序。
+// 执行块内的一行渲染单元：相邻同名调用已归并成计数行，思考与子任务按调用锚点展示。
 export type ExecutionDisplayItem =
   | { id: string; kind: 'thinking'; event: ThinkingEvent }
   | { id: string; kind: 'subagent'; event: SubagentEvent }
@@ -291,24 +291,11 @@ export function buildProgressLayout(input: ProgressLayoutInput, previous?: Layou
   })
 }
 
-// 执行块内的展示行：相邻同名调用归并成计数行，思考、子任务与批次边界保持原有顺序。
+// 执行块内的展示行：相邻同名调用归并成计数行，子任务按 progressCallId 插到锚点调用之后。
 export function buildExecutionItems(block: ExecutionLayoutBlock): ExecutionDisplayItem[] {
   const items: ExecutionDisplayItem[] = []
   const seen = new Set<string>()
-  for (const event of block.events) {
-    if (event.kind === 'thinking') {
-      items.push({ id: event.id, kind: 'thinking', event })
-      continue
-    }
-    if (event.kind === 'subagent') {
-      items.push({ id: event.id, kind: 'subagent', event })
-      continue
-    }
-    const rows = uniqueProgressCalls([event.part]).filter((row) => {
-      if (seen.has(row.call.id)) return false
-      seen.add(row.call.id)
-      return true
-    })
+  const appendCalls = (rows: ProgressCallRow[]): void => {
     for (const run of groupProgressCallRuns(rows)) {
       const previous = items.at(-1)
       // 思考与子任务会切断归并；只有相邻的同名调用合成一行计数。
@@ -318,6 +305,53 @@ export function buildExecutionItems(block: ExecutionLayoutBlock): ExecutionDispl
       }
       items.push({ id: run.key, kind: 'calls', run })
     }
+  }
+
+  for (let index = 0; index < block.events.length; index++) {
+    const event = block.events[index]
+    if (event.kind === 'thinking') {
+      items.push({ id: event.id, kind: 'thinking', event })
+      continue
+    }
+    if (event.kind === 'subagent') {
+      items.push({ id: event.id, kind: 'subagent', event })
+      continue
+    }
+
+    const rows = uniqueProgressCalls([event.part]).filter((row) => {
+      if (seen.has(row.call.id)) return false
+      seen.add(row.call.id)
+      return true
+    })
+    const followingSubagents: SubagentEvent[] = []
+    let nextIndex = index + 1
+    while (nextIndex < block.events.length && block.events[nextIndex].kind === 'subagent') {
+      const candidate = block.events[nextIndex]
+      if (candidate.kind === 'subagent') followingSubagents.push(candidate)
+      nextIndex++
+    }
+    index = nextIndex - 1
+
+    if (!followingSubagents.length) {
+      appendCalls(rows)
+      continue
+    }
+
+    const anchors = followingSubagents.map((subagentEvent, sequence) => {
+      const subagent = subagentEvent.subagent
+      const matched = subagent.progressCallId
+        ? rows.findIndex((row) => row.batchId === subagent.progressBatchId && row.call.id === subagent.progressCallId)
+        : -1
+      return { event: subagentEvent, sequence, rowIndex: matched < 0 ? rows.length : matched }
+    }).sort((left, right) => left.rowIndex - right.rowIndex || left.sequence - right.sequence)
+
+    let cursor = 0
+    for (const anchor of anchors) {
+      appendCalls(rows.slice(cursor, anchor.rowIndex + 1))
+      items.push({ id: anchor.event.id, kind: 'subagent', event: anchor.event })
+      cursor = anchor.rowIndex + 1
+    }
+    appendCalls(rows.slice(cursor))
   }
   return items
 }
