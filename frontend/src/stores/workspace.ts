@@ -16,6 +16,7 @@ export type WorkspaceTab =
   | { id: string; kind: 'evidence'; evidence: GoalEvidenceDTO }
   | DiffTab
   | { id: string; kind: 'context' }
+  | { id: string; kind: 'browser' }
 
 export type DiffTab = {
   id: string; kind: 'diff'; runId?: string; path?: string; category?: string
@@ -101,6 +102,7 @@ function tabId(tab: WorkspaceTabInput): string {
     case 'evidence': return `evidence:${tab.evidence.id}`
     case 'diff': return tab.runId ? `diff:run:${tab.runId}` : 'diff:current'
     case 'context': return 'context'
+    case 'browser': return 'browser'
   }
 }
 
@@ -321,6 +323,11 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     addTab({ kind: 'context' })
   }
 
+  function openBrowser(): void {
+    addTab({ kind: 'browser' })
+    setOpen(true)
+  }
+
   function setActiveTab(id: string): void {
     if (tabs.value.some((tab) => tab.id === id)) state.value.activeTabId = id
   }
@@ -405,7 +412,7 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     states, activeConversationId, activeRootKey, selectedRootId, composerFocusRequest, activeConversation, stateKey, state, contextView,
     open, width, tabs, activeTab, mobilePane, reviewTurns,
     syncConversation, setSelectedRoot, removeRootState, setOpen, toggle, setWidth, resetWidth, setFileTreeWidth, setFileTreeCollapsed, setMobilePane, addTab,
-    openFile, openPrimaryFile, openFileBrowser, pinTab, openArtifact, openRun, openEvidence, openDiff, openRunDiff, openContext, setActiveTab, closeTab,
+    openFile, openPrimaryFile, openFileBrowser, pinTab, openArtifact, openRun, openEvidence, openDiff, openRunDiff, openContext, openBrowser, setActiveTab, closeTab,
     toggleDiffWrap, setComposerDraft, addComposerPastedText, captureComposerDraft, consumeComposerDraft,
     addCodeSelectionToComposer, clearComposerDraft, setMessageScrollTop, releaseHeavyState,
   }

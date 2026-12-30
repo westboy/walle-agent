@@ -24,6 +24,7 @@ import (
 
 	"walle-agent/internal/agent"
 	"walle-agent/internal/artifact"
+	"walle-agent/internal/browser"
 	"walle-agent/internal/docgen"
 	"walle-agent/internal/eventbus"
 	"walle-agent/internal/events"
@@ -99,6 +100,7 @@ type App struct {
 	chatService         *services.ChatService
 	companionService    *services.CompanionService
 	providerAuthService *services.ProviderAuthService
+	browserManager      *browser.Manager
 	projectService      *services.ProjectService
 	hostProbe           *hostprobe.Probe
 
@@ -189,6 +191,7 @@ func New(opts Options) (_ *App, initErr error) {
 	a.dataDir = db.DataDir()
 	a.logs = newAppLogs(a.dataDir, os.Stderr)
 	logger := a.logs.logger.Named("app")
+	a.browserManager = browser.NewManager(filepath.Join(a.dataDir, "browser"), a.logs.logger.Named("browser"))
 	logger.Info("startup.begin")
 	if n := db.AppliedMigrations(); n > 0 {
 		logger.Info("storage.migrated", zap.Int("count", n))
@@ -235,6 +238,9 @@ func New(opts Options) (_ *App, initErr error) {
 	// 3. 事件总线
 	bus := eventbus.New(512)
 	a.bus = bus
+	a.browserManager.SetChangeHandler(func(snapshot browser.Snapshot) {
+		bus.Publish("browser:changed", snapshot)
+	})
 
 	// 4. Provider 注册表与共享 OAuth 凭据
 	providerRepoMain := storage.NewProviderRepo(db)
@@ -628,6 +634,7 @@ func New(opts Options) (_ *App, initErr error) {
 		return a.FirstModelRef(context.Background())
 	})
 	a.companionService = companionService
+	browserService := services.NewBrowserService(a.browserManager, a.logs.logger.Named("browser"), a.lifecycle)
 	skillService := services.NewSkillService(skillsReg, storage.NewSettingsRepo(db), a.lifecycle)
 	if err := skillService.ApplyPersistedState(); err != nil {
 		logger.Warn("skills.restore_failed", zap.String("error_type", fmt.Sprintf("%T", err)))
@@ -671,6 +678,7 @@ func New(opts Options) (_ *App, initErr error) {
 		application.NewService(runResultService),
 		application.NewService(compareService),
 		application.NewService(companionService),
+		application.NewService(browserService),
 		application.NewService(&services.PingService{}),
 	}
 	logger.Info("startup.core_ready", zap.Int64("elapsed_ms", time.Since(startupStarted).Milliseconds()), zap.Int("tool_count", len(toolReg.Names())))
@@ -845,17 +853,27 @@ func (a *App) RunWithContext(ctx context.Context) (err error) {
 			app.Event.Emit("companion:desktop-observation-changed", state)
 		}
 	}()
+	browserCh, unsubBrowser := a.bus.Subscribe("browser:changed")
+	browserBridgeDone := make(chan struct{})
+	go func() {
+		defer close(browserBridgeDone)
+		for payload := range browserCh {
+			app.Event.Emit("browser:changed", payload)
+		}
+	}()
 	a.stopEventBridge = func() {
 		unsub()
 		unsubCompanion()
 		unsubCompanionSettings()
 		unsubCompanionConversation()
 		unsubCompanionDesktop()
+		unsubBrowser()
 		<-bridgeDone
 		<-companionBridgeDone
 		<-companionSettingsBridgeDone
 		<-companionConversationBridgeDone
 		<-companionDesktopBridgeDone
+		<-browserBridgeDone
 	}
 
 	signalDone := make(chan struct{})
@@ -1277,6 +1295,11 @@ func (a *App) runShutdown(ctx context.Context) {
 	}
 	if a.mcpManager != nil {
 		a.mcpManager.Stop()
+	}
+	if a.browserManager != nil {
+		if _, err := a.browserManager.Stop(cleanupCtx); err != nil {
+			logger.Warn("app.shutdown_timeout", zap.String("component", "browser"), zap.String("error_type", fmt.Sprintf("%T", err)))
+		}
 	}
 	if a.stopRecorder != nil {
 		recorderCtx, recorderCancel := context.WithTimeout(context.Background(), defaultShutdownTimeout)

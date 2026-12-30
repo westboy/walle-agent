@@ -64,6 +64,18 @@
         </div>
         <span v-if="conversationId" class="chat-controls-divider" aria-hidden="true"></span>
         <TaskSummaryButton v-if="conversationId" :conversation-id="conversationId" />
+        <button
+          type="button"
+          class="browser-toggle"
+          :class="{ active: browserOpen }"
+          title="打开浏览器"
+          aria-label="打开浏览器"
+          :aria-expanded="browserOpen"
+          aria-controls="chat-workspace-panel"
+          @click="emit('open-browser')"
+        >
+          <Icon name="globe" aria-hidden="true" />
+        </button>
         <WorkspaceToggleButton
           ref="workspaceToggleEl"
           :open="workspaceOpen"
@@ -115,10 +127,11 @@ const props = defineProps<{
   statusActive?: boolean
   workspaceOpen: boolean
   workspaceVisible: boolean
+  browserOpen?: boolean
   narrow: boolean
   maximized?: boolean
 }>()
-const emit = defineEmits<{ (e: 'toggle-workspace'): void }>()
+const emit = defineEmits<{ (e: 'toggle-workspace'): void; (e: 'open-browser'): void }>()
 const message = useMessage()
 const workspaceToggleEl = ref<{ focus: () => void }>()
 const directoryOpening = ref(false)
@@ -426,6 +439,22 @@ defineExpose({ focusWorkspaceToggle })
 .is-narrow .chat-breadcrumb { gap: var(--w-space-1); }
 
 .workspace-controls { min-width: 0; }
+.browser-toggle {
+  width: 28px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: var(--w-radius-sm);
+  background: transparent;
+  color: var(--w-color-text-2);
+  font: inherit;
+  cursor: pointer;
+}
+.browser-toggle:hover, .browser-toggle.active { background: var(--w-color-surface-2); color: var(--w-color-text); }
+.browser-toggle:focus-visible { outline: 1px solid var(--w-color-primary); }
+.browser-toggle .w-icon { width: 16px; height: 16px; }
 .chat-header.has-full-access.is-narrow .chat-controls { gap: var(--w-space-1); }
 .chat-header.has-workspace.is-narrow.has-full-access .chat-controls > .chat-status:not(.full-access-status) { display: none; }
 

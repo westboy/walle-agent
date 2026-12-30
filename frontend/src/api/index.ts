@@ -32,6 +32,7 @@ export {
   RunResultService,
   CompareService,
   CompanionService,
+  BrowserService,
   PingService,
   FileService,
   type ConversationDTO,
@@ -99,6 +100,10 @@ export {
   type CompanionSettingsDTO,
   type CompanionSendResultDTO,
   type CompanionSnapshotDTO,
+  type BrowserStatusDTO,
+  type BrowserTabDTO,
+  type BrowserSnapshotDTO,
+  type BrowserPageDTO,
   type DocumentDetailDTO,
   type ImportJobDTO,
 } from '../../bindings/walle-agent/internal/services/index.js'

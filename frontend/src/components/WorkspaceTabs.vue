@@ -82,6 +82,7 @@ const addOptions = computed(() => {
     { label: '产物', key: 'artifact' },
   ]
   options.push({ label: '上下文', key: 'context' })
+  options.push({ label: '浏览器', key: 'browser' })
   return options
 })
 
@@ -93,6 +94,7 @@ function tabIcon(tab: WorkspaceTab): string {
     case 'evidence': return 'target'
     case 'diff': return 'git'
     case 'context': return 'layers'
+    case 'browser': return 'globe'
   }
 }
 
@@ -108,6 +110,7 @@ function tabLabel(tab: WorkspaceTab): string {
       return round ? `变更 · 第 ${round.turn} 轮` : '变更 · 本轮'
     }
     case 'context': return '上下文'
+    case 'browser': return '浏览器'
   }
 }
 
@@ -124,6 +127,7 @@ function addTab(key: string): void {
   else if (key === 'diff') workspaceStore.openDiff()
   else if (key === 'artifact') workspaceStore.openArtifact('')
   else if (key === 'context') workspaceStore.openContext()
+  else if (key === 'browser') workspaceStore.openBrowser()
 }
 
 function moveTab(index: number, delta: number): void {

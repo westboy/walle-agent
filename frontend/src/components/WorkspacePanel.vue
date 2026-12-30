@@ -21,6 +21,7 @@
       <GoalEvidencePanel v-else-if="activeTab?.kind === 'evidence'" :evidence="activeTab.evidence" />
       <WorkspaceDiffPanel v-else-if="activeTab?.kind === 'diff' && visible" :key="workspaceStore.stateKey + activeTab.id" :tab="activeTab" />
       <ConversationContextPanel v-else-if="activeTab?.kind === 'context' && conversationId" :conversation-id="conversationId" :visible="visible" />
+      <BrowserPanel v-else-if="activeTab?.kind === 'browser' && visible" />
       <div v-else class="workspace-state">
         <EmptyState
           class="workspace-empty"
@@ -43,6 +44,7 @@ import RunResultPanel from './RunResultPanel.vue'
 import GoalEvidencePanel from './GoalEvidencePanel.vue'
 import WorkspaceDiffPanel from './WorkspaceDiffPanel.vue'
 import ConversationContextPanel from './ConversationContextPanel.vue'
+import BrowserPanel from './BrowserPanel.vue'
 import EmptyState from './EmptyState.vue'
 import { useWorkspaceStore } from '@/stores/workspace'
 import { openWorkspaceFile } from '@/composables/useWorkspaceFile'

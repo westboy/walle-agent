@@ -18,6 +18,7 @@ vi.mock('@/stores/workspace', () => ({
     pinTab: state.pinTab,
     setActiveTab: vi.fn(),
     closeTab: vi.fn(),
+    openBrowser: vi.fn(),
   }),
 }))
 vi.mock('@/stores/file', () => ({ useFileStore: () => ({ isAdditionalRoot: false }) }))
@@ -51,5 +52,12 @@ describe('工作区文件标签', () => {
     expect(workspaceTabsSource).toContain('.tab-wrap.active::after { background: var(--w-color-primary); }')
     expect(workspaceTabsSource).toContain('scrollbar-color: transparent transparent;')
     expect(workspaceTabsSource).toContain('var(--w-scrollbar-thumb)')
+  })
+
+  it('提供浏览器工作区标签入口', () => {
+    expect(workspaceTabsSource).toContain("{ label: '浏览器', key: 'browser' }")
+    expect(workspaceTabsSource).toContain("case 'browser': return 'globe'")
+    expect(workspaceTabsSource).toContain("case 'browser': return '浏览器'")
+    expect(workspaceTabsSource).toContain("workspaceStore.openBrowser()")
   })
 })

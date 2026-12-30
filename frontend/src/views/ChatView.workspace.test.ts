@@ -27,3 +27,13 @@ describe('新对话右侧工作区入口集成', () => {
     expect(handler).toContain('openWorkspaceFile(fileLink.path)')
   })
 })
+
+describe('右侧浏览器入口集成', () => {
+  it('对话页头与空态都可打开右侧浏览器标签', () => {
+    expect(chatViewSource).toContain(':browser-open="browserOpen"')
+    expect(chatViewSource).toContain('@open-browser="openBrowser"')
+    expect(chatViewSource).toContain('function openBrowser(): void')
+    expect(chatViewSource).toContain('workspaceStore.openBrowser()')
+    expect(chatViewSource).toContain('class="empty-browser-toggle"')
+  })
+})

@@ -26,6 +26,20 @@ func TestServicesRejectWhenStopping(t *testing.T) {
 			return err
 		}},
 		{name: "config save provider", call: func() error { _, err := (&ConfigService{lifecycle: manager}).SaveProvider(ProviderInput{}); return err }},
+		{name: "browser status", call: func() error { _, err := (&BrowserService{lifecycle: manager}).GetStatus(); return err }},
+		{name: "browser start", call: func() error { _, err := (&BrowserService{lifecycle: manager}).Start(); return err }},
+		{name: "browser stop", call: func() error { _, err := (&BrowserService{lifecycle: manager}).Stop(); return err }},
+		{name: "browser workspace", call: func() error { _, err := (&BrowserService{lifecycle: manager}).GetWorkspace(); return err }},
+		{name: "browser open tab", call: func() error { _, err := (&BrowserService{lifecycle: manager}).OpenTab("example.com"); return err }},
+		{name: "browser activate tab", call: func() error { _, err := (&BrowserService{lifecycle: manager}).ActivateTab("tab-1"); return err }},
+		{name: "browser close tab", call: func() error { _, err := (&BrowserService{lifecycle: manager}).CloseTab("tab-1"); return err }},
+		{name: "browser navigate", call: func() error {
+			_, err := (&BrowserService{lifecycle: manager}).Navigate("tab-1", "example.com")
+			return err
+		}},
+		{name: "browser reload", call: func() error { _, err := (&BrowserService{lifecycle: manager}).Reload("tab-1"); return err }},
+		{name: "browser back", call: func() error { _, err := (&BrowserService{lifecycle: manager}).GoBack("tab-1"); return err }},
+		{name: "browser read page", call: func() error { _, err := (&BrowserService{lifecycle: manager}).ReadPage("tab-1"); return err }},
 		{name: "config setting", call: func() error { return (&ConfigService{lifecycle: manager}).SetSetting("k", "v") }},
 		{name: "artifact save", call: func() error {
 			_, err := (&ArtifactService{lifecycle: manager}).SaveNew("c", "title", "markdown", "text")

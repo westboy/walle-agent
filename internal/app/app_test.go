@@ -83,14 +83,23 @@ func TestNewAssemblesDependencies(t *testing.T) {
 		t.Fatalf("wails services incomplete: %d", len(wailsServices))
 	}
 	var companion *services.CompanionService
+	var browserService *services.BrowserService
 	for _, service := range wailsServices {
 		if candidate, ok := service.Instance().(*services.CompanionService); ok {
 			companion = candidate
-			break
+		}
+		if candidate, ok := service.Instance().(*services.BrowserService); ok {
+			browserService = candidate
 		}
 	}
 	if companion == nil {
 		t.Fatal("companion service not registered")
+	}
+	if browserService == nil {
+		t.Fatal("browser service not registered")
+	}
+	if a.browserManager == nil {
+		t.Fatal("browser manager not assembled")
 	}
 
 	// 无 Provider 时 FirstModelRef 返回引导错误（不 panic）

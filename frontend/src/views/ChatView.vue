@@ -15,9 +15,11 @@
       :status-active="headerStatus.active"
       :workspace-open="workspaceOpen"
       :workspace-visible="showWorkspace"
+      :browser-open="browserOpen"
       :narrow="narrow"
       :maximized="maximized"
       @toggle-workspace="toggleWorkspace"
+      @open-browser="openBrowser"
     >
       <template v-if="activeFullAccessSession" #full-access>
         <span class="full-access-status" title="当前会话已授权完全访问，可随时撤回">
@@ -41,6 +43,16 @@
       :open="workspaceOpen"
       @toggle="toggleWorkspace"
     />
+    <button
+      v-if="activeId && isEmpty && !historyLoading && !workspaceOpen"
+      type="button"
+      class="empty-browser-toggle"
+      title="打开浏览器"
+      aria-label="打开浏览器"
+      @click="openBrowser"
+    >
+      <Icon name="globe" aria-hidden="true" />
+    </button>
 
     <div class="chat-main" :class="{ 'is-narrow': narrow, 'has-workspace': showWorkspace, 'is-maximized': maximized }">
       <div v-show="showChat" class="chat-column chat-reading" :data-chat-font-size="configStore.chatFontSize">
@@ -280,6 +292,7 @@ import WorkspaceToggleButton from '@/components/WorkspaceToggleButton.vue'
 import TaskStatusChip from '@/components/TaskStatusChip.vue'
 import SubagentDetailDialog from '@/components/SubagentDetailDialog.vue'
 import WalleLogo from '@/components/WalleLogo.vue'
+import Icon from '@/components/Icon.vue'
 import LoadingRing from '@/components/LoadingRing.vue'
 import MarkdownContent from '@/components/MarkdownContent.vue'
 import { dialogueDisplayTitle } from '@/composables/dialogueLabels'
@@ -380,6 +393,7 @@ const directoryTooltip = computed(() => {
   return error ? `${detail}\n${error}` : detail
 })
 const workspaceOpen = computed(() => workspaceStore.open)
+const browserOpen = computed(() => workspaceOpen.value && workspaceStore.activeTab?.kind === 'browser')
 const maxWorkspaceWidth = computed(() => workspaceWidthLimit(chatViewWidth.value))
 const workspaceWidth = computed(() => resolveWorkspaceWidth(workspaceStore.width, chatViewWidth.value))
 const mobilePane = computed(() => workspaceStore.mobilePane)
@@ -626,6 +640,10 @@ function updateChatViewWidth(): void {
 function toggleWorkspace(): void {
   workspaceStore.toggle()
   if (!workspaceOpen.value) void nextTick(() => chatHeaderEl.value?.focusWorkspaceToggle())
+}
+
+function openBrowser(): void {
+  workspaceStore.openBrowser()
 }
 
 function startResize(event: PointerEvent): void {
@@ -1000,6 +1018,25 @@ onMounted(async () => {
   right: var(--w-space-4);
   z-index: 4;
 }
+.empty-browser-toggle {
+  position: absolute;
+  top: var(--w-space-3);
+  right: calc(var(--w-space-4) + 36px);
+  z-index: 4;
+  width: 28px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: var(--w-radius-sm);
+  background: transparent;
+  color: var(--w-color-text-2);
+  cursor: pointer;
+}
+.empty-browser-toggle:hover { background: var(--w-color-surface-2); color: var(--w-color-text); }
+.empty-browser-toggle:focus-visible { outline: 1px solid var(--w-color-primary); }
+.empty-browser-toggle .w-icon { width: 16px; height: 16px; }
 .chat-main { flex: 1; min-height: 0; min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); overflow: hidden; }
 .chat-main.has-workspace:not(.is-narrow):not(.is-maximized) {
   grid-template-columns: minmax(0, 1fr) var(--workspace-resizer-width) var(--workspace-width);

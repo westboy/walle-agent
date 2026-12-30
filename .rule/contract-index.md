@@ -19,7 +19,7 @@
 
 ## B. 关键词索引（用于检索）
 
-- [扩展与知识库包职责](package-structure.md#3-包职责与禁止) / plugin / ptc / mcp / rag / artifact / task / trajectory
+- [扩展与知识库包职责](package-structure.md#3-包职责与禁止) / plugin / ptc / mcp / rag / artifact / browser / task / trajectory
 - 禁止重复实现 / eventbus / InferTool / provider.Registry
 - 包结构 / internal / services / agent / tools / storage / eventbus / events
 - 命名 / {Xxx}Service / {Xxx}Repo / {Xxx}DTO / {Xxx}Engine / {Xxx}Manager

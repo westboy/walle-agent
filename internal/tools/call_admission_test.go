@@ -176,7 +176,9 @@ func TestExtensionRegistrationCannotDeclareCallAdmission(t *testing.T) {
 func TestCallAdmissionKeepsStaticRiskForRegistryQueries(t *testing.T) {
 	var calls atomic.Int32
 	registry := NewRegistry()
-	policy := func(context.Context, json.RawMessage) CallAdmission { return CallAdmission{Risk: RiskLow, ReadOnly: true} }
+	policy := func(context.Context, json.RawMessage) CallAdmission {
+		return CallAdmission{Risk: RiskLow, ReadOnly: true}
+	}
 	if err := registry.RegisterAdmissionBuiltin(Entry{Name: "shell_exec", Risk: RiskHigh, Tool: newAdmissionTestTool(t, "shell_exec", &calls), Effect: EffectReported}, policy); err != nil {
 		t.Fatal(err)
 	}

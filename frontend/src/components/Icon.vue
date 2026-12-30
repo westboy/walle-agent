@@ -112,6 +112,7 @@ const PATHS: Record<string, (IconPath | IconCircle)[]> = {
   'sidebar-expand': ['M3 5h18v14H3z', 'M9 5v14'],
   'chevron-down': ['M6 9l6 6 6-6'],
   'chevron-right': ['M9 6l6 6-6 6'],
+  'chevron-left': ['M15 6l-6 6 6 6'],
   'expand-all': ['M7 10l5-5 5 5', 'M7 14l5 5 5-5'],
   'collapse-all': ['M7 4l5 5 5-5', 'M7 20l5-5 5 5'],
   git: ['M6 3v12', { circle: [6, 18, 3] }, { circle: [18, 6, 3] }, 'M18 9v9', 'M15 6h6'],
