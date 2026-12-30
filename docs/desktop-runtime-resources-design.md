@@ -304,22 +304,15 @@ ugrep 的增量价值在于高级检索语义，例如 PCRE2、压缩/归档文�
 
 ```text
 Agent / 工具守卫
-  → CUA Service（walle Go）
+  → CUA 控制器（walle Go 领域层）
   → 受限本地 IPC（认证 + 单次请求身份）
   → 原生 helper（普通用户权限）
-  → Windows UI Automation / 截图
+  → Windows UIA / macOS AX / Linux AT-SPI 与各平台窗口捕获、输入适配
 ```
 
 helper 只实现协议，不持有模型密钥，不自行决定动作。所有 click/type/key/paste/drag 必须由 walle 工具守卫逐次审批。
 
-第一阶段只开放：
-
-- 列出应用和窗口；
-- 读取 AX 树；
-- 读取窗口截图；
-- 能力与权限探测。
-
-第二阶段再开放受审批的桌面动作。不得默认把 CUA 设为低风险，也不得自动加入完全访问白名单。
+跨平台能力矩阵、小瓦协作与专项验收见[跨平台电脑使用设计](computer-use-design.md)。先开放只读观察与分步指导，再逐项开放受审批动作。系统选窗不要求提供全局窗口列表；控件树、单窗口截图、桌面高亮与输入分别探测，不支持某项时不扩大采集或控制范围。CUA 默认关闭，不加入完全访问白名单。
 
 ### 5.5 `app.asar.unpacked/node_modules`
 
@@ -462,7 +455,7 @@ perform(action, target, app_ref, window_id, state_id, frame_id?)
 stop(reason)
 ```
 
-每个请求和回执至少包含：
+业务请求和回执按操作携带以下字段。先完成版本与能力协商；选窗/列表不要求已有目标，纯预览可仅有单窗口流引用，执行动作则必须复核应用与窗口。`stop` 只依赖已认证的控制会话与租约代次，不等待工具调用或要求有效画面。
 
 - `requestId`；
 - `conversationId`、`runId`、工具调用 ID；
@@ -520,7 +513,7 @@ OverlayReceipt
 - 请求身份由服务端签发，前端不能伪造权限。
 - 锚点失效、目标窗口关闭或会话切换时关闭覆盖层并返回固定原因。
 - 迟到回执不得覆盖新请求。
-- 覆盖层只收集用户输入，不直接执行工具。
+- 覆盖层只收集用户输入，不直接执行工具。CUA 的 `cua_confirm` 仅用于指示目标和引导用户返回主窗口，回执不能批准桌面动作。
 - 所有状态通过生成绑定和 `StreamEvent` 同步，不使用私有全局桥接。
 
 ### 6.8 供应链与更新
@@ -583,18 +576,18 @@ OverlayReceipt
 2. 为 `shell_exec` 增加可选 Bash 后端，默认保持 cmd。
 3. 扩展 Shell 操作键和计划验证项，绑定 backend 与运行时摘要。
 4. 实现用户主动截图、区域标注、预览和 `StageAttachment` 接入。
-5. 完成 CUA helper 技术验证：确认 Windows UI Automation 方案、IPC 认证、普通权限和及时停止边界。
+5. 完成 CUA helper 技术验证：统一能力协议、IPC 认证、普通权限与停止边界；Windows 先验证 UIA，macOS 验证辅助功能与录屏授权，Linux 分别验证 X11、Wayland 选窗边界。
 
 ### P1：高级搜索、只读 CUA 与覆盖层
 
 1. 增加显式 ugrep 后端和资源限制。
-2. 实现 CUA 只读能力：应用/窗口列表、AX 树、窗口截图。
+2. 按平台开放 CUA 选窗、只读控件或窗口画面；提供小瓦状态、停止入口与不发送输入的分步指导（专项 P1–P2）。
 3. 实现通用覆盖层协议，先用于审批和计划问答。
 4. 增强 `ProgressToolGroup`、`ExecutionTimeline` 和 `ModelPicker` 的能力/运行时状态展示。
 
 ### P2：受审批桌面动作、浏览器与终端
 
-1. 开放 CUA click/type/key/paste/drag，逐次审批。
+1. 通过目标复核、接管与急停验收后，分项开放 CUA 单步动作和多步协作，每步重新审批与核验（专项 P3–P4）。
 2. 实现浏览器控制与覆盖层，支持人工接管。
 3. 评估 ConPTY 内嵌终端，独立高风险授权。
 4. 评估 SSH 远程工作区，使用 Go 实现并补齐主机密钥策略。
@@ -630,7 +623,8 @@ OverlayReceipt
 
 ### 9.3 CUA
 
-- [ ] 第一阶段只能观察，不能发送输入。
+- [ ] 按[专项设计](computer-use-design.md) §7.2 分别验收 Windows、macOS 双架构、Linux X11 与 Wayland；未通过的能力不开放，交叉编译不代表原生行为已验证。
+- [ ] 观察和分步指导不发送输入；小瓦不直接审批或持有 CUA 权限。
 - [ ] 动作绑定 app/window/state/frame 身份。
 - [ ] 帧过期、窗口替换或状态失效时失败关闭。
 - [ ] `actionSent=true` 时先观察，不自动重放。
@@ -672,7 +666,7 @@ OverlayReceipt
 ## 11. 待决策项
 
 1. 是否在 Windows 便携包中默认携带约 16.36 MiB 压缩体积的 Bash 运行时，还是仅作为可选下载/用户配置。
-2. CUA helper 采用 Go + Windows UI Automation 原生实现，还是独立 Go/Rust helper；两者都需要单独签名和更新。
+2. 独立 CUA helper 的实现语言与各平台原生桥接方式待 P0 验证；需同时考虑现有跨平台构建、macOS 签名与权限归属、Linux 桌面后端差异和随包更新。
 3. 截图捕获使用 Wails 能力、Windows API 还是跨平台库；需要明确多显示器和权限边界。
 4. 通用覆盖层是否新增 Wails 多窗口 Service，以及现有事件契约需要哪些兼容新增。
 5. 是否需要新增 `internal/runtime` 包；若新增，先更新包结构细则。
