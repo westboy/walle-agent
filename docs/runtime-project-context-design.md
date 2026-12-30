@@ -281,6 +281,7 @@ type RuntimeInfo struct {
 | `path` | `.` | 工作区相对路径 | 只读附加根可按现有规则使用绝对路径 |
 | `depth` | `2` | `1..4` | 相对 `path` 的递归深度 |
 | `max_tokens` | `1200` | `256..4000` | 输出预算，包含结构标记 |
+| `offset` | `0` | 非负整数 | 已扫描节点的分页起点，不影响缓存键 |
 | `include_files` | `true` | 布尔 | 是否显示文件节点；关闭时只显示目录 |
 | `follow_links` | `false` | 布尔 | 是否跟随工作区内的安全符号链接/Junction；外部链接永不跟随 |
 
@@ -331,7 +332,10 @@ key entrypoints:
 - 文件按名称排序，目录优先。
 - 不返回文件正文、Diff、哈希或符号内容。
 - token 超预算时优先保留目录骨架和关键入口，裁剪深层文件。
-- 截断时明确标记，不得让模型误认为地图完整。
+- 截断时明确标记，不得让模型误认为地图完整。分页按深度升序、同层目录优先，显示带父目录的路径；关键入口、项目标记等摘要不计入节点数，也不保证跨页补齐。
+- 根为第 0 层，depth 指展开目录的递归深度，边界目录的直接子项可能显示到 depth+1。scanned_max 和 page_max 分别指已扫描节点和本页节点的最大层级，不是仓库真实深度。过滤掉的条目不计入 scanned。
+- token_budget 表示输出受限；scanned 为本次扫描可展示的节点数，returned 为本页数，remaining 为后续已扫描但未展示的数量，first 为首个待展示路径预览。has_more 仅描述已扫描节点。有 next_offset 时保持扫描参数不变，用其值作为下一次 project_map 的 offset；目录变化后从 0 重查。若首项放不下，增大 max_tokens 或缩小 path，不原样重试。
+- dir_limit、scan_limit、timeout、unreadable、cycle、link_limit 表示扫描受限，可与预算裁剪同时出现。total=unknown 时翻完页也不能推断路径不存在；对子目录重新调用 project_map，或按可用工具使用 dir_list、grep、file_read 核实。
 
 ### 8.4 工具注册与预设
 

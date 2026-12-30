@@ -20,6 +20,7 @@ import (
 const projectMapDisabledNotice = "项目上下文增强已关闭，本次未执行 project_map。"
 
 type projectMapInput struct {
+	Offset       int    `json:"offset,omitempty" jsonschema_description:"节点起点（默认 0）；按 next_offset 续查，扫描范围不变，目录变化后从 0 重查"`
 	Path         string `json:"path" jsonschema_description:"授权工作区相对目录；显式只读附加根可使用绝对路径，宿主外部路径不支持"`
 	Depth        int    `json:"depth" jsonschema_description:"递归深度（默认 2，允许 1..4）"`
 	MaxTokens    int    `json:"max_tokens" jsonschema_description:"输出 token 预算（默认 1200，允许 256..4000）"`
@@ -42,7 +43,7 @@ func NewProjectMapWithGateAndCache(workspace string, enabled func(context.Contex
 	if cache == nil {
 		cache = workspacepkg.NewProjectMapCache()
 	}
-	invokable, err := utils.InferTool("project_map", "按需返回有预算的项目目录地图、项目标记和关键入口，只读取目录元数据，不读取文件正文。地图仅用于定位，修改前仍须读取真实文件；不支持宿主外部路径。", func(ctx context.Context, in projectMapInput) (string, error) {
+	invokable, err := utils.InferTool("project_map", "按需返回有预算的项目目录地图、项目标记和关键入口，只读取目录元数据，不读取文件正文。截断不代表路径不存在，按提示续查或使用 dir_list；地图仅用于定位，修改前仍须读取真实文件；不支持宿主外部路径。", func(ctx context.Context, in projectMapInput) (string, error) {
 		if enabled != nil && !enabled(ctx) {
 			return projectMapDisabledNotice, nil
 		}
@@ -126,6 +127,9 @@ func ValidateProjectMapInput(_ context.Context, raw string) error {
 }
 
 func normalizeProjectMapInput(input projectMapInput) (workspacepkg.ProjectMapOptions, error) {
+	if input.Offset < 0 {
+		return workspacepkg.ProjectMapOptions{}, errors.New("project_map 的 offset 不能为负数")
+	}
 	depth := input.Depth
 	if depth == 0 {
 		depth = workspacepkg.DefaultProjectMapDepth
@@ -153,6 +157,6 @@ func normalizeProjectMapInput(input projectMapInput) (workspacepkg.ProjectMapOpt
 		followLinks = *input.FollowLinks
 	}
 	return workspacepkg.ProjectMapOptions{
-		Path: path, Depth: depth, MaxTokens: maxTokens, IncludeFiles: includeFiles, FollowLinks: followLinks,
+		Path: path, Offset: input.Offset, Depth: depth, MaxTokens: maxTokens, IncludeFiles: includeFiles, FollowLinks: followLinks,
 	}, nil
 }

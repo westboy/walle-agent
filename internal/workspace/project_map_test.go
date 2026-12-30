@@ -3,6 +3,7 @@ package workspace
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -75,6 +76,11 @@ func TestProjectMapBudgetAndDirectoryOnlyMode(t *testing.T) {
 	if !budgeted.Truncated || !budgeted.BudgetTruncated || !strings.Contains(budgeted.Text, "已按 token 预算裁剪") {
 		t.Fatalf("budget truncation not explicit: %+v\n%s", budgeted, budgeted.Text)
 	}
+	for _, field := range []string{"token_budget", "scanned=81", "returned=", "remaining=", "first=", "next_offset=", "project_map", "depth="} {
+		if !strings.Contains(budgeted.Text, field) {
+			t.Fatalf("missing %s:\n%s", field, budgeted.Text)
+		}
+	}
 	directories, err := ScanProjectMap(context.Background(), source, ProjectMapOptions{
 		Path: ".", DisplayRoot: ".", Depth: 2, MaxTokens: MaxProjectMapTokens, IncludeFiles: false, Estimate: provider.EstimateTextTokens,
 	})
@@ -125,6 +131,36 @@ func TestProjectMapCacheReformatsForDifferentTokenBudgets(t *testing.T) {
 	if err != nil || !first.BudgetTruncated {
 		t.Fatalf("small budget result = %+v, %v", first, err)
 	}
+	seen := make(map[string]bool)
+	for page := first; ; {
+		_, body, ok := strings.Cut(page.Text, "directory map:\n")
+		if !ok || options.Estimate(page.Text) > options.MaxTokens {
+			t.Fatalf("invalid page:\n%s", page.Text)
+		}
+		for _, line := range strings.Split(body, "\n") {
+			if seen[line] {
+				t.Fatalf("duplicate node %s", line)
+			}
+			seen[line] = true
+		}
+		_, suffix, more := strings.Cut(page.Text, "next_offset=")
+		if !more {
+			if !strings.Contains(page.Text, "has_more=false") || len(seen) != len(first.Nodes) {
+				t.Fatalf("incomplete traversal: %v\n%s", seen, page.Text)
+			}
+			break
+		}
+		var next int
+		if _, err := fmt.Sscanf(suffix, "%d", &next); err != nil || next != len(seen) || next <= options.Offset {
+			t.Fatalf("bad continuation: %s", page.Text)
+		}
+		options.Offset = next
+		page, err = cache.Get(context.Background(), source, options)
+		if err != nil || page.CacheState != ProjectMapCacheHit {
+			t.Fatalf("cache page: %v, %s", err, page.CacheState)
+		}
+	}
+	options.Offset = 0
 	options.MaxTokens = MaxProjectMapTokens
 	second, err := cache.Get(context.Background(), source, options)
 	if err != nil {
@@ -300,5 +336,36 @@ func writeProjectMapFixture(t *testing.T, root, relative, content string) {
 	}
 	if err := os.WriteFile(target, []byte(content), 0o600); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestProjectMapScanAndBudgetLimits(t *testing.T) {
+	root := t.TempDir()
+	for i := 0; i <= projectMapMaxDirEntries; i++ {
+		writeProjectMapFixture(t, root, fmt.Sprintf("f%03d.go", i), "")
+	}
+	source := openProjectMapTestSource(t, root)
+	for _, budget := range []int{MinProjectMapTokens, MaxProjectMapTokens} {
+		r, err := ScanProjectMap(context.Background(), source, ProjectMapOptions{
+			Path: ".", MaxTokens: budget, IncludeFiles: true, Estimate: provider.EstimateTextTokens,
+		})
+		if err != nil || !r.Truncated || r.BudgetTruncated != (budget == MinProjectMapTokens) || provider.EstimateTextTokens(r.Text) > budget {
+			t.Fatalf("budget=%d err=%v\n%s", budget, err, r.Text)
+		}
+		for _, field := range []string{"dir_limit", "total=unknown", "scanned=200", "dir_list"} {
+			if !strings.Contains(r.Text, field) {
+				t.Fatalf("missing %s:\n%s", field, r.Text)
+			}
+		}
+	}
+}
+
+func TestProjectMapLongPathDoesNotLoop(t *testing.T) {
+	name := strings.Repeat("界", 160)
+	r := ProjectMapResult{Nodes: []ProjectMapNode{{Path: name, Label: name, Depth: 1, Kind: "file"}}, CacheState: ProjectMapCacheMiss}
+	o := ProjectMapOptions{DisplayRoot: ".", Depth: 2, MaxTokens: MinProjectMapTokens, Estimate: provider.EstimateTextTokens}
+	text := formatProjectMap(&r, o)
+	if o.Estimate(text) > o.MaxTokens || strings.Contains(text, "next_offset=") || !strings.Contains(text, "first=") || !strings.Contains(text, "max_tokens=4000") {
+		t.Fatalf("invalid continuation: %s", text)
 	}
 }

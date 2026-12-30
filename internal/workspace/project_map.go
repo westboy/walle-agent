@@ -29,7 +29,7 @@ const (
 	// MaxProjectMapTokens 是 project_map 允许的最大输出预算。
 	MaxProjectMapTokens = 4000
 
-	projectMapIndexVersion  = 1
+	projectMapIndexVersion  = 2
 	projectMapScanTimeout   = 2 * time.Second
 	projectMapMaxEntries    = 4000
 	projectMapMaxDirEntries = 200
@@ -73,6 +73,7 @@ type ProjectMapOptions struct {
 	GitSubmodule      bool
 	Depth             int
 	MaxTokens         int
+	Offset            int
 	IncludeFiles      bool
 	FollowLinks       bool
 	CacheState        string
@@ -95,6 +96,7 @@ type ProjectMapResult struct {
 
 	directorySignatures map[string]string
 	scanTruncated       bool
+	scanReasons         string
 	cacheable           bool
 }
 
@@ -215,6 +217,9 @@ func normalizeProjectMapOptions(options ProjectMapOptions) (ProjectMapOptions, e
 	}
 	options.Path = cleaned
 	options.DisplayRoot = safeProjectMapDisplayRoot(options.DisplayRoot, cleaned)
+	if options.Offset < 0 {
+		return ProjectMapOptions{}, fmt.Errorf("%w: offset 不能为负数", ErrProjectMapInvalid)
+	}
 	if options.Depth == 0 {
 		options.Depth = DefaultProjectMapDepth
 	}
@@ -274,7 +279,7 @@ func (s *projectMapScanner) walk(dir, relative string, depth, linkDepth int, anc
 	signature := projectMapDirectoryFingerprint(s.source.Root, dir, entries)
 	s.result.directorySignatures[dir] = signature
 	if dirTruncated {
-		s.result.Truncated = true
+		s.markPartial("dir_limit")
 	}
 	if len(entries) > projectMapMaxDirEntries {
 		entries = entries[:projectMapMaxDirEntries]
@@ -295,7 +300,7 @@ func (s *projectMapScanner) walk(dir, relative string, depth, linkDepth int, anc
 		}
 		s.examined++
 		if s.examined > projectMapMaxEntries {
-			s.result.Truncated = true
+			s.markPartial("scan_limit")
 			s.limited = true
 			return errProjectMapLimit
 		}
@@ -323,7 +328,7 @@ func (s *projectMapScanner) walk(dir, relative string, depth, linkDepth int, anc
 				Path: joinProjectMapDisplayPath(s.options.DisplayRoot, relativeChild), Label: label, Kind: kind, Depth: depth + 1,
 			})
 			if link.cycle {
-				s.result.Truncated = true
+				s.markPartial("cycle")
 			}
 			if link.directory && link.indexed && depth < s.options.Depth {
 				nextAncestors := append(append([]os.FileInfo(nil), ancestors...), link.info)
@@ -421,7 +426,7 @@ func (s *projectMapScanner) classifyLink(full string, entry fs.DirEntry, ancesto
 		}
 	}
 	if linkDepth >= projectMapMaxLinkDepth {
-		s.result.Truncated = true
+		s.markPartial("link_limit")
 		return projectMapLink{label: "link depth limit (not indexed)", directory: true, info: info}, true
 	}
 	if !s.options.FollowLinks {
@@ -461,6 +466,13 @@ func (s *projectMapScanner) addEntrypoint(value string, rank int) {
 	}
 }
 
+func (s *projectMapScanner) markPartial(reason string) {
+	s.result.Truncated = true
+	if !strings.Contains(s.result.scanReasons, reason) {
+		s.result.scanReasons = strings.TrimPrefix(s.result.scanReasons+","+reason, ",")
+	}
+}
+
 func (s *projectMapScanner) finish() {
 	for _, project := range s.projects {
 		s.result.Projects = append(s.result.Projects, project)
@@ -486,6 +498,7 @@ func (s *projectMapScanner) finish() {
 		s.result.Entrypoints = s.result.Entrypoints[:24]
 	}
 	if s.degradedDirs > 0 {
+		s.markPartial("unreadable")
 		s.result.Degraded = append(s.result.Degraded, fmt.Sprintf("%d 个目录无法读取，已跳过", s.degradedDirs))
 		s.result.cacheable = false
 	}
@@ -497,7 +510,7 @@ func (s *projectMapScanner) finish() {
 		s.result.Degraded = append(s.result.Degraded, "Git 信息暂不可用，已省略 Git 段")
 	}
 	if errors.Is(s.ctx.Err(), context.DeadlineExceeded) {
-		s.result.Truncated = true
+		s.markPartial("timeout")
 		s.result.Degraded = append(s.result.Degraded, "扫描超时，已返回部分地图")
 		s.result.cacheable = false
 	}
@@ -552,7 +565,9 @@ func projectMapDirectoryFingerprint(root *os.Root, dir string, entries []fs.DirE
 }
 
 func formatProjectMap(result *ProjectMapResult, options ProjectMapOptions) string {
-	estimate := options.Estimate
+	if options.Offset > 0 {
+		return formatProjectMapPage(result, options)
+	}
 	truncated := result.scanTruncated
 	metadata := []string{
 		"# 项目地图",
@@ -573,6 +588,10 @@ func formatProjectMap(result *ProjectMapResult, options ProjectMapOptions) strin
 	}
 	metadata = append(metadata, "ignored: .git/.walle、依赖、构建产物、秘密与二进制文件")
 
+	metadata = append(metadata, fmt.Sprintf("depth=%d (根=0，边界目录未展开) include_files=%t follow_links=%t", options.Depth, options.IncludeFiles, options.FollowLinks))
+	if truncated {
+		metadata = append(metadata, fmt.Sprintf("reason=%s scanned=%d returned=%d total=unknown remaining=0 has_more=false；扫描不完整，请缩小 path 或用 dir_list，勿据此判定不存在", result.scanReasons, len(result.Nodes), len(result.Nodes)))
+	}
 	var lines []string
 	lines = append(lines, metadata...)
 	if len(result.Projects) > 0 {
@@ -596,60 +615,11 @@ func formatProjectMap(result *ProjectMapResult, options ProjectMapOptions) strin
 		lines = append(lines, strings.Repeat("  ", node.Depth)+node.Label)
 	}
 	full := strings.Join(lines, "\n")
-	if estimate(full) <= options.MaxTokens {
+	if options.Estimate(full) <= options.MaxTokens {
 		return full
 	}
-
-	result.Truncated = true
 	result.BudgetTruncated = true
-	mandatory := []string{
-		"# 项目地图",
-		"root: " + options.DisplayRoot,
-		"freshness: " + result.GeneratedAt.Format(time.RFC3339),
-		"cache: " + result.CacheState,
-		"truncated: true",
-		"...（已按 token 预算裁剪）",
-	}
-	current := strings.Join(mandatory, "\n")
-	add := func(line string) bool {
-		candidate := current + "\n" + line
-		if estimate(candidate) > options.MaxTokens {
-			return false
-		}
-		current = candidate
-		return true
-	}
-	if options.GitHead != "" {
-		ref := strings.TrimSpace(options.GitBranch)
-		if options.GitDetached || ref == "" {
-			ref = "detached"
-		}
-		_ = add("git: " + ref + "@" + shortGitHead(options.GitHead))
-	}
-	for _, degraded := range result.Degraded {
-		_ = add("degraded: " + degraded)
-	}
-	_ = add("ignored: .git/.walle、依赖、构建产物、秘密与二进制文件")
-	for _, project := range result.Projects {
-		line := "project: " + project.Path + ": " + project.Kind
-		if project.PackageManager != "" {
-			line += " (" + project.PackageManager + ")"
-		}
-		if !add(line) {
-			continue
-		}
-	}
-	for _, entrypoint := range result.Entrypoints {
-		if !add("entrypoint: " + entrypoint) {
-			continue
-		}
-	}
-	for _, node := range result.Nodes {
-		if !add(strings.Repeat("  ", node.Depth) + node.Label) {
-			break
-		}
-	}
-	return current
+	return formatProjectMapPage(result, options)
 }
 
 func joinProjectMapDisplayPath(root, relative string) string {

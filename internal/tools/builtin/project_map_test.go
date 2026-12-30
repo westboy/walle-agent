@@ -50,6 +50,10 @@ func TestProjectMapDefaultsBudgetAndCache(t *testing.T) {
 	if got := provider.EstimateTextTokens(budgeted); got > 256 {
 		t.Fatalf("budgeted map tokens = %d:\n%s", got, budgeted)
 	}
+	page, err := invokable.InvokableRun(context.Background(), `{"offset":1}`)
+	if err != nil || !strings.Contains(page, "offset=1 scanned=4 returned=3 remaining=0") || !strings.Contains(page, "src/main.go") {
+		t.Fatalf("offset page = %q, %v", page, err)
+	}
 	directories, err := invokable.InvokableRun(context.Background(), `{"include_files":false}`)
 	if err != nil || !strings.Contains(directories, "src/") || strings.Contains(directories, "main.go") {
 		t.Fatalf("directory-only map = %q, %v", directories, err)
@@ -63,7 +67,7 @@ func TestProjectMapRejectsInvalidAndHostPaths(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, args := range []string{`{"depth":5}`, `{"max_tokens":100}`, `{"path":"../outside"}`} {
+	for _, args := range []string{`{"offset":-1}`, `{"depth":5}`, `{"max_tokens":100}`, `{"path":"../outside"}`} {
 		if err := ValidateProjectMapInput(context.Background(), args); err == nil && !strings.Contains(args, "../") {
 			t.Fatalf("invalid args accepted: %s", args)
 		}
