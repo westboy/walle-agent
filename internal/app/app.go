@@ -63,6 +63,8 @@ type Options struct {
 	Assets fs.FS
 	// Workspace 全局工作区；为空时用 resolveWorkspace("")（WALLE_WORKSPACE 或用户主目录）。
 	Workspace string
+	// EnableBuiltinModels 控制是否在首次启动时初始化随包内置真实模型；生产入口启用，隔离测试默认关闭。
+	EnableBuiltinModels bool
 }
 
 const (
@@ -212,6 +214,11 @@ func New(opts Options) (_ *App, initErr error) {
 
 	// 1.1 附件对象存储：配置失效时回退默认目录，保证用户仍能进入设置页修复。
 	settings := storage.NewSettingsRepo(db)
+	if opts.EnableBuiltinModels {
+		if err := provider.EnsureBuiltinProviders(context.Background(), storage.NewProviderRepo(db), settings); err != nil {
+			logger.Warn("providers.builtin_seed_failed", zap.String("error_type", fmt.Sprintf("%T", err)))
+		}
+	}
 	attachmentConfig, attachmentConfigErr := storage.LoadAttachmentStorageConfig(context.Background(), settings, a.dataDir)
 	if attachmentConfigErr != nil {
 		logger.Warn("attachments.config_fallback", zap.String("error_type", fmt.Sprintf("%T", attachmentConfigErr)))

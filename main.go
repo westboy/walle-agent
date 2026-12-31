@@ -28,7 +28,7 @@ func run(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("[walle] load frontend assets: %w", err)
 	}
-	walleApp, err := app.New(app.Options{Assets: assets})
+	walleApp, err := app.New(app.Options{Assets: assets, EnableBuiltinModels: true})
 	if err != nil {
 		return fmt.Errorf("[walle] init app: %w", err)
 	}

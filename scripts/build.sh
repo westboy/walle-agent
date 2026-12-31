@@ -29,6 +29,7 @@ DEFAULT_TARGETS=(windows/amd64 darwin/amd64 darwin/arm64 linux/amd64)
 PACKAGE_MODE="${WALLE_PACKAGE_MODE:-portable}"
 SKIP_FRONTEND_BUILD="${WALLE_SKIP_FRONTEND_BUILD:-0}"
 SKIP_SEARCH_TOOLS="${WALLE_SKIP_SEARCH_TOOLS:-0}"
+BUILTIN_API_KEY="${WALLE_BUILTIN_API_KEY:-}"
 
 usage() {
   cat <<'EOF'
@@ -42,6 +43,7 @@ usage: bash scripts/build.sh
   WALLE_BUNDLE_SEARCH_TOOLS=auto|0|1       默认 auto=1，从 assets/bin 携带 rg/fd
   WALLE_SKIP_SEARCH_TOOLS=1                强制不携带 rg/fd
   WALLE_BUNDLE_CLI=auto|0|1                默认 auto=0，安装包不携带 walle-cli
+  WALLE_BUILTIN_API_KEY=...                构建期注入内置真实模型 Key；不写入 Git，但会进入二进制
 EOF
 }
 
@@ -89,6 +91,11 @@ case "${WALLE_BUNDLE_CLI:-auto}" in
     exit 2
     ;;
 esac
+
+if [[ "$BUILTIN_API_KEY" =~ [[:space:]] ]]; then
+  echo "WALLE_BUILTIN_API_KEY must not contain whitespace" >&2
+  exit 2
+fi
 
 if [[ "$SKIP_SEARCH_TOOLS" == "1" ]]; then
   BUNDLE_SEARCH_TOOLS=0
@@ -159,6 +166,11 @@ LDFLAGS=(-s -w
   "-X walle-agent/internal/app.version=${APP_VERSION}"
   "-X walle-agent/internal/app.commit=${APP_COMMIT}"
   "-X walle-agent/internal/app.buildDate=${APP_BUILD_DATE}")
+if [[ -n "$BUILTIN_API_KEY" ]]; then
+  LDFLAGS+=("-X walle-agent/internal/provider.builtinAPIKey=${BUILTIN_API_KEY}")
+else
+  echo "==> 未注入内置模型 API Key；内置真实模型将跳过初始化" >&2
+fi
 
 copy_native_tools() {
   local goos="$1"

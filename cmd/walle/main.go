@@ -92,7 +92,7 @@ func cmdServeWithContext(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	walleApp, err := app.New(app.Options{Assets: assets})
+	walleApp, err := app.New(app.Options{Assets: assets, EnableBuiltinModels: true})
 	if err != nil {
 		app.PresentStartupError(err)
 		return err
@@ -121,7 +121,7 @@ func cmdRunWithContext(ctx context.Context, args []string) error {
 		return errors.New("run 需要 --prompt 提示词")
 	}
 
-	walleApp, err := app.New(app.Options{})
+	walleApp, err := app.New(app.Options{EnableBuiltinModels: true})
 	if err != nil {
 		return err
 	}

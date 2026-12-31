@@ -1,0 +1,41 @@
+{
+  "schemaVersion": 2,
+  "providers": [
+    {
+      "id": "walle",
+      "name": "Walle 内置模型",
+      "type": "openai-compatible",
+      "baseUrl": "https://api.stepfun.com/step_plan/v1",
+      "enabled": true,
+      "models": [
+        {
+          "id": "step-5",
+          "name": "Step 5",
+          "type": "chat",
+          "contextWindow": 1000000,
+          "inputTokenLimit": 1000000,
+          "outputTokenLimit": 65536,
+          "capabilities": [
+            "tools",
+            "vision",
+            "reasoning"
+          ],
+          "inputModalities": [
+            "text",
+            "image",
+            "video"
+          ],
+          "imageOverride": "allow",
+          "reasoningEfforts": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "reasoningEffort": "max"
+        }
+      ]
+    }
+  ]
+}
