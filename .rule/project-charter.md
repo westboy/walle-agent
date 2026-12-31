@@ -75,7 +75,7 @@
 - `.rule/project-charter.md`：项目宪章（目标、范围、原则、权责、规则等级）。
 - `.rule/engineering-contract.md`：工程契约（可执行条款）。
 - `.rule/contract-index.md`：工程契约索引（主题索引 / 关键词索引）。
-- `.rule/package-structure.md`：包结构细则（工程契约 §4 配套）。
+- `.rule/package-structure.md`：包结构细则（工程契约 §3.1 配套）。
 - `docs/architecture-design.md`：总体架构设计；`docs/mN-*.md`：里程碑详细设计。
 
 ## 7. 争议与例外处理（Disputes & Exceptions）
