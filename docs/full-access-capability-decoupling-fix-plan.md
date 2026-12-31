@@ -156,7 +156,7 @@ type FullAccessScope struct {
 当前 `OpenFileToolPath` 只要看到 `RunContext.FullAccess` 非空就调用 `FullAccessInvocation`。`project_map` 等非宿主工具即使被放回工具列表，也会因为缺少宿主 call key 而失败。必须把路径解析拆成三条明确路径：
 
 1. `OpenWorkspaceFileToolPath`：普通工作区和显式只读附加根解析，不要求宿主 grant。
-2. `OpenHostFileToolPath`：只有六类宿主工具可调用，必须校验 `FullAccessInvocation`、目录身份、普通用户权限和句柄撤回。
+2. `OpenHostFileToolPath`：只有六类宿主工具可调用，必须校验 `FullAccessInvocation`、目录身份、当前进程权限和句柄撤回。
 3. `OpenFileToolPath` 作为兼容分发：按工具名判断是否为宿主工具；非宿主工具永远走工作区路径，即使当前 Run 处于完全访问。
 
 同时调整 `project_map`、`document_render` 和其他工作区工具调用工作区专用入口。完全访问不得扩大 `project_map` 的路径范围，也不得让 `load_skill`、`document_render` 等工具读取宿主外部路径。
