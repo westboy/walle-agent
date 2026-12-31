@@ -17,7 +17,7 @@ var (
 	errBrowserControllerUnavailable = errors.New("受管浏览器控制器尚未就绪")
 	errBrowserOperationFailed       = errors.New("浏览器操作失败，请稍后重试")
 	errBrowserSurfaceInvalidRect    = errors.New("网页显示区域无效，请调整侧边栏后重试")
-	errBrowserSurfaceFailed         = errors.New("无法在侧边栏显示网页，已保留快照与正文阅读")
+	errBrowserSurfaceFailed         = errors.New("无法在侧边栏显示网页，请在系统浏览器打开或重试")
 )
 
 // BrowserStatusDTO 是前端可安全展示的浏览器状态，不包含宿主路径、PID 或调试端点。
@@ -33,14 +33,15 @@ type BrowserStatusDTO struct {
 
 // BrowserTabDTO 是侧边栏标签页摘要，不包含 WebView2 Controller 或宿主路径。
 type BrowserTabDTO struct {
-	ID        string    `json:"id"`
-	Title     string    `json:"title"`
-	URL       string    `json:"url"`
-	Loading   bool      `json:"loading"`
-	CanGoBack bool      `json:"canGoBack"`
-	ErrorCode string    `json:"errorCode,omitempty"`
-	Message   string    `json:"message,omitempty"`
-	UpdatedAt time.Time `json:"updatedAt"`
+	ID         string    `json:"id"`
+	Title      string    `json:"title"`
+	URL        string    `json:"url"`
+	Loading    bool      `json:"loading"`
+	CanGoBack  bool      `json:"canGoBack"`
+	ZoomFactor float64   `json:"zoomFactor"`
+	ErrorCode  string    `json:"errorCode,omitempty"`
+	Message    string    `json:"message,omitempty"`
+	UpdatedAt  time.Time `json:"updatedAt"`
 }
 
 // BrowserSnapshotDTO 汇总浏览器状态与标签页，用于侧边栏恢复和变更事件回查。
@@ -77,19 +78,7 @@ type BrowserSurfaceController interface {
 	DetachSurface(context.Context) (BrowserSurfaceDTO, error)
 }
 
-// BrowserPageDTO 只返回当前桌面界面所需的正文、来源与可视区域快照，不持久化。
-type BrowserPageDTO struct {
-	TabID             string    `json:"tabId"`
-	URL               string    `json:"url"`
-	Title             string    `json:"title"`
-	Text              string    `json:"text"`
-	Truncated         bool      `json:"truncated"`
-	ScreenshotDataURL string    `json:"screenshotDataUrl,omitempty"`
-	PreviewAvailable  bool      `json:"previewAvailable"`
-	CapturedAt        time.Time `json:"capturedAt"`
-}
-
-// BrowserService 为桌面界面提供受管浏览器生命周期、标签页与只读页面入口；不注册为 Agent 工具。
+// BrowserService 为桌面界面提供受管浏览器生命周期、标签页与原生表面入口；不注册为 Agent 工具。
 type BrowserService struct {
 	controller browser.Controller
 	surface    BrowserSurfaceController
@@ -292,18 +281,18 @@ func (s *BrowserService) GoBack(tabID string) (BrowserSnapshotDTO, error) {
 	return browserSnapshotDTO(snapshot), publicBrowserError(err)
 }
 
-// ReadPage 读取当前标签页正文与快照，用于侧边栏只读阅读和来源引用。
-func (s *BrowserService) ReadPage(tabID string) (BrowserPageDTO, error) {
+// SetZoomFactor 调整指定标签页的网页比例，并返回最新标签摘要。
+func (s *BrowserService) SetZoomFactor(tabID string, zoomFactor float64) (BrowserSnapshotDTO, error) {
 	ctx, done, controller, err := s.acquireController()
 	if err != nil {
-		return BrowserPageDTO{}, err
+		return BrowserSnapshotDTO{}, err
 	}
 	defer done()
-	page, err := controller.ReadPage(ctx, tabID)
+	snapshot, err := controller.SetZoomFactor(ctx, tabID, zoomFactor)
 	if err != nil {
-		s.logFailure("read_page", err)
+		s.logFailure("set_zoom", err)
 	}
-	return browserPageDTO(page), publicBrowserError(err)
+	return browserSnapshotDTO(snapshot), publicBrowserError(err)
 }
 
 func (s *BrowserService) acquireController() (context.Context, func(), browser.Controller, error) {
@@ -334,14 +323,15 @@ func browserSnapshotDTO(snapshot browser.Snapshot) BrowserSnapshotDTO {
 	tabs := make([]BrowserTabDTO, 0, len(snapshot.Tabs))
 	for _, tab := range snapshot.Tabs {
 		tabs = append(tabs, BrowserTabDTO{
-			ID:        tab.ID,
-			Title:     tab.Title,
-			URL:       tab.URL,
-			Loading:   tab.Loading,
-			CanGoBack: tab.CanGoBack,
-			ErrorCode: tab.ErrorCode,
-			Message:   tab.Message,
-			UpdatedAt: tab.UpdatedAt,
+			ID:         tab.ID,
+			Title:      tab.Title,
+			URL:        tab.URL,
+			Loading:    tab.Loading,
+			CanGoBack:  tab.CanGoBack,
+			ZoomFactor: tab.ZoomFactor,
+			ErrorCode:  tab.ErrorCode,
+			Message:    tab.Message,
+			UpdatedAt:  tab.UpdatedAt,
 		})
 	}
 	return BrowserSnapshotDTO{
@@ -349,19 +339,6 @@ func browserSnapshotDTO(snapshot browser.Snapshot) BrowserSnapshotDTO {
 		Tabs:        tabs,
 		ActiveTabID: snapshot.ActiveTabID,
 		Revision:    snapshot.Revision,
-	}
-}
-
-func browserPageDTO(page browser.Page) BrowserPageDTO {
-	return BrowserPageDTO{
-		TabID:             page.TabID,
-		URL:               page.URL,
-		Title:             page.Title,
-		Text:              page.Text,
-		Truncated:         page.Truncated,
-		ScreenshotDataURL: page.ScreenshotDataURL,
-		PreviewAvailable:  page.PreviewAvailable,
-		CapturedAt:        page.CapturedAt,
 	}
 }
 
@@ -380,7 +357,7 @@ func unsupportedBrowserSurface() BrowserSurfaceDTO {
 	return BrowserSurfaceDTO{
 		State:     "unsupported",
 		Supported: false,
-		Message:   "当前平台暂不支持侧边栏原生网页，已保留快照与正文阅读",
+		Message:   "当前平台暂不支持侧边栏原生网页，请在系统浏览器打开",
 	}
 }
 

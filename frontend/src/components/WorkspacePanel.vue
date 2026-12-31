@@ -21,7 +21,7 @@
       <GoalEvidencePanel v-else-if="activeTab?.kind === 'evidence'" :evidence="activeTab.evidence" />
       <WorkspaceDiffPanel v-else-if="activeTab?.kind === 'diff' && visible" :key="workspaceStore.stateKey + activeTab.id" :tab="activeTab" />
       <ConversationContextPanel v-else-if="activeTab?.kind === 'context' && conversationId" :conversation-id="conversationId" :visible="visible" />
-      <BrowserPanel v-else-if="activeTab?.kind === 'browser' && visible" :browser-tab-id="activeTab.browserTabId" />
+      <BrowserPanel v-else-if="activeTab?.kind === 'browser' && visible" :browser-tab-id="activeTab.browserTabId" :maximized="workspaceStore.state.maximized" />
       <div v-else class="workspace-state">
         <EmptyState
           class="workspace-empty"

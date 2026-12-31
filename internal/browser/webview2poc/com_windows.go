@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"runtime"
 	"strings"
 	"sync"
@@ -26,6 +27,8 @@ const (
 
 	controllerPutIsVisible    = 4
 	controllerPutBounds       = 6
+	controllerGetZoomFactor   = 7
+	controllerPutZoomFactor   = 8
 	controllerClose           = 24
 	controllerGetCoreWebView2 = 25
 
@@ -48,7 +51,6 @@ const (
 	webviewAddPermissionRequested     = 23
 	webviewRemovePermissionRequested  = 24
 	webviewExecuteScript              = 29
-	webviewCallDevToolsProtocol       = 36
 	webviewGetBrowserProcessID        = 37
 	webviewGetCanGoBack               = 38
 	webviewGoBack                     = 40
@@ -114,6 +116,7 @@ type navigationResult struct {
 	err     error
 }
 
+//go:uintptrescapes
 func (o *comObject) call(index int, args ...uintptr) (uintptr, error) {
 	if o == nil || o.vtbl == nil || index < 0 || index >= len(o.vtbl) || o.vtbl[index] == 0 {
 		return 0, errors.New("WebView2 COM 方法不可用")
@@ -174,6 +177,19 @@ func (o *comObject) getSettings() (*comObject, error) {
 		return nil, errors.New("WebView2 返回空设置对象")
 	}
 	return result, nil
+}
+
+func (o *comObject) putFloat64(index int, value float64) error {
+	_, err := o.call(index, uintptr(math.Float64bits(value)))
+	return err
+}
+
+func (o *comObject) getFloat64(index int) (float64, error) {
+	var value uint64
+	if _, err := o.call(index, uintptr(unsafe.Pointer(&value))); err != nil {
+		return 0, err
+	}
+	return math.Float64frombits(value), nil
 }
 
 func (o *comObject) putBool(index int, value bool) error {
@@ -299,6 +315,17 @@ func (h *Host) runtimeVersionOnUI() string {
 func (h *Host) setupPageOnUI(page *webPage, controller *comObject) error {
 	page.mu.Lock()
 	page.controller = controller
+	page.mu.Unlock()
+
+	zoomFactor, err := controller.getFloat64(controllerGetZoomFactor)
+	if err != nil {
+		return fmt.Errorf("读取 WebView2 网页比例: %w", err)
+	}
+	if !validZoomFactor(zoomFactor) {
+		return fmt.Errorf("%w: WebView2 返回无效比例", ErrInvalidZoomFactor)
+	}
+	page.mu.Lock()
+	page.zoomFactor = zoomFactor
 	page.mu.Unlock()
 
 	webview, err := controller.getCoreWebView2()
@@ -615,6 +642,11 @@ func (h *navigationCompletedHandler) handle(args *comObject) {
 			h.page.mu.Unlock()
 		}
 	}
+	if result.success {
+		if err := h.page.host.applyPageZoomFactorOnUI(h.page); err != nil {
+			h.page.host.logger.Debug("webview2_runtime.zoom_restore_failed", zap.String("error_type", fmt.Sprintf("%T", err)))
+		}
+	}
 	h.page.mu.Lock()
 	if result.success {
 		h.page.errorCode = ""
@@ -685,18 +717,6 @@ type scriptHandler struct {
 func (h *scriptHandler) completed(errorCode uintptr, result string) {
 	h.host.removePending(h.page, h.com)
 	h.result.finish(asyncResultValue{value: result, err: hresultError(errorCode, "执行页面脚本")})
-}
-
-type cdpHandler struct {
-	host   *Host
-	page   *webPage
-	result *asyncResult
-	com    *comHandler
-}
-
-func (h *cdpHandler) completed(errorCode uintptr, result string) {
-	h.host.removePending(h.page, h.com)
-	h.result.finish(asyncResultValue{value: result, err: hresultError(errorCode, "调用 DevTools 协议")})
 }
 
 func hresultError(code uintptr, operation string) error {

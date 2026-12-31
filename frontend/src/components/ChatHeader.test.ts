@@ -11,6 +11,7 @@ vi.mock('@/api', () => ({
 }))
 vi.mock('./TaskSummaryButton.vue', () => ({ default: () => h('span', '任务摘要') }))
 vi.mock('./WorkspaceTabs.vue', () => ({ default: () => h('span', '工作区标签') }))
+vi.mock('@/stores/browser', () => ({ useBrowserStore: () => ({ setSurfaceOccluded: vi.fn() }) }))
 
 async function renderStatus(statusLabel: string, statusType: 'info' | 'warning' | 'error' | 'success' | 'default', statusActive = false) {
   const app = createSSRApp(ChatHeader, {

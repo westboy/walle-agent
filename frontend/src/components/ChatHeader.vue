@@ -95,9 +95,10 @@
 </template>
 
 <script setup lang="ts">
-import { computed, h, ref, watch, type VNodeChild } from 'vue'
+import { computed, h, onBeforeUnmount, ref, watch, type VNodeChild } from 'vue'
 import { useMessage } from 'naive-ui'
 import { FileService, System, type WorkspaceExternalAppsDTO } from '@/api'
+import { useBrowserStore } from '@/stores/browser'
 import { cleanUserFacingError } from '@/composables/taskPresentation'
 import {
   copyDirectoryPath,
@@ -133,9 +134,11 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ (e: 'toggle-workspace'): void; (e: 'open-browser'): void }>()
 const message = useMessage()
+const browserStore = useBrowserStore()
 const workspaceToggleEl = ref<{ focus: () => void }>()
 const directoryOpening = ref(false)
 const directoryMenuOpen = ref(false)
+const DIRECTORY_MENU_OCCLUDER = 'chat-header:directory-menu'
 const externalApps = ref<WorkspaceExternalAppsDTO | null>(null)
 let externalAppsRequest = 0
 let externalAppsPending: Promise<WorkspaceExternalAppsDTO | null> | null = null
@@ -170,7 +173,12 @@ watch(
 )
 
 watch(directoryMenuOpen, (open) => {
+  browserStore.setSurfaceOccluded(DIRECTORY_MENU_OCCLUDER, open)
   if (open && !externalApps.value) void loadExternalApps()
+})
+
+onBeforeUnmount(() => {
+  browserStore.setSurfaceOccluded(DIRECTORY_MENU_OCCLUDER, false)
 })
 
 function loadExternalApps(): Promise<WorkspaceExternalAppsDTO | null> {

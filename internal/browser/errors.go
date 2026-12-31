@@ -28,10 +28,10 @@ var (
 	ErrTabOperationFailed = errors.New("browser tab operation failed")
 	// ErrInvalidURL 表示页面地址不符合只读导航白名单。
 	ErrInvalidURL = errors.New("browser url invalid")
+	// ErrInvalidZoomFactor 表示网页比例超出允许范围或不是有限数值。
+	ErrInvalidZoomFactor = errors.New("browser zoom factor invalid")
 	// ErrNavigationFailed 表示页面导航或加载失败。
 	ErrNavigationFailed = errors.New("browser navigation failed")
-	// ErrPageReadFailed 表示页面正文或快照读取失败。
-	ErrPageReadFailed = errors.New("browser page read failed")
 	// ErrTabLimit 表示受管浏览器标签页数量达到上限。
 	ErrTabLimit = errors.New("browser tab limit reached")
 	// ErrWindowUnavailable 表示受管浏览器主窗口尚不可用。

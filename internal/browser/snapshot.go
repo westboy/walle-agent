@@ -17,14 +17,15 @@ func (m *Manager) snapshotLocked() Snapshot {
 				activeTabID = page.ID
 			}
 			tabs = append(tabs, Tab{
-				ID:        page.ID,
-				Title:     title,
-				URL:       page.URL,
-				Loading:   page.Loading,
-				CanGoBack: page.CanGoBack,
-				ErrorCode: page.ErrorCode,
-				Message:   page.Message,
-				UpdatedAt: page.UpdatedAt,
+				ID:         page.ID,
+				Title:      title,
+				URL:        page.URL,
+				Loading:    page.Loading,
+				CanGoBack:  page.CanGoBack,
+				ZoomFactor: page.ZoomFactor,
+				ErrorCode:  page.ErrorCode,
+				Message:    page.Message,
+				UpdatedAt:  page.UpdatedAt,
 			})
 		}
 	}

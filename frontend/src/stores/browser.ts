@@ -3,7 +3,6 @@ import { computed, ref } from 'vue'
 import {
   BrowserService,
   Events,
-  type BrowserPageDTO,
   type BrowserSnapshotDTO,
   type BrowserStatusDTO,
   type BrowserSurfaceDTO,
@@ -13,7 +12,17 @@ import {
 import { cleanUserFacingError } from '@/composables/taskPresentation'
 
 export type BrowserTab = BrowserTabDTO
-export type BrowserPage = BrowserPageDTO
+
+export const BROWSER_ZOOM = {
+  default: 1,
+  min: 0.25,
+  max: 5,
+  step: 0.1,
+} as const
+
+export function isBlankBrowserTab(tab: Pick<BrowserTab, 'url'> | null | undefined): boolean {
+  return !!tab && tab.url.trim().toLowerCase() === 'about:blank'
+}
 
 const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f]/
 
@@ -43,24 +52,23 @@ export const useBrowserStore = defineStore('browser', () => {
   const tabs = ref<BrowserTab[]>([])
   const activeTabId = ref('')
   const revision = ref(0)
-  const pages = ref<Record<string, BrowserPage>>({})
   const busy = ref(false)
   const surface = ref<BrowserSurfaceDTO | null>(null)
   const surfaceBusy = ref(false)
   const surfaceError = ref('')
-  const pageLoadingTabId = ref('')
+  const surfacePresented = ref(false)
+  const surfaceOccluders = ref<Record<string, number>>({})
+  const surfaceCanBeVisible = computed(() => surfacePresented.value && Object.keys(surfaceOccluders.value).length === 0)
   const error = ref('')
   const pendingOpenCount = ref(0)
   const webViewRevision = ref(0)
   const activatingTabId = ref('')
   const activeTab = computed(() => tabs.value.find((tab) => tab.id === activeTabId.value) ?? null)
-  const activePage = computed(() => activeTabId.value ? pages.value[activeTabId.value] ?? null : null)
   const running = computed(() => status.value?.state === 'running')
   let mutation = 0
   let mutationQueue: Promise<void> = Promise.resolve()
   let pendingMutations = 0
   let activationSequence = 0
-  const pageRequestSequences: Record<string, number> = {}
   let surfaceQueue: Promise<void> = Promise.resolve()
   let pendingSurfaceOperations = 0
   let surfaceGeneration = 0
@@ -73,10 +81,6 @@ export const useBrowserStore = defineStore('browser', () => {
     const nextActiveTabId = snapshot.activeTabId ?? ''
     if (!activatingTabId.value || nextActiveTabId === activatingTabId.value) activeTabId.value = nextActiveTabId
     revision.value = snapshot.revision
-    const alive = new Set(tabs.value.map((tab) => tab.id))
-    for (const id of Object.keys(pages.value)) {
-      if (!alive.has(id)) delete pages.value[id]
-    }
   }
 
   async function refresh(silent = true): Promise<void> {
@@ -180,42 +184,21 @@ export const useBrowserStore = defineStore('browser', () => {
   }
 
   function navigate(tabID: string, rawURL: string): Promise<boolean> {
-    delete pages.value[tabID]
     return mutate(() => BrowserService.Navigate(tabID, rawURL), '打开网页失败，请检查地址后重试。')
   }
 
   function reload(tabID: string): Promise<boolean> {
-    delete pages.value[tabID]
     return mutate(() => BrowserService.Reload(tabID), '刷新网页失败，请稍后重试。')
   }
 
   function goBack(tabID: string): Promise<boolean> {
-    delete pages.value[tabID]
     return mutate(() => BrowserService.GoBack(tabID), '返回上一个网页失败，请稍后重试。')
   }
 
-  async function readPage(tabID: string, force = false): Promise<BrowserPage | null> {
-    if (!tabID || pageLoadingTabId.value === tabID) return pages.value[tabID] ?? null
-    if (!force && pages.value[tabID]) return pages.value[tabID]
-    const requestSequence = (pageRequestSequences[tabID] ?? 0) + 1
-    pageRequestSequences[tabID] = requestSequence
-    const requestedTab = tabs.value.find((tab) => tab.id === tabID)
-    const requestedURL = requestedTab?.url ?? ''
-    const requestedUpdatedAt = requestedTab?.updatedAt ?? ''
-    pageLoadingTabId.value = tabID
-    error.value = ''
-    try {
-      const page = await BrowserService.ReadPage(tabID)
-      const currentTab = tabs.value.find((tab) => tab.id === tabID)
-      if (requestSequence !== pageRequestSequences[tabID] || !currentTab || currentTab.url !== requestedURL || currentTab.updatedAt !== requestedUpdatedAt) return null
-      pages.value[tabID] = page
-      return page
-    } catch (cause: unknown) {
-      if (requestSequence === pageRequestSequences[tabID]) error.value = cleanUserFacingError(cause, '读取网页正文失败，请稍后重试。')
-      return null
-    } finally {
-      if (requestSequence === pageRequestSequences[tabID] && pageLoadingTabId.value === tabID) pageLoadingTabId.value = ''
-    }
+  async function setZoomFactor(tabID: string, zoomFactor: number): Promise<boolean> {
+    const applied = await mutate(() => BrowserService.SetZoomFactor(tabID, zoomFactor), '调整网页比例失败，请稍后重试。')
+    if (!applied) await refresh()
+    return applied
   }
 
   function enqueueSurface<T>(action: () => Promise<T>): Promise<T> {
@@ -229,6 +212,16 @@ export const useBrowserStore = defineStore('browser', () => {
     })
   }
 
+  async function applySurfaceVisibility(visible: boolean, generation: number): Promise<void> {
+    if (generation !== surfaceGeneration) return
+    surfaceError.value = ''
+    try {
+      surface.value = await BrowserService.SetSurfaceVisible(visible)
+    } catch (cause: unknown) {
+      if (generation === surfaceGeneration) surfaceError.value = cleanUserFacingError(cause, '切换侧边栏网页显示失败，请稍后重试。')
+    }
+  }
+
   async function attachSurface(rect: BrowserSurfaceRectDTO): Promise<boolean> {
     const generation = surfaceGeneration
     return enqueueSurface(async () => {
@@ -236,11 +229,15 @@ export const useBrowserStore = defineStore('browser', () => {
       surfaceError.value = ''
       try {
         surface.value = await BrowserService.AttachSurface(rect)
+        if (generation !== surfaceGeneration) return false
+        if (surface.value.attached && surface.value.visible !== surfaceCanBeVisible.value) {
+          await applySurfaceVisibility(surfaceCanBeVisible.value, generation)
+        }
         return surface.value.supported
       } catch (cause: unknown) {
         if (generation !== surfaceGeneration) return false
         surface.value = null
-        surfaceError.value = cleanUserFacingError(cause, '无法在侧边栏显示网页，已保留快照与正文阅读。')
+        surfaceError.value = cleanUserFacingError(cause, '无法在侧边栏显示网页，请在系统浏览器打开或重试。')
         return false
       }
     })
@@ -248,15 +245,32 @@ export const useBrowserStore = defineStore('browser', () => {
 
   function setSurfaceVisible(visible: boolean): Promise<void> {
     const generation = surfaceGeneration
-    return enqueueSurface(async () => {
-      if (generation !== surfaceGeneration) return
-      surfaceError.value = ''
-      try {
-        surface.value = await BrowserService.SetSurfaceVisible(visible)
-      } catch (cause: unknown) {
-        if (generation === surfaceGeneration) surfaceError.value = cleanUserFacingError(cause, '切换侧边栏网页显示失败，请稍后重试。')
-      }
-    })
+    return enqueueSurface(() => applySurfaceVisibility(visible, generation))
+  }
+
+  async function syncSurfaceVisibility(): Promise<void> {
+    const current = surface.value
+    if (!current?.attached) return
+    const visible = surfaceCanBeVisible.value
+    if (current.visible === visible && pendingSurfaceOperations === 0) return
+    await setSurfaceVisible(visible)
+  }
+
+  function setSurfacePresented(presented: boolean): void {
+    if (surfacePresented.value === presented) return
+    surfacePresented.value = presented
+    void syncSurfaceVisibility()
+  }
+
+  function setSurfaceOccluded(occluder: string, occluded: boolean): void {
+    const key = occluder.trim()
+    if (!key) return
+    const count = surfaceOccluders.value[key] ?? 0
+    const next = occluded ? count + 1 : Math.max(0, count - 1)
+    if (next === count) return
+    if (next > 0) surfaceOccluders.value[key] = next
+    else delete surfaceOccluders.value[key]
+    void syncSurfaceVisibility()
   }
 
   function clearSurface(): void {
@@ -280,11 +294,13 @@ export const useBrowserStore = defineStore('browser', () => {
   }
 
   return {
-    status, tabs, activeTabId, revision, pages, busy, pageLoadingTabId, error,
-    surface, surfaceBusy, surfaceError, pendingOpenCount, webViewRevision, activatingTabId,
-    activeTab, activePage, running,
+    status, tabs, activeTabId, revision, busy, error,
+    surface, surfaceBusy, surfaceError, surfacePresented, surfaceOccluders, surfaceCanBeVisible,
+    pendingOpenCount, webViewRevision, activatingTabId,
+    activeTab, running,
     applySnapshot, refresh, ensureRunning, ensureOpen, openURL, openOrReuseURL, newTab, activateTab, closeTab,
-    navigate, reload, goBack, readPage, attachSurface, setSurfaceVisible, clearSurface,
+    navigate, reload, goBack, setZoomFactor, attachSurface, setSurfaceVisible, syncSurfaceVisibility,
+    setSurfacePresented, setSurfaceOccluded, clearSurface,
     startListening, stopListening,
   }
 })

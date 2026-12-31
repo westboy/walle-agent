@@ -2,31 +2,23 @@ package browser
 
 import (
 	"context"
+	"math"
 	"time"
+
+	"walle-agent/internal/browser/webview2poc"
 )
 
 // Tab 是桌面侧边栏可安全展示的受管浏览器标签页摘要。
 type Tab struct {
-	ID        string    `json:"id"`
-	Title     string    `json:"title"`
-	URL       string    `json:"url"`
-	Loading   bool      `json:"loading"`
-	CanGoBack bool      `json:"canGoBack"`
-	ErrorCode string    `json:"errorCode,omitempty"`
-	Message   string    `json:"message,omitempty"`
-	UpdatedAt time.Time `json:"updatedAt"`
-}
-
-// Page 是当前标签页的只读页面快照；正文与截图不持久化。
-type Page struct {
-	TabID             string    `json:"tabId"`
-	URL               string    `json:"url"`
-	Title             string    `json:"title"`
-	Text              string    `json:"text"`
-	Truncated         bool      `json:"truncated"`
-	ScreenshotDataURL string    `json:"screenshotDataUrl,omitempty"`
-	PreviewAvailable  bool      `json:"previewAvailable"`
-	CapturedAt        time.Time `json:"capturedAt"`
+	ID         string    `json:"id"`
+	Title      string    `json:"title"`
+	URL        string    `json:"url"`
+	Loading    bool      `json:"loading"`
+	CanGoBack  bool      `json:"canGoBack"`
+	ZoomFactor float64   `json:"zoomFactor"`
+	ErrorCode  string    `json:"errorCode,omitempty"`
+	Message    string    `json:"message,omitempty"`
+	UpdatedAt  time.Time `json:"updatedAt"`
 }
 
 // Snapshot 汇总浏览器生命周期与标签页状态，事件只携带该摘要，不携带页面正文或截图。
@@ -64,5 +56,20 @@ type Controller interface {
 	Navigate(context.Context, string, string) (Snapshot, error)
 	Reload(context.Context, string) (Snapshot, error)
 	GoBack(context.Context, string) (Snapshot, error)
-	ReadPage(context.Context, string) (Page, error)
+	SetZoomFactor(context.Context, string, float64) (Snapshot, error)
+}
+
+const (
+	// DefaultTabZoomFactor 是新建标签页与用户重置比例时使用的默认值。
+	DefaultTabZoomFactor = webview2poc.DefaultZoomFactor
+	// MinTabZoomFactor 与 MaxTabZoomFactor 限定用户可设置的网页比例范围。
+	MinTabZoomFactor = webview2poc.MinZoomFactor
+	MaxTabZoomFactor = webview2poc.MaxZoomFactor
+)
+
+func validateTabZoomFactor(factor float64) error {
+	if math.IsNaN(factor) || math.IsInf(factor, 0) || factor < MinTabZoomFactor || factor > MaxTabZoomFactor {
+		return newBrowserError(ErrInvalidZoomFactor, "browser_zoom_invalid", "网页比例需在 25% 到 500% 之间", nil)
+	}
+	return nil
 }

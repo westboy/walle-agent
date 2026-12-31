@@ -21,8 +21,6 @@ import (
 
 const (
 	startTimeout = 20 * time.Second
-	maxPageText  = 60_000
-	maxPageDOM   = 120_000
 )
 
 type pageEvent struct {
@@ -52,6 +50,7 @@ type webPage struct {
 	visible              bool
 	loading              bool
 	canGoBack            bool
+	zoomFactor           float64
 	url                  string
 	title                string
 	errorCode            string
@@ -195,12 +194,13 @@ func (h *Host) StartRuntime(ctx context.Context) error {
 		pageID := fmt.Sprintf("webview-%d", h.nextPageID)
 		h.mu.Unlock()
 		pendingPages = append(pendingPages, &webPage{
-			host:      h,
-			id:        pageID,
-			pending:   make(map[*comHandler]*asyncResult),
-			ready:     make(chan error, 1),
-			url:       "about:blank",
-			updatedAt: time.Now(),
+			host:       h,
+			id:         pageID,
+			pending:    make(map[*comHandler]*asyncResult),
+			ready:      make(chan error, 1),
+			url:        "about:blank",
+			zoomFactor: DefaultZoomFactor,
+			updatedAt:  time.Now(),
 		})
 		page := pendingPages[len(pendingPages)-1]
 		controllerHandler := &controllerHandler{host: h, page: page, ready: page.ready, generation: generation}
@@ -568,16 +568,17 @@ func (h *Host) pagesLocked() []PageInfo {
 		}
 		page.mu.Lock()
 		pages = append(pages, PageInfo{
-			ID:        page.id,
-			Title:     page.title,
-			URL:       page.url,
-			Loading:   page.loading,
-			CanGoBack: page.canGoBack,
-			Active:    h.activePageID == page.id,
-			Visible:   h.activePageID == page.id && h.visible && page.visible,
-			ErrorCode: page.errorCode,
-			Message:   page.message,
-			UpdatedAt: page.updatedAt,
+			ID:         page.id,
+			Title:      page.title,
+			URL:        page.url,
+			Loading:    page.loading,
+			CanGoBack:  page.canGoBack,
+			ZoomFactor: page.zoomFactor,
+			Active:     h.activePageID == page.id,
+			Visible:    h.activePageID == page.id && h.visible && page.visible,
+			ErrorCode:  page.errorCode,
+			Message:    page.message,
+			UpdatedAt:  page.updatedAt,
 		})
 		page.mu.Unlock()
 	}
@@ -625,6 +626,7 @@ func (h *Host) OpenPage(ctx context.Context, rawURL string) (string, error) {
 		page.visible = false
 		page.loading = false
 		page.canGoBack = false
+		page.zoomFactor = DefaultZoomFactor
 		page.url = "about:blank"
 		page.title = ""
 		page.errorCode = ""
@@ -652,11 +654,12 @@ func (h *Host) OpenPage(ctx context.Context, rawURL string) (string, error) {
 	h.mu.Unlock()
 
 	page := &webPage{
-		host:      h,
-		id:        pageID,
-		pending:   make(map[*comHandler]*asyncResult),
-		url:       "about:blank",
-		updatedAt: time.Now(),
+		host:       h,
+		id:         pageID,
+		pending:    make(map[*comHandler]*asyncResult),
+		url:        "about:blank",
+		zoomFactor: DefaultZoomFactor,
+		updatedAt:  time.Now(),
 	}
 	ready := make(chan error, 1)
 	controllerHandler := &controllerHandler{host: h, page: page, ready: ready, generation: generation}
@@ -941,6 +944,91 @@ func (h *Host) GoBackPage(ctx context.Context, pageID string) error {
 	})
 }
 
+// SetPageZoomFactor 调整指定标签的网页内容比例，并回读 Controller 的实际值。
+func (h *Host) SetPageZoomFactor(ctx context.Context, pageID string, zoomFactor float64) error {
+	if !validZoomFactor(zoomFactor) {
+		return ErrInvalidZoomFactor
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	page, err := h.pageByID(pageID)
+	if err != nil {
+		return err
+	}
+	page.opMu.RLock()
+	defer page.opMu.RUnlock()
+	err = h.uiCall(func() error { return h.setPageZoomFactorOnUI(page, zoomFactor) })
+	h.publishChange(PageUpdated)
+	return err
+}
+
+func (h *Host) setPageZoomFactorOnUI(page *webPage, zoomFactor float64) error {
+	if !validZoomFactor(zoomFactor) {
+		return ErrInvalidZoomFactor
+	}
+	page.mu.Lock()
+	if page.closed || page.controller == nil {
+		page.mu.Unlock()
+		return ErrPageNotFound
+	}
+	controller := page.controller
+	page.mu.Unlock()
+
+	putErr := controller.putFloat64(controllerPutZoomFactor, zoomFactor)
+	actual, readErr := controller.getFloat64(controllerGetZoomFactor)
+	if readErr == nil && !validZoomFactor(actual) {
+		readErr = fmt.Errorf("%w: WebView2 返回无效比例", ErrInvalidZoomFactor)
+	}
+	page.mu.Lock()
+	if readErr == nil {
+		page.zoomFactor = actual
+	} else {
+		// 0 表示比例暂时无法确认；前端显示未知并禁用调整，避免把旧缓存当作真实值。
+		page.zoomFactor = 0
+	}
+	page.updatedAt = time.Now()
+	page.mu.Unlock()
+
+	if putErr != nil {
+		return fmt.Errorf("设置 WebView2 网页比例: %w", putErr)
+	}
+	if readErr != nil {
+		return fmt.Errorf("读取 WebView2 网页比例: %w", readErr)
+	}
+	return nil
+}
+
+func (h *Host) applyPageZoomFactorOnUI(page *webPage) error {
+	page.mu.Lock()
+	if page.closed || page.controller == nil {
+		page.mu.Unlock()
+		return ErrPageNotFound
+	}
+	controller := page.controller
+	zoomFactor := page.zoomFactor
+	page.mu.Unlock()
+	if !validZoomFactor(zoomFactor) {
+		actual, err := controller.getFloat64(controllerGetZoomFactor)
+		if err == nil && !validZoomFactor(actual) {
+			err = ErrInvalidZoomFactor
+		}
+		page.mu.Lock()
+		if err == nil {
+			page.zoomFactor = actual
+		} else {
+			page.zoomFactor = 0
+		}
+		page.updatedAt = time.Now()
+		page.mu.Unlock()
+		return err
+	}
+	return h.setPageZoomFactorOnUI(page, zoomFactor)
+}
+
 func (h *Host) navigatePage(ctx context.Context, page *webPage, navigate func(*comObject) error) error {
 	if ctx == nil {
 		ctx = context.Background()
@@ -1092,157 +1180,6 @@ func (h *Host) evalOnPage(ctx context.Context, page *webPage, script string) (st
 		h.removePending(page, handlerCOM)
 		return "", ctx.Err()
 	}
-}
-
-// CallDevToolsProtocolMethod 保留 POC API，通过进程内 CDP 调用活动标签，不开放调试端口。
-func (h *Host) CallDevToolsProtocolMethod(ctx context.Context, method, parameters string) (string, error) {
-	if strings.TrimSpace(method) == "" {
-		return "", errors.New("DevTools 方法名不能为空")
-	}
-	page, err := h.activePage()
-	if err != nil {
-		return "", err
-	}
-	return h.callDevToolsOnPage(ctx, page, method, parameters)
-}
-
-func (h *Host) callDevToolsOnPage(ctx context.Context, page *webPage, method, parameters string) (string, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	page.opMu.RLock()
-	defer page.opMu.RUnlock()
-	if strings.TrimSpace(method) == "" {
-		return "", errors.New("DevTools 方法名不能为空")
-	}
-	if strings.TrimSpace(parameters) == "" {
-		parameters = "{}"
-	}
-	page.mu.Lock()
-	if page.closed || page.webview == nil {
-		page.mu.Unlock()
-		return "", ErrPageNotFound
-	}
-	webview := page.webview
-	page.mu.Unlock()
-
-	result := &asyncResult{ch: make(chan asyncResultValue, 1)}
-	handler := &cdpHandler{host: h, page: page, result: result}
-	handlerCOM := newCOMHandler(func(_, errorCode, value uintptr) uintptr {
-		handler.completed(uintptr(errorCode), decodeUTF16(value))
-		return 0
-	})
-	handler.com = handlerCOM
-	page.mu.Lock()
-	if page.closed {
-		page.mu.Unlock()
-		return "", ErrPageNotFound
-	}
-	page.pending[handlerCOM] = result
-	page.mu.Unlock()
-
-	methodPtr, err := windows.UTF16PtrFromString(method)
-	if err != nil {
-		h.removePending(page, handlerCOM)
-		return "", err
-	}
-	parametersPtr, err := windows.UTF16PtrFromString(parameters)
-	if err != nil {
-		h.removePending(page, handlerCOM)
-		return "", err
-	}
-	if err := h.uiCall(func() error {
-		_, err := webview.call(webviewCallDevToolsProtocol, uintptr(unsafe.Pointer(methodPtr)), uintptr(unsafe.Pointer(parametersPtr)), uintptr(unsafe.Pointer(handlerCOM)))
-		return err
-	}); err != nil {
-		h.removePending(page, handlerCOM)
-		return "", fmt.Errorf("调用 DevTools 协议失败: %w", err)
-	}
-	select {
-	case value := <-result.ch:
-		return value.value, value.err
-	case <-ctx.Done():
-		h.removePending(page, handlerCOM)
-		return "", ctx.Err()
-	}
-}
-
-// ReadPage 保留 POC API，读取活动标签的地址、标题、正文和 DOM。
-func (h *Host) ReadPage(ctx context.Context) (Page, error) {
-	page, err := h.activePage()
-	if err != nil {
-		return Page{}, err
-	}
-	return h.ReadPageByID(ctx, page.id)
-}
-
-// ReadPageByID 读取指定标签页面，并限制正文与 DOM 大小。
-func (h *Host) ReadPageByID(ctx context.Context, pageID string) (Page, error) {
-	page, err := h.pageByID(pageID)
-	if err != nil {
-		return Page{}, err
-	}
-	raw, err := h.evalOnPage(ctx, page, `(() => {
-		const title = document.title || '';
-		const url = location.href;
-		const root = document.querySelector('article, main, [role="main"]') || document.body;
-		if (!root) return { title, url, text: '', truncated: false, dom: '' };
-		const clone = root.cloneNode(true);
-		clone.querySelectorAll('script, style, noscript, svg, template, iframe, nav, footer, form, button, input, select, textarea, [aria-hidden="true"]').forEach((node) => node.remove());
-		const raw = (clone.innerText || clone.textContent || '').replace(/\r/g, '').trim();
-		const chars = Array.from(raw);
-		const limit = 60000;
-		return { title, url, text: chars.slice(0, limit).join(''), truncated: chars.length > limit, dom: document.documentElement ? document.documentElement.outerHTML : '' };
-	})()`)
-	if err != nil {
-		return Page{}, err
-	}
-	var result Page
-	if err := json.Unmarshal([]byte(raw), &result); err != nil {
-		return Page{}, fmt.Errorf("解析页面读取结果失败: %w", err)
-	}
-	result.Text = truncateUTF8(result.Text, maxPageText)
-	result.DOM = truncateUTF8(result.DOM, maxPageDOM)
-	page.mu.Lock()
-	page.url = result.URL
-	page.title = result.Title
-	page.loading = false
-	page.updatedAt = time.Now()
-	page.mu.Unlock()
-	h.updateStatusFromPage(page)
-	h.publishChange(PageUpdated)
-	return result, nil
-}
-
-// Screenshot 保留 POC API，截取活动标签视口 PNG。
-func (h *Host) Screenshot(ctx context.Context) (string, error) {
-	page, err := h.activePage()
-	if err != nil {
-		return "", err
-	}
-	return h.ScreenshotByID(ctx, page.id)
-}
-
-// ScreenshotByID 通过进程内 CDP 截取指定标签视口 PNG，并返回 data URL。
-func (h *Host) ScreenshotByID(ctx context.Context, pageID string) (string, error) {
-	page, err := h.pageByID(pageID)
-	if err != nil {
-		return "", err
-	}
-	raw, err := h.callDevToolsOnPage(ctx, page, "Page.captureScreenshot", `{"format":"png","captureBeyondViewport":false}`)
-	if err != nil {
-		return "", err
-	}
-	var result struct {
-		Data string `json:"data"`
-	}
-	if err := json.Unmarshal([]byte(raw), &result); err != nil {
-		return "", fmt.Errorf("解析页面截图失败: %w", err)
-	}
-	if strings.TrimSpace(result.Data) == "" {
-		return "", errors.New("WebView2 未返回截图数据")
-	}
-	return "data:image/png;base64," + result.Data, nil
 }
 
 // SecurityReport 保留 POC API，检查活动标签的宿主对象隔离与 WebView2 安全设置。

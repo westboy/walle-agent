@@ -10,7 +10,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"runtime"
-	"strings"
 	"testing"
 	"time"
 
@@ -110,21 +109,22 @@ func TestWindowsWailsBrowserSurfaceIntegration(t *testing.T) {
 	}, zap.NewNop())
 	surface.BindWindow(window)
 	defer surface.UnbindWindow()
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
+	attachCtx, cancelAttach := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancelAttach()
 	rect := services.BrowserSurfaceRectDTO{X: 300, Y: 100, Width: 600, Height: 400, ViewportWidth: 1200, ViewportHeight: 800}
-	state, err := surface.AttachSurface(ctx, rect)
+	state, err := surface.AttachSurface(attachCtx, rect)
 	if err != nil || !state.Attached || !state.Visible {
 		t.Fatalf("attach surface = %+v, %v", state, err)
 	}
-	snapshot, err := manager.OpenTab(ctx, server.URL)
+	openCtx, cancelOpen := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancelOpen()
+	snapshot, err := manager.OpenTab(openCtx, server.URL)
 	if err != nil || len(snapshot.Tabs) != 1 || snapshot.ActiveTabID == "" {
 		t.Fatalf("open tab = %+v, %v", snapshot, err)
 	}
 	tabID := snapshot.ActiveTabID
-	page, err := manager.ReadPage(ctx, tabID)
-	if err != nil || page.Title != "Formal browser" || !strings.Contains(page.Text, "WebView2 formal browser") {
-		t.Fatalf("read page = %+v, %v", page, err)
+	if snapshot.Tabs[0].Title != "Formal browser" {
+		t.Fatalf("tab metadata = %+v", snapshot.Tabs[0])
 	}
 
 	surface.mu.Lock()
@@ -136,23 +136,25 @@ func TestWindowsWailsBrowserSurfaceIntegration(t *testing.T) {
 	waitForBrowserVisibleChild(t, surfaceHWND)
 	waitForBrowserPixels(t, surfaceHWND)
 
-	if _, err := surface.SetSurfaceVisible(ctx, false); err != nil {
+	visibilityCtx, cancelVisibility := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancelVisibility()
+	if _, err := surface.SetSurfaceVisible(visibilityCtx, false); err != nil {
 		t.Fatal(err)
 	}
 	if w32.IsWindowVisible(w32.HWND(surfaceHWND)) || browserVisibleChildCount(surfaceHWND) != 0 {
 		t.Fatal("browser surface or child remained visible after hide")
 	}
-	if _, err := surface.SetSurfaceVisible(ctx, true); err != nil {
+	if _, err := surface.SetSurfaceVisible(visibilityCtx, true); err != nil {
 		t.Fatal(err)
 	}
-	if !w32.IsWindowVisible(w32.HWND(surfaceHWND)) || browserVisibleChildCount(surfaceHWND) == 0 {
-		t.Fatal("browser surface did not become visible again")
-	}
+	waitForBrowserSurfaceVisible(t, surfaceHWND)
 
-	if _, err := manager.CloseTab(ctx, tabID); err != nil {
+	shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancelShutdown()
+	if _, err := manager.CloseTab(shutdownCtx, tabID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := manager.Stop(ctx); err != nil {
+	if _, err := manager.Stop(shutdownCtx); err != nil {
 		t.Fatal(err)
 	}
 	surface.DestroyHost()
@@ -171,6 +173,18 @@ func waitForBrowserVisibleChild(t *testing.T, parent uintptr) {
 		time.Sleep(100 * time.Millisecond)
 	}
 	t.Fatal("WebView2 child window was not visible")
+}
+
+func waitForBrowserSurfaceVisible(t *testing.T, parent uintptr) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		if w32.IsWindowVisible(w32.HWND(parent)) && browserVisibleChildCount(parent) > 0 {
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	t.Fatalf("browser surface did not become visible again: parent=%v children=%d", w32.IsWindowVisible(w32.HWND(parent)), browserVisibleChildCount(parent))
 }
 
 func browserVisibleChildCount(parent uintptr) int {

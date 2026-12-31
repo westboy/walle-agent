@@ -52,8 +52,7 @@ type webViewRuntime interface {
 	NavigatePage(context.Context, string, string) error
 	ReloadPage(context.Context, string) error
 	GoBackPage(context.Context, string) error
-	ReadPageByID(context.Context, string) (webview2poc.Page, error)
-	ScreenshotByID(context.Context, string) (string, error)
+	SetPageZoomFactor(context.Context, string, float64) error
 	Pages() []webview2poc.PageInfo
 	Status() webview2poc.Status
 	SetChangeHandler(webview2poc.ChangeHandler)
@@ -533,7 +532,35 @@ func (m *Manager) GoBack(ctx context.Context, tabID string) (Snapshot, error) {
 	return m.snapshot(), nil
 }
 
-// SetChangeHandler 注册浏览器摘要变更回调；页面正文与截图不进入回调。
+// SetZoomFactor 调整指定标签页的网页内容比例；导航和标签切换不重置该比例。
+func (m *Manager) SetZoomFactor(ctx context.Context, tabID string, zoomFactor float64) (Snapshot, error) {
+	if err := validateTabZoomFactor(zoomFactor); err != nil {
+		return m.snapshot(), err
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return m.snapshot(), cancelledBrowserError(ctx)
+	}
+	m.opMu.Lock()
+	defer m.opMu.Unlock()
+	m.mu.Lock()
+	host := m.host
+	running := m.state == StateRunning
+	m.mu.Unlock()
+	if !running || host == nil {
+		return m.snapshot(), notRunningBrowserError()
+	}
+	err := host.SetPageZoomFactor(ctx, strings.TrimSpace(tabID), zoomFactor)
+	m.publishChange()
+	if err != nil {
+		return m.snapshot(), wrapRuntimeError(ErrTabOperationFailed, "browser_zoom_failed", "无法调整网页比例", err)
+	}
+	return m.snapshot(), nil
+}
+
+// SetChangeHandler 注册浏览器摘要变更回调；页面内容不进入回调。
 func (m *Manager) SetChangeHandler(handler func(Snapshot)) {
 	m.mu.Lock()
 	m.onChange = handler
@@ -564,6 +591,10 @@ func wrapRuntimeError(kind error, code, message string, err error) error {
 		kind = ErrInvalidURL
 		code = "browser_url_rejected"
 		message = "仅支持打开 HTTP 或 HTTPS 网页"
+	case errors.Is(err, webview2poc.ErrInvalidZoomFactor):
+		kind = ErrInvalidZoomFactor
+		code = "browser_zoom_invalid"
+		message = "网页比例需在 25% 到 500% 之间"
 	case errors.Is(err, webview2poc.ErrNotRunning):
 		kind = ErrNotRunning
 		code = "browser_not_running"

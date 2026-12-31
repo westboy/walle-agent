@@ -56,7 +56,6 @@ export {
     AttachmentMessageInput,
     AttachmentStorageDTO,
     AttachmentStorageInput,
-    BrowserPageDTO,
     BrowserSnapshotDTO,
     BrowserStatusDTO,
     BrowserSurfaceDTO,

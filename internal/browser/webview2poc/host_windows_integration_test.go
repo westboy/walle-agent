@@ -5,6 +5,7 @@ package webview2poc
 import (
 	"context"
 	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -82,16 +83,17 @@ func TestWindowsRealWebView2PocLifecycle(t *testing.T) {
 		t.Fatalf("navigate to POC test page: %v", err)
 	}
 	t.Log("navigated to POC test page")
-	t.Log("reading page")
-	page, err := host.ReadPage(ctx)
+	t.Log("checking page metadata")
+	titleRaw, err := host.Eval(ctx, `document.title`)
 	if err != nil {
-		t.Fatalf("read POC test page: %v", err)
+		t.Fatalf("read POC title: %v", err)
 	}
-	if page.Title != "Walle WebView2 POC" || !strings.Contains(page.Text, "交互测试") {
-		t.Fatalf("POC page title/text = %q / %q", page.Title, page.Text)
+	bodyRaw, err := host.Eval(ctx, `document.body.innerText`)
+	if err != nil {
+		t.Fatalf("read POC body text: %v", err)
 	}
-	if !strings.Contains(page.DOM, `id="counter"`) {
-		t.Fatal("POC page DOM does not contain the test button")
+	if strings.Trim(titleRaw, `"`) != "Walle WebView2 POC" || !strings.Contains(bodyRaw, "交互测试") {
+		t.Fatalf("POC page title/text = %q / %q", titleRaw, bodyRaw)
 	}
 
 	if _, err := host.Eval(ctx, `document.getElementById('counter').click()`); err != nil {
@@ -126,14 +128,6 @@ func TestWindowsRealWebView2PocLifecycle(t *testing.T) {
 		t.Fatalf("POC security settings are not isolated: %+v", security)
 	}
 
-	screenshot, err := host.Screenshot(ctx)
-	if err != nil {
-		t.Fatalf("capture POC screenshot: %v", err)
-	}
-	if !strings.HasPrefix(screenshot, "data:image/png;base64,") || len(screenshot) < 128 {
-		t.Fatalf("POC screenshot is invalid: length=%d", len(screenshot))
-	}
-
 	metrics, err := host.Metrics(ctx)
 	if err != nil {
 		t.Fatalf("measure WebView2 POC resources: %v", err)
@@ -146,12 +140,16 @@ func TestWindowsRealWebView2PocLifecycle(t *testing.T) {
 	if err := host.Navigate(ctx, server.URL); err != nil {
 		t.Fatalf("navigate to HTTP test page: %v", err)
 	}
-	page, err = host.ReadPage(ctx)
+	titleRaw, err = host.Eval(ctx, `document.title`)
 	if err != nil {
-		t.Fatalf("read HTTP test page: %v", err)
+		t.Fatalf("read HTTP title: %v", err)
 	}
-	if page.Title != "POC HTTP page" || !strings.Contains(page.Text, "HTTP navigation works") {
-		t.Fatalf("HTTP page title/text = %q / %q", page.Title, page.Text)
+	bodyRaw, err = host.Eval(ctx, `document.body.innerText`)
+	if err != nil {
+		t.Fatalf("read HTTP body text: %v", err)
+	}
+	if strings.Trim(titleRaw, `"`) != "POC HTTP page" || !strings.Contains(bodyRaw, "HTTP navigation works") {
+		t.Fatalf("HTTP page title/text = %q / %q", titleRaw, bodyRaw)
 	}
 }
 
@@ -201,23 +199,46 @@ func TestWindowsRealWebView2MultiTabLifecycle(t *testing.T) {
 	if firstID == secondID {
 		t.Fatal("tabs reused the same controller identity")
 	}
+	if err := host.SetPageZoomFactor(ctx, firstID, 1.25); err != nil {
+		t.Fatalf("set first tab zoom: %v", err)
+	}
+	if err := host.SetPageZoomFactor(ctx, secondID, 0.8); err != nil {
+		t.Fatalf("set second tab zoom: %v", err)
+	}
 	pages := host.Pages()
 	if len(pages) != 3 || !pages[2].Active || pages[2].ID != secondID {
 		t.Fatalf("pages after open = %+v", pages)
 	}
-	firstPage, err := host.ReadPageByID(ctx, firstID)
-	if err != nil || firstPage.Title != "First tab" || !strings.Contains(firstPage.Text, "first page") {
-		t.Fatalf("first page = %+v, err = %v", firstPage, err)
+	if pages[1].ID != firstID || pages[1].Title != "First tab" || pages[2].Title != "Second tab" {
+		t.Fatalf("page metadata after open = %+v", pages)
 	}
-	secondPage, err := host.ReadPageByID(ctx, secondID)
-	if err != nil || secondPage.Title != "Second tab" || !strings.Contains(secondPage.Text, "second page") {
-		t.Fatalf("second page = %+v, err = %v", secondPage, err)
+	if pages[0].ZoomFactor != DefaultZoomFactor || pages[1].ZoomFactor != 1.25 || pages[2].ZoomFactor != 0.8 {
+		t.Fatalf("per-tab zoom after open = %+v", pages)
+	}
+	if actual := readPageZoomFactorOnUI(t, host, firstID); math.Abs(actual-1.25) > 0.0001 {
+		t.Fatalf("first controller zoom after set = %v, want 1.25", actual)
+	}
+	if actual := readPageZoomFactorOnUI(t, host, secondID); math.Abs(actual-0.8) > 0.0001 {
+		t.Fatalf("second controller zoom after set = %v, want 0.8", actual)
 	}
 	if err := host.ActivatePage(ctx, firstID); err != nil {
 		t.Fatalf("activate first tab: %v", err)
 	}
 	if status := host.Status(); status.Title != "First tab" || !strings.HasSuffix(status.URL, "/") && status.URL != server.URL {
 		t.Fatalf("active status = %+v", status)
+	}
+	if err := host.NavigatePage(ctx, firstID, server.URL+"/first"); err != nil {
+		t.Fatalf("navigate first tab after zoom: %v", err)
+	}
+	pages = host.Pages()
+	if pages[1].ZoomFactor != 1.25 || pages[2].ZoomFactor != 0.8 {
+		t.Fatalf("per-tab zoom after navigation = %+v", pages)
+	}
+	if actual := readPageZoomFactorOnUI(t, host, firstID); math.Abs(actual-1.25) > 0.0001 {
+		t.Fatalf("first controller zoom after navigation = %v, want 1.25", actual)
+	}
+	if actual := readPageZoomFactorOnUI(t, host, secondID); math.Abs(actual-0.8) > 0.0001 {
+		t.Fatalf("second controller zoom after navigation = %v, want 0.8", actual)
 	}
 	if err := host.ClosePage(ctx, secondID); err != nil {
 		t.Fatalf("close second tab: %v", err)
@@ -233,22 +254,16 @@ func TestWindowsRealWebView2MultiTabLifecycle(t *testing.T) {
 	if thirdID == secondID {
 		t.Fatal("closed tab identity was reused")
 	}
-	thirdPage, err := host.ReadPageByID(ctx, thirdID)
+	thirdPage := host.Pages()[2]
+	if thirdPage.ID != thirdID || thirdPage.URL != "about:blank" || thirdPage.Title == "Second tab" {
+		t.Fatalf("reopened blank tab metadata = %+v", thirdPage)
+	}
+	thirdBody, err := host.Eval(ctx, `document.body.innerText`)
 	if err != nil {
 		t.Fatalf("read reopened blank tab: %v", err)
 	}
-	if thirdPage.Title == "Second tab" || strings.Contains(thirdPage.Text, "second page") {
+	if strings.Contains(thirdBody, "second page") {
 		t.Fatalf("closed page content leaked into blank tab: %+v", thirdPage)
-	}
-}
-
-func TestTruncateUTF8KeepsValidBoundary(t *testing.T) {
-	got := truncateUTF8("中文内容", 6)
-	if got != "中…" {
-		t.Fatalf("truncateUTF8 = %q, want %q", got, "中…")
-	}
-	if got := truncateUTF8("short", 10); got != "short" {
-		t.Fatalf("truncateUTF8 short = %q", got)
 	}
 }
 
@@ -330,6 +345,31 @@ func (u *pocTestUI) createWindow(t *testing.T) uintptr {
 	}
 	w32.ShowWindow(handle, w32.SW_SHOW)
 	return uintptr(handle)
+}
+
+func readPageZoomFactorOnUI(t *testing.T, host *Host, pageID string) float64 {
+	t.Helper()
+	host.mu.Lock()
+	page := host.pages[pageID]
+	host.mu.Unlock()
+	if page == nil {
+		t.Fatalf("page %q not found", pageID)
+	}
+	page.mu.Lock()
+	controller := page.controller
+	page.mu.Unlock()
+	if controller == nil {
+		t.Fatalf("page %q has no controller", pageID)
+	}
+	var actual float64
+	if err := host.uiCall(func() error {
+		var err error
+		actual, err = controller.getFloat64(controllerGetZoomFactor)
+		return err
+	}); err != nil {
+		t.Fatalf("read controller zoom for %q: %v", pageID, err)
+	}
+	return actual
 }
 
 func countChildWindows(parent uintptr) int {

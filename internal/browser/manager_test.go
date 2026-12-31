@@ -2,10 +2,11 @@ package browser
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/url"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -16,20 +17,21 @@ import (
 )
 
 type fakeWebViewRuntime struct {
-	mu       sync.Mutex
-	config   webview2poc.RuntimeConfig
-	status   webview2poc.Status
-	pages    map[string]webview2poc.PageInfo
-	order    []string
-	active   string
-	next     int
-	startErr error
-	stopErr  error
-	openErr  error
-	readErr  error
-	starts   int
-	stops    int
-	onChange webview2poc.ChangeHandler
+	mu        sync.Mutex
+	config    webview2poc.RuntimeConfig
+	status    webview2poc.Status
+	pages     map[string]webview2poc.PageInfo
+	order     []string
+	active    string
+	next      int
+	startErr  error
+	stopErr   error
+	openErr   error
+	zoomErr   error
+	starts    int
+	stops     int
+	zoomCalls int
+	onChange  webview2poc.ChangeHandler
 }
 
 func newFakeWebViewRuntime() *fakeWebViewRuntime {
@@ -108,7 +110,7 @@ func (f *fakeWebViewRuntime) OpenPage(_ context.Context, rawURL string) (string,
 	if title == "" {
 		title = "新标签页"
 	}
-	f.pages[id] = webview2poc.PageInfo{ID: id, Title: title, URL: rawURL, Active: true, UpdatedAt: time.Now()}
+	f.pages[id] = webview2poc.PageInfo{ID: id, Title: title, URL: rawURL, ZoomFactor: webview2poc.DefaultZoomFactor, Active: true, UpdatedAt: time.Now()}
 	for existingID, page := range f.pages {
 		if existingID != id {
 			page.Active = false
@@ -217,21 +219,20 @@ func (f *fakeWebViewRuntime) GoBackPage(_ context.Context, pageID string) error 
 	return nil
 }
 
-func (f *fakeWebViewRuntime) ReadPageByID(_ context.Context, pageID string) (webview2poc.Page, error) {
+func (f *fakeWebViewRuntime) SetPageZoomFactor(_ context.Context, pageID string, zoomFactor float64) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.readErr != nil {
-		return webview2poc.Page{}, f.readErr
+	if f.zoomErr != nil {
+		return f.zoomErr
 	}
+	f.zoomCalls++
 	page, ok := f.pages[pageID]
 	if !ok {
-		return webview2poc.Page{}, webview2poc.ErrPageNotFound
+		return webview2poc.ErrPageNotFound
 	}
-	return webview2poc.Page{URL: page.URL, Title: page.Title, Text: "safe page text"}, nil
-}
-
-func (f *fakeWebViewRuntime) ScreenshotByID(context.Context, string) (string, error) {
-	return "data:image/png;base64,c2NyZWVuc2hvdA==", nil
+	page.ZoomFactor = zoomFactor
+	f.pages[pageID] = page
+	return nil
 }
 
 func (f *fakeWebViewRuntime) Pages() []webview2poc.PageInfo {
@@ -282,10 +283,6 @@ func TestManagerWebView2LifecycleAndTabs(t *testing.T) {
 	if _, err := manager.Navigate(ctx, tabID, "https://example.com/next"); err != nil {
 		t.Fatal(err)
 	}
-	page, err := manager.ReadPage(ctx, tabID)
-	if err != nil || page.Text != "safe page text" || !page.PreviewAvailable {
-		t.Fatalf("read = %+v, %v", page, err)
-	}
 	if _, err := manager.GoBack(ctx, tabID); err != nil {
 		t.Fatal(err)
 	}
@@ -301,6 +298,77 @@ func TestManagerWebView2LifecycleAndTabs(t *testing.T) {
 	}
 	if runtime.starts != 1 || runtime.stops != 1 {
 		t.Fatalf("runtime calls = starts %d, stops %d", runtime.starts, runtime.stops)
+	}
+}
+
+func TestManagerZoomFactorIsPerTabAndSurvivesNavigation(t *testing.T) {
+	runtime := newFakeWebViewRuntime()
+	manager := newTestManagerWithRuntime(t, runtime)
+	ctx := context.Background()
+	first, err := manager.OpenTab(ctx, "https://one.example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.Tabs[0].ZoomFactor != DefaultTabZoomFactor {
+		t.Fatalf("default zoom = %v", first.Tabs[0].ZoomFactor)
+	}
+	second, err := manager.OpenTab(ctx, "https://two.example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	firstID, secondID := first.Tabs[0].ID, second.Tabs[1].ID
+	if _, err := manager.SetZoomFactor(ctx, firstID, 1.5); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := manager.SetZoomFactor(ctx, secondID, 0.8); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := manager.Navigate(ctx, firstID, "https://one.example/next"); err != nil {
+		t.Fatal(err)
+	}
+	activated, err := manager.ActivateTab(ctx, firstID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if activated.Tabs[0].ZoomFactor != 1.5 || activated.Tabs[1].ZoomFactor != 0.8 {
+		t.Fatalf("per-tab zoom after navigation = %+v", activated.Tabs)
+	}
+}
+
+func TestManagerRejectsInvalidZoomFactorBeforeCallingRuntime(t *testing.T) {
+	runtime := newFakeWebViewRuntime()
+	manager := newTestManagerWithRuntime(t, runtime)
+	ctx := context.Background()
+	snapshot, err := manager.OpenTab(ctx, "https://example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, factor := range []float64{math.NaN(), math.Inf(1), 0.24, 5.01} {
+		if _, err := manager.SetZoomFactor(ctx, snapshot.ActiveTabID, factor); !errors.Is(err, ErrInvalidZoomFactor) {
+			t.Fatalf("SetZoomFactor(%v) error = %v, want ErrInvalidZoomFactor", factor, err)
+		}
+	}
+	if runtime.zoomCalls != 0 {
+		t.Fatalf("runtime zoom calls = %d, want 0", runtime.zoomCalls)
+	}
+}
+
+func TestManagerMapsZoomRuntimeFailure(t *testing.T) {
+	runtime := newFakeWebViewRuntime()
+	manager := newTestManagerWithRuntime(t, runtime)
+	ctx := context.Background()
+	snapshot, err := manager.OpenTab(ctx, "https://example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime.zoomErr = errors.New("native zoom failure")
+	_, zoomErr := manager.SetZoomFactor(ctx, snapshot.ActiveTabID, 1.2)
+	if !errors.Is(zoomErr, ErrTabOperationFailed) {
+		t.Fatalf("SetZoomFactor error = %v, want ErrTabOperationFailed", zoomErr)
+	}
+	var classified *Error
+	if !errors.As(zoomErr, &classified) || classified.Code() != "browser_zoom_failed" {
+		t.Fatalf("classified error = %+v", classified)
 	}
 }
 
@@ -326,9 +394,20 @@ func TestManagerPublishesSafeSnapshotWithoutPageContent(t *testing.T) {
 	if len(snapshots) == 0 {
 		t.Fatal("no change snapshot published")
 	}
-	encoded := fmt.Sprintf("%+v", snapshots)
-	if strings.Contains(encoded, "safe page text") || strings.Contains(encoded, "screenshotDataUrl") {
-		t.Fatalf("snapshot leaked page content: %s", encoded)
+	encoded, err := json.Marshal(snapshots)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var projected []map[string]any
+	if err := json.Unmarshal(encoded, &projected); err != nil {
+		t.Fatal(err)
+	}
+	for _, snapshot := range projected {
+		for _, key := range []string{"text", "dom", "screenshotDataUrl", "previewAvailable"} {
+			if _, ok := snapshot[key]; ok {
+				t.Fatalf("snapshot leaked page content field %q: %s", key, encoded)
+			}
+		}
 	}
 }
 

@@ -17,19 +17,19 @@ type fakeBrowserController struct {
 	startStatus    browser.Status
 	stopStatus     browser.Status
 	workspace      browser.Snapshot
-	page           browser.Page
 	startErr       error
 	stopErr        error
 	workspaceErr   error
 	openErr        error
-	readErr        error
 	startCalls     int
 	stopCalls      int
 	workspaceCalls int
 	openCalls      int
-	readCalls      int
 	lastURL        string
 	lastTabID      string
+	lastZoom       float64
+	zoomCalls      int
+	zoomErr        error
 }
 
 func (f *fakeBrowserController) Status() browser.Status { return f.status }
@@ -77,10 +77,11 @@ func (f *fakeBrowserController) GoBack(context.Context, string) (browser.Snapsho
 	return f.workspace, nil
 }
 
-func (f *fakeBrowserController) ReadPage(_ context.Context, tabID string) (browser.Page, error) {
-	f.readCalls++
+func (f *fakeBrowserController) SetZoomFactor(_ context.Context, tabID string, zoomFactor float64) (browser.Snapshot, error) {
+	f.zoomCalls++
 	f.lastTabID = tabID
-	return f.page, f.readErr
+	f.lastZoom = zoomFactor
+	return f.workspace, f.zoomErr
 }
 
 func TestBrowserServiceProjectsStatusAndLifecycle(t *testing.T) {
@@ -124,7 +125,7 @@ func TestBrowserServiceRequiresController(t *testing.T) {
 	}
 }
 
-func TestBrowserServiceProjectsWorkspaceAndPage(t *testing.T) {
+func TestBrowserServiceProjectsWorkspace(t *testing.T) {
 	now := time.Now().UTC()
 	controller := &fakeBrowserController{
 		workspace: browser.Snapshot{
@@ -132,12 +133,8 @@ func TestBrowserServiceProjectsWorkspaceAndPage(t *testing.T) {
 			ActiveTabID: "tab-1",
 			Revision:    7,
 			Tabs: []browser.Tab{{
-				ID: "tab-1", Title: "示例", URL: "https://example.com", CanGoBack: true, UpdatedAt: now,
+				ID: "tab-1", Title: "示例", URL: "https://example.com", CanGoBack: true, ZoomFactor: 1.25, UpdatedAt: now,
 			}},
-		},
-		page: browser.Page{
-			TabID: "tab-1", Title: "示例", URL: "https://example.com", Text: "正文",
-			ScreenshotDataURL: "data:image/jpeg;base64,c2NyZWVuc2hvdA==", PreviewAvailable: true, CapturedAt: now,
 		},
 	}
 	service := NewBrowserService(controller, zap.NewNop(), lifecycle.New())
@@ -145,16 +142,29 @@ func TestBrowserServiceProjectsWorkspaceAndPage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if workspace.Revision != 7 || workspace.ActiveTabID != "tab-1" || len(workspace.Tabs) != 1 || workspace.Tabs[0].URL != "https://example.com" {
+	if workspace.Revision != 7 || workspace.ActiveTabID != "tab-1" || len(workspace.Tabs) != 1 || workspace.Tabs[0].URL != "https://example.com" || workspace.Tabs[0].ZoomFactor != 1.25 {
 		t.Fatalf("workspace = %+v", workspace)
 	}
 	opened, err := service.OpenTab("example.com")
 	if err != nil || opened.Revision != 7 || controller.lastURL != "example.com" {
 		t.Fatalf("open = %+v, %v", opened, err)
 	}
-	page, err := service.ReadPage("tab-1")
-	if err != nil || page.TabID != "tab-1" || page.Text != "正文" || !page.PreviewAvailable {
-		t.Fatalf("page = %+v, %v", page, err)
+}
+
+func TestBrowserServiceSetsTabZoomFactor(t *testing.T) {
+	controller := &fakeBrowserController{workspace: browser.Snapshot{ActiveTabID: "tab-1", Revision: 8, Tabs: []browser.Tab{{ID: "tab-1", ZoomFactor: 1.4}}}}
+	service := NewBrowserService(controller, zap.NewNop(), lifecycle.New())
+	snapshot, err := service.SetZoomFactor("tab-1", 1.4)
+	if err != nil || snapshot.Revision != 8 || len(snapshot.Tabs) != 1 || snapshot.Tabs[0].ZoomFactor != 1.4 || controller.zoomCalls != 1 || controller.lastTabID != "tab-1" || controller.lastZoom != 1.4 {
+		t.Fatalf("SetZoomFactor = %+v, %v, calls = %d, tab = %q, zoom = %v", snapshot, err, controller.zoomCalls, controller.lastTabID, controller.lastZoom)
+	}
+}
+
+func TestBrowserServiceHidesZoomDiagnosticError(t *testing.T) {
+	controller := &fakeBrowserController{zoomErr: errors.New("secret native zoom diagnostic")}
+	service := NewBrowserService(controller, zap.NewNop(), lifecycle.New())
+	if _, err := service.SetZoomFactor("tab-1", 1.2); !errors.Is(err, errBrowserOperationFailed) || err.Error() != "浏览器操作失败，请稍后重试" {
+		t.Fatalf("SetZoomFactor error = %v", err)
 	}
 }
 
@@ -165,9 +175,6 @@ func TestBrowserServiceRequiresControllerForWorkspaceOperations(t *testing.T) {
 	}
 	if _, err := service.OpenTab("example.com"); !errors.Is(err, errBrowserControllerUnavailable) {
 		t.Fatalf("OpenTab error = %v", err)
-	}
-	if _, err := service.ReadPage("tab-1"); !errors.Is(err, errBrowserControllerUnavailable) {
-		t.Fatalf("ReadPage error = %v", err)
 	}
 }
 
@@ -260,7 +267,7 @@ func TestBrowserServiceHidesUnknownSurfaceError(t *testing.T) {
 	surface := &fakeBrowserSurface{attachErr: errors.New("secret native diagnostic")}
 	service := NewBrowserServiceWithSurface(&fakeBrowserController{}, surface, zap.NewNop(), lifecycle.New())
 	_, err := service.AttachSurface(BrowserSurfaceRectDTO{Width: 100, Height: 100, ViewportWidth: 100, ViewportHeight: 100})
-	if !errors.Is(err, errBrowserSurfaceFailed) || err.Error() != "无法在侧边栏显示网页，已保留快照与正文阅读" {
+	if !errors.Is(err, errBrowserSurfaceFailed) || err.Error() != "无法在侧边栏显示网页，请在系统浏览器打开或重试" {
 		t.Fatalf("surface error = %v", err)
 	}
 }

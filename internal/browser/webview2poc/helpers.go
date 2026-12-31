@@ -2,6 +2,7 @@ package webview2poc
 
 import (
 	"fmt"
+	"math"
 	"net/url"
 	"strings"
 )
@@ -48,31 +49,9 @@ func validRect(rect Rect) bool {
 	return right <= maxInt32 && bottom <= maxInt32
 }
 
-func truncateUTF8(value string, limit int) string {
-	if limit <= 0 {
-		return ""
-	}
-	if len(value) <= limit {
-		return value
-	}
-	const suffix = "…"
-	if limit < len(suffix) {
-		return ""
-	}
-	if limit == len(suffix) {
-		return suffix
-	}
-	cut := limit - len(suffix)
-	for cut > 0 && !isUTF8Start(value[cut]) {
-		cut--
-	}
-	if cut <= 0 {
-		return suffix
-	}
-	return value[:cut] + suffix
+func validZoomFactor(factor float64) bool {
+	return !math.IsNaN(factor) && !math.IsInf(factor, 0) && factor >= MinZoomFactor && factor <= MaxZoomFactor
 }
-
-func isUTF8Start(b byte) bool { return b&0xc0 != 0x80 }
 
 func boolValue(value bool) uintptr {
 	if value {

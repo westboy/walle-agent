@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import chatViewSource from './ChatView.vue?raw'
 import chatHeaderSource from '@/components/ChatHeader.vue?raw'
+import workspacePanelSource from '@/components/WorkspacePanel.vue?raw'
 
 describe('右侧工作区分栏交互契约', () => {
   it('分隔条提供可见提示、键盘边界和双击恢复自动宽度', () => {
@@ -15,6 +16,10 @@ describe('右侧工作区分栏交互契约', () => {
     expect(chatViewSource).toContain('resolveWorkspaceWidth(workspaceStore.width, chatViewWidth.value)')
     expect(chatViewSource).toContain('workspaceWidthLimit(chatViewWidth.value)')
     expect(chatViewSource).toContain('workspaceStore.resetWidth()')
+  })
+
+  it('工作区最大化状态传递到浏览器面板以触发原生几何同步', () => {
+    expect(workspacePanelSource).toContain(':maximized="workspaceStore.state.maximized"')
   })
 
   it('分隔条使用零宽轨道，透明热区覆盖边界并与页头对齐', () => {

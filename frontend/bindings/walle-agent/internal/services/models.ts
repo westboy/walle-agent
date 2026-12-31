@@ -281,55 +281,6 @@ export class AttachmentStorageInput {
 }
 
 /**
- * BrowserPageDTO 只返回当前桌面界面所需的正文、来源与可视区域快照，不持久化。
- */
-export class BrowserPageDTO {
-    "tabId": string;
-    "url": string;
-    "title": string;
-    "text": string;
-    "truncated": boolean;
-    "screenshotDataUrl"?: string;
-    "previewAvailable": boolean;
-    "capturedAt": string;
-
-    /** Creates a new BrowserPageDTO instance. */
-    constructor($$source: Partial<BrowserPageDTO> = {}) {
-        if (!("tabId" in $$source)) {
-            this["tabId"] = "";
-        }
-        if (!("url" in $$source)) {
-            this["url"] = "";
-        }
-        if (!("title" in $$source)) {
-            this["title"] = "";
-        }
-        if (!("text" in $$source)) {
-            this["text"] = "";
-        }
-        if (!("truncated" in $$source)) {
-            this["truncated"] = false;
-        }
-        if (!("previewAvailable" in $$source)) {
-            this["previewAvailable"] = false;
-        }
-        if (!("capturedAt" in $$source)) {
-            this["capturedAt"] = "0001-01-01T00:00:00.000Z";
-        }
-
-        Object.assign(this, $$source);
-    }
-
-    /**
-     * Creates a new BrowserPageDTO instance from a string or object.
-     */
-    static createFrom($$source: any = {}): BrowserPageDTO {
-        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
-        return new BrowserPageDTO($$parsedSource as Partial<BrowserPageDTO>);
-    }
-}
-
-/**
  * BrowserSnapshotDTO 汇总浏览器状态与标签页，用于侧边栏恢复和变更事件回查。
  */
 export class BrowserSnapshotDTO {
@@ -505,6 +456,7 @@ export class BrowserTabDTO {
     "url": string;
     "loading": boolean;
     "canGoBack": boolean;
+    "zoomFactor": number;
     "errorCode"?: string;
     "message"?: string;
     "updatedAt": string;
@@ -525,6 +477,9 @@ export class BrowserTabDTO {
         }
         if (!("canGoBack" in $$source)) {
             this["canGoBack"] = false;
+        }
+        if (!("zoomFactor" in $$source)) {
+            this["zoomFactor"] = 0;
         }
         if (!("updatedAt" in $$source)) {
             this["updatedAt"] = "0001-01-01T00:00:00.000Z";

@@ -3,7 +3,6 @@ package webview2poc
 import (
 	"errors"
 	"testing"
-	"unicode/utf8"
 )
 
 func TestValidatePageURL(t *testing.T) {
@@ -57,22 +56,5 @@ func TestValidRect(t *testing.T) {
 		if validRect(rect) {
 			t.Errorf("validRect(%+v) = true, want false", rect)
 		}
-	}
-}
-
-func TestTruncateUTF8PreservesBoundary(t *testing.T) {
-	value := "中文内容"
-	got := truncateUTF8(value, 6)
-	if !utf8.ValidString(got) {
-		t.Fatalf("truncateUTF8 returned invalid UTF-8: %q", got)
-	}
-	if len(got) > 6 {
-		t.Fatalf("truncateUTF8 length = %d, want <= 6", len(got))
-	}
-	if got := truncateUTF8(value, 0); got != "" {
-		t.Fatalf("truncateUTF8 with zero limit = %q, want empty", got)
-	}
-	if got := truncateUTF8(value, 2); got != "" {
-		t.Fatalf("truncateUTF8 with limit below suffix = %q, want empty", got)
 	}
 }

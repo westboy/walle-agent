@@ -51,8 +51,11 @@ func (h *Host) NavigatePage(context.Context, string, string) error { return ErrU
 // ReloadPage 在非 Windows 平台返回不支持错误。
 func (h *Host) ReloadPage(context.Context, string) error { return ErrUnsupported }
 
-// GoBackPage 在非 Windows 平台返回不支持错误。
+// GoBackPage 在指定标签的独立历史中后退；没有可后退记录时返回错误。
 func (h *Host) GoBackPage(context.Context, string) error { return ErrUnsupported }
+
+// SetPageZoomFactor 在非 Windows 平台返回不支持错误。
+func (h *Host) SetPageZoomFactor(context.Context, string, float64) error { return ErrUnsupported }
 
 // Navigate 在非 Windows 平台返回不支持错误。
 func (h *Host) Navigate(context.Context, string) error { return ErrUnsupported }
@@ -62,23 +65,6 @@ func (h *Host) NavigateToString(context.Context, string) error { return ErrUnsup
 
 // Eval 在非 Windows 平台返回不支持错误。
 func (h *Host) Eval(context.Context, string) (string, error) { return "", ErrUnsupported }
-
-// CallDevToolsProtocolMethod 在非 Windows 平台返回不支持错误。
-func (h *Host) CallDevToolsProtocolMethod(context.Context, string, string) (string, error) {
-	return "", ErrUnsupported
-}
-
-// ReadPage 在非 Windows 平台返回不支持错误。
-func (h *Host) ReadPage(context.Context) (Page, error) { return Page{}, ErrUnsupported }
-
-// ReadPageByID 在非 Windows 平台返回不支持错误。
-func (h *Host) ReadPageByID(context.Context, string) (Page, error) { return Page{}, ErrUnsupported }
-
-// Screenshot 在非 Windows 平台返回不支持错误。
-func (h *Host) Screenshot(context.Context) (string, error) { return "", ErrUnsupported }
-
-// ScreenshotByID 在非 Windows 平台返回不支持错误。
-func (h *Host) ScreenshotByID(context.Context, string) (string, error) { return "", ErrUnsupported }
 
 // SecurityReport 在非 Windows 平台返回不支持错误。
 func (h *Host) SecurityReport(context.Context) (SecurityReport, error) {

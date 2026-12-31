@@ -39,7 +39,6 @@ func TestServicesRejectWhenStopping(t *testing.T) {
 		}},
 		{name: "browser reload", call: func() error { _, err := (&BrowserService{lifecycle: manager}).Reload("tab-1"); return err }},
 		{name: "browser back", call: func() error { _, err := (&BrowserService{lifecycle: manager}).GoBack("tab-1"); return err }},
-		{name: "browser read page", call: func() error { _, err := (&BrowserService{lifecycle: manager}).ReadPage("tab-1"); return err }},
 		{name: "config setting", call: func() error { return (&ConfigService{lifecycle: manager}).SetSetting("k", "v") }},
 		{name: "artifact save", call: func() error {
 			_, err := (&ArtifactService{lifecycle: manager}).SaveNew("c", "title", "markdown", "text")

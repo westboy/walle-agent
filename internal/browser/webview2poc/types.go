@@ -1,5 +1,3 @@
-// Package webview2poc 提供 Windows WebView2 多标签原生核心，用于验证隔离 Environment、
-// 受管 Controller、安全事件拦截与只读页面能力；包内实现不开放远程调试端口。
 package webview2poc
 
 import (
@@ -25,8 +23,19 @@ var ErrTabLimit = errors.New("WebView2 标签页数量已达到上限")
 // MaxManagedPages 是单个 WebView2 运行时允许的最大受管标签页数。
 const MaxManagedPages = 12
 
+const (
+	// DefaultZoomFactor 是新建标签页与重置比例时使用的默认值。
+	DefaultZoomFactor = 1.0
+	// MinZoomFactor 与 MaxZoomFactor 限定受管网页的比例范围。
+	MinZoomFactor = 0.25
+	MaxZoomFactor = 5.0
+)
+
 // ErrInvalidURL 表示导航地址不符合 WebView2 受管页面的安全策略。
 var ErrInvalidURL = errors.New("WebView2 导航地址不被允许")
+
+// ErrInvalidZoomFactor 表示网页比例超出允许范围或不是有限数值。
+var ErrInvalidZoomFactor = errors.New("WebView2 网页比例不被允许")
 
 // State 是原型的生命周期状态。
 type State string
@@ -68,27 +77,19 @@ type Status struct {
 	UpdatedAt      time.Time `json:"updatedAt"`
 }
 
-// Page 是 POC 页面读取结果，不持久化。
-type Page struct {
-	URL       string `json:"url"`
-	Title     string `json:"title"`
-	Text      string `json:"text"`
-	Truncated bool   `json:"truncated"`
-	DOM       string `json:"dom"`
-}
-
 // PageInfo 是受管标签页的可展示摘要，不包含页面正文、截图或宿主路径。
 type PageInfo struct {
-	ID        string    `json:"id"`
-	Title     string    `json:"title"`
-	URL       string    `json:"url"`
-	Loading   bool      `json:"loading"`
-	CanGoBack bool      `json:"canGoBack"`
-	Active    bool      `json:"active"`
-	Visible   bool      `json:"visible"`
-	ErrorCode string    `json:"errorCode,omitempty"`
-	Message   string    `json:"message,omitempty"`
-	UpdatedAt time.Time `json:"updatedAt"`
+	ID         string    `json:"id"`
+	Title      string    `json:"title"`
+	URL        string    `json:"url"`
+	Loading    bool      `json:"loading"`
+	CanGoBack  bool      `json:"canGoBack"`
+	ZoomFactor float64   `json:"zoomFactor"`
+	Active     bool      `json:"active"`
+	Visible    bool      `json:"visible"`
+	ErrorCode  string    `json:"errorCode,omitempty"`
+	Message    string    `json:"message,omitempty"`
+	UpdatedAt  time.Time `json:"updatedAt"`
 }
 
 // PageChangeKind 表示运行时摘要发生的变化类型。

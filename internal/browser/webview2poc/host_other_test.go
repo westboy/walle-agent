@@ -29,11 +29,8 @@ func TestPlaceholderRuntimeAPIReturnsUnsupported(t *testing.T) {
 	if err := host.NavigatePage(ctx, "missing", "about:blank"); !errors.Is(err, ErrUnsupported) {
 		t.Fatalf("NavigatePage error = %v, want ErrUnsupported", err)
 	}
-	if _, err := host.ReadPageByID(ctx, "missing"); !errors.Is(err, ErrUnsupported) {
-		t.Fatalf("ReadPageByID error = %v, want ErrUnsupported", err)
-	}
-	if _, err := host.ScreenshotByID(ctx, "missing"); !errors.Is(err, ErrUnsupported) {
-		t.Fatalf("ScreenshotByID error = %v, want ErrUnsupported", err)
+	if err := host.SetPageZoomFactor(ctx, "missing", DefaultZoomFactor); !errors.Is(err, ErrUnsupported) {
+		t.Fatalf("SetPageZoomFactor error = %v, want ErrUnsupported", err)
 	}
 	if err := host.Stop(ctx); err != nil {
 		t.Fatalf("Stop error = %v, want nil", err)

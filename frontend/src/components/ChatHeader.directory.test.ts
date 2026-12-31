@@ -10,6 +10,7 @@ const state = vi.hoisted(() => ({
   openEditor: vi.fn(),
   error: vi.fn(),
   success: vi.fn(),
+  setSurfaceOccluded: vi.fn(),
 }))
 
 vi.mock('naive-ui', () => ({
@@ -25,6 +26,7 @@ vi.mock('@/api', () => ({
 }))
 vi.mock('./TaskSummaryButton.vue', () => ({ default: { render: () => null } }))
 vi.mock('./WorkspaceTabs.vue', () => ({ default: { render: () => null } }))
+vi.mock('@/stores/browser', () => ({ useBrowserStore: () => ({ setSurfaceOccluded: state.setSurfaceOccluded }) }))
 
 const DirectoryDropdownStub = defineComponent({
   name: 'DirectoryDropdownStub',
@@ -151,6 +153,7 @@ describe('代码编辑器推荐按钮', () => {
     await flush()
 
     expect(more?.getAttribute('aria-expanded')).toBe('true')
+    expect(state.setSurfaceOccluded).toHaveBeenCalledWith('chat-header:directory-menu', true)
     expect(state.openEditor).not.toHaveBeenCalled()
     expect(state.openTarget).not.toHaveBeenCalled()
     expect(Array.from(container.querySelectorAll('.directory-menu [role="menuitem"]'))
@@ -164,6 +167,7 @@ describe('代码编辑器推荐按钮', () => {
     more?.click()
     await flush()
     expect(more?.getAttribute('aria-expanded')).toBe('false')
+    expect(state.setSurfaceOccluded).toHaveBeenCalledWith('chat-header:directory-menu', false)
     expect(container.querySelector('.directory-menu')).toBeNull()
   })
 

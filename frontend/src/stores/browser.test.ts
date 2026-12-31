@@ -11,7 +11,7 @@ const api = vi.hoisted(() => ({
   Navigate: vi.fn(),
   Reload: vi.fn(),
   GoBack: vi.fn(),
-  ReadPage: vi.fn(),
+  SetZoomFactor: vi.fn(),
   AttachSurface: vi.fn(),
   SetSurfaceVisible: vi.fn(),
   on: vi.fn(),
@@ -28,21 +28,21 @@ vi.mock('@/api', () => ({
     Navigate: api.Navigate,
     Reload: api.Reload,
     GoBack: api.GoBack,
-    ReadPage: api.ReadPage,
+    SetZoomFactor: api.SetZoomFactor,
     AttachSurface: api.AttachSurface,
     SetSurfaceVisible: api.SetSurfaceVisible,
   },
   Events: { On: api.on },
 }))
 
-import { useBrowserStore } from './browser'
+import { isBlankBrowserTab, useBrowserStore } from './browser'
 
 function status(state = 'running'): BrowserStatusDTO {
   return { state, available: true, connected: state === 'running', message: state === 'running' ? '浏览器已就绪' : '浏览器未启动', updatedAt: '2026-12-30T00:00:00Z' }
 }
 
 function tab(id: string, url: string): BrowserTabDTO {
-  return { id, title: '示例', url, loading: false, canGoBack: false, updatedAt: '2026-12-30T00:00:00Z' }
+  return { id, title: '示例', url, loading: false, canGoBack: false, zoomFactor: 1, updatedAt: '2026-12-30T00:00:00Z' }
 }
 
 function snapshot(revision = 1, tabs = [tab('tab-1', 'https://example.com')], activeTabId = tabs[0]?.id ?? ''): BrowserSnapshotDTO {
@@ -52,20 +52,19 @@ function snapshot(revision = 1, tabs = [tab('tab-1', 'https://example.com')], ac
 describe('browser store', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
-    vi.clearAllMocks()
+    vi.resetAllMocks()
     api.on.mockReturnValue(api.off)
     api.off.mockReturnValue(api.off)
   })
 
-  it('按修订应用快照并清理已关闭标签页缓存', () => {
+  it('按修订应用快照并忽略迟到修订', () => {
     const store = useBrowserStore()
     store.applySnapshot(snapshot(2))
-    store.pages['tab-1'] = { tabId: 'tab-1', title: '示例', url: 'https://example.com', text: '正文', truncated: false, previewAvailable: false, capturedAt: '2026-12-30T00:00:00Z' }
     store.applySnapshot(snapshot(3, []))
     store.applySnapshot(snapshot(1))
     expect(store.revision).toBe(3)
     expect(store.tabs).toEqual([])
-    expect(store.pages['tab-1']).toBeUndefined()
+    expect(store.activeTabId).toBe('')
   })
 
   it('首次打开会启动浏览器并创建空白标签页', async () => {
@@ -79,16 +78,37 @@ describe('browser store', () => {
     expect(store.activeTabId).toBe('tab-1')
   })
 
-  it('打开网页后读取正文并缓存页面', async () => {
-    api.OpenTab.mockResolvedValueOnce(snapshot(4))
-    api.ReadPage.mockResolvedValueOnce({ tabId: 'tab-1', title: '示例', url: 'https://example.com', text: '正文', truncated: false, previewAvailable: true, screenshotDataUrl: 'data:image/jpeg;base64,eA==', capturedAt: '2026-12-30T00:00:00Z' })
+  it('导航和刷新只操作真实网页，不提供页面读取入口', async () => {
+    api.Navigate.mockResolvedValueOnce(snapshot(4))
+    api.Reload.mockResolvedValueOnce(snapshot(5))
     const store = useBrowserStore()
     store.applySnapshot(snapshot(3))
-    expect(await store.openURL('https://example.com')).toBe(true)
-    const page = await store.readPage('tab-1')
-    await store.readPage('tab-1')
-    expect(page?.text).toBe('正文')
-    expect(api.ReadPage).toHaveBeenCalledTimes(1)
+    expect('readPage' in store).toBe(false)
+    expect('pages' in store).toBe(false)
+    expect(await store.navigate('tab-1', 'https://example.com/next')).toBe(true)
+    expect(await store.reload('tab-1')).toBe(true)
+    expect(api.Navigate).toHaveBeenCalledExactlyOnceWith('tab-1', 'https://example.com/next')
+    expect(api.Reload).toHaveBeenCalledExactlyOnceWith('tab-1')
+  })
+
+  it('按标签保存比例并通过原生接口调整', async () => {
+    api.SetZoomFactor.mockResolvedValueOnce(snapshot(4, [{ ...tab('tab-1', 'https://example.com'), zoomFactor: 1.3 }]))
+    const store = useBrowserStore()
+    store.applySnapshot(snapshot(3))
+    expect(await store.setZoomFactor('tab-1', 1.3)).toBe(true)
+    expect(api.SetZoomFactor).toHaveBeenCalledExactlyOnceWith('tab-1', 1.3)
+    expect(store.tabs[0]?.zoomFactor).toBe(1.3)
+  })
+
+  it('比例调整失败后回查真实状态，不保留失效缓存', async () => {
+    api.SetZoomFactor.mockRejectedValueOnce(new Error('native zoom failure'))
+    api.GetWorkspace.mockResolvedValueOnce(snapshot(5, [{ ...tab('tab-1', 'https://example.com'), zoomFactor: 0.9 }]))
+    const store = useBrowserStore()
+    store.applySnapshot(snapshot(4, [{ ...tab('tab-1', 'https://example.com'), zoomFactor: 1.2 }]))
+    expect(await store.setZoomFactor('tab-1', 1.3)).toBe(false)
+    expect(api.GetWorkspace).toHaveBeenCalledTimes(1)
+    expect(store.tabs[0]?.zoomFactor).toBe(0.9)
+    expect(store.error).toContain('调整网页比例失败')
   })
 
   it('激活期间迟到快照不会覆盖目标标签', async () => {
@@ -109,25 +129,12 @@ describe('browser store', () => {
     expect(store.activatingTabId).toBe('')
   })
 
-  it('页面导航变化后丢弃旧正文回包', async () => {
-    let resolveRead!: (value: Awaited<ReturnType<typeof api.ReadPage>>) => void
-    api.ReadPage.mockReturnValueOnce(new Promise((resolve) => { resolveRead = resolve }))
-    const store = useBrowserStore()
-    store.applySnapshot(snapshot(1, [tab('tab-1', 'https://one.example/')], 'tab-1'))
-
-    const reading = store.readPage('tab-1', true)
-    store.applySnapshot(snapshot(2, [tab('tab-1', 'https://two.example/')], 'tab-1'))
-    resolveRead({ tabId: 'tab-1', title: '旧页面', url: 'https://one.example/', text: '旧正文', truncated: false, previewAvailable: false, capturedAt: '2026-12-30T00:00:00Z' })
-
-    expect(await reading).toBeNull()
-    expect(store.pages['tab-1']).toBeUndefined()
-  })
-
   it('表面请求串行执行且后续隐藏不会被在途挂载丢弃', async () => {
     let resolveAttach!: (value: Record<string, unknown>) => void
     api.AttachSurface.mockReturnValueOnce(new Promise((resolve) => { resolveAttach = resolve }))
     api.SetSurfaceVisible.mockResolvedValueOnce({ state: 'attached', supported: true, attached: true, visible: false, message: '已隐藏' })
     const store = useBrowserStore()
+    store.setSurfacePresented(true)
     const rect = { x: 0, y: 0, width: 600, height: 400, viewportWidth: 1000, viewportHeight: 700 }
 
     const attaching = store.attachSurface(rect)
@@ -139,6 +146,81 @@ describe('browser store', () => {
 
     expect(api.SetSurfaceVisible).toHaveBeenCalledExactlyOnceWith(false)
     expect(store.surface?.visible).toBe(false)
+  })
+
+  it('识别内部空白标签且不将缺失标签当作网页', () => {
+    expect(isBlankBrowserTab(null)).toBe(false)
+    expect(isBlankBrowserTab(tab('tab-1', 'about:blank'))).toBe(true)
+    expect(isBlankBrowserTab(tab('tab-1', 'https://example.com'))).toBe(false)
+  })
+
+  it('浮层打开时挂载的网页表面保持隐藏', async () => {
+    api.AttachSurface.mockResolvedValueOnce({ state: 'attached', supported: true, attached: true, visible: true, message: '已显示' })
+    api.SetSurfaceVisible.mockResolvedValueOnce({ state: 'attached', supported: true, attached: true, visible: false, message: '已隐藏' })
+    const store = useBrowserStore()
+    store.setSurfacePresented(true)
+    store.setSurfaceOccluded('menu', true)
+
+    expect(await store.attachSurface({ x: 0, y: 0, width: 600, height: 400, viewportWidth: 1000, viewportHeight: 700 })).toBe(true)
+    expect(api.SetSurfaceVisible).toHaveBeenCalledExactlyOnceWith(false)
+    expect(store.surface?.visible).toBe(false)
+  })
+
+  it('多个浮层按引用计数隐藏，最后一个关闭后才恢复网页', async () => {
+    api.AttachSurface.mockResolvedValueOnce({ state: 'attached', supported: true, attached: true, visible: true, message: '已显示' })
+    api.SetSurfaceVisible
+      .mockResolvedValueOnce({ state: 'attached', supported: true, attached: true, visible: false, message: '已隐藏' })
+      .mockResolvedValueOnce({ state: 'attached', supported: true, attached: true, visible: true, message: '已显示' })
+    const store = useBrowserStore()
+    store.setSurfacePresented(true)
+    await store.attachSurface({ x: 0, y: 0, width: 600, height: 400, viewportWidth: 1000, viewportHeight: 700 })
+
+    store.setSurfaceOccluded('first', true)
+    await vi.waitFor(() => expect(store.surface?.visible).toBe(false))
+    store.setSurfaceOccluded('second', true)
+    store.setSurfaceOccluded('first', false)
+    await Promise.resolve()
+    expect(api.SetSurfaceVisible).toHaveBeenCalledTimes(1)
+
+    store.setSurfaceOccluded('second', false)
+    await vi.waitFor(() => expect(store.surface?.visible).toBe(true))
+    expect(api.SetSurfaceVisible).toHaveBeenNthCalledWith(2, true)
+  })
+
+  it('浮层快速关闭不会被在途隐藏请求覆盖', async () => {
+    let resolveHide!: (value: Record<string, unknown>) => void
+    api.AttachSurface.mockResolvedValueOnce({ state: 'attached', supported: true, attached: true, visible: true, message: '已显示' })
+    api.SetSurfaceVisible
+      .mockReturnValueOnce(new Promise((resolve) => { resolveHide = resolve }))
+      .mockResolvedValueOnce({ state: 'attached', supported: true, attached: true, visible: true, message: '已显示' })
+    const store = useBrowserStore()
+    store.setSurfacePresented(true)
+    await store.attachSurface({ x: 0, y: 0, width: 600, height: 400, viewportWidth: 1000, viewportHeight: 700 })
+    expect(api.SetSurfaceVisible).not.toHaveBeenCalled()
+
+    store.setSurfaceOccluded('menu', true)
+    await vi.waitFor(() => expect(api.SetSurfaceVisible).toHaveBeenCalledTimes(1))
+    expect(api.SetSurfaceVisible).toHaveBeenNthCalledWith(1, false)
+    store.setSurfaceOccluded('menu', false)
+    expect(store.surfaceOccluders).toEqual({})
+    expect(store.surfaceCanBeVisible).toBe(true)
+    expect(store.surfaceBusy).toBe(true)
+    resolveHide({ state: 'attached', supported: true, attached: true, visible: false, message: '已隐藏' })
+    await vi.waitFor(() => expect(store.surfaceBusy).toBe(false))
+    expect(store.surface?.visible).toBe(true)
+    expect(api.SetSurfaceVisible).toHaveBeenNthCalledWith(2, true)
+  })
+
+  it('面板不再呈现网页时隐藏原生表面', async () => {
+    api.AttachSurface.mockResolvedValueOnce({ state: 'attached', supported: true, attached: true, visible: true, message: '已显示' })
+    api.SetSurfaceVisible.mockResolvedValueOnce({ state: 'attached', supported: true, attached: true, visible: false, message: '已隐藏' })
+    const store = useBrowserStore()
+    store.setSurfacePresented(true)
+    await store.attachSurface({ x: 0, y: 0, width: 600, height: 400, viewportWidth: 1000, viewportHeight: 700 })
+
+    store.setSurfacePresented(false)
+    await vi.waitFor(() => expect(store.surface?.visible).toBe(false))
+    expect(api.SetSurfaceVisible).toHaveBeenCalledExactlyOnceWith(false)
   })
 
   it('监听浏览器摘要事件并忽略迟到修订', () => {
@@ -168,6 +250,7 @@ describe('browser store', () => {
     api.AttachSurface.mockResolvedValueOnce({ state: 'attached', supported: true, attached: true, visible: true, message: '网页已在右侧打开' })
     api.SetSurfaceVisible.mockResolvedValueOnce({ state: 'attached', supported: true, attached: true, visible: false, message: '网页已暂时隐藏' })
     const store = useBrowserStore()
+    store.setSurfacePresented(true)
     const rect = { x: 10, y: 20, width: 600, height: 400, viewportWidth: 1000, viewportHeight: 700 }
     expect(await store.attachSurface(rect)).toBe(true)
     expect(api.AttachSurface).toHaveBeenCalledWith(rect)

@@ -30,7 +30,7 @@
       </div>
     </div>
 
-    <n-dropdown trigger="click" :options="addOptions" @select="addTab">
+    <n-dropdown trigger="click" :show="addMenuOpen" :options="addOptions" @update:show="addMenuOpen = $event" @select="addTab">
       <button ref="addTabEl" type="button" class="workspace-action" title="添加工作区标签" aria-label="添加工作区标签">
         <Icon name="plus" aria-hidden="true" />
       </button>
@@ -46,7 +46,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useWorkspaceStore, type WorkspaceTab } from '@/stores/workspace'
 import { useFileStore } from '@/stores/file'
 import { useBrowserStore } from '@/stores/browser'
@@ -62,6 +62,16 @@ const tabs = computed(() => workspaceStore.tabs)
 const activeTabId = computed(() => workspaceStore.activeTab?.id)
 const tabStripEl = ref<HTMLElement>()
 const addTabEl = ref<HTMLButtonElement>()
+const addMenuOpen = ref(false)
+const ADD_MENU_OCCLUDER = 'workspace-tabs:add-menu'
+
+watch(addMenuOpen, (open) => {
+  browserStore.setSurfaceOccluded(ADD_MENU_OCCLUDER, open)
+})
+
+onBeforeUnmount(() => {
+  browserStore.setSurfaceOccluded(ADD_MENU_OCCLUDER, false)
+})
 
 watch([activeTabId, tabStripEl], () => {
   tabStripEl.value?.querySelector('.tab-wrap.active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
