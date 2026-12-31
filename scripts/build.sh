@@ -2,8 +2,8 @@
 # walle 三平台打包：GUI（根 main.go，外置 resources/frontend）+ CLI（cmd/walle，可选入包）
 # 原生旁路工具来源于 assets/bin/<os>-<arch>/，打包到 resources/bin/<os>-<arch>/。
 # portable 生成平台 zip；installer 生成后续安装器可消费的暂存布局。
-# 交叉编译到 bin/。纯 Go 链路（modernc.org/sqlite 免 CGO）：
-#   - windows/amd64 原生构建；
+# 六目标交叉编译到临时目录。纯 Go 链路（modernc.org/sqlite 免 CGO）：
+#   - windows/amd64、windows/arm64构建；
 #   - darwin/linux 需 -tags purego（Wails CGO-free 后端，见 wails internal/buildguard）。
 set -euo pipefail
 
@@ -23,9 +23,9 @@ if [[ "${OSTYPE:-}" == msys* && "${GOENV:-}" != off ]] &&
 fi
 
 APP=walle
-OUT="${WALLE_OUT_DIR:-bin}"
+
 ASSETS=assets/bin
-DEFAULT_TARGETS=(windows/amd64 darwin/amd64 darwin/arm64 linux/amd64)
+DEFAULT_TARGETS=(windows/amd64 windows/arm64 darwin/amd64 darwin/arm64 linux/amd64 linux/arm64)
 PACKAGE_MODE="${WALLE_PACKAGE_MODE:-portable}"
 SKIP_FRONTEND_BUILD="${WALLE_SKIP_FRONTEND_BUILD:-0}"
 SKIP_SEARCH_TOOLS="${WALLE_SKIP_SEARCH_TOOLS:-0}"
@@ -37,10 +37,10 @@ usage: bash scripts/build.sh
 
 环境变量：
   WALLE_PACKAGE_MODE=portable|installer   默认 portable；portable 生成平台 zip
-  WALLE_TARGETS="windows/amd64 ..."       仅构建指定目标，默认完整四平台矩阵
-  WALLE_OUT_DIR=bin                        输出目录，默认 bin；可用于避开占用中的旧产物
+  WALLE_TARGETS="windows/amd64 ..."       仅构建指定目标，默认完整六目标矩阵
+  WALLE_OUT_DIR=目录                       最终目录，默认 dist/v<版本>
   WALLE_SKIP_FRONTEND_BUILD=1              跳过 pnpm 前端构建，仅使用现有 frontend/dist
-  WALLE_BUNDLE_SEARCH_TOOLS=auto|0|1       默认 auto=1，从 assets/bin 携带 rg/fd
+  WALLE_BUNDLE_SEARCH_TOOLS=auto|0|1       auto 允许新增 ARM64 目标缺少资产；1 强制携带
   WALLE_SKIP_SEARCH_TOOLS=1                强制不携带 rg/fd
   WALLE_BUNDLE_CLI=auto|0|1                默认 auto=0，安装包不携带 walle-cli
   WALLE_BUILTIN_API_KEY=...                构建期注入内置真实模型 Key；不写入 Git，但会进入二进制
@@ -122,7 +122,7 @@ if [[ ${#TARGETS[@]} -eq 0 ]]; then
 fi
 for target in "${TARGETS[@]}"; do
   case "$target" in
-    windows/amd64|darwin/amd64|darwin/arm64|linux/amd64) ;;
+    windows/amd64|windows/arm64|darwin/amd64|darwin/arm64|linux/amd64|linux/arm64) ;;
     *)
       echo "unsupported target: $target" >&2
       exit 2
@@ -179,12 +179,19 @@ copy_native_tools() {
   local platform="${goos}-${goarch}"
   local source="${ASSETS}/${platform}"
 
-  if [[ ! -d "$source" ]]; then
+  local suffix=""
+  [[ "$goos" != windows ]] || suffix=.exe
+  if [[ ! -d "$source" && "${WALLE_BUNDLE_SEARCH_TOOLS:-auto}" == auto && ( "$platform" == windows-arm64 || "$platform" == linux-arm64 ) ]]; then
+    echo "warning: $platform 未捆绑 rg/fd，使用 PATH 或内置回退" >&2
+    return 0
+  fi
+  if [[ ! -s "$source/rg$suffix" || ! -s "$source/fd$suffix" ]]; then
     echo "bundled native tools not found: $source" >&2
     exit 1
   fi
   mkdir -p "${resources_dir}/bin"
-  cp -R "$source" "${resources_dir}/bin/${platform}"
+  mkdir -p "$resources_dir/bin/$platform"
+  cp "$source/rg$suffix" "$source/fd$suffix" "$resources_dir/bin/$platform/"
   cp "${ASSETS}/versions.json" "${resources_dir}/bin/versions.json"
 }
 
@@ -206,7 +213,13 @@ stage_portable_payload() {
   local ext="$3"
   local platform="${goos}-${goarch}"
   local stage="${OUT}/package/${APP}-${platform}"
-  local zip_file="${OUT}/${APP}-${platform}.zip"
+  local os="$goos" arch="$goarch"
+  [[ "$os" != darwin ]] || os=macos
+  if [[ "$arch" == amd64 ]]; then
+    arch=x64
+    [[ "$os" != macos ]] || arch=intel
+  fi
+  local zip_file="$OUT/$APP-v$APP_VERSION-$os-$arch.zip"
 
   rm -rf -- "$stage"
   mkdir -p "$stage/resources"
@@ -230,11 +243,12 @@ stage_install_payload() {
   local goarch="$2"
   local ext="$3"
   local platform="${goos}-${goarch}"
-  local stage="${OUT}/installer/${platform}"
+  local stage="${DEST}/installer/${platform}"
   local contents
   local resources_dir
 
-  rm -rf -- "$stage"
+  mkdir -p "$DEST/installer"
+  mkdir "$stage" || { echo "请使用空的安装暂存目录: $stage" >&2; exit 1; }
   case "$goos" in
     windows)
       mkdir -p "$stage"
@@ -279,7 +293,10 @@ stage_install_payload() {
   esac
 }
 
-mkdir -p "$OUT"
+DEST="${WALLE_OUT_DIR:-dist/v$APP_VERSION}"
+mkdir -p .build "$DEST"
+OUT=$(mktemp -d .build/package.XXXXXXXX)
+echo "暂存目录: $OUT"
 for target in "${TARGETS[@]}"; do
   goos="${target%/*}"
   goarch="${target#*/}"
@@ -302,16 +319,22 @@ for target in "${TARGETS[@]}"; do
   fi
 done
 
-if [[ "$PACKAGE_MODE" == "installer" ]]; then
-  echo "完成：${OUT}/ 下共 $(( ${#TARGETS[@]} * 2 )) 个应用产物；安装包暂存于 ${OUT}/installer/<os>-<arch>/"
+if [[ "$PACKAGE_MODE" == installer ]]; then
+  echo "安装包暂存于 $DEST/installer/"
 else
-  echo "完成：${OUT}/ 下共 $(( ${#TARGETS[@]} * 2 )) 个应用产物；平台 zip 位于 ${OUT}/*.zip"
+  archives=("$OUT"/*.zip)
+  [[ ${#archives[@]} -eq ${#TARGETS[@]} ]] || { echo '重复或缺失构建目标' >&2; exit 1; }
+  cat "$OUT"/*.zip.sha256 > "$OUT/SHA256SUMS"
+  for previous in "$DEST"/walle-v"$APP_VERSION"-*.zip; do
+    if [[ -e "$previous" && ! -f "$OUT/${previous##*/}" ]]; then
+      echo '输出目录已有其他目标，请用 WALLE_OUT_DIR 指定独立目录' >&2
+      exit 1
+    fi
+  done
+  mv "${archives[@]}" "$OUT/SHA256SUMS" "$DEST/"
+  echo "完成：$DEST/ 下共 ${#archives[@]} 个 ZIP 和 SHA256SUMS"
 fi
-if [[ "$BUNDLE_SEARCH_TOOLS" == "1" ]]; then
-  echo "运行资源已携带 rg/fd：resources/bin/<os>-<arch>/"
-else
-  echo "运行资源未携带 rg/fd，将使用 PATH 中的工具或内置回退"
-fi
+rm -rf -- "$OUT"
 if [[ "$BUNDLE_CLI" == "1" ]]; then
   echo "已携带 walle-cli"
 else

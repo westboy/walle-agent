@@ -23,12 +23,16 @@ jobs:
         include:
           - target: windows/amd64
             artifact: walle-windows-amd64
+          - target: windows/arm64
+            artifact: walle-windows-arm64
           - target: darwin/amd64
             artifact: walle-darwin-amd64
           - target: darwin/arm64
             artifact: walle-darwin-arm64
           - target: linux/amd64
             artifact: walle-linux-amd64
+          - target: linux/arm64
+            artifact: walle-linux-arm64
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -70,16 +74,18 @@ jobs:
         shell: bash
         env:
           WALLE_SKIP_FRONTEND_BUILD: '1'
+          WALLE_BUNDLE_CLI: '1'
           WALLE_TARGETS: ${{ matrix.target }}
-        run: bash scripts/build.sh
+        run: |
+          bash scripts/build.sh
+          cd "dist/$GITHUB_REF_NAME"
+          sha256sum -c SHA256SUMS
 
       - name: Upload platform package
         uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact }}
-          path: |
-            bin/*.zip
-            bin/*.zip.sha256
+          path: dist/${{ github.ref_name }}/*.zip
           if-no-files-found: error
           retention-days: 14
 
@@ -101,6 +107,11 @@ jobs:
         shell: bash
         run: |
           cd dist
+          packages=(*.zip)
+          test "${#packages[@]}" -eq 6
+          for suffix in windows-{x64,arm64} macos-{intel,arm64} linux-{x64,arm64}; do
+            test -s "walle-$GITHUB_REF_NAME-$suffix.zip"
+          done
           sha256sum *.zip > SHA256SUMS
 
       - name: Publish release
@@ -111,5 +122,4 @@ jobs:
           fail_on_unmatched_files: true
           files: |
             dist/*.zip
-            dist/*.zip.sha256
             dist/SHA256SUMS

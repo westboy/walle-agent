@@ -56,6 +56,11 @@ func zipDir(sourceDir, outputFile string) error {
 			return err
 		}
 		header.Name = name
+		// Windows 交叉打包时源文件没有 Unix 执行位。
+		switch filepath.Base(name) {
+		case "walle", "walle-cli", "rg", "fd":
+			header.SetMode(0o755)
+		}
 		header.Method = zip.Deflate
 		fileWriter, err := writer.CreateHeader(header)
 		if err != nil {

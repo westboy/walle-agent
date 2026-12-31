@@ -128,7 +128,9 @@ assets/bin/
 5. 将 `assets/bin/<os>-<arch>` 复制到 `resources/bin/<os>-<arch>`。
 6. 生成 `resources/version.json`。
 7. 使用保留 Unix 可执行权限的 zip 工具生成平台包。
-8. 生成平台包的 `.sha256` 校验文件。
+8. 仅将本次 ZIP 和汇总 `SHA256SUMS` 写入 `dist/v<版本>/`（可用 `WALLE_OUT_DIR` 指定独立目录）。成功后清理本次 `.build/package.*`，失败保留现场；不清理 bin 或用户数据。
+
+默认目标为 Windows、macOS、Linux 各 amd64 和 arm64。命名为 `walle-v<版本>-<windows|macos|linux>-<x64|intel|arm64>.zip`，Intel 仅用于 macOS。Release 显式开启 CLI。Windows/Linux ARM64 缺本地工具目录时 auto 警告并标记 `nativeTools.bundled=false`，使用 PATH 或内置回退；`WALLE_BUNDLE_SEARCH_TOOLS=1` 严格要求目标工具。安装器模式请使用新的输出目录。
 
 `WALLE_PACKAGE_MODE=installer` 时不生成 zip，而是生成后续安装器可消费的暂存目录。
 

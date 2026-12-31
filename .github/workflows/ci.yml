@@ -87,15 +87,17 @@ jobs:
         if: runner.os == 'Linux'
         shell: bash
         run: |
-          WALLE_SKIP_FRONTEND_BUILD=1 WALLE_TARGETS=windows/amd64 bash scripts/build.sh
+          WALLE_SKIP_FRONTEND_BUILD=1 WALLE_BUNDLE_CLI=1 WALLE_TARGETS="windows/amd64 windows/arm64 linux/arm64" bash scripts/build.sh
+          cd "dist/v$(node scripts/package-manifest.mjs version)"
+          sha256sum -c SHA256SUMS
 
       - name: Upload package smoke artifact
         if: runner.os == 'Linux'
         uses: actions/upload-artifact@v4
         with:
-          name: walle-windows-amd64-smoke
+          name: walle-package-smoke
           path: |
-            bin/walle-windows-amd64.zip
-            bin/walle-windows-amd64.zip.sha256
+            dist/v*/*.zip
+            dist/v*/SHA256SUMS
           if-no-files-found: error
           retention-days: 7
