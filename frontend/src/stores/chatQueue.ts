@@ -44,6 +44,12 @@ export const useChatQueueStore = defineStore('chatQueue', () => {
   const feedback = ref<Record<string, string>>({})
   const refreshing = ref<Record<string, boolean>>({})
   const requestSeq = new Map<string, number>()
+  // 通知到达与快照返回之间也有乱序窗口。只记录修订下限，不用通知构造队列快照。
+  const notifiedRevisions = new Map<string, number>()
+
+  function revisionFor(conversationId: string): number {
+    return notifiedRevisions.get(conversationId) ?? snapshots.value[conversationId]?.revision ?? 0
+  }
 
   function snapshotFor(conversationId: string | null | undefined): ChatQueueDTO | null {
     return conversationId ? snapshots.value[conversationId] ?? null : null
@@ -51,8 +57,8 @@ export const useChatQueueStore = defineStore('chatQueue', () => {
 
   function applySnapshot(snap: ChatQueueDTO | null | undefined): boolean {
     if (!snap || !snap.conversationId) return false
-    const existing = snapshots.value[snap.conversationId]
-    if (existing && snap.revision < existing.revision) return false
+    if (snap.revision < revisionFor(snap.conversationId)) return false
+    notifiedRevisions.delete(snap.conversationId)
     snapshots.value[snap.conversationId] = {
       ...snap,
       items: (snap.items ?? []).map((item) => ({ ...item, allowedActions: item.allowedActions ?? [] })),
@@ -67,18 +73,19 @@ export const useChatQueueStore = defineStore('chatQueue', () => {
     refreshing.value[conversationId] = true
     try {
       const snap = await ChatService.GetChatQueue(conversationId)
-      if (requestSeq.get(conversationId) === seq && snap) applySnapshot(snap)
-      return snapshots.value[conversationId] ?? null
+      if (requestSeq.get(conversationId) !== seq || snap?.conversationId !== conversationId || !applySnapshot(snap)) return null
+      return snapshots.value[conversationId]
     } catch {
-      // 后台自动刷新失败一律静默降级，不写全局常驻错误横幅（§4.2）。
-      return snapshots.value[conversationId] ?? null
+      // 保留已有托盘，但不能把过期缓存当成这次查询确认的前台执行。
+      return null
     } finally {
       if (requestSeq.get(conversationId) === seq) refreshing.value[conversationId] = false
     }
   }
 
-  async function applyChanged(conversationId: string): Promise<void> {
-    await refresh(conversationId)
+  function applyChanged(conversationId: string, revision = 0): Promise<ChatQueueDTO | null> {
+    if (revision > revisionFor(conversationId)) notifiedRevisions.set(conversationId, revision)
+    return refresh(conversationId)
   }
 
   function setFeedback(conversationId: string, message: string): void {
@@ -105,11 +112,17 @@ export const useChatQueueStore = defineStore('chatQueue', () => {
   }
 
   async function runMutation(conversationId: string, fn: () => Promise<ChatQueueMutationResultDTO | null>): Promise<boolean> {
+    let timer: ReturnType<typeof setTimeout> | undefined
     try {
-      return acceptMutation(conversationId, await fn())
+      const timeout = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('队列操作响应超时，请重试。')), 15000)
+      })
+      return acceptMutation(conversationId, await Promise.race([fn(), timeout]))
     } catch (cause: unknown) {
       setFeedback(conversationId, cleanUserFacingError(cause, '队列操作未能完成，请稍后重试。'))
       return false
+    } finally {
+      if (timer !== undefined) clearTimeout(timer)
     }
   }
 
@@ -179,7 +192,7 @@ export const useChatQueueStore = defineStore('chatQueue', () => {
 
   return {
     snapshots, feedback, refreshing,
-    snapshotFor, applySnapshot, refresh, applyChanged,
+    snapshotFor, revisionFor, applySnapshot, refresh, applyChanged,
     submit, getItem, updateItem, moveItem, removeItem, clear, setPaused, stopCurrent,
     setFeedback, clearFeedback,
   }

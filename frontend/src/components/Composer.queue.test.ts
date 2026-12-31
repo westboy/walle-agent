@@ -207,4 +207,18 @@ describe('Composer queue interactions', () => {
     expect(useWorkspaceStore().state.composerDraft).toBe('超出上限的消息')
     expect(host.querySelector('[role="alert"]')?.textContent).toContain('已达上限')
   })
+
+  it('空闲时普通 Enter 也走统一队列入口，不直接 emit send 越过已有队项', async () => {
+    mocks.submitChatInput.mockResolvedValue({ ok: true, disposition: 'queued', itemId: 'q-behind' })
+    const host = await mountBusyComposer(false)
+    const textarea = host.querySelector<HTMLTextAreaElement>('textarea')!
+    textarea.value = '排在已有队列后面'
+    textarea.dispatchEvent(new Event('input', { bubbles: true }))
+    await flush()
+    textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    await flush()
+    expect(mocks.submitChatInput).toHaveBeenCalledTimes(1)
+    expect(mocks.submitChatInput.mock.calls[0][0]).toMatchObject({ delivery: 'auto', content: '排在已有队列后面' })
+    expect(useWorkspaceStore().state.composerDraft).toBe('')
+  })
 })

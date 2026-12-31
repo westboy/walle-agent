@@ -177,6 +177,7 @@ async function saveEdit(item: ChatQueueItemDTO): Promise<void> {
 
 <style scoped>
 .chat-queue-bar {
+  pointer-events: auto;
   width: 100%;
   max-width: var(--w-chat-content-width, 820px);
   margin: 0 auto var(--w-space-2, 8px);
@@ -186,6 +187,8 @@ async function saveEdit(item: ChatQueueItemDTO): Promise<void> {
   background: var(--w-color-surface);
   color: var(--w-color-text);
   font-size: var(--w-font-size-sm, 13px);
+  position: relative;
+  z-index: 1;
 }
 .queue-head, .queue-row-main, .queue-edit-actions { display: flex; align-items: center; gap: var(--w-space-2, 8px); }
 .queue-head { justify-content: space-between; }
@@ -198,14 +201,14 @@ async function saveEdit(item: ChatQueueItemDTO): Promise<void> {
 .queue-row {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 4px 8px;
+  flex-wrap: nowrap;
+  gap: 8px;
   padding: 4px 8px;
   border-radius: var(--w-radius-sm, 6px);
   background: var(--w-color-surface-2);
 }
 .queue-row.is-blocked { border-left: 3px solid var(--w-color-warning); }
-.queue-row-main { flex: 1 1 220px; min-width: 0; }
+.queue-row-main { flex: 1 1 auto; min-width: 0; }
 .queue-index { flex-shrink: 0; min-width: 20px; text-align: center; color: var(--w-color-text-3); font-size: var(--w-font-size-xs, 12px); }
 .queue-index.is-steer { color: var(--w-color-primary); font-weight: 600; }
 .queue-preview { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -213,11 +216,11 @@ async function saveEdit(item: ChatQueueItemDTO): Promise<void> {
 .queue-state { flex-shrink: 0; color: var(--w-color-text-3); font-size: var(--w-font-size-xs, 12px); }
 .queue-state.is-warning { color: var(--w-color-warning-text); }
 .queue-row-actions { justify-content: flex-end; flex-shrink: 0; flex-wrap: nowrap; margin-top: 0; }
-.queue-head-btn, .queue-row-btn { border: 1px solid var(--w-color-border); border-radius: var(--w-radius-sm, 6px); background: var(--w-color-surface); color: var(--w-color-text-2); cursor: pointer; padding: 1px 7px; white-space: nowrap; font: inherit; font-size: var(--w-font-size-xs, 12px); line-height: 1.6; }
-.queue-head-btn:hover, .queue-row-btn:hover { border-color: var(--w-color-primary); color: var(--w-color-primary); }
-.queue-head-btn.is-primary, .queue-row-btn.is-primary { background: var(--w-color-primary); border-color: var(--w-color-primary); color: var(--w-color-surface); }
+.queue-head-btn, .queue-row-btn { border: 1px solid var(--w-color-border); border-radius: var(--w-radius-sm, 6px); background: var(--w-color-surface); color: var(--w-color-text); cursor: pointer; padding: 2px 9px; white-space: nowrap; font: inherit; font-size: var(--w-font-size-xs, 12px); line-height: 1.6; transition: border-color 0.12s ease, color 0.12s ease, background-color 0.12s ease; }
+.queue-head-btn:hover:not(:disabled), .queue-row-btn:hover:not(:disabled) { border-color: var(--w-color-primary); color: var(--w-color-primary); }
+.queue-head-btn.is-primary, .queue-row-btn.is-primary { background: var(--w-color-primary); border-color: var(--w-color-primary); color: #fff; }
 .queue-head-btn.is-danger { background: var(--w-color-danger); border-color: var(--w-color-danger); color: #fff; }
-button:disabled { opacity: 0.55; cursor: not-allowed; }
+.queue-head-btn:disabled, .queue-row-btn:disabled { opacity: 0.5; cursor: not-allowed; }
 .queue-edit { flex: 1 1 100%; margin-top: 4px; }
 .queue-edit-input { width: 100%; box-sizing: border-box; padding: 6px; border: 1px solid var(--w-color-border); border-radius: 6px; background: var(--w-color-surface); color: var(--w-color-text); font: inherit; resize: vertical; }
 .queue-edit-actions { justify-content: flex-end; margin-top: 4px; }

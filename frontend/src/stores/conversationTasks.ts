@@ -105,23 +105,25 @@ export const useConversationTasksStore = defineStore('conversationTasks', () => 
     }
   }
 
-  function applyChanged(event: StreamEvent): void {
+  // 返回是否接受这条通知，避免调用方用已被任务修订过滤掉的旧标识重新接管前台。
+  function applyChanged(event: StreamEvent): boolean {
     const { conversationId, payload } = event
     const taskId = payload?.taskId
     const revision = payload?.revision
-    if (!conversationId || typeof taskId !== 'string' || !taskId || !Number.isSafeInteger(revision) || revision < 1) return
+    if (!conversationId || typeof taskId !== 'string' || !taskId || !Number.isSafeInteger(revision) || revision < 1) return false
     if (payload?.finalizationPending) {
       lastChanged.value = event
       if (Object.hasOwn(lists.value, conversationId) || loading.value[conversationId]) void refresh(conversationId)
-      return
+      return true
     }
     let revisions = updates.get(conversationId)
     if (!revisions) updates.set(conversationId, revisions = new Map())
     const storedRevision = lists.value[conversationId]?.find((task) => task.id === taskId)?.revision ?? 0
-    if (revision <= Math.max(storedRevision, revisions.get(taskId) ?? 0)) return
+    if (revision <= Math.max(storedRevision, revisions.get(taskId) ?? 0)) return false
     revisions.set(taskId, revision)
     lastChanged.value = event
     if (Object.hasOwn(lists.value, conversationId) || loading.value[conversationId]) void refresh(conversationId)
+    return true
   }
 
   function requestResume(task: ConversationTaskDTO, action: TaskResumeAction = 'continue'): void {

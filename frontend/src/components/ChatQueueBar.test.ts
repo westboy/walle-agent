@@ -1,5 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import barSource from './ChatQueueBar.vue?raw'
+import viewSource from '@/views/ChatView.vue?raw'
 import { createApp, h, nextTick, type App } from 'vue'
 import { createPinia, setActivePinia, type Pinia } from 'pinia'
 import ChatQueueBar from './ChatQueueBar.vue'
@@ -118,5 +120,45 @@ describe('ChatQueueBar', () => {
     expect(host.textContent).toContain('正在调整当前运行')
     expect(host.querySelector('[data-item-action="edit"]')).toBeNull()
     expect(host.querySelector('[data-item-action="delete"]')).toBeNull()
+  })
+
+  it('单条队列只展示编辑删除，点击删除和暂停均正常触发后端', async () => {
+    api.GetChatQueue.mockResolvedValue({
+      conversationId: 'c1', revision: 4, paused: false,
+      items: [makeItem('only', { allowedActions: ['edit', 'delete'] })],
+    })
+    api.DeleteChatQueueItem.mockResolvedValue({
+      ok: true,
+      snapshot: { conversationId: 'c1', revision: 5, paused: false, items: [] },
+    })
+    api.SetChatQueuePaused.mockResolvedValue({
+      ok: true,
+      snapshot: { conversationId: 'c1', revision: 6, paused: true, pauseReason: 'manual', items: [makeItem('only', { allowedActions: ['edit', 'delete'] })] },
+    })
+    const host = await mountBar()
+    expect(host.querySelector('[data-item-action="up"]')).toBeNull()
+    expect(host.querySelector('[data-item-action="down"]')).toBeNull()
+    expect(host.querySelector('[data-item-action="top"]')).toBeNull()
+
+    const pauseBtn = host.querySelector<HTMLButtonElement>('[data-queue-action="pause"]')!
+    expect(pauseBtn.disabled).toBe(false)
+    pauseBtn.click()
+    await flush()
+    expect(api.SetChatQueuePaused).toHaveBeenCalledWith(expect.objectContaining({ conversationId: 'c1', paused: true }))
+
+    const deleteBtn = host.querySelector<HTMLButtonElement>('[data-item-action="delete"]')!
+    expect(deleteBtn.disabled).toBe(false)
+    deleteBtn.click()
+    await flush()
+    expect(api.DeleteChatQueueItem).toHaveBeenCalledWith(expect.objectContaining({ conversationId: 'c1', itemId: 'only' }))
+  })
+})
+
+describe('ChatQueueBar 鼠标可点击性契约', () => {
+  it('浮动输入区开启 pointer-events:none 时，队列卡片自身和 dock 白名单均开启点击', () => {
+    expect(viewSource).toContain('pointer-events: none')
+    expect(viewSource).toMatch(/\.composer-dock\s+:deep\(\.chat-queue-bar\)[^{]*\{\s*pointer-events:\s*auto/)
+    const barStyle = barSource.split('<style scoped>')[1] ?? ''
+    expect(barStyle).toMatch(/\.chat-queue-bar\s*\{[^}]*pointer-events:\s*auto/)
   })
 })

@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
   prepareFullAccess: vi.fn(),
   confirmFullAccess: vi.fn(),
   send: vi.fn(),
+  submitChatInput: vi.fn(),
   fullAccess: { available: false, availability: { message: '完全访问暂不可用测试' } },
 }))
 
@@ -46,6 +47,7 @@ vi.mock('@/stores/conversation', () => ({
     prepareFullAccess: mocks.prepareFullAccess,
     confirmFullAccess: mocks.confirmFullAccess,
     sendWithFullAccessSession: vi.fn(),
+    submitChatInput: mocks.submitChatInput,
   }),
 }))
 vi.mock('@/stores/fullAccess', () => ({
@@ -445,6 +447,7 @@ describe('任务续作与完全访问发送', () => {
   })
 
   it('推理等级在输入框重挂载后保留并用于发送', async () => {
+    mocks.submitChatInput.mockReset().mockResolvedValue({ ok: true, disposition: 'started', runId: 'r1', assistantMessageId: 'm1' })
     await mountComposer({ onSend: mocks.send })
     const effortButton = host.querySelector<HTMLButtonElement>('[data-effort]')!
     effortButton.click()
@@ -464,6 +467,9 @@ describe('任务续作与完全访问发送', () => {
     host.querySelector<HTMLButtonElement>('.composer-foot .send-btn')!.click()
     await flush()
 
-    expect(mocks.send).toHaveBeenCalledExactlyOnceWith('测试思考强度', 'p::m', 'standard', 'high', '', [])
+    expect(mocks.submitChatInput).toHaveBeenCalledTimes(1)
+    expect(mocks.submitChatInput.mock.calls[0][0]).toMatchObject({
+      content: '测试思考强度', modelRef: 'p::m', presetId: 'standard', reasoningEffort: 'high', delivery: 'auto',
+    })
   })
 })

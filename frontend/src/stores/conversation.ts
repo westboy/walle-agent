@@ -215,15 +215,24 @@ export const useConversationStore = defineStore('conversation', () => {
   const notifications = ref<{ id: number; title: string; body: string; taskId?: string; conversationId?: string; runId?: string }[]>([])
   const error = ref('')
   const foreground = ref<Record<string, ForegroundSend>>({})
-  const runningTaskConversations = ref(new Set<string>())
+  // 未选中会话可能只收到任务通知，没有前台请求；必须记下标记属于哪次执行。
+  const runningTaskRuns = shallowReactive(new Map<string, string>())
   const runMetrics = shallowReactive(new Map<string, RunMetricsEntry>())
-  const terminalMessages = new Map<string, { conversationId: string; runId: string; messageId: string; seq: number }>()
+  const terminalRuns = shallowReactive(new Map<string, { conversationId: string; messageId: string }>())
   const workItemsChanged = shallowRef<StreamEvent | null>(null)
-  const activeTask = computed(() => {
-    const id = activeId.value
-    if (!id) return undefined
-    return (taskStore.lists[id] ?? []).find(conversationTaskActive)
-  })
+
+  function isTerminalRun(conversationId: string, runId: string, messageId?: string): boolean {
+    const terminal = terminalRuns.get(runId)
+    return terminal?.conversationId === conversationId && (!messageId || terminal.messageId === messageId)
+  }
+
+  // 任务列表可晚于 Run 终态刷新；仅排除这次执行，不改任务状态或恢复资格。
+  function runningTask(id: string) {
+    return (taskStore.lists[id] ?? []).find(task =>
+      conversationTaskActive(task) && !isTerminalRun(id, task.activeRunId ?? ''))
+  }
+
+  const activeTask = computed(() => activeId.value ? runningTask(activeId.value) : undefined)
   const foregroundRunId = computed(() => activeId.value ? foreground.value[activeId.value]?.runId || activeTask.value?.activeRunId || null : null)
 
   const comparisons = ref<Record<string, CompareState>>({})
@@ -233,15 +242,15 @@ export const useConversationStore = defineStore('conversation', () => {
   const fullAccessConfirming = computed(() => !!(activeId.value && foreground.value[activeId.value]?.awaitingAuthorization))
   const busy = computed(() => comparing.value || !!(activeId.value && foreground.value[activeId.value]) || !!activeTask.value)
   const runningConversationIds = computed(() => {
-    const ids = new Set(runningTaskConversations.value)
+    const ids = new Set(runningTaskRuns.keys())
     for (const [id, request] of Object.entries(foreground.value)) {
       if (!request.awaitingAuthorization) ids.add(id)
     }
     for (const [id, state] of Object.entries(comparisons.value)) {
       if (state.running) ids.add(id)
     }
-    for (const [id, tasks] of Object.entries(taskStore.lists)) {
-      if (tasks.some(conversationTaskActive)) ids.add(id)
+    for (const id of Object.keys(taskStore.lists)) {
+      if (runningTask(id)) ids.add(id)
     }
     return ids
   })
@@ -347,7 +356,7 @@ export const useConversationStore = defineStore('conversation', () => {
 
   // 队列 Run 的流式事件可能早于 chat_queue_changed 到达；按消息身份有界暂存，接管后按身份回放。
   const unclaimedQueueEvents = new Map<string, { events: StreamEvent[]; bytes: number }>()
-  const unclaimedContentTypes = new Set(['delta', 'thinking', 'usage', 'tool_call', 'tool_result', 'done', 'error', 'context_compression_status'])
+  const unclaimedContentTypes = new Set(['delta', 'thinking', 'usage', 'tool_call', 'tool_result', 'context_compression_status'])
 
   function unclaimedKey(conversationId: string, messageId: string): string {
     return conversationId + ':' + messageId
@@ -385,26 +394,22 @@ export const useConversationStore = defineStore('conversation', () => {
   }
 
   function adoptForegroundRun(conversationId: string, runId: string, messageId: string): void {
-    if (!conversationId || !runId || !messageId) return
+    if (!conversationId || !runId || !messageId || isTerminalRun(conversationId, runId)) return
     let request = foreground.value[conversationId]
-    if (!request) {
-      request = { runId: '', messageId: '', awaitingAuthorization: false, stopping: false, earlyEvents: [], earlyEventsBytes: 0, reconcileToken: {} }
-      foreground.value[conversationId] = request
+    if (!request || (request.runId && request.runId !== runId)) {
+      // 同轮 RPC 尚在等待时复用占位；换轮则隔离旧请求和对账令牌。比较与回查都必须拿到 Vue 代理。
+      foreground.value[conversationId] = { runId: '', messageId: '', awaitingAuthorization: false, stopping: false, earlyEvents: [], earlyEventsBytes: 0, reconcileToken: {} }
+      request = foreground.value[conversationId]
     }
     const adopted = request.runId !== runId || request.messageId !== messageId
-    if (adopted && request.runId && request.runId !== runId) {
-      request.earlyEvents = []
-      request.earlyEventsBytes = 0
-      request.reconcileToken = {}
-      request.stopping = false
-    }
     const buffered = [...request.earlyEvents]
     request.earlyEvents = []
     request.earlyEventsBytes = 0
     request.runId = runId
     request.messageId = messageId
     request.awaitingAuthorization = false
-    runningTaskConversations.value.add(conversationId)
+    // 前台请求本身已提供运行标记，无须再维护一份副本。
+    runningTaskRuns.delete(conversationId)
     if (!streaming.value[messageId]) {
       streaming.value[messageId] = { buffer: '', status: 'streaming', lastSeq: 0 }
     }
@@ -506,38 +511,53 @@ export const useConversationStore = defineStore('conversation', () => {
   }
 
   // ---- 事件入口：StreamEvent 协议 ----
-  function rememberTerminalMessage(event: StreamEvent): void {
-    if (!event.conversationId || !event.runId || !event.messageId) return
-    terminalMessages.delete(event.messageId)
-    terminalMessages.set(event.messageId, {
-      conversationId: event.conversationId,
-      runId: event.runId,
-      messageId: event.messageId,
-      seq: event.seq,
-    })
-    while (terminalMessages.size > maxTerminalMessages) {
-      const oldest = terminalMessages.keys().next().value
+  function recordTerminalRun(conversationId: string, runId: string, messageId: string): void {
+    if (!conversationId || !runId) return
+    if (runningTaskRuns.get(conversationId) === runId) runningTaskRuns.delete(conversationId)
+    pendingApprovals.value = pendingApprovals.value.filter(entry => entry.runId !== runId)
+    if (!messageId) return
+    unclaimedQueueEvents.delete(unclaimedKey(conversationId, messageId))
+    terminalRuns.set(runId, { conversationId, messageId })
+    while (terminalRuns.size > maxTerminalMessages) {
+      const oldest = terminalRuns.keys().next().value
       if (oldest === undefined) break
-      terminalMessages.delete(oldest)
+      terminalRuns.delete(oldest)
     }
   }
 
   function isTerminalMessageEvent(event: StreamEvent): boolean {
-    if (!terminalGuardedEventTypes.has(event.type)) return false
-    const terminal = terminalMessages.get(event.messageId)
-    return !!terminal && terminal.conversationId === event.conversationId && terminal.runId === event.runId
+    return terminalGuardedEventTypes.has(event.type) && isTerminalRun(event.conversationId, event.runId, event.messageId)
+  }
+
+  function adoptQueueSnapshot(conversationId: string, revision: number): void {
+    const queue = useChatQueueStore()
+    const snap = queue.snapshotFor(conversationId)
+    if (!snap?.activeRunId || !snap.activeMessageId || snap.revision !== revision || revision < queue.revisionFor(conversationId)) return
+    adoptForegroundRun(conversationId, snap.activeRunId, snap.activeMessageId)
+  }
+
+  function refreshQueueRun(conversationId: string, notice?: { revision?: number; activeRunId?: string; activeMessageId?: string }): void {
+    const queue = useChatQueueStore()
+    const known = queue.revisionFor(conversationId)
+    const revision = notice?.revision ?? 0
+    if (!Number.isSafeInteger(revision) || revision < 0 || (notice && revision < known)) return
+    // 新修订可先接住流；同修订不凭重复通知换轮。稍后以队列 store 验过修订的服务端快照为准。
+    const pending = queue.applyChanged(conversationId, revision)
+    if (revision > known && notice?.activeRunId && notice.activeMessageId) {
+      adoptForegroundRun(conversationId, notice.activeRunId, notice.activeMessageId)
+    }
+    void pending.then(snap => {
+      if (snap) adoptQueueSnapshot(conversationId, snap.revision)
+    })
   }
 
   function onStreamEvent(ev: StreamEvent) {
     if (isTerminalMessageEvent(ev)) return
     useGitContextStore().applyChanged(ev)
     if (ev.type === 'chat_queue_changed') {
-      const payload = (ev.payload ?? {}) as { activeRunId?: string; activeMessageId?: string }
       if (ev.conversationId) {
-        void useChatQueueStore().applyChanged(ev.conversationId)
-        if (payload.activeRunId && payload.activeMessageId) {
-          adoptForegroundRun(ev.conversationId, payload.activeRunId, payload.activeMessageId)
-        } else if (ev.conversationId === activeId.value) {
+        refreshQueueRun(ev.conversationId, ev.payload ?? {})
+        if (!ev.payload?.activeMessageId && ev.conversationId === activeId.value) {
           void reloadMessages(ev.conversationId).catch(() => undefined)
         }
       }
@@ -570,16 +590,24 @@ export const useConversationStore = defineStore('conversation', () => {
     }
     if (ev.type === 'conversation_task_changed') {
       const payload = ev.payload as { activeRunId?: string; activeMessageId?: string } | undefined
-      taskStore.applyChanged(ev)
+      const accepted = taskStore.applyChanged(ev)
       const conversationId = ev.conversationId
       if (conversationId) scheduleConversationSummaryRefresh(conversationId)
       const runId = payload?.activeRunId
       const messageId = payload?.activeMessageId
-      if (conversationId && runId) runningTaskConversations.value.add(conversationId)
+      if (conversationId && runId) {
+        if (!accepted || isTerminalRun(conversationId, runId)) return
+        const current = foreground.value[conversationId]?.runId
+        if (current && current !== runId) {
+          // 任务与队列的修订不在同一序列，冲突时只信服务端当前前台身份。
+          refreshQueueRun(conversationId)
+          return
+        }
+        if (!current) runningTaskRuns.set(conversationId, runId)
+      }
       if (!runId && conversationId && conversationId !== activeId.value) {
         void taskStore.refresh(conversationId).catch(() => undefined).finally(() => {
-          const active = (taskStore.lists[conversationId] ?? []).some(conversationTaskActive) ||
-            !!foreground.value[conversationId] || runningTaskConversations.value.has(conversationId)
+          const active = !!runningTask(conversationId) || !!foreground.value[conversationId] || runningTaskRuns.has(conversationId)
           if (!active && conversationId !== activeId.value) releaseConversationCache(conversationId, true, true)
         })
       }
@@ -649,9 +677,7 @@ export const useConversationStore = defineStore('conversation', () => {
 
     const finished = ev.type === 'done' || ev.type === 'error'
     if (finished) {
-      rememberTerminalMessage(ev)
-      pendingApprovals.value = pendingApprovals.value.filter((entry) => entry.runId !== ev.runId)
-      if (ev.conversationId && foreground.value[ev.conversationId]?.runId !== ev.runId) runningTaskConversations.value.delete(ev.conversationId)
+      recordTerminalRun(ev.conversationId, ev.runId, ev.messageId)
       if (ev.conversationId && ev.messageId) {
         useConversationObservabilityStore().recheck(ev.conversationId)
         useMessageProgressStore().finish(ev)
@@ -670,12 +696,12 @@ export const useConversationStore = defineStore('conversation', () => {
         hiddenConversationIds.value.add(p.childConversationId)
         conversations.value = conversations.value.filter((entry) => entry.id !== p.childConversationId)
       }
-      const terminal = terminalMessages.get(ev.messageId)
+      const terminal = terminalRuns.get(ev.runId)
       if (ev.type === 'subagent_start' && terminal &&
-          terminal.conversationId === ev.conversationId && terminal.runId === ev.runId) return
+          terminal.conversationId === ev.conversationId && terminal.messageId === ev.messageId) return
       const list = subagents.value[ev.messageId] ?? []
       if (ev.type === 'subagent_end' && terminal &&
-          terminal.conversationId === ev.conversationId && terminal.runId === ev.runId && !list.length) return
+          terminal.conversationId === ev.conversationId && terminal.messageId === ev.messageId && !list.length) return
       if (ev.type === 'subagent_start') {
         if (p.childRunId && !list.some((subagent) => subagent.childRunId === p.childRunId)) {
           list.push({
@@ -767,7 +793,7 @@ export const useConversationStore = defineStore('conversation', () => {
         break
       }
       case 'done': {
-        finishMessage(ev.conversationId, ev.messageId, ev.payload?.status === 'cancelled' ? 'cancelled' : 'done')
+        finishMessage(ev.conversationId, ev.messageId, ev.payload?.status === 'cancelled' ? 'cancelled' : 'done', ev.runId)
         break
       }
       case 'error': {
@@ -869,14 +895,16 @@ export const useConversationStore = defineStore('conversation', () => {
     pruneRunMetrics(conversationId)
   }
 
-  function finishMessage(conversationId: string, messageId: string, status: StreamingState['status'], runId?: string, failureCode?: string) {
+  function finishMessage(conversationId: string, messageId: string, status: StreamingState['status'], runId: string, failureCode?: string) {
+    // 切回会话和定时回查也能确认终态，不依赖 done/error 一定送达。
+    if (!isTerminalRun(conversationId, runId, messageId)) recordTerminalRun(conversationId, runId, messageId)
     clearContextCompression(messageId)
     flushThinking(messageId)
     if (thinking.value[messageId]) scheduleThinkingCleanup(messageId)
     const st = streaming.value[messageId]
     const list = messages.value[conversationId] ?? []
     const target = list.find((m) => m.id === messageId)
-    const resolvedRunId = runId || target?.runId || foreground.value[conversationId]?.runId
+    const current = foreground.value[conversationId]
     if (st) {
       st.status = status
       if (target) {
@@ -895,16 +923,16 @@ export const useConversationStore = defineStore('conversation', () => {
         call.error = '运行已结束，但未收到该工具的结果'
       }
     }
-    if (foreground.value[conversationId]?.messageId === messageId) {
+    if (current?.messageId === messageId && current.runId === runId) {
       runReconciler.cancel(conversationId)
       delete foreground.value[conversationId]
     }
-    finalizeMessageMemory(conversationId, messageId, resolvedRunId, true)
+    finalizeMessageMemory(conversationId, messageId, runId, true)
     if (activeId.value === conversationId) {
       void reloadMessages(conversationId).catch(() => undefined)
     } else {
       delete subagents.value[messageId]
-      releaseConversationCache(conversationId, true, true)
+      if (!isConversationRunning(conversationId)) releaseConversationCache(conversationId, true, true)
     }
   }
 
@@ -1199,8 +1227,8 @@ export const useConversationStore = defineStore('conversation', () => {
     if (!conversationId) return
     const active = !!foreground.value[conversationId] ||
       comparisons.value[conversationId]?.running === true ||
-      runningTaskConversations.value.has(conversationId) ||
-      (taskStore.lists[conversationId] ?? []).some(conversationTaskActive) ||
+      runningTaskRuns.has(conversationId) ||
+      !!runningTask(conversationId) ||
       pendingApprovals.value.some(approval => approval.conversationId === conversationId)
     if (active && !force) return
 
@@ -1222,7 +1250,7 @@ export const useConversationStore = defineStore('conversation', () => {
     delete conversationDetails.value[conversationId]
     delete comparisons.value[conversationId]
     delete foreground.value[conversationId]
-    runningTaskConversations.value.delete(conversationId)
+    runningTaskRuns.delete(conversationId)
     recentActivity.delete(conversationId)
     if (subagentDetail.value?.parentConversationId === conversationId) subagentDetail.value = null
     if (force) {
@@ -1252,37 +1280,27 @@ export const useConversationStore = defineStore('conversation', () => {
   }
 
   function resumeConversationRun(conversationId: string): void {
+    if (!conversationId || activeId.value !== conversationId) return
+    refreshQueueRun(conversationId)
     let request = foreground.value[conversationId]
-    const chatQueueStore = useChatQueueStore()
-    const queueSnap = chatQueueStore.snapshotFor(conversationId)
-    if (!request && queueSnap?.activeRunId && queueSnap.activeMessageId) {
-      adoptForegroundRun(conversationId, queueSnap.activeRunId, queueSnap.activeMessageId)
-      request = foreground.value[conversationId]
-    }
-    if (conversationId) {
-      void chatQueueStore.refresh(conversationId).then((fresh) => {
-        if (fresh?.activeRunId && fresh.activeMessageId && foreground.value[conversationId]?.runId !== fresh.activeRunId) {
-          adoptForegroundRun(conversationId, fresh.activeRunId, fresh.activeMessageId)
-        }
-      }).catch(() => undefined)
-    }
     if (!request) {
-      const task = (taskStore.lists[conversationId] ?? []).find(conversationTaskActive)
-      if (!task?.activeRunId) return
+      const task = runningTask(conversationId)
+      const runId = task?.activeRunId
+      if (!runId) return
       const message = (messages.value[conversationId] ?? []).find((entry) =>
-        entry.role === 'assistant' && entry.runId === task.activeRunId)
+        entry.role === 'assistant' && entry.runId === runId)
       if (message) {
-        request = {
-          runId: task.activeRunId, messageId: message.id, awaitingAuthorization: false,
+        foreground.value[conversationId] = {
+          runId, messageId: message.id, awaitingAuthorization: false,
           stopping: false, earlyEvents: [], earlyEventsBytes: 0, reconcileToken: {},
         }
-        foreground.value[conversationId] = request
-        runningTaskConversations.value.add(conversationId)
+        request = foreground.value[conversationId]
+        runningTaskRuns.delete(conversationId)
       } else {
-        runningTaskConversations.value.add(conversationId)
+        runningTaskRuns.set(conversationId, runId)
         void ChatService.IsGenerating(conversationId).then((generating) => {
-          if (generating || activeId.value !== conversationId) return
-          runningTaskConversations.value.delete(conversationId)
+          if (generating || activeId.value !== conversationId || runningTaskRuns.get(conversationId) !== runId) return
+          runningTaskRuns.delete(conversationId)
           void taskStore.refresh(conversationId).catch(() => undefined)
         }).catch(() => undefined)
       }
@@ -1501,16 +1519,17 @@ export const useConversationStore = defineStore('conversation', () => {
   async function submitChatInput(input: ChatInputSubmitInput): Promise<ChatInputSubmitResultDTO | null> {
     const conversationId = input.conversationId
     if (!conversationId) return null
-    const result = await useChatQueueStore().submit(input)
-    if (!result || !result.ok) return result
+    const content = await expandSlashCommand(input.content)
+    const queue = useChatQueueStore()
+    const result = await queue.submit({ ...input, content })
+    if (!result?.ok) return result
     noteConversationActivity(conversationId)
-    if (result.disposition === 'started' && result.runId && result.assistantMessageId) {
+    // 回执的 Run 是这条输入的执行记录，不一定仍是前台。只接管已通过修订检查的快照。
+    if (result.snapshot) {
+      adoptQueueSnapshot(conversationId, result.snapshot.revision)
+    } else if (result.disposition === 'started' && result.runId && result.assistantMessageId &&
+        !foreground.value[conversationId] && (result.revision ?? 0) >= queue.revisionFor(conversationId)) {
       adoptForegroundRun(conversationId, result.runId, result.assistantMessageId)
-    } else if (result.snapshot?.activeRunId && result.snapshot.activeMessageId) {
-      // TryStart 可能启动的是更早的队头；统一按快照里的活跃 Run 接管，后台 worker 启动则等队列事件。
-      if (foreground.value[conversationId]?.runId !== result.snapshot.activeRunId) {
-        adoptForegroundRun(conversationId, result.snapshot.activeRunId, result.snapshot.activeMessageId)
-      }
     }
     return result
   }
@@ -1583,7 +1602,7 @@ export const useConversationStore = defineStore('conversation', () => {
       noteConversationActivity(conversationId)
       request.runId = result.runId
       request.messageId = result.assistantMessageId
-      terminalMessages.delete(result.assistantMessageId)
+      terminalRuns.delete(result.runId)
       request.awaitingAuthorization = false
       // 任务绑定事件可能已先建立本轮流式状态，不能重置已累积的正文与序号。
       if (!streaming.value[result.assistantMessageId]) {
@@ -1871,7 +1890,7 @@ export const useConversationStore = defineStore('conversation', () => {
       foreground: Object.keys(foreground.value).length,
       runMetrics: runMetrics.size,
       runMetricsBytes: runMetricsTotalBytes,
-      terminalMessages: terminalMessages.size,
+      terminalMessages: terminalRuns.size,
       notifications: notifications.value.length,
       notificationBytes: notificationsBytes,
       earlyEvents: Object.values(foreground.value).reduce((total, request) => total + request.earlyEvents.length, 0),

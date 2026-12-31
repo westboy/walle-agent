@@ -1097,6 +1097,7 @@ async function submitQueue(delivery: 'auto' | 'steer'): Promise<void> {
     if (result?.ok) {
       workspaceStore.consumeComposerDraft(draft, attachmentIDs)
       queueRequestIntent = { intent: '', id: '' }
+      if (result.message && result.disposition === 'queued') queueStore.setFeedback(conversationId, result.message)
       if (target && taskStore.resumeTarget === target) taskStore.clearResume(conversationId)
       slashOpen.value = false
     } else {
@@ -1123,7 +1124,12 @@ function onInputEnter(event: KeyboardEvent) {
 }
 
 function onSend() {
-  if (props.sending) {
+  // 普通聊天统一走队列提交入口：空闲由后端原子立即启动，已有等待项时排队到队尾，
+  // 避免前端按本地 sending=false 判断“空闲”后用旧接口插队越过尚未派发的队列消息。
+  const plainChatQueueable = queueEnabled.value && !taskTarget.value && !fullAccessSelected.value &&
+    !(ordinary.value && fullAccessSessionActive.value) && !goalAction.value && !planAction.value &&
+    !refineTarget.value && !compareMode.value && !fullAccessWaiting.value && !taskSubmitting.value
+  if (props.sending || plainChatQueueable) {
     void submitQueue('auto')
     return
   }

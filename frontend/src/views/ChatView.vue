@@ -1116,6 +1116,7 @@ onMounted(async () => {
 }
 .composer-dock :deep(.composer) { padding: var(--w-space-3) 0 var(--w-space-4); }
 .composer-dock :deep(.composer-card) { pointer-events: auto; }
+.composer-dock :deep(.chat-queue-bar), .composer-dock :deep(.plan-status-card) { pointer-events: auto; }
 .composer-dock :deep(.goal-status-chip), .composer-dock :deep(.task-status-chip) { pointer-events: auto; }
 /* 空态：问候 + 输入卡整体垂直居中 */
 .chat-body.is-empty { justify-content: center; padding: var(--w-space-6) 0; padding-inline: var(--w-chat-column-start) var(--w-chat-column-end); gap: var(--w-space-6); }
