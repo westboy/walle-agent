@@ -605,7 +605,7 @@ onBeforeUnmount(() => {
   container-type: inline-size;
 }
 .message-list {
-  --message-scroll-thumb: transparent;
+  --message-scroll-thumb: var(--w-scrollbar-thumb);
   flex: 1;
   overflow-y: auto;
   overflow-anchor: none;
@@ -615,7 +615,7 @@ onBeforeUnmount(() => {
   scrollbar-color: var(--message-scroll-thumb) transparent;
   transition: scrollbar-color 0.2s ease;
 }
-.message-list:is(:hover, :focus-within, :active) { --message-scroll-thumb: var(--w-scrollbar-thumb); }
+.message-list:is(:hover, :focus-within, :active) { --message-scroll-thumb: var(--w-scrollbar-thumb-hover); }
 .message-list::-webkit-scrollbar { width: var(--w-scrollbar-size); }
 .message-list::-webkit-scrollbar-track { background: transparent; }
 .message-list::-webkit-scrollbar-button {
@@ -630,7 +630,7 @@ onBeforeUnmount(() => {
 }
 .message-list:hover::-webkit-scrollbar-thumb,
 .message-list:focus-within::-webkit-scrollbar-thumb,
-.message-list:active::-webkit-scrollbar-thumb { background: var(--w-scrollbar-thumb); }
+.message-list:active::-webkit-scrollbar-thumb { background: var(--w-scrollbar-thumb-hover); }
 .inner {
   position: relative;
   width: min(100%, var(--w-chat-column-outer-width));

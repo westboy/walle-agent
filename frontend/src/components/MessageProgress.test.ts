@@ -5,6 +5,7 @@ import type { ProgressPartDTO } from '@/api'
 import type { FileChangeSummary } from '@/composables/messageOutputs'
 import type { ToolCallState } from '@/stores/conversation'
 import MessageProgress from './MessageProgress.vue'
+import messageProgressSource from './MessageProgress.vue?raw'
 
 const config = vi.hoisted(() => ({ executionCollapseMode: 'collapsed' }))
 
@@ -188,6 +189,14 @@ describe('执行过程摘要聚合', () => {
     expect(html.match(/aria-expanded="false"/g)).toHaveLength(2)
     expect(html).not.toContain('工具详情')
     expect(html).not.toContain('思考详情')
+  })
+})
+
+describe('执行过程布局契约', () => {
+  it('长代码行在内部滚动，不能撑宽消息网格列', () => {
+    const rule = messageProgressSource.match(/\.message-progress \{([\s\S]*?)\n\}/)?.[1] ?? ''
+    expect(rule).toContain('grid-template-columns: minmax(0, 1fr);')
+    expect(rule).toContain('min-width: 0;')
   })
 })
 

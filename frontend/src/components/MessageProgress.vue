@@ -240,5 +240,11 @@ function blockTitle(block: ExecutionLayoutBlock): string {
 </script>
 
 <style scoped>
-.message-progress { display: grid; gap: var(--w-space-2); min-width: 0; }
+.message-progress {
+  display: grid;
+  /* 长代码行在 pre 内滚动，不能撑宽整列消息。 */
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--w-space-2);
+  min-width: 0;
+}
 </style>
