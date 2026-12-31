@@ -21,18 +21,8 @@ const managedChildCommand = `powershell.exe -NoProfile -NonInteractive -Command 
 
 func TestFullAccessShellAvailabilityReportsActionableReason(t *testing.T) {
 	status := InspectFullAccessShell()
-	ordinary, tokenErr := ordinaryWindowsToken()
-	if tokenErr != nil {
-		if status.Available || status.ReasonCode != "token_inspection_failed" || !status.Retryable {
-			t.Fatalf("token inspection failure = %+v", status)
-		}
-		return
-	}
-	if !ordinary {
-		if status.Available || status.ReasonCode != "elevated_token" || status.Retryable {
-			t.Fatalf("elevated availability = %+v", status)
-		}
-		return
+	if status.ReasonCode == "elevated_token" {
+		t.Fatalf("elevated token must not disable managed Shell: %+v", status)
 	}
 	if !status.Available && (status.ReasonCode == "" || status.Message == "" || !status.Retryable) {
 		t.Fatalf("shell failure lacks retry guidance: %+v", status)
@@ -60,9 +50,6 @@ func TestWindowsShellPreservesQuotedCommandPaths(t *testing.T) {
 }
 
 func TestWindowsShellJobWaitsForLaunchAndStopsDescendants(t *testing.T) {
-	if ordinary, err := ordinaryWindowsToken(); err != nil || !ordinary {
-		t.Skip("managed Shell requires an ordinary Windows token")
-	}
 	workDir := t.TempDir()
 	null, err := os.OpenFile(os.DevNull, os.O_RDWR, 0)
 	if err != nil {
@@ -98,9 +85,6 @@ func TestWindowsShellJobWaitsForLaunchAndStopsDescendants(t *testing.T) {
 }
 
 func TestFullAccessShellRevocationCancelsManagedCommand(t *testing.T) {
-	if ordinary, err := ordinaryWindowsToken(); err != nil || !ordinary {
-		t.Skip("managed Shell requires an ordinary Windows token")
-	}
 	dir := t.TempDir()
 	shell, err := NewShellExec(dir)
 	if err != nil {

@@ -30,13 +30,6 @@ const (
 var fullAccessShellProbe = newFullAccessShellProbeCache(probeWindowsFullAccessShell)
 
 func probeWindowsFullAccessShell() error {
-	ordinary, err := ordinaryWindowsToken()
-	if err != nil {
-		return newFullAccessShellFailure("token_inspection_failed", "暂时无法确认完全访问状态，请稍后重试", true, err)
-	}
-	if !ordinary {
-		return newFullAccessShellFailure("elevated_token", "请以普通用户权限启动 walle", false, nil)
-	}
 	job, err := newShellJob()
 	if err != nil {
 		return newFullAccessShellFailure("job_object_failed", "完全访问暂不可用，请稍后重试", true, err)
@@ -59,7 +52,7 @@ func probeWindowsFullAccessShell() error {
 	return nil
 }
 
-// InspectFullAccessShell 检查普通用户令牌及命令进程能否在启动前加入可终止的 Job。
+// InspectFullAccessShell 检查命令进程能否在启动前加入可终止的 Job。
 // 成功结果缓存于当前进程；失败结果不缓存，允许下次查询重新探测。
 func InspectFullAccessShell() FullAccessShellStatus { return fullAccessShellProbe.inspect() }
 
@@ -90,28 +83,8 @@ func newShellCommand(ctx context.Context, command string) (*exec.Cmd, error) {
 	return cmd, nil
 }
 
-func ordinaryWindowsToken() (bool, error) {
-	var elevated, size uint32
-	err := windows.GetTokenInformation(windows.GetCurrentProcessToken(), windows.TokenElevation,
-		(*byte)(unsafe.Pointer(&elevated)), uint32(unsafe.Sizeof(elevated)), &size)
-	if err != nil {
-		return false, fmt.Errorf("读取当前进程令牌: %w", err)
-	}
-	if size != uint32(unsafe.Sizeof(elevated)) {
-		return false, errors.New("当前进程令牌信息长度异常")
-	}
-	return elevated == 0, nil
-}
-
 func runFullAccessShell(ctx context.Context, dir, command string) (string, uint32, error) {
 	if !FullAccessShellAvailable() {
-		return "", 0, errors.New("当前 Windows 进程无法安全启动可撤回的命令")
-	}
-	ordinary, err := ordinaryWindowsToken()
-	if err != nil {
-		return "", 0, fmt.Errorf("确认当前 Windows 进程权限: %w", err)
-	}
-	if !ordinary {
 		return "", 0, errors.New("当前 Windows 进程无法安全启动可撤回的命令")
 	}
 	if strings.HasPrefix(filepath.VolumeName(dir), `\\`) {

@@ -86,8 +86,8 @@ describe('full access store session authorization', () => {
   it('does not repeatedly retry a non-retryable unavailable state', async () => {
     vi.mocked(ChatService.GetFullAccessAvailability).mockResolvedValue({
       available: false,
-      reasonCode: 'elevated_token',
-      message: '请以普通用户权限启动 walle',
+      reasonCode: 'boundary_unavailable',
+      message: '完全访问暂不可用',
       retryable: false,
       checkedAt: '2026-12-23T03:00:00Z',
     })
