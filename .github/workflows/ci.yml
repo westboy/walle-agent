@@ -14,7 +14,11 @@ permissions:
 
 jobs:
   verify:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
       - name: Checkout
@@ -40,6 +44,7 @@ jobs:
           cache: true
 
       - name: Install Wails Linux dependencies
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y \
@@ -49,6 +54,7 @@ jobs:
             libwebkitgtk-6.0-dev
 
       - name: Check Go formatting
+        if: runner.os == 'Linux'
         shell: bash
         run: |
           unformatted="$(gofmt -l .)"
@@ -65,6 +71,7 @@ jobs:
         run: pnpm --dir frontend build
 
       - name: Test frontend
+        if: runner.os == 'Linux'
         run: pnpm --dir frontend test
 
       - name: Build Go packages
@@ -77,11 +84,13 @@ jobs:
         run: go test ./...
 
       - name: Package smoke test
+        if: runner.os == 'Linux'
         shell: bash
         run: |
           WALLE_SKIP_FRONTEND_BUILD=1 WALLE_TARGETS=windows/amd64 bash scripts/build.sh
 
       - name: Upload package smoke artifact
+        if: runner.os == 'Linux'
         uses: actions/upload-artifact@v4
         with:
           name: walle-windows-amd64-smoke
