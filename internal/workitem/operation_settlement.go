@@ -341,13 +341,15 @@ func settlementResolutionAt(resolutions []storage.TaskOperationResolutionFact, o
 }
 
 func localSettlementPath(path string) bool {
-	return strings.TrimSpace(path) != "" && filepath.IsLocal(filepath.FromSlash(path))
+	normalized := strings.ReplaceAll(path, "\\", "/")
+	return strings.TrimSpace(normalized) != "" && filepath.IsLocal(filepath.Clean(filepath.FromSlash(normalized)))
 }
 
 func normalizeSettlementPath(path string) string {
-	path = filepath.ToSlash(filepath.Clean(filepath.FromSlash(path)))
+	normalized := strings.ReplaceAll(path, "\\", "/")
+	normalized = filepath.ToSlash(filepath.Clean(filepath.FromSlash(normalized)))
 	if runtime.GOOS == "windows" {
-		path = strings.ToLower(path)
+		return strings.ToLower(normalized)
 	}
-	return path
+	return normalized
 }

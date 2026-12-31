@@ -75,7 +75,7 @@ func TestDeliverWorkspaceAttachmentsRejectsUnboundWorkspaceAndEscapes(t *testing
 		files: map[string]*storage.Attachment{file.ID: file},
 	}
 
-	if err := deliverWorkspaceAttachments(t.Context(), "", turn); err == nil || strings.Contains(err.Error(), filepath.VolumeName("F:")) {
+	if err := deliverWorkspaceAttachments(t.Context(), "", turn); err == nil || strings.Contains(err.Error(), "F:") {
 		t.Fatalf("expected sanitized unbound workspace error, got %v", err)
 	}
 	nonDir := filepath.Join(t.TempDir(), "missing-dir")

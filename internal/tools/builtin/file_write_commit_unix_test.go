@@ -46,9 +46,6 @@ func TestCommitExistingFileStageFailureKeepsTarget(t *testing.T) {
 }
 
 func TestCommitExistingFileRenameFailureKeepsTarget(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root can bypass directory write permissions")
-	}
 	root, err := os.OpenRoot(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -58,13 +55,28 @@ func TestCommitExistingFileRenameFailureKeepsTarget(t *testing.T) {
 		t.Fatal(err)
 	}
 	outcome, err := commitExistingFile(t.Context(), root, "target.txt", "new", "", func() {
-		if err := os.Chmod(root.Name(), 0o500); err != nil {
+		// 用同名空目录替换暂存文件：目录不能覆盖普通文件，失败后须由提交逻辑清理。
+		entries, err := os.ReadDir(root.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		staging := ""
+		for _, entry := range entries {
+			if strings.HasPrefix(entry.Name(), ".walle-write-") && strings.HasSuffix(entry.Name(), ".tmp") {
+				staging = entry.Name()
+				break
+			}
+		}
+		if staging == "" {
+			t.Fatal("staging file not found")
+		}
+		if err := root.Remove(staging); err != nil {
+			t.Fatal(err)
+		}
+		if err := root.Mkdir(staging, 0o700); err != nil {
 			t.Fatal(err)
 		}
 	})
-	if err := os.Chmod(root.Name(), 0o700); err != nil {
-		t.Fatal(err)
-	}
 	if err == nil || outcome != fileCommitNotCommitted {
 		t.Fatalf("commit = %v, %v", outcome, err)
 	}
@@ -111,6 +123,7 @@ func TestFileWriteStageFailureReleasesPendingForCorrectedRetry(t *testing.T) {
 		t.Skip("root can bypass directory write permissions")
 	}
 	ws := t.TempDir()
+	t.Cleanup(func() { _ = os.Chmod(ws, 0o700) })
 	if err := os.WriteFile(filepath.Join(ws, "target.txt"), []byte("old"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -132,7 +145,7 @@ func TestFileWriteStageFailureReleasesPendingForCorrectedRetry(t *testing.T) {
 		t.Fatal(err)
 	}
 	out, err := guard.InvokableRun(ctx, `{"path":"target.txt","content":"new"}`)
-	if err != nil || !strings.Contains(out, "工具调用失败") {
+	if err != nil || !strings.Contains(out, "工具调用未执行") {
 		t.Fatalf("stage failure = %q, %v", out, err)
 	}
 	if journal.result.Status != storage.TaskOperationFailed || !journal.result.NotStarted {

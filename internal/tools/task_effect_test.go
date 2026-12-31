@@ -433,10 +433,12 @@ func TestDocumentRenderConflictTargetPaths(t *testing.T) {
 		name, tool, args string
 		want             []string
 	}{
-		{name: "pdf fallback", tool: "document_render", args: `{"path":"Out/Report.PDF","format":"pdf","fallbackFormat":"docx"}`, want: []string{"out/report.pdf", "out/report.docx"}},
+		{name: "pdf fallback", tool: "document_render", args: `{"path":"Out/Report.PDF","format":"pdf","fallbackFormat":"docx"}`, want: []string{"Out/Report.PDF", "Out/Report.docx"}},
 		{name: "pdf without fallback", tool: "document_render", args: `{"path":"out/report.pdf","format":"pdf"}`, want: []string{"out/report.pdf"}},
 		{name: "fallback only applies to pdf", tool: "document_render", args: `{"path":"out/report.docx","format":"docx","fallbackFormat":"docx"}`, want: []string{"out/report.docx"}},
 		{name: "escaping path", tool: "document_render", args: `{"path":"../report.pdf","format":"pdf","fallbackFormat":"docx"}`},
+		{name: "backslash escaping path", tool: "document_render", args: `{"path":"..\\report.pdf","format":"pdf","fallbackFormat":"docx"}`},
+		{name: "backslash local path", tool: "document_render", args: `{"path":"Out\\Report.PDF","format":"pdf","fallbackFormat":"docx"}`, want: []string{"Out/Report.PDF", "Out/Report.docx"}},
 		{name: "absolute path", tool: "document_render", args: fmt.Sprintf(`{"path":%q,"format":"pdf","fallbackFormat":"docx"}`, absolute)},
 		{name: "other tool", tool: "file_write", args: `{"path":"out/report.pdf"}`},
 	} {

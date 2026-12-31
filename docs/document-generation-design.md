@@ -536,7 +536,7 @@ WorkbookIR JSON 示例：
 
 工程契约 §10.1 要求“文件和命令必须经过工作区范围校验”“禁止绕过审批链”。因此：
 
-1. **禁止 `docgen` 自行发起网络请求**：IR 中 `image.path` 和 `csvPath` 只接受工作区相对路径（`filepath.IsLocal` 且非绝对路径）。若模型传了 `https://...` 图片 URL，`ValidateInput` 直接拒绝并提示：“不支持直接嵌入网络图片 URL；请先将图片下载保存到工作区（如通过用户确认的方式获取文件），再使用相对路径引用”。这样任何外部资源获取都显式经过已有的 `web_fetch` 工具审批与审计链，文档渲染器绝不成为隐蔽的下载器。
+1. **禁止 `docgen` 自行发起网络请求**：IR 中 `image.path` 和 `csvPath` 只接受工作区相对路径（`filepath.IsLocal` 且非绝对路径）。若模型传了 `https://...` 图片 URL，`ValidateInput` 直接拒绝并提示：“不支持直接嵌入网络图片 URL；请先将图片下载保存到工作区（如通过用户确认的方式获取文件），再使用相对路径引用”。这样任何外部资源获取都显式经过已有的 `web_fetch` 工具审批与审计链，文档渲染器绝不成为隐蔽的下载器。**跨平台实现约束**：不能仅靠 `filepath.IsLocal` 拦截 URL——Windows 下 `filepath.IsLocal` 会因盘符/保留字符拒绝 `:`，而 Linux 下 `:` 是合法文件名字符，`filepath.IsLocal("https://...")` 返回 `true`，导致 URL 拦截退化为平台偶然行为。`validateRelativeAssetPath` 必须显式拒绝 `:`（或 URL scheme 前缀，如 `^[A-Za-z][A-Za-z0-9+.-]*:`），且拒绝盘符（不仅限单字母盘符正则）与 `..` 逃逸；对应单测断言在 Windows/macOS/Linux 上必须一致通过。
 2. **宿主绝对路径与附加只读根**：
    - 普通模式：`image.path` / `csvPath` / 用户模板 `template` 只接受工作区相对路径；若是绝对路径，`ValidateInput` 拒绝并提示改用相对工作区路径（不给 `document_render` 引入宿主路径读取面，哪怕聊天模式下 `file_read` 支持附加根路径——文档素材统一从主工作区相对路径取，最干净、也保证可重现）。后续如确有附加根素材需求，再单独评审 `rootId` 参数。
    - 读取时一律通过 `tools.OpenFileToolPath` 拿到 `*os.Root` 与 `Relative` 后用 `root.Open` 打开，并做 `lstat` 逐级符号链接拒绝（复用 `file_service_asset.go:145` `lstatRegularFileAsset` 的逐级拒绝模式）与 `os.SameFile` 句柄身份复核，防 Junction/符号链接穿透。

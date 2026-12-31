@@ -263,6 +263,7 @@ func sameRebaseTarget(rejected, replacement storage.TaskOperation) bool {
 **改动要点与影响**：
 
 - 仅删除 `rejected.WorkItemID != replacement.WorkItemID || (rejected.WorkItemID == "" && !replacementNoOp)` 这一行条件，其余（`Status`、`NotStarted`、`ConflictVersion != "" && != "unverified"`、`EvidenceStale`、`KeyVersion == 2 || NoOp`、`Scope` 非空且相等、路径本地性、`firstQualifiedRebaseSuccess` 的 `ResultRevision > after` 与 `resolution.TaskRevision == ResultRevision` 与 `validSettlementAttempt`）**全部保留**。
+- `normalizeSettlementPath` 平台契约：`filepath.ToSlash(filepath.Clean(filepath.FromSlash(path)))` 后仅 `runtime.GOOS == "windows"` 转小写；macOS/Linux 保留大小写，因为文件系统大小写敏感，`A.txt` 与 `a.txt` 可能是不同文件，全平台 `ToLower` 会造成跨文件误结算。测试断言须按平台区分：点段规范化（如 `a.txt` 与 `./a.txt`）在所有平台返回同一目标；仅大小写不同（如 `a.txt` 与 `./A.txt`）只在 Windows 返回同一目标，在 macOS/Linux 返回 false。同理，`effectTargetPath` 做分隔符归一化时也须先显式替换 `\` 为 `/`，不能依赖在 Linux 为空操作的 `filepath.ToSlash`。
 - `settleAutomaticSupersessions`（`task_completion_repo.go:461-525`）无需改动：它的候选预检 SQL 本来就不筛 `work_item_id`（只筛 `tool_name IN ('file_write','shell_exec') AND status='failed' AND accepted_failure=0 AND superseded=0`），现在能把无工作项或跨工作项变动的同路径冲突行一并纳入配对。
 - 原因码沿用既有 `same_path_rebase` 与 `content_already_present`（`:498-502`），**不新增原因码**。
 - `Settled` / `hasWriteConflict` 判定（`operation_review.go:26, 40-56`）本身跳过 `Superseded` 行：冲突行被 `superseded=1` 后自动不再触发 `Blocker` 与 `review_operations`，无需改 `operation_review.go`。

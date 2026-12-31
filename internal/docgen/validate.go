@@ -646,7 +646,7 @@ func validLinkScheme(value string) bool {
 }
 
 func validateRelativeAssetPath(value string) error {
-	if strings.TrimSpace(value) == "" || strings.Contains(value, `\`) || strings.ContainsRune(value, 0) || path.IsAbs(value) || filepath.IsAbs(value) || windowsVolumePattern.MatchString(value) {
+	if strings.TrimSpace(value) == "" || strings.Contains(value, `\`) || strings.ContainsRune(value, ':') || strings.ContainsRune(value, 0) || path.IsAbs(value) || filepath.IsAbs(value) || windowsVolumePattern.MatchString(value) {
 		return errors.New("invalid relative asset path")
 	}
 	if !filepath.IsLocal(filepath.FromSlash(value)) {

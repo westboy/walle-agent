@@ -629,7 +629,7 @@ func documentRenderConflictTargetPaths(toolName, args string) []string {
 	if json.Unmarshal([]byte(args), &in) != nil || in.Path == "" {
 		return nil
 	}
-	path := filepath.Clean(filepath.FromSlash(in.Path))
+	path := filepath.Clean(filepath.FromSlash(strings.ReplaceAll(in.Path, "\\", "/")))
 	if !filepath.IsLocal(path) || filepath.IsAbs(path) || path == "." {
 		return nil
 	}
@@ -647,12 +647,15 @@ func normalizeEffectLineEndings(text string) string {
 	return strings.ReplaceAll(text, "\r\n", "\n")
 }
 
-func effectTargetPath(path string) string {
-	path = filepath.ToSlash(path)
-	if runtime.GOOS == "windows" {
-		return strings.ToLower(path)
+func effectTargetPath(value string) string {
+	normalized := strings.ReplaceAll(value, "\\", "/")
+	if normalized != "" {
+		normalized = filepath.ToSlash(filepath.Clean(filepath.FromSlash(normalized)))
 	}
-	return path
+	if runtime.GOOS == "windows" {
+		return strings.ToLower(normalized)
+	}
+	return normalized
 }
 
 func recordedValidationScope(verification *RunVerification, entry Entry, args string) string {

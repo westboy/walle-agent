@@ -43,6 +43,28 @@ func TestValidateDocumentIRIssues(t *testing.T) {
 	}
 }
 
+func TestValidateRelativeAssetPathCrossPlatform(t *testing.T) {
+	for _, value := range []string{
+		"https://example.com/a.png",
+		"http://example.com/a.png",
+		"data:image/png;base64,AAAA",
+		`C:\a.png`,
+		"dir:name/a.png",
+		`images\a.png`,
+		"../a.png",
+		"/tmp/a.png",
+	} {
+		if err := validateRelativeAssetPath(value); err == nil {
+			t.Errorf("validateRelativeAssetPath(%q) expected error, got nil", value)
+		}
+	}
+	for _, value := range []string{"a.png", "images/a.png", "./images/a.png"} {
+		if err := validateRelativeAssetPath(value); err != nil {
+			t.Errorf("validateRelativeAssetPath(%q) = %v, want valid", value, err)
+		}
+	}
+}
+
 func TestValidateFormatRules(t *testing.T) {
 	engine := NewEngine(Config{PDFBackends: []PDFBackend{}})
 	validDocument := json.RawMessage(`{"schemaVersion":1,"blocks":[]}`)

@@ -1,6 +1,7 @@
 package workitem
 
 import (
+	"runtime"
 	"strings"
 	"testing"
 
@@ -46,7 +47,8 @@ func TestSameRebaseTargetRejectsCrossPathCrossScopeAndOverwrite(t *testing.T) {
 		mutate func(rejected, replacement *storage.TaskOperation)
 		want   bool
 	}{
-		{name: "同路径不同大小写与点段规范化", mutate: func(_, rep *storage.TaskOperation) { rep.TargetPath = "./A.txt" }, want: true},
+		{name: "同路径点段与反斜杠规范化", mutate: func(_, rep *storage.TaskOperation) { rep.TargetPath = `.\sub\..\a.txt` }, want: true},
+		{name: "同路径不同大小写", mutate: func(_, rep *storage.TaskOperation) { rep.TargetPath = "./A.txt" }, want: runtime.GOOS == "windows"},
 		{name: "跨路径", mutate: func(_, rep *storage.TaskOperation) { rep.TargetPath = "b.txt" }},
 		{name: "跨scope", mutate: func(_, rep *storage.TaskOperation) { rep.Scope = "/other-repo" }},
 		{name: "空scope", mutate: func(_, rep *storage.TaskOperation) { rep.Scope = "" }},
@@ -58,6 +60,7 @@ func TestSameRebaseTargetRejectsCrossPathCrossScopeAndOverwrite(t *testing.T) {
 		{name: "unverified冲突不自动结算", mutate: func(rej, _ *storage.TaskOperation) { rej.ConflictVersion = "unverified" }},
 		{name: "非冲突行走普通替代规则", mutate: func(rej, _ *storage.TaskOperation) { rej.ConflictVersion = "" }},
 		{name: "越界目标路径", mutate: func(_, rep *storage.TaskOperation) { rep.TargetPath = "../a.txt" }},
+		{name: "越界反斜杠目标路径", mutate: func(_, rep *storage.TaskOperation) { rep.TargetPath = `..\a.txt` }},
 		{name: "工具名不一致", mutate: func(_, rep *storage.TaskOperation) { rep.ToolName = "shell_exec" }},
 	}
 	for _, tc := range cases {
