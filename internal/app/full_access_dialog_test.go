@@ -3,57 +3,67 @@ package app
 import (
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"walle-agent/internal/services"
 	"walle-agent/internal/storage"
 )
 
-func TestFullAccessConfirmationDetailsStateScopeAndRisk(t *testing.T) {
-	details := fullAccessConfirmationDetails(services.FullAccessPreviewDTO{
-		ConversationTitle: "整理项目",
-		Workspace:         `C:\work\project`,
-		ModelRef:          "provider::model",
-		Endpoint:          "https://example.test/v1",
-		PresetID:          "default",
-		Tools:             []string{"file_read", "shell_exec", "web_fetch"},
-		Attachments:       []storage.AttachmentInfo{{ID: "a", Name: "需求.md", MediaType: "text/markdown", Size: 128}},
-	}, "请整理测试结果")
-	for _, expected := range []string{
-		"仅授权这条消息，最长 30 分钟",
-		"访问项目外文件、运行命令并联网",
-		"工具可能把文件内容发送到当前模型或命令连接的服务",
-		"项目  未分组",
-		"对话  整理项目",
-		`初始目录  C:\work\project`,
-		"模型  provider::model",
-		"端点  https://example.test/v1",
-		"工具  file_read、shell_exec、web_fetch",
-		"附件  需求.md",
-		"消息摘要  请整理测试结果",
+func TestFullAccessConfirmationKeepsOneShortWarning(t *testing.T) {
+	preview := services.FullAccessPreviewDTO{
+		SessionReuse: true,
+		Tools:        []string{"file_read", "file_write", "shell_exec", "web_fetch"},
+	}
+	details := fullAccessConfirmationDetails(preview)
+	for _, want := range []string{"当前会话", "读写本机文件", "运行命令", "联网", "文件内容可能发给模型或其他服务"} {
+		if !strings.Contains(details, want) {
+			t.Fatalf("confirmation missing %q: %s", want, details)
+		}
+	}
+	if strings.ContainsAny(details, "\r\n") || strings.Count(details, "。") != 1 || utf8.RuneCountInString(details) > 50 {
+		t.Fatalf("expected one short warning, got %q", details)
+	}
+	if fullAccessConfirmationTitle != "允许完全访问？" || strings.Contains(details, "30 分钟") {
+		t.Fatalf("unexpected session prompt: %s %s", fullAccessConfirmationTitle, details)
+	}
+
+	preview.ProjectName = "示例项目"
+	preview.ConversationTitle = "对话\n标题"
+	preview.TaskTitle = "继续任务"
+	preview.Workspace = `C:\work\example`
+	preview.ModelRef = "provider::model"
+	preview.Endpoint = "https://example.test/v1"
+	preview.PresetID = "standard"
+	preview.Attachments = []storage.AttachmentInfo{{Name: "需求.md"}}
+	preview.Tools = append(preview.Tools, strings.Repeat("extra_tool", 100))
+	if got := fullAccessConfirmationDetails(preview); got != details {
+		t.Fatal("request metadata or tool names changed the short warning")
+	}
+}
+
+func TestFullAccessConfirmationReflectsAvailableActions(t *testing.T) {
+	for _, tc := range []struct {
+		tools []string
+		want  string
+	}{
+		{[]string{"file_read", "web_fetch"}, "读取本机文件并联网"},
+		{[]string{"file_write"}, "写入本机文件"},
+		{[]string{"grep", "file_write"}, "读写本机文件"},
+		{[]string{"web_fetch"}, "联网"},
+		{[]string{"dir_list"}, "查看本机目录"},
+		{[]string{"shell_exec"}, "读写本机文件、运行命令并联网"},
+		{[]string{"load_skill"}, "使用已启用的工具"},
 	} {
-		if !strings.Contains(details, expected) {
-			t.Fatalf("confirmation details missing %q:\n%s", expected, details)
+		details := fullAccessConfirmationDetails(services.FullAccessPreviewDTO{SessionReuse: true, Tools: tc.tools})
+		if !strings.Contains(details, "可直接"+tc.want+"，") {
+			t.Errorf("tools %v: unexpected scope in %q", tc.tools, details)
 		}
-	}
-	if strings.Contains(details, "选择「确定」") {
-		t.Fatalf("confirmation must not name a fallback button: %s", details)
 	}
 }
 
-func TestConfirmationLineRemovesControlCharacters(t *testing.T) {
-	if got := confirmationLine("  title\nnext\tvalue  "); got != "title next value" {
-		t.Fatalf("confirmationLine = %q", got)
-	}
-}
-
-func TestFullAccessConfirmationDetailsDescribeSessionReuse(t *testing.T) {
-	details := fullAccessConfirmationDetails(services.FullAccessPreviewDTO{SessionReuse: true, ConversationTitle: "会话", Workspace: `C:\work`}, "继续")
-	for _, expected := range []string{"授权当前会话的普通消息和手动继续", "无固定时限", "停止生成或切换会话不会撤回权限", "可随时撤回"} {
-		if !strings.Contains(details, expected) {
-			t.Fatalf("session confirmation missing %q:\n%s", expected, details)
-		}
-	}
-	if strings.Contains(details, "最长 30 分钟") {
-		t.Fatalf("session confirmation retained legacy deadline: %s", details)
+func TestFullAccessConfirmationKeepsSingleMessageLimit(t *testing.T) {
+	details := fullAccessConfirmationDetails(services.FullAccessPreviewDTO{Tools: []string{"file_read"}})
+	if !strings.Contains(details, "仅限这条消息（最长 30 分钟）") || strings.Contains(details, "当前会话") {
+		t.Fatalf("unexpected single-message scope: %s", details)
 	}
 }
