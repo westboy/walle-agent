@@ -76,8 +76,8 @@ func Open() (*DB, error) {
 		_ = lock.Release()
 		return nil, fmt.Errorf("migrate: %w", err)
 	}
-	// 草稿归属本次桌面进程。持有数据目录独占锁后，上一进程的未提交副本已不再使用。
-	if _, err := sqlDB.Exec(`DELETE FROM chat_attachments WHERE message_id IS NULL`); err != nil {
+	// 无消息归属也不属于未派发队列的草稿不跨进程保留；队列附件必须先持久恢复（§5.12）。
+	if _, err := sqlDB.Exec(`DELETE FROM chat_attachments WHERE message_id IS NULL AND queue_item_id IS NULL`); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("清理附件草稿: %w", err)
 	}

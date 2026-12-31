@@ -107,6 +107,19 @@ export {
   type BrowserSurfaceRectDTO,
   type DocumentDetailDTO,
   type ImportJobDTO,
+  type ChatInputSubmitInput,
+  type ChatInputSubmitResultDTO,
+  type ChatQueueDTO,
+  type ChatQueueItemDTO,
+  type ChatQueueAttachmentDTO,
+  type ChatQueueItemDetailDTO,
+  type ChatQueueMutationResultDTO,
+  type UpdateChatQueueItemInput,
+  type MoveChatQueueItemInput,
+  type DeleteChatQueueItemInput,
+  type ClearChatQueueInput,
+  type SetChatQueuePausedInput,
+  type StopChatQueueCurrentInput,
 } from '../../bindings/walle-agent/internal/services/index.js'
 
 export type RunFileChangedPayload = {

@@ -668,6 +668,10 @@ func (s *ChatService) startConfirmedSessionLocked(ctx context.Context, pending *
 
 // SendWithFullAccessSession 显式复用当前进程内的会话授权；普通发送接口不会按会话 ID 自动提权。
 func (s *ChatService) SendWithFullAccessSession(input FullAccessSessionInput) (*SendResult, error) {
+	return s.sendWithFullAccessSessionInternal(input, nil, nil)
+}
+
+func (s *ChatService) sendWithFullAccessSessionInternal(input FullAccessSessionInput, reservation *agent.ForegroundReservation, queueClaim *storage.ChatQueueRunClaim) (*SendResult, error) {
 	if s.fullAccess == nil || !s.FullAccessAvailable() || s.desktopRunner == nil {
 		return nil, errFullAccessUnavailable
 	}
@@ -683,7 +687,7 @@ func (s *ChatService) SendWithFullAccessSession(input FullAccessSessionInput) (*
 	if err := s.requireNoActivePlan(op.Context, input.ConversationID); err != nil {
 		return nil, err
 	}
-	if s.engine.IsBusy(input.ConversationID) {
+	if reservation == nil && s.engine.IsBusy(input.ConversationID) {
 		return nil, errors.New("当前对话已有运行中的任务")
 	}
 	var continuation *agent.RunTaskContinuation
@@ -779,7 +783,7 @@ func (s *ChatService) SendWithFullAccessSession(input FullAccessSessionInput) (*
 		return &result, nil
 	}
 	state.mu.Unlock()
-	_, _, result, err := s.startFullAccessSessionRun(input.Content, attachmentIDs, scope, auth, finalizeAttachments, validate, continuation, sessionID)
+	_, _, result, err := s.startFullAccessSessionRunWithControl(input.Content, attachmentIDs, scope, auth, finalizeAttachments, validate, continuation, sessionID, reservation, queueClaim)
 	if err != nil {
 		return nil, err
 	}
@@ -806,6 +810,14 @@ func (s *ChatService) startFullAccessSessionRun(content string, attachmentIDs []
 	finalizeAttachments func([]storage.RunAttachmentRefInput) (string, error),
 	validate func(context.Context) error, continuation *agent.RunTaskContinuation, sessionID string,
 ) (*storage.Message, *storage.Message, *SendResult, error) {
+	return s.startFullAccessSessionRunWithControl(content, attachmentIDs, scope, auth, finalizeAttachments, validate, continuation, sessionID, nil, nil)
+}
+
+func (s *ChatService) startFullAccessSessionRunWithControl(content string, attachmentIDs []string, scope *agent.FullAccessScope, auth storage.FullAccessAuthorization,
+	finalizeAttachments func([]storage.RunAttachmentRefInput) (string, error),
+	validate func(context.Context) error, continuation *agent.RunTaskContinuation, sessionID string,
+	reservation *agent.ForegroundReservation, queueClaim *storage.ChatQueueRunClaim,
+) (*storage.Message, *storage.Message, *SendResult, error) {
 	state := s.fullAccess
 	runCtx, cancelCause := context.WithCancelCause(context.Background())
 	cancel := func(cause error) { cancelCause(cause) }
@@ -820,7 +832,14 @@ func (s *ChatService) startFullAccessSessionRun(content string, attachmentIDs []
 			_ = s.revokeFullAccessSession(scope.ConversationID, sessionID, "scope_changed")
 		}()
 	}
-	user, assistant, done, grant, err := s.desktopRunner.RunFullAccess(operation.Context, content, attachmentIDs, scope, auth, finalizeAttachments, validate, onScopeChanged, continuation)
+	var user, assistant *storage.Message
+	var done <-chan agent.RunResult
+	var grant *tools.FullAccessGrant
+	if reservation != nil {
+		user, assistant, done, grant, err = s.desktopRunner.RunFullAccessReserved(operation.Context, reservation, queueClaim, content, attachmentIDs, scope, auth, finalizeAttachments, validate, onScopeChanged, continuation)
+	} else {
+		user, assistant, done, grant, err = s.desktopRunner.RunFullAccess(operation.Context, content, attachmentIDs, scope, auth, finalizeAttachments, validate, onScopeChanged, continuation)
+	}
 	if err != nil {
 		cancel(nil)
 		operation.Done()
@@ -839,6 +858,17 @@ func (s *ChatService) startFullAccessSessionRun(content string, attachmentIDs []
 	state.publish(run, "active", "pending")
 	go state.watch(run, operation, done)
 	return user, assistant, result, nil
+}
+
+func (s *ChatService) hasActiveFullAccessSession(conversationID, sessionID string) bool {
+	if s.fullAccess == nil || conversationID == "" || sessionID == "" {
+		return false
+	}
+	state := s.fullAccess
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	session := state.sessions[sessionID]
+	return state.sessionReuse && session != nil && session.conversationID == conversationID && state.sessionsByConversation[conversationID] == sessionID
 }
 
 func (s *ChatService) validateFullAccessSessionContext(ctx context.Context, sessionID, scopeDigest string, revision int64) error {

@@ -38,6 +38,7 @@ const (
 	EventConversationObservabilityChanged EventType = "conversation_observability_changed" // 会话计量已落库，按会话和修订重新查询。
 	EventContextCompressionStatus         EventType = "context_compression_status"         // 历史摘要开始，仅用于前端临时状态提示。
 	EventRunFileChanged                   EventType = "run_file_changed"                   // 文件已真实写入，仅通知界面刷新文件变更卡片。
+	EventChatQueueChanged                 EventType = "chat_queue_changed"                 // 对话输入队列已提交变更，按会话和修订回查快照。
 )
 
 // StreamEvent 是后端推送前端的唯一流式事件协议。
@@ -153,6 +154,15 @@ type (
 		Reason         string `json:"reason,omitempty"`
 		Outcome        string `json:"outcome"`
 		ReceiptError   bool   `json:"receiptError,omitempty"`
+	}
+	// ChatQueueChangedPayload 标识已提交的队列修订；事件不携带正文或授权材料，不是业务事实来源。
+	ChatQueueChangedPayload struct {
+		Revision        int64  `json:"revision"`
+		ItemID          string `json:"itemId,omitempty"`
+		State           string `json:"state,omitempty"`
+		ReasonCode      string `json:"reasonCode,omitempty"`
+		ActiveRunID     string `json:"activeRunId,omitempty"`
+		ActiveMessageID string `json:"activeMessageId,omitempty"`
 	}
 	// FullAccessSessionChangedPayload 标识会话授权修订；事件不直接授予权限。
 	FullAccessSessionChangedPayload struct {

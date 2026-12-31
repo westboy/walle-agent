@@ -112,20 +112,20 @@ func (r *MessageRepo) StageAttachment(ctx context.Context, conversationID string
 	return info, nil
 }
 
-// DiscardAttachment 只能移除当前会话的未发送附件，迟到的移除不会破坏历史。
+// DiscardAttachment 只能移除当前会话未发送且未被队列持有的草稿附件（§5.12）。
 func (r *MessageRepo) DiscardAttachment(ctx context.Context, conversationID, id string) error {
 	r.attachmentWriteMu.Lock()
 	defer r.attachmentWriteMu.Unlock()
 	var provider, root, key string
 	err := r.db.QueryRowContext(ctx, `SELECT storage_provider,storage_root,storage_key FROM chat_attachments
-		WHERE id=? AND conversation_id=? AND message_id IS NULL`, id, conversationID).Scan(&provider, &root, &key)
+		WHERE id=? AND conversation_id=? AND message_id IS NULL AND queue_item_id IS NULL`, id, conversationID).Scan(&provider, &root, &key)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	result, err := r.db.ExecContext(ctx, `DELETE FROM chat_attachments WHERE id=? AND conversation_id=? AND message_id IS NULL`, id, conversationID)
+	result, err := r.db.ExecContext(ctx, `DELETE FROM chat_attachments WHERE id=? AND conversation_id=? AND message_id IS NULL AND queue_item_id IS NULL`, id, conversationID)
 	if err != nil {
 		return err
 	}
@@ -403,7 +403,11 @@ func (r *MessageRepo) deleteObjectIfUnreferenced(ctx context.Context, store Atta
 	return store.Delete(ctx, provider, root, key)
 }
 
-func claimAttachments(ctx context.Context, tx *sql.Tx, msg *Message, runID string, ids []string, refs []RunAttachmentRefInput, endpointHash string) error {
+func claimAttachments(ctx context.Context, tx *sql.Tx, msg *Message, runID string, ids []string, refs []RunAttachmentRefInput, endpointHash string, queueItemIDs ...string) error {
+	queueItemID := ""
+	if len(queueItemIDs) > 0 {
+		queueItemID = queueItemIDs[0]
+	}
 	if len(ids) == 0 && len(refs) == 0 {
 		return nil
 	}
@@ -433,13 +437,16 @@ func claimAttachments(ctx context.Context, tx *sql.Tx, msg *Message, runID strin
 		if len(refs) > 0 && !hasRef {
 			return errors.New("附件 ID 与引用清单不一致")
 		}
-		var messageID, originalEndpoint string
-		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(message_id,''),COALESCE(endpoint_hash,'')
-			FROM chat_attachments WHERE id=? AND conversation_id=?`, id, msg.ConversationID).Scan(&messageID, &originalEndpoint); err != nil {
+		var messageID, originalEndpoint, ownerQueueID string
+		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(message_id,''),COALESCE(endpoint_hash,''),COALESCE(queue_item_id,'')
+			FROM chat_attachments WHERE id=? AND conversation_id=?`, id, msg.ConversationID).Scan(&messageID, &originalEndpoint, &ownerQueueID); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				return ErrNotFound
 			}
 			return err
+		}
+		if ownerQueueID != queueItemID {
+			return ErrNotFound
 		}
 		source := ref.Source
 		if source == "" {
@@ -455,8 +462,9 @@ func claimAttachments(ctx context.Context, tx *sql.Tx, msg *Message, runID strin
 				return ErrNotFound
 			}
 			result, err := tx.ExecContext(ctx, `UPDATE chat_attachments
-				SET message_id=?,ordinal=?,endpoint_hash=? WHERE id=? AND conversation_id=? AND message_id IS NULL`,
-				msg.ID, pos, endpointHash, id, msg.ConversationID)
+				SET message_id=?,ordinal=?,endpoint_hash=?,queue_item_id=NULL WHERE id=? AND conversation_id=? AND message_id IS NULL
+				AND (queue_item_id IS NULL OR queue_item_id=?)`,
+				msg.ID, pos, endpointHash, id, msg.ConversationID, queueItemID)
 			if err != nil {
 				return err
 			}

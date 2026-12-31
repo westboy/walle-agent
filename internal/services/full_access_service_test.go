@@ -32,6 +32,7 @@ import (
 )
 
 type fullAccessFixture struct {
+	db        *storage.DB
 	chat      *ChatService
 	projects  *ProjectService
 	runs      *storage.RunRepo
@@ -121,7 +122,7 @@ func newFullAccessFixture(t *testing.T, server http.HandlerFunc) *fullAccessFixt
 			t.Error(err)
 		}
 	})
-	return &fullAccessFixture{chat: chat, projects: projects, runs: runRepo, messages: msgRepo, provider: p, providers: providers, workItems: workItems,
+	return &fullAccessFixture{db: db, chat: chat, projects: projects, runs: runRepo, messages: msgRepo, provider: p, providers: providers, workItems: workItems,
 		result:    NewRunResultService(runRepo, storage.NewRunResultRepo(db), storage.NewArtifactRepo(db), msgRepo, storage.NewTrajectoryRepo(db), planRepo, workItems, taskRepo),
 		input:     FullAccessInput{ConversationID: conv.ID, Content: "请整理测试结果", ModelRef: conv.ModelID, PresetID: conv.PresetID},
 		workspace: root, projectID: project.ID, bus: bus}

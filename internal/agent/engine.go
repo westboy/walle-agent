@@ -160,8 +160,12 @@ type Engine struct {
 	retryJitter          func(time.Duration) time.Duration
 	modelRetryDelay      func(int, time.Duration) (time.Duration, bool)
 
-	mu     sync.Mutex
-	active map[string]string // conversationID → runID（同会话同时只允许一个活跃 Run）
+	mu                 sync.Mutex
+	active             map[string]string // conversationID → runID（同会话同时只允许一个活跃 Run）
+	activeTokens       map[string]string
+	activeReservations map[string]*ForegroundReservation
+	foregroundSubs     map[int]chan ForegroundChange
+	nextForegroundSub  int
 
 	cancels          sync.Map // runID → context.CancelFunc
 	taskPreparations sync.Map // taskRequestKey → preparation completion channel
@@ -269,6 +273,9 @@ func NewEngine(d EngineDeps) *Engine {
 		retryJitter:          addRetryJitter,
 		modelRetryDelay:      modelRetryDelay,
 		active:               make(map[string]string),
+		activeTokens:         make(map[string]string),
+		activeReservations:   make(map[string]*ForegroundReservation),
+		foregroundSubs:       make(map[int]chan ForegroundChange),
 	}
 }
 
@@ -406,6 +413,8 @@ type RunOptions struct {
 	workspaceIdentity     string
 	previousTaskRunID     string
 	conversationTaskID    string
+	foregroundReservation *ForegroundReservation
+	chatQueueClaim        *storage.ChatQueueRunClaim
 	taskAutoContinue      bool // 包内测试入口；控制 Task 模式失败后是否自动续跑。
 	progressVersion       int
 	stableInstructionOnly bool // 授权摘要只绑定稳定指令，跳过运行环境与项目上下文扫描。
@@ -476,35 +485,56 @@ func (e *Engine) run(ctx context.Context, conversationID, content, modelRef, pre
 			e.logPrepareFailure(runErr, "")
 		}
 	}()
+
+	// 手动续作沿用“先串行化请求准备并查幂等、再占前台”的既有语义；队列项由租约唯一认领，不走提前回放。
+	if options.TaskContinuation != nil {
+		if background || options.PlanMode || (options.Source != "" && options.Source != storage.RunSourceChat) || e.workTasks == nil || e.runRepo == nil {
+			return nil, nil, nil, fmt.Errorf("当前执行入口不能领取对话任务")
+		}
+		releasePreparation, prepErr := e.lockTaskPreparation(ctx, conversationID, options.TaskContinuation)
+		if prepErr != nil {
+			return nil, nil, nil, prepErr
+		}
+		defer releasePreparation()
+		if options.chatQueueClaim == nil {
+			existing, findErr := e.runRepo.FindTaskContinuation(ctx, conversationID, options.TaskContinuation.storageInput(), content)
+			if findErr == nil {
+				return existing.UserMessage, existing.AssistantMessage, nil, nil
+			}
+			if !errors.Is(findErr, storage.ErrNotFound) {
+				return nil, nil, nil, findErr
+			}
+		}
+	}
+
+	var reservation *ForegroundReservation
+	release := func() {}
+	started := false
+	if !background {
+		reserved, err := e.adoptOrReserveForeground(ctx, conversationID, options.foregroundReservation)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		reservation = reserved
+		ctx = reservation.Context()
+		release = func() { e.ReleaseForeground(reservation) }
+		defer func() {
+			if !started {
+				release()
+			}
+		}()
+	}
+
 	op, err := e.beginRunOperation(ctx)
 	if err != nil {
 		return nil, nil, nil, err
 	}
 	ctx = op.Context
-	started := false
 	defer func() {
 		if !started {
 			op.Done()
 		}
 	}()
-	if options.TaskContinuation != nil {
-		if background || options.PlanMode || (options.Source != "" && options.Source != storage.RunSourceChat) || e.workTasks == nil || e.runRepo == nil {
-			return nil, nil, nil, fmt.Errorf("当前执行入口不能领取对话任务")
-		}
-		releasePreparation, err := e.lockTaskPreparation(ctx, conversationID, options.TaskContinuation)
-		if err != nil {
-			return nil, nil, nil, err
-		}
-		defer releasePreparation()
-		existing, err := e.runRepo.FindTaskContinuation(ctx, conversationID, options.TaskContinuation.storageInput(), content)
-		if err == nil {
-			return existing.UserMessage, existing.AssistantMessage, nil, nil
-		}
-		if !errors.Is(err, storage.ErrNotFound) {
-			return nil, nil, nil, err
-		}
-	}
-
 	providerID, modelID, err := ParseModelRef(modelRef)
 	if err != nil {
 		return nil, nil, nil, err
@@ -516,6 +546,9 @@ func (e *Engine) run(ctx context.Context, conversationID, content, modelRef, pre
 		}
 	}
 	runID := newRunID()
+	if reservation != nil {
+		runID = reservation.RunID
+	}
 	ordinaryAttachmentRun := !background && !options.PlanMode && options.TaskContinuation == nil &&
 		(options.Source == "" || options.Source == storage.RunSourceChat)
 	if ordinaryAttachmentRun {
@@ -550,29 +583,6 @@ func (e *Engine) run(ctx context.Context, conversationID, content, modelRef, pre
 		return nil, nil, nil, err
 	}
 	defer releaseConfig()
-
-	release := func() {}
-	if !background {
-		e.mu.Lock()
-		_, busy := e.active[conversationID]
-		if !busy {
-			e.active[conversationID] = runID
-		}
-		e.mu.Unlock()
-		if busy {
-			return nil, nil, nil, fmt.Errorf("conversation %s is already generating", conversationID)
-		}
-		release = func() {
-			e.mu.Lock()
-			delete(e.active, conversationID)
-			e.mu.Unlock()
-		}
-	}
-	defer func() {
-		if !started {
-			release()
-		}
-	}()
 
 	conv, err := e.convRepo.Get(ctx, conversationID)
 	if err != nil {
@@ -878,6 +888,7 @@ func (e *Engine) prepareRun(ctx context.Context, runID string, conv *storage.Con
 	}
 	recordInput := storage.PrepareRunInput{
 		AttachmentIDs: options.AttachmentIDs,
+		QueueClaim:    options.chatQueueClaim,
 		RunID:         runID, ConversationID: conv.ID, ProjectID: options.ProjectID, Source: source,
 		Status: storage.RunRunning, Content: content, PlanID: options.PlanID, PlanVersion: options.PlanVersion,
 		ParentRunID: options.ParentRunID, ModelRef: modelRef, EndpointID: options.EndpointID,
@@ -970,14 +981,22 @@ func (e *Engine) RunPrepared(ctx context.Context, prepared *PreparedRun) (_ *sto
 		preparedCopy.Options.progressVersion = run.ProgressVersion
 	}
 	prepared = &preparedCopy
+	reservation, err := e.adoptOrReserveForeground(ctx, prepared.Conversation.ID, prepared.Options.foregroundReservation)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	ctx = reservation.Context()
+	release := func() { e.ReleaseForeground(reservation) }
 	op, err := e.beginRunOperation(ctx)
 	if err != nil {
+		release()
 		return nil, nil, nil, err
 	}
 	ctx = op.Context
 	started := false
 	defer func() {
 		if !started {
+			release()
 			op.Done()
 		}
 	}()
@@ -986,27 +1005,6 @@ func (e *Engine) RunPrepared(ctx context.Context, prepared *PreparedRun) (_ *sto
 		return nil, nil, nil, err
 	}
 	defer releaseConfig()
-
-	release := func() {}
-	e.mu.Lock()
-	_, busy := e.active[prepared.Conversation.ID]
-	if !busy {
-		e.active[prepared.Conversation.ID] = prepared.RunID
-	}
-	e.mu.Unlock()
-	if busy {
-		return nil, nil, nil, fmt.Errorf("conversation %s is already generating", prepared.Conversation.ID)
-	}
-	release = func() {
-		e.mu.Lock()
-		delete(e.active, prepared.Conversation.ID)
-		e.mu.Unlock()
-	}
-	defer func() {
-		if !started {
-			release()
-		}
-	}()
 	if prepared.Options.ValidateWorkspace != nil {
 		if err := prepared.Options.ValidateWorkspace(ctx); err != nil {
 			return nil, nil, nil, errors.Join(err, e.failUnstartedPreparedRun(prepared, "会话工作区校验失败，请重新核对工作区后重试。"))
@@ -1126,6 +1124,8 @@ func (e *Engine) startPrepared(ctx context.Context, op *lifecycle.Operation, pre
 	}
 	done := make(chan RunResult, 1)
 	runCtx, runCancel := context.WithCancel(ctx)
+	// 必须在启动 goroutine 之前登记 runCancel，取消“刚返回即点击停止”不得落空。
+	e.cancels.Store(prepared.RunID, runCancel)
 	var stopFullAccessRevoke func()
 	if access := prepared.Options.fullAccess; access != nil && access.grant != nil {
 		stopFullAccessRevoke = access.grant.OnRevoke(runCancel)
@@ -1137,7 +1137,6 @@ func (e *Engine) startPrepared(ctx context.Context, op *lifecycle.Operation, pre
 			defer stopFullAccessRevoke()
 		}
 		defer op.Done()
-		e.cancels.Store(prepared.RunID, runCancel)
 		result := e.runADK(runCtx, op.FinishContext, prepared.RunID, prepared.Conversation, prepared.AssistantMessage,
 			prepared.ProviderID, prepared.ModelID, prepared.Preset, prepared.Options)
 		if access := prepared.Options.fullAccess; access != nil && access.grant != nil {

@@ -7,8 +7,10 @@ import {
   ChatService, CompareService, Events, SkillService,
   type ConversationDTO, type ConversationSummaryDTO, type ConversationPageRequest, type FullAccessInput, type FullAccessSessionInput, type MessageDTO, type SendResult, type StreamEvent,
   type TaskContinueRequest, type TaskContinueResult,
+  type ChatInputSubmitInput, type ChatInputSubmitResultDTO,
 } from '@/api'
 import { useConfigStore } from './config'
+import { useChatQueueStore } from './chatQueue'
 import { useConversationObservabilityStore } from './conversationObservability'
 import { useConversationTasksStore, conversationTaskActive, type TaskResumeTarget } from './conversationTasks'
 import { CONVERSATION_PAGE_SIZE, conversationGroupKey, conversationTime, mergeListChanges, orderedVisibleConversations } from './conversationNavigation'
@@ -343,6 +345,82 @@ export const useConversationStore = defineStore('conversation', () => {
     }, contextCompressionTimeoutMs))
   }
 
+  // 队列 Run 的流式事件可能早于 chat_queue_changed 到达；按消息身份有界暂存，接管后按身份回放。
+  const unclaimedQueueEvents = new Map<string, { events: StreamEvent[]; bytes: number }>()
+  const unclaimedContentTypes = new Set(['delta', 'thinking', 'usage', 'tool_call', 'tool_result', 'done', 'error', 'context_compression_status'])
+
+  function unclaimedKey(conversationId: string, messageId: string): string {
+    return conversationId + ':' + messageId
+  }
+
+  function bufferUnclaimedQueueEvent(event: StreamEvent): void {
+    if (!event.conversationId || !event.messageId || !unclaimedContentTypes.has(event.type)) return
+    const key = unclaimedKey(event.conversationId, event.messageId)
+    let bucket = unclaimedQueueEvents.get(key)
+    if (!bucket) {
+      bucket = { events: [], bytes: 0 }
+      unclaimedQueueEvents.set(key, bucket)
+      while (unclaimedQueueEvents.size > 256) {
+        const oldest = unclaimedQueueEvents.keys().next().value
+        if (oldest === undefined) break
+        unclaimedQueueEvents.delete(oldest)
+      }
+    }
+    const bytes = estimateStreamEventBytes(event)
+    while (bucket.events.length >= 160 || bucket.bytes + bytes > MEMORY_BUDGETS.earlyEvents.maxBytes) {
+      const removed = bucket.events.shift()
+      if (!removed) break
+      bucket.bytes -= estimateStreamEventBytes(removed)
+    }
+    bucket.events.push(event)
+    bucket.bytes += bytes
+  }
+
+  function drainUnclaimedQueueEvents(conversationId: string, messageId: string): StreamEvent[] {
+    const key = unclaimedKey(conversationId, messageId)
+    const bucket = unclaimedQueueEvents.get(key)
+    if (!bucket) return []
+    unclaimedQueueEvents.delete(key)
+    return bucket.events.slice().sort((a, b) => (a.seq || 0) - (b.seq || 0))
+  }
+
+  function adoptForegroundRun(conversationId: string, runId: string, messageId: string): void {
+    if (!conversationId || !runId || !messageId) return
+    let request = foreground.value[conversationId]
+    if (!request) {
+      request = { runId: '', messageId: '', awaitingAuthorization: false, stopping: false, earlyEvents: [], earlyEventsBytes: 0, reconcileToken: {} }
+      foreground.value[conversationId] = request
+    }
+    const adopted = request.runId !== runId || request.messageId !== messageId
+    if (adopted && request.runId && request.runId !== runId) {
+      request.earlyEvents = []
+      request.earlyEventsBytes = 0
+      request.reconcileToken = {}
+      request.stopping = false
+    }
+    const buffered = [...request.earlyEvents]
+    request.earlyEvents = []
+    request.earlyEventsBytes = 0
+    request.runId = runId
+    request.messageId = messageId
+    request.awaitingAuthorization = false
+    runningTaskConversations.value.add(conversationId)
+    if (!streaming.value[messageId]) {
+      streaming.value[messageId] = { buffer: '', status: 'streaming', lastSeq: 0 }
+    }
+    const earlyUnclaimed = drainUnclaimedQueueEvents(conversationId, messageId)
+    for (const event of buffered) {
+      if (event.messageId === messageId) onStreamEvent(event)
+    }
+    for (const event of earlyUnclaimed) {
+      if (event.messageId === messageId) onStreamEvent(event)
+    }
+    if (adopted) {
+      if (conversationId === activeId.value) void reloadMessages(conversationId).catch(() => undefined)
+      if (foreground.value[conversationId] === request) reconcileRun(conversationId, request)
+    }
+  }
+
   function bufferEarlyEvent(send: ForegroundSend, event: StreamEvent): void {
     const bytes = estimateStreamEventBytes(event)
     if (bytes > MEMORY_BUDGETS.earlyEvents.maxBytes) return
@@ -453,6 +531,18 @@ export const useConversationStore = defineStore('conversation', () => {
   function onStreamEvent(ev: StreamEvent) {
     if (isTerminalMessageEvent(ev)) return
     useGitContextStore().applyChanged(ev)
+    if (ev.type === 'chat_queue_changed') {
+      const payload = (ev.payload ?? {}) as { activeRunId?: string; activeMessageId?: string }
+      if (ev.conversationId) {
+        void useChatQueueStore().applyChanged(ev.conversationId)
+        if (payload.activeRunId && payload.activeMessageId) {
+          adoptForegroundRun(ev.conversationId, payload.activeRunId, payload.activeMessageId)
+        } else if (ev.conversationId === activeId.value) {
+          void reloadMessages(ev.conversationId).catch(() => undefined)
+        }
+      }
+      return
+    }
     if (ev.type === 'conversation_title_changed') {
       void ensureConversationLoaded(ev.conversationId, false, false)
         .then(() => refreshConversationTitle(ev.conversationId, true))
@@ -495,33 +585,7 @@ export const useConversationStore = defineStore('conversation', () => {
       }
       if (conversationId && runId && messageId && conversationId === activeId.value) {
         // 复用同一前台请求对象：任务绑定事件可能早于发送 RPC 返回，替换对象会让在途发送失联，草稿与任务关联都不会收口。
-        let request = foreground.value[conversationId]
-        if (!request) {
-          request = { runId: '', messageId: '', awaitingAuthorization: false, stopping: false, earlyEvents: [], earlyEventsBytes: 0, reconcileToken: {} }
-          foreground.value[conversationId] = request
-        }
-        const adopted = request.runId !== runId || request.messageId !== messageId
-        if (adopted && request.runId && request.runId !== runId) {
-          // 接管另一段 Run：上一段的提前事件缓冲与对账令牌不能沿用。
-          request.earlyEvents = []
-          request.earlyEventsBytes = 0
-          request.reconcileToken = {}
-          request.stopping = false
-        }
-        const buffered = request.earlyEvents
-        request.earlyEvents = []
-        request.earlyEventsBytes = 0
-        request.runId = runId
-        request.messageId = messageId
-        request.awaitingAuthorization = false
-        if (!streaming.value[messageId]) {
-          streaming.value[messageId] = { buffer: '', status: 'streaming', lastSeq: 0 }
-        }
-        // 事件已给出本轮消息 ID，先把此前缓冲的提前事件补放进正文。
-        for (const event of buffered) {
-          if (event.messageId === messageId) onStreamEvent(event)
-        }
-        if (adopted) reconcileRun(conversationId, request)
+        adoptForegroundRun(conversationId, runId, messageId)
       }
       return
     }
@@ -578,11 +642,16 @@ export const useConversationStore = defineStore('conversation', () => {
       }
       return
     }
+    const knownSend = foreground.value[ev.conversationId]
+    if (!knownSend || (knownSend.messageId !== '' && knownSend.messageId !== ev.messageId)) {
+      if (ev.messageId && unclaimedContentTypes.has(ev.type)) bufferUnclaimedQueueEvent(ev)
+    }
+
     const finished = ev.type === 'done' || ev.type === 'error'
     if (finished) {
       rememberTerminalMessage(ev)
       pendingApprovals.value = pendingApprovals.value.filter((entry) => entry.runId !== ev.runId)
-      if (ev.conversationId) runningTaskConversations.value.delete(ev.conversationId)
+      if (ev.conversationId && foreground.value[ev.conversationId]?.runId !== ev.runId) runningTaskConversations.value.delete(ev.conversationId)
       if (ev.conversationId && ev.messageId) {
         useConversationObservabilityStore().recheck(ev.conversationId)
         useMessageProgressStore().finish(ev)
@@ -1184,6 +1253,19 @@ export const useConversationStore = defineStore('conversation', () => {
 
   function resumeConversationRun(conversationId: string): void {
     let request = foreground.value[conversationId]
+    const chatQueueStore = useChatQueueStore()
+    const queueSnap = chatQueueStore.snapshotFor(conversationId)
+    if (!request && queueSnap?.activeRunId && queueSnap.activeMessageId) {
+      adoptForegroundRun(conversationId, queueSnap.activeRunId, queueSnap.activeMessageId)
+      request = foreground.value[conversationId]
+    }
+    if (conversationId) {
+      void chatQueueStore.refresh(conversationId).then((fresh) => {
+        if (fresh?.activeRunId && fresh.activeMessageId && foreground.value[conversationId]?.runId !== fresh.activeRunId) {
+          adoptForegroundRun(conversationId, fresh.activeRunId, fresh.activeMessageId)
+        }
+      }).catch(() => undefined)
+    }
     if (!request) {
       const task = (taskStore.lists[conversationId] ?? []).find(conversationTaskActive)
       if (!task?.activeRunId) return
@@ -1416,6 +1498,23 @@ export const useConversationStore = defineStore('conversation', () => {
     }
   }
 
+  async function submitChatInput(input: ChatInputSubmitInput): Promise<ChatInputSubmitResultDTO | null> {
+    const conversationId = input.conversationId
+    if (!conversationId) return null
+    const result = await useChatQueueStore().submit(input)
+    if (!result || !result.ok) return result
+    noteConversationActivity(conversationId)
+    if (result.disposition === 'started' && result.runId && result.assistantMessageId) {
+      adoptForegroundRun(conversationId, result.runId, result.assistantMessageId)
+    } else if (result.snapshot?.activeRunId && result.snapshot.activeMessageId) {
+      // TryStart 可能启动的是更早的队头；统一按快照里的活跃 Run 接管，后台 worker 启动则等队列事件。
+      if (foreground.value[conversationId]?.runId !== result.snapshot.activeRunId) {
+        adoptForegroundRun(conversationId, result.snapshot.activeRunId, result.snapshot.activeMessageId)
+      }
+    }
+    return result
+  }
+
   async function prepareFullAccess(input: FullAccessInput) {
     const content = await expandSlashCommand(input.content)
     return ChatService.PrepareFullAccess({ ...input, content })
@@ -1570,7 +1669,16 @@ export const useConversationStore = defineStore('conversation', () => {
     const conversationId = activeId.value
     const request = conversationId ? foreground.value[conversationId] : undefined
     const runId = request?.runId || activeTask.value?.activeRunId
-    if (!conversationId || !runId || request?.awaitingAuthorization || request?.stopping) return
+    if (!conversationId || request?.awaitingAuthorization || request?.stopping) return
+    if (!runId) {
+      // 队列项已取得前台预留但尚未物化 Run 时，通过 StopChatQueueCurrent 取消预留并暂停队列。
+      const snap = useChatQueueStore().snapshotFor(conversationId)
+      const stopped = await ChatService.StopChatQueueCurrent({
+        conversationId, expectedQueueRevision: snap?.revision ?? 0, expectedActiveRunId: '',
+      }).catch(() => null)
+      if (stopped?.snapshot) useChatQueueStore().applySnapshot(stopped.snapshot)
+      return
+    }
     if (request) request.stopping = true
     try {
       await ChatService.CancelRun(runId)
@@ -1788,7 +1896,7 @@ export const useConversationStore = defineStore('conversation', () => {
     ensureConversationLoaded, ensureConversationGroupLoaded, loadMoreConversationGroup, refreshConversationGroup,
     openSubagentDetail, closeSubagentDetail,
     renameConversation, togglePin, deleteConversation,
-    send, cancelActiveRun, resolveApproval, reloadMessages,
+    send, submitChatInput, cancelActiveRun, resolveApproval, reloadMessages,
     reconcileExhausted, retryRunReconcile,
     sendCompare, adoptCompare, cancelCompare,
     startListening, stopListening,

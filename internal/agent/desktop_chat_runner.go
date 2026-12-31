@@ -36,6 +36,30 @@ func (r *DesktopChatRunner) Run(ctx context.Context, conversationID, content, mo
 	return r.engine.RunWithOptions(ctx, conversationID, content, modelRef, presetID, options)
 }
 
+// RunReserved 采用已持有的前台预留执行桌面普通聊天；reservation 的生命周期仍由调用方或 Engine 释放回调收敛。
+func (r *DesktopChatRunner) RunReserved(ctx context.Context, reservation *ForegroundReservation, queueClaim *storage.ChatQueueRunClaim, conversationID, content, modelRef, presetID string, options RunOptions) (*storage.Message, *storage.Message, <-chan RunResult, error) {
+	if r == nil || r.engine == nil || reservation == nil {
+		return nil, nil, nil, errors.New("desktop chat runner reservation is not configured")
+	}
+	options.chatQueueClaim = queueClaim
+	options.origin = originDesktop
+	options.segmentController = r.engine.newDesktopSegmentController()
+	options.foregroundReservation = reservation
+	return r.engine.run(ctx, conversationID, content, modelRef, presetID, nil, options, false)
+}
+
+// RunFullAccessReserved 在已持有的前台预留与可选队列认领下执行会话完全访问 Run。
+func (r *DesktopChatRunner) RunFullAccessReserved(ctx context.Context, reservation *ForegroundReservation, queueClaim *storage.ChatQueueRunClaim,
+	content string, attachmentIDs []string, scope *FullAccessScope, authorization storage.FullAccessAuthorization,
+	finalizeAttachments func([]storage.RunAttachmentRefInput) (string, error),
+	validateScope func(context.Context) error, onScopeChanged func(), continuation *RunTaskContinuation,
+) (*storage.Message, *storage.Message, <-chan RunResult, *tools.FullAccessGrant, error) {
+	if r == nil || r.engine == nil {
+		return nil, nil, nil, nil, errors.New("desktop chat runner is not configured")
+	}
+	return r.engine.runFullAccessWithControl(ctx, reservation, queueClaim, content, attachmentIDs, scope, authorization, finalizeAttachments, validateScope, onScopeChanged, continuation)
+}
+
 // RunFullAccess 执行已由桌面服务确认的会话授权 Run；通用 Engine 不暴露该入口。
 func (r *DesktopChatRunner) RunFullAccess(ctx context.Context, content string, attachmentIDs []string, scope *FullAccessScope, authorization storage.FullAccessAuthorization,
 	finalizeAttachments func([]storage.RunAttachmentRefInput) (string, error),

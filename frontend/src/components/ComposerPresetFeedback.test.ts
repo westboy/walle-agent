@@ -75,6 +75,7 @@ vi.mock('./Icon.vue', () => ({ default: () => null }))
 vi.mock('./ModelPicker.vue', () => ({ default: () => null }))
 vi.mock('./AttachmentCard.vue', () => ({ default: () => null }))
 vi.mock('./PlanStatusCard.vue', () => ({ default: () => null }))
+vi.mock('./ChatQueueBar.vue', () => ({ default: () => null }))
 vi.mock('./ComposerMenu.vue', async () => {
   const { defineComponent, h } = await import('vue')
   return {
@@ -168,15 +169,15 @@ afterEach(() => {
 
 describe('完全访问可用性反馈', () => {
   it('不可用时保留入口，点击后显示简短原因', async () => {
-    mocks.fullAccess.availability = { message: '请以普通用户权限启动 walle' }
+    mocks.fullAccess.availability = { message: '完全访问暂不可用' }
     await mountComposer()
     const item = host.querySelector<HTMLButtonElement>('[data-key="full-access"]')
     expect(item).not.toBeNull()
     expect(item?.disabled).toBe(false)
-    expect(item?.textContent).toContain('请以普通用户权限启动 walle')
+    expect(item?.textContent).toContain('完全访问暂不可用')
     item!.click()
     await flush()
-    expect(host.textContent).toContain('请以普通用户权限启动 walle')
+    expect(host.textContent).toContain('完全访问暂不可用')
   })
 
   it('计划模式不可用时显示入口原因', async () => {

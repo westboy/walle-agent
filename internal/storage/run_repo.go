@@ -152,6 +152,8 @@ type PrepareRunInput struct {
 	ScheduleTaskID         string
 	TaskContinuation       *TaskContinuationInput
 	ProgressVersion        int
+	// QueueClaim 仅由后端受信队列调度器传入；非空时与准备事务同事务物化队列项（§5.12）。
+	QueueClaim *ChatQueueRunClaim
 }
 
 // PreparedRunRecord 是准备事务成功提交后的持久记录。
@@ -275,6 +277,11 @@ func (r *RunRepo) Prepare(ctx context.Context, input PrepareRunInput) (*Prepared
 	if input.TaskContinuation != nil {
 		replay, err := findTaskContinuation(ctx, tx, input.ConversationID, *input.TaskContinuation, []string{input.Content})
 		if err == nil {
+			if input.QueueClaim != nil {
+				if bindErr := bindChatQueueRun(ctx, tx, input.QueueClaim, replay.Run.ID, now); bindErr != nil {
+					return nil, bindErr
+				}
+			}
 			return replay, tx.Commit()
 		}
 		if !errors.Is(err, ErrNotFound) {
@@ -315,7 +322,11 @@ func (r *RunRepo) Prepare(ctx context.Context, input PrepareRunInput) (*Prepared
 	if err := insertMessagePart(ctx, tx, &MessagePart{MessageID: userMessage.ID, Seq: 1, Type: PartText, Content: input.Content, CreatedAt: now}); err != nil {
 		return nil, err
 	}
-	if err := claimAttachments(ctx, tx, userMessage, run.ID, input.AttachmentIDs, input.AttachmentRefs, input.AttachmentEndpointHash); err != nil {
+	queueItemID := ""
+	if input.QueueClaim != nil {
+		queueItemID = input.QueueClaim.ItemID
+	}
+	if err := claimAttachments(ctx, tx, userMessage, run.ID, input.AttachmentIDs, input.AttachmentRefs, input.AttachmentEndpointHash, queueItemID); err != nil {
 		return nil, err
 	}
 	if err := insertMessage(ctx, tx, assistantMessage); err != nil {
@@ -342,6 +353,11 @@ func (r *RunRepo) Prepare(ctx context.Context, input PrepareRunInput) (*Prepared
 	checkpoint, err := getTaskCheckpoint(ctx, tx, run.ConversationTaskID, run.CheckpointID)
 	if err != nil {
 		return nil, err
+	}
+	if input.QueueClaim != nil {
+		if err := bindChatQueueRun(ctx, tx, input.QueueClaim, run.ID, now); err != nil {
+			return nil, err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, err

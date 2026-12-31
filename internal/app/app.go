@@ -100,6 +100,7 @@ type App struct {
 	imManager           *remote.Manager
 	recorder            *trajectory.Recorder
 	chatService         *services.ChatService
+	chatQueueManager    *agent.ChatQueueManager
 	companionService    *services.CompanionService
 	providerAuthService *services.ProviderAuthService
 	browserManager      *browser.Manager
@@ -150,6 +151,9 @@ func recoverInterrupted(ctx context.Context, db *storage.DB, logger *zap.Logger)
 	report("plan_generations", n, err)
 	n, err = planRepo.RecoverConfirmedFromRuns(ctx)
 	report("plans", n, err)
+	// 队列恢复在 Run/任务恢复之后执行，只收敛持久状态并暂停，不启动任何模型或工具（§5.12、§7.2）。
+	queueReport, queueErr := storage.NewChatInputQueueRepo(db, nil).Recover(ctx)
+	report("chat_input_queue", queueReport.ResetClaims, queueErr)
 	taskReport, err := storage.NewConversationTaskRepo(db, taskPolicy).RecoverInterruptedWithReport(ctx)
 	report("tasks", taskReport.RecoveredTasks, err)
 	fields := []zap.Field{
@@ -600,6 +604,8 @@ func New(opts Options) (_ *App, initErr error) {
 	planService := services.NewPlanService(engine, planRepo, runRepo, convRepo, workspaceResolver, toolReg, providerRepoMain, bus, a.logs.logger.Named("plan"), a.lifecycle)
 	goalRepo := storage.NewGoalRepo(db)
 	services.ConfigureChatGoalGuard(chatService, goalRepo)
+	queueRepo := storage.NewChatInputQueueRepo(db, msgRepo)
+	a.chatQueueManager = services.ConfigureChatQueueService(chatService, queueRepo, runRepo, planRepo, goalRepo, a.lifecycle, bus)
 	goalEngine := agent.NewGoalEngine(engine, goalRepo, nil, a.lifecycle)
 	goalEngine.SetEvidenceCollector(agent.NewStorageEvidenceCollector(db))
 	goalService := services.NewGoalServiceWithAdmission(engine, goalEngine, goalRepo, projectRepo, convRepo, workspaceResolver, toolReg, providerRepoMain, a.lifecycle)
@@ -1272,6 +1278,9 @@ func (a *App) runShutdown(ctx context.Context) {
 	defer cancel()
 
 	var shutdownErr error
+	if a.chatQueueManager != nil {
+		a.chatQueueManager.BeginStop(cleanupCtx)
+	}
 	a.lifecycle.BeginStop(cleanupCtx)
 	logger := zap.NewNop()
 	if a.logs != nil {

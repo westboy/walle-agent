@@ -309,19 +309,29 @@ func (e *Engine) runFullAccess(ctx context.Context, content string, attachmentID
 	finalizeAttachments func([]storage.RunAttachmentRefInput) (string, error),
 	validateScope func(context.Context) error, onScopeChanged func(), continuations ...*RunTaskContinuation,
 ) (*storage.Message, *storage.Message, <-chan RunResult, *tools.FullAccessGrant, error) {
-	if scope == nil || validateScope == nil || onScopeChanged == nil || e.runRepo == nil {
-		return nil, nil, nil, nil, errFullAccessChanged
-	}
-	execution := &fullAccessExecution{scope: scope, authorization: authorization, finalizeAttachments: finalizeAttachments, validateScope: validateScope, onScopeChanged: onScopeChanged}
 	var continuation *RunTaskContinuation
 	if len(continuations) > 0 {
 		continuation = continuations[0]
 	}
-	user, assistant, done, err := e.run(ctx, scope.ConversationID, content, scope.ModelRef, scope.PresetID, scope.preset, RunOptions{
+	return e.runFullAccessWithControl(ctx, nil, nil, content, attachmentIDs, scope, authorization, finalizeAttachments, validateScope, onScopeChanged, continuation)
+}
+
+func (e *Engine) runFullAccessWithControl(ctx context.Context, reservation *ForegroundReservation, queueClaim *storage.ChatQueueRunClaim,
+	content string, attachmentIDs []string, scope *FullAccessScope, authorization storage.FullAccessAuthorization,
+	finalizeAttachments func([]storage.RunAttachmentRefInput) (string, error),
+	validateScope func(context.Context) error, onScopeChanged func(), continuation *RunTaskContinuation,
+) (*storage.Message, *storage.Message, <-chan RunResult, *tools.FullAccessGrant, error) {
+	if scope == nil || validateScope == nil || onScopeChanged == nil || e.runRepo == nil {
+		return nil, nil, nil, nil, errFullAccessChanged
+	}
+	execution := &fullAccessExecution{scope: scope, authorization: authorization, finalizeAttachments: finalizeAttachments, validateScope: validateScope, onScopeChanged: onScopeChanged}
+	options := RunOptions{
 		PinModel: true, ReasoningEffort: scope.ReasoningEffort, EndpointID: scope.endpoint.Revision,
 		AttachmentIDs: attachmentIDs,
 		fullAccess:    execution, TaskContinuation: continuation, origin: originDesktop, segmentController: e.newDesktopSegmentController(),
-	}, false)
+		foregroundReservation: reservation, chatQueueClaim: queueClaim,
+	}
+	user, assistant, done, err := e.run(ctx, scope.ConversationID, content, scope.ModelRef, scope.PresetID, scope.preset, options, false)
 	return user, assistant, done, execution.grant, err
 }
 

@@ -109,6 +109,8 @@ type ChatService struct {
 	usageRepo     *storage.UsageRepo
 	models        observabilityModelCatalog
 	desktopRunner *agent.DesktopChatRunner
+	queueRepo     *storage.ChatInputQueueRepo
+	queueManager  *agent.ChatQueueManager
 }
 
 // ConfigureDesktopChatRunner 仅由应用装配入口注入受信桌面执行能力。
@@ -502,13 +504,20 @@ func (s *ChatService) runDesktop(ctx context.Context, conversationID, content, m
 	return s.engine.RunWithOptions(ctx, conversationID, content, modelRef, presetID, options)
 }
 
-// CancelRun 取消一次生成。
+// CancelRun 取消一次生成；若会话仍有待执行队列项，先持久暂停队列再取消（§5.12）。
 func (s *ChatService) CancelRun(runID string) error {
 	op, err := beginServiceOperation(s.lifecycle, context.Background())
 	if err != nil {
 		return err
 	}
 	defer op.Done()
+	if s.queueRepo != nil && s.runRepo != nil && runID != "" {
+		if run, runErr := s.runRepo.Get(op.Context, runID); runErr == nil {
+			if snap, pauseErr := s.queueRepo.PauseIfWaiting(op.Context, run.ConversationID, "user_cancelled"); pauseErr == nil && snap.Paused && s.queueManager != nil {
+				s.queueManager.PublishSnapshotChange(op.Context, run.ConversationID, "", "user_cancelled")
+			}
+		}
+	}
 	if access := s.fullAccess; access != nil {
 		if err := access.stop(runID, "revoked", "cancelled"); err != nil {
 			return err

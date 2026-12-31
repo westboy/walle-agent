@@ -3,6 +3,7 @@
   <div class="composer" :class="{ 'is-disabled': !canSend }" @paste.capture="onPaste"
     @dragover.prevent @drop="receiveFiles($event, addFiles)">
     <PlanStatusCard v-if="planStatus" :status="planStatus" @view="emit('view-plan')" />
+    <ChatQueueBar :conversation-id="conversationId" />
     <div v-if="hasComposerContext" class="composer-status">
       <div class="composer-context-row">
         <div v-if="taskTarget || (showStatus && $slots.status)" class="composer-context-primary">
@@ -40,7 +41,7 @@
       />
       <div v-if="conversationId && files.length" class="draft-files" aria-label="待发送附件">
         <template v-for="item in files" :key="item.key">
-          <AttachmentCard v-if="item.info" :file="item.info" :conversation-id="conversationId" draft :disabled="sending" @remove="removeFile(item)" />
+          <AttachmentCard v-if="item.info" :file="item.info" :conversation-id="conversationId" draft :disabled="inputDisabled" @remove="removeFile(item)" />
           <button v-else type="button" class="pending-file" :title="item.error || item.name" @click="removeFile(item)">
             <span>{{ item.name }}</span><small>{{ item.error || '处理中' }}</small><Icon name="close" />
           </button>
@@ -71,7 +72,7 @@
               </button>
             </div>
           </n-popover>
-          <button type="button" class="pasted-text-remove" :disabled="sending || inputDisabled" aria-label="移除粘贴文本" title="移除粘贴文本" @click.stop="removePastedText(item)">
+          <button type="button" class="pasted-text-remove" :disabled="inputDisabled" aria-label="移除粘贴文本" title="移除粘贴文本" @click.stop="removePastedText(item)">
             <Icon name="close" />
           </button>
         </div>
@@ -88,7 +89,7 @@
             :disabled="inputDisabled"
             :bordered="false"
             class="composer-input"
-            @keydown.enter.exact.prevent="onSend"
+            @keydown.enter="onInputEnter"
             @blur="slashOpen = false"
           />
         </template>
@@ -110,7 +111,8 @@
         <pre class="pasted-text-full">{{ previewPasted?.text }}</pre>
       </n-modal>
 
-      <!-- 发送和停止固定在尾列，其他控件随输入卡的可用宽度排列。 -->
+      <!-- 发送、插话和停止统一放在尾列容器内，避免撑破底栏网格。 -->
+      <div v-if="queueSubmitError" class="queue-submit-error" role="alert">{{ queueSubmitError }}</div>
       <div class="composer-foot">
         <div class="composer-options">
           <div class="composer-mode-controls">
@@ -127,7 +129,7 @@
               icon="key"
               :label="approvalLabel"
               :title="approvalTitle"
-              :disabled="sending || planLocked || !canSend || goalStarting"
+              :disabled="planLocked || !canSend || goalStarting"
               caret
               :trigger-class="fullAccessMode ? 'approval-chip full-access-chip' : 'approval-chip'"
               :items="approvalItems"
@@ -169,7 +171,7 @@
             :selected="selectedModel"
             :effort="effectiveReasoningEffort"
             :allow-effort="ordinary"
-            :disabled="sending || planLocked || goalStarting"
+            :disabled="planLocked || goalStarting"
             @select="modelRef = $event"
             @effort="emit('update-effort', $event)"
           />
@@ -187,6 +189,7 @@
           />
         </div>
 
+        <!-- 单一主按钮：运行中且输入为空时停止；有内容或空闲时提交（忙时进入队列）。 -->
         <n-button
           v-if="!sending && taskTargetSubmittable"
           type="primary"
@@ -197,19 +200,29 @@
           @click="onSend"
         >{{ taskSubmitLabel }}</n-button>
         <n-button
-          v-else-if="!sending"
+          v-else-if="showStopButton"
+          type="error"
+          circle
+          class="send-btn stop-btn"
+          :title="stopping ? '正在停止' : '停止当前生成'"
+          aria-label="停止当前生成"
+          :loading="stopping"
+          @click="onCancel"
+        >
+          <template #icon><Icon name="square" /></template>
+        </n-button>
+        <n-button
+          v-else
           type="primary"
           circle
           class="send-btn"
-          :disabled="!canSend || planLocked || (!!taskTarget && !taskTargetSubmittable) || (!text.trim() && !files.length && !pastedTexts.length) || !sendReady || fullAccessWaiting || taskSubmitting || goalStarting"
-          :loading="fullAccessWaiting || taskSubmitting || goalStarting"
-          title="发送（Enter）"
+          :disabled="primarySendDisabled"
+          :loading="primarySendLoading"
+          :title="primarySendTitle"
+          aria-label="发送"
           @click="onSend"
         >
           <template #icon><Icon name="arrow-up" /></template>
-        </n-button>
-        <n-button v-else type="error" circle class="send-btn" :title="stopping ? '正在停止' : '停止生成'" :loading="stopping" @click="onCancel">
-          <template #icon><Icon name="square" /></template>
         </n-button>
       </div>
     </div>
@@ -220,10 +233,11 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useSlots, watch } from 'vue'
 import { useMessage } from 'naive-ui'
-import { ChatService, SkillService, type ConversationTaskDTO, type PlanDTO, type PresetDTO } from '@/api'
+import { ChatService, SkillService, type ChatInputSubmitInput, type ConversationTaskDTO, type PlanDTO, type PresetDTO } from '@/api'
 import { acceptAttachments, attachmentBlocked, attachmentIssue, fileBytes, MAX_ATTACHMENTS_PER_MESSAGE, pastedMessageContent, pastedTextStats, receiveFiles, stageFile, type DraftAttachment, type PastedText } from '@/composables/attachments'
 import { useConfigStore } from '@/stores/config'
 import { useConversationStore } from '@/stores/conversation'
+import { chatQueueReasonText, useChatQueueStore } from '@/stores/chatQueue'
 import { useConversationTasksStore, type TaskResumeTarget } from '@/stores/conversationTasks'
 import { useFullAccessStore } from '@/stores/fullAccess'
 import { gitBranchLabel, gitBranchTitle, useGitContextStore } from '@/stores/gitContext'
@@ -244,6 +258,7 @@ import ComposerMenu, { type ComposerMenuItem } from './ComposerMenu.vue'
 import ComposerNotices, { type ComposerNoticeItem } from './ComposerNotices.vue'
 import ComposerBusyDialog from './ComposerBusyDialog.vue'
 import PlanStatusCard from './PlanStatusCard.vue'
+import ChatQueueBar from './ChatQueueBar.vue'
 
 const props = defineProps<{
   sending: boolean
@@ -316,10 +331,13 @@ const fullAccessPreparing = ref(false)
 const fullAccessWaiting = computed(() => fullAccessPreparing.value || conversationStore.fullAccessConfirming)
 const fullAccessError = ref('')
 const taskError = ref('')
+const queueSubmitting = ref(false)
+const queueSubmitError = ref('')
 const targetNotice = ref('')
 const taskSubmitting = ref(false)
 let fullAccessIntent = 0
 let fullAccessSessionRequest = { intent: '', id: '' }
+let queueRequestIntent = { intent: '', id: '' }
 let mounted = true
 // 从 props 初始化：组件随空态/会话态切换会重挂载，watch 不会在挂载时补同步
 const modelRef = ref(props.activeModelRef || configStore.defaultModelRef)
@@ -444,6 +462,29 @@ const fullAccessEligible = computed(() =>
   !actionModeChip.value && !toolFreePreset.value && presetId.value !== 'plan',
 )
 const inputDisabled = computed(() => !props.canSend || planLocked.value || props.goalStarting)
+const queueEnabled = computed(() =>
+  props.canSend && ordinary.value && !compareMode.value && !refineTarget.value && !planLocked.value && !props.goalRunning && !props.goalStarting,
+)
+const hasComposerContent = computed(() =>
+  !!text.value.trim() || pastedTexts.value.length > 0 || files.value.length > 0,
+)
+const showStopButton = computed(() =>
+  props.sending && (!queueEnabled.value || !hasComposerContent.value),
+)
+const canSteerNow = computed(() =>
+  queueEnabled.value && props.sending && !!conversationStore.foregroundRunId && hasComposerContent.value,
+)
+const canSubmitQueue = computed(() =>
+  queueEnabled.value && !inputDisabled.value && !queueSubmitting.value && !taskSubmitting.value && !fullAccessWaiting.value &&
+  sendReady.value && hasComposerContent.value,
+)
+const primarySendDisabled = computed(() => {
+  if (props.sending) return !canSubmitQueue.value
+  return !props.canSend || planLocked.value || (!!taskTarget.value && !taskTargetSubmittable.value) ||
+    !hasComposerContent.value || !sendReady.value || fullAccessWaiting.value || taskSubmitting.value || props.goalStarting
+})
+const primarySendLoading = computed(() => props.sending ? queueSubmitting.value : (fullAccessWaiting.value || taskSubmitting.value || props.goalStarting))
+const primarySendTitle = computed(() => props.sending ? '排队发送（Enter）；立即发送（Ctrl/Cmd+Enter）' : '发送（Enter）')
 const placeholder = computed(() => {
   if (props.activePlan && planGenerationFailed(props.activePlan)) {
     return planGenerationRetryable(props.activePlan) ? '计划生成失败，请在计划卡重试或取消' : '计划生成失败，请取消后重新发起'
@@ -456,6 +497,7 @@ const placeholder = computed(() => {
   }
   if (taskTarget.value?.kind === 'task' && taskTarget.value.action === 'supplement') return '补充执行要求、限制条件或期望结果…'
   if (actionModeChip.value) return actionModeChip.value.placeholder
+  if (props.sending && queueEnabled.value) return 'Enter 排队发送，Cmd/Ctrl+Enter 立即发送'
   if (files.value.length) return '直接发送附件，或补充你的问题'
   if (pastedTexts.value.length) return '补充你的问题，或直接发送长文本'
   if (toolFreePreset.value) return '直接描述你的问题'
@@ -597,7 +639,7 @@ watch(() => props.sending, (running) => gitContext.setRunning(running), { immedi
 onMounted(() => gitContext.startListening())
 
 function onPaste(event: ClipboardEvent) {
-  if (props.sending || inputDisabled.value || fullAccessWaiting.value || taskSubmitting.value) return
+  if (inputDisabled.value || fullAccessWaiting.value || taskSubmitting.value) return
   receiveFiles(event, addFiles, addPastedText)
 }
 
@@ -614,7 +656,7 @@ function removePastedText(item: PastedText) {
 
 function addFiles(list: File[]) {
   const id = props.conversationId
-  if (!id || props.sending || inputDisabled.value) return
+  if (!id || inputDisabled.value) return
   fileError.value = ''
   const draft = files.value
   for (const file of list) {
@@ -708,7 +750,7 @@ const compareDisabledReason = computed(() => {
 
 const plusItems = computed<ComposerMenuItem[]>(() => [
   { key: 'attach', section: '本轮材料', icon: 'file', label: '添加附件', desc: `支持图片、Office、PDF 及任意文件，最多 ${MAX_ATTACHMENTS_PER_MESSAGE} 个`,
-    disabled: props.sending || inputDisabled.value || !fileMode.value || files.value.length >= MAX_ATTACHMENTS_PER_MESSAGE },
+    disabled: inputDisabled.value || !fileMode.value || files.value.length >= MAX_ATTACHMENTS_PER_MESSAGE },
   {
     key: 'plan',
     section: '任务入口',
@@ -1008,7 +1050,83 @@ async function sendWithFullAccessSession(content: string, target: TaskResumeTarg
   }
 }
 
+async function submitQueue(delivery: 'auto' | 'steer'): Promise<void> {
+  const conversationId = props.conversationId
+  if (!conversationId || queueSubmitting.value || !queueEnabled.value) return
+  const target = taskTarget.value
+  if (target && taskTargetStale.value) return
+  const pastedContent = pastedMessageContent(pastedTexts.value, text.value)
+  const content = pastedContent || (target && delivery === 'auto' ? '继续' : '')
+  if (delivery === 'steer' && !content) {
+    queueSubmitError.value = '请输入插话内容后再发送。'
+    return
+  }
+  if (!content && !files.value.length) return
+  if (fullAccessSelected.value && !fullAccessSessionActive.value) {
+    fullAccessError.value = '首次完全访问需要先完成确认，请等待当前轮结束后再发送。'
+    return
+  }
+  const targetRunId = conversationStore.foregroundRunId || useChatQueueStore().snapshotFor(conversationId)?.activeRunId || ''
+  if (delivery === 'steer' && !targetRunId) {
+    queueSubmitError.value = chatQueueReasonText('steer_target_required')
+    return
+  }
+  const attachmentIDs = files.value.map((item) => item.info!.id)
+  const sessionId = fullAccessSessionActive.value && ordinary.value ? activeFullAccessSession.value!.id : ''
+  const requestKey = JSON.stringify({
+    conversationId, delivery, content, modelRef: modelRef.value, presetId: presetId.value,
+    reasoningEffort: effectiveReasoningEffort.value, approvalMode: approvalMode.value,
+    attachmentIDs, targetRun: delivery === 'steer' ? targetRunId : '',
+    sessionId, task: target?.kind === 'task' ? [target.taskId, target.action, target.revision] : null,
+  })
+  if (queueRequestIntent.intent !== requestKey) queueRequestIntent = { intent: requestKey, id: crypto.randomUUID() }
+  const payload: ChatInputSubmitInput = {
+    conversationId, requestId: queueRequestIntent.id, delivery, content,
+    modelRef: modelRef.value, presetId: presetId.value, reasoningEffort: effectiveReasoningEffort.value,
+    approvalMode: approvalMode.value, attachmentIds: attachmentIDs,
+    ...(delivery === 'steer' ? { expectedActiveRunId: targetRunId } : {}),
+    ...(sessionId ? { fullAccessSessionId: sessionId } : {}),
+    ...(target?.kind === 'task' ? { taskId: target.taskId, taskAction: target.action, expectedTaskRevision: target.revision } : {}),
+  }
+  const draft = workspaceStore.captureComposerDraft()
+  const queueStore = useChatQueueStore()
+  queueSubmitting.value = true
+  queueSubmitError.value = ''
+  try {
+    const result = await conversationStore.submitChatInput(payload)
+    if (result?.ok) {
+      workspaceStore.consumeComposerDraft(draft, attachmentIDs)
+      queueRequestIntent = { intent: '', id: '' }
+      if (target && taskStore.resumeTarget === target) taskStore.clearResume(conversationId)
+      slashOpen.value = false
+    } else {
+      queueSubmitError.value = result?.message || queueStore.feedback[conversationId] || '消息发送未能完成，请稍后重试。'
+    }
+  } finally {
+    queueSubmitting.value = false
+  }
+}
+
+function isImeComposing(event: KeyboardEvent): boolean {
+  return event.isComposing || event.keyCode === 229
+}
+
+function onInputEnter(event: KeyboardEvent) {
+  if (event.shiftKey || event.altKey || isImeComposing(event)) return
+  event.preventDefault()
+  if (event.ctrlKey || event.metaKey) {
+    if (canSteerNow.value) void submitQueue('steer')
+    else if (!props.sending) onSend()
+    return
+  }
+  onSend()
+}
+
 function onSend() {
+  if (props.sending) {
+    void submitQueue('auto')
+    return
+  }
   const target = taskTarget.value
   if (target && taskTargetStale.value) {
     void handleTargetPrimaryAction()
@@ -1087,6 +1205,12 @@ void loadPresets()
 </script>
 
 <style scoped>
+.queue-submit-error {
+  margin: var(--w-space-2) 0 0;
+  color: var(--w-color-danger-text);
+  font-size: var(--w-font-size-xs, 12px);
+  line-height: 1.4;
+}
 .composer {
   position: relative;
   z-index: 3;
