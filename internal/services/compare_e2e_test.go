@@ -370,13 +370,17 @@ func TestCompareAdopt(t *testing.T) {
 
 func TestCompareUsesSelectedPlanWithoutTools(t *testing.T) {
 	ctx := context.Background()
+	planPreset, ok := agent.FindBuiltinPreset("plan")
+	if !ok {
+		t.Fatal("未找到内置 plan 预设")
+	}
 	svc, convRepo, msgRepo := setupCompare(t, func(_, modelID string) (model.ToolCallingChatModel, error) {
 		return &compareFakeModel{
 			modelID: modelID, rejectTools: true,
 			onGenerate: func(_ context.Context, input []*schema.Message) error {
 				hasPlan := false
 				for _, message := range input {
-					if strings.Contains(message.Content, "只读地分析问题") {
+					if message.Role == schema.System && strings.Contains(message.Content, planPreset.SystemPrompt) {
 						hasPlan = true
 					}
 					if strings.Contains(message.Content, compareWorkspaceNote) {
@@ -406,7 +410,14 @@ func TestCompareUsesSelectedPlanWithoutTools(t *testing.T) {
 	if err != nil || prompt.ConversationID != main.ID {
 		t.Fatalf("对比分组未关联主会话提示词: %+v, %v", prompt, err)
 	}
-	shadowMessages, err := msgRepo.ListByConversation(ctx, group.Slots[0].ConversationID)
+	shadow, err := convRepo.Get(ctx, group.Slots[0].ConversationID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if shadow.PresetID != planPreset.ID {
+		t.Fatalf("shadow preset = %q, want %q", shadow.PresetID, planPreset.ID)
+	}
+	shadowMessages, err := msgRepo.ListByConversation(ctx, shadow.ID)
 	if err != nil || len(shadowMessages) != 0 {
 		t.Fatalf("准备阶段不应触发影子会话: %v, %v", shadowMessages, err)
 	}

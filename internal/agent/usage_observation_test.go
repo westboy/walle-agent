@@ -292,6 +292,8 @@ func TestGoalJudgeUsageKeepsCompletedWorkRunOwnership(t *testing.T) {
 
 func checkGoalJudgeUsage(t *testing.T, budget GoalBudget) {
 	t.Helper()
+	// 给预设和运行上下文留出空间，同时让模型窗口小于显式 Goal 预算。
+	const goalWindow = 4096
 	bus, db := newTestEnv(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 	defer cancel()
@@ -305,8 +307,8 @@ func checkGoalJudgeUsage(t *testing.T, budget GoalBudget) {
 			t.Error("model request unavailable")
 			return
 		}
-		if outputLimit := max(body.MaxTokens, body.MaxCompletionTokens); outputLimit <= 0 || outputLimit >= 1024 {
-			t.Errorf("Goal output reservation was not bounded by its model window: %d", outputLimit)
+		if outputLimit := max(body.MaxTokens, body.MaxCompletionTokens); outputLimit <= 0 || outputLimit >= goalWindow {
+			t.Errorf("Goal output reservation = %d, want 0 < limit < %d", outputLimit, goalWindow)
 		}
 		if !body.Stream {
 			w.Header().Set("Content-Type", "application/json")
@@ -320,7 +322,7 @@ func checkGoalJudgeUsage(t *testing.T, budget GoalBudget) {
 	}))
 	t.Cleanup(server.Close)
 	providers := storage.NewProviderRepo(db)
-	addUsageTestProvider(t, providers, server, "metered-goal", "goal-model", 1024)
+	addUsageTestProvider(t, providers, server, "metered-goal", "goal-model", goalWindow)
 	registry, err := provider.NewRegistry(providers)
 	if err != nil {
 		t.Fatal(err)
