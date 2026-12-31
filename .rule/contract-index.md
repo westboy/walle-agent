@@ -26,6 +26,7 @@
 - 错误 / fmt.Errorf %w / errors.Is / 哨兵错误 / ErrorPayload / 分类链与诊断链分离 / DiagnosticCause / 禁止多哨兵 Unwrap 合并 / cleanUserFacingError / 后台刷新失败静默 / 错误摘要单份呈现
 - 应用日志 / Zap / run_id / observed_at / 根因错误文本 / 错误链 / 调用栈 / 完全访问终态诊断 / 文件滚动 / 日志降级 / 脱敏（§4.3、§10）
 - 迁移 / migrations / schema_migrations / 只追加
+- 对话输入队列 / 立即插话 / steer / SubmitChatInput / ChatQueueManager / 前台预留 / steer batch / 队列持久化 / 队列附件归属 / 重启暂停（§5.12）
 - SQL / 参数化 / 事务 / repo
 - StreamEvent / 冻结 / 只增不改 / 向后兼容
 - 绑定 / wails3 generate bindings / frontend/bindings / 禁止手改
