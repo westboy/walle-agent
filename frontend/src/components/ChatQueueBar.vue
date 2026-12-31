@@ -43,7 +43,7 @@
       </div>
     </header>
 
-    <p v-if="snapshot?.paused" class="queue-pause-note">{{ chatQueuePauseText(snapshot.pauseReason) }}</p>
+    <p v-if="snapshot?.paused" class="queue-pause-note">{{ pauseNoteText }}</p>
 
     <ol class="queue-list">
       <li v-for="(item, index) in items" :key="item.id" class="queue-row" :class="{ 'is-blocked': item.state === 'blocked' }" :data-queue-item="item.id">
@@ -90,7 +90,13 @@ const store = useChatQueueStore()
 const snapshot = computed(() => store.snapshotFor(props.conversationId))
 const items = computed(() => snapshot.value?.items ?? [])
 const feedback = computed(() => props.conversationId ? store.feedback[props.conversationId] || '' : '')
-const visible = computed(() => !!props.conversationId && (items.value.length > 0 || !!snapshot.value?.paused))
+const visible = computed(() => !!props.conversationId && (items.value.length > 0 || !!feedback.value))
+const pauseNoteText = computed(() => {
+  if (snapshot.value?.pauseReason === 'run_failed') {
+    return `上一条执行失败，已暂停后续 ${items.value.length} 条`
+  }
+  return chatQueuePauseText(snapshot.value?.pauseReason)
+})
 const hasEditableItems = computed(() => items.value.some((item) => item.allowedActions.includes('delete')))
 const modeText = computed(() => snapshot.value?.paused ? '已暂停' : items.value.some((item) => item.delivery === 'steer') ? '插话优先' : '自动继续中')
 

@@ -68,6 +68,24 @@ describe('ChatQueueBar', () => {
     expect(host.querySelector('.chat-queue-bar')).toBeNull()
   })
 
+  it('无等待项即使处于暂停也不弹出空队列框', async () => {
+    api.GetChatQueue.mockResolvedValue({ conversationId: 'c1', revision: 3, paused: true, pauseReason: 'run_failed', items: [] })
+    const host = await mountBar()
+    expect(host.querySelector('.chat-queue-bar')).toBeNull()
+    expect(host.textContent).not.toContain('待执行 0 条')
+  })
+
+  it('执行失败且有剩余等待项时写明暂停后续条数', async () => {
+    api.GetChatQueue.mockResolvedValue({
+      conversationId: 'c1', revision: 4, paused: true, pauseReason: 'run_failed',
+      items: [makeItem('a'), makeItem('b')],
+    })
+    const host = await mountBar()
+    expect(host.querySelector('.chat-queue-bar')).not.toBeNull()
+    expect(host.textContent).toContain('待执行 2 条')
+    expect(host.textContent).toContain('上一条执行失败，已暂停后续 2 条')
+  })
+
   it('显示插话标签与操作按钮，点击置顶调用 MoveChatQueueItem', async () => {
     api.MoveChatQueueItem.mockResolvedValue({ ok: true, snapshot: { conversationId: 'c1', revision: 5, paused: false, items: [makeItem('b', { delivery: 'steer' }), makeItem('a')] } })
     const host = await mountBar()

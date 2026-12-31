@@ -638,25 +638,34 @@ func (r *ChatInputQueueRepo) PauseIfWaiting(ctx context.Context, conversationID,
 	return snap, nil
 }
 
-// PauseForFailure 为指定会话设置内部失败暂停原因。
-func (r *ChatInputQueueRepo) PauseForFailure(ctx context.Context, conversationID, reason string) error {
+// PauseForFailure 在队列仍存在非终态等待项时写入失败/异常暂停原因并返回 true；没有剩余等待项时不写暂停并返回 false。
+func (r *ChatInputQueueRepo) PauseForFailure(ctx context.Context, conversationID, reason string) (bool, error) {
 	now := time.Now().UTC()
 	if reason == "" {
 		reason = "run_failed"
 	}
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer tx.Rollback()
 	if err := ensureChatQueueRowOnly(ctx, tx, conversationID, now); err != nil {
-		return err
+		return false, err
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE chat_input_queues SET paused=1,pause_reason=?,revision=revision+1,updated_at=? WHERE conversation_id=?`,
-		reason, now, conversationID); err != nil {
-		return err
+	res, err := tx.ExecContext(ctx, `UPDATE chat_input_queues SET paused=1,pause_reason=?,revision=revision+1,updated_at=? WHERE conversation_id=?
+		AND EXISTS(SELECT 1 FROM chat_input_queue_items i WHERE i.conversation_id=? AND i.state IN ('queued','interrupting','starting','blocked'))`,
+		reason, now, conversationID, conversationID)
+	if err != nil {
+		return false, err
 	}
-	return tx.Commit()
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return affected > 0, nil
 }
 
 // ClaimItem 将 queued 项原子认领为 interrupting 或 starting，并绑定队列活动项指针。

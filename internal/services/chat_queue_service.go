@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"go.uber.org/zap"
@@ -302,8 +303,8 @@ func (s *ChatService) SubmitChatInput(input ChatInputSubmitInput) (*ChatInputSub
 			return result, nil
 		}
 		_ = started
-		itemAfter, getErr := s.queueRepo.GetItem(ctx, input.ConversationID, sub.Item.ID)
-		if getErr == nil && itemAfter.State == storage.ChatQueueItemStarted && itemAfter.RunID != "" {
+		itemAfter, getErr := s.waitClaimedQueueItem(ctx, input.ConversationID, sub.Item.ID)
+		if getErr == nil && itemAfter != nil && itemAfter.State == storage.ChatQueueItemStarted && itemAfter.RunID != "" {
 			if run, runErr := s.runRepo.Get(ctx, itemAfter.RunID); runErr == nil {
 				snapAfter, _ := s.queueDTO(ctx, mustQueueSnapshot(s.queueRepo, ctx, input.ConversationID))
 				result.Disposition = "started"
@@ -339,6 +340,30 @@ func (s *ChatService) SubmitChatInput(input ChatInputSubmitInput) (*ChatInputSub
 func mustQueueSnapshot(repo *storage.ChatInputQueueRepo, ctx context.Context, convID string) *storage.ChatQueueSnapshot {
 	snap, _ := repo.GetSnapshot(ctx, convID)
 	return snap
+}
+
+// waitClaimedQueueItem 在队项刚被并发 worker 认领、正在提交本地准备事务时短暂等待其落定，
+// 避免空闲首条消息因 worker 抢先认领而误回执 queued（仅等待准备事务，不等待模型执行）。
+func (s *ChatService) waitClaimedQueueItem(ctx context.Context, conversationID, itemID string) (*storage.ChatQueueItem, error) {
+	item, err := s.queueRepo.GetItem(ctx, conversationID, itemID)
+	if err != nil {
+		return item, err
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for item != nil && item.LeaseToken != "" &&
+		(item.State == storage.ChatQueueItemStarting || item.State == storage.ChatQueueItemInterrupting) &&
+		time.Now().Before(deadline) {
+		select {
+		case <-ctx.Done():
+			return item, ctx.Err()
+		case <-time.After(10 * time.Millisecond):
+		}
+		item, err = s.queueRepo.GetItem(ctx, conversationID, itemID)
+		if err != nil {
+			return item, err
+		}
+	}
+	return item, nil
 }
 
 func (s *ChatService) rejectedSubmit(ctx context.Context, conversationID, code string) *ChatInputSubmitResultDTO {

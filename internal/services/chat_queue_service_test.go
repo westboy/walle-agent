@@ -2,6 +2,7 @@ package services
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -474,19 +475,28 @@ func TestChatQueueRestartPausedSubmitAutoResumes(t *testing.T) {
 		return &schema.Message{Role: schema.Assistant, Content: "ok:" + call.lastUser}, nil
 	}}
 	f := newChatQueueFixture(t, m)
-	if err := f.repo.PauseForFailure(t.Context(), f.conv.ID, "restart"); err != nil {
+	if _, err := f.repo.Submit(t.Context(), storage.SubmitChatQueueItemInput{
+		ConversationID: f.conv.ID, RequestID: "q-before-restart", Content: "before restart", ModelRef: f.conv.ModelID,
+	}); err != nil {
 		t.Fatal(err)
+	}
+	if _, err := f.repo.Recover(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	snapBefore, err := f.repo.GetSnapshot(t.Context(), f.conv.ID)
+	if err != nil || !snapBefore.Paused || snapBefore.PauseReason != "restart" {
+		t.Fatalf("expected real restart pause before submit: snap=%+v err=%v", snapBefore, err)
 	}
 	sub, err := f.chat.SubmitChatInput(ChatInputSubmitInput{
 		ConversationID: f.conv.ID, RequestID: "q-after-restart", Delivery: "auto",
 		Content: "after restart", ModelRef: f.conv.ModelID,
 	})
-	if err != nil || !sub.OK || sub.Disposition != "started" {
-		t.Fatalf("restart-paused auto submit should start immediately = %+v, %v", sub, err)
+	if err != nil || !sub.OK {
+		t.Fatalf("submit on restart-paused queue failed: %+v, %v", sub, err)
 	}
-	waitQueueCondition(t, 5*time.Second, "restart-paused item completes", func() bool {
+	waitQueueCondition(t, 5*time.Second, "restart-paused items complete", func() bool {
 		snap, _ := f.repo.GetSnapshot(t.Context(), f.conv.ID)
-		return snap != nil && !snap.Paused && len(snap.Items) == 0 && len(m.snapshotCalls()) == 1
+		return snap != nil && !snap.Paused && len(snap.Items) == 0 && len(m.snapshotCalls()) == 2
 	})
 }
 
@@ -508,5 +518,83 @@ func TestChatQueueManualPausedSubmitKeepsPausedWithHint(t *testing.T) {
 	time.Sleep(150 * time.Millisecond)
 	if len(m.snapshotCalls()) != 0 {
 		t.Fatalf("manual-paused queue must not auto-dispatch: %d", len(m.snapshotCalls()))
+	}
+}
+
+func TestChatQueueModelFailureDoesNotPauseEmptyQueue(t *testing.T) {
+	m := &chatQueueTestModel{handler: func(ctx context.Context, call queueModelCall) (*schema.Message, error) {
+		if call.lastUser == "bad-1" {
+			return nil, errors.New("当前供应商已停用，请重新选择模型")
+		}
+		return &schema.Message{Role: schema.Assistant, Content: "ok:" + call.lastUser}, nil
+	}}
+	f := newChatQueueFixture(t, m)
+
+	sub, err := f.chat.SubmitChatInput(ChatInputSubmitInput{
+		ConversationID: f.conv.ID, RequestID: "q-fail-single", Delivery: "auto",
+		Content: "bad-1", ModelRef: f.conv.ModelID,
+	})
+	if err != nil || !sub.OK {
+		t.Fatalf("submit bad-1 failed: %+v %v", sub, err)
+	}
+	waitQueueCondition(t, 5*time.Second, "bad-1 run reaches failed", func() bool {
+		run, err := f.runs.Get(t.Context(), sub.RunID)
+		return err == nil && run.Status == storage.RunFailed && !f.engine.IsBusy(f.conv.ID)
+	})
+	// 给调度器终态核对留出执行窗口，确保失败处理确实已经跑过且没有留下失败暂停。
+	time.Sleep(400 * time.Millisecond)
+	snap, err := f.repo.GetSnapshot(t.Context(), f.conv.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap.Paused {
+		t.Fatalf("empty queue must not enter failure pause after single model error: %+v", snap)
+	}
+
+	next, err := f.chat.SubmitChatInput(ChatInputSubmitInput{
+		ConversationID: f.conv.ID, RequestID: "q-after-single-fail", Delivery: "auto",
+		Content: "good-after-fail", ModelRef: f.conv.ModelID,
+	})
+	if err != nil || !next.OK || next.Disposition != "started" {
+		t.Fatalf("next message after single model failure must start immediately: %+v %v", next, err)
+	}
+	waitQueueCondition(t, 5*time.Second, "good-after-fail completes", func() bool {
+		run, err := f.runs.Get(t.Context(), next.RunID)
+		return err == nil && run.Status == storage.RunDone && !f.engine.IsBusy(f.conv.ID)
+	})
+}
+
+func TestChatQueueFailurePausesRemainingItemsOnly(t *testing.T) {
+	m := &chatQueueTestModel{handler: func(ctx context.Context, call queueModelCall) (*schema.Message, error) {
+		return nil, errors.New("当前供应商已停用，请重新选择模型")
+	}}
+	f := newChatQueueFixture(t, m)
+
+	// 先预置 1 条在队列中但暂停，入队满 3 条后恢复，确保 3 条同时在队列里，第一条启动后还有 2 条剩余。
+	if _, err := f.repo.SetPaused(t.Context(), storage.SetChatQueuePausedInput{ConversationID: f.conv.ID, Paused: true}); err != nil {
+		t.Fatal(err)
+	}
+	for i, content := range []string{"fail-a", "fail-b", "fail-c"} {
+		res, err := f.chat.SubmitChatInput(ChatInputSubmitInput{
+			ConversationID: f.conv.ID, RequestID: fmt.Sprintf("q-batch-%d", i), Delivery: "auto",
+			Content: content, ModelRef: f.conv.ModelID,
+		})
+		if err != nil || !res.OK {
+			t.Fatalf("submit %s failed: %+v %v", content, res, err)
+		}
+	}
+	if _, err := f.manager.SetPaused(t.Context(), storage.SetChatQueuePausedInput{ConversationID: f.conv.ID, Paused: false}); err != nil {
+		t.Fatal(err)
+	}
+	f.manager.Wake(f.conv.ID)
+
+	waitQueueCondition(t, 5*time.Second, "first failure pauses remaining 2 items", func() bool {
+		snap, err := f.repo.GetSnapshot(t.Context(), f.conv.ID)
+		return err == nil && snap.Paused && snap.PauseReason == "run_failed" && len(snap.Items) == 2
+	})
+	// 后续两条不能被继续调用模型白跑。
+	time.Sleep(400 * time.Millisecond)
+	if calls := len(m.snapshotCalls()); calls != 1 {
+		t.Fatalf("paused remaining items must not call model, got %d calls", calls)
 	}
 }

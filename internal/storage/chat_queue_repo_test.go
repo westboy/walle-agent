@@ -172,8 +172,8 @@ func TestChatQueueAttachmentsSurviveRestartAndProtectOwnership(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := queueRepo.PauseForFailure(t.Context(), conv.ID, "manual"); err != nil {
-		t.Fatal(err)
+	if paused, err := queueRepo.PauseForFailure(t.Context(), conv.ID, "manual"); err != nil || !paused {
+		t.Fatalf("pause non-empty queue failed: paused=%v err=%v", paused, err)
 	}
 	if err := db.Close(); err != nil {
 		t.Fatal(err)

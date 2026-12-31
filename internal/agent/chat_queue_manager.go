@@ -348,8 +348,13 @@ func (m *ChatQueueManager) checkLastFinishedQueueRun(ctx context.Context, conver
 	if run.Status == "cancelled" {
 		reason = "user_cancelled"
 	}
-	if err := m.repo.PauseForFailure(ctx, conversationID, reason); err != nil {
+	paused, err := m.repo.PauseForFailure(ctx, conversationID, reason)
+	if err != nil {
 		return false, false, err
+	}
+	if !paused {
+		// 队列已无剩余等待项时保留原暂停状态、不新增失败暂停，让后续单条发送照常立即执行。
+		return true, true, nil
 	}
 	m.publishSnapshotChange(ctx, conversationID, "", reason)
 	return false, true, nil
@@ -516,7 +521,7 @@ func (m *ChatQueueManager) dispatchClaim(conversationID string, reservation *For
 	if errors.Is(err, context.Canceled) {
 		_ = m.repo.ReleaseClaim(cleanupCtx, conversationID, claim.ItemID, claim.LeaseToken, false, "")
 		// 非用户停止触发的上下文取消同样不能自动重放刚启动过的队头。
-		_ = m.repo.PauseForFailure(cleanupCtx, conversationID, "user_cancelled")
+		_, _ = m.repo.PauseForFailure(cleanupCtx, conversationID, "user_cancelled")
 		m.publishSnapshotChange(cleanupCtx, conversationID, claim.ItemID, "user_cancelled")
 		return nil, false, true, nil
 	}
