@@ -605,7 +605,7 @@ func New(opts Options) (_ *App, initErr error) {
 	goalRepo := storage.NewGoalRepo(db)
 	services.ConfigureChatGoalGuard(chatService, goalRepo)
 	queueRepo := storage.NewChatInputQueueRepo(db, msgRepo)
-	a.chatQueueManager = services.ConfigureChatQueueService(chatService, queueRepo, runRepo, planRepo, goalRepo, a.lifecycle, bus)
+	a.chatQueueManager = services.ConfigureChatQueueService(chatService, queueRepo, runRepo, planRepo, goalRepo, a.lifecycle, bus, a.logs.logger)
 	goalEngine := agent.NewGoalEngine(engine, goalRepo, nil, a.lifecycle)
 	goalEngine.SetEvidenceCollector(agent.NewStorageEvidenceCollector(db))
 	goalService := services.NewGoalServiceWithAdmission(engine, goalEngine, goalRepo, projectRepo, convRepo, workspaceResolver, toolReg, providerRepoMain, a.lifecycle)

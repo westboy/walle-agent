@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+	"go.uber.org/zap"
 
 	"walle-agent/internal/agent"
 	"walle-agent/internal/eventbus"
@@ -165,10 +166,14 @@ func ConfigureChatQueue(chat *ChatService, repo *storage.ChatInputQueueRepo, man
 }
 
 // ConfigureChatQueueService 完成桌面普通聊天队列、调度器与受信 Dispatcher 的装配。
-func ConfigureChatQueueService(chat *ChatService, repo *storage.ChatInputQueueRepo, runRepo *storage.RunRepo, planRepo *storage.PlanRepo, goalRepo *storage.GoalRepo, lc *lifecycle.Manager, bus *eventbus.Bus) *agent.ChatQueueManager {
+func ConfigureChatQueueService(chat *ChatService, repo *storage.ChatInputQueueRepo, runRepo *storage.RunRepo, planRepo *storage.PlanRepo, goalRepo *storage.GoalRepo, lc *lifecycle.Manager, bus *eventbus.Bus, loggers ...*zap.Logger) *agent.ChatQueueManager {
+	logger := zap.NewNop()
+	if len(loggers) > 0 && loggers[0] != nil {
+		logger = loggers[0].Named("chat_queue")
+	}
 	manager := agent.NewChatQueueManager(agent.ChatQueueManagerDeps{
 		Repo: repo, RunRepo: runRepo, PlanRepo: planRepo, GoalRepo: goalRepo,
-		Engine: chat.engine, Dispatcher: newChatQueueDispatcher(chat), Lifecycle: lc, Bus: bus,
+		Engine: chat.engine, Dispatcher: newChatQueueDispatcher(chat), Lifecycle: lc, Bus: bus, Logger: logger,
 	})
 	ConfigureChatQueue(chat, repo, manager)
 	return manager
@@ -321,6 +326,11 @@ func (s *ChatService) SubmitChatInput(input ChatInputSubmitInput) (*ChatInputSub
 				result.Snapshot = refreshed
 				result.Revision = refreshed.Revision
 			}
+		}
+	}
+	if result.Disposition == "queued" && result.Message == "" {
+		if snap, snapErr := s.queueRepo.GetSnapshot(ctx, input.ConversationID); snapErr == nil && snap.Paused {
+			result.Message = "消息已加入暂停中的队列，点击「继续队列」后开始执行。"
 		}
 	}
 	return result, nil
@@ -526,7 +536,9 @@ func (s *ChatService) queueMutationError(ctx context.Context, conversationID, co
 func (s *ChatService) queueDTO(ctx context.Context, snap *storage.ChatQueueSnapshot) (*ChatQueueDTO, error) {
 	items := make([]ChatQueueItemDTO, 0, len(snap.Items))
 	for _, item := range snap.Items {
-		items = append(items, toChatQueueItemDTO(item))
+		dto := toChatQueueItemDTO(item)
+		dto.AllowedActions = chatQueuePositionActions(snap.Items, item)
+		items = append(items, dto)
 	}
 	dto := &ChatQueueDTO{
 		ConversationID: snap.ConversationID, Revision: snap.Revision, Paused: snap.Paused, PauseReason: snap.PauseReason,
@@ -560,6 +572,44 @@ func toChatQueueItemDTO(item storage.ChatQueueItem) ChatQueueItemDTO {
 		TargetRunID: item.TargetRunID, RunID: item.RunID, ReasonCode: item.ReasonCode,
 		AllowedActions: allowed, CreatedAt: item.CreatedAt.UnixMilli(),
 	}
+}
+
+// chatQueuePositionActions 按与 MoveItem 相同的 delivery 分组口径裁剪移动按钮，
+// 避免只有一条消息或已在本组首尾时仍展示点了不改变顺序的上移/下移/置顶。
+func chatQueuePositionActions(items []storage.ChatQueueItem, target storage.ChatQueueItem) []string {
+	base := agent.ChatQueueAllowedActions(target.State)
+	if len(base) == 0 {
+		return base
+	}
+	groupSize, groupIndex := 0, -1
+	for _, item := range items {
+		if item.Delivery != target.Delivery {
+			continue
+		}
+		switch item.State {
+		case storage.ChatQueueItemQueued, storage.ChatQueueItemInterrupting, storage.ChatQueueItemStarting, storage.ChatQueueItemBlocked:
+			if item.ID == target.ID {
+				groupIndex = groupSize
+			}
+			groupSize++
+		}
+	}
+	out := make([]string, 0, len(base))
+	for _, action := range base {
+		switch action {
+		case "up", "top":
+			if groupIndex > 0 {
+				out = append(out, action)
+			}
+		case "down":
+			if groupIndex >= 0 && groupIndex+1 < groupSize {
+				out = append(out, action)
+			}
+		default:
+			out = append(out, action)
+		}
+	}
+	return out
 }
 
 func chatQueueRepoErrorCode(err error) string {

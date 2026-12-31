@@ -50,7 +50,6 @@ type ChatQueueManager struct {
 
 	mu             sync.Mutex
 	workers        map[string]*chatQueueWorker
-	sessionLocks   map[string]*sync.Mutex
 	lastQueueRunID map[string]string
 	stopping       bool
 }
@@ -72,7 +71,7 @@ func NewChatQueueManager(deps ChatQueueManagerDeps) *ChatQueueManager {
 		repo: deps.Repo, runRepo: deps.RunRepo, planRepo: deps.PlanRepo, goalRepo: deps.GoalRepo,
 		engine: deps.Engine, dispatcher: deps.Dispatcher, lifecycle: deps.Lifecycle, bus: deps.Bus,
 		logger: logger.Named("chat_queue"), workers: make(map[string]*chatQueueWorker),
-		sessionLocks: make(map[string]*sync.Mutex), lastQueueRunID: make(map[string]string),
+		lastQueueRunID: make(map[string]string),
 	}
 	if m.engine != nil {
 		m.startForegroundPump()
@@ -203,17 +202,6 @@ func (m *ChatQueueManager) removeWorker(w *chatQueueWorker) {
 	m.mu.Unlock()
 }
 
-func (m *ChatQueueManager) sessionLock(conversationID string) *sync.Mutex {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if mu := m.sessionLocks[conversationID]; mu != nil {
-		return mu
-	}
-	mu := &sync.Mutex{}
-	m.sessionLocks[conversationID] = mu
-	return mu
-}
-
 func (m *ChatQueueManager) isStopping() bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -250,10 +238,8 @@ func (m *ChatQueueManager) TryStart(ctx context.Context, conversationID string) 
 	if m.isStopping() {
 		return nil, false, lifecycle.ErrStopping
 	}
-	mu := m.sessionLock(conversationID)
-	mu.Lock()
-	defer mu.Unlock()
-	// 使用不受 RPC 返回取消影响的上下文；Run 自身的停机取消由 Engine lifecycle 负责。
+	// 不持有会话互斥锁跨慢速 Dispatch/取消 RPC；并发互斥由 ClaimItem 数据库 CAS 租约与 Engine 前台预留保证，
+	// 避免暂停、继续或删除操作被在途准备阻塞。
 	result, _, err := m.advance(context.WithoutCancel(ctx), conversationID)
 	if result != nil && result.RunID != "" {
 		return result, true, nil
@@ -262,12 +248,6 @@ func (m *ChatQueueManager) TryStart(ctx context.Context, conversationID string) 
 }
 
 func (m *ChatQueueManager) runStep(ctx context.Context, conversationID string) (*storage.ChatQueueDispatchResult, bool, error) {
-	if m.isStopping() || ctx.Err() != nil {
-		return nil, false, nil
-	}
-	mu := m.sessionLock(conversationID)
-	mu.Lock()
-	defer mu.Unlock()
 	if m.isStopping() || ctx.Err() != nil {
 		return nil, false, nil
 	}
@@ -491,12 +471,18 @@ func (m *ChatQueueManager) advanceSteps(ctx context.Context, conversationID stri
 
 	reservation, err := m.engine.ReserveForeground(context.Background(), conversationID)
 	if err != nil {
+		if !errors.Is(err, ErrConversationBusy) {
+			m.logger.Warn("chat_queue.reserve_foreground_failed", zap.String("conversation_id", conversationID), zap.String("error", storage.DiagnosticErrorText(err)))
+		}
 		return nil, false, true, nil
 	}
 	lease := uuid.NewString()
 	claim, err := m.repo.ClaimItem(ctx, conversationID, head.ID, head.Revision, storage.ChatQueueItemStarting, lease)
 	if err != nil {
 		m.engine.ReleaseForeground(reservation)
+		if !errors.Is(err, storage.ErrQueueState) {
+			m.logger.Warn("chat_queue.claim_failed", zap.String("conversation_id", conversationID), zap.String("item_id", head.ID), zap.String("error", storage.DiagnosticErrorText(err)))
+		}
 		return nil, false, true, nil
 	}
 	m.publishSnapshotChange(ctx, conversationID, head.ID, "")
@@ -507,6 +493,7 @@ func (m *ChatQueueManager) dispatchClaim(conversationID string, reservation *For
 	result, err := m.dispatcher.Dispatch(reservation.Context(), reservation, claim)
 	if err == nil && result != nil {
 		m.setLastQueueRun(conversationID, result.RunID)
+		m.logger.Info("chat_queue.dispatched", zap.String("conversation_id", conversationID), zap.String("item_id", claim.ItemID), zap.String("run_id", result.RunID))
 		m.publishActiveSnapshotChange(context.Background(), conversationID, result.RunID, result.AssistantMessageID)
 		return result, true, true, nil
 	}
@@ -556,9 +543,6 @@ func retryErrReason(err *ChatQueueRetryError) string {
 
 // SetPaused 串行化队列入队后的暂停/恢复变更并发布通知。
 func (m *ChatQueueManager) SetPaused(ctx context.Context, input storage.SetChatQueuePausedInput) (*storage.ChatQueueSnapshot, error) {
-	mu := m.sessionLock(input.ConversationID)
-	mu.Lock()
-	defer mu.Unlock()
 	if !input.Paused {
 		// 用户显式恢复即表示已看过上一终态；对不再占用前台的旧 Run 不再重复触发迟到暂停。
 		m.mu.Lock()
@@ -584,9 +568,6 @@ func (m *ChatQueueManager) SetPaused(ctx context.Context, input storage.SetChatQ
 
 // PauseAndCancelCurrent 实现“用户停止”：先持久暂停非空队列，再精确取消目标 Run。
 func (m *ChatQueueManager) PauseAndCancelCurrent(ctx context.Context, conversationID, expectedRunID string) (*storage.ChatQueueSnapshot, string, error) {
-	mu := m.sessionLock(conversationID)
-	mu.Lock()
-	defer mu.Unlock()
 	snap, err := m.repo.PauseIfWaiting(ctx, conversationID, "user_cancelled")
 	if err != nil {
 		return nil, "", err

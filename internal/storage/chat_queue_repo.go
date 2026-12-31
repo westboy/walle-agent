@@ -134,6 +134,17 @@ func (r *ChatInputQueueRepo) Submit(ctx context.Context, input SubmitChatQueueIt
 	if err := ensureChatQueueRowOnly(ctx, tx, input.ConversationID, now); err != nil {
 		return nil, err
 	}
+	qrow, err := queryChatQueueRow(ctx, tx, input.ConversationID)
+	if err != nil {
+		return nil, err
+	}
+	// 用户重启应用后主动发送新消息，视为明确继续意图，自动解除仅由重启造成的暂停；
+	// manual / user_cancelled 等用户主动暂停保持不变。
+	if input.Delivery == string(ChatQueueDeliveryAuto) && qrow.paused && qrow.pauseReason == "restart" {
+		if _, err := tx.ExecContext(ctx, `UPDATE chat_input_queues SET paused=0,pause_reason='' WHERE conversation_id=?`, input.ConversationID); err != nil {
+			return nil, err
+		}
+	}
 	existing, err := queryChatQueueItemByRequest(ctx, tx, input.ConversationID, input.RequestID)
 	if err == nil {
 		if existing.RequestDigest != digest {

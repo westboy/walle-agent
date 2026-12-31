@@ -376,3 +376,137 @@ func TestChatQueueUserStopPausesAndResumeContinues(t *testing.T) {
 		t.Fatalf("expected B after resume: %+v", m.snapshotCalls())
 	}
 }
+
+func TestChatQueuePositionActions(t *testing.T) {
+	names := func(in []string) string {
+		out := ""
+		for i, s := range in {
+			if i > 0 {
+				out += ","
+			}
+			out += s
+		}
+		return out
+	}
+	autoA := storage.ChatQueueItem{ID: "a", Delivery: storage.ChatQueueDeliveryAuto, State: storage.ChatQueueItemQueued}
+	autoB := storage.ChatQueueItem{ID: "b", Delivery: storage.ChatQueueDeliveryAuto, State: storage.ChatQueueItemQueued}
+	steer := storage.ChatQueueItem{ID: "s", Delivery: storage.ChatQueueDeliverySteer, State: storage.ChatQueueItemQueued}
+
+	if got := names(chatQueuePositionActions([]storage.ChatQueueItem{autoA}, autoA)); got != "edit,delete" {
+		t.Fatalf("single item actions = %q, want edit,delete", got)
+	}
+	pair := []storage.ChatQueueItem{autoA, autoB}
+	if got := names(chatQueuePositionActions(pair, autoA)); got != "down,edit,delete" {
+		t.Fatalf("first of two actions = %q", got)
+	}
+	if got := names(chatQueuePositionActions(pair, autoB)); got != "up,top,edit,delete" {
+		t.Fatalf("second of two actions = %q", got)
+	}
+	mixed := []storage.ChatQueueItem{steer, autoA}
+	if got := names(chatQueuePositionActions(mixed, autoA)); got != "edit,delete" {
+		t.Fatalf("auto head behind steer must not offer top = %q", got)
+	}
+	locked := autoA
+	locked.State = storage.ChatQueueItemStarting
+	if got := chatQueuePositionActions([]storage.ChatQueueItem{locked}, locked); len(got) != 0 {
+		t.Fatalf("starting item actions = %v, want empty", got)
+	}
+}
+
+// TestChatQueueFollowsNonQueueForegroundRun 复刻线上场景：
+// 先由普通 SendMessage 启动非队列前台 Run，运行期间排入第一条队列消息；该 Run 自然结束后队列必须自动接力。
+func TestChatQueueFollowsNonQueueForegroundRun(t *testing.T) {
+	startedFirst := make(chan struct{})
+	releaseFirst := make(chan struct{})
+	m := &chatQueueTestModel{}
+	var once sync.Once
+	m.handler = func(ctx context.Context, call queueModelCall) (*schema.Message, error) {
+		if call.index == 1 {
+			once.Do(func() { close(startedFirst) })
+			select {
+			case <-releaseFirst:
+				return &schema.Message{Role: schema.Assistant, Content: "non-queue done"}, nil
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		return &schema.Message{Role: schema.Assistant, Content: "queued reply:" + call.lastUser}, nil
+	}
+	f := newChatQueueFixture(t, m)
+
+	first, err := f.chat.SendMessage(f.conv.ID, "first manual", f.conv.ModelID, f.conv.PresetID, "")
+	if err != nil {
+		t.Fatalf("SendMessage: %v", err)
+	}
+	<-startedFirst
+
+	sub, err := f.chat.SubmitChatInput(ChatInputSubmitInput{
+		ConversationID: f.conv.ID, RequestID: "q-after-manual", Delivery: "auto",
+		Content: "queued while manual running", ModelRef: f.conv.ModelID,
+	})
+	if err != nil || !sub.OK || sub.Disposition != "queued" {
+		t.Fatalf("submit while manual running = %+v, %v", sub, err)
+	}
+
+	close(releaseFirst)
+	deadline := time.Now().Add(6 * time.Second)
+	for time.Now().Before(deadline) {
+		msgs, _ := f.msgs.ListByConversation(t.Context(), f.conv.ID)
+		if len(msgs) >= 4 {
+			allDone := true
+			for _, msg := range msgs {
+				if msg.Message.Status != "done" {
+					allDone = false
+				}
+			}
+			if allDone {
+				t.Logf("non-queue run %s followed by queued run ok", first.RunID)
+				return
+			}
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatalf("queued item did not auto-run after non-queue run finished: %s", dumpQueueDebug(f))
+}
+
+func TestChatQueueRestartPausedSubmitAutoResumes(t *testing.T) {
+	m := &chatQueueTestModel{handler: func(ctx context.Context, call queueModelCall) (*schema.Message, error) {
+		return &schema.Message{Role: schema.Assistant, Content: "ok:" + call.lastUser}, nil
+	}}
+	f := newChatQueueFixture(t, m)
+	if err := f.repo.PauseForFailure(t.Context(), f.conv.ID, "restart"); err != nil {
+		t.Fatal(err)
+	}
+	sub, err := f.chat.SubmitChatInput(ChatInputSubmitInput{
+		ConversationID: f.conv.ID, RequestID: "q-after-restart", Delivery: "auto",
+		Content: "after restart", ModelRef: f.conv.ModelID,
+	})
+	if err != nil || !sub.OK || sub.Disposition != "started" {
+		t.Fatalf("restart-paused auto submit should start immediately = %+v, %v", sub, err)
+	}
+	waitQueueCondition(t, 5*time.Second, "restart-paused item completes", func() bool {
+		snap, _ := f.repo.GetSnapshot(t.Context(), f.conv.ID)
+		return snap != nil && !snap.Paused && len(snap.Items) == 0 && len(m.snapshotCalls()) == 1
+	})
+}
+
+func TestChatQueueManualPausedSubmitKeepsPausedWithHint(t *testing.T) {
+	m := &chatQueueTestModel{handler: func(ctx context.Context, call queueModelCall) (*schema.Message, error) {
+		return &schema.Message{Role: schema.Assistant, Content: "ok:" + call.lastUser}, nil
+	}}
+	f := newChatQueueFixture(t, m)
+	if _, err := f.repo.SetPaused(t.Context(), storage.SetChatQueuePausedInput{ConversationID: f.conv.ID, Paused: true}); err != nil {
+		t.Fatal(err)
+	}
+	sub, err := f.chat.SubmitChatInput(ChatInputSubmitInput{
+		ConversationID: f.conv.ID, RequestID: "q-manual-paused", Delivery: "auto",
+		Content: "hold until resumed", ModelRef: f.conv.ModelID,
+	})
+	if err != nil || !sub.OK || sub.Disposition != "queued" || sub.Message == "" {
+		t.Fatalf("manual-paused submit should queue with hint = %+v, %v", sub, err)
+	}
+	time.Sleep(150 * time.Millisecond)
+	if len(m.snapshotCalls()) != 0 {
+		t.Fatalf("manual-paused queue must not auto-dispatch: %d", len(m.snapshotCalls()))
+	}
+}
