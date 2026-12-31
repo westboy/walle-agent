@@ -1,6 +1,8 @@
 # WebView2 POC 验证记录（历史）
 
 > 2026-12-30 · 本文件保留 WebView2 技术验证过程与真机证据。WebView2 已迁移为正式浏览器主链路，当前架构与边界以 [受管浏览器设计](browser-control-design.md) 为准。
+>
+> **阅读提示（2026-12-31）**：P4 的本地测试页不等于[工作区静态站点预览](browser-static-preview-design.md)，P14 的历史结果也不等于[受控自动化](browser-automation-design.md)已接入。二者需要在新的隔离与授权条件下重新验证；本页不作为[自主验收](frontend-self-validation-design.md)的通过证据。
 
 ## 1. 验证目标
 
