@@ -42,8 +42,8 @@ walle-agent/
     ├── mcp/                     # MCP 客户端连接、工具注册与移除
     ├── rag/                     # 文档解析、分块、嵌入编排和向量检索
     ├── artifact/                # 产物领域：长文档/代码/HTML 版本化存储与事件
-    ├── browser/                 # WebView2 受管浏览器编排、标签页生命周期、URL 规范化与只读页面读取
-    │   └── webview2poc/         # 正式 WebView2 原生核心（历史包名）：共享 Environment、独立 Controller、安全导航与进程内 CDP
+    ├── browser/                 # WebView2 受管浏览器编排、标签页生命周期与 URL 规范化
+    │   └── webview2poc/         # 正式 WebView2 原生核心（历史包名）：共享 Environment、独立 Controller、安全导航与资源测量
     ├── docgen/                  # 统一文档 IR 校验与 DOCX/XLSX/MD/HTML/TXT 渲染、可选 PDF/PPTX 后端编排
     ├── app/                     # 应用装配：依赖创建、生命周期、GUI/Headless 入口
     ├── lifecycle/               # 应用 Operation 登记、取消与停机等待
@@ -86,8 +86,8 @@ walle-agent/
 | `mcp` | 管理 MCP 连接与外部工具的登记、移除和关闭 | 绕过工具守卫、直接 SQL |
 | `rag` | 文档导入与重嵌入、向量索引、检索与文档状态通知 | 直接 SQL、绕过事件总线 |
 | `artifact` | 产物领域：长文档/代码/HTML 的版本化存储与 artifact_* 事件 | 执行产物内容、直接 SQL（经 storage.ArtifactRepo） |
-| `browser` | WebView2 受管浏览器编排、独立配置目录、标签页生命周期、URL 规范化、只读导航与页面读取、受管原生表面配置 | 注册 Agent 工具、直接 SQL、调用模型、记录或日志化页面内容/URL/原始 CDP 参数、接管用户现有浏览器、执行 Wails 窗口停靠 |
-| `browser/webview2poc` | 正式 WebView2 原生核心（包名保留历史）：共享 Environment、独立 Controller、隔离 UserDataFolder、页面读取、进程内 CDP、安全导航与资源测量 | 注册 Agent 工具、直接 SQL、调用模型、记录页面内容、执行 Wails 窗口停靠、开放远程调试端口 |
+| `browser` | WebView2 受管浏览器编排、独立配置目录、标签页生命周期、URL 规范化、安全导航与受管原生表面配置 | 注册 Agent 工具、直接 SQL、调用模型、记录或日志化页面内容/URL、接管用户现有浏览器、执行 Wails 窗口停靠 |
+| `browser/webview2poc` | 正式 WebView2 原生核心（包名保留历史）：共享 Environment、独立 Controller、隔离 UserDataFolder、安全导航与资源测量 | 注册 Agent 工具、直接 SQL、调用模型、记录页面内容、执行 Wails 窗口停靠、开放远程调试端口 |
 | `docgen` | 文档中间表示（IR）与限制校验、内置主题与用户模板处理、DOCX/XLSX/MD/HTML/TXT 纯 Go 渲染、可选 LibreOffice/ReportLab PDF 与 python-pptx 后端编排、渲染自验 | 直接 SQL、写 Wails DTO、自行打开工作区路径或发起网络请求、import `tools`/`services`/`agent`/`storage`/`artifact`/`eventbus`、引入 CGO/AGPL 依赖 |
 | `services` | Wails Service：参数校验、DTO 转换、调用领域包 | 直接 SQL、直接调模型、写领域规则 |
 | `agent` | Run 生命周期、ReAct 循环、预设、Goal/子智能体、续作上下文与执行检查点 | import `services`、直接 SQL |
