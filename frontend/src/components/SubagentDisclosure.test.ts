@@ -54,6 +54,17 @@ describe('SubagentDisclosure 子任务状态与摘要展示', () => {
     expect(summary).not.toContain('[子任务')
   })
 
+  it('结果未知显示中性警示态，不按运行中展示', async () => {
+    const el = await mountDisclosure({
+      childRunId: 'child-unknown', childConversationId: 'child-conv-unknown', brief: '结果未知任务',
+      status: 'unknown', summary: '运行已结束，但未收到该子任务的结果。',
+    })
+    const badge = el.querySelector('.subagent-state')
+    expect(badge?.textContent).toBe('结果未知')
+    expect(badge?.classList.contains('unknown')).toBe(true)
+    expect(badge?.classList.contains('running')).toBe(false)
+  })
+
   it('成功子任务保持已完成标识与原有摘要', async () => {
     const el = await mountDisclosure({
       childRunId: 'child-2', childConversationId: 'child-conv-2', brief: '读取文档',

@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest'
-import type { ConversationTaskDTO, MessageDTO, RunDetailDTO, RunEventDTO } from '@/api'
+import type { ConversationTaskDTO, MessageDTO, RunDetailDTO, RunEventDTO, RunSubagentDTO } from '@/api'
 import type { SubagentState } from '@/stores/conversation'
 import {
   cleanSubagentDisplaySummary,
+  mergeSubagentStates,
+  subagentStateFromSummary,
   subagentStatusLabel,
   taskOverviewCount,
   taskOverviewComposerLabel,
@@ -110,6 +112,71 @@ describe('task overview projection', () => {
     expect(taskOverviewSubagentsFromEvents(events)).toEqual([
       { childRunId: 'child-1', childConversationId: 'conversation-1', brief: '读取文件', status: 'done', summary: '已读取' },
       { childRunId: 'child-2', childConversationId: 'conversation-2', brief: '运行测试', status: 'running' },
+    ])
+  })
+
+  it('restores an end-only historical subagent instead of dropping it', () => {
+    const events = [{
+      type: 'subagent_end',
+      payload: {
+        childRunId: 'child-end-only', childConversationId: 'conversation-end-only', brief: '仅结束事件',
+        status: 'failed', failureCode: 'provider_timeout', summary: '子任务未完成：等待模型回复超时，请重试。',
+        progressBatchId: 'batch-1', progressCallId: 'call-task', batchIndex: 2,
+      },
+    }] as unknown as RunEventDTO[]
+    expect(taskOverviewSubagentsFromEvents(events)).toEqual([{
+      childRunId: 'child-end-only', childConversationId: 'conversation-end-only', brief: '仅结束事件',
+      status: 'failed', failureCode: 'provider_timeout', summary: '子任务未完成：等待模型回复超时，请重试。',
+      progressBatchId: 'batch-1', progressCallId: 'call-task', batchIndex: 2,
+    }])
+  })
+
+  it('maps batch summaries and lets terminal state beat running or unknown', () => {
+    const summary: RunSubagentDTO = {
+      parentRunId: 'parent', childRunId: 'child-1', childConversationId: 'child-conversation',
+      brief: '读取文件', status: 'done', summary: '完成摘要', progressBatchId: 'batch-1',
+      progressCallId: 'call-task', batchIndex: 0,
+    }
+    const restored = subagentStateFromSummary(summary)
+    const live = { ...restored, status: 'running' as const, summary: undefined }
+    const unknown = { ...restored, status: 'unknown' as const, summary: undefined }
+    expect(mergeSubagentStates([restored], [live])[0].status).toBe('done')
+    expect(mergeSubagentStates([restored], [unknown])[0].status).toBe('done')
+    expect(mergeSubagentStates([{ ...restored, status: 'unknown', summary: undefined }], [live])[0].status).toBe('unknown')
+    expect(mergeSubagentStates([{ ...restored, progressBatchId: undefined }], [live])[0]).toMatchObject({
+      status: 'done', progressBatchId: 'batch-1', progressCallId: 'call-task', batchIndex: 0,
+    })
+  })
+
+  it('恢复批量子任务的父调用锚点与输入序号，并按输入顺序展示', () => {
+    const events = [
+      {
+        type: 'subagent_start',
+        payload: {
+          childRunId: 'child-b', childConversationId: 'conversation-b', brief: '任务B',
+          progressBatchId: 'batch-1', progressCallId: 'call-batch', batchIndex: 1,
+        },
+      },
+      {
+        type: 'subagent_start',
+        payload: {
+          childRunId: 'child-a', childConversationId: 'conversation-a', brief: '任务A',
+          progressBatchId: 'batch-1', progressCallId: 'call-batch', batchIndex: 0,
+        },
+      },
+      { type: 'subagent_end', payload: { childRunId: 'child-b', status: 'done', summary: '完成B' } },
+      { type: 'subagent_end', payload: { childRunId: 'child-a', status: 'done', summary: '完成A' } },
+    ] as RunEventDTO[]
+
+    expect(taskOverviewSubagentsFromEvents(events)).toEqual([
+      {
+        childRunId: 'child-a', childConversationId: 'conversation-a', brief: '任务A', status: 'done', summary: '完成A',
+        progressBatchId: 'batch-1', progressCallId: 'call-batch', batchIndex: 0,
+      },
+      {
+        childRunId: 'child-b', childConversationId: 'conversation-b', brief: '任务B', status: 'done', summary: '完成B',
+        progressBatchId: 'batch-1', progressCallId: 'call-batch', batchIndex: 1,
+      },
     ])
   })
 

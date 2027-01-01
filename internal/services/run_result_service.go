@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
+	"strings"
 	"time"
 
 	"walle-agent/internal/agent"
@@ -14,6 +16,7 @@ import (
 	"walle-agent/internal/lifecycle"
 	"walle-agent/internal/plan"
 	"walle-agent/internal/storage"
+	"walle-agent/internal/trajectory"
 	"walle-agent/internal/workspace"
 
 	"go.uber.org/zap"
@@ -115,6 +118,20 @@ type RunWorkItemDTO struct {
 	NeedsReview bool   `json:"needsReview"`
 	CreatedAt   string `json:"createdAt"`
 	UpdatedAt   string `json:"updatedAt"`
+}
+
+// RunSubagentDTO 是父 Run 子任务列表的轻量投影，只包含展示所需的安全字段。
+type RunSubagentDTO struct {
+	ParentRunID         string `json:"parentRunId"`
+	ChildRunID          string `json:"childRunId"`
+	ChildConversationID string `json:"childConversationId"`
+	Brief               string `json:"brief"`
+	Status              string `json:"status"`
+	Summary             string `json:"summary,omitempty"`
+	FailureCode         string `json:"failureCode,omitempty"`
+	ProgressBatchID     string `json:"progressBatchId,omitempty"`
+	ProgressCallID      string `json:"progressCallId,omitempty"`
+	BatchIndex          *int   `json:"batchIndex,omitempty"`
 }
 
 // RunResultService 提供带会话归属校验的 Run 业务结果查询。
@@ -488,6 +505,173 @@ func (s *RunResultService) GetRunEvents(conversationID, runID string) ([]RunEven
 		})
 	}
 	return out, nil
+}
+
+// GetRunSubagents 一次返回多个父 Run 的子任务摘要；诊断事件只补充锚点和展示摘要。
+func (s *RunResultService) GetRunSubagents(conversationID string, runIDs []string) ([]RunSubagentDTO, error) {
+	op, err := beginServiceOperation(s.lifecycle, context.Background())
+	if err != nil {
+		return nil, err
+	}
+	defer op.Done()
+	if conversationID == "" {
+		return nil, storage.ErrNotFound
+	}
+	unique := make([]string, 0, len(runIDs))
+	seen := make(map[string]struct{}, len(runIDs))
+	for _, runID := range runIDs {
+		runID = strings.TrimSpace(runID)
+		if runID == "" {
+			continue
+		}
+		if _, exists := seen[runID]; exists {
+			continue
+		}
+		seen[runID] = struct{}{}
+		unique = append(unique, runID)
+	}
+	if len(unique) == 0 {
+		return []RunSubagentDTO{}, nil
+	}
+
+	authorizedIDs, err := s.runRepo.ListIDsByConversation(op.Context, conversationID, unique)
+	if err != nil {
+		return nil, err
+	}
+	authorized := make(map[string]struct{}, len(authorizedIDs))
+	for _, id := range authorizedIDs {
+		authorized[id] = struct{}{}
+	}
+	missing := make([]string, 0, len(unique)-len(authorizedIDs))
+	for _, id := range unique {
+		if _, exists := authorized[id]; !exists {
+			missing = append(missing, id)
+		}
+	}
+	if len(missing) > 0 && s.messageRepo != nil {
+		legacyIDs, err := s.messageRepo.RunReferences(op.Context, conversationID, missing)
+		if err != nil {
+			return nil, err
+		}
+		for _, id := range legacyIDs {
+			authorized[id] = struct{}{}
+		}
+	}
+	parentIDs := make([]string, 0, len(authorized))
+	for id := range authorized {
+		parentIDs = append(parentIDs, id)
+	}
+	sort.Strings(parentIDs)
+	if len(parentIDs) == 0 {
+		return []RunSubagentDTO{}, nil
+	}
+
+	children, err := s.runRepo.ListSubagentRuns(op.Context, parentIDs)
+	if err != nil {
+		return nil, err
+	}
+	byChild := make(map[string]*RunSubagentDTO, len(children))
+	for _, child := range children {
+		status := subagentStatusFromRun(child.Status)
+		item := &RunSubagentDTO{
+			ParentRunID: child.ParentRunID, ChildRunID: child.ID, ChildConversationID: child.ConversationID,
+			Brief: "子任务", Status: status, FailureCode: child.FailureCode,
+		}
+		byChild[child.ID] = item
+	}
+
+	// 轨迹是展示增强：缺失、过期或读取失败都不能改变已持久化的子 Run 状态。
+	if s.trajRepo != nil {
+		if events, traceErr := s.trajRepo.ListSubagentEvents(op.Context, parentIDs); traceErr == nil {
+			for _, event := range events {
+				if event.ChildRunID == "" {
+					continue
+				}
+				item := byChild[event.ChildRunID]
+				if item == nil {
+					item = &RunSubagentDTO{
+						ParentRunID: event.RunID, ChildRunID: event.ChildRunID,
+						ChildConversationID: event.ChildConversationID, Brief: "子任务", Status: "running",
+					}
+					byChild[event.ChildRunID] = item
+				}
+				if event.Type == "subagent_start" {
+					if event.Brief != "" {
+						item.Brief = trajectory.RedactSensitiveText(event.Brief)
+					}
+					if event.ChildConversationID != "" {
+						item.ChildConversationID = event.ChildConversationID
+					}
+					item.ProgressBatchID = event.ProgressBatchID
+					item.ProgressCallID = event.ProgressCallID
+					item.BatchIndex = event.BatchIndex
+					continue
+				}
+				if item.Status == "running" || item.Status == "unknown" {
+					item.Status = subagentStatusFromEnd(event.Status)
+				}
+				if event.Summary != "" {
+					item.Summary = trajectory.RedactSensitiveText(event.Summary)
+				}
+				if event.FailureCode != "" {
+					item.FailureCode = event.FailureCode
+				}
+			}
+		}
+	}
+
+	out := make([]RunSubagentDTO, 0, len(byChild))
+	for _, item := range byChild {
+		out = append(out, *item)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		left, right := out[i], out[j]
+		if left.ParentRunID != right.ParentRunID {
+			return left.ParentRunID < right.ParentRunID
+		}
+		if left.ProgressBatchID != right.ProgressBatchID {
+			return left.ProgressBatchID < right.ProgressBatchID
+		}
+		if left.ProgressCallID != right.ProgressCallID {
+			return left.ProgressCallID < right.ProgressCallID
+		}
+		if left.BatchIndex == nil && right.BatchIndex != nil {
+			return false
+		}
+		if left.BatchIndex != nil && right.BatchIndex == nil {
+			return true
+		}
+		if left.BatchIndex != nil && right.BatchIndex != nil && *left.BatchIndex != *right.BatchIndex {
+			return *left.BatchIndex < *right.BatchIndex
+		}
+		return left.ChildRunID < right.ChildRunID
+	})
+	return out, nil
+}
+
+func subagentStatusFromRun(status string) string {
+	switch status {
+	case storage.RunDone:
+		return "done"
+	case storage.RunFailed, storage.RunCancelled, storage.RunInterrupted:
+		return "failed"
+	default:
+		return "running"
+	}
+}
+
+func subagentStatusFromEnd(status string) string {
+	switch status {
+	case "done":
+		return "done"
+	case "failed", "cancelled", "error":
+		return "failed"
+	case "unknown":
+		return "unknown"
+	default:
+		// 旧结束事件可能没有 status；保持既有兼容语义。
+		return "done"
+	}
 }
 
 func (s *RunResultService) authorizeRun(ctx context.Context, conversationID, runID string) (*storage.Run, error) {

@@ -21,6 +21,7 @@ vi.mock('@/stores/conversation', () => ({
     messages: { c: [{ id: 'm', role: 'assistant', runId: 'run' }] },
     subagents: { m: [{ childRunId: 'child-1', childConversationId: 'child-conversation', brief: '核对子任务', get status() { return state.subagentStatus } }] },
     openSubagentDetail: state.openSubagentDetail,
+    ensureSubagentsForRun: vi.fn(),
     getRunMetrics: () => ({ running: state.kind === 'active', elapsedMs: state.elapsedMs }),
   }),
 }))

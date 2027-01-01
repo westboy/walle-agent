@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -122,6 +123,16 @@ type Run struct {
 	// FinalizationPending 是查询投影，不是 runs 表字段；存在待同步意图时禁止按活动执行展示。
 	FinalizationPending     bool
 	FinalizationFailureCode RunFailureCode
+}
+
+// SubagentRun 是子任务列表所需的轻量持久状态，不携带诊断参数或结果。
+type SubagentRun struct {
+	ID             string
+	ConversationID string
+	ParentRunID    string
+	Status         string
+	FailureCode    string
+	CreatedAt      time.Time
 }
 
 // PrepareRunInput 是共同准备事务的输入。
@@ -369,6 +380,60 @@ func (r *RunRepo) Prepare(ctx context.Context, input PrepareRunInput) (*Prepared
 // Get 按 ID 查询 Run。
 func (r *RunRepo) Get(ctx context.Context, id string) (*Run, error) {
 	return scanRun(r.db.QueryRowContext(ctx, `SELECT `+runColumns+` FROM runs WHERE id = ?`, id))
+}
+
+// ListIDsByConversation 批量校验 Run 归属，避免历史列表逐 Run 查询。
+func (r *RunRepo) ListIDsByConversation(ctx context.Context, conversationID string, runIDs []string) ([]string, error) {
+	if conversationID == "" || len(runIDs) == 0 {
+		return nil, nil
+	}
+	encoded, err := json.Marshal(runIDs)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := r.db.QueryContext(ctx, `SELECT id FROM runs
+		WHERE conversation_id = ? AND id IN (SELECT value FROM json_each(?)) ORDER BY id ASC`, conversationID, string(encoded))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
+// ListSubagentRuns 按已授权的父 Run 集合读取子任务真实状态。
+func (r *RunRepo) ListSubagentRuns(ctx context.Context, parentRunIDs []string) ([]SubagentRun, error) {
+	if len(parentRunIDs) == 0 {
+		return nil, nil
+	}
+	encoded, err := json.Marshal(parentRunIDs)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := r.db.QueryContext(ctx, `SELECT id, conversation_id, parent_run_id, status,
+		COALESCE(failure_code, ''), created_at
+		FROM runs WHERE source = ? AND parent_run_id IN (SELECT value FROM json_each(?))
+		ORDER BY created_at ASC, id ASC`, RunSourceSubagent, string(encoded))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []SubagentRun
+	for rows.Next() {
+		var run SubagentRun
+		if err := rows.Scan(&run.ID, &run.ConversationID, &run.ParentRunID, &run.Status, &run.FailureCode, &run.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, run)
+	}
+	return out, rows.Err()
 }
 
 // ListAttachmentRefs 按会话归属返回一次 Run 实际发送的附件引用。

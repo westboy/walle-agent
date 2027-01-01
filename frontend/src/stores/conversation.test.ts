@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, disposePinia, setActivePinia, type Pinia } from 'pinia'
-import { ChatService, FileService, ProjectService, type ConversationDTO, type ConversationSummaryDTO, type GitContextDTO, type SendResult, type StreamEvent } from '@/api'
+import { ChatService, FileService, ProjectService, RunResultService, type ConversationDTO, type ConversationSummaryDTO, type GitContextDTO, type RunSubagentDTO, type SendResult, type StreamEvent } from '@/api'
 import { useConversationStore } from './conversation'
 import { useConversationTasksStore } from './conversationTasks'
 import { useFullAccessStore } from './fullAccess'
@@ -38,6 +38,7 @@ vi.mock('@/api', () => ({
   Dialogs: {},
   Events: { On: runtime.on },
   ProjectService: { CreateProjectConversation: vi.fn() },
+  RunResultService: { GetRunEvents: vi.fn(), GetRunSubagents: vi.fn() },
   SkillService: {},
 }))
 
@@ -649,6 +650,7 @@ describe('噪音与错误展示治理', () => {
     })
     vi.mocked(ChatService.ListMessages).mockResolvedValue([])
     vi.mocked(ChatService.IsGenerating).mockResolvedValue(true)
+    vi.mocked(RunResultService.GetRunSubagents).mockResolvedValue([])
   })
 
   afterEach(() => {
@@ -670,6 +672,138 @@ describe('噪音与错误展示治理', () => {
     expect(store.subagents.m[0].status).toBe('failed')
     expect(store.subagents.m[0].failureCode).toBe('provider_timeout')
     expect(store.subagents.m[0].summary).toContain('子任务未完成')
+  })
+
+  it('批量子任务实时事件保留锚点与 batchIndex，并按输入顺序排列', () => {
+    const store = useConversationStore()
+    store.activeId = 'c'
+    store.startListening()
+
+    emit(event('subagent_start', 1, {
+      childRunId: 'child-b', childConversationId: 'cc-b', brief: '任务B',
+      progressBatchId: 'batch-1', progressCallId: 'call-batch', batchIndex: 1,
+    }))
+    emit(event('subagent_start', 2, {
+      childRunId: 'child-a', childConversationId: 'cc-a', brief: '任务A',
+      progressBatchId: 'batch-1', progressCallId: 'call-batch', batchIndex: 0,
+    }))
+
+    expect(store.subagents.m.map((subagent) => subagent.childRunId)).toEqual(['child-a', 'child-b'])
+    expect(store.subagents.m[0]).toMatchObject({
+      progressBatchId: 'batch-1', progressCallId: 'call-batch', batchIndex: 0,
+    })
+  })
+
+  it('重进会话从批量摘要恢复锚点与顺序，不依赖实时缓存', async () => {
+    vi.mocked(ChatService.ListMessages).mockResolvedValue([{
+      id: 'm', role: 'assistant', runId: 'r', status: 'done', createdAt: '', parts: [],
+      progress: {
+        conversationId: 'c', runId: 'r', messageId: 'm', version: 1, revision: 4, finalized: true,
+        parts: [{
+          id: 'batch-1', kind: 'tools', text: '', thinking: '', ordinal: 1, revision: 1,
+          committedLength: 0, sealed: true, breakBefore: false,
+          calls: [{ id: 'call-batch', tool: 'task_batch', label: 'task_batch', status: 'succeeded', reason: '', ordinal: 1, revision: 1, started: true }],
+        }],
+      },
+    }] as any)
+    vi.mocked(RunResultService.GetRunSubagents).mockResolvedValue([
+      {
+        parentRunId: 'r', childRunId: 'child-b', childConversationId: 'cc-b', brief: '任务B', status: 'done', summary: '完成B',
+        progressBatchId: 'batch-1', progressCallId: 'call-batch', batchIndex: 1,
+      },
+      {
+        parentRunId: 'r', childRunId: 'child-a', childConversationId: 'cc-a', brief: '任务A', status: 'done', summary: '完成A',
+        progressBatchId: 'batch-1', progressCallId: 'call-batch', batchIndex: 0,
+      },
+    ] as RunSubagentDTO[])
+    const store = useConversationStore()
+
+    await store.reloadMessages('c')
+
+    await vi.waitFor(() => {
+      expect(store.subagents.m?.map((subagent) => subagent.childRunId)).toEqual(['child-a', 'child-b'])
+    })
+    expect(store.subagents.m[0]).toMatchObject({
+      status: 'done', summary: '完成A', progressBatchId: 'batch-1', progressCallId: 'call-batch', batchIndex: 0,
+    })
+    expect(RunResultService.GetRunSubagents).toHaveBeenCalledOnce()
+    expect(RunResultService.GetRunSubagents).toHaveBeenCalledWith('c', ['r'])
+    expect(RunResultService.GetRunEvents).not.toHaveBeenCalled()
+  })
+
+  it('多条历史消息共用一次批量摘要请求，并按父 Run 分组', async () => {
+    vi.mocked(ChatService.ListMessages).mockResolvedValue([
+      {
+        id: 'm1', role: 'assistant', runId: 'r1', status: 'done', createdAt: '', parts: [],
+        progress: {
+          conversationId: 'c', runId: 'r1', messageId: 'm1', version: 1, revision: 1, finalized: true,
+          parts: [{
+            id: 'batch-1', kind: 'tools', text: '', thinking: '', ordinal: 1, revision: 1,
+            committedLength: 0, sealed: true, breakBefore: false,
+            calls: [{ id: 'call-1', tool: 'task', label: 'task', status: 'succeeded', reason: '', ordinal: 1, revision: 1, started: true }],
+          }],
+        },
+      },
+      {
+        id: 'm2', role: 'assistant', runId: 'r2', status: 'done', createdAt: '', parts: [],
+        progress: {
+          conversationId: 'c', runId: 'r2', messageId: 'm2', version: 1, revision: 1, finalized: true,
+          parts: [{
+            id: 'batch-2', kind: 'tools', text: '', thinking: '', ordinal: 1, revision: 1,
+            committedLength: 0, sealed: true, breakBefore: false,
+            calls: [{ id: 'call-2', tool: 'task_batch', label: 'task_batch', status: 'succeeded', reason: '', ordinal: 1, revision: 1, started: true }],
+          }],
+        },
+      },
+    ] as any)
+    vi.mocked(RunResultService.GetRunSubagents).mockResolvedValue([
+      { parentRunId: 'r1', childRunId: 'child-1', childConversationId: 'cc-1', brief: '任务一', status: 'done' },
+      { parentRunId: 'r2', childRunId: 'child-2', childConversationId: 'cc-2', brief: '任务二', status: 'running' },
+    ] as RunSubagentDTO[])
+    const store = useConversationStore()
+
+    await store.reloadMessages('c')
+
+    await vi.waitFor(() => {
+      expect(store.subagents.m1?.[0].childRunId).toBe('child-1')
+      expect(store.subagents.m2?.[0].status).toBe('unknown')
+    })
+    expect(RunResultService.GetRunSubagents).toHaveBeenCalledOnce()
+    expect(RunResultService.GetRunSubagents).toHaveBeenCalledWith('c', ['r1', 'r2'])
+  })
+
+  it('父 Run 终态将未收敛子任务置为结果未知，迟到结束事件可覆盖', async () => {
+    vi.mocked(ChatService.ListMessages).mockResolvedValue([])
+    const store = useConversationStore()
+    store.activeId = 'c'
+    store.messages.c = [{ id: 'm', role: 'assistant', runId: 'r', status: 'streaming', createdAt: '', parts: [] }] as any
+    store.streaming.m = { buffer: '', status: 'streaming', lastSeq: 0 }
+    store.startListening()
+
+    emit(event('subagent_start', 1, { childRunId: 'child-1', childConversationId: 'cc-1', brief: '检索' }))
+    store.openSubagentDetail('c', store.subagents.m[0])
+    emit(event('done', 2, { status: 'done' }))
+    expect(store.subagents.m[0].status).toBe('unknown')
+    expect(store.subagentDetail?.subagent.status).toBe('unknown')
+
+    emit(event('subagent_end', 3, { childRunId: 'child-1', status: 'done', summary: '真实结束结果' }))
+    expect(store.subagents.m[0]).toMatchObject({ status: 'done', summary: '真实结束结果' })
+  })
+
+  it('父 Run 终态后仍可恢复仅携带结束事件的子任务', () => {
+    const store = useConversationStore()
+    store.activeId = 'c'
+    store.streaming.m = { buffer: '', status: 'streaming', lastSeq: 0 }
+    store.startListening()
+    emit(event('done', 1, { status: 'done' }))
+
+    emit(event('subagent_end', 2, {
+      childRunId: 'child-end-only', childConversationId: 'cc-end', brief: '仅结束事件',
+      status: 'failed', failureCode: 'provider_timeout', summary: '子任务未完成：模型超时',
+    }))
+    expect(store.subagents.m?.[0]).toMatchObject({
+      childRunId: 'child-end-only', status: 'failed', failureCode: 'provider_timeout', summary: '子任务未完成：模型超时',
+    })
   })
 
   it('对比槽流式错误优先按 failureCode 给中文，未知英文原文回退固定中文', async () => {

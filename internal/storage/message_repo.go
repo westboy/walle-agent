@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sync"
@@ -254,6 +255,32 @@ func (r *MessageRepo) HasRunReference(ctx context.Context, conversationID, runID
 		return false, err
 	}
 	return exists, nil
+}
+
+// RunReferences 批量返回会话明确引用的旧 Run，兼容没有 runs 行的历史消息。
+func (r *MessageRepo) RunReferences(ctx context.Context, conversationID string, runIDs []string) ([]string, error) {
+	if conversationID == "" || len(runIDs) == 0 {
+		return nil, nil
+	}
+	encoded, err := json.Marshal(runIDs)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := r.db.QueryContext(ctx, `SELECT DISTINCT run_id FROM messages
+		WHERE conversation_id = ? AND run_id IN (SELECT value FROM json_each(?)) ORDER BY run_id ASC`, conversationID, string(encoded))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
 }
 
 // MarkStreamingInterrupted 把遗留的 streaming 消息标记为 error（启动崩溃恢复），返回影响行数。

@@ -59,6 +59,7 @@ describe('子任务执行详情', () => {
     mounted = undefined
     host?.remove()
     host = undefined
+    vi.useRealTimers()
   })
 
   it('在父会话弹窗中展示子任务身份与执行过程', async () => {
@@ -88,6 +89,22 @@ describe('子任务执行详情', () => {
     const doneBadge = doneEl.querySelector('.detail-status')
     expect(doneBadge?.textContent).toBe('已完成')
     expect(doneBadge?.querySelector('.loading-ring')).toBeNull()
+  })
+
+  it('结果未知时停止轮询，即使旧消息仍显示 streaming', async () => {
+    vi.useFakeTimers()
+    state.detail.subagent.status = 'unknown'
+    state.listMessages.mockResolvedValue([{
+      id: 'child-message', role: 'assistant', runId: 'child-run', status: 'streaming', createdAt: '', parts: [],
+    }])
+    const el = await mountDialog()
+
+    const badge = el.querySelector('.detail-status')
+    expect(badge?.textContent).toBe('结果未知')
+    expect(badge?.querySelector('.loading-ring')).toBeNull()
+    expect(state.listMessages).toHaveBeenCalledOnce()
+    await vi.advanceTimersByTimeAsync(3_000)
+    expect(state.listMessages).toHaveBeenCalledOnce()
   })
 
   it('加载失败正文显示固定中文，原始错误只放在收起的「技术详情」内并保留重试', async () => {

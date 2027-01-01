@@ -54,11 +54,10 @@
 
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { RunResultService } from '@/api'
 import { useConversationTasksStore } from '@/stores/conversationTasks'
 import { useConversationStore, type SubagentState } from '@/stores/conversation'
 import { currentConversationTask } from '@/composables/taskPresentation'
-import { taskOverviewCount, taskOverviewCurrentActivity, taskOverviewElapsedLabel, taskOverviewRunId, taskOverviewSubagents, taskOverviewSubagentsFromEvents, subagentStatusLabel } from '@/composables/taskOverview'
+import { taskOverviewCount, taskOverviewCurrentActivity, taskOverviewElapsedLabel, taskOverviewRunId, taskOverviewSubagents, subagentStatusLabel } from '@/composables/taskOverview'
 import { isMeasured } from '@/composables/observabilityFormat'
 import Icon from './Icon.vue'
 import TaskStatusBadge from './TaskStatusBadge.vue'
@@ -90,26 +89,13 @@ const liveSubagents = computed(() => taskOverviewSubagents(
   conversationStore.subagents,
   runId.value,
 ))
-const historicalSubagents = ref<SubagentState[]>([])
-const subagents = computed(() => liveSubagents.value.length ? liveSubagents.value : historicalSubagents.value)
-let subagentHistoryRequest = 0
+const subagents = computed(() => liveSubagents.value)
 
 watch(
-  [() => props.conversationId, runId, () => props.active],
-  async ([conversationId, parentRunId, active], _, onCleanup) => {
-    const request = ++subagentHistoryRequest
-    historicalSubagents.value = []
-    if (!active || !conversationId || !parentRunId) return
-    let current = true
-    onCleanup(() => { current = false })
-    try {
-      const events = await RunResultService.GetRunEvents(conversationId, parentRunId)
-      if (current && request === subagentHistoryRequest && conversationId === props.conversationId && parentRunId === runId.value) {
-        historicalSubagents.value = taskOverviewSubagentsFromEvents(events)
-      }
-    } catch {
-      // 诊断轨迹可关闭；实时子任务缓存仍可用于当前运行。
-    }
+  [() => props.conversationId, runId, () => props.active, () => conversationStore.messages[props.conversationId ?? '']?.length ?? 0],
+  ([conversationId, parentRunId, active]) => {
+    if (!active || !conversationId || !parentRunId || liveSubagents.value.length) return
+    void conversationStore.ensureSubagentsForRun(conversationId, parentRunId)
   },
   { immediate: true },
 )
@@ -183,4 +169,5 @@ function reload(): void {
 .subagent-state.running { color: var(--w-color-info-text); }
 .subagent-state.done { color: var(--w-color-success-text); }
 .subagent-state.failed { color: var(--w-color-warning-text); }
+.subagent-state.unknown { color: var(--w-color-warning-text); }
 </style>

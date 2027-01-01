@@ -241,6 +241,156 @@ finished:
 	}
 }
 
+type batchAnchorModel struct {
+	mu        sync.Mutex
+	parentRun int
+}
+
+func (m *batchAnchorModel) Generate(_ context.Context, in []*schema.Message, _ ...model.Option) (*schema.Message, error) {
+	var text strings.Builder
+	for _, message := range in {
+		text.WriteString(message.Content)
+	}
+	if !strings.Contains(text.String(), "ANCHOR_PARENT_TRIGGER") {
+		return schema.AssistantMessage("子任务结果", nil), nil
+	}
+	m.mu.Lock()
+	m.parentRun++
+	turn := m.parentRun
+	m.mu.Unlock()
+	if turn == 1 {
+		return &schema.Message{Role: schema.Assistant, ToolCalls: []schema.ToolCall{{
+			ID: "call-batch-anchor", Type: "function",
+			Function: schema.FunctionCall{Name: "task_batch", Arguments: `{"tasks":[{"brief":"锚点子任务A"},{"brief":"锚点子任务B"}]}`},
+		}}}, nil
+	}
+	return schema.AssistantMessage("锚点批次完成", nil), nil
+}
+
+func (m *batchAnchorModel) Stream(ctx context.Context, in []*schema.Message, opts ...model.Option) (*schema.StreamReader[*schema.Message], error) {
+	message, err := m.Generate(ctx, in, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return schema.StreamReaderFromArray([]*schema.Message{message}), nil
+}
+
+func (m *batchAnchorModel) WithTools([]*schema.ToolInfo) (model.ToolCallingChatModel, error) {
+	return m, nil
+}
+
+// TestTaskBatchProgressAnchorsAndInputOrder 验证并发隔离不丢父调用锚点，且批次序号来自输入而非到达顺序。
+func TestTaskBatchProgressAnchorsAndInputOrder(t *testing.T) {
+	bus, db := newTestEnv(t)
+	convRepo := storage.NewConversationRepo(db)
+	msgRepo := storage.NewMessageRepo(db)
+	runRepo := storage.NewRunRepo(db, testTaskPolicy())
+	toolReg := tools.NewRegistry()
+	echo, err := newEchoToolForTest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"file_read", "file_write", "shell_exec"} {
+		if err := toolReg.Register(tools.Entry{Name: name, Risk: tools.RiskLow, Tool: echo}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	engine := NewEngine(EngineDeps{
+		Bus: bus, ConvRepo: convRepo, MsgRepo: msgRepo, RunRepo: runRepo,
+		ToolReg: toolReg, Approval: tools.NewApprovalManager(bus), EnableConversationProgress: true,
+		ModelFactory: func(string, string) (model.ToolCallingChatModel, error) {
+			return &batchAnchorModel{}, nil
+		},
+	})
+	spawner := NewSubagentSpawner(engine, convRepo, msgRepo, bus)
+	batchTool, err := spawner.BatchTool()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := toolReg.Register(tools.Entry{Name: "task_batch", Risk: tools.RiskMedium, Tool: batchTool}); err != nil {
+		t.Fatal(err)
+	}
+	conversation := &storage.Conversation{Title: "anchors", ModelID: MakeModelRef("p", "m")}
+	if err := convRepo.Create(t.Context(), conversation); err != nil {
+		t.Fatal(err)
+	}
+	ch, unsub := bus.Subscribe("chat:event")
+	defer unsub()
+	_, assistant, done, err := engine.Run(t.Context(), conversation.ID, "ANCHOR_PARENT_TRIGGER", MakeModelRef("p", "m"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	starts := map[string]subagentEvent{}
+	ends := map[string]subagentEvent{}
+	deadline := time.After(20 * time.Second)
+	for {
+		select {
+		case value := <-ch:
+			event := value.(events.StreamEvent)
+			if event.MessageID != assistant.ID {
+				continue
+			}
+			switch event.Type {
+			case events.EventInterrupt:
+				request := event.Payload.(tools.ApprovalRequest)
+				if err := engine.Approval().Resolve(request.ToolCallID, tools.ApprovalDecision{Allow: true}); err != nil {
+					t.Fatal(err)
+				}
+			case events.EventSubagentStart:
+				payload := event.Payload.(subagentEvent)
+				starts[payload.Brief] = payload
+			case events.EventSubagentEnd:
+				payload := event.Payload.(subagentEvent)
+				ends[payload.Brief] = payload
+			case events.EventDone:
+				goto finished
+			case events.EventError:
+				t.Fatalf("unexpected error: %+v", event.Payload)
+			}
+		case <-deadline:
+			t.Fatal("timed out waiting for anchor batch")
+		}
+	}
+finished:
+	<-done
+	progress, err := msgRepo.GetMessageProgress(t.Context(), conversation.ID, assistant.RunID, assistant.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var batchID, callID string
+	for _, part := range progress.Parts {
+		if part.Kind != storage.ProgressPartToolBatch {
+			continue
+		}
+		for _, call := range part.Calls {
+			if call.Name == "task_batch" {
+				batchID, callID = part.ID, call.ID
+			}
+		}
+	}
+	if batchID == "" || callID == "" {
+		t.Fatalf("task_batch progress anchor missing: batch=%q call=%q", batchID, callID)
+	}
+	for index, brief := range []string{"锚点子任务A", "锚点子任务B"} {
+		start, ok := starts[brief]
+		if !ok {
+			t.Fatalf("missing start for %s", brief)
+		}
+		end, ok := ends[brief]
+		if !ok {
+			t.Fatalf("missing end for %s", brief)
+		}
+		for _, payload := range []subagentEvent{start, end} {
+			if payload.ProgressBatchID != batchID || payload.ProgressCallID != callID {
+				t.Fatalf("%s anchor = %q/%q, want %q/%q", brief, payload.ProgressBatchID, payload.ProgressCallID, batchID, callID)
+			}
+			if payload.BatchIndex == nil || *payload.BatchIndex != index {
+				t.Fatalf("%s batch index = %v, want %d", brief, payload.BatchIndex, index)
+			}
+		}
+	}
+}
+
 type emptyBatchThenFinalModel struct {
 	mu        sync.Mutex
 	parent    int

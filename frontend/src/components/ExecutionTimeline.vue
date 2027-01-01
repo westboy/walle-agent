@@ -74,7 +74,8 @@ import { executionDuration } from '@/composables/observabilityFormat'
 import { normalizeThinkingText } from '@/composables/thinkingText'
 import type { ReviewFile } from '@/composables/reviewDiff'
 import { toolDisplayName, toolIconName, toolInputTarget } from '@/composables/toolPresentation'
-import { cleanSubagentDisplaySummary } from '@/composables/taskOverview'
+import { cleanSubagentDisplaySummary, mergeSubagentStates } from '@/composables/taskOverview'
+import { orderSubagentsByBatchIndex, subagentBatchIndex } from '@/composables/subagentOrder'
 import { useConversationStore, type SubagentState, type ToolCallState } from '@/stores/conversation'
 import DiffBody from './DiffBody.vue'
 import Icon from './Icon.vue'
@@ -123,7 +124,7 @@ const archiveEntry = computed(() => props.allowHistory !== false && props.showAr
   !props.running && !!props.conversationId && !!props.runId,
 )
 const tools = computed(() => props.toolList.length ? props.toolList : historicalTools.value)
-const subagents = computed(() => props.subagents.length ? props.subagents : historicalSubagents.value)
+const subagents = computed(() => mergeSubagentStates(historicalSubagents.value, props.subagents))
 const thinkingViewport = useTemplateRef<HTMLPreElement[]>('thinkingViewport')
 const thinkingOpen = computed(() => expanded.value && openSteps.value.has('thinking'))
 const liveThinking = ref('')
@@ -260,13 +261,27 @@ function restoreHistory(events: RunEventDTO[]): void {
         childConversationId: payload.childConversationId ?? '',
         brief: payload.brief ?? '',
         status: 'running',
+        progressBatchId: payload.progressBatchId || undefined,
+        progressCallId: payload.progressCallId || undefined,
+        batchIndex: subagentBatchIndex(payload),
       })
     } else if (event.type === 'subagent_end' && payload?.childRunId) {
-      const child = children.get(payload.childRunId)
-      if (child) {
-        child.status = payload.status === 'failed' || payload.status === 'cancelled' || payload.status === 'error' ? 'failed' : 'done'
-        child.summary = payload.summary == null ? undefined : cleanSubagentDisplaySummary(String(payload.summary))
+      const child: SubagentState = children.get(payload.childRunId) ?? {
+        childRunId: payload.childRunId,
+        childConversationId: payload.childConversationId ?? '',
+        brief: payload.brief || '子任务',
+        status: 'running' as const,
+        progressBatchId: payload.progressBatchId || undefined,
+        progressCallId: payload.progressCallId || undefined,
+        batchIndex: subagentBatchIndex(payload),
       }
+      children.set(payload.childRunId, child)
+      child.status = payload.status === 'failed' || payload.status === 'cancelled' || payload.status === 'error' ? 'failed' : 'done'
+      child.summary = payload.summary == null ? undefined : cleanSubagentDisplaySummary(String(payload.summary))
+      child.failureCode = payload.failureCode || undefined
+      child.progressBatchId ||= payload.progressBatchId || undefined
+      child.progressCallId ||= payload.progressCallId || undefined
+      child.batchIndex ??= subagentBatchIndex(payload)
     }
   }
   historicalTools.value = [...calls.values()]
@@ -287,19 +302,37 @@ const toolSteps = computed<Step[]>(() => tools.value.map((call) => {
     tool: call,
   }
 }))
-const childSteps = computed<Step[]>(() => subagents.value.map((child) => ({
+const childStep = (child: SubagentState): Step => ({
   key: `subagent:${child.childRunId}`,
   title: child.brief || '子任务',
   icon: 'git',
   status: stepState(child.status),
   detail: child.summary ? cleanSubagentDisplaySummary(child.summary) : undefined,
   subagent: child,
-})))
-const steps = computed<Step[]>(() => [
-  ...(hasThinking.value ? [thinkingStep] : []),
-  ...toolSteps.value,
-  ...childSteps.value,
-])
+})
+const steps = computed<Step[]>(() => {
+  const result: Step[] = hasThinking.value ? [thinkingStep] : []
+  const childrenByCall = new Map<string, Step[]>()
+  const unbound: Step[] = []
+  for (const child of orderSubagentsByBatchIndex(subagents.value)) {
+    const step = childStep(child)
+    const callId = child.progressCallId
+    if (callId && tools.value.some((tool) => tool.toolCallId === callId)) {
+      const siblings = childrenByCall.get(callId) ?? []
+      siblings.push(step)
+      childrenByCall.set(callId, siblings)
+    } else {
+      // 旧事件没有可核实行内锚点时只保留独立摘要，不按时间或工具名称猜测位置。
+      unbound.push(step)
+    }
+  }
+  for (const tool of toolSteps.value) {
+    result.push(tool)
+    result.push(...(childrenByCall.get(tool.tool?.toolCallId ?? '') ?? []))
+  }
+  result.push(...unbound)
+  return result
+})
 
 watch(() => steps.value.length > 0 || !!archiveEntry.value, (visible) => emit('visibility-change', visible), { immediate: true })
 

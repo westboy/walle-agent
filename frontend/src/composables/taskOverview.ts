@@ -1,8 +1,9 @@
-import type { ConversationTaskDTO, MessageDTO, RunDetailDTO, RunEventDTO, RunWorkItemDTO } from '@/api'
+import type { ConversationTaskDTO, MessageDTO, RunDetailDTO, RunEventDTO, RunSubagentDTO, RunWorkItemDTO } from '@/api'
 import type { SubagentState } from '@/stores/conversation'
 import type { RunMetricsSnapshot } from '@/stores/runMetrics'
 import { executionDuration, isMeasured } from './observabilityFormat'
 import { outputTimeLabel } from './messageOutputs'
+import { orderSubagentsByBatchIndex, subagentBatchIndex } from './subagentOrder'
 
 export type TaskOverviewResult =
   | {
@@ -112,17 +113,64 @@ export function taskOverviewSubagents(
     .filter((message) => message.role === 'assistant' && message.runId === runId)
     .map((message) => message.id)
   const seen = new Set<string>()
-  return messageIds.flatMap((messageId) => subagents[messageId] ?? []).filter((subagent) => {
+  return orderSubagentsByBatchIndex(messageIds.flatMap((messageId) => subagents[messageId] ?? []).filter((subagent) => {
     if (!subagent.childRunId || seen.has(subagent.childRunId)) return false
     seen.add(subagent.childRunId)
     return true
-  })
+  }))
 }
 
 export function subagentStatusLabel(status: string): string {
   if (status === 'done') return '已完成'
   if (status === 'failed') return '未完成'
+  if (status === 'unknown') return '结果未知'
   return '运行中'
+}
+
+/** 将批量摘要投影为界面状态；未知锚点和序号保持缺失，不按到达顺序伪造。 */
+export function subagentStateFromSummary(summary: RunSubagentDTO): SubagentState {
+  const status = summary.status === 'done' || summary.status === 'failed' || summary.status === 'unknown'
+    ? summary.status
+    : 'running'
+  return {
+    childRunId: summary.childRunId,
+    childConversationId: summary.childConversationId ?? '',
+    brief: summary.brief || '子任务',
+    status,
+    summary: summary.summary ? cleanSubagentDisplaySummary(summary.summary) : undefined,
+    failureCode: summary.failureCode || undefined,
+    progressBatchId: summary.progressBatchId || undefined,
+    progressCallId: summary.progressCallId || undefined,
+    batchIndex: typeof summary.batchIndex === 'number' && Number.isSafeInteger(summary.batchIndex) && summary.batchIndex >= 0
+      ? summary.batchIndex
+      : undefined,
+  }
+}
+
+const subagentStateRank: Record<SubagentState['status'], number> = { running: 0, unknown: 1, done: 2, failed: 2 }
+
+/** 合并历史与实时子任务：真实终态优先，迟到开始事件不能重新打开已结束任务。 */
+export function mergeSubagentStates(restored: SubagentState[], live: SubagentState[]): SubagentState[] {
+  const merged = new Map(restored.map((subagent) => [subagent.childRunId, subagent]))
+  for (const current of live) {
+    const previous = merged.get(current.childRunId)
+    if (!previous) {
+      merged.set(current.childRunId, current)
+      continue
+    }
+    const preferred = subagentStateRank[current.status] >= subagentStateRank[previous.status] ? current : previous
+    merged.set(current.childRunId, {
+      ...previous,
+      ...current,
+      status: preferred.status,
+      summary: preferred.summary ?? previous.summary ?? current.summary,
+      failureCode: preferred.failureCode ?? previous.failureCode ?? current.failureCode,
+      progressBatchId: current.progressBatchId ?? previous.progressBatchId,
+      progressCallId: current.progressCallId ?? previous.progressCallId,
+      batchIndex: current.batchIndex ?? previous.batchIndex,
+    })
+  }
+  return orderSubagentsByBatchIndex([...merged.values()])
 }
 
 /** 清理历史持久事件中可能残留的 worktree diff/UUID 头与面向模型的重放指令，供 UI 展示。 */
@@ -168,15 +216,30 @@ export function taskOverviewSubagentsFromEvents(events: RunEventDTO[]): Subagent
         childConversationId: payload.childConversationId ?? '',
         brief: payload.brief ?? '',
         status: 'running',
+        progressBatchId: payload.progressBatchId || undefined,
+        progressCallId: payload.progressCallId || undefined,
+        batchIndex: subagentBatchIndex(payload),
       })
     } else if (event.type === 'subagent_end' && payload?.childRunId) {
-      const child = children.get(payload.childRunId)
-      if (!child) continue
+      const child: SubagentState = children.get(payload.childRunId) ?? {
+        childRunId: payload.childRunId,
+        childConversationId: payload.childConversationId ?? '',
+        brief: payload.brief || '子任务',
+        status: 'running' as const,
+        progressBatchId: payload.progressBatchId || undefined,
+        progressCallId: payload.progressCallId || undefined,
+        batchIndex: subagentBatchIndex(payload),
+      }
+      children.set(payload.childRunId, child)
       child.status = subagentStatusFromEvent(payload.status)
       child.summary = payload.summary == null ? undefined : cleanSubagentDisplaySummary(String(payload.summary))
+      child.failureCode = payload.failureCode || undefined
+      child.progressBatchId ||= payload.progressBatchId || undefined
+      child.progressCallId ||= payload.progressCallId || undefined
+      child.batchIndex ??= subagentBatchIndex(payload)
     }
   }
-  return [...children.values()]
+  return orderSubagentsByBatchIndex([...children.values()])
 }
 
 // 详情弹窗读取子会话的持久消息；只展示当前子 Run 的最终正文与思考。

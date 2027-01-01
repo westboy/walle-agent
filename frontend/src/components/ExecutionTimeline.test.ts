@@ -117,6 +117,51 @@ describe('ExecutionTimeline 整轮状态与单步纠偏区分', () => {
     expect(stateEl?.classList.contains('incomplete')).toBe(true)
   })
 
+  it('历史子任务按父调用锚点与 batchIndex 归位，不再统一拼在工具末尾', async () => {
+    apiState.events = [
+      { type: 'tool_call', payload: { internalCallId: 'call-batch', name: 'task_batch', status: 'done' } },
+      {
+        type: 'subagent_start',
+        payload: {
+          childRunId: 'child-b', childConversationId: 'c-b', brief: '任务B',
+          progressBatchId: 'batch-1', progressCallId: 'call-batch', batchIndex: 1,
+        },
+      },
+      {
+        type: 'subagent_start',
+        payload: {
+          childRunId: 'child-a', childConversationId: 'c-a', brief: '任务A',
+          progressBatchId: 'batch-1', progressCallId: 'call-batch', batchIndex: 0,
+        },
+      },
+    ] as unknown as RunEventDTO[]
+
+    const el = await mountTimeline({
+      conversationId: 'parent-c', runId: 'parent-run', allowHistory: true,
+      messageStatus: 'done', running: false, toolList: [], subagents: [], pollWhileRunning: false,
+    })
+
+    expect([...el.querySelectorAll('.step-title')].map((node) => node.textContent)).toEqual([
+      '批量执行子任务', '任务A', '任务B',
+    ])
+  })
+
+  it('合并部分实时子任务与历史子任务，不用实时列表遮蔽更完整的历史', async () => {
+    apiState.events = [
+      { type: 'subagent_start', payload: { childRunId: 'child-history', childConversationId: 'c-history', brief: '历史子任务' } },
+      { type: 'subagent_end', payload: { childRunId: 'child-history', status: 'done', summary: '历史完成' } },
+    ] as unknown as RunEventDTO[]
+    const live = [{
+      childRunId: 'child-live', childConversationId: 'c-live', brief: '实时子任务', status: 'running',
+    }] as SubagentState[]
+    const el = await mountTimeline({
+      conversationId: 'parent-c', runId: 'parent-run', allowHistory: true,
+      messageStatus: 'done', running: false, toolList: [], subagents: live, pollWhileRunning: false,
+    })
+
+    expect([...el.querySelectorAll('.step-title')].map((node) => node.textContent)).toEqual(['历史子任务', '实时子任务'])
+  })
+
   it('工具失败与子任务失败合并计入折叠摘要，不重复计数', async () => {
     const toolList: ToolCallState[] = [
       { toolCallId: 't1', name: 'shell_exec', input: {}, status: 'error', error: 'exit 1' } as ToolCallState,

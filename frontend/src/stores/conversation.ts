@@ -4,7 +4,7 @@
 import { defineStore } from 'pinia'
 import { computed, ref, shallowReactive, shallowRef } from 'vue'
 import {
-  ChatService, CompareService, Events, SkillService,
+  ChatService, CompareService, Events, RunResultService, SkillService,
   type ConversationDTO, type ConversationSummaryDTO, type ConversationPageRequest, type FullAccessInput, type FullAccessSessionInput, type MessageDTO, type SendResult, type StreamEvent,
   type TaskContinueRequest, type TaskContinueResult,
   type ChatInputSubmitInput, type ChatInputSubmitResultDTO,
@@ -20,6 +20,8 @@ import {
   readAcknowledgedCompletions, writeAcknowledgedCompletions,
 } from '../composables/conversationCompletion'
 import { cleanUserFacingError, taskFailureDescription } from '../composables/taskPresentation'
+import { mergeSubagentStates, subagentStateFromSummary } from '../composables/taskOverview'
+import { orderSubagentsByBatchIndex, subagentBatchIndex } from '../composables/subagentOrder'
 import { mergeModelRetryEntries, modelRetryEntriesFromParts, parseModelRetryPayload, type ModelRetryEntry } from '../composables/modelRetry'
 import { registerMemoryDiagnostics } from '../composables/memoryDiagnostics'
 import { estimateStreamEventBytes, estimateValueBytes, MEMORY_BUDGETS } from '../composables/memoryBudget'
@@ -90,11 +92,12 @@ export interface SubagentState {
   childRunId: string
   childConversationId: string
   brief: string
-  status: 'running' | 'done' | 'failed'
+  status: 'running' | 'done' | 'failed' | 'unknown'
   summary?: string
   failureCode?: string
   progressBatchId?: string
   progressCallId?: string
+  batchIndex?: number
 }
 
 export interface SubagentDetailState {
@@ -529,6 +532,25 @@ export const useConversationStore = defineStore('conversation', () => {
     return terminalGuardedEventTypes.has(event.type) && isTerminalRun(event.conversationId, event.runId, event.messageId)
   }
 
+  function subagentEventStatus(status: unknown): SubagentState['status'] {
+    if (status === 'done') return 'done'
+    if (status === 'failed' || status === 'cancelled' || status === 'error') return 'failed'
+    if (status === 'unknown') return 'unknown'
+    return 'done'
+  }
+
+  function syncSubagentDetail(): void {
+    const detail = subagentDetail.value
+    if (!detail) return
+    for (const list of Object.values(subagents.value)) {
+      const current = list.find((subagent) => subagent.childRunId === detail.subagent.childRunId)
+      if (current) {
+        detail.subagent = current
+        return
+      }
+    }
+  }
+
   function adoptQueueSnapshot(conversationId: string, revision: number): void {
     const queue = useChatQueueStore()
     const snap = queue.snapshotFor(conversationId)
@@ -700,28 +722,44 @@ export const useConversationStore = defineStore('conversation', () => {
       if (ev.type === 'subagent_start' && terminal &&
           terminal.conversationId === ev.conversationId && terminal.messageId === ev.messageId) return
       const list = subagents.value[ev.messageId] ?? []
-      if (ev.type === 'subagent_end' && terminal &&
-          terminal.conversationId === ev.conversationId && terminal.messageId === ev.messageId && !list.length) return
       if (ev.type === 'subagent_start') {
         if (p.childRunId && !list.some((subagent) => subagent.childRunId === p.childRunId)) {
           list.push({
             childRunId: p.childRunId ?? '',
             childConversationId: p.childConversationId ?? '',
-            brief: p.brief ?? '',
+            brief: p.brief || '子任务',
             status: 'running',
             progressBatchId: p.progressBatchId || undefined,
             progressCallId: p.progressCallId || undefined,
+            batchIndex: subagentBatchIndex(p),
           })
         }
-      } else {
-        const target = list.find((subagent) => subagent.childRunId === p.childRunId)
-        if (target) {
-          target.status = p.status === 'failed' || p.status === 'cancelled' || p.status === 'error' || p.failed === true ? 'failed' : 'done'
-          target.summary = p.summary
-          target.failureCode = p.failureCode || undefined
+      } else if (p.childRunId) {
+        let target = list.find((subagent) => subagent.childRunId === p.childRunId)
+        if (!target) {
+          // 结束事件可能先于开始事件到达；仍按载荷建立终态条目，避免历史恢复丢项。
+          target = {
+            childRunId: p.childRunId,
+            childConversationId: p.childConversationId ?? '',
+            brief: p.brief || '子任务',
+            status: subagentEventStatus(p.status || (p.failed === true ? 'failed' : undefined)),
+            progressBatchId: p.progressBatchId || undefined,
+            progressCallId: p.progressCallId || undefined,
+            batchIndex: subagentBatchIndex(p),
+          }
+          list.push(target)
         }
+        target.status = subagentEventStatus(p.status || (p.failed === true ? 'failed' : undefined))
+        target.summary = p.summary
+        target.failureCode = p.failureCode || undefined
+        target.childConversationId ||= p.childConversationId || ''
+        target.brief ||= p.brief || '子任务'
+        target.progressBatchId ||= p.progressBatchId || undefined
+        target.progressCallId ||= p.progressCallId || undefined
+        target.batchIndex ??= subagentBatchIndex(p)
       }
-      subagents.value[ev.messageId] = list
+      subagents.value[ev.messageId] = orderSubagentsByBatchIndex(list)
+      syncSubagentDetail()
       return
     }
     if (ev.conversationId !== activeId.value && send?.messageId !== ev.messageId) return
@@ -923,6 +961,12 @@ export const useConversationStore = defineStore('conversation', () => {
         call.error = '运行已结束，但未收到该工具的结果'
       }
     }
+    for (const subagent of subagents.value[messageId] ?? []) {
+      if (subagent.status !== 'running') continue
+      subagent.status = 'unknown'
+      subagent.summary ||= '运行已结束，但未收到该子任务的结果。'
+    }
+    syncSubagentDetail()
     if (current?.messageId === messageId && current.runId === runId) {
       runReconciler.cancel(conversationId)
       delete foreground.value[conversationId]
@@ -1384,6 +1428,52 @@ export const useConversationStore = defineStore('conversation', () => {
     if (detail) conversationDetails.value[id] = { ...detail, presetId }
   }
 
+  // 只为包含 task/task_batch 的有序消息回查子任务，避免历史会话产生无意义的逐 Run 全量轨迹请求。
+  async function restoreSubagentsForMessages(
+    conversationId: string,
+    candidates: Array<{ messageId: string; runId: string }>,
+    request: number,
+  ): Promise<void> {
+    const runIds = [...new Set(candidates.map((candidate) => candidate.runId).filter(Boolean))]
+    if (!runIds.length) return
+    try {
+      const summaries = await RunResultService.GetRunSubagents(conversationId, runIds)
+      if (messageRequests.get(conversationId) !== request) return
+      const byParentRun = new Map<string, SubagentState[]>()
+      for (const summary of summaries) {
+        if (!summary.childRunId) continue
+        const list = byParentRun.get(summary.parentRunId) ?? []
+        list.push(subagentStateFromSummary(summary))
+        byParentRun.set(summary.parentRunId, list)
+      }
+      for (const { messageId, runId } of candidates) {
+        const message = (messages.value[conversationId] ?? []).find((entry) => entry.id === messageId)
+        if (!message || message.runId !== runId) continue
+        const restored = (byParentRun.get(runId) ?? []).map((subagent) => {
+          if (message.status === 'streaming' || subagent.status !== 'running') return subagent
+          return { ...subagent, status: 'unknown' as const, summary: subagent.summary || '运行已结束，但未收到该子任务的结果。' }
+        })
+        const live = subagents.value[messageId] ?? []
+        if (!restored.length && !live.length) continue
+        for (const subagent of restored) {
+          if (subagent.childConversationId) hiddenConversationIds.value.add(subagent.childConversationId)
+        }
+        subagents.value[messageId] = mergeSubagentStates(restored, live)
+      }
+      syncSubagentDetail()
+    } catch {
+      // 摘要查询失败不改变已有正文与实时子任务；下次重进会话再尝试。
+    }
+  }
+
+  // 旧消息没有有序批次时，任务概览可按当前 Run 补一次轻量查询，状态仍只写回 Store。
+  async function ensureSubagentsForRun(conversationId: string, runId: string): Promise<void> {
+    if (!conversationId || !runId) return
+    const message = (messages.value[conversationId] ?? []).find((entry) => entry.role === 'assistant' && entry.runId === runId)
+    if (!message || subagents.value[message.id]?.length) return
+    await restoreSubagentsForMessages(conversationId, [{ messageId: message.id, runId }], messageRequests.get(conversationId) ?? 0)
+  }
+
   async function reloadMessages(id = activeId.value) {
     if (!id) return
     const request = (messageRequests.get(id) ?? 0) + 1
@@ -1393,8 +1483,12 @@ export const useConversationStore = defineStore('conversation', () => {
     try {
       const data = await ChatService.ListMessages(id)
       if (messageRequests.get(id) === request) {
+        const subagentCandidates: Array<{ messageId: string; runId: string }> = []
         for (const message of data) {
           if (message.progress && message.runId) {
+            if (message.progress.parts.some((part) => part.calls.some((call) => call.tool === 'task' || call.tool === 'task_batch'))) {
+              subagentCandidates.push({ messageId: message.id, runId: message.runId })
+            }
             if (message.status === 'streaming') useMessageProgressStore().setPinned(message.id, true)
             useMessageProgressStore().ingest(
               { conversationId: id, runId: message.runId, messageId: message.id },
@@ -1406,6 +1500,7 @@ export const useConversationStore = defineStore('conversation', () => {
         }
         const previousMessages = messages.value[id] ?? []
         messages.value[id] = data
+        if (subagentCandidates.length) void restoreSubagentsForMessages(id, subagentCandidates, request)
         const loadedById = new Map(data.map((message) => [message.id, message]))
         for (const messageId of new Set([...previousMessages.map((message) => message.id), ...data.map((message) => message.id)])) {
           if (loadedById.get(messageId)?.status === 'streaming') continue
@@ -1913,7 +2008,7 @@ export const useConversationStore = defineStore('conversation', () => {
     deferredApprovalId, currentApproval, deferApproval, showDeferredApproval, showRunApproval,
     loadConversations, loadConversationOptions, recheckWorkspace, createConversation, createProjectConversation, createDialogueConversation, upsertConversation, selectConversation, acknowledgeCompletion,
     ensureConversationLoaded, ensureConversationGroupLoaded, loadMoreConversationGroup, refreshConversationGroup,
-    openSubagentDetail, closeSubagentDetail,
+    openSubagentDetail, closeSubagentDetail, ensureSubagentsForRun,
     renameConversation, togglePin, deleteConversation,
     send, submitChatInput, cancelActiveRun, resolveApproval, reloadMessages,
     reconcileExhausted, retryRunReconcile,

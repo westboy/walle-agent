@@ -152,6 +152,7 @@ export {
     RunFileDTO,
     RunFullAccessDTO,
     RunOutputsDTO,
+    RunSubagentDTO,
     RunValidationDTO,
     RunWorkItemDTO,
     SendResult,

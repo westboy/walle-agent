@@ -1,6 +1,7 @@
 import type { ProgressPartDTO } from '@/api'
 import type { SubagentState, ToolCallState } from '@/stores/conversation'
 import { groupProgressCallRuns, uniqueProgressCalls, type ProgressCallRow, type ProgressCallRun } from './progressTools'
+import { orderSubagentsByBatchIndex } from './subagentOrder'
 
 export type ExecutionEvent =
   | { id: string; kind: 'thinking'; text: string; running: boolean }
@@ -223,7 +224,7 @@ export function buildProgressLayout(input: ProgressLayoutInput, previous?: Layou
   }
 
   const unboundSubagents: SubagentState[] = []
-  for (const subagent of input.subagents ?? []) {
+  for (const subagent of orderSubagentsByBatchIndex(input.subagents ?? [])) {
     let placed = false
     if (subagent.progressBatchId) {
       for (const block of blocks) {
@@ -244,10 +245,19 @@ export function buildProgressLayout(input: ProgressLayoutInput, previous?: Layou
     if (!placed) unboundSubagents.push(subagent)
   }
   if (unboundSubagents.length) {
-    const tail = blocks.at(-1)
-    const block = tail?.kind === 'execution' && tail.events.at(-1)?.kind === 'tools'
-      ? tail
-      : ensureExecutionBlock('execution:subagents', true)
+    // 无锚点历史不能推断所属调用，但至少不得越过可见正文：附在首个正文前的执行块，
+    // 没有前置执行块时在正文前单独成块，避免旧事件把子任务永久沉到最终回答下方。
+    const firstTextIndex = blocks.findIndex((block) => block.kind === 'text')
+    let block: ExecutionLayoutBlock
+    if (firstTextIndex < 0) {
+      const tail = blocks.at(-1)
+      block = tail?.kind === 'execution' ? tail : ensureExecutionBlock('execution:subagents', true)
+    } else if (firstTextIndex > 0 && blocks[firstTextIndex - 1].kind === 'execution') {
+      block = blocks[firstTextIndex - 1] as ExecutionLayoutBlock
+    } else {
+      block = { id: 'execution:subagents', kind: 'execution', events: [], estimatedHeight: 48 }
+      blocks.splice(firstTextIndex, 0, block)
+    }
     for (const subagent of unboundSubagents) {
       block.events.push({ id: `subagent:${subagent.childRunId}`, kind: 'subagent', subagent })
     }
@@ -330,6 +340,11 @@ export function buildExecutionItems(block: ExecutionLayoutBlock): ExecutionDispl
       if (candidate.kind === 'subagent') followingSubagents.push(candidate)
       nextIndex++
     }
+    const eventByChildRun = new Map(followingSubagents.map((event) => [event.subagent.childRunId, event]))
+    const orderedFollowingSubagents = orderSubagentsByBatchIndex(followingSubagents.map((event) => event.subagent))
+      .map((subagent) => eventByChildRun.get(subagent.childRunId))
+      .filter((event): event is SubagentEvent => event !== undefined)
+    followingSubagents.splice(0, followingSubagents.length, ...orderedFollowingSubagents)
     index = nextIndex - 1
 
     if (!followingSubagents.length) {

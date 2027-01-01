@@ -93,6 +93,12 @@ func (s *SubagentSpawner) runBatch(ctx context.Context, in batchInput) (string, 
 	results := make([]spawnResult, len(in.Tasks))
 	errs := make([]error, len(in.Tasks))
 	// 并发子任务剥离父工具回执/展示槽，避免预检查失败时多个 goroutine 并发写同一 effectReceipt。
+	// 展示锚点必须在剥离前按值复制：它只是不可变字符串，保留它不会重新引入回执竞争。
+	identity, hasIdentity := tools.ProgressCallIdentityFromContext(ctx)
+	var progressIdentity *tools.ProgressCallIdentity
+	if hasIdentity {
+		progressIdentity = &identity
+	}
 	childScopeCtx := tools.DetachToolInvocationScope(ctx)
 	var wg sync.WaitGroup
 	for i := range in.Tasks {
@@ -101,7 +107,10 @@ func (s *SubagentSpawner) runBatch(ctx context.Context, in batchInput) (string, 
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			res, err := s.spawnOne(childScopeCtx, taskInput{Brief: in.Tasks[i].Brief, PresetID: in.Tasks[i].PresetID}, spawnOptions{worktree: in.Tasks[i].Worktree})
+			batchIndex := i
+			res, err := s.spawnOne(childScopeCtx, taskInput{Brief: in.Tasks[i].Brief, PresetID: in.Tasks[i].PresetID}, spawnOptions{
+				worktree: in.Tasks[i].Worktree, progressIdentity: progressIdentity, batchIndex: &batchIndex,
+			})
 			if err != nil {
 				errs[i] = err
 				return

@@ -51,11 +51,20 @@ export function GetRunOutputs(conversationID: string, runID: string): $Cancellab
 }
 
 /**
+ * GetRunSubagents 一次返回多个父 Run 的子任务摘要；诊断事件只补充锚点和展示摘要。
+ */
+export function GetRunSubagents(conversationID: string, runIDs: string[]): $CancellablePromise<$models.RunSubagentDTO[]> {
+    return $Call.ByID(2003382371, conversationID, runIDs).then(($result: any) => {
+        return $$createType9($result);
+    });
+}
+
+/**
  * GetRunWorkItems 按来源 Run 查询有序工作项，支持在不加载轨迹的情况下显示进度。
  */
 export function GetRunWorkItems(conversationID: string, runID: string): $CancellablePromise<$models.RunWorkItemDTO[]> {
     return $Call.ByID(1702872872, conversationID, runID).then(($result: any) => {
-        return $$createType9($result);
+        return $$createType11($result);
     });
 }
 
@@ -64,7 +73,7 @@ export function GetRunWorkItems(conversationID: string, runID: string): $Cancell
  */
 export function ReadRunDiff(conversationID: string, runID: string, path: string, offset: number, limit: number): $CancellablePromise<$models.GitDiffDTO> {
     return $Call.ByID(677204622, conversationID, runID, path, offset, limit).then(($result: any) => {
-        return $$createType10($result);
+        return $$createType12($result);
     });
 }
 
@@ -73,7 +82,7 @@ export function ReadRunDiff(conversationID: string, runID: string, path: string,
  */
 export function UndoRunFiles(conversationID: string, runID: string, paths: string[]): $CancellablePromise<$models.FileUndoIssueDTO | null> {
     return $Call.ByID(2518536382, conversationID, runID, paths).then(($result: any) => {
-        return $$createType12($result);
+        return $$createType14($result);
     });
 }
 
@@ -86,8 +95,10 @@ const $$createType4 = $models.RunEventDTO.createFrom;
 const $$createType5 = $Create.Array($$createType4);
 const $$createType6 = $models.RunOutputsDTO.createFrom;
 const $$createType7 = $Create.Nullable($$createType6);
-const $$createType8 = $models.RunWorkItemDTO.createFrom;
+const $$createType8 = $models.RunSubagentDTO.createFrom;
 const $$createType9 = $Create.Array($$createType8);
-const $$createType10 = $models.GitDiffDTO.createFrom;
-const $$createType11 = $models.FileUndoIssueDTO.createFrom;
-const $$createType12 = $Create.Nullable($$createType11);
+const $$createType10 = $models.RunWorkItemDTO.createFrom;
+const $$createType11 = $Create.Array($$createType10);
+const $$createType12 = $models.GitDiffDTO.createFrom;
+const $$createType13 = $models.FileUndoIssueDTO.createFrom;
+const $$createType14 = $Create.Nullable($$createType13);

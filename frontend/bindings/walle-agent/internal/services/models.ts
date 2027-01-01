@@ -5177,6 +5177,51 @@ export class RunOutputsDTO {
 }
 
 /**
+ * RunSubagentDTO 是父 Run 子任务列表的轻量投影，只包含展示所需的安全字段。
+ */
+export class RunSubagentDTO {
+    "parentRunId": string;
+    "childRunId": string;
+    "childConversationId": string;
+    "brief": string;
+    "status": string;
+    "summary"?: string;
+    "failureCode"?: string;
+    "progressBatchId"?: string;
+    "progressCallId"?: string;
+    "batchIndex"?: number | null;
+
+    /** Creates a new RunSubagentDTO instance. */
+    constructor($$source: Partial<RunSubagentDTO> = {}) {
+        if (!("parentRunId" in $$source)) {
+            this["parentRunId"] = "";
+        }
+        if (!("childRunId" in $$source)) {
+            this["childRunId"] = "";
+        }
+        if (!("childConversationId" in $$source)) {
+            this["childConversationId"] = "";
+        }
+        if (!("brief" in $$source)) {
+            this["brief"] = "";
+        }
+        if (!("status" in $$source)) {
+            this["status"] = "";
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new RunSubagentDTO instance from a string or object.
+     */
+    static createFrom($$source: any = {}): RunSubagentDTO {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new RunSubagentDTO($$parsedSource as Partial<RunSubagentDTO>);
+    }
+}
+
+/**
  * RunValidationDTO 描述一次实际验证证据。
  */
 export class RunValidationDTO {

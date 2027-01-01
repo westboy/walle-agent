@@ -51,6 +51,9 @@ type taskInput struct {
 // spawnOptions 单次子任务派生的可选参数（M6 T5：worktree 隔离）。
 type spawnOptions struct {
 	worktree bool
+	// progressIdentity 在剥离父工具上下文前按值复制，仅用于父消息展示归属。
+	progressIdentity *tools.ProgressCallIdentity
+	batchIndex       *int
 }
 
 // spawnResult 子任务执行结果（聚合摘要 + worktree 登记 ID）。
@@ -71,6 +74,8 @@ type subagentEvent struct {
 	FailureCode     string `json:"failureCode,omitempty"`
 	ProgressBatchID string `json:"progressBatchId,omitempty"`
 	ProgressCallID  string `json:"progressCallId,omitempty"`
+	// BatchIndex 记录 task_batch 输入序号；并发启动顺序不得改变界面顺序。
+	BatchIndex *int `json:"batchIndex,omitempty"`
 	// M6 T5 增量（D10 只增字段，前端忽略未知字段）：worktree 隔离信息。
 	Worktree   string `json:"worktree,omitempty"`
 	Branch     string `json:"branch,omitempty"`
@@ -335,10 +340,18 @@ func (s *SubagentSpawner) spawnOne(ctx context.Context, in taskInput, opts spawn
 		// 回填失败不阻断执行
 		_ = s.worktrees.AttachRun(ctx, wt.ID, assistantMsg.RunID, childConv.ID)
 	}
+	identity, hasIdentity := tools.ProgressCallIdentityFromContext(ctx)
+	if opts.progressIdentity != nil {
+		identity, hasIdentity = *opts.progressIdentity, true
+	}
 	startPayload := subagentEvent{ChildRunID: assistantMsg.RunID, ChildConversationID: childConv.ID, Brief: in.Brief, Status: "running"}
-	if identity, ok := tools.ProgressCallIdentityFromContext(ctx); ok {
+	if hasIdentity {
 		startPayload.ProgressBatchID = identity.BatchID
 		startPayload.ProgressCallID = identity.CallID
+	}
+	if opts.batchIndex != nil {
+		batchIndex := *opts.batchIndex
+		startPayload.BatchIndex = &batchIndex
 	}
 	if wt != nil {
 		startPayload.Worktree = wt.Path

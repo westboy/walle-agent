@@ -92,6 +92,7 @@ export {
   type RunFileDTO,
   type RunArtifactDTO,
   type RunOutputsDTO,
+  type RunSubagentDTO,
   type RunWorkItemDTO,
   type DocumentDTO,
   type ChunkDTO,

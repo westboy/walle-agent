@@ -83,19 +83,22 @@ const childRunId = computed(() => selected.value?.subagent.childRunId ?? '')
 const projection = computed(() => subagentMessageProjection(messages.value, childRunId.value))
 const output = computed(() => projection.value.output)
 const cleanedSummary = computed(() => selected.value?.subagent.summary ? cleanSubagentDisplaySummary(selected.value.subagent.summary) : '')
-const running = computed(() => selected.value?.subagent.status === 'running' || projection.value.message?.status === 'streaming')
-const statusLabel = computed(() => {
-  if (running.value) return '运行中'
-  if (selected.value?.subagent.status === 'failed' || projection.value.message?.status === 'error') return '未完成'
-  if (projection.value.message?.status === 'cancelled') return '已取消'
-  return selected.value?.subagent.status === 'done' ? '已完成' : '运行中'
+const effectiveStatus = computed<'running' | 'done' | 'failed' | 'cancelled' | 'unknown'>(() => {
+  const selectedStatus = selected.value?.subagent.status
+  if (selectedStatus === 'unknown') return 'unknown'
+  if (selectedStatus === 'failed') return 'failed'
+  if (selectedStatus === 'done') return 'done'
+  const messageStatus = projection.value.message?.status
+  if (messageStatus === 'error') return 'failed'
+  if (messageStatus === 'cancelled') return 'cancelled'
+  if (messageStatus === 'done') return 'done'
+  return 'running'
 })
-const statusTone = computed(() => {
-  if (running.value) return 'running'
-  if (selected.value?.subagent.status === 'failed' || projection.value.message?.status === 'error') return 'failed'
-  if (projection.value.message?.status === 'cancelled') return 'cancelled'
-  return 'done'
-})
+const running = computed(() => effectiveStatus.value === 'running')
+const statusLabel = computed(() => ({
+  running: '运行中', done: '已完成', failed: '未完成', cancelled: '已取消', unknown: '结果未知',
+})[effectiveStatus.value])
+const statusTone = computed(() => effectiveStatus.value === 'cancelled' ? 'cancelled' : effectiveStatus.value)
 
 function clearPoll(): void {
   if (pollTimer === undefined) return
@@ -162,6 +165,7 @@ onBeforeUnmount(() => {
 .detail-status.running { color: var(--w-color-info-text); }
 .detail-status.done { color: var(--w-color-success-text); }
 .detail-status.failed { color: var(--w-color-warning-text); }
+.detail-status.unknown { color: var(--w-color-warning-text); }
 .detail-meta { display: flex; align-items: baseline; gap: var(--w-space-2); min-width: 0; margin: 0; font-size: var(--w-font-size-xs); }
 .detail-meta dt { flex-shrink: 0; color: var(--w-color-text-3); }
 .detail-meta dd { min-width: 0; margin: 0; overflow: hidden; color: var(--w-color-text-2); font-family: var(--w-font-mono); text-overflow: ellipsis; white-space: nowrap; }

@@ -42,7 +42,7 @@ function liveCall(name: string, status: ToolCallState['status'] = 'running'): To
   return { toolCallId: `live-${name}`, name, input: {}, status }
 }
 
-function subagentState(childRunId: string, progressCallId?: string, progressBatchId = 'batch-1'): SubagentState {
+function subagentState(childRunId: string, progressCallId?: string, progressBatchId = 'batch-1', batchIndex?: number): SubagentState {
   return {
     childRunId,
     childConversationId: `conversation-${childRunId}`,
@@ -50,6 +50,7 @@ function subagentState(childRunId: string, progressCallId?: string, progressBatc
     status: 'running',
     progressBatchId,
     progressCallId,
+    batchIndex,
   }
 }
 
@@ -526,6 +527,53 @@ describe('执行块展示行归并', () => {
       'subagent:child-3',
       'calls:read-1',
     ])
+  })
+
+  it('同一 task_batch 调用按 batchIndex 稳定排序，不依赖并发事件到达顺序', () => {
+    const batch = toolsPart('batch-1')
+    batch.calls = [callDTO('batch-1', 'task_batch', 0), callDTO('read-1', 'file_read', 1)]
+    const blocks = buildProgressLayout({
+      parts: [batch, textPart('text-1', '最终回答', 2)],
+      status: 'done',
+      subagents: [
+        subagentState('child-b', 'batch-1', 'batch-1', 1),
+        subagentState('child-a', 'batch-1', 'batch-1', 0),
+      ],
+    })
+
+    expect(layoutIds(blocks)).toEqual(['execution:execution:batch-1', 'text:text-1'])
+    expect(executionItemIds(buildExecutionItems(executionBlock(blocks)))).toEqual([
+      'calls:batch-1',
+      'subagent:child-a',
+      'subagent:child-b',
+      'calls:read-1',
+    ])
+  })
+
+  it('无锚点子任务放在首个可见正文之前，不再沉到最终回答下方', () => {
+    const batch = toolsPart('batch-1')
+    batch.calls = [callDTO('batch-1', 'task_batch', 0)]
+    const unbound = {
+      ...subagentState('child-legacy', undefined),
+      progressBatchId: undefined,
+      progressCallId: undefined,
+    }
+    const blocks = buildProgressLayout({
+      parts: [batch, textPart('text-1', '最终回答', 2)],
+      status: 'done',
+      subagents: [unbound],
+    })
+
+    expect(layoutIds(blocks)).toEqual(['execution:execution:batch-1', 'text:text-1'])
+    expect(executionBlock(blocks).events.map((event) => event.kind)).toEqual(['tools', 'subagent'])
+
+    const textFirst = buildProgressLayout({
+      parts: [textPart('text-1', '先说明', 1), batch],
+      status: 'done',
+      subagents: [unbound],
+    })
+    expect(textFirst.map((block) => block.kind)).toEqual(['execution', 'text', 'execution'])
+    expect(textFirst[0].id).toBe('execution:subagents')
   })
 
   it('子任务切断两侧同类调用的归并', () => {

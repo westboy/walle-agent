@@ -63,6 +63,74 @@ func (r *TrajectoryRepo) ListByRun(ctx context.Context, runID string) ([]RunEven
 	return out, rows.Err()
 }
 
+// SubagentEvent 只投影子任务列表需要的安全字段，避免把完整诊断轨迹传到前端。
+type SubagentEvent struct {
+	RunID               string
+	Type                string
+	ChildRunID          string
+	ChildConversationID string
+	Brief               string
+	Status              string
+	Summary             string
+	FailureCode         string
+	ProgressBatchID     string
+	ProgressCallID      string
+	BatchIndex          *int
+}
+
+// ListSubagentEvents 一次读取多个父 Run 的子任务展示事件，并过滤无关诊断内容。
+func (r *TrajectoryRepo) ListSubagentEvents(ctx context.Context, runIDs []string) ([]SubagentEvent, error) {
+	if len(runIDs) == 0 {
+		return nil, nil
+	}
+	encoded, err := json.Marshal(runIDs)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := r.db.QueryContext(ctx, `WITH scoped AS (
+		SELECT run_id, seq, created_at, id, type,
+			CASE WHEN json_valid(payload_json) THEN payload_json ELSE '{}' END AS payload
+		FROM run_events
+		WHERE run_id IN (SELECT value FROM json_each(?))
+			AND type IN ('subagent_start', 'subagent_end')
+	)
+	SELECT run_id, type,
+		COALESCE(CAST(json_extract(payload, '$.childRunId') AS TEXT), ''),
+		COALESCE(CAST(json_extract(payload, '$.childConversationId') AS TEXT), ''),
+		SUBSTR(COALESCE(CAST(json_extract(payload, '$.brief') AS TEXT), ''), 1, 1000),
+		COALESCE(CAST(json_extract(payload, '$.status') AS TEXT), ''),
+		SUBSTR(COALESCE(CAST(json_extract(payload, '$.summary') AS TEXT), ''), 1, 4000),
+		COALESCE(CAST(json_extract(payload, '$.failureCode') AS TEXT), ''),
+		COALESCE(CAST(json_extract(payload, '$.progressBatchId') AS TEXT), ''),
+		COALESCE(CAST(json_extract(payload, '$.progressCallId') AS TEXT), ''),
+		CASE WHEN json_type(payload, '$.batchIndex') = 'integer' AND json_extract(payload, '$.batchIndex') >= 0
+			THEN json_extract(payload, '$.batchIndex') END
+	FROM scoped ORDER BY run_id ASC, seq ASC, created_at ASC, id ASC`, string(encoded))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []SubagentEvent
+	for rows.Next() {
+		var event SubagentEvent
+		var batchIndex sql.NullInt64
+		if err := rows.Scan(&event.RunID, &event.Type, &event.ChildRunID, &event.ChildConversationID,
+			&event.Brief, &event.Status, &event.Summary, &event.FailureCode, &event.ProgressBatchID,
+			&event.ProgressCallID, &batchIndex); err != nil {
+			return nil, err
+		}
+		if batchIndex.Valid {
+			value := int(batchIndex.Int64)
+			event.BatchIndex = &value
+		}
+		if event.ChildRunID == "" {
+			continue
+		}
+		out = append(out, event)
+	}
+	return out, rows.Err()
+}
+
 // ToolDiagnosticEvent 是展开工具批次时读取的有限详情。
 type ToolDiagnosticEvent struct {
 	CallID string
