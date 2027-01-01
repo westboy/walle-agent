@@ -4,6 +4,7 @@ import barSource from './ChatQueueBar.vue?raw'
 import viewSource from '@/views/ChatView.vue?raw'
 import { createApp, h, nextTick, type App } from 'vue'
 import { createPinia, setActivePinia, type Pinia } from 'pinia'
+import { useChatQueueStore } from '@/stores/chatQueue'
 import ChatQueueBar from './ChatQueueBar.vue'
 
 const api = vi.hoisted(() => ({
@@ -126,6 +127,32 @@ describe('ChatQueueBar', () => {
     await flush()
     expect(api.UpdateChatQueueItem).toHaveBeenCalledWith(expect.objectContaining({
       itemId: 'a', content: '修改后的内容', attachmentIds: ['att-1'],
+    }))
+  })
+
+  it('编辑冻结详情修订并保留原执行参数，列表刷新后不使用新修订覆盖', async () => {
+    api.GetChatQueueItem.mockResolvedValue({
+      item: makeItem('a', { reasoningEffort: 'high', approvalMode: 'strict' }),
+      content: '完整正文内容', queueRevision: 4,
+      attachments: [{ id: 'att-1', name: 'a.txt', mediaType: 'text/plain', size: 3, source: 'new' }],
+    })
+    api.UpdateChatQueueItem.mockResolvedValue({ ok: true, snapshot: { conversationId: 'c1', revision: 10, paused: false, items: [makeItem('a', { revision: 3 })] } })
+    const host = await mountBar()
+    host.querySelector<HTMLButtonElement>('[data-item-action="edit"]')!.click()
+    await flush()
+    api.GetChatQueue.mockResolvedValue({ conversationId: 'c1', revision: 9, paused: false, items: [makeItem('a', { revision: 8 })] })
+    await useChatQueueStore().refresh('c1')
+    await nextTick()
+    const textarea = host.querySelector<HTMLTextAreaElement>('.queue-edit-input')!
+    textarea.value = '修改后的内容'
+    textarea.dispatchEvent(new Event('input', { bubbles: true }))
+    await nextTick()
+    host.querySelector<HTMLButtonElement>('[data-edit-action="save"]')!.click()
+    await flush()
+    expect(api.UpdateChatQueueItem).toHaveBeenCalledWith(expect.objectContaining({
+      conversationId: 'c1', itemId: 'a', expectedQueueRevision: 4, expectedItemRevision: 2,
+      reasoningEffort: 'high', reasoningEffortSet: false, approvalMode: 'strict', approvalModeSet: false,
+      attachmentIds: ['att-1'],
     }))
   })
 

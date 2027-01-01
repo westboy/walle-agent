@@ -44,37 +44,50 @@ func scanChatQueueItem(row interface{ Scan(...any) error }) (ChatQueueItem, erro
 	return item, err
 }
 
-// ChatQueueRequestDigest 计算入队请求的规范化 SHA-256 摘要，用于 RequestID 幂等冲突识别。
-func ChatQueueRequestDigest(input SubmitChatQueueItemInput) string {
+type chatQueueRequestPayload struct {
+	ConversationID       string   `json:"conversationId"`
+	Delivery             string   `json:"delivery"`
+	SteerBatchID         string   `json:"steerBatchId"`
+	TargetRunID          string   `json:"targetRunId"`
+	Content              string   `json:"content"`
+	ModelRef             string   `json:"modelRef"`
+	PresetID             string   `json:"presetId"`
+	ReasoningEffort      string   `json:"reasoningEffort"`
+	ApprovalMode         string   `json:"approvalMode"`
+	FullAccessSessionID  string   `json:"fullAccessSessionId"`
+	TaskID               string   `json:"taskId"`
+	TaskAction           string   `json:"taskAction"`
+	ExpectedTaskRevision int64    `json:"expectedTaskRevision"`
+	Attachments          []string `json:"attachments"`
+}
+
+func chatQueueRequestPayloadFor(input SubmitChatQueueItemInput) chatQueueRequestPayload {
 	delivery := normalizeChatQueueDelivery(input.Delivery)
 	batchID := input.SteerBatchID
 	if delivery == string(ChatQueueDeliverySteer) && batchID == "" {
 		batchID = input.TargetRunID
 	}
-	attachments := append([]string{}, input.AttachmentIDs...)
-	payload := struct {
-		ConversationID       string   `json:"conversationId"`
-		Delivery             string   `json:"delivery"`
-		SteerBatchID         string   `json:"steerBatchId"`
-		TargetRunID          string   `json:"targetRunId"`
-		Content              string   `json:"content"`
-		ModelRef             string   `json:"modelRef"`
-		PresetID             string   `json:"presetId"`
-		ReasoningEffort      string   `json:"reasoningEffort"`
-		ApprovalMode         string   `json:"approvalMode"`
-		FullAccessSessionID  string   `json:"fullAccessSessionId"`
-		TaskID               string   `json:"taskId"`
-		TaskAction           string   `json:"taskAction"`
-		ExpectedTaskRevision int64    `json:"expectedTaskRevision"`
-		Attachments          []string `json:"attachments"`
-	}{
-		input.ConversationID, delivery, batchID, input.TargetRunID, input.Content, input.ModelRef, input.PresetID,
-		input.ReasoningEffort, input.ApprovalMode, input.FullAccessSessionID, input.TaskID, input.TaskAction,
-		input.ExpectedTaskRevision, attachments,
+	return chatQueueRequestPayload{
+		ConversationID: input.ConversationID, Delivery: delivery, SteerBatchID: batchID, TargetRunID: input.TargetRunID,
+		Content: input.Content, ModelRef: input.ModelRef, PresetID: input.PresetID, ReasoningEffort: input.ReasoningEffort,
+		ApprovalMode: input.ApprovalMode, FullAccessSessionID: input.FullAccessSessionID, TaskID: input.TaskID,
+		TaskAction: input.TaskAction, ExpectedTaskRevision: input.ExpectedTaskRevision,
+		Attachments: append([]string{}, input.AttachmentIDs...),
 	}
-	data, _ := json.Marshal(payload)
+}
+
+// ChatQueueRequestDigest 计算入队请求的规范化 SHA-256 摘要，用于 RequestID 幂等冲突识别。
+func ChatQueueRequestDigest(input SubmitChatQueueItemInput) string {
+	data, _ := json.Marshal(chatQueueRequestPayloadFor(input))
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:])
+}
+
+// ChatQueueRequestInputDigest 只绑定用户原始输入，不绑定会话默认模型或预设的后续变化。
+func ChatQueueRequestInputDigest(input SubmitChatQueueItemInput) string {
+	data, _ := json.Marshal(chatQueueRequestPayloadFor(input))
+	sum := sha256.Sum256(append([]byte("v2:"), data...))
+	return "v2:" + hex.EncodeToString(sum[:])
 }
 
 func normalizeChatQueueDelivery(delivery string) string {
@@ -123,7 +136,10 @@ func (r *ChatInputQueueRepo) Submit(ctx context.Context, input SubmitChatQueueIt
 	if err := validateChatQueueSubmitInput(&input); err != nil {
 		return nil, err
 	}
-	digest := ChatQueueRequestDigest(input)
+	digest := input.RequestDigest
+	if digest == "" {
+		digest = ChatQueueRequestDigest(input)
+	}
 	now := time.Now().UTC()
 
 	tx, err := r.db.BeginTx(ctx, nil)
@@ -137,13 +153,6 @@ func (r *ChatInputQueueRepo) Submit(ctx context.Context, input SubmitChatQueueIt
 	qrow, err := queryChatQueueRow(ctx, tx, input.ConversationID)
 	if err != nil {
 		return nil, err
-	}
-	// 用户重启应用后主动发送新消息，视为明确继续意图，自动解除仅由重启造成的暂停；
-	// manual / user_cancelled 等用户主动暂停保持不变。
-	if input.Delivery == string(ChatQueueDeliveryAuto) && qrow.paused && qrow.pauseReason == "restart" {
-		if _, err := tx.ExecContext(ctx, `UPDATE chat_input_queues SET paused=0,pause_reason='' WHERE conversation_id=?`, input.ConversationID); err != nil {
-			return nil, err
-		}
 	}
 	existing, err := queryChatQueueItemByRequest(ctx, tx, input.ConversationID, input.RequestID)
 	if err == nil {
@@ -164,6 +173,12 @@ func (r *ChatInputQueueRepo) Submit(ctx context.Context, input SubmitChatQueueIt
 	}
 	if !errors.Is(err, ErrNotFound) {
 		return nil, err
+	}
+	// 只有用户主动提交的新消息才解除重启暂停；同请求重试只回读，不恢复队列。
+	if input.Delivery == string(ChatQueueDeliveryAuto) && qrow.paused && qrow.pauseReason == "restart" {
+		if _, err := tx.ExecContext(ctx, `UPDATE chat_input_queues SET paused=0,pause_reason='' WHERE conversation_id=?`, input.ConversationID); err != nil {
+			return nil, err
+		}
 	}
 
 	var pendingCount int
@@ -244,6 +259,28 @@ func (r *ChatInputQueueRepo) GetSnapshot(ctx context.Context, conversationID str
 	return snapshotChatQueue(ctx, r.db, conversationID)
 }
 
+// GetByRequestID 按会话与请求标识读取原队项，用于在准入校验前识别幂等重试。
+func (r *ChatInputQueueRepo) GetByRequestID(ctx context.Context, conversationID, requestID string) (*ChatQueueItem, error) {
+	item, err := scanChatQueueItem(r.db.QueryRowContext(ctx, `SELECT `+chatQueueItemColumns+` FROM chat_input_queue_items WHERE conversation_id=? AND request_id=?`, conversationID, requestID))
+	if err != nil {
+		return nil, err
+	}
+	return &item, nil
+}
+
+// GetQueueStatus 一次查询返回调度与通知所需的窄状态，不加载队列正文和附件。
+func (r *ChatInputQueueRepo) GetQueueStatus(ctx context.Context, conversationID, itemID string) (*ChatQueueStatus, error) {
+	var status ChatQueueStatus
+	err := r.db.QueryRowContext(ctx, `SELECT q.revision,q.paused,q.pause_reason,COALESCE(i.state,''),COALESCE(i.lease_token,''),COALESCE(i.target_run_id,''),COALESCE(i.run_id,''),COALESCE(i.reason_code,'')
+		FROM chat_input_queues q LEFT JOIN chat_input_queue_items i ON i.conversation_id=q.conversation_id AND i.id=?
+		WHERE q.conversation_id=?`, itemID, conversationID).
+		Scan(&status.Revision, &status.Paused, &status.PauseReason, &status.ItemState, &status.LeaseToken, &status.TargetRunID, &status.RunID, &status.ReasonCode)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	return &status, err
+}
+
 // GetItem 按会话归属读取队项；跨会话 ID 只返回 ErrNotFound。
 func (r *ChatInputQueueRepo) GetItem(ctx context.Context, conversationID, itemID string) (*ChatQueueItem, error) {
 	item, err := scanChatQueueItem(r.db.QueryRowContext(ctx, `SELECT `+chatQueueItemColumns+` FROM chat_input_queue_items WHERE conversation_id=? AND id=?`, conversationID, itemID))
@@ -257,13 +294,25 @@ func (r *ChatInputQueueRepo) GetItem(ctx context.Context, conversationID, itemID
 	return &item, nil
 }
 
-// GetItemDetail 返回队项完整正文和附件元数据。
+// GetItemDetail 在一致读事务中返回队项完整正文、附件和队列修订。
 func (r *ChatInputQueueRepo) GetItemDetail(ctx context.Context, conversationID, itemID string) (*ChatQueueItemDetail, error) {
-	item, err := r.GetItem(ctx, conversationID, itemID)
+	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return nil, err
 	}
-	return &ChatQueueItemDetail{Item: *item, Content: item.Content, Attachments: item.Attachments}, nil
+	defer tx.Rollback()
+	item, err := getChatQueueItemTx(ctx, tx, conversationID, itemID)
+	if err != nil {
+		return nil, err
+	}
+	queueRow, err := queryChatQueueRow(ctx, tx, conversationID)
+	if err != nil {
+		return nil, err
+	}
+	if err := attachChatQueueRefs(ctx, tx, []*ChatQueueItem{&item}); err != nil {
+		return nil, err
+	}
+	return &ChatQueueItemDetail{Item: item, Content: item.Content, Attachments: item.Attachments, QueueRevision: queueRow.revision}, nil
 }
 
 // FindItemByRun 返回由队列物化且绑定指定 Run 的队项。
@@ -324,12 +373,31 @@ func (r *ChatInputQueueRepo) UpdateItem(ctx context.Context, input UpdateChatQue
 	if item.State != ChatQueueItemQueued && item.State != ChatQueueItemBlocked {
 		return nil, ErrQueueItemLocked
 	}
-	cleanup, err := releaseChatQueueAttachmentsKeeping(ctx, tx, item.ID, input.AttachmentIDs)
-	if err != nil {
-		return nil, err
+	nextModelRef := item.ModelRef
+	if strings.TrimSpace(input.ModelRef) != "" {
+		nextModelRef = input.ModelRef
 	}
-	if _, err := bindChatQueueAttachments(ctx, tx, item.ID, input.ConversationID, input.AttachmentIDs); err != nil {
-		return nil, err
+	nextPresetID := item.PresetID
+	if strings.TrimSpace(input.PresetID) != "" {
+		nextPresetID = input.PresetID
+	}
+	nextReasoningEffort := item.ReasoningEffort
+	if input.ReasoningEffortSet {
+		nextReasoningEffort = input.ReasoningEffort
+	}
+	nextApprovalMode := item.ApprovalMode
+	if input.ApprovalModeSet {
+		nextApprovalMode = input.ApprovalMode
+	}
+	var cleanup []attachmentCleanup
+	if input.AttachmentIDs != nil {
+		cleanup, err = releaseChatQueueAttachmentsKeeping(ctx, tx, item.ID, input.AttachmentIDs)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := bindChatQueueAttachments(ctx, tx, item.ID, input.ConversationID, input.AttachmentIDs); err != nil {
+			return nil, err
+		}
 	}
 	nextState := string(item.State)
 	if item.State == ChatQueueItemBlocked {
@@ -337,8 +405,8 @@ func (r *ChatInputQueueRepo) UpdateItem(ctx context.Context, input UpdateChatQue
 	}
 	res, err := tx.ExecContext(ctx, `UPDATE chat_input_queue_items SET content=?,model_ref=?,preset_id=?,reasoning_effort=?,
 		approval_mode=?,state=?,reason_code='',revision=revision+1,updated_at=?
-		WHERE id=? AND conversation_id=? AND revision=?`, input.Content, input.ModelRef, input.PresetID, input.ReasoningEffort,
-		input.ApprovalMode, nextState, now, item.ID, input.ConversationID, item.Revision)
+		WHERE id=? AND conversation_id=? AND revision=?`, input.Content, nextModelRef, nextPresetID, nextReasoningEffort,
+		nextApprovalMode, nextState, now, item.ID, input.ConversationID, item.Revision)
 	if err != nil {
 		return nil, err
 	}
@@ -589,24 +657,43 @@ func (r *ChatInputQueueRepo) SetPaused(ctx context.Context, input SetChatQueuePa
 		if reason == "" {
 			reason = "manual"
 		}
-	} else {
-		if _, err := tx.ExecContext(ctx, `UPDATE chat_input_queue_items SET state='queued',reason_code='',revision=revision+1,updated_at=?
-			WHERE conversation_id=? AND state='blocked'`, now, input.ConversationID); err != nil {
+	}
+	changed := q.paused != (paused != 0) || q.pauseReason != reason
+	if !input.Paused {
+		res, err := tx.ExecContext(ctx, `UPDATE chat_input_queue_items SET state='queued',reason_code='',revision=revision+1,updated_at=?
+			WHERE conversation_id=? AND state='blocked'`, now, input.ConversationID)
+		if err != nil {
 			return nil, err
 		}
+		affected, err := res.RowsAffected()
+		if err != nil {
+			return nil, err
+		}
+		changed = changed || affected > 0
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE chat_input_queues SET paused=?,pause_reason=?,revision=revision+1,updated_at=? WHERE conversation_id=?`,
-		paused, reason, now, input.ConversationID); err != nil {
-		return nil, err
+	if changed {
+		if _, err := tx.ExecContext(ctx, `UPDATE chat_input_queues SET paused=?,pause_reason=?,revision=revision+1,updated_at=? WHERE conversation_id=?`,
+			paused, reason, now, input.ConversationID); err != nil {
+			return nil, err
+		}
 	}
 	snap, err := snapshotChatQueue(ctx, tx, input.ConversationID)
 	if err != nil {
 		return nil, err
 	}
+	snap.Changed = changed
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
 	return snap, nil
+}
+
+func hasWaitingChatQueueItemsTx(ctx context.Context, tx *sql.Tx, conversationID string) (bool, error) {
+	var waiting int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM chat_input_queue_items WHERE conversation_id=? AND state IN ('queued','interrupting','starting','blocked')`, conversationID).Scan(&waiting); err != nil {
+		return false, err
+	}
+	return waiting > 0, nil
 }
 
 // PauseIfWaiting 在用户停止当前生成时为非空队列设置暂停；队列已空则不写持久暂停。
@@ -620,13 +707,19 @@ func (r *ChatInputQueueRepo) PauseIfWaiting(ctx context.Context, conversationID,
 		return nil, err
 	}
 	defer tx.Rollback()
-	if err := ensureChatQueueRowOnly(ctx, tx, conversationID, now); err != nil {
+	q, err := ensureChatQueueRow(ctx, tx, conversationID, now)
+	if err != nil {
 		return nil, err
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE chat_input_queues SET paused=1,pause_reason=?,revision=revision+1,updated_at=?
-		WHERE conversation_id=? AND EXISTS(SELECT 1 FROM chat_input_queue_items i WHERE i.conversation_id=?
-		AND i.state IN ('queued','interrupting','starting','blocked'))`, reason, now, conversationID, conversationID); err != nil {
+	hasWaiting, err := hasWaitingChatQueueItemsTx(ctx, tx, conversationID)
+	if err != nil {
 		return nil, err
+	}
+	if hasWaiting && (!q.paused || q.pauseReason != reason) {
+		if _, err := tx.ExecContext(ctx, `UPDATE chat_input_queues SET paused=1,pause_reason=?,revision=revision+1,updated_at=? WHERE conversation_id=?`,
+			reason, now, conversationID); err != nil {
+			return nil, err
+		}
 	}
 	snap, err := snapshotChatQueue(ctx, tx, conversationID)
 	if err != nil {
@@ -636,6 +729,82 @@ func (r *ChatInputQueueRepo) PauseIfWaiting(ctx context.Context, conversationID,
 		return nil, err
 	}
 	return snap, nil
+}
+
+// LatestStartedItem 返回会话最近一条已绑定 Run 的队项，用于重启或派发异常后的终态对账。
+func (r *ChatInputQueueRepo) LatestStartedItem(ctx context.Context, conversationID string) (*ChatQueueItem, error) {
+	item, err := scanChatQueueItem(r.db.QueryRowContext(ctx, `SELECT `+chatQueueItemColumns+` FROM chat_input_queue_items
+		WHERE conversation_id=? AND state='started' AND run_id IS NOT NULL ORDER BY started_at DESC,updated_at DESC LIMIT 1`, conversationID))
+	if err != nil {
+		return nil, err
+	}
+	return &item, nil
+}
+
+// PauseAfterStartedFailure 在确认队项已绑定 Run 且终态已持久化后，仅为剩余等待项写入失败暂停。
+func (r *ChatInputQueueRepo) PauseAfterStartedFailure(ctx context.Context, conversationID, itemID, runID, reason string) (bool, error) {
+	if reason == "" {
+		reason = "run_failed"
+	}
+	now := time.Now().UTC()
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	if err := ensureChatQueueRowOnly(ctx, tx, conversationID, now); err != nil {
+		return false, err
+	}
+	var state, boundRunID string
+	if err := tx.QueryRowContext(ctx, `SELECT state,COALESCE(run_id,'') FROM chat_input_queue_items WHERE conversation_id=? AND id=?`, conversationID, itemID).
+		Scan(&state, &boundRunID); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, ErrQueueState
+		}
+		return false, err
+	}
+	if state != string(ChatQueueItemStarted) || boundRunID != runID {
+		return false, ErrQueueState
+	}
+	var runConversationID, runStatus string
+	if err := tx.QueryRowContext(ctx, `SELECT conversation_id,status FROM runs WHERE id=?`, runID).Scan(&runConversationID, &runStatus); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, ErrQueueState
+		}
+		return false, err
+	}
+	if runConversationID != conversationID || runStatus == string(RunRunning) {
+		return false, ErrQueueState
+	}
+	if runStatus == string(RunDone) {
+		return false, nil
+	}
+	var waiting int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM chat_input_queue_items WHERE conversation_id=? AND state IN ('queued','interrupting','starting','blocked')`, conversationID).Scan(&waiting); err != nil {
+		return false, err
+	}
+	if waiting == 0 {
+		return false, nil
+	}
+	queueRow, err := queryChatQueueRow(ctx, tx, conversationID)
+	if err != nil {
+		return false, err
+	}
+	if queueRow.paused {
+		return true, tx.Commit()
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE chat_input_queues SET paused=1,pause_reason=?,revision=revision+1,updated_at=? WHERE conversation_id=?`,
+		reason, now, conversationID)
+	if err != nil {
+		return false, err
+	}
+	if err := requireOneQueueRow(res); err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // PauseForFailure 在队列仍存在非终态等待项时写入失败/异常暂停原因并返回 true；没有剩余等待项时不写暂停并返回 false。
@@ -649,27 +818,32 @@ func (r *ChatInputQueueRepo) PauseForFailure(ctx context.Context, conversationID
 		return false, err
 	}
 	defer tx.Rollback()
-	if err := ensureChatQueueRowOnly(ctx, tx, conversationID, now); err != nil {
-		return false, err
-	}
-	res, err := tx.ExecContext(ctx, `UPDATE chat_input_queues SET paused=1,pause_reason=?,revision=revision+1,updated_at=? WHERE conversation_id=?
-		AND EXISTS(SELECT 1 FROM chat_input_queue_items i WHERE i.conversation_id=? AND i.state IN ('queued','interrupting','starting','blocked'))`,
-		reason, now, conversationID, conversationID)
+	q, err := ensureChatQueueRow(ctx, tx, conversationID, now)
 	if err != nil {
 		return false, err
 	}
-	affected, err := res.RowsAffected()
+	hasWaiting, err := hasWaitingChatQueueItemsTx(ctx, tx, conversationID)
 	if err != nil {
 		return false, err
+	}
+	if !hasWaiting {
+		return false, tx.Commit()
+	}
+	// 用户停止、手动暂停或既有阻塞决定优先，失败收尾不得覆盖已生效的暂停原因。
+	if !q.paused {
+		if _, err := tx.ExecContext(ctx, `UPDATE chat_input_queues SET paused=1,pause_reason=?,revision=revision+1,updated_at=? WHERE conversation_id=?`,
+			reason, now, conversationID); err != nil {
+			return false, err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return false, err
 	}
-	return affected > 0, nil
+	return true, nil
 }
 
-// ClaimItem 将 queued 项原子认领为 interrupting 或 starting，并绑定队列活动项指针。
-func (r *ChatInputQueueRepo) ClaimItem(ctx context.Context, conversationID, itemID string, expectedItemRevision int64, targetState ChatQueueItemState, leaseToken string) (*ChatQueueClaim, error) {
+// ClaimItem 将 queued 项原子认领为 interrupting 或 starting，并绑定队列活动项指针；可选校验队列修订。
+func (r *ChatInputQueueRepo) ClaimItem(ctx context.Context, conversationID, itemID string, expectedItemRevision int64, targetState ChatQueueItemState, leaseToken string, expectedQueueRevision ...int64) (*ChatQueueClaim, error) {
 	if targetState != ChatQueueItemInterrupting && targetState != ChatQueueItemStarting || leaseToken == "" {
 		return nil, ErrQueueInvalid
 	}
@@ -684,6 +858,16 @@ func (r *ChatInputQueueRepo) ClaimItem(ctx context.Context, conversationID, item
 		return nil, err
 	}
 	if q.activeItemID != "" && q.activeItemID != itemID {
+		return nil, ErrQueueState
+	}
+	if q.paused || len(expectedQueueRevision) > 0 && expectedQueueRevision[0] > 0 && q.revision != expectedQueueRevision[0] {
+		return nil, ErrQueueState
+	}
+	head, err := queryWaitingChatQueueItems(ctx, tx, conversationID)
+	if err != nil {
+		return nil, err
+	}
+	if len(head) == 0 || head[0].ID != itemID {
 		return nil, ErrQueueState
 	}
 	item, err := getChatQueueItemTx(ctx, tx, conversationID, itemID)
@@ -746,6 +930,15 @@ func (r *ChatInputQueueRepo) transitionClaim(ctx context.Context, conversationID
 	if item.LeaseToken != leaseToken || leaseToken == "" || fromState != "" && item.State != fromState {
 		return nil, ErrQueueState
 	}
+	if promote {
+		queueRow, err := queryChatQueueRow(ctx, tx, item.ConversationID)
+		if err != nil {
+			return nil, err
+		}
+		if queueRow.paused || queueRow.activeItemID != item.ID {
+			return nil, ErrQueueState
+		}
+	}
 	if !promote {
 		item.State = toState
 		item.ReasonCode = reasonCode
@@ -762,7 +955,7 @@ func (r *ChatInputQueueRepo) transitionClaim(ctx context.Context, conversationID
 			if len(pauseReason) > 0 && pauseReason[0] != "" {
 				reason = pauseReason[0]
 			}
-			if _, err := tx.ExecContext(ctx, `UPDATE chat_input_queues SET paused=1,pause_reason=? WHERE conversation_id=?`, reason, conversationID); err != nil {
+			if _, err := tx.ExecContext(ctx, `UPDATE chat_input_queues SET paused=1,pause_reason=CASE WHEN paused=1 THEN pause_reason ELSE ? END WHERE conversation_id=?`, reason, conversationID); err != nil {
 				return nil, err
 			}
 		}
@@ -791,14 +984,73 @@ func (r *ChatInputQueueRepo) transitionClaim(ctx context.Context, conversationID
 	return &ChatQueueClaim{ConversationID: conversationID, ItemID: itemID, LeaseToken: leaseToken, Item: item}, nil
 }
 
-// BlockQueuedItem 将尚未认领的队头直接标为阻塞并暂停队列（如 Plan/Goal 或配置拒绝）。
-func (r *ChatInputQueueRepo) BlockQueuedItem(ctx context.Context, conversationID, itemID, reasonCode string) error {
+// BlockInterruptingClaim 仅在本项仍持有同一插话租约且目标未释放时，原子转为阻塞并暂停后续等待项。
+func (r *ChatInputQueueRepo) BlockInterruptingClaim(ctx context.Context, conversationID, itemID, leaseToken, targetRunID, reasonCode string) (bool, error) {
+	if leaseToken == "" || targetRunID == "" {
+		return false, ErrQueueState
+	}
+	if reasonCode == "" {
+		reasonCode = "steer_target_timeout"
+	}
+	now := time.Now().UTC()
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	item, err := getChatQueueItemTx(ctx, tx, conversationID, itemID)
+	if err != nil {
+		return false, err
+	}
+	queueRow, err := queryChatQueueRow(ctx, tx, conversationID)
+	if err != nil {
+		return false, err
+	}
+	if queueRow.paused || queueRow.activeItemID != itemID || item.State != ChatQueueItemInterrupting ||
+		item.LeaseToken != leaseToken || item.TargetRunID != targetRunID || item.RunID != "" {
+		return false, nil
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE chat_input_queue_items SET state='blocked',reason_code=?,lease_token='',revision=revision+1,updated_at=?
+		WHERE id=? AND conversation_id=? AND state='interrupting' AND lease_token=? AND target_run_id=? AND run_id IS NULL`,
+		reasonCode, now, itemID, conversationID, leaseToken, targetRunID)
+	if err != nil {
+		return false, err
+	}
+	if err := requireOneQueueRow(res); err != nil {
+		return false, err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE chat_input_queues SET active_item_id='',paused=1,pause_reason='item_blocked',revision=revision+1,updated_at=? WHERE conversation_id=?`,
+		now, conversationID); err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// BlockQueuedItem 将尚未认领的队头直接标为阻塞并暂停队列（如 Plan/Goal 或配置拒绝）；可选校验队列修订。
+func (r *ChatInputQueueRepo) BlockQueuedItem(ctx context.Context, conversationID, itemID, reasonCode string, expectedQueueRevision ...int64) error {
 	now := time.Now().UTC()
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	queueRow, err := ensureChatQueueRow(ctx, tx, conversationID, now)
+	if err != nil {
+		return err
+	}
+	if len(expectedQueueRevision) > 0 && expectedQueueRevision[0] > 0 && queueRow.revision != expectedQueueRevision[0] {
+		return ErrQueueRevision
+	}
+	head, err := queryWaitingChatQueueItems(ctx, tx, conversationID)
+	if err != nil {
+		return err
+	}
+	if len(head) == 0 || head[0].ID != itemID || head[0].State != ChatQueueItemQueued {
+		return ErrQueueState
+	}
 	res, err := tx.ExecContext(ctx, `UPDATE chat_input_queue_items SET state='blocked',reason_code=?,revision=revision+1,updated_at=?
 		WHERE id=? AND conversation_id=? AND state IN ('queued','blocked')`, reasonCode, now, itemID, conversationID)
 	if err != nil {
@@ -808,7 +1060,7 @@ func (r *ChatInputQueueRepo) BlockQueuedItem(ctx context.Context, conversationID
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE chat_input_queues SET active_item_id=CASE WHEN active_item_id=? THEN '' ELSE active_item_id END,
-		paused=1,pause_reason='item_blocked',revision=revision+1,updated_at=? WHERE conversation_id=?`, itemID, now, conversationID); err != nil {
+		paused=1,pause_reason=CASE WHEN paused=1 THEN pause_reason ELSE 'item_blocked' END,revision=revision+1,updated_at=? WHERE conversation_id=?`, itemID, now, conversationID); err != nil {
 		return err
 	}
 	return tx.Commit()

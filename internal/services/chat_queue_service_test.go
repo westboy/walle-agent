@@ -292,7 +292,16 @@ func TestChatQueueConsecutiveSteerOnlyCancelsOriginalTarget(t *testing.T) {
 	waitQueueCondition(t, 15*time.Second, "S1 and S2 each execute once", func() bool {
 		calls := m.snapshotCalls()
 		snap, _ := f.repo.GetSnapshot(t.Context(), f.conv.ID)
-		return len(calls) == 3 && len(snap.Items) == 0
+		runs, err := f.runs.ListByConversation(t.Context(), f.conv.ID)
+		if err != nil || len(calls) != 3 || len(snap.Items) != 0 || len(runs) != 3 {
+			return false
+		}
+		for _, run := range runs {
+			if run.Status == storage.RunRunning || run.Status == storage.RunPending {
+				return false
+			}
+		}
+		return true
 	})
 
 	runs, err := f.runs.ListByConversation(t.Context(), f.conv.ID)
@@ -537,6 +546,15 @@ func TestChatQueueModelFailureDoesNotPauseEmptyQueue(t *testing.T) {
 	if err != nil || !sub.OK {
 		t.Fatalf("submit bad-1 failed: %+v %v", sub, err)
 	}
+	waitQueueCondition(t, 5*time.Second, "bad-1 materializes", func() bool {
+		item, err := f.repo.GetItem(t.Context(), f.conv.ID, sub.ItemID)
+		return err == nil && item.State == storage.ChatQueueItemStarted && item.RunID != ""
+	})
+	materialized, err := f.repo.GetItem(t.Context(), f.conv.ID, sub.ItemID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sub.RunID = materialized.RunID
 	waitQueueCondition(t, 5*time.Second, "bad-1 run reaches failed", func() bool {
 		run, err := f.runs.Get(t.Context(), sub.RunID)
 		return err == nil && run.Status == storage.RunFailed && !f.engine.IsBusy(f.conv.ID)
@@ -596,5 +614,193 @@ func TestChatQueueFailurePausesRemainingItemsOnly(t *testing.T) {
 	time.Sleep(400 * time.Millisecond)
 	if calls := len(m.snapshotCalls()); calls != 1 {
 		t.Fatalf("paused remaining items must not call model, got %d calls", calls)
+	}
+}
+
+func TestChatQueueItemDTOIncludesEditableExecutionParameters(t *testing.T) {
+	dto := toChatQueueItemDTO(storage.ChatQueueItem{ReasoningEffort: "high", ApprovalMode: "strict"})
+	if dto.ReasoningEffort != "high" || dto.ApprovalMode != "strict" {
+		t.Fatalf("queue DTO must expose editable execution parameters: %+v", dto)
+	}
+}
+
+func TestChatQueueOriginalSubmitRetryReturnsEditedItemWithoutDispatch(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	m := &chatQueueTestModel{}
+	var once sync.Once
+	m.handler = func(ctx context.Context, call queueModelCall) (*schema.Message, error) {
+		if call.index == 1 {
+			once.Do(func() { close(started) })
+			select {
+			case <-release:
+				return &schema.Message{Role: schema.Assistant, Content: "done"}, nil
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		return &schema.Message{Role: schema.Assistant, Content: "unexpected"}, nil
+	}
+	f := newChatQueueFixture(t, m)
+	first, err := f.chat.SubmitChatInput(ChatInputSubmitInput{ConversationID: f.conv.ID, RequestID: "retry-a", Content: "A", ModelRef: f.conv.ModelID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-started
+	queuedInput := ChatInputSubmitInput{ConversationID: f.conv.ID, RequestID: "retry-b", Content: "B", ModelRef: f.conv.ModelID, ReasoningEffort: "high", ApprovalMode: "strict"}
+	queued, err := f.chat.SubmitChatInput(queuedInput)
+	if err != nil || !queued.OK {
+		t.Fatalf("queue B: %+v %v", queued, err)
+	}
+	snap, err := f.repo.GetSnapshot(t.Context(), f.conv.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.repo.UpdateItem(t.Context(), storage.UpdateChatQueueItemInput{
+		ConversationID: f.conv.ID, ItemID: queued.ItemID, ExpectedQueueRevision: snap.Revision, ExpectedItemRevision: snap.Items[0].Revision,
+		Content: "B edited", AttachmentIDs: []string{}, ModelRef: f.conv.ModelID, PresetID: f.conv.PresetID,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	retry, err := f.chat.SubmitChatInput(queuedInput)
+	if err != nil || !retry.OK || retry.ItemID != queued.ItemID {
+		t.Fatalf("original retry must return same item: %+v %v", retry, err)
+	}
+	if retry.Snapshot == nil || len(retry.Snapshot.Items) != 1 || !strings.Contains(retry.Snapshot.Items[0].ContentPreview, "B edited") {
+		t.Fatalf("retry must expose edited current content: %+v", retry.Snapshot)
+	}
+	if calls := len(m.snapshotCalls()); calls != 1 {
+		t.Fatalf("retry must not dispatch, model calls=%d", calls)
+	}
+	if msgs, err := f.msgs.ListByConversation(t.Context(), f.conv.ID); err != nil || len(msgs) != 2 {
+		t.Fatalf("retry must not create messages: %d %v", len(msgs), err)
+	}
+	close(release)
+	waitQueueCondition(t, 10*time.Second, "queued edited item completes", func() bool {
+		snap, err := f.repo.GetSnapshot(t.Context(), f.conv.ID)
+		return err == nil && len(snap.Items) == 0 && len(m.snapshotCalls()) == 2
+	})
+	if first.RunID == "" {
+		t.Fatal("first run id missing")
+	}
+}
+
+func TestChatQueueOriginalRetryUsesFrozenRequestIdentity(t *testing.T) {
+	started := make(chan struct{})
+	m := &chatQueueTestModel{}
+	m.handler = func(ctx context.Context, call queueModelCall) (*schema.Message, error) {
+		if call.index == 1 {
+			close(started)
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		return &schema.Message{Role: schema.Assistant, Content: "answer"}, nil
+	}
+	f := newChatQueueFixture(t, m)
+	first, err := f.chat.SubmitChatInput(ChatInputSubmitInput{
+		ConversationID: f.conv.ID, RequestID: "frozen-request", Content: "原始请求",
+	})
+	if err != nil || !first.OK {
+		t.Fatalf("first submit = %+v, %v", first, err)
+	}
+	waitQueueCondition(t, 5*time.Second, "first request materializes", func() bool {
+		item, err := f.repo.GetItem(t.Context(), f.conv.ID, first.ItemID)
+		return err == nil && item.State == storage.ChatQueueItemStarted && item.RunID != ""
+	})
+	materialized, err := f.repo.GetItem(t.Context(), f.conv.ID, first.ItemID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first.RunID = materialized.RunID
+	<-started
+	conversations := storage.NewConversationRepo(f.db)
+	if err := conversations.SetModel(t.Context(), f.conv.ID, agent.MakeModelRef("p", "changed")); err != nil {
+		t.Fatal(err)
+	}
+	if err := conversations.SetPreset(t.Context(), f.conv.ID, "auto"); err != nil {
+		t.Fatal(err)
+	}
+
+	replay, err := f.chat.SubmitChatInput(ChatInputSubmitInput{
+		ConversationID: f.conv.ID, RequestID: "frozen-request", Content: "原始请求",
+	})
+	if err != nil || !replay.OK || replay.ItemID != first.ItemID || replay.Disposition != "started" || replay.RunID != first.RunID {
+		t.Fatalf("original retry must survive default drift: %+v, %v", replay, err)
+	}
+
+	conflict, err := f.chat.SubmitChatInput(ChatInputSubmitInput{
+		ConversationID: f.conv.ID, RequestID: "frozen-request", Content: "不同内容", FullAccessSessionID: "missing-session",
+	})
+	if err != nil || conflict.OK || conflict.ErrorCode != "request_conflict" {
+		t.Fatalf("changed payload must conflict before current admission: %+v, %v", conflict, err)
+	}
+}
+
+func TestChatQueueSteerPrecheckAllowsRunningTargetTask(t *testing.T) {
+	f := newChatQueueFixture(t, &chatQueueTestModel{})
+	effective, err := f.chat.resolver.Resolve(t.Context(), f.conv.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy, err := f.runs.Prepare(t.Context(), storage.PrepareRunInput{
+		ConversationID: f.conv.ID, ProjectID: effective.ProjectID, Content: "历史任务", ModelRef: f.conv.ModelID, Source: storage.RunSourceChat,
+		WorkspacePath: effective.Path, WorkspaceMode: effective.Mode, WorkspaceIdentity: effective.Identity,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.runs.Finish(t.Context(), storage.FinishRunInput{
+		RunID: legacy.Run.ID, ConversationID: f.conv.ID, AssistantMessageID: legacy.AssistantMessage.ID,
+		MessageStatus: storage.StatusDone,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	running, err := f.runs.Prepare(t.Context(), storage.PrepareRunInput{
+		ConversationID: f.conv.ID, ProjectID: effective.ProjectID, Content: "原始任务", ModelRef: f.conv.ModelID, Source: storage.RunSourceChat,
+		WorkspacePath: effective.Path, WorkspaceMode: effective.Mode, WorkspaceIdentity: effective.Identity,
+		TaskContinuation: &storage.TaskContinuationInput{LegacyRunID: legacy.Run.ID, RequestID: "running-task"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.repo.SetPaused(t.Context(), storage.SetChatQueuePausedInput{ConversationID: f.conv.ID, Paused: true, Reason: "manual"}); err != nil {
+		t.Fatal(err)
+	}
+	steer, err := f.repo.Submit(t.Context(), storage.SubmitChatQueueItemInput{
+		ConversationID: f.conv.ID, RequestID: "running-task-steer", Delivery: "steer", Content: "补充任务",
+		TargetRunID: running.Run.ID, ModelRef: f.conv.ModelID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	item, err := f.repo.GetItem(t.Context(), f.conv.ID, steer.Item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dispatcher := newChatQueueDispatcher(f.chat)
+	continuation, err := dispatcher.continuationFor(t.Context(), *item)
+	if err != nil || continuation == nil || continuation.TaskID == "" {
+		t.Fatalf("steer must resolve the running task: continuation=%+v err=%v", continuation, err)
+	}
+	if err := dispatcher.ValidateSteer(t.Context(), f.conv.ID, *item); err != nil {
+		t.Fatalf("running target task must pass read-only steer precheck: %v", err)
+	}
+}
+
+func TestChatQueueLegacyRequestRetryPrecedesCurrentSteerAdmission(t *testing.T) {
+	f := newChatQueueFixture(t, &chatQueueTestModel{})
+	legacy, err := f.repo.Submit(t.Context(), storage.SubmitChatQueueItemInput{
+		ConversationID: f.conv.ID, RequestID: "legacy-retry", Delivery: "steer", TargetRunID: "finished-target",
+		Content: "旧请求", ModelRef: f.conv.ModelID, PresetID: f.conv.PresetID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	replay, err := f.chat.SubmitChatInput(ChatInputSubmitInput{
+		ConversationID: f.conv.ID, RequestID: "legacy-retry", Delivery: "steer", ExpectedActiveRunID: "finished-target",
+		Content: "旧请求", ModelRef: f.conv.ModelID,
+	})
+	if err != nil || !replay.OK || replay.ItemID != legacy.Item.ID || replay.Disposition != "queued" {
+		t.Fatalf("legacy original retry must precede current steer admission: %+v, %v", replay, err)
 	}
 }

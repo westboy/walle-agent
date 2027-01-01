@@ -437,16 +437,13 @@ func claimAttachments(ctx context.Context, tx *sql.Tx, msg *Message, runID strin
 		if len(refs) > 0 && !hasRef {
 			return errors.New("附件 ID 与引用清单不一致")
 		}
-		var messageID, originalEndpoint, ownerQueueID string
-		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(message_id,''),COALESCE(endpoint_hash,''),COALESCE(queue_item_id,'')
-			FROM chat_attachments WHERE id=? AND conversation_id=?`, id, msg.ConversationID).Scan(&messageID, &originalEndpoint, &ownerQueueID); err != nil {
+		var messageID, originalEndpoint string
+		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(message_id,''),COALESCE(endpoint_hash,'')
+			FROM chat_attachments WHERE id=? AND conversation_id=?`, id, msg.ConversationID).Scan(&messageID, &originalEndpoint); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				return ErrNotFound
 			}
 			return err
-		}
-		if ownerQueueID != queueItemID {
-			return ErrNotFound
 		}
 		source := ref.Source
 		if source == "" {
@@ -461,10 +458,15 @@ func claimAttachments(ctx context.Context, tx *sql.Tx, msg *Message, runID strin
 			if messageID != "" {
 				return ErrNotFound
 			}
+			ownership := `message_id IS NULL AND (queue_item_id IS NULL OR queue_item_id='')`
+			args := []any{msg.ID, pos, endpointHash, id, msg.ConversationID}
+			if queueItemID != "" {
+				ownership = `message_id IS NULL AND queue_item_id=?`
+				args = append(args, queueItemID)
+			}
 			result, err := tx.ExecContext(ctx, `UPDATE chat_attachments
-				SET message_id=?,ordinal=?,endpoint_hash=?,queue_item_id=NULL WHERE id=? AND conversation_id=? AND message_id IS NULL
-				AND (queue_item_id IS NULL OR queue_item_id=?)`,
-				msg.ID, pos, endpointHash, id, msg.ConversationID, queueItemID)
+				SET message_id=?,ordinal=?,endpoint_hash=?,queue_item_id=NULL WHERE id=? AND conversation_id=? AND `+ownership,
+				args...)
 			if err != nil {
 				return err
 			}

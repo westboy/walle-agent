@@ -57,7 +57,7 @@
         <div v-if="editingId === item.id" class="queue-edit">
           <textarea v-model="editingContent" class="queue-edit-input" rows="2" aria-label="编辑待执行消息" />
           <div class="queue-edit-actions">
-            <button type="button" class="queue-row-btn is-primary" data-edit-action="save" :disabled="acting" @click="saveEdit(item)">保存</button>
+            <button type="button" class="queue-row-btn is-primary" data-edit-action="save" :disabled="acting" @click="saveEdit">保存</button>
             <button type="button" class="queue-row-btn" data-edit-action="cancel" @click="cancelEdit">取消</button>
           </div>
         </div>
@@ -104,7 +104,10 @@ const acting = ref(false)
 const confirmingClear = ref(false)
 const editingId = ref('')
 const editingContent = ref('')
-const editingModel = ref<{ modelRef: string; presetId: string; reasoningEffort: string; approvalMode: string; attachmentIds: string[] } | null>(null)
+const editingModel = ref<{
+  itemId: string; itemRevision: number; queueRevision: number;
+  modelRef: string; presetId: string; reasoningEffort: string; approvalMode: string; attachmentIds: string[]
+} | null>(null)
 
 watch(() => props.conversationId, (id, previous) => {
   confirmingClear.value = false
@@ -149,10 +152,13 @@ async function beginEdit(item: ChatQueueItemDTO): Promise<void> {
     editingId.value = item.id
     editingContent.value = detail.content
     editingModel.value = {
+      itemId: detail.item.id,
+      itemRevision: detail.item.revision,
+      queueRevision: detail.queueRevision ?? snapshot.value?.revision ?? item.revision,
       modelRef: detail.item.modelRef || item.modelRef || '',
       presetId: detail.item.presetId || item.presetId || '',
-      reasoningEffort: '',
-      approvalMode: '',
+      reasoningEffort: detail.item.reasoningEffort || '',
+      approvalMode: detail.item.approvalMode || '',
       attachmentIds: detail.attachments.map((entry) => entry.id),
     }
   } finally {
@@ -166,16 +172,17 @@ function cancelEdit(): void {
   editingModel.value = null
 }
 
-async function saveEdit(item: ChatQueueItemDTO): Promise<void> {
+async function saveEdit(): Promise<void> {
   const convId = props.conversationId
   const config = editingModel.value
   if (!convId || !config) return
-  const snap = snapshot.value
   await act(() => store.updateItem({
-    conversationId: convId, itemId: item.id,
-    expectedQueueRevision: snap?.revision ?? 0, expectedItemRevision: item.revision,
+    conversationId: convId, itemId: config.itemId,
+    expectedQueueRevision: config.queueRevision, expectedItemRevision: config.itemRevision,
     content: editingContent.value, attachmentIds: config.attachmentIds,
-    modelRef: config.modelRef, presetId: config.presetId, reasoningEffort: config.reasoningEffort, approvalMode: config.approvalMode,
+    modelRef: config.modelRef, presetId: config.presetId,
+    reasoningEffort: config.reasoningEffort, reasoningEffortSet: false,
+    approvalMode: config.approvalMode, approvalModeSet: false,
   }))
   if (!store.feedback[convId]) cancelEdit()
 }

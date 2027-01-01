@@ -555,7 +555,7 @@ const compareOptions = computed(() =>
 )
 
 // 按钮与回车共用同一发送条件，不允许特殊模式静默丢弃已添加的材料。
-const fileMode = computed(() => ordinary.value && !taskTarget.value)
+const fileMode = computed(() => ordinary.value)
 const hasImages = computed(() => files.value.some(item => !!item.info?.width))
 const fileIssue = computed(() => attachmentIssue(files.value, selectedModel.value?.imageSupport ?? 'unknown', fileMode.value, props.workspaceBound ?? true))
 const fileHint = computed(() => fileError.value || fileIssue.value)
@@ -914,7 +914,7 @@ async function handleTargetPrimaryAction(): Promise<void> {
 function continuationInput(target: TaskResumeTarget, content: string) {
   const input = {
     content, modelRef: modelRef.value, presetId: presetId.value, reasoningEffort: effectiveReasoningEffort.value,
-    approvalMode: approvalMode.value,
+    approvalMode: approvalMode.value, attachmentIds: files.value.map((item) => item.info!.id),
   }
   const requestTarget = target.kind === 'task'
     ? { taskId: target.taskId, expectedRevision: target.revision }
@@ -937,7 +937,7 @@ async function sendTask(target: TaskResumeTarget, content: string): Promise<void
   try {
     const result = await conversationStore.continueTask(target, input)
     if (!result) return
-    workspaceStore.consumeComposerDraft(draft)
+    workspaceStore.consumeComposerDraft(draft, input.attachmentIds)
     finishTaskSend(target, input.requestId)
     if (result.existing && target.kind === 'task' && conversationStore.activeId === target.conversationId) {
       const existingTask = taskStore.lists[target.conversationId]?.find((task) => task.id === target.taskId)

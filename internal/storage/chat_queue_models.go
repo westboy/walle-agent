@@ -81,6 +81,19 @@ type ChatQueueSnapshot struct {
 	PauseReason    string
 	ActiveItemID   string
 	Items          []ChatQueueItem
+	Changed        bool // 仅由本次 SetPaused 返回，表示是否实际改变持久状态。
+}
+
+// ChatQueueStatus 是调度和通知所需的窄队列状态，避免读取完整队列及附件。
+type ChatQueueStatus struct {
+	Revision    int64
+	Paused      bool
+	PauseReason string
+	ItemState   ChatQueueItemState
+	LeaseToken  string
+	TargetRunID string
+	RunID       string
+	ReasonCode  string
 }
 
 // ChatQueueAttachment 是队项有序附件引用的安全元数据。
@@ -93,11 +106,12 @@ type ChatQueueAttachment struct {
 	Ordinal   int
 }
 
-// ChatQueueItemDetail 返回单条队项完整正文与附件，供编辑弹窗按需读取。
+// ChatQueueItemDetail 返回单条队项完整正文、附件及读取时的队列修订，供编辑弹窗按需读取。
 type ChatQueueItemDetail struct {
-	Item        ChatQueueItem
-	Content     string
-	Attachments []ChatQueueAttachment
+	Item          ChatQueueItem
+	Content       string
+	Attachments   []ChatQueueAttachment
+	QueueRevision int64
 }
 
 // ChatQueueClaim 表示 worker 对队项持有的一次租约。
@@ -147,9 +161,10 @@ type SubmitChatQueueItemInput struct {
 	TaskAction           string
 	ExpectedTaskRevision int64
 	AttachmentIDs        []string
+	RequestDigest        string // 可选的服务端预计算原始请求摘要；为空时保留旧仓储摘要兼容。
 }
 
-// UpdateChatQueueItemInput 是队项编辑的 CAS 输入。
+// UpdateChatQueueItemInput 是队项编辑的 CAS 输入；档位设置标记用于兼容旧客户端空串。
 type UpdateChatQueueItemInput struct {
 	ConversationID        string
 	ItemID                string
@@ -160,7 +175,9 @@ type UpdateChatQueueItemInput struct {
 	ModelRef              string
 	PresetID              string
 	ReasoningEffort       string
+	ReasoningEffortSet    bool
 	ApprovalMode          string
+	ApprovalModeSet       bool
 }
 
 // MoveChatQueueItemInput 调整等待项顺序；Direction 取 up / down / top。

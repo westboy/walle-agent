@@ -98,6 +98,7 @@ type TaskContinuationInput struct {
 	TaskID, LegacyRunID, RequestID string
 	ExpectedRevision               int64
 	Action                         string
+	AttachmentIDs                  []string
 }
 
 const (

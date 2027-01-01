@@ -15,11 +15,13 @@ export interface RunReconcilerHooks {
 interface ReconcileTask {
   request: RunReconcileRequest
   attempt: number
+  exhausted: boolean
   timer?: ReturnType<typeof setTimeout>
 }
 
 export const RUN_RECONCILE_DELAYS_MS = [2_000, 4_000, 8_000, 15_000, 30_000] as const
 export const RUN_RECONCILE_MAX_ATTEMPTS = 8
+export const RUN_RECONCILE_LOW_FREQUENCY_MS = 60_000
 
 /** 每个会话仅保留一个可取消、可退避、可见性感知的 Run 对账任务。 */
 export class RunReconciler {
@@ -27,16 +29,19 @@ export class RunReconciler {
   private readonly hooks: RunReconcilerHooks
   private readonly delays: readonly number[]
   private readonly maxAttempts: number
+  private readonly lowFrequencyDelayMs: number
   private visible = true
 
   constructor(
     hooks: RunReconcilerHooks,
     delays: readonly number[] = RUN_RECONCILE_DELAYS_MS,
     maxAttempts = RUN_RECONCILE_MAX_ATTEMPTS,
+    lowFrequencyDelayMs = RUN_RECONCILE_LOW_FREQUENCY_MS,
   ) {
     this.hooks = hooks
     this.delays = delays
     this.maxAttempts = maxAttempts
+    this.lowFrequencyDelayMs = lowFrequencyDelayMs
   }
 
   get activeCount(): number {
@@ -45,7 +50,7 @@ export class RunReconciler {
 
   start(request: RunReconcileRequest): void {
     this.cancel(request.conversationId)
-    const task: ReconcileTask = { request, attempt: 0 }
+    const task: ReconcileTask = { request, attempt: 0, exhausted: false }
     this.tasks.set(request.conversationId, task)
     this.schedule(task, this.visible ? this.delays[0] ?? 0 : undefined)
   }
@@ -119,12 +124,15 @@ export class RunReconciler {
       this.cancel(task.request.conversationId)
       return
     }
-    if (task.attempt >= this.maxAttempts) {
-      this.cancel(task.request.conversationId)
+    if (task.attempt >= this.maxAttempts && !task.exhausted) {
+      task.exhausted = true
       this.hooks.onExhausted?.(task.request)
+      this.schedule(task, this.lowFrequencyDelayMs)
       return
     }
-    this.schedule(task, this.delays[Math.min(task.attempt, this.delays.length - 1)] ?? 0)
+    this.schedule(task, task.exhausted
+      ? this.lowFrequencyDelayMs
+      : this.delays[Math.min(task.attempt, this.delays.length - 1)] ?? 0)
   }
 
   private isCurrent(task: ReconcileTask): boolean {

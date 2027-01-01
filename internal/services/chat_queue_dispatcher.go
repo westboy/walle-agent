@@ -62,7 +62,7 @@ func (d *chatQueueDispatcher) Dispatch(ctx context.Context, reservation *agent.F
 		if err != nil {
 			return nil, mapChatQueueDispatchError(item, err)
 		}
-		return &storage.ChatQueueDispatchResult{RunID: result.RunID, UserMessageID: result.UserMessageID, AssistantMessageID: result.AssistantMessageID}, nil
+		return &storage.ChatQueueDispatchResult{RunID: result.RunID, UserMessageID: result.UserMessageID, AssistantMessageID: result.AssistantMessageID, Existing: result.replayed}, nil
 	}
 
 	// 普通审批档位在真正启动时生效，不在入队阶段撤销当前会话授权。
@@ -71,7 +71,7 @@ func (d *chatQueueDispatcher) Dispatch(ctx context.Context, reservation *agent.F
 			return nil, mapChatQueueDispatchError(item, err)
 		}
 	}
-	user, assistant, _, err := s.desktopRunner.RunReserved(ctx, reservation, queueClaimPtr, item.ConversationID, item.Content, item.ModelRef, item.PresetID, agent.RunOptions{
+	user, assistant, _, replayed, err := s.desktopRunner.RunReserved(ctx, reservation, queueClaimPtr, item.ConversationID, item.Content, item.ModelRef, item.PresetID, agent.RunOptions{
 		ReasoningEffort: item.ReasoningEffort, ApprovalMode: tools.PermissionMode(item.ApprovalMode),
 		AllowTitleSummary: true, TaskContinuation: continuation, AttachmentIDs: item.AttachmentIDs(),
 	})
@@ -79,7 +79,7 @@ func (d *chatQueueDispatcher) Dispatch(ctx context.Context, reservation *agent.F
 		return nil, mapChatQueueDispatchError(item, err)
 	}
 	s.publishTaskForRun(item.ConversationID, assistant.RunID)
-	return &storage.ChatQueueDispatchResult{RunID: assistant.RunID, UserMessageID: user.ID, AssistantMessageID: assistant.ID}, nil
+	return &storage.ChatQueueDispatchResult{RunID: assistant.RunID, UserMessageID: user.ID, AssistantMessageID: assistant.ID, Existing: replayed}, nil
 }
 
 // continuationFor 决定普通排队、显式任务关联与插话的续作对象；任务状态与操作政策由准备事务最终裁定。
@@ -99,7 +99,7 @@ func (d *chatQueueDispatcher) continuationFor(ctx context.Context, item storage.
 		if item.TaskAction == string(storage.TaskContinuationActionContinue) || item.TaskAction == string(storage.TaskContinuationActionSupplement) || item.TaskAction == "" {
 			return &agent.RunTaskContinuation{
 				TaskID: task.ID, RequestID: item.RequestID, ExpectedRevision: task.Revision,
-				Action: taskActionOrDefault(item.TaskAction),
+				Action: taskActionOrDefault(item.TaskAction), AttachmentIDs: item.AttachmentIDs(),
 			}, nil
 		}
 		return nil, nil
@@ -129,7 +129,7 @@ func (d *chatQueueDispatcher) continuationFor(ctx context.Context, item storage.
 		}
 		return &agent.RunTaskContinuation{
 			TaskID: task.ID, RequestID: item.RequestID, ExpectedRevision: task.Revision,
-			Action: storage.TaskContinuationActionSupplement,
+			Action: storage.TaskContinuationActionSupplement, AttachmentIDs: item.AttachmentIDs(),
 		}, nil
 	}
 	// 纯问答或无可续任务：以普通新 Run 接续，历史消息仍完整携带。
@@ -167,6 +167,112 @@ func mapChatQueueDispatchError(item storage.ChatQueueItem, err error) error {
 		return &agent.ChatQueueRejectError{ReasonCode: "full_access_session_unavailable", Err: err}
 	}
 	return &agent.ChatQueueRejectError{ReasonCode: "run_prepare_failed", Err: err}
+}
+
+func (s *ChatService) validateFullAccessSteerScope(ctx context.Context, item storage.ChatQueueItem) error {
+	state := s.fullAccess
+	if state == nil {
+		return &agent.ChatQueueRejectError{ReasonCode: "full_access_session_unavailable"}
+	}
+	state.mu.Lock()
+	session := state.sessions[item.FullAccessSessionID]
+	if !state.sessionReuse || session == nil || session.conversationID != item.ConversationID || state.sessionsByConversation[item.ConversationID] != item.FullAccessSessionID {
+		state.mu.Unlock()
+		return &agent.ChatQueueRejectError{ReasonCode: "full_access_session_unavailable"}
+	}
+	sessionID, sessionRevision := session.id, session.revision
+	sessionDigest, projectID := session.scopeDigest, session.projectID
+	state.mu.Unlock()
+
+	scope, err := s.engine.InspectFullAccess(ctx, item.ConversationID, item.ModelRef, item.PresetID, item.ReasoningEffort)
+	if err != nil {
+		return &agent.ChatQueueRejectError{ReasonCode: "full_access_session_unavailable", Err: err}
+	}
+	if scope.ProjectID != projectID || scope.EvidenceDigest() != sessionDigest {
+		return &agent.ChatQueueRejectError{ReasonCode: "full_access_session_unavailable", Err: tools.ErrFullAccessScopeChanged}
+	}
+	if err := s.validateFullAccessSessionContextMode(ctx, sessionID, sessionDigest, sessionRevision, true); err != nil {
+		return &agent.ChatQueueRejectError{ReasonCode: "full_access_session_unavailable", Err: err}
+	}
+	return nil
+}
+
+func (d *chatQueueDispatcher) ValidateSteer(ctx context.Context, conversationID string, item storage.ChatQueueItem) error {
+	s := d.chat
+	if s == nil || s.engine == nil || s.queueRepo == nil {
+		return &agent.ChatQueueRejectError{ReasonCode: "run_prepare_failed"}
+	}
+	fresh, err := s.queueRepo.GetItem(ctx, conversationID, item.ID)
+	if err != nil {
+		return err
+	}
+	if fresh.ID != item.ID || fresh.Revision != item.Revision || fresh.State != storage.ChatQueueItemQueued || fresh.Delivery != storage.ChatQueueDeliverySteer {
+		return &agent.ChatQueueRetryError{ReasonCode: "queue_item_locked", Err: storage.ErrQueueState}
+	}
+	item = *fresh
+	if err := s.requireNoActivePlan(ctx, conversationID); err != nil {
+		return &agent.ChatQueueRejectError{ReasonCode: "special_mode_active", Err: err}
+	}
+	continuation, err := d.continuationFor(ctx, item)
+	if err != nil {
+		return err
+	}
+	if item.FullAccessSessionID != "" {
+		if err := s.validateFullAccessSteerScope(ctx, item); err != nil {
+			return err
+		}
+	} else if _, _, err := agent.ParseModelRef(item.ModelRef); err != nil {
+		return &agent.ChatQueueRejectError{ReasonCode: "model_route_changed", Err: err}
+	} else if err := s.engine.InspectChatRunAdmission(ctx, conversationID, item.ModelRef, item.PresetID, item.ReasoningEffort, tools.PermissionMode(item.ApprovalMode), continuation); err != nil {
+		code := "run_prepare_failed"
+		if errors.Is(err, tools.ErrWorkspaceIdentity) {
+			code = "workspace_changed"
+		}
+		return &agent.ChatQueueRejectError{ReasonCode: code, Err: err}
+	}
+	if continuation != nil && continuation.TaskID != "" {
+		if s.taskRepo == nil {
+			return &agent.ChatQueueRejectError{ReasonCode: "task_review_required"}
+		}
+		task, err := s.taskRepo.Get(ctx, conversationID, continuation.TaskID)
+		if err != nil {
+			return &agent.ChatQueueRejectError{ReasonCode: "task_review_required", Err: err}
+		}
+		activeTarget := task.ActiveRunID != "" && task.ActiveRunID == item.TargetRunID
+		runningTarget := activeTarget && (task.State == storage.ConversationTaskPending || task.State == storage.ConversationTaskRunning || task.State == storage.ConversationTaskWaitingApproval)
+		if task.Source != storage.ConversationTaskSourceChat && task.Source != storage.ConversationTaskSourceLegacy ||
+			task.State != storage.ConversationTaskReady && task.State != storage.ConversationTaskNeedsReview && !runningTarget ||
+			task.Revision != continuation.ExpectedRevision {
+			return &agent.ChatQueueRejectError{ReasonCode: "task_state_conflict", Err: storage.ErrTaskConflict}
+		}
+		review, err := s.taskRepo.ReviewOperations(ctx, conversationID, task.ID)
+		if err != nil {
+			return &agent.ChatQueueRejectError{ReasonCode: "task_review_required", Err: err}
+		}
+		if review.DispatchBlocked && !(continuation.Action == storage.TaskContinuationActionSupplement && review.AllowSupplement) {
+			return &agent.ChatQueueRejectError{ReasonCode: "task_review_required", Err: storage.ErrTaskNeedsReview}
+		}
+	}
+	if s.runRepo != nil && item.TargetRunID != "" {
+		run, err := s.runRepo.Get(ctx, item.TargetRunID)
+		if err == nil {
+			if run.ConversationID != conversationID || run.Source != "" && run.Source != storage.RunSourceChat || run.PlanID != "" || run.GoalID != "" {
+				return &agent.ChatQueueRejectError{ReasonCode: "steer_target_changed", Err: storage.ErrQueueState}
+			}
+		} else if !errors.Is(err, storage.ErrNotFound) {
+			return err
+		}
+	}
+	if attachmentIDs := item.AttachmentIDs(); len(attachmentIDs) > 0 {
+		providerID, modelID, err := agent.ParseModelRef(item.ModelRef)
+		if err != nil {
+			return &agent.ChatQueueRejectError{ReasonCode: "model_route_changed", Err: err}
+		}
+		if _, err := s.engine.InspectAttachments(ctx, conversationID, providerID, modelID, item.Content, attachmentIDs); err != nil {
+			return &agent.ChatQueueRejectError{ReasonCode: "attachment_unavailable", Err: err}
+		}
+	}
+	return nil
 }
 
 func (d *chatQueueDispatcher) CancelTarget(ctx context.Context, conversationID, runID string) error {

@@ -110,29 +110,31 @@ type TaskOperationSettlementDTO struct {
 
 // TaskContinueRequest 描述用户明确选定的任务和本轮执行配置。
 type TaskContinueRequest struct {
-	ConversationID   string `json:"conversationId"`
-	TaskID           string `json:"taskId"`
-	ExpectedRevision int64  `json:"expectedRevision"`
-	RequestID        string `json:"requestId"`
-	Content          string `json:"content"`
-	ModelRef         string `json:"modelRef"`
-	PresetID         string `json:"presetId"`
-	ReasoningEffort  string `json:"reasoningEffort"`
-	ApprovalMode     string `json:"approvalMode"`
-	Action           string `json:"action,omitempty"`
+	ConversationID   string   `json:"conversationId"`
+	TaskID           string   `json:"taskId"`
+	ExpectedRevision int64    `json:"expectedRevision"`
+	RequestID        string   `json:"requestId"`
+	Content          string   `json:"content"`
+	ModelRef         string   `json:"modelRef"`
+	PresetID         string   `json:"presetId"`
+	ReasoningEffort  string   `json:"reasoningEffort"`
+	ApprovalMode     string   `json:"approvalMode"`
+	AttachmentIDs    []string `json:"attachmentIds,omitempty"`
+	Action           string   `json:"action,omitempty"`
 }
 
 // LegacyTaskContinueRequest 从明确选中的历史执行开始续作。
 type LegacyTaskContinueRequest struct {
-	ConversationID   string `json:"conversationId"`
-	RunID            string `json:"runId"`
-	ExpectedRevision int64  `json:"expectedRevision"`
-	RequestID        string `json:"requestId"`
-	Content          string `json:"content"`
-	ModelRef         string `json:"modelRef"`
-	PresetID         string `json:"presetId"`
-	ReasoningEffort  string `json:"reasoningEffort"`
-	ApprovalMode     string `json:"approvalMode"`
+	ConversationID   string   `json:"conversationId"`
+	RunID            string   `json:"runId"`
+	ExpectedRevision int64    `json:"expectedRevision"`
+	RequestID        string   `json:"requestId"`
+	Content          string   `json:"content"`
+	ModelRef         string   `json:"modelRef"`
+	PresetID         string   `json:"presetId"`
+	ReasoningEffort  string   `json:"reasoningEffort"`
+	ApprovalMode     string   `json:"approvalMode"`
+	AttachmentIDs    []string `json:"attachmentIds,omitempty"`
 }
 
 // TaskContinueResult 关联本轮消息，并标明幂等回读。
@@ -195,7 +197,7 @@ func (s *ChatService) ContinueLegacyTask(input LegacyTaskContinueRequest) (*Task
 	return s.continueTask(TaskContinueRequest{
 		ConversationID: input.ConversationID, RequestID: input.RequestID, ExpectedRevision: input.ExpectedRevision,
 		Content: input.Content, ModelRef: input.ModelRef, PresetID: input.PresetID,
-		ReasoningEffort: input.ReasoningEffort, ApprovalMode: input.ApprovalMode,
+		ReasoningEffort: input.ReasoningEffort, ApprovalMode: input.ApprovalMode, AttachmentIDs: input.AttachmentIDs,
 	}, input.RunID)
 }
 
@@ -203,7 +205,7 @@ func (s *ChatService) continueTask(input TaskContinueRequest, legacyRunID string
 	if input.Action != "" && input.Action != storage.TaskContinuationActionContinue && input.Action != storage.TaskContinuationActionSupplement {
 		return nil, errTaskSelection
 	}
-	continuation, err := taskContinuation(input.TaskID, legacyRunID, input.RequestID, input.Action, input.ExpectedRevision)
+	continuation, err := taskContinuation(input.TaskID, legacyRunID, input.RequestID, input.Action, input.ExpectedRevision, input.AttachmentIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -227,6 +229,7 @@ func (s *ChatService) continueTask(input TaskContinueRequest, legacyRunID string
 	}
 	user, assistant, done, err := s.runDesktop(context.Background(), input.ConversationID, input.Content, input.ModelRef, input.PresetID, agent.RunOptions{
 		ReasoningEffort: input.ReasoningEffort, ApprovalMode: tools.PermissionMode(input.ApprovalMode), TaskContinuation: continuation,
+		AttachmentIDs: append([]string(nil), input.AttachmentIDs...),
 	})
 	if err != nil {
 		return nil, err
@@ -245,12 +248,16 @@ func (s *ChatService) publishTaskForRun(conversationID, runID string) {
 	}
 }
 
-func taskContinuation(taskID, legacyRunID, requestID, action string, revision int64) (*agent.RunTaskContinuation, error) {
+func taskContinuation(taskID, legacyRunID, requestID, action string, revision int64, attachmentIDs ...[]string) (*agent.RunTaskContinuation, error) {
 	if (taskID == "") == (legacyRunID == "") || strings.TrimSpace(requestID) == "" || len(requestID) > 128 || revision < 0 ||
 		(action != "" && action != storage.TaskContinuationActionContinue && action != storage.TaskContinuationActionSupplement) {
 		return nil, errTaskSelection
 	}
-	return &agent.RunTaskContinuation{TaskID: taskID, LegacyRunID: legacyRunID, RequestID: requestID, ExpectedRevision: revision, Action: action}, nil
+	var attachments []string
+	if len(attachmentIDs) > 0 {
+		attachments = append([]string(nil), attachmentIDs[0]...)
+	}
+	return &agent.RunTaskContinuation{TaskID: taskID, LegacyRunID: legacyRunID, RequestID: requestID, ExpectedRevision: revision, Action: action, AttachmentIDs: attachments}, nil
 }
 
 // ResolveTaskOperation 保存用户提交的确认结论，续作执行仍须单独发起。

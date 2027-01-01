@@ -362,7 +362,7 @@ func (s *ChatService) PrepareFullAccess(input FullAccessInput) (*FullAccessPrevi
 	var continuation *agent.RunTaskContinuation
 	var taskTitle string
 	if input.TaskID != "" || input.LegacyRunID != "" || input.RequestID != "" || input.ExpectedRevision != 0 {
-		continuation, err = taskContinuation(input.TaskID, input.LegacyRunID, input.RequestID, input.Action, input.ExpectedRevision)
+		continuation, err = taskContinuation(input.TaskID, input.LegacyRunID, input.RequestID, input.Action, input.ExpectedRevision, input.AttachmentIDs)
 		if err != nil {
 			return nil, err
 		}
@@ -588,7 +588,7 @@ func (s *ChatService) startConfirmedLegacyLocked(ctx context.Context, pending *f
 		evidence, _, err := s.fullAccessEvidence(pending.scope, pending.content, pending.attachmentIDs, refs, pending.continuation)
 		return evidence, err
 	}
-	user, assistant, done, grant, err := s.desktopRunner.RunFullAccess(operation.Context, pending.content, pending.attachmentIDs, pending.scope, auth, finalizeAttachments, validate, onScopeChanged, pending.continuation)
+	user, assistant, done, grant, _, err := s.desktopRunner.RunFullAccess(operation.Context, pending.content, pending.attachmentIDs, pending.scope, auth, finalizeAttachments, validate, onScopeChanged, pending.continuation)
 	if err != nil {
 		cancel(nil)
 		operation.Done()
@@ -692,7 +692,7 @@ func (s *ChatService) sendWithFullAccessSessionInternal(input FullAccessSessionI
 	}
 	var continuation *agent.RunTaskContinuation
 	if input.TaskID != "" || input.LegacyRunID != "" || input.ExpectedRevision != 0 || input.Action != "" {
-		continuation, err = taskContinuation(input.TaskID, input.LegacyRunID, input.RequestID, input.Action, input.ExpectedRevision)
+		continuation, err = taskContinuation(input.TaskID, input.LegacyRunID, input.RequestID, input.Action, input.ExpectedRevision, input.AttachmentIDs)
 		if err != nil {
 			return nil, err
 		}
@@ -734,6 +734,7 @@ func (s *ChatService) sendWithFullAccessSessionInternal(input FullAccessSessionI
 			return nil, errors.New("同一请求 ID 已用于不同的完全访问发送")
 		}
 		result := replay.result
+		result.replayed = true
 		return &result, nil
 	}
 	state.mu.Unlock()
@@ -780,6 +781,7 @@ func (s *ChatService) sendWithFullAccessSessionInternal(input FullAccessSessionI
 			return nil, errors.New("同一请求 ID 已用于不同的完全访问发送")
 		}
 		result := replay.result
+		result.replayed = true
 		return &result, nil
 	}
 	state.mu.Unlock()
@@ -835,17 +837,18 @@ func (s *ChatService) startFullAccessSessionRunWithControl(content string, attac
 	var user, assistant *storage.Message
 	var done <-chan agent.RunResult
 	var grant *tools.FullAccessGrant
+	var replayed bool
 	if reservation != nil {
-		user, assistant, done, grant, err = s.desktopRunner.RunFullAccessReserved(operation.Context, reservation, queueClaim, content, attachmentIDs, scope, auth, finalizeAttachments, validate, onScopeChanged, continuation)
+		user, assistant, done, grant, replayed, err = s.desktopRunner.RunFullAccessReserved(operation.Context, reservation, queueClaim, content, attachmentIDs, scope, auth, finalizeAttachments, validate, onScopeChanged, continuation)
 	} else {
-		user, assistant, done, grant, err = s.desktopRunner.RunFullAccess(operation.Context, content, attachmentIDs, scope, auth, finalizeAttachments, validate, onScopeChanged, continuation)
+		user, assistant, done, grant, replayed, err = s.desktopRunner.RunFullAccess(operation.Context, content, attachmentIDs, scope, auth, finalizeAttachments, validate, onScopeChanged, continuation)
 	}
 	if err != nil {
 		cancel(nil)
 		operation.Done()
 		return nil, nil, nil, err
 	}
-	result := &SendResult{RunID: assistant.RunID, UserMessageID: user.ID, AssistantMessageID: assistant.ID}
+	result := &SendResult{RunID: assistant.RunID, UserMessageID: user.ID, AssistantMessageID: assistant.ID, replayed: replayed}
 	if grant == nil || done == nil {
 		cancel(nil)
 		operation.Done()

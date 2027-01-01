@@ -382,6 +382,17 @@ func (r *RunRepo) Get(ctx context.Context, id string) (*Run, error) {
 	return scanRun(r.db.QueryRowContext(ctx, `SELECT `+runColumns+` FROM runs WHERE id = ?`, id))
 }
 
+// GetMessageStatus 只读取指定 Run 的助手消息终态，用于后台对账而不加载完整历史。
+func (r *RunRepo) GetMessageStatus(ctx context.Context, conversationID, runID string) (string, error) {
+	var status string
+	err := r.db.QueryRowContext(ctx, `SELECT m.status FROM runs r JOIN messages m ON m.id=r.assistant_message_id
+		WHERE r.id=? AND r.conversation_id=? AND m.run_id=?`, runID, conversationID, runID).Scan(&status)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	return status, err
+}
+
 // ListIDsByConversation 批量校验 Run 归属，避免历史列表逐 Run 查询。
 func (r *RunRepo) ListIDsByConversation(ctx context.Context, conversationID string, runIDs []string) ([]string, error) {
 	if conversationID == "" || len(runIDs) == 0 {

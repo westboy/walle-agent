@@ -36,16 +36,19 @@ func (r *DesktopChatRunner) Run(ctx context.Context, conversationID, content, mo
 	return r.engine.RunWithOptions(ctx, conversationID, content, modelRef, presetID, options)
 }
 
-// RunReserved 采用已持有的前台预留执行桌面普通聊天；reservation 的生命周期仍由调用方或 Engine 释放回调收敛。
-func (r *DesktopChatRunner) RunReserved(ctx context.Context, reservation *ForegroundReservation, queueClaim *storage.ChatQueueRunClaim, conversationID, content, modelRef, presetID string, options RunOptions) (*storage.Message, *storage.Message, <-chan RunResult, error) {
+// RunReserved 采用已持有的前台预留执行桌面普通聊天，并显式返回是否命中了已有 Run。
+func (r *DesktopChatRunner) RunReserved(ctx context.Context, reservation *ForegroundReservation, queueClaim *storage.ChatQueueRunClaim, conversationID, content, modelRef, presetID string, options RunOptions) (*storage.Message, *storage.Message, <-chan RunResult, bool, error) {
 	if r == nil || r.engine == nil || reservation == nil {
-		return nil, nil, nil, errors.New("desktop chat runner reservation is not configured")
+		return nil, nil, nil, false, errors.New("desktop chat runner reservation is not configured")
 	}
+	replayed := false
 	options.chatQueueClaim = queueClaim
+	options.replayed = &replayed
 	options.origin = originDesktop
 	options.segmentController = r.engine.newDesktopSegmentController()
 	options.foregroundReservation = reservation
-	return r.engine.run(ctx, conversationID, content, modelRef, presetID, nil, options, false)
+	user, assistant, done, err := r.engine.run(ctx, conversationID, content, modelRef, presetID, nil, options, false)
+	return user, assistant, done, replayed, err
 }
 
 // RunFullAccessReserved 在已持有的前台预留与可选队列认领下执行会话完全访问 Run。
@@ -53,9 +56,9 @@ func (r *DesktopChatRunner) RunFullAccessReserved(ctx context.Context, reservati
 	content string, attachmentIDs []string, scope *FullAccessScope, authorization storage.FullAccessAuthorization,
 	finalizeAttachments func([]storage.RunAttachmentRefInput) (string, error),
 	validateScope func(context.Context) error, onScopeChanged func(), continuation *RunTaskContinuation,
-) (*storage.Message, *storage.Message, <-chan RunResult, *tools.FullAccessGrant, error) {
+) (*storage.Message, *storage.Message, <-chan RunResult, *tools.FullAccessGrant, bool, error) {
 	if r == nil || r.engine == nil {
-		return nil, nil, nil, nil, errors.New("desktop chat runner is not configured")
+		return nil, nil, nil, nil, false, errors.New("desktop chat runner is not configured")
 	}
 	return r.engine.runFullAccessWithControl(ctx, reservation, queueClaim, content, attachmentIDs, scope, authorization, finalizeAttachments, validateScope, onScopeChanged, continuation)
 }
@@ -64,9 +67,9 @@ func (r *DesktopChatRunner) RunFullAccessReserved(ctx context.Context, reservati
 func (r *DesktopChatRunner) RunFullAccess(ctx context.Context, content string, attachmentIDs []string, scope *FullAccessScope, authorization storage.FullAccessAuthorization,
 	finalizeAttachments func([]storage.RunAttachmentRefInput) (string, error),
 	validateScope func(context.Context) error, onScopeChanged func(), continuations ...*RunTaskContinuation,
-) (*storage.Message, *storage.Message, <-chan RunResult, *tools.FullAccessGrant, error) {
+) (*storage.Message, *storage.Message, <-chan RunResult, *tools.FullAccessGrant, bool, error) {
 	if r == nil || r.engine == nil {
-		return nil, nil, nil, nil, errors.New("desktop chat runner is not configured")
+		return nil, nil, nil, nil, false, errors.New("desktop chat runner is not configured")
 	}
 	return r.engine.runFullAccess(ctx, content, attachmentIDs, scope, authorization, finalizeAttachments, validateScope, onScopeChanged, continuations...)
 }

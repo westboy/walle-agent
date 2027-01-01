@@ -10,6 +10,7 @@ const api = vi.hoisted(() => ({
   SubmitChatInput: vi.fn(),
   GetChatQueue: vi.fn(),
   ListMessages: vi.fn(),
+  GetRunMessageStatus: vi.fn(),
   IsGenerating: vi.fn(),
   StopChatQueueCurrent: vi.fn(),
   GetMessageProgress: vi.fn(),
@@ -20,6 +21,7 @@ vi.mock('@/api', () => ({
     SubmitChatInput: api.SubmitChatInput,
     GetChatQueue: api.GetChatQueue,
     ListMessages: api.ListMessages,
+    GetRunMessageStatus: api.GetRunMessageStatus,
     IsGenerating: api.IsGenerating,
     StopChatQueueCurrent: api.StopChatQueueCurrent,
     GetMessageProgress: api.GetMessageProgress,
@@ -58,6 +60,7 @@ describe('conversation queue stream adoption', () => {
       return vi.fn()
     })
     api.ListMessages.mockResolvedValue([])
+    api.GetRunMessageStatus.mockResolvedValue('streaming')
     api.IsGenerating.mockResolvedValue(true)
     api.GetChatQueue.mockResolvedValue({ conversationId: 'c', revision: 1, paused: false, items: [] })
   })
@@ -114,7 +117,7 @@ describe('conversation queue stream adoption', () => {
     await submit(store)
     useConversationTasksStore().lists.c = [{ id: 'task', conversationId: 'c', status: 'running', activeRunId: 'r1', revision: 1 }] as any
     api.IsGenerating.mockResolvedValue(false)
-    api.ListMessages.mockResolvedValue([{ id: 'm1', runId: 'r1', role: 'assistant', status: 'done', parts: [] }])
+    api.GetRunMessageStatus.mockResolvedValue('done')
     await vi.advanceTimersByTimeAsync(2_000)
     expect(api.IsGenerating).toHaveBeenCalledWith('c')
     expect(store.foreground.c).toBeUndefined()

@@ -220,6 +220,47 @@ describe('任务续作与完全访问发送', () => {
     expect(mocks.continueTask.mock.calls[0][1]).toMatchObject({ content: '请只改测试文件', action: 'supplement' })
   })
 
+  it('普通任务续作保留附件并把有序 ID 传入请求', async () => {
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const tasks = useConversationTasksStore(pinia)
+    useWorkspaceStore(pinia).syncConversation('c', '/workspace')
+    useWorkspaceStore(pinia).state.attachments = [{
+      key: 1, name: 'notes.txt', size: 3,
+      info: { id: 'attachment-1', name: 'notes.txt', mediaType: 'text/plain', size: 3, width: 0, height: 0, delivery: 'inline' },
+    }]
+    const original = makeTask()
+    tasks.lists.c = [original]
+    tasks.requestResume(original, 'supplement')
+    app = createApp({ render: () => h(Composer, { sending: false, stopping: false, canSend: true, conversationId: 'c', workspaceBound: true }) })
+    app.use(pinia)
+    app.component('NPopover', (_, { slots }) => h('div', [slots.trigger?.(), slots.default?.()]))
+    app.component('NInput', (_, { attrs, slots }) => h('div', null, [h('textarea', {
+      value: attrs.value,
+      placeholder: attrs.placeholder,
+      disabled: attrs.disabled,
+      onInput: (event: Event) => {
+        const emitValue = attrs['onUpdate:value'] as ((value: string) => void) | undefined
+        emitValue?.((event.target as HTMLTextAreaElement).value)
+      },
+      onKeydown: attrs.onKeydown,
+    }), ...(slots.default?.() ?? [])]))
+    app.component('NButton', (_, { attrs, slots }) => h('button', attrs, slots.default?.()))
+    app.component('NSelect', () => h('select'))
+    app.component('NModal', () => null)
+    app.mount(host)
+    await flush()
+    expect(host.textContent).not.toContain('附件仅用于普通对话')
+    const textarea = host.querySelector('textarea')!
+    textarea.value = '请结合附件继续'
+    textarea.dispatchEvent(new Event('input', { bubbles: true }))
+    await flush()
+    buttonsByText('补充信息')[0].click()
+    await flush()
+    expect(mocks.continueTask).toHaveBeenCalledTimes(1)
+    expect(mocks.continueTask.mock.calls[0][1]).toMatchObject({ action: 'supplement', attachmentIds: ['attachment-1'] })
+  })
+
   it('续作发送成功后清空输入框并解除任务关联', async () => {
     const tasks = await mountComposer()
     const original = makeTask()

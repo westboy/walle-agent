@@ -90,6 +90,7 @@ type (
 		UserMessageID      string `json:"userMessageId"`
 		AssistantMessageID string `json:"assistantMessageId"`
 		RunID              string `json:"runId"`
+		replayed           bool
 	}
 )
 
@@ -571,4 +572,17 @@ func (s *ChatService) ResolveApproval(toolCallID string, allow, remember bool) e
 // IsGenerating 返回会话是否正在生成。
 func (s *ChatService) IsGenerating(conversationID string) bool {
 	return s.engine.IsBusy(conversationID)
+}
+
+// GetRunMessageStatus 返回指定会话 Run 的助手消息状态，供后台对账做窄查询。
+func (s *ChatService) GetRunMessageStatus(conversationID, runID string) (string, error) {
+	op, err := beginServiceOperation(s.lifecycle, context.Background())
+	if err != nil {
+		return "", err
+	}
+	defer op.Done()
+	if s.runRepo == nil {
+		return "", errors.New("运行记录未配置")
+	}
+	return s.runRepo.GetMessageStatus(op.Context, conversationID, runID)
 }

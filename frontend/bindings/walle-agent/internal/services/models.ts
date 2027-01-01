@@ -720,6 +720,8 @@ export class ChatQueueItemDTO {
     "attachmentCount": number;
     "modelRef"?: string;
     "presetId"?: string;
+    "reasoningEffort"?: string;
+    "approvalMode"?: string;
     "taskId"?: string;
     "taskAction"?: string;
     "targetRunId"?: string;
@@ -765,22 +767,23 @@ export class ChatQueueItemDTO {
      * Creates a new ChatQueueItemDTO instance from a string or object.
      */
     static createFrom($$source: any = {}): ChatQueueItemDTO {
-        const $$createField14_0 = $$createType3;
+        const $$createField16_0 = $$createType3;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("allowedActions" in $$parsedSource) {
-            $$parsedSource["allowedActions"] = $$createField14_0($$parsedSource["allowedActions"]);
+            $$parsedSource["allowedActions"] = $$createField16_0($$parsedSource["allowedActions"]);
         }
         return new ChatQueueItemDTO($$parsedSource as Partial<ChatQueueItemDTO>);
     }
 }
 
 /**
- * ChatQueueItemDetailDTO 供编辑按需读取完整正文和附件列表。
+ * ChatQueueItemDetailDTO 供编辑按需读取完整正文、附件及读取时的队列修订。
  */
 export class ChatQueueItemDetailDTO {
     "item": ChatQueueItemDTO;
     "content": string;
     "attachments": ChatQueueAttachmentDTO[];
+    "queueRevision": number;
 
     /** Creates a new ChatQueueItemDetailDTO instance. */
     constructor($$source: Partial<ChatQueueItemDetailDTO> = {}) {
@@ -792,6 +795,9 @@ export class ChatQueueItemDetailDTO {
         }
         if (!("attachments" in $$source)) {
             this["attachments"] = [];
+        }
+        if (!("queueRevision" in $$source)) {
+            this["queueRevision"] = 0;
         }
 
         Object.assign(this, $$source);
@@ -3291,6 +3297,7 @@ export class LegacyTaskContinueRequest {
     "presetId": string;
     "reasoningEffort": string;
     "approvalMode": string;
+    "attachmentIds"?: string[];
 
     /** Creates a new LegacyTaskContinueRequest instance. */
     constructor($$source: Partial<LegacyTaskContinueRequest> = {}) {
@@ -3329,7 +3336,11 @@ export class LegacyTaskContinueRequest {
      * Creates a new LegacyTaskContinueRequest instance from a string or object.
      */
     static createFrom($$source: any = {}): LegacyTaskContinueRequest {
+        const $$createField9_0 = $$createType3;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        if ("attachmentIds" in $$parsedSource) {
+            $$parsedSource["attachmentIds"] = $$createField9_0($$parsedSource["attachmentIds"]);
+        }
         return new LegacyTaskContinueRequest($$parsedSource as Partial<LegacyTaskContinueRequest>);
     }
 }
@@ -5693,6 +5704,7 @@ export class TaskContinueRequest {
     "presetId": string;
     "reasoningEffort": string;
     "approvalMode": string;
+    "attachmentIds"?: string[];
     "action"?: string;
 
     /** Creates a new TaskContinueRequest instance. */
@@ -5732,7 +5744,11 @@ export class TaskContinueRequest {
      * Creates a new TaskContinueRequest instance from a string or object.
      */
     static createFrom($$source: any = {}): TaskContinueRequest {
+        const $$createField9_0 = $$createType3;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        if ("attachmentIds" in $$parsedSource) {
+            $$parsedSource["attachmentIds"] = $$createField9_0($$parsedSource["attachmentIds"]);
+        }
         return new TaskContinueRequest($$parsedSource as Partial<TaskContinueRequest>);
     }
 }
@@ -6149,7 +6165,9 @@ export class UpdateChatQueueItemInput {
     "modelRef": string;
     "presetId": string;
     "reasoningEffort": string;
+    "reasoningEffortSet": boolean;
     "approvalMode": string;
+    "approvalModeSet": boolean;
 
     /** Creates a new UpdateChatQueueItemInput instance. */
     constructor($$source: Partial<UpdateChatQueueItemInput> = {}) {
@@ -6177,8 +6195,14 @@ export class UpdateChatQueueItemInput {
         if (!("reasoningEffort" in $$source)) {
             this["reasoningEffort"] = "";
         }
+        if (!("reasoningEffortSet" in $$source)) {
+            this["reasoningEffortSet"] = false;
+        }
         if (!("approvalMode" in $$source)) {
             this["approvalMode"] = "";
+        }
+        if (!("approvalModeSet" in $$source)) {
+            this["approvalModeSet"] = false;
         }
 
         Object.assign(this, $$source);

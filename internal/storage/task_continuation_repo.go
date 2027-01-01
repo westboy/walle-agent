@@ -28,6 +28,10 @@ func taskRequestDigest(input TaskContinuationInput, content string) string {
 		parts = append(parts, input.Action)
 	}
 	parts = append(parts, content)
+	if len(input.AttachmentIDs) > 0 {
+		attachments, _ := json.Marshal(input.AttachmentIDs)
+		parts = append(parts, "attachments:"+string(attachments))
+	}
 	data, _ := json.Marshal(parts)
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:])

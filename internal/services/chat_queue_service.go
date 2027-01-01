@@ -58,6 +58,8 @@ type ChatQueueItemDTO struct {
 	AttachmentCount int      `json:"attachmentCount"`
 	ModelRef        string   `json:"modelRef,omitempty"`
 	PresetID        string   `json:"presetId,omitempty"`
+	ReasoningEffort string   `json:"reasoningEffort,omitempty"`
+	ApprovalMode    string   `json:"approvalMode,omitempty"`
 	TaskID          string   `json:"taskId,omitempty"`
 	TaskAction      string   `json:"taskAction,omitempty"`
 	TargetRunID     string   `json:"targetRunId,omitempty"`
@@ -76,11 +78,12 @@ type ChatQueueAttachmentDTO struct {
 	Source    string `json:"source"`
 }
 
-// ChatQueueItemDetailDTO 供编辑按需读取完整正文和附件列表。
+// ChatQueueItemDetailDTO 供编辑按需读取完整正文、附件及读取时的队列修订。
 type ChatQueueItemDetailDTO struct {
-	Item        ChatQueueItemDTO         `json:"item"`
-	Content     string                   `json:"content"`
-	Attachments []ChatQueueAttachmentDTO `json:"attachments"`
+	Item          ChatQueueItemDTO         `json:"item"`
+	Content       string                   `json:"content"`
+	Attachments   []ChatQueueAttachmentDTO `json:"attachments"`
+	QueueRevision int64                    `json:"queueRevision"`
 }
 
 // ChatQueueDTO 是某会话当前队列的一致快照。
@@ -117,7 +120,9 @@ type UpdateChatQueueItemInput struct {
 	ModelRef              string   `json:"modelRef"`
 	PresetID              string   `json:"presetId"`
 	ReasoningEffort       string   `json:"reasoningEffort"`
+	ReasoningEffortSet    bool     `json:"reasoningEffortSet"`
 	ApprovalMode          string   `json:"approvalMode"`
+	ApprovalModeSet       bool     `json:"approvalModeSet"`
 }
 
 // MoveChatQueueItemInput 调整队项顺序。
@@ -205,6 +210,40 @@ func (s *ChatService) SubmitChatInput(input ChatInputSubmitInput) (*ChatInputSub
 	if err != nil {
 		return nil, err
 	}
+	requestID := strings.TrimSpace(input.RequestID)
+	if requestID == "" {
+		requestID = uuid.NewString()
+	}
+	rawInput := storage.SubmitChatQueueItemInput{
+		ConversationID: input.ConversationID, RequestID: requestID, Delivery: delivery,
+		Content: input.Content, ModelRef: input.ModelRef, PresetID: input.PresetID, ReasoningEffort: input.ReasoningEffort,
+		ApprovalMode: input.ApprovalMode, FullAccessSessionID: input.FullAccessSessionID,
+		TaskID: input.TaskID, TaskAction: input.TaskAction, ExpectedTaskRevision: input.ExpectedTaskRevision,
+		AttachmentIDs: append([]string(nil), input.AttachmentIDs...),
+	}
+	if delivery == string(storage.ChatQueueDeliverySteer) {
+		rawInput.TargetRunID = input.ExpectedActiveRunID
+	}
+	requestDigest := storage.ChatQueueRequestInputDigest(rawInput)
+	legacyExisting := false
+	if existing, getErr := s.queueRepo.GetByRequestID(ctx, input.ConversationID, requestID); getErr == nil {
+		if strings.HasPrefix(existing.RequestDigest, "v2:") {
+			rawInput.RequestDigest = requestDigest
+			sub, submitErr := s.queueRepo.Submit(ctx, rawInput)
+			if submitErr != nil {
+				if code := chatQueueRepoErrorCode(submitErr); code != "" {
+					return s.rejectedSubmit(ctx, input.ConversationID, code), nil
+				}
+				return nil, submitErr
+			}
+			return s.queueSubmitResult(ctx, sub)
+		}
+		// 旧摘要只包含解析后的默认参数，继续走兼容路径，避免升级后把原请求误判为冲突。
+		requestDigest = ""
+		legacyExisting = true
+	} else if !errors.Is(getErr, storage.ErrNotFound) {
+		return nil, getErr
+	}
 	modelRef := strings.TrimSpace(input.ModelRef)
 	if modelRef == "" {
 		modelRef = conv.ModelID
@@ -212,10 +251,6 @@ func (s *ChatService) SubmitChatInput(input ChatInputSubmitInput) (*ChatInputSub
 	presetID := input.PresetID
 	if presetID == "" {
 		presetID = conv.PresetID
-	}
-	requestID := strings.TrimSpace(input.RequestID)
-	if requestID == "" {
-		requestID = uuid.NewString()
 	}
 	taskAction := strings.TrimSpace(input.TaskAction)
 	taskID := strings.TrimSpace(input.TaskID)
@@ -237,6 +272,29 @@ func (s *ChatService) SubmitChatInput(input ChatInputSubmitInput) (*ChatInputSub
 		if taskAction == "" {
 			taskAction = storage.TaskContinuationActionContinue
 		}
+	}
+
+	if legacyExisting {
+		sub, submitErr := s.queueRepo.Submit(ctx, storage.SubmitChatQueueItemInput{
+			ConversationID: input.ConversationID, RequestID: requestID, Delivery: delivery,
+			Content: input.Content, ModelRef: modelRef, PresetID: presetID, ReasoningEffort: input.ReasoningEffort,
+			ApprovalMode: input.ApprovalMode, FullAccessSessionID: strings.TrimSpace(input.FullAccessSessionID),
+			TargetRunID: func() string {
+				if delivery == string(storage.ChatQueueDeliverySteer) {
+					return input.ExpectedActiveRunID
+				}
+				return ""
+			}(),
+			TaskID: taskID, TaskAction: taskAction, ExpectedTaskRevision: expectedTaskRevision,
+			AttachmentIDs: append([]string(nil), input.AttachmentIDs...),
+		})
+		if submitErr != nil {
+			if code := chatQueueRepoErrorCode(submitErr); code != "" {
+				return s.rejectedSubmit(ctx, input.ConversationID, code), nil
+			}
+			return nil, submitErr
+		}
+		return s.queueSubmitResult(ctx, sub)
 	}
 
 	fullAccessSessionID := strings.TrimSpace(input.FullAccessSessionID)
@@ -269,7 +327,7 @@ func (s *ChatService) SubmitChatInput(input ChatInputSubmitInput) (*ChatInputSub
 			return ""
 		}(),
 		TaskID: taskID, TaskAction: taskAction, ExpectedTaskRevision: expectedTaskRevision,
-		AttachmentIDs: append([]string(nil), input.AttachmentIDs...),
+		AttachmentIDs: append([]string(nil), input.AttachmentIDs...), RequestDigest: requestDigest,
 	})
 	if err != nil {
 		if code := chatQueueRepoErrorCode(err); code != "" {
@@ -278,49 +336,40 @@ func (s *ChatService) SubmitChatInput(input ChatInputSubmitInput) (*ChatInputSub
 		return nil, err
 	}
 
-	// steer 是用户明确要求立即处理的动作：若队列此前被暂停，恢复队列让插话可执行。
-	if delivery == string(storage.ChatQueueDeliverySteer) && sub.Snapshot.Paused && s.queueManager != nil {
-		if resumed, resumeErr := s.queueManager.SetPaused(ctx, storage.SetChatQueuePausedInput{ConversationID: input.ConversationID, Paused: false, Force: true}); resumeErr == nil {
-			sub.Snapshot = resumed
-		}
-	}
-	if s.queueManager != nil {
+	// 原请求重试只读取当前队项，不恢复暂停、不发布变更，也不触发新的派发。
+	if !sub.Existing && s.queueManager != nil {
 		s.queueManager.PublishSnapshotChange(ctx, input.ConversationID, sub.Item.ID, "")
 	}
 
-	snapDTO, err := s.queueDTO(ctx, sub.Snapshot)
+	result, err := s.queueSubmitResult(ctx, sub)
 	if err != nil {
 		return nil, err
 	}
-	result := &ChatInputSubmitResultDTO{
-		OK: true, Disposition: "queued", Snapshot: snapDTO, ItemID: sub.Item.ID, Revision: sub.Snapshot.Revision,
-	}
 
 	// 普通 auto 提交同步尝试空闲快速派发；steer 交由 worker 异步执行安全取消与接续，避免 RPC 阻塞。
-	if delivery == string(storage.ChatQueueDeliveryAuto) && s.queueManager != nil && !sub.Snapshot.Paused {
-		_, started, tryErr := s.queueManager.TryStart(ctx, input.ConversationID)
+	if delivery == string(storage.ChatQueueDeliveryAuto) && !sub.Existing && s.queueManager != nil && !sub.Snapshot.Paused {
+		wasIdle := !s.engine.IsBusy(input.ConversationID)
+		tryResult, _, tryErr := s.queueManager.TryStart(ctx, input.ConversationID)
 		if tryErr != nil && s.lifecycle != nil && s.lifecycle.State() != "running" {
 			return result, nil
 		}
-		_ = started
-		itemAfter, getErr := s.waitClaimedQueueItem(ctx, input.ConversationID, sub.Item.ID)
-		if getErr == nil && itemAfter != nil && itemAfter.State == storage.ChatQueueItemStarted && itemAfter.RunID != "" {
-			if run, runErr := s.runRepo.Get(ctx, itemAfter.RunID); runErr == nil {
-				snapAfter, _ := s.queueDTO(ctx, mustQueueSnapshot(s.queueRepo, ctx, input.ConversationID))
-				result.Disposition = "started"
-				result.RunID = run.ID
-				result.UserMessageID = run.UserMessageID
-				result.AssistantMessageID = run.AssistantMessageID
-				if snapAfter != nil {
-					result.Snapshot = snapAfter
-					result.Revision = snapAfter.Revision
-				}
-				return result, nil
+		itemAfter, getErr := s.waitClaimedQueueItem(ctx, input.ConversationID, sub.Item.ID, wasIdle)
+		if getErr == nil {
+			if tryResult != nil && tryResult.RunID != "" {
+				itemAfter = &storage.ChatQueueItem{ID: sub.Item.ID, State: storage.ChatQueueItemStarted, RunID: tryResult.RunID}
 			}
-		}
-		if itemAfter != nil && itemAfter.State == storage.ChatQueueItemBlocked {
-			result.ErrorCode = itemAfter.ReasonCode
-			result.Message = chatQueueReasonMessage(itemAfter.ReasonCode)
+			if itemAfter != nil && itemAfter.State == storage.ChatQueueItemStarted && itemAfter.RunID != "" {
+				if run, runErr := s.runRepo.Get(ctx, itemAfter.RunID); runErr == nil {
+					result.Disposition = "started"
+					result.RunID = run.ID
+					result.UserMessageID = run.UserMessageID
+					result.AssistantMessageID = run.AssistantMessageID
+				}
+			}
+			if itemAfter != nil && itemAfter.State == storage.ChatQueueItemBlocked {
+				result.ErrorCode = itemAfter.ReasonCode
+				result.Message = chatQueueReasonMessage(itemAfter.ReasonCode)
+			}
 		}
 		if latest, snapErr := s.queueRepo.GetSnapshot(ctx, input.ConversationID); snapErr == nil {
 			if refreshed, dtoErr := s.queueDTO(ctx, latest); dtoErr == nil {
@@ -329,38 +378,63 @@ func (s *ChatService) SubmitChatInput(input ChatInputSubmitInput) (*ChatInputSub
 			}
 		}
 	}
-	if result.Disposition == "queued" && result.Message == "" {
-		if snap, snapErr := s.queueRepo.GetSnapshot(ctx, input.ConversationID); snapErr == nil && snap.Paused {
-			result.Message = "消息已加入暂停中的队列，点击「继续队列」后开始执行。"
+	if result.Disposition == "queued" && result.Message == "" && result.Snapshot != nil && result.Snapshot.Paused {
+		result.Message = "消息已加入暂停中的队列，点击「继续队列」后开始执行。"
+	}
+	return result, nil
+}
+
+func (s *ChatService) queueSubmitResult(ctx context.Context, sub *storage.ChatQueueSubmitResult) (*ChatInputSubmitResultDTO, error) {
+	snapDTO, err := s.queueDTO(ctx, sub.Snapshot)
+	if err != nil {
+		return nil, err
+	}
+	result := &ChatInputSubmitResultDTO{
+		OK: true, Disposition: "queued", Snapshot: snapDTO, ItemID: sub.Item.ID, Revision: sub.Snapshot.Revision,
+	}
+	if sub.Existing && sub.Item.State == storage.ChatQueueItemStarted && sub.Item.RunID != "" && s.runRepo != nil {
+		if run, runErr := s.runRepo.Get(ctx, sub.Item.RunID); runErr == nil {
+			result.Disposition = "started"
+			result.RunID = run.ID
+			result.UserMessageID = run.UserMessageID
+			result.AssistantMessageID = run.AssistantMessageID
 		}
 	}
 	return result, nil
 }
 
-func mustQueueSnapshot(repo *storage.ChatInputQueueRepo, ctx context.Context, convID string) *storage.ChatQueueSnapshot {
-	snap, _ := repo.GetSnapshot(ctx, convID)
-	return snap
-}
-
-// waitClaimedQueueItem 在队项刚被并发 worker 认领、正在提交本地准备事务时短暂等待其落定，
-// 避免空闲首条消息因 worker 抢先认领而误回执 queued（仅等待准备事务，不等待模型执行）。
-func (s *ChatService) waitClaimedQueueItem(ctx context.Context, conversationID, itemID string) (*storage.ChatQueueItem, error) {
-	item, err := s.queueRepo.GetItem(ctx, conversationID, itemID)
+// waitClaimedQueueItem 在空闲首条消息等待 worker 认领并提交准备事务；忙碌队列立即返回，避免拉长提交延迟。
+func (s *ChatService) waitClaimedQueueItem(ctx context.Context, conversationID, itemID string, waitForClaim bool) (*storage.ChatQueueItem, error) {
+	status, err := s.queueRepo.GetQueueStatus(ctx, conversationID, itemID)
 	if err != nil {
-		return item, err
+		return nil, err
 	}
+	item := &storage.ChatQueueItem{ID: itemID, State: status.ItemState, LeaseToken: status.LeaseToken, RunID: status.RunID, ReasonCode: status.ReasonCode}
 	deadline := time.Now().Add(2 * time.Second)
-	for item != nil && item.LeaseToken != "" &&
-		(item.State == storage.ChatQueueItemStarting || item.State == storage.ChatQueueItemInterrupting) &&
-		time.Now().Before(deadline) {
+	delay := 10 * time.Millisecond
+	for time.Now().Before(deadline) {
+		switch item.State {
+		case storage.ChatQueueItemStarted, storage.ChatQueueItemBlocked, storage.ChatQueueItemCancelled:
+			return item, nil
+		case storage.ChatQueueItemQueued:
+			if status.Paused || !waitForClaim {
+				return item, nil
+			}
+		}
+		timer := time.NewTimer(delay)
 		select {
 		case <-ctx.Done():
+			timer.Stop()
 			return item, ctx.Err()
-		case <-time.After(10 * time.Millisecond):
+		case <-timer.C:
 		}
-		item, err = s.queueRepo.GetItem(ctx, conversationID, itemID)
+		status, err = s.queueRepo.GetQueueStatus(ctx, conversationID, itemID)
 		if err != nil {
 			return item, err
+		}
+		item.State, item.LeaseToken, item.RunID, item.ReasonCode = status.ItemState, status.LeaseToken, status.RunID, status.ReasonCode
+		if delay < 100*time.Millisecond {
+			delay *= 2
 		}
 	}
 	return item, nil
@@ -411,7 +485,7 @@ func (s *ChatService) GetChatQueueItem(conversationID, itemID string) (*ChatQueu
 	for _, a := range detail.Attachments {
 		attachments = append(attachments, ChatQueueAttachmentDTO{ID: a.ID, Name: a.Name, MediaType: a.MediaType, Size: a.Size, Source: a.Source})
 	}
-	return &ChatQueueItemDetailDTO{Item: toChatQueueItemDTO(detail.Item), Content: detail.Content, Attachments: attachments}, nil
+	return &ChatQueueItemDetailDTO{Item: toChatQueueItemDTO(detail.Item), Content: detail.Content, Attachments: attachments, QueueRevision: detail.QueueRevision}, nil
 }
 
 // UpdateChatQueueItem 编辑未启动队项。
@@ -420,7 +494,8 @@ func (s *ChatService) UpdateChatQueueItem(input UpdateChatQueueItemInput) (*Chat
 		return s.queueRepo.UpdateItem(ctx, storage.UpdateChatQueueItemInput{
 			ConversationID: input.ConversationID, ItemID: input.ItemID, ExpectedQueueRevision: input.ExpectedQueueRevision,
 			ExpectedItemRevision: input.ExpectedItemRevision, Content: input.Content, AttachmentIDs: input.AttachmentIDs,
-			ModelRef: input.ModelRef, PresetID: input.PresetID, ReasoningEffort: input.ReasoningEffort, ApprovalMode: input.ApprovalMode,
+			ModelRef: input.ModelRef, PresetID: input.PresetID, ReasoningEffort: input.ReasoningEffort,
+			ReasoningEffortSet: input.ReasoningEffortSet, ApprovalMode: input.ApprovalMode, ApprovalModeSet: input.ApprovalModeSet,
 		})
 	})
 }
@@ -593,7 +668,8 @@ func toChatQueueItemDTO(item storage.ChatQueueItem) ChatQueueItemDTO {
 	return ChatQueueItemDTO{
 		ID: item.ID, Delivery: string(item.Delivery), State: string(item.State), Position: item.Position,
 		Revision: item.Revision, ContentPreview: agent.ChatQueuePreview(item.Content), AttachmentCount: attachmentCount,
-		ModelRef: item.ModelRef, PresetID: item.PresetID, TaskID: item.TaskID, TaskAction: item.TaskAction,
+		ModelRef: item.ModelRef, PresetID: item.PresetID, ReasoningEffort: item.ReasoningEffort, ApprovalMode: item.ApprovalMode,
+		TaskID: item.TaskID, TaskAction: item.TaskAction,
 		TargetRunID: item.TargetRunID, RunID: item.RunID, ReasonCode: item.ReasonCode,
 		AllowedActions: allowed, CreatedAt: item.CreatedAt.UnixMilli(),
 	}

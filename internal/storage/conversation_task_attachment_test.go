@@ -53,3 +53,21 @@ func TestTaskOperationRejectedWithoutTextOrAttachment(t *testing.T) {
 		t.Fatalf("empty message must stay inapplicable: %v", err)
 	}
 }
+
+func TestTaskContinuationDigestIncludesOrderedExplicitAttachments(t *testing.T) {
+	base := TaskContinuationInput{TaskID: "task-1", RequestID: "request-1", ExpectedRevision: 3, Action: TaskContinuationActionSupplement}
+	withoutAttachments := taskRequestDigest(base, "继续")
+	base.AttachmentIDs = []string{"attachment-a", "attachment-b"}
+	withAttachments := taskRequestDigest(base, "继续")
+	if withAttachments == withoutAttachments {
+		t.Fatal("explicit attachments must participate in continuation digest")
+	}
+	base.AttachmentIDs = []string{"attachment-b", "attachment-a"}
+	if reordered := taskRequestDigest(base, "继续"); reordered == withAttachments {
+		t.Fatal("attachment order must participate in continuation digest")
+	}
+	base.AttachmentIDs = nil
+	if taskRequestDigest(base, "继续") != withoutAttachments {
+		t.Fatal("no-attachment digest must remain backward compatible")
+	}
+}

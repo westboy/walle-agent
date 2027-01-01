@@ -14,6 +14,7 @@ export function chatQueueReasonText(code: string | undefined): string {
     case 'queue_revision_conflict': return '队列已更新，请刷新后重试。'
     case 'steer_target_required': return '当前没有可插话的运行。'
     case 'steer_target_changed': return '当前运行已变化，请刷新后再选择。'
+    case 'steer_target_timeout': return '等待当前运行停止超时。可删除本条插话，或编辑后继续队列。'
     case 'queue_item_locked': return '该消息正在启动，暂时不能修改。'
     case 'queue_item_not_found': return '该队列消息已不存在或已启动。'
     case 'task_review_required': return '当前任务有操作需要核对，请先处理。'

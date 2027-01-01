@@ -45,7 +45,21 @@ vi.mock('./ModelPicker.vue', () => ({ default: () => null }))
 vi.mock('./AttachmentCard.vue', () => ({ default: () => null }))
 vi.mock('./PlanStatusCard.vue', () => ({ default: () => null }))
 vi.mock('./ChatQueueBar.vue', () => ({ default: () => null }))
-vi.mock('./ComposerMenu.vue', () => ({ default: () => null }))
+vi.mock('./ComposerMenu.vue', async () => {
+  const { defineComponent, h } = await import('vue')
+  return {
+    default: defineComponent({
+      props: { items: { type: Array, default: () => [] }, title: String },
+      emits: ['select', 'open'],
+      setup(props, { emit }) {
+        return () => h('div', [
+          ...(props.items as Array<{ key: string; label: string; disabled?: boolean }>).map((item) =>
+            h('button', { 'data-key': item.key, disabled: item.disabled, onClick: () => emit('select', item.key) }, item.label)),
+        ])
+      },
+    }),
+  }
+})
 vi.mock('./ComposerNotices.vue', () => ({ default: () => null }))
 
 let app: App | null = null
@@ -55,13 +69,13 @@ async function flush() {
   for (let i = 0; i < 5; i++) { await Promise.resolve(); await nextTick() }
 }
 
-async function mountBusyComposer(sending = true) {
+async function mountBusyComposer(sending = true, extra: Record<string, unknown> = {}) {
   pinia = createPinia()
   setActivePinia(pinia)
   useWorkspaceStore(pinia).syncConversation('c', '/workspace')
   const host = document.createElement('div')
   document.body.appendChild(host)
-  app = createApp({ render: () => h(Composer, { sending, stopping: false, canSend: true, conversationId: 'c', workspaceBound: true }) })
+  app = createApp({ render: () => h(Composer, { sending, stopping: false, canSend: true, conversationId: 'c', workspaceBound: true, ...extra }) })
   app.use(pinia)
   app.component('NPopover', (_, { slots }) => h('div', [slots.trigger?.()]))
   app.component('NInput', (_, { attrs }) => h('textarea', {
@@ -206,6 +220,39 @@ describe('Composer queue interactions', () => {
     await flush()
     expect(useWorkspaceStore().state.composerDraft).toBe('超出上限的消息')
     expect(host.querySelector('[role="alert"]')?.textContent).toContain('已达上限')
+  })
+
+  it.each([
+    { name: '计划模式', props: { activePlan: { id: 'plan-1', status: 'draft', currentVersion: 1, versions: [], runs: [], generationRunId: '', revision: 1, createdAt: '', updatedAt: '', conversationId: 'c', projectId: '' } } },
+    { name: '目标运行', props: { goalRunning: true } },
+  ])('$name 禁用普通队列入口，按键和点击都不调用 SubmitChatInput', async ({ props }) => {
+    const host = await mountBusyComposer(true, props)
+    const textarea = host.querySelector<HTMLTextAreaElement>('textarea')!
+    textarea.value = '特殊模式输入'
+    textarea.dispatchEvent(new Event('input', { bubbles: true }))
+    await flush()
+    textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true }))
+    await flush()
+    host.querySelector<HTMLButtonElement>('button[aria-label="发送"]')?.click()
+    await flush()
+    expect(mocks.submitChatInput).not.toHaveBeenCalled()
+  })
+
+  it('多模型对比模式不调用普通队列入口', async () => {
+    const host = await mountBusyComposer(true)
+    host.querySelector<HTMLButtonElement>('[data-key="compare"]')!.click()
+    await flush()
+    const textarea = host.querySelector<HTMLTextAreaElement>('textarea')!
+    textarea.value = '对比这个问题'
+    textarea.dispatchEvent(new Event('input', { bubbles: true }))
+    await flush()
+    textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', metaKey: true, bubbles: true }))
+    await flush()
+    host.querySelector<HTMLButtonElement>('button[aria-label="发送"]')?.click()
+    await flush()
+    expect(mocks.submitChatInput).not.toHaveBeenCalled()
   })
 
   it('空闲时普通 Enter 也走统一队列入口，不直接 emit send 越过已有队项', async () => {

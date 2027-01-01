@@ -187,6 +187,13 @@ export function GetMessageProgress(conversationID: string, runID: string, messag
 }
 
 /**
+ * GetRunMessageStatus 返回指定会话 Run 的助手消息状态，供后台对账做窄查询。
+ */
+export function GetRunMessageStatus(conversationID: string, runID: string): $CancellablePromise<string> {
+    return $Call.ByID(2165250330, conversationID, runID);
+}
+
+/**
  * IsGenerating 返回会话是否正在生成。
  */
 export function IsGenerating(conversationID: string): $CancellablePromise<boolean> {

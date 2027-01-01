@@ -2,7 +2,7 @@
  * 核心是 onStreamEvent —— StreamEvent 协议的唯一前端入口（工程契约 §6.1）；
  * 对比影子会话在开始运行前登记，按已知 conversationId 路由。 */
 import { defineStore } from 'pinia'
-import { computed, ref, shallowReactive, shallowRef } from 'vue'
+import { computed, onScopeDispose, ref, shallowReactive, shallowRef } from 'vue'
 import {
   ChatService, CompareService, Events, RunResultService, SkillService,
   type ConversationDTO, type ConversationSummaryDTO, type ConversationPageRequest, type FullAccessInput, type FullAccessSessionInput, type MessageDTO, type SendResult, type StreamEvent,
@@ -358,41 +358,84 @@ export const useConversationStore = defineStore('conversation', () => {
   }
 
   // 队列 Run 的流式事件可能早于 chat_queue_changed 到达；按消息身份有界暂存，接管后按身份回放。
-  const unclaimedQueueEvents = new Map<string, { events: StreamEvent[]; bytes: number }>()
+  const unclaimedQueueEvents = new Map<string, { events: StreamEvent[]; bytes: number; expiresAt: number }>()
   const unclaimedContentTypes = new Set(['delta', 'thinking', 'usage', 'tool_call', 'tool_result', 'context_compression_status'])
+  const unclaimedQueueTtlMs = 60_000
+  let unclaimedQueueBytes = 0
+  let unclaimedQueueSweep: ReturnType<typeof setInterval> | undefined
 
   function unclaimedKey(conversationId: string, messageId: string): string {
     return conversationId + ':' + messageId
   }
 
+  function removeUnclaimedQueueBucket(key: string): void {
+    const bucket = unclaimedQueueEvents.get(key)
+    if (!bucket) return
+    unclaimedQueueBytes -= bucket.bytes
+    unclaimedQueueEvents.delete(key)
+    if (!unclaimedQueueEvents.size && unclaimedQueueSweep !== undefined) {
+      clearInterval(unclaimedQueueSweep)
+      unclaimedQueueSweep = undefined
+    }
+  }
+
+  function pruneExpiredUnclaimedQueueEvents(now = Date.now()): void {
+    for (const [key, bucket] of unclaimedQueueEvents) {
+      if (bucket.expiresAt <= now) removeUnclaimedQueueBucket(key)
+    }
+  }
+
+  function ensureUnclaimedQueueSweep(): void {
+    if (unclaimedQueueSweep !== undefined || !unclaimedQueueEvents.size) return
+    unclaimedQueueSweep = setInterval(() => pruneExpiredUnclaimedQueueEvents(), 30_000)
+  }
+
   function bufferUnclaimedQueueEvent(event: StreamEvent): void {
     if (!event.conversationId || !event.messageId || !unclaimedContentTypes.has(event.type)) return
+    const bytes = estimateStreamEventBytes(event)
+    if (bytes > MEMORY_BUDGETS.earlyEvents.maxBytes) return
+    pruneExpiredUnclaimedQueueEvents()
     const key = unclaimedKey(event.conversationId, event.messageId)
     let bucket = unclaimedQueueEvents.get(key)
     if (!bucket) {
-      bucket = { events: [], bytes: 0 }
-      unclaimedQueueEvents.set(key, bucket)
-      while (unclaimedQueueEvents.size > 256) {
+      while (unclaimedQueueEvents.size >= MEMORY_BUDGETS.earlyEvents.maxEntries) {
         const oldest = unclaimedQueueEvents.keys().next().value
         if (oldest === undefined) break
-        unclaimedQueueEvents.delete(oldest)
+        removeUnclaimedQueueBucket(oldest)
       }
+      bucket = { events: [], bytes: 0, expiresAt: Date.now() + unclaimedQueueTtlMs }
+      unclaimedQueueEvents.set(key, bucket)
     }
-    const bytes = estimateStreamEventBytes(event)
     while (bucket.events.length >= 160 || bucket.bytes + bytes > MEMORY_BUDGETS.earlyEvents.maxBytes) {
       const removed = bucket.events.shift()
       if (!removed) break
       bucket.bytes -= estimateStreamEventBytes(removed)
+      unclaimedQueueBytes -= estimateStreamEventBytes(removed)
+    }
+    while (unclaimedQueueBytes + bytes > MEMORY_BUDGETS.earlyEvents.maxBytes) {
+      const oldest = unclaimedQueueEvents.keys().next().value
+      if (oldest === undefined) break
+      if (oldest === key) {
+        const removed = bucket.events.shift()
+        if (!removed) break
+        bucket.bytes -= estimateStreamEventBytes(removed)
+        unclaimedQueueBytes -= estimateStreamEventBytes(removed)
+        continue
+      }
+      removeUnclaimedQueueBucket(oldest)
     }
     bucket.events.push(event)
     bucket.bytes += bytes
+    unclaimedQueueBytes += bytes
+    ensureUnclaimedQueueSweep()
   }
 
   function drainUnclaimedQueueEvents(conversationId: string, messageId: string): StreamEvent[] {
     const key = unclaimedKey(conversationId, messageId)
     const bucket = unclaimedQueueEvents.get(key)
     if (!bucket) return []
-    unclaimedQueueEvents.delete(key)
+    removeUnclaimedQueueBucket(key)
+    if (bucket.expiresAt <= Date.now()) return []
     return bucket.events.slice().sort((a, b) => (a.seq || 0) - (b.seq || 0))
   }
 
@@ -519,7 +562,7 @@ export const useConversationStore = defineStore('conversation', () => {
     if (runningTaskRuns.get(conversationId) === runId) runningTaskRuns.delete(conversationId)
     pendingApprovals.value = pendingApprovals.value.filter(entry => entry.runId !== runId)
     if (!messageId) return
-    unclaimedQueueEvents.delete(unclaimedKey(conversationId, messageId))
+    removeUnclaimedQueueBucket(unclaimedKey(conversationId, messageId))
     terminalRuns.set(runId, { conversationId, messageId })
     while (terminalRuns.size > maxTerminalMessages) {
       const oldest = terminalRuns.keys().next().value
@@ -1267,6 +1310,30 @@ export const useConversationStore = defineStore('conversation', () => {
     return createConversationIn('', modelRef, presetId)
   }
 
+  function releaseConversationRenderCache(conversationId: string): void {
+    if (!conversationId) return
+    messageRequests.set(conversationId, (messageRequests.get(conversationId) ?? 0) + 1)
+    titleRequests.delete(conversationId)
+    for (const message of messages.value[conversationId] ?? []) {
+      clearContextCompression(message.id)
+      clearThinkingCleanup(message.id)
+      pendingThinking.delete(message.id)
+      delete modelRetries.value[message.id]
+      delete streaming.value[message.id]
+      delete thinking.value[message.id]
+      delete toolCalls.value[message.id]
+      delete subagents.value[message.id]
+      delete reconcileExhausted.value[message.id]
+    }
+    delete messages.value[conversationId]
+    delete messagesLoading.value[conversationId]
+    delete conversationDetails.value[conversationId]
+    if (subagentDetail.value?.parentConversationId === conversationId) subagentDetail.value = null
+    useMessageProgressStore().forgetConversation(conversationId)
+    useMessageOutputsStore().forgetConversation(conversationId)
+    useConversationObservabilityStore().forget(conversationId)
+  }
+
   function releaseConversationCache(conversationId: string, force = false, preserveRunMetrics = false): void {
     if (!conversationId) return
     const active = !!foreground.value[conversationId] ||
@@ -1373,8 +1440,7 @@ export const useConversationStore = defineStore('conversation', () => {
     if (markCompletionRead) acknowledgeCompletion(id)
     const previousId = activeId.value
     if (previousId && previousId !== id) {
-      runReconciler.cancel(previousId)
-      releaseConversationCache(previousId)
+      releaseConversationRenderCache(previousId)
     }
     activeId.value = id
     error.value = ''
@@ -1653,7 +1719,7 @@ export const useConversationStore = defineStore('conversation', () => {
 
   async function continueTask(
     target: TaskResumeTarget,
-    input: Pick<TaskContinueRequest, 'requestId' | 'content' | 'modelRef' | 'presetId' | 'reasoningEffort' | 'approvalMode' | 'action'>,
+    input: Pick<TaskContinueRequest, 'requestId' | 'content' | 'modelRef' | 'presetId' | 'reasoningEffort' | 'approvalMode' | 'attachmentIds' | 'action'>,
   ): Promise<TaskContinueResult | null> {
     const conversationId = target.conversationId
     if (activeId.value !== conversationId || busy.value) return null
@@ -1666,6 +1732,7 @@ export const useConversationStore = defineStore('conversation', () => {
         ? await ChatService.SendWithFullAccessSession({
             conversationId, sessionId: session.id, requestId: input.requestId, content,
             modelRef: input.modelRef, presetId: input.presetId, reasoningEffort: input.reasoningEffort,
+            attachmentIds: input.attachmentIds,
             ...(target.kind === 'legacy'
               ? { legacyRunId: target.runId, expectedRevision: 0 }
               : { taskId: target.taskId, expectedRevision: target.revision }),
@@ -1733,8 +1800,7 @@ export const useConversationStore = defineStore('conversation', () => {
 
   function isRunReconcileActive(request: RunReconcileRequest): boolean {
     const current = foreground.value[request.conversationId]
-    return activeId.value === request.conversationId &&
-      current?.reconcileToken === request.token &&
+    return current?.reconcileToken === request.token &&
       current.runId === request.runId && current.messageId === request.messageId
   }
 
@@ -1742,9 +1808,8 @@ export const useConversationStore = defineStore('conversation', () => {
     if (!isRunReconcileActive(request)) return true
     try {
       if (!(await ChatService.IsGenerating(request.conversationId))) {
-        const list = await ChatService.ListMessages(request.conversationId)
+        const status = await ChatService.GetRunMessageStatus(request.conversationId, request.runId)
         if (!isRunReconcileActive(request)) return true
-        const status = list.find((entry) => entry.id === request.messageId)?.status
         if (status === 'done' || status === 'error' || status === 'cancelled') {
           noteConversationActivity(request.conversationId)
           settleRunMetrics(request.conversationId, request.runId)
@@ -1959,7 +2024,12 @@ export const useConversationStore = defineStore('conversation', () => {
     unsub = null
     if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', syncRunReconcilerVisibility)
     runReconciler.cancelAll()
+    for (const key of [...unclaimedQueueEvents.keys()]) removeUnclaimedQueueBucket(key)
   }
+  onScopeDispose(() => {
+    stopListening()
+    for (const key of [...unclaimedQueueEvents.keys()]) removeUnclaimedQueueBucket(key)
+  })
 
   registerMemoryDiagnostics('conversation', () => {
     let messageCount = 0
@@ -1990,6 +2060,8 @@ export const useConversationStore = defineStore('conversation', () => {
       notificationBytes: notificationsBytes,
       earlyEvents: Object.values(foreground.value).reduce((total, request) => total + request.earlyEvents.length, 0),
       earlyEventsBytes: Object.values(foreground.value).reduce((total, request) => total + request.earlyEventsBytes, 0),
+      unclaimedEvents: unclaimedQueueEvents.size,
+      unclaimedEventsBytes: unclaimedQueueBytes,
       contextTimers: contextCompressionTimers.size,
       thinkingTimers: thinkingCleanupTimers.size,
       summaryTimers: summaryRefreshTimers.size,
@@ -2012,6 +2084,7 @@ export const useConversationStore = defineStore('conversation', () => {
     renameConversation, togglePin, deleteConversation,
     send, submitChatInput, cancelActiveRun, resolveApproval, reloadMessages,
     reconcileExhausted, retryRunReconcile,
+    getUnclaimedQueueEventStats: () => ({ buckets: unclaimedQueueEvents.size, bytes: unclaimedQueueBytes }),
     sendCompare, adoptCompare, cancelCompare,
     startListening, stopListening,
   }

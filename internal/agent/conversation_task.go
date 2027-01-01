@@ -39,10 +39,11 @@ type RunTaskContinuation struct {
 	RequestID        string
 	ExpectedRevision int64
 	Action           string
+	AttachmentIDs    []string
 }
 
 func (c RunTaskContinuation) storageInput() storage.TaskContinuationInput {
-	return storage.TaskContinuationInput{TaskID: c.TaskID, LegacyRunID: c.LegacyRunID, RequestID: c.RequestID, ExpectedRevision: c.ExpectedRevision, Action: c.Action}
+	return storage.TaskContinuationInput{TaskID: c.TaskID, LegacyRunID: c.LegacyRunID, RequestID: c.RequestID, ExpectedRevision: c.ExpectedRevision, Action: c.Action, AttachmentIDs: append([]string(nil), c.AttachmentIDs...)}
 }
 
 type taskRequestKey struct{ conversation, request string }

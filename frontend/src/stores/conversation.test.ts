@@ -21,6 +21,8 @@ vi.mock('@/api', () => ({
     ContinueTask: vi.fn(),
     ContinueLegacyTask: vi.fn(),
     ListMessages: vi.fn(),
+    GetRunMessageStatus: vi.fn(),
+    GetChatQueue: vi.fn(),
     GetConversation: vi.fn(),
     ListConversationPage: vi.fn(),
     IsGenerating: vi.fn(),
@@ -63,6 +65,7 @@ describe('conversation context compression status', () => {
       return vi.fn()
     })
     vi.mocked(ChatService.ListMessages).mockResolvedValue([])
+    vi.mocked(ChatService.GetRunMessageStatus).mockResolvedValue('streaming')
     vi.mocked(ChatService.IsGenerating).mockResolvedValue(true)
   })
 
@@ -474,7 +477,8 @@ describe('conversation context compression status', () => {
     store.foreground.c = { runId: 'active-run', messageId: 'active', awaitingAuthorization: false, stopping: false,
       earlyEvents: [], earlyEventsBytes: 0, reconcileToken: {} }
     await store.selectConversation('other')
-    expect(store.messages.c).toHaveLength(1)
+    expect(store.messages.c).toBeUndefined()
+    expect(store.foreground.c?.runId).toBe('active-run')
   })
 
   it('后台任务修订事件不误释放仍在运行的消息缓存', async () => {
@@ -513,6 +517,120 @@ describe('conversation context compression status', () => {
 
     expect(store.messages.c).toBeUndefined()
     expect(store.subagents.m).toBeUndefined()
+  })
+
+  it('后台会话保留 Run 对账，不依赖切回当前会话', async () => {
+    vi.useFakeTimers()
+    vi.stubGlobal('window', { setTimeout, clearTimeout })
+    const store = useConversationStore()
+    store.activeId = 'other'
+    store.foreground.c = { runId: 'r', messageId: 'm', awaitingAuthorization: false, stopping: false,
+      earlyEvents: [], earlyEventsBytes: 0, reconcileToken: {} }
+
+    store.retryRunReconcile('c')
+    await vi.advanceTimersByTimeAsync(2_000)
+
+    expect(ChatService.IsGenerating).toHaveBeenCalledWith('c')
+    expect(store.foreground.c?.runId).toBe('r')
+  })
+
+  it('后台对账只查询指定 Run 的消息终态', async () => {
+    vi.useFakeTimers()
+    vi.stubGlobal('window', { setTimeout, clearTimeout })
+    vi.mocked(ChatService.IsGenerating).mockResolvedValue(false)
+    vi.mocked(ChatService.GetRunMessageStatus).mockResolvedValue('done')
+    const store = useConversationStore()
+    store.activeId = 'other'
+    store.foreground.c = { runId: 'r', messageId: 'm', awaitingAuthorization: false, stopping: false,
+      earlyEvents: [], earlyEventsBytes: 0, reconcileToken: {} }
+
+    store.retryRunReconcile('c')
+    await vi.advanceTimersByTimeAsync(2_000)
+
+    expect(ChatService.GetRunMessageStatus).toHaveBeenCalledWith('c', 'r')
+    expect(ChatService.ListMessages).not.toHaveBeenCalled()
+    expect(store.foreground.c).toBeUndefined()
+  })
+
+  it('旧后台对账回包不清理同会话的新 Run', async () => {
+    vi.useFakeTimers()
+    vi.stubGlobal('window', { setTimeout, clearTimeout })
+    let resolveGenerating!: (value: boolean) => void
+    vi.mocked(ChatService.IsGenerating).mockReturnValue(new Promise<boolean>((resolve) => { resolveGenerating = resolve }) as unknown as ReturnType<typeof ChatService.IsGenerating>)
+    vi.mocked(ChatService.GetRunMessageStatus).mockResolvedValue('done')
+    const store = useConversationStore()
+    store.activeId = 'other'
+    store.foreground.c = { runId: 'r', messageId: 'm', awaitingAuthorization: false, stopping: false,
+      earlyEvents: [], earlyEventsBytes: 0, reconcileToken: { old: true } }
+
+    store.retryRunReconcile('c')
+    await vi.advanceTimersByTimeAsync(2_000)
+    store.foreground.c = { runId: 'new-run', messageId: 'new-message', awaitingAuthorization: false, stopping: false,
+      earlyEvents: [], earlyEventsBytes: 0, reconcileToken: { current: true } }
+    resolveGenerating(false)
+    for (let index = 0; index < 6; index++) await Promise.resolve()
+
+    expect(store.foreground.c?.runId).toBe('new-run')
+    expect(store.foreground.c?.messageId).toBe('new-message')
+  })
+
+  it('未认领事件按 TTL 和全局字节预算回收，终态清理计数', async () => {
+    vi.useFakeTimers()
+    vi.stubGlobal('window', { setTimeout, clearTimeout, setInterval, clearInterval })
+    const store = useConversationStore()
+    store.activeId = 'other'
+    store.startListening()
+
+    emit(event('delta', 1, { text: 'early' }))
+    let stats = store.getUnclaimedQueueEventStats()
+    expect(stats.buckets).toBe(1)
+    expect(stats.bytes).toBeGreaterThan(0)
+
+    vi.advanceTimersByTime(60_000)
+    stats = store.getUnclaimedQueueEventStats()
+    expect(stats.buckets).toBe(0)
+    expect(stats.bytes).toBe(0)
+
+    emit(event('delta', 2, { text: 'x'.repeat(600_000) }))
+    stats = store.getUnclaimedQueueEventStats()
+    expect(stats.buckets).toBe(0)
+
+    for (let index = 0; index < 10; index++) {
+      emit({ ...event('delta', index + 3, { text: 'x'.repeat(200_000) }), messageId: `m-${index}` })
+    }
+    stats = store.getUnclaimedQueueEventStats()
+    expect(stats.buckets).toBeLessThanOrEqual(3)
+    expect(stats.bytes).toBeLessThanOrEqual(1024 * 1024)
+
+    const bucketsBeforeTerminal = stats.buckets
+    emit({ ...event('done', 20, { status: 'done' }), messageId: 'm-9' })
+    stats = store.getUnclaimedQueueEventStats()
+    expect(stats.buckets).toBe(Math.max(0, bucketsBeforeTerminal - 1))
+    expect(stats.bytes).toBeLessThanOrEqual(1024 * 1024)
+  })
+
+  it('读取未认领事件时再次执行 TTL 检查', async () => {
+    vi.useFakeTimers()
+    vi.stubGlobal('window', { setTimeout, clearTimeout, setInterval, clearInterval })
+    vi.mocked(ChatService.GetChatQueue).mockResolvedValue({
+      conversationId: 'c', revision: 1, paused: false, items: [], activeRunId: 'r', activeMessageId: 'm',
+      canSubmit: true, canSteer: true, canQueueAttachments: true,
+    })
+    const store = useConversationStore()
+    store.activeId = 'other'
+    store.startListening()
+
+    const startedAt = Date.now()
+    emit(event('delta', 1, { text: 'expired' }))
+    vi.advanceTimersByTime(59_000)
+    vi.clearAllTimers()
+    vi.setSystemTime(startedAt + 61_000)
+    expect(Date.now()).toBeGreaterThanOrEqual(startedAt + 60_000)
+    emit(event('chat_queue_changed', 2, { revision: 1, activeRunId: 'r', activeMessageId: 'm' }))
+    for (let index = 0; index < 4; index++) await Promise.resolve()
+
+    expect(store.streaming.m?.buffer).toBe('')
+    expect(store.getUnclaimedQueueEventStats().buckets).toBe(0)
   })
 
   it('切回会话后按持久终态释放遗留 foreground', async () => {
@@ -649,6 +767,7 @@ describe('噪音与错误展示治理', () => {
       return vi.fn()
     })
     vi.mocked(ChatService.ListMessages).mockResolvedValue([])
+    vi.mocked(ChatService.GetRunMessageStatus).mockResolvedValue('streaming')
     vi.mocked(ChatService.IsGenerating).mockResolvedValue(true)
     vi.mocked(RunResultService.GetRunSubagents).mockResolvedValue([])
   })

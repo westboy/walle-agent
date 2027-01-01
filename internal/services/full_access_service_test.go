@@ -378,7 +378,7 @@ func TestFullAccessAcceptsAttachmentsForInitialAndSessionRequests(t *testing.T) 
 		t.Fatalf("session full-access request missing attachment: %s", body)
 	}
 	replayed, err := f.chat.SendWithFullAccessSession(secondInput)
-	if err != nil || replayed == nil || *replayed != *second {
+	if err != nil || replayed == nil || replayed.RunID != second.RunID || replayed.UserMessageID != second.UserMessageID || replayed.AssistantMessageID != second.AssistantMessageID || !replayed.replayed {
 		t.Fatalf("session attachment replay = %+v, %v", replayed, err)
 	}
 	conflict := secondInput
@@ -566,7 +566,7 @@ func TestFullAccessSessionReuseReplayAndRevoke(t *testing.T) {
 	}
 	waitFullAccessEvent(t, channel, second.RunID, "ended")
 	replayed, err := f.chat.SendWithFullAccessSession(secondInput)
-	if err != nil || replayed == nil || *replayed != *second || requests.Load() != 2 {
+	if err != nil || replayed == nil || replayed.RunID != second.RunID || replayed.UserMessageID != second.UserMessageID || replayed.AssistantMessageID != second.AssistantMessageID || !replayed.replayed || requests.Load() != 2 {
 		t.Fatalf("session replay = %+v, %v, requests %d", replayed, err, requests.Load())
 	}
 	conflict := secondInput

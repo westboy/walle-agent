@@ -53,14 +53,20 @@ func (s *FullAccessScope) EvidenceDigest() string {
 		mode = uint32(s.root.Mode())
 	}
 	data, _ := json.Marshal(struct {
-		Workspace   string
-		Mode        uint32
-		Preset      *Preset
-		Tools       map[string]tools.ToolCeiling
-		HostTools   map[string]tools.ToolCeiling
-		HookDigest  string
-		Instruction string
-	}{s.Workspace, mode, s.preset, s.toolCeilings, s.hostToolCeilings, s.hookDigest, s.instructionDigest})
+		Workspace       string
+		Mode            uint32
+		ModelRef        string
+		PresetID        string
+		Endpoint        string
+		ModelRevision   string
+		ReasoningEffort string
+		Preset          *Preset
+		Tools           map[string]tools.ToolCeiling
+		HostTools       map[string]tools.ToolCeiling
+		HookDigest      string
+		Instruction     string
+	}{s.Workspace, mode, s.ModelRef, s.PresetID, s.Endpoint, s.ModelRevision, s.ReasoningEffort,
+		s.preset, s.toolCeilings, s.hostToolCeilings, s.hookDigest, s.instructionDigest})
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:])
 }
@@ -308,7 +314,7 @@ type fullAccessExecution struct {
 func (e *Engine) runFullAccess(ctx context.Context, content string, attachmentIDs []string, scope *FullAccessScope, authorization storage.FullAccessAuthorization,
 	finalizeAttachments func([]storage.RunAttachmentRefInput) (string, error),
 	validateScope func(context.Context) error, onScopeChanged func(), continuations ...*RunTaskContinuation,
-) (*storage.Message, *storage.Message, <-chan RunResult, *tools.FullAccessGrant, error) {
+) (*storage.Message, *storage.Message, <-chan RunResult, *tools.FullAccessGrant, bool, error) {
 	var continuation *RunTaskContinuation
 	if len(continuations) > 0 {
 		continuation = continuations[0]
@@ -320,19 +326,20 @@ func (e *Engine) runFullAccessWithControl(ctx context.Context, reservation *Fore
 	content string, attachmentIDs []string, scope *FullAccessScope, authorization storage.FullAccessAuthorization,
 	finalizeAttachments func([]storage.RunAttachmentRefInput) (string, error),
 	validateScope func(context.Context) error, onScopeChanged func(), continuation *RunTaskContinuation,
-) (*storage.Message, *storage.Message, <-chan RunResult, *tools.FullAccessGrant, error) {
+) (*storage.Message, *storage.Message, <-chan RunResult, *tools.FullAccessGrant, bool, error) {
 	if scope == nil || validateScope == nil || onScopeChanged == nil || e.runRepo == nil {
-		return nil, nil, nil, nil, errFullAccessChanged
+		return nil, nil, nil, nil, false, errFullAccessChanged
 	}
+	replayed := false
 	execution := &fullAccessExecution{scope: scope, authorization: authorization, finalizeAttachments: finalizeAttachments, validateScope: validateScope, onScopeChanged: onScopeChanged}
 	options := RunOptions{
 		PinModel: true, ReasoningEffort: scope.ReasoningEffort, EndpointID: scope.endpoint.Revision,
 		AttachmentIDs: attachmentIDs,
 		fullAccess:    execution, TaskContinuation: continuation, origin: originDesktop, segmentController: e.newDesktopSegmentController(),
-		foregroundReservation: reservation, chatQueueClaim: queueClaim,
+		foregroundReservation: reservation, chatQueueClaim: queueClaim, replayed: &replayed,
 	}
 	user, assistant, done, err := e.run(ctx, scope.ConversationID, content, scope.ModelRef, scope.PresetID, scope.preset, options, false)
-	return user, assistant, done, execution.grant, err
+	return user, assistant, done, execution.grant, replayed, err
 }
 
 func (e *Engine) newFullAccessGrant(runID string, access *fullAccessExecution) (*tools.FullAccessGrant, error) {

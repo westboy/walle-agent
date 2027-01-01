@@ -415,6 +415,7 @@ type RunOptions struct {
 	conversationTaskID    string
 	foregroundReservation *ForegroundReservation
 	chatQueueClaim        *storage.ChatQueueRunClaim
+	replayed              *bool
 	taskAutoContinue      bool // 包内测试入口；控制 Task 模式失败后是否自动续跑。
 	progressVersion       int
 	stableInstructionOnly bool // 授权摘要只绑定稳定指令，跳过运行环境与项目上下文扫描。
@@ -499,6 +500,9 @@ func (e *Engine) run(ctx context.Context, conversationID, content, modelRef, pre
 		if options.chatQueueClaim == nil {
 			existing, findErr := e.runRepo.FindTaskContinuation(ctx, conversationID, options.TaskContinuation.storageInput(), content)
 			if findErr == nil {
+				if options.replayed != nil {
+					*options.replayed = true
+				}
 				return existing.UserMessage, existing.AssistantMessage, nil, nil
 			}
 			if !errors.Is(findErr, storage.ErrNotFound) {
@@ -549,8 +553,18 @@ func (e *Engine) run(ctx context.Context, conversationID, content, modelRef, pre
 	if reservation != nil {
 		runID = reservation.RunID
 	}
-	ordinaryAttachmentRun := !background && !options.PlanMode && options.TaskContinuation == nil &&
-		(options.Source == "" || options.Source == storage.RunSourceChat)
+	ordinaryAttachmentRun := !background && !options.PlanMode && (options.Source == "" || options.Source == storage.RunSourceChat)
+	if ordinaryAttachmentRun && options.TaskContinuation != nil {
+		switch {
+		case options.TaskContinuation.LegacyRunID != "":
+			// legacy 首次续作会在准备事务中采用历史任务；来源由适配逻辑固定为 chat/legacy。
+		case options.TaskContinuation.TaskID != "" && e.taskRepo != nil:
+			task, taskErr := e.taskRepo.Get(ctx, conversationID, options.TaskContinuation.TaskID)
+			ordinaryAttachmentRun = taskErr == nil && (task.Source == storage.ConversationTaskSourceChat || task.Source == storage.ConversationTaskSourceLegacy)
+		default:
+			ordinaryAttachmentRun = false
+		}
+	}
 	if ordinaryAttachmentRun {
 		turn, err := e.prepareAttachmentTurn(ctx, conversationID, providerID, modelID, content, options.AttachmentIDs, e.attachmentWorkspaceBound(ctx, conversationID, &options))
 		if err != nil {
@@ -774,6 +788,9 @@ func (e *Engine) run(ctx context.Context, conversationID, content, modelRef, pre
 		return nil, nil, nil, err
 	}
 	if prepared.replayed {
+		if options.replayed != nil {
+			*options.replayed = true
+		}
 		if options.fullAccess != nil && options.fullAccess.grant != nil {
 			options.fullAccess.grant.Revoke()
 			options.fullAccess.grant = nil

@@ -566,3 +566,51 @@ func waitTaskRunEnd(t *testing.T, fixture *fullAccessFixture, runID string) {
 	}
 	t.Fatalf("Run %s did not complete", runID)
 }
+
+func TestContinueConversationTaskCarriesOrderedAttachmentsAndRejectsReorderedReplay(t *testing.T) {
+	var calls atomic.Int32
+	fixture := newFullAccessFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		sendMockFullAccessReply(w, r)
+	})
+	conversation := createUnboundTaskConversation(t, fixture)
+	seedInterruptedTask(t, fixture, conversation.ID, false)
+	tasks, err := fixture.chat.ListConversationTasks(conversation.ID)
+	if err != nil || len(tasks) != 1 {
+		t.Fatalf("tasks = %+v, %v", tasks, err)
+	}
+	firstAttachment, err := fixture.messages.StageAttachment(t.Context(), conversation.ID, storage.AttachmentInfo{Name: "first.txt", MediaType: "text/plain"}, []byte("first"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondAttachment, err := fixture.messages.StageAttachment(t.Context(), conversation.ID, storage.AttachmentInfo{Name: "second.txt", MediaType: "text/plain"}, []byte("second"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := TaskContinueRequest{
+		ConversationID: conversation.ID, TaskID: tasks[0].ID, ExpectedRevision: tasks[0].Revision,
+		RequestID: "continue-with-attachments", Content: "继续", ModelRef: fixture.input.ModelRef, PresetID: "standard",
+		AttachmentIDs: []string{firstAttachment.ID, secondAttachment.ID},
+	}
+	result, err := fixture.chat.ContinueTask(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitTaskRunEnd(t, fixture, result.RunID)
+	refs, err := fixture.runs.ListAttachmentRefs(t.Context(), conversation.ID, result.RunID)
+	if err != nil || len(refs) != 2 || refs[0].AttachmentID != firstAttachment.ID || refs[1].AttachmentID != secondAttachment.ID ||
+		refs[0].Source != storage.AttachmentRefNew || refs[1].Source != storage.AttachmentRefNew || refs[0].Ordinal != 0 || refs[1].Ordinal != 1 {
+		t.Fatalf("continuation attachment refs = %+v, %v", refs, err)
+	}
+	replayed, err := fixture.chat.ContinueTask(request)
+	if err != nil || replayed == nil || !replayed.Existing || replayed.RunID != result.RunID {
+		t.Fatalf("same attachment replay = %+v, %v", replayed, err)
+	}
+	request.AttachmentIDs = []string{secondAttachment.ID, firstAttachment.ID}
+	if _, err := fixture.chat.ContinueTask(request); !errors.Is(err, storage.ErrTaskConflict) {
+		t.Fatalf("reordered attachment replay error = %v", err)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("provider calls = %d, want 1", calls.Load())
+	}
+}
